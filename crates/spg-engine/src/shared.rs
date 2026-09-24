@@ -99,6 +99,21 @@ pub(crate) struct Shared {
     /// follower or a backup reads them here: the session itself lives in
     /// another connection's handle.
     pub(crate) session_images: Lock<BTreeMap<u32, crate::SessionImage>>,
+    /// 9.2.0 — the writer versions of transactions in flight and of those
+    /// rolled back (see `Engine::begin_writer_version`). It lived in the
+    /// committed database, so BEGIN and ROLLBACK, which write it, each
+    /// held that database alone.
+    pub(crate) tx_versions: Lock<TxVersions>,
+}
+
+/// Writer versions by what became of their transaction: still running, or
+/// rolled back. A version in neither committed (or was never handed out).
+#[derive(Debug, Default)]
+pub(crate) struct TxVersions {
+    /// Handed out, neither committed nor rolled back.
+    pub(crate) active: BTreeSet<u64>,
+    /// Rolled back: rows they stamped stay invisible until vacuum.
+    pub(crate) aborted: BTreeSet<u64>,
 }
 
 /// 9.2.0 — what another connection may read of an open transaction.

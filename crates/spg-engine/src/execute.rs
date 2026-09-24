@@ -300,29 +300,12 @@ impl Engine {
     /// every `exec_*` helper transparently sees its TX's shadow
     /// catalog and savepoint stack; restores on exit so the field is
     /// only valid mid-call (no leakage across calls).
-    /// 9.2.0 — a statement that is not part of an open transaction of
-    /// this handle writes the committed database when it finishes (its
-    /// implicit commit), whatever it did before. In a read section that
-    /// write could only fail half-way, so the statement is refused before
-    /// it starts.
-    fn refuse_outside_a_write_section(&self, tx_id: TxId) -> Result<(), EngineError> {
-        if matches!(self.world, crate::world::WorldRef::Shared(_))
-            && !self.tx_catalogs.contains_key(&tx_id)
-        {
-            return Err(EngineError::Internal(String::from(
-                "a statement outside a transaction was run in a read section",
-            )));
-        }
-        Ok(())
-    }
-
     pub fn execute_in_with_cancel(
         &mut self,
         sql: &str,
         tx_id: TxId,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
-        self.refuse_outside_a_write_section(tx_id)?;
         // v7.38 P0 元机制 A — establish the per-engine injection
         // scope for the duration of this execute. The guard pops
         // the store on drop so nested or sibling engines don't see
@@ -358,8 +341,14 @@ impl Engine {
         // its presence enables capture too (the fan-out below copies;
         // `last_redo` stays the embedding layer's alone).
         let matview_capture = !self.world.matview_maintainable.is_empty();
-        if self.redo_capture || matview_capture {
+        // 9.2.0 — a statement outside a transaction that shares the
+        // committed database only reads it: it has no rows to capture, and
+        // the switch is the committed catalog's.
+        let reads_the_base = self.world.is_shared() && !self.tx_catalogs.contains_key(&tx_id);
+        let captures = (self.redo_capture || matview_capture) && !reads_the_base;
+        if captures {
             self.active_catalog_mut().enable_redo_all();
+        } else if reads_the_base {
         } else if self.active_catalog().any_redo_capturing() {
             // 9.1.0 — `drain_redo` now leaves capture on (so the sweep
             // writes only the tables that captured something), which
@@ -387,7 +376,10 @@ impl Engine {
         // `panic = "abort"` profile — the process aborts before any
         // unwind reaches here; active in dev/test (`panic = "unwind"`)
         // and once a later slice flips the release profile.
-        let pre_in_tx = self.in_transaction();
+        // 9.2.0 — THIS statement's slot. `in_transaction()` asks whether
+        // any connection has one open, and under a steady transactional
+        // load one always has: no autocommit statement was counted.
+        let pre_in_tx = self.tx_catalogs.contains_key(&tx_id);
         // v7.40.11 — the OK packet's insert id describes THIS statement,
         // so it is cleared before the statement rather than after: an
         // UPDATE that follows an INSERT must report no key, and a JDBC
@@ -417,7 +409,7 @@ impl Engine {
         // once, by exec_commit / exec_rollback; BEGIN itself (state
         // flips outside -> inside) and the block-closers (inside ->
         // outside, counted in their exec fns) are skipped here.
-        if !pre_in_tx && !self.in_transaction() {
+        if !pre_in_tx && !self.tx_catalogs.contains_key(&tx_id) {
             let ctr = if result.is_ok() {
                 &self.shared.xact_commit
             } else {
@@ -437,7 +429,10 @@ impl Engine {
         // Deliberately over-approximate (reads bump too — an extra
         // rebase is only slower, never wrong).
         if !self.tx_catalogs.contains_key(&tx_id) {
-            self.world.commit_epoch = self.world.commit_epoch.wrapping_add(1);
+            // In a read section the statement moved nothing.
+            if !self.world.is_shared() {
+                self.world.commit_epoch = self.world.commit_epoch.wrapping_add(1);
+            }
             // v7.39 (round 306) — large-object descriptors live only as
             // long as the transaction that opened them, so this is
             // exactly where they die: an autocommit statement (the
@@ -449,7 +444,7 @@ impl Engine {
             self.sess_mut().lo_descriptors.clear();
             self.sess_mut().lo_next_fd = 0;
         }
-        if self.redo_capture || matview_capture {
+        if captures {
             let mut drained = self.active_catalog_mut().drain_redo();
             if result.is_ok() {
                 if matview_capture {
@@ -1521,6 +1516,14 @@ impl Engine {
         let start_us = self.stat_window(sql);
         let saved = self.current_tx;
         self.current_tx = Some(IMPLICIT_TX);
+        // 9.2.0 — the same question every statement entry asks; a SELECT
+        // can call a function that writes.
+        if self.world.is_shared()
+            && !self.runs_in_a_read_section(&mut Statement::Select(stmt.clone()))
+        {
+            self.current_tx = saved;
+            return Err(EngineError::NeedsWriteSection);
+        }
         // v7.38 Epic P (panic isolation) — Slice 3: route the streaming
         // read-only SELECT hot path through the SAME `catch_unwind` firewall.
         //
@@ -1974,7 +1977,6 @@ impl Engine {
         cancel: CancelToken<'_>,
         sql: Option<&str>,
     ) -> Result<QueryResult, EngineError> {
-        self.refuse_outside_a_write_section(tx_id)?;
         // 9.0.0 — one clock reading for this statement; see
         // `Engine::begin_statement`.
         let _stmt_clock = self.begin_statement();
@@ -2036,7 +2038,10 @@ impl Engine {
         // never wrong); large-object descriptors die at the same
         // boundary for the same per-slot reason (round 306).
         if !self.tx_catalogs.contains_key(&tx_id) {
-            self.world.commit_epoch = self.world.commit_epoch.wrapping_add(1);
+            // In a read section the statement moved nothing.
+            if !self.world.is_shared() {
+                self.world.commit_epoch = self.world.commit_epoch.wrapping_add(1);
+            }
             self.sess_mut().lo_descriptors.clear();
             self.sess_mut().lo_next_fd = 0;
         }
@@ -2238,9 +2243,7 @@ impl Engine {
         // does not abort the transaction (it did not fail; it will run
         // again, alone). See `section_safety`.
         let mut stmt = stmt;
-        if matches!(self.world, crate::world::WorldRef::Shared(_))
-            && !self.runs_in_a_read_section(&mut stmt)
-        {
+        if self.world.is_shared() && !self.runs_in_a_read_section(&mut stmt) {
             return Err(EngineError::NeedsWriteSection);
         }
         let is_rollback_to_savepoint = matches!(stmt, Statement::RollbackToSavepoint(_));
@@ -3341,7 +3344,10 @@ impl Engine {
             // It moved onto the hot path with the implicit-commit rule
             // above, which leaves a client's trailing ROLLBACK with nothing
             // to roll back.
-            Statement::Commit | Statement::Rollback if !self.in_transaction() => {
+            // 9.2.0 — THIS connection's transaction: asked of any, another
+            // connection's open transaction turned a trailing COMMIT into
+            // an error ("no active transaction").
+            Statement::Commit | Statement::Rollback if self.own_open_tx().is_none() => {
                 if !self.sess().speaks_mysql {
                     self.warning(alloc::string::String::from(
                         "there is no transaction in progress",
@@ -4071,7 +4077,8 @@ impl Engine {
             crate::copy_from::CopyFromReader::new(options, &target)?.read_all(data.as_ref())?;
         let mut errors = crate::copy_from::CopyRowErrors::new(options);
         let mut notices = alloc::vec::Vec::new();
-        let wrap = !errors.drops_any_failure() && !self.in_transaction();
+        // 9.2.0 — this session's transaction, not any connection's.
+        let wrap = !errors.drops_any_failure() && !self.is_tx_open(crate::IMPLICIT_TX);
         if wrap {
             self.execute("BEGIN")?;
         }

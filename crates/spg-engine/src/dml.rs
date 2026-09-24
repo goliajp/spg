@@ -3990,7 +3990,7 @@ impl Engine {
         // edit inside the tx's shadow catalog, not a versioned row
         // write; the RC rebase cannot re-express it. Poison the rebase
         // so this tx keeps its frozen view (never loses the shadow).
-        if cold_shadow_count > 0 && self.in_transaction() {
+        if cold_shadow_count > 0 && self.own_open_tx().is_some() {
             self.poison_tx_rebase();
         }
         // v7.12.1 — cache the session FTS config as an owned

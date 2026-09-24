@@ -13,7 +13,7 @@
 //!   copy instead would be lost without a word;
 //! - `Detached`: between statements; nothing may be read.
 
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -28,33 +28,6 @@ pub(crate) struct World {
     /// Committed catalog — what survives `Engine::snapshot()` and what
     /// outside-TX `SELECT`s read.
     pub(crate) catalog: Catalog,
-    /// v7.37.15 (Phase C) — versions allocated by in-flight
-    /// writers. Snapshot construction folds this into the
-    /// `Snapshot.in_progress` set so concurrent readers (or readers
-    /// inside an older snapshot's REPEATABLE READ) don't see
-    /// uncommitted writes.
-    ///
-    /// SPG's single-writer invariant means at most one writer
-    /// version sits here at any moment (the one currently
-    /// executing inside the engine write lock). The set survives
-    /// engine clones because tx-commit removes versions before the
-    /// `Engine::snapshot_data` returns, so a snapshot taken after
-    /// commit observes an empty set.
-    ///
-    /// `BTreeSet` (not Vec) so iteration is sorted — Snapshot
-    /// constructor expects the input sorted for binary-search
-    /// `contains` correctness.
-    pub(crate) active_writer_versions: BTreeSet<u64>,
-    /// v7.37.15 (Phase C.2) — writer versions that ABORTED (rolled
-    /// back). The engine-side visibility oracle ([`Self::xact_status`])
-    /// consults this to report `Aborted` for a version that left the
-    /// in-flight set via rollback rather than commit — the third state
-    /// the abort-aware [`spg_storage::snapshot::Snapshot::visible_with_status`]
-    /// needs once Phase C.3's in-place writes leave aborted stamps in
-    /// place. Pruned below `oldest_active` by vacuum (Phase D); until
-    /// then it grows only with rolled-back transactions (a never-die
-    /// follow-up, not a commit-path leak).
-    pub(crate) aborted_versions: BTreeSet<u64>,
     /// Monotonic, bumped once per successful COMMIT.
     pub(crate) commit_seq: u64,
     /// v7.39 (round 552) — the COMMIT SEQUENCE at which each table was
@@ -141,6 +114,13 @@ pub(crate) enum WorldRef {
 impl Default for WorldRef {
     fn default() -> Self {
         WorldRef::Owned(World::default())
+    }
+}
+
+impl WorldRef {
+    /// Shared with other statements: read, never written.
+    pub(crate) const fn is_shared(&self) -> bool {
+        matches!(self, WorldRef::Shared(_))
     }
 }
 

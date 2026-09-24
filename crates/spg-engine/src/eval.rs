@@ -281,10 +281,33 @@ pub struct XactView<'a> {
     /// autocommit, to the current statement once it has written. `None` when
     /// nothing has been assigned — `*_if_assigned` returns NULL there, as PG does.
     pub current: Option<u64>,
-    /// Ids allocated by transactions that have neither committed nor aborted.
-    pub active: &'a alloc::collections::BTreeSet<u64>,
-    /// Ids of rolled-back transactions.
-    pub aborted: &'a alloc::collections::BTreeSet<u64>,
+    /// 9.2.0 — every connection's versions, asked one at a time: a guard held
+    /// for the view's life would deadlock the first `txid_current()` that
+    /// hands out a version while it is alive.
+    versions: &'a crate::sync::Lock<crate::shared::TxVersions>,
+}
+
+impl<'a> XactView<'a> {
+    pub(crate) const fn new(
+        current: Option<u64>,
+        versions: &'a crate::sync::Lock<crate::shared::TxVersions>,
+    ) -> Self {
+        Self { current, versions }
+    }
+
+    /// What became of the transaction that holds version `v`.
+    #[must_use]
+    pub fn status(&self, v: u64) -> spg_storage::snapshot::XactStatus {
+        use spg_storage::snapshot::XactStatus;
+        let versions = self.versions.lock();
+        if versions.active.contains(&v) {
+            XactStatus::InProgress
+        } else if versions.aborted.contains(&v) {
+            XactStatus::Aborted
+        } else {
+            XactStatus::Committed
+        }
+    }
 }
 
 /// v7.17.0 — sequence-mutating callback used by `apply_function`

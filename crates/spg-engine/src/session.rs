@@ -1059,14 +1059,12 @@ impl Engine {
     /// statements of that transaction, as in PG. In autocommit the id exists
     /// only once the statement has written.
     pub(crate) fn xact_view(&self) -> crate::eval::XactView<'_> {
-        crate::eval::XactView {
-            current: self
-                .current_tx
+        crate::eval::XactView::new(
+            self.current_tx
                 .and_then(|t| self.tx_writer_versions.get(&t).copied())
                 .or(self.stmt_writer_version),
-            active: &self.world.active_writer_versions,
-            aborted: &self.world.aborted_versions,
-        }
+            &self.shared.tx_versions,
+        )
     }
 }
 

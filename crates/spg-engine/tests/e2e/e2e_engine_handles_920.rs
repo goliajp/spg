@@ -165,17 +165,18 @@ fn another_handles_ddl_clears_this_handles_cached_plans() {
 }
 
 /// A write inside a read section would land in nobody's copy and vanish:
-/// it is refused as an internal error, and the committed database keeps
-/// what it had.
+/// it is sent back before it does anything (and a write the check missed
+/// would stop at the shared database's `DerefMut` as an internal error),
+/// and the committed database keeps what it had.
 #[test]
-fn a_write_inside_a_read_section_is_an_error_not_a_lost_write() {
+fn a_write_inside_a_read_section_is_sent_back_not_lost() {
     let mut r = root();
     let mut a = r.connect();
     write(&mut a, "CREATE TABLE t (id int)");
     let got = a.enter_read().execute("INSERT INTO t VALUES (1)");
     assert!(
-        matches!(got, Err(EngineError::Internal(_))),
-        "a write in a read section is refused, got {got:?}"
+        matches!(got, Err(EngineError::NeedsWriteSection)),
+        "a write in a read section is sent back, got {got:?}"
     );
     assert_eq!(cells(&mut a, "SELECT count(*) FROM t"), "0");
 }
@@ -276,6 +277,253 @@ fn a_statement_that_writes_the_committed_database_is_sent_to_a_write_section() {
     assert_eq!(cells(&mut a, "SELECT id, v FROM s"), "1:1");
     assert_eq!(cells(&mut a, "SELECT n FROM audit"), "5");
     assert_eq!(cells(&mut a, "SELECT last_value FROM q"), "1");
+}
+
+/// A parent table whose children cascade on delete: inserting or updating
+/// it fires no action and runs in a read section; deleting from it
+/// reaches the children and is sent to a write section. (sentori's
+/// `issues` is such a parent; every UPDATE of it was serialized.)
+#[test]
+fn only_the_statement_that_fires_a_cascade_is_sent_to_a_write_section() {
+    let mut r = root();
+    let mut a = r.connect();
+    write(&mut a, "CREATE TABLE p (id int PRIMARY KEY, v int)");
+    write(
+        &mut a,
+        "CREATE TABLE c (pid int REFERENCES p (id) ON DELETE CASCADE, n int)",
+    );
+    write(&mut a, "INSERT INTO p VALUES (1, 0)");
+    write(&mut a, "INSERT INTO c VALUES (1, 1)");
+    let tx = a.alloc_tx_id();
+    write_in(&mut a, tx, "BEGIN").unwrap();
+    for sql in [
+        "INSERT INTO p VALUES (2, 0)",
+        "UPDATE p SET v = v + 1 WHERE id = 1",
+        "INSERT INTO p VALUES (1, 0) ON CONFLICT (id) DO UPDATE SET v = p.v + 1",
+        "INSERT INTO c VALUES (2, 2)",
+        "DELETE FROM c WHERE pid = 2",
+    ] {
+        read_in(&mut a, tx, sql).unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+    }
+    let got = read_in(&mut a, tx, "DELETE FROM p WHERE id = 1");
+    assert!(
+        matches!(got, Err(EngineError::NeedsWriteSection)),
+        "a cascading delete is sent to a write section, got {got:?}"
+    );
+    write_in(&mut a, tx, "DELETE FROM p WHERE id = 1").unwrap();
+    write_in(&mut a, tx, "COMMIT").unwrap();
+    assert_eq!(cells(&mut a, "SELECT id, v FROM p"), "2:0");
+    assert_eq!(cells(&mut a, "SELECT count(*) FROM c"), "0");
+}
+
+fn dead_rows(e: &mut Engine, t: &str) -> String {
+    cells(
+        e,
+        &format!("SELECT n_dead_tup FROM pg_stat_user_tables WHERE relname = '{t}'"),
+    )
+}
+
+fn vacuum_tick(e: &mut Engine) -> usize {
+    e.enter_write().autovacuum_tick()
+}
+
+/// 1500 rows of which the first 1200 were deleted and committed: over
+/// the autovacuum threshold.
+fn over_threshold(a: &mut Engine) {
+    a.set_autovacuum_inline(false);
+    write(a, "CREATE TABLE t (id int PRIMARY KEY, v int)");
+    write(
+        a,
+        "INSERT INTO t SELECT g, 0 FROM generate_series(1, 1500) g",
+    );
+    write(a, "DELETE FROM t WHERE id <= 1200");
+}
+
+/// Another connection's open transaction does not stop autovacuum: the
+/// rows deleted before it began are dead to it too. (It used to: every
+/// open transaction anywhere stopped the worker, and a steady
+/// transactional load never let it run.) The transaction goes on
+/// writing and commits onto the vacuumed tables.
+#[test]
+fn autovacuum_runs_beside_another_connections_transaction() {
+    let mut r = root();
+    let mut a = r.connect();
+    let mut worker = r.connect();
+    over_threshold(&mut a);
+    let tx = a.alloc_tx_id();
+    write_in(&mut a, tx, "BEGIN").unwrap();
+    write_in(&mut a, tx, "UPDATE t SET v = 1 WHERE id = 1300").unwrap();
+    assert_eq!(vacuum_tick(&mut worker), 1);
+    assert_eq!(dead_rows(&mut worker, "t"), "0");
+    write_in(&mut a, tx, "UPDATE t SET v = v + 1 WHERE id = 1300").unwrap();
+    write_in(&mut a, tx, "DELETE FROM t WHERE id = 1400").unwrap();
+    write_in(&mut a, tx, "COMMIT").unwrap();
+    assert_eq!(
+        cells(&mut worker, "SELECT count(*), sum(v) FROM t"),
+        "299:2"
+    );
+    assert_eq!(cells(&mut worker, "SELECT v FROM t WHERE id = 1300"), "2");
+    assert_eq!(
+        dead_rows(&mut worker, "t"),
+        "3",
+        "the transaction's two old versions and one delete, not the reclaimed 1200"
+    );
+}
+
+/// A REPEATABLE READ snapshot taken before the deletes still sees the
+/// deleted rows, so autovacuum leaves them until it ends. What the
+/// snapshot reads is its own frozen copy either way; the rows stay in
+/// the committed database through `vacuum_oldest_active`, whose writer
+/// term (the transaction's version, taken at BEGIN) and snapshot term
+/// each keep them — the count bites only with both ablated.
+#[test]
+fn autovacuum_keeps_what_a_held_snapshot_still_sees() {
+    let mut r = root();
+    let mut a = r.connect();
+    let mut b = r.connect();
+    let mut worker = r.connect();
+    b.set_autovacuum_inline(false);
+    write(&mut b, "CREATE TABLE t (id int PRIMARY KEY, v int)");
+    write(
+        &mut b,
+        "INSERT INTO t SELECT g, 0 FROM generate_series(1, 1500) g",
+    );
+    let tx = a.alloc_tx_id();
+    write_in(&mut a, tx, "BEGIN ISOLATION LEVEL REPEATABLE READ").unwrap();
+    let seen = |a: &mut Engine| match read_in(a, tx, "SELECT count(*) FROM t").unwrap() {
+        QueryResult::Rows { rows, .. } => spg_engine::eval::value_to_text(&rows[0].values[0]),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(seen(&mut a), "1500");
+    write(&mut b, "DELETE FROM t WHERE id <= 1200");
+    vacuum_tick(&mut worker);
+    assert_eq!(seen(&mut a), "1500", "the snapshot still sees every row");
+    assert_eq!(
+        dead_rows(&mut worker, "t"),
+        "1200",
+        "nothing it can see was reclaimed"
+    );
+    write_in(&mut a, tx, "COMMIT").unwrap();
+    assert_eq!(vacuum_tick(&mut worker), 1);
+    assert_eq!(dead_rows(&mut worker, "t"), "0");
+    assert_eq!(cells(&mut worker, "SELECT count(*) FROM t"), "300");
+}
+
+fn read_auto(e: &mut Engine, sql: &str) -> Result<QueryResult, EngineError> {
+    e.enter_read().execute(sql)
+}
+
+/// Outside a transaction a statement that only reads the committed
+/// database — a SELECT, SHOW, a SET of the session's own settings — runs
+/// next to other connections' statements; one that writes it (a DML
+/// statement commits as it ends; `nextval`; a user function) is sent to a
+/// write section with no effect. BEGIN starts a transaction in a read
+/// section; ROLLBACK is sent to a write one (it carries counters into the
+/// committed catalog).
+#[test]
+fn outside_a_transaction_only_what_reads_runs_in_a_read_section() {
+    let mut r = root();
+    let mut a = r.connect();
+    write(&mut a, "CREATE TABLE t (id int)");
+    write(&mut a, "CREATE SEQUENCE q");
+    write(
+        &mut a,
+        "CREATE FUNCTION put(n int) RETURNS int LANGUAGE plpgsql AS \
+         $$ BEGIN INSERT INTO t VALUES (n); RETURN n; END $$",
+    );
+    for sql in [
+        "SELECT count(*) FROM t",
+        "SET search_path = public",
+        "SHOW search_path",
+        "RESET search_path",
+    ] {
+        read_auto(&mut a, sql).unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+    }
+    for sql in [
+        "INSERT INTO t VALUES (1)",
+        "SELECT nextval('q')",
+        "SELECT put(7)",
+        "EXPLAIN ANALYZE SELECT 1",
+        "SELECT id FROM t FOR UPDATE",
+        "SELECT * FROM (SELECT id FROM t FOR SHARE) s",
+    ] {
+        let got = read_auto(&mut a, sql);
+        assert!(
+            matches!(got, Err(EngineError::NeedsWriteSection)),
+            "{sql}: sent to a write section, got {got:?}"
+        );
+    }
+    assert_eq!(cells(&mut a, "SELECT count(*) FROM t"), "0", "nothing ran");
+    assert_eq!(cells(&mut a, "SELECT last_value FROM q"), "1");
+
+    let tx = a.alloc_tx_id();
+    read_in(&mut a, tx, "BEGIN").unwrap();
+    for sql in [
+        "INSERT INTO t VALUES (1)",
+        "SAVEPOINT s",
+        "INSERT INTO t VALUES (2)",
+        "ROLLBACK TO SAVEPOINT s",
+        "RELEASE SAVEPOINT s",
+    ] {
+        read_in(&mut a, tx, sql).unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+    }
+    let got = read_in(&mut a, tx, "ROLLBACK");
+    assert!(
+        matches!(got, Err(EngineError::NeedsWriteSection)),
+        "{got:?}"
+    );
+    write_in(&mut a, tx, "COMMIT").unwrap();
+    assert_eq!(cells(&mut a, "SELECT id FROM t"), "1");
+}
+
+/// The writer versions are every connection's: one handle's open
+/// transaction is in progress for another, and its rollback is aborted.
+#[test]
+fn a_transaction_status_is_seen_from_another_handle() {
+    let mut r = root();
+    let mut a = r.connect();
+    let mut b = r.connect();
+    write(&mut a, "CREATE TABLE t (id int)");
+    let tx = a.alloc_tx_id();
+    read_in(&mut a, tx, "BEGIN").unwrap();
+    let QueryResult::Rows { rows, .. } = read_in(&mut a, tx, "SELECT txid_current()").unwrap()
+    else {
+        panic!()
+    };
+    let xid = spg_engine::eval::value_to_text(&rows[0].values[0]);
+    let status = |b: &mut Engine| cells(b, &format!("SELECT txid_status({xid})"));
+    assert_eq!(status(&mut b), "in progress");
+    write_in(&mut a, tx, "ROLLBACK").unwrap();
+    assert_eq!(status(&mut b), "aborted");
+}
+
+/// What THIS connection is doing decides, not whether any connection has
+/// a transaction open: a bare COMMIT still warns and succeeds (it used to
+/// fail with "no active transaction"), and an autocommit statement still
+/// counts as a committed transaction in `pg_stat_database`.
+#[test]
+fn another_connections_transaction_changes_nothing_here() {
+    let mut r = root();
+    let mut a = r.connect();
+    let mut b = r.connect();
+    write(&mut a, "CREATE TABLE t (id int)");
+    let tx = b.alloc_tx_id();
+    write_in(&mut b, tx, "BEGIN").unwrap();
+    write_in(&mut b, tx, "INSERT INTO t VALUES (1)").unwrap();
+    let commits = |a: &mut Engine| {
+        cells(
+            a,
+            "SELECT xact_commit FROM pg_stat_database WHERE datname = current_database()",
+        )
+        .parse::<i64>()
+        .unwrap()
+    };
+    let before = commits(&mut a);
+    write(&mut a, "INSERT INTO t VALUES (2)");
+    assert_eq!(commits(&mut a), before + 1);
+    write(&mut a, "COMMIT");
+    write_in(&mut b, tx, "COMMIT").unwrap();
+    assert_eq!(cells(&mut a, "SELECT count(*) FROM t"), "2");
 }
 
 /// Two connections' transactions insert at the same time, each in a read

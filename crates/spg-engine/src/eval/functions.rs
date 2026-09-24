@@ -2911,9 +2911,9 @@ fn apply_function_dispatch(
             let status = if is_own {
                 "in progress"
             } else {
-                match ctx.xact {
-                    Some(x) if x.active.contains(&v) => "in progress",
-                    Some(x) if x.aborted.contains(&v) => "aborted",
+                match ctx.xact.map(|x| x.status(v)) {
+                    Some(spg_storage::snapshot::XactStatus::InProgress) => "in progress",
+                    Some(spg_storage::snapshot::XactStatus::Aborted) => "aborted",
                     _ => "committed",
                 }
             };

@@ -1918,8 +1918,6 @@ impl Engine {
                 catalog: Self::shared(Catalog::new()),
                 table_last_commit: BTreeMap::new(),
                 commit_seq: 0,
-                active_writer_versions: BTreeSet::new(),
-                aborted_versions: BTreeSet::new(),
                 users: UserStore::new(),
                 publications: publications::Publications::new(),
                 subscriptions: subscriptions::Subscriptions::new(),
@@ -2110,7 +2108,8 @@ impl Engine {
             .and_then(|t| self.tx_writer_versions.get(&t).copied())
             .unwrap_or(0);
         let version = spg_storage::row_header::current_version();
-        if self.world.active_writer_versions.is_empty() {
+        let versions = self.shared.tx_versions.lock();
+        if versions.active.is_empty() {
             // Hot path: no writer in flight. Snapshot::unbounded()
             // would also work, but pinning to the live cursor
             // means the snapshot's oldest_active is accurate
@@ -2122,8 +2121,8 @@ impl Engine {
                 reader_tx_id,
             );
         }
-        let sorted: alloc::vec::Vec<u64> =
-            self.world.active_writer_versions.iter().copied().collect();
+        let sorted: alloc::vec::Vec<u64> = versions.active.iter().copied().collect();
+        drop(versions);
         let oldest = *sorted.first().unwrap_or(&version);
         spg_storage::snapshot::Snapshot::new(
             version,
@@ -2140,7 +2139,7 @@ impl Engine {
     /// writer can stamp it on `xmin` / `xmax`.
     pub fn begin_writer_version(&mut self) -> u64 {
         let v = spg_storage::row_header::next_version();
-        self.world.active_writer_versions.insert(v);
+        self.shared.tx_versions.lock().active.insert(v);
         v
     }
 
@@ -2152,7 +2151,7 @@ impl Engine {
     /// No-op if the version was never allocated; matches PG's
     /// idempotent `TransactionIdCommitTree` semantics.
     pub fn commit_writer_version(&mut self, v: u64) {
-        self.world.active_writer_versions.remove(&v);
+        self.shared.tx_versions.lock().active.remove(&v);
     }
 
     /// v7.37.15 (Phase C.2) — mark a previously-allocated writer
@@ -2166,8 +2165,9 @@ impl Engine {
     ///
     /// Idempotent; a no-op if the version was never allocated.
     pub fn abort_writer_version(&mut self, v: u64) {
-        self.world.active_writer_versions.remove(&v);
-        self.world.aborted_versions.insert(v);
+        let mut versions = self.shared.tx_versions.lock();
+        versions.active.remove(&v);
+        versions.aborted.insert(v);
     }
 
     /// v7.37.15 (Phase C.2) — the visibility oracle's terminal-status
@@ -2184,14 +2184,7 @@ impl Engine {
     /// commit path.
     #[must_use]
     pub fn xact_status(&self, v: u64) -> spg_storage::snapshot::XactStatus {
-        use spg_storage::snapshot::XactStatus;
-        if self.world.active_writer_versions.contains(&v) {
-            XactStatus::InProgress
-        } else if self.world.aborted_versions.contains(&v) {
-            XactStatus::Aborted
-        } else {
-            XactStatus::Committed
-        }
+        crate::eval::XactView::new(None, &self.shared.tx_versions).status(v)
     }
 
     /// v7.37.15 (Phase C.4) — acquire a tuple lock on a stable
@@ -2411,8 +2404,6 @@ impl Engine {
                 catalog: Self::shared(catalog),
                 table_last_commit: BTreeMap::new(),
                 commit_seq: 0,
-                active_writer_versions: BTreeSet::new(),
-                aborted_versions: BTreeSet::new(),
                 users: UserStore::new(),
                 publications: publications::Publications::new(),
                 subscriptions: subscriptions::Subscriptions::new(),
@@ -2512,11 +2503,19 @@ impl Engine {
                 claims.release(*v);
             }
         }
+        {
+            // Only this handle's transactions end here; another handle's
+            // version stays in flight until that handle ends it. The
+            // rolled-back ones stamped rows of the database being replaced.
+            let mut versions = self.shared.tx_versions.lock();
+            for v in self.tx_writer_versions.values() {
+                versions.active.remove(v);
+            }
+            versions.aborted.clear();
+        }
         self.tx_catalogs.clear();
         self.tx_writer_versions.clear();
         self.tx_gucs.clear();
-        self.world.active_writer_versions.clear();
-        self.world.aborted_versions.clear();
         self.shared.reset_for_snapshot();
         self.world.table_last_commit.clear();
         self.world.matview_refresh_watermark.clear();
@@ -2584,8 +2583,6 @@ impl Engine {
                         catalog: Self::shared(catalog),
                         table_last_commit: BTreeMap::new(),
                         commit_seq: 0,
-                        active_writer_versions: BTreeSet::new(),
-                        aborted_versions: BTreeSet::new(),
                         users,
                         publications,
                         subscriptions,

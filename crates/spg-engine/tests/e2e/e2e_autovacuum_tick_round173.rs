@@ -9,8 +9,12 @@
 //!      (dead >= 1000 && dead*4 >= live) and reports the count.
 //!   2. inline-off: the DML statement that crosses the threshold no
 //!      longer vacuums; a later tick reclaims.
-//!   3. tick is a no-op inside an explicit transaction (uncommitted
-//!      tombstones must survive for rollback).
+//!   3. (9.2.0) beside an open transaction the tick reclaims what that
+//!      transaction cannot see, and leaves its uncommitted delete alone
+//!      — PostgreSQL 18 measured the same (`VACUUM (VERBOSE)` beside an
+//!      open `DELETE`: 1200 dead item identifiers removed, 300 remain,
+//!      the row survives the ROLLBACK). It used to reclaim nothing while
+//!      any transaction was open.
 
 use spg_engine::{Engine, QueryResult};
 
@@ -93,7 +97,7 @@ fn inline_default_still_vacuums_at_statement_exit() {
 }
 
 #[test]
-fn tick_noop_inside_explicit_transaction() {
+fn tick_beside_an_open_transaction_reclaims_what_it_cannot_see() {
     let mut e = Engine::new();
     if !e.mvcc_inplace() {
         return;
@@ -105,9 +109,14 @@ fn tick_noop_inside_explicit_transaction() {
     e.execute("DELETE FROM t WHERE id <= 1200").unwrap();
     e.execute("BEGIN").unwrap();
     e.execute("DELETE FROM t WHERE id = 1300").unwrap();
-    assert_eq!(e.autovacuum_tick(), 0, "no vacuum while a tx is open");
+    assert_eq!(
+        e.autovacuum_tick(),
+        1,
+        "the committed deletes are dead to the open tx"
+    );
     e.execute("ROLLBACK").unwrap();
-    assert_eq!(one(&mut e, "SELECT count(*) FROM t"), 300);
-    assert_eq!(e.autovacuum_tick(), 1, "backlog picked up after the tx");
     assert_eq!(dead(&mut e, "t"), 0);
+    assert_eq!(one(&mut e, "SELECT count(*) FROM t"), 300);
+    assert_eq!(one(&mut e, "SELECT count(*) FROM t WHERE id = 1300"), 1);
+    assert_eq!(e.autovacuum_tick(), 0);
 }

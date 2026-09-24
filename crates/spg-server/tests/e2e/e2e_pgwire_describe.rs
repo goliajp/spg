@@ -249,3 +249,177 @@ fn describe_statement_returns_row_description_for_join() {
     let n = u16::from_be_bytes([response.body[0], response.body[1]]);
     assert_eq!(n, 2, "join of two one-column tables declares two columns");
 }
+
+// ---- 9.2.0 — a portal's Describe is answered inside the Execute that
+// follows it (the section that statement takes anyway). The client must
+// read exactly what it read before: the answer at the Describe's place.
+
+fn bind_msg_body(portal: &str, stmt: &str) -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend_from_slice(portal.as_bytes());
+    b.push(0);
+    b.extend_from_slice(stmt.as_bytes());
+    b.push(0);
+    b.extend_from_slice(&0u16.to_be_bytes()); // parameter formats
+    b.extend_from_slice(&0u16.to_be_bytes()); // parameters
+    b.extend_from_slice(&0u16.to_be_bytes()); // result formats
+    b
+}
+
+fn execute_msg_body(portal: &str) -> Vec<u8> {
+    let mut b = portal.as_bytes().to_vec();
+    b.push(0);
+    b.extend_from_slice(&0u32.to_be_bytes());
+    b
+}
+
+/// The message types up to and including ReadyForQuery.
+fn types_until_ready(s: &mut TcpStream) -> String {
+    let mut out = String::new();
+    loop {
+        let m = read_message(s);
+        out.push(m.ty as char);
+        if m.ty == b'Z' {
+            return out;
+        }
+    }
+}
+
+fn portal_describe_server() -> (common::ChildGuard, TcpStream) {
+    let dir = unique_tmpdir("portal");
+    let (raw, addrs) = local_spawn(&dir.join("spg.db"));
+    let guard = common::ChildGuard(raw);
+    let mut s = handshake(addrs.pgwire.as_ref().unwrap());
+    exec_simple(&mut s, "CREATE TABLE t (id INT, name TEXT)");
+    exec_simple(&mut s, "INSERT INTO t VALUES (1, 'a'), (2, 'b')");
+    (guard, s)
+}
+
+fn run(s: &mut TcpStream, msgs: &[(u8, Vec<u8>)]) -> String {
+    let mut q = Vec::new();
+    for (ty, body) in msgs {
+        write_msg(&mut q, *ty, body);
+    }
+    s.write_all(&q).unwrap();
+    types_until_ready(s)
+}
+
+#[test]
+fn portal_describe_then_execute_answers_in_order() {
+    let (_g, mut s) = portal_describe_server();
+    let got = run(
+        &mut s,
+        &[
+            (
+                b'P',
+                parse_msg_body("", "SELECT id, name FROM t ORDER BY id"),
+            ),
+            (b'B', bind_msg_body("", "")),
+            (b'D', describe_msg_body(b'P', "")),
+            (b'E', execute_msg_body("")),
+            (b'S', Vec::new()),
+        ],
+    );
+    assert_eq!(got, "12TDDCZ");
+}
+
+#[test]
+fn portal_describe_without_execute_is_answered_at_sync() {
+    let (_g, mut s) = portal_describe_server();
+    let got = run(
+        &mut s,
+        &[
+            (b'P', parse_msg_body("", "SELECT id FROM t")),
+            (b'B', bind_msg_body("", "")),
+            (b'D', describe_msg_body(b'P', "")),
+            (b'S', Vec::new()),
+        ],
+    );
+    assert_eq!(got, "12TZ");
+}
+
+/// A Bind between the Describe and the Execute replaces the portal: the
+/// Describe answers for the one it named, in its own place.
+#[test]
+fn portal_describe_is_answered_before_the_next_bind() {
+    let (_g, mut s) = portal_describe_server();
+    let got = run(
+        &mut s,
+        &[
+            (
+                b'P',
+                parse_msg_body("a", "SELECT id, name FROM t WHERE id = 1"),
+            ),
+            (b'P', parse_msg_body("b", "INSERT INTO t VALUES (3, 'c')")),
+            (b'B', bind_msg_body("", "a")),
+            (b'D', describe_msg_body(b'P', "")),
+            (b'B', bind_msg_body("", "b")),
+            (b'E', execute_msg_body("")),
+            (b'S', Vec::new()),
+        ],
+    );
+    assert_eq!(
+        got, "112T2CZ",
+        "RowDescription of the SELECT, then the INSERT runs"
+    );
+}
+
+/// A plain autocommit INSERT takes the commit queue, which answers no
+/// Describe of its own: NoData still comes first.
+#[test]
+fn portal_describe_of_a_queued_insert_is_no_data() {
+    let (_g, mut s) = portal_describe_server();
+    let got = run(
+        &mut s,
+        &[
+            (b'P', parse_msg_body("", "INSERT INTO t VALUES (4, 'd')")),
+            (b'B', bind_msg_body("", "")),
+            (b'D', describe_msg_body(b'P', "")),
+            (b'E', execute_msg_body("")),
+            (b'S', Vec::new()),
+        ],
+    );
+    assert_eq!(got, "12nCZ");
+}
+
+#[test]
+fn portal_describe_inside_a_transaction_with_returning() {
+    let (_g, mut s) = portal_describe_server();
+    exec_simple(&mut s, "BEGIN");
+    let got = run(
+        &mut s,
+        &[
+            (
+                b'P',
+                parse_msg_body(
+                    "",
+                    "UPDATE t SET name = 'z' WHERE id = 1 RETURNING id, name",
+                ),
+            ),
+            (b'B', bind_msg_body("", "")),
+            (b'D', describe_msg_body(b'P', "")),
+            (b'E', execute_msg_body("")),
+            (b'S', Vec::new()),
+        ],
+    );
+    exec_simple(&mut s, "COMMIT");
+    assert_eq!(got, "12TDCZ");
+}
+
+/// The statement fails while executing: its description still precedes
+/// the error, as it did when Describe answered on its own.
+#[test]
+fn portal_describe_precedes_an_execute_error() {
+    let (_g, mut s) = portal_describe_server();
+    let got = run(
+        &mut s,
+        &[
+            (b'P', parse_msg_body("", "SELECT id / 0 AS q FROM t")),
+            (b'B', bind_msg_body("", "")),
+            (b'D', describe_msg_body(b'P', "")),
+            (b'E', execute_msg_body("")),
+            (b'S', Vec::new()),
+        ],
+    );
+    assert_eq!(got, "12TEZ");
+}

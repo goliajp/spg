@@ -2609,7 +2609,7 @@ fn rollback_marks_writer_version_aborted() {
     // roll back and confirm the engine records it as Aborted (not
     // silently committed as the old shortcut did).
     let active_before: alloc::vec::Vec<u64> =
-        e.world.active_writer_versions.iter().copied().collect();
+        e.shared.tx_versions.lock().active.iter().copied().collect();
     e.execute("ROLLBACK").unwrap();
     for v in active_before {
         assert_eq!(

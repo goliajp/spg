@@ -14,16 +14,32 @@
 //!   above;
 //! - an incrementally maintained materialized view over the table, whose
 //!   delta buffer is the committed database's;
-//! - a write that cascades through a foreign key or routes into a
+//! - a write that cascades through a foreign key (a DELETE of a parent
+//!   whose children say `ON DELETE CASCADE / SET NULL / SET DEFAULT`, an
+//!   UPDATE of one whose children say so `ON UPDATE`) or routes into a
 //!   partition, where the tables it reaches are not the one it names;
-//! - DDL, COPY, MERGE, EXPLAIN (ANALYZE runs the statement), transaction
-//!   control.
+//! - DDL, COPY, MERGE, EXPLAIN (ANALYZE runs the statement), COMMIT and
+//!   ROLLBACK (they install or discard the transaction's catalog, and a
+//!   ROLLBACK carries the sequence and auto-increment counters the
+//!   transaction moved into the committed catalog).
+//!
+//! BEGIN, SAVEPOINT, RELEASE, ROLLBACK TO SAVEPOINT and SET TRANSACTION
+//! touch only the transaction's own catalog and the shared registries.
+//! Outside a transaction a statement may share the committed database when
+//! it only reads it: a SELECT, SHOW, or a SET of the session's own
+//! settings, calling no function that writes. A locking SELECT (`FOR
+//! UPDATE` / `FOR SHARE` …) outside a transaction marks the rows it locks
+//! in the committed database, so it is not one of them.
 //!
 //! The engine decides before the statement does anything and answers
 //! [`crate::EngineError::NeedsWriteSection`] for these; the host runs it
 //! again in a write section, where it behaves exactly as before 9.2.0.
 
-use spg_sql::ast::{Expr, Statement};
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_sql::ast::{CteBody, Expr, OnConflictAction, Statement};
+use spg_storage::FkAction;
 
 use crate::transaction::{TxStmtClass, classify_stmt_for_tx};
 
@@ -32,25 +48,63 @@ impl crate::Engine {
     /// `stmt` is only read; it is `&mut` because the expression walkers
     /// are.
     pub(crate) fn runs_in_a_read_section(&self, stmt: &mut Statement) -> bool {
+        if self.own_open_tx().is_some() {
+            self.runs_inside_a_transaction(stmt)
+        } else {
+            self.runs_outside_a_transaction(stmt)
+        }
+    }
+
+    fn runs_outside_a_transaction(&self, stmt: &mut Statement) -> bool {
+        match classify_stmt_for_tx(stmt) {
+            TxStmtClass::TxControl => matches!(stmt, Statement::Begin(_)),
+            TxStmtClass::ReadOnly if matches!(stmt, Statement::Explain { .. }) => false,
+            TxStmtClass::ReadOnly => {
+                !self.statement_calls_a_writer(stmt) && !statement_locks_rows(stmt)
+            }
+            TxStmtClass::Dml(_) | TxStmtClass::Other => false,
+        }
+    }
+
+    fn runs_inside_a_transaction(&self, stmt: &mut Statement) -> bool {
         let tables = match classify_stmt_for_tx(stmt) {
             // EXPLAIN is classed read-only for the rebase, but ANALYZE
             // runs the statement it explains.
             TxStmtClass::ReadOnly if matches!(stmt, Statement::Explain { .. }) => return false,
             TxStmtClass::ReadOnly => alloc::vec::Vec::new(),
             TxStmtClass::Dml(tables) => tables,
-            TxStmtClass::TxControl | TxStmtClass::Other => return false,
+            TxStmtClass::TxControl => {
+                return matches!(
+                    stmt,
+                    Statement::Begin(_)
+                        | Statement::Savepoint(_)
+                        | Statement::ReleaseSavepoint(_)
+                        | Statement::RollbackToSavepoint(_)
+                        | Statement::SetTransaction { .. }
+                );
+            }
+            TxStmtClass::Other => return false,
         };
-        let inserts = matches!(stmt, Statement::Insert(_));
-        if !tables
-            .iter()
-            .all(|t| self.table_writes_stay_in_the_transaction(t, inserts))
-        {
+        let kinds = write_kinds(stmt);
+        if !tables.iter().all(|t| {
+            // A target the walk below did not name gets every kind.
+            let kind = kinds
+                .iter()
+                .filter(|(name, _)| name == t)
+                .fold(0, |acc, (_, k)| acc | k);
+            let kind = if kind == 0 {
+                INSERTS | UPDATES | DELETES
+            } else {
+                kind
+            };
+            self.table_writes_stay_in_the_transaction(t, kind)
+        }) {
             return false;
         }
         !self.statement_calls_a_writer(stmt)
     }
 
-    fn table_writes_stay_in_the_transaction(&self, table: &str, inserts: bool) -> bool {
+    fn table_writes_stay_in_the_transaction(&self, table: &str, kind: u8) -> bool {
         let cat = self.active_catalog();
         let Some(t) = cat.get(table) else {
             // Not a table this transaction can see (a view, a typo): let
@@ -70,7 +124,7 @@ impl crate::Engine {
         {
             return false;
         }
-        if inserts
+        if kind & INSERTS != 0
             && t.schema().columns.iter().any(|c| {
                 c.auto_increment
                     || c.identity.is_some()
@@ -81,17 +135,15 @@ impl crate::Engine {
         {
             return false;
         }
-        // A cascading or nulling foreign key reaches another table.
+        // A cascading or nulling foreign key reaches another table, but
+        // only through the action the statement can fire: inserting a
+        // parent row fires none.
+        let reaches = |a: FkAction| !matches!(a, FkAction::NoAction | FkAction::Restrict);
         !cat.iter_tables().any(|child| {
             child.schema().foreign_keys.iter().any(|fk| {
                 fk.parent_table == stored
-                    && !(matches!(
-                        fk.on_delete,
-                        spg_storage::FkAction::NoAction | spg_storage::FkAction::Restrict
-                    ) && matches!(
-                        fk.on_update,
-                        spg_storage::FkAction::NoAction | spg_storage::FkAction::Restrict
-                    ))
+                    && ((kind & DELETES != 0 && reaches(fk.on_delete))
+                        || (kind & UPDATES != 0 && reaches(fk.on_update)))
             })
         })
     }
@@ -147,4 +199,83 @@ impl crate::Engine {
             .values()
             .any(|f| spg_sql::namespace::bare_of(&f.name).eq_ignore_ascii_case(&bare))
     }
+}
+
+const INSERTS: u8 = 1;
+const UPDATES: u8 = 2;
+const DELETES: u8 = 4;
+
+/// The tables `stmt` writes and how: its own target and those of its
+/// data-modifying CTEs. `ON CONFLICT DO UPDATE` inserts and updates.
+fn write_kinds(stmt: &Statement) -> Vec<(String, u8)> {
+    let mut out = Vec::new();
+    let ctes = match stmt {
+        Statement::Select(s) => &s.ctes,
+        Statement::Insert(i) => {
+            out.push((i.table.clone(), insert_kind(i)));
+            &i.ctes
+        }
+        Statement::Update(u) => {
+            out.push((u.table.clone(), UPDATES));
+            &u.ctes
+        }
+        Statement::Delete(d) => {
+            out.push((d.table.clone(), DELETES));
+            &d.ctes
+        }
+        _ => return out,
+    };
+    for c in ctes {
+        match &c.body {
+            CteBody::Insert(i) => out.push((i.table.clone(), insert_kind(i))),
+            CteBody::Update(u) => out.push((u.table.clone(), UPDATES)),
+            CteBody::Delete(d) => out.push((d.table.clone(), DELETES)),
+            CteBody::Select(_) | CteBody::Merge(_) => {}
+        }
+    }
+    out
+}
+
+fn insert_kind(i: &spg_sql::ast::InsertStatement) -> u8 {
+    match i.on_conflict.as_ref().map(|oc| &oc.action) {
+        Some(OnConflictAction::Update { .. }) => INSERTS | UPDATES,
+        _ => INSERTS,
+    }
+}
+
+/// Whether a SELECT, one of its CTEs or one of its subqueries carries a
+/// locking clause.
+fn statement_locks_rows(stmt: &mut Statement) -> bool {
+    let Statement::Select(s) = stmt else {
+        return false;
+    };
+    let found = core::cell::Cell::new(select_locks(s));
+    let _ = crate::substitute::walk_select_exprs_mut(s, &mut |e: &mut Expr| {
+        let _ = e.for_each_node_mut::<crate::EngineError>(&mut |_| Ok(()), &mut |sub| {
+            if select_locks(sub) {
+                found.set(true);
+            }
+            Ok(())
+        });
+        Ok(())
+    });
+    found.get()
+}
+
+/// Syntactic: a clause SPG does not enforce yet (inside a join or a
+/// subquery) counts too, so enforcing it later cannot slip a write into a
+/// read section.
+fn select_locks(s: &spg_sql::ast::SelectStatement) -> bool {
+    let from_locks = s.from.as_ref().is_some_and(|f| {
+        core::iter::once(&f.primary)
+            .chain(f.joins.iter().map(|j| &j.table))
+            .any(|t| t.lateral_subquery.as_deref().is_some_and(select_locks))
+    });
+    s.locking.is_some()
+        || from_locks
+        || s.unions.iter().any(|(_, q)| select_locks(q))
+        || s.ctes.iter().any(|c| match &c.body {
+            CteBody::Select(q) => select_locks(q),
+            _ => false,
+        })
 }

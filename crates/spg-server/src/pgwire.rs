@@ -357,7 +357,8 @@ fn handle_pg_simple_query(
     // body is folded inside the second; without a reading that spans
     // both, `(SELECT n FROM v) = now()` compared two instants of the
     // same statement and answered false where PG 18.6 answers true.
-    let _stmt_clock = crate::handles::read(state)
+    // 9.2.0 — the reading is this thread's; it takes no section.
+    let _stmt_clock = crate::handles::local(state)
         .ok()
         .map(|e| e.begin_statement());
     // v7.39 (read01 round 85 follow-up) — abort-firewall at the wire level,
@@ -2214,6 +2215,9 @@ fn run_pg_session(
     // "without prior row description", which is the same thing when the
     // statement gets far enough to have rows.
     let mut ext_error = false;
+    // 9.2.0 — a Describe of a portal answers inside the Execute that
+    // follows it; see `PendingDescribe`.
+    let mut pending_describe: Option<PendingDescribe> = None;
     let mut portals: std::collections::HashMap<String, Portal> =
         std::collections::HashMap::default();
     // v4.19: per-connection SET / SHOW state. PG clients SET
@@ -2353,6 +2357,15 @@ fn run_pg_session(
         trace_frontend_message(msg_type, body, tx_state);
         let timing_start = timing_enabled().then(std::time::Instant::now);
 
+        // 9.2.0 — any message but the Execute of the described portal
+        // settles a pending Describe first, so its answer keeps its
+        // place in the stream.
+        if let Some(p) = pending_describe.take_if(|p| {
+            msg_type != b'E' || cstring_at(body, 0).as_deref() != Some(p.portal.as_str())
+        }) {
+            let columns = describe_portal(state, &portals, &prepared, &p.portal)?;
+            write_portal_description(&mut wbuf, &columns, &p.formats)?;
+        }
         // 8.0.2 — while the extended sequence is in its error state,
         // every message but `Sync` is skipped, which is PostgreSQL's
         // rule. `Terminate` still ends the connection, and the simple
@@ -2470,19 +2483,23 @@ fn run_pg_session(
                         // are. Describe on a STATEMENT below keeps
                         // all-text, as PostgreSQL does, because there
                         // the formats do not exist yet.
-                        let cols = if let Some(portal) = portals.get(&name) {
-                            desc_formats = portal.result_formats.clone();
-                            if let Some(stmt) = prepared.get(&portal.stmt_name) {
-                                let eng = crate::handles::read(state)
-                                    .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
-                                eng.describe_columns(&stmt.ast)
-                            } else {
-                                Vec::new()
-                            }
-                        } else {
-                            Vec::new()
-                        };
-                        (Vec::new(), cols)
+                        //
+                        // 9.2.0 — answered by the Execute that follows
+                        // (or by whatever message comes first), in the
+                        // section that statement takes anyway: a
+                        // section of its own was one more wait behind
+                        // every writer, nine times per sentori
+                        // transaction.
+                        if let Some(portal) = portals.get(&name)
+                            && prepared.contains_key(&portal.stmt_name)
+                        {
+                            pending_describe = Some(PendingDescribe {
+                                portal: name,
+                                formats: portal.result_formats.clone(),
+                            });
+                            continue;
+                        }
+                        (Vec::new(), Vec::new())
                     } else {
                         (Vec::new(), Vec::new())
                     };
@@ -2508,10 +2525,13 @@ fn run_pg_session(
                 // 9.0.0 — the extended protocol's statement starts here;
                 // see the simple protocol's guard for why the reading
                 // has to span the whole handler.
-                let _stmt_clock = crate::handles::read(state)
+                let _stmt_clock = crate::handles::local(state)
                     .ok()
                     .map(|e| e.begin_statement());
-                if let Err((sqlstate, msg)) = handle_execute(
+                let describe = pending_describe.take();
+                let mark = wbuf.len();
+                let mut described = None;
+                let executed = handle_execute(
                     body,
                     &mut portals,
                     &prepared,
@@ -2521,7 +2541,18 @@ fn run_pg_session(
                     role,
                     &mut tx_state,
                     &conn_state,
-                ) {
+                    describe.as_ref().map(|_| &mut described),
+                );
+                if let Some(p) = describe {
+                    let columns = match described {
+                        Some(c) => c,
+                        None => describe_portal(state, &portals, &prepared, &p.portal)?,
+                    };
+                    let mut answer = Vec::new();
+                    write_portal_description(&mut answer, &columns, &p.formats)?;
+                    wbuf.splice(mark..mark, answer);
+                }
+                if let Err((sqlstate, msg)) = executed {
                     send_error(&mut wbuf, &sqlstate, &msg)?;
                     ext_error = true;
                 }
@@ -2905,11 +2936,10 @@ fn execute_with_role(
         // waiting on each other resolve to 40P01 instead of spinning.
         let deadline = lock_wait_deadline(settings);
         let mut waits = 0u32;
-        // 9.2.0 — a statement of an open transaction first runs next to
-        // other connections' (a read section); the engine sends back, before
-        // it does anything, one that writes the committed database, and it
-        // runs again alone. Transaction control always needs the latter.
-        let mut alone = !conn_in_tx || crate::statement_is_tx_control(sql);
+        // 9.2.0 — a statement first runs next to other connections' (a
+        // read section); the engine sends back, before it does anything,
+        // one that writes the committed database, and it runs again alone.
+        let mut alone = crate::statement_starts_alone(sql, conn_in_tx);
         loop {
             let attempt = {
                 let mut engine = if alone {
@@ -4815,6 +4845,10 @@ fn handle_execute(
     role: Role,
     tx_state: &mut u8,
     conn_state: &Arc<crate::ConnState>,
+    // 9.2.0 — a pending Describe of this portal: filled with its result
+    // columns from inside the section the statement runs in. Left `None`
+    // on a path that takes none; the caller then asks on its own.
+    mut describe: Option<&mut Option<Vec<ColumnSchema>>>,
 ) -> Result<(), (std::borrow::Cow<'static, str>, String)> {
     // v7.37 (SPGS proj_25k bar) — `out` was `&mut dyn Write`
     // pre-7.37; the simple-query Q path already wrote DataRow
@@ -4965,49 +4999,66 @@ fn handle_execute(
         wants_binary,
         ext_conn_in_tx || ext_mutating_call,
     ) {
-        let mut eng = crate::handles::write(state)
-            .map_err(|_| proto("Execute: engine lock poisoned".to_string()))?;
         if matches!(role, Role::ReadOnly) {
             // SELECT is always read-allowed; the role check stays
             // here for symmetry with the non-streaming branch's
             // `needs_write` arm.
             let _ = needs_write;
         }
-        let mut cols_storage: Vec<ColumnSchema> = Vec::new();
-        let wire_style = eng.render_style();
-        let wire_tz = eng.session_tz();
         // v7.37.42-arena Phase 3 — per-Execute arena for cell
         // text-format fallback payloads in the extended-protocol
         // streaming path.
         let ext_arena = bumpalo::Bump::new();
-        let stream_emit_result = eng.execute_prepared_select_streaming_as(
-            s,
-            cancel,
-            |item| match item {
-                spg_engine::StreamItem::Header(cols) => {
-                    // v7.39 — Execute must not emit RowDescription
-                    // (Describe owns it); keep the columns for the
-                    // row encoder only.
-                    cols_storage.extend_from_slice(cols);
-                    let _ = &cached_row_desc;
-                    Ok(())
-                }
-                spg_engine::StreamItem::Row(cells) => encode_data_row_cells(
-                    stream,
-                    &cols_storage,
-                    cells,
-                    &ext_arena,
-                    &wire_style,
-                    &wire_tz,
-                )
-                .map_err(|e| spg_engine::EngineError::Unsupported(e.to_string())),
-            },
-            // 9.1.0 — the Parse message's text, so a driver's
-            // parameterless SELECT reaches `spg_stat_query` too. This is
-            // the path they nearly all take.
-            Some(stmt.sql.as_str()),
-        );
-        drop(eng);
+        // 9.2.0 — next to other connections first; a SELECT that calls a
+        // function writing the committed database is sent back before it
+        // emits anything and runs again alone.
+        let mut alone = false;
+        let stream_emit_result = loop {
+            let mut eng = if alone {
+                crate::handles::write(state)
+            } else {
+                crate::handles::read(state)
+            }
+            .map_err(|_| proto("Execute: engine lock poisoned".to_string()))?;
+            if let Some(d) = describe.as_deref_mut() {
+                *d = Some(eng.describe_columns(&stmt.ast));
+            }
+            let mut cols_storage: Vec<ColumnSchema> = Vec::new();
+            let wire_style = eng.render_style();
+            let wire_tz = eng.session_tz();
+            let r = eng.execute_prepared_select_streaming_as(
+                s,
+                cancel,
+                |item| match item {
+                    spg_engine::StreamItem::Header(cols) => {
+                        // v7.39 — Execute must not emit RowDescription
+                        // (Describe owns it); keep the columns for the
+                        // row encoder only.
+                        cols_storage.extend_from_slice(cols);
+                        let _ = &cached_row_desc;
+                        Ok(())
+                    }
+                    spg_engine::StreamItem::Row(cells) => encode_data_row_cells(
+                        stream,
+                        &cols_storage,
+                        cells,
+                        &ext_arena,
+                        &wire_style,
+                        &wire_tz,
+                    )
+                    .map_err(|e| spg_engine::EngineError::Unsupported(e.to_string())),
+                },
+                // 9.1.0 — the Parse message's text, so a driver's
+                // parameterless SELECT reaches `spg_stat_query` too. This is
+                // the path they nearly all take.
+                Some(stmt.sql.as_str()),
+            );
+            if matches!(r, Err(EngineError::NeedsWriteSection)) && !alone {
+                alone = true;
+                continue;
+            }
+            break r;
+        };
         let row_count = match stream_emit_result {
             Ok(n) => n,
             Err(e) => {
@@ -5097,7 +5148,7 @@ fn handle_execute(
         // other connections' (a read section); the engine sends back, before
         // it does anything, one that writes the committed database, and it
         // runs again alone. See `execute_with_role`.
-        let mut alone = !ext_conn_in_tx || crate::statement_is_tx_control(&stmt.sql);
+        let mut alone = crate::statement_starts_alone(&stmt.sql, ext_conn_in_tx);
         // v7.39 (round 443) — bound to THIS connection's transaction slot.
         //
         // `execute_prepared_with_cancel` hardcodes `IMPLICIT_TX`, so a
@@ -5116,7 +5167,7 @@ fn handle_execute(
         //
         // 9.1.0 — with the Parse message's own text, so this statement
         // reaches `spg_stat_query` and the slow-query log.
-        let run = |alone: bool| -> Result<
+        let mut run = |alone: bool| -> Result<
             (Result<QueryResult, EngineError>, std::io::Result<Logged>),
             (std::borrow::Cow<'static, str>, String),
         > {
@@ -5126,6 +5177,9 @@ fn handle_execute(
                 crate::handles::read(state)
             }
             .map_err(|_| proto("Execute: engine lock poisoned".to_string()))?;
+            if let Some(d) = describe.as_deref_mut() {
+                *d = Some(eng.describe_columns(&stmt.ast));
+            }
             let r = eng.execute_prepared_in_as(
                 stmt.ast.clone(),
                 &portal.params,
@@ -7950,6 +8004,47 @@ fn send_row_description(stream: &mut dyn Write, cols: &[ColumnSchema]) -> std::i
 /// The same, for a caller that knows what Bind asked for — Describe
 /// on a PORTAL, which is the only place the formats are settled and
 /// the RowDescription has not been sent yet.
+/// 9.2.0 — a Describe of a portal whose answer waits for the Execute
+/// that follows it: that Execute takes a section anyway, and the answer
+/// goes into the output ahead of everything the Execute wrote. Nothing
+/// else can be written in between (a pending Describe is settled by the
+/// next message that is not that Execute), so the client reads the same
+/// bytes in the same order.
+struct PendingDescribe {
+    portal: String,
+    formats: Vec<i16>,
+}
+
+/// The result columns of `portal`'s statement, in a read section of its
+/// own; none when the portal or its statement is gone.
+fn describe_portal(
+    state: &Arc<ServerState>,
+    portals: &std::collections::HashMap<String, Portal>,
+    prepared: &std::collections::HashMap<String, PreparedStmt>,
+    portal: &str,
+) -> std::io::Result<Vec<ColumnSchema>> {
+    let Some(stmt) = portals.get(portal).and_then(|p| prepared.get(&p.stmt_name)) else {
+        return Ok(Vec::new());
+    };
+    let eng =
+        crate::handles::read(state).map_err(|_| std::io::Error::other("engine lock poisoned"))?;
+    Ok(eng.describe_columns(&stmt.ast))
+}
+
+/// A portal Describe's answer: RowDescription, or NoData for a statement
+/// that returns no rows.
+fn write_portal_description(
+    buf: &mut Vec<u8>,
+    columns: &[ColumnSchema],
+    formats: &[i16],
+) -> std::io::Result<()> {
+    if columns.is_empty() {
+        send_msg(buf, b'n', &[])
+    } else {
+        send_row_description_with_formats(buf, columns, formats)
+    }
+}
+
 fn send_row_description_with_formats(
     stream: &mut dyn Write,
     cols: &[ColumnSchema],

@@ -529,14 +529,13 @@ impl Engine {
             ColumnSchema::new("oldest_active_version", DataType::BigInt, false),
         ];
         let cv = spg_storage::row_header::current_version() as i64;
-        let active = self.world.active_writer_versions.len() as i32;
-        let oldest = self
-            .world
-            .active_writer_versions
-            .iter()
-            .next()
-            .copied()
-            .unwrap_or(cv as u64) as i64;
+        let (active, oldest) = {
+            let versions = self.shared.tx_versions.lock();
+            (
+                versions.active.len() as i32,
+                versions.active.first().copied().unwrap_or(cv as u64) as i64,
+            )
+        };
         let rows = alloc::vec![Row::new(alloc::vec![
             Value::BigInt(cv),
             Value::Int(active),
@@ -1213,20 +1212,28 @@ impl Engine {
     /// v7.39 (round 173) — one background-worker autovacuum pass: walk
     /// every table, vacuum those over the PG-inspired threshold
     /// (`dead >= 1000 && dead*4 >= live` — same rule as the inline
-    /// trigger). Returns how many tables were vacuumed. No-op while an
-    /// explicit transaction is open (its tombstones aren't committed;
-    /// the next tick picks the backlog up), when autovacuum is off, or
-    /// when the in-place gate is off (no tombstones exist).
+    /// trigger). Returns how many tables were vacuumed. No-op when
+    /// autovacuum is off or the in-place gate is off (no tombstones
+    /// exist).
+    ///
+    /// 9.2.0 — it vacuums the committed database whatever transactions
+    /// are open, as PostgreSQL's autovacuum does: an open transaction's
+    /// writes live in its own catalog, and `vacuum_oldest_active` keeps
+    /// every row one of them could still see. It used to do nothing
+    /// while ANY transaction was open, and under a steady transactional
+    /// load one always is: sentori's ingest piled up 282,264 dead
+    /// versions behind 200 live rows in 60 s and slowed down 21%.
     pub fn autovacuum_tick(&mut self) -> usize {
-        if !self.autovacuum || !self.mvcc_inplace || self.in_transaction() {
+        if !self.autovacuum || !self.mvcc_inplace {
             return 0;
         }
         let candidates: Vec<String> = self
-            .active_catalog()
+            .world
+            .catalog
             .table_names()
             .into_iter()
             .filter(|name| {
-                self.active_catalog().get(name).is_some_and(|t| {
+                self.world.catalog.get(name).is_some_and(|t| {
                     let dead = t.dead_rows();
                     let live = (t.row_count() as u64).saturating_sub(dead);
                     dead >= 1000 && dead * 4 >= live
@@ -1240,7 +1247,7 @@ impl Engine {
         let now_us = self.clock.map(|f| f());
         let mut vacuumed = 0;
         for name in candidates {
-            if let Some(t) = self.active_catalog_mut().get_mut(&name) {
+            if let Some(t) = self.world.catalog.get_mut(&name) {
                 let _report = t.vacuum(oldest_active, false);
                 if let Some(us) = now_us {
                     t.stamp_autovacuum(us);
@@ -1253,17 +1260,26 @@ impl Engine {
             // count standing still.
             self.note_vacuum(&name, now_us.unwrap_or(0), 0, true);
         }
+        self.note_the_base_was_vacuumed(vacuumed);
         vacuumed
+    }
+
+    /// An open transaction moves onto the vacuumed tables at its next
+    /// statement (or its COMMIT) instead of installing its copies of
+    /// the old ones and bringing every reclaimed version back.
+    fn note_the_base_was_vacuumed(&mut self, vacuumed: usize) {
+        if vacuumed > 0 {
+            self.world.commit_epoch = self.world.commit_epoch.wrapping_add(1);
+        }
     }
 
     /// v7.37.16 (autovacuum-lite, see .claude/state/autovacuum-design.md)
     /// — threshold check + single-table synchronous vacuum, called at the
     /// exit of an in-place DML statement. Fires only when: autovacuum is
     /// on, the in-place gate is on (gate-off produces no tombstones — the
-    /// counter stays 0 and this returns immediately), NO explicit tx is
-    /// open (an open tx's tombstones aren't committed and its rollback
-    /// needs the xmax intact; the backlog is picked up by the next
-    /// autocommit DML on the table), and the table's dead-row meter
+    /// counter stays 0 and this returns immediately), the statement ran
+    /// outside an explicit tx (a tx's writes are in its own catalog, not
+    /// in the committed database's meters yet), and the table's dead-row meter
     /// crosses the PG-inspired threshold: `dead >= 1000 && dead*4 >=
     /// live` (absolute floor keeps small tables from thrashing). The
     /// vacuum floor (`vacuum_oldest_active`) is conservative, so rows a
@@ -1294,14 +1310,17 @@ impl Engine {
         // v7.39 (round 173) — `autovacuum_inline` off means a
         // background worker owns vacuum scheduling (autovacuum_tick);
         // the statement path only keeps the dead-row meters current.
-        if !self.autovacuum
-            || !self.autovacuum_inline
-            || !self.mvcc_inplace
-            || self.in_transaction()
-        {
+        // 9.2.0 — only THIS statement's transaction matters: its writes
+        // are in its own catalog, not yet in the committed database's
+        // meters. Other connections' open transactions are protected by
+        // `vacuum_oldest_active` (see `autovacuum_tick`).
+        let in_explicit_tx = self
+            .current_tx
+            .is_some_and(|t| self.tx_catalogs.contains_key(&t));
+        if !self.autovacuum || !self.autovacuum_inline || !self.mvcc_inplace || in_explicit_tx {
             return;
         }
-        let Some(t) = self.active_catalog().get(table_name) else {
+        let Some(t) = self.world.catalog.get(table_name) else {
             return;
         };
         let dead = t.dead_rows();
@@ -1313,13 +1332,14 @@ impl Engine {
         // v7.39 (pg_stat knife C) — stamp last_autovacuum (host clock;
         // None on clockless embedded engines leaves the column NULL).
         let now_us = self.clock.map(|f| f());
-        if let Some(t) = self.active_catalog_mut().get_mut(table_name) {
+        if let Some(t) = self.world.catalog.get_mut(table_name) {
             let _report = t.vacuum(oldest_active, false);
             if let Some(us) = now_us {
                 t.stamp_autovacuum(us);
             }
             crate::bump_counter!(AUTOVACUUM_FIRE_COUNT);
         }
+        self.note_the_base_was_vacuumed(1);
         self.note_vacuum(table_name, now_us.unwrap_or(0), 0, true);
     }
 
@@ -1361,7 +1381,8 @@ impl Engine {
         let mut floor = spg_storage::row_header::current_version();
         // In-flight writers: `active_writer_versions` is a BTreeSet, so
         // `.iter().next()` is its minimum.
-        if let Some(&min_writer) = self.world.active_writer_versions.iter().next() {
+        let min_writer = self.shared.tx_versions.lock().active.first().copied();
+        if let Some(min_writer) = min_writer {
             floor = floor.min(min_writer);
         }
         // Held REPEATABLE READ / SERIALIZABLE reader snapshots.

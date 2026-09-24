@@ -229,29 +229,40 @@ pub(crate) fn lock_wait_backoff(attempt: u32) {
     std::thread::sleep(std::time::Duration::from_micros(us));
 }
 
-/// 9.2.0 — BEGIN / COMMIT / ROLLBACK / END / ABORT / SAVEPOINT /
-/// RELEASE / START / PREPARE and the like, by their first word: statements
-/// that always need the committed database alone, so a transaction's
-/// statement loop does not try them in a read section first.
-pub(crate) fn statement_is_tx_control(sql: &str) -> bool {
-    let first = sql
-        .trim_start()
+/// 9.2.0 — COMMIT / END / ABORT / PREPARE and a ROLLBACK that is not
+/// `ROLLBACK TO`, by their words: statements that end a transaction and
+/// always need the committed database alone, so the statement loop does
+/// not try them in a read section first. Everything else is tried there,
+/// and the engine sends back what it cannot run there.
+pub(crate) fn statement_ends_a_transaction(sql: &str) -> bool {
+    let mut words = sql
         .split(|c: char| c.is_ascii_whitespace() || c == ';' || c == '(')
-        .next()
+        .filter(|w| !w.is_empty());
+    let first = words.next().unwrap_or("");
+    if first.eq_ignore_ascii_case("rollback") {
+        // `ROLLBACK [WORK | TRANSACTION] TO [SAVEPOINT] name`
+        return !words.take(2).any(|w| w.eq_ignore_ascii_case("to"));
+    }
+    ["commit", "end", "abort", "prepare"]
+        .iter()
+        .any(|w| first.eq_ignore_ascii_case(w))
+}
+
+/// 9.2.0 — where a statement is tried first. Outside a transaction an
+/// INSERT / UPDATE / DELETE / MERGE commits as it ends, so it goes to a
+/// write section directly rather than being sent back from a read one.
+pub(crate) fn statement_starts_alone(sql: &str, in_tx: bool) -> bool {
+    if statement_ends_a_transaction(sql) {
+        return true;
+    }
+    let first = sql
+        .split(|c: char| c.is_ascii_whitespace() || c == ';' || c == '(')
+        .find(|w| !w.is_empty())
         .unwrap_or("");
-    [
-        "begin",
-        "start",
-        "commit",
-        "end",
-        "rollback",
-        "abort",
-        "savepoint",
-        "release",
-        "prepare",
-    ]
-    .iter()
-    .any(|w| first.eq_ignore_ascii_case(w))
+    !in_tx
+        && ["insert", "update", "delete", "merge"]
+            .iter()
+            .any(|w| first.eq_ignore_ascii_case(w))
 }
 
 pub(crate) fn commit_queue_execute(
