@@ -122,10 +122,16 @@ impl crate::Engine {
     ///
     /// An autocommit statement costs one map check when no transaction
     /// holds any key, which is every single-session workload.
+    ///
+    /// `changed`: for an UPDATE, the columns it changed. A rule whose key
+    /// they cannot move is skipped: the row holds that key committed
+    /// already, so a second writer of it meets the committed row, as it
+    /// always did.
     pub(crate) fn wait_for_uncommitted_unique_keys(
         &mut self,
         table: &str,
         rows: &[Vec<Value<'static>>],
+        changed: Option<&hashbrown::HashSet<usize>>,
     ) -> Result<(), EngineError> {
         let my_version = self
             .current_tx
@@ -135,7 +141,7 @@ impl crate::Engine {
         {
             return Ok(());
         }
-        let keys = self.unique_claim_keys(table, rows)?;
+        let keys = self.unique_claim_keys(table, rows, changed)?;
         let holders = {
             let mut claims = self.shared.unique_claims.lock();
             let holders = claims.holders(&keys, my_version);
@@ -171,6 +177,7 @@ impl crate::Engine {
         &self,
         table: &str,
         rows: &[Vec<Value<'static>>],
+        changed: Option<&hashbrown::HashSet<usize>>,
     ) -> Result<Vec<ClaimKey>, EngineError> {
         let Some(t) = self.active_catalog().get(table) else {
             return Ok(Vec::new());
@@ -182,8 +189,16 @@ impl crate::Engine {
             .iter()
             .filter(|i| i.is_unique)
             .map(|i| crate::constraints::UniqueIndexKeyer::new(i, schema, mysql))
+            .filter(|k| {
+                !k.as_ref()
+                    .is_ok_and(|k| changed.is_some_and(|c| !k.could_change(c)))
+            })
             .collect::<Result<_, _>>()?;
-        let ucs = &schema.uniqueness_constraints;
+        let ucs: Vec<&spg_storage::UniquenessConstraint> = schema
+            .uniqueness_constraints
+            .iter()
+            .filter(|uc| changed.is_none_or(|c| uc.columns.iter().any(|col| c.contains(col))))
+            .collect();
         let mut out: Vec<ClaimKey> = Vec::new();
         if ucs.is_empty() && keyers.is_empty() {
             return Ok(out);
@@ -197,7 +212,7 @@ impl crate::Engine {
             .collect();
         for values in rows {
             let mut rule = 0;
-            for uc in ucs {
+            for uc in &ucs {
                 if let Some(k) =
                     crate::constraints::uniqueness_constraint_claimed_key(uc, schema, mysql, values)
                 {

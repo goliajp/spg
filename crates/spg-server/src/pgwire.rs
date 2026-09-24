@@ -452,7 +452,7 @@ fn handle_pg_simple_query(
     // connection, so without this the prepared statements, the
     // string-literal dialect and the GUC overrides of one client were
     // visible to all of them.
-    if let Ok(mut e) = crate::handles::write(state) {
+    if let Ok(mut e) = crate::handles::local(state) {
         e.set_current_session(conn_state.pid);
     }
     let now_us = wallclock_unix_micros();
@@ -1212,7 +1212,7 @@ fn handle_pg_simple_query(
             // also gets a per-SELECT arena for the cell text-format
             // fallback payloads. Dropped at end of branch.
             let mat_arena = bumpalo::Bump::new();
-            let (wire_style, wire_tz) = crate::handles::read(state)
+            let (wire_style, wire_tz) = crate::handles::local(state)
                 .map(|e| (e.render_style(), e.session_tz()))
                 .unwrap_or((Default::default(), spg_engine::SessionTz::Utc));
             if let Some((first, rest)) = rows.split_first() {
@@ -1243,12 +1243,12 @@ fn handle_pg_simple_query(
             };
             send_command_complete(wbuf, &tag)?;
             // Sync tx state from engine after writes.
-            *tx_state = if crate::handles::read(state).is_ok_and(|e| e.is_tx_open(conn_state.tx_id))
-            {
-                b'T'
-            } else {
-                b'I'
-            };
+            *tx_state =
+                if crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn_state.tx_id)) {
+                    b'T'
+                } else {
+                    b'I'
+                };
         }
         Err(e) => {
             // v7.17.0 Phase 2.3 — map `Cancelled` to
@@ -1267,12 +1267,12 @@ fn handle_pg_simple_query(
             // and stays there until ROLLBACK. We track
             // best-effort: if engine still in TX, mark
             // 'E'; otherwise 'I'.
-            *tx_state = if crate::handles::read(state).is_ok_and(|e| e.is_tx_open(conn_state.tx_id))
-            {
-                b'E'
-            } else {
-                b'I'
-            };
+            *tx_state =
+                if crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn_state.tx_id)) {
+                    b'E'
+                } else {
+                    b'I'
+                };
         }
         // v7.5.0 — QueryResult is #[non_exhaustive].
         Ok(_) => {
@@ -1477,7 +1477,7 @@ fn handle_pg_simple_query_one_into_wbuf(
         Ok(QueryResult::Rows { columns, rows }) => {
             send_row_description(wbuf, &columns)?;
             let mat_arena = bumpalo::Bump::new();
-            let (wire_style, wire_tz) = crate::handles::read(state)
+            let (wire_style, wire_tz) = crate::handles::local(state)
                 .map(|e| (e.render_style(), e.session_tz()))
                 .unwrap_or((Default::default(), spg_engine::SessionTz::Utc));
             for row in &rows {
@@ -1489,12 +1489,12 @@ fn handle_pg_simple_query_one_into_wbuf(
         Ok(QueryResult::CommandOk { affected, .. }) => {
             let tag = command_tag_with_execute_verb(sql, affected, execute_verb_for(state, sql));
             send_command_complete(wbuf, &tag)?;
-            *tx_state = if crate::handles::read(state).is_ok_and(|e| e.is_tx_open(conn_state.tx_id))
-            {
-                b'T'
-            } else {
-                b'I'
-            };
+            *tx_state =
+                if crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn_state.tx_id)) {
+                    b'T'
+                } else {
+                    b'I'
+                };
         }
         Err(e) => {
             let (sqlstate, msg) = engine_error_to_wire_conn(&e, conn_state);
@@ -1505,12 +1505,12 @@ fn handle_pg_simple_query_one_into_wbuf(
                 parse_error_position(&e, sql),
                 engine_error_context(state).as_deref(),
             )?;
-            *tx_state = if crate::handles::read(state).is_ok_and(|e| e.is_tx_open(conn_state.tx_id))
-            {
-                b'E'
-            } else {
-                b'I'
-            };
+            *tx_state =
+                if crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn_state.tx_id)) {
+                    b'E'
+                } else {
+                    b'I'
+                };
         }
         Ok(_) => {
             send_error(wbuf, "XX000", "unexpected QueryResult variant")?;
@@ -1588,7 +1588,7 @@ fn dispatch_pg_simple_query_multi(
             // `BEGIN` in the script does not warn about it. PG does not
             // warn inside its own implicit block; it does inside an
             // explicit one, and both are measured.
-            if let Ok(mut e) = crate::handles::write(state) {
+            if let Ok(mut e) = crate::handles::local(state) {
                 e.mark_tx_implicit(conn_state.tx_id);
             }
             implicit_tx = true;
@@ -1826,7 +1826,7 @@ fn run_pg_session(
     // Removed when `_conn_guard` drops at function exit.
     // v7.39 (round 283) — one TX slot per connection, so two clients can
     // hold open transactions at the same time.
-    let conn_tx_id = match crate::handles::write(state) {
+    let conn_tx_id = match crate::handles::local(state) {
         Ok(mut e) => e.alloc_tx_id(),
         Err(_) => spg_engine::IMPLICIT_TX,
     };
@@ -2100,7 +2100,7 @@ fn run_pg_session(
     // own attributes decide what it may see — the only way an RLS policy
     // or a GRANT binds to the connection that made it.
     if has_users && !user.is_empty() {
-        if let Ok(mut e) = crate::handles::write(state) {
+        if let Ok(mut e) = crate::handles::local(state) {
             e.set_current_session(conn_state.pid);
             e.set_session_authenticated();
         }
@@ -3403,7 +3403,7 @@ fn execute_verb_for(state: &ServerState, sql: &str) -> Option<&'static str> {
     if name.is_empty() {
         return None;
     }
-    crate::handles::read(state)
+    crate::handles::local(state)
         .ok()
         .and_then(|e| e.prepared_statement_verb(name))
 }
@@ -4843,7 +4843,7 @@ fn handle_execute(
         };
         let row_arena = bumpalo::Bump::new();
         let any_binary = susp.formats.iter().any(|&f| f == 1);
-        let (wire_style, wire_tz) = crate::handles::read(state)
+        let (wire_style, wire_tz) = crate::handles::local(state)
             .map(|e| (e.render_style(), e.session_tz()))
             .unwrap_or((Default::default(), spg_engine::SessionTz::Utc));
         for row in &susp.rows[susp.cursor..end] {
@@ -4937,7 +4937,7 @@ fn handle_execute(
     // server_extended leg measured read-your-own-writes returning
     // zero rows while the simple leg returned them. The fall-through
     // branch binds to the connection's slot (round 443).
-    let ext_conn_in_tx = crate::handles::read(state).is_ok_and(|e| e.is_tx_open(conn_state.tx_id));
+    let ext_conn_in_tx = crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn_state.tx_id));
     // r1058 — same outermost routing as the simple path: a SELECT
     // carrying a state-mutating call (nextval / advisory locks / …)
     // must not take the streaming lane, whose executor never runs
@@ -5157,7 +5157,7 @@ fn handle_execute(
     // BEFORE it is acked. Pre-7.33 `handle_execute` persisted nothing, so
     // server-mode prepared writes were lost on crash.
     let result = settle(state, result, logged);
-    let (wire_style, wire_tz) = crate::handles::read(state)
+    let (wire_style, wire_tz) = crate::handles::local(state)
         .map(|e| (e.render_style(), e.session_tz()))
         .unwrap_or((Default::default(), spg_engine::SessionTz::Utc));
     match result {
@@ -5219,12 +5219,12 @@ fn handle_execute(
             // text — text is owned by Parse, not Execute.
             let tag = command_tag_for_ast(&stmt.ast, affected);
             send_command_complete(stream, &tag).map_err(|e| proto(e.to_string()))?;
-            *tx_state = if crate::handles::read(state).is_ok_and(|e| e.is_tx_open(conn_state.tx_id))
-            {
-                b'T'
-            } else {
-                b'I'
-            };
+            *tx_state =
+                if crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn_state.tx_id)) {
+                    b'T'
+                } else {
+                    b'I'
+                };
         }
         Err(e) => {
             let (sqlstate, msg) = engine_error_to_wire_conn(&e, conn_state);
@@ -6296,7 +6296,7 @@ fn handle_copy_from_file(
     let mut errors = spg_engine::copy_from::CopyRowErrors::new(&spec.options);
     // Same transaction + WAL discipline as the STDIN path (round 250).
     let wrap = !errors.drops_any_failure()
-        && !crate::handles::read(state).is_ok_and(|e| e.is_tx_open(tx_id));
+        && !crate::handles::local(state).is_ok_and(|e| e.is_tx_open(tx_id));
     if wrap && let Err(f) = copy_in_begin(state, conn_state) {
         return send_copy_in_failure(stream, &f);
     }
@@ -6330,7 +6330,7 @@ fn handle_copy_from_file(
         send_notice(stream, spg_engine::NoticeSeverity::Notice, n)?;
     }
     send_command_complete(stream, &format!("COPY {inserted}"))?;
-    *tx_state = if crate::handles::read(state).is_ok_and(|e| e.is_tx_open(tx_id)) {
+    *tx_state = if crate::handles::local(state).is_ok_and(|e| e.is_tx_open(tx_id)) {
         b'T'
     } else {
         b'I'
@@ -6592,7 +6592,7 @@ fn handle_copy_from_stdin(
     // aborts it — so that mode keeps per-row autocommit. Round 283: the
     // question is THIS connection's slot, not any open transaction.
     let wrap = !errors.drops_any_failure()
-        && !crate::handles::read(state).is_ok_and(|e| e.is_tx_open(tx_id));
+        && !crate::handles::local(state).is_ok_and(|e| e.is_tx_open(tx_id));
     if wrap && let Err(f) = copy_in_begin(state, conn_state) {
         send_copy_in_failure(stream, &f)?;
         return drain_copy_in_frames(stream);
@@ -6746,7 +6746,7 @@ fn handle_copy_from_stdin(
         send_notice(stream, spg_engine::NoticeSeverity::Notice, n)?;
     }
     send_command_complete(stream, &format!("COPY {inserted}"))?;
-    *tx_state = if crate::handles::read(state).is_ok_and(|e| e.is_tx_open(tx_id)) {
+    *tx_state = if crate::handles::local(state).is_ok_and(|e| e.is_tx_open(tx_id)) {
         b'T'
     } else {
         b'I'
@@ -7039,7 +7039,7 @@ fn handle_copy_to_stdout(
         body.extend_from_slice(&0u16.to_be_bytes());
     }
     send_msg(stream, b'H', &body)?;
-    let (style, tz) = crate::handles::read(state)
+    let (style, tz) = crate::handles::local(state)
         .map(|e| (e.render_style(), e.session_tz()))
         .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?;
     let mut send_line = |stream: &mut dyn ReadWrite, cells: &[Option<String>]| {
@@ -7598,7 +7598,7 @@ fn send_command_complete_select_count(out: &mut Vec<u8>, n: usize) -> std::io::R
 /// 9.0.0 (A4b) — the `CONTEXT:` line the engine recorded for the error
 /// just raised, if any. Taken, so it cannot reach a later statement.
 fn engine_error_context(state: &ServerState) -> Option<String> {
-    crate::handles::write(state).ok()?.take_error_context()
+    crate::handles::local(state).ok()?.take_error_context()
 }
 
 fn drain_notices(state: &ServerState, wbuf: &mut Vec<u8>) -> std::io::Result<()> {
@@ -7606,7 +7606,7 @@ fn drain_notices(state: &ServerState, wbuf: &mut Vec<u8>) -> std::io::Result<()>
     // client is told about. It used to decide nothing: the GUC was validated
     // on the way in and never read, so `SET client_min_messages = warning`
     // left every `DROP … IF EXISTS` notice coming.
-    let (notices, warning_reaches) = match crate::handles::write(state) {
+    let (notices, warning_reaches) = match crate::handles::local(state) {
         Ok(mut e) => {
             let kept: Vec<_> = e
                 .take_notices()
@@ -7648,7 +7648,7 @@ fn drain_notifications(
     wbuf: &mut Vec<u8>,
     conn_state: &crate::ConnState,
 ) -> std::io::Result<()> {
-    let notifies = match crate::handles::write(state) {
+    let notifies = match crate::handles::local(state) {
         Ok(mut e) => e.take_routed_notifications(),
         Err(_) => return Ok(()),
     };

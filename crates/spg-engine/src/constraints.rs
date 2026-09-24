@@ -2853,6 +2853,17 @@ impl<'a> UniqueIndexKeyer<'a> {
         &self.idx.name
     }
 
+    /// 9.2.0 — can an UPDATE that changed only `changed` move a row's key
+    /// in this index, or move a row into it? Conservative: an expression
+    /// part or a partial predicate always can.
+    pub(crate) fn could_change(&self, changed: &hashbrown::HashSet<usize>) -> bool {
+        self.predicate.is_some()
+            || self.parts.iter().any(|p| match p {
+                KeyerPart::Column(c) => changed.contains(c),
+                KeyerPart::Expression(..) => true,
+            })
+    }
+
     /// The encoded key this row claims in the index, or `None` when the
     /// row is outside the index or its key sits out of the uniqueness
     /// rule (a NULL under the default NULLS DISTINCT).

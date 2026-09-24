@@ -164,7 +164,7 @@ impl Engine {
             };
         }
         let world = self.shared.world.write();
-        self.world = WorldRef::Owned(world);
+        self.world = WorldRef::Exclusive(world);
         // Name resolution reads the calling thread's copy of the session's
         // search path; another handle may have run on this thread since.
         self.install_thread_names();
@@ -195,7 +195,7 @@ impl Engine {
         match token.held {
             Held::Nothing => {}
             Held::Write => match core::mem::replace(&mut self.world, WorldRef::Detached) {
-                WorldRef::Owned(world) => self.shared.world.end_write(world),
+                WorldRef::Exclusive(world) => self.shared.world.end_write(world),
                 // Only a section changes a detached handle's world, so what
                 // it entered with is what it leaves with.
                 other => unreachable!("a write section left holding {other:?}"),

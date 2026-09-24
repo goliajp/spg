@@ -144,3 +144,18 @@ pub(crate) fn inheriting_root_for_this_thread(state: &ServerState) -> ThreadHand
     install(handle);
     ThreadHandle(())
 }
+
+/// The handle without entering a section, for what touches only the
+/// connection's own session and transaction slot or the shared state
+/// (its notices, its time zone, whether its slot is open, the
+/// notifications routed to it). Reaching the committed database from
+/// here is a panic, never a read of something stale: the handle holds
+/// none of it.
+pub(crate) fn local(state: &ServerState) -> Result<EngineUse, Unavailable> {
+    let (engine, installed) = take_handle(state);
+    Ok(EngineUse {
+        engine: Some(engine),
+        token: None,
+        installed,
+    })
+}

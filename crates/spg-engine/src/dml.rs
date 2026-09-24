@@ -1288,24 +1288,24 @@ impl Engine {
         // B running `UPDATE uw SET k = 20 WHERE id = 1`:
         //   PG 18.6   B waits 1.1 s, then 23505; both rows survive
         //   SPG       B updates at once, A's COMMIT fails with 40001
+        let mut changed_cols: hashbrown::HashSet<usize> = hashbrown::HashSet::new();
+        for (_pos, old_vals, new_vals) in &plan_with_old {
+            for (i, (o, n)) in old_vals.iter().zip(new_vals.iter()).enumerate() {
+                if o != n {
+                    changed_cols.insert(i);
+                }
+            }
+        }
         {
             let new_rows: Vec<Vec<Value<'static>>> =
                 planned.iter().map(|(_, v)| v.clone()).collect();
-            self.wait_for_uncommitted_unique_keys(table_name, &new_rows)?;
+            self.wait_for_uncommitted_unique_keys(table_name, &new_rows, Some(&changed_cols))?;
         }
         // v7.38 (read01 U1) — UNIQUE / PRIMARY KEY + unique-index
         // enforcement on UPDATE. The pre-image of each updated row is
         // excluded from the existing-key set (see enforce_unique_updates),
         // and only keys whose columns actually changed are scanned.
         {
-            let mut changed_cols: hashbrown::HashSet<usize> = hashbrown::HashSet::new();
-            for (_pos, old_vals, new_vals) in &plan_with_old {
-                for (i, (o, n)) in old_vals.iter().zip(new_vals.iter()).enumerate() {
-                    if o != n {
-                        changed_cols.insert(i);
-                    }
-                }
-            }
             enforce_unique_updates(
                 self.active_catalog(),
                 table_name,
@@ -5656,7 +5656,7 @@ impl Engine {
         // 8.0.3 — before arbitrating, wait out any other transaction that
         // holds one of these keys uncommitted. PG gives a key to its first
         // writer; see `unique_wait`.
-        self.wait_for_uncommitted_unique_keys(&stmt.table, &all_values)?;
+        self.wait_for_uncommitted_unique_keys(&stmt.table, &all_values, None)?;
         let (pending_updates, skipped_count) = match &stmt.on_conflict {
             Some(clause) => {
                 let (kept, pending, skipped) = self.resolve_insert_on_conflict(
@@ -5707,7 +5707,7 @@ impl Engine {
             // of uncommitted keys had to claim them.
             let new_rows: Vec<Vec<Value<'static>>> =
                 planned.iter().map(|(_, v)| v.clone()).collect();
-            self.wait_for_uncommitted_unique_keys(&stmt.table, &new_rows)?;
+            self.wait_for_uncommitted_unique_keys(&stmt.table, &new_rows, Some(&changed_cols))?;
             enforce_unique_updates(
                 self.active_catalog(),
                 &stmt.table,

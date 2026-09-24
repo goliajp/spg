@@ -132,6 +132,8 @@ pub(crate) struct World {
 #[derive(Debug)]
 pub(crate) enum WorldRef {
     Owned(World),
+    /// A write section's: the one reference, changed in place.
+    Exclusive(Arc<World>),
     Shared(Arc<World>),
     Detached,
 }
@@ -147,7 +149,7 @@ impl core::ops::Deref for WorldRef {
     fn deref(&self) -> &World {
         match self {
             WorldRef::Owned(w) => w,
-            WorldRef::Shared(w) => w,
+            WorldRef::Exclusive(w) | WorldRef::Shared(w) => w,
             WorldRef::Detached => {
                 panic!("the committed database was read outside a statement")
             }
@@ -159,6 +161,11 @@ impl core::ops::DerefMut for WorldRef {
     fn deref_mut(&mut self) -> &mut World {
         match self {
             WorldRef::Owned(w) => w,
+            // `WorldLock::write` hands out a reference no one else holds,
+            // and a write section keeps it to itself.
+            WorldRef::Exclusive(w) => {
+                Arc::get_mut(w).expect("a write section's world has no other holder")
+            }
             WorldRef::Shared(_) => {
                 panic!("the committed database was written by a statement that only reads it")
             }
@@ -190,6 +197,11 @@ struct LockState {
     readers: usize,
     writer: bool,
     writers_waiting: usize,
+    /// Threads inside `wait`. A section leaving with no one waiting
+    /// wakes no one: `notify_all` is a futex syscall even with no
+    /// waiters, and a read section's end paid it every time (2.3% of a
+    /// one-client transaction).
+    sleepers: usize,
 }
 
 #[cfg(feature = "std")]
@@ -206,11 +218,24 @@ impl WorldLock {
 
     fn wait<'a>(
         &self,
-        st: std::sync::MutexGuard<'a, LockState>,
+        mut st: std::sync::MutexGuard<'a, LockState>,
     ) -> std::sync::MutexGuard<'a, LockState> {
-        self.changed
+        st.sleepers += 1;
+        let mut st = self
+            .changed
             .wait(st)
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        st.sleepers -= 1;
+        st
+    }
+
+    /// Wake the waiters, if there are any; `st` is released first.
+    fn wake(&self, st: std::sync::MutexGuard<'_, LockState>) {
+        let anyone = st.sleepers > 0;
+        drop(st);
+        if anyone {
+            self.changed.notify_all();
+        }
     }
 
     /// Whether a world has been put here (`Engine::detach_world`).
@@ -222,12 +247,11 @@ impl WorldLock {
     pub(crate) fn install(&self, world: World) {
         let mut st = self.state();
         st.world = Some(Arc::new(world));
-        drop(st);
-        self.changed.notify_all();
+        self.wake(st);
     }
 
     /// Wait until no one else holds the world, then take it.
-    pub(crate) fn write(&self) -> World {
+    pub(crate) fn write(&self) -> Arc<World> {
         let mut st = self.state();
         st.writers_waiting += 1;
         while st.writer || st.readers > 0 {
@@ -246,15 +270,20 @@ impl WorldLock {
         // (`end_read`). Were one kept anyway, copying keeps every reader's
         // view intact and costs only time; panicking here would leave
         // `writer` set and every connection waiting forever.
-        Arc::try_unwrap(arc).unwrap_or_else(|shared| (*shared).clone())
+        let mut arc = arc;
+        if Arc::get_mut(&mut arc).is_none() {
+            arc = Arc::new((*arc).clone());
+        }
+        arc
     }
 
-    pub(crate) fn end_write(&self, world: World) {
+    /// Give back what `write` took. The same allocation goes back: a write
+    /// section re-boxing the world was 3.75% of a transaction's profile.
+    pub(crate) fn end_write(&self, world: Arc<World>) {
         let mut st = self.state();
-        st.world = Some(Arc::new(world));
+        st.world = Some(world);
         st.writer = false;
-        drop(st);
-        self.changed.notify_all();
+        self.wake(st);
     }
 
     /// Wait until no writer holds or awaits the world, then share it.
@@ -275,10 +304,8 @@ impl WorldLock {
     pub(crate) fn end_read(&self) {
         let mut st = self.state();
         st.readers -= 1;
-        let last = st.readers == 0;
-        drop(st);
-        if last {
-            self.changed.notify_all();
+        if st.readers == 0 {
+            self.wake(st);
         }
     }
 }
