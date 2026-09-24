@@ -250,10 +250,12 @@ struct CommitTask {
     /// 9.2.0 — the connection's session: the leader executes the task
     /// as that session, not as whichever one the leader's thread holds.
     session: u32,
-    /// 9.2.0 — the records that say whose statement this is, written in
-    /// front of it; see `wal_session`. Empty for a caller that has no
-    /// connection (the native protocol).
-    wal_prefix: Vec<u8>,
+    /// 9.2.0 — whether the record says whose statement it is (see
+    /// `wal_session`); false for a caller that has no connection (the
+    /// native protocol). The leader builds those records under the lock
+    /// it writes under: built earlier, a checkpoint in between would
+    /// leave the statement without its session's `SESSION_OPEN`.
+    tagged: bool,
 }
 
 /// v4.42 — shared commit-barrier state. The mutex serialises queue
@@ -318,33 +320,13 @@ pub(crate) fn commit_queue_execute(
         // The session the statement belongs to — the calling thread's —
         // and what it says about durability and dialect (recovery needs
         // the dialect).
-        let (session, sync_commit, mysql, wal_prefix) = match state.engine.read() {
-            Ok(e) => {
-                let prefix = match conn {
-                    Some(c) => crate::wal_session::session_records(c, &e, false),
-                    None => Ok(Vec::new()),
-                };
-                (
-                    e.current_session(),
-                    crate::wal::engine_sync_commit(&e),
-                    e.in_mysql_dialect(),
-                    prefix,
-                )
-            }
-            Err(_) => (0, session_sync_commit(state), false, Ok(Vec::new())),
-        };
-        let wal_prefix = match wal_prefix {
-            Ok(p) => p,
-            Err(e) => {
-                return (
-                    Ok(QueryResult::CommandOk {
-                        affected: 0,
-                        modified_catalog: false,
-                    }),
-                    Err(e),
-                    false,
-                );
-            }
+        let (session, sync_commit, mysql) = match state.engine.read() {
+            Ok(e) => (
+                e.current_session(),
+                crate::wal::engine_sync_commit(&e),
+                e.in_mysql_dialect(),
+            ),
+            Err(_) => (0, session_sync_commit(state), false),
         };
         let task = CommitTask {
             sql: sql.clone(),
@@ -353,7 +335,7 @@ pub(crate) fn commit_queue_execute(
             sync_commit,
             mysql,
             session,
-            wal_prefix,
+            tagged: conn.is_some(),
         };
         if std::env::var("SPG_COMMIT_TRACE").is_ok() {
             use std::sync::atomic::Ordering;
@@ -397,6 +379,8 @@ pub(crate) fn commit_queue_execute(
                     && wal_outcome.is_ok()
                     && crate::wal::queued_task_is_logged(&sql, &result)
                 {
+                    // (The leader marked the session as described in the
+                    // current WAL file, under the lock it wrote under.)
                     c.wal_session_open
                         .store(true, std::sync::atomic::Ordering::Relaxed);
                 }
@@ -434,6 +418,13 @@ pub(crate) struct ServerState {
     /// 9.2.0 — this run has written a statement to the WAL, so its
     /// `RUN_START` is there; see `wal_session`.
     wal_run_started: AtomicBool,
+    /// 9.2.0 — the sessions whose `SESSION_OPEN` is in the current WAL
+    /// file. A checkpoint empties the file and this set with it, so each
+    /// session describes itself again in front of its next record;
+    /// recovery from the new file would otherwise run that session's
+    /// statements in a default one. Changed only under the engine write
+    /// lock, which every WAL write and the checkpoint hold.
+    pub(crate) wal_sessions_here: Mutex<std::collections::BTreeSet<u32>>,
     /// 9.2.0 — how far the WAL is known to be on disk: every byte before
     /// this offset was covered by a completed fsync. A commit that needs
     /// its record durable checks it first, so one fsync serves every
@@ -661,9 +652,11 @@ pub(crate) struct ConnState {
     /// prefixes the NEXT connection's autocommit write with a `BEGIN`
     /// no `COMMIT` ever follows — replay would roll that write back.
     pub(crate) tx_unlogged: AtomicBool,
-    /// 9.2.0 — this connection's `SESSION_OPEN` is in the WAL, so its
-    /// later records only need the short prefix. Set once the record has
-    /// actually been written; see `wal_session`.
+    /// 9.2.0 — this connection has described itself in the WAL, so its
+    /// end is logged (`SESSION_CLOSE`). Whether the CURRENT file holds
+    /// that description is `ServerState::wal_sessions_here`: a
+    /// checkpoint starts a new file. Set once the record has actually
+    /// been written; see `wal_session`.
     pub(crate) wal_session_open: AtomicBool,
     /// 9.2.0 — the open transaction's `BEGIN` is in the WAL, so its end
     /// has to be too: a COMMIT that failed, or a transaction the
@@ -2408,8 +2401,10 @@ fn run(
         }
     }
 
-    let follower_replay =
-        replay_wal_into_engine(&mut engine, wal_path.as_deref(), manifest_wal_baseline)?;
+    let Recovered {
+        follower_replay,
+        folded_to,
+    } = replay_wal_into_engine(&mut engine, wal_path.as_deref(), manifest_wal_baseline)?;
 
     // v7.38.19 — AFTER replay, and the ordering is the whole guard.
     //
@@ -2443,7 +2438,12 @@ fn run(
         write_collation_sidecar(wal_path.as_deref(), db_path.as_deref(), &effective);
     }
 
-    bootstrap_admin_from_env(&mut engine, db_path.as_deref())?;
+    bootstrap_admin_from_env(
+        &mut engine,
+        db_path.as_deref(),
+        folded_to,
+        &cold_segment_paths,
+    )?;
 
     // v7.40.11 — validate the `-c` settings by APPLYING them, which is
     // the same rule `SET` uses rather than a second list that could
@@ -2500,6 +2500,7 @@ fn run(
         audit_path,
         wal,
         wal_run_started: AtomicBool::new(false),
+        wal_sessions_here: Mutex::new(std::collections::BTreeSet::new()),
         wal_durable: Mutex::new(wal_len_at_boot),
         wal_poisoned: AtomicBool::new(false),
         wal_cut_from: std::sync::atomic::AtomicU64::new(0),
@@ -2925,7 +2926,7 @@ fn replay_wal_into_engine(
     engine: &mut Engine,
     wal_path: Option<&Path>,
     manifest_wal_baseline: u64,
-) -> std::io::Result<Option<crate::wal_session::ReplayState>> {
+) -> std::io::Result<Recovered> {
     let follower = env::var("SPG_FOLLOW_OF").is_ok_and(|v| !v.is_empty());
     let mut replay_state = crate::wal_session::ReplayState::follower_boot();
     // Truncated entries (server crash mid-fsync) abort the loop with a
@@ -3021,7 +3022,10 @@ fn replay_wal_into_engine(
             p.display()
         );
         if follower {
-            return Ok(Some(replay_state));
+            return Ok(Recovered {
+                follower_replay: Some(replay_state),
+                folded_to: None,
+            });
         }
         if engine.in_transaction() {
             eprintln!("spg-server: WAL ended mid-transaction — auto-rollback");
@@ -3029,13 +3033,31 @@ fn replay_wal_into_engine(
                 .execute("ROLLBACK")
                 .map_err(|e| std::io::Error::other(format!("post-replay rollback: {e}")))?;
         }
+        return Ok(Recovered {
+            follower_replay: None,
+            folded_to: Some((replay_from + replay.valid_bytes) as u64),
+        });
     } else if let Some(p) = wal_path {
         // Create empty WAL file ahead of time so OpenOptions::append
         // (open_wal_for_append) doesn't need a `create(true)` branch.
         fs::write(p, b"")?;
         eprintln!("spg-server: started fresh WAL at {}", p.display());
     }
-    Ok(None)
+    Ok(Recovered {
+        follower_replay: None,
+        folded_to: Some(0),
+    })
+}
+
+/// What recovery left behind.
+struct Recovered {
+    /// A follower's transactions still open at the end of its log.
+    follower_replay: Option<crate::wal_session::ReplayState>,
+    /// The engine holds every committed effect of the WAL before this
+    /// file offset and no transaction is open, so a snapshot of it pairs
+    /// with the WAL from here. `None` for a follower, whose open
+    /// transactions a snapshot would drop.
+    folded_to: Option<u64>,
 }
 
 /// v7.33 (D) — open the WAL file for append + clone its handle for the
@@ -4428,7 +4450,12 @@ pub(crate) fn wall_clock_micros() -> i64 {
 /// users. Once an admin exists in the snapshot, changing the env
 /// var has no effect on restart (use SQL to rotate passwords).
 /// Default username is "admin"; override with `SPG_ADMIN_USER`.
-fn bootstrap_admin_from_env(engine: &mut Engine, db_path: Option<&Path>) -> std::io::Result<()> {
+fn bootstrap_admin_from_env(
+    engine: &mut Engine,
+    db_path: Option<&Path>,
+    folded_to: Option<u64>,
+    cold_segment_paths: &BTreeMap<u32, PathBuf>,
+) -> std::io::Result<()> {
     if !engine.users().is_empty() {
         return Ok(());
     }
@@ -4473,16 +4500,25 @@ fn bootstrap_admin_from_env(engine: &mut Engine, db_path: Option<&Path>) -> std:
     eprintln!("spg-server: bootstrapped admin user {user:?} from env");
     // Persist immediately so the bootstrap survives without waiting
     // for the first successful DDL/DML to trigger a snapshot.
-    if let Some(p) = db_path {
+    // 9.2.0 — only when the engine pairs with a known point of the WAL;
+    // a follower's does not (its primary's open transactions), and it
+    // bootstraps the admin again at its next start.
+    if let (Some(p), Some(wal_baseline)) = (db_path, folded_to) {
         let snapshot = engine.snapshot();
         if let Err(e) = write_atomic(p, &snapshot) {
             eprintln!("spg-server: warning — failed to persist bootstrap admin: {e}");
         } else {
-            // v5.3.1 — sidecar manifest. Bootstrap-time call has
-            // an empty cold-segment registry and wal_baseline_offset
-            // = current WAL length (0 for a fresh deploy).
-            // Best-effort.
-            write_manifest_alongside(p, &snapshot, &BTreeMap::new(), 0);
+            // v5.3.1 — sidecar manifest. Best-effort.
+            //
+            // 9.2.0 — this runs after the WAL was replayed, so the
+            // snapshot holds what the WAL does up to where recovery read:
+            // that is the baseline. It was written as 0 (while this
+            // comment said "current WAL length"), and the next start
+            // replayed the whole log on top of rows the snapshot already
+            // had (measured: `1` came back `1 1`). And the segments the
+            // manifest listed are still the database's; an empty
+            // registry dropped them.
+            write_manifest_alongside(p, &snapshot, cold_segment_paths, wal_baseline);
         }
     }
     Ok(())

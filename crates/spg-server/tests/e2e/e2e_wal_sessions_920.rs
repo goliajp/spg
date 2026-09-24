@@ -396,3 +396,65 @@ fn a_checkpoint_during_an_open_transaction_does_not_double_the_rows() {
     let mut c = connect(&addr, &[]);
     assert_eq!(ids(&mut c, "SELECT id FROM t ORDER BY id"), "1 2");
 }
+
+/// A session's settings outlive a checkpoint. The session's identity
+/// record (its image: search path, time zone, ...) was written once, in
+/// front of its first statement; a checkpoint cuts the log, and recovery
+/// after it replayed the session's later statements in a default
+/// session.
+#[test]
+fn a_sessions_search_path_survives_a_checkpoint_and_a_crash() {
+    let dir = unique_dir("ckpt-path");
+    let (guard, addr) = spawn(&dir);
+    let mut a = connect(&addr, &[]);
+    ok(&mut a, "CREATE SCHEMA s1");
+    ok(&mut a, "CREATE TABLE public.t (id INT)");
+    ok(&mut a, "CREATE TABLE s1.t (id INT)");
+    ok(&mut a, "SET search_path = s1");
+    ok(&mut a, "INSERT INTO t VALUES (1)");
+    ok(&mut a, "CHECKPOINT");
+    ok(&mut a, "INSERT INTO t VALUES (2)");
+    let listing =
+        "SELECT 's1' || id FROM s1.t UNION ALL SELECT 'public' || id FROM public.t ORDER BY 1";
+    assert_eq!(ids(&mut a, listing), "s11 s12");
+    crash(guard);
+    let (_guard, addr) = spawn(&dir);
+    let mut c = connect(&addr, &[]);
+    assert_eq!(ids(&mut c, listing), "s11 s12");
+}
+
+/// The admin a first start with `POSTGRES_PASSWORD` creates is saved in a
+/// snapshot taken AFTER the WAL was replayed into it, and that snapshot
+/// was recorded as covering none of the WAL: the next start replayed the
+/// whole log on top of rows it already held.
+#[test]
+fn bootstrapping_an_admin_over_existing_data_does_not_double_it() {
+    let dir = unique_dir("admin");
+    let (guard, addr) = spawn(&dir);
+    let mut a = connect(&addr, &[]);
+    ok(&mut a, "CREATE TABLE t (id INT)");
+    ok(&mut a, "INSERT INTO t VALUES (1)");
+    crash(guard);
+    let (raw, _) = common::ServerBuilder::new()
+        .arg_path(&dir.join("d.spgdb"))
+        .arg("-")
+        .arg_path(&dir.join("d.wal"))
+        .env("POSTGRES_USER", "bench")
+        .env("POSTGRES_PASSWORD", "pw")
+        .with_pgwire()
+        .spawn();
+    crash(common::ChildGuard(raw));
+    // The admin now exists; let the test's client in without a password.
+    let hba = dir.join("hba.conf");
+    std::fs::write(&hba, "host all all 127.0.0.1/32 trust\n").unwrap();
+    let (raw, addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("d.spgdb"))
+        .arg("-")
+        .arg_path(&dir.join("d.wal"))
+        .env("SPG_HBA_FILE", hba.to_str().unwrap())
+        .with_pgwire()
+        .spawn();
+    let _guard = common::ChildGuard(raw);
+    let mut c = connect(&addrs.pgwire.expect("pgwire"), &[]);
+    assert_eq!(ids(&mut c, "SELECT id FROM t ORDER BY id"), "1");
+}

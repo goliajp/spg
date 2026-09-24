@@ -3162,9 +3162,9 @@ pub(crate) fn flush_deferred_begin(
         // The transaction is already gone; nothing to open.
         return Ok(());
     };
-    let records = crate::wal_session::session_records(conn_state, engine, true)?;
+    let records = crate::wal_session::session_records(state, conn_state.pid, engine, true)?;
     crate::wal::write_wal_statement(state, &records, &text, engine.in_mysql_dialect())?;
-    conn_state.wal_session_open.store(true, Relaxed);
+    crate::wal_session::mark_logged(state, conn_state);
     conn_state.tx_logged.store(true, Relaxed);
     conn_state.tx_wrote.store(false, Relaxed);
     Ok(())
@@ -3195,8 +3195,10 @@ fn log_abandoned_transaction(
         return Ok(());
     }
     conn_state.tx_wrote.store(false, Relaxed);
-    let records = crate::wal_session::session_records(conn_state, engine, true)?;
-    crate::wal::write_wal_statement(state, &records, "ROLLBACK", false).map(|_| ())
+    let records = crate::wal_session::session_records(state, conn_state.pid, engine, true)?;
+    crate::wal::write_wal_statement(state, &records, "ROLLBACK", false)?;
+    crate::wal_session::mark_logged(state, conn_state);
+    Ok(())
 }
 
 /// 9.2.0 — what logging a statement leaves the connection to do once
@@ -3339,10 +3341,14 @@ pub(crate) fn log_wire_statement(
         // `append_wal_dialect`. 9.2.0 — and so do its session and
         // transaction; see `wal_session`.
         let closes_logged = edge == crate::TxEdge::Closes && conn_state.tx_logged.load(Relaxed);
-        let records =
-            crate::wal_session::session_records(conn_state, engine, open_now || closes_logged)?;
+        let records = crate::wal_session::session_records(
+            state,
+            conn_state.pid,
+            engine,
+            open_now || closes_logged,
+        )?;
         let end = crate::wal::write_wal_statement(state, &records, sql, engine.in_mysql_dialect())?;
-        conn_state.wal_session_open.store(true, Relaxed);
+        crate::wal_session::mark_logged(state, conn_state);
         // 9.2.0 — a transaction that logged only its BEGIN (a REPEATABLE
         // READ reader) made nothing durable, so its COMMIT does not fsync.
         let made_durable = !closes_logged || conn_state.tx_wrote.load(Relaxed);
@@ -6473,11 +6479,9 @@ fn copy_log(
     // log never opened, and its COMMIT — with "nothing logged" to close —
     // was skipped.
     flush_deferred_begin(state, engine, conn_state)?;
-    let records = crate::wal_session::session_records(conn_state, engine, true)?;
+    let records = crate::wal_session::session_records(state, conn_state.pid, engine, true)?;
     let end = crate::wal::write_wal_statement(state, &records, sql, engine.in_mysql_dialect())?;
-    conn_state
-        .wal_session_open
-        .store(true, std::sync::atomic::Ordering::Relaxed);
+    crate::wal_session::mark_logged(state, conn_state);
     Ok(end)
 }
 

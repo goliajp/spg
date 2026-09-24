@@ -269,6 +269,13 @@ pub(crate) fn perform_checkpoint(state: &ServerState) -> Result<(), String> {
             .sync_data()
             .map_err(|e| format!("CHECKPOINT WAL sync failed: {e}"))?;
         drop(wal_lock);
+        // 9.2.0 — the sessions' descriptions went with the old file; each
+        // writes its own again in front of its next record.
+        state
+            .wal_sessions_here
+            .lock()
+            .map_err(|_| String::from("WAL session set poisoned"))?
+            .clear();
     }
     drop(engine);
     Ok(())

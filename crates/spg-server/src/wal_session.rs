@@ -400,27 +400,42 @@ fn rollback(engine: &mut Engine, tx: TxId) {
 }
 
 /// The records that say whose the next SQL record is: `SESSION_OPEN`
-/// first when this connection has not written one yet, then the prefix.
-/// Read under the caller's engine guard, on the connection's own thread,
-/// so the image is the connection's session.
+/// first when `session` has not described itself in the current WAL file
+/// (a new connection, or the first record after a checkpoint), then the
+/// prefix. Read under the caller's engine write guard with `session`
+/// current, so the image is that session's.
 ///
-/// Nothing is marked here: the caller sets `wal_session_open` once the
+/// Nothing is marked here: the caller calls [`session_logged`] once the
 /// bytes are in the log (a statement that fails writes nothing, and its
 /// `SESSION_OPEN` must then come with the next one).
 pub(crate) fn session_records(
-    conn: &crate::ConnState,
+    state: &crate::ServerState,
+    session: u32,
     engine: &Engine,
     in_tx: bool,
 ) -> std::io::Result<Vec<u8>> {
+    let described = state
+        .wal_sessions_here
+        .lock()
+        .map_err(|_| std::io::Error::other("WAL session set poisoned"))?
+        .contains(&session);
     let mut out = Vec::new();
-    if !conn
-        .wal_session_open
-        .load(std::sync::atomic::Ordering::Relaxed)
-    {
-        out.extend_from_slice(&encode_session_open(conn.pid, &engine.session_image())?);
+    if !described {
+        out.extend_from_slice(&encode_session_open(session, &engine.session_image())?);
     }
-    out.extend_from_slice(&encode_session_prefix(conn.pid, in_tx)?);
+    out.extend_from_slice(&encode_session_prefix(session, in_tx)?);
     Ok(out)
+}
+
+/// The connection's records are in the log: its `SESSION_OPEN` now is
+/// too. (A poisoned set is left unmarked: the session then describes
+/// itself again, which recovery takes as a refresh.)
+pub(crate) fn mark_logged(state: &crate::ServerState, conn: &crate::ConnState) {
+    conn.wal_session_open
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    if let Ok(mut here) = state.wal_sessions_here.lock() {
+        here.insert(conn.pid);
+    }
 }
 
 /// A connection is going away: close its session in the log, which is
@@ -438,6 +453,9 @@ pub(crate) fn log_session_end(state: &crate::ServerState, conn: &crate::ConnStat
     }
     conn.tx_logged
         .store(false, std::sync::atomic::Ordering::Relaxed);
+    if let Ok(mut here) = state.wal_sessions_here.lock() {
+        here.remove(&conn.pid);
+    }
     if conn
         .wal_session_open
         .swap(false, std::sync::atomic::Ordering::Relaxed)

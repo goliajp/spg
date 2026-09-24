@@ -1147,11 +1147,15 @@ pub(crate) fn run_leader_commit_round(state: &ServerState) {
                 } else {
                     encode_wal_auto_commit_sql_metrics(&task.sql, &state.metrics)
                 };
-                let wal_bytes = match encoded {
-                    Ok(b) => {
-                        // 9.2.0 — whose statement it is, then what it drew
-                        // from, then the statement.
-                        let mut framed = task.wal_prefix.clone();
+                // 9.2.0 — whose statement it is, then what it drew from,
+                // then the statement.
+                let prefix = if task.tagged {
+                    crate::wal_session::session_records(state, task.session, &engine, false)
+                } else {
+                    Ok(Vec::new())
+                };
+                let wal_bytes = match prefix.and_then(|p| encoded.map(|b| (p, b))) {
+                    Ok((mut framed, b)) => {
                         framed.extend_from_slice(&encode_wal_volatile_inputs(volatiles));
                         framed.extend_from_slice(&b);
                         framed
@@ -1219,10 +1223,18 @@ pub(crate) fn run_leader_commit_round(state: &ServerState) {
                 // catalog wholesale, erasing whatever had committed in
                 // between.
                 let undo = pre.clone();
-                Some((
-                    audit_and_write_group(state, &mut engine, &prepared, pre),
-                    undo,
-                ))
+                let written = audit_and_write_group(state, &mut engine, &prepared, pre);
+                if written.is_ok()
+                    && let Ok(mut here) = state.wal_sessions_here.lock()
+                {
+                    here.extend(
+                        prepared
+                            .iter()
+                            .filter(|p| p.task.tagged)
+                            .map(|p| p.task.session),
+                    );
+                }
+                Some((written, undo))
             }
         }; // engine write lock released here
 
@@ -1245,6 +1257,13 @@ pub(crate) fn run_leader_commit_round(state: &ServerState) {
                     // them; either way every member is told it failed.
                     if let Ok(mut engine) = state.engine.write() {
                         undo_unsynced_group(state, &mut engine, range.start, range.end, pre);
+                        // Their SESSION_OPEN records may have been cut with
+                        // the group: have them describe themselves again.
+                        if let Ok(mut here) = state.wal_sessions_here.lock() {
+                            for p in prepared.iter().filter(|p| p.task.tagged) {
+                                here.remove(&p.task.session);
+                            }
+                        }
                     }
                     Err(e)
                 }
