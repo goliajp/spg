@@ -1812,6 +1812,22 @@ pub(crate) fn replay_wal_bytes_reporting(
     bytes: &[u8],
     engine: &mut Engine,
 ) -> std::io::Result<WalReplay> {
+    let mut state = crate::wal_session::ReplayState::default();
+    let replay = replay_wal_bytes_with(bytes, engine, &mut state)?;
+    // Whatever the log left open ended with the process that wrote it.
+    state.finish(engine);
+    Ok(replay)
+}
+
+/// As [`replay_wal_bytes_reporting`], leaving whatever the log left open
+/// in `state`: a follower's log is its primary's, and a transaction open
+/// at its end is one the primary is still running, whose remaining
+/// records arrive when streaming resumes.
+pub(crate) fn replay_wal_bytes_with(
+    bytes: &[u8],
+    engine: &mut Engine,
+    state: &mut crate::wal_session::ReplayState,
+) -> std::io::Result<WalReplay> {
     // r1055 (7.38 S3.4) — widen the kill window deterministically: a
     // crash-during-recovery test needs recovery to take long enough
     // to be killed IN, and a sleep per applied frame is the honest
@@ -1823,9 +1839,6 @@ pub(crate) fn replay_wal_bytes_reporting(
         .unwrap_or(0);
     let mut cur = 0;
     let mut applied = 0usize;
-    // What the preceding prefix records said about the next statement:
-    // its volatile inputs (9.0.4), its session and transaction (9.2.0).
-    let mut state = crate::wal_session::ReplayState::default();
     while cur < bytes.len() {
         if bytes.len() - cur < 4 {
             eprintln!(
@@ -1953,7 +1966,7 @@ pub(crate) fn replay_wal_bytes_reporting(
         // `durability_checkpoint`) that shouldn't increment the user-
         // SQL `applied` counter.
         let count_as_applied = if let Some(tag) = v3_type_tag {
-            dispatch_v3_record(tag, payload, frame_off, engine, &mut state)?
+            dispatch_v3_record(tag, payload, frame_off, engine, state)?
         } else {
             let sql = core::str::from_utf8(payload)
                 .map_err(|_| std::io::Error::other("WAL entry has non-UTF-8 SQL"))?;
@@ -1969,8 +1982,6 @@ pub(crate) fn replay_wal_bytes_reporting(
             }
         }
     }
-    // Whatever the log left open ended with the process that wrote it.
-    state.finish(engine);
     // `cur` is where the readable WAL ends: every break above rewinds it
     // to the start of the record it could not read.
     Ok(WalReplay {

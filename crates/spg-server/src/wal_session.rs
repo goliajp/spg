@@ -186,8 +186,27 @@ impl ReplayState {
     pub(crate) fn for_follower() -> Self {
         Self {
             strict: true,
+            ..Self::follower_boot()
+        }
+    }
+
+    /// The state a follower's own recovery replays its copy of the
+    /// primary's log with: the primary's sessions kept apart from the
+    /// follower's clients, as streaming keeps them, and a statement that
+    /// fails quarantined as any recovery does. Streaming then takes it
+    /// over with [`ReplayState::streaming`].
+    pub(crate) fn follower_boot() -> Self {
+        Self {
             session_offset: 0x8000_0000,
             ..Self::default()
+        }
+    }
+
+    /// This state, refusing what it cannot apply from here on.
+    pub(crate) fn streaming(self) -> Self {
+        Self {
+            strict: true,
+            ..self
         }
     }
 

@@ -449,6 +449,9 @@ pub(crate) struct ServerState {
     /// writer of the last bytes can tell they were its own (see
     /// `wal::undo_unsynced_group`).
     pub(crate) wal_cut_from: std::sync::atomic::AtomicU64,
+    /// 9.2.0 — the transactions a follower's recovery left open, handed to
+    /// the streaming loop; see `replay_wal_into_engine`.
+    pub(crate) follower_replay: Mutex<Option<crate::wal_session::ReplayState>>,
     /// v5.4.4 — `try_clone`'d handle to the same underlying WAL
     /// file. The kernel sees both handles as referring to the
     /// same file, so `sync_data` on either flushes the file's
@@ -2404,7 +2407,8 @@ fn run(
         }
     }
 
-    replay_wal_into_engine(&mut engine, wal_path.as_deref(), manifest_wal_baseline)?;
+    let follower_replay =
+        replay_wal_into_engine(&mut engine, wal_path.as_deref(), manifest_wal_baseline)?;
 
     // v7.38.19 — AFTER replay, and the ordering is the whole guard.
     //
@@ -2498,6 +2502,7 @@ fn run(
         wal_durable: Mutex::new(wal_len_at_boot),
         wal_poisoned: AtomicBool::new(false),
         wal_cut_from: std::sync::atomic::AtomicU64::new(0),
+        follower_replay: Mutex::new(follower_replay),
         wal_sync_clone,
         wal_path,
         commit_queue: Mutex::new(CommitQueueState {
@@ -2910,11 +2915,18 @@ fn apply_database_collation(engine: &mut Engine) {
 /// (crash mid-fsync) drop with a warning, not a fatal. When the WAL file
 /// is absent it is created empty so the later append open needs no
 /// `create` branch. Pure extraction.
+/// 9.2.0 — a follower's recovery leaves the transactions its log ends in
+/// open and returns them: they are its primary's, still running, and
+/// their remaining records arrive when streaming resumes. Rolled back
+/// here, a transaction that spanned the follower's restart committed on
+/// the follower without its first half.
 fn replay_wal_into_engine(
     engine: &mut Engine,
     wal_path: Option<&Path>,
     manifest_wal_baseline: u64,
-) -> std::io::Result<()> {
+) -> std::io::Result<Option<crate::wal_session::ReplayState>> {
+    let follower = env::var("SPG_FOLLOW_OF").is_ok_and(|v| !v.is_empty());
+    let mut replay_state = crate::wal_session::ReplayState::follower_boot();
     // Truncated entries (server crash mid-fsync) abort the loop with a
     // warning rather than fatal — the already-applied prefix wins, the
     // trailing partial entry is dropped. An open TX at end-of-WAL is
@@ -2977,7 +2989,11 @@ fn replay_wal_into_engine(
                 bytes.len()
             );
         }
-        let replay = crate::wal::replay_wal_bytes_reporting(&bytes, engine)?;
+        let replay = if follower {
+            crate::wal::replay_wal_bytes_with(&bytes, engine, &mut replay_state)?
+        } else {
+            crate::wal::replay_wal_bytes_reporting(&bytes, engine)?
+        };
         let applied = replay.applied;
         // 9.0.4 — cut the file where recovery stopped reading.
         //
@@ -3003,6 +3019,9 @@ fn replay_wal_into_engine(
             applied,
             p.display()
         );
+        if follower {
+            return Ok(Some(replay_state));
+        }
         if engine.in_transaction() {
             eprintln!("spg-server: WAL ended mid-transaction — auto-rollback");
             engine
@@ -3015,7 +3034,7 @@ fn replay_wal_into_engine(
         fs::write(p, b"")?;
         eprintln!("spg-server: started fresh WAL at {}", p.display());
     }
-    Ok(())
+    Ok(None)
 }
 
 /// v7.33 (D) — open the WAL file for append + clone its handle for the

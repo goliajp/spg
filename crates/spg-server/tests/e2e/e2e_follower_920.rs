@@ -165,3 +165,77 @@ fn a_follower_applies_long_statements_and_interleaved_transactions() {
         "the follower holds what the primary committed"
     );
 }
+
+/// A follower restarted while its primary is in the middle of a
+/// transaction keeps the half it already applied. Its recovery used to
+/// roll that half back; streaming then resumed with the rest, and the
+/// transaction's COMMIT committed only what arrived after the restart.
+#[test]
+fn a_follower_restarted_mid_transaction_keeps_the_first_half() {
+    let dir = unique_dir("restart");
+    let (p_raw, p_addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("p.db"))
+        .arg("-")
+        .arg_path(&dir.join("p.wal"))
+        .with_repl()
+        .with_pgwire()
+        .spawn();
+    let _p = common::ChildGuard(p_raw);
+    let repl = p_addrs.repl.clone().expect("repl");
+    let follower = || {
+        let (raw, addrs) = common::ServerBuilder::new()
+            .arg_path(&dir.join("f.db"))
+            .arg("-")
+            .arg_path(&dir.join("f.wal"))
+            .env("SPG_FOLLOW_OF", repl.as_str())
+            .with_pgwire()
+            .spawn();
+        (
+            common::ChildGuard(raw),
+            addrs.pgwire.expect("follower pgwire"),
+        )
+    };
+    let caught_up = || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let p = std::fs::metadata(dir.join("p.wal")).map_or(0, |m| m.len());
+            let f = std::fs::metadata(dir.join("f.wal")).map_or(0, |m| m.len());
+            if p > 0 && f >= p {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "follower WAL stuck at {f} of {p} bytes"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let (f_guard, _) = follower();
+    let mut a = connect(&p_addrs.pgwire.expect("primary pgwire"), &[]);
+    ok(&mut a, "CREATE TABLE t (id INT)");
+    ok(&mut a, "BEGIN");
+    ok(&mut a, "INSERT INTO t VALUES (1)");
+    caught_up();
+    let mut f_guard = f_guard;
+    let _ = f_guard.0.kill(); // SIGKILL
+    let _ = f_guard.0.wait();
+    let (_f, f_addr) = follower();
+    ok(&mut a, "INSERT INTO t VALUES (2)");
+    ok(&mut a, "COMMIT");
+    ok(&mut a, "INSERT INTO t VALUES (99)");
+    let listing = "SELECT id FROM t ORDER BY id";
+    assert_eq!(ids(&mut a, listing), "1 2 99");
+    let mut f = connect(&f_addr, &[]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut seen = String::new();
+    while Instant::now() < deadline {
+        seen = query(&mut f, listing)
+            .map(|r| r.join(" "))
+            .unwrap_or_default();
+        if seen.contains("99") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(seen, "1 2 99", "the follower holds the whole transaction");
+}

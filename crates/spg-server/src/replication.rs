@@ -1245,8 +1245,20 @@ pub fn run_follower(
     wal_path: PathBuf,
     state: Arc<ServerState>,
 ) {
+    // 9.2.0 — kept across reconnects: a transaction the primary is still
+    // running when the stream drops is continued, not reopened without its
+    // first half. Recovery's leftovers are where it starts.
+    let mut replay = state
+        .follower_replay
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take())
+        .map_or_else(
+            crate::wal_session::ReplayState::for_follower,
+            crate::wal_session::ReplayState::streaming,
+        );
     loop {
-        match follow_once(&master_addr, &db_path, &wal_path, &state) {
+        match follow_once(&master_addr, &db_path, &wal_path, &state, &mut replay) {
             Ok(()) => {
                 eprintln!("spg-server: follower disconnected — retrying");
             }
@@ -1264,6 +1276,7 @@ fn follow_once(
     db_path: &Path,
     wal_path: &Path,
     state: &ServerState,
+    replay: &mut crate::wal_session::ReplayState,
 ) -> std::io::Result<()> {
     let mut stream = TcpStream::connect(master_addr)?;
     stream.set_read_timeout(Some(Duration::from_secs(30)))?;
@@ -1360,6 +1373,9 @@ fn follow_once(
             .write()
             .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
         *g = new_engine.with_clock(crate::wall_clock_micros);
+        // A fresh snapshot replaces the engine, and with it every
+        // transaction the old one had open.
+        *replay = crate::wal_session::ReplayState::for_follower();
     }
     state
         .lag_state
@@ -1384,10 +1400,6 @@ fn follow_once(
         .append(true)
         .open(wal_path)?;
     let mut pending: Vec<u8> = Vec::with_capacity(4096);
-    // 9.0.4 / 9.2.0 — carried BETWEEN drains: a prefix record (volatile
-    // inputs, session) and the statement it belongs to can arrive in
-    // different frames, and a transaction spans many.
-    let mut replay = crate::wal_session::ReplayState::for_follower();
     // v6.7.5 — per-segment chunk assembly state. Populated by
     // `FRAME_TYPE_SEGMENT_FILE_CHUNK` frames; drained + committed
     // to disk once a segment has every chunk in flight.
@@ -1502,7 +1514,7 @@ fn follow_once(
                                 sql_bytes,
                                 at,
                                 &mut eng,
-                                &mut replay,
+                                replay,
                             )?;
                         } else {
                             let sql = core::str::from_utf8(sql_bytes).map_err(|_| {
