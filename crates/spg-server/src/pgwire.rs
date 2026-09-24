@@ -457,10 +457,11 @@ fn handle_pg_simple_query(
     // 9.0.4 — RAII, so the slot empties when the statement ends. It used
     // to be set and never cleared, which left every open connection
     // reading `active` for ever.
-    let _scope = crate::StatementScope::begin(conn_state, &String::from_utf8_lossy(sql_bytes));
+    let scope = crate::StatementScope::begin(conn_state, &String::from_utf8_lossy(sql_bytes));
     let Ok(sql_str) = std::str::from_utf8(sql_bytes) else {
         send_error(wbuf, "22021", "invalid UTF-8 in query")?;
         send_ready_for_query(wbuf, *tx_state)?;
+        scope.finish();
         stream.write_all(wbuf)?;
         wbuf.clear();
         return Ok(());
@@ -470,7 +471,7 @@ fn handle_pg_simple_query(
     // allocation on EVERY query just so the downstream `&sql`
     // borrows would outlive the let. Downstream consumers
     // (`parse_set/show/copy_intent`, `canned_response`,
-    // `execute_with_role`, `persist_wire_write`) all take `&str`,
+    // `execute_with_role`, `log_wire_statement`) all take `&str`,
     // so the slice form is drop-in.
     let sql: &str = sql_str.trim_end_matches(';').trim();
     // v7.39.2 — what the ENGINE is given keeps its terminator.
@@ -498,6 +499,7 @@ fn handle_pg_simple_query(
             Err(msg) => send_error(wbuf, "25001", &msg)?,
         }
         send_ready_for_query(wbuf, *tx_state)?;
+        scope.finish();
         stream.write_all(wbuf)?;
         wbuf.clear();
         return Ok(());
@@ -611,6 +613,7 @@ fn handle_pg_simple_query(
     if let Some(call) = spg_engine::largeobject::parse_lo_file_call(sql) {
         handle_lo_file_call(wbuf, state, role, &call)?;
         send_ready_for_query(wbuf, *tx_state)?;
+        scope.finish();
         stream.write_all(wbuf)?;
         wbuf.clear();
         return Ok(());
@@ -620,6 +623,7 @@ fn handle_pg_simple_query(
         // flush any pending output so the COPY handler
         // starts from a clean wire state.
         if !wbuf.is_empty() {
+            scope.finish();
             stream.write_all(wbuf)?;
             wbuf.clear();
         }
@@ -667,6 +671,7 @@ fn handle_pg_simple_query(
             }
         }
         send_ready_for_query(wbuf, *tx_state)?;
+        scope.finish();
         stream.write_all(wbuf)?;
         wbuf.clear();
         return Ok(());
@@ -677,6 +682,7 @@ fn handle_pg_simple_query(
     if let Some(canned) = canned_response(sql, state, *tx_state) {
         send_canned(wbuf, &canned)?;
         send_ready_for_query(wbuf, *tx_state)?;
+        scope.finish();
         stream.write_all(wbuf)?;
         wbuf.clear();
         return Ok(());
@@ -1120,6 +1126,7 @@ fn handle_pg_simple_query(
                 drain_notifications(state, wbuf, conn_state)?;
                 send_command_complete_select_count(wbuf, n)?;
                 send_ready_for_query(wbuf, *tx_state)?;
+                scope.finish();
                 stream.write_all(wbuf)?;
                 wbuf.clear();
                 return Ok(());
@@ -1145,6 +1152,7 @@ fn handle_pg_simple_query(
                     engine_error_context(state).as_deref(),
                 )?;
                 send_ready_for_query(wbuf, *tx_state)?;
+                scope.finish();
                 stream.write_all(wbuf)?;
                 wbuf.clear();
                 return Ok(());
@@ -1162,21 +1170,20 @@ fn handle_pg_simple_query(
     let was_aborted = *tx_state == b'E';
     // r178 — plain autocommit DML goes through the commit barrier
     // (group fsync, already persisted by the leader); everything else
-    // keeps the inline execute + persist_wire_write flow.
-    let (result, queue_persisted) =
+    // keeps the inline execute + log_wire_statement flow.
+    let (result, logged) =
         match try_queue_plain_dml(state, conn_state, sql, role, *tx_state, settings) {
-            Some(r) => (r, true),
-            None => (
-                execute_with_role(
-                    state,
-                    sql_exec,
-                    role,
-                    cancel,
-                    matches!(*tx_state, b'T' | b'E'),
-                    conn_state.tx_id,
-                    settings,
-                ),
-                false,
+            // Queue-routed statements were logged and flushed by the leader.
+            Some(r) => (r, Ok(Logged::default())),
+            None => execute_and_log(
+                state,
+                sql_exec,
+                sql,
+                role,
+                cancel,
+                matches!(*tx_state, b'T' | b'E'),
+                conn_state,
+                settings,
             ),
         };
     conn_state
@@ -1184,19 +1191,10 @@ fn handle_pg_simple_query(
         .store(0, std::sync::atomic::Ordering::Relaxed);
     drain_notices(state, wbuf)?;
     drain_notifications(state, wbuf, conn_state)?;
-    // v7.33 (A1) — persist the write (WAL/snapshot + audit)
-    // before acking it; a durability failure surfaces as a
+    // v7.33 (A1) — the write is durable (WAL/snapshot + audit)
+    // before it is acked; a durability failure surfaces as a
     // query error, never a false CommandComplete.
-    let result = if queue_persisted {
-        result
-    } else {
-        match persist_wire_write(state, sql, &result, conn_state) {
-            Ok(()) => result,
-            Err(e) => Err(EngineError::Unsupported(format!(
-                "durability append failed: {e}"
-            ))),
-        }
-    };
+    let result = settle(state, result, logged);
     match result {
         Ok(QueryResult::Rows { columns, rows }) => {
             send_row_description(wbuf, &columns)?;
@@ -1290,6 +1288,7 @@ fn handle_pg_simple_query(
         }
     }
     send_ready_for_query(wbuf, *tx_state)?;
+    scope.finish();
     stream.write_all(wbuf)?;
     wbuf.clear();
     Ok(())
@@ -1461,20 +1460,19 @@ fn handle_pg_simple_query_one_into_wbuf(
     // r178 — same commit-barrier routing as the single-statement
     // handler; per-statement of a multi-statement script each split
     // statement is a candidate on its own.
-    let (result, queue_persisted) =
+    let (result, logged) =
         match try_queue_plain_dml(state, conn_state, sql, role, *tx_state, settings) {
-            Some(r) => (r, true),
-            None => (
-                execute_with_role(
-                    state,
-                    sql_exec,
-                    role,
-                    cancel,
-                    matches!(*tx_state, b'T' | b'E'),
-                    conn_state.tx_id,
-                    settings,
-                ),
-                false,
+            // Queue-routed statements were logged and flushed by the leader.
+            Some(r) => (r, Ok(Logged::default())),
+            None => execute_and_log(
+                state,
+                sql_exec,
+                sql,
+                role,
+                cancel,
+                matches!(*tx_state, b'T' | b'E'),
+                conn_state,
+                settings,
             ),
         };
     conn_state
@@ -1482,16 +1480,7 @@ fn handle_pg_simple_query_one_into_wbuf(
         .store(0, std::sync::atomic::Ordering::Relaxed);
     drain_notices(state, wbuf)?;
     drain_notifications(state, wbuf, conn_state)?;
-    let result = if queue_persisted {
-        result
-    } else {
-        match persist_wire_write(state, sql, &result, conn_state) {
-            Ok(()) => result,
-            Err(e) => Err(EngineError::Unsupported(format!(
-                "durability append failed: {e}"
-            ))),
-        }
-    };
+    let result = settle(state, result, logged);
     match result {
         Ok(QueryResult::Rows { columns, rows }) => {
             send_row_description(wbuf, &columns)?;
@@ -2731,6 +2720,79 @@ fn try_queue_plain_dml(
     Some(result)
 }
 
+/// Execute `sql_exec` for this connection and log it (as `sql_log`)
+/// under the same engine guard; the logging outcome still to be settled
+/// once the guard is gone.
+#[allow(clippy::too_many_arguments)]
+fn execute_and_log(
+    state: &Arc<ServerState>,
+    sql_exec: &str,
+    sql_log: &str,
+    role: Role,
+    cancel: CancelToken<'_>,
+    conn_in_tx: bool,
+    conn_state: &crate::ConnState,
+    settings: &std::collections::HashMap<String, String>,
+) -> (Result<QueryResult, EngineError>, std::io::Result<Logged>) {
+    let mut logged: std::io::Result<Logged> = Ok(Logged::default());
+    let result = execute_with_role(
+        state,
+        sql_exec,
+        role,
+        cancel,
+        conn_in_tx,
+        conn_state.tx_id,
+        settings,
+        &mut |engine, r| logged = log_wire_statement(state, engine, sql_log, r, conn_state),
+    );
+    (result, logged)
+}
+
+/// [`log_wire_statement`] for an extended-protocol Execute, under the
+/// guard it ran under. A write is logged as its bind-final SQL
+/// (placeholders substituted — the same walk the execution just ran, so
+/// replay reproduces the effect); anything else only needs the Parse
+/// text, whose first word is all the transaction bookkeeping reads.
+fn log_prepared(
+    state: &ServerState,
+    engine: &spg_engine::Engine,
+    result: &Result<QueryResult, EngineError>,
+    stmt: &PreparedStmt,
+    params: &[spg_storage::Value<'static>],
+    conn_state: &crate::ConnState,
+) -> std::io::Result<Logged> {
+    if matches!(
+        result,
+        Err(EngineError::LockWouldBlock | EngineError::DeferrableWouldBlock)
+    ) {
+        return Ok(Logged::default());
+    }
+    let wrote = result.is_ok() && !matches!(stmt.ast, spg_sql::ast::Statement::Select(_));
+    if wrote && !params.is_empty() {
+        let mut bind_ast = stmt.ast.clone();
+        spg_engine::substitute_placeholders(&mut bind_ast, params)
+            .map_err(|e| std::io::Error::other(format!("bind-final render failed: {e}")))?;
+        return log_wire_statement(state, engine, &bind_ast.to_string(), result, conn_state);
+    }
+    log_wire_statement(state, engine, &stmt.sql, result, conn_state)
+}
+
+/// Finish what logging a statement left to do, with the engine guard
+/// gone; a statement whose record did not become durable is answered
+/// with that error instead of its result.
+pub(crate) fn settle(
+    state: &Arc<ServerState>,
+    result: Result<QueryResult, EngineError>,
+    logged: std::io::Result<Logged>,
+) -> Result<QueryResult, EngineError> {
+    match logged.and_then(|l| finish_logged(state, l)) {
+        Ok(()) => result,
+        Err(e) => Err(EngineError::Unsupported(format!(
+            "durability append failed: {e}"
+        ))),
+    }
+}
+
 fn execute_with_role(
     state: &Arc<ServerState>,
     sql: &str,
@@ -2745,6 +2807,10 @@ fn execute_with_role(
     // v7.39 (round 299) — session GUCs; `lock_timeout` bounds the
     // blocking `FOR UPDATE` wait.
     settings: &std::collections::HashMap<String, String>,
+    // 9.2.0 — run under the engine guard the statement last ran under
+    // (the write path only; a read logs nothing), so what it logs lands
+    // in the order statements ran. See `log_wire_statement`.
+    log: &mut dyn FnMut(&spg_engine::Engine, &Result<QueryResult, EngineError>),
 ) -> Result<QueryResult, EngineError> {
     // v5.1: cold-tier preload — kept symmetric with the native
     // Op::Query path so a sweep that drives the server through
@@ -2886,6 +2952,12 @@ fn execute_with_role(
                 // connection's request can be picked up; the sleep
                 // itself happens below, with the guard gone.
                 let sleep_us = engine.take_pending_sleep_us();
+                if !matches!(
+                    r,
+                    Err(EngineError::LockWouldBlock | EngineError::DeferrableWouldBlock)
+                ) {
+                    log(&engine, &r);
+                }
                 (r, sleep_us)
             }; // guard drops here — the holder can now commit
             let (attempt, sleep_us) = attempt;
@@ -3070,11 +3142,12 @@ fn trace_frontend_message(msg_type: u8, body: &[u8], tx_state: u8) {
 ///
 /// Every path that appends to the WAL on a connection has to call this
 /// first. COPY is the one that does not go through
-/// [`persist_wire_write`]: `BEGIN; COPY t FROM STDIN; COMMIT;` would
+/// [`log_wire_statement`]: `BEGIN; COPY t FROM STDIN; COMMIT;` would
 /// otherwise put the rows in the log with no transaction around them,
 /// and a torn COPY would replay as a run of separate commits.
 pub(crate) fn flush_deferred_begin(
-    state: &Arc<ServerState>,
+    state: &ServerState,
+    engine: &spg_engine::Engine,
     conn_state: &crate::ConnState,
 ) -> std::io::Result<()> {
     use std::sync::atomic::Ordering::Relaxed;
@@ -3085,19 +3158,12 @@ pub(crate) fn flush_deferred_begin(
     // bare `BEGIN` replayed a REPEATABLE READ or read-only transaction as
     // READ COMMITTED read-write. And tagged with the session, like every
     // record the connection writes.
-    let (text, mysql, records) = {
-        let e = state
-            .engine
-            .read()
-            .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?;
-        let Some(text) = e.begin_statement_text(conn_state.tx_id) else {
-            // The transaction is already gone; nothing to open.
-            return Ok(());
-        };
-        let records = crate::wal_session::session_records(conn_state, &e, true)?;
-        (text, e.in_mysql_dialect(), records)
+    let Some(text) = engine.begin_statement_text(conn_state.tx_id) else {
+        // The transaction is already gone; nothing to open.
+        return Ok(());
     };
-    crate::wal::append_wal_dialect(state, &records, &text, false, mysql)?;
+    let records = crate::wal_session::session_records(conn_state, engine, true)?;
+    crate::wal::write_wal_statement(state, &records, &text, engine.in_mysql_dialect())?;
     conn_state.wal_session_open.store(true, Relaxed);
     conn_state.tx_logged.store(true, Relaxed);
     conn_state.tx_wrote.store(false, Relaxed);
@@ -3116,11 +3182,10 @@ fn names_a_subscription(sql: &str) -> bool {
 }
 
 /// 9.2.0 — close a logged transaction that ended without its own record:
-/// a COMMIT that failed (the engine rolled it back), or a connection that
-/// went away mid-transaction. Recovery would otherwise keep it open, and
-/// its uncommitted writes would stand in the way of everything the log
-/// holds after it.
-pub(crate) fn log_abandoned_transaction(
+/// a COMMIT that failed (the engine rolled it back). Recovery would
+/// otherwise keep it open, and its uncommitted writes would stand in the
+/// way of everything the log holds after it.
+fn log_abandoned_transaction(
     state: &ServerState,
     conn_state: &crate::ConnState,
     engine: &spg_engine::Engine,
@@ -3131,40 +3196,77 @@ pub(crate) fn log_abandoned_transaction(
     }
     conn_state.tx_wrote.store(false, Relaxed);
     let records = crate::wal_session::session_records(conn_state, engine, true)?;
-    crate::wal::append_wal_dialect(state, &records, "ROLLBACK", false, false)
+    crate::wal::write_wal_statement(state, &records, "ROLLBACK", false).map(|_| ())
 }
 
-pub(crate) fn persist_wire_write(
-    state: &Arc<ServerState>,
+/// 9.2.0 — what logging a statement leaves the connection to do once
+/// the engine lock is released, before it answers the client.
+#[derive(Debug, Default)]
+#[must_use]
+pub(crate) struct Logged {
+    /// The WAL has to be durable up to here first (a commit point under
+    /// `synchronous_commit`).
+    flush_to: Option<u64>,
+    /// A subscription was created, altered or dropped: its worker has to
+    /// be started or stopped. Done after the lock, since reconciling
+    /// reads the engine itself.
+    reconcile_subscriptions: bool,
+}
+
+/// Finish what [`log_wire_statement`] left: make the record durable, and
+/// start or stop subscription workers.
+///
+/// # Errors
+/// The flush's error: the statement is not durable and must not be
+/// acknowledged as done.
+pub(crate) fn finish_logged(state: &Arc<ServerState>, logged: Logged) -> std::io::Result<()> {
+    if let Some(end) = logged.flush_to {
+        crate::wal::wal_flush_to(state, end)?;
+    }
+    if logged.reconcile_subscriptions {
+        crate::reconcile_subscriptions(state);
+    }
+    Ok(())
+}
+
+/// Log what `sql` just did on this connection: its WAL record (or the
+/// no-WAL snapshot) and its audit entry.
+///
+/// 9.2.0 — called under the engine guard the statement ran under, so the
+/// log holds statements in the order they ran. It was called after the
+/// guard was released, and another connection's statement could be
+/// logged in between: two connections racing non-commuting UPDATEs of one
+/// row recovered to a different value than they had run to (the
+/// `racing_updates_recover_to_the_value_they_ran_to` pin, two runs in
+/// three). Nothing here waits on the disk; the fsync the caller still
+/// owes is in the returned [`Logged`].
+pub(crate) fn log_wire_statement(
+    state: &ServerState,
+    engine: &spg_engine::Engine,
     sql: &str,
     result: &Result<QueryResult, EngineError>,
     conn_state: &crate::ConnState,
-) -> std::io::Result<()> {
+) -> std::io::Result<Logged> {
     use std::sync::atomic::Ordering::Relaxed;
     let tx_id = conn_state.tx_id;
     let edge = crate::wal_tx_edge(sql);
+    let open_now = engine.is_tx_open(tx_id);
     if state.wal.is_some() {
-        let (open_now, frozen) = match state.engine.read() {
-            Ok(e) => {
-                // 9.2.0 — a logged transaction that is gone without its own
-                // closing record (a failed COMMIT) is closed in the log now.
-                let closes_itself = result.is_ok() && edge == crate::TxEdge::Closes;
-                if conn_state.tx_logged.load(Relaxed) && !e.is_tx_open(tx_id) && !closes_itself {
-                    log_abandoned_transaction(state, conn_state, &e)?;
-                }
-                (e.is_tx_open(tx_id), e.tx_view_is_frozen(tx_id))
-            }
-            Err(_) => return Err(std::io::Error::other("engine rwlock poisoned")),
-        };
+        // 9.2.0 — a logged transaction that is gone without its own
+        // closing record (a failed COMMIT) is closed in the log now.
+        let closes_itself = result.is_ok() && edge == crate::TxEdge::Closes;
+        if conn_state.tx_logged.load(Relaxed) && !open_now && !closes_itself {
+            log_abandoned_transaction(state, conn_state, engine)?;
+        }
         // 9.2.0 — a transaction whose view froze with this statement
         // (REPEATABLE READ / SERIALIZABLE, at BEGIN or at SET TRANSACTION)
         // is logged from this point: it sees the data as of now, and
         // recovery has to open it at the same place in the log.
-        if open_now && frozen {
+        if open_now && engine.tx_view_is_frozen(tx_id) {
             if edge == crate::TxEdge::Opens {
                 conn_state.tx_unlogged.store(true, Relaxed);
             }
-            flush_deferred_begin(state, conn_state)?;
+            flush_deferred_begin(state, engine, conn_state)?;
         }
     }
     // v7.39 (round 178) — a DML with RETURNING answers `Rows`, not
@@ -3178,16 +3280,16 @@ pub(crate) fn persist_wire_write(
             modified_catalog, ..
         }) => *modified_catalog,
         Ok(QueryResult::Rows { .. }) if crate::sql_is_dmlish(sql) => true,
-        _ => return Ok(()), // read / error — nothing to persist
+        _ => return Ok(Logged::default()), // read / error — nothing to persist
     };
-    let modified_catalog = &modified_catalog;
     // 9.2.0 — CREATE / ALTER / DROP SUBSCRIPTION start and stop a worker,
     // and only the native protocol ever asked for that: over this wire (and
     // MySQL's) the subscription was recorded and nothing streamed until the
-    // server restarted. Reconciling is idempotent.
-    if *modified_catalog && names_a_subscription(sql) {
-        crate::reconcile_subscriptions(state);
-    }
+    // server restarted.
+    let mut logged = Logged {
+        flush_to: None,
+        reconcile_subscriptions: modified_catalog && names_a_subscription(sql),
+    };
     if state.wal.is_some() {
         // 9.0.5 — a transaction's first RECORD is what starts it.
         //
@@ -3208,13 +3310,13 @@ pub(crate) fn persist_wire_write(
                 if !conn_state.tx_logged.load(Relaxed) {
                     conn_state.tx_unlogged.store(true, Relaxed);
                 }
-                return Ok(());
+                return Ok(logged);
             }
             crate::TxEdge::Closes => {
                 if conn_state.tx_unlogged.swap(false, Relaxed) {
                     // Nothing was logged between the two ends, so there
                     // is nothing to close — and nothing to fsync.
-                    return Ok(());
+                    return Ok(logged);
                 }
             }
             crate::TxEdge::Neither => {}
@@ -3222,73 +3324,56 @@ pub(crate) fn persist_wire_write(
         // r1055 (D29) — audit BEFORE the durable append, so an audit
         // failure means nothing persisted and the client's error
         // tells the truth.
-        if *modified_catalog && state.audit_path.is_some() {
+        if modified_catalog && state.audit_path.is_some() {
             crate::append_audit_pub(state, sql)?;
         }
         // 9.0.5 — this statement is the first thing the transaction
-        // logs, so its `BEGIN` goes in front of it. Without fsync: the
-        // COMMIT is still the durability point.
-        flush_deferred_begin(state, conn_state)?;
+        // logs, so its `BEGIN` goes in front of it.
+        flush_deferred_begin(state, engine, conn_state)?;
         // v7.37.15 (r172) / v7.39 (rounds 177, 304) — PG fsyncs only at
         // COMMIT points, and the witness is THIS connection's slot: a
-        // statement that leaves it inside its own transaction appends
-        // without fsync; the COMMIT pays once for the whole block.
+        // statement that leaves it inside its own transaction is not a
+        // durability point; the COMMIT pays once for the whole block.
         //
         // v7.39.2 — the dialect travels with the statement; see
         // `append_wal_dialect`. 9.2.0 — and so do its session and
         // transaction; see `wal_session`.
         let closes_logged = edge == crate::TxEdge::Closes && conn_state.tx_logged.load(Relaxed);
-        let (in_tx, mysql, sync_wanted, records) = {
-            let e = state
-                .engine
-                .read()
-                .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?;
-            let in_tx = e.is_tx_open(tx_id);
-            let records =
-                crate::wal_session::session_records(conn_state, &e, in_tx || closes_logged)?;
-            (
-                in_tx,
-                e.in_mysql_dialect(),
-                crate::wal::engine_sync_commit(&e),
-                records,
-            )
-        };
+        let records =
+            crate::wal_session::session_records(conn_state, engine, open_now || closes_logged)?;
+        let end = crate::wal::write_wal_statement(state, &records, sql, engine.in_mysql_dialect())?;
+        conn_state.wal_session_open.store(true, Relaxed);
         // 9.2.0 — a transaction that logged only its BEGIN (a REPEATABLE
         // READ reader) made nothing durable, so its COMMIT does not fsync.
         let made_durable = !closes_logged || conn_state.tx_wrote.load(Relaxed);
-        crate::wal::append_wal_dialect(
-            state,
-            &records,
-            sql,
-            sync_wanted && !in_tx && made_durable,
-            mysql,
-        )?;
-        conn_state.wal_session_open.store(true, Relaxed);
-        if in_tx {
+        if open_now {
             conn_state.tx_wrote.store(true, Relaxed);
         } else {
             conn_state.tx_logged.store(false, Relaxed);
             conn_state.tx_wrote.store(false, Relaxed);
         }
-    } else if *modified_catalog && state.db_path.is_some() {
+        if !open_now && made_durable && crate::wal::engine_sync_commit(engine) {
+            logged.flush_to = Some(end);
+        } else {
+            state
+                .async_commit_dirty
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+    } else if modified_catalog && state.db_path.is_some() {
         // No-WAL mode: capture the current committed state.
-        let bytes = state
-            .engine
-            .read()
-            .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?
-            .snapshot();
-        if *modified_catalog && state.audit_path.is_some() {
+        let bytes = engine.snapshot();
+        if state.audit_path.is_some() {
             crate::append_audit_pub(state, sql)?;
         }
         if let Some(path) = state.db_path.as_deref() {
             crate::write_atomic(path, &bytes)?;
         }
-    } else if *modified_catalog && state.audit_path.is_some() {
+    } else if modified_catalog && state.audit_path.is_some() {
         // Audit-only server (no WAL, no db snapshot): nothing durable
         // to order against; the entry still lands.
         crate::append_audit_pub(state, sql)?;
     }
-    Ok(())
+    Ok(logged)
 }
 
 /// 8.0.2 — the prepared statement an `EXECUTE` names, asked of the
@@ -4938,154 +5023,141 @@ fn handle_execute(
         .and_then(parse_timeout_ms)
         .unwrap_or(0)
         > 0;
-    let (result, queue_persisted) =
-        if *tx_state == b'I' && state.wal.is_some() && plain_dml && !timeout_set {
-            if matches!(role, Role::ReadOnly) {
+    let (result, logged) = if *tx_state == b'I' && state.wal.is_some() && plain_dml && !timeout_set
+    {
+        if matches!(role, Role::ReadOnly) {
+            return Err(proto("permission denied: readonly role".to_string()));
+        }
+        // r198 — a parameterless statement's bind-final SQL IS the
+        // Parse text; skip the AST deep-clone + re-render (~2 ms on
+        // a 1000-row VALUES batch).
+        let bind_sql = if portal.params.is_empty() {
+            stmt.sql.clone()
+        } else {
+            let mut bind_ast = stmt.ast.clone();
+            spg_engine::substitute_placeholders(&mut bind_ast, &portal.params)
+                .map_err(|e| proto(format!("Execute: bind-final render failed: {e}")))?;
+            bind_ast.to_string()
+        };
+        // Fresh per-task flag — same reasoning as the simple-query
+        // route (no watchdog on this path; timeout sessions excluded).
+        let queue_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (result, wal_outcome, leader_audited) = crate::commit_queue_execute(
+            state,
+            Some(conn_state),
+            bind_sql.clone(),
+            &queue_flag,
+            lock_wait_deadline(settings),
+        );
+        if let Err(e) = wal_outcome {
+            return Err(proto(format!("Execute: durability append failed: {e}")));
+        }
+        // r1055 (D29) — audit ran inside the leader, before any
+        // WAL byte; the post-hoc append that lived here was the
+        // extended-protocol copy of the error-but-applied defect.
+        // 9.0.0 — the same over-strong invariant as the simple
+        // protocol's, and the same cure: a statement that errored
+        // changed nothing, so it audits nothing.
+        debug_assert!(
+            leader_audited
+                || state.audit_path.is_none()
+                || !matches!(
+                    result,
+                    Ok(QueryResult::CommandOk {
+                        modified_catalog: true,
+                        ..
+                    })
+                ),
+            "queued Execute skipped the leader audit barrier"
+        );
+        // Queue-routed statements were logged and flushed by the leader.
+        (result, Ok(Logged::default()))
+    } else {
+        let result = {
+            // execute_prepared takes &mut self for symmetry with the
+            // simple-query path, so both read and write hold the write
+            // lock for the duration (single-writer transactional state).
+            let mut eng = state
+                .engine
+                .write()
+                .map_err(|_| proto("Execute: engine lock poisoned".to_string()))?;
+            // Role gate — same shape as `execute_with_role`.
+            if needs_write && matches!(role, Role::ReadOnly) {
                 return Err(proto("permission denied: readonly role".to_string()));
             }
-            // r198 — a parameterless statement's bind-final SQL IS the
-            // Parse text; skip the AST deep-clone + re-render (~2 ms on
-            // a 1000-row VALUES batch).
-            let bind_sql = if portal.params.is_empty() {
-                stmt.sql.clone()
-            } else {
-                let mut bind_ast = stmt.ast.clone();
-                spg_engine::substitute_placeholders(&mut bind_ast, &portal.params)
-                    .map_err(|e| proto(format!("Execute: bind-final render failed: {e}")))?;
-                bind_ast.to_string()
-            };
-            // Fresh per-task flag — same reasoning as the simple-query
-            // route (no watchdog on this path; timeout sessions excluded).
-            let queue_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let (result, wal_outcome, leader_audited) = crate::commit_queue_execute(
-                state,
-                Some(conn_state),
-                bind_sql.clone(),
-                &queue_flag,
-                lock_wait_deadline(settings),
+            // v7.39 (round 443) — bind the statement to THIS connection's
+            // transaction slot.
+            //
+            // `execute_prepared_with_cancel` hardcodes `IMPLICIT_TX`, so a
+            // `BEGIN` arriving over the extended protocol registered its
+            // transaction on slot 0 instead of the connection's. Nothing
+            // downstream could then see it: `is_tx_open(conn tx_id)` stayed
+            // false, so ReadyForQuery kept reporting 'I', every following
+            // DML took the `tx_state == b'I'` group-commit route, and the
+            // client's COMMIT closed a slot that held none of the writes.
+            // The WAL still recorded BEGIN / … / COMMIT as text, so a
+            // restart replayed the rows the live engine had never applied —
+            // measured in round 442 as a disk image that disagrees with
+            // memory.
+            //
+            // Every client that prepares statements — sqlx's `query()`,
+            // JDBC, psycopg3, the ORMs on top of them — is on this path.
+            //
+            // The slot-taking entry point has existed since round 303, which
+            // added it for mysql-wire; its doc comment says pgwire "achieves
+            // [the same] by rendering bind-final SQL through execute_in",
+            // and that was true of the simple-query path only.
+            // 9.1.0 — with the Parse message's own text, so this
+            // statement reaches `spg_stat_query` and the slow-query
+            // log. It is already held here; nothing is rendered.
+            let r = eng.execute_prepared_in_as(
+                stmt.ast.clone(),
+                &portal.params,
+                conn_state.tx_id,
+                cancel,
+                Some(stmt.sql.as_str()),
             );
-            if let Err(e) = wal_outcome {
-                return Err(proto(format!("Execute: durability append failed: {e}")));
-            }
-            // r1055 (D29) — audit ran inside the leader, before any
-            // WAL byte; the post-hoc append that lived here was the
-            // extended-protocol copy of the error-but-applied defect.
-            // 9.0.0 — the same over-strong invariant as the simple
-            // protocol's, and the same cure: a statement that errored
-            // changed nothing, so it audits nothing.
-            debug_assert!(
-                leader_audited
-                    || state.audit_path.is_none()
-                    || !matches!(
-                        result,
-                        Ok(QueryResult::CommandOk {
-                            modified_catalog: true,
-                            ..
-                        })
-                    ),
-                "queued Execute skipped the leader audit barrier"
-            );
-            (result, true)
-        } else {
-            let result = {
-                // execute_prepared takes &mut self for symmetry with the
-                // simple-query path, so both read and write hold the write
-                // lock for the duration (single-writer transactional state).
-                let mut eng = state
-                    .engine
-                    .write()
-                    .map_err(|_| proto("Execute: engine lock poisoned".to_string()))?;
-                // Role gate — same shape as `execute_with_role`.
-                if needs_write && matches!(role, Role::ReadOnly) {
-                    return Err(proto("permission denied: readonly role".to_string()));
-                }
-                // v7.39 (round 443) — bind the statement to THIS connection's
-                // transaction slot.
-                //
-                // `execute_prepared_with_cancel` hardcodes `IMPLICIT_TX`, so a
-                // `BEGIN` arriving over the extended protocol registered its
-                // transaction on slot 0 instead of the connection's. Nothing
-                // downstream could then see it: `is_tx_open(conn tx_id)` stayed
-                // false, so ReadyForQuery kept reporting 'I', every following
-                // DML took the `tx_state == b'I'` group-commit route, and the
-                // client's COMMIT closed a slot that held none of the writes.
-                // The WAL still recorded BEGIN / … / COMMIT as text, so a
-                // restart replayed the rows the live engine had never applied —
-                // measured in round 442 as a disk image that disagrees with
-                // memory.
-                //
-                // Every client that prepares statements — sqlx's `query()`,
-                // JDBC, psycopg3, the ORMs on top of them — is on this path.
-                //
-                // The slot-taking entry point has existed since round 303, which
-                // added it for mysql-wire; its doc comment says pgwire "achieves
-                // [the same] by rendering bind-final SQL through execute_in",
-                // and that was true of the simple-query path only.
-                // 9.1.0 — with the Parse message's own text, so this
-                // statement reaches `spg_stat_query` and the slow-query
-                // log. It is already held here; nothing is rendered.
-                eng.execute_prepared_in_as(
-                    stmt.ast.clone(),
-                    &portal.params,
-                    conn_state.tx_id,
-                    cancel,
-                    Some(stmt.sql.as_str()),
-                )
-            };
-            // 7.38.1 S2.2 — the row-lock wait loop, extended-protocol
-            // edition: retry outside the guard until the holder's
-            // COMMIT frees the row (deadlocks resolve via the
-            // engine's detector on each re-registered wait edge).
-            let mut result = result;
-            let lock_deadline = lock_wait_deadline(settings);
-            let mut waits = 0u32;
-            while matches!(result, Err(spg_engine::EngineError::LockWouldBlock)) {
-                if let Some(d) = lock_deadline
-                    && std::time::Instant::now() >= d
-                {
-                    result = Err(spg_engine::EngineError::Unsupported(
-                        "canceling statement due to lock timeout".into(),
-                    ));
-                    break;
-                }
-                crate::lock_wait_backoff(waits);
-                waits += 1;
-                let mut eng = state
-                    .engine
-                    .write()
-                    .map_err(|_| proto("Execute: engine lock poisoned".to_string()))?;
-                result = eng.execute_prepared_in_as(
-                    stmt.ast.clone(),
-                    &portal.params,
-                    conn_state.tx_id,
-                    cancel,
-                    Some(stmt.sql.as_str()),
-                );
-            }
-            (result, false)
+            let logged = log_prepared(state, &eng, &r, stmt, &portal.params, conn_state);
+            (r, logged)
         };
-    // v7.33 (A1) — persist the write to the WAL (or the no-WAL snapshot)
-    // BEFORE acking it. Pre-7.33 `handle_execute` persisted nothing, so
-    // server-mode prepared writes were lost on crash. Render the
-    // bind-final SQL (placeholders substituted to literals — the same
-    // walk execute_prepared just ran, so replay reproduces the effect)
-    // and route it through the shared persister both pgwire paths use.
-    // Queue-routed statements were already appended by the leader.
-    // r178 — RETURNING DML answers Rows; persist those too (the
-    // shared persister re-checks the statement shape itself).
-    if !queue_persisted
-        && needs_write
-        && matches!(
-            &result,
-            Ok(QueryResult::CommandOk { .. }) | Ok(QueryResult::Rows { .. })
-        )
-    {
-        let mut bind_ast = stmt.ast.clone();
-        spg_engine::substitute_placeholders(&mut bind_ast, &portal.params)
-            .map_err(|e| proto(format!("Execute: bind-final render failed: {e}")))?;
-        persist_wire_write(state, &bind_ast.to_string(), &result, conn_state)
-            .map_err(|e| proto(format!("Execute: durability append failed: {e}")))?;
-    }
+        let (result, mut logged) = result;
+        // 7.38.1 S2.2 — the row-lock wait loop, extended-protocol
+        // edition: retry outside the guard until the holder's
+        // COMMIT frees the row (deadlocks resolve via the
+        // engine's detector on each re-registered wait edge).
+        let mut result = result;
+        let lock_deadline = lock_wait_deadline(settings);
+        let mut waits = 0u32;
+        while matches!(result, Err(spg_engine::EngineError::LockWouldBlock)) {
+            if let Some(d) = lock_deadline
+                && std::time::Instant::now() >= d
+            {
+                result = Err(spg_engine::EngineError::Unsupported(
+                    "canceling statement due to lock timeout".into(),
+                ));
+                break;
+            }
+            crate::lock_wait_backoff(waits);
+            waits += 1;
+            let mut eng = state
+                .engine
+                .write()
+                .map_err(|_| proto("Execute: engine lock poisoned".to_string()))?;
+            result = eng.execute_prepared_in_as(
+                stmt.ast.clone(),
+                &portal.params,
+                conn_state.tx_id,
+                cancel,
+                Some(stmt.sql.as_str()),
+            );
+            logged = log_prepared(state, &eng, &result, stmt, &portal.params, conn_state);
+        }
+        (result, logged)
+    };
+    // v7.33 (A1) — the write is durable (WAL or the no-WAL snapshot)
+    // BEFORE it is acked. Pre-7.33 `handle_execute` persisted nothing, so
+    // server-mode prepared writes were lost on crash.
+    let result = settle(state, result, logged);
     let (wire_style, wire_tz) = state
         .engine
         .read()
@@ -6295,18 +6367,33 @@ fn send_copy_in_failure(stream: &mut dyn Write, f: &CopyInFailure) -> std::io::R
     }
 }
 
-/// Run `sql` on this connection's slot.
+/// Run `sql` on this connection's slot and, when it succeeds, log it —
+/// under one engine guard, so the record lands where the statement ran
+/// (9.2.0; see `log_wire_statement`). The fsync `sync` asks for happens
+/// after the guard is gone.
+///
+/// COPY writes its own records rather than going through
+/// `log_wire_statement`: every one of them is inside a transaction (the
+/// client's, or the one COPY wraps itself in).
 fn copy_in_execute(
     state: &Arc<ServerState>,
-    tx_id: spg_engine::TxId,
+    conn_state: &crate::ConnState,
     sql: &str,
-) -> Result<(), EngineError> {
-    state
-        .engine
-        .write()
-        .map_err(|_| EngineError::Unsupported("engine rwlock poisoned".into()))?
-        .execute_in(sql, tx_id)
-        .map(|_| ())
+    sync: bool,
+) -> Result<(), CopyInFailure> {
+    let end = {
+        let mut engine = state.engine.write().map_err(|_| {
+            CopyInFailure::Engine(EngineError::Unsupported("engine rwlock poisoned".into()))
+        })?;
+        engine
+            .execute_in(sql, conn_state.tx_id)
+            .map_err(CopyInFailure::Engine)?;
+        copy_log(state, &engine, conn_state, sql).map_err(|e| CopyInFailure::Wal(format!("{e}")))?
+    };
+    if sync {
+        crate::wal::wal_flush_to(state, end).map_err(|e| CopyInFailure::Wal(format!("{e}")))?;
+    }
+    Ok(())
 }
 
 /// v7.39 (round 250) — COPY is ONE command: the rows go in inside one
@@ -6317,11 +6404,7 @@ fn copy_in_begin(
     state: &Arc<ServerState>,
     conn_state: &crate::ConnState,
 ) -> Result<(), CopyInFailure> {
-    copy_in_execute(state, conn_state.tx_id, "BEGIN").map_err(CopyInFailure::Engine)?;
-    if let Err(e) = copy_log(state, conn_state, "BEGIN", false) {
-        copy_in_rollback(state, conn_state);
-        return Err(CopyInFailure::Wal(format!("{e}")));
-    }
+    copy_in_execute(state, conn_state, "BEGIN", false)?;
     conn_state
         .tx_logged
         .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -6330,9 +6413,12 @@ fn copy_in_begin(
 
 fn copy_in_rollback(state: &Arc<ServerState>, conn_state: &crate::ConnState) {
     // The COPY's own error is the one the client needs; a ROLLBACK that
-    // fails leaves nothing further to undo.
-    let _ = copy_in_execute(state, conn_state.tx_id, "ROLLBACK");
-    let _ = copy_log(state, conn_state, "ROLLBACK", false);
+    // fails leaves nothing further to undo, and the log is closed either
+    // way (the engine may already have ended the transaction itself).
+    if let Ok(mut engine) = state.engine.write() {
+        let _ = engine.execute_in("ROLLBACK", conn_state.tx_id);
+        let _ = copy_log(state, &engine, conn_state, "ROLLBACK");
+    }
     copy_tx_closed(conn_state);
 }
 
@@ -6343,22 +6429,19 @@ fn copy_in_commit(
     state: &Arc<ServerState>,
     conn_state: &crate::ConnState,
 ) -> Result<(), CopyInFailure> {
-    if let Err(e) = copy_in_execute(state, conn_state.tx_id, "COMMIT") {
-        // Nothing reached the engine, so the log closes the transaction
-        // the same way.
-        let _ = copy_log(state, conn_state, "ROLLBACK", false);
-        copy_tx_closed(conn_state);
-        return Err(CopyInFailure::Engine(e));
+    let sync = crate::session_sync_commit(state);
+    match copy_in_execute(state, conn_state, "COMMIT", sync) {
+        Err(CopyInFailure::Engine(e)) => {
+            // The COMMIT itself failed, so the engine rolled the
+            // transaction back; the log closes it the same way.
+            copy_in_rollback(state, conn_state);
+            Err(CopyInFailure::Engine(e))
+        }
+        other => {
+            copy_tx_closed(conn_state);
+            other
+        }
     }
-    let logged = copy_log(
-        state,
-        conn_state,
-        "COMMIT",
-        crate::session_sync_commit(state),
-    )
-    .map_err(|e| CopyInFailure::Wal(format!("{e}")));
-    copy_tx_closed(conn_state);
-    logged
 }
 
 fn copy_tx_closed(conn_state: &crate::ConnState) {
@@ -6371,34 +6454,31 @@ fn copy_tx_closed(conn_state: &crate::ConnState) {
 }
 
 /// 9.2.0 — one record of a COPY, tagged with this connection's session
-/// and marked as inside its transaction (COPY always runs in one: the
-/// client's, or the one it wraps itself in). Untagged, a COPY into a
-/// client transaction that then rolled back replayed as committed rows,
-/// and an unqualified target resolved by another session's search path.
+/// and marked as inside its transaction. Untagged, its rows would replay
+/// on session 0 outside the transaction around them, and an unqualified
+/// target would resolve by another session's search path. The offset
+/// the WAL ends at afterwards.
 fn copy_log(
     state: &ServerState,
+    engine: &spg_engine::Engine,
     conn_state: &crate::ConnState,
     sql: &str,
-    sync: bool,
-) -> std::io::Result<()> {
+) -> std::io::Result<u64> {
     if state.wal.is_none() {
-        return Ok(());
+        return Ok(0);
     }
-    let (records, mysql) = {
-        let e = state
-            .engine
-            .read()
-            .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?;
-        (
-            crate::wal_session::session_records(conn_state, &e, true)?,
-            e.in_mysql_dialect(),
-        )
-    };
-    crate::wal::append_wal_dialect(state, &records, sql, sync, mysql)?;
+    // A client transaction whose `BEGIN` is still deferred is opened in
+    // the log first, whichever COPY form this is. Only COPY FROM STDIN
+    // used to do it; from a file, the rows landed in a transaction the
+    // log never opened, and its COMMIT — with "nothing logged" to close —
+    // was skipped.
+    flush_deferred_begin(state, engine, conn_state)?;
+    let records = crate::wal_session::session_records(conn_state, engine, true)?;
+    let end = crate::wal::write_wal_statement(state, &records, sql, engine.in_mysql_dialect())?;
     conn_state
         .wal_session_open
         .store(true, std::sync::atomic::Ordering::Relaxed);
-    Ok(())
+    Ok(end)
 }
 
 /// Store one decoded COPY FROM row. The engine decides what the row
@@ -6429,15 +6509,14 @@ fn copy_in_row(
             return Ok(());
         }
     };
-    match copy_in_execute(state, tx_id, &sql) {
-        Ok(()) => {}
-        // SPG's `ON_ERROR set_null`: the row is dropped, the COPY goes on.
-        Err(_) if errors.drops_any_failure() => return Ok(()),
-        Err(e) => return Err(CopyInFailure::Engine(e)),
-    }
     // v7.39 (round 250) — the row is in the wrapping transaction; its WAL
     // record must be too (no fsync — COMMIT covers).
-    copy_log(state, conn_state, &sql, false).map_err(|e| CopyInFailure::Wal(format!("{e}")))?;
+    match copy_in_execute(state, conn_state, &sql, false) {
+        Ok(()) => {}
+        // SPG's `ON_ERROR set_null`: the row is dropped, the COPY goes on.
+        Err(CopyInFailure::Engine(_)) if errors.drops_any_failure() => return Ok(()),
+        Err(e) => return Err(e),
+    }
     conn_state
         .tx_wrote
         .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -6454,11 +6533,8 @@ fn handle_copy_from_stdin(
     conn_state: &crate::ConnState,
 ) -> std::io::Result<()> {
     let tx_id = conn_state.tx_id;
-    // 9.0.5 — COPY appends its rows itself, not through
-    // `persist_wire_write`. If this connection is inside a transaction
-    // whose `BEGIN` is still deferred, it goes in now — otherwise the
-    // rows would sit in the log with no transaction around them.
-    flush_deferred_begin(state, conn_state)?;
+    // 9.0.5 — COPY appends its rows itself; a deferred `BEGIN` goes in
+    // front of its first record (`copy_log`).
     if !role.can_write() {
         send_error(
             stream,
@@ -6573,18 +6649,16 @@ fn handle_copy_from_stdin(
                     ))));
                 }
             };
-            return match copy_in_execute(state, tx_id, &sql) {
+            return match copy_in_execute(state, conn_state, &sql, false) {
                 Ok(()) => {
-                    copy_log(state, conn_state, &sql, false)
-                        .map_err(|e| CopyInFailure::Wal(format!("{e}")))?;
                     conn_state
                         .tx_wrote
                         .store(true, std::sync::atomic::Ordering::Relaxed);
                     *inserted += 1;
                     Ok(())
                 }
-                Err(_) if errors.drops_any_failure() => Ok(()),
-                Err(e) => Err(CopyInFailure::Engine(e)),
+                Err(CopyInFailure::Engine(_)) if errors.drops_any_failure() => Ok(()),
+                Err(e) => Err(e),
             };
         };
         match reader.read(text).map_err(CopyInFailure::Engine)? {
@@ -6944,6 +7018,8 @@ fn handle_copy_to_stdout(
         matches!(*tx_state, b'T' | b'E'),
         tx_id,
         &std::collections::HashMap::new(),
+        // A COPY TO source is a query; nothing to log.
+        &mut |_, _| {},
     );
     let (columns, rows) = match result {
         Ok(QueryResult::Rows { columns, rows }) => (columns, rows),

@@ -2187,3 +2187,37 @@ fn a_binary_session_collation_reaches_the_relational_operators_too() {
     exec_ok(&mut s, "SET NAMES utf8mb4");
     assert_eq!(query_scalar(&mut s, "SELECT 'a' < 'B'"), "1");
 }
+
+/// 9.2.0 — with autocommit off, the transaction MySQL opens implicitly
+/// is logged like an explicit one, so what it commits survives a crash.
+/// The wire opened it behind the log's back: its COMMIT was logged as
+/// outside any transaction, and recovery rolled the rows back.
+#[test]
+fn an_implicit_mysql_transaction_survives_a_crash() {
+    let dir = unique_tmpdir("implicit-tx");
+    let spawn_at = || {
+        let (raw, addrs) = common::ServerBuilder::new()
+            .arg_path(&dir.join("d.spgdb"))
+            .arg("-")
+            .arg_path(&dir.join("d.wal"))
+            .with_mysqlwire()
+            .spawn();
+        (
+            common::ChildGuard(raw),
+            addrs.mysqlwire.expect("mysqlwire addr"),
+        )
+    };
+    let (guard, addr) = spawn_at();
+    let mut a = auth_open_mode(&addr);
+    exec_ok(&mut a, "CREATE TABLE t (id INT PRIMARY KEY)");
+    exec_ok(&mut a, "SET autocommit = 0");
+    exec_ok(&mut a, "INSERT INTO t VALUES (1)");
+    exec_ok(&mut a, "COMMIT");
+    assert_eq!(query_scalar(&mut a, "SELECT COUNT(*) FROM t"), "1");
+    let mut guard = guard;
+    let _ = guard.0.kill(); // SIGKILL
+    let _ = guard.0.wait();
+    let (_guard, addr) = spawn_at();
+    let mut b = auth_open_mode(&addr);
+    assert_eq!(query_scalar(&mut b, "SELECT COUNT(*) FROM t"), "1");
+}

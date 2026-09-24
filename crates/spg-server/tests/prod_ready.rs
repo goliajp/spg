@@ -975,7 +975,11 @@ fn row_6_3_concurrent_reads_dont_serialize() {
 
     let mut c = common::ChildGuard(raw);
     let mut s = common::connect_to(&addrs.native);
-    s.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
+    // Setup is not what this measures, and building 400k rows in a debug
+    // build on a busy machine has taken longer than READ_TIMEOUT — the
+    // test then failed on its fixture, with a timeout that says nothing
+    // about whether reads serialise.
+    s.set_read_timeout(Some(Duration::from_secs(300))).unwrap();
     // PRIMARY KEY, so the short read below is an index seek. Without it
     // `WHERE id = 7` scans all 400k rows and takes as long as the "slow"
     // side does — the two become the same query and which finishes first

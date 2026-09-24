@@ -458,7 +458,7 @@ pub(crate) fn append_durability_marker(state: &ServerState) -> std::io::Result<u
 /// The 2026-07-25 audit found SPGS losing 20x to PG18 on `tx_batch_100`
 /// (BEGIN + 100 INSERTs + COMMIT), with the same wall time as 100 autocommit
 /// INSERTs — i.e. the transaction bought no fsync amortisation, even though
-/// `persist_wire_write` is written to skip the fsync while a transaction is
+/// `log_wire_statement` is written to skip the fsync while a transaction is
 /// open. Wall-clock arithmetic can only *suggest* how many fsyncs ran; these
 /// count them. Free when nothing reads them (two relaxed adds on a path that
 /// is about to do disk I/O), so they are always on rather than env-gated —
@@ -583,6 +583,9 @@ fn client_fsync(state: &ServerState, f: &std::fs::File) -> std::io::Result<()> {
     static FSYNC_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     WAL_FSYNCS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     trace_wal_counters("client_fsync");
+    if let Some(us) = state.chaos.fsync_delay_us {
+        std::thread::sleep(std::time::Duration::from_micros(us));
+    }
     if let Some(k) = state.chaos.fail_fsync_at {
         let n = FSYNC_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         if n == k {
@@ -625,11 +628,38 @@ pub(crate) fn append_wal_v3_group(
     entries: &[Vec<u8>],
     sync: bool,
 ) -> std::io::Result<()> {
+    let end = write_wal_group(state, entries)?.end;
+    if sync {
+        wal_flush_to(state, end)
+    } else {
+        state
+            .async_commit_dirty
+            .store(true, std::sync::atomic::Ordering::Release);
+        Ok(())
+    }
+}
+
+/// Write already-framed records to the WAL in one piece without syncing
+/// them; the byte range they occupy.
+pub(crate) fn write_wal_group(
+    state: &ServerState,
+    entries: &[Vec<u8>],
+) -> std::io::Result<std::ops::Range<u64>> {
     let Some(wal) = state.wal.as_ref() else {
-        return Ok(());
+        return Ok(0..0);
     };
+    if state
+        .wal_poisoned
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return Err(wal_poisoned_error());
+    }
     if entries.is_empty() {
-        return Ok(());
+        let f = wal
+            .lock()
+            .map_err(|_| std::io::Error::other("wal mutex poisoned"))?;
+        let len = f.metadata()?.len();
+        return Ok(len..len);
     }
     let total: usize = entries.iter().map(Vec::len).sum();
     let mut batched = Vec::with_capacity(total + 16);
@@ -700,32 +730,6 @@ pub(crate) fn append_wal_v3_group(
             .wal_run_started
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    // v5.4.2 — in async-commit mode the flusher thread is
-    // responsible for `sync_data`; the client's CC may return
-    // before the bytes reach disk. v4.42 group-commit semantics
-    // are preserved exactly in sync mode (the default).
-    //
-    // v7.37.15 (r172) — `sync` is resolved by the caller from the
-    // session GUC + env default (`session_sync_commit`), so SQL
-    // `SET synchronous_commit = off` skips the fsync exactly like
-    // the env knob. Skipping arms the flusher via
-    // `async_commit_dirty` so durability markers bound the loss
-    // window (PG wal-writer semantics).
-    if sync {
-        if let Err(e) = client_fsync(state, &f) {
-            // Best-effort byte rollback under the still-held wal
-            // mutex; if the truncate ALSO fails the file may retain
-            // un-fsynced garbage — recovery's torn-tail handling
-            // drops a partial tail, and a full D13 fsync-poison
-            // (PG PANIC semantics) stays a recorded residual.
-            let _ = f.set_len(pre_append_len);
-            return Err(e);
-        }
-    } else {
-        state
-            .async_commit_dirty
-            .store(true, std::sync::atomic::Ordering::Release);
-    }
     // v6.10.6 — best-effort WAL tee. When `SPG_WAL_TEE_PATH` is
     // set, append the same group bytes to the tee path so an
     // offline observer can mirror the WAL stream without
@@ -738,7 +742,7 @@ pub(crate) fn append_wal_v3_group(
             eprintln!("spg-server: WAL tee append to {tee_path:?} failed: {e}");
         }
     }
-    Ok(())
+    Ok(pre_append_len..pre_append_len + batched.len() as u64)
 }
 
 /// v6.10.6 — read `SPG_WAL_TEE_PATH` once + cache. Returns
@@ -917,24 +921,23 @@ pub(crate) fn enqueue_commit_task(state: &ServerState, task: CommitTask) -> bool
 ///    row). Tasks that fail any step are `ROLLBACK`-ed in
 ///    isolation and acked with their own error; surviving tasks
 ///    collect into a `prepared` list keyed by `wal_bytes`.
-///    Engine lock released.
 ///
-/// 3. **Batched fsync barrier** — concat survivors' framed v3
-///    bytes; one `write_all` + one `sync_data` under the WAL
-///    mutex (`append_wal_v3_group`). Quota / disk-water-mark
-///    checks happen once for the whole batch — if the batch
-///    doesn't fit, every survivor in the group is rolled back
-///    together (the multi-client ENOSPC fan-out invariant
-///    `chaos_disk_full_multi_client_group_rollback_all_writers`
-///    pins).
+/// 3. **Audit + write, still under the engine lock** — concat survivors'
+///    framed v3 bytes and write them in one piece
+///    (`audit_and_write_group`). Quota / disk-water-mark checks happen
+///    once for the whole batch; if it does not fit, or the audit
+///    append fails, the catalog goes back to the pre-image before the
+///    lock is released, so every survivor is rolled back together (the
+///    multi-client ENOSPC fan-out invariant
+///    `chaos_disk_full_multi_client_group_rollback_all_writers` pins)
+///    and nothing another connection did is touched. Engine lock
+///    released.
 ///
-/// 4. **Fsync-fail rollback** — if fsync returned `Err`,
-///    re-acquire `engine.write()` and `replace_catalog(pre_image)`
-///    to undo every in-memory commit from step 2 at once. Ack
-///    each survivor with `{ Ok(exec_result), Err(wal_outcome) }`
-///    so dispatch's WAL-error short-circuit reports the failure
-///    to the client (and the in-memory state matches the durable
-///    state — no phantom rows survive).
+/// 4. **Group fsync** — `wal_flush_to`, outside the engine lock; one
+///    fsync can cover this group and whatever other connections wrote
+///    meanwhile. A failed fsync leaves the WAL refusing writes until a
+///    restart (the in-memory state can no longer be rolled back: others
+///    may have run on top of it).
 ///
 /// 5. **Ack survivors** — every prepared task is acked here
 ///    whether fsync succeeded or failed; the dispatch thread's
@@ -951,15 +954,77 @@ pub(crate) fn enqueue_commit_task(state: &ServerState, task: CommitTask) -> bool
 /// same engine write lock and the same loop iteration; splitting
 /// them into helpers would only scatter the control flow.
 #[allow(clippy::too_many_lines)]
+/// One task of a commit group that executed and is waiting for its
+/// record to be written.
+struct Prepared {
+    task: CommitTask,
+    result: QueryResult,
+    wal_bytes: Vec<u8>,
+}
+
+/// The group's audit entries, then its WAL records, under the engine
+/// lock the group ran under. On a failure of either, the catalog goes
+/// back to `pre` — nothing else can have run on top of it yet — and the
+/// error is what every member is answered with.
+///
+/// r1055 (D29) — ack ⇒ durable AND audited; error ⇒ NO effect. The audit
+/// entry lands BEFORE any WAL byte, so an audit failure leaves the WAL
+/// untouched and the client's error truthfully means "nothing happened".
+fn audit_and_write_group(
+    state: &ServerState,
+    engine: &mut Engine,
+    prepared: &[Prepared],
+    pre: spg_storage::Catalog,
+) -> std::io::Result<std::ops::Range<u64>> {
+    if state.audit_path.is_some() {
+        let mut appended_any = false;
+        for p in prepared {
+            if !matches!(
+                p.result,
+                QueryResult::CommandOk {
+                    modified_catalog: true,
+                    ..
+                }
+            ) {
+                continue;
+            }
+            if let Err(e) = crate::append_audit_pub(state, &p.task.sql) {
+                engine.replace_catalog(pre);
+                if appended_any {
+                    // The chain already carries entries for statements this
+                    // rollback annuls. One honest annul note keeps it
+                    // verifiable; best-effort, since a broken audit device
+                    // may not take it either.
+                    let _ = crate::append_audit_pub(
+                        state,
+                        "-- spg: audit annul — preceding group rolled back (audit append failure before WAL)",
+                    );
+                }
+                return Err(e);
+            }
+            appended_any = true;
+        }
+    }
+    let entries: Vec<Vec<u8>> = prepared.iter().map(|p| p.wal_bytes.clone()).collect();
+    match write_wal_group(state, &entries) {
+        Ok(range) => Ok(range),
+        Err(e) => {
+            engine.replace_catalog(pre);
+            if state.audit_path.is_some() {
+                let _ = crate::append_audit_pub(
+                    state,
+                    "-- spg: audit annul — preceding group rolled back (WAL append failure)",
+                ); // best-effort, as above
+            }
+            Err(e)
+        }
+    }
+}
+
 pub(crate) fn run_leader_commit_round(state: &ServerState) {
     // Per-task scratch carried through the leader's pipeline:
     // declared at module-scope shape so clippy doesn't trip on
     // items-after-statements inside the loop body.
-    struct Prepared {
-        task: CommitTask,
-        result: QueryResult,
-        wal_bytes: Vec<u8>,
-    }
     let group_max = commit_group_max();
     loop {
         // v7.39 (round 741, S15/B4) — re-read per round: the window
@@ -1031,11 +1096,10 @@ pub(crate) fn run_leader_commit_round(state: &ServerState) {
         // delete+reinsert 2 ms → 205 ms on the wire panel. A single
         // autocommit statement is already atomic (the engine rolls a
         // failed statement back itself), so per-task isolation needs
-        // no tx wrap, and the fsync-failure path still restores the
-        // whole group via `pre_image` + `replace_catalog`. Their WAL
-        // bytes are concatenated and batched-fsync'd in step 3.
+        // no tx wrap, and a failed audit or WAL write still restores
+        // the whole group via the pre-image (`audit_and_write_group`).
         let mut prepared: Vec<Prepared> = Vec::with_capacity(group.len());
-        let pre_image: Option<spg_storage::Catalog> = {
+        let written: Option<(std::io::Result<std::ops::Range<u64>>, spg_storage::Catalog)> = {
             let Ok(mut engine) = state.engine.write() else {
                 // Engine lock poisoned — fatal, server can't make
                 // progress. Drop the group (auto-closes every
@@ -1142,124 +1206,61 @@ pub(crate) fn run_leader_commit_round(state: &ServerState) {
                 });
             }
             engine.set_current_session(own_session);
-            // Hand back the pre-image only if we actually
-            // mutated state; that's the only case where a fsync
-            // failure would need to roll back.
-            if prepared.is_empty() { None } else { Some(pre) }
+            if prepared.is_empty() {
+                None
+            } else {
+                // 9.2.0 — audited and written while the engine lock is
+                // still held, so the group's records sit in the log in the
+                // order the group ran relative to every other connection,
+                // and a failure here can put the catalog back before
+                // anyone else has run on top of it. Both used to happen
+                // after the lock was released: another connection's
+                // record could land first, and the rollback replaced the
+                // catalog wholesale, erasing whatever had committed in
+                // between.
+                let undo = pre.clone();
+                Some((
+                    audit_and_write_group(state, &mut engine, &prepared, pre),
+                    undo,
+                ))
+            }
         }; // engine write lock released here
 
-        if prepared.is_empty() {
-            // Whole group failed prepare; nothing to fsync, no
-            // rollback needed. Loop to pull the next group.
+        let Some((written, pre)) = written else {
+            // Whole group failed prepare; nothing to write.
             continue;
-        }
-
-        // ----- 2.5 Audit barrier (r1055 P1 fix, design D29) -----
-        //
-        // ack ⇒ durable AND audited; error ⇒ NO effect. The audit
-        // entry lands BEFORE any WAL byte: on audit failure the
-        // group rolls back whole (the same pre_image mechanism the
-        // fsync-fail path below uses) and the WAL is untouched, so
-        // the client's error truthfully means "nothing happened".
-        //
-        // The old order appended audit AFTER the durable commit, so
-        // an audit failure produced an error for a statement that
-        // had taken effect — a retrying client double-writes. The
-        // S3.4 fault test's first run caught it.
+        };
         let leader_audits = state.audit_path.is_some();
-        if leader_audits {
-            let mut audit_err: Option<std::io::Error> = None;
-            let mut appended_any = false;
-            for p in &prepared {
-                if !matches!(
-                    p.result,
-                    QueryResult::CommandOk {
-                        modified_catalog: true,
-                        ..
-                    }
-                ) {
-                    continue;
-                }
-                match crate::append_audit_pub(state, &p.task.sql) {
-                    Ok(()) => appended_any = true,
-                    Err(e) => {
-                        audit_err = Some(e);
-                        break;
-                    }
-                }
-            }
-            if let Some(e) = audit_err {
-                if let Some(pre) = pre_image {
-                    if let Ok(mut engine) = state.engine.write() {
-                        engine.replace_catalog(pre);
-                    }
-                }
-                if appended_any {
-                    // The chain already carries entries for statements
-                    // this rollback annuls. One honest annul note keeps
-                    // the chain verifiable without lying; best-effort —
-                    // a persistently broken audit device cannot take it.
-                    let _ = crate::append_audit_pub(
-                        state,
-                        "-- spg: audit annul — preceding group rolled back                          (audit append failure before WAL)",
-                    );
-                }
-                for p in prepared {
-                    let _ = p.task.ack.send(CommitResult {
-                        result: Ok(p.result),
-                        wal_outcome: Err(clone_io_err(&e)),
-                        audited: true,
-                    });
-                }
-                continue;
-            }
-        }
-
-        // ----- 3. Batched fsync barrier -----
-        // v7.37.15 (r172) — a group syncs iff any member's session
-        // wants synchronous_commit. An all-async group appends
-        // without fsync (the flusher bounds the loss window); a
-        // mixed group's single fsync covers the async members for
-        // free, same as PG's group flush.
-        let entries: Vec<Vec<u8>> = prepared.iter().map(|p| p.wal_bytes.clone()).collect();
+        // ----- 3. Group fsync, outside the engine lock -----
+        // v7.37.15 (r172) — a group syncs iff any member's session wants
+        // synchronous_commit; a mixed group's fsync covers the async
+        // members for free, as PostgreSQL's group flush does.
         let want_sync = prepared.iter().any(|p| p.task.sync_commit);
-        let wal_outcome: std::io::Result<()> = append_wal_v3_group(state, &entries, want_sync);
-
-        // ----- 4. Fsync-fail rollback -----
-        if wal_outcome.is_err()
-            && let Some(pre) = pre_image
-        {
-            // r1055 (D29) — the audit barrier above already recorded
-            // this group's catalog statements; the rollback annuls
-            // them, and the chain says so. Best-effort by nature.
-            if leader_audits {
-                let _ = crate::append_audit_pub(
-                    state,
-                    "-- spg: audit annul — preceding group rolled back (WAL append failure)",
-                );
-            }
-            if let Ok(mut engine) = state.engine.write() {
-                engine.replace_catalog(pre);
-            } else {
-                // Poisoned mid-rollback: every survivor's ack
-                // channel will surface the WAL error anyway, but
-                // the catalog now diverges from the durable WAL.
-                // Leader can't fix that; bail and let the next
-                // bootup's WAL replay reconverge.
-                drop(prepared);
-                if let Ok(mut q) = state.commit_queue.lock() {
-                    q.leader_active = false;
+        let wal_outcome: std::io::Result<()> = match written {
+            Ok(range) if want_sync => match wal_flush_to(state, range.end) {
+                Ok(()) => Ok(()),
+                Err(e) => {
+                    // The group's records did not reach the disk. When they
+                    // were the last thing written, memory goes back with
+                    // them; either way every member is told it failed.
+                    if let Ok(mut engine) = state.engine.write() {
+                        undo_unsynced_group(state, &mut engine, range.start, range.end, pre);
+                    }
+                    Err(e)
                 }
-                return;
+            },
+            Ok(_) => {
+                state
+                    .async_commit_dirty
+                    .store(true, std::sync::atomic::Ordering::Release);
+                Ok(())
             }
-        }
+            Err(e) => Err(e),
+        };
 
-        // ----- 5. Ack survivors -----
-        // Dispatch checks `wal_outcome` first (the v4.41.1
-        // "WAL append failed: ..." error shape lives in that
-        // branch), so even when the in-memory exec succeeded but
-        // fsync failed, the client sees the WAL error and
-        // recovers to a state consistent with the durable WAL.
+        // ----- 4. Ack -----
+        // Dispatch checks `wal_outcome` first, so a statement whose
+        // record did not become durable is answered with the WAL error.
         //
         // v6.10.0 — also fan out each successfully-committed SQL
         // to the pubsub side-channel. Fires only when WAL fsync
@@ -1321,9 +1322,130 @@ pub(crate) fn append_wal_dialect(
     sync: bool,
     mysql: bool,
 ) -> std::io::Result<()> {
+    let end = write_wal_statement(state, prefix, sql, mysql)?;
+    if sync {
+        wal_flush_to(state, end)
+    } else {
+        state
+            .async_commit_dirty
+            .store(true, std::sync::atomic::Ordering::Release);
+        Ok(())
+    }
+}
+
+/// 9.2.0 — the refusal every write gets once an fsync has failed.
+fn wal_poisoned_error() -> std::io::Error {
+    std::io::Error::other(
+        "could not fsync the write-ahead log earlier; this server refuses writes until it is restarted",
+    )
+}
+
+/// 9.2.0 — make the WAL durable up to `end`, the offset a record's write
+/// returned, before its commit is acknowledged.
+///
+/// Called WITHOUT the engine lock, so other connections go on executing
+/// and appending while this waits. Commits that reach the flush lock
+/// while an fsync is running find, once it is their turn, that the next
+/// fsync already covered them — or they run it for everyone written so
+/// far. Until 9.2.0 each COMMIT fsynced inside the WAL mutex, so
+/// concurrent commits took their fsyncs one at a time.
+///
+/// # Errors
+/// The fsync's own error; after one, the WAL is cut back to what was
+/// durable and every later write is refused (see `wal_poisoned`).
+pub(crate) fn wal_flush_to(state: &ServerState, end: u64) -> std::io::Result<()> {
+    use std::sync::atomic::Ordering;
     let Some(wal) = state.wal.as_ref() else {
         return Ok(());
     };
+    let mut durable = state
+        .wal_durable
+        .lock()
+        .map_err(|_| std::io::Error::other("wal flush mutex poisoned"))?;
+    if state.wal_poisoned.load(Ordering::Acquire) {
+        return Err(wal_poisoned_error());
+    }
+    if *durable >= end {
+        return Ok(());
+    }
+    let synced = match state.wal_sync_clone.as_deref() {
+        Some(f) => f
+            .metadata()
+            .and_then(|m| client_fsync(state, f).map(|()| m.len())),
+        None => {
+            let f = wal
+                .lock()
+                .map_err(|_| std::io::Error::other("wal mutex poisoned"))?;
+            f.metadata()
+                .and_then(|m| client_fsync(state, &f).map(|()| m.len()))
+        }
+    };
+    match synced {
+        Ok(len) => {
+            *durable = len.max(end);
+            Ok(())
+        }
+        Err(e) => {
+            state.wal_poisoned.store(true, Ordering::Release);
+            if let Ok(f) = wal.lock() {
+                // What reached the disk is `durable`; everything after it
+                // is unacknowledged, and cutting it keeps a failed commit
+                // from coming back at recovery (r190).
+                if let Ok(m) = f.metadata() {
+                    state.wal_cut_from.store(m.len(), Ordering::Release);
+                }
+                let _ = f.set_len(*durable); // the error that matters is `e`
+            }
+            Err(e)
+        }
+    }
+}
+
+/// 9.2.0 — after a failed fsync, undo a commit group whose records were
+/// the only thing the cut removed: its WAL bytes spanned exactly
+/// `start..end`, nothing before `start` was waiting for the disk, and
+/// nothing was written after `end`. Then the catalog can go back to
+/// `pre` and the log is again exactly what memory holds, so writes are
+/// accepted again (the r190 contract: a failed write is gone from memory
+/// and from recovery, and the server carries on). Otherwise the WAL stays
+/// refusing writes. Called with the engine lock held, so nothing runs in
+/// between.
+pub(crate) fn undo_unsynced_group(
+    state: &ServerState,
+    engine: &mut Engine,
+    start: u64,
+    end: u64,
+    pre: spg_storage::Catalog,
+) -> bool {
+    use std::sync::atomic::Ordering;
+    let Ok(durable) = state.wal_durable.lock() else {
+        return false;
+    };
+    let only_ours = *durable == start && state.wal_cut_from.load(Ordering::Acquire) == end;
+    if only_ours {
+        engine.replace_catalog(pre);
+        state.wal_poisoned.store(false, Ordering::Release);
+    }
+    only_ours
+}
+
+/// Write one statement's record (and its prefixes) to the WAL without
+/// syncing it; the offset the WAL ends at afterwards.
+pub(crate) fn write_wal_statement(
+    state: &ServerState,
+    prefix: &[u8],
+    sql: &str,
+    mysql: bool,
+) -> std::io::Result<u64> {
+    let Some(wal) = state.wal.as_ref() else {
+        return Ok(0);
+    };
+    if state
+        .wal_poisoned
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return Err(wal_poisoned_error());
+    }
     WAL_APPENDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // 9.0.4 — what the statement drew from goes in front of it; see
     // `WAL_V3_TYPE_VOLATILE_INPUTS`. This path runs on the connection's
@@ -1412,25 +1534,7 @@ pub(crate) fn append_wal_dialect(
             .wal_run_started
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    // v5.4.2 — async-commit mode opts out of the per-write
-    // `sync_data`; durability rides on the flusher thread's
-    // periodic `durability_checkpoint` markers instead.
-    //
-    // v7.37.15 (r172) — `sync` is caller-resolved from the session
-    // GUC + env default (`session_sync_commit`); this function
-    // can't read it itself because the main-loop non-wrap caller
-    // holds the engine write lock. Skipping arms the flusher.
-    if sync {
-        if let Err(e) = client_fsync(state, &f) {
-            let _ = f.set_len(pre_append_len);
-            return Err(e);
-        }
-    } else {
-        state
-            .async_commit_dirty
-            .store(true, std::sync::atomic::Ordering::Release);
-    }
-    Ok(())
+    Ok(pre_append_len + entry.len() as u64)
 }
 
 /// v4.33: free bytes on the filesystem that owns `path`, via

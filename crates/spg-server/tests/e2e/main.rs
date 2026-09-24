@@ -216,6 +216,7 @@ mod e2e_graceful_shutdown;
     unused_variables
 )]
 mod e2e_group_commit;
+mod e2e_group_commit_920;
 mod e2e_half;
 mod e2e_implicit_tx_multi_round803;
 #[allow(unused_mut, unused_variables)]

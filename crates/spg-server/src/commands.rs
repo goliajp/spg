@@ -263,6 +263,14 @@ pub(crate) fn perform_checkpoint(state: &ServerState) -> Result<(), String> {
         return Ok(());
     }
     if let Some(wal_mutex) = state.wal.as_ref() {
+        // 9.2.0 — the durable mark goes back to 0 with the file, taken in
+        // the same order `wal_flush_to` takes the two locks. Left at the
+        // old length it would tell every later commit that an fsync had
+        // already covered it.
+        let mut durable = state
+            .wal_durable
+            .lock()
+            .map_err(|_| String::from("WAL flush mutex poisoned"))?;
         let wal_lock = wal_mutex
             .lock()
             .map_err(|_| String::from("WAL mutex poisoned"))?;
@@ -272,6 +280,7 @@ pub(crate) fn perform_checkpoint(state: &ServerState) -> Result<(), String> {
         wal_lock
             .set_len(0)
             .map_err(|e| format!("CHECKPOINT WAL truncate failed: {e}"))?;
+        *durable = 0;
         wal_lock
             .sync_data()
             .map_err(|e| format!("CHECKPOINT WAL sync failed: {e}"))?;

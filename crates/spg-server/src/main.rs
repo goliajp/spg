@@ -186,6 +186,12 @@ struct ChaosKnobs {
     /// back statements (silent-wrong; caught by the r190 chaos pin).
     /// Test-only.
     fail_fsync_at: Option<u64>,
+    /// 9.2.0 — `SPG_CHAOS_FSYNC_DELAY_US=N`: every client-path WAL fsync
+    /// takes N µs longer, as it does on a real disk. The group-commit pin
+    /// needs commits to arrive while an fsync is running, which a
+    /// tmpfs-backed test directory (where fsync costs nothing) never
+    /// produces. Test-only.
+    fsync_delay_us: Option<u64>,
     /// v4.34: when true, the dispatch-time preflight check that
     /// rejects oversize writes before any engine mutation is
     /// skipped. The append still fails inside `append_wal*`, which
@@ -427,6 +433,22 @@ pub(crate) struct ServerState {
     /// 9.2.0 — this run has written a statement to the WAL, so its
     /// `RUN_START` is there; see `wal_session`.
     wal_run_started: AtomicBool,
+    /// 9.2.0 — how far the WAL is known to be on disk: every byte before
+    /// this offset was covered by a completed fsync. A commit that needs
+    /// its record durable checks it first, so one fsync serves every
+    /// commit written before it (`wal::wal_flush_to`). Starts at the
+    /// file's length (what recovery read was on disk) and returns to 0
+    /// when a checkpoint empties the file.
+    pub(crate) wal_durable: Mutex<u64>,
+    /// 9.2.0 — an fsync of the WAL failed. What the kernel kept of the
+    /// unsynced pages is unknowable after that, so the log is cut back to
+    /// `wal_durable` and every later write is refused until a restart;
+    /// PostgreSQL PANICs for the same reason.
+    pub(crate) wal_poisoned: AtomicBool,
+    /// 9.2.0 — where the WAL ended when a failed fsync cut it back, so the
+    /// writer of the last bytes can tell they were its own (see
+    /// `wal::undo_unsynced_group`).
+    pub(crate) wal_cut_from: std::sync::atomic::AtomicU64,
     /// v5.4.4 — `try_clone`'d handle to the same underlying WAL
     /// file. The kernel sees both handles as referring to the
     /// same file, so `sync_data` on either flushes the file's
@@ -925,14 +947,26 @@ impl<'a> StatementScope<'a> {
             .store(crate::pgwire::wallclock_unix_micros(), Ordering::Relaxed);
         Self { conn }
     }
-}
 
-impl Drop for StatementScope<'_> {
-    fn drop(&mut self) {
+    /// 9.2.0 — the statement is over as far as anyone can observe: called
+    /// before its answer goes to the client. PostgreSQL reports a backend
+    /// idle before it sends ReadyForQuery, so a client that reads the
+    /// answer and then asks `pg_stat_activity` from another connection
+    /// sees `idle` / `idle in transaction`. Ending only when the scope
+    /// dropped — after the write — let that other connection still read
+    /// `active`. Idempotent; the drop does it again for every path that
+    /// returns without answering.
+    pub(crate) fn finish(&self) {
         if let Ok(mut g) = self.conn.current_sql.write() {
             g.clear();
         }
         self.conn.last_query_start_us.store(0, Ordering::Relaxed);
+    }
+}
+
+impl Drop for StatementScope<'_> {
+    fn drop(&mut self) {
+        self.finish();
     }
 }
 
@@ -2431,6 +2465,10 @@ fn run(
     }
 
     let (wal, wal_sync_clone) = open_wal_for_append(wal_path.as_deref())?;
+    let wal_len_at_boot = wal_path
+        .as_deref()
+        .and_then(|p| fs::metadata(p).ok())
+        .map_or(0, |m| m.len());
 
     let auth_msg = if password.is_some() {
         " (AUTH required)"
@@ -2442,6 +2480,7 @@ fn run(
         disable_wal_preflight: env::var("SPG_DISABLE_WAL_PREFLIGHT")
             .is_ok_and(|s| !s.is_empty() && s != "0"),
         fail_fsync_at: parse_env_u64("SPG_FAIL_FSYNC_AT"),
+        fsync_delay_us: parse_env_u64("SPG_CHAOS_FSYNC_DELAY_US"),
     };
     let cold_preload = parse_cold_preload_env();
     let cold_preload_done = AtomicBool::new(cold_preload.is_empty());
@@ -2456,6 +2495,9 @@ fn run(
         audit_path,
         wal,
         wal_run_started: AtomicBool::new(false),
+        wal_durable: Mutex::new(wal_len_at_boot),
+        wal_poisoned: AtomicBool::new(false),
+        wal_cut_from: std::sync::atomic::AtomicU64::new(0),
         wal_sync_clone,
         wal_path,
         commit_queue: Mutex::new(CommitQueueState {

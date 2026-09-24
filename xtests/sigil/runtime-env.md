@@ -69,6 +69,7 @@
 | `SPG_EMBEDDED_CHECKPOINT_SECONDS` | `crates/spg-embedded/src/lib.rs:336` | **no** |
 | `SPG_FAIL_AUDIT_AT` | `crates/spg-server/src/main.rs:3299` | yes |
 | `SPG_FAIL_FSYNC_AT` | `crates/spg-server/src/main.rs:1702` | yes |
+| `SPG_CHAOS_FSYNC_DELAY_US` | `crates/spg-server/src/main.rs:2467` | yes |
 | `SPG_FAIL_WAL_QUOTA_BYTES` | `crates/spg-server/src/main.rs:1699` | yes |
 | `SPG_FAULT_RECOVERY_PAUSE_MS` | `crates/spg-server/src/wal.rs:1323` | yes |
 | `SPG_FLUSHER_INTERVAL_US` | `crates/spg-server/src/flusher.rs:101` | yes |
@@ -131,6 +132,6 @@
 | `SPG_WAL_MIN_FREE_BYTES` | `crates/spg-server/src/main.rs:897` | yes |
 | `SPG_WAL_ROW_REDO` | `crates/spg-embedded/src/lib.rs:316` | yes |
 | `SPG_WAL_TEE_PATH` | `crates/spg-server/src/wal.rs:610` | yes |
-| `SPG_WAL_TRACE` | `crates/spg-server/src/wal.rs:406` | **no** |
+| `SPG_WAL_TRACE` | `crates/spg-server/src/wal.rs:406` | yes |
 | `SPG_WAL_WRITER_DELAY_MS` | `crates/spg-embedded/src/lib.rs:1272` | **no** |
 | `SPG_WARM_UP_COLD_BUDGET_MS` | `crates/spg-embedded/src/lib.rs:180` | **no** |

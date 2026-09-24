@@ -310,3 +310,64 @@ fn a_failed_commit_does_not_hold_up_later_writes() {
     let mut c = connect(&addr, &[]);
     assert_eq!(ids(&mut c, "SELECT v FROM t"), "2");
 }
+
+/// Statements are logged in the order they ran. Two connections race
+/// non-commuting updates of one row — one through the inline path
+/// (`RETURNING`), one through the commit queue — and recovery must land
+/// on the value the clients last saw.
+#[test]
+fn racing_updates_recover_to_the_value_they_ran_to() {
+    let dir = unique_dir("race");
+    let (guard, addr) = spawn(&dir);
+    let mut setup = connect(&addr, &[]);
+    ok(&mut setup, "CREATE TABLE t (id INT PRIMARY KEY, x BIGINT)");
+    ok(&mut setup, "INSERT INTO t VALUES (1, 1)");
+    let (a_addr, b_addr) = (addr.clone(), addr.clone());
+    let a = std::thread::spawn(move || {
+        let mut s = connect(&a_addr, &[]);
+        for _ in 0..1000 {
+            ok(
+                &mut s,
+                "UPDATE t SET x = (x * 3) % 1000003 WHERE id = 1 RETURNING x",
+            );
+        }
+    });
+    let b = std::thread::spawn(move || {
+        let mut s = connect(&b_addr, &[]);
+        for _ in 0..1000 {
+            ok(&mut s, "UPDATE t SET x = x + 7 WHERE id = 1");
+        }
+    });
+    a.join().expect("A");
+    b.join().expect("B");
+    let before = ids(&mut setup, "SELECT x FROM t");
+    crash(guard);
+    let (_guard, addr) = spawn(&dir);
+    let mut c = connect(&addr, &[]);
+    assert_eq!(ids(&mut c, "SELECT x FROM t"), before);
+}
+
+/// A COPY from a server file inside the client's transaction: its rows
+/// commit with the transaction and survive recovery. Only COPY FROM STDIN
+/// opened a deferred BEGIN in the log; from a file the rows sat in a
+/// transaction the log never opened, and its COMMIT was skipped.
+#[test]
+fn copy_from_a_file_inside_a_transaction_survives_recovery() {
+    let dir = unique_dir("copyfile");
+    let data = dir.join("rows.csv");
+    std::fs::write(&data, "1\n2\n3\n").unwrap();
+    let (guard, addr) = spawn(&dir);
+    let mut a = connect(&addr, &[]);
+    ok(&mut a, "CREATE TABLE t (id INT)");
+    ok(&mut a, "BEGIN");
+    ok(
+        &mut a,
+        &format!("COPY t FROM '{}' WITH (FORMAT csv)", data.display()),
+    );
+    ok(&mut a, "COMMIT");
+    assert_eq!(ids(&mut a, "SELECT id FROM t ORDER BY id"), "1 2 3");
+    crash(guard);
+    let (_guard, addr) = spawn(&dir);
+    let mut c = connect(&addr, &[]);
+    assert_eq!(ids(&mut c, "SELECT id FROM t ORDER BY id"), "1 2 3");
+}

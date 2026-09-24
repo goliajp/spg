@@ -1676,7 +1676,7 @@ fn handle_com_query(
     // same statement slept over one wire and returned at once over the
     // other.
     let mut pending_sleep_us;
-    let (outcome, insert_id) = loop {
+    let (outcome, insert_id, logged) = loop {
         let attempt = {
             let Ok(mut engine) = state.engine.write() else {
                 return write_packet(
@@ -1695,8 +1695,19 @@ fn handle_com_query(
             // ROLLBACK opens one, and nothing is durable until the client says
             // so. Measured on MariaDB 11: the session sees its own write,
             // ROLLBACK discards it, and a disconnect without COMMIT loses it.
-            if !*autocommit && !is_tx_control(sql) && !engine.is_tx_open(conn_tx_id) {
-                let _ = engine.execute_in("BEGIN", conn_tx_id);
+            if !*autocommit
+                && !is_tx_control(sql)
+                && !engine.is_tx_open(conn_tx_id)
+                && engine.execute_in("BEGIN", conn_tx_id).is_ok()
+            {
+                // 9.2.0 — the log must see this BEGIN like any other: held
+                // until the transaction writes, then written in front of
+                // it. Unmarked, the transaction's COMMIT was logged as
+                // outside any transaction, and recovery rolled back what
+                // it had committed.
+                conn_state
+                    .tx_unlogged
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
             }
             // v7.40.11 — read the OK packet's insert id under the SAME
             // guard that ran the statement. It lives on the shared
@@ -1706,7 +1717,14 @@ fn handle_com_query(
             let r = engine.execute_in(sql, conn_tx_id);
             let insert_id = engine.statement_insert_id();
             pending_sleep_us = engine.take_pending_sleep_us();
-            (r, insert_id)
+            // 9.2.0 — logged under the guard it ran under; see
+            // `log_wire_statement`.
+            let logged = if matches!(r, Err(spg_engine::EngineError::LockWouldBlock)) {
+                Ok(crate::pgwire::Logged::default())
+            } else {
+                crate::pgwire::log_wire_statement(state, &engine, sql, &r, conn_state)
+            };
+            (r, insert_id, logged)
         };
         if matches!(attempt.0, Err(spg_engine::EngineError::LockWouldBlock)) {
             crate::lock_wait_backoff(waits);
@@ -1722,12 +1740,7 @@ fn handle_com_query(
     // acking. The mysql-wire path was non-durable like pgwire pre-7.33:
     // a COM_QUERY write was lost on crash. A durability failure turns
     // the write into an error, never a silent OK.
-    let outcome = match crate::pgwire::persist_wire_write(state, sql, &outcome, conn_state) {
-        Ok(()) => outcome,
-        Err(e) => Err(spg_engine::EngineError::Unsupported(format!(
-            "durability append failed: {e}"
-        ))),
-    };
+    let outcome = crate::pgwire::settle(state, outcome, logged);
     // v7.39 (round 316, V37) — read the transaction state AFTER the
     // statement ran: a BEGIN reports IN_TRANS on its own reply, and a
     // COMMIT reports it cleared on its.
@@ -2037,7 +2050,7 @@ fn handle_com_stmt_execute(
     // Bind + execute via engine.
     // 7.38.1 S2.2 — row-lock wait loop (see handle_com_query).
     let mut waits = 0u32;
-    let (outcome, render, insert_id) = loop {
+    let (outcome, insert_id, logged) = loop {
         let attempt = {
             let Ok(mut engine) = state.engine.write() else {
                 return write_packet(
@@ -2062,7 +2075,8 @@ fn handle_com_stmt_execute(
             // v7.33 (A1) — render the bind-final SQL for the WAL before
             // execute_prepared consumes the statement (writes only; a
             // substitute failure leaves render None and execute reports it).
-            let render = if matches!(&stmt, spg_sql::ast::Statement::Select(_)) {
+            let is_select = matches!(&stmt, spg_sql::ast::Statement::Select(_));
+            let render = if is_select {
                 None
             } else {
                 let mut bind = stmt.clone();
@@ -2083,7 +2097,24 @@ fn handle_com_stmt_execute(
                 Some(entry_sql.as_str()),
             );
             let insert_id = engine.statement_insert_id();
-            (r, render, insert_id)
+            // 9.2.0 — logged under the guard it ran under; see
+            // `log_wire_statement`. A write whose bind-final text could not
+            // be rendered used to run and go unlogged; it is an error now.
+            let logged = match &render {
+                _ if matches!(r, Err(spg_engine::EngineError::LockWouldBlock)) => {
+                    Ok(crate::pgwire::Logged::default())
+                }
+                Some(text) => {
+                    crate::pgwire::log_wire_statement(state, &engine, text, &r, conn_state)
+                }
+                None if is_select => {
+                    crate::pgwire::log_wire_statement(state, &engine, &entry_sql, &r, conn_state)
+                }
+                None => Err(std::io::Error::other(
+                    "the statement could not be rendered for the write-ahead log",
+                )),
+            };
+            (r, insert_id, logged)
         };
         if matches!(attempt.0, Err(spg_engine::EngineError::LockWouldBlock)) {
             crate::lock_wait_backoff(waits);
@@ -2097,19 +2128,9 @@ fn handle_com_stmt_execute(
         status & SERVER_STATUS_IN_TRANS != 0,
         std::sync::atomic::Ordering::Relaxed,
     );
-    // v7.33 (A1) — persist the prepared write before acking (was
-    // non-durable pre-7.33, lost on crash).
-    let outcome = match render {
-        Some(render) => {
-            match crate::pgwire::persist_wire_write(state, &render, &outcome, conn_state) {
-                Ok(()) => outcome,
-                Err(e) => Err(spg_engine::EngineError::Unsupported(format!(
-                    "durability append failed: {e}"
-                ))),
-            }
-        }
-        None => outcome,
-    };
+    // v7.33 (A1) — the prepared write is durable before it is acked
+    // (it was non-durable pre-7.33, lost on crash).
+    let outcome = crate::pgwire::settle(state, outcome, logged);
     match outcome {
         Err(e) => {
             // v7.39.2 — the session's database has ONE home, and it is
