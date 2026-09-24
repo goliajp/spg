@@ -110,8 +110,7 @@ everything and `None` fires it on nothing.
 | `SPG_WAL_ROW_REDO`            | `on` (default since v7.37.8) | Row-redo WAL path. **DO NOT** flip off in production — mailrs cascade 7 lessons. |
 | `SPG_DISABLE_WAL_PREFLIGHT`   | unset         | Skip the WAL preflight estimator (test only). |
 | `SPG_REPLAY_UPTO`             | unset         | Replay WAL only up to this LSN at recovery. |
-| `SPG_COMMIT_DELAY_US`         | `0`           | Group-commit delay (matches PG `commit_delay`). |
-| `SPG_COMMIT_GROUP_MAX`        | `200`         | Group-commit batch cap. |
+| `SPG_COMMIT_DELAY_US`         | `0`           | **Embedded** group-commit delay (matches PG `commit_delay`). The server has no group-commit window since 9.2.0: each connection logs its own statement and concurrent commits share their fsyncs. |
 | `SPG_FLUSHER_INTERVAL_US`     | `200`         | **Server** async-commit flusher tick interval (µs). Minimum 10 µs; values below are clamped. Only consulted when `SPG_SYNCHRONOUS_COMMIT=off`. |
 | `SPG_WAL_WRITER_DELAY_MS`     | `200`         | **Embedded** async-commit flusher tick interval (ms). Matches PG `wal_writer_delay`. Must be `> 0`; unset/0 falls back to 200. Only consulted when `SPG_SYNCHRONOUS_COMMIT=off`. |
 | `SPG_SYNCHRONOUS_COMMIT`      | `on`          | Matches PG `synchronous_commit`; `off` skips the per-commit fsync (bounded-loss async mode — see below), `local` skips replica wait. |
@@ -234,7 +233,6 @@ name. No shipped code path reads any of them.
 | `SPG_WAL_TRACE` | off | Per-frame WAL tracing. |
 | `SPG_DATA_SYNC_RETRY` | off | Retry a failed data fsync instead of failing the write. **Reads only the exact word `on`.** |
 | `SPG_WAL_WRITER_DELAY_MS` | unset (off) | Group-commit delay for the WAL writer; a zero is ignored. |
-| `SPG_COMMIT_TRACE` | off | Per-commit tracing. |
 | `SPG_FAULT_RECOVERY_PAUSE_MS` | `0` | Pause injected in the recovery path; a test aid that ships enabled. |
 
 ### Storage and segments

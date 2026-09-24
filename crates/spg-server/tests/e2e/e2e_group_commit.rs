@@ -2,19 +2,15 @@
 //! design has two structural invariants the rest of the suite
 //! doesn't otherwise pin:
 //!
-//! 1. **Group of 1 = no latency tax.** A single client with no
-//!    contention must walk straight through the leader path
-//!    (push → become leader → drain a group of 1 → fsync →
-//!    install → ack) without ever blocking on the queue. Slow-
+//! 1. **No latency tax alone.** A single client with no contention
+//!    runs, logs and flushes its statement without waiting on anyone. Slow-
 //!    path checks live in `slo_smoke::slo_wal_insert_p99_under_budget`;
 //!    here we just verify the *behaviour* — 100 sequential
 //!    INSERTs all return CC, the count matches, and the writes
 //!    survive a restart.
 //!
 //! 2. **N concurrent writers see consistent fan-out.** 4 client
-//!    threads each push their own INSERTs; the elected leader
-//!    drains them into groups, fsyncs the batch once, and acks
-//!    every survivor. The total durable row count must match
+//!    threads each push their own INSERTs, sharing fsyncs. The total durable row count must match
 //!    `4 × N` after restart (no phantoms, no missing rows, no
 //!    interleaving corruption from the multi-slot engine map).
 
@@ -135,13 +131,9 @@ fn wire_to_i64(v: &WireValue) -> i64 {
 
 // ---- group of 1 ----
 
-/// One client, 100 sequential auto-commit INSERTs. With v4.42 each
-/// INSERT goes through the commit-barrier queue, but with no
-/// concurrent writers every push immediately finds `leader_active
-/// = false`, becomes the leader for a group of 1, drains, fsyncs,
-/// installs, and acks itself. No follower wait, no condvar
-/// spuriousness — the path should look identical to v4.41.1 from
-/// the wire side.
+/// One client, 100 sequential auto-commit INSERTs. Each runs, logs and
+/// flushes on the connection's own engine handle with no one to wait
+/// for; every one is acknowledged and survives a restart.
 #[test]
 fn single_client_group_of_one_no_latency_tax() {
     let dir = unique_tmpdir("g1");
@@ -182,10 +174,9 @@ fn single_client_group_of_one_no_latency_tax() {
 // ---- 4 concurrent writers ----
 
 /// Four client threads each issue 25 INSERTs against the same
-/// table. The commit-barrier leader drains the queue into groups
-/// (rolling drain up to `SPG_COMMIT_GROUP_MAX` per group), shares
-/// one fsync per group, and acks every survivor. No two writers
-/// may corrupt the shared `tx_catalogs` map; no row may be lost
+/// table. Each connection runs and logs its own statement and concurrent
+/// commits share their fsyncs (9.2.0; a leader ran them in groups before).
+/// No two writers may corrupt each other's work; no row may be lost
 /// or duplicated. Total `4 × 25 = 100` rows must be visible and
 /// durable across restart.
 #[test]

@@ -93,10 +93,82 @@ impl crate::Engine {
         image
     }
 
+    /// 9.2.0 — session `id`'s settings outside its open transaction, as
+    /// its handle last published them — for a server handing the session
+    /// to a follower or a backup while it lives in another connection's
+    /// handle. `None` for a session no handle has published.
+    #[must_use]
+    pub fn published_session_image(&self, id: u32) -> Option<SessionImage> {
+        self.shared.session_images.lock().get(&id).cloned()
+    }
+
+    /// 9.2.0 — publish the image of every session of this handle whose
+    /// settings changed since it was last published. Run when the handle
+    /// leaves a section; every change happens inside one.
+    pub(crate) fn publish_session_images(&mut self) {
+        let changed: Vec<u32> = self
+            .sessions
+            .iter()
+            .flatten()
+            .filter(|e| e.bag.settings_gen != e.bag.published_gen)
+            .map(|e| e.id)
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        let own = self.current_session();
+        for id in changed {
+            self.set_current_session(id);
+            let image = self.session_image_before(self.open_tx_of_session(id));
+            let bag = self.sess_mut();
+            bag.published_gen = bag.settings_gen;
+            self.shared.session_images.lock().insert(id, image);
+        }
+        self.set_current_session(own);
+    }
+
+    /// The transaction session `id` has open on this handle, if any.
+    fn open_tx_of_session(&self, id: u32) -> Option<TxId> {
+        self.tx_catalogs
+            .iter()
+            .find(|(_, st)| st.session == id)
+            .map(|(tx, _)| *tx)
+    }
+
+    /// A debug build's check that nothing changed a session's image
+    /// without counting it: a published image that no longer matches the
+    /// session, while the count says nothing changed, is a change a
+    /// backup or a follower would silently miss.
+    #[cfg(debug_assertions)]
+    pub(crate) fn check_published_session_images(&mut self) {
+        let unchanged: Vec<u32> = self
+            .sessions
+            .iter()
+            .flatten()
+            .filter(|e| e.bag.settings_gen == e.bag.published_gen)
+            .map(|e| e.id)
+            .collect();
+        if unchanged.is_empty() {
+            return;
+        }
+        let own = self.current_session();
+        for id in unchanged {
+            self.set_current_session(id);
+            let now = self.session_image_before(self.open_tx_of_session(id));
+            let published = self.shared.session_images.lock().get(&id).cloned();
+            assert_eq!(
+                published.as_ref(),
+                Some(&now),
+                "session {id}'s settings changed without `sess_settings_mut` counting it"
+            );
+        }
+        self.set_current_session(own);
+    }
+
     /// Make the session the calling thread acts for the one `image`
     /// describes, and everything derived from it current.
     pub fn restore_session_image(&mut self, image: &SessionImage) {
-        let s = self.sess_mut();
+        let s = self.sess_settings_mut();
         s.session_params = image.params.iter().cloned().collect();
         s.speaks_mysql = image.speaks_mysql;
         s.backslash_escapes = image.backslash_escapes;

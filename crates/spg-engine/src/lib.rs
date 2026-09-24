@@ -80,7 +80,7 @@ mod index_def;
 mod info_schema;
 mod session_scope;
 #[cfg(feature = "std")]
-pub use handle::Section;
+pub use handle::{Section, SectionToken};
 mod shared;
 mod sync;
 mod world;
@@ -918,6 +918,9 @@ struct TxState {
     /// `transaction_timestamp()` read this for the whole transaction, as
     /// PG's do; see `clock::ClockAt`.
     xact_start_micros: Option<i64>,
+    /// 9.2.0 — the session that opened this transaction: whose settings
+    /// its `tx_gucs` hold the before-values of.
+    session: u32,
     /// v7.39 (round 494) — has anything asked for this shadow catalog
     /// MUTABLY since BEGIN?
     ///
@@ -1268,6 +1271,12 @@ pub(crate) struct SessionBag {
     /// 9.2.0 — the shared plan epoch this session's plan cache is
     /// current with; see `Shared::plan_epoch`.
     pub(crate) plan_epoch_seen: u64,
+    /// 9.2.0 — bumped by every change to what `session_image` reads
+    /// (`Engine::sess_settings_mut`), and the value last published to
+    /// `Shared::session_images`. A new session starts one ahead, so it
+    /// is published the first time its handle leaves a section.
+    pub(crate) settings_gen: u64,
+    pub(crate) published_gen: u64,
     /// v7.39 (round 222) — NOTIFYs raised inside the current transaction,
     /// held until COMMIT (PG: transactional delivery, deduplicated within
     /// the tx); dropped at ROLLBACK.
@@ -1361,6 +1370,8 @@ impl Default for SessionBag {
             plan_cache: plan_cache::PlanCache::new(),
             listen_channels: BTreeSet::new(),
             plan_epoch_seen: 0,
+            settings_gen: 1,
+            published_gen: 0,
             tx_pending_notifies: Vec::new(),
             names: alloc::sync::Arc::new(spg_storage::name_context::NameContext::new()),
         }
@@ -2485,6 +2496,12 @@ impl Engine {
                 open.remove(id);
             }
         }
+        {
+            let mut claims = self.shared.unique_claims.lock();
+            for v in self.tx_writer_versions.values() {
+                claims.release(*v);
+            }
+        }
         self.tx_catalogs.clear();
         self.tx_writer_versions.clear();
         self.tx_gucs.clear();
@@ -2710,6 +2727,17 @@ impl Engine {
     }
 
     /// [`Engine::sess`], for writing.
+    /// 9.2.0 — [`Self::sess_mut`] for a change to what the session's image
+    /// holds (its parameters, dialect, string-escape and `sql_mode` flags):
+    /// counts the change, so the image is published again. Every such
+    /// change goes through here; a debug build checks it at every section
+    /// end.
+    pub(crate) fn sess_settings_mut(&mut self) -> &mut SessionBag {
+        let bag = self.sess_mut();
+        bag.settings_gen += 1;
+        bag
+    }
+
     pub(crate) fn sess_mut(&mut self) -> &mut SessionBag {
         let slot = self.resolved_session_slot();
         match slot.and_then(|s| self.sessions.get_mut(s)) {
@@ -2929,11 +2957,13 @@ impl Engine {
     /// state and release every advisory lock it still held, which is
     /// what PG does at backend exit.
     pub fn end_session(&mut self, id: u32) {
-        // 9.2.0 — a NOTIFY must stop reaching it, whatever else happens.
+        // 9.2.0 — a NOTIFY must stop reaching it, whatever else happens,
+        // and no copy of the log is handed its settings any more.
         self.shared.listeners.lock().retain(|_, ids| {
             ids.remove(&id);
             !ids.is_empty()
         });
+        self.shared.session_images.lock().remove(&id);
         // v7.39 (round 436) — a TEMPORARY table dies with its session, in
         // both PG and MySQL, and so (round 469) do TEMPORARY sequences and
         // views, which PG also drops at backend exit. Done before the
@@ -3118,11 +3148,11 @@ impl Engine {
         if on == self.sess().speaks_mysql {
             return;
         }
-        self.sess_mut().speaks_mysql = on;
+        self.sess_settings_mut().speaks_mysql = on;
         if !on {
-            self.sess_mut().mysql_strict = true;
-            self.sess_mut().mysql_ansi_quotes = false;
-            self.sess_mut().mysql_only_full_group_by = true;
+            self.sess_settings_mut().mysql_strict = true;
+            self.sess_settings_mut().mysql_ansi_quotes = false;
+            self.sess_settings_mut().mysql_only_full_group_by = true;
         }
         self.sess_mut().plan_cache.clear();
         self.refresh_name_folding();
@@ -3134,7 +3164,7 @@ impl Engine {
 
     pub fn set_backslash_escapes(&mut self, flag: bool) {
         if flag != self.sess().backslash_escapes {
-            self.sess_mut().backslash_escapes = flag;
+            self.sess_settings_mut().backslash_escapes = flag;
             self.sess_mut().plan_cache.clear();
         }
     }
@@ -3452,6 +3482,7 @@ impl Engine {
             serializable_rw: st.isolation == spg_sql::ast::IsolationLevel::Serializable
                 && !st.read_only,
             snapshot_version: st.cached_snapshot.as_ref().map(|s| s.version),
+            xact_start_us: st.xact_start_micros,
         };
         self.shared.open_txs.lock().insert(tx_id, summary);
     }

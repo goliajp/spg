@@ -790,7 +790,14 @@ pub(crate) fn handoff_preamble(
     for (pid, tx) in conns {
         match open.remove(&pid) {
             Some(records) => {
-                let image = engine.session_image_outside(pid, Some(tx));
+                // 9.2.0 — the session lives in its connection's handle;
+                // what that handle last published is its image.
+                let _ = tx;
+                let image = engine.published_session_image(pid).ok_or_else(|| {
+                    std::io::Error::other(format!(
+                        "session {pid} has an open transaction but no published settings"
+                    ))
+                })?;
                 out.extend_from_slice(&encode_session_open(pid, &image)?);
                 out.extend_from_slice(&records);
             }

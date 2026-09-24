@@ -572,9 +572,7 @@ fn commit_received_segment(
     std::fs::rename(&tmp_path, &final_path)?;
     crate::fsync_dir(&seg_dir);
     {
-        let mut eng = state
-            .engine
-            .write()
+        let mut eng = crate::handles::write(state)
             .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
         eng.receive_cold_segment(segment_id, bytes).map_err(|e| {
             std::io::Error::other(format!(
@@ -607,7 +605,7 @@ fn commit_received_segment(
         .unwrap_or_default();
     crate::write_manifest_alongside(db_path, &snap_bytes, &cold_paths, 0);
     // Reflect the new active segment count on the metrics gauge.
-    if let Ok(eng) = state.engine.read() {
+    if let Ok(eng) = crate::handles::read(state) {
         state.metrics.cold_segments.store(
             eng.catalog().cold_segment_count() as u64,
             std::sync::atomic::Ordering::Relaxed,
@@ -780,7 +778,7 @@ fn build_publication_filter(state: &ServerState, names: &[String]) -> Publicatio
         // pre-v6.1.5 fan-out-all behaviour.
         return PublicationFilter::accept_all();
     }
-    let eng = match state.engine.read() {
+    let eng = match crate::handles::read(state) {
         Ok(e) => e,
         Err(_) => return PublicationFilter::accept_all(),
     };
@@ -972,10 +970,8 @@ fn current_wal_len(state: &ServerState) -> std::io::Result<u64> {
     // Hold the engine read-lock briefly to fence against a
     // concurrent leader-commit round writing more WAL bytes mid-
     // stat. The lock is dropped immediately after.
-    let _eng_guard = state
-        .engine
-        .read()
-        .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
+    let _eng_guard =
+        crate::handles::read(state).map_err(|_| std::io::Error::other("engine lock poisoned"))?;
     // 9.2.0 — an LSN; see `wal_file`.
     Ok(wal
         .lock()
@@ -1069,10 +1065,8 @@ fn write_applied_pos_sidecar(wal_path: &Path, pos: u64) -> std::io::Result<()> {
 /// after that position needs in front of it (`handoff_preamble`), taken
 /// under one engine lock.
 fn capture_snapshot(state: &ServerState) -> std::io::Result<(Vec<u8>, u64, Vec<u8>)> {
-    let mut engine_guard = state
-        .engine
-        .write()
-        .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
+    let mut engine_guard =
+        crate::handles::write(state).map_err(|_| std::io::Error::other("engine lock poisoned"))?;
     let snapshot = engine_guard.snapshot();
     let preamble = crate::wal_session::handoff_preamble(state, &mut engine_guard)?;
     let wal_position = current_wal_end(state)?;
@@ -1224,6 +1218,9 @@ pub fn run_follower(
     wal_path: PathBuf,
     state: Arc<ServerState>,
 ) {
+    // 9.2.0 — this thread applies the primary's log for the server's life,
+    // on the handle recovery left its sessions and transactions in.
+    let _handle = crate::handles::inheriting_root_for_this_thread(&state);
     // 9.2.0 — kept across reconnects: a transaction the primary is still
     // running when the stream drops is continued, not reopened without its
     // first half. Recovery's leftovers are where it starts.
@@ -1363,9 +1360,7 @@ fn follow_once(
         }
         // Load the snapshot into the engine. 9.2.0 — into the one the
         // server set up, not a new one (see `Engine::install_snapshot`).
-        let mut g = state
-            .engine
-            .write()
+        let mut g = crate::handles::write(state)
             .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
         g.install_snapshot(&snap)
             .map_err(|e| std::io::Error::other(format!("follower restore from snapshot: {e}")))?;
@@ -1508,9 +1503,7 @@ fn follow_once(
                     // follower replayed the interleaving defects recovery
                     // had.
                     {
-                        let mut eng = state
-                            .engine
-                            .write()
+                        let mut eng = crate::handles::write(state)
                             .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
                         let at = usize::try_from(applied_offset.saturating_add(cur as u64))
                             .unwrap_or(usize::MAX);
@@ -1640,9 +1633,7 @@ pub(crate) fn fix_subscription_start(
         }
     };
     let flushed = (|| -> std::io::Result<()> {
-        let mut eng = state
-            .engine
-            .write()
+        let mut eng = crate::handles::write(state)
             .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
         let unset = eng
             .subscriptions()
@@ -1710,6 +1701,9 @@ pub fn run_subscription_worker(
     state: Arc<ServerState>,
     shutdown: Arc<AtomicBool>,
 ) {
+    // 9.2.0 — the publisher's sessions live in this thread's handle, for
+    // the worker's life.
+    let _handle = crate::handles::for_this_thread(&state);
     // 9.2.0 — the publisher's sessions, kept across reconnects; the
     // publisher sends each one's image again on every new stream.
     let mut replay = crate::wal_session::ReplayState::for_subscriber();
@@ -1762,9 +1756,7 @@ fn subscribe_once(
     // If the subscription was dropped mid-spawn (race against
     // reconcile), bail out cleanly.
     let (start_offset, requested_publications) = {
-        let eng = state
-            .engine
-            .read()
+        let eng = crate::handles::read(state)
             .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
         match eng.subscriptions().get(name) {
             Some(s) => (s.last_received_pos, s.publications.clone()),
@@ -1827,9 +1819,7 @@ fn subscribe_once(
     {
         // Record the publisher's effective start as the baseline, so a
         // reconnect before the first position frame resumes there.
-        let mut eng = state
-            .engine
-            .write()
+        let mut eng = crate::handles::write(state)
             .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
         if !eng.subscription_advance(name, effective_start) {
             return Ok(());
@@ -1869,9 +1859,7 @@ fn subscribe_once(
                 }
                 let (lsn, unit) = payload.split_at(8);
                 let lsn = u64::from_le_bytes(lsn.try_into().expect("eight bytes"));
-                let mut eng = state
-                    .engine
-                    .write()
+                let mut eng = crate::handles::write(state)
                     .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
                 let logged = log.prepare(state, &mut eng, replay, unit)?;
                 if let Err(e) = crate::wal_session::apply_records(unit, &mut eng, replay) {
@@ -1891,9 +1879,7 @@ fn subscribe_once(
             }
             FRAME_TYPE_POSITION if payload.len() == 8 => {
                 let pos = u64::from_le_bytes(payload[..8].try_into().unwrap());
-                let mut eng = state
-                    .engine
-                    .write()
+                let mut eng = crate::handles::write(state)
                     .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
                 if !eng.subscription_advance(name, pos) {
                     // The subscription was dropped mid-stream.

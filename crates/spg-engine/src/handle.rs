@@ -18,10 +18,20 @@ use crate::world::WorldRef;
 /// section when dropped (panics included).
 pub struct Section<'a> {
     engine: &'a mut Engine,
+    token: Option<SectionToken>,
+}
+
+/// 9.2.0 — proof of a section entered with [`Engine::begin_write`] or
+/// [`Engine::begin_read`], to hand back to [`Engine::end_section`]. For a
+/// host that owns its handle by value and cannot keep a [`Section`]
+/// borrowing it; everyone else uses `enter_write` / `enter_read`.
+#[must_use = "a section is left only by handing its token to end_section"]
+#[derive(Debug)]
+pub struct SectionToken {
     held: Held,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Held {
     /// The handle owns its world outright: nothing to take or give back.
     Nothing,
@@ -31,13 +41,8 @@ enum Held {
 
 impl core::fmt::Debug for Section<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let held = match self.held {
-            Held::Nothing => "owned",
-            Held::Read => "read",
-            Held::Write => "write",
-        };
         f.debug_struct("Section")
-            .field("held", &held)
+            .field("token", &self.token)
             .finish_non_exhaustive()
     }
 }
@@ -57,22 +62,8 @@ impl core::ops::DerefMut for Section<'_> {
 
 impl Drop for Section<'_> {
     fn drop(&mut self) {
-        match self.held {
-            Held::Nothing => {}
-            Held::Write => {
-                match core::mem::replace(&mut self.engine.world, WorldRef::Detached) {
-                    WorldRef::Owned(world) => self.engine.shared.world.end_write(world),
-                    // Only a section changes a detached handle's world, so
-                    // what it entered with is what it leaves with.
-                    other => unreachable!("a write section left holding {other:?}"),
-                }
-            }
-            Held::Read => {
-                // Drop the shared world before the count goes down: the
-                // next writer takes it as the only holder.
-                self.engine.world = WorldRef::Detached;
-                self.engine.shared.world.end_read();
-            }
+        if let Some(token) = self.token.take() {
+            self.engine.end_section(token);
         }
     }
 }
@@ -128,12 +119,47 @@ impl Engine {
         }
     }
 
+    /// [`Self::connect`], and the new handle takes over this one's sessions
+    /// and open transactions — for the one worker that carries on what
+    /// this engine was doing before it became the root (a follower goes on
+    /// replaying from where recovery stopped, mid-transaction included).
+    #[must_use]
+    pub fn connect_inheriting(&mut self) -> Engine {
+        let mut handle = self.connect();
+        core::mem::swap(&mut handle.session0, &mut self.session0);
+        core::mem::swap(&mut handle.sessions, &mut self.sessions);
+        core::mem::swap(&mut handle.session_slots, &mut self.session_slots);
+        core::mem::swap(&mut handle.tx_catalogs, &mut self.tx_catalogs);
+        core::mem::swap(&mut handle.tx_writer_versions, &mut self.tx_writer_versions);
+        core::mem::swap(&mut handle.tx_gucs, &mut self.tx_gucs);
+        handle
+    }
+
     /// Hold the committed database alone for what follows: a statement
     /// that writes it, a COMMIT, DDL, maintenance.
     pub fn enter_write(&mut self) -> Section<'_> {
+        let token = self.begin_write();
+        Section {
+            engine: self,
+            token: Some(token),
+        }
+    }
+
+    /// Read the committed database next to other readers. Writing it
+    /// inside this section is an internal error, never a lost write.
+    pub fn enter_read(&mut self) -> Section<'_> {
+        let token = self.begin_read();
+        Section {
+            engine: self,
+            token: Some(token),
+        }
+    }
+
+    /// [`Self::enter_write`] for a host that keeps no borrow: leave with
+    /// [`Self::end_section`].
+    pub fn begin_write(&mut self) -> SectionToken {
         if !matches!(self.world, WorldRef::Detached) {
-            return Section {
-                engine: self,
+            return SectionToken {
                 held: Held::Nothing,
             };
         }
@@ -142,27 +168,50 @@ impl Engine {
         // Name resolution reads the calling thread's copy of the session's
         // search path; another handle may have run on this thread since.
         self.install_thread_names();
-        Section {
-            engine: self,
-            held: Held::Write,
-        }
+        SectionToken { held: Held::Write }
     }
 
-    /// Read the committed database next to other readers. Writing it
-    /// inside this section is an internal error, never a lost write.
-    pub fn enter_read(&mut self) -> Section<'_> {
+    /// [`Self::enter_read`] for a host that keeps no borrow: leave with
+    /// [`Self::end_section`].
+    pub fn begin_read(&mut self) -> SectionToken {
         if !matches!(self.world, WorldRef::Detached) {
-            return Section {
-                engine: self,
+            return SectionToken {
                 held: Held::Nothing,
             };
         }
         let world = self.shared.world.read();
         self.world = WorldRef::Shared(world);
         self.install_thread_names();
-        Section {
-            engine: self,
-            held: Held::Read,
+        SectionToken { held: Held::Read }
+    }
+
+    /// Leave the section `token` proves.
+    pub fn end_section(&mut self, token: SectionToken) {
+        if token.held != Held::Nothing {
+            // Before the world is given back: whoever takes it next (a
+            // backup, a follower's bootstrap) reads these images.
+            self.publish_session_images();
+        }
+        match token.held {
+            Held::Nothing => {}
+            Held::Write => match core::mem::replace(&mut self.world, WorldRef::Detached) {
+                WorldRef::Owned(world) => self.shared.world.end_write(world),
+                // Only a section changes a detached handle's world, so what
+                // it entered with is what it leaves with.
+                other => unreachable!("a write section left holding {other:?}"),
+            },
+            Held::Read => {
+                // Drop the shared world before the count goes down: the
+                // next writer takes it as the only holder.
+                self.world = WorldRef::Detached;
+                self.shared.world.end_read();
+            }
+        }
+        // After: a debug build's check may panic, and must not leave every
+        // other connection waiting on the lock.
+        #[cfg(debug_assertions)]
+        if token.held != Held::Nothing {
+            self.check_published_session_images();
         }
     }
 }

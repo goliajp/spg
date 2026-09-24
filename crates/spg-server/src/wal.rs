@@ -6,14 +6,10 @@
 use std::env;
 use std::io::Write;
 use std::path::Path;
-use std::thread;
-use std::time::{Duration, Instant};
 
 use spg_engine::{Engine, QueryResult};
 
-use crate::{
-    CommitResult, CommitTask, DEFAULT_COMMIT_GROUP_MAX, ServerState, parse_env_u64, parse_env_usize,
-};
+use crate::ServerState;
 use crate::{observability, pubsub};
 
 /// WAL record format (sentinel-bit framing across versions):
@@ -599,7 +595,7 @@ fn client_fsync(state: &ServerState, f: &std::fs::File) -> std::io::Result<()> {
 }
 
 pub(crate) fn session_sync_commit(state: &ServerState) -> bool {
-    state.engine.read().map_or_else(
+    crate::handles::read(state).map_or_else(
         |_| !synchronous_commit_disabled(),
         |e| engine_sync_commit(&e),
     )
@@ -786,534 +782,160 @@ pub(crate) fn append_to_tee(path: &str, bytes: &[u8]) -> std::io::Result<()> {
 pub(crate) fn clone_io_err(e: &std::io::Error) -> std::io::Error {
     std::io::Error::new(e.kind(), e.to_string())
 }
-
-/// v4.42 — read `SPG_COMMIT_GROUP_MAX` at queue-pull time so the
-/// bench knob can change between connections without a restart.
-/// Unset / unparseable / zero → fall back to
-/// `DEFAULT_COMMIT_GROUP_MAX`.
-pub(crate) fn commit_group_max() -> usize {
-    parse_env_usize("SPG_COMMIT_GROUP_MAX").unwrap_or(DEFAULT_COMMIT_GROUP_MAX)
-}
-
-/// v4.42 — micro-spin window the leader gives concurrent writers
-/// to populate the queue before forming a group. Read fresh from
-/// the env on every leader iteration so a benchmark can flip it
-/// without a server restart. Mirrors PG's `commit_delay`: zero
-/// means "ship what's already queued" (the honest single-client
-/// default — group of 1 always, no latency tax), positive N means
-/// "spin-wait up to N µs for the queue to fill toward
-/// `SPG_COMMIT_GROUP_MAX`". The sweep + multi-client SLO smoke
-/// set this to ~200 µs because on macOS APFS a single fsync is
-/// ~milliseconds — a 200 µs spin is well under that cost and
-/// pays for itself by letting 4-16 writers share one fsync.
+/// 9.2.0 — an autocommit write, run on the calling connection's own
+/// engine handle: executed and logged in one write section, then made
+/// durable outside it.
 ///
-/// v7.38.22 — that advice is measurably wrong on this box, and two
-/// instruments followed it.
+/// Until 9.2.0 one group-commit leader ran every queued connection's
+/// statement on the one engine, switching the engine's current session per
+/// task. Sessions now live in their connections' handles, so each
+/// connection runs its own statement. Commits still share their fsyncs —
+/// `wal_flush_to` lets one flush stand for every record written before it
+/// — and a failure is still answered for this statement alone: an audit or
+/// WAL append that fails restores the catalog as it was before the
+/// statement, which nothing else can have run on inside the section, and a
+/// failed flush goes back through `undo_unsynced_group`.
 ///
-/// `concurrent_sweep`, three runs each, median aggregate r/s:
-///
-/// ```text
-///   clients   adaptive (default)   pinned 0   pinned 200 us
-///         1                 4776       4809            1256
-///         4                 7894       7890            2839
-///         8                14850      14697            5663
-/// ```
-///
-/// The spin does not pay for itself; it costs 2.6-3.8x. The reason is
-/// that these writers are a CLOSED loop — each sends its next statement
-/// only after the last one returns — so nobody arrives DURING the wait.
-/// What fills the queue is the leader's own fsync: the other writers
-/// pile up behind it while it runs. The fsync IS the window, and adding
-/// another one in front of it only delays the group.
-///
-/// The adaptive window lands within 1% of zero at every client count,
-/// which is the same thing said in numbers. Nothing here argues for
-/// changing the controller; it argues against pinning it, which is what
-/// the group-commit SLO gate and `concurrent_sweep` both did while
-/// claiming to measure group commit.
-pub(crate) fn commit_delay_us() -> u64 {
-    parse_env_u64("SPG_COMMIT_DELAY_US").unwrap_or(0)
-}
+/// Returns the statement's result, the durability outcome, whether it was
+/// audited, and whether it was logged at all.
+pub(crate) fn run_autocommit(
+    state: &ServerState,
+    tagged: bool,
+    sql: &str,
+    cancel_flag: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> (
+    Result<QueryResult, spg_engine::EngineError>,
+    std::io::Result<()>,
+    bool,
+    bool,
+) {
+    let audits = state.audit_path.is_some();
+    let (written, pre, result, sync_commit, session) = {
+        let Ok(mut engine) = crate::handles::write(state) else {
+            unreachable!("a section is never poisoned");
+        };
+        let session = engine.current_session();
+        let sync_commit = engine_sync_commit(&engine);
+        let mysql = engine.in_mysql_dialect();
+        let _clock = engine.begin_statement();
+        let volatiles = engine.statement_volatiles();
+        let encoded = if mysql {
+            encode_wal_auto_commit_sql_mysql(sql, &state.metrics)
+        } else {
+            encode_wal_auto_commit_sql_metrics(sql, &state.metrics)
+        };
+        let prefix = if tagged {
+            crate::wal_session::session_records(state, session, None, &engine, false, sql)
+        } else {
+            Ok(Vec::new())
+        };
+        let wal_bytes = match prefix.and_then(|p| encoded.map(|b| (p, b))) {
+            Ok((mut framed, b)) => {
+                framed.extend_from_slice(&encode_wal_volatile_inputs(volatiles));
+                framed.extend_from_slice(&b);
+                framed
+            }
+            Err(e) => {
+                return (
+                    Err(spg_engine::EngineError::Unsupported(format!(
+                        "WAL encode failed: {e}"
+                    ))),
+                    Err(e),
+                    false,
+                    false,
+                );
+            }
+        };
+        let pre = engine.catalog().clone();
+        let tx_id = engine.alloc_tx_id();
+        let exec = engine.execute_in_with_cancel(
+            sql,
+            tx_id,
+            spg_engine::CancelToken::from_flag(cancel_flag),
+        );
+        if !queued_task_is_logged(sql, &exec) {
+            return (exec, Ok(()), false, false);
+        }
+        let Ok(result) = exec else {
+            unreachable!("only a successful statement is logged");
+        };
+        let written = audit_and_write_one(state, &mut engine, sql, &result, &wal_bytes, &pre);
+        if written.is_ok()
+            && tagged
+            && let Ok(mut here) = state.wal_sessions_here.lock()
+        {
+            here.insert(session);
+        }
+        (written, pre, result, sync_commit, session)
+    }; // write section left here
 
-/// v7.39 (round 741, S15/B4) — the ADAPTIVE coalescing window, in
-/// microseconds. PG's `commit_delay` is a hand-tuned constant; this one
-/// steers itself by the only signal that matters — did the last group
-/// actually coalesce? AIMD: a group of >= 2 doubles the window (from a
-/// 25 µs floor) up to 200 µs — half an F_BARRIERFSYNC, so one merged
-/// writer already pays for the wait — and a group of 1 halves it back
-/// toward zero, which is why a serial single client (whose waits can
-/// never see a second task) decays to the zero-latency shape within a
-/// few statements. An explicit SPG_COMMIT_DELAY_US pins the window and
-/// disables adaptation entirely.
-pub(crate) static ADAPTIVE_COMMIT_WINDOW_US: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-
-/// v7.39 (round 741) — ground truth for the S15 bench: how many tasks
-/// each finished group carried, split into "flushed alone" vs
-/// "coalesced", plus the coalesced task total. (The S14 lesson: green
-/// output cannot distinguish an engaged optimisation from a silent
-/// fallback; counters can.)
-pub(crate) static COMMIT_GROUPS_SOLO: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-pub(crate) static COMMIT_GROUPS_COALESCED: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-pub(crate) static COMMIT_TASKS_COALESCED: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-
-/// The window the leader actually uses this round.
-fn effective_commit_delay_us() -> u64 {
-    let explicit = parse_env_u64("SPG_COMMIT_DELAY_US");
-    match explicit {
-        Some(v) => v,
-        None => ADAPTIVE_COMMIT_WINDOW_US.load(std::sync::atomic::Ordering::Relaxed),
-    }
-}
-
-/// AIMD update after a group of `n` tasks ships. No-op when the
-/// operator pinned the window.
-fn adapt_commit_window(n: usize) {
-    use std::sync::atomic::Ordering;
-    if parse_env_u64("SPG_COMMIT_DELAY_US").is_some() {
-        return;
-    }
-    let cur = ADAPTIVE_COMMIT_WINDOW_US.load(Ordering::Relaxed);
-    let next = if n >= 2 {
-        (cur.max(25)).saturating_mul(2).min(200)
-    } else {
-        cur / 2
+    let outcome: std::io::Result<()> = match written {
+        Ok(range) if sync_commit => match wal_flush_to(state, range.end) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                if let Ok(mut engine) = crate::handles::write(state) {
+                    undo_unsynced_group(state, &mut engine, range.start, range.end, pre);
+                    if tagged && let Ok(mut here) = state.wal_sessions_here.lock() {
+                        here.remove(&session);
+                    }
+                }
+                Err(e)
+            }
+        },
+        Ok(_) => {
+            state
+                .async_commit_dirty
+                .store(true, std::sync::atomic::Ordering::Release);
+            Ok(())
+        }
+        Err(e) => Err(e),
     };
-    ADAPTIVE_COMMIT_WINDOW_US.store(next, Ordering::Relaxed);
-}
-
-/// v4.42 — push a `CommitTask` onto the commit-barrier queue and
-/// decide whether the caller becomes the leader. Returns `true`
-/// iff the latching `leader_active` flag flipped from `false` to
-/// `true` on this push (= caller is now responsible for driving
-/// `run_leader_commit_round`). Returns `false` if another writer
-/// is already leading; the caller then waits on its `ack` channel
-/// for that leader to commit (or roll back) its task.
-pub(crate) fn enqueue_commit_task(state: &ServerState, task: CommitTask) -> bool {
-    let mut q = state
-        .commit_queue
-        .lock()
-        .expect("commit queue mutex poisoned");
-    q.pending.push_back(task);
-    if q.leader_active {
-        false
-    } else {
-        q.leader_active = true;
-        true
+    if outcome.is_ok() {
+        pubsub::publish_sql(sql);
     }
+    (Ok(result), outcome, audits, true)
 }
 
-/// v4.42 — leader loop. Runs while `leader_active` is true and
-/// pulls one *group* per iteration (up to `commit_group_max()`
-/// tasks). Each iteration runs the classic group commit shape,
-/// but **sequentially** under one engine write lock so per-task
-/// mutations accumulate into shared catalog state (the previous
-/// two-phase prepare/install design lost rows: each task's BEGIN
-/// cloned the *same* pre-group catalog into its slot, so when
-/// COMMIT moved each slot's catalog over `self.catalog` only the
-/// last task's slot survived).
-///
-/// 1. **Snapshot pre-image** — `engine.catalog().clone()`. After
-///    the v4.39/v4.40 persistent migration this is an O(1)
-///    Arc bump, so the pre-image carries no per-row cost.
-///
-/// 2. **Sequential prepare + in-memory commit** — for each task:
-///    `alloc_tx_id` → `BEGIN` → `execute_in(sql)` → encode v3
-///    WAL bytes → `COMMIT` (merges the slot's catalog over
-///    `self.catalog`, so the next task's BEGIN sees this task's
-///    row). Tasks that fail any step are `ROLLBACK`-ed in
-///    isolation and acked with their own error; surviving tasks
-///    collect into a `prepared` list keyed by `wal_bytes`.
-///
-/// 3. **Audit + write, still under the engine lock** — concat survivors'
-///    framed v3 bytes and write them in one piece
-///    (`audit_and_write_group`). Quota / disk-water-mark checks happen
-///    once for the whole batch; if it does not fit, or the audit
-///    append fails, the catalog goes back to the pre-image before the
-///    lock is released, so every survivor is rolled back together (the
-///    multi-client ENOSPC fan-out invariant
-///    `chaos_disk_full_multi_client_group_rollback_all_writers` pins)
-///    and nothing another connection did is touched. Engine lock
-///    released.
-///
-/// 4. **Group fsync** — `wal_flush_to`, outside the engine lock; one
-///    fsync can cover this group and whatever other connections wrote
-///    meanwhile. A failed fsync leaves the WAL refusing writes until a
-///    restart (the in-memory state can no longer be rolled back: others
-///    may have run on top of it).
-///
-/// 5. **Ack survivors** — every prepared task is acked here
-///    whether fsync succeeded or failed; the dispatch thread's
-///    `recv` is the durability contract.
-///
-/// Rolling drain: after step 5 (or whenever the queue is empty),
-/// re-check `state.commit_queue.pending` under the mutex; if
-/// new tasks arrived during fsync, loop and form the next group;
-/// if not, flip `leader_active = false` and return.
-///
-/// The function naturally runs >100 lines because group commit's
-/// five stages (drain → prepare/in-memory-commit → batched fsync
-/// → rollback-on-fail → ack) all touch shared state under the
-/// same engine write lock and the same loop iteration; splitting
-/// them into helpers would only scatter the control flow.
-#[allow(clippy::too_many_lines)]
-/// One task of a commit group that executed and is waiting for its
-/// record to be written.
-struct Prepared {
-    task: CommitTask,
-    result: QueryResult,
-    wal_bytes: Vec<u8>,
-}
-
-/// The group's audit entries, then its WAL records, under the engine
-/// lock the group ran under. On a failure of either, the catalog goes
-/// back to `pre` — nothing else can have run on top of it yet — and the
-/// error is what every member is answered with.
+/// The statement's audit entry, then its WAL record, inside the write
+/// section it ran in. On a failure of either the catalog goes back to
+/// `pre` and the client is told nothing happened.
 ///
 /// r1055 (D29) — ack ⇒ durable AND audited; error ⇒ NO effect. The audit
 /// entry lands BEFORE any WAL byte, so an audit failure leaves the WAL
 /// untouched and the client's error truthfully means "nothing happened".
-fn audit_and_write_group(
+fn audit_and_write_one(
     state: &ServerState,
     engine: &mut Engine,
-    prepared: &[Prepared],
-    pre: spg_storage::Catalog,
+    sql: &str,
+    result: &QueryResult,
+    wal_bytes: &[u8],
+    pre: &spg_storage::Catalog,
 ) -> std::io::Result<std::ops::Range<u64>> {
-    if state.audit_path.is_some() {
-        let mut appended_any = false;
-        for p in prepared {
-            if !matches!(
-                p.result,
-                QueryResult::CommandOk {
-                    modified_catalog: true,
-                    ..
-                }
-            ) {
-                continue;
+    if state.audit_path.is_some()
+        && matches!(
+            result,
+            QueryResult::CommandOk {
+                modified_catalog: true,
+                ..
             }
-            if let Err(e) = crate::append_audit_pub(state, &p.task.sql) {
-                engine.replace_catalog(pre);
-                if appended_any {
-                    // The chain already carries entries for statements this
-                    // rollback annuls. One honest annul note keeps it
-                    // verifiable; best-effort, since a broken audit device
-                    // may not take it either.
-                    let _ = crate::append_audit_pub(
-                        state,
-                        "-- spg: audit annul — preceding group rolled back (audit append failure before WAL)",
-                    );
-                }
-                return Err(e);
-            }
-            appended_any = true;
-        }
+        )
+        && let Err(e) = crate::append_audit_pub(state, sql)
+    {
+        engine.replace_catalog(pre.clone());
+        return Err(e);
     }
-    let entries: Vec<Vec<u8>> = prepared.iter().map(|p| p.wal_bytes.clone()).collect();
-    match write_wal_group(state, &entries) {
+    match write_wal_group(state, &[wal_bytes.to_vec()]) {
         Ok(range) => Ok(range),
         Err(e) => {
-            engine.replace_catalog(pre);
+            engine.replace_catalog(pre.clone());
             if state.audit_path.is_some() {
                 let _ = crate::append_audit_pub(
                     state,
-                    "-- spg: audit annul — preceding group rolled back (WAL append failure)",
-                ); // best-effort, as above
+                    "-- spg: audit annul — preceding statement rolled back (WAL append failure)",
+                ); // best-effort: a broken audit device may not take it either
             }
             Err(e)
         }
-    }
-}
-
-pub(crate) fn run_leader_commit_round(state: &ServerState) {
-    // Per-task scratch carried through the leader's pipeline:
-    // declared at module-scope shape so clippy doesn't trip on
-    // items-after-statements inside the loop body.
-    let group_max = commit_group_max();
-    loop {
-        // v7.39 (round 741, S15/B4) — re-read per round: the window
-        // adapts between rounds.
-        let delay_us = effective_commit_delay_us();
-        // ----- 1. Pull one group under the queue lock -----
-        //
-        // First check non-blocking. If pending is already full or
-        // delay_us = 0 (honest single-client default), batch what's
-        // there and run the group immediately — group of 1 in the
-        // common single-client case, exactly matches the v4.41.1
-        // latency shape with no extra wait.
-        //
-        // If pending is short and delay_us > 0, spin-yield up to
-        // `delay_us` microseconds for concurrent writers to push
-        // more tasks. Spinning (not sleeping) keeps the wakeup
-        // latency sub-microsecond — critical on macOS APFS where
-        // a single fsync is multiple milliseconds: a 200 µs spin
-        // is cheap insurance to coalesce 4-16 writers into one
-        // fsync.
-        let group: Vec<CommitTask> = {
-            let mut q = state
-                .commit_queue
-                .lock()
-                .expect("commit queue mutex poisoned");
-            if delay_us > 0 && q.pending.len() < group_max {
-                let deadline = Instant::now() + Duration::from_micros(delay_us);
-                while q.pending.len() < group_max && Instant::now() < deadline {
-                    drop(q);
-                    thread::yield_now();
-                    q = state
-                        .commit_queue
-                        .lock()
-                        .expect("commit queue mutex poisoned");
-                }
-            }
-            if q.pending.is_empty() {
-                // No more work: drop the leader baton inside the
-                // critical section so the next push can claim it
-                // atomically.
-                q.leader_active = false;
-                return;
-            }
-            let take = q.pending.len().min(group_max);
-            q.pending.drain(..take).collect()
-        };
-        // v7.39 (round 741) — steer the window and record ground truth.
-        {
-            use std::sync::atomic::Ordering;
-            if group.len() >= 2 {
-                COMMIT_GROUPS_COALESCED.fetch_add(1, Ordering::Relaxed);
-                COMMIT_TASKS_COALESCED.fetch_add(group.len() as u64, Ordering::Relaxed);
-            } else {
-                COMMIT_GROUPS_SOLO.fetch_add(1, Ordering::Relaxed);
-            }
-            adapt_commit_window(group.len());
-        }
-
-        // ----- 2. Sequential prepare + in-memory commit -----
-        //
-        // v7.39 (round 194) — each task executes as a plain
-        // AUTOCOMMIT statement (`execute_in` with no BEGIN/COMMIT).
-        // The v4.42 BEGIN + sql + COMMIT wrap routed every queued
-        // write through the engine's TRANSACTION path — shadow
-        // catalog + RC rebase — which replays the statement's whole
-        // write-set at commit: O(rows) on top of the write itself.
-        // Once r178 routed pgwire's bare DML through this queue, a
-        // 20k-row UPDATE went 25 ms → 1.9 s and a 1k-row
-        // delete+reinsert 2 ms → 205 ms on the wire panel. A single
-        // autocommit statement is already atomic (the engine rolls a
-        // failed statement back itself), so per-task isolation needs
-        // no tx wrap, and a failed audit or WAL write still restores
-        // the whole group via the pre-image (`audit_and_write_group`).
-        let mut prepared: Vec<Prepared> = Vec::with_capacity(group.len());
-        let written: Option<(std::io::Result<std::ops::Range<u64>>, spg_storage::Catalog)> = {
-            let Ok(mut engine) = state.engine.write() else {
-                // Engine lock poisoned — fatal, server can't make
-                // progress. Drop the group (auto-closes every
-                // task's ack channel; dispatch threads see
-                // `RecvError` and surface a clean io error to
-                // their clients) and release the leader baton so
-                // future arrivals don't deadlock waiting for a
-                // dead leader.
-                drop(group);
-                if let Ok(mut q) = state.commit_queue.lock() {
-                    q.leader_active = false;
-                }
-                return;
-            };
-            // A pointer copy per table. Until 9.1.0 this comment said
-            // "O(1)", which was true of the ROWS (persistent backing
-            // since v4.39) and not of the tables around them: each
-            // clone deep-copied every table's schema and index
-            // definitions, and on a 26-table schema that clone was the
-            // largest single cost of a one-row UPDATE (~110 µs of
-            // ~280). Tables are copy-on-write now; see `Catalog::tables`.
-            let pre = engine.catalog().clone();
-            let own_session = engine.current_session();
-            for task in group {
-                // 9.0.4 — the statement starts HERE, on the leader's
-                // thread, so the instant and the random state recorded
-                // below are the ones it goes on to draw from:
-                // `execute_in_with_cancel`'s own guard is a no-op
-                // inside this one.
-                // 9.2.0 — and in ITS connection's session: its search
-                // path, its time zone, its temporary tables. The leader ran
-                // every task in whichever session happened to be current,
-                // which put 1,301 of 1,922 concurrent INSERTs from two
-                // search paths into the other one's schema.
-                engine.set_current_session(task.session);
-                let _task_clock = engine.begin_statement();
-                let volatiles = engine.statement_volatiles();
-                // r194 — encode the WAL frame BEFORE executing: it
-                // depends only on the SQL text, and an autocommit
-                // statement can't be rolled back individually after
-                // the fact (the old tx wrap could). A failed encode
-                // now skips the task with zero side effects.
-                let encoded = if task.mysql {
-                    encode_wal_auto_commit_sql_mysql(&task.sql, &state.metrics)
-                } else {
-                    encode_wal_auto_commit_sql_metrics(&task.sql, &state.metrics)
-                };
-                // 9.2.0 — whose statement it is, then what it drew from,
-                // then the statement.
-                let prefix = if task.tagged {
-                    crate::wal_session::session_records(
-                        state,
-                        task.session,
-                        None,
-                        &engine,
-                        false,
-                        &task.sql,
-                    )
-                } else {
-                    Ok(Vec::new())
-                };
-                let wal_bytes = match prefix.and_then(|p| encoded.map(|b| (p, b))) {
-                    Ok((mut framed, b)) => {
-                        framed.extend_from_slice(&encode_wal_volatile_inputs(volatiles));
-                        framed.extend_from_slice(&b);
-                        framed
-                    }
-                    Err(e) => {
-                        let _ = task.ack.send(CommitResult {
-                            result: Err(spg_engine::EngineError::Unsupported(format!(
-                                "WAL encode failed: {e}"
-                            ))),
-                            wal_outcome: Err(e),
-                            audited: false,
-                        });
-                        continue;
-                    }
-                };
-                let tx_id = engine.alloc_tx_id();
-                let exec_res = engine.execute_in_with_cancel(
-                    &task.sql,
-                    tx_id,
-                    spg_engine::CancelToken::from_flag(&task.cancel_flag),
-                );
-                // v7.39 (round 178) — a DML with RETURNING answers
-                // `Rows`, not `CommandOk`. Pre-r178 the leader treated
-                // ANY non-CommandOk as a failed slot and ROLLBACK-ed it
-                // while the dispatch thread still returned the rows to
-                // the client: a silent-wrong (acked write, data gone).
-                // Rows from a DML-shaped statement now commit + WAL
-                // like any other write; Rows from a non-DML text (a
-                // read that slipped past sql_is_read_only) keep the
-                // old rollback path, which is harmless for a read.
-                let commit_worthy = queued_task_is_logged(&task.sql, &exec_res);
-                if !commit_worthy {
-                    // SQL itself failed (parse / type / cancel) — a
-                    // failed autocommit statement rolled itself back
-                    // in the engine (r194: no tx wrap to discard);
-                    // ack with the engine error.
-                    let _ = tx_id;
-                    let _ = task.ack.send(CommitResult {
-                        result: exec_res,
-                        wal_outcome: Ok(()),
-                        audited: false,
-                    });
-                    continue;
-                }
-                // r194 — no COMMIT step: the autocommit statement
-                // already applied to `engine.catalog` (the next
-                // task sees its effects directly).
-                prepared.push(Prepared {
-                    task,
-                    result: exec_res.unwrap(),
-                    wal_bytes,
-                });
-            }
-            engine.set_current_session(own_session);
-            if prepared.is_empty() {
-                None
-            } else {
-                // 9.2.0 — audited and written while the engine lock is
-                // still held, so the group's records sit in the log in the
-                // order the group ran relative to every other connection,
-                // and a failure here can put the catalog back before
-                // anyone else has run on top of it. Both used to happen
-                // after the lock was released: another connection's
-                // record could land first, and the rollback replaced the
-                // catalog wholesale, erasing whatever had committed in
-                // between.
-                let undo = pre.clone();
-                let written = audit_and_write_group(state, &mut engine, &prepared, pre);
-                if written.is_ok()
-                    && let Ok(mut here) = state.wal_sessions_here.lock()
-                {
-                    here.extend(
-                        prepared
-                            .iter()
-                            .filter(|p| p.task.tagged)
-                            .map(|p| p.task.session),
-                    );
-                }
-                Some((written, undo))
-            }
-        }; // engine write lock released here
-
-        let Some((written, pre)) = written else {
-            // Whole group failed prepare; nothing to write.
-            continue;
-        };
-        let leader_audits = state.audit_path.is_some();
-        // ----- 3. Group fsync, outside the engine lock -----
-        // v7.37.15 (r172) — a group syncs iff any member's session wants
-        // synchronous_commit; a mixed group's fsync covers the async
-        // members for free, as PostgreSQL's group flush does.
-        let want_sync = prepared.iter().any(|p| p.task.sync_commit);
-        let wal_outcome: std::io::Result<()> = match written {
-            Ok(range) if want_sync => match wal_flush_to(state, range.end) {
-                Ok(()) => Ok(()),
-                Err(e) => {
-                    // The group's records did not reach the disk. When they
-                    // were the last thing written, memory goes back with
-                    // them; either way every member is told it failed.
-                    if let Ok(mut engine) = state.engine.write() {
-                        undo_unsynced_group(state, &mut engine, range.start, range.end, pre);
-                        // Their SESSION_OPEN records may have been cut with
-                        // the group: have them describe themselves again.
-                        if let Ok(mut here) = state.wal_sessions_here.lock() {
-                            for p in prepared.iter().filter(|p| p.task.tagged) {
-                                here.remove(&p.task.session);
-                            }
-                        }
-                    }
-                    Err(e)
-                }
-            },
-            Ok(_) => {
-                state
-                    .async_commit_dirty
-                    .store(true, std::sync::atomic::Ordering::Release);
-                Ok(())
-            }
-            Err(e) => Err(e),
-        };
-
-        // ----- 4. Ack -----
-        // Dispatch checks `wal_outcome` first, so a statement whose
-        // record did not become durable is answered with the WAL error.
-        //
-        // v6.10.0 — also fan out each successfully-committed SQL
-        // to the pubsub side-channel. Fires only when WAL fsync
-        // succeeded (no point publishing a record that hasn't
-        // landed on disk).
-        let wal_ok = wal_outcome.is_ok();
-        for p in prepared {
-            let cloned_wal = match &wal_outcome {
-                Ok(()) => Ok(()),
-                Err(e) => Err(clone_io_err(e)),
-            };
-            if wal_ok {
-                pubsub::publish_sql(&p.task.sql);
-            }
-            let _ = p.task.ack.send(CommitResult {
-                result: Ok(p.result),
-                wal_outcome: cloned_wal,
-                audited: leader_audits,
-            });
-        }
-        // loop back to pull the next group (rolling drain).
     }
 }
 

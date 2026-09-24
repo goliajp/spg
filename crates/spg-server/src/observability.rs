@@ -441,7 +441,7 @@ fn render_cold_tier(state: &crate::ServerState, out: &mut String) {
 /// these as measurement only — v5.2.2 will use the same `used / budget`
 /// comparison to wake the freezer thread.
 fn render_hot_tier(state: &crate::ServerState, out: &mut String) {
-    let used = match state.engine.read() {
+    let used = match crate::handles::read(state) {
         Ok(engine) => engine.catalog().hot_tier_bytes(),
         Err(_) => return,
     };
@@ -514,7 +514,7 @@ fn render_replication_lag(state: &crate::ServerState, out: &mut String) {
 /// pass over `Catalog::table_names()` + per-table `row_count()` +
 /// schema width — none of which allocate row data.
 fn render_table_metrics(state: &crate::ServerState, out: &mut String) {
-    let Ok(engine) = state.engine.read() else {
+    let Ok(engine) = crate::handles::read(state) else {
         // Engine lock poisoned — leave the per-table series off so
         // /metrics still serves the rest of the page. Operators see
         // this via spg_errors_total.

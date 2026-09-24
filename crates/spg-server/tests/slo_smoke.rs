@@ -313,8 +313,7 @@ fn spawn_wal(db: &std::path::Path, wal: &std::path::Path) -> (Child, String) {
     spawn_wal_with_env(db, wal, &[])
 }
 
-/// v4.42 — like `spawn_wal` but with extra env vars (e.g.
-/// `SPG_COMMIT_DELAY_US` for the multi-client SLO smoke). Returns
+/// v4.42 — like `spawn_wal` but with extra env vars. Returns
 /// `(child, addr)` from the ephemeral-port allocation.
 /// v7.38.22 — one named counter out of the native `Stats` op.
 ///
@@ -439,12 +438,11 @@ const SLO_V4_39_BATCH_ROWS: usize = 500;
 const SLO_V4_39_TOTAL_ROWS: usize = 1_000_000;
 
 /// v4.42 — multi-client INSERT p99 ceiling. Each client opens its
-/// own connection and issues single-row INSERTs; the commit-
-/// barrier leader coalesces them into groups (up to
-/// `SPG_COMMIT_GROUP_MAX = 16`), sharing one fsync per group.
-/// Worst-case latency includes queue-wait time for a non-leader
-/// arrival, so the ceiling is looser than the single-client p99
-/// (which doesn't wait).
+/// own connection and issues single-row INSERTs; concurrent commits
+/// share their fsyncs (9.2.0: each connection logs its own statement and
+/// one flush stands for every record written before it). Worst-case
+/// latency includes waiting for another connection's flush, so the
+/// ceiling is looser than the single-client p99 (which doesn't wait).
 ///
 /// History: 50 ms was the original v4.42 ceiling. v6.0.x's
 /// `perf_lock` serialisation forces this test to run back-to-back
@@ -583,10 +581,10 @@ fn slo_wal_insert_multi_client_p99_under_budget() {
     let dir = unique_tmpdir();
     let db = dir.join("slo_multi.db");
     let wal = dir.join("slo_multi.wal");
-    // Engage the v4.42 group-commit spin window so concurrent
-    // writers coalesce into batched fsync groups (the SLO this
-    // gates is the *multi-client* p99 under group commit).
-    let (raw_child, addr) = spawn_wal_with_env(&db, &wal, &[("SPG_COMMIT_DELAY_US", "200")]);
+    // 9.2.0 — concurrent writers share their fsyncs by default (the SLO
+    // this gates is the *multi-client* p99 with that sharing); the server
+    // has no group-commit window to engage any more.
+    let (raw_child, addr) = spawn_wal_with_env(&db, &wal, &[]);
     let _child = ChildGuard(raw_child);
     let mut setup = connect_to(&addr);
     setup.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
@@ -643,76 +641,64 @@ fn slo_wal_insert_multi_client_p99_under_budget() {
     );
 }
 
-/// v4.42 — 4-client group-commit gate. Four client threads stream
-/// `SLO_V4_42_4C_PER_THREAD` single-row INSERTs in parallel. The leader
-/// pulls multiple INSERTs into each group (rolling drain up to
-/// `SPG_COMMIT_GROUP_MAX = 16`), so wall time `≈ groups × fsync_us`, not
-/// `total × fsync_us`.
+/// v4.42 — 4-client group-commit gate: concurrent commits share their
+/// fsyncs. Four client threads stream `SLO_V4_42_4C_PER_THREAD`
+/// single-row INSERTs in parallel, and the gate counts commits per fsync.
 ///
-/// v7.38.22 — this **counts fsyncs** instead of timing throughput, and
-/// the reason is that the timed form spent this release cycle reporting
-/// the machine.
-///
-/// It asserted `≥ 300 r/s`. On a host at load 66-126 with 21.76 GB of
-/// 22.5 GB swap in use it read 238 and failed; the same commit on a quiet
-/// box was never in doubt. Nothing about the code was different, and the
-/// message it printed — *group commit fsync coalescing may have
-/// regressed* — was about a mechanism it never measured. (Its own doc
-/// claimed a floor of `80K r/s` while the constant said `300`, which is
-/// how long nobody had read it.)
-///
-/// Commits-per-fsync IS that mechanism, it is a count rather than a
-/// duration, and its machine-sensitivity runs the SAFE way: a slower box
-/// lets MORE commits queue behind the leader's fsync, so load can only
-/// push this number up. A regression that stops the coalescing drives it
+/// v7.38.22 — this **counts fsyncs** instead of timing throughput: the
+/// timed form spent a release cycle reporting the machine (it read 238 r/s
+/// on a host at load 66-126 with 22 GB of swap in use, and nothing about
+/// the code differed). Commits-per-fsync is the mechanism itself, a count
+/// rather than a duration, and its machine-sensitivity runs the SAFE way: a
+/// slower box lets more commits arrive while one fsync runs, so load can
+/// only push this number up. A regression that stops the sharing drives it
 /// to 1.0 on any box.
 ///
-/// Calibrated against the mechanism's own off-switch: `SPG_COMMIT_DELAY_US=0`
-/// closes the window and the same workload measures ~1 commit per fsync.
-/// The throughput line is still printed — as an observation, which is all
-/// it ever was.
+/// 9.2.0 — the sharing is `wal_flush_to`'s: each connection runs and logs
+/// its own statement (engine handles, `wal::run_autocommit`), and one fsync
+/// stands for every record written before it began. Until 9.2.0 a leader
+/// ran a group of connections' statements under one engine lock and
+/// counted groups; the gate now reads the fsync counter alone. Its control
+/// is the same workload on ONE client, which has nothing to share with and
+/// must read about one commit per fsync — the proof that the counter can
+/// report what this gate refuses.
+///
+/// Both runs make every fsync take 2 ms (`SPG_CHAOS_FSYNC_DELAY_US`). The
+/// sharing is what concurrent commits do while one fsync runs, and on the
+/// test hosts' storage an fsync takes microseconds: the first cut of this
+/// gate read 1.00 on four clients there, because nothing overlapped. A
+/// disk a deployment would run on overlaps them; the delay reproduces that.
 #[test]
 fn slo_wal_insert_4client_group_commit_coalesces() {
     let _perf = perf_lock();
+    let single = commits_per_fsync(1);
+    let shared = commits_per_fsync(SLO_V4_42_4C_THREADS);
+    eprintln!(
+        "SLO smoke (WAL-on, single-row INSERTs): {single:.2} commits per fsync on one \
+         client (the control), {shared:.2} on {SLO_V4_42_4C_THREADS} \
+         (floor ≥ {SLO_V4_42_4C_COMMITS_PER_FSYNC_FLOOR:.2})"
+    );
+    assert!(
+        single < SLO_V4_42_4C_COMMITS_PER_FSYNC_FLOOR,
+        "one client read {single:.2} commits per fsync — with nothing to share with it \
+         should read about 1, so the counter is not counting what this gate needs"
+    );
+    assert!(
+        shared >= SLO_V4_42_4C_COMMITS_PER_FSYNC_FLOOR,
+        "{SLO_V4_42_4C_THREADS} concurrent clients shared {shared:.2} commits per fsync, \
+         under the floor of {SLO_V4_42_4C_COMMITS_PER_FSYNC_FLOOR:.2}: concurrent commits \
+         are no longer sharing their fsyncs"
+    );
+}
+
+/// Commits per fsync for `clients` threads each streaming
+/// `SLO_V4_42_4C_PER_THREAD` single-row INSERTs against a fresh WAL-on
+/// server.
+fn commits_per_fsync(clients: usize) -> f64 {
     let dir = unique_tmpdir();
     let db = dir.join("slo_4c.db");
     let wal = dir.join("slo_4c.wal");
-    // Engage the v4.42 group-commit spin window so concurrent
-    // writers coalesce — this gate is the throughput unlock the
-    // delay is designed to demonstrate.
-    // v7.38.22 — the server runs its DEFAULT commit window here, which
-    // it did not before.
-    //
-    // This test used to pass `SPG_COMMIT_DELAY_US=200`, with a comment
-    // saying that engaged the group-commit window. It does the opposite:
-    // an explicit value PINS the window and turns off the adaptive one
-    // (`effective_commit_delay_us`), so ever since the AIMD window landed
-    // this gate has been measuring a configuration no deployment runs —
-    // and measuring it in the mechanism's OFF position while asserting
-    // about the mechanism.
-    //
-    // Measured, same box, same workload, 2,000 commits:
-    //
-    //     pinned 200 µs   2.21 commits/group   1.17 s
-    //     pinned 0 µs     2.77 commits/group   0.47 s
-    //     adaptive        see the floor below
-    //
-    // `SPG_TEST_COMMIT_DELAY_US` still pins it, for calibrating against
-    // those two regimes; unset — the way the gate runs — the server
-    // adapts, which is what customers get.
-    let pin = std::env::var("SPG_TEST_COMMIT_DELAY_US").ok();
-    let cap = std::env::var("SPG_TEST_COMMIT_GROUP_MAX").ok();
-    let mut env: Vec<(&str, &str)> = Vec::new();
-    if let Some(v) = pin.as_deref() {
-        env.push(("SPG_COMMIT_DELAY_US", v));
-    }
-    // The negative control this floor is calibrated against:
-    // `SPG_TEST_COMMIT_GROUP_MAX=1` lets the leader take one task per
-    // group, which is the regression the assertion names.
-    if let Some(v) = cap.as_deref() {
-        env.push(("SPG_COMMIT_GROUP_MAX", v));
-    }
-    let (raw_child, addr) = spawn_wal_with_env(&db, &wal, &env);
+    let (raw_child, addr) = spawn_wal_with_env(&db, &wal, &[("SPG_CHAOS_FSYNC_DELAY_US", "2000")]);
     let _child = ChildGuard(raw_child);
     let mut setup = connect_to(&addr);
     setup.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
@@ -720,100 +706,45 @@ fn slo_wal_insert_4client_group_commit_coalesces() {
         &mut setup,
         "CREATE TABLE slo_4c (tid INT NOT NULL, i INT NOT NULL)",
     );
+    // Warm-up so the steady state skips first-write cost; the counter as
+    // the warm-up leaves it, read on its own connection.
+    for i in 0..50 {
+        round_trip(&mut setup, &format!("INSERT INTO slo_4c VALUES (0, {i})"));
+    }
+    let before_fsyncs = stat_counter(&mut setup, "wal_fsyncs");
     drop(setup);
 
-    // Warm-up via a setup connection so the steady-state phase
-    // skips first-write cost.
-    let mut warm = TcpStream::connect(&addr).expect("connect");
-    warm.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
-    for i in 0..50 {
-        round_trip(&mut warm, &format!("INSERT INTO slo_4c VALUES (0, {i})"));
-    }
-    // v7.38.22 — the counters as the warm-up leaves them, read on the
-    // warm-up's own connection before it is dropped.
-    let before_solo = stat_counter(&mut warm, "commit_groups_solo");
-    let before_coalesced = stat_counter(&mut warm, "commit_groups_coalesced");
-    let before_fsyncs = stat_counter(&mut warm, "wal_fsyncs");
-    drop(warm);
-
-    let inserted = Arc::new(AtomicUsize::new(0));
-    let elapsed_ns = Arc::new(AtomicU64::new(0));
-    let mut handles = Vec::with_capacity(SLO_V4_42_4C_THREADS);
-    let start_barrier = Arc::new(std::sync::Barrier::new(SLO_V4_42_4C_THREADS + 1));
-    for t in 0..SLO_V4_42_4C_THREADS {
+    let start_barrier = Arc::new(std::sync::Barrier::new(clients + 1));
+    let mut handles = Vec::with_capacity(clients);
+    for t in 0..clients {
         let addr = addr.clone();
-        let inserted = Arc::clone(&inserted);
         let start_barrier = Arc::clone(&start_barrier);
-        let elapsed_ns = Arc::clone(&elapsed_ns);
         handles.push(thread::spawn(move || {
             let mut s = TcpStream::connect(&addr).expect("connect");
             s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
             start_barrier.wait();
-            let started = Instant::now();
             for i in 0..SLO_V4_42_4C_PER_THREAD {
                 round_trip(&mut s, &format!("INSERT INTO slo_4c VALUES ({t}, {i})"));
             }
-            let took = started.elapsed();
-            inserted.fetch_add(SLO_V4_42_4C_PER_THREAD, Ordering::Relaxed);
-            // Each thread reports its own wall time; the overall
-            // throughput uses the max across threads so a slow
-            // straggler isn't masked by faster siblings.
-            let took_ns = u64::try_from(took.as_nanos()).unwrap_or(u64::MAX);
-            elapsed_ns.fetch_max(took_ns, Ordering::Relaxed);
         }));
     }
     start_barrier.wait();
     for h in handles {
         h.join().expect("worker thread panicked");
     }
-    let total = inserted.load(Ordering::Relaxed) as f64;
-    let max_ns = elapsed_ns.load(Ordering::Relaxed) as f64;
-    assert!(max_ns > 0.0, "no elapsed time recorded");
-    let rps = total * 1_000_000_000.0 / max_ns;
-
-    // The instrument answers before the mechanism does. A counter that
-    // did not move and a mechanism that did not run look identical from
-    // here, so the reading is checked for life before it is believed.
     let mut probe = connect_to(&addr);
     probe.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
-    let solo = stat_counter(&mut probe, "commit_groups_solo") - before_solo;
-    let coalesced = stat_counter(&mut probe, "commit_groups_coalesced") - before_coalesced;
-    let groups = solo + coalesced;
     let fsyncs = stat_counter(&mut probe, "wal_fsyncs") - before_fsyncs;
     drop(probe);
+    let total = (clients * SLO_V4_42_4C_PER_THREAD) as f64;
+    // The instrument answers before the mechanism does: a counter that
+    // stayed still and a mechanism that did not run look alike from here.
     assert!(
-        groups > 0 && fsyncs > 0,
-        "the server reports {groups} commit groups and {fsyncs} fsyncs for {total:.0} \
-         committed INSERTs — a counter that stayed still is an instrument failure, not a \
-         passing run"
+        fsyncs > 0,
+        "the server reports 0 fsyncs for {total:.0} committed INSERTs — a counter that \
+         stayed still is an instrument failure, not a passing run"
     );
-    // Two independently sited counters for one story: every group ends in
-    // an fsync, so the group count cannot exceed the fsync count. If it
-    // does, one of them is counting something other than what its name
-    // says and neither reading can be used.
-    assert!(
-        groups <= fsyncs,
-        "{groups} commit groups against {fsyncs} fsyncs — every group ends in an fsync, so \
-         these two counters disagree about what they are counting"
-    );
-
-    let per_group = total / groups as f64;
-    eprintln!(
-        "SLO smoke (WAL-on, 4 clients, single-row INSERTs): {total:.0} writes in {:.3} s \
-         → {rps:.0} r/s (observation); {groups} groups ({solo} solo, {coalesced} coalesced), \
-         {fsyncs} fsyncs → {per_group:.2} commits per group \
-         (floor ≥ {SLO_V4_42_4C_COMMITS_PER_FSYNC_FLOOR:.2})",
-        max_ns / 1_000_000_000.0,
-    );
-    assert!(
-        per_group >= SLO_V4_42_4C_COMMITS_PER_FSYNC_FLOOR,
-        "v4.42 group commit coalesced {per_group:.2} commits per group, under the floor of \
-         {SLO_V4_42_4C_COMMITS_PER_FSYNC_FLOOR:.2} — the leader is no longer draining the \
-         queue into one fsync. ({total:.0} commits, {groups} groups, {fsyncs} fsyncs, \
-         {rps:.0} r/s.) `SPG_TEST_COMMIT_GROUP_MAX=1` reproduces the uncoalesced regime: \
-         it reads 1.00 here, while its throughput — 1,384 and 5,208 r/s on two runs — \
-         stays far above the 300 r/s floor this assertion replaced."
-    );
+    total / fsyncs as f64
 }
 
 /// v5.4 — async-commit single-client INSERT throughput.

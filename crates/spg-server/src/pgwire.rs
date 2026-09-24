@@ -357,7 +357,9 @@ fn handle_pg_simple_query(
     // body is folded inside the second; without a reading that spans
     // both, `(SELECT n FROM v) = now()` compared two instants of the
     // same statement and answered false where PG 18.6 answers true.
-    let _stmt_clock = state.engine.read().ok().map(|e| e.begin_statement());
+    let _stmt_clock = crate::handles::read(state)
+        .ok()
+        .map(|e| e.begin_statement());
     // v7.39 (read01 round 85 follow-up) — abort-firewall at the wire level,
     // placed ahead of EVERY short-circuit (the pure-int `SELECT <n>` fast path,
     // the SHOW / SET / COPY / canned handlers, and the main execute path). In an
@@ -450,7 +452,7 @@ fn handle_pg_simple_query(
     // connection, so without this the prepared statements, the
     // string-literal dialect and the GUC overrides of one client were
     // visible to all of them.
-    if let Ok(mut e) = state.engine.write() {
+    if let Ok(mut e) = crate::handles::write(state) {
         e.set_current_session(conn_state.pid);
     }
     let now_us = wallclock_unix_micros();
@@ -783,9 +785,7 @@ fn handle_pg_simple_query(
     // `&self` path checks neither.
     let conn_in_tx = matches!(*tx_state, b'T' | b'E');
     if streaming_select_attempt.is_some() && !conn_in_tx {
-        let engine_lock = state
-            .engine
-            .read()
+        let engine_lock = crate::handles::read(state)
             .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?;
         let pre_len = wbuf.len();
         // v7.39 (GUC knife 3) — snapshot the session render style once
@@ -1212,9 +1212,7 @@ fn handle_pg_simple_query(
             // also gets a per-SELECT arena for the cell text-format
             // fallback payloads. Dropped at end of branch.
             let mat_arena = bumpalo::Bump::new();
-            let (wire_style, wire_tz) = state
-                .engine
-                .read()
+            let (wire_style, wire_tz) = crate::handles::read(state)
                 .map(|e| (e.render_style(), e.session_tz()))
                 .unwrap_or((Default::default(), spg_engine::SessionTz::Utc));
             if let Some((first, rest)) = rows.split_first() {
@@ -1245,10 +1243,7 @@ fn handle_pg_simple_query(
             };
             send_command_complete(wbuf, &tag)?;
             // Sync tx state from engine after writes.
-            *tx_state = if state
-                .engine
-                .read()
-                .is_ok_and(|e| e.is_tx_open(conn_state.tx_id))
+            *tx_state = if crate::handles::read(state).is_ok_and(|e| e.is_tx_open(conn_state.tx_id))
             {
                 b'T'
             } else {
@@ -1272,10 +1267,7 @@ fn handle_pg_simple_query(
             // and stays there until ROLLBACK. We track
             // best-effort: if engine still in TX, mark
             // 'E'; otherwise 'I'.
-            *tx_state = if state
-                .engine
-                .read()
-                .is_ok_and(|e| e.is_tx_open(conn_state.tx_id))
+            *tx_state = if crate::handles::read(state).is_ok_and(|e| e.is_tx_open(conn_state.tx_id))
             {
                 b'E'
             } else {
@@ -1485,9 +1477,7 @@ fn handle_pg_simple_query_one_into_wbuf(
         Ok(QueryResult::Rows { columns, rows }) => {
             send_row_description(wbuf, &columns)?;
             let mat_arena = bumpalo::Bump::new();
-            let (wire_style, wire_tz) = state
-                .engine
-                .read()
+            let (wire_style, wire_tz) = crate::handles::read(state)
                 .map(|e| (e.render_style(), e.session_tz()))
                 .unwrap_or((Default::default(), spg_engine::SessionTz::Utc));
             for row in &rows {
@@ -1499,10 +1489,7 @@ fn handle_pg_simple_query_one_into_wbuf(
         Ok(QueryResult::CommandOk { affected, .. }) => {
             let tag = command_tag_with_execute_verb(sql, affected, execute_verb_for(state, sql));
             send_command_complete(wbuf, &tag)?;
-            *tx_state = if state
-                .engine
-                .read()
-                .is_ok_and(|e| e.is_tx_open(conn_state.tx_id))
+            *tx_state = if crate::handles::read(state).is_ok_and(|e| e.is_tx_open(conn_state.tx_id))
             {
                 b'T'
             } else {
@@ -1518,10 +1505,7 @@ fn handle_pg_simple_query_one_into_wbuf(
                 parse_error_position(&e, sql),
                 engine_error_context(state).as_deref(),
             )?;
-            *tx_state = if state
-                .engine
-                .read()
-                .is_ok_and(|e| e.is_tx_open(conn_state.tx_id))
+            *tx_state = if crate::handles::read(state).is_ok_and(|e| e.is_tx_open(conn_state.tx_id))
             {
                 b'E'
             } else {
@@ -1604,7 +1588,7 @@ fn dispatch_pg_simple_query_multi(
             // `BEGIN` in the script does not warn about it. PG does not
             // warn inside its own implicit block; it does inside an
             // explicit one, and both are measured.
-            if let Ok(mut e) = state.engine.write() {
+            if let Ok(mut e) = crate::handles::write(state) {
                 e.mark_tx_implicit(conn_state.tx_id);
             }
             implicit_tx = true;
@@ -1762,6 +1746,10 @@ fn run_pg_session(
     sock: Option<TcpStream>,
     over_capacity: bool,
 ) -> std::io::Result<()> {
+    // 9.2.0 — this connection's engine handle, for its whole life: its
+    // session and transaction live there. Declared first so it is dropped
+    // last, after the connection guard has ended the session on it.
+    let _handle = crate::handles::for_this_thread(state);
     // v7.38.18 — the peer address, taken BEFORE `sock` is handed on.
     // The hba rules need it and the socket does not survive that far.
     let peer_ip = sock
@@ -1838,7 +1826,7 @@ fn run_pg_session(
     // Removed when `_conn_guard` drops at function exit.
     // v7.39 (round 283) — one TX slot per connection, so two clients can
     // hold open transactions at the same time.
-    let conn_tx_id = match state.engine.write() {
+    let conn_tx_id = match crate::handles::write(state) {
         Ok(mut e) => e.alloc_tx_id(),
         Err(_) => spg_engine::IMPLICIT_TX,
     };
@@ -1884,7 +1872,7 @@ fn run_pg_session(
     // `current_user` / `current_database()` answered another connection's
     // values — and this connection's own bag, created empty on first use,
     // never got them at all.
-    if let Ok(mut e) = state.engine.write() {
+    if let Ok(mut e) = crate::handles::write(state) {
         e.set_current_session(conn_state.pid);
         if !user.is_empty() {
             e.set_session_user(&user);
@@ -1984,7 +1972,7 @@ fn run_pg_session(
             // state and release every advisory lock it still holds, the
             // way PG does at backend exit. Without it a crashed client
             // would hold a lock forever in the shared engine.
-            if let Ok(mut e) = self.state.engine.write() {
+            if let Ok(mut e) = crate::handles::write(&self.state) {
                 // v7.39 (round 283) — a connection that vanishes mid
                 // transaction must not leave its shadow slot behind. PG
                 // aborts the backend's transaction at exit; without this
@@ -2013,9 +2001,7 @@ fn run_pg_session(
     // `postgres` has no password, so nothing could connect afterwards
     // and there was no way back through SQL. A role that cannot be
     // authenticated must not change how anyone else authenticates.
-    let has_users = state
-        .engine
-        .read()
+    let has_users = crate::handles::read(state)
         .is_ok_and(|e| e.users().iter().any(|(_, r)| r.has_credentials()));
 
     // v7.38.18 — `pg_hba.conf`-style rules, when a file names any.
@@ -2063,9 +2049,7 @@ fn run_pg_session(
     let role = if hba_method == Some(crate::hba::Method::Trust) {
         // `trust` means no credential is demanded, which is what the
         // line says even when the user has one on file.
-        state
-            .engine
-            .read()
+        crate::handles::read(state)
             .ok()
             .and_then(|e| {
                 e.users()
@@ -2080,9 +2064,7 @@ fn run_pg_session(
         // file). Modern PG drivers (JDBC, asyncpg, psycopg3) refuse
         // cleartext over plain TCP unless explicitly opted in;
         // SCRAM keeps them happy.
-        let user_has_scram = state
-            .engine
-            .read()
+        let user_has_scram = crate::handles::read(state)
             .ok()
             .and_then(|e| {
                 e.users()
@@ -2118,7 +2100,7 @@ fn run_pg_session(
     // own attributes decide what it may see — the only way an RLS policy
     // or a GRANT binds to the connection that made it.
     if has_users && !user.is_empty() {
-        if let Ok(mut e) = state.engine.write() {
+        if let Ok(mut e) = crate::handles::write(state) {
             e.set_current_session(conn_state.pid);
             e.set_session_authenticated();
         }
@@ -2172,7 +2154,7 @@ fn run_pg_session(
     {
         // The session's own values, read once under one lock rather than
         // five times under five.
-        let (tz, search_path, app_name) = state.engine.read().map_or_else(
+        let (tz, search_path, app_name) = crate::handles::read(state).map_or_else(
             |_| {
                 (
                     "UTC".to_string(),
@@ -2453,9 +2435,7 @@ fn run_pg_session(
                     // on the underlying statement).
                     let (param_oids, columns): (Vec<u32>, Vec<ColumnSchema>) = if kind == b'S' {
                         if let Some(stmt) = prepared.get(&name) {
-                            let eng = state
-                                .engine
-                                .read()
+                            let eng = crate::handles::read(state)
                                 .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
                             let (mut oids, cols) = eng.describe_prepared(&stmt.ast);
                             // r1050 — an OID the client DECLARED in Parse
@@ -2493,9 +2473,7 @@ fn run_pg_session(
                         let cols = if let Some(portal) = portals.get(&name) {
                             desc_formats = portal.result_formats.clone();
                             if let Some(stmt) = prepared.get(&portal.stmt_name) {
-                                let eng = state
-                                    .engine
-                                    .read()
+                                let eng = crate::handles::read(state)
                                     .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
                                 eng.describe_columns(&stmt.ast)
                             } else {
@@ -2530,7 +2508,9 @@ fn run_pg_session(
                 // 9.0.0 — the extended protocol's statement starts here;
                 // see the simple protocol's guard for why the reading
                 // has to span the whole handler.
-                let _stmt_clock = state.engine.read().ok().map(|e| e.begin_statement());
+                let _stmt_clock = crate::handles::read(state)
+                    .ok()
+                    .map(|e| e.begin_statement());
                 if let Err((sqlstate, msg)) = handle_execute(
                     body,
                     &mut portals,
@@ -2906,9 +2886,7 @@ fn execute_with_role(
     // executor that threads the transaction snapshot. Autocommit reads keep the
     // shared read lock (correct: they see committed data, and stay parallel).
     if is_read && !conn_in_tx {
-        let engine = state
-            .engine
-            .read()
+        let engine = crate::handles::read(state)
             .map_err(|_| EngineError::Unsupported("engine rwlock poisoned".into()))?;
         engine.execute_readonly_with_cancel(sql, cancel)
     } else {
@@ -2929,9 +2907,7 @@ fn execute_with_role(
         let mut waits = 0u32;
         loop {
             let attempt = {
-                let mut engine = state
-                    .engine
-                    .write()
+                let mut engine = crate::handles::write(state)
                     .map_err(|_| EngineError::Unsupported("engine rwlock poisoned".into()))?;
                 let r = engine.execute_in_with_cancel(sql, tx_id, cancel);
                 // v7.39 (round 740) — matview delta ground-truth trace,
@@ -3427,9 +3403,7 @@ fn execute_verb_for(state: &ServerState, sql: &str) -> Option<&'static str> {
     if name.is_empty() {
         return None;
     }
-    state
-        .engine
-        .read()
+    crate::handles::read(state)
         .ok()
         .and_then(|e| e.prepared_statement_verb(name))
 }
@@ -4104,7 +4078,7 @@ fn handle_parse(
     // the same SQL across sessions hits the engine-wide plan cache
     // and skips re-parse + JOIN reorder. Needs `write()` because the
     // cache's LRU promote is `&mut`.
-    let mut eng = state.engine.write().map_err(|_| {
+    let mut eng = crate::handles::write(state).map_err(|_| {
         (
             std::borrow::Cow::Borrowed("XX000"),
             "Parse: engine lock poisoned".to_string(),
@@ -4869,9 +4843,7 @@ fn handle_execute(
         };
         let row_arena = bumpalo::Bump::new();
         let any_binary = susp.formats.iter().any(|&f| f == 1);
-        let (wire_style, wire_tz) = state
-            .engine
-            .read()
+        let (wire_style, wire_tz) = crate::handles::read(state)
             .map(|e| (e.render_style(), e.session_tz()))
             .unwrap_or((Default::default(), spg_engine::SessionTz::Utc));
         for row in &susp.rows[susp.cursor..end] {
@@ -4965,10 +4937,7 @@ fn handle_execute(
     // server_extended leg measured read-your-own-writes returning
     // zero rows while the simple leg returned them. The fall-through
     // branch binds to the connection's slot (round 443).
-    let ext_conn_in_tx = state
-        .engine
-        .read()
-        .is_ok_and(|e| e.is_tx_open(conn_state.tx_id));
+    let ext_conn_in_tx = crate::handles::read(state).is_ok_and(|e| e.is_tx_open(conn_state.tx_id));
     // r1058 — same outermost routing as the simple path: a SELECT
     // carrying a state-mutating call (nextval / advisory locks / …)
     // must not take the streaming lane, whose executor never runs
@@ -4983,9 +4952,7 @@ fn handle_execute(
         wants_binary,
         ext_conn_in_tx || ext_mutating_call,
     ) {
-        let mut eng = state
-            .engine
-            .write()
+        let mut eng = crate::handles::write(state)
             .map_err(|_| proto("Execute: engine lock poisoned".to_string()))?;
         if matches!(role, Role::ReadOnly) {
             // SELECT is always read-allowed; the role check stays
@@ -5113,9 +5080,7 @@ fn handle_execute(
             // execute_prepared takes &mut self for symmetry with the
             // simple-query path, so both read and write hold the write
             // lock for the duration (single-writer transactional state).
-            let mut eng = state
-                .engine
-                .write()
+            let mut eng = crate::handles::write(state)
                 .map_err(|_| proto("Execute: engine lock poisoned".to_string()))?;
             // Role gate — same shape as `execute_with_role`.
             if needs_write && matches!(role, Role::ReadOnly) {
@@ -5175,9 +5140,7 @@ fn handle_execute(
             }
             crate::lock_wait_backoff(waits);
             waits += 1;
-            let mut eng = state
-                .engine
-                .write()
+            let mut eng = crate::handles::write(state)
                 .map_err(|_| proto("Execute: engine lock poisoned".to_string()))?;
             result = eng.execute_prepared_in_as(
                 stmt.ast.clone(),
@@ -5194,9 +5157,7 @@ fn handle_execute(
     // BEFORE it is acked. Pre-7.33 `handle_execute` persisted nothing, so
     // server-mode prepared writes were lost on crash.
     let result = settle(state, result, logged);
-    let (wire_style, wire_tz) = state
-        .engine
-        .read()
+    let (wire_style, wire_tz) = crate::handles::read(state)
         .map(|e| (e.render_style(), e.session_tz()))
         .unwrap_or((Default::default(), spg_engine::SessionTz::Utc));
     match result {
@@ -5258,10 +5219,7 @@ fn handle_execute(
             // text — text is owned by Parse, not Execute.
             let tag = command_tag_for_ast(&stmt.ast, affected);
             send_command_complete(stream, &tag).map_err(|e| proto(e.to_string()))?;
-            *tx_state = if state
-                .engine
-                .read()
-                .is_ok_and(|e| e.is_tx_open(conn_state.tx_id))
+            *tx_state = if crate::handles::read(state).is_ok_and(|e| e.is_tx_open(conn_state.tx_id))
             {
                 b'T'
             } else {
@@ -6142,9 +6100,7 @@ fn handle_copy_to_file(
         )?;
         return Ok(());
     }
-    let rendered = state
-        .engine
-        .write()
+    let rendered = crate::handles::write(state)
         .map_err(|_| std::io::Error::other("engine rwlock poisoned"))
         .map(|mut e| {
             e.copy_to_buffer(
@@ -6223,9 +6179,7 @@ fn handle_lo_file_call(
                     );
                 }
             };
-            let mut eng = state
-                .engine
-                .write()
+            let mut eng = crate::handles::write(state)
                 .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?;
             match eng.lo_import_bytes(oid.unwrap_or(0), data) {
                 Ok(new_oid) => i64::from(new_oid),
@@ -6234,9 +6188,7 @@ fn handle_lo_file_call(
         }
         LoFileCall::Export { oid, path } => {
             let bytes = {
-                let eng = state
-                    .engine
-                    .read()
+                let eng = crate::handles::read(state)
                     .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?;
                 match eng.lo_export_bytes(*oid) {
                     Ok(b) => b,
@@ -6292,9 +6244,7 @@ fn handle_copy_from_file(
     // PG's pre-file check order: relation / column existence /
     // duplicate column, then the options, all before the file is opened
     // (probed r249).
-    let target = match state
-        .engine
-        .read()
+    let target = match crate::handles::read(state)
         .map_err(|_| std::io::Error::other("engine rwlock poisoned"))
         .map(|e| {
             e.copy_target(
@@ -6345,8 +6295,8 @@ fn handle_copy_from_file(
     };
     let mut errors = spg_engine::copy_from::CopyRowErrors::new(&spec.options);
     // Same transaction + WAL discipline as the STDIN path (round 250).
-    let wrap =
-        !errors.drops_any_failure() && !state.engine.read().is_ok_and(|e| e.is_tx_open(tx_id));
+    let wrap = !errors.drops_any_failure()
+        && !crate::handles::read(state).is_ok_and(|e| e.is_tx_open(tx_id));
     if wrap && let Err(f) = copy_in_begin(state, conn_state) {
         return send_copy_in_failure(stream, &f);
     }
@@ -6380,7 +6330,7 @@ fn handle_copy_from_file(
         send_notice(stream, spg_engine::NoticeSeverity::Notice, n)?;
     }
     send_command_complete(stream, &format!("COPY {inserted}"))?;
-    *tx_state = if state.engine.read().is_ok_and(|e| e.is_tx_open(tx_id)) {
+    *tx_state = if crate::handles::read(state).is_ok_and(|e| e.is_tx_open(tx_id)) {
         b'T'
     } else {
         b'I'
@@ -6418,7 +6368,7 @@ fn copy_in_execute(
     sync: bool,
 ) -> Result<(), CopyInFailure> {
     let end = {
-        let mut engine = state.engine.write().map_err(|_| {
+        let mut engine = crate::handles::write(state).map_err(|_| {
             CopyInFailure::Engine(EngineError::Unsupported("engine rwlock poisoned".into()))
         })?;
         engine
@@ -6451,7 +6401,7 @@ fn copy_in_rollback(state: &Arc<ServerState>, conn_state: &crate::ConnState) {
     // The COPY's own error is the one the client needs; a ROLLBACK that
     // fails leaves nothing further to undo, and the log is closed either
     // way (the engine may already have ended the transaction itself).
-    if let Ok(mut engine) = state.engine.write() {
+    if let Ok(mut engine) = crate::handles::write(state) {
         let _ = engine.execute_in("ROLLBACK", conn_state.tx_id);
         let _ = copy_log(state, &engine, conn_state, "ROLLBACK");
     }
@@ -6535,9 +6485,7 @@ fn copy_in_row(
     inserted: &mut u64,
 ) -> Result<(), CopyInFailure> {
     let tx_id = conn_state.tx_id;
-    let action = state
-        .engine
-        .read()
+    let action = crate::handles::read(state)
         .map_err(|_| {
             CopyInFailure::Engine(EngineError::Unsupported("engine rwlock poisoned".into()))
         })?
@@ -6586,9 +6534,7 @@ fn handle_copy_from_stdin(
     }
     // Everything PostgreSQL checks before it asks for data: the relation,
     // the columns, the options.
-    let target = match state
-        .engine
-        .read()
+    let target = match crate::handles::read(state)
         .map_err(|_| std::io::Error::other("engine rwlock poisoned"))
         .map(|e| {
             e.copy_target(
@@ -6645,8 +6591,8 @@ fn handle_copy_from_stdin(
     // not poison the rest, and an error inside an engine transaction
     // aborts it — so that mode keeps per-row autocommit. Round 283: the
     // question is THIS connection's slot, not any open transaction.
-    let wrap =
-        !errors.drops_any_failure() && !state.engine.read().is_ok_and(|e| e.is_tx_open(tx_id));
+    let wrap = !errors.drops_any_failure()
+        && !crate::handles::read(state).is_ok_and(|e| e.is_tx_open(tx_id));
     if wrap && let Err(f) = copy_in_begin(state, conn_state) {
         send_copy_in_failure(stream, &f)?;
         return drain_copy_in_frames(stream);
@@ -6800,7 +6746,7 @@ fn handle_copy_from_stdin(
         send_notice(stream, spg_engine::NoticeSeverity::Notice, n)?;
     }
     send_command_complete(stream, &format!("COPY {inserted}"))?;
-    *tx_state = if state.engine.read().is_ok_and(|e| e.is_tx_open(tx_id)) {
+    *tx_state = if crate::handles::read(state).is_ok_and(|e| e.is_tx_open(tx_id)) {
         b'T'
     } else {
         b'I'
@@ -7017,9 +6963,7 @@ fn handle_copy_to_stdout(
             table,
             qualified,
             columns,
-        } => match state
-            .engine
-            .read()
+        } => match crate::handles::read(state)
             .map_err(|_| std::io::Error::other("engine rwlock poisoned"))
             .map(|e| e.copy_target(tx_id, table, *qualified, *columns))?
         {
@@ -7095,9 +7039,7 @@ fn handle_copy_to_stdout(
         body.extend_from_slice(&0u16.to_be_bytes());
     }
     send_msg(stream, b'H', &body)?;
-    let (style, tz) = state
-        .engine
-        .read()
+    let (style, tz) = crate::handles::read(state)
         .map(|e| (e.render_style(), e.session_tz()))
         .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?;
     let mut send_line = |stream: &mut dyn ReadWrite, cells: &[Option<String>]| {
@@ -7134,9 +7076,7 @@ fn cleartext_auth(
 ) -> std::io::Result<Option<Role>> {
     send_msg(stream, b'R', &3u32.to_be_bytes())?;
     let pwd = read_password_message(stream)?;
-    let verified = state
-        .engine
-        .read()
+    let verified = crate::handles::read(state)
         .ok()
         .and_then(|e| e.verify_user(user, &pwd));
     if let Some(r) = verified {
@@ -7284,9 +7224,7 @@ fn scram_auth(
     };
 
     // ---- Step 3: pull this user's SCRAM secrets ----
-    let secrets = state
-        .engine
-        .read()
+    let secrets = crate::handles::read(state)
         .ok()
         .and_then(|e| {
             e.users()
@@ -7371,7 +7309,7 @@ fn scram_auth(
 
     // Role: the user table lookup we did earlier was for scram secrets;
     // re-read for the role specifically.
-    let role = state.engine.read().ok().and_then(|e| {
+    let role = crate::handles::read(state).ok().and_then(|e| {
         e.users()
             .iter()
             .find(|(n, _)| *n == user)
@@ -7660,7 +7598,7 @@ fn send_command_complete_select_count(out: &mut Vec<u8>, n: usize) -> std::io::R
 /// 9.0.0 (A4b) — the `CONTEXT:` line the engine recorded for the error
 /// just raised, if any. Taken, so it cannot reach a later statement.
 fn engine_error_context(state: &ServerState) -> Option<String> {
-    state.engine.write().ok()?.take_error_context()
+    crate::handles::write(state).ok()?.take_error_context()
 }
 
 fn drain_notices(state: &ServerState, wbuf: &mut Vec<u8>) -> std::io::Result<()> {
@@ -7668,7 +7606,7 @@ fn drain_notices(state: &ServerState, wbuf: &mut Vec<u8>) -> std::io::Result<()>
     // client is told about. It used to decide nothing: the GUC was validated
     // on the way in and never read, so `SET client_min_messages = warning`
     // left every `DROP … IF EXISTS` notice coming.
-    let (notices, warning_reaches) = match state.engine.write() {
+    let (notices, warning_reaches) = match crate::handles::write(state) {
         Ok(mut e) => {
             let kept: Vec<_> = e
                 .take_notices()
@@ -7710,7 +7648,7 @@ fn drain_notifications(
     wbuf: &mut Vec<u8>,
     conn_state: &crate::ConnState,
 ) -> std::io::Result<()> {
-    let notifies = match state.engine.write() {
+    let notifies = match crate::handles::write(state) {
         Ok(mut e) => e.take_routed_notifications(),
         Err(_) => return Ok(()),
     };

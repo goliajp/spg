@@ -183,7 +183,7 @@ fn open_implicit_transaction(
 }
 
 fn tx_status(state: &Arc<ServerState>, conn_tx_id: spg_engine::TxId, autocommit: bool) -> u16 {
-    let in_tx = state.engine.read().is_ok_and(|e| e.is_tx_open(conn_tx_id));
+    let in_tx = crate::handles::read(state).is_ok_and(|e| e.is_tx_open(conn_tx_id));
     let mut flags = 0;
     if autocommit {
         flags |= SERVER_STATUS_AUTOCOMMIT;
@@ -657,6 +657,10 @@ fn command_loop(
     sock: Option<TcpStream>,
     caps: ClientCaps,
 ) -> std::io::Result<()> {
+    // 9.2.0 — this connection's engine handle, for its whole life: its
+    // session and transaction live there. Declared first so it is dropped
+    // last, after the connection guard has ended the session on it.
+    let _handle = crate::handles::for_this_thread(state);
     let session_id = conn_id;
     // Install this connection's session and default it to MySQL string
     // semantics (backslash is an escape). A mysql/mariadb client that
@@ -671,7 +675,7 @@ fn command_loop(
     // mysql client's `BEGIN` collided with `a transaction is already
     // open`. pgwire has kept per-connection slots since r283; mysql-wire
     // now matches.
-    let conn_tx_id = match state.engine.write() {
+    let conn_tx_id = match crate::handles::write(state) {
         Ok(mut engine) => {
             engine.set_current_session(session_id);
             // Sets both axes; see `Engine::set_mysql_wire_session`.
@@ -760,7 +764,7 @@ fn command_loop(
             // Roll back a transaction the client left open, then drop this
             // session's parked state + advisory locks — matching pgwire's
             // disconnect cleanup (rollback then end_session on backend exit).
-            if let Ok(mut engine) = self.state.engine.write() {
+            if let Ok(mut engine) = crate::handles::write(self.state) {
                 if engine.is_tx_open(self.conn_tx_id) {
                     let _ = engine.execute_in("ROLLBACK", self.conn_tx_id);
                 }
@@ -869,7 +873,7 @@ fn run_command_loop(
                     // v7.39.2 — and where `DATABASE()` reads it. A client
                     // that switches with COM_INIT_DB rather than a `USE`
                     // query goes through here and nowhere else.
-                    if let Ok(mut engine) = state.engine.write() {
+                    if let Ok(mut engine) = crate::handles::write(state) {
                         engine.set_current_session(session_id);
                         engine.set_session_database(db_name);
                     }
@@ -1706,7 +1710,7 @@ fn handle_com_query(
     let mut pending_sleep_us;
     let (outcome, insert_id, logged) = loop {
         let attempt = {
-            let Ok(mut engine) = state.engine.write() else {
+            let Ok(mut engine) = crate::handles::write(state) else {
                 return write_packet(
                     stream,
                     start_seqno,
@@ -1767,7 +1771,7 @@ fn handle_com_query(
             // by COM_INIT_DB, so reading that copy answered `spg` for a
             // connection that had said `USE testdb`.
             let db = {
-                let eng = state.engine.read().expect("engine");
+                let eng = crate::handles::read(state).expect("engine");
                 eng.session_param("spg.database")
                     .unwrap_or("spg")
                     .to_string()
@@ -1896,7 +1900,7 @@ fn handle_com_stmt_prepare(
     let sql_owned = rewrite_question_placeholders(sql);
     let sql = sql_owned.as_str();
     let (param_count, columns) = {
-        let Ok(mut engine) = state.engine.write() else {
+        let Ok(mut engine) = crate::handles::write(state) else {
             return write_packet(
                 stream,
                 start_seqno,
@@ -2062,7 +2066,7 @@ fn handle_com_stmt_execute(
     let mut waits = 0u32;
     let (outcome, insert_id, logged) = loop {
         let attempt = {
-            let Ok(mut engine) = state.engine.write() else {
+            let Ok(mut engine) = crate::handles::write(state) else {
                 return write_packet(
                     stream,
                     start_seqno,
@@ -2153,7 +2157,7 @@ fn handle_com_stmt_execute(
             // by COM_INIT_DB, so reading that copy answered `spg` for a
             // connection that had said `USE testdb`.
             let db = {
-                let eng = state.engine.read().expect("engine");
+                let eng = crate::handles::read(state).expect("engine");
                 eng.session_param("spg.database")
                     .unwrap_or("spg")
                     .to_string()
@@ -2562,7 +2566,7 @@ fn handle_com_field_list(
         .unwrap_or(payload.len());
     let table = std::str::from_utf8(&payload[..nul]).unwrap_or("");
     let cols_opt = {
-        let Ok(engine) = state.engine.read() else {
+        let Ok(engine) = crate::handles::read(state) else {
             return write_packet(
                 stream,
                 start_seqno,
@@ -2865,7 +2869,7 @@ fn verify_handshake_response(
         .auth_plugin_name
         .as_deref()
         .unwrap_or(AUTH_PLUGIN_NATIVE);
-    let engine = match state.engine.read() {
+    let engine = match crate::handles::read(state) {
         Ok(e) => e,
         Err(_) => {
             return AuthOutcome::AccessDenied(

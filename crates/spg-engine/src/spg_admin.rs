@@ -431,10 +431,13 @@ impl Engine {
                 // wire nothing ever did, so `idle in transaction` was a
                 // state no connection could reach and `xact_start` was
                 // NULL for every row.
-                let xact_start_us = r.tx_id.and_then(|tx| self.xact_start_micros(tx));
-                let in_tx = xact_start_us.is_some()
-                    || r.tx_id.is_some_and(|tx| self.is_tx_open(tx))
-                    || r.in_transaction;
+                // 9.2.0 — another connection's transaction lives in its own
+                // engine handle; what is visible of it is its summary.
+                let summary = r
+                    .tx_id
+                    .and_then(|tx| self.shared.open_txs.lock().get(&tx).copied());
+                let xact_start_us = summary.and_then(|t| t.xact_start_us);
+                let in_tx = summary.is_some() || r.in_transaction;
                 let state = if r.backend_type != "client backend" {
                     ""
                 } else if !r.current_sql.is_empty() {

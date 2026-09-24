@@ -178,9 +178,7 @@ fn pick_target(cat: &Catalog) -> Option<FreezeTarget> {
 }
 
 fn tick(state: &ServerState, batch_rows: usize, workers: usize) -> std::io::Result<()> {
-    let mut engine = state
-        .engine
-        .write()
+    let mut engine = crate::handles::write(state)
         .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?;
 
     // v5.2.2 limit: skip the tick if any TX is open. exec_commit

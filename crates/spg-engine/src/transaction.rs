@@ -309,6 +309,9 @@ impl Engine {
     /// COMMIT: the settings the plain `SET`s left; `SET LOCAL`s end.
     pub(crate) fn commit_tx_gucs(&mut self, tx_id: TxId) {
         if let Some(g) = self.tx_gucs.remove(&tx_id) {
+            // The before-values the image outside the transaction was
+            // made of are gone: the settings as they stand are it now.
+            self.sess_settings_mut();
             self.install_settings(&g.kept);
         }
     }
@@ -317,6 +320,7 @@ impl Engine {
     /// transaction changed any.
     pub(crate) fn rollback_tx_gucs(&mut self, tx_id: TxId) {
         if let Some(g) = self.tx_gucs.remove(&tx_id) {
+            self.sess_settings_mut();
             self.install_settings(&g.before);
         }
     }
@@ -771,6 +775,7 @@ impl Engine {
                 // transaction replayed from the WAL starts at the
                 // instant it started the first time (and `now()`,
                 // which answers from the transaction, with it).
+                session: self.session_id(),
                 xact_start_micros: crate::clock::stmt_start_micros()
                     .or_else(|| self.clock.map(|f| f())),
                 shadow_dirty: false,

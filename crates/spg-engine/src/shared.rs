@@ -93,6 +93,12 @@ pub(crate) struct Shared {
     /// put it here for every handle (`Engine::detach_world`).
     #[cfg(feature = "std")]
     pub(crate) world: crate::world::WorldLock,
+    /// 9.2.0 — every session's settings as they stand outside its open
+    /// transaction, as its handle last published them (when it leaves a
+    /// section after they changed). A server handing a session to a
+    /// follower or a backup reads them here: the session itself lives in
+    /// another connection's handle.
+    pub(crate) session_images: Lock<BTreeMap<u32, crate::SessionImage>>,
 }
 
 /// 9.2.0 — what another connection may read of an open transaction.
@@ -104,6 +110,8 @@ pub(crate) struct TxSummary {
     /// The version of the snapshot a REPEATABLE READ / SERIALIZABLE
     /// transaction holds: no dead row newer than it may be pruned.
     pub(crate) snapshot_version: Option<u64>,
+    /// When it began, for `pg_stat_activity.xact_start`.
+    pub(crate) xact_start_us: Option<i64>,
 }
 
 impl Shared {
@@ -122,8 +130,10 @@ impl Shared {
         self.table_change_seq.lock().clear();
         self.table_write_stats.lock().clear();
         self.table_maintenance_stats.lock().clear();
-        self.unique_claims.lock().clear();
-        self.open_txs.lock().clear();
+        // What belongs to live transactions and sessions of OTHER handles
+        // (their claims, their entries among the open transactions, their
+        // published settings) stays: the handle installing the snapshot
+        // ends only its own transactions (`Engine::install_snapshot`).
         self.plan_epoch.fetch_add(1, Ordering::Relaxed);
     }
 

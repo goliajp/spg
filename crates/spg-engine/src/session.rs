@@ -124,7 +124,7 @@ impl Engine {
     /// v7.39 (read01 round 51) — record the connection's login identity.
     /// The server calls this once per connection from the startup packet.
     pub fn set_session_user(&mut self, user: &str) {
-        self.sess_mut()
+        self.sess_settings_mut()
             .session_params
             .insert(String::from(SESSION_USER_KEY), String::from(user));
     }
@@ -134,7 +134,7 @@ impl Engine {
     /// connection, right after `set_session_user`, when it demanded a
     /// password; open-mode connections never do.
     pub fn set_session_authenticated(&mut self) {
-        self.sess_mut()
+        self.sess_settings_mut()
             .session_params
             .insert(String::from(SESSION_AUTHENTICATED_KEY), String::from("1"));
     }
@@ -269,11 +269,11 @@ impl Engine {
         let key = name.to_ascii_lowercase();
         let is_search_path = key == "search_path";
         if key.contains('.') {
-            self.sess_mut()
+            self.sess_settings_mut()
                 .session_params
                 .insert(key, alloc::string::String::new());
         } else {
-            self.sess_mut().session_params.remove(&key);
+            self.sess_settings_mut().session_params.remove(&key);
         }
         self.refresh_render_style();
         if is_search_path {
@@ -367,7 +367,7 @@ impl Engine {
         // so `default_read_only()` — which both variable surfaces and
         // the transaction machinery ask — is the one answer.
         if key == "transaction_read_only" && self.sess().speaks_mysql && (value_on || value_off) {
-            self.sess_mut().session_params.insert(
+            self.sess_settings_mut().session_params.insert(
                 alloc::string::String::from("default_transaction_read_only"),
                 alloc::string::String::from(if value_on { "on" } else { "off" }),
             );
@@ -390,12 +390,12 @@ impl Engine {
                 "character_set_connection",
                 "character_set_results",
             ] {
-                self.sess_mut()
+                self.sess_settings_mut()
                     .session_params
                     .insert(String::from(k), normalised.clone());
             }
             if let Some(coll) = crate::collate::charset_default_collation(&normalised) {
-                self.sess_mut()
+                self.sess_settings_mut()
                     .session_params
                     .insert(String::from("collation_connection"), String::from(coll));
             }
@@ -445,7 +445,7 @@ impl Engine {
         if let Some(flag) = new_escapes
             && flag != self.sess().backslash_escapes
         {
-            self.sess_mut().backslash_escapes = flag;
+            self.sess_settings_mut().backslash_escapes = flag;
             self.sess_mut().plan_cache.clear();
         }
         // v7.39 (round 470) — the OTHER thing sql_mode carries: strictness.
@@ -467,15 +467,16 @@ impl Engine {
             // flip invalidates the plan cache exactly as
             // `backslash_escapes` does.
             // Only a MySQL client or a mysqldump preamble sends this.
-            self.sess_mut().speaks_mysql = true;
+            self.sess_settings_mut().speaks_mysql = true;
             self.refresh_name_folding();
             // v7.39.2 — MySQL's default list carries this one, so a
             // session that never sets sql_mode has it; a list without
             // it restores the loose behaviour, which is MySQL's too.
-            self.sess_mut().mysql_only_full_group_by = upper.contains("ONLY_FULL_GROUP_BY");
+            self.sess_settings_mut().mysql_only_full_group_by =
+                upper.contains("ONLY_FULL_GROUP_BY");
             let ansi = upper.contains("ANSI_QUOTES");
             if ansi != self.sess().mysql_ansi_quotes {
-                self.sess_mut().mysql_ansi_quotes = ansi;
+                self.sess_settings_mut().mysql_ansi_quotes = ansi;
                 self.sess_mut().plan_cache.clear();
             }
         }
@@ -526,7 +527,9 @@ impl Engine {
         // 9.0.0 (C8) — and the database this session is on, which the
         // server sets with the same write at connection time.
         let is_database = key == "spg.database";
-        self.sess_mut().session_params.insert(key, normalised);
+        self.sess_settings_mut()
+            .session_params
+            .insert(key, normalised);
         if is_render_guc {
             self.refresh_render_style();
         }
@@ -735,9 +738,9 @@ impl Engine {
                     .map(|v| (String::from(*k), v.clone()))
             })
             .collect();
-        self.sess_mut().session_params.clear();
+        self.sess_settings_mut().session_params.clear();
         for (k, v) in keep {
-            self.sess_mut().session_params.insert(k, v);
+            self.sess_settings_mut().session_params.insert(k, v);
         }
         self.refresh_search_path();
     }

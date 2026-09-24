@@ -25,6 +25,7 @@ mod autovacuum;
 mod backup;
 mod flusher;
 mod freezer;
+mod handles;
 mod manifest;
 mod observability;
 mod prefetch;
@@ -51,7 +52,7 @@ mod wal_file;
 mod wal_session;
 mod wire;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -59,7 +60,6 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -99,18 +99,6 @@ const SHUTDOWN_POLL: Duration = Duration::from_millis(50);
 /// v4.33: default `SPG_SHUTDOWN_DEADLINE_SEC`. Mirrors systemd's
 /// `DefaultTimeoutStopSec` so operators don't surprise the supervisor.
 const DEFAULT_SHUTDOWN_DEADLINE_SEC: u64 = 30;
-/// v4.42: cap on tasks the commit-barrier leader pulls into one
-/// group before fsyncing. A single group is one batched
-/// `write_all` + one `sync_data` regardless of group size, so the
-/// bigger the group the better the fsync amortisation — but the
-/// per-group prepare (sequential `execute_in(sql, t)` under the
-/// engine write lock) is linear in group size, so an unbounded
-/// group would let a single bursty client starve readers behind
-/// `engine.write()`. 16 is the same heuristic PG's `commit_delay`
-/// uses as a sensible upper bound for default workloads; can be
-/// raised via `SPG_COMMIT_GROUP_MAX` for benchmark experiments
-/// where prepare-time is small (single-row INSERTs).
-const DEFAULT_COMMIT_GROUP_MAX: usize = 16;
 
 /// v4.33 graceful shutdown — flipped by the SIGTERM/SIGINT handler.
 /// The main accept loop polls this between non-blocking accepts so it
@@ -209,73 +197,6 @@ struct ChaosKnobs {
     disable_wal_preflight: bool,
 }
 
-/// v4.42 — outcome a `CommitTask` is acked with by the group leader.
-/// `result` is the engine-level outcome from the auto-commit wrap
-/// (prepare → `execute_in(sql)` → install via `execute_in("COMMIT", ...)`);
-/// `wal_outcome` is the leader's batched `write_all` + `sync_data`
-/// result, so each follower can keep the v4.41.1 "WAL append failed:
-/// ..." error shape on the wire. On `wal_outcome` Err the leader has
-/// already issued `execute_in("ROLLBACK", t)` for every survivor —
-/// the dispatch thread reads `wal_outcome` only to surface the error
-/// to the client.
-struct CommitResult {
-    result: Result<QueryResult, EngineError>,
-    wal_outcome: std::io::Result<()>,
-    /// r1055 (D29) — true when the leader already ran the audit
-    /// barrier for this task (audit_path configured on the server).
-    /// Post-hoc audit call sites must skip when set, or the entry
-    /// doubles.
-    audited: bool,
-}
-
-/// v4.42 — one entry in the commit-barrier queue. The dispatch thread
-/// pushes `{ sql, cancel_flag, ack }` and waits on its `ack` channel;
-/// the elected leader drains the queue under `engine.write()`, runs
-/// each task's BEGIN+sql in its own `TxId` slot under that task's
-/// `cancel_flag` (so per-query watchdog timeouts still fire even
-/// when the SQL is being executed by another connection's leader
-/// loop), batches the WAL bytes, fsyncs once, then installs
-/// (COMMIT or ROLLBACK per `wal_outcome`) and fans out the
-/// `CommitResult` to every task's `ack`.
-struct CommitTask {
-    sql: String,
-    cancel_flag: Arc<AtomicBool>,
-    ack: SyncSender<CommitResult>,
-    /// v7.37.15 (r172) — effective `synchronous_commit` captured at
-    /// dispatch time (session GUC, falling back to the env default).
-    /// The leader fsyncs a group iff any member wants sync; an
-    /// all-async group's append skips `sync_data` and the flusher
-    /// bounds the loss window.
-    sync_commit: bool,
-    /// v7.39.2 — the statement was issued on a MySQL session.
-    ///
-    /// Recovery replays the SQL TEXT, so the dialect has to travel with
-    /// it or every MySQL-only column marker is parsed away — measured
-    /// on 7.39.1, `TINYINT` came back `smallint` after a restart.
-    mysql: bool,
-    /// 9.2.0 — the connection's session: the leader executes the task
-    /// as that session, not as whichever one the leader's thread holds.
-    session: u32,
-    /// 9.2.0 — whether the record says whose statement it is (see
-    /// `wal_session`); false for a caller that has no connection (the
-    /// native protocol). The leader builds those records under the lock
-    /// it writes under: built earlier, a checkpoint in between would
-    /// leave the statement without its session's `SESSION_OPEN`.
-    tagged: bool,
-}
-
-/// v4.42 — shared commit-barrier state. The mutex serialises queue
-/// pushes against leader drains; `leader_active` is the latch that
-/// decides whether an arriving task drives the group itself (it
-/// becomes the leader) or just waits on its `ack` channel for a
-/// concurrent leader to ack it. Rolling drain: the leader loops
-/// until it observes `pending.is_empty()` under this mutex, then
-/// flips `leader_active` back to false and exits.
-struct CommitQueueState {
-    pending: VecDeque<CommitTask>,
-    leader_active: bool,
-}
-
 /// v7.39 (round 178) — run one auto-commit write through the commit
 /// barrier: enqueue, drive the leader if this caller won the baton,
 /// wait for the ack. Shared by the native-wire wrap path (v4.42) and
@@ -315,93 +236,40 @@ pub(crate) fn commit_queue_execute(
     cancel_flag: &Arc<AtomicBool>,
     lock_deadline: Option<std::time::Instant>,
 ) -> (Result<QueryResult, EngineError>, std::io::Result<()>, bool) {
-    // 7.38.1 S2.2 — the whole enqueue/ack cycle sits in a retry loop:
-    // an autocommit writer that hit another transaction's tuple lock
-    // waits here, outside every engine guard, and re-enqueues (PG
-    // waits forever at lock_timeout=0; a wait-for cycle terminates
-    // via the engine's deadlock detector, which answers the victim).
+    // 7.38.1 S2.2 — an autocommit writer that hit another transaction's
+    // tuple lock waits here, outside every engine section, and runs again
+    // (PG waits forever at lock_timeout=0; a wait-for cycle terminates via
+    // the engine's deadlock detector, which answers the victim).
     let mut waits = 0u32;
     loop {
-        let (ack_tx, ack_rx) = mpsc::sync_channel::<CommitResult>(1);
-        // The session the statement belongs to — the calling thread's —
-        // and what it says about durability and dialect (recovery needs
-        // the dialect).
-        let (session, sync_commit, mysql) = match state.engine.read() {
-            Ok(e) => (
-                e.current_session(),
-                crate::wal::engine_sync_commit(&e),
-                e.in_mysql_dialect(),
-            ),
-            Err(_) => (0, session_sync_commit(state), false),
-        };
-        let task = CommitTask {
-            sql: sql.clone(),
-            cancel_flag: Arc::clone(cancel_flag),
-            ack: ack_tx,
-            sync_commit,
-            mysql,
-            session,
-            tagged: conn.is_some(),
-        };
-        if std::env::var("SPG_COMMIT_TRACE").is_ok() {
-            use std::sync::atomic::Ordering;
-            eprintln!(
-                "spg-server: commit-trace solo={} coalesced_groups={} coalesced_tasks={} window_us={}",
-                crate::wal::COMMIT_GROUPS_SOLO.load(Ordering::Relaxed),
-                crate::wal::COMMIT_GROUPS_COALESCED.load(Ordering::Relaxed),
-                crate::wal::COMMIT_TASKS_COALESCED.load(Ordering::Relaxed),
-                crate::wal::ADAPTIVE_COMMIT_WINDOW_US.load(Ordering::Relaxed),
-            );
-        }
-        let became_leader = enqueue_commit_task(state, task);
-        if became_leader {
-            run_leader_commit_round(state);
-        }
-        match ack_rx.recv() {
-            Ok(CommitResult {
-                result,
-                wal_outcome,
-                audited,
-            }) => {
-                if matches!(result, Err(EngineError::LockWouldBlock)) {
-                    if let Some(d) = lock_deadline
-                        && std::time::Instant::now() >= d
-                    {
-                        return (
-                            Err(EngineError::Unsupported(
-                                "canceling statement due to lock timeout".into(),
-                            )),
-                            Ok(()),
-                            false,
-                        );
-                    }
-                    lock_wait_backoff(waits);
-                    waits += 1;
-                    continue;
-                }
-                // 9.2.0 — the leader wrote this connection's
-                // SESSION_OPEN in front of the statement.
-                if let Some(c) = conn
-                    && wal_outcome.is_ok()
-                    && crate::wal::queued_task_is_logged(&sql, &result)
-                {
-                    // (The leader marked the session as described in the
-                    // current WAL file, under the lock it wrote under.)
-                    c.wal_session_open
-                        .store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-                return (result, wal_outcome, audited);
-            }
-            Err(_) => {
+        let (result, wal_outcome, audited, logged) =
+            crate::wal::run_autocommit(state, conn.is_some(), &sql, cancel_flag);
+        if matches!(result, Err(EngineError::LockWouldBlock)) {
+            if let Some(d) = lock_deadline
+                && std::time::Instant::now() >= d
+            {
                 return (
                     Err(EngineError::Unsupported(
-                        "commit barrier: ack channel closed before result arrived".into(),
+                        "canceling statement due to lock timeout".into(),
                     )),
                     Ok(()),
                     false,
                 );
             }
+            lock_wait_backoff(waits);
+            waits += 1;
+            continue;
         }
+        // 9.2.0 — the statement's record carried this connection's
+        // SESSION_OPEN in front of it.
+        if let Some(c) = conn
+            && wal_outcome.is_ok()
+            && logged
+        {
+            c.wal_session_open
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        return (result, wal_outcome, audited);
     }
 }
 
@@ -412,11 +280,11 @@ pub(crate) struct ServerState {
     /// connection itself asks for. PostgreSQL's order of specificity,
     /// lowest first.
     pub(crate) boot_gucs: Vec<(String, String)>,
-    /// v4.0: `RwLock` instead of `Mutex` so read-only statements
-    /// (SELECT / SHOW outside an active TX) can run in parallel
-    /// across connections. The write path takes `.write()`; the
-    /// read path takes `.read()` and uses `Engine::execute_readonly`.
-    pub(crate) engine: RwLock<Engine>,
+    /// 9.2.0 — the root engine: it detached its committed database at
+    /// boot and only makes handles. A statement runs on its connection's
+    /// handle inside a section (`handles::write` / `handles::read`), which
+    /// is what this field's `RwLock` used to be.
+    pub(crate) root: Mutex<Engine>,
     db_path: Option<PathBuf>,
     audit_log: Mutex<AuditLog>,
     audit_path: Option<PathBuf>,
@@ -470,13 +338,6 @@ pub(crate) struct ServerState {
     /// Kept so the path can be reported in error messages; runtime appends go
     /// through `wal` directly.
     wal_path: Option<PathBuf>,
-    /// v4.42: commit-barrier queue used by the auto-commit wrap path
-    /// (`Op::Query`, `needs_wrap` branch). Dispatch threads push a
-    /// `CommitTask` onto `pending` and wait on its `ack` channel;
-    /// the first arrival flips `leader_active = true` and drives
-    /// the group through `run_leader_commit_round`. Inert when
-    /// `wal` is `None` (the wrap path doesn't exist without WAL).
-    commit_queue: Mutex<CommitQueueState>,
     /// Optional single password — Redis/Valkey style. `Some` means the
     /// server demands `AUTH <password>` before any non-Ping frame; `None`
     /// means open access (the default).
@@ -2043,7 +1904,7 @@ fn run_auto_analyze_loop(state: Arc<ServerState>, interval: std::time::Duration)
         last_sweep = std::time::Instant::now();
         // Phase 1: snapshot the work-list under the read lock.
         let needs: Vec<String> = {
-            let Ok(eng) = state.engine.read() else {
+            let Ok(eng) = crate::handles::read(&state) else {
                 continue;
             };
             eng.tables_needing_analyze()
@@ -2056,7 +1917,7 @@ fn run_auto_analyze_loop(state: Arc<ServerState>, interval: std::time::Duration)
         // tables (sub-ms) and bounded on larger ones. A long
         // write-lock would block every other query.
         for table in &needs {
-            let Ok(mut eng) = state.engine.write() else {
+            let Ok(mut eng) = crate::handles::write(&state) else {
                 break;
             };
             // The catalog may have changed since the read-lock
@@ -2096,7 +1957,7 @@ fn quote_ident_simple(name: &str) -> String {
 pub(crate) fn reconcile_subscriptions(state: &Arc<ServerState>) {
     use std::collections::BTreeMap;
     let want: BTreeMap<String, (String, bool, u64, Vec<String>)> = {
-        let Ok(eng) = state.engine.read() else {
+        let Ok(eng) = crate::handles::read(state) else {
             return;
         };
         eng.subscriptions()
@@ -2176,7 +2037,7 @@ pub(crate) fn try_lazy_preload_cold(state: &ServerState) {
         }
         // Quick read-only probe: does (table, index) exist yet?
         let ready = {
-            let Ok(engine) = state.engine.read() else {
+            let Ok(engine) = crate::handles::read(state) else {
                 return;
             };
             let cat = engine.catalog();
@@ -2201,7 +2062,7 @@ pub(crate) fn try_lazy_preload_cold(state: &ServerState) {
                 continue;
             }
         };
-        let Ok(mut engine) = state.engine.write() else {
+        let Ok(mut engine) = crate::handles::write(state) else {
             return;
         };
         // Snapshot the catalog, register the segment, enumerate
@@ -2539,7 +2400,11 @@ fn run(
     let cluster_id = load_or_generate_cluster_id(wal_path.as_deref(), db_path.as_deref());
     let state = Arc::new(ServerState {
         boot_gucs,
-        engine: RwLock::new(engine),
+        root: Mutex::new({
+            let mut root = configure_root(engine, wal.as_ref().and(wal_path.as_ref()));
+            root.detach_world();
+            root
+        }),
         db_path,
         audit_log: Mutex::new(audit_log),
         audit_path,
@@ -2553,10 +2418,6 @@ fn run(
         follower_replay: Mutex::new(follower_replay),
         wal_sync_clone: RwLock::new(wal_sync_clone),
         wal_path,
-        commit_queue: Mutex::new(CommitQueueState {
-            pending: VecDeque::new(),
-            leader_active: false,
-        }),
         password,
         limits,
         active_connections: AtomicUsize::new(0),
@@ -2591,43 +2452,6 @@ fn run(
                 .store(hits, std::sync::atomic::Ordering::Relaxed);
         }
     });
-    if let Ok(mut e) = state.engine.write() {
-        // Replace the engine with one carrying the providers. The
-        // builders consume by value, but we can swap in place by
-        // taking ownership through std::mem::replace.
-        let prev = std::mem::replace(&mut *e, Engine::new());
-        // v6.5.6 — slow-query log threshold from env, default 100ms.
-        // v7.37.25 (25.5) — honours `SPG_LOG_MIN_DURATION` (PG-aligned
-        // alias) ahead of the legacy `SPG_SLOW_QUERY_THRESHOLD_MS`.
-        // v7.37.16 — the value rides PG's `log_min_duration_statement`
-        // scale, negatives included; see `slow_query_threshold_us_from_raw`.
-        let wired = prev
-            .with_activity_provider(activity_snapshot)
-            .with_audit_providers(audit_chain_snapshot, audit_verify_snapshot);
-        // 9.0.4 — the destination is installed either way. Off at boot
-        // used to mean the callback was not there at all, so
-        // `SET log_min_duration_statement = 1` had nothing to reach.
-        *e = match slow_query_threshold_us_from_raw(env_resolve("SPG_SLOW_QUERY_THRESHOLD_MS")) {
-            Some(slow_us) => wired.with_slow_query_log(slow_us, log_slow_query),
-            None => wired.with_slow_query_logger(log_slow_query),
-        };
-        // v7.39 (round 476) — `pg_current_wal_lsn()` reports the WAL's real
-        // byte position. Only when a WAL exists: without one, 0/0 is the
-        // truth rather than a stub.
-        if state.wal.is_some()
-            && let Some(p) = state.wal_path.clone()
-        {
-            let _ = wal::WAL_PATH.set(p);
-            e.set_wal_lsn_fn(wal::wal_lsn_position);
-        }
-        // v6.5.6 — operator-tunable plan cache cap.
-        if let Ok(s) = std::env::var("SPG_PLAN_CACHE_MAX")
-            && let Ok(n) = s.parse::<usize>()
-        {
-            e.set_plan_cache_max(n);
-        }
-    }
-
     // v6.1.4: spawn subscriber threads for any subscriptions
     // restored from the v4 snapshot envelope. Idempotent — if no
     // subscriptions exist (the common case), the call is a no-op.
@@ -2647,10 +2471,8 @@ fn run(
     // After replay, so it is the collation this server will actually
     // serve rather than the one it was told about at startup.
     {
-        let c = state
-            .engine
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        let c = crate::handles::read(&state)
+            .unwrap_or_else(|_| unreachable!("a section is never poisoned"))
             .database_collation()
             .to_string();
         eprintln!("spg-server: database collation {c:?}");
@@ -2932,6 +2754,43 @@ fn pick_collation_env(get: impl Fn(&str) -> Option<String>) -> Option<String> {
 ///
 /// An unset environment leaves `C`, which is every database written
 /// before this existed and every container that sets no locale.
+/// 9.2.0 — the callbacks and knobs the server gives the root engine, before
+/// it detaches its committed database: every handle `connect`s with the
+/// root's configuration, so what is set on the root afterwards reaches no
+/// handle made before it and was, until this moved here, set on a handle
+/// that was dropped at once.
+fn configure_root(engine: Engine, wal_path: Option<&PathBuf>) -> Engine {
+    // v6.5.6 — slow-query log threshold from env, default 100ms.
+    // v7.37.25 (25.5) — honours `SPG_LOG_MIN_DURATION` (PG-aligned
+    // alias) ahead of the legacy `SPG_SLOW_QUERY_THRESHOLD_MS`.
+    // v7.37.16 — the value rides PG's `log_min_duration_statement`
+    // scale, negatives included; see `slow_query_threshold_us_from_raw`.
+    let wired = engine
+        .with_activity_provider(activity_snapshot)
+        .with_audit_providers(audit_chain_snapshot, audit_verify_snapshot);
+    // 9.0.4 — the destination is installed either way. Off at boot
+    // used to mean the callback was not there at all, so
+    // `SET log_min_duration_statement = 1` had nothing to reach.
+    let mut e = match slow_query_threshold_us_from_raw(env_resolve("SPG_SLOW_QUERY_THRESHOLD_MS")) {
+        Some(slow_us) => wired.with_slow_query_log(slow_us, log_slow_query),
+        None => wired.with_slow_query_logger(log_slow_query),
+    };
+    // v7.39 (round 476) — `pg_current_wal_lsn()` reports the WAL's real
+    // byte position. Only when a WAL exists: without one, 0/0 is the
+    // truth rather than a stub.
+    if let Some(p) = wal_path {
+        let _ = wal::WAL_PATH.set(p.clone());
+        e.set_wal_lsn_fn(wal::wal_lsn_position);
+    }
+    // v6.5.6 — operator-tunable plan cache cap.
+    if let Ok(s) = std::env::var("SPG_PLAN_CACHE_MAX")
+        && let Ok(n) = s.parse::<usize>()
+    {
+        e.set_plan_cache_max(n);
+    }
+    e
+}
+
 fn apply_database_collation(engine: &mut Engine) {
     let Some(name) = pick_collation_env(|k| env::var(k).ok()) else {
         return;
@@ -3495,6 +3354,10 @@ impl Drop for ConnectionGuard {
 }
 
 fn handle(mut stream: TcpStream, state: &Arc<ServerState>) -> std::io::Result<()> {
+    // 9.2.0 — this connection's engine handle, for its whole life: its
+    // session and transaction live there. Declared first so it is dropped
+    // last, after the connection guard has ended the session on it.
+    let _handle = crate::handles::for_this_thread(state);
     let _ = stream.set_nodelay(true);
     // v4.5 idle timeout: when set, OS-level read timeout closes the
     // connection automatically. read() will return WouldBlock /
@@ -3577,7 +3440,7 @@ fn handle(mut stream: TcpStream, state: &Arc<ServerState>) -> std::io::Result<()
 /// session, registered with the others (see `handle`).
 fn native_conn(state: &Arc<ServerState>, stream: &TcpStream) -> Arc<ConnState> {
     let pid = alloc_conn_id();
-    let tx_id = match state.engine.write() {
+    let tx_id = match crate::handles::write(state) {
         Ok(mut e) => {
             e.set_current_session(pid);
             e.alloc_tx_id()
@@ -3631,7 +3494,7 @@ impl Drop for NativeConnGuard<'_> {
             conns.retain(|x| !Arc::ptr_eq(x, &self.conn));
         }
         backend_count_decr();
-        if let Ok(mut engine) = self.state.engine.write() {
+        if let Ok(mut engine) = crate::handles::write(self.state) {
             if engine.is_tx_open(self.conn.tx_id) {
                 let _ = engine.execute_in("ROLLBACK", self.conn.tx_id); // an open transaction always rolls back
             }
@@ -3650,9 +3513,7 @@ impl Drop for NativeConnGuard<'_> {
 /// - else → **open**: start `Some(Admin)`, every op allowed.
 fn initial_role(state: &ServerState) -> std::io::Result<Option<Role>> {
     let has_users = {
-        let engine = state
-            .engine
-            .read()
+        let engine = crate::handles::read(state)
             .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?;
         !engine.users().is_empty()
     };
@@ -4014,7 +3875,7 @@ fn dispatch(
             // single-password mode. Once the engine has users, force
             // clients onto `AuthUser` so a per-user password can't
             // accidentally be reused as the global one.
-            let users_exist = state.engine.read().is_ok_and(|e| !e.users().is_empty());
+            let users_exist = crate::handles::read(state).is_ok_and(|e| !e.users().is_empty());
             if users_exist {
                 return write_frame(
                     stream,
@@ -4043,9 +3904,7 @@ fn dispatch(
                 Ok(t) => t,
                 Err(e) => return write_frame(stream, &build_error_response(&e.to_string())),
             };
-            let verified = state
-                .engine
-                .read()
+            let verified = crate::handles::read(state)
                 .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?
                 .verify_user(user, pw);
             match verified {
@@ -4142,9 +4001,7 @@ fn handle_query_op(
         // flag after the budget; the engine's row loops
         // poll it at checkpoints and bail.
         let cancel_flag = Arc::new(AtomicBool::new(false));
-        let engine = state
-            .engine
-            .read()
+        let engine = crate::handles::read(state)
             .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?;
         // v7.37.7 — read session `statement_timeout` GUC (PG semantics)
         // BEFORE spawning the watchdog so a SQL-level
@@ -4280,9 +4137,7 @@ fn handle_query_op(
     // write paths. RwLock read-borrow is dropped before the wrap path's
     // write leader needs the lock.
     let session_timeout_ms = {
-        let engine_guard = state
-            .engine
-            .read()
+        let engine_guard = crate::handles::read(state)
             .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?;
         engine_guard.session_statement_timeout_ms()
     };
@@ -4315,9 +4170,7 @@ fn handle_query_op(
     let (result, wal_result, snapshot, leader_audited) = if needs_wrap {
         // r178 — shared helper (also used by the pgwire plain-DML
         // path); resolves sync_commit from the session GUC itself.
-        let native_lock_deadline = state
-            .engine
-            .read()
+        let native_lock_deadline = crate::handles::read(state)
             .ok()
             .and_then(|e| e.session_param("lock_timeout").map(str::to_string))
             .and_then(|v| crate::pgwire::parse_timeout_ms_pub(&v))
@@ -4337,7 +4190,7 @@ fn handle_query_op(
         // sync it explicitly anyway against the engine
         // state so a hypothetical engine-internal
         // mismatch can't drift.
-        *in_tx = state.engine.read().is_ok_and(|e| e.is_tx_open(conn.tx_id));
+        *in_tx = crate::handles::read(state).is_ok_and(|e| e.is_tx_open(conn.tx_id));
         (result, wal_outcome, None, leader_audited)
     } else {
         // 7.38.1 S2.2 — the row-lock wait loop, native edition: a
@@ -4345,9 +4198,7 @@ fn handle_query_op(
         // (the holder needs the engine to COMMIT).
         let mut waits = 0u32;
         let (mut engine, result, pre_image) = loop {
-            let mut engine = state
-                .engine
-                .write()
+            let mut engine = crate::handles::write(state)
                 .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?;
             let budget = usize::try_from(
                 state

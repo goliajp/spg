@@ -18,10 +18,8 @@ use crate::{ServerState, backup, parse_env_u64, write_atomic, write_manifest_alo
 /// row walk beyond `row_count()`).
 pub(crate) fn render_stats(state: &ServerState) -> std::io::Result<String> {
     use std::fmt::Write as _;
-    let engine = state
-        .engine
-        .read()
-        .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?;
+    let engine =
+        crate::handles::read(state).map_err(|_| std::io::Error::other("engine rwlock poisoned"))?;
     let audit = state
         .audit_log
         .lock()
@@ -91,24 +89,6 @@ pub(crate) fn render_stats(state: &ServerState) -> std::io::Result<String> {
             out,
             "lock_wait_sleep_us={}",
             crate::LOCK_WAIT_SLEEP_US.load(Relaxed)
-        )
-        .unwrap();
-        writeln!(
-            out,
-            "commit_groups_solo={}",
-            crate::wal::COMMIT_GROUPS_SOLO.load(Relaxed)
-        )
-        .unwrap();
-        writeln!(
-            out,
-            "commit_groups_coalesced={}",
-            crate::wal::COMMIT_GROUPS_COALESCED.load(Relaxed)
-        )
-        .unwrap();
-        writeln!(
-            out,
-            "commit_tasks_coalesced={}",
-            crate::wal::COMMIT_TASKS_COALESCED.load(Relaxed)
         )
         .unwrap();
     }
@@ -213,10 +193,8 @@ pub(crate) fn perform_checkpoint(state: &ServerState) -> Result<(), String> {
     // 9.2.0 — every WAL record is written under this lock, so holding it
     // is what keeps a record written after the snapshot from being cut
     // with the old log. It used to be released right after the snapshot.
-    let engine = state
-        .engine
-        .write()
-        .map_err(|_| String::from("engine rwlock poisoned"))?;
+    let engine =
+        crate::handles::write(state).map_err(|_| String::from("engine rwlock poisoned"))?;
     // v7.40.11 — an open transaction does not fail the checkpoint:
     // `BEGIN; CHECKPOINT; COMMIT;` succeeds on PostgreSQL, and psql -f and
     // sqlx::migrate!() send whole scripts inside an implicit block.
@@ -371,9 +349,7 @@ pub(crate) fn run_compact_cold_segments_command(
 ) -> std::io::Result<()> {
     let target = compaction_target_bytes();
     let reports = {
-        let mut engine = state
-            .engine
-            .write()
+        let mut engine = crate::handles::write(state)
             .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?;
         if engine.in_transaction() {
             return write_frame(
@@ -423,9 +399,7 @@ pub(crate) fn run_compact_cold_segments_command(
             }
         }
         state.metrics.cold_segments.store(
-            state
-                .engine
-                .read()
+            crate::handles::read(state)
                 .ok()
                 .map(|e| e.catalog().cold_segment_count() as u64)
                 .unwrap_or(0),

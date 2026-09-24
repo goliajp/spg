@@ -1,0 +1,146 @@
+//! 9.2.0 — the engine handle a statement runs on.
+//!
+//! The server's root engine owns nothing a statement reads: it detached its
+//! committed database at boot (`Engine::detach_world`) and only makes
+//! handles (`Engine::connect`). Each connection thread keeps one handle for
+//! its life ([`install`] / [`uninstall`]) — its session, its transaction,
+//! its statement state. Anything else that reaches the engine (a background
+//! worker, authentication before the connection has a handle) gets a handle
+//! of its own for the call.
+//!
+//! [`write`] and [`read`] replace what used to be the one engine lock:
+//! `write` holds the committed database alone, `read` shares it with other
+//! readers. The guard owns the handle for its life — taken out of the
+//! thread's slot and put back when it drops — so nothing borrows the slot
+//! while the engine runs.
+
+use std::cell::RefCell;
+
+use spg_engine::{Engine, SectionToken};
+
+use crate::ServerState;
+
+thread_local! {
+    static CONN_ENGINE: RefCell<Option<Engine>> = const { RefCell::new(None) };
+}
+
+/// Give this thread (a connection's, or a long-lived worker's) its handle.
+pub(crate) fn install(engine: Engine) {
+    CONN_ENGINE.with(|c| *c.borrow_mut() = Some(engine));
+}
+
+/// Take this thread's handle back, at the end of its connection.
+pub(crate) fn uninstall() -> Option<Engine> {
+    CONN_ENGINE.with(|c| c.borrow_mut().take())
+}
+
+/// A handle made for one call, from the root.
+pub(crate) fn temporary(state: &ServerState) -> Engine {
+    state
+        .root
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .connect()
+}
+
+/// The engine inside a section; see the module docs.
+pub(crate) struct EngineUse {
+    engine: Option<Engine>,
+    token: Option<SectionToken>,
+    /// Came from the thread's slot, and goes back there.
+    installed: bool,
+}
+
+impl std::ops::Deref for EngineUse {
+    type Target = Engine;
+    fn deref(&self) -> &Engine {
+        self.engine
+            .as_ref()
+            .expect("an EngineUse holds its engine until it drops")
+    }
+}
+
+impl std::ops::DerefMut for EngineUse {
+    fn deref_mut(&mut self) -> &mut Engine {
+        self.engine
+            .as_mut()
+            .expect("an EngineUse holds its engine until it drops")
+    }
+}
+
+impl Drop for EngineUse {
+    fn drop(&mut self) {
+        let Some(mut engine) = self.engine.take() else {
+            return;
+        };
+        if let Some(token) = self.token.take() {
+            engine.end_section(token);
+        }
+        if self.installed {
+            install(engine);
+        }
+    }
+}
+
+/// Never returned: the section cannot be poisoned. The `Result` keeps the
+/// shape the engine's `RwLock` guards had at every call site.
+#[derive(Debug)]
+pub(crate) struct Unavailable;
+
+fn take_handle(state: &ServerState) -> (Engine, bool) {
+    match CONN_ENGINE.with(|c| c.borrow_mut().take()) {
+        Some(engine) => (engine, true),
+        None => (temporary(state), false),
+    }
+}
+
+/// Hold the committed database alone.
+pub(crate) fn write(state: &ServerState) -> Result<EngineUse, Unavailable> {
+    let (mut engine, installed) = take_handle(state);
+    let token = engine.begin_write();
+    Ok(EngineUse {
+        engine: Some(engine),
+        token: Some(token),
+        installed,
+    })
+}
+
+/// Read the committed database next to other readers.
+pub(crate) fn read(state: &ServerState) -> Result<EngineUse, Unavailable> {
+    let (mut engine, installed) = take_handle(state);
+    let token = engine.begin_read();
+    Ok(EngineUse {
+        engine: Some(engine),
+        token: Some(token),
+        installed,
+    })
+}
+
+/// This thread's handle for as long as the value lives: a connection's
+/// (its guard holds one, dropped after the guard has ended the session),
+/// or a long-lived worker's whose sessions must outlast one call.
+pub(crate) struct ThreadHandle(());
+
+impl Drop for ThreadHandle {
+    fn drop(&mut self) {
+        uninstall();
+    }
+}
+
+/// Give this thread a handle of its own until the returned value drops.
+pub(crate) fn for_this_thread(state: &ServerState) -> ThreadHandle {
+    install(temporary(state));
+    ThreadHandle(())
+}
+
+/// [`for_this_thread`], the handle taking over the root's sessions and open
+/// transactions: a follower's replay goes on from where recovery stopped.
+pub(crate) fn inheriting_root_for_this_thread(state: &ServerState) -> ThreadHandle {
+    let handle = state
+        .root
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .connect_inheriting();
+    install(handle);
+    ThreadHandle(())
+}

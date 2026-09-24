@@ -118,9 +118,7 @@ pub fn take_full_backup(state: &ServerState, dest: &Path) -> Result<u64, BackupE
     // engine lock with the snapshot so the two are a pair; it was read
     // after the lock was released, and a write in between was in neither.
     let (snapshot, wal_pos, preamble) = {
-        let mut guard = state
-            .engine
-            .write()
+        let mut guard = crate::handles::write(state)
             .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
         let snap = guard.snapshot();
         let preamble = crate::wal_session::handoff_preamble(state, &mut guard)?;
@@ -149,9 +147,7 @@ pub fn take_incremental_backup(
     // `wal_file`): a checkpoint between two incrementals used to make
     // `SINCE` an offset into a different file.
     let (wal_bytes, since_off, wal_pos) = {
-        let guard = state
-            .engine
-            .write()
+        let guard = crate::handles::write(state)
             .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
         let w = wal
             .lock()

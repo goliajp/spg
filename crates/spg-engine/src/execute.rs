@@ -3387,13 +3387,13 @@ impl Engine {
                         // accepted — and a typo silently put the session into
                         // a role that held nothing.
                         self.acl_check_role_exists(&name)?;
-                        self.sess_mut().session_params.insert(
+                        self.sess_settings_mut().session_params.insert(
                             alloc::string::String::from(crate::session::CURRENT_ROLE_KEY),
                             name,
                         );
                     }
                     None => {
-                        self.sess_mut()
+                        self.sess_settings_mut()
                             .session_params
                             .remove(crate::session::CURRENT_ROLE_KEY);
                     }
