@@ -3505,6 +3505,19 @@ fn handle(mut stream: TcpStream, state: &Arc<ServerState>) -> std::io::Result<()
     // connection so the TX state stays consistent across reads and
     // writes inside the transaction.
     let mut in_tx = false;
+    // 9.2.0 — a connection of its own: an id, a transaction slot and a
+    // session, as pgwire and MySQL connections have had since v7.39. The
+    // native protocol ran every connection in session 0 and transaction
+    // slot 0, so one connection's `SET search_path` sent another's writes
+    // to that schema, and its records reached the log untagged: recovery
+    // ran them all in one session and one transaction, so another
+    // connection's autocommit write made during this one's transaction was
+    // taken back with it.
+    let conn = native_conn(state, &stream);
+    let _guard = NativeConnGuard {
+        state,
+        conn: Arc::clone(&conn),
+    };
 
     loop {
         let n = match stream.read(&mut chunk) {
@@ -3534,7 +3547,7 @@ fn handle(mut stream: TcpStream, state: &Arc<ServerState>) -> std::io::Result<()
             match decode(&buf) {
                 Ok((frame, consumed)) => {
                     buf.drain(..consumed);
-                    dispatch(&mut stream, &frame, state, &mut role, &mut in_tx)?;
+                    dispatch(&mut stream, &frame, state, &mut role, &mut in_tx, &conn)?;
                 }
                 Err(FrameError::ShortHeader | FrameError::ShortPayload) => break,
                 Err(e) => {
@@ -3542,6 +3555,74 @@ fn handle(mut stream: TcpStream, state: &Arc<ServerState>) -> std::io::Result<()
                     return Err(std::io::Error::other(e.to_string()));
                 }
             }
+        }
+    }
+}
+
+/// 9.2.0 — a native-protocol connection's id, transaction slot and
+/// session, registered with the others (see `handle`).
+fn native_conn(state: &Arc<ServerState>, stream: &TcpStream) -> Arc<ConnState> {
+    let pid = alloc_conn_id();
+    let tx_id = match state.engine.write() {
+        Ok(mut e) => {
+            e.set_current_session(pid);
+            e.alloc_tx_id()
+        }
+        Err(_) => spg_engine::IMPLICIT_TX,
+    };
+    let conn = Arc::new(ConnState {
+        tx_id,
+        pid,
+        user: String::new(),
+        started_at_us: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_micros()).unwrap_or(i64::MAX)),
+        current_sql: RwLock::new(String::new()),
+        wait_event: std::sync::atomic::AtomicU8::new(0),
+        last_query_start_us: std::sync::atomic::AtomicI64::new(0),
+        in_transaction: AtomicBool::new(false),
+        application_name: RwLock::new(String::new()),
+        startup_app_name: String::new(),
+        client_addr: stream.peer_addr().ok(),
+        database: RwLock::new(String::new()),
+        cancel_secret: crate::pgwire::new_cancel_secret(),
+        cancel_flag: AtomicBool::new(false),
+        terminate: AtomicBool::new(false),
+        sock: stream.try_clone().ok(),
+        notify_queue: Mutex::new(Vec::new()),
+        tx_unlogged: AtomicBool::new(false),
+        wal_session_open: AtomicBool::new(false),
+        tx_logged: AtomicBool::new(false),
+        tx_wrote: AtomicBool::new(false),
+    });
+    set_conn_pid(pid);
+    if let Ok(mut conns) = state.connections.write() {
+        conns.push(Arc::clone(&conn));
+    }
+    backend_count_incr();
+    conn
+}
+
+/// Takes a native connection out of the registry when it ends, rolling
+/// back the transaction it left open and ending its session (in the log
+/// too), as the other wires do.
+struct NativeConnGuard<'a> {
+    state: &'a Arc<ServerState>,
+    conn: Arc<ConnState>,
+}
+
+impl Drop for NativeConnGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut conns) = self.state.connections.write() {
+            conns.retain(|x| !Arc::ptr_eq(x, &self.conn));
+        }
+        backend_count_decr();
+        if let Ok(mut engine) = self.state.engine.write() {
+            if engine.is_tx_open(self.conn.tx_id) {
+                let _ = engine.execute_in("ROLLBACK", self.conn.tx_id); // an open transaction always rolls back
+            }
+            crate::wal_session::log_session_end(self.state, &self.conn);
+            engine.end_session(self.conn.pid);
         }
     }
 }
@@ -3892,6 +3973,7 @@ fn dispatch(
     state: &Arc<ServerState>,
     role: &mut Option<Role>,
     in_tx: &mut bool,
+    conn: &ConnState,
 ) -> std::io::Result<()> {
     // Gate every non-Ping / non-Auth op until the connection has
     // authenticated. Ping stays accessible so health probes still work
@@ -3959,7 +4041,7 @@ fn dispatch(
             let body = render_stats(state)?;
             write_frame(stream, &build_stats_response(&body))
         }
-        Op::Query => handle_query_op(stream, frame, state, *role, in_tx),
+        Op::Query => handle_query_op(stream, frame, state, *role, in_tx, conn),
         Op::Pong
         | Op::RowDescription
         | Op::DataRow
@@ -3988,6 +4070,7 @@ fn handle_query_op(
     state: &Arc<ServerState>,
     role: Option<Role>,
     in_tx: &mut bool,
+    conn: &ConnState,
 ) -> std::io::Result<()> {
     state.metrics.queries_total.fetch_add(1, Ordering::Relaxed);
     // v5.1: cold-tier preload — checks each pending spec for
@@ -4216,8 +4299,13 @@ fn handle_query_op(
             .and_then(|v| crate::pgwire::parse_timeout_ms_pub(&v))
             .filter(|&ms| ms > 0)
             .map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms));
-        let (result, wal_outcome, leader_audited) =
-            commit_queue_execute(state, None, sql.clone(), &cancel_flag, native_lock_deadline);
+        let (result, wal_outcome, leader_audited) = commit_queue_execute(
+            state,
+            Some(conn),
+            sql.clone(),
+            &cancel_flag,
+            native_lock_deadline,
+        );
         // Wrap path always has WAL on (see `needs_wrap`
         // gate above), so the wal-off snapshot branch is
         // unreachable here. Auto-commit wraps never leave
@@ -4225,10 +4313,7 @@ fn handle_query_op(
         // sync it explicitly anyway against the engine
         // state so a hypothetical engine-internal
         // mismatch can't drift.
-        *in_tx = state
-            .engine
-            .read()
-            .is_ok_and(|e| e.is_tx_open(spg_engine::IMPLICIT_TX));
+        *in_tx = state.engine.read().is_ok_and(|e| e.is_tx_open(conn.tx_id));
         (result, wal_outcome, None, leader_audited)
     } else {
         // 7.38.1 S2.2 — the row-lock wait loop, native edition: a
@@ -4258,8 +4343,11 @@ fn handle_query_op(
             } else {
                 None
             };
-            let result =
-                engine.execute_with_cancel(&sql, spg_engine::CancelToken::from_flag(&cancel_flag));
+            let result = engine.execute_in_with_cancel(
+                &sql,
+                conn.tx_id,
+                spg_engine::CancelToken::from_flag(&cancel_flag),
+            );
             alloc_budget::clear_query_budget();
             if matches!(result, Err(spg_engine::EngineError::LockWouldBlock)) {
                 drop(engine);
@@ -4304,7 +4392,7 @@ fn handle_query_op(
             false
         };
         if let Some(e) = audit_failure {
-            *in_tx = engine.is_tx_open(spg_engine::IMPLICIT_TX);
+            *in_tx = engine.is_tx_open(conn.tx_id);
             drop(engine);
             watchdog.cancel();
             write_frame(
@@ -4335,15 +4423,14 @@ fn handle_query_op(
             // autocommit write here skip its fsync — and get acked —
             // because some pgwire/mysql connection had a transaction
             // open. Same defect proven on the pgwire path this round.
-            append_wal(
-                state,
-                &sql,
-                sync_commit && !engine.is_tx_open(spg_engine::IMPLICIT_TX),
-            )
+            //
+            // 9.2.0 — this connection's slot, and its session's records;
+            // see `native_conn`.
+            crate::wal_session::log_native_statement(state, &engine, conn, &sql, sync_commit)
         } else {
             Ok(())
         };
-        *in_tx = engine.is_tx_open(spg_engine::IMPLICIT_TX);
+        *in_tx = engine.is_tx_open(conn.tx_id);
         let snapshot = if state.db_path.is_some() && state.wal.is_none() {
             match &result {
                 Ok(QueryResult::CommandOk {
@@ -4357,7 +4444,7 @@ fn handle_query_op(
                 // statements skip: the base catalog only moves at
                 // COMMIT, and an uncommitted tx must not persist.
                 Ok(QueryResult::Rows { .. })
-                    if sql_is_dmlish(&sql) && !engine.is_tx_open(spg_engine::IMPLICIT_TX) =>
+                    if sql_is_dmlish(&sql) && !engine.is_tx_open(conn.tx_id) =>
                 {
                     Some(engine.snapshot())
                 }

@@ -263,8 +263,10 @@ fn auto_commit_write_emits_single_v3_record() {
         // (`e2e_volatile_inputs_survive_restart_904.rs`). 9.2.0 adds ONE
         // record per server run, in front of its first statement: the
         // RUN_START that tells recovery the previous run's sessions and
-        // transactions ended there (`wal_session`). The native protocol
-        // writes no session records.
+        // transactions ended there (`wal_session`). And the native
+        // protocol, whose connections have sessions of their own since
+        // 9.2.0, writes the session's identity once and a prefix naming
+        // it in front of each statement: 1 + 1 + 3 x 3.
         for sql in [
             "CREATE TABLE t (v INT NOT NULL)",
             "INSERT INTO t VALUES (1)",
@@ -279,8 +281,8 @@ fn auto_commit_write_emits_single_v3_record() {
     let (v1, v2, v3) = count_record_versions(&bytes);
     assert_eq!(
         (v1, v2, v3),
-        (0, 0, 7),
-        "one RUN_START, then exactly 2 v3 records per auto-commit write (readings, then SQL), got v1={v1} v2={v2} v3={v3}, total bytes={}",
+        (0, 0, 11),
+        "one RUN_START, one SESSION_OPEN, then exactly 3 v3 records per auto-commit write (session, readings, SQL), got v1={v1} v2={v2} v3={v3}, total bytes={}",
         bytes.len()
     );
     fs::remove_dir_all(&dir).ok();

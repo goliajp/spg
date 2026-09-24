@@ -154,6 +154,34 @@ const SERVER_STATUS_IN_TRANS: u16 = 0x0001;
 /// engine-global view), and `AUTOCOMMIT` follows the session's own
 /// setting — v7.39 (round 331, V50) — where it used to be a constant.
 /// Measured on MariaDB 11: `SET autocommit=0` clears it.
+/// v7.39 (round 331, V50) — with autocommit off MySQL runs inside an
+/// implicit transaction: the first statement after a COMMIT / ROLLBACK
+/// opens one, and nothing is durable until the client says so. Measured
+/// on MariaDB 11: the session sees its own write, ROLLBACK discards it,
+/// and a disconnect without COMMIT loses it.
+///
+/// 9.2.0 — the log sees this BEGIN like any other: held until the
+/// transaction writes, then written in front of it. Unmarked, the
+/// transaction's COMMIT was logged as outside any transaction, and
+/// recovery rolled back what it had committed.
+fn open_implicit_transaction(
+    engine: &mut spg_engine::Engine,
+    conn_tx_id: spg_engine::TxId,
+    autocommit: bool,
+    sql: &str,
+    conn_state: &crate::ConnState,
+) {
+    if !autocommit
+        && !is_tx_control(sql)
+        && !engine.is_tx_open(conn_tx_id)
+        && engine.execute_in("BEGIN", conn_tx_id).is_ok()
+    {
+        conn_state
+            .tx_unlogged
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 fn tx_status(state: &Arc<ServerState>, conn_tx_id: spg_engine::TxId, autocommit: bool) -> u16 {
     let in_tx = state.engine.read().is_ok_and(|e| e.is_tx_open(conn_tx_id));
     let mut flags = 0;
@@ -1690,25 +1718,7 @@ fn handle_com_query(
             // to its own pid. Without this the mysql query would run under
             // another connection's dialect / params (V15).
             engine.set_current_session(session_id);
-            // v7.39 (round 331, V50) — with autocommit off MySQL runs inside an
-            // implicit transaction: the first statement after a COMMIT /
-            // ROLLBACK opens one, and nothing is durable until the client says
-            // so. Measured on MariaDB 11: the session sees its own write,
-            // ROLLBACK discards it, and a disconnect without COMMIT loses it.
-            if !*autocommit
-                && !is_tx_control(sql)
-                && !engine.is_tx_open(conn_tx_id)
-                && engine.execute_in("BEGIN", conn_tx_id).is_ok()
-            {
-                // 9.2.0 — the log must see this BEGIN like any other: held
-                // until the transaction writes, then written in front of
-                // it. Unmarked, the transaction's COMMIT was logged as
-                // outside any transaction, and recovery rolled back what
-                // it had committed.
-                conn_state
-                    .tx_unlogged
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
-            }
+            open_implicit_transaction(&mut engine, conn_tx_id, *autocommit, sql, conn_state);
             // v7.40.11 — read the OK packet's insert id under the SAME
             // guard that ran the statement. It lives on the shared
             // engine, so a concurrent connection's insert between the
@@ -2061,6 +2071,10 @@ fn handle_com_stmt_execute(
             };
             // See handle_com_query — re-install this connection's session (V15).
             engine.set_current_session(session_id);
+            // 9.2.0 — and open the implicit transaction as it does: with
+            // autocommit off a prepared write committed on the spot, and a
+            // ROLLBACK did not undo it.
+            open_implicit_transaction(&mut engine, conn_tx_id, autocommit, &entry.sql, conn_state);
             let stmt = match engine.prepare(&entry.sql) {
                 Ok(s) => s,
                 Err(e) => {

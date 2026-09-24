@@ -313,6 +313,7 @@ mod e2e_mysqlwire_ssl;
     clippy::uninlined_format_args
 )]
 mod e2e_mysqlwire_stmt;
+mod e2e_native_sessions_920;
 mod e2e_not_null_detail_round117;
 mod e2e_notify_wire_round222;
 mod e2e_nowal_returning_round182;

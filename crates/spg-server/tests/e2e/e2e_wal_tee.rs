@@ -126,3 +126,80 @@ fn tee_disabled_when_env_unset() {
     graceful_stop(&mut raw);
     assert!(!tee.exists(), "tee file must not exist when env unset");
 }
+
+fn pg_msg(s: &mut TcpStream) -> (u8, Vec<u8>) {
+    let mut header = [0u8; 5];
+    s.read_exact(&mut header).expect("pg header");
+    let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
+    let mut body = vec![0u8; len.saturating_sub(4)];
+    if !body.is_empty() {
+        s.read_exact(&mut body).expect("pg body");
+    }
+    (header[0], body)
+}
+
+/// A pgwire session: startup, then each statement to ReadyForQuery.
+fn pg_exec(addr: &str, statements: &[&str]) {
+    let mut s = common::connect_to(addr);
+    s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    let mut body = Vec::new();
+    body.extend_from_slice(&196_608u32.to_be_bytes());
+    body.extend_from_slice(b"user\0bench\0\0");
+    let mut out = ((body.len() + 4) as u32).to_be_bytes().to_vec();
+    out.extend_from_slice(&body);
+    s.write_all(&out).unwrap();
+    while pg_msg(&mut s).0 != b'Z' {}
+    for sql in statements {
+        let mut q = vec![b'Q'];
+        q.extend_from_slice(&((sql.len() + 5) as u32).to_be_bytes());
+        q.extend_from_slice(sql.as_bytes());
+        q.push(0);
+        s.write_all(&q).unwrap();
+        loop {
+            let (ty, body) = pg_msg(&mut s);
+            assert_ne!(ty, b'E', "{sql}: {}", String::from_utf8_lossy(&body));
+            if ty == b'Z' {
+                break;
+            }
+        }
+    }
+}
+
+/// 9.2.0 — the tee mirrors every record, whichever path wrote it. Since
+/// records are written under the lock their statement ran under, a
+/// connection's statements reach the WAL one by one, and only the
+/// commit queue's group path wrote the tee: a transaction's records were
+/// missing from it.
+#[test]
+fn tee_mirrors_what_a_transaction_writes() {
+    let dir = unique_tmpdir("tx");
+    let wal = dir.join("wal.log");
+    let tee = dir.join("wal.tee");
+    let (mut raw, addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("spg.db"))
+        .arg("-")
+        .arg_path(&wal)
+        .env("SPG_WAL_TEE_PATH", tee.to_string_lossy().into_owned())
+        .with_pgwire()
+        .spawn();
+    pg_exec(
+        &addrs.pgwire.clone().expect("pgwire"),
+        &[
+            "CREATE TABLE t (id INT)",
+            "BEGIN",
+            "INSERT INTO t VALUES (1)",
+            "COMMIT",
+            "INSERT INTO t VALUES (2)",
+        ],
+    );
+    graceful_stop(&mut raw);
+    let wal_bytes = std::fs::read(&wal).expect("read wal");
+    let tee_bytes = std::fs::read(&tee).unwrap_or_default();
+    assert!(!wal_bytes.is_empty(), "wal must have content");
+    assert_eq!(
+        wal_bytes.len(),
+        tee_bytes.len(),
+        "the tee holds every byte of the WAL"
+    );
+    assert!(wal_bytes == tee_bytes, "and the same bytes");
+}

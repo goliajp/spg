@@ -333,3 +333,31 @@ fn prepare_parse_error_returns_1064() {
     let errno = u16::from_le_bytes(err[1..3].try_into().unwrap());
     assert_eq!(errno, 1064);
 }
+
+/// With autocommit off, a prepared statement runs in the session's
+/// implicit transaction like a text one, and ROLLBACK undoes it (MySQL
+/// 8.0). The prepared path opened no transaction: its INSERT committed on
+/// the spot and survived the ROLLBACK.
+#[test]
+fn a_prepared_write_with_autocommit_off_is_rolled_back() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open(&addr);
+    send_query(&mut s, "CREATE TABLE t (id INT NOT NULL)");
+    let _ = read_packet(&mut s);
+    send_query(&mut s, "SET autocommit = 0");
+    let _ = read_packet(&mut s);
+    send_prepare(&mut s, "INSERT INTO t VALUES (?)");
+    let (stmt_id, _, _) = read_prepare_ok(&mut s);
+    write_packet(&mut s, 0, &build_execute_int(stmt_id, 42));
+    let (_seq, ok) = read_packet(&mut s);
+    assert_eq!(ok[0], 0x00);
+    send_query(&mut s, "ROLLBACK");
+    let _ = read_packet(&mut s);
+    send_query(&mut s, "SELECT count(*) FROM t");
+    let (_seq, _cc) = read_packet(&mut s);
+    let (_seq, _col) = read_packet(&mut s);
+    let (_seq, _eof) = read_packet(&mut s);
+    let (_seq, row) = read_packet(&mut s);
+    let (val, _) = read_lenenc_string(&row, 0);
+    assert_eq!(val, b"0", "the rolled-back row is gone");
+}

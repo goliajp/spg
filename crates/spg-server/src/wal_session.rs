@@ -558,6 +558,41 @@ pub(crate) fn mark_logged(state: &crate::ServerState, conn: &crate::ConnState) {
     }
 }
 
+/// 9.2.0 — log a native-protocol statement that ran in the connection's
+/// own slot: tagged with its session, and with its transaction when it
+/// runs in one or ends one. A transaction whose COMMIT failed (so it ended
+/// without its own record) is closed first. The native protocol writes its
+/// `BEGIN` when it runs, not deferred.
+pub(crate) fn log_native_statement(
+    state: &crate::ServerState,
+    engine: &Engine,
+    conn: &crate::ConnState,
+    sql: &str,
+    sync_commit: bool,
+) -> std::io::Result<()> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let edge = crate::wal_tx_edge(sql);
+    let open_now = engine.is_tx_open(conn.tx_id);
+    if conn.tx_logged.load(Relaxed) && !open_now && edge != crate::TxEdge::Closes {
+        let records = session_records(state, conn.pid, Some(conn.tx_id), engine, true, "ROLLBACK")?;
+        crate::wal::write_wal_statement(state, &records, "ROLLBACK", false)?;
+        conn.tx_logged.store(false, Relaxed);
+    }
+    let in_tx = open_now || edge == crate::TxEdge::Closes;
+    let records = session_records(state, conn.pid, Some(conn.tx_id), engine, in_tx, sql)?;
+    let end = crate::wal::write_wal_statement(state, &records, sql, false)?;
+    mark_logged(state, conn);
+    conn.tx_logged.store(open_now, Relaxed);
+    if sync_commit && !open_now {
+        crate::wal::wal_flush_to(state, end)
+    } else {
+        state
+            .async_commit_dirty
+            .store(true, std::sync::atomic::Ordering::Release);
+        Ok(())
+    }
+}
+
 /// A connection is going away: close its session in the log, which is
 /// also what rolls back a transaction it left open (recovery ends the
 /// session's transaction with the session). Called under the engine guard

@@ -405,6 +405,7 @@ pub(crate) fn append_durability_marker(state: &ServerState) -> std::io::Result<u
             let _ = wal.set_len(pre_marker_len);
             return Err(e);
         }
+        tee(&entry);
         wal.lsn_at(pre_marker_offset)
         // wal mutex guard dropped here
     };
@@ -748,19 +749,27 @@ pub(crate) fn write_wal_group(
             .wal_run_started
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    // v6.10.6 — best-effort WAL tee. When `SPG_WAL_TEE_PATH` is
-    // set, append the same group bytes to the tee path so an
-    // offline observer can mirror the WAL stream without
-    // intercepting the primary durability path. Failures are
-    // logged + swallowed: the primary WAL append has already
-    // succeeded; a tee outage must not roll back committed
-    // state.
-    if let Some(tee_path) = wal_tee_path() {
-        if let Err(e) = append_to_tee(tee_path, &batched) {
-            eprintln!("spg-server: WAL tee append to {tee_path:?} failed: {e}");
-        }
-    }
+    tee(&batched);
     Ok(f.lsn_at(pre_append_len)..f.lsn_at(pre_append_len + batched.len() as u64))
+}
+
+/// v6.10.6 — best-effort WAL tee. When `SPG_WAL_TEE_PATH` is set, the
+/// bytes just appended to the WAL are appended to the tee path too, so an
+/// offline observer can mirror the WAL stream without intercepting the
+/// primary durability path. Failures are logged + swallowed: the primary
+/// WAL append has already succeeded; a tee outage must not roll back
+/// committed state.
+///
+/// 9.2.0 — called by every append, under the WAL mutex so the tee holds
+/// the records in WAL order. Only the commit queue's group append called
+/// it, and since statements are logged one by one under the lock they ran
+/// under, a transaction's records never reached the tee (85 of 431 bytes).
+fn tee(bytes: &[u8]) {
+    if let Some(tee_path) = wal_tee_path()
+        && let Err(e) = append_to_tee(tee_path, bytes)
+    {
+        eprintln!("spg-server: WAL tee append to {tee_path:?} failed: {e}");
+    }
 }
 
 /// v6.10.6 — read `SPG_WAL_TEE_PATH` once + cache. Returns
@@ -1581,6 +1590,7 @@ pub(crate) fn write_wal_statement(
         let _ = f.set_len(pre_append_len);
         return Err(e);
     }
+    tee(&entry);
     if starts_run {
         state
             .wal_run_started
