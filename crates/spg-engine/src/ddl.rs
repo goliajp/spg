@@ -3274,9 +3274,11 @@ impl Engine {
         // r192 — carry the non-transactional DML counters to the new
         // name (PG keeps stats across a rename). After the storage
         // rename succeeded, so a failed rename leaves them keyed as-is.
-        if let Some(stats) = self.table_write_stats.remove(&old) {
-            self.table_write_stats.insert(new.clone(), stats);
+        let mut writes = self.shared.table_write_stats.lock();
+        if let Some(stats) = writes.remove(&old) {
+            writes.insert(new.clone(), stats);
         }
+        drop(writes);
         self.rewrite_view_bodies_for_rename(&old, &new);
         Ok(())
     }
@@ -4391,7 +4393,7 @@ impl Engine {
                         self.sess_mut().temp_tables.remove(&kid);
                         self.refresh_temp_prefix();
                     }
-                    self.table_write_stats.remove(&kid);
+                    self.shared.table_write_stats.lock().remove(&kid);
                 }
             }
             // v7.39 (round 436) — if this was one of the session's TEMPORARY
@@ -4441,7 +4443,7 @@ impl Engine {
                 // r192 — drop the non-transactional DML counters so a
                 // later same-named table starts at zero (PG resets
                 // stats on DROP).
-                self.table_write_stats.remove(&name);
+                self.shared.table_write_stats.lock().remove(&name);
                 // v7.39 (read01 round 50) — purge the table's comments (and its
                 // columns') so a later table of the same name can't inherit them.
                 self.active_catalog_mut().drop_comments_for("table", &name);
@@ -8241,7 +8243,12 @@ impl Engine {
                 .map(|t| {
                     (
                         t.clone(),
-                        self.table_change_seq.get(t.as_str()).copied().unwrap_or(0),
+                        self.shared
+                            .table_change_seq
+                            .lock()
+                            .get(t.as_str())
+                            .copied()
+                            .unwrap_or(0),
                     )
                 })
                 .collect();
@@ -8293,7 +8300,12 @@ impl Engine {
                         .map(|t| {
                             (
                                 t.clone(),
-                                self.table_change_seq.get(t.as_str()).copied().unwrap_or(0),
+                                self.shared
+                                    .table_change_seq
+                                    .lock()
+                                    .get(t.as_str())
+                                    .copied()
+                                    .unwrap_or(0),
                             )
                         })
                         .collect();
@@ -8395,7 +8407,12 @@ impl Engine {
                     .map(|t| {
                         (
                             t.clone(),
-                            self.table_change_seq.get(t.as_str()).copied().unwrap_or(0),
+                            self.shared
+                                .table_change_seq
+                                .lock()
+                                .get(t.as_str())
+                                .copied()
+                                .unwrap_or(0),
                         )
                     })
                     .collect();
@@ -8438,7 +8455,12 @@ impl Engine {
                 .map(|t| {
                     (
                         t.clone(),
-                        self.table_change_seq.get(t.as_str()).copied().unwrap_or(0),
+                        self.shared
+                            .table_change_seq
+                            .lock()
+                            .get(t.as_str())
+                            .copied()
+                            .unwrap_or(0),
                     )
                 })
                 .collect();

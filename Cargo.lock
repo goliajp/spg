@@ -1876,6 +1876,7 @@ dependencies = [
  "spg-sql",
  "spg-storage",
  "spg-tzif",
+ "spin",
  "unicode-normalization",
 ]
 

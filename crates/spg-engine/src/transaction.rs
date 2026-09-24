@@ -821,7 +821,8 @@ impl Engine {
             self.sess_mut().current_tx_read_only = self.default_read_only();
             self.sess_mut().current_tx_deferrable = self.default_deferrable();
             // v7.39 (pg_stat knife A) — a failed COMMIT rolls back.
-            self.xact_rollback
+            self.shared
+                .xact_rollback
                 .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
             return Err(e);
         }
@@ -1231,7 +1232,8 @@ impl Engine {
             self.table_last_commit.insert(t.clone(), seq);
         }
         // v7.39 (pg_stat knife A) — one committed transaction.
-        self.xact_commit
+        self.shared
+            .xact_commit
             .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         // v7.39 (round 218) — cursor lifecycle: non-HOLD cursors close at
         // COMMIT; WITH HOLD ones become held (survive later rollbacks).
@@ -1283,7 +1285,8 @@ impl Engine {
         self.sess_mut().current_tx_deferrable = self.default_deferrable();
         // v7.39 (pg_stat knife A) — one rolled-back transaction (a
         // COMMIT inside an aborted tx dispatches here too, like PG).
-        self.xact_rollback
+        self.shared
+            .xact_rollback
             .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         // v7.39 (round 218) — cursor lifecycle: everything not already held
         // by an earlier COMMIT closes with the aborted transaction.

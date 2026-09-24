@@ -77,6 +77,8 @@ mod index_access;
 mod index_def;
 mod info_schema;
 mod session_scope;
+mod shared;
+mod sync;
 
 /// 9.0.0 (N23) — every `information_schema` relation PostgreSQL 18.6
 /// publishes, for the pin that asks each one whether it answers.
@@ -1508,9 +1510,10 @@ pub struct Engine {
     /// sets it to `IMPLICIT_TX`. None when no TX is in flight (read /
     /// write goes straight against `catalog`).
     current_tx: Option<TxId>,
-    /// Monotonic counter for `alloc_tx_id`. Starts at 1 — slot 0 is
-    /// reserved for `IMPLICIT_TX`.
-    next_tx_id: u64,
+    /// 9.2.0 — the state every connection's engine handle shares:
+    /// row locks, advisory locks, notifications, statistics. See
+    /// [`crate::shared::Shared`].
+    pub(crate) shared: alloc::sync::Arc<crate::shared::Shared>,
     /// v7.37.15 (Phase C) — versions allocated by in-flight
     /// writers. Snapshot construction folds this into the
     /// `Snapshot.in_progress` set so concurrent readers (or readers
@@ -1538,14 +1541,6 @@ pub struct Engine {
     /// then it grows only with rolled-back transactions (a never-die
     /// follow-up, not a commit-path leak).
     aborted_versions: BTreeSet<u64>,
-    /// v7.37.15 (Phase C.4) — row-level lock table keyed on stable
-    /// `(RelId, RowId)`. The in-place write path (C.3) acquires a
-    /// tuple lock before stamping xmax; `exec_commit` / `exec_rollback`
-    /// release the whole transaction's locks at end. No writer acquires
-    /// yet at this commit — the field + delegating methods are the
-    /// plumbing the write path consumes next. Rides on `Engine` like
-    /// `active_writer_versions`; the sharded lock-free manager is C.5.
-    locks: crate::locks::LockTable,
     /// v7.37.15 (Phase C.3) — kill switch for the in-place MVCC write
     /// path. `false` (default) = legacy physical semantics (DELETE
     /// physically removes the row, UPDATE replaces in place). `true` =
@@ -1615,12 +1610,6 @@ pub struct Engine {
     /// Capacity a session's plan cache is created with; changed for all of
     /// them by `set_plan_cache_max`.
     plan_cache_max: usize,
-    /// v7.39 (round 279) — advisory locks, held ACROSS sessions and so
-    /// deliberately NOT part of the swapped bag: the whole purpose of
-    /// an advisory lock is to be visible to the other connection.
-    /// key → (owning session, re-entrant depth). PG allows the same
-    /// session to take a lock it already holds.
-    advisory_locks: BTreeMap<i64, (u32, u32)>,
     /// Optional wall clock used to satisfy `NOW()` / `CURRENT_TIMESTAMP`
     /// / `CURRENT_DATE`. Set by the host environment.
     clock: Option<ClockFn>,
@@ -1675,10 +1664,6 @@ pub struct Engine {
     /// Populated by `ANALYZE`; queried via `spg_statistic` virtual
     /// table. Persistence rides the v5 envelope trailer.
     statistics: statistics::Statistics,
-    /// v6.5.1 — per-distinct-SQL execution stats. In-memory only,
-    /// surfaced via `spg_stat_query` virtual table. Updated by the
-    /// `execute_*` paths after a successful execute.
-    query_stats: query_stats::QueryStats,
     /// v6.5.2 — connection-state provider callback. spg-server
     /// registers a function at startup that snapshots its
     /// per-pgwire-connection registry into `ActivityRow`s; engine
@@ -1713,26 +1698,6 @@ pub struct Engine {
     /// turns this field into `getGeneratedKeys()`, and a wrong key there
     /// is worse than none.
     pub(crate) statement_insert_id: core::sync::atomic::AtomicI64,
-    /// v7.39 (round 222) — committed notifications on LISTENed channels,
-    /// awaiting a drain by the wire layer ('A' NotificationResponse) or an
-    /// embedded caller ([`Engine::take_notifications`]).
-    pub(crate) delivered_notifies: Vec<RoutedNotification>,
-    /// v7.38 (read01 P3.12) — cumulative row-write counters feeding
-    /// `pg_stat_database` (database-wide `tup_inserted` / `tup_updated` /
-    /// `tup_deleted`). Bumped by the affected-row count of each successful
-    /// INSERT / UPDATE / DELETE statement. Per-Engine (so tests stay
-    /// isolated); on the server's shared engine they read as the
-    /// since-start database totals PG reports.
-    /// v7.39 (pg_stat knife A) — committed / rolled-back transaction
-    /// counters for pg_stat_database. Atomics so the read-only
-    /// autocommit path (&self) can count its implicit commit, matching
-    /// PG (every successful statement outside a tx block is one
-    /// xact_commit — SELECTs included).
-    /// v7.37 (round 884) — what sorts have spilled in this process, for
-    /// `pg_stat_database` and for EXPLAIN ANALYZE's `Sort Method`.
-    pub(crate) spill_stats: crate::tempstore::SpillStats,
-    pub(crate) xact_commit: core::sync::atomic::AtomicU64,
-    pub(crate) xact_rollback: core::sync::atomic::AtomicU64,
     /// v7.39 (pg_stat knife A) — host-injected live backend count for
     /// pg_stat_database.numbackends (ClockFn-style fn slot; the server
     /// wires its connection registry, embedded stays None -> 1).
@@ -1751,22 +1716,6 @@ pub struct Engine {
     pub(crate) tz_abbrev_fn: Option<TzAbbrevFn>,
     /// v7.39 (round 502) — see [`TzAllFn`].
     pub(crate) tz_all_fn: Option<TzAllFn>,
-    pub(crate) stat_tup_inserted: u64,
-    pub(crate) stat_tup_updated: u64,
-    pub(crate) stat_tup_deleted: u64,
-    /// v7.39 (round 192) — per-table DML counters for
-    /// pg_stat_user_tables (n_tup_ins / n_tup_upd / n_tup_del).
-    /// Engine-side and NON-transactional, like PG's stats collector:
-    /// a rolled-back INSERT still counts, and a tx's counts don't
-    /// ride the shadow catalog (the RC rebase rebuilt shadow tables
-    /// from the committed base, silently dropping any counter bumped
-    /// on the shadow — the r192 probe's tx-wrapped inserts read 0).
-    /// Keyed by table name; DROP TABLE clears, RENAME re-keys.
-    pub(crate) table_write_stats: alloc::collections::BTreeMap<String, (u64, u64, u64)>,
-    /// 9.0.5 — the per-table maintenance counters PostgreSQL 18 reports
-    /// in `pg_stat_user_tables`. Engine-side and non-transactional, for
-    /// the same reason `table_write_stats` is.
-    pub(crate) table_maintenance_stats: alloc::collections::BTreeMap<String, MaintenanceStats>,
     /// v7.39 (round 196) — bumped after every completed statement that
     /// ran OUTSIDE a transaction block (any autocommit statement, plus
     /// COMMIT itself via the post-statement check). An open tx whose
@@ -1842,14 +1791,6 @@ pub struct Engine {
     /// Redo captured by the most recent successful mutating `execute`,
     /// awaiting drain by the embedding layer. Cleared on each capture.
     last_redo: Vec<RowChange>,
-    /// v7.39 (round 735, S14/B3) — per-table change sequence, bumped on
-    /// every write entry (INSERT / UPDATE / DELETE / TRUNCATE / COPY /
-    /// table-shape DDL). In-memory only: after a restart the map is
-    /// empty, every watermark comparison misses, and the next REFRESH
-    /// is a full one — stale-view-safe by construction. A rolled-back
-    /// transaction's bump stays too, which can only cause an EXTRA full
-    /// refresh, never a wrong no-op.
-    table_change_seq: alloc::collections::BTreeMap<String, u64>,
     /// v7.39 (round 735, S14/B3) — per-materialized-view refresh
     /// watermark: the (table, change-seq) pairs its last full refresh
     /// saw. When every dependency's seq is unchanged, REFRESH is an
@@ -2036,11 +1977,9 @@ impl Engine {
             sessions: Vec::new(),
             session_slots: BTreeMap::new(),
             plan_cache_max: plan_cache::PLAN_CACHE_MAX_ENTRIES,
-            advisory_locks: BTreeMap::new(),
-            next_tx_id: 1,
+            shared: alloc::sync::Arc::new(crate::shared::Shared::new()),
             active_writer_versions: BTreeSet::new(),
             aborted_versions: BTreeSet::new(),
-            locks: crate::locks::LockTable::new(),
             mvcc_inplace: !cfg!(feature = "mvcc-inplace-off"),
             autovacuum: true,
             autovacuum_inline: true,
@@ -2057,17 +1996,12 @@ impl Engine {
             publications: publications::Publications::new(),
             subscriptions: subscriptions::Subscriptions::new(),
             statistics: statistics::Statistics::new(),
-            query_stats: query_stats::QueryStats::new(),
             activity_provider: None,
             audit_chain_provider: None,
             audit_verifier: None,
             slow_query_threshold_us: None,
             slow_query_logger: None,
             statement_insert_id: core::sync::atomic::AtomicI64::new(0),
-            delivered_notifies: Vec::new(),
-            spill_stats: crate::tempstore::SpillStats::default(),
-            xact_commit: core::sync::atomic::AtomicU64::new(0),
-            xact_rollback: core::sync::atomic::AtomicU64::new(0),
             backend_count_fn: None,
             backend_pid_fn: None,
             wal_lsn_fn: None,
@@ -2077,12 +2011,7 @@ impl Engine {
             tz_canon_fn: None,
             tz_abbrev_fn: None,
             tz_all_fn: None,
-            stat_tup_inserted: 0,
-            table_write_stats: alloc::collections::BTreeMap::new(),
-            table_maintenance_stats: alloc::collections::BTreeMap::new(),
             commit_epoch: 0,
-            stat_tup_updated: 0,
-            stat_tup_deleted: 0,
             tx_gucs: BTreeMap::new(),
             trigger_recursion_depth: 0,
             rule_rewrite_active: false,
@@ -2094,7 +2023,6 @@ impl Engine {
             ),
             redo_capture: false,
             last_redo: Vec::new(),
-            table_change_seq: alloc::collections::BTreeMap::new(),
             matview_refresh_watermark: alloc::collections::BTreeMap::new(),
             matview_maintainable: alloc::collections::BTreeMap::new(),
             matview_delta_buf: alloc::collections::BTreeMap::new(),
@@ -2330,14 +2258,17 @@ impl Engine {
         version: u64,
         policy: crate::locks::WaitPolicy,
     ) -> crate::locks::LockOutcome {
-        self.locks.acquire(rel, row, mode, version, policy)
+        self.shared
+            .locks
+            .lock()
+            .acquire(rel, row, mode, version, policy)
     }
 
     /// v7.37.15 (Phase C.4) — release every lock + wait held by
     /// `version` at transaction end. Called from `exec_commit` /
     /// `exec_rollback` alongside the writer-version bookkeeping.
     pub fn release_tx_locks(&mut self, version: u64) {
-        self.locks.release_all(version);
+        self.shared.locks.lock().release_all(version);
     }
 
     /// 7.38.1 S2.1 — drop the tuple locks an AUTOCOMMIT statement took
@@ -2352,7 +2283,7 @@ impl Engine {
             return;
         }
         if let Some(v) = self.stmt_writer_version {
-            self.locks.release_all(v);
+            self.shared.locks.lock().release_all(v);
         }
     }
 
@@ -2360,7 +2291,7 @@ impl Engine {
     /// `pg_locks` enumeration and tests.
     #[must_use]
     pub fn locked_row_count(&self) -> usize {
-        self.locks.locked_row_count()
+        self.shared.locks.lock().locked_row_count()
     }
 
     /// v7.37.15 (Phase C.3) — is the in-place MVCC write path enabled?
@@ -2534,11 +2465,9 @@ impl Engine {
             sessions: Vec::new(),
             session_slots: BTreeMap::new(),
             plan_cache_max: plan_cache::PLAN_CACHE_MAX_ENTRIES,
-            advisory_locks: BTreeMap::new(),
-            next_tx_id: 1,
+            shared: alloc::sync::Arc::new(crate::shared::Shared::new()),
             active_writer_versions: BTreeSet::new(),
             aborted_versions: BTreeSet::new(),
-            locks: crate::locks::LockTable::new(),
             mvcc_inplace: !cfg!(feature = "mvcc-inplace-off"),
             autovacuum: true,
             autovacuum_inline: true,
@@ -2554,17 +2483,12 @@ impl Engine {
             publications: publications::Publications::new(),
             subscriptions: subscriptions::Subscriptions::new(),
             statistics: statistics::Statistics::new(),
-            query_stats: query_stats::QueryStats::new(),
             activity_provider: None,
             audit_chain_provider: None,
             audit_verifier: None,
             slow_query_threshold_us: None,
             slow_query_logger: None,
             statement_insert_id: core::sync::atomic::AtomicI64::new(0),
-            delivered_notifies: Vec::new(),
-            spill_stats: crate::tempstore::SpillStats::default(),
-            xact_commit: core::sync::atomic::AtomicU64::new(0),
-            xact_rollback: core::sync::atomic::AtomicU64::new(0),
             backend_count_fn: None,
             backend_pid_fn: None,
             wal_lsn_fn: None,
@@ -2574,12 +2498,7 @@ impl Engine {
             tz_canon_fn: None,
             tz_abbrev_fn: None,
             tz_all_fn: None,
-            stat_tup_inserted: 0,
-            table_write_stats: alloc::collections::BTreeMap::new(),
-            table_maintenance_stats: alloc::collections::BTreeMap::new(),
             commit_epoch: 0,
-            stat_tup_updated: 0,
-            stat_tup_deleted: 0,
             tx_gucs: BTreeMap::new(),
             trigger_recursion_depth: 0,
             rule_rewrite_active: false,
@@ -2591,7 +2510,6 @@ impl Engine {
             ),
             redo_capture: false,
             last_redo: Vec::new(),
-            table_change_seq: alloc::collections::BTreeMap::new(),
             matview_refresh_watermark: alloc::collections::BTreeMap::new(),
             matview_maintainable: alloc::collections::BTreeMap::new(),
             matview_delta_buf: alloc::collections::BTreeMap::new(),
@@ -2632,12 +2550,8 @@ impl Engine {
         self.tx_gucs.clear();
         self.active_writer_versions.clear();
         self.aborted_versions.clear();
-        self.locks = crate::locks::LockTable::new();
-        self.advisory_locks.clear();
+        self.shared.reset_for_snapshot();
         self.table_last_commit.clear();
-        self.table_change_seq.clear();
-        self.table_write_stats.clear();
-        self.table_maintenance_stats.clear();
         self.matview_refresh_watermark.clear();
         self.matview_maintainable.clear();
         self.matview_delta_buf.clear();
@@ -2709,11 +2623,9 @@ impl Engine {
                     sessions: Vec::new(),
                     session_slots: BTreeMap::new(),
                     plan_cache_max: plan_cache::PLAN_CACHE_MAX_ENTRIES,
-                    advisory_locks: BTreeMap::new(),
-                    next_tx_id: 1,
+                    shared: alloc::sync::Arc::new(crate::shared::Shared::new()),
                     active_writer_versions: BTreeSet::new(),
                     aborted_versions: BTreeSet::new(),
-                    locks: crate::locks::LockTable::new(),
                     mvcc_inplace: !cfg!(feature = "mvcc-inplace-off"),
                     autovacuum: true,
                     autovacuum_inline: true,
@@ -2729,17 +2641,12 @@ impl Engine {
                     publications,
                     subscriptions,
                     statistics,
-                    query_stats: query_stats::QueryStats::new(),
                     activity_provider: None,
                     audit_chain_provider: None,
                     audit_verifier: None,
                     slow_query_threshold_us: None,
                     slow_query_logger: None,
                     statement_insert_id: core::sync::atomic::AtomicI64::new(0),
-                    delivered_notifies: Vec::new(),
-                    spill_stats: crate::tempstore::SpillStats::default(),
-                    xact_commit: core::sync::atomic::AtomicU64::new(0),
-                    xact_rollback: core::sync::atomic::AtomicU64::new(0),
                     backend_count_fn: None,
                     backend_pid_fn: None,
                     wal_lsn_fn: None,
@@ -2749,12 +2656,7 @@ impl Engine {
                     tz_canon_fn: None,
                     tz_abbrev_fn: None,
                     tz_all_fn: None,
-                    stat_tup_inserted: 0,
-                    table_write_stats: alloc::collections::BTreeMap::new(),
-                    table_maintenance_stats: alloc::collections::BTreeMap::new(),
                     commit_epoch: 0,
-                    stat_tup_updated: 0,
-                    stat_tup_deleted: 0,
                     tx_gucs: BTreeMap::new(),
                     trigger_recursion_depth: 0,
                     rule_rewrite_active: false,
@@ -2766,7 +2668,6 @@ impl Engine {
                     ),
                     redo_capture: false,
                     last_redo: Vec::new(),
-                    table_change_seq: alloc::collections::BTreeMap::new(),
                     matview_refresh_watermark: alloc::collections::BTreeMap::new(),
                     matview_maintainable: alloc::collections::BTreeMap::new(),
                     matview_delta_buf: alloc::collections::BTreeMap::new(),
@@ -3081,7 +2982,10 @@ impl Engine {
             match self.session_slots.get(&id) {
                 Some(&slot) => Some(slot),
                 None => {
-                    self.advisory_locks.retain(|_, (owner, _)| *owner != id);
+                    self.shared
+                        .advisory_locks
+                        .lock()
+                        .retain(|_, (owner, _)| *owner != id);
                     return;
                 }
             }
@@ -3119,7 +3023,10 @@ impl Engine {
                 self.session0 = fresh;
             }
         }
-        self.advisory_locks.retain(|_, (owner, _)| *owner != id);
+        self.shared
+            .advisory_locks
+            .lock()
+            .retain(|_, (owner, _)| *owner != id);
         if session_scope::current().id == id {
             session_scope::set_current(session_scope::ThreadSession::DEFAULT);
             self.install_thread_names();
@@ -3275,14 +3182,15 @@ impl Engine {
     /// already holds bumps a depth counter, as in PG.
     pub(crate) fn advisory_try_lock(&mut self, key: i64) -> bool {
         let me = self.session_id();
-        match self.advisory_locks.get_mut(&key) {
+        let mut held = self.shared.advisory_locks.lock();
+        match held.get_mut(&key) {
             Some((owner, depth)) if *owner == me => {
                 *depth += 1;
                 true
             }
             Some(_) => false,
             None => {
-                self.advisory_locks.insert(key, (me, 1));
+                held.insert(key, (me, 1));
                 true
             }
         }
@@ -3307,15 +3215,17 @@ impl Engine {
     /// noticed, not what is true.
     pub(crate) fn advisory_unlock(&mut self, key: i64) -> bool {
         let me = self.session_id();
-        match self.advisory_locks.get_mut(&key) {
+        let mut held = self.shared.advisory_locks.lock();
+        match held.get_mut(&key) {
             Some((owner, depth)) if *owner == me => {
                 *depth -= 1;
                 if *depth == 0 {
-                    self.advisory_locks.remove(&key);
+                    held.remove(&key);
                 }
                 true
             }
             _ => {
+                drop(held);
                 self.warning(alloc::string::String::from(
                     "you don't own a lock of type ExclusiveLock",
                 ));
@@ -3327,7 +3237,10 @@ impl Engine {
     /// Release every advisory lock this session holds.
     pub(crate) fn advisory_unlock_all(&mut self) {
         let me = self.session_id();
-        self.advisory_locks.retain(|_, (owner, _)| *owner != me);
+        self.shared
+            .advisory_locks
+            .lock()
+            .retain(|_, (owner, _)| *owner != me);
     }
 
     /// v7.39 (round 417) — the current session's id (for MySQL
@@ -3357,7 +3270,11 @@ impl Engine {
     /// separate `RELEASE_LOCK`'s "not held by anyone" (returns NULL) from
     /// "held by someone else" (returns 0).
     pub(crate) fn advisory_holder(&self, key: i64) -> Option<u32> {
-        self.advisory_locks.get(&key).map(|(owner, _)| *owner)
+        self.shared
+            .advisory_locks
+            .lock()
+            .get(&key)
+            .map(|(owner, _)| *owner)
     }
 
     /// v7.39 (round 417) — MySQL `RELEASE_ALL_LOCKS()` returns the number of
@@ -3366,12 +3283,15 @@ impl Engine {
         let me = self.session_id();
         // Total depth held by this session, so re-locked keys count as many.
         let mut n: i32 = 0;
-        for (_, (owner, depth)) in &self.advisory_locks {
+        for (_, (owner, depth)) in self.shared.advisory_locks.lock().iter() {
             if *owner == me {
                 n = n.saturating_add(*depth as i32);
             }
         }
-        self.advisory_locks.retain(|_, (owner, _)| *owner != me);
+        self.shared
+            .advisory_locks
+            .lock()
+            .retain(|_, (owner, _)| *owner != me);
         n
     }
 
@@ -3689,9 +3609,7 @@ impl Engine {
     /// accumulated state (fsync OK) or restores the pre-image via
     /// `replace_catalog` (fsync err).
     pub fn alloc_tx_id(&mut self) -> TxId {
-        let id = TxId(self.next_tx_id);
-        self.next_tx_id = self.next_tx_id.saturating_add(1);
-        id
+        TxId(self.shared.alloc_tx_id())
     }
 
     /// v4.42 — atomically replace the live catalog. Used by the
@@ -3940,7 +3858,7 @@ impl Engine {
 
     pub(crate) fn bump_table_change(&mut self, table: &str) {
         let k = table.to_ascii_lowercase();
-        *self.table_change_seq.entry(k).or_insert(0) += 1;
+        *self.shared.table_change_seq.lock().entry(k).or_insert(0) += 1;
     }
 
     /// v7.37.8 — read accessor for tests / observability. The

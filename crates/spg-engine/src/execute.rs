@@ -402,9 +402,9 @@ impl Engine {
         // outside, counted in their exec fns) are skipped here.
         if !pre_in_tx && !self.in_transaction() {
             let ctr = if result.is_ok() {
-                &self.xact_commit
+                &self.shared.xact_commit
             } else {
-                &self.xact_rollback
+                &self.shared.xact_rollback
             };
             ctr.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         }
@@ -681,8 +681,8 @@ impl Engine {
     /// counters (pg_stat_user_tables n_tup_*). Non-transactional by
     /// design, like PG's stats collector.
     pub(crate) fn note_table_write(&mut self, table: &str, ins: u64, upd: u64, del: u64) {
-        let e = self
-            .table_write_stats
+        let mut writes = self.shared.table_write_stats.lock();
+        let e = writes
             .entry(alloc::string::String::from(table))
             .or_insert((0, 0, 0));
         e.0 = e.0.saturating_add(ins);
@@ -690,8 +690,8 @@ impl Engine {
         e.2 = e.2.saturating_add(del);
         // 9.0.5 — the two "since" counters autovacuum and autoanalyze
         // are judged on, which PostgreSQL 18 reports beside them.
-        let m = self
-            .table_maintenance_stats
+        let mut maintenance = self.shared.table_maintenance_stats.lock();
+        let m = maintenance
             .entry(alloc::string::String::from(table))
             .or_default();
         m.mod_since_analyze = m
@@ -705,8 +705,8 @@ impl Engine {
     /// 9.0.5 — one VACUUM over `table` finished. `auto` separates the
     /// daemon's from an operator's, which PostgreSQL counts apart.
     pub(crate) fn note_vacuum(&mut self, table: &str, at_us: i64, took_us: u64, auto: bool) {
-        let m = self
-            .table_maintenance_stats
+        let mut maintenance = self.shared.table_maintenance_stats.lock();
+        let m = maintenance
             .entry(alloc::string::String::from(table))
             .or_default();
         m.ins_since_vacuum = 0;
@@ -722,8 +722,8 @@ impl Engine {
 
     /// 9.0.5 — one ANALYZE over `table` finished.
     pub(crate) fn note_analyze(&mut self, table: &str, took_us: u64, auto: bool) {
-        let m = self
-            .table_maintenance_stats
+        let mut maintenance = self.shared.table_maintenance_stats.lock();
+        let m = maintenance
             .entry(alloc::string::String::from(table))
             .or_default();
         m.mod_since_analyze = 0;
@@ -979,7 +979,9 @@ impl Engine {
         };
         let now = self.clock.map_or(t0, |f| f());
         let elapsed = now.saturating_sub(t0).max(0) as u64;
-        self.query_stats
+        self.shared
+            .query_stats
+            .lock()
             .record_with_rows(text, elapsed, now as u64, row_count);
         if let (Some(threshold), Some(logger)) =
             (self.slow_query_threshold_us(), self.slow_query_logger)
@@ -2158,7 +2160,9 @@ impl Engine {
                 QueryResult::Rows { rows, .. } => rows.len() as u64,
                 QueryResult::CommandOk { affected, .. } => *affected as u64,
             };
-            self.query_stats
+            self.shared
+                .query_stats
+                .lock()
                 .record_with_rows(sql, elapsed, now as u64, row_count);
             // v6.5.6 — slow-query log: fire callback when elapsed
             // exceeds the configured floor.
@@ -3103,8 +3107,9 @@ impl Engine {
                 let stat_table = s.table.clone();
                 let r = self.exec_insert(s)?;
                 if let QueryResult::CommandOk { affected, .. } = &r {
-                    self.stat_tup_inserted =
-                        self.stat_tup_inserted.saturating_add(*affected as u64);
+                    self.shared
+                        .stat_tup_inserted
+                        .fetch_add(*affected as u64, core::sync::atomic::Ordering::Relaxed);
                     // r192 — engine-side, non-transactional (see
                     // table_write_stats): in-tx bumps used to land on
                     // the shadow table and vanish in the RC rebase.
@@ -3135,7 +3140,9 @@ impl Engine {
                 }
                 let r = self.exec_update_cancel(&s, cancel)?;
                 if let QueryResult::CommandOk { affected, .. } = &r {
-                    self.stat_tup_updated = self.stat_tup_updated.saturating_add(*affected as u64);
+                    self.shared
+                        .stat_tup_updated
+                        .fetch_add(*affected as u64, core::sync::atomic::Ordering::Relaxed);
                     self.note_table_write(&s.table, 0, *affected as u64, 0);
                 }
                 Ok(r)
@@ -3151,7 +3158,9 @@ impl Engine {
                 }
                 let r = self.exec_delete_cancel(&s, cancel)?;
                 if let QueryResult::CommandOk { affected, .. } = &r {
-                    self.stat_tup_deleted = self.stat_tup_deleted.saturating_add(*affected as u64);
+                    self.shared
+                        .stat_tup_deleted
+                        .fetch_add(*affected as u64, core::sync::atomic::Ordering::Relaxed);
                     self.note_table_write(&s.table, 0, 0, *affected as u64);
                 }
                 Ok(r)

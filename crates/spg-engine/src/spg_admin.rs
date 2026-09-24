@@ -268,7 +268,9 @@ impl Engine {
             ColumnSchema::new("last_seen_us", DataType::BigInt, false),
         ];
         let rows: Vec<Row<'static>> = self
+            .shared
             .query_stats
+            .lock()
             .snapshot()
             .into_iter()
             .map(|(sql, s)| {
@@ -725,7 +727,9 @@ impl Engine {
             ColumnSchema::new("jit_emission_count", DataType::BigInt, false),
         ];
         let rows: Vec<Row<'static>> = self
+            .shared
             .query_stats
+            .lock()
             .snapshot()
             .into_iter()
             .map(|(sql, s)| {
@@ -876,7 +880,9 @@ impl Engine {
             })
             .collect();
         let rows: Vec<Row<'static>> = self
+            .shared
             .locks
+            .lock()
             .enumerate()
             .into_iter()
             .map(|(rel, row, version, mode, granted)| {
@@ -1036,13 +1042,19 @@ impl Engine {
     }
 
     /// v6.5.1 — read-only accessor for tests + v6.5.6 ops resets.
-    pub fn query_stats(&self) -> &query_stats::QueryStats {
-        &self.query_stats
+    ///
+    /// 9.2.0 — the statistics are the database's, shared by every
+    /// connection's engine handle, so this holds their lock until the
+    /// returned guard drops.
+    pub fn query_stats(&self) -> impl core::ops::Deref<Target = query_stats::QueryStats> + '_ {
+        self.shared.query_stats.lock()
     }
 
     /// v6.5.1 — mutable accessor (clear, etc).
-    pub fn query_stats_mut(&mut self) -> &mut query_stats::QueryStats {
-        &mut self.query_stats
+    pub fn query_stats_mut(
+        &mut self,
+    ) -> impl core::ops::DerefMut<Target = query_stats::QueryStats> + '_ {
+        self.shared.query_stats.lock()
     }
 
     /// v6.2.0 — read access to the per-column statistics table.

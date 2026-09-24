@@ -555,7 +555,9 @@ impl crate::Engine {
     ) -> Result<(), crate::EngineError> {
         for rid in rids {
             match self
+                .shared
                 .locks
+                .lock()
                 .acquire(rel, *rid, mode, version, WaitPolicy::Wait)
             {
                 LockOutcome::Granted => {}

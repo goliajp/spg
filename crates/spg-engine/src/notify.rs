@@ -22,7 +22,7 @@ impl crate::Engine {
     /// are for. An embedded host has one session, so all of them are its
     /// own; a host with several uses [`Engine::take_routed_notifications`].
     pub fn take_notifications(&mut self) -> Vec<(String, String)> {
-        core::mem::take(&mut self.delivered_notifies)
+        core::mem::take(&mut *self.shared.delivered_notifies.lock())
             .into_iter()
             .map(|n| (n.channel, n.payload))
             .collect()
@@ -34,7 +34,7 @@ impl crate::Engine {
     /// names the backend that sent it; 9.1.0 handed every one to every
     /// connection and named the receiver.
     pub fn take_routed_notifications(&mut self) -> Vec<crate::RoutedNotification> {
-        core::mem::take(&mut self.delivered_notifies)
+        core::mem::take(&mut *self.shared.delivered_notifies.lock())
     }
 
     /// Hand (channel, payload) to every session LISTENing on the channel.
@@ -48,12 +48,15 @@ impl crate::Engine {
             return;
         }
         let sender = self.session_id();
-        self.delivered_notifies.push(crate::RoutedNotification {
-            channel,
-            payload,
-            sender,
-            listeners,
-        });
+        self.shared
+            .delivered_notifies
+            .lock()
+            .push(crate::RoutedNotification {
+                channel,
+                payload,
+                sender,
+                listeners,
+            });
     }
 
     /// COMMIT boundary — release this session's pending notifications.

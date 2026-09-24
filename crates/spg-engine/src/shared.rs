@@ -1,0 +1,101 @@
+//! 9.2.0 — state that belongs to the database, not to one connection.
+//!
+//! Every connection's engine handle holds the same `Arc<Shared>`. What is
+//! here is read and written by statements of different connections, so
+//! each piece carries its own synchronisation: a [`Lock`] for maps and
+//! tables, an atomic for a counter. Nothing here is transactional — a
+//! row lock, a statistic or a delivered notification is the same for
+//! every snapshot.
+//!
+//! Lock order: a holder of two of these takes `table_write_stats` before
+//! `table_maintenance_stats` (`note_table_write`, `pg_stat_user_tables`);
+//! no other pair is ever held at once. A guard is never held across a
+//! call back into the engine.
+
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
+
+use crate::sync::Lock;
+use crate::{MaintenanceStats, RoutedNotification};
+
+#[derive(Debug, Default)]
+pub(crate) struct Shared {
+    /// v7.37.15 (Phase C.4) — row-level lock table keyed on stable
+    /// `(RelId, RowId)`. The in-place write path acquires a tuple lock
+    /// before stamping xmax; `exec_commit` / `exec_rollback` release the
+    /// whole transaction's locks at its end.
+    pub(crate) locks: Lock<crate::locks::LockTable>,
+    /// v7.39 (round 279) — advisory locks, held across sessions: the
+    /// purpose of one is to be visible to the other connection.
+    /// key → (owning session, re-entrant depth). PostgreSQL lets a
+    /// session take a lock it already holds.
+    pub(crate) advisory_locks: Lock<BTreeMap<i64, (u32, u32)>>,
+    /// Monotonic counter for `alloc_tx_id`. Starts at 1 — slot 0 is
+    /// reserved for `IMPLICIT_TX`.
+    pub(crate) next_tx_id: AtomicU64,
+    /// v6.5.1 — per-distinct-SQL execution stats, surfaced via the
+    /// `spg_stat_query` virtual table; in memory only.
+    pub(crate) query_stats: Lock<crate::query_stats::QueryStats>,
+    /// v7.39 (round 222) — committed notifications on LISTENed channels,
+    /// awaiting a drain by the wire layer ('A' NotificationResponse) or an
+    /// embedded caller ([`crate::Engine::take_notifications`]).
+    pub(crate) delivered_notifies: Lock<Vec<RoutedNotification>>,
+    /// v7.37 (round 884) — what sorts have spilled in this process, for
+    /// `pg_stat_database` and for EXPLAIN ANALYZE's `Sort Method`.
+    pub(crate) spill_stats: crate::tempstore::SpillStats,
+    /// v7.39 (pg_stat knife A) — committed / rolled-back transaction
+    /// counters for `pg_stat_database`. Every successful statement
+    /// outside a transaction block is one `xact_commit`, SELECTs
+    /// included, as in PostgreSQL.
+    pub(crate) xact_commit: AtomicU64,
+    pub(crate) xact_rollback: AtomicU64,
+    /// v7.38 (read01 P3.12) — database-wide row-write counters for
+    /// `pg_stat_database` (`tup_inserted` / `tup_updated` /
+    /// `tup_deleted`), bumped by the affected-row count of each
+    /// successful INSERT / UPDATE / DELETE.
+    pub(crate) stat_tup_inserted: AtomicU64,
+    pub(crate) stat_tup_updated: AtomicU64,
+    pub(crate) stat_tup_deleted: AtomicU64,
+    /// v7.39 (round 192) — per-table DML counters for
+    /// `pg_stat_user_tables` (n_tup_ins / n_tup_upd / n_tup_del).
+    /// Non-transactional, like PostgreSQL's stats collector: a
+    /// rolled-back INSERT still counts. Keyed by table name; DROP TABLE
+    /// clears, RENAME re-keys.
+    pub(crate) table_write_stats: Lock<BTreeMap<String, (u64, u64, u64)>>,
+    /// 9.0.5 — the per-table maintenance counters PostgreSQL 18 reports
+    /// in `pg_stat_user_tables`; non-transactional for the same reason.
+    pub(crate) table_maintenance_stats: Lock<BTreeMap<String, MaintenanceStats>>,
+    /// v7.39 (round 735, S14/B3) — per-table change sequence, bumped on
+    /// every write entry (INSERT / UPDATE / DELETE / TRUNCATE / COPY /
+    /// table-shape DDL). In memory only: after a restart every watermark
+    /// comparison misses and the next REFRESH is a full one. A
+    /// rolled-back transaction's bump stays, which can only cause an
+    /// extra full refresh, never a wrong no-op.
+    pub(crate) table_change_seq: Lock<BTreeMap<String, u64>>,
+}
+
+impl Shared {
+    pub(crate) fn new() -> Self {
+        Self {
+            next_tx_id: AtomicU64::new(1),
+            ..Self::default()
+        }
+    }
+
+    /// Forget everything a restored snapshot makes stale: the locks and
+    /// statistics of the database it replaces.
+    pub(crate) fn reset_for_snapshot(&self) {
+        *self.locks.lock() = crate::locks::LockTable::new();
+        self.advisory_locks.lock().clear();
+        self.table_change_seq.lock().clear();
+        self.table_write_stats.lock().clear();
+        self.table_maintenance_stats.lock().clear();
+    }
+
+    /// A fresh transaction slot id.
+    pub(crate) fn alloc_tx_id(&self) -> u64 {
+        self.next_tx_id.fetch_add(1, Ordering::Relaxed)
+    }
+}

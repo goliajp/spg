@@ -4157,8 +4157,12 @@ pub(crate) fn synth_pg_stat_database(
     // queries parse).
     // v7.39 (pg_stat knife A) — real xact counters + the host's live
     // backend count (embedded: no host slot -> 1, the calling session).
-    let commits = eng.xact_commit.load(core::sync::atomic::Ordering::Relaxed);
+    let commits = eng
+        .shared
+        .xact_commit
+        .load(core::sync::atomic::Ordering::Relaxed);
     let rollbacks = eng
+        .shared
         .xact_rollback
         .load(core::sync::atomic::Ordering::Relaxed);
     let backends = eng.backend_count_fn.map_or(1, |f| f());
@@ -4217,8 +4221,8 @@ pub(crate) fn synth_pg_stat_database(
     let (temp_files, temp_bytes) = {
         use core::sync::atomic::Ordering;
         (
-            eng.spill_stats.files.load(Ordering::Relaxed),
-            eng.spill_stats.bytes.load(Ordering::Relaxed),
+            eng.shared.spill_stats.files.load(Ordering::Relaxed),
+            eng.shared.spill_stats.bytes.load(Ordering::Relaxed),
         )
     };
     let rows = alloc::vec![Row::new(alloc::vec![

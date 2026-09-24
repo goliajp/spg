@@ -2035,10 +2035,12 @@ impl Engine {
             // sorter on that path reports every run it writes into
             // `spill_stats`. So it can be measured, and this reads it.
             let spill_before = (
-                self.spill_stats
+                self.shared
+                    .spill_stats
                     .files
                     .load(core::sync::atomic::Ordering::Relaxed),
-                self.spill_stats
+                self.shared
+                    .spill_stats
                     .bytes
                     .load(core::sync::atomic::Ordering::Relaxed),
             );
@@ -2046,7 +2048,8 @@ impl Engine {
             // `Sort Method: … Memory: NkB`. Reset rather than
             // subtracted: a maximum is not a counter, and the delta of
             // two maxima is not one.
-            self.spill_stats
+            self.shared
+                .spill_stats
                 .peak_bytes
                 .store(0, core::sync::atomic::Ordering::Relaxed);
             let started = self.clock.map(|f| f());
@@ -2099,11 +2102,13 @@ impl Engine {
             };
             if let Some(tree) = &mut plan_tree {
                 let spilled_bytes = self
+                    .shared
                     .spill_stats
                     .bytes
                     .load(core::sync::atomic::Ordering::Relaxed)
                     .saturating_sub(spill_before.1);
                 let spilled_files = self
+                    .shared
                     .spill_stats
                     .files
                     .load(core::sync::atomic::Ordering::Relaxed)
@@ -2118,6 +2123,7 @@ impl Engine {
                     sel.limit.is_some(),
                 );
                 let peak_bytes = self
+                    .shared
                     .spill_stats
                     .peak_bytes
                     .load(core::sync::atomic::Ordering::Relaxed);

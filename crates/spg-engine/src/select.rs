@@ -1148,9 +1148,15 @@ impl Engine {
                 "__spg_pg_stat_database" => {
                     let (schema, rows) = crate::system_catalog::synth_pg_stat_database(
                         self,
-                        self.stat_tup_inserted,
-                        self.stat_tup_updated,
-                        self.stat_tup_deleted,
+                        self.shared
+                            .stat_tup_inserted
+                            .load(core::sync::atomic::Ordering::Relaxed),
+                        self.shared
+                            .stat_tup_updated
+                            .load(core::sync::atomic::Ordering::Relaxed),
+                        self.shared
+                            .stat_tup_deleted
+                            .load(core::sync::atomic::Ordering::Relaxed),
                     );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
@@ -1162,8 +1168,8 @@ impl Engine {
                     // catalog tables.
                     let (schema, rows) = crate::system_catalog::synth_pg_stat_user_tables(
                         self.active_catalog(),
-                        &self.table_write_stats,
-                        &self.table_maintenance_stats,
+                        &self.shared.table_write_stats.lock(),
+                        &self.shared.table_maintenance_stats.lock(),
                     );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
@@ -8484,7 +8490,7 @@ impl Engine {
             &descs,
             &order_colls,
         )
-        .with_stats(&self.spill_stats)
+        .with_stats(&self.shared.spill_stats)
         .with_workers(self.session_parallel_workers())
         .with_pruned(&needed);
         let snapshot = self.current_snapshot();
@@ -9973,7 +9979,7 @@ impl Engine {
             &descs,
             &order_colls,
         )
-        .with_stats(&self.spill_stats)
+        .with_stats(&self.shared.spill_stats)
         .with_workers(self.session_parallel_workers())
         .with_pruned(&needed);
         let snapshot = self.current_snapshot();
@@ -10709,7 +10715,8 @@ impl Engine {
             held =
                 held.saturating_add(keys.len() * core::mem::size_of::<crate::orderby::OrderKey>());
         }
-        self.spill_stats
+        self.shared
+            .spill_stats
             .peak_bytes
             .fetch_max(held as u64, Ordering::Relaxed);
     }

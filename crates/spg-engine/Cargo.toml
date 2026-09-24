@@ -39,6 +39,10 @@ hmac        = { version = "0.12", default-features = false }
 # `libm` is pure-Rust no_std C math library port, already
 # transitively in the workspace via wasmtime/other crates.
 libm        = { version = "0.2", default-features = false }
+# 9.2.0 — the lock behind the state connection handles share, for a
+# `no_std` build (hosted builds use `std::sync::Mutex`). Already in the
+# lock graph transitively; `spin_mutex` alone, no `std`.
+spin        = { version = "0.9", default-features = false, features = ["spin_mutex"] }
 # v7.37.17 (17.6 siblings) — PG 13+ normalize(text, form) Unicode
 # normalization. Already transitively in the lock graph.
 unicode-normalization = { version = "0.1", default-features = false }

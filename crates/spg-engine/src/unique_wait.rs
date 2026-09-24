@@ -69,7 +69,7 @@ impl crate::Engine {
             .any(|(id, st)| Some(*id) != me && st.touched_tables.contains(table));
         if rows.is_empty() || !others_touch {
             if let Some(v) = my_version {
-                self.locks.clear_wait(v);
+                self.shared.locks.lock().clear_wait(v);
             }
             return Ok(());
         }
@@ -84,10 +84,10 @@ impl crate::Engine {
             };
         };
         if holders.is_empty() {
-            self.locks.clear_wait(v);
+            self.shared.locks.lock().clear_wait(v);
             return Ok(());
         }
-        match self.locks.wait_on_versions(v, &holders) {
+        match self.shared.locks.lock().wait_on_versions(v, &holders) {
             LockOutcome::Deadlock { victim } if victim == v => Err(EngineError::LockDeadlock),
             _ => Err(EngineError::LockWouldBlock),
         }

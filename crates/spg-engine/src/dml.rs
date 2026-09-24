@@ -2172,7 +2172,7 @@ impl Engine {
         let dml_in_tx = self
             .current_tx
             .is_some_and(|tx| self.tx_catalogs.contains_key(&tx));
-        if (dml_in_tx || self.locks.locked_row_count() > 0) && !planned.is_empty() {
+        if (dml_in_tx || self.shared.locks.lock().locked_row_count() > 0) && !planned.is_empty() {
             let (rel, rids): (
                 spg_storage::row_header::RelId,
                 Vec<spg_storage::row_header::RowId>,
@@ -2197,7 +2197,7 @@ impl Engine {
                 // A failed AUTOCOMMIT statement is a failed implicit tx:
                 // drop everything it acquired (and its wait edges).
                 if !dml_in_tx {
-                    self.locks.release_all(v);
+                    self.shared.locks.lock().release_all(v);
                 }
                 return Err(e);
             }
@@ -4373,7 +4373,7 @@ impl Engine {
         let dml_in_tx = self
             .current_tx
             .is_some_and(|tx| self.tx_catalogs.contains_key(&tx));
-        if (dml_in_tx || self.locks.locked_row_count() > 0) && !positions.is_empty() {
+        if (dml_in_tx || self.shared.locks.lock().locked_row_count() > 0) && !positions.is_empty() {
             let (rel, rids): (
                 spg_storage::row_header::RelId,
                 Vec<spg_storage::row_header::RowId>,
@@ -4397,7 +4397,7 @@ impl Engine {
             if let Err(e) = self.lock_dml_rows(rel, &rids, crate::locks::LockMode::Exclusive, xmax)
             {
                 if !dml_in_tx {
-                    self.locks.release_all(xmax);
+                    self.shared.locks.lock().release_all(xmax);
                 }
                 return Err(e);
             }

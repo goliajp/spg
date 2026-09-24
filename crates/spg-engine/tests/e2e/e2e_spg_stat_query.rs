@@ -180,7 +180,8 @@ fn elapsed_increases_on_repeat_recording() {
     for _ in 0..5 {
         eng.execute("INSERT INTO t VALUES (1)").unwrap();
     }
-    let snap = eng.query_stats().get("INSERT INTO t VALUES (1)").unwrap();
+    let stats = eng.query_stats();
+    let snap = stats.get("INSERT INTO t VALUES (1)").unwrap();
     assert_eq!(snap.exec_count, 5);
     // total_us increases monotonically; max ≥ mean.
     assert!(snap.total_us >= snap.max_us);
