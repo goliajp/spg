@@ -1168,7 +1168,14 @@ pub(crate) fn run_leader_commit_round(state: &ServerState) {
                 // 9.2.0 — whose statement it is, then what it drew from,
                 // then the statement.
                 let prefix = if task.tagged {
-                    crate::wal_session::session_records(state, task.session, None, &engine, false)
+                    crate::wal_session::session_records(
+                        state,
+                        task.session,
+                        None,
+                        &engine,
+                        false,
+                        &task.sql,
+                    )
                 } else {
                     Ok(Vec::new())
                 };
@@ -1765,8 +1772,9 @@ pub(crate) fn dispatch_v3_record(
             }
             Ok(false)
         }
-        // 9.2.0 — where the file sits in the LSN space; see `wal_file`.
-        crate::wal_file::WAL_V3_TYPE_ORIGIN => Ok(false),
+        // 9.2.0 — where the file sits in the LSN space (see `wal_file`),
+        // and which table a write writes (for the logical decoder).
+        crate::wal_file::WAL_V3_TYPE_ORIGIN | crate::wal_session::WAL_V3_TYPE_TARGET => Ok(false),
         other => {
             if state.dispatch(other, payload, frame_off, engine)? {
                 return Ok(false);

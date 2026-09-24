@@ -42,6 +42,55 @@ pub(crate) const WAL_V3_TYPE_SESSION_OPEN: u8 = 0x06;
 pub(crate) const WAL_V3_TYPE_SESSION: u8 = 0x07;
 pub(crate) const WAL_V3_TYPE_SESSION_CLOSE: u8 = 0x08;
 pub(crate) const WAL_V3_TYPE_RUN_START: u8 = 0x09;
+/// 9.2.0 — the table the next statement writes, by its catalog key
+/// (`Engine::table_key`), written in front of a write while
+/// `wal_level = logical`. The publisher decides from it whether the write
+/// belongs to a publication; the spelling in the statement depends on the
+/// session's search path, which the publisher's filter did not know
+/// (`t` written under `search_path = a` was not `a.t` to it).
+pub(crate) const WAL_V3_TYPE_TARGET: u8 = 0x0B;
+/// 9.2.0 — what a subscription applied: `[u16 LE name length][name]
+/// [u64 LE publisher LSN][the unit's records]`, written by the subscriber
+/// under the lock it applied the unit under. Recovery applies the unit
+/// the same way and moves the subscription to the LSN — one record, so
+/// both happen or neither. A subscriber applied units to memory only:
+/// a restart came back without every row it had received, and resumed
+/// past them.
+pub(crate) const WAL_V3_TYPE_SUBSCRIPTION_UNIT: u8 = 0x0C;
+
+pub(crate) fn encode_subscription_unit(
+    name: &str,
+    lsn: u64,
+    unit: &[u8],
+) -> std::io::Result<Vec<u8>> {
+    let len = u16::try_from(name.len())
+        .map_err(|_| std::io::Error::other("subscription name too long"))?;
+    let mut payload = Vec::with_capacity(2 + name.len() + 8 + unit.len());
+    payload.extend_from_slice(&len.to_le_bytes());
+    payload.extend_from_slice(name.as_bytes());
+    payload.extend_from_slice(&lsn.to_le_bytes());
+    payload.extend_from_slice(unit);
+    encode_wal_v3_record(WAL_V3_TYPE_SUBSCRIPTION_UNIT, &payload)
+}
+
+fn decode_subscription_unit(
+    payload: &[u8],
+    frame_off: usize,
+) -> std::io::Result<(&str, u64, &[u8])> {
+    let len = payload
+        .get(..2)
+        .map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])))
+        .ok_or_else(|| bad(frame_off, "subscription_unit"))?;
+    let name = payload
+        .get(2..2 + len)
+        .and_then(|b| core::str::from_utf8(b).ok())
+        .ok_or_else(|| bad(frame_off, "subscription_unit"))?;
+    let lsn = payload
+        .get(2 + len..10 + len)
+        .map(|b| u64::from_le_bytes(b.try_into().expect("eight bytes")))
+        .ok_or_else(|| bad(frame_off, "subscription_unit"))?;
+    Ok((name, lsn, &payload[10 + len..]))
+}
 
 const FLAG_MYSQL: u8 = 1;
 const FLAG_BACKSLASH: u8 = 1 << 1;
@@ -179,11 +228,24 @@ pub(crate) enum ApplyMode {
 pub(crate) struct ReplayState {
     /// What a statement the engine rejects does to the stream.
     mode: ApplyMode,
-    /// Added to every session id the log names. A follower serves its own
-    /// clients on the same engine, numbered from the same counter as the
-    /// primary's connections; without an offset the primary's session 1
-    /// would set, and end, the follower's.
-    session_offset: u32,
+    /// The log names another server's sessions (a follower's primary, a
+    /// subscriber's publisher): each gets a session of its own here, from
+    /// [`foreign_session`]. A follower serves its own clients on the same
+    /// engine, numbered from the same counter as the primary's
+    /// connections; used as they are, the primary's session 1 would set,
+    /// and end, the follower's.
+    foreign: bool,
+    /// The log's session ids and the sessions they got here.
+    ///
+    /// 9.2.0 — every subscription added the same fixed offset, so two
+    /// publishers' sessions with the same id were one session on the
+    /// subscriber: a unit from the second publisher replaced the first's
+    /// search path, and the first's next write went to the second's
+    /// schema.
+    mapped: BTreeMap<u32, u32>,
+    /// Each subscription's view of its publisher's sessions, for the
+    /// `SUBSCRIPTION_UNIT` records this log holds.
+    subscriptions: BTreeMap<String, ReplayState>,
     /// What the last volatile-inputs record carried (9.0.4).
     pub(crate) volatiles: Option<(i64, u64)>,
     /// What the last `SESSION` prefix said, waiting for its statement.
@@ -216,7 +278,7 @@ impl ReplayState {
     /// over with [`ReplayState::streaming`].
     pub(crate) fn follower_boot() -> Self {
         Self {
-            session_offset: 0x8000_0000,
+            foreign: true,
             ..Self::default()
         }
     }
@@ -229,8 +291,11 @@ impl ReplayState {
         }
     }
 
-    fn local(&self, session: u32) -> u32 {
-        session | self.session_offset
+    fn local(&mut self, session: u32) -> u32 {
+        if !self.foreign {
+            return session;
+        }
+        *self.mapped.entry(session).or_insert_with(foreign_session)
     }
 
     /// A non-SQL record of this module. `Ok(true)` when `tag` was one.
@@ -254,19 +319,36 @@ impl ReplayState {
                 let [a, b, c, d, t] = payload else {
                     return Err(bad(frame_off, "session prefix"));
                 };
-                self.prefix = Some((self.local(u32::from_le_bytes([*a, *b, *c, *d])), *t != 0));
+                let session = self.local(u32::from_le_bytes([*a, *b, *c, *d]));
+                self.prefix = Some((session, *t != 0));
             }
             WAL_V3_TYPE_SESSION_CLOSE => {
                 let id: [u8; 4] = payload
                     .try_into()
                     .map_err(|_| bad(frame_off, "session_close"))?;
-                self.close(engine, self.local(u32::from_le_bytes(id)));
+                let id = u32::from_le_bytes(id);
+                let session = self.local(id);
+                self.close(engine, session);
+                self.mapped.remove(&id);
             }
             WAL_V3_TYPE_RUN_START => {
                 if !payload.is_empty() {
                     return Err(bad(frame_off, "run_start"));
                 }
                 self.finish(engine);
+            }
+            WAL_V3_TYPE_SUBSCRIPTION_UNIT => {
+                let (name, lsn, unit) = decode_subscription_unit(payload, frame_off)?;
+                let mode = self.mode;
+                let sub = self
+                    .subscriptions
+                    .entry(name.to_string())
+                    .or_insert_with(|| ReplayState {
+                        mode,
+                        ..ReplayState::follower_boot()
+                    });
+                apply_records(unit, engine, sub)?;
+                engine.subscription_advance(name, lsn);
             }
             _ => return Ok(false),
         }
@@ -390,7 +472,27 @@ impl ReplayState {
         for session in open {
             self.close(engine, session);
         }
+        self.mapped.clear();
+        for mut sub in core::mem::take(&mut self.subscriptions).into_values() {
+            sub.finish(engine);
+        }
     }
+
+    /// The session here that the log's session `id` got, if it has one.
+    pub(crate) fn mapped_session(&self, id: u32) -> Option<u32> {
+        if self.foreign {
+            self.mapped.get(&id).copied()
+        } else {
+            Some(id)
+        }
+    }
+}
+
+/// A session id for another server's session, from a range this server's
+/// connections never reach (their ids count up from 1).
+fn foreign_session() -> u32 {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    0x8000_0000 | (NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & 0x7FFF_FFFF)
 }
 
 fn rollback(engine: &mut Engine, tx: TxId) {
@@ -415,6 +517,7 @@ pub(crate) fn session_records(
     tx: Option<TxId>,
     engine: &Engine,
     in_tx: bool,
+    sql: &str,
 ) -> std::io::Result<Vec<u8>> {
     let described = state
         .wal_sessions_here
@@ -432,6 +535,15 @@ pub(crate) fn session_records(
         )?);
     }
     out.extend_from_slice(&encode_session_prefix(session, in_tx)?);
+    if state.wal_level.load(std::sync::atomic::Ordering::Acquire) == crate::WAL_LEVEL_LOGICAL
+        && matches!(
+            crate::replication::extract_owner_from_sql(sql),
+            crate::replication::OwnerKind::Dml(_)
+        )
+        && let Some(key) = engine.write_target(sql)
+    {
+        out.extend_from_slice(&encode_wal_v3_record(WAL_V3_TYPE_TARGET, key.as_bytes())?);
+    }
     Ok(out)
 }
 
@@ -491,6 +603,102 @@ fn is_duplicate(e: &spg_engine::EngineError) -> bool {
     ]
     .iter()
     .any(|k| msg.contains(k))
+}
+
+/// Apply complete WAL records, in the sessions and transactions they name.
+pub(crate) fn apply_records(
+    bytes: &[u8],
+    eng: &mut spg_engine::Engine,
+    replay: &mut crate::wal_session::ReplayState,
+) -> std::io::Result<()> {
+    let mut cur = 0usize;
+    while let Some(rec) = crate::wal::next_record(&bytes[cur..])? {
+        match rec.tag {
+            Some(tag) => {
+                crate::wal::dispatch_v3_record(tag, rec.payload, cur, eng, replay)?;
+            }
+            None => {
+                let sql = core::str::from_utf8(rec.payload)
+                    .map_err(|_| std::io::Error::other("non-UTF-8 SQL in a WAL record"))?;
+                replay.apply(eng, sql, cur, false)?;
+            }
+        }
+        cur += rec.len;
+    }
+    if cur != bytes.len() {
+        return Err(std::io::Error::other(format!(
+            "{} trailing byte(s) after the last whole WAL record",
+            bytes.len() - cur
+        )));
+    }
+    Ok(())
+}
+
+/// 9.2.0 — a subscription worker's account of which of its publisher's
+/// sessions the current WAL file describes, so each unit it logs can be
+/// recovered on its own: a unit names a session by id and carries the
+/// session's description only the first time a stream uses it.
+#[derive(Default)]
+pub(crate) struct SubscriptionLog {
+    described: BTreeSet<u32>,
+    generation: u64,
+    pending: BTreeSet<u32>,
+}
+
+impl SubscriptionLog {
+    /// What to log for `unit`: a `SESSION_OPEN` for each session it uses
+    /// that the current WAL file does not describe (the session as it
+    /// stands here, before the unit), then the unit. Called before the
+    /// unit is applied, under the same engine lock.
+    pub(crate) fn prepare(
+        &mut self,
+        state: &crate::ServerState,
+        engine: &mut Engine,
+        replay: &ReplayState,
+        unit: &[u8],
+    ) -> std::io::Result<Vec<u8>> {
+        let generation = state
+            .wal_generation
+            .load(std::sync::atomic::Ordering::Acquire);
+        if generation != self.generation {
+            self.described.clear();
+            self.generation = generation;
+        }
+        let id_of = |p: &[u8]| -> std::io::Result<u32> {
+            p.get(..4)
+                .map(|b| u32::from_le_bytes(b.try_into().expect("four bytes")))
+                .ok_or_else(|| std::io::Error::other("short session record"))
+        };
+        let mut out = Vec::new();
+        self.pending.clear();
+        let mut cur = 0usize;
+        while let Some(rec) = crate::wal::next_record(&unit[cur..])? {
+            match rec.tag {
+                Some(WAL_V3_TYPE_SESSION_OPEN) => {
+                    self.pending.insert(id_of(rec.payload)?);
+                }
+                Some(WAL_V3_TYPE_SESSION) => {
+                    let id = id_of(rec.payload)?;
+                    if !self.described.contains(&id)
+                        && self.pending.insert(id)
+                        && let Some(local) = replay.mapped_session(id)
+                    {
+                        let image = engine.session_image_outside(local, None);
+                        out.extend_from_slice(&encode_session_open(id, &image)?);
+                    }
+                }
+                _ => {}
+            }
+            cur += rec.len;
+        }
+        out.extend_from_slice(unit);
+        Ok(out)
+    }
+
+    /// The prepared records are in the log.
+    pub(crate) fn logged(&mut self) {
+        self.described.append(&mut self.pending);
+    }
 }
 
 /// 9.2.0 — what a copy of the log that starts at the WAL's current end
@@ -591,7 +799,9 @@ fn open_transactions(log: &[u8]) -> std::io::Result<BTreeMap<u32, Vec<u8>>> {
                     session = Some((id()?, rec.payload.get(4).is_some_and(|b| *b != 0)));
                     prefix.extend_from_slice(raw);
                 }
-                Some(crate::wal::WAL_V3_TYPE_VOLATILE_INPUTS) => prefix.extend_from_slice(raw),
+                Some(crate::wal::WAL_V3_TYPE_VOLATILE_INPUTS | WAL_V3_TYPE_TARGET) => {
+                    prefix.extend_from_slice(raw);
+                }
                 Some(WAL_V3_TYPE_SESSION_OPEN | WAL_V3_TYPE_SESSION_CLOSE) => {
                     txs.remove(&id()?);
                 }
@@ -620,4 +830,80 @@ fn open_transactions(log: &[u8]) -> std::io::Result<BTreeMap<u32, Vec<u8>>> {
         }
     }
     Ok(txs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `SESSION_OPEN` for session `id` with `search_path` set to `path`.
+    fn open_record(engine: &mut Engine, id: u32, path: &str) -> Vec<u8> {
+        engine.set_current_session(id);
+        engine
+            .execute(&format!("SET search_path = {path}"))
+            .expect("set");
+        let image = engine.session_image();
+        engine.set_current_session(0);
+        encode_session_open(id, &image).expect("encode")
+    }
+
+    fn feed(state: &mut ReplayState, engine: &mut Engine, bytes: &[u8]) {
+        let mut cur = 0;
+        while let Some(rec) = crate::wal::next_record(&bytes[cur..]).expect("record") {
+            match rec.tag {
+                Some(tag) => {
+                    crate::wal::dispatch_v3_record(tag, rec.payload, cur, engine, state)
+                        .expect("dispatch");
+                }
+                None => {
+                    let sql = core::str::from_utf8(rec.payload).expect("utf8");
+                    state.apply(engine, sql, cur, false).expect("apply");
+                }
+            }
+            cur += rec.len;
+        }
+    }
+
+    fn count(engine: &mut Engine, table: &str) -> String {
+        match engine
+            .execute(&format!("SELECT count(*) FROM {table}"))
+            .expect("count")
+        {
+            spg_engine::QueryResult::Rows { rows, .. } => format!("{:?}", rows[0].values[0]),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Two subscriptions whose publishers name a session by the same id —
+    /// every server that runs as PID 1 in its container numbers its
+    /// connections alike — keep two sessions on the subscriber. Both were
+    /// mapped by the same fixed offset to ONE session: the second
+    /// publisher's search path replaced the first's, and the first's next
+    /// write went to the second's schema.
+    #[test]
+    fn two_publishers_sessions_with_one_id_stay_apart() {
+        let mut engine = Engine::new();
+        for sql in [
+            "CREATE SCHEMA a",
+            "CREATE SCHEMA b",
+            "CREATE TABLE a.t (id INT)",
+            "CREATE TABLE b.t (id INT)",
+        ] {
+            engine.execute(sql).expect("ddl");
+        }
+        let open_a = open_record(&mut engine, 2, "a");
+        let open_b = open_record(&mut engine, 2, "b");
+        let mut insert = encode_session_prefix(2, false).expect("prefix");
+        insert.extend_from_slice(
+            &crate::wal::encode_wal_record("INSERT INTO t VALUES (1)").expect("sql"),
+        );
+        let (mut sub1, mut sub2) = (ReplayState::for_subscriber(), ReplayState::for_subscriber());
+        feed(&mut sub1, &mut engine, &open_a);
+        feed(&mut sub1, &mut engine, &insert);
+        feed(&mut sub2, &mut engine, &open_b);
+        feed(&mut sub2, &mut engine, &insert);
+        feed(&mut sub1, &mut engine, &insert);
+        assert_eq!(count(&mut engine, "a.t"), "BigInt(2)");
+        assert_eq!(count(&mut engine, "b.t"), "BigInt(1)");
+    }
 }

@@ -320,6 +320,9 @@ pub(crate) fn perform_checkpoint(state: &ServerState) -> Result<(), String> {
         .lock()
         .map_err(|_| String::from("WAL session set poisoned"))?
         .clear();
+    state
+        .wal_generation
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     drop(engine);
     Ok(())
 }

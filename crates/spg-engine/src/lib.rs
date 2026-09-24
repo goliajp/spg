@@ -2600,6 +2600,61 @@ impl Engine {
         }
     }
 
+    /// 9.2.0 — make this engine hold what the snapshot `buf` holds, and
+    /// keep what the process set up on it.
+    ///
+    /// A follower bootstrapping from its primary's snapshot replaced its
+    /// engine with a new one from [`Self::restore_envelope`], and set only
+    /// the clock on it: the time zone lookups, the parallel runner, the
+    /// spill storage and the backend callbacks the server installs at boot
+    /// were gone, and its transaction slots were numbered from 1 again —
+    /// so a client connected before the snapshot arrived shared its slot
+    /// with the first transaction the follower replayed, and saw it
+    /// aborted (`current transaction is aborted`, forever).
+    ///
+    /// The data is replaced: the catalog, users, publications,
+    /// subscriptions and statistics. Everything that referred to the old
+    /// data goes with it — open transactions, row and advisory locks,
+    /// materialized-view bookkeeping, cached plans. Sessions, counters and
+    /// configuration stay.
+    ///
+    /// # Errors
+    /// `buf` is not a snapshot [`Self::restore_envelope`] reads.
+    pub fn install_snapshot(&mut self, buf: &[u8]) -> Result<(), EngineError> {
+        let fresh = Self::restore_envelope(buf)?;
+        self.catalog = fresh.catalog;
+        self.users = fresh.users;
+        self.publications = fresh.publications;
+        self.subscriptions = fresh.subscriptions;
+        self.statistics = fresh.statistics;
+        self.tx_catalogs.clear();
+        self.tx_writer_versions.clear();
+        self.tx_gucs.clear();
+        self.active_writer_versions.clear();
+        self.aborted_versions.clear();
+        self.locks = crate::locks::LockTable::new();
+        self.advisory_locks.clear();
+        self.table_last_commit.clear();
+        self.table_change_seq.clear();
+        self.table_write_stats.clear();
+        self.table_maintenance_stats.clear();
+        self.matview_refresh_watermark.clear();
+        self.matview_maintainable.clear();
+        self.matview_delta_buf.clear();
+        self.matview_delta_overflow.clear();
+        self.matview_row_map.clear();
+        self.meta_views_materialised = false;
+        // Every open transaction's view is gone; the next statement of any
+        // that a client still thinks it has rebases from scratch.
+        self.commit_epoch = self.commit_epoch.wrapping_add(1);
+        self.session0.plan_cache.clear();
+        for entry in self.sessions.iter_mut().flatten() {
+            entry.bag.plan_cache.clear();
+        }
+        self.install_thread_names();
+        Ok(())
+    }
+
     /// Restore an engine + user table from a v4.1 envelope produced
     /// by `snapshot_with_users()`. Falls back to plain catalog-only
     /// restore if the envelope magic isn't present (so v3.x snapshot

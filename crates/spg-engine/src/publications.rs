@@ -300,16 +300,27 @@ impl Engine {
         // v7.39 (round 754) — PG18-measured: every listed relation
         // must exist (`relation "x" does not exist`); the old path
         // recorded unknown names silently.
-        if let PublicationScope::ForTables(ts) | PublicationScope::AllTablesExcept(ts) = &s.scope {
-            for t in ts {
-                if self.active_catalog().get(t).is_none() {
+        //
+        // 9.2.0 — and each is recorded by the key it has in the catalog,
+        // resolved the way the statement's other references are: `t`
+        // written under `search_path = a` is `a.t`, as PostgreSQL's
+        // publication records the relation, not the spelling. The spelling
+        // was recorded, and the publisher's filter compared it with the
+        // spelling of each write, so a write reaching the same table
+        // through another spelling was filtered out.
+        let mut scope = s.scope;
+        if let PublicationScope::ForTables(ts) | PublicationScope::AllTablesExcept(ts) = &mut scope
+        {
+            for t in ts.iter_mut() {
+                let Some(key) = self.table_key(t) else {
                     return Err(EngineError::Unsupported(alloc::format!(
                         "relation \"{t}\" does not exist"
                     )));
-                }
+                };
+                *t = key;
             }
         }
-        let scope = match s.scope {
+        let scope = match scope {
             PublicationScope::TablesInSchema(schema) => {
                 if schema.eq_ignore_ascii_case("public") {
                     PublicationScope::AllTables
@@ -351,6 +362,37 @@ impl Engine {
             affected: usize::from(removed),
             modified_catalog: removed,
         })
+    }
+
+    /// 9.2.0 — the catalog key of the relation `name` (as the parser
+    /// spells it) refers to in this session: its search path, or the
+    /// qualifier written. `None` when there is no such relation. A
+    /// publication records its tables by this key.
+    #[must_use]
+    pub fn table_key(&self, name: &str) -> Option<String> {
+        self.active_catalog()
+            .get_written(name, name.contains('\0'))
+            .map(|t| t.schema().name.clone())
+    }
+
+    /// 9.2.0 — the catalog key of the table `sql` writes, when it is an
+    /// INSERT, UPDATE or DELETE: parsed in this session's dialect and
+    /// resolved as its execution resolves it. The WAL names each write's
+    /// table by it for the logical decoder, which could only read the
+    /// spelling (and cannot know the writer's search path).
+    #[must_use]
+    pub fn write_target(&self, sql: &str) -> Option<String> {
+        use spg_sql::ast::Statement;
+        let stmt = spg_sql::parser::parse_statement_with(sql, self.sql_dialect()).ok()?;
+        let (table, qualified) = match &stmt {
+            Statement::Insert(s) => (&s.table, s.table_qualified),
+            Statement::Update(s) => (&s.table, s.table_qualified),
+            Statement::Delete(s) => (&s.table, s.table_qualified),
+            _ => return None,
+        };
+        self.active_catalog()
+            .get_written(table, qualified)
+            .map(|t| t.schema().name.clone())
     }
 
     /// v6.1.2 — read access to the publication catalog. Used by

@@ -244,8 +244,11 @@ fn a_follower_that_joins_mid_transaction_receives_all_of_it() {
     let mut f = connect(&f_addr, &[]);
     // The follower has bootstrapped once it knows the table.
     let deadline = Instant::now() + Duration::from_secs(10);
-    while query(&mut f, "SELECT count(*) FROM t").is_err() {
-        assert!(Instant::now() < deadline, "follower never bootstrapped");
+    while let Err(e) = query(&mut f, "SELECT count(*) FROM t") {
+        assert!(
+            Instant::now() < deadline,
+            "follower never bootstrapped: {e}"
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
     ok(&mut p, "INSERT INTO t VALUES (2, 'b')");
@@ -275,4 +278,84 @@ fn a_follower_that_joins_after_a_set_applies_writes_in_that_path() {
     ok(&mut p, "INSERT INTO t VALUES (99)");
     assert_eq!(ids(&mut p, listing), "s11 s199");
     assert_eq!(converged(&mut f, listing, "99"), "s11 s199");
+}
+
+/// A subscriber that restarts across its publisher's checkpoint resumes
+/// where it stopped. It resumed at a byte offset of the old file, and
+/// dropped every later unit until the new file grew past that offset.
+#[test]
+fn a_subscriber_restarted_across_a_publisher_checkpoint_resumes() {
+    let dir = unique_dir("sub-restart");
+    let (_p, p_addrs) = spawn_primary(&dir);
+    let subscriber = || {
+        let (raw, addrs) = common::ServerBuilder::new()
+            .arg_path(&dir.join("s.db"))
+            .arg("-")
+            .arg_path(&dir.join("s.wal"))
+            .with_pgwire()
+            .spawn();
+        (
+            common::ChildGuard(raw),
+            addrs.pgwire.expect("subscriber pgwire"),
+        )
+    };
+    let (s_guard, s_addr) = subscriber();
+    let mut p = connect(&p_addrs.pgwire.expect("publisher pgwire"), &[]);
+    let mut s = connect(&s_addr, &[]);
+    ok(&mut s, "CREATE TABLE t (id INT, pad TEXT)");
+    before_checkpoint(&mut p);
+    ok(&mut p, "CREATE PUBLICATION pb FOR TABLE t");
+    let repl = p_addrs.repl.expect("repl");
+    let (host, port) = repl.split_once(':').expect("host:port");
+    ok(
+        &mut s,
+        &format!("CREATE SUBSCRIPTION sb CONNECTION 'host={host} port={port}' PUBLICATION pb"),
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    for i in 5..=8 {
+        ok(
+            &mut p,
+            &format!("INSERT INTO t VALUES ({i}, '{}')", "x".repeat(300)),
+        );
+    }
+    assert_eq!(converged(&mut s, LISTING, "8"), "5 6 7 8");
+    drop(s);
+    drop(s_guard);
+    ok(&mut p, "CHECKPOINT");
+    ok(&mut p, "INSERT INTO t VALUES (9, 'y')");
+    ok(&mut p, "INSERT INTO t VALUES (99, 'last')");
+    let (_s, s_addr) = subscriber();
+    let mut s = connect(&s_addr, &[]);
+    assert_eq!(converged(&mut s, LISTING, "99"), "5 6 7 8 9 99");
+}
+
+/// A follower that bootstrapped from a snapshot keeps what its server set
+/// up on its engine. The snapshot replaced the engine with a new one that
+/// had only a clock: pg_stat_activity, pg_backend_pid(), the spill storage
+/// and the rest of what the server installs at boot were gone.
+#[test]
+fn a_bootstrapped_follower_keeps_its_engine_set_up() {
+    let dir = unique_dir("setup");
+    let (_p, p_addrs) = spawn_primary(&dir);
+    let mut p = connect(&p_addrs.pgwire.expect("primary pgwire"), &[]);
+    ok(&mut p, "CREATE TABLE t (id INT)");
+    let (_f, f_addr) = spawn_follower(&dir, p_addrs.repl.as_deref().expect("repl"));
+    let mut f = connect(&f_addr, &[]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while let Err(e) = query(&mut f, "SELECT count(*) FROM t") {
+        assert!(
+            Instant::now() < deadline,
+            "follower never bootstrapped: {e}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // pg_stat_activity is filled by a callback the server installs; the
+    // querying connection is one of its rows.
+    assert_eq!(
+        ids(
+            &mut f,
+            "SELECT count(*) FROM pg_stat_activity WHERE pid = pg_backend_pid()"
+        ),
+        "1"
+    );
 }

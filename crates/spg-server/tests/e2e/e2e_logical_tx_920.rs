@@ -210,3 +210,271 @@ fn a_subscriber_applies_writes_in_their_sessions_search_path() {
     assert_eq!(ids(p, listing), "public99 s11");
     assert_eq!(converged(&mut x.subscriber, listing, "99"), "public99 s11");
 }
+
+/// Two publishers, each writing through its own search path, feed one
+/// subscriber: each write lands in its own schema there. (Their sessions
+/// sharing an id — as they do when each server is PID 1 in its container
+/// — is pinned in `wal_session::tests`; processes on one host never share
+/// one.)
+#[test]
+fn two_publishers_sessions_stay_apart_on_the_subscriber() {
+    let dir = unique_dir("two-pubs");
+    let publisher = |name: &str| {
+        let (raw, addrs) = common::ServerBuilder::new()
+            .arg_path(&dir.join(format!("{name}.db")))
+            .arg("-")
+            .arg_path(&dir.join(format!("{name}.wal")))
+            .with_repl()
+            .with_logical_wal()
+            .with_pgwire()
+            .spawn();
+        (common::ChildGuard(raw), addrs)
+    };
+    let (_g1, p1_addrs) = publisher("p1");
+    let (_g2, p2_addrs) = publisher("p2");
+    let (s_raw, s_addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("s.db"))
+        .arg("-")
+        .arg_path(&dir.join("s.wal"))
+        .with_pgwire()
+        .spawn();
+    let _s = common::ChildGuard(s_raw);
+    let mut s = connect(&s_addrs.pgwire.expect("subscriber pgwire"), &[]);
+    ok(&mut s, "CREATE SCHEMA a");
+    ok(&mut s, "CREATE SCHEMA b");
+    ok(&mut s, "CREATE TABLE a.t (id INT)");
+    ok(&mut s, "CREATE TABLE b.t (id INT)");
+    let mut writers = Vec::new();
+    for (addrs, schema) in [(&p1_addrs, "a"), (&p2_addrs, "b")] {
+        let mut setup = connect(addrs.pgwire.as_ref().expect("pgwire"), &[]);
+        ok(&mut setup, "CREATE SCHEMA a");
+        ok(&mut setup, "CREATE SCHEMA b");
+        ok(&mut setup, "CREATE TABLE a.t (id INT)");
+        ok(&mut setup, "CREATE TABLE b.t (id INT)");
+        ok(
+            &mut setup,
+            &format!("CREATE PUBLICATION pb FOR TABLE {schema}.t"),
+        );
+        let mut w = connect(addrs.pgwire.as_ref().expect("pgwire"), &[]);
+        ok(&mut w, &format!("SET search_path = {schema}"));
+        writers.push(w);
+    }
+    for (addrs, sub) in [(&p1_addrs, "s1"), (&p2_addrs, "s2")] {
+        let repl = addrs.repl.clone().expect("repl");
+        let (host, port) = repl.split_once(':').expect("host:port");
+        ok(
+            &mut s,
+            &format!(
+                "CREATE SUBSCRIPTION {sub} CONNECTION 'host={host} port={port}' PUBLICATION pb"
+            ),
+        );
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    ok(&mut writers[0], "INSERT INTO t VALUES (1)");
+    let listing = "SELECT 'a' || id FROM a.t UNION ALL SELECT 'b' || id FROM b.t ORDER BY 1";
+    assert_eq!(converged(&mut s, listing, "a1"), "a1");
+    ok(&mut writers[1], "INSERT INTO t VALUES (1)");
+    assert_eq!(converged(&mut s, listing, "b1"), "a1 b1");
+    ok(&mut writers[0], "INSERT INTO t VALUES (2)");
+    assert_eq!(converged(&mut s, listing, "2"), "a1 a2 b1");
+}
+
+/// A publication's table is the relation, not its spelling: a write
+/// reaching it qualified, or unqualified through the writer's search
+/// path, is published either way. The publisher compared spellings, so
+/// both were filtered out when the publication named the table another
+/// way.
+#[test]
+fn a_publication_covers_its_table_however_a_write_spells_it() {
+    let ddl = ["CREATE SCHEMA a", "CREATE TABLE a.t (id INT)"];
+    let dir = unique_dir("spelling");
+    let (p_raw, p_addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("p.db"))
+        .arg("-")
+        .arg_path(&dir.join("p.wal"))
+        .with_repl()
+        .with_logical_wal()
+        .with_pgwire()
+        .echo_stderr(true)
+        .spawn();
+    let _p = common::ChildGuard(p_raw);
+    let (s_raw, s_addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("s.db"))
+        .arg("-")
+        .arg_path(&dir.join("s.wal"))
+        .with_pgwire()
+        .echo_stderr(true)
+        .spawn();
+    let _s = common::ChildGuard(s_raw);
+    let mut p = connect(&p_addrs.pgwire.expect("publisher pgwire"), &[]);
+    let mut s = connect(&s_addrs.pgwire.expect("subscriber pgwire"), &[]);
+    for sql in ddl {
+        ok(&mut p, sql);
+        ok(&mut s, sql);
+    }
+    ok(&mut p, "SET search_path = a");
+    ok(&mut p, "CREATE PUBLICATION pb FOR TABLE t");
+    let repl = p_addrs.repl.expect("repl");
+    let (host, port) = repl.split_once(':').expect("host:port");
+    ok(
+        &mut s,
+        &format!("CREATE SUBSCRIPTION sb CONNECTION 'host={host} port={port}' PUBLICATION pb"),
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    ok(&mut p, "INSERT INTO t VALUES (1)");
+    ok(&mut p, "INSERT INTO a.t VALUES (99)");
+    let listing = "SELECT id FROM a.t ORDER BY id";
+    assert_eq!(converged(&mut s, listing, "99"), "1 99");
+}
+
+/// What a subscriber applied survives its restart. It applied each unit
+/// to memory only - nothing reached its own WAL - so a restart came back
+/// without every row it had received, and resumed past them.
+#[test]
+fn what_a_subscriber_applied_survives_its_restart() {
+    let dir = unique_dir("durable");
+    let (p_raw, p_addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("p.db"))
+        .arg("-")
+        .arg_path(&dir.join("p.wal"))
+        .with_repl()
+        .with_logical_wal()
+        .with_pgwire()
+        .spawn();
+    let _p = common::ChildGuard(p_raw);
+    let subscriber = || {
+        let (raw, addrs) = common::ServerBuilder::new()
+            .arg_path(&dir.join("s.db"))
+            .arg("-")
+            .arg_path(&dir.join("s.wal"))
+            .with_pgwire()
+            .spawn();
+        (
+            common::ChildGuard(raw),
+            addrs.pgwire.expect("subscriber pgwire"),
+        )
+    };
+    let (s_guard, s_addr) = subscriber();
+    let mut p = connect(&p_addrs.pgwire.expect("publisher pgwire"), &[]);
+    let mut s = connect(&s_addr, &[]);
+    ok(&mut p, "CREATE TABLE t (id INT)");
+    ok(&mut s, "CREATE TABLE t (id INT)");
+    ok(&mut p, "CREATE PUBLICATION pb FOR TABLE t");
+    let repl = p_addrs.repl.expect("repl");
+    let (host, port) = repl.split_once(':').expect("host:port");
+    ok(
+        &mut s,
+        &format!("CREATE SUBSCRIPTION sb CONNECTION 'host={host} port={port}' PUBLICATION pb"),
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    ok(&mut p, "INSERT INTO t VALUES (1)");
+    ok(&mut p, "INSERT INTO t VALUES (2)");
+    let listing = "SELECT id FROM t ORDER BY id";
+    assert_eq!(converged(&mut s, listing, "2"), "1 2");
+    drop(s);
+    let mut s_guard = s_guard;
+    let _ = s_guard.0.kill(); // SIGKILL
+    let _ = s_guard.0.wait();
+    let (_s, s_addr) = subscriber();
+    let mut s = connect(&s_addr, &[]);
+    assert_eq!(ids(&mut s, listing), "1 2", "the rows it had applied");
+    ok(&mut p, "INSERT INTO t VALUES (99)");
+    assert_eq!(converged(&mut s, listing, "99"), "1 2 99");
+}
+
+/// A subscriber that checkpoints keeps what it applies after that
+/// recoverable: the units that follow name their publisher session
+/// without describing it (the stream described it once), and the new WAL
+/// file would not say that session writes through `search_path = a`.
+#[test]
+fn a_subscriber_recovers_units_logged_after_its_own_checkpoint() {
+    let dir = unique_dir("sub-ckpt");
+    let (p_raw, p_addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("p.db"))
+        .arg("-")
+        .arg_path(&dir.join("p.wal"))
+        .with_repl()
+        .with_logical_wal()
+        .with_pgwire()
+        .spawn();
+    let _p = common::ChildGuard(p_raw);
+    let subscriber = || {
+        let (raw, addrs) = common::ServerBuilder::new()
+            .arg_path(&dir.join("s.db"))
+            .arg("-")
+            .arg_path(&dir.join("s.wal"))
+            .with_pgwire()
+            .spawn();
+        (
+            common::ChildGuard(raw),
+            addrs.pgwire.expect("subscriber pgwire"),
+        )
+    };
+    let (s_guard, s_addr) = subscriber();
+    let mut p = connect(&p_addrs.pgwire.expect("publisher pgwire"), &[]);
+    let mut s = connect(&s_addr, &[]);
+    for sql in ["CREATE SCHEMA a", "CREATE TABLE a.t (id INT)"] {
+        ok(&mut p, sql);
+        ok(&mut s, sql);
+    }
+    ok(&mut p, "CREATE PUBLICATION pb FOR TABLE a.t");
+    let repl = p_addrs.repl.expect("repl");
+    let (host, port) = repl.split_once(':').expect("host:port");
+    ok(
+        &mut s,
+        &format!("CREATE SUBSCRIPTION sb CONNECTION 'host={host} port={port}' PUBLICATION pb"),
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    ok(&mut p, "SET search_path = a");
+    ok(&mut p, "INSERT INTO t VALUES (1)");
+    let listing = "SELECT id FROM a.t ORDER BY id";
+    assert_eq!(converged(&mut s, listing, "1"), "1");
+    ok(&mut s, "CHECKPOINT");
+    ok(&mut p, "INSERT INTO t VALUES (2)");
+    assert_eq!(converged(&mut s, listing, "2"), "1 2");
+    drop(s);
+    let mut s_guard = s_guard;
+    let _ = s_guard.0.kill(); // SIGKILL
+    let _ = s_guard.0.wait();
+    let (_s, s_addr) = subscriber();
+    let mut s = connect(&s_addr, &[]);
+    assert_eq!(ids(&mut s, listing), "1 2");
+}
+
+/// A row written right after CREATE SUBSCRIPTION is answered reaches the
+/// subscriber. The subscription started where its publisher was when the
+/// worker first connected, which is later: a row in between was never
+/// sent.
+#[test]
+fn a_row_written_right_after_create_subscription_arrives() {
+    let dir = unique_dir("start");
+    let (p_raw, p_addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("p.db"))
+        .arg("-")
+        .arg_path(&dir.join("p.wal"))
+        .with_repl()
+        .with_logical_wal()
+        .with_pgwire()
+        .spawn();
+    let _p = common::ChildGuard(p_raw);
+    let (s_raw, s_addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("s.db"))
+        .arg("-")
+        .arg_path(&dir.join("s.wal"))
+        .with_pgwire()
+        .spawn();
+    let _s = common::ChildGuard(s_raw);
+    let mut p = connect(&p_addrs.pgwire.expect("publisher pgwire"), &[]);
+    let mut s = connect(&s_addrs.pgwire.expect("subscriber pgwire"), &[]);
+    ok(&mut p, "CREATE TABLE t (id INT)");
+    ok(&mut s, "CREATE TABLE t (id INT)");
+    ok(&mut p, "CREATE PUBLICATION pb FOR TABLE t");
+    let repl = p_addrs.repl.expect("repl");
+    let (host, port) = repl.split_once(':').expect("host:port");
+    ok(
+        &mut s,
+        &format!("CREATE SUBSCRIPTION sb CONNECTION 'host={host} port={port}' PUBLICATION pb"),
+    );
+    ok(&mut p, "INSERT INTO t VALUES (1)");
+    assert_eq!(converged(&mut s, "SELECT id FROM t ORDER BY id", "1"), "1");
+}

@@ -62,7 +62,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use spg_engine::Engine;
 use spg_sql::ast::PublicationScope;
 
 use crate::ServerState;
@@ -803,13 +802,18 @@ fn build_publication_filter(state: &ServerState, names: &[String]) -> Publicatio
             PublicationScope::AllTables => {
                 filter.any_all_tables = true;
             }
+            // 9.2.0 — by catalog key (`Engine::table_key`), which a
+            // write's `TARGET` record names; and by the key's spelling,
+            // `schema.table`, for a record written without one.
             PublicationScope::ForTables(ts) => {
-                for t in ts {
-                    filter.allow.insert(t.clone());
-                }
+                filter
+                    .allow
+                    .extend(ts.iter().flat_map(|t| key_and_spelling(t)));
             }
             PublicationScope::AllTablesExcept(ts) => {
-                filter.deny_sets.push(ts.iter().cloned().collect());
+                filter
+                    .deny_sets
+                    .push(ts.iter().flat_map(|t| key_and_spelling(t)).collect());
             }
             // Folded to AllTables when the publication was created;
             // the catalog this reads never stores it.
@@ -817,6 +821,12 @@ fn build_publication_filter(state: &ServerState, names: &[String]) -> Publicatio
         }
     }
     filter
+}
+
+/// A catalog key (`schema\0table`, or a bare `public` name) and how a
+/// statement spells it.
+fn key_and_spelling(key: &str) -> [String; 2] {
+    [key.to_string(), key.replace('\0', ".")]
 }
 
 /// v6.1.5 — Lightweight owner extractor. **Hot path** — runs once
@@ -1149,7 +1159,12 @@ fn tail_wal_v2_filtered(
             while let Some(rec) = crate::wal::next_record(&pending[cur..])? {
                 let end = pending_at + (cur + rec.len) as u64;
                 if let Some(unit) = decoder.feed(&rec, &pending[cur..cur + rec.len], end)? {
-                    write_frame(&mut stream, FRAME_TYPE_WAL, &unit)?;
+                    // 9.2.0 — the LSN it committed at, for the subscriber's
+                    // log (`SUBSCRIPTION_UNIT`).
+                    let mut frame = Vec::with_capacity(8 + unit.len());
+                    frame.extend_from_slice(&end.to_le_bytes());
+                    frame.extend_from_slice(&unit);
+                    write_frame(&mut stream, FRAME_TYPE_WAL, &frame)?;
                 }
                 cur += rec.len;
             }
@@ -1341,18 +1356,18 @@ fn follow_once(
         ];
         stream.read_exact(&mut preamble)?;
         std::fs::write(wal_path, &preamble)?;
-        // Reload engine from new snapshot bytes.
-        let new_engine = Engine::restore_envelope(&snap)
-            .map_err(|e| std::io::Error::other(format!("follower restore from snapshot: {e}")))?;
+        // Load the snapshot into the engine. 9.2.0 — into the one the
+        // server set up, not a new one (see `Engine::install_snapshot`).
         let mut g = state
             .engine
             .write()
             .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
-        *g = new_engine.with_clock(crate::wall_clock_micros);
-        // A fresh snapshot replaces the engine, and with it every
-        // transaction the old one had open.
+        g.install_snapshot(&snap)
+            .map_err(|e| std::io::Error::other(format!("follower restore from snapshot: {e}")))?;
+        // A fresh snapshot replaces the data, and with it every
+        // transaction the engine had open.
         *replay = crate::wal_session::ReplayState::for_follower();
-        apply_records(&preamble, &mut g, replay)?;
+        crate::wal_session::apply_records(&preamble, &mut g, replay)?;
     }
     state
         .lag_state
@@ -1583,6 +1598,95 @@ fn parse_conn_str(s: &str) -> Result<(String, u16), String> {
     Ok((host, port))
 }
 
+/// 9.2.0 — record where a subscription that has never streamed starts:
+/// the publisher's current position, asked for over the subscription
+/// handshake and written to the subscription (and, as a unit with no
+/// records, to this server's WAL, synced) before it is answered.
+/// PostgreSQL fixes the point the same way, when CREATE SUBSCRIPTION
+/// creates its replication slot.
+///
+/// A publisher that cannot be asked (unreachable, or not at `wal_level =
+/// logical` yet) leaves the subscription to start where the publisher is
+/// when its worker first connects, as every subscription did before; the
+/// server says so on stderr.
+pub(crate) fn fix_subscription_start(
+    state: &ServerState,
+    name: &str,
+    conn_str: &str,
+    publications: &[String],
+) {
+    let start = match publisher_position(state, conn_str, publications) {
+        Ok(start) => start,
+        Err(e) => {
+            eprintln!(
+                "spg-server: subscription {name:?}: could not ask the publisher where to \
+                 start ({e}); it starts where the publisher is when it first connects"
+            );
+            return;
+        }
+    };
+    let flushed = (|| -> std::io::Result<()> {
+        let mut eng = state
+            .engine
+            .write()
+            .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
+        let unset = eng
+            .subscriptions()
+            .get(name)
+            .is_some_and(|s| s.last_received_pos == 0);
+        if !unset || !eng.subscription_advance(name, start) {
+            return Ok(());
+        }
+        if state.wal.is_none() {
+            return Ok(());
+        }
+        let record = crate::wal_session::encode_subscription_unit(name, start, &[])?;
+        let written = crate::wal::write_wal_group(state, &[record])?;
+        drop(eng);
+        crate::wal::wal_flush_to(state, written.end)
+    })();
+    if let Err(e) = flushed {
+        eprintln!("spg-server: subscription {name:?}: recording its start at {start} failed: {e}");
+    }
+}
+
+/// The publisher's current position, from a subscription handshake that
+/// asks for nothing else.
+fn publisher_position(
+    state: &ServerState,
+    conn_str: &str,
+    publications: &[String],
+) -> std::io::Result<u64> {
+    let (host, port) = parse_conn_str(conn_str).map_err(std::io::Error::other)?;
+    let addr = std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port))?
+        .next()
+        .ok_or_else(|| std::io::Error::other("the publisher's host resolves to no address"))?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let mut hs = Vec::new();
+    hs.extend_from_slice(MAGIC_SUB);
+    hs.extend_from_slice(&0u64.to_le_bytes());
+    let num = u16::try_from(publications.len())
+        .map_err(|_| std::io::Error::other("too many publications"))?;
+    hs.extend_from_slice(&num.to_le_bytes());
+    for p in publications {
+        let len = u16::try_from(p.len())
+            .map_err(|_| std::io::Error::other("publication name too long"))?;
+        hs.extend_from_slice(&len.to_le_bytes());
+        hs.extend_from_slice(p.as_bytes());
+    }
+    hs.extend_from_slice(&state.cluster_id.to_le_bytes());
+    stream.write_all(&hs)?;
+    let mut reply = [0u8; 16];
+    stream.read_exact(&mut reply)?;
+    if u64::from_le_bytes(reply[8..].try_into().expect("eight bytes")) == state.cluster_id {
+        return Err(std::io::Error::other("REPLICATION_LOOP"));
+    }
+    Ok(u64::from_le_bytes(
+        reply[..8].try_into().expect("eight bytes"),
+    ))
+}
+
 /// v6.1.4 — entry point for a single subscription's background
 /// thread. Reconnects on failure with `RECONNECT_DELAY` between
 /// attempts; exits cleanly when `shutdown` flips to true.
@@ -1595,8 +1699,9 @@ pub fn run_subscription_worker(
     // 9.2.0 — the publisher's sessions, kept across reconnects; the
     // publisher sends each one's image again on every new stream.
     let mut replay = crate::wal_session::ReplayState::for_subscriber();
+    let mut log = crate::wal_session::SubscriptionLog::default();
     while !shutdown.load(Ordering::Acquire) {
-        match subscribe_once(&name, &conn_str, &state, &shutdown, &mut replay) {
+        match subscribe_once(&name, &conn_str, &state, &shutdown, &mut replay, &mut log) {
             Ok(()) => {
                 if shutdown.load(Ordering::Acquire) {
                     return;
@@ -1631,6 +1736,7 @@ fn subscribe_once(
     state: &Arc<ServerState>,
     shutdown: &Arc<AtomicBool>,
     replay: &mut crate::wal_session::ReplayState,
+    log: &mut crate::wal_session::SubscriptionLog,
 ) -> std::io::Result<()> {
     let (host, port) = parse_conn_str(conn_str).map_err(std::io::Error::other)?;
     let addr = format!("{host}:{port}");
@@ -1714,6 +1820,11 @@ fn subscribe_once(
         if !eng.subscription_advance(name, effective_start) {
             return Ok(());
         }
+        // 9.2.0 — durable, so a restart before the first unit resumes here.
+        if state.wal.is_some() {
+            let record = crate::wal_session::encode_subscription_unit(name, effective_start, &[])?;
+            crate::wal::write_wal_group(state, &[record])?;
+        }
     }
     loop {
         if shutdown.load(Ordering::Acquire) {
@@ -1731,18 +1842,37 @@ fn subscribe_once(
         }
         match frame_type {
             FRAME_TYPE_WAL => {
-                // 9.2.0 — one frame is one unit: an autocommit statement
-                // or a committed transaction whole, with the session
-                // records it needs (see `logical`). Applied in its
-                // publisher session and transaction, as recovery applies.
+                // 9.2.0 — one frame is one unit: the publisher LSN it
+                // committed at, then an autocommit statement or a committed
+                // transaction whole, with the session records it needs (see
+                // `logical`). Applied in its publisher session and
+                // transaction, as recovery applies, and logged with the LSN
+                // under the same lock (`SUBSCRIPTION_UNIT`).
+                if payload.len() < 8 {
+                    return Err(std::io::Error::other(
+                        "subscription unit frame without its LSN",
+                    ));
+                }
+                let (lsn, unit) = payload.split_at(8);
+                let lsn = u64::from_le_bytes(lsn.try_into().expect("eight bytes"));
                 let mut eng = state
                     .engine
                     .write()
                     .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
-                if let Err(e) = apply_records(&payload, &mut eng, replay) {
+                let logged = log.prepare(state, &mut eng, replay, unit)?;
+                if let Err(e) = crate::wal_session::apply_records(unit, &mut eng, replay) {
                     // Nothing of a unit that failed stays open.
                     replay.finish(&mut eng);
                     return Err(std::io::Error::other(format!("subscription {name:?}: {e}")));
+                }
+                if !eng.subscription_advance(name, lsn) {
+                    // The subscription was dropped mid-stream.
+                    return Ok(());
+                }
+                if state.wal.is_some() {
+                    let record = crate::wal_session::encode_subscription_unit(name, lsn, &logged)?;
+                    crate::wal::write_wal_group(state, &[record])?;
+                    log.logged();
                 }
             }
             FRAME_TYPE_POSITION if payload.len() == 8 => {
@@ -1767,35 +1897,6 @@ fn subscribe_once(
             }
         }
     }
-}
-
-/// Apply complete WAL records, in the sessions and transactions they name.
-fn apply_records(
-    bytes: &[u8],
-    eng: &mut spg_engine::Engine,
-    replay: &mut crate::wal_session::ReplayState,
-) -> std::io::Result<()> {
-    let mut cur = 0usize;
-    while let Some(rec) = crate::wal::next_record(&bytes[cur..])? {
-        match rec.tag {
-            Some(tag) => {
-                crate::wal::dispatch_v3_record(tag, rec.payload, cur, eng, replay)?;
-            }
-            None => {
-                let sql = core::str::from_utf8(rec.payload)
-                    .map_err(|_| std::io::Error::other("non-UTF-8 SQL in a WAL record"))?;
-                replay.apply(eng, sql, cur, false)?;
-            }
-        }
-        cur += rec.len;
-    }
-    if cur != bytes.len() {
-        return Err(std::io::Error::other(format!(
-            "{} trailing byte(s) after the last whole WAL record",
-            bytes.len() - cur
-        )));
-    }
-    Ok(())
 }
 
 /// Helper around `read_exact` that returns `Ok(false)` instead of

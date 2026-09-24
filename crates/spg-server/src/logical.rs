@@ -30,7 +30,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::replication::{OwnerKind, PublicationFilter, extract_owner_from_sql};
 use crate::wal::RawRecord;
 use crate::wal_session::{
-    WAL_V3_TYPE_RUN_START, WAL_V3_TYPE_SESSION, WAL_V3_TYPE_SESSION_CLOSE, WAL_V3_TYPE_SESSION_OPEN,
+    WAL_V3_TYPE_RUN_START, WAL_V3_TYPE_SESSION, WAL_V3_TYPE_SESSION_CLOSE,
+    WAL_V3_TYPE_SESSION_OPEN, WAL_V3_TYPE_TARGET,
 };
 
 /// A session's transaction being collected: the records to send if it
@@ -42,6 +43,74 @@ struct OpenTx {
     /// publication covers, or a session setting (which outlives the
     /// transaction). One that wrote only other tables sends nothing.
     worth_sending: bool,
+    /// Its settings, by name, for the session's description if it
+    /// commits.
+    settings: Vec<(Setting, Vec<u8>)>,
+}
+
+/// What a session's settings are at a point of the log, for a stream
+/// that joins there: its `SESSION_OPEN`, then the settings changed since
+/// that are still in force, one record per name. A subscriber that first
+/// hears from a session after it ran `SET search_path = a` needs that
+/// `SET` as much as the image before it; it was sent the image alone, and
+/// applied the session's writes in the default search path (`relation "t"
+/// does not exist`).
+#[derive(Default)]
+struct Description {
+    open: Vec<u8>,
+    reset_all: Vec<u8>,
+    settings: BTreeMap<String, Vec<u8>>,
+}
+
+impl Description {
+    fn apply(&mut self, setting: Setting, record: Vec<u8>) {
+        match setting {
+            Setting::Local => {}
+            Setting::ResetAll => {
+                self.settings.clear();
+                self.reset_all = record;
+            }
+            Setting::Named(name) => {
+                self.settings.insert(name, record);
+            }
+        }
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        let mut out = self.open.clone();
+        out.extend_from_slice(&self.reset_all);
+        for r in self.settings.values() {
+            out.extend_from_slice(r);
+        }
+        out
+    }
+}
+
+/// What a `SET` / `RESET` changes, for [`Description`].
+enum Setting {
+    /// `SET LOCAL`: nothing after its transaction.
+    Local,
+    ResetAll,
+    Named(String),
+}
+
+fn setting_of(sql: &str) -> Setting {
+    let mut words = sql
+        .split(|c: char| c.is_ascii_whitespace() || c == '=' || c == ';')
+        .filter(|w| !w.is_empty())
+        .map(str::to_ascii_lowercase);
+    let verb = words.next().unwrap_or_default();
+    let mut name = words.next().unwrap_or_default();
+    if verb == "set" && name == "local" {
+        return Setting::Local;
+    }
+    if verb == "set" && name == "session" {
+        name = words.next().unwrap_or_default();
+    }
+    if verb == "reset" && name == "all" {
+        return Setting::ResetAll;
+    }
+    Setting::Named(name)
 }
 
 pub(crate) struct LogicalDecoder {
@@ -54,8 +123,11 @@ pub(crate) struct LogicalDecoder {
     /// The session (and whether in its transaction) the next statement
     /// belongs to; `None` for an untagged record.
     session: Option<(u32, bool)>,
-    /// Each session's latest image (its `SESSION_OPEN` record).
-    images: BTreeMap<u32, Vec<u8>>,
+    /// The table the next statement writes, when the log says
+    /// (`WAL_V3_TYPE_TARGET`); otherwise its spelling decides.
+    target: Option<String>,
+    /// Each session's description at the point decoded to.
+    images: BTreeMap<u32, Description>,
     /// Sessions whose image has gone out on this stream.
     sent_images: BTreeSet<u32>,
     txs: BTreeMap<u32, OpenTx>,
@@ -68,6 +140,7 @@ impl LogicalDecoder {
             confirmed,
             prefix: Vec::new(),
             session: None,
+            target: None,
             images: BTreeMap::new(),
             sent_images: BTreeSet::new(),
             txs: BTreeMap::new(),
@@ -96,9 +169,10 @@ impl LogicalDecoder {
         };
         let mut unit = core::mem::take(&mut self.prefix);
         unit.extend_from_slice(raw);
-        let covered = match extract_owner_from_sql(&sql) {
-            OwnerKind::Dml(owner) => self.filter.accepts_owner(&owner),
-            OwnerKind::Skip => false,
+        let covered = match (self.target.take(), extract_owner_from_sql(&sql)) {
+            (_, OwnerKind::Skip) => false,
+            (Some(key), OwnerKind::Dml(_)) => self.filter.accepts_owner(&key),
+            (None, OwnerKind::Dml(owner)) => self.filter.accepts_owner(&owner),
         };
         let session_setting = is_session_setting(&sql);
         let fresh = end > self.confirmed;
@@ -110,35 +184,51 @@ impl LogicalDecoder {
                         s,
                         OpenTx {
                             records: unit,
-                            worth_sending: false,
+                            ..OpenTx::default()
                         },
                     );
                     return Ok(None);
                 }
                 if edge == crate::TxEdge::Closes {
                     let tx = self.txs.remove(&s).unwrap_or_default();
-                    if !is_rollback(&sql) && tx.worth_sending && fresh {
+                    if is_rollback(&sql) {
+                        return Ok(None);
+                    }
+                    let out = (tx.worth_sending && fresh).then(|| {
                         let mut out = self.image_for(s);
                         out.extend_from_slice(&tx.records);
                         out.extend_from_slice(&unit);
-                        return Ok(Some(out));
+                        out
+                    });
+                    for (setting, record) in tx.settings {
+                        self.images.entry(s).or_default().apply(setting, record);
                     }
-                    return Ok(None);
+                    return Ok(out);
                 }
                 if covered || session_setting {
                     let tx = self.txs.entry(s).or_default();
                     tx.records.extend_from_slice(&unit);
                     tx.worth_sending = true;
+                    if session_setting {
+                        tx.settings.push((setting_of(&sql), outside_tx(s, raw)?));
+                    }
                 }
                 Ok(None)
             }
             Some((s, false)) => {
-                if fresh && (covered || session_setting) {
+                let out = (fresh && (covered || session_setting)).then(|| {
                     let mut out = self.image_for(s);
                     out.extend_from_slice(&unit);
-                    return Ok(Some(out));
+                    out
+                });
+                if session_setting {
+                    let record = outside_tx(s, raw)?;
+                    self.images
+                        .entry(s)
+                        .or_default()
+                        .apply(setting_of(&sql), record);
                 }
-                Ok(None)
+                Ok(out)
             }
             None => Ok((fresh && (covered || session_setting)).then_some(unit)),
         }
@@ -157,7 +247,13 @@ impl LogicalDecoder {
                 let s = session_of(rec.payload)?;
                 self.txs.remove(&s);
                 self.sent_images.remove(&s);
-                self.images.insert(s, raw.to_vec());
+                self.images.insert(
+                    s,
+                    Description {
+                        open: raw.to_vec(),
+                        ..Description::default()
+                    },
+                );
             }
             Some(WAL_V3_TYPE_SESSION) => {
                 let s = session_of(rec.payload)?;
@@ -177,19 +273,36 @@ impl LogicalDecoder {
                 self.sent_images.clear();
             }
             Some(crate::wal::WAL_V3_TYPE_VOLATILE_INPUTS) => self.prefix.extend_from_slice(raw),
+            Some(WAL_V3_TYPE_TARGET) => {
+                self.target = Some(
+                    core::str::from_utf8(rec.payload)
+                        .map_err(|_| std::io::Error::other("non-UTF-8 table key in WAL"))?
+                        .to_string(),
+                );
+                self.prefix.extend_from_slice(raw);
+            }
             // Durability markers carry nothing a subscriber applies.
             _ => {}
         }
         Ok(())
     }
 
-    /// The session's image, when it has not gone out on this stream yet.
+    /// The session's description, when it has not gone out on this
+    /// stream yet.
     fn image_for(&mut self, s: u32) -> Vec<u8> {
         match self.images.get(&s) {
-            Some(img) if self.sent_images.insert(s) => img.clone(),
+            Some(d) if self.sent_images.insert(s) => d.bytes(),
             _ => Vec::new(),
         }
     }
+}
+
+/// A setting's statement record, as a record of session `s` outside any
+/// transaction (it may have run inside one that has since committed).
+fn outside_tx(s: u32, raw: &[u8]) -> std::io::Result<Vec<u8>> {
+    let mut out = crate::wal_session::encode_session_prefix(s, false)?;
+    out.extend_from_slice(raw);
+    Ok(out)
 }
 
 /// `SET` / `RESET` — a statement that changes its session and no data.

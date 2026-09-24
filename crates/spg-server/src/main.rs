@@ -432,6 +432,10 @@ pub(crate) struct ServerState {
     /// statements in a default one. Changed only under the engine write
     /// lock, which every WAL write and the checkpoint hold.
     pub(crate) wal_sessions_here: Mutex<std::collections::BTreeSet<u32>>,
+    /// 9.2.0 — how many WAL files this run has started (checkpoints). A
+    /// subscription worker describes its publisher's sessions again in a
+    /// new one, as `wal_sessions_here` makes connections do.
+    pub(crate) wal_generation: std::sync::atomic::AtomicU64,
     /// 9.2.0 — how far the WAL is known to be on disk: every byte before
     /// this offset was covered by a completed fsync. A commit that needs
     /// its record durable checks it first, so one fsync serves every
@@ -2091,13 +2095,23 @@ fn quote_ident_simple(name: &str) -> String {
 
 pub(crate) fn reconcile_subscriptions(state: &Arc<ServerState>) {
     use std::collections::BTreeMap;
-    let want: BTreeMap<String, (String, bool)> = {
+    let want: BTreeMap<String, (String, bool, u64, Vec<String>)> = {
         let Ok(eng) = state.engine.read() else {
             return;
         };
         eng.subscriptions()
             .iter()
-            .map(|(n, s)| (n.clone(), (s.conn_str.clone(), s.enabled)))
+            .map(|(n, s)| {
+                (
+                    n.clone(),
+                    (
+                        s.conn_str.clone(),
+                        s.enabled,
+                        s.last_received_pos,
+                        s.publications.clone(),
+                    ),
+                )
+            })
             .collect()
     };
     let Ok(mut workers) = state.sub_workers.lock() else {
@@ -2115,12 +2129,20 @@ pub(crate) fn reconcile_subscriptions(state: &Arc<ServerState>) {
         }
     }
     // Step 2: spawn workers for newly enabled subscriptions.
-    for (name, (conn_str, enabled)) in &want {
+    for (name, (conn_str, enabled, pos, publications)) in &want {
         if !enabled {
             continue;
         }
         if workers.contains_key(name) {
             continue;
+        }
+        // 9.2.0 — a subscription that has never streamed starts where its
+        // publisher is now, before the statement that created it is
+        // answered. It started where the publisher was when its worker
+        // first connected, so rows written right after CREATE SUBSCRIPTION
+        // returned were never sent.
+        if *pos == 0 {
+            replication::fix_subscription_start(state, name, conn_str, publications);
         }
         let flag = Arc::new(AtomicBool::new(false));
         let flag_for_worker = Arc::clone(&flag);
@@ -2524,6 +2546,7 @@ fn run(
         wal,
         wal_run_started: AtomicBool::new(false),
         wal_sessions_here: Mutex::new(std::collections::BTreeSet::new()),
+        wal_generation: std::sync::atomic::AtomicU64::new(0),
         wal_durable: Mutex::new(wal_len_at_boot),
         wal_poisoned: AtomicBool::new(false),
         wal_cut_from: std::sync::atomic::AtomicU64::new(0),

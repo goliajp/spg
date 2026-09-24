@@ -3168,6 +3168,7 @@ pub(crate) fn flush_deferred_begin(
         Some(conn_state.tx_id),
         engine,
         true,
+        &text,
     )?;
     crate::wal::write_wal_statement(state, &records, &text, engine.in_mysql_dialect())?;
     crate::wal_session::mark_logged(state, conn_state);
@@ -3207,6 +3208,7 @@ fn log_abandoned_transaction(
         Some(conn_state.tx_id),
         engine,
         true,
+        "ROLLBACK",
     )?;
     crate::wal::write_wal_statement(state, &records, "ROLLBACK", false)?;
     crate::wal_session::mark_logged(state, conn_state);
@@ -3359,6 +3361,7 @@ pub(crate) fn log_wire_statement(
             Some(conn_state.tx_id),
             engine,
             open_now || closes_logged,
+            sql,
         )?;
         let end = crate::wal::write_wal_statement(state, &records, sql, engine.in_mysql_dialect())?;
         crate::wal_session::mark_logged(state, conn_state);
@@ -6498,6 +6501,7 @@ fn copy_log(
         Some(conn_state.tx_id),
         engine,
         true,
+        sql,
     )?;
     let end = crate::wal::write_wal_statement(state, &records, sql, engine.in_mysql_dialect())?;
     crate::wal_session::mark_logged(state, conn_state);

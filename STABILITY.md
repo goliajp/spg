@@ -163,6 +163,29 @@ frame's extension point):
   WAL (mismatch logs a stderr warning but replay continues).
   Total frame size = 17 bytes (4 sentinel+len + 4 CRC + 1 type
   + 8 payload).
+- `0x03` compressed SQL, `0x04` MySQL-dialect SQL, `0x05` volatile
+  inputs — see their sections below.
+- 9.2.0 — sessions and positions:
+  - `0x06` `session_open`: `[u32 session][image]` — a session's
+    settings; written in front of its first record in each WAL file,
+    as they stood before the session's open transaction.
+  - `0x07` `session`: `[u32 session][u8 in_tx]` — whose the next SQL
+    record is, and whether it runs in that session's transaction.
+  - `0x08` `session_close`: `[u32 session]` — the session ended; its
+    open transaction, if any, rolls back.
+  - `0x09` `run_start`: empty — a server start; every session of
+    earlier runs ended.
+  - `0x0A` `origin`: `[u64 LE lsn]` — only as a WAL file's first
+    record: the LSN its records start at (a checkpoint's new file).
+  - `0x0B` `target`: the catalog key of the table the next statement
+    writes, while `wal_level = logical` (the publisher's filter).
+  - `0x0C` `subscription_unit`: `[u16 LE name len][name][u64 LE
+    lsn][records]` — a unit a subscription applied, and the publisher
+    LSN it committed at; recovery applies it and moves the
+    subscription there.
+
+  A 9.2.0 WAL cannot be read by an earlier release (the unknown-type
+  fence below); there is no downgrade.
 
 Backwards-compat rule: every v4.x release accepts every WAL
 record format ever written. `tests/cross_version_compat.rs`
@@ -1385,11 +1408,24 @@ transaction whole (BEGIN, the statements the publication covers,
 COMMIT). A transaction that rolls back, or whose session ends or whose
 server restarts before it commits, sends nothing. `SET` / `RESET` are
 sent (they change no data but the statements after them depend on
-them), and each session's identity record goes before its first unit on
-a stream. DDL is still not propagated.
+them), and each session's description (its identity record and the
+settings in force since) goes before its first unit on a stream. A
+write's table is decided by the catalog key the WAL names for it
+(`target`), resolved in the writer's session, and a publication records
+its tables by that key: `t` written under `search_path = a` is `a.t`.
+DDL is still not propagated.
+
+The subscriber logs each unit it applies with its LSN
+(`subscription_unit`), so a restart keeps the rows and resumes after
+them. A subscription that has never streamed starts at its publisher's
+position when CREATE SUBSCRIPTION is answered; if the publisher cannot
+be asked then, it starts where the publisher is when its worker first
+connects.
 
 ```text
-0x00 = FRAME_TYPE_WAL      — WAL records of one or more units.
+0x00 = FRAME_TYPE_WAL      — [u64 LE lsn][WAL records of one unit]:
+                             the publisher LSN the unit committed at,
+                             which the subscriber logs with it.
 0x01 = FRAME_TYPE_STATUS   — as before.
 0x02                       — retired (was SKIP; byte counts only added
                              up while records went out in log order).
