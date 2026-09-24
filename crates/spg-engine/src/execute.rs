@@ -566,6 +566,17 @@ impl Engine {
         random_state: u64,
         sql: &str,
     ) -> Result<QueryResult, EngineError> {
+        self.replay_with_inputs(at_micros, random_state, |e| e.execute(sql))
+    }
+
+    /// Run `run` with the clock answering `at_micros` and the PRNG in
+    /// `random_state`, as the statement being replayed first ran.
+    pub(crate) fn replay_with_inputs(
+        &mut self,
+        at_micros: i64,
+        random_state: u64,
+        run: impl FnOnce(&mut Self) -> Result<QueryResult, EngineError>,
+    ) -> Result<QueryResult, EngineError> {
         let saved_clock = self.clock;
         let saved_fixed = crate::FIXED_CLOCK_MICROS.load(core::sync::atomic::Ordering::Relaxed);
         crate::FIXED_CLOCK_MICROS.store(at_micros, core::sync::atomic::Ordering::Relaxed);
@@ -575,7 +586,7 @@ impl Engine {
         self.clock = Some(crate::fixed_clock_from_env);
         let out = {
             let _stmt = crate::clock::StatementClock::begin_at(at_micros, random_state);
-            self.execute(sql)
+            run(self)
         };
         self.clock = saved_clock;
         crate::FIXED_CLOCK_MICROS.store(saved_fixed, core::sync::atomic::Ordering::Relaxed);

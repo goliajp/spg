@@ -181,6 +181,7 @@ mod e2e_file_access_sqlstate_round191;
 )]
 mod e2e_flusher;
 mod e2e_flusher_idle_gate_round176;
+mod e2e_follower_920;
 #[allow(
     clippy::cast_possible_truncation,
     clippy::doc_markdown,
@@ -536,6 +537,7 @@ mod e2e_statement_timeout;
 mod e2e_subqueries;
 #[allow(unused_mut, unused_variables, clippy::uninlined_format_args)]
 mod e2e_subscription;
+mod e2e_subscription_pgwire_920;
 #[allow(
     clippy::cast_lossless,
     clippy::cast_possible_truncation,
@@ -595,6 +597,7 @@ mod e2e_wal_fsync_global_tx_round304;
 #[allow(unused_mut, unused_variables, clippy::uninlined_format_args)]
 mod e2e_wal_level;
 mod e2e_wal_lsn_round476;
+mod e2e_wal_sessions_920;
 #[allow(clippy::uninlined_format_args, unsafe_code)]
 mod e2e_wal_tee;
 mod e2e_wbuf_flush_round798;

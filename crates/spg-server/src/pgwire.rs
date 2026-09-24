@@ -628,7 +628,7 @@ fn handle_pg_simple_query(
                 handle_copy_from_stdin(stream, state, role, &spec, tx_state, conn_state)?;
             }
             CopyIntent::FromFile(spec) => {
-                handle_copy_from_file(stream, state, role, &spec, tx_state, conn_state.tx_id)?;
+                handle_copy_from_file(stream, state, role, &spec, tx_state, conn_state)?;
             }
             CopyIntent::ToFile(spec) => {
                 handle_copy_to_file(stream, state, role, &spec, conn_state.tx_id)?;
@@ -1163,22 +1163,22 @@ fn handle_pg_simple_query(
     // r178 — plain autocommit DML goes through the commit barrier
     // (group fsync, already persisted by the leader); everything else
     // keeps the inline execute + persist_wire_write flow.
-    let (result, queue_persisted) = match try_queue_plain_dml(state, sql, role, *tx_state, settings)
-    {
-        Some(r) => (r, true),
-        None => (
-            execute_with_role(
-                state,
-                sql_exec,
-                role,
-                cancel,
-                matches!(*tx_state, b'T' | b'E'),
-                conn_state.tx_id,
-                settings,
+    let (result, queue_persisted) =
+        match try_queue_plain_dml(state, conn_state, sql, role, *tx_state, settings) {
+            Some(r) => (r, true),
+            None => (
+                execute_with_role(
+                    state,
+                    sql_exec,
+                    role,
+                    cancel,
+                    matches!(*tx_state, b'T' | b'E'),
+                    conn_state.tx_id,
+                    settings,
+                ),
+                false,
             ),
-            false,
-        ),
-    };
+        };
     conn_state
         .wait_event
         .store(0, std::sync::atomic::Ordering::Relaxed);
@@ -1461,22 +1461,22 @@ fn handle_pg_simple_query_one_into_wbuf(
     // r178 — same commit-barrier routing as the single-statement
     // handler; per-statement of a multi-statement script each split
     // statement is a candidate on its own.
-    let (result, queue_persisted) = match try_queue_plain_dml(state, sql, role, *tx_state, settings)
-    {
-        Some(r) => (r, true),
-        None => (
-            execute_with_role(
-                state,
-                sql_exec,
-                role,
-                cancel,
-                matches!(*tx_state, b'T' | b'E'),
-                conn_state.tx_id,
-                settings,
+    let (result, queue_persisted) =
+        match try_queue_plain_dml(state, conn_state, sql, role, *tx_state, settings) {
+            Some(r) => (r, true),
+            None => (
+                execute_with_role(
+                    state,
+                    sql_exec,
+                    role,
+                    cancel,
+                    matches!(*tx_state, b'T' | b'E'),
+                    conn_state.tx_id,
+                    settings,
+                ),
+                false,
             ),
-            false,
-        ),
-    };
+        };
     conn_state
         .wait_event
         .store(0, std::sync::atomic::Ordering::Relaxed);
@@ -1883,6 +1883,9 @@ fn run_pg_session(
         sock,
         notify_queue: std::sync::Mutex::new(Vec::new()),
         tx_unlogged: std::sync::atomic::AtomicBool::new(false),
+        wal_session_open: std::sync::atomic::AtomicBool::new(false),
+        tx_logged: std::sync::atomic::AtomicBool::new(false),
+        tx_wrote: std::sync::atomic::AtomicBool::new(false),
     });
 
     // v7.39 (round 319) — install this connection's session BEFORE seeding
@@ -2001,6 +2004,7 @@ fn run_pg_session(
                 if e.is_tx_open(self.conn.tx_id) {
                     let _ = e.execute_in("ROLLBACK", self.conn.tx_id);
                 }
+                crate::wal_session::log_session_end(&self.state, &self.conn);
                 e.end_session(self.conn.pid);
             }
             crate::backend_count_decr();
@@ -2636,6 +2640,7 @@ fn run_pg_session(
 ///     the queue can't carry; the flag-based cancel still works).
 fn try_queue_plain_dml(
     state: &Arc<ServerState>,
+    conn_state: &crate::ConnState,
     sql: &str,
     role: Role,
     tx_state: u8,
@@ -2685,6 +2690,7 @@ fn try_queue_plain_dml(
     let queue_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (result, wal_outcome, leader_audited) = crate::commit_queue_execute(
         state,
+        Some(conn_state),
         sql.to_string(),
         &queue_flag,
         lock_wait_deadline(settings),
@@ -3071,17 +3077,61 @@ pub(crate) fn flush_deferred_begin(
     state: &Arc<ServerState>,
     conn_state: &crate::ConnState,
 ) -> std::io::Result<()> {
-    if state.wal.is_none() {
+    use std::sync::atomic::Ordering::Relaxed;
+    if state.wal.is_none() || !conn_state.tx_unlogged.swap(false, Relaxed) {
         return Ok(());
     }
-    if conn_state
-        .tx_unlogged
-        .swap(false, std::sync::atomic::Ordering::Relaxed)
-    {
-        let mysql = state.engine.read().is_ok_and(|e| e.in_mysql_dialect());
-        crate::wal::append_wal_dialect(state, "BEGIN", false, mysql)?;
-    }
+    // 9.2.0 — the BEGIN the transaction actually ran, not a bare one: a
+    // bare `BEGIN` replayed a REPEATABLE READ or read-only transaction as
+    // READ COMMITTED read-write. And tagged with the session, like every
+    // record the connection writes.
+    let (text, mysql, records) = {
+        let e = state
+            .engine
+            .read()
+            .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?;
+        let Some(text) = e.begin_statement_text(conn_state.tx_id) else {
+            // The transaction is already gone; nothing to open.
+            return Ok(());
+        };
+        let records = crate::wal_session::session_records(conn_state, &e, true)?;
+        (text, e.in_mysql_dialect(), records)
+    };
+    crate::wal::append_wal_dialect(state, &records, &text, false, mysql)?;
+    conn_state.wal_session_open.store(true, Relaxed);
+    conn_state.tx_logged.store(true, Relaxed);
+    conn_state.tx_wrote.store(false, Relaxed);
     Ok(())
+}
+
+/// Is `sql` a CREATE, ALTER or DROP SUBSCRIPTION?
+fn names_a_subscription(sql: &str) -> bool {
+    let mut words = sql.split_ascii_whitespace();
+    matches!(
+        (words.next(), words.next()),
+        (Some(verb), Some(noun))
+            if ["create", "alter", "drop"].iter().any(|v| verb.eq_ignore_ascii_case(v))
+                && noun.eq_ignore_ascii_case("subscription")
+    )
+}
+
+/// 9.2.0 — close a logged transaction that ended without its own record:
+/// a COMMIT that failed (the engine rolled it back), or a connection that
+/// went away mid-transaction. Recovery would otherwise keep it open, and
+/// its uncommitted writes would stand in the way of everything the log
+/// holds after it.
+pub(crate) fn log_abandoned_transaction(
+    state: &ServerState,
+    conn_state: &crate::ConnState,
+    engine: &spg_engine::Engine,
+) -> std::io::Result<()> {
+    use std::sync::atomic::Ordering::Relaxed;
+    if state.wal.is_none() || !conn_state.tx_logged.swap(false, Relaxed) {
+        return Ok(());
+    }
+    conn_state.tx_wrote.store(false, Relaxed);
+    let records = crate::wal_session::session_records(conn_state, engine, true)?;
+    crate::wal::append_wal_dialect(state, &records, "ROLLBACK", false, false)
 }
 
 pub(crate) fn persist_wire_write(
@@ -3090,7 +3140,33 @@ pub(crate) fn persist_wire_write(
     result: &Result<QueryResult, EngineError>,
     conn_state: &crate::ConnState,
 ) -> std::io::Result<()> {
+    use std::sync::atomic::Ordering::Relaxed;
     let tx_id = conn_state.tx_id;
+    let edge = crate::wal_tx_edge(sql);
+    if state.wal.is_some() {
+        let (open_now, frozen) = match state.engine.read() {
+            Ok(e) => {
+                // 9.2.0 — a logged transaction that is gone without its own
+                // closing record (a failed COMMIT) is closed in the log now.
+                let closes_itself = result.is_ok() && edge == crate::TxEdge::Closes;
+                if conn_state.tx_logged.load(Relaxed) && !e.is_tx_open(tx_id) && !closes_itself {
+                    log_abandoned_transaction(state, conn_state, &e)?;
+                }
+                (e.is_tx_open(tx_id), e.tx_view_is_frozen(tx_id))
+            }
+            Err(_) => return Err(std::io::Error::other("engine rwlock poisoned")),
+        };
+        // 9.2.0 — a transaction whose view froze with this statement
+        // (REPEATABLE READ / SERIALIZABLE, at BEGIN or at SET TRANSACTION)
+        // is logged from this point: it sees the data as of now, and
+        // recovery has to open it at the same place in the log.
+        if open_now && frozen {
+            if edge == crate::TxEdge::Opens {
+                conn_state.tx_unlogged.store(true, Relaxed);
+            }
+            flush_deferred_begin(state, conn_state)?;
+        }
+    }
     // v7.39 (round 178) — a DML with RETURNING answers `Rows`, not
     // `CommandOk`. Pre-r178 this let-else dropped it ("SELECT —
     // nothing to persist"), so `INSERT … RETURNING` over pgwire /
@@ -3105,6 +3181,13 @@ pub(crate) fn persist_wire_write(
         _ => return Ok(()), // read / error — nothing to persist
     };
     let modified_catalog = &modified_catalog;
+    // 9.2.0 — CREATE / ALTER / DROP SUBSCRIPTION start and stop a worker,
+    // and only the native protocol ever asked for that: over this wire (and
+    // MySQL's) the subscription was recorded and nothing streamed until the
+    // server restarted. Reconciling is idempotent.
+    if *modified_catalog && names_a_subscription(sql) {
+        crate::reconcile_subscriptions(state);
+    }
     if state.wal.is_some() {
         // 9.0.5 — a transaction's first RECORD is what starts it.
         //
@@ -3120,18 +3203,15 @@ pub(crate) fn persist_wire_write(
         // by `flush_deferred_begin` when something finally has to be
         // logged; if the transaction ends without that happening,
         // neither end is written and there is no fsync.
-        match crate::wal_tx_edge(sql) {
+        match edge {
             crate::TxEdge::Opens => {
-                conn_state
-                    .tx_unlogged
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                if !conn_state.tx_logged.load(Relaxed) {
+                    conn_state.tx_unlogged.store(true, Relaxed);
+                }
                 return Ok(());
             }
             crate::TxEdge::Closes => {
-                if conn_state
-                    .tx_unlogged
-                    .swap(false, std::sync::atomic::Ordering::Relaxed)
-                {
+                if conn_state.tx_unlogged.swap(false, Relaxed) {
                     // Nothing was logged between the two ends, so there
                     // is nothing to close — and nothing to fsync.
                     return Ok(());
@@ -3139,48 +3219,57 @@ pub(crate) fn persist_wire_write(
             }
             crate::TxEdge::Neither => {}
         }
-        // v7.37.15 (r172) — session synchronous_commit decides whether
-        // this append fsyncs. Safe to read here: no engine lock is
-        // held (the no-WAL branch below takes engine.read() itself).
-        //
-        // v7.39 (round 177) — PG only fsyncs at COMMIT points, never
-        // per-statement inside an open transaction. If the engine is
-        // still in a transaction AFTER this statement (BEGIN, or any
-        // statement between BEGIN and COMMIT), the bytes are appended
-        // without fsync; the COMMIT statement leaves the transaction
-        // → its append fsyncs once, covering the whole tx. Pre-r177
-        // an explicit tx over pgwire paid one fsync PER STATEMENT
-        // (tx_batch_100 = 100 fsyncs ≈ 740 ms, the panel's 24× worst
-        // cell). A crash before the COMMIT fsync loses only the
-        // uncommitted tx — exactly PG's contract.
-        //
-        // v7.39 (round 304, V38) — the witness is THIS connection's
-        // slot. `in_transaction()` is true whenever ANY connection
-        // holds a transaction, so an autocommit write on one connection
-        // skipped its fsync — and was acked — merely because a
-        // different connection had a transaction open, breaking
-        // synchronous_commit=on. (Same global-vs-slot confusion r298
-        // fixed for the aborted flag and pgwire's streaming gate.)
-        let in_tx = state.engine.read().is_ok_and(|e| e.is_tx_open(tx_id));
         // r1055 (D29) — audit BEFORE the durable append, so an audit
         // failure means nothing persisted and the client's error
         // tells the truth.
         if *modified_catalog && state.audit_path.is_some() {
             crate::append_audit_pub(state, sql)?;
         }
-        // v7.39.2 — the dialect travels with the statement; see
-        // `append_wal_dialect`.
-        let mysql = state.engine.read().is_ok_and(|e| e.in_mysql_dialect());
         // 9.0.5 — this statement is the first thing the transaction
         // logs, so its `BEGIN` goes in front of it. Without fsync: the
         // COMMIT is still the durability point.
         flush_deferred_begin(state, conn_state)?;
+        // v7.37.15 (r172) / v7.39 (rounds 177, 304) — PG fsyncs only at
+        // COMMIT points, and the witness is THIS connection's slot: a
+        // statement that leaves it inside its own transaction appends
+        // without fsync; the COMMIT pays once for the whole block.
+        //
+        // v7.39.2 — the dialect travels with the statement; see
+        // `append_wal_dialect`. 9.2.0 — and so do its session and
+        // transaction; see `wal_session`.
+        let closes_logged = edge == crate::TxEdge::Closes && conn_state.tx_logged.load(Relaxed);
+        let (in_tx, mysql, sync_wanted, records) = {
+            let e = state
+                .engine
+                .read()
+                .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?;
+            let in_tx = e.is_tx_open(tx_id);
+            let records =
+                crate::wal_session::session_records(conn_state, &e, in_tx || closes_logged)?;
+            (
+                in_tx,
+                e.in_mysql_dialect(),
+                crate::wal::engine_sync_commit(&e),
+                records,
+            )
+        };
+        // 9.2.0 — a transaction that logged only its BEGIN (a REPEATABLE
+        // READ reader) made nothing durable, so its COMMIT does not fsync.
+        let made_durable = !closes_logged || conn_state.tx_wrote.load(Relaxed);
         crate::wal::append_wal_dialect(
             state,
+            &records,
             sql,
-            crate::session_sync_commit(state) && !in_tx,
+            sync_wanted && !in_tx && made_durable,
             mysql,
         )?;
+        conn_state.wal_session_open.store(true, Relaxed);
+        if in_tx {
+            conn_state.tx_wrote.store(true, Relaxed);
+        } else {
+            conn_state.tx_logged.store(false, Relaxed);
+            conn_state.tx_wrote.store(false, Relaxed);
+        }
     } else if *modified_catalog && state.db_path.is_some() {
         // No-WAL mode: capture the current committed state.
         let bytes = state
@@ -4870,6 +4959,7 @@ fn handle_execute(
             let queue_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let (result, wal_outcome, leader_audited) = crate::commit_queue_execute(
                 state,
+                Some(conn_state),
                 bind_sql.clone(),
                 &queue_flag,
                 lock_wait_deadline(settings),
@@ -6076,8 +6166,9 @@ fn handle_copy_from_file(
     role: Role,
     spec: &spg_engine::copy::CopyFromFileSpec,
     tx_state: &mut u8,
-    tx_id: spg_engine::TxId,
+    conn_state: &crate::ConnState,
 ) -> std::io::Result<()> {
+    let tx_id = conn_state.tx_id;
     if role != Role::Admin {
         // PG: only superuser / pg_read_server_files may read server
         // files; SPG's admin is the superuser analog.
@@ -6148,7 +6239,7 @@ fn handle_copy_from_file(
     // Same transaction + WAL discipline as the STDIN path (round 250).
     let wrap =
         !errors.drops_any_failure() && !state.engine.read().is_ok_and(|e| e.is_tx_open(tx_id));
-    if wrap && let Err(f) = copy_in_begin(state, tx_id) {
+    if wrap && let Err(f) = copy_in_begin(state, conn_state) {
         return send_copy_in_failure(stream, &f);
     }
     let mut inserted: u64 = 0;
@@ -6158,19 +6249,19 @@ fn handle_copy_from_file(
             state,
             &target,
             &mut errors,
-            tx_id,
+            conn_state,
             (*line, values),
             &mut notices,
             &mut inserted,
         ) {
             if wrap {
-                copy_in_rollback(state, tx_id);
+                copy_in_rollback(state, conn_state);
             }
             return send_copy_in_failure(stream, &f);
         }
     }
     if wrap {
-        if let Err(f) = copy_in_commit(state, tx_id) {
+        if let Err(f) = copy_in_commit(state, conn_state) {
             return send_copy_in_failure(stream, &f);
         }
     } else if let Err(e) = copy_in_fsync_unwrapped(state, &errors, inserted) {
@@ -6222,34 +6313,92 @@ fn copy_in_execute(
 /// transaction (engine AND WAL) unless the client already opened one, so
 /// a bad row leaves nothing — including on replay after a crash, where a
 /// BEGIN without its COMMIT is rolled back.
-fn copy_in_begin(state: &Arc<ServerState>, tx_id: spg_engine::TxId) -> Result<(), CopyInFailure> {
-    copy_in_execute(state, tx_id, "BEGIN").map_err(CopyInFailure::Engine)?;
-    if let Err(e) = crate::append_wal(state, "BEGIN", false) {
-        copy_in_rollback(state, tx_id);
+fn copy_in_begin(
+    state: &Arc<ServerState>,
+    conn_state: &crate::ConnState,
+) -> Result<(), CopyInFailure> {
+    copy_in_execute(state, conn_state.tx_id, "BEGIN").map_err(CopyInFailure::Engine)?;
+    if let Err(e) = copy_log(state, conn_state, "BEGIN", false) {
+        copy_in_rollback(state, conn_state);
         return Err(CopyInFailure::Wal(format!("{e}")));
     }
+    conn_state
+        .tx_logged
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     Ok(())
 }
 
-fn copy_in_rollback(state: &Arc<ServerState>, tx_id: spg_engine::TxId) {
+fn copy_in_rollback(state: &Arc<ServerState>, conn_state: &crate::ConnState) {
     // The COPY's own error is the one the client needs; a ROLLBACK that
     // fails leaves nothing further to undo.
-    let _ = copy_in_execute(state, tx_id, "ROLLBACK");
-    let _ = crate::append_wal(state, "ROLLBACK", false);
+    let _ = copy_in_execute(state, conn_state.tx_id, "ROLLBACK");
+    let _ = copy_log(state, conn_state, "ROLLBACK", false);
+    copy_tx_closed(conn_state);
 }
 
 /// The COMMIT is the durability point: one fsync covers every row
 /// (session `synchronous_commit` honoured, like the normal statement
 /// path).
-fn copy_in_commit(state: &Arc<ServerState>, tx_id: spg_engine::TxId) -> Result<(), CopyInFailure> {
-    if let Err(e) = copy_in_execute(state, tx_id, "COMMIT") {
+fn copy_in_commit(
+    state: &Arc<ServerState>,
+    conn_state: &crate::ConnState,
+) -> Result<(), CopyInFailure> {
+    if let Err(e) = copy_in_execute(state, conn_state.tx_id, "COMMIT") {
         // Nothing reached the engine, so the log closes the transaction
         // the same way.
-        let _ = crate::append_wal(state, "ROLLBACK", false);
+        let _ = copy_log(state, conn_state, "ROLLBACK", false);
+        copy_tx_closed(conn_state);
         return Err(CopyInFailure::Engine(e));
     }
-    crate::append_wal(state, "COMMIT", crate::session_sync_commit(state))
-        .map_err(|e| CopyInFailure::Wal(format!("{e}")))
+    let logged = copy_log(
+        state,
+        conn_state,
+        "COMMIT",
+        crate::session_sync_commit(state),
+    )
+    .map_err(|e| CopyInFailure::Wal(format!("{e}")));
+    copy_tx_closed(conn_state);
+    logged
+}
+
+fn copy_tx_closed(conn_state: &crate::ConnState) {
+    conn_state
+        .tx_logged
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    conn_state
+        .tx_wrote
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 9.2.0 — one record of a COPY, tagged with this connection's session
+/// and marked as inside its transaction (COPY always runs in one: the
+/// client's, or the one it wraps itself in). Untagged, a COPY into a
+/// client transaction that then rolled back replayed as committed rows,
+/// and an unqualified target resolved by another session's search path.
+fn copy_log(
+    state: &ServerState,
+    conn_state: &crate::ConnState,
+    sql: &str,
+    sync: bool,
+) -> std::io::Result<()> {
+    if state.wal.is_none() {
+        return Ok(());
+    }
+    let (records, mysql) = {
+        let e = state
+            .engine
+            .read()
+            .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?;
+        (
+            crate::wal_session::session_records(conn_state, &e, true)?,
+            e.in_mysql_dialect(),
+        )
+    };
+    crate::wal::append_wal_dialect(state, &records, sql, sync, mysql)?;
+    conn_state
+        .wal_session_open
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
 }
 
 /// Store one decoded COPY FROM row. The engine decides what the row
@@ -6259,11 +6408,12 @@ fn copy_in_row(
     state: &Arc<ServerState>,
     target: &spg_engine::copy_from::CopyTarget,
     errors: &mut spg_engine::copy_from::CopyRowErrors,
-    tx_id: spg_engine::TxId,
+    conn_state: &crate::ConnState,
     (line, values): (u64, &[Option<String>]),
     notices: &mut Vec<String>,
     inserted: &mut u64,
 ) -> Result<(), CopyInFailure> {
+    let tx_id = conn_state.tx_id;
     let action = state
         .engine
         .read()
@@ -6287,7 +6437,10 @@ fn copy_in_row(
     }
     // v7.39 (round 250) — the row is in the wrapping transaction; its WAL
     // record must be too (no fsync — COMMIT covers).
-    crate::append_wal(state, &sql, false).map_err(|e| CopyInFailure::Wal(format!("{e}")))?;
+    copy_log(state, conn_state, &sql, false).map_err(|e| CopyInFailure::Wal(format!("{e}")))?;
+    conn_state
+        .tx_wrote
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     *inserted += 1;
     Ok(())
 }
@@ -6377,7 +6530,7 @@ fn handle_copy_from_stdin(
     // question is THIS connection's slot, not any open transaction.
     let wrap =
         !errors.drops_any_failure() && !state.engine.read().is_ok_and(|e| e.is_tx_open(tx_id));
-    if wrap && let Err(f) = copy_in_begin(state, tx_id) {
+    if wrap && let Err(f) = copy_in_begin(state, conn_state) {
         send_copy_in_failure(stream, &f)?;
         return drain_copy_in_frames(stream);
     }
@@ -6422,8 +6575,11 @@ fn handle_copy_from_stdin(
             };
             return match copy_in_execute(state, tx_id, &sql) {
                 Ok(()) => {
-                    crate::append_wal(state, &sql, false)
+                    copy_log(state, conn_state, &sql, false)
                         .map_err(|e| CopyInFailure::Wal(format!("{e}")))?;
+                    conn_state
+                        .tx_wrote
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
                     *inserted += 1;
                     Ok(())
                 }
@@ -6436,7 +6592,7 @@ fn handle_copy_from_stdin(
                 state,
                 &target,
                 &mut errors,
-                tx_id,
+                conn_state,
                 (line, &values),
                 notices,
                 inserted,
@@ -6468,14 +6624,14 @@ fn handle_copy_from_stdin(
             b'c' => true,
             b'f' => {
                 if wrap {
-                    copy_in_rollback(state, tx_id);
+                    copy_in_rollback(state, conn_state);
                 }
                 send_error(stream, "57014", "client aborted COPY")?;
                 return Ok(());
             }
             other => {
                 if wrap {
-                    copy_in_rollback(state, tx_id);
+                    copy_in_rollback(state, conn_state);
                 }
                 send_error(
                     stream,
@@ -6505,7 +6661,7 @@ fn handle_copy_from_stdin(
         }
         if let Err(f) = outcome {
             if wrap {
-                copy_in_rollback(state, tx_id);
+                copy_in_rollback(state, conn_state);
             }
             send_copy_in_failure(stream, &f)?;
             if !done {
@@ -6518,7 +6674,7 @@ fn handle_copy_from_stdin(
         }
     }
     if wrap {
-        if let Err(f) = copy_in_commit(state, tx_id) {
+        if let Err(f) = copy_in_commit(state, conn_state) {
             return send_copy_in_failure(stream, &f);
         }
     } else if let Err(e) = copy_in_fsync_unwrapped(state, &errors, inserted) {

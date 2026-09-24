@@ -46,6 +46,7 @@ mod pgwire;
 mod replication;
 mod scram;
 mod wal;
+mod wal_session;
 mod wire;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -242,6 +243,10 @@ struct CommitTask {
     /// 9.2.0 — the connection's session: the leader executes the task
     /// as that session, not as whichever one the leader's thread holds.
     session: u32,
+    /// 9.2.0 — the records that say whose statement this is, written in
+    /// front of it; see `wal_session`. Empty for a caller that has no
+    /// connection (the native protocol).
+    wal_prefix: Vec<u8>,
 }
 
 /// v4.42 — shared commit-barrier state. The mutex serialises queue
@@ -290,6 +295,7 @@ pub(crate) fn lock_wait_backoff(attempt: u32) {
 
 pub(crate) fn commit_queue_execute(
     state: &ServerState,
+    conn: Option<&ConnState>,
     sql: String,
     cancel_flag: &Arc<AtomicBool>,
     lock_deadline: Option<std::time::Instant>,
@@ -305,13 +311,33 @@ pub(crate) fn commit_queue_execute(
         // The session the statement belongs to — the calling thread's —
         // and what it says about durability and dialect (recovery needs
         // the dialect).
-        let (session, sync_commit, mysql) = match state.engine.read() {
-            Ok(e) => (
-                e.current_session(),
-                crate::wal::engine_sync_commit(&e),
-                e.in_mysql_dialect(),
-            ),
-            Err(_) => (0, session_sync_commit(state), false),
+        let (session, sync_commit, mysql, wal_prefix) = match state.engine.read() {
+            Ok(e) => {
+                let prefix = match conn {
+                    Some(c) => crate::wal_session::session_records(c, &e, false),
+                    None => Ok(Vec::new()),
+                };
+                (
+                    e.current_session(),
+                    crate::wal::engine_sync_commit(&e),
+                    e.in_mysql_dialect(),
+                    prefix,
+                )
+            }
+            Err(_) => (0, session_sync_commit(state), false, Ok(Vec::new())),
+        };
+        let wal_prefix = match wal_prefix {
+            Ok(p) => p,
+            Err(e) => {
+                return (
+                    Ok(QueryResult::CommandOk {
+                        affected: 0,
+                        modified_catalog: false,
+                    }),
+                    Err(e),
+                    false,
+                );
+            }
         };
         let task = CommitTask {
             sql: sql.clone(),
@@ -320,6 +346,7 @@ pub(crate) fn commit_queue_execute(
             sync_commit,
             mysql,
             session,
+            wal_prefix,
         };
         if std::env::var("SPG_COMMIT_TRACE").is_ok() {
             use std::sync::atomic::Ordering;
@@ -357,6 +384,15 @@ pub(crate) fn commit_queue_execute(
                     waits += 1;
                     continue;
                 }
+                // 9.2.0 — the leader wrote this connection's
+                // SESSION_OPEN in front of the statement.
+                if let Some(c) = conn
+                    && wal_outcome.is_ok()
+                    && crate::wal::queued_task_is_logged(&sql, &result)
+                {
+                    c.wal_session_open
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                }
                 return (result, wal_outcome, audited);
             }
             Err(_) => {
@@ -388,6 +424,9 @@ pub(crate) struct ServerState {
     audit_log: Mutex<AuditLog>,
     audit_path: Option<PathBuf>,
     wal: Option<Mutex<File>>,
+    /// 9.2.0 — this run has written a statement to the WAL, so its
+    /// `RUN_START` is there; see `wal_session`.
+    wal_run_started: AtomicBool,
     /// v5.4.4 — `try_clone`'d handle to the same underlying WAL
     /// file. The kernel sees both handles as referring to the
     /// same file, so `sync_data` on either flushes the file's
@@ -596,6 +635,18 @@ pub(crate) struct ConnState {
     /// prefixes the NEXT connection's autocommit write with a `BEGIN`
     /// no `COMMIT` ever follows — replay would roll that write back.
     pub(crate) tx_unlogged: AtomicBool,
+    /// 9.2.0 — this connection's `SESSION_OPEN` is in the WAL, so its
+    /// later records only need the short prefix. Set once the record has
+    /// actually been written; see `wal_session`.
+    pub(crate) wal_session_open: AtomicBool,
+    /// 9.2.0 — the open transaction's `BEGIN` is in the WAL, so its end
+    /// has to be too: a COMMIT that failed, or a transaction the
+    /// connection abandoned, is closed with a logged `ROLLBACK`.
+    pub(crate) tx_logged: AtomicBool,
+    /// 9.2.0 — the open transaction has logged more than its `BEGIN`, so
+    /// its COMMIT is a durability point. One that logged nothing else
+    /// (a REPEATABLE READ reader) closes without an fsync.
+    pub(crate) tx_wrote: AtomicBool,
 }
 
 /// 9.0.5 — which end of a transaction a statement is, for the WAL.
@@ -2404,6 +2455,7 @@ fn run(
         audit_log: Mutex::new(audit_log),
         audit_path,
         wal,
+        wal_run_started: AtomicBool::new(false),
         wal_sync_clone,
         wal_path,
         commit_queue: Mutex::new(CommitQueueState {
@@ -4010,7 +4062,7 @@ fn handle_query_op(
             .filter(|&ms| ms > 0)
             .map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms));
         let (result, wal_outcome, leader_audited) =
-            commit_queue_execute(state, sql.clone(), &cancel_flag, native_lock_deadline);
+            commit_queue_execute(state, None, sql.clone(), &cancel_flag, native_lock_deadline);
         // Wrap path always has WAL on (see `needs_wrap`
         // gate above), so the wal-off snapshot branch is
         // unreachable here. Auto-commit wraps never leave

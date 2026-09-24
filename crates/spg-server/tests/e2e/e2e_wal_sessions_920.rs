@@ -1,0 +1,312 @@
+//! 9.2.0 — recovery replays each statement in its own session and its
+//! own transaction.
+//!
+//! The WAL records SQL text, and recovery ran it on one session in file
+//! order — which is the original execution only when one connection
+//! wrote. Measured on the published 9.1.0 (and 9.0.0, 8.0.0), each with a
+//! `kill -9` and a restart:
+//!
+//! * A: BEGIN; INSERT 1 — B: BEGIN; INSERT 2; ROLLBACK — A: COMMIT.
+//!   Before the crash `1`; after it nothing: B's ROLLBACK, replayed,
+//!   rolled back A's committed row.
+//! * A: BEGIN; INSERT 1, never committed — B: BEGIN; INSERT 2; COMMIT.
+//!   Before `2`; after `1 2`: B's COMMIT committed A's row.
+//! * A: SET search_path = s1 — B: CREATE TABLE ts. Before `public.ts`;
+//!   after `s1.ts`.
+//!
+//! Every test here compares what the clients were told before the crash
+//! with what the restarted server answers.
+
+use crate::common;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
+
+fn unique_dir(tag: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let p = common::tmp_base().join(format!("spg-wal-sessions-{tag}-{nanos}"));
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+fn spawn(dir: &Path) -> (common::ChildGuard, String) {
+    let (raw, addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("d.spgdb"))
+        .arg("-")
+        .arg_path(&dir.join("d.wal"))
+        .with_pgwire()
+        .spawn();
+    (common::ChildGuard(raw), addrs.pgwire.expect("pgwire"))
+}
+
+fn crash(guard: common::ChildGuard) {
+    let mut guard = guard;
+    let _ = guard.0.kill(); // SIGKILL; the child may already be gone
+    let _ = guard.0.wait(); // reap it before the restart reuses the dir
+}
+
+fn pg_msg(s: &mut TcpStream) -> (u8, Vec<u8>) {
+    let mut header = [0u8; 5];
+    s.read_exact(&mut header).expect("pg header");
+    let ty = header[0];
+    let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
+    let mut body = vec![0u8; len.saturating_sub(4)];
+    if !body.is_empty() {
+        s.read_exact(&mut body).expect("pg body");
+    }
+    (ty, body)
+}
+
+/// Connect with extra startup parameters (name, value).
+fn connect(addr: &str, params: &[(&str, &str)]) -> TcpStream {
+    let mut s = common::connect_to(addr);
+    s.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
+    let mut body = Vec::new();
+    body.extend_from_slice(&196_608u32.to_be_bytes());
+    body.extend_from_slice(b"user\0bench\0");
+    for (k, v) in params {
+        body.extend_from_slice(k.as_bytes());
+        body.push(0);
+        body.extend_from_slice(v.as_bytes());
+        body.push(0);
+    }
+    body.push(0);
+    let total = (body.len() + 4) as u32;
+    let mut out = Vec::new();
+    out.extend_from_slice(&total.to_be_bytes());
+    out.extend_from_slice(&body);
+    s.write_all(&out).unwrap();
+    loop {
+        if pg_msg(&mut s).0 == b'Z' {
+            break;
+        }
+    }
+    s
+}
+
+/// Run `sql`; every value of the first column, or the error.
+fn query(s: &mut TcpStream, sql: &str) -> Result<Vec<String>, String> {
+    let mut b = sql.as_bytes().to_vec();
+    b.push(0);
+    let mut q: Vec<u8> = vec![b'Q'];
+    q.extend_from_slice(&((b.len() + 4) as u32).to_be_bytes());
+    q.extend_from_slice(&b);
+    s.write_all(&q).unwrap();
+    let mut rows = Vec::new();
+    let mut err = None;
+    loop {
+        let (ty, body) = pg_msg(s);
+        match ty {
+            b'D' => {
+                let len = i32::from_be_bytes([body[2], body[3], body[4], body[5]]);
+                rows.push(if len < 0 {
+                    String::from("NULL")
+                } else {
+                    String::from_utf8_lossy(&body[6..6 + len as usize]).into_owned()
+                });
+            }
+            b'E' => err = Some(String::from_utf8_lossy(&body).into_owned()),
+            b'Z' => break,
+            _ => {}
+        }
+    }
+    err.map_or(Ok(rows), Err)
+}
+
+fn ok(s: &mut TcpStream, sql: &str) {
+    if let Err(e) = query(s, sql) {
+        panic!("{sql}: {e}");
+    }
+}
+
+fn ids(s: &mut TcpStream, sql: &str) -> String {
+    query(s, sql)
+        .unwrap_or_else(|e| panic!("{sql}: {e}"))
+        .join(" ")
+}
+
+#[test]
+fn a_rollback_on_one_connection_does_not_undo_anothers_commit() {
+    let dir = unique_dir("rollback");
+    let (guard, addr) = spawn(&dir);
+    let mut a = connect(&addr, &[]);
+    let mut b = connect(&addr, &[]);
+    ok(&mut a, "CREATE TABLE t (id INT)");
+    ok(&mut a, "BEGIN");
+    ok(&mut a, "INSERT INTO t VALUES (1)");
+    ok(&mut b, "BEGIN");
+    ok(&mut b, "INSERT INTO t VALUES (2)");
+    ok(&mut b, "ROLLBACK");
+    ok(&mut b, "INSERT INTO t VALUES (3)");
+    ok(&mut a, "COMMIT");
+    assert_eq!(ids(&mut a, "SELECT id FROM t ORDER BY id"), "1 3");
+    crash(guard);
+    let (_guard, addr) = spawn(&dir);
+    let mut c = connect(&addr, &[]);
+    assert_eq!(ids(&mut c, "SELECT id FROM t ORDER BY id"), "1 3");
+}
+
+#[test]
+fn an_uncommitted_transaction_stays_uncommitted_after_a_crash() {
+    let dir = unique_dir("uncommitted");
+    let (guard, addr) = spawn(&dir);
+    let mut a = connect(&addr, &[]);
+    let mut b = connect(&addr, &[]);
+    ok(&mut a, "CREATE TABLE t (id INT)");
+    ok(&mut a, "BEGIN");
+    ok(&mut a, "INSERT INTO t VALUES (1)");
+    ok(&mut b, "BEGIN");
+    ok(&mut b, "INSERT INTO t VALUES (2)");
+    ok(&mut b, "COMMIT");
+    assert_eq!(ids(&mut b, "SELECT id FROM t ORDER BY id"), "2");
+    crash(guard);
+    let (_guard, addr) = spawn(&dir);
+    let mut c = connect(&addr, &[]);
+    assert_eq!(ids(&mut c, "SELECT id FROM t ORDER BY id"), "2");
+}
+
+#[test]
+fn one_connections_search_path_stays_its_own_through_recovery() {
+    let dir = unique_dir("path");
+    let (guard, addr) = spawn(&dir);
+    let mut a = connect(&addr, &[]);
+    let mut b = connect(&addr, &[]);
+    ok(&mut a, "CREATE SCHEMA s1");
+    ok(&mut a, "SET search_path = s1");
+    ok(&mut a, "CREATE TABLE t (id INT)");
+    ok(&mut b, "CREATE TABLE ts (id INT)");
+    let listed = "SELECT table_schema || '.' || table_name FROM information_schema.tables \
+                  WHERE table_name IN ('t', 'ts') ORDER BY 1";
+    assert_eq!(ids(&mut b, listed), "public.ts s1.t");
+    crash(guard);
+    let (_guard, addr) = spawn(&dir);
+    let mut c = connect(&addr, &[]);
+    assert_eq!(ids(&mut c, listed), "public.ts s1.t");
+}
+
+#[test]
+fn a_repeatable_read_transaction_replays_on_its_own_snapshot() {
+    let dir = unique_dir("rr");
+    let (guard, addr) = spawn(&dir);
+    let mut a = connect(&addr, &[]);
+    let mut b = connect(&addr, &[]);
+    ok(&mut a, "CREATE TABLE t (id INT)");
+    ok(&mut a, "CREATE TABLE seen (n BIGINT)");
+    ok(&mut a, "BEGIN ISOLATION LEVEL REPEATABLE READ");
+    assert_eq!(ids(&mut a, "SELECT count(*) FROM t"), "0");
+    ok(&mut b, "INSERT INTO t VALUES (1)");
+    ok(&mut a, "INSERT INTO seen SELECT count(*) FROM t");
+    ok(&mut a, "COMMIT");
+    assert_eq!(
+        ids(&mut a, "SELECT n FROM seen"),
+        "0",
+        "A's snapshot predates B's row"
+    );
+    crash(guard);
+    let (_guard, addr) = spawn(&dir);
+    let mut c = connect(&addr, &[]);
+    assert_eq!(ids(&mut c, "SELECT n FROM seen"), "0");
+}
+
+#[test]
+fn a_time_zone_from_the_startup_packet_survives_recovery() {
+    let dir = unique_dir("tz");
+    let (guard, addr) = spawn(&dir);
+    let mut a = connect(&addr, &[("TimeZone", "Asia/Tokyo")]);
+    ok(&mut a, "CREATE TABLE ev (at TIMESTAMPTZ)");
+    ok(
+        &mut a,
+        "INSERT INTO ev VALUES ('2026-01-01 10:00:00'::timestamptz)",
+    );
+    let epoch = "SELECT extract(epoch FROM at)::bigint FROM ev";
+    let before = ids(&mut a, epoch);
+    assert_eq!(before, "1767229200", "10:00 in Tokyo is 01:00 UTC");
+    crash(guard);
+    let (_guard, addr) = spawn(&dir);
+    let mut c = connect(&addr, &[]);
+    assert_eq!(ids(&mut c, epoch), before);
+}
+
+#[test]
+fn a_transaction_a_crash_left_open_does_not_block_the_next_run() {
+    let dir = unique_dir("runstart");
+    let (guard, addr) = spawn(&dir);
+    let mut idle = connect(&addr, &[]);
+    ok(&mut idle, "CREATE TABLE t (id INT PRIMARY KEY, v INT)");
+    ok(&mut idle, "INSERT INTO t VALUES (1, 0)");
+    let mut a = connect(&addr, &[]);
+    ok(&mut a, "BEGIN");
+    ok(&mut a, "UPDATE t SET v = 1 WHERE id = 1");
+    crash(guard);
+    // The next run: its first connection takes the id the idle one had,
+    // not A's, so only the run boundary can end A's transaction.
+    let (guard, addr) = spawn(&dir);
+    let mut b = connect(&addr, &[]);
+    ok(&mut b, "UPDATE t SET v = 2 WHERE id = 1");
+    assert_eq!(ids(&mut b, "SELECT v FROM t"), "2");
+    crash(guard);
+    let (_guard, addr) = spawn(&dir);
+    let mut c = connect(&addr, &[]);
+    assert_eq!(ids(&mut c, "SELECT v FROM t"), "2");
+}
+
+#[test]
+fn a_client_that_leaves_mid_transaction_does_not_hold_up_later_writes() {
+    let dir = unique_dir("leaves");
+    let (guard, addr) = spawn(&dir);
+    let mut b = connect(&addr, &[]);
+    ok(&mut b, "CREATE TABLE t (id INT PRIMARY KEY, v INT)");
+    ok(&mut b, "INSERT INTO t VALUES (1, 0)");
+    {
+        let mut a = connect(&addr, &[]);
+        ok(&mut a, "BEGIN");
+        ok(&mut a, "UPDATE t SET v = 1 WHERE id = 1");
+    } // A's socket closes; the server rolls its transaction back
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while query(&mut b, "UPDATE t SET v = 2 WHERE id = 1").is_err() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "A's row lock never went"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(ids(&mut b, "SELECT v FROM t"), "2");
+    crash(guard);
+    let (_guard, addr) = spawn(&dir);
+    let mut c = connect(&addr, &[]);
+    assert_eq!(ids(&mut c, "SELECT v FROM t"), "2");
+}
+
+#[test]
+fn a_failed_commit_does_not_hold_up_later_writes() {
+    let dir = unique_dir("failedcommit");
+    let (guard, addr) = spawn(&dir);
+    let mut a = connect(&addr, &[]);
+    let mut b = connect(&addr, &[]);
+    ok(&mut a, "CREATE TABLE t (id INT PRIMARY KEY, v INT)");
+    ok(&mut a, "INSERT INTO t VALUES (1, 0)");
+    ok(&mut a, "CREATE TABLE p (id INT PRIMARY KEY)");
+    ok(
+        &mut a,
+        "CREATE TABLE c (pid INT REFERENCES p (id) DEFERRABLE INITIALLY DEFERRED)",
+    );
+    ok(&mut a, "BEGIN");
+    ok(&mut a, "UPDATE t SET v = 1 WHERE id = 1");
+    ok(&mut a, "INSERT INTO c VALUES (42)");
+    assert!(
+        query(&mut a, "COMMIT").is_err(),
+        "the deferred key check fails the COMMIT"
+    );
+    ok(&mut b, "UPDATE t SET v = 2 WHERE id = 1");
+    assert_eq!(ids(&mut b, "SELECT v FROM t"), "2");
+    crash(guard);
+    let (_guard, addr) = spawn(&dir);
+    let mut c = connect(&addr, &[]);
+    assert_eq!(ids(&mut c, "SELECT v FROM t"), "2");
+}

@@ -702,6 +702,9 @@ fn command_loop(
         sock,
         notify_queue: std::sync::Mutex::new(Vec::new()),
         tx_unlogged: std::sync::atomic::AtomicBool::new(false),
+        wal_session_open: std::sync::atomic::AtomicBool::new(false),
+        tx_logged: std::sync::atomic::AtomicBool::new(false),
+        tx_wrote: std::sync::atomic::AtomicBool::new(false),
     });
     // Stamp the id into the thread slot `pg_backend_pid()` /
     // `CONNECTION_ID()` read during evaluation on this thread.
@@ -733,6 +736,7 @@ fn command_loop(
                 if engine.is_tx_open(self.conn_tx_id) {
                     let _ = engine.execute_in("ROLLBACK", self.conn_tx_id);
                 }
+                crate::wal_session::log_session_end(self.state, &self.conn);
                 engine.end_session(self.session_id);
             }
         }

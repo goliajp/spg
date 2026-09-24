@@ -610,6 +610,16 @@ pub(crate) fn engine_sync_commit(engine: &spg_engine::Engine) -> bool {
     }
 }
 
+/// Whether the leader commits and logs a queued task that answered
+/// `result`: a write, or DML that answered rows (`RETURNING`).
+pub(crate) fn queued_task_is_logged(
+    sql: &str,
+    result: &Result<QueryResult, spg_engine::EngineError>,
+) -> bool {
+    matches!(result, Ok(QueryResult::CommandOk { .. }))
+        || (matches!(result, Ok(QueryResult::Rows { .. })) && crate::sql_is_dmlish(sql))
+}
+
 pub(crate) fn append_wal_v3_group(
     state: &ServerState,
     entries: &[Vec<u8>],
@@ -622,13 +632,20 @@ pub(crate) fn append_wal_v3_group(
         return Ok(());
     }
     let total: usize = entries.iter().map(Vec::len).sum();
-    let mut batched = Vec::with_capacity(total);
-    for e in entries {
-        batched.extend_from_slice(e);
-    }
+    let mut batched = Vec::with_capacity(total + 16);
     let mut f = wal
         .lock()
         .map_err(|_| std::io::Error::other("wal mutex poisoned"))?;
+    // 9.2.0 — the run's first statement is preceded by its RUN_START.
+    let starts_run = !state
+        .wal_run_started
+        .load(std::sync::atomic::Ordering::Relaxed);
+    if starts_run {
+        batched.extend_from_slice(&crate::wal_session::encode_run_start()?);
+    }
+    for e in entries {
+        batched.extend_from_slice(e);
+    }
     if let Some(quota) = state.chaos.wal_quota_bytes {
         let current = f.metadata().map_or(0, |m| m.len());
         if current.saturating_add(batched.len() as u64) > quota {
@@ -677,6 +694,11 @@ pub(crate) fn append_wal_v3_group(
     if let Err(e) = f.write_all(&batched) {
         let _ = f.set_len(pre_append_len);
         return Err(e);
+    }
+    if starts_run {
+        state
+            .wal_run_started
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
     // v5.4.2 — in async-commit mode the flusher thread is
     // responsible for `sync_data`; the client's CC may return
@@ -1063,7 +1085,10 @@ pub(crate) fn run_leader_commit_round(state: &ServerState) {
                 };
                 let wal_bytes = match encoded {
                     Ok(b) => {
-                        let mut framed = encode_wal_volatile_inputs(volatiles);
+                        // 9.2.0 — whose statement it is, then what it drew
+                        // from, then the statement.
+                        let mut framed = task.wal_prefix.clone();
+                        framed.extend_from_slice(&encode_wal_volatile_inputs(volatiles));
                         framed.extend_from_slice(&b);
                         framed
                     }
@@ -1093,9 +1118,7 @@ pub(crate) fn run_leader_commit_round(state: &ServerState) {
                 // like any other write; Rows from a non-DML text (a
                 // read that slipped past sql_is_read_only) keep the
                 // old rollback path, which is harmless for a read.
-                let commit_worthy = matches!(exec_res, Ok(QueryResult::CommandOk { .. }))
-                    || (matches!(exec_res, Ok(QueryResult::Rows { .. }))
-                        && crate::sql_is_dmlish(&task.sql));
+                let commit_worthy = queued_task_is_logged(&task.sql, &exec_res);
                 if !commit_worthy {
                     // SQL itself failed (parse / type / cancel) — a
                     // failed autocommit statement rolled itself back
@@ -1277,7 +1300,7 @@ pub(crate) fn wal_fsync_now(state: &ServerState) -> std::io::Result<()> {
 }
 
 pub(crate) fn append_wal(state: &ServerState, sql: &str, sync: bool) -> std::io::Result<()> {
-    append_wal_dialect(state, sql, sync, false)
+    append_wal_dialect(state, &[], sql, sync, false)
 }
 
 /// v7.39.2 — `mysql` records that the statement ran in the MySQL
@@ -1293,6 +1316,7 @@ pub(crate) fn append_wal(state: &ServerState, sql: &str, sync: bool) -> std::io:
 /// one that had been created, and nothing said so.
 pub(crate) fn append_wal_dialect(
     state: &ServerState,
+    prefix: &[u8],
     sql: &str,
     sync: bool,
     mysql: bool,
@@ -1307,7 +1331,11 @@ pub(crate) fn append_wal_dialect(
     // readings are the statement's.
     // No engine lock here: this runs with it already held on some
     // paths, and both readings live per backend anyway.
-    let mut entry = encode_wal_volatile_inputs(spg_engine::statement_volatiles());
+    // 9.2.0 — whose statement it is goes first; see `wal_session`.
+    let mut entry = prefix.to_vec();
+    entry.extend_from_slice(&encode_wal_volatile_inputs(
+        spg_engine::statement_volatiles(),
+    ));
     if mysql {
         entry.extend_from_slice(&encode_wal_auto_commit_sql_mysql(sql, &state.metrics)?);
     } else {
@@ -1316,6 +1344,15 @@ pub(crate) fn append_wal_dialect(
     let mut f = wal
         .lock()
         .map_err(|_| std::io::Error::other("wal mutex poisoned"))?;
+    // 9.2.0 — the run's first statement is preceded by its RUN_START.
+    let starts_run = !state
+        .wal_run_started
+        .load(std::sync::atomic::Ordering::Relaxed);
+    if starts_run {
+        let mut with_start = crate::wal_session::encode_run_start()?;
+        with_start.extend_from_slice(&entry);
+        entry = with_start;
+    }
     // v4.29 chaos: simulated disk-full. Reject the append before
     // touching the OS so committed state is unaffected. Returned
     // error propagates as a clean ErrorResponse to the client.
@@ -1369,6 +1406,11 @@ pub(crate) fn append_wal_dialect(
     if let Err(e) = f.write_all(&entry) {
         let _ = f.set_len(pre_append_len);
         return Err(e);
+    }
+    if starts_run {
+        state
+            .wal_run_started
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
     // v5.4.2 — async-commit mode opts out of the per-write
     // `sync_data`; durability rides on the flusher thread's
@@ -1444,43 +1486,17 @@ pub(crate) fn wal_volume_free_bytes(path: &Path) -> std::io::Result<u64> {
 /// new v3 kinds (like `durability_checkpoint`) extend the namespace
 /// without inflating this function past the per-function line
 /// budget.
-/// v7.30.1 (mailrs round-24 ask 2) — run one replayed statement;
-/// an engine REJECT is quarantined (loud stderr line, replay
-/// continues) instead of failing the boot. "One statement failed
-/// to replay" ≠ "the WAL is corrupt" — framing and CRC damage
-/// still error out in the callers.
-/// 9.0.4 — `volatiles` is what the preceding `WAL_V3_TYPE_VOLATILE_INPUTS`
-/// record carried: the instant and the random state the statement ran
-/// under the first time. `None` — a WAL an older build wrote — runs it
-/// the way this function always did.
-pub(crate) fn replay_execute_quarantining(
-    engine: &mut Engine,
-    sql: &str,
-    frame_off: usize,
-    volatiles: Option<(i64, u64)>,
-) {
-    let outcome = match volatiles {
-        Some((at, random)) => engine.replay_statement(at, random, sql),
-        None => engine.execute(sql),
-    };
-    if let Err(e) = outcome {
-        eprintln!(
-            "spg-server: WAL replay QUARANTINED statement at offset {frame_off} \
-             (boot continues): {sql:?} rejected: {e:?}"
-        );
-    }
-}
-
-/// 9.0.4 — `pending` holds what the last `WAL_V3_TYPE_VOLATILE_INPUTS`
-/// record carried; a SQL record consumes it. Records that are not SQL
-/// leave it alone, so a durability marker between the two does not
+/// 9.0.4 / 9.2.0 — `state` holds what the preceding prefix records
+/// carried (the volatile inputs, the session and transaction); a SQL
+/// record consumes them. Records that are not SQL leave them alone, so a
+/// durability marker between a prefix and its statement does not
 /// separate them.
 pub(crate) fn dispatch_v3_record(
     tag: u8,
     payload: &[u8],
     frame_off: usize,
     engine: &mut Engine,
-    pending: &mut Option<(i64, u64)>,
+    state: &mut crate::wal_session::ReplayState,
 ) -> std::io::Result<bool> {
     match tag {
         WAL_V3_TYPE_VOLATILE_INPUTS => {
@@ -1492,14 +1508,14 @@ pub(crate) fn dispatch_v3_record(
             };
             let micros = i64::from_le_bytes(arr[..8].try_into().expect("checked len above"));
             let random = u64::from_le_bytes(arr[8..].try_into().expect("checked len above"));
-            *pending = Some((micros, random));
+            state.volatiles = Some((micros, random));
             Ok(false)
         }
         WAL_V3_TYPE_AUTO_COMMIT_SQL => {
             let sql = core::str::from_utf8(payload).map_err(|_| {
                 std::io::Error::other("v3 auto_commit_sql payload has non-UTF-8 SQL")
             })?;
-            replay_execute_quarantining(engine, sql, frame_off, pending.take());
+            state.apply(engine, sql, frame_off, false)?;
             Ok(true)
         }
         WAL_V3_TYPE_MYSQL_SQL => {
@@ -1528,10 +1544,7 @@ pub(crate) fn dispatch_v3_record(
             };
             let sql = core::str::from_utf8(&raw)
                 .map_err(|_| std::io::Error::other("v3 mysql_sql payload has non-UTF-8 SQL"))?;
-            let was = engine.in_mysql_dialect();
-            engine.set_mysql_dialect(true);
-            replay_execute_quarantining(engine, sql, frame_off, pending.take());
-            engine.set_mysql_dialect(was);
+            state.apply(engine, sql, frame_off, true)?;
             Ok(true)
         }
         WAL_V3_TYPE_COMPRESSED_SQL => {
@@ -1561,7 +1574,7 @@ pub(crate) fn dispatch_v3_record(
                     "WAL compressed_sql at offset {frame_off}: decompressed bytes are not valid UTF-8"
                 ))
             })?;
-            replay_execute_quarantining(engine, sql, frame_off, pending.take());
+            state.apply(engine, sql, frame_off, false)?;
             Ok(true)
         }
         WAL_V3_TYPE_DURABILITY_CHECKPOINT => {
@@ -1589,9 +1602,14 @@ pub(crate) fn dispatch_v3_record(
             }
             Ok(false)
         }
-        other => Err(std::io::Error::other(format!(
-            "WAL v3 unknown type byte {other:#04x} at offset {frame_off} — refusing to replay"
-        ))),
+        other => {
+            if state.dispatch(other, payload, frame_off, engine)? {
+                return Ok(false);
+            }
+            Err(std::io::Error::other(format!(
+                "WAL v3 unknown type byte {other:#04x} at offset {frame_off} — refusing to replay"
+            )))
+        }
     }
 }
 
@@ -1701,9 +1719,9 @@ pub(crate) fn replay_wal_bytes_reporting(
         .unwrap_or(0);
     let mut cur = 0;
     let mut applied = 0usize;
-    // 9.0.4 — what the last volatile-inputs record carried, waiting
-    // for the statement it belongs to.
-    let mut pending: Option<(i64, u64)> = None;
+    // What the preceding prefix records said about the next statement:
+    // its volatile inputs (9.0.4), its session and transaction (9.2.0).
+    let mut state = crate::wal_session::ReplayState::default();
     while cur < bytes.len() {
         if bytes.len() - cur < 4 {
             eprintln!(
@@ -1759,6 +1777,22 @@ pub(crate) fn replay_wal_bytes_reporting(
             None
         };
         if cur + len > bytes.len() {
+            // 9.2.0 — a length that runs past the end is a torn tail only
+            // if nothing readable follows. A bit flipped in a record's
+            // LENGTH field looks exactly like one, and was read as one:
+            // recovery dropped every record behind it, cut the file there
+            // and came up — measured by
+            // `chaos_wal_bit_flip_caught_by_crc32_refuses_to_replay` once
+            // the flip landed on a header, where the CRC branch below
+            // would have refused. Where the next record starts is unknown
+            // (the length was the only pointer), so every later offset is
+            // tried; a chain that checks out to the end of the file is
+            // records the operator still has.
+            if let Some(next) = ((frame_off + 1)..bytes.len()).find(|&p| records_follow(bytes, p)) {
+                return Err(std::io::Error::other(format!(
+                    "WAL record at offset {frame_off} declares {len} payload bytes, past the end of the log, but readable records follow from offset {next} — this is damage INSIDE the log (a corrupted length), not a torn tail; refusing to replay"
+                )));
+            }
             eprintln!("spg-server: WAL entry truncated (payload_len={len}) — dropping tail");
             cur = frame_off;
             break;
@@ -1815,12 +1849,12 @@ pub(crate) fn replay_wal_bytes_reporting(
         // `durability_checkpoint`) that shouldn't increment the user-
         // SQL `applied` counter.
         let count_as_applied = if let Some(tag) = v3_type_tag {
-            dispatch_v3_record(tag, payload, frame_off, engine, &mut pending)?
+            dispatch_v3_record(tag, payload, frame_off, engine, &mut state)?
         } else {
             let sql = core::str::from_utf8(payload)
                 .map_err(|_| std::io::Error::other("WAL entry has non-UTF-8 SQL"))?;
-            // v1/v2 frames predate the volatile-inputs record.
-            replay_execute_quarantining(engine, sql, frame_off, None);
+            // v1/v2 frames predate every prefix record.
+            state.apply(engine, sql, frame_off, false)?;
             true
         };
         cur += len;
@@ -1831,6 +1865,8 @@ pub(crate) fn replay_wal_bytes_reporting(
             }
         }
     }
+    // Whatever the log left open ended with the process that wrote it.
+    state.finish(engine);
     // `cur` is where the readable WAL ends: every break above rewinds it
     // to the start of the record it could not read.
     Ok(WalReplay {
@@ -2068,5 +2104,53 @@ mod wal_mysql_dialect_tests {
         p.push(WAL_COMPRESS_ALGO_NONE);
         p.extend_from_slice(sql.as_bytes());
         p
+    }
+}
+
+#[cfg(test)]
+mod wal_corrupted_length_tests {
+    use super::{
+        Engine, WAL_V3_TYPE_AUTO_COMMIT_SQL, encode_wal_v3_record, replay_wal_bytes_reporting,
+    };
+
+    fn three_records() -> (Vec<u8>, usize) {
+        let mut bytes = Vec::new();
+        for sql in [
+            "CREATE TABLE t (id INT)",
+            "INSERT INTO t VALUES (1)",
+            "INSERT INTO t VALUES (2)",
+        ] {
+            bytes
+                .extend(encode_wal_v3_record(WAL_V3_TYPE_AUTO_COMMIT_SQL, sql.as_bytes()).unwrap());
+        }
+        let first = encode_wal_v3_record(WAL_V3_TYPE_AUTO_COMMIT_SQL, b"CREATE TABLE t (id INT)")
+            .unwrap()
+            .len();
+        (bytes, first)
+    }
+
+    /// A bit flipped in a record's LENGTH, with records behind it, is damage
+    /// inside the log: recovery refuses, as it does for a flipped payload.
+    #[test]
+    fn a_corrupted_length_with_records_behind_it_refuses() {
+        let (mut bytes, second) = three_records();
+        bytes[second + 2] ^= 0x01; // bit 16 of the second record's length
+        let mut e = Engine::new();
+        let Err(err) = replay_wal_bytes_reporting(&bytes, &mut e) else {
+            panic!("a corrupted length with records behind it must refuse");
+        };
+        assert!(err.to_string().contains("corrupted length"), "{err}");
+    }
+
+    /// A record cut short at the end is a torn tail: recovery keeps what
+    /// precedes it and reports where the readable log ends.
+    #[test]
+    fn a_record_cut_short_at_the_end_is_a_torn_tail() {
+        let (bytes, _) = three_records();
+        let cut = bytes.len() - 3;
+        let mut e = Engine::new();
+        let replay = replay_wal_bytes_reporting(&bytes[..cut], &mut e).expect("torn tail replays");
+        assert_eq!(replay.applied, 2);
+        assert!(replay.valid_bytes < cut);
     }
 }

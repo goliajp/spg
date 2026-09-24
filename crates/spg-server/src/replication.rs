@@ -1384,9 +1384,10 @@ fn follow_once(
         .append(true)
         .open(wal_path)?;
     let mut pending: Vec<u8> = Vec::with_capacity(4096);
-    // 9.0.4 — carried BETWEEN drains: the volatile-inputs record and
-    // the statement it belongs to can arrive in different frames.
-    let mut volatiles: Option<(i64, u64)> = None;
+    // 9.0.4 / 9.2.0 — carried BETWEEN drains: a prefix record (volatile
+    // inputs, session) and the statement it belongs to can arrive in
+    // different frames, and a transaction spans many.
+    let mut replay = crate::wal_session::ReplayState::for_follower();
     // v6.7.5 — per-segment chunk assembly state. Populated by
     // `FRAME_TYPE_SEGMENT_FILE_CHUNK` frames; drained + committed
     // to disk once a segment has every chunk in flight.
@@ -1480,47 +1481,34 @@ fn follow_once(
                             )));
                         }
                     }
-                    if is_v3 {
-                        // v3 dispatches on the type tag. `auto_commit_sql`
-                        // is the only kind v4.41 emits; unknown bytes are
-                        // fatal — never silently skipped (same forward-
-                        // compat fence as `replay_wal_bytes`).
-                        let type_byte = pending[cur + 8];
-                        match type_byte {
-                            crate::WAL_V3_TYPE_AUTO_COMMIT_SQL => {}
-                            // 9.0.4 — what the next record's statement
-                            // drew from. A follower re-EXECUTES the SQL,
-                            // so without it `now()` and
-                            // `gen_random_uuid()` answered differently on
-                            // the follower than on the primary and the
-                            // two held different rows.
-                            crate::WAL_V3_TYPE_VOLATILE_INPUTS => {
-                                volatiles = decode_volatile_inputs(sql_bytes);
-                                cur += header_len + rec_len;
-                                applied_offset =
-                                    applied_offset.saturating_add((header_len + rec_len) as u64);
-                                continue;
-                            }
-                            other => {
-                                return Err(std::io::Error::other(format!(
-                                    "replicated WAL v3 unknown type byte {other:#04x} at follower offset {} — refusing to apply",
-                                    applied_offset.saturating_add(cur as u64)
-                                )));
-                            }
-                        }
-                    }
-                    let sql = core::str::from_utf8(sql_bytes).map_err(|_| {
-                        std::io::Error::other("non-UTF-8 SQL in replicated WAL record")
-                    })?;
+                    // 9.2.0 — applied by recovery's own dispatcher, with
+                    // the sessions and transactions the records name. This
+                    // loop had its own: it knew two record kinds (a MySQL
+                    // session's write, a compressed statement or an async
+                    // commit's durability marker stopped replication), and
+                    // it applied everything on one session, so a
+                    // follower replayed the interleaving defects recovery
+                    // had.
                     {
                         let mut eng = state
                             .engine
                             .write()
                             .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
-                        if let Err(e) = apply_replicated(&mut eng, sql, volatiles.take()) {
-                            return Err(std::io::Error::other(format!(
-                                "follower apply rejected {sql:?}: {e}"
-                            )));
+                        let at = usize::try_from(applied_offset.saturating_add(cur as u64))
+                            .unwrap_or(usize::MAX);
+                        if is_v3 {
+                            crate::wal::dispatch_v3_record(
+                                pending[cur + 8],
+                                sql_bytes,
+                                at,
+                                &mut eng,
+                                &mut replay,
+                            )?;
+                        } else {
+                            let sql = core::str::from_utf8(sql_bytes).map_err(|_| {
+                                std::io::Error::other("non-UTF-8 SQL in replicated WAL record")
+                            })?;
+                            replay.apply(&mut eng, sql, at, false)?;
                         }
                     }
                     cur += header_len + rec_len;

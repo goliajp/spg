@@ -112,6 +112,7 @@ mod qualorder;
 pub mod query_stats;
 mod readonly;
 pub mod reorder;
+mod replay;
 mod rls;
 mod role_directory;
 mod rules;
@@ -307,6 +308,7 @@ pub use clock::{StatementClock, statement_volatiles};
 pub use execute::{RowCells, StreamItem};
 /// 9.0.0 — see [`Engine::prepare_select_streaming`].
 pub use readonly::PreparedSelect;
+pub use replay::SessionImage;
 
 use bytebudget::*;
 pub(crate) use clock::{rewrite_clock_calls, value_to_literal};
