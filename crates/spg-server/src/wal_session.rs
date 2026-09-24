@@ -403,7 +403,8 @@ fn rollback(engine: &mut Engine, tx: TxId) {
 /// first when `session` has not described itself in the current WAL file
 /// (a new connection, or the first record after a checkpoint), then the
 /// prefix. Read under the caller's engine write guard with `session`
-/// current, so the image is that session's.
+/// current, so the image is that session's; `tx` is its transaction
+/// slot, if it has one.
 ///
 /// Nothing is marked here: the caller calls [`session_logged`] once the
 /// bytes are in the log (a statement that fails writes nothing, and its
@@ -411,6 +412,7 @@ fn rollback(engine: &mut Engine, tx: TxId) {
 pub(crate) fn session_records(
     state: &crate::ServerState,
     session: u32,
+    tx: Option<TxId>,
     engine: &Engine,
     in_tx: bool,
 ) -> std::io::Result<Vec<u8>> {
@@ -421,7 +423,13 @@ pub(crate) fn session_records(
         .contains(&session);
     let mut out = Vec::new();
     if !described {
-        out.extend_from_slice(&encode_session_open(session, &engine.session_image())?);
+        // Outside the connection's transaction: this record goes in front
+        // of the transaction's first one, and a ROLLBACK after it has to
+        // restore what it restores here.
+        out.extend_from_slice(&encode_session_open(
+            session,
+            &engine.session_image_before(tx),
+        )?);
     }
     out.extend_from_slice(&encode_session_prefix(session, in_tx)?);
     Ok(out)
@@ -483,4 +491,133 @@ fn is_duplicate(e: &spg_engine::EngineError) -> bool {
     ]
     .iter()
     .any(|k| msg.contains(k))
+}
+
+/// 9.2.0 — what a copy of the log that starts at the WAL's current end
+/// needs in front of it, besides a snapshot, to recover what the server
+/// holds: the transactions still open (their records so far, which the
+/// snapshot of committed data does not have) and the sessions they run
+/// in. A follower bootstrapping from a snapshot and a full backup are
+/// such copies; before 9.2.0 a transaction open at that moment reached
+/// them without its first half (measured: a follower held `2 99` where
+/// its primary held `1 2 99`), and a session's `SET search_path` before
+/// it did not reach them at all (`public99` where the primary wrote
+/// `s199`).
+///
+/// A session with no transaction open describes itself again in front of
+/// its next record instead: it is taken out of `wal_sessions_here`, so
+/// the copy sees its image as it stands then. A session with one open
+/// gets its image as it stood before the transaction changed any setting,
+/// then the transaction's records from its `BEGIN` on.
+///
+/// Called with the engine write lock held, so nothing is written to the
+/// log while this reads it.
+pub(crate) fn handoff_preamble(
+    state: &crate::ServerState,
+    engine: &mut Engine,
+) -> std::io::Result<Vec<u8>> {
+    let (Some(wal), Some(path)) = (state.wal.as_ref(), state.wal_path.as_ref()) else {
+        return Ok(Vec::new());
+    };
+    let log = {
+        let w = wal
+            .lock()
+            .map_err(|_| std::io::Error::other("wal mutex poisoned"))?;
+        let end = w.metadata()?.len();
+        let mut bytes = std::fs::read(path)?;
+        bytes.truncate(usize::try_from(end).unwrap_or(usize::MAX));
+        bytes
+    };
+    let mut open = open_transactions(&log)?;
+    let conns: Vec<(u32, TxId)> = state
+        .connections
+        .read()
+        .map_err(|_| std::io::Error::other("connection list poisoned"))?
+        .iter()
+        .map(|c| (c.pid, c.tx_id))
+        .collect();
+    let mut here = state
+        .wal_sessions_here
+        .lock()
+        .map_err(|_| std::io::Error::other("WAL session set poisoned"))?;
+    let mut out = Vec::new();
+    for (pid, tx) in conns {
+        match open.remove(&pid) {
+            Some(records) => {
+                let image = engine.session_image_outside(pid, Some(tx));
+                out.extend_from_slice(&encode_session_open(pid, &image)?);
+                out.extend_from_slice(&records);
+            }
+            None => {
+                here.remove(&pid);
+            }
+        }
+    }
+    // A session the log leaves in a transaction but that is no longer
+    // connected ended without its SESSION_CLOSE reaching the log; the
+    // copy rolls it back like recovery would, by never seeing it.
+    Ok(out)
+}
+
+/// Each session's open transaction in `log`: the records from its
+/// `BEGIN` on, with the session and volatile-input records in front of
+/// each statement.
+fn open_transactions(log: &[u8]) -> std::io::Result<BTreeMap<u32, Vec<u8>>> {
+    let mut txs: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
+    let mut prefix: Vec<u8> = Vec::new();
+    let mut session: Option<(u32, bool)> = None;
+    let mut cur = 0usize;
+    while let Some(rec) = crate::wal::next_record(&log[cur..])? {
+        let raw = &log[cur..cur + rec.len];
+        cur += rec.len;
+        let statement = match rec.tag {
+            None => Some(
+                core::str::from_utf8(rec.payload)
+                    .map_err(|_| std::io::Error::other("non-UTF-8 SQL in WAL record"))?
+                    .to_string(),
+            ),
+            Some(tag) => crate::wal::statement_of_record(tag, rec.payload, cur)?.map(|(s, _)| s),
+        };
+        let Some(sql) = statement else {
+            let id = || -> std::io::Result<u32> {
+                let b = rec
+                    .payload
+                    .get(..4)
+                    .ok_or_else(|| std::io::Error::other("short session record"))?;
+                Ok(u32::from_le_bytes(b.try_into().expect("four bytes")))
+            };
+            match rec.tag {
+                Some(WAL_V3_TYPE_SESSION) => {
+                    session = Some((id()?, rec.payload.get(4).is_some_and(|b| *b != 0)));
+                    prefix.extend_from_slice(raw);
+                }
+                Some(crate::wal::WAL_V3_TYPE_VOLATILE_INPUTS) => prefix.extend_from_slice(raw),
+                Some(WAL_V3_TYPE_SESSION_OPEN | WAL_V3_TYPE_SESSION_CLOSE) => {
+                    txs.remove(&id()?);
+                }
+                Some(WAL_V3_TYPE_RUN_START) => txs.clear(),
+                _ => {}
+            }
+            continue;
+        };
+        let mut unit = core::mem::take(&mut prefix);
+        unit.extend_from_slice(raw);
+        let Some((s, true)) = session.take() else {
+            continue;
+        };
+        match crate::wal_tx_edge(&sql) {
+            crate::TxEdge::Opens => {
+                txs.insert(s, unit);
+            }
+            crate::TxEdge::Closes => {
+                txs.remove(&s);
+            }
+            _ => {
+                if let Some(t) = txs.get_mut(&s) {
+                    t.extend_from_slice(&unit);
+                }
+            }
+        }
+    }
+    Ok(txs)
 }

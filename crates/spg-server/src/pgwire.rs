@@ -3162,7 +3162,13 @@ pub(crate) fn flush_deferred_begin(
         // The transaction is already gone; nothing to open.
         return Ok(());
     };
-    let records = crate::wal_session::session_records(state, conn_state.pid, engine, true)?;
+    let records = crate::wal_session::session_records(
+        state,
+        conn_state.pid,
+        Some(conn_state.tx_id),
+        engine,
+        true,
+    )?;
     crate::wal::write_wal_statement(state, &records, &text, engine.in_mysql_dialect())?;
     crate::wal_session::mark_logged(state, conn_state);
     conn_state.tx_logged.store(true, Relaxed);
@@ -3195,7 +3201,13 @@ fn log_abandoned_transaction(
         return Ok(());
     }
     conn_state.tx_wrote.store(false, Relaxed);
-    let records = crate::wal_session::session_records(state, conn_state.pid, engine, true)?;
+    let records = crate::wal_session::session_records(
+        state,
+        conn_state.pid,
+        Some(conn_state.tx_id),
+        engine,
+        true,
+    )?;
     crate::wal::write_wal_statement(state, &records, "ROLLBACK", false)?;
     crate::wal_session::mark_logged(state, conn_state);
     Ok(())
@@ -3344,6 +3356,7 @@ pub(crate) fn log_wire_statement(
         let records = crate::wal_session::session_records(
             state,
             conn_state.pid,
+            Some(conn_state.tx_id),
             engine,
             open_now || closes_logged,
         )?;
@@ -6479,7 +6492,13 @@ fn copy_log(
     // log never opened, and its COMMIT — with "nothing logged" to close —
     // was skipped.
     flush_deferred_begin(state, engine, conn_state)?;
-    let records = crate::wal_session::session_records(state, conn_state.pid, engine, true)?;
+    let records = crate::wal_session::session_records(
+        state,
+        conn_state.pid,
+        Some(conn_state.tx_id),
+        engine,
+        true,
+    )?;
     let end = crate::wal::write_wal_statement(state, &records, sql, engine.in_mysql_dialect())?;
     crate::wal_session::mark_logged(state, conn_state);
     Ok(end)

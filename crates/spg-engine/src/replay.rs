@@ -62,6 +62,37 @@ impl crate::Engine {
         }
     }
 
+    /// 9.2.0 — the image of session `id` as it stands outside transaction
+    /// `tx` (its settings before the transaction changed any; see
+    /// `transaction::TxGucs`), for a server handing the session to a
+    /// follower or a backup whose copy of the log starts inside that
+    /// transaction. The calling thread's own session is current again
+    /// afterwards.
+    pub fn session_image_outside(&mut self, id: u32, tx: Option<crate::TxId>) -> SessionImage {
+        let own = self.current_session();
+        self.set_current_session(id);
+        let image = self.session_image_before(tx);
+        self.set_current_session(own);
+        image
+    }
+
+    /// 9.2.0 — the image of the calling thread's session as it stands
+    /// outside transaction `tx`: what a copy of the log that replays the
+    /// transaction's records after it has to start from, so that a
+    /// ROLLBACK there restores what it restores here.
+    #[must_use]
+    pub fn session_image_before(&self, tx: Option<crate::TxId>) -> SessionImage {
+        let mut image = self.session_image();
+        if let Some(g) = tx.and_then(|t| self.tx_gucs.get(&t)) {
+            image.params = g
+                .before()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+        }
+        image
+    }
+
     /// Make the session the calling thread acts for the one `image`
     /// describes, and everything derived from it current.
     pub fn restore_session_image(&mut self, image: &SessionImage) {

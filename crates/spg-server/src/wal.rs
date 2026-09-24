@@ -1168,7 +1168,7 @@ pub(crate) fn run_leader_commit_round(state: &ServerState) {
                 // 9.2.0 — whose statement it is, then what it drew from,
                 // then the statement.
                 let prefix = if task.tagged {
-                    crate::wal_session::session_records(state, task.session, &engine, false)
+                    crate::wal_session::session_records(state, task.session, None, &engine, false)
                 } else {
                     Ok(Vec::new())
                 };

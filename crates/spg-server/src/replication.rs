@@ -87,6 +87,12 @@ const MAGIC_SUB_V1: &[u8; 8] = b"SPGSUB\x01\x00";
 /// primary's current WAL position. Old clients keep using v1; new
 /// clients send `\x02` and get lag visibility.
 const MAGIC_V2: &[u8; 8] = b"SPGREPL\x02";
+/// 9.2.0 — the v2 protocol, with the snapshot followed by the records it
+/// needs in front of the log (`[u64 len][records]`; see
+/// `wal_session::handoff_preamble`). v1 and v2 followers are refused by
+/// name: they received a snapshot without the transactions open when it
+/// was taken, and cannot read a 9.2.0 WAL anyway.
+const MAGIC_V3: &[u8; 8] = b"SPGREPL\x03";
 const FRAME_TYPE_WAL: u8 = 0x00;
 const FRAME_TYPE_STATUS: u8 = 0x01;
 // 0x02 was `FRAME_TYPE_SKIP` (v6.1.5 – 9.1.x): a byte count by which a
@@ -271,10 +277,13 @@ fn serve_follower(mut stream: TcpStream, state: &ServerState) -> std::io::Result
     stream.set_read_timeout(Some(Duration::from_secs(30)))?;
     let mut hs = [0u8; 16];
     stream.read_exact(&mut hs)?;
-    let protocol = if &hs[..8] == MAGIC_V1 {
-        Protocol::V1
-    } else if &hs[..8] == MAGIC_V2 {
-        Protocol::V2
+    let protocol = if &hs[..8] == MAGIC_V3 {
+        Protocol::V3
+    } else if &hs[..8] == MAGIC_V1 || &hs[..8] == MAGIC_V2 {
+        return Err(std::io::Error::other(
+            "follower speaks a pre-9.2.0 replication protocol, which bootstrapped \
+             without the transactions open on the primary; upgrade the follower",
+        ));
     } else if &hs[..8] == MAGIC_SUB {
         Protocol::Sub
     } else if &hs[..8] == MAGIC_SUB_V1 {
@@ -358,8 +367,8 @@ fn serve_follower(mut stream: TcpStream, state: &ServerState) -> std::io::Result
     // does the first time. (The offset used to be read in the new file
     // as if it were the old one.)
     let resume = start_offset != 0 && resumable(state, start_offset)?;
-    let (snapshot, wal_position) = if resume {
-        (Vec::new(), start_offset)
+    let (snapshot, wal_position, preamble) = if resume {
+        (Vec::new(), start_offset, Vec::new())
     } else {
         capture_snapshot(state)?
     };
@@ -374,6 +383,9 @@ fn serve_follower(mut stream: TcpStream, state: &ServerState) -> std::io::Result
             stream.write_all(&snapshot)?;
         }
         stream.write_all(&wal_position.to_le_bytes())?;
+        // 9.2.0 — what the log after `wal_position` needs in front of it.
+        stream.write_all(&(preamble.len() as u64).to_le_bytes())?;
+        stream.write_all(&preamble)?;
     } else {
         // No snapshot — signal with snap_len=0. The follower already
         // has the db file from a previous session.
@@ -396,7 +408,7 @@ fn serve_follower(mut stream: TcpStream, state: &ServerState) -> std::io::Result
     // reconnect; correct. True chunk-level resume (sub-segment
     // progress survives mid-segment disconnect) is carved out to
     // STABILITY § v6.7 — pre-v6.7.8.
-    if matches!(protocol, Protocol::V2) {
+    if matches!(protocol, Protocol::V3) {
         forward_cold_segments(&mut stream, state)?;
     }
 
@@ -407,8 +419,7 @@ fn serve_follower(mut stream: TcpStream, state: &ServerState) -> std::io::Result
         return Ok(());
     }
     match protocol {
-        Protocol::V1 => tail_wal_v1(stream, state, wal_position),
-        Protocol::V2 | Protocol::Sub => tail_wal_v2(stream, state, wal_position),
+        Protocol::V3 | Protocol::Sub => tail_wal_v2(stream, state, wal_position),
     }
 }
 
@@ -974,8 +985,8 @@ fn current_wal_end(state: &ServerState) -> std::io::Result<u64> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Protocol {
-    V1,
-    V2,
+    /// 9.2.0 — a follower (`MAGIC_V3`).
+    V3,
     /// v6.1.4 — subscription protocol (`MAGIC_SUB`). No initial
     /// snapshot; v2-shaped frame stream after the
     /// effective-start-offset handshake reply.
@@ -1043,31 +1054,19 @@ fn write_applied_pos_sidecar(wal_path: &Path, pos: u64) -> std::io::Result<()> {
     Ok(())
 }
 
-fn capture_snapshot(state: &ServerState) -> std::io::Result<(Vec<u8>, u64)> {
-    let engine_guard = state
+/// The snapshot, the WAL position it pairs with, and the records the log
+/// after that position needs in front of it (`handoff_preamble`), taken
+/// under one engine lock.
+fn capture_snapshot(state: &ServerState) -> std::io::Result<(Vec<u8>, u64, Vec<u8>)> {
+    let mut engine_guard = state
         .engine
         .write()
         .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
     let snapshot = engine_guard.snapshot();
+    let preamble = crate::wal_session::handoff_preamble(state, &mut engine_guard)?;
     let wal_position = current_wal_end(state)?;
     drop(engine_guard);
-    Ok((snapshot, wal_position))
-}
-
-/// v1 tail: stream raw WAL bytes to the follower as they appear.
-/// Polls every 50 ms when idle.
-fn tail_wal_v1(mut stream: TcpStream, state: &ServerState, start: u64) -> std::io::Result<()> {
-    let mut f = crate::wal_file::WalReader::open(state, Some(start))?;
-    let mut buf = [0u8; 4096];
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            thread::sleep(TAIL_POLL);
-            continue;
-        }
-        stream.write_all(&buf[..n])?;
-        stream.flush()?;
-    }
+    Ok((snapshot, wal_position, preamble))
 }
 
 /// v4.36: v2 tail. Frames WAL byte chunks as type `0x00`; emits a
@@ -1302,7 +1301,7 @@ fn follow_once(
     // follower (deploy v4.36 to the primary first); old v4.x clients
     // keep working via v1 magic on the master side.
     let mut hs = Vec::with_capacity(16);
-    hs.extend_from_slice(MAGIC_V2);
+    hs.extend_from_slice(MAGIC_V3);
     hs.extend_from_slice(&start_offset.to_le_bytes());
     stream.write_all(&hs)?;
     stream.flush()?;
@@ -1328,7 +1327,20 @@ fn follow_once(
         let mut pos_buf = [0u8; 8];
         stream.read_exact(&mut pos_buf)?;
         applied_offset = u64::from_le_bytes(pos_buf);
-        std::fs::write(wal_path, b"")?;
+        // 9.2.0 — the records the log after that position needs in front
+        // of it: the primary's open transactions so far and their
+        // sessions. They start this follower's own WAL, so its recovery
+        // replays them too.
+        let mut len_buf = [0u8; 8];
+        stream.read_exact(&mut len_buf)?;
+        let mut preamble = vec![
+            0u8;
+            usize::try_from(u64::from_le_bytes(len_buf)).map_err(|_| {
+                std::io::Error::other("preamble length exceeds usize range")
+            })?
+        ];
+        stream.read_exact(&mut preamble)?;
+        std::fs::write(wal_path, &preamble)?;
         // Reload engine from new snapshot bytes.
         let new_engine = Engine::restore_envelope(&snap)
             .map_err(|e| std::io::Error::other(format!("follower restore from snapshot: {e}")))?;
@@ -1340,6 +1352,7 @@ fn follow_once(
         // A fresh snapshot replaces the engine, and with it every
         // transaction the old one had open.
         *replay = crate::wal_session::ReplayState::for_follower();
+        apply_records(&preamble, &mut g, replay)?;
     }
     state
         .lag_state
@@ -1726,31 +1739,7 @@ fn subscribe_once(
                     .engine
                     .write()
                     .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
-                let mut cur = 0usize;
-                let applied = (|| -> std::io::Result<()> {
-                    while let Some(rec) = crate::wal::next_record(&payload[cur..])? {
-                        match rec.tag {
-                            Some(tag) => {
-                                crate::wal::dispatch_v3_record(
-                                    tag,
-                                    rec.payload,
-                                    cur,
-                                    &mut eng,
-                                    replay,
-                                )?;
-                            }
-                            None => {
-                                let sql = core::str::from_utf8(rec.payload).map_err(|_| {
-                                    std::io::Error::other("non-UTF-8 SQL in subscribed WAL record")
-                                })?;
-                                replay.apply(&mut eng, sql, cur, false)?;
-                            }
-                        }
-                        cur += rec.len;
-                    }
-                    Ok(())
-                })();
-                if let Err(e) = applied {
+                if let Err(e) = apply_records(&payload, &mut eng, replay) {
                     // Nothing of a unit that failed stays open.
                     replay.finish(&mut eng);
                     return Err(std::io::Error::other(format!("subscription {name:?}: {e}")));
@@ -1778,6 +1767,35 @@ fn subscribe_once(
             }
         }
     }
+}
+
+/// Apply complete WAL records, in the sessions and transactions they name.
+fn apply_records(
+    bytes: &[u8],
+    eng: &mut spg_engine::Engine,
+    replay: &mut crate::wal_session::ReplayState,
+) -> std::io::Result<()> {
+    let mut cur = 0usize;
+    while let Some(rec) = crate::wal::next_record(&bytes[cur..])? {
+        match rec.tag {
+            Some(tag) => {
+                crate::wal::dispatch_v3_record(tag, rec.payload, cur, eng, replay)?;
+            }
+            None => {
+                let sql = core::str::from_utf8(rec.payload)
+                    .map_err(|_| std::io::Error::other("non-UTF-8 SQL in a WAL record"))?;
+                replay.apply(eng, sql, cur, false)?;
+            }
+        }
+        cur += rec.len;
+    }
+    if cur != bytes.len() {
+        return Err(std::io::Error::other(format!(
+            "{} trailing byte(s) after the last whole WAL record",
+            bytes.len() - cur
+        )));
+    }
+    Ok(())
 }
 
 /// Helper around `read_exact` that returns `Ok(false)` instead of

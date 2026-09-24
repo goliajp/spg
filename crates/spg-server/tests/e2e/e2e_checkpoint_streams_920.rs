@@ -227,3 +227,52 @@ fn a_subscriber_keeps_streaming_across_a_publisher_checkpoint() {
     ok(&mut p, "INSERT INTO t VALUES (99, 'last')");
     assert_eq!(converged(&mut s, LISTING, "99"), "5 6 99");
 }
+
+/// A follower that first connects while a transaction is open on the
+/// primary receives the whole transaction. It was sent a snapshot of the
+/// committed data and the log from the current end, so the half written
+/// before it connected reached it in neither.
+#[test]
+fn a_follower_that_joins_mid_transaction_receives_all_of_it() {
+    let dir = unique_dir("join");
+    let (_p, p_addrs) = spawn_primary(&dir);
+    let mut p = connect(&p_addrs.pgwire.expect("primary pgwire"), &[]);
+    ok(&mut p, "CREATE TABLE t (id INT, pad TEXT)");
+    ok(&mut p, "BEGIN");
+    ok(&mut p, "INSERT INTO t VALUES (1, 'a')");
+    let (_f, f_addr) = spawn_follower(&dir, p_addrs.repl.as_deref().expect("repl"));
+    let mut f = connect(&f_addr, &[]);
+    // The follower has bootstrapped once it knows the table.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while query(&mut f, "SELECT count(*) FROM t").is_err() {
+        assert!(Instant::now() < deadline, "follower never bootstrapped");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    ok(&mut p, "INSERT INTO t VALUES (2, 'b')");
+    ok(&mut p, "COMMIT");
+    ok(&mut p, "INSERT INTO t VALUES (99, 'last')");
+    assert_eq!(ids(&mut p, LISTING), "1 2 99");
+    assert_eq!(converged(&mut f, LISTING, "99"), "1 2 99");
+}
+
+/// A follower that joins after a session changed its search path applies
+/// that session's later writes in it.
+#[test]
+fn a_follower_that_joins_after_a_set_applies_writes_in_that_path() {
+    let dir = unique_dir("join-path");
+    let (_p, p_addrs) = spawn_primary(&dir);
+    let mut p = connect(&p_addrs.pgwire.expect("primary pgwire"), &[]);
+    ok(&mut p, "CREATE SCHEMA s1");
+    ok(&mut p, "CREATE TABLE public.t (id INT)");
+    ok(&mut p, "CREATE TABLE s1.t (id INT)");
+    ok(&mut p, "SET search_path = s1");
+    ok(&mut p, "INSERT INTO t VALUES (1)");
+    let (_f, f_addr) = spawn_follower(&dir, p_addrs.repl.as_deref().expect("repl"));
+    let mut f = connect(&f_addr, &[]);
+    let listing =
+        "SELECT 's1' || id FROM s1.t UNION ALL SELECT 'public' || id FROM public.t ORDER BY 1";
+    assert_eq!(converged(&mut f, listing, "s11"), "s11");
+    ok(&mut p, "INSERT INTO t VALUES (99)");
+    assert_eq!(ids(&mut p, listing), "s11 s199");
+    assert_eq!(converged(&mut f, listing, "99"), "s11 s199");
+}

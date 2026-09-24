@@ -532,3 +532,32 @@ fn a_set_in_a_rolled_back_transaction_is_undone() {
     ok(&mut a, "COMMIT");
     assert_eq!(ids(&mut a, "SHOW search_path"), "s3");
 }
+
+/// A session that first writes to the log inside a transaction that
+/// changed its search path describes itself as it stood before the
+/// transaction: recovery's ROLLBACK then restores what the server's did.
+/// It described itself as it stood at that record, so recovery rolled
+/// back to the transaction's own search path and put the next write in
+/// that schema.
+#[test]
+fn a_session_first_logged_inside_a_transaction_recovers_its_rollback() {
+    let dir = unique_dir("first-in-tx");
+    let (guard, addr) = spawn(&dir);
+    let mut setup = connect(&addr, &[]);
+    ok(&mut setup, "CREATE SCHEMA s2");
+    ok(&mut setup, "CREATE TABLE public.t (id INT)");
+    ok(&mut setup, "CREATE TABLE s2.t (id INT)");
+    let mut a = connect(&addr, &[]);
+    ok(&mut a, "BEGIN");
+    ok(&mut a, "SET search_path = s2");
+    ok(&mut a, "INSERT INTO t VALUES (1)");
+    ok(&mut a, "ROLLBACK");
+    ok(&mut a, "INSERT INTO t VALUES (2)");
+    let listing =
+        "SELECT 's2' || id FROM s2.t UNION ALL SELECT 'public' || id FROM public.t ORDER BY 1";
+    assert_eq!(ids(&mut a, listing), "public2");
+    crash(guard);
+    let (_guard, addr) = spawn(&dir);
+    let mut c = connect(&addr, &[]);
+    assert_eq!(ids(&mut c, listing), "public2");
+}

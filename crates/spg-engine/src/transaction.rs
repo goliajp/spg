@@ -210,6 +210,13 @@ pub(crate) struct TxGucs {
     savepoints: Vec<(String, BTreeMap<String, String>, BTreeMap<String, String>)>,
 }
 
+impl TxGucs {
+    /// The settings before the transaction changed any.
+    pub(crate) fn before(&self) -> &BTreeMap<String, String> {
+        &self.before
+    }
+}
+
 impl Engine {
     /// The transaction slot THIS statement runs in, open or not.
     ///
@@ -330,15 +337,6 @@ impl Engine {
                 self.clear_session_param(k);
             }
         }
-    }
-
-    /// The session's settings as they stood before its open transaction
-    /// changed any (the current ones when it has changed none, or has no
-    /// transaction open).
-    pub(crate) fn settings_outside_tx(&self) -> BTreeMap<String, String> {
-        self.own_open_tx()
-            .and_then(|tx| self.tx_gucs.get(&tx))
-            .map_or_else(|| self.sess().session_params.clone(), |g| g.before.clone())
     }
 
     /// v7.37.17 (Phase E2) — READ COMMITTED per-statement rebase: move

@@ -16,8 +16,11 @@
 //! wal_pos:  8 bytes  WAL byte offset *at capture* (the end-marker
 //!                    a subsequent incremental can use as `since`)
 //! wal_len:  8 bytes  length of WAL bytes shipped in this bundle
-//! wal:      wal_len bytes  (for a full backup: WAL[0..wal_pos];
-//!                           for an incremental: WAL[since..wal_pos])
+//! wal:      wal_len bytes  (for a full backup: the records the WAL
+//!                           after wal_pos needs in front of it — the
+//!                           transactions open at capture and their
+//!                           sessions, 9.2.0; for an incremental:
+//!                           WAL[since..wal_pos])
 //! crc32:    4 bytes  CRC32 of every byte before it, present only
 //!                    when magic == SPGBKUP\x02.
 //! ```
@@ -96,10 +99,17 @@ impl From<std::io::Error> for BackupError {
 /// `since` value a future incremental should pass).
 ///
 /// The snapshot bytes already encode every write committed up to
-/// `wal_pos`, so we deliberately ship `wal_len = 0` in the bundle
-/// — replaying the WAL on top of the snapshot would duplicate
-/// every CREATE / INSERT. The `wal_pos` field stays in the
-/// envelope so a follow-up incremental can use it as `SINCE`.
+/// `wal_pos`, so the bundle does not ship the WAL before it —
+/// replaying it on top of the snapshot would duplicate every CREATE /
+/// INSERT. The `wal_pos` field stays in the envelope so a follow-up
+/// incremental can use it as `SINCE`.
+///
+/// 9.2.0 — what it does ship is the records the WAL after `wal_pos`
+/// needs in front of it (`wal_session::handoff_preamble`): a
+/// transaction open at capture has its first half before `wal_pos` and
+/// not in the snapshot, and a session's settings are in neither. The
+/// section was empty, and a restore from a full backup and an
+/// incremental committed such a transaction without its first half.
 pub fn take_full_backup(state: &ServerState, dest: &Path) -> Result<u64, BackupError> {
     let Some(wal) = state.wal.as_ref() else {
         return Err(BackupError::NoWal);
@@ -107,20 +117,21 @@ pub fn take_full_backup(state: &ServerState, dest: &Path) -> Result<u64, BackupE
     // 9.2.0 — the position is an LSN (see `wal_file`), read under the
     // engine lock with the snapshot so the two are a pair; it was read
     // after the lock was released, and a write in between was in neither.
-    let (snapshot, wal_pos) = {
-        let guard = state
+    let (snapshot, wal_pos, preamble) = {
+        let mut guard = state
             .engine
             .write()
             .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
         let snap = guard.snapshot();
+        let preamble = crate::wal_session::handoff_preamble(state, &mut guard)?;
         let pos = wal
             .lock()
             .map_err(|_| std::io::Error::other("wal mutex poisoned"))?
             .end_lsn()?;
         drop(guard);
-        (snap, pos)
+        (snap, pos, preamble)
     };
-    write_bundle(dest, KIND_FULL, 0, &snapshot, wal_pos, &[])?;
+    write_bundle(dest, KIND_FULL, 0, &snapshot, wal_pos, &preamble)?;
     Ok(wal_pos)
 }
 

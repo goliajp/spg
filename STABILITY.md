@@ -206,6 +206,14 @@ full, 1 = incremental); adding new kinds is a MINOR bump,
 changing the layout of an existing kind is MAJOR. Writers from
 v4.37 on emit `\x02`; readers accept both magics.
 
+9.2.0 — a full bundle's WAL section is no longer empty: it holds the
+records the WAL after `wal_pos` needs in front of it (the
+transactions open at capture and their sessions), and a restore
+appends each bundle's section to the WAL in order, as before.
+`wal_pos` and an incremental's `SINCE` are log sequence numbers; an
+incremental whose `SINCE` a checkpoint has since removed is refused
+("take a full backup").
+
 ### Replication protocol (port `SPG_REPL_ADDR`)
 
 Two negotiable wire versions on the same port; the follower
@@ -227,6 +235,23 @@ Backwards-compat rule: unknown frame types and unknown payload
 sizes on known types MUST be tolerated (followers skip them).
 This is the extension point for future status fields without a
 v3 magic bump.
+
+- `SPGREPL\x03` (9.2.0) — the v2 exchange, with the snapshot
+  reply followed by `[u64 LE len][len bytes]`: the WAL records the
+  log after the snapshot's position needs in front of it (the
+  transactions open when the snapshot was taken, from their
+  `BEGIN`, and the sessions they run in). The follower writes them
+  at the start of its own WAL and applies them before streaming.
+  A 9.2.0 primary refuses `\x01` and `\x02` followers by name:
+  they bootstrapped without those transactions (a follower that
+  connected mid-transaction committed only its second half), and
+  cannot read 9.2.0 WAL records anyway. Upgrade followers with the
+  primary.
+
+WAL positions (9.2.0) are log sequence numbers: a checkpoint no
+longer resets them to 0 (the new WAL file begins with an ORIGIN
+record naming where its records start). A follower that asks to
+resume before the current WAL file gets a fresh snapshot.
 
 The complete wire layout for both versions lives in
 `crates/spg-server/src/replication.rs`'s module doc.
