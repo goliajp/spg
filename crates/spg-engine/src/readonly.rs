@@ -63,8 +63,11 @@ impl Engine {
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
         let transient = Engine {
-            catalog: snapshot.catalog.clone(),
-            statistics: snapshot.statistics.clone(),
+            world: crate::world::WorldRef::Owned(crate::world::World {
+                catalog: snapshot.catalog.clone(),
+                statistics: snapshot.statistics.clone(),
+                ..crate::world::World::default()
+            }),
             clock: snapshot.clock,
             max_query_rows: snapshot.max_query_rows,
             ..Engine::default()
@@ -114,8 +117,11 @@ impl Engine {
         // `Engine::execute_prepared_in_as`.
         crate::constfold::fold_statement(&mut stmt);
         let transient = Engine {
-            catalog: snapshot.catalog.clone(),
-            statistics: snapshot.statistics.clone(),
+            world: crate::world::WorldRef::Owned(crate::world::World {
+                catalog: snapshot.catalog.clone(),
+                statistics: snapshot.statistics.clone(),
+                ..crate::world::World::default()
+            }),
             clock: snapshot.clock,
             max_query_rows: snapshot.max_query_rows,
             ..Engine::default()

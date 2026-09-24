@@ -79,6 +79,7 @@ mod info_schema;
 mod session_scope;
 mod shared;
 mod sync;
+mod world;
 
 /// 9.0.0 (N23) — every `information_schema` relation PostgreSQL 18.6
 /// publishes, for the pin that asks each one whether it answers.
@@ -1490,21 +1491,15 @@ pub(crate) struct MaintenanceStats {
 pub struct Engine {
     /// v7.39 (parallel-agg P0) — see [`ParallelRunner`].
     pub(crate) parallel_runner: ParallelRunnerSlot,
-    /// Committed catalog — what survives `Engine::snapshot()` and what
-    /// outside-TX `SELECT`s read.
-    catalog: Catalog,
+    /// 9.2.0 — the committed database every connection reads: the base
+    /// catalog, its version bookkeeping, roles, publications, statistics.
+    /// See [`crate::world`].
+    pub(crate) world: crate::world::WorldRef,
     /// Active TX slots, keyed by `TxId`. Empty when no TX is in flight.
     /// v4.41.1 runtime invariant: at most one entry (single-writer
     /// model unchanged). v4.42 will let dispatch hold multiple entries
     /// concurrently for group commit + engine MVCC.
     tx_catalogs: BTreeMap<TxId, TxState>,
-    /// v7.39 (round 552) — the COMMIT SEQUENCE at which each table was
-    /// last written. Commit order, not begin order: a transaction that
-    /// began first can commit last, so the writer version allocated at
-    /// BEGIN cannot answer "did this change after I read it".
-    table_last_commit: BTreeMap<String, u64>,
-    /// Monotonic, bumped once per successful COMMIT.
-    commit_seq: u64,
     /// Which slot the next exec_* call should mutate. Set by
     /// `execute_in(sql, tx_id)` at the entry point; legacy `execute(sql)`
     /// sets it to `IMPLICIT_TX`. None when no TX is in flight (read /
@@ -1514,33 +1509,6 @@ pub struct Engine {
     /// row locks, advisory locks, notifications, statistics. See
     /// [`crate::shared::Shared`].
     pub(crate) shared: alloc::sync::Arc<crate::shared::Shared>,
-    /// v7.37.15 (Phase C) — versions allocated by in-flight
-    /// writers. Snapshot construction folds this into the
-    /// `Snapshot.in_progress` set so concurrent readers (or readers
-    /// inside an older snapshot's REPEATABLE READ) don't see
-    /// uncommitted writes.
-    ///
-    /// SPG's single-writer invariant means at most one writer
-    /// version sits here at any moment (the one currently
-    /// executing inside the engine write lock). The set survives
-    /// engine clones because tx-commit removes versions before the
-    /// `Engine::snapshot_data` returns, so a snapshot taken after
-    /// commit observes an empty set.
-    ///
-    /// `BTreeSet` (not Vec) so iteration is sorted — Snapshot
-    /// constructor expects the input sorted for binary-search
-    /// `contains` correctness.
-    active_writer_versions: BTreeSet<u64>,
-    /// v7.37.15 (Phase C.2) — writer versions that ABORTED (rolled
-    /// back). The engine-side visibility oracle ([`Self::xact_status`])
-    /// consults this to report `Aborted` for a version that left the
-    /// in-flight set via rollback rather than commit — the third state
-    /// the abort-aware [`spg_storage::snapshot::Snapshot::visible_with_status`]
-    /// needs once Phase C.3's in-place writes leave aborted stamps in
-    /// place. Pruned below `oldest_active` by vacuum (Phase D); until
-    /// then it grows only with rolled-back transactions (a never-die
-    /// follow-up, not a commit-path leak).
-    aborted_versions: BTreeSet<u64>,
     /// v7.37.15 (Phase C.3) — kill switch for the in-place MVCC write
     /// path. `false` (default) = legacy physical semantics (DELETE
     /// physically removes the row, UPDATE replaces in place). `true` =
@@ -1646,24 +1614,6 @@ pub struct Engine {
     /// in) keeps today's behaviour exactly: a sort that outgrows
     /// `max_query_bytes` still refuses rather than spilling.
     pub(crate) temp_run_factory: Option<crate::TempRunFactory>,
-    /// v4.1 RBAC user table. Empty means "no RBAC configured yet" —
-    /// the server decides what that means at the auth boundary
-    /// (open mode vs legacy single-password mode). User CRUD goes
-    /// through `create_user`/`drop_user`/`verify_user`; persistence
-    /// rides the snapshot envelope alongside the catalog.
-    pub(crate) users: UserStore,
-    /// v6.1.2 logical-replication publication catalog. Empty until
-    /// `CREATE PUBLICATION` runs. Persistence rides the v3 envelope
-    /// trailer (see `build_envelope`).
-    publications: publications::Publications,
-    /// v6.1.4 logical-replication subscription catalog. Empty until
-    /// `CREATE SUBSCRIPTION` runs. Persistence rides the v4 envelope
-    /// trailer.
-    subscriptions: subscriptions::Subscriptions,
-    /// v6.2.0 — per-column statistics for the cost-based optimizer.
-    /// Populated by `ANALYZE`; queried via `spg_statistic` virtual
-    /// table. Persistence rides the v5 envelope trailer.
-    statistics: statistics::Statistics,
     /// v6.5.2 — connection-state provider callback. spg-server
     /// registers a function at startup that snapshots its
     /// per-pgwire-connection registry into `ActivityRow`s; engine
@@ -1716,15 +1666,6 @@ pub struct Engine {
     pub(crate) tz_abbrev_fn: Option<TzAbbrevFn>,
     /// v7.39 (round 502) — see [`TzAllFn`].
     pub(crate) tz_all_fn: Option<TzAllFn>,
-    /// v7.39 (round 196) — bumped after every completed statement that
-    /// ran OUTSIDE a transaction block (any autocommit statement, plus
-    /// COMMIT itself via the post-statement check). An open tx whose
-    /// `rebased_at_epoch` equals this value knows the committed base
-    /// hasn't moved and skips the per-statement RC rebase (whose
-    /// write-set extraction full-scans every touched table).
-    /// Over-approximation is deliberate: read-only statements bump it
-    /// too, which only costs an extra (correct) rebase.
-    pub(crate) commit_epoch: u64,
     /// v7.38 (read01 P3.19) — what each transaction has done to its
     /// session's settings, PER TRANSACTION SLOT: the settings before its
     /// first change (ROLLBACK), the ones its plain `SET`s leave (COMMIT),
@@ -1755,15 +1696,6 @@ pub struct Engine {
     /// rule-rewrite path (which would recurse forever). INSERT captures its
     /// post-image rows directly and needs no such guard.
     rule_rewrite_active: bool,
-    /// v7.16.2 — true on the temp Engine an outer
-    /// `exec_select_with_meta_views` builds, telling that
-    /// temp engine "stop short-circuiting into the meta-view
-    /// path — your catalog already has the materialised
-    /// tables; just run the regular SELECT." Without this we'd
-    /// infinite-loop since the meta-view name (e.g.
-    /// `__spg_info_columns`) still triggers
-    /// `select_references_meta_view`.
-    meta_views_materialised: bool,
     /// v7.38 元机制 D — frozen snapshot of `SPG_TEST_*` env vars. Read
     /// once at construction (`with_env_cfg`) and queried on hot paths
     /// via `engine.env_cfg().<field>`. Production builds keep this at
@@ -1791,32 +1723,6 @@ pub struct Engine {
     /// Redo captured by the most recent successful mutating `execute`,
     /// awaiting drain by the embedding layer. Cleared on each capture.
     last_redo: Vec<RowChange>,
-    /// v7.39 (round 735, S14/B3) — per-materialized-view refresh
-    /// watermark: the (table, change-seq) pairs its last full refresh
-    /// saw. When every dependency's seq is unchanged, REFRESH is an
-    /// O(1) no-op — an incremental-maintenance first step PG does not
-    /// have (its REFRESH always recomputes).
-    matview_refresh_watermark: alloc::collections::BTreeMap<String, Vec<(String, u64)>>,
-    /// v7.39 (round 736, S14/B3 knife 2) — delta-maintainable
-    /// materialized views: mv name -> its single base table. Registered
-    /// at CREATE MATERIALIZED VIEW / full REFRESH when the body is a
-    /// single-stored-table pure projection (no aggregates / joins /
-    /// CTEs / subqueries / DISTINCT / ORDER / LIMIT / windows / SRFs).
-    matview_maintainable: alloc::collections::BTreeMap<String, String>,
-    /// Buffered base-table row changes per maintainable view, fanned
-    /// out from the statement redo drain. Capped (see
-    /// `MATVIEW_DELTA_CEILING`); an overflowed view falls back to a
-    /// full refresh — never-die, never-stale.
-    matview_delta_buf: alloc::collections::BTreeMap<String, Vec<RowChange>>,
-    matview_delta_overflow: alloc::collections::BTreeSet<String>,
-    /// v7.39 (round 738, S14/B3 knife 3) — per-view row map: expected
-    /// PHYSICAL length of the view's backing table, plus base-row
-    /// RowId -> view row position. Built only by the maintainable full
-    /// refresh's internal scan (the SQL path cannot see rowids), and
-    /// consulted by the delete/tombstone delta arms. In-memory: restart
-    /// or any length mismatch (a vacuum moved rows) -> full refresh.
-    matview_row_map:
-        alloc::collections::BTreeMap<String, (usize, alloc::collections::BTreeMap<u64, usize>)>,
 }
 
 /// v7.12.7 — hard cap on nested trigger-emitted embedded SQL
@@ -1967,19 +1873,32 @@ pub type AuditVerifier = fn() -> (i64, i64);
 impl Engine {
     pub fn new() -> Self {
         Self {
-            catalog: Self::shared(Catalog::new()),
+            world: crate::world::WorldRef::Owned(crate::world::World {
+                catalog: Self::shared(Catalog::new()),
+                table_last_commit: BTreeMap::new(),
+                commit_seq: 0,
+                active_writer_versions: BTreeSet::new(),
+                aborted_versions: BTreeSet::new(),
+                users: UserStore::new(),
+                publications: publications::Publications::new(),
+                subscriptions: subscriptions::Subscriptions::new(),
+                statistics: statistics::Statistics::new(),
+                commit_epoch: 0,
+                meta_views_materialised: false,
+                matview_refresh_watermark: alloc::collections::BTreeMap::new(),
+                matview_maintainable: alloc::collections::BTreeMap::new(),
+                matview_delta_buf: alloc::collections::BTreeMap::new(),
+                matview_delta_overflow: alloc::collections::BTreeSet::new(),
+                matview_row_map: alloc::collections::BTreeMap::new(),
+            }),
             parallel_runner: ParallelRunnerSlot::default(),
             tx_catalogs: BTreeMap::new(),
-            table_last_commit: BTreeMap::new(),
-            commit_seq: 0,
             current_tx: None,
             session0: SessionBag::default(),
             sessions: Vec::new(),
             session_slots: BTreeMap::new(),
             plan_cache_max: plan_cache::PLAN_CACHE_MAX_ENTRIES,
             shared: alloc::sync::Arc::new(crate::shared::Shared::new()),
-            active_writer_versions: BTreeSet::new(),
-            aborted_versions: BTreeSet::new(),
             mvcc_inplace: !cfg!(feature = "mvcc-inplace-off"),
             autovacuum: true,
             autovacuum_inline: true,
@@ -1992,10 +1911,6 @@ impl Engine {
             max_query_rows: None,
             max_query_bytes: None,
             temp_run_factory: None,
-            users: UserStore::new(),
-            publications: publications::Publications::new(),
-            subscriptions: subscriptions::Subscriptions::new(),
-            statistics: statistics::Statistics::new(),
             activity_provider: None,
             audit_chain_provider: None,
             audit_verifier: None,
@@ -2011,11 +1926,9 @@ impl Engine {
             tz_canon_fn: None,
             tz_abbrev_fn: None,
             tz_all_fn: None,
-            commit_epoch: 0,
             tx_gucs: BTreeMap::new(),
             trigger_recursion_depth: 0,
             rule_rewrite_active: false,
-            meta_views_materialised: false,
             env_cfg: testkit::EnvConfig::default(),
             #[cfg(feature = "injection-points")]
             injection_store: alloc::sync::Arc::new(
@@ -2023,11 +1936,6 @@ impl Engine {
             ),
             redo_capture: false,
             last_redo: Vec::new(),
-            matview_refresh_watermark: alloc::collections::BTreeMap::new(),
-            matview_maintainable: alloc::collections::BTreeMap::new(),
-            matview_delta_buf: alloc::collections::BTreeMap::new(),
-            matview_delta_overflow: alloc::collections::BTreeSet::new(),
-            matview_row_map: alloc::collections::BTreeMap::new(),
         }
     }
 
@@ -2043,7 +1951,7 @@ impl Engine {
     pub fn clone_snapshot(&self) -> CatalogSnapshot {
         CatalogSnapshot {
             catalog: self.active_catalog().clone(),
-            statistics: self.statistics.clone(),
+            statistics: self.world.statistics.clone(),
             clock: self.clock,
             max_query_rows: self.max_query_rows,
         }
@@ -2161,7 +2069,7 @@ impl Engine {
             .and_then(|t| self.tx_writer_versions.get(&t).copied())
             .unwrap_or(0);
         let version = spg_storage::row_header::current_version();
-        if self.active_writer_versions.is_empty() {
+        if self.world.active_writer_versions.is_empty() {
             // Hot path: no writer in flight. Snapshot::unbounded()
             // would also work, but pinning to the live cursor
             // means the snapshot's oldest_active is accurate
@@ -2173,7 +2081,8 @@ impl Engine {
                 reader_tx_id,
             );
         }
-        let sorted: alloc::vec::Vec<u64> = self.active_writer_versions.iter().copied().collect();
+        let sorted: alloc::vec::Vec<u64> =
+            self.world.active_writer_versions.iter().copied().collect();
         let oldest = *sorted.first().unwrap_or(&version);
         spg_storage::snapshot::Snapshot::new(
             version,
@@ -2190,7 +2099,7 @@ impl Engine {
     /// writer can stamp it on `xmin` / `xmax`.
     pub fn begin_writer_version(&mut self) -> u64 {
         let v = spg_storage::row_header::next_version();
-        self.active_writer_versions.insert(v);
+        self.world.active_writer_versions.insert(v);
         v
     }
 
@@ -2202,7 +2111,7 @@ impl Engine {
     /// No-op if the version was never allocated; matches PG's
     /// idempotent `TransactionIdCommitTree` semantics.
     pub fn commit_writer_version(&mut self, v: u64) {
-        self.active_writer_versions.remove(&v);
+        self.world.active_writer_versions.remove(&v);
     }
 
     /// v7.37.15 (Phase C.2) — mark a previously-allocated writer
@@ -2216,8 +2125,8 @@ impl Engine {
     ///
     /// Idempotent; a no-op if the version was never allocated.
     pub fn abort_writer_version(&mut self, v: u64) {
-        self.active_writer_versions.remove(&v);
-        self.aborted_versions.insert(v);
+        self.world.active_writer_versions.remove(&v);
+        self.world.aborted_versions.insert(v);
     }
 
     /// v7.37.15 (Phase C.2) — the visibility oracle's terminal-status
@@ -2235,9 +2144,9 @@ impl Engine {
     #[must_use]
     pub fn xact_status(&self, v: u64) -> spg_storage::snapshot::XactStatus {
         use spg_storage::snapshot::XactStatus;
-        if self.active_writer_versions.contains(&v) {
+        if self.world.active_writer_versions.contains(&v) {
             XactStatus::InProgress
-        } else if self.aborted_versions.contains(&v) {
+        } else if self.world.aborted_versions.contains(&v) {
             XactStatus::Aborted
         } else {
             XactStatus::Committed
@@ -2457,19 +2366,32 @@ impl Engine {
     pub fn restore(catalog: Catalog) -> Self {
         Self {
             lock_skip_rows: None,
-            catalog: Self::shared(catalog),
+            world: crate::world::WorldRef::Owned(crate::world::World {
+                catalog: Self::shared(catalog),
+                table_last_commit: BTreeMap::new(),
+                commit_seq: 0,
+                active_writer_versions: BTreeSet::new(),
+                aborted_versions: BTreeSet::new(),
+                users: UserStore::new(),
+                publications: publications::Publications::new(),
+                subscriptions: subscriptions::Subscriptions::new(),
+                statistics: statistics::Statistics::new(),
+                commit_epoch: 0,
+                meta_views_materialised: false,
+                matview_refresh_watermark: alloc::collections::BTreeMap::new(),
+                matview_maintainable: alloc::collections::BTreeMap::new(),
+                matview_delta_buf: alloc::collections::BTreeMap::new(),
+                matview_delta_overflow: alloc::collections::BTreeSet::new(),
+                matview_row_map: alloc::collections::BTreeMap::new(),
+            }),
             parallel_runner: ParallelRunnerSlot::default(),
             tx_catalogs: BTreeMap::new(),
-            table_last_commit: BTreeMap::new(),
-            commit_seq: 0,
             current_tx: None,
             session0: SessionBag::default(),
             sessions: Vec::new(),
             session_slots: BTreeMap::new(),
             plan_cache_max: plan_cache::PLAN_CACHE_MAX_ENTRIES,
             shared: alloc::sync::Arc::new(crate::shared::Shared::new()),
-            active_writer_versions: BTreeSet::new(),
-            aborted_versions: BTreeSet::new(),
             mvcc_inplace: !cfg!(feature = "mvcc-inplace-off"),
             autovacuum: true,
             autovacuum_inline: true,
@@ -2481,10 +2403,6 @@ impl Engine {
             max_query_rows: None,
             max_query_bytes: None,
             temp_run_factory: None,
-            users: UserStore::new(),
-            publications: publications::Publications::new(),
-            subscriptions: subscriptions::Subscriptions::new(),
-            statistics: statistics::Statistics::new(),
             activity_provider: None,
             audit_chain_provider: None,
             audit_verifier: None,
@@ -2500,11 +2418,9 @@ impl Engine {
             tz_canon_fn: None,
             tz_abbrev_fn: None,
             tz_all_fn: None,
-            commit_epoch: 0,
             tx_gucs: BTreeMap::new(),
             trigger_recursion_depth: 0,
             rule_rewrite_active: false,
-            meta_views_materialised: false,
             env_cfg: testkit::EnvConfig::default(),
             #[cfg(feature = "injection-points")]
             injection_store: alloc::sync::Arc::new(
@@ -2512,11 +2428,6 @@ impl Engine {
             ),
             redo_capture: false,
             last_redo: Vec::new(),
-            matview_refresh_watermark: alloc::collections::BTreeMap::new(),
-            matview_maintainable: alloc::collections::BTreeMap::new(),
-            matview_delta_buf: alloc::collections::BTreeMap::new(),
-            matview_delta_overflow: alloc::collections::BTreeSet::new(),
-            matview_row_map: alloc::collections::BTreeMap::new(),
         }
     }
 
@@ -2541,28 +2452,29 @@ impl Engine {
     /// # Errors
     /// `buf` is not a snapshot [`Self::restore_envelope`] reads.
     pub fn install_snapshot(&mut self, buf: &[u8]) -> Result<(), EngineError> {
-        let fresh = Self::restore_envelope(buf)?;
-        self.catalog = fresh.catalog;
-        self.users = fresh.users;
-        self.publications = fresh.publications;
-        self.subscriptions = fresh.subscriptions;
-        self.statistics = fresh.statistics;
+        let mut fresh = Self::restore_envelope(buf)?;
+        let restored = &mut *fresh.world;
+        self.world.catalog = core::mem::take(&mut restored.catalog);
+        self.world.users = core::mem::take(&mut restored.users);
+        self.world.publications = core::mem::take(&mut restored.publications);
+        self.world.subscriptions = core::mem::take(&mut restored.subscriptions);
+        self.world.statistics = core::mem::take(&mut restored.statistics);
         self.tx_catalogs.clear();
         self.tx_writer_versions.clear();
         self.tx_gucs.clear();
-        self.active_writer_versions.clear();
-        self.aborted_versions.clear();
+        self.world.active_writer_versions.clear();
+        self.world.aborted_versions.clear();
         self.shared.reset_for_snapshot();
-        self.table_last_commit.clear();
-        self.matview_refresh_watermark.clear();
-        self.matview_maintainable.clear();
-        self.matview_delta_buf.clear();
-        self.matview_delta_overflow.clear();
-        self.matview_row_map.clear();
-        self.meta_views_materialised = false;
+        self.world.table_last_commit.clear();
+        self.world.matview_refresh_watermark.clear();
+        self.world.matview_maintainable.clear();
+        self.world.matview_delta_buf.clear();
+        self.world.matview_delta_overflow.clear();
+        self.world.matview_row_map.clear();
+        self.world.meta_views_materialised = false;
         // Every open transaction's view is gone; the next statement of any
         // that a client still thinks it has rebases from scratch.
-        self.commit_epoch = self.commit_epoch.wrapping_add(1);
+        self.world.commit_epoch = self.world.commit_epoch.wrapping_add(1);
         self.session0.plan_cache.clear();
         for entry in self.sessions.iter_mut().flatten() {
             entry.bag.plan_cache.clear();
@@ -2615,19 +2527,32 @@ impl Engine {
                 };
                 Ok(Self {
                     lock_skip_rows: None,
-                    catalog: Self::shared(catalog),
+                    world: crate::world::WorldRef::Owned(crate::world::World {
+                        catalog: Self::shared(catalog),
+                        table_last_commit: BTreeMap::new(),
+                        commit_seq: 0,
+                        active_writer_versions: BTreeSet::new(),
+                        aborted_versions: BTreeSet::new(),
+                        users,
+                        publications,
+                        subscriptions,
+                        statistics,
+                        commit_epoch: 0,
+                        meta_views_materialised: false,
+                        matview_refresh_watermark: alloc::collections::BTreeMap::new(),
+                        matview_maintainable: alloc::collections::BTreeMap::new(),
+                        matview_delta_buf: alloc::collections::BTreeMap::new(),
+                        matview_delta_overflow: alloc::collections::BTreeSet::new(),
+                        matview_row_map: alloc::collections::BTreeMap::new(),
+                    }),
                     parallel_runner: ParallelRunnerSlot::default(),
                     tx_catalogs: BTreeMap::new(),
-                    table_last_commit: BTreeMap::new(),
-                    commit_seq: 0,
                     current_tx: None,
                     session0: SessionBag::default(),
                     sessions: Vec::new(),
                     session_slots: BTreeMap::new(),
                     plan_cache_max: plan_cache::PLAN_CACHE_MAX_ENTRIES,
                     shared: alloc::sync::Arc::new(crate::shared::Shared::new()),
-                    active_writer_versions: BTreeSet::new(),
-                    aborted_versions: BTreeSet::new(),
                     mvcc_inplace: !cfg!(feature = "mvcc-inplace-off"),
                     autovacuum: true,
                     autovacuum_inline: true,
@@ -2639,10 +2564,6 @@ impl Engine {
                     max_query_rows: None,
                     max_query_bytes: None,
                     temp_run_factory: None,
-                    users,
-                    publications,
-                    subscriptions,
-                    statistics,
                     activity_provider: None,
                     audit_chain_provider: None,
                     audit_verifier: None,
@@ -2658,11 +2579,9 @@ impl Engine {
                     tz_canon_fn: None,
                     tz_abbrev_fn: None,
                     tz_all_fn: None,
-                    commit_epoch: 0,
                     tx_gucs: BTreeMap::new(),
                     trigger_recursion_depth: 0,
                     rule_rewrite_active: false,
-                    meta_views_materialised: false,
                     env_cfg: testkit::EnvConfig::default(),
                     #[cfg(feature = "injection-points")]
                     injection_store: alloc::sync::Arc::new(
@@ -2670,11 +2589,6 @@ impl Engine {
                     ),
                     redo_capture: false,
                     last_redo: Vec::new(),
-                    matview_refresh_watermark: alloc::collections::BTreeMap::new(),
-                    matview_maintainable: alloc::collections::BTreeMap::new(),
-                    matview_delta_buf: alloc::collections::BTreeMap::new(),
-                    matview_delta_overflow: alloc::collections::BTreeSet::new(),
-                    matview_row_map: alloc::collections::BTreeMap::new(),
                 })
             }
             EnvelopeParse::CrcMismatch { expected, computed } => {
@@ -2694,8 +2608,8 @@ impl Engine {
         }
     }
 
-    pub const fn users(&self) -> &UserStore {
-        &self.users
+    pub fn users(&self) -> &UserStore {
+        &self.world.users
     }
 
     /// v7.39 (round 279) / 9.2.0 — the calling THREAD acts for session
@@ -2906,7 +2820,7 @@ impl Engine {
     /// its own tables.
     pub(crate) fn refresh_database(&mut self) {
         let named = self.session_param("spg.database").map(String::from);
-        let db = named.filter(|n| self.catalog.created_databases().contains(n));
+        let db = named.filter(|n| self.world.catalog.created_databases().contains(n));
         self.update_session_names(|n| n.database = db);
     }
 
@@ -2958,7 +2872,7 @@ impl Engine {
         #[cfg(not(feature = "std"))]
         {
             let n = (*self.sess().names).clone();
-            let catalogs = core::iter::once(&mut self.catalog)
+            let catalogs = core::iter::once(&mut self.world.catalog)
                 .chain(self.tx_catalogs.values_mut().map(|t| &mut t.catalog));
             for c in catalogs {
                 c.set_search_path(n.search_path.clone());
@@ -3002,15 +2916,15 @@ impl Engine {
         let prefix = Self::temp_prefix_for(id);
         for logical in owned {
             let mangled = alloc::format!("{prefix}{logical}");
-            self.catalog.drop_table(&mangled);
+            self.world.catalog.drop_table(&mangled);
         }
         for logical in owned_seqs {
             let mangled = alloc::format!("{prefix}{logical}");
-            self.catalog.drop_sequence(&mangled);
+            self.world.catalog.drop_sequence(&mangled);
         }
         for logical in owned_views {
             let mangled = alloc::format!("{prefix}{logical}");
-            self.catalog.drop_view(&mangled);
+            self.world.catalog.drop_view(&mangled);
         }
         match slot {
             Some(slot) => {
@@ -3104,7 +3018,7 @@ impl Engine {
                 .cloned()
                 .unwrap_or_else(|| alloc::string::String::from("spg")),
         );
-        for n in self.catalog.created_databases() {
+        for n in self.world.catalog.created_databases() {
             names.insert(n.clone());
         }
         names
@@ -3441,8 +3355,8 @@ impl Engine {
     /// The *committed* catalog. Note: during a transaction this returns the
     /// pre-TX state — `SELECT` inside a TX goes through `execute()` and reads
     /// the shadow. Tests that inspect outside-TX state should use this.
-    pub const fn catalog(&self) -> &Catalog {
-        &self.catalog
+    pub fn catalog(&self) -> &Catalog {
+        &self.world.catalog
     }
 
     /// Capture a frozen view of the committed engine state. Catalog
@@ -3451,11 +3365,11 @@ impl Engine {
     /// seam the background-checkpoint worker rides in CoW-2.
     pub fn snapshot_data(&self) -> EngineSnapshot {
         EngineSnapshot {
-            catalog: self.catalog.clone(),
-            users: self.users.clone(),
-            publications: self.publications.clone(),
-            subscriptions: self.subscriptions.clone(),
-            statistics: self.statistics.clone(),
+            catalog: self.world.catalog.clone(),
+            users: self.world.users.clone(),
+            publications: self.world.publications.clone(),
+            subscriptions: self.world.subscriptions.clone(),
+            statistics: self.world.statistics.clone(),
         }
     }
 
@@ -3559,7 +3473,7 @@ impl Engine {
     /// v7.37 (round 828) — the user store THIS session should read:
     /// its transaction's role shadow when one exists, the committed
     /// store otherwise. The auth path and other sessions read
-    /// `self.users` directly on purpose — an uncommitted role must not
+    /// `self.world.users` directly on purpose — an uncommitted role must not
     /// be visible to them, let alone able to log in.
     pub(crate) fn effective_users(&self) -> &crate::users::UserStore {
         if let Some(tx) = self.current_tx
@@ -3568,7 +3482,7 @@ impl Engine {
         {
             return shadow;
         }
-        &self.users
+        &self.world.users
     }
 
     /// v7.37 (round 828) — the store role DDL writes to: the TX's role
@@ -3588,7 +3502,7 @@ impl Engine {
                     .get(&tx)
                     .is_some_and(|state| state.users.is_none())
                 {
-                    let committed = self.users.clone();
+                    let committed = self.world.users.clone();
                     if let Some(state) = self.tx_catalogs.get_mut(&tx) {
                         state.users = Some(committed);
                     }
@@ -3598,7 +3512,7 @@ impl Engine {
                     .and_then(|state| state.users.as_mut())
                     .expect("role shadow ensured just above for an open tx slot")
             }
-            None => &mut self.users,
+            None => &mut self.world.users,
         }
     }
 
@@ -3628,13 +3542,13 @@ impl Engine {
     /// explicit-TX slot from a concurrent client (created via the
     /// legacy `IMPLICIT_TX`-less dispatch path or via the future
     /// MVCC-readers v5+ work) has its own snapshot baked into the
-    /// slot — restoring `self.catalog` to the pre-image leaves
+    /// slot — restoring `self.world.catalog` to the pre-image leaves
     /// those slots untouched, exactly as they were when the leader
     /// took the lock. The leader's own implicit-TX slots are all
     /// already discarded (`exec_commit` removed them as each
     /// task's COMMIT ran) by the time this is reached.
     pub fn replace_catalog(&mut self, catalog: Catalog) {
-        self.catalog = Self::shared(catalog);
+        self.world.catalog = Self::shared(catalog);
     }
 
     /// 9.2.0 — the catalog every session of this engine shares resolves
@@ -3685,7 +3599,7 @@ impl Engine {
         segment_id: u32,
         bytes: Vec<u8>,
     ) -> Result<(), EngineError> {
-        let mut new_cat = self.catalog.clone();
+        let mut new_cat = self.world.catalog.clone();
         match new_cat.load_segment_bytes_at(segment_id, bytes) {
             Ok(()) => {
                 self.replace_catalog(new_cat);
@@ -3706,7 +3620,7 @@ impl Engine {
     /// in the catalog. One engine, whose CTE table is refilled each round,
     /// needs this.
     pub(crate) fn base_catalog_mut(&mut self) -> &mut Catalog {
-        &mut self.catalog
+        &mut self.world.catalog
     }
 
     /// v7.38.18 (S1) — the collation this database was created with.
@@ -3743,6 +3657,7 @@ impl Engine {
             )));
         }
         let changed = self
+            .world
             .catalog
             .set_db_collation(name)
             .map_err(EngineError::Storage)?;
@@ -3772,7 +3687,7 @@ impl Engine {
                  a database created under it could not be read back"
             )));
         }
-        Ok(self.catalog.declare_db_collation(name))
+        Ok(self.world.catalog.declare_db_collation(name))
     }
 
     /// 9.0.3 — the catalog `tx_id`'s statements see: its transaction's
@@ -3784,7 +3699,7 @@ impl Engine {
     pub(crate) fn catalog_of_tx(&self, tx_id: TxId) -> &Catalog {
         self.tx_catalogs
             .get(&tx_id)
-            .map_or(&self.catalog, |s| &s.catalog)
+            .map_or(&self.world.catalog, |s| &s.catalog)
     }
 
     pub(crate) fn active_catalog(&self) -> &Catalog {
@@ -3792,8 +3707,8 @@ impl Engine {
             Some(t) => self
                 .tx_catalogs
                 .get(&t)
-                .map_or(&self.catalog, |s| &s.catalog),
-            None => &self.catalog,
+                .map_or(&self.world.catalog, |s| &s.catalog),
+            None => &self.world.catalog,
         }
     }
 
@@ -3806,9 +3721,9 @@ impl Engine {
                     s.shadow_dirty = true;
                     &mut s.catalog
                 }
-                None => &mut self.catalog,
+                None => &mut self.world.catalog,
             },
-            None => &mut self.catalog,
+            None => &mut self.world.catalog,
         }
     }
 
@@ -3831,25 +3746,26 @@ impl Engine {
     /// v7.39 (round 736) — fan the drained redo out to every
     /// maintainable view whose base table it touches.
     pub(crate) fn fan_out_matview_deltas(&mut self, drained: &[RowChange]) {
-        if self.matview_maintainable.is_empty() {
+        if self.world.matview_maintainable.is_empty() {
             return;
         }
         for ch in drained {
             let t = ch.table_name().to_ascii_lowercase();
             let hit: Vec<String> = self
+                .world
                 .matview_maintainable
                 .iter()
                 .filter(|(_, base)| **base == t)
                 .map(|(mv, _)| mv.clone())
                 .collect();
             for mv in hit {
-                if self.matview_delta_overflow.contains(&mv) {
+                if self.world.matview_delta_overflow.contains(&mv) {
                     continue;
                 }
-                let buf = self.matview_delta_buf.entry(mv.clone()).or_default();
+                let buf = self.world.matview_delta_buf.entry(mv.clone()).or_default();
                 if buf.len() >= Self::MATVIEW_DELTA_CEILING {
-                    self.matview_delta_overflow.insert(mv.clone());
-                    self.matview_delta_buf.remove(&mv);
+                    self.world.matview_delta_overflow.insert(mv.clone());
+                    self.world.matview_delta_buf.remove(&mv);
                 } else {
                     buf.push(ch.clone());
                     MATVIEW_FANOUT_BUFFERED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
@@ -4020,7 +3936,8 @@ impl Engine {
     /// captured physical changes from a checkpoint baseline, in place of
     /// re-executing the SQL). Trusts the log — no uniqueness/FK/parse.
     pub fn apply_redo(&mut self, changes: &[RowChange]) -> Result<(), EngineError> {
-        self.catalog
+        self.world
+            .catalog
             .apply_redo(changes)
             .map_err(EngineError::Storage)
     }

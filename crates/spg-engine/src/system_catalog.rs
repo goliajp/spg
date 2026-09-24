@@ -19705,7 +19705,7 @@ pub(crate) fn synth_pg_database(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
         .cloned()
         .unwrap_or_else(|| alloc::string::String::from("spg"));
     let mut names: alloc::vec::Vec<alloc::string::String> = alloc::vec![connected.clone()];
-    for n in engine.catalog.created_databases() {
+    for n in engine.world.catalog.created_databases() {
         if !names.iter().any(|k| k == n) {
             names.push(n.clone());
         }
@@ -19917,7 +19917,7 @@ pub(crate) fn synth_pg_auth_members(engine: &Engine) -> (Vec<ColumnSchema>, Vec<
             .unwrap_or(crate::role_directory::BOOTSTRAP_OID)
     };
     let mut rows: Vec<Row<'static>> = Vec::new();
-    for (i, (member, role)) in engine.users.all_memberships().enumerate() {
+    for (i, (member, role)) in engine.world.users.all_memberships().enumerate() {
         rows.push(Row::new(alloc::vec![
             Value::BigInt(200_000 + (i as i64)),
             Value::BigInt(oid_of(role)),

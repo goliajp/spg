@@ -936,6 +936,7 @@ impl Engine {
             ColumnSchema::new("role", DataType::Text, false),
         ];
         let rows: Vec<Row<'static>> = self
+            .world
             .users
             .iter()
             .map(|(name, rec)| {
@@ -1024,14 +1025,17 @@ impl Engine {
     }
 
     pub fn verify_user(&self, name: &str, password: &str) -> Option<Role> {
-        self.users.verify(name, password)
+        self.world.users.verify(name, password)
     }
 
     /// v7.39 (round 750) — whether a role currently carries a SCRAM
     /// verifier (the rotation pins read it; pgwire uses richer paths).
     #[must_use]
     pub fn user_scram(&self, name: &str) -> Option<()> {
-        self.users.get(name).and_then(|r| r.scram().map(|_| ()))
+        self.world
+            .users
+            .get(name)
+            .and_then(|r| r.scram().map(|_| ()))
     }
 }
 
@@ -1081,7 +1085,7 @@ mod tests {
         let mut e = crate::Engine::new();
         e.execute("CREATE USER app WITH PASSWORD 'pw' ROLE 'readwrite'")
             .expect("CREATE USER");
-        let rec = e.users.get("app").expect("user created");
+        let rec = e.world.users.get("app").expect("user created");
         assert!(
             rec.scram().is_some(),
             "SQL CREATE USER must derive a SCRAM-SHA-256 verifier"

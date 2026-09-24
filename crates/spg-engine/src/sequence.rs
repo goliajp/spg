@@ -902,8 +902,8 @@ impl Engine {
                 // where the counter moves. A sequence the transaction itself
                 // CREATED is not there yet and keeps using the shadow — its
                 // definition is still transactional, which is also PG.
-                let v = if self.catalog.has_sequence(&seq_name) {
-                    self.catalog.sequence_next_value(&seq_name)
+                let v = if self.world.catalog.has_sequence(&seq_name) {
+                    self.world.catalog.sequence_next_value(&seq_name)
                 } else {
                     self.active_catalog_mut().sequence_next_value(&seq_name)
                 }
@@ -929,8 +929,9 @@ impl Engine {
                 // The sequence must still exist, so the lookup runs first
                 // and its error wins — PG reports the missing relation
                 // rather than the session rule.
-                if self.catalog.has_sequence(&seq_name) {
+                if self.world.catalog.has_sequence(&seq_name) {
                     let _ = self
+                        .world
                         .catalog
                         .sequence_current_value(&seq_name)
                         .map_err(EngineError::Storage)?;
@@ -984,8 +985,10 @@ impl Engine {
                 };
                 // Same shared state as `nextval` — PG does not roll setval
                 // back either.
-                let v = if self.catalog.has_sequence(&seq_name) {
-                    self.catalog.sequence_set_value(&seq_name, value, is_called)
+                let v = if self.world.catalog.has_sequence(&seq_name) {
+                    self.world
+                        .catalog
+                        .sequence_set_value(&seq_name, value, is_called)
                 } else {
                     self.active_catalog_mut()
                         .sequence_set_value(&seq_name, value, is_called)

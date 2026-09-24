@@ -206,7 +206,7 @@ impl Engine {
     pub(crate) fn role_is_superuser(&self, role: &str) -> bool {
         role.eq_ignore_ascii_case(LOGIN_ROLE)
             || role.eq_ignore_ascii_case(BOOTSTRAP_ROLE)
-            || self.users.get(role).is_some_and(|rec| rec.superuser)
+            || self.world.users.get(role).is_some_and(|rec| rec.superuser)
     }
 
     /// v7.12.1 — record a `SET <name> = <value>` parameter. Names
@@ -949,7 +949,7 @@ impl Engine {
     pub(crate) fn dml_session(&self) -> crate::eval::DmlSession {
         crate::eval::DmlSession {
             gucs: self.sess().session_params.clone(),
-            users: self.users.clone(),
+            users: self.world.users.clone(),
             render_style: self.sess().render_style,
             tz_offset_fn: self.tz_offset_fn,
             tz_localize_fn: self.tz_localize_fn,
@@ -1000,7 +1000,7 @@ impl Engine {
             .with_session_gucs(&self.sess().session_params)
             // v7.39 (read01 round 58) — and the role store, so the privilege
             // builtins can expand role membership.
-            .with_users(&self.users)
+            .with_users(&self.world.users)
             // v7.39 (read01 round 63) — and the engine itself, so a user
             // function whose body has its own FROM can run that body through
             // the real executor (visibility filter and all).
@@ -1061,8 +1061,8 @@ impl Engine {
                 .current_tx
                 .and_then(|t| self.tx_writer_versions.get(&t).copied())
                 .or(self.stmt_writer_version),
-            active: &self.active_writer_versions,
-            aborted: &self.aborted_versions,
+            active: &self.world.active_writer_versions,
+            aborted: &self.world.aborted_versions,
         }
     }
 }

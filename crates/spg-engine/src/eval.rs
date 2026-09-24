@@ -178,7 +178,7 @@ pub struct EvalContext<'a> {
     /// shape PG returns for a non-existent OID. Most evaluation
     /// sites don't need catalog access (row scans, projections);
     /// they construct contexts with `catalog: None` and the
-    /// engine populates `Some(&self.catalog)` only at the engine's
+    /// engine populates `Some(&self.world.catalog)` only at the engine's
     /// top-level entry points where the borrow is unambiguous.
     pub catalog: Option<&'a spg_storage::Catalog>,
     /// v7.39 (round 346, M1) — is this a MySQL-dialect session? The two

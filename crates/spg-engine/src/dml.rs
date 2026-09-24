@@ -2425,7 +2425,8 @@ impl Engine {
         // stay stale, and the planner keeps choosing from them — measured
         // in round 796, 200 autocommit inserts counted as none.
         if self.catalog_change_is_committed() && affected > 0 {
-            self.statistics
+            self.world
+                .statistics
                 .record_modifications(&stmt.table, affected as u64);
         }
         // v7.37.16 — autovacuum trigger: an in-place UPDATE tombstones
@@ -4474,7 +4475,8 @@ impl Engine {
         // stay stale, and the planner keeps choosing from them — measured
         // in round 796, 200 autocommit inserts counted as none.
         if self.catalog_change_is_committed() && affected > 0 {
-            self.statistics
+            self.world
+                .statistics
                 .record_modifications(&stmt.table, affected as u64);
         }
         // v7.37.16 — autovacuum trigger (no-op gate-off / in-tx /
@@ -5874,7 +5876,8 @@ impl Engine {
         // stay stale, and the planner keeps choosing from them — measured
         // in round 796, 200 autocommit inserts counted as none.
         if self.catalog_change_is_committed() && affected > 0 {
-            self.statistics
+            self.world
+                .statistics
                 .record_modifications(&stmt.table, affected as u64);
         }
         Ok(QueryResult::CommandOk {

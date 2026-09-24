@@ -8166,7 +8166,7 @@ impl Engine {
             // when the body qualifies; the fan-out starts buffering from
             // the next statement on.
             if let Some(base) = matview_maintainable_base(&s.body) {
-                self.matview_maintainable.insert(s.name.clone(), base);
+                self.world.matview_maintainable.insert(s.name.clone(), base);
             }
         }
         Ok(QueryResult::CommandOk {
@@ -8253,6 +8253,7 @@ impl Engine {
                 })
                 .collect();
             if self
+                .world
                 .matview_refresh_watermark
                 .get(name)
                 .is_some_and(|last| *last == current)
@@ -8273,15 +8274,20 @@ impl Engine {
             // machinery is the next knife). Either way the watermark
             // and buffer reset below.
             if with_data
-                && self.matview_maintainable.contains_key(name)
-                && self.matview_refresh_watermark.contains_key(name)
-                && !self.matview_delta_overflow.contains(name)
+                && self.world.matview_maintainable.contains_key(name)
+                && self.world.matview_refresh_watermark.contains_key(name)
+                && !self.world.matview_delta_overflow.contains(name)
                 && self
+                    .world
                     .matview_delta_buf
                     .get(name)
                     .is_some_and(|b| !b.is_empty())
             {
-                let buf = self.matview_delta_buf.remove(name).expect("checked above");
+                let buf = self
+                    .world
+                    .matview_delta_buf
+                    .remove(name)
+                    .expect("checked above");
                 // v7.39 (round 738) — ordered application: Insert /
                 // Delete / Tombstone in ARRIVAL order (an insert later
                 // deleted must land then leave). None = this buffer
@@ -8309,7 +8315,8 @@ impl Engine {
                             )
                         })
                         .collect();
-                    self.matview_refresh_watermark
+                    self.world
+                        .matview_refresh_watermark
                         .insert(String::from(name), current);
                     return Ok(QueryResult::CommandOk {
                         affected: applied,
@@ -8330,7 +8337,7 @@ impl Engine {
             table.truncate();
         }
         if !with_data {
-            self.matview_refresh_watermark.remove(name);
+            self.world.matview_refresh_watermark.remove(name);
             return Ok(QueryResult::CommandOk {
                 affected: 0,
                 modified_catalog: self.catalog_change_is_committed(),
@@ -8399,7 +8406,8 @@ impl Engine {
                 map.insert(rid, table.rows().len() - 1);
             }
             let expected = table.rows().len();
-            self.matview_row_map
+            self.world
+                .matview_row_map
                 .insert(String::from(name), (expected, map));
             if let Some(dep_tables) = deps {
                 let current: alloc::vec::Vec<(String, u64)> = dep_tables
@@ -8416,20 +8424,23 @@ impl Engine {
                         )
                     })
                     .collect();
-                self.matview_refresh_watermark
+                self.world
+                    .matview_refresh_watermark
                     .insert(String::from(name), current);
             }
-            self.matview_delta_buf.remove(name);
-            self.matview_delta_overflow.remove(name);
+            self.world.matview_delta_buf.remove(name);
+            self.world.matview_delta_overflow.remove(name);
             if let Some(base) = matview_maintainable_base(&body) {
-                self.matview_maintainable.insert(String::from(name), base);
+                self.world
+                    .matview_maintainable
+                    .insert(String::from(name), base);
             }
             return Ok(QueryResult::CommandOk {
                 affected,
                 modified_catalog: self.catalog_change_is_committed(),
             });
         }
-        self.matview_row_map.remove(name);
+        self.world.matview_row_map.remove(name);
         let rows = match self.exec_select_cancel(&body, CancelToken::none())? {
             QueryResult::Rows { rows, .. } => rows,
             other => {
@@ -8464,19 +8475,22 @@ impl Engine {
                     )
                 })
                 .collect();
-            self.matview_refresh_watermark
+            self.world
+                .matview_refresh_watermark
                 .insert(String::from(name), current);
         }
         // v7.39 (round 737) — a full refresh resets the delta machinery:
         // stale buffered changes are superseded, overflow clears, and
         // (re)registration keeps a view maintainable across restarts,
         // where CREATE never re-runs.
-        self.matview_delta_buf.remove(name);
-        self.matview_delta_overflow.remove(name);
+        self.world.matview_delta_buf.remove(name);
+        self.world.matview_delta_overflow.remove(name);
         if let Some(base) = matview_maintainable_base(&body) {
-            self.matview_maintainable.insert(String::from(name), base);
+            self.world
+                .matview_maintainable
+                .insert(String::from(name), base);
         } else {
-            self.matview_maintainable.remove(name);
+            self.world.matview_maintainable.remove(name);
         }
         Ok(QueryResult::CommandOk {
             affected,
@@ -8501,11 +8515,11 @@ impl Engine {
                 self.active_catalog_mut().drop_table(name);
                 // v7.39 (round 737, S14/B3) — retire every maintenance
                 // structure with the view.
-                self.matview_maintainable.remove(name);
-                self.matview_delta_buf.remove(name);
-                self.matview_delta_overflow.remove(name);
-                self.matview_refresh_watermark.remove(name);
-                self.matview_row_map.remove(name);
+                self.world.matview_maintainable.remove(name);
+                self.world.matview_delta_buf.remove(name);
+                self.world.matview_delta_overflow.remove(name);
+                self.world.matview_refresh_watermark.remove(name);
+                self.world.matview_row_map.remove(name);
                 removed += 1;
             } else if !if_exists {
                 return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
@@ -9370,7 +9384,7 @@ impl Engine {
             .iter()
             .any(|c| !matches!(c, spg_storage::RowChange::Insert { .. }));
         if needs_map {
-            let Some((expected, _)) = self.matview_row_map.get(name) else {
+            let Some((expected, _)) = self.world.matview_row_map.get(name) else {
                 return Ok(None);
             };
             let live = self
@@ -9380,11 +9394,12 @@ impl Engine {
                 .unwrap_or(usize::MAX);
             if live != *expected {
                 // A vacuum (or anything else) moved the backing rows.
-                self.matview_row_map.remove(name);
+                self.world.matview_row_map.remove(name);
                 return Ok(None);
             }
         }
         let base = self
+            .world
             .matview_maintainable
             .get(name)
             .cloned()
@@ -9439,7 +9454,7 @@ impl Engine {
                         .insert(spg_storage::Row::new(vals))
                         .map_err(EngineError::Storage)?;
                     let new_pos = table.rows().len() - 1;
-                    if let Some((expected, map)) = self.matview_row_map.get_mut(name) {
+                    if let Some((expected, map)) = self.world.matview_row_map.get_mut(name) {
                         map.insert(rowid.0, new_pos);
                         *expected += 1;
                     }
@@ -9459,7 +9474,7 @@ impl Engine {
                     // Vacuumed/compacted views change their length and
                     // the expected-length check catches it -> full.
                     for rid in rowids {
-                        let Some((_, map)) = self.matview_row_map.get_mut(name) else {
+                        let Some((_, map)) = self.world.matview_row_map.get_mut(name) else {
                             unreachable!("needs_map gated above");
                         };
                         let Some(pos) = map.remove(&rid.0) else {
@@ -9493,6 +9508,7 @@ impl Engine {
                         true
                     };
                     let old_pos = self
+                        .world
                         .matview_row_map
                         .get(name)
                         .and_then(|(_, m)| m.get(&rowid.0).copied());
@@ -9525,6 +9541,7 @@ impl Engine {
                         }
                         (Some(pos), false) => {
                             let (_, map) = self
+                                .world
                                 .matview_row_map
                                 .get_mut(name)
                                 .expect("needs_map gated above");
@@ -9569,6 +9586,7 @@ impl Engine {
                                 .map_err(EngineError::Storage)?;
                             let new_pos = table.rows().len() - 1;
                             let (expected, map) = self
+                                .world
                                 .matview_row_map
                                 .get_mut(name)
                                 .expect("needs_map gated above");

@@ -285,7 +285,7 @@ impl Engine {
             return true;
         };
         let owner = self.table_owner(t.schema()).to_string();
-        let roles = self.users.effective_roles(role);
+        let roles = self.world.users.effective_roles(role);
         (privs_of_roles(t.schema(), &owner, &roles) | baseline) & wanted == wanted
     }
 
@@ -1092,6 +1092,7 @@ impl Engine {
             return Ok(());
         };
         let roles = self
+            .world
             .users
             .effective_roles(as_role.unwrap_or_else(|| self.current_role()));
         let cols = &t.schema().columns;
@@ -1143,7 +1144,7 @@ impl Engine {
         let Some(t) = self.active_catalog().get(table) else {
             return Ok(());
         };
-        let roles = self.users.effective_roles(self.current_role());
+        let roles = self.world.users.effective_roles(self.current_role());
         // No column list = every column, so the table-wide privilege is the
         // only thing that can carry it — and we already know it is absent.
         if columns.is_empty() {
@@ -1454,7 +1455,7 @@ impl Engine {
         if self.active_catalog().sequence(seq).is_none() {
             return Ok(());
         }
-        let roles = self.users.effective_roles(self.current_role());
+        let roles = self.world.users.effective_roles(self.current_role());
         if self.sequence_privs(seq, &roles) & wanted != 0 {
             Ok(())
         } else {
@@ -1471,7 +1472,7 @@ impl Engine {
         if self.is_superuser() {
             return Ok(());
         }
-        let roles = self.users.effective_roles(self.current_role());
+        let roles = self.world.users.effective_roles(self.current_role());
         if self.schema_privs(&roles) & priv_bits::CREATE != 0 {
             Ok(())
         } else {

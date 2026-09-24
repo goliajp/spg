@@ -999,7 +999,7 @@ impl Engine {
         temp.sess_mut()
             .session_params
             .clone_from(&self.sess().session_params);
-        temp.users.clone_from(&self.users);
+        temp.world.users.clone_from(&self.world.users);
         temp.sess_mut().backslash_escapes = self.sess().backslash_escapes;
         temp.sess_mut().speaks_mysql = self.sess().speaks_mysql;
         temp.sess_mut().mysql_strict = self.sess().mysql_strict;
@@ -1007,7 +1007,7 @@ impl Engine {
         temp.tz_offset_fn = self.tz_offset_fn;
         temp.tz_localize_fn = self.tz_localize_fn;
         temp.tz_abbrev_fn = self.tz_abbrev_fn;
-        temp.meta_views_materialised = true;
+        temp.world.meta_views_materialised = true;
         temp.exec_select_cancel(stmt, cancel)
     }
 
@@ -1261,7 +1261,7 @@ impl Engine {
                 "__spg_pg_stats" => {
                     let (schema, rows) = crate::system_catalog::synth_pg_stats(
                         self.active_catalog(),
-                        &self.statistics,
+                        &self.world.statistics,
                     );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
@@ -1269,7 +1269,7 @@ impl Engine {
                 "__spg_pg_statistic" => {
                     let (schema, rows) = crate::system_catalog::synth_pg_statistic(
                         self.active_catalog(),
-                        &self.statistics,
+                        &self.world.statistics,
                     );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
@@ -3670,7 +3670,7 @@ impl Engine {
         // catalog, materialise the requested view as a real
         // temporary table, and re-execute against an enriched
         // engine. Same pattern as `exec_with_ctes` for CTEs.
-        if !self.meta_views_materialised && select_references_meta_view(stmt) {
+        if !self.world.meta_views_materialised && select_references_meta_view(stmt) {
             return self.exec_select_with_meta_views(stmt, cancel);
         }
         // v6.10.2 — cold-tier time-travel short-circuit. When the
@@ -4886,7 +4886,7 @@ impl Engine {
         stmt: &SelectStatement,
         cancel: CancelToken<'_>,
     ) -> Result<Option<QueryResult>, EngineError> {
-        if !self.meta_views_materialised && select_references_meta_view(stmt) {
+        if !self.world.meta_views_materialised && select_references_meta_view(stmt) {
             return self.exec_select_with_meta_views(stmt, cancel).map(Some);
         }
         // v4.12: window-function path. When the projection contains

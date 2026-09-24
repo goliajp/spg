@@ -56,10 +56,12 @@ impl Engine {
             ColumnSchema::new("cold_row_count", DataType::BigInt, false),
         ];
         let rows: Vec<Row<'static>> = self
+            .world
             .statistics
             .iter()
             .map(|((t, c), s)| {
                 let cold = self
+                    .world
                     .catalog
                     .get(t)
                     .map_or(0, |table| table.cold_row_count());
@@ -91,6 +93,7 @@ impl Engine {
             ColumnSchema::new("enabled", DataType::Bool, false),
         ];
         let rows: Vec<Row<'static>> = self
+            .world
             .subscriptions
             .iter()
             .map(|(name, sub)| {
@@ -123,11 +126,11 @@ impl Engine {
     pub fn memory_stats(&self) -> MemoryStats {
         let mut tables: Vec<TableMemoryStats> = Vec::new();
         let (mut total_enc, mut total_res, mut total_idx) = (0u64, 0u64, 0u64);
-        for tname in self.catalog.table_names() {
+        for tname in self.world.catalog.table_names() {
             if is_internal_table_name(&tname) {
                 continue;
             }
-            let Some(t) = self.catalog.get(&tname) else {
+            let Some(t) = self.world.catalog.get(&tname) else {
                 continue;
             };
             let resident: u64 = t.rows().iter().map(|r| approx_row_bytes(r) as u64).sum();
@@ -212,11 +215,11 @@ impl Engine {
         // because spg_stat_segment is operator-facing (not on a
         // hot-loop path).
         let mut segment_owners: alloc::collections::BTreeMap<u32, String> = BTreeMap::new();
-        for tname in self.catalog.table_names() {
+        for tname in self.world.catalog.table_names() {
             if is_internal_table_name(&tname) {
                 continue;
             }
-            let Some(t) = self.catalog.get(&tname) else {
+            let Some(t) = self.world.catalog.get(&tname) else {
                 continue;
             };
             for idx in t.indices() {
@@ -234,11 +237,12 @@ impl Engine {
             }
         }
         let rows: Vec<Row<'static>> = self
+            .world
             .catalog
             .cold_segment_ids_global()
             .iter()
             .filter_map(|&id| {
-                let seg = self.catalog.cold_segment(id)?;
+                let seg = self.world.catalog.cold_segment(id)?;
                 let meta = seg.meta();
                 let owner = segment_owners.get(&id).cloned().unwrap_or_default();
                 Some(Row::new(alloc::vec![
@@ -522,8 +526,9 @@ impl Engine {
             ColumnSchema::new("oldest_active_version", DataType::BigInt, false),
         ];
         let cv = spg_storage::row_header::current_version() as i64;
-        let active = self.active_writer_versions.len() as i32;
+        let active = self.world.active_writer_versions.len() as i32;
         let oldest = self
+            .world
             .active_writer_versions
             .iter()
             .next()
@@ -569,8 +574,8 @@ impl Engine {
             ColumnSchema::new("bound_desc", DataType::Text, false),
         ];
         let mut rows: Vec<Row<'static>> = Vec::new();
-        for name in self.catalog.table_names() {
-            let Some(t) = self.catalog.get(&name) else {
+        for name in self.world.catalog.table_names() {
+            let Some(t) = self.world.catalog.get(&name) else {
                 continue;
             };
             let role = match &t.schema().partition_role {
@@ -824,11 +829,11 @@ impl Engine {
         let columns = pg_statio_user_tables_schema();
         let mut rows: Vec<Row<'static>> = Vec::new();
         let mut relid: i64 = 16384; // PG starts user-relation OIDs above 16384
-        for name in self.catalog.table_names() {
+        for name in self.world.catalog.table_names() {
             if is_internal_table_name(&name) {
                 continue;
             }
-            let Some(t) = self.catalog.get(&name) else {
+            let Some(t) = self.world.catalog.get(&name) else {
                 continue;
             };
             let live_rows = t.rows().len() as i64;
@@ -871,11 +876,12 @@ impl Engine {
         // The relation a `RelId` names, so `relation` reads as a table
         // name rather than as an internal number.
         let names: alloc::collections::BTreeMap<u64, String> = self
+            .world
             .catalog
             .table_names()
             .into_iter()
             .filter_map(|n| {
-                let rel = self.catalog.get(&n)?.rel_id();
+                let rel = self.world.catalog.get(&n)?.rel_id();
                 Some((rel.0, n))
             })
             .collect();
@@ -927,12 +933,13 @@ impl Engine {
             ColumnSchema::new("ddl", DataType::Text, false),
         ];
         let rows: Vec<Row<'static>> = self
+            .world
             .catalog
             .table_names()
             .into_iter()
             .filter(|n| !is_internal_table_name(n))
             .filter_map(|name| {
-                let table = self.catalog.get(&name)?;
+                let table = self.world.catalog.get(&name)?;
                 let ddl = render_create_table(&name, &table.schema().columns);
                 Some(Row::new(alloc::vec![Value::text(name), Value::text(ddl),]))
             })
@@ -949,6 +956,7 @@ impl Engine {
             ColumnSchema::new("ddl", DataType::Text, false),
         ];
         let rows: Vec<Row<'static>> = self
+            .world
             .users
             .iter()
             .map(|(name, rec)| {
@@ -979,11 +987,11 @@ impl Engine {
                 rec.role.as_str(),
             ));
         }
-        for name in self.catalog.table_names() {
+        for name in self.world.catalog.table_names() {
             if is_internal_table_name(&name) {
                 continue;
             }
-            if let Some(table) = self.catalog.get(&name) {
+            if let Some(table) = self.world.catalog.get(&name) {
                 out.push_str(&render_create_table(&name, &table.schema().columns));
                 out.push_str(";\n");
             }
@@ -1060,8 +1068,8 @@ impl Engine {
     /// v6.2.0 — read access to the per-column statistics table.
     /// Used by the planner (v6.2.2 selectivity functions read this),
     /// by `SELECT * FROM spg_statistic`, and by e2e tests.
-    pub const fn statistics(&self) -> &statistics::Statistics {
-        &self.statistics
+    pub fn statistics(&self) -> &statistics::Statistics {
+        &self.world.statistics
     }
 
     /// v6.2.1 — return tables whose modified-row count crossed the
@@ -1084,15 +1092,15 @@ impl Engine {
         // more eagerly than PG.
         const ANALYZE_THRESHOLD_BASE: u64 = 50;
         let mut out = Vec::new();
-        for name in self.catalog.table_names() {
+        for name in self.world.catalog.table_names() {
             if is_internal_table_name(&name) {
                 continue;
             }
-            let Some(table) = self.catalog.get(&name) else {
+            let Some(table) = self.world.catalog.get(&name) else {
                 continue;
             };
             let row_count = table.rows().len() as u64;
-            let modified = self.statistics.modified_since_last_analyze(&name);
+            let modified = self.world.statistics.modified_since_last_analyze(&name);
             // `(n + 9) / 10` is `ceil(n / 10)` for non-negative `n`, computed
             // in integer arithmetic so spg-engine stays no_std (no libm).
             let threshold = ANALYZE_THRESHOLD_BASE.saturating_add(row_count.saturating_add(9) / 10);
@@ -1321,7 +1329,7 @@ impl Engine {
             return spg_storage::vacuum::VacuumReport::default();
         }
         let oldest_active = self.vacuum_oldest_active();
-        self.catalog.vacuum_all(oldest_active, dry_run)
+        self.world.catalog.vacuum_all(oldest_active, dry_run)
     }
 
     /// v7.37.15 (Phase D) — the conservative vacuum floor: the smallest
@@ -1350,7 +1358,7 @@ impl Engine {
         let mut floor = spg_storage::row_header::current_version();
         // In-flight writers: `active_writer_versions` is a BTreeSet, so
         // `.iter().next()` is its minimum.
-        if let Some(&min_writer) = self.active_writer_versions.iter().next() {
+        if let Some(&min_writer) = self.world.active_writer_versions.iter().next() {
             floor = floor.min(min_writer);
         }
         // Held REPEATABLE READ / SERIALIZABLE reader snapshots.

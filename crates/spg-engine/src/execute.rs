@@ -340,7 +340,7 @@ impl Engine {
         // view needs the same physical change stream the WAL reads, so
         // its presence enables capture too (the fan-out below copies;
         // `last_redo` stays the embedding layer's alone).
-        let matview_capture = !self.matview_maintainable.is_empty();
+        let matview_capture = !self.world.matview_maintainable.is_empty();
         if self.redo_capture || matview_capture {
             self.active_catalog_mut().enable_redo_all();
         } else if self.active_catalog().any_redo_capturing() {
@@ -420,7 +420,7 @@ impl Engine {
         // Deliberately over-approximate (reads bump too — an extra
         // rebase is only slower, never wrong).
         if !self.tx_catalogs.contains_key(&tx_id) {
-            self.commit_epoch = self.commit_epoch.wrapping_add(1);
+            self.world.commit_epoch = self.world.commit_epoch.wrapping_add(1);
             // v7.39 (round 306) — large-object descriptors live only as
             // long as the transaction that opened them, so this is
             // exactly where they die: an autocommit statement (the
@@ -658,8 +658,8 @@ impl Engine {
             // this so regression tests pin a stable join order.
             reorder::reorder_joins_with(
                 s,
-                &self.catalog,
-                &self.statistics,
+                &self.world.catalog,
+                &self.world.statistics,
                 self.env_cfg.plan_deterministic,
             );
         }
@@ -749,7 +749,7 @@ impl Engine {
         }
         // v6.3.1 — version-aware lookup. If the cached plan was
         // prepared before the most recent ANALYZE, evict and replan.
-        let current_version = self.statistics.version();
+        let current_version = self.world.statistics.version();
         // 9.0.0 — a hit on a clock-bearing statement hands back the
         // PARSE and runs the pre-passes here, so the fold reads this
         // execution's clock. See `PreparedPlan::needs_preprocess`.
@@ -2005,7 +2005,7 @@ impl Engine {
         // never wrong); large-object descriptors die at the same
         // boundary for the same per-slot reason (round 306).
         if !self.tx_catalogs.contains_key(&tx_id) {
-            self.commit_epoch = self.commit_epoch.wrapping_add(1);
+            self.world.commit_epoch = self.world.commit_epoch.wrapping_add(1);
             self.sess_mut().lo_descriptors.clear();
             self.sess_mut().lo_next_fd = 0;
         }
@@ -2027,10 +2027,10 @@ impl Engine {
     /// **Why the post-catch engine state is consistent (COW shadow argument):**
     /// every uncommitted write of the panicked statement lives in
     /// `tx_catalogs[current_tx].catalog` — a per-tx *shadow* catalog that is
-    /// only merged into the committed `self.catalog` at COMMIT (see
+    /// only merged into the committed `self.world.catalog` at COMMIT (see
     /// `exec_commit`). The committed catalog is therefore never touched
     /// mid-statement, so dropping the shadow (mirroring `exec_rollback`)
-    /// discards all half-applied work and leaves `self.catalog` exactly as it
+    /// discards all half-applied work and leaves `self.world.catalog` exactly as it
     /// was before the statement. Redo-capture buffers live inside the
     /// shadow's tables and die with it, so no partial `RowChange` leaks into
     /// `last_redo` either (the caller publishes `last_redo` only on `Ok`).
@@ -2123,7 +2123,7 @@ impl Engine {
     /// mirroring the state cleanup of [`Engine::exec_rollback`] but
     /// infallibly. Drops the shadow catalog, marks the tx's writer version
     /// aborted, and releases its row locks. Leaves the committed
-    /// `self.catalog` untouched (the COW model kept every uncommitted change
+    /// `self.world.catalog` untouched (the COW model kept every uncommitted change
     /// inside the shadow), so this is a full rollback of the panicked
     /// statement's work.
     #[cfg(feature = "std")]
@@ -2273,15 +2273,15 @@ impl Engine {
                     | Statement::SetParameterList(_)
                     | Statement::ResetParameter(_)
             ))
-        .then(|| self.catalog.clone());
+        .then(|| self.world.catalog.clone());
         let result = self.dispatch_stmt_inner(stmt, cancel);
         if result.is_err()
             && let Some(before) = undo
         {
-            let discarded = core::mem::replace(&mut self.catalog, before);
+            let discarded = core::mem::replace(&mut self.world.catalog, before);
             // PostgreSQL hands no sequence value out twice, whatever
             // became of the statement that drew it.
-            self.catalog.carry_counters_from(&discarded);
+            self.world.catalog.carry_counters_from(&discarded);
             if let Some(v) = self.stmt_writer_version {
                 self.abort_writer_version(v);
             }
@@ -2737,7 +2737,7 @@ impl Engine {
                 match kind {
                     K::LockTable => {
                         for n in names {
-                            if self.catalog.get(n.as_str()).is_none() {
+                            if self.world.catalog.get(n.as_str()).is_none() {
                                 return Err(EngineError::Storage(
                                     spg_storage::StorageError::TableNotFound { name: n.clone() },
                                 ));
@@ -3022,7 +3022,7 @@ impl Engine {
                             "collation {c:?} was not applied: this database \
                              already has tables, and their index keys were \
                              built under {:?}",
-                            self.catalog.db_collation()
+                            self.world.catalog.db_collation()
                         ));
                     }
                 }

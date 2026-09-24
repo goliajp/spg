@@ -284,6 +284,7 @@ impl Engine {
             ColumnSchema::new("last_received_pos", DataType::BigInt, false),
         ];
         let rows: Vec<Row<'static>> = self
+            .world
             .subscriptions
             .iter()
             .map(|(name, sub)| {
@@ -316,7 +317,8 @@ impl Engine {
             enabled: true,
             last_received_pos: 0,
         };
-        self.subscriptions
+        self.world
+            .subscriptions
             .create(s.name, sub)
             .map_err(|e| EngineError::Unsupported(alloc::format!("CREATE SUBSCRIPTION: {e:?}")))?;
         Ok(QueryResult::CommandOk {
@@ -337,7 +339,7 @@ impl Engine {
         name: &str,
         if_exists: bool,
     ) -> Result<QueryResult, EngineError> {
-        let removed = self.subscriptions.drop(name);
+        let removed = self.world.subscriptions.drop(name);
         if !removed && !if_exists {
             return Err(EngineError::Unsupported(alloc::format!(
                 "subscription \"{name}\" does not exist"
@@ -353,8 +355,8 @@ impl Engine {
     /// the subscription worker (read its own row to find its
     /// publications + last applied position), by SHOW SUBSCRIPTIONS,
     /// and by e2e tests asserting state directly.
-    pub const fn subscriptions(&self) -> &Subscriptions {
-        &self.subscriptions
+    pub fn subscriptions(&self) -> &Subscriptions {
+        &self.world.subscriptions
     }
 
     /// v6.1.4 — write access to `last_received_pos`. Worker
@@ -363,7 +365,7 @@ impl Engine {
     /// dropped between when the worker received the record and
     /// when this call landed.
     pub fn subscription_advance(&mut self, name: &str, pos: u64) -> bool {
-        self.subscriptions.update_last_received_pos(name, pos)
+        self.world.subscriptions.update_last_received_pos(name, pos)
     }
 }
 

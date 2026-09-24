@@ -249,6 +249,7 @@ impl Engine {
             ColumnSchema::new("table_count", DataType::Int, true),
         ];
         let rows: Vec<Row<'static>> = self
+            .world
             .publications
             .iter()
             .map(|(name, scope)| {
@@ -332,7 +333,8 @@ impl Engine {
             }
             other => other,
         };
-        self.publications
+        self.world
+            .publications
             .create(s.name, scope)
             .map_err(|e| EngineError::Unsupported(alloc::format!("CREATE PUBLICATION: {e:?}")))?;
         Ok(QueryResult::CommandOk {
@@ -352,7 +354,7 @@ impl Engine {
         name: &str,
         if_exists: bool,
     ) -> Result<QueryResult, EngineError> {
-        let removed = self.publications.drop(name);
+        let removed = self.world.publications.drop(name);
         if !removed && !if_exists {
             return Err(EngineError::Unsupported(alloc::format!(
                 "publication \"{name}\" does not exist"
@@ -399,8 +401,8 @@ impl Engine {
     /// the v6.1.5 publisher-side WAL filter, by `SHOW PUBLICATIONS`
     /// (v6.1.3+), and by e2e tests that need to assert state without
     /// going through the wire.
-    pub const fn publications(&self) -> &Publications {
-        &self.publications
+    pub fn publications(&self) -> &Publications {
+        &self.world.publications
     }
 }
 

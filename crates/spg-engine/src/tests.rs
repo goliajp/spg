@@ -1244,9 +1244,9 @@ fn v3_envelope_loads_with_empty_subscriptions() {
     // empty subscriptions and a populated publication table.
     let mut e = Engine::new();
     e.execute("CREATE PUBLICATION pub_legacy").unwrap();
-    let catalog = e.catalog.serialize();
-    let users = crate::users::serialize_users(&e.users);
-    let pubs = e.publications.serialize();
+    let catalog = e.world.catalog.serialize();
+    let users = crate::users::serialize_users(&e.world.users);
+    let pubs = e.world.publications.serialize();
     let mut buf = Vec::new();
     buf.extend_from_slice(b"SPGENV01");
     buf.push(3u8); // v3
@@ -1506,10 +1506,10 @@ fn v4_envelope_loads_with_empty_statistics() {
     let mut e = Engine::new();
     e.create_user("alice", "secret", crate::users::Role::ReadOnly, [0u8; 16])
         .unwrap();
-    let catalog = e.catalog.serialize();
-    let users = crate::users::serialize_users(&e.users);
-    let pubs = e.publications.serialize();
-    let subs = e.subscriptions.serialize();
+    let catalog = e.world.catalog.serialize();
+    let users = crate::users::serialize_users(&e.world.users);
+    let pubs = e.world.publications.serialize();
+    let subs = e.world.subscriptions.serialize();
     let mut buf = Vec::new();
     buf.extend_from_slice(b"SPGENV01");
     buf.push(4u8);
@@ -1542,8 +1542,8 @@ fn v1_v2_envelope_loads_with_empty_publications() {
         .unwrap();
 
     // Forge an envelope v2: same shape as v3 but no pubs trailer.
-    let catalog = e.catalog.serialize();
-    let users = crate::users::serialize_users(&e.users);
+    let catalog = e.world.catalog.serialize();
+    let users = crate::users::serialize_users(&e.world.users);
     let mut buf = Vec::new();
     buf.extend_from_slice(b"SPGENV01");
     buf.push(2u8); // v2
@@ -2608,7 +2608,8 @@ fn rollback_marks_writer_version_aborted() {
     // Snapshot the in-flight writer version the tx allocated, then
     // roll back and confirm the engine records it as Aborted (not
     // silently committed as the old shortcut did).
-    let active_before: alloc::vec::Vec<u64> = e.active_writer_versions.iter().copied().collect();
+    let active_before: alloc::vec::Vec<u64> =
+        e.world.active_writer_versions.iter().copied().collect();
     e.execute("ROLLBACK").unwrap();
     for v in active_before {
         assert_eq!(

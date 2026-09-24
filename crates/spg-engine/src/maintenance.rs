@@ -145,7 +145,7 @@ impl Engine {
         // ANALYZE target set. Bare ANALYZE (all tables) clears the
         // whole cache.
         if analysed > 0 {
-            self.statistics.bump_version();
+            self.world.statistics.bump_version();
             if target.is_some() {
                 for t in &names {
                     self.evict_plans_referencing(t);
@@ -203,7 +203,7 @@ impl Engine {
         // v7.38.18 (S10) — take what this pass needs and release the
         // catalog borrow. `active_catalog()` borrows the whole engine
         // (it may hand back the transaction's shadow), where the old
-        // `self.catalog` borrowed one field, and the statistics store
+        // `self.world.catalog` borrowed one field, and the statistics store
         // below is mutated through `self`.
         let (schema, rows) = {
             let table = self.active_catalog().get(table_name).ok_or_else(|| {
@@ -218,7 +218,7 @@ impl Engine {
         // + count NULLs; then ask `statistics::build_histogram` to
         // produce the 101 bounds and `estimate_n_distinct` the
         // distinct count.
-        self.statistics.clear_table(table_name);
+        self.world.statistics.clear_table(table_name);
         for (col_pos, col_schema) in schema.columns.iter().enumerate() {
             // v6.2.0 skip: vector columns have their own stats
             // shape (HNSW graph topology). v6.2 deliberation #1.
@@ -248,7 +248,7 @@ impl Engine {
             };
             let n_distinct = statistics::estimate_n_distinct(&non_null);
             let histogram_bounds = statistics::build_histogram(&non_null);
-            self.statistics.set(
+            self.world.statistics.set(
                 table_name.to_string(),
                 col_schema.name.clone(),
                 statistics::ColumnStats {
@@ -258,7 +258,7 @@ impl Engine {
                 },
             );
         }
-        self.statistics.reset_modified(table_name);
+        self.world.statistics.reset_modified(table_name);
         // v6.7.0 — refresh the per-table cold_rows cache. Walk the
         // BTree indices and count Cold locators (MAX across
         // indices); store the result on the table. Surfaced via

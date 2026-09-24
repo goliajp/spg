@@ -66,7 +66,10 @@ impl Engine {
         Ok(Some(build_policy_predicate(
             table.schema(),
             self.current_role(),
-            &self.users.memberships_of_transitive(self.current_role()),
+            &self
+                .world
+                .users
+                .memberships_of_transitive(self.current_role()),
             PolicyCmd::Select,
             QualKind::Using,
         )))
@@ -117,7 +120,10 @@ impl Engine {
         Some(build_policy_predicate(
             t.schema(),
             self.current_role(),
-            &self.users.memberships_of_transitive(self.current_role()),
+            &self
+                .world
+                .users
+                .memberships_of_transitive(self.current_role()),
             cmd,
             QualKind::Using,
         ))
@@ -146,7 +152,10 @@ impl Engine {
         let pred = build_policy_predicate(
             t.schema(),
             self.current_role(),
-            &self.users.memberships_of_transitive(self.current_role()),
+            &self
+                .world
+                .users
+                .memberships_of_transitive(self.current_role()),
             cmd,
             QualKind::WithCheck,
         );

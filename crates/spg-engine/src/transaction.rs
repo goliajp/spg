@@ -386,7 +386,7 @@ impl Engine {
         // write-set extraction full-scans every touched table — would
         // fold nothing. This was ~200 µs per in-tx statement on a
         // 20k-row table (the wire panel's tx_batch 2.8×).
-        if state.rebased_at_epoch == self.commit_epoch {
+        if state.rebased_at_epoch == self.world.commit_epoch {
             return Ok(());
         }
         let Some(&v) = self.tx_writer_versions.get(&tx_id) else {
@@ -413,7 +413,7 @@ impl Engine {
                 pairs.insert(tname.clone(), p.clone());
             }
         }
-        let mut fresh = self.catalog.clone();
+        let mut fresh = self.world.catalog.clone();
         for (tname, ws) in &mut wsets {
             let Some(new_t) = fresh.get_mut(tname) else {
                 // Concurrently dropped — a rebase would lose this tx's
@@ -576,7 +576,7 @@ impl Engine {
             st.catalog = fresh;
             // r196 — this rebase folded everything up to the current
             // epoch; the next statement skips unless it moves again.
-            st.rebased_at_epoch = self.commit_epoch;
+            st.rebased_at_epoch = self.world.commit_epoch;
         }
         Ok(())
     }
@@ -639,7 +639,12 @@ impl Engine {
         }
         let floor = st.begin_commit_seq;
         for t in &st.read_tables {
-            if self.table_last_commit.get(t).is_some_and(|v| *v > floor) {
+            if self
+                .world
+                .table_last_commit
+                .get(t)
+                .is_some_and(|v| *v > floor)
+            {
                 return Some(alloc::format!(
                     "could not serialize access due to read/write dependencies \
                      among transactions: {t:?} was written by a concurrent \
@@ -744,7 +749,7 @@ impl Engine {
                 // v7.39 (round 496) — the clone inherits the base's dirty
                 // record; clear it so the set means "changed by THIS tx".
                 catalog: {
-                    let mut c = self.catalog.clone();
+                    let mut c = self.world.catalog.clone();
                     c.clear_dirty_tables();
                     c
                 },
@@ -761,7 +766,7 @@ impl Engine {
                 read_tables: alloc::collections::BTreeSet::new(),
                 serializable: self.sess().current_isolation_level
                     == spg_sql::ast::IsolationLevel::Serializable,
-                begin_commit_seq: self.commit_seq,
+                begin_commit_seq: self.world.commit_seq,
                 // 9.0.4 — the BEGIN statement's own reading, so a
                 // transaction replayed from the WAL starts at the
                 // instant it started the first time (and `now()`,
@@ -776,7 +781,7 @@ impl Engine {
                 stmts_run: 0,
                 update_pairs: alloc::collections::BTreeMap::new(),
                 // r196 — the BEGIN-time clone IS the current base.
-                rebased_at_epoch: self.commit_epoch,
+                rebased_at_epoch: self.world.commit_epoch,
             },
         );
         Ok(QueryResult::CommandOk {
@@ -875,7 +880,7 @@ impl Engine {
                     }
                 }
             }
-            let mut fresh = self.catalog.clone();
+            let mut fresh = self.world.catalog.clone();
             let mut conflict: Option<String> = None;
             'merge: for (tname, ws) in &wsets {
                 let Some(new_t) = fresh.get_mut(tname) else {
@@ -1126,9 +1131,9 @@ impl Engine {
         // committed roles vanished (measured: count 0 after COMMIT).
         // The shadow exists only if role DDL ran, so this is precise.
         if let Some(shadow) = state.users.take() {
-            self.users = shadow;
+            self.world.users = shadow;
         }
-        let live_counters = self.catalog.sequence_counters();
+        let live_counters = self.world.catalog.sequence_counters();
         if state.shadow_dirty {
             // v7.39 (round 496) — a frozen-view tx that could NOT use the
             // row-level merge installs only the tables it changed, not the
@@ -1175,15 +1180,15 @@ impl Engine {
                 // right below via `restore_sequence_counters`.
                 let dirty = state.catalog.dirty_tables().clone();
                 let mut merged = state.catalog;
-                for name in self.catalog.table_names() {
+                for name in self.world.catalog.table_names() {
                     if !dirty.contains(&name)
-                        && let Some(t) = self.catalog.get(&name)
+                        && let Some(t) = self.world.catalog.get(&name)
                     {
                         merged.install_table(&name, t.clone());
                     }
                 }
                 for name in merged.table_names() {
-                    if !dirty.contains(&name) && self.catalog.get(&name).is_none() {
+                    if !dirty.contains(&name) && self.world.catalog.get(&name).is_none() {
                         merged.drop_table(&name);
                     }
                 }
@@ -1194,12 +1199,12 @@ impl Engine {
                 // poisoned COMMIT because those live outside the table
                 // map. The shadow's per-window dirty record decides,
                 // name by name, which side survives.
-                merged.merge_nontable_objects_from(&self.catalog);
-                self.catalog = merged;
+                merged.merge_nontable_objects_from(&self.world.catalog);
+                self.world.catalog = merged;
             } else {
-                self.catalog = state.catalog;
+                self.world.catalog = state.catalog;
             }
-            self.catalog.restore_sequence_counters(&live_counters);
+            self.world.catalog.restore_sequence_counters(&live_counters);
         }
         // v7.37.15 Phase C — mark the writer version this tx
         // allocated as committed so subsequent reader snapshots
@@ -1226,10 +1231,10 @@ impl Engine {
         // table this tx wrote, so a concurrent SERIALIZABLE reader can
         // tell that what it read has changed since. Commit order is what
         // matters: a tx that began first can commit last.
-        self.commit_seq = self.commit_seq.saturating_add(1);
-        let seq = self.commit_seq;
+        self.world.commit_seq = self.world.commit_seq.saturating_add(1);
+        let seq = self.world.commit_seq;
         for t in &state.touched_tables {
-            self.table_last_commit.insert(t.clone(), seq);
+            self.world.table_last_commit.insert(t.clone(), seq);
         }
         // v7.39 (pg_stat knife A) — one committed transaction.
         self.shared
@@ -1258,10 +1263,10 @@ impl Engine {
         // then INSERT gave a serial column id 1 twice where PostgreSQL
         // 18.6 gives 1 then 2. An explicit sequence was already right,
         // because `nextval` writes the base catalog.
-        self.catalog.carry_counters_from(&discarded.catalog);
+        self.world.catalog.carry_counters_from(&discarded.catalog);
         // v7.37.15 Phase C.2 — mark the writer version ABORTED. Under
         // today's catalog-COW model the shadow catalog never reached
-        // self.catalog so the tx's rows never hit storage, making this
+        // self.world.catalog so the tx's rows never hit storage, making this
         // observably equivalent to commit_writer_version; but recording
         // the true terminal state is what Phase C.3's in-place write
         // path needs (a rolled-back version's xmin/xmax stamps stay in
@@ -1341,7 +1346,7 @@ impl Engine {
             .ok_or_else(|| EngineError::NoActiveTransaction)?;
         // r196 — captured before the &mut borrow below; forces the
         // next statement's rebase after the shadow restore.
-        let epoch_for_invalidate = self.commit_epoch.wrapping_sub(1);
+        let epoch_for_invalidate = self.world.commit_epoch.wrapping_sub(1);
         let state = self
             .tx_catalogs
             .get_mut(&tx_id)
