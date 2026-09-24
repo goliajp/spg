@@ -1,0 +1,128 @@
+//! 9.2.0 — an instant cast to a local type inside VALUES is read in the
+//! session's time zone.
+//!
+//! VALUES is evaluated by a context-free literal walker, which converted
+//! `timestamptz` to `timestamp` / `date` as though every session were on
+//! UTC. Measured on the published 9.1.0 under `SET TIME ZONE
+//! 'Asia/Tokyo'`: `INSERT … VALUES (now()::timestamp)` stored a value
+//! nine hours behind the one PostgreSQL 18 stores, `now()::text` lost its
+//! `+09`, while
+//! `INSERT … SELECT now()::timestamp` — the full evaluator — was right.
+//!
+//! The witness is taken from the SAME statement: the instant is stored
+//! alongside the local value, and the comparison runs through
+//! `AT TIME ZONE`, which the evaluator computes. No wall clock involved.
+
+use crate::common;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::time::Duration;
+
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
+
+fn unique_dir(tag: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let p = common::tmp_base().join(format!("spg-values-zone-{tag}-{nanos}"));
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+fn pg_msg(s: &mut TcpStream) -> (u8, Vec<u8>) {
+    let mut header = [0u8; 5];
+    s.read_exact(&mut header).expect("pg header");
+    let ty = header[0];
+    let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
+    let mut body = vec![0u8; len.saturating_sub(4)];
+    if !body.is_empty() {
+        s.read_exact(&mut body).expect("pg body");
+    }
+    (ty, body)
+}
+
+fn pg_connect(addr: &str) -> TcpStream {
+    let mut s = common::connect_to(addr);
+    s.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
+    let mut body = Vec::new();
+    body.extend_from_slice(&196_608u32.to_be_bytes());
+    body.extend_from_slice(b"user\0bench\0\0");
+    let total = (body.len() + 4) as u32;
+    let mut out = Vec::new();
+    out.extend_from_slice(&total.to_be_bytes());
+    out.extend_from_slice(&body);
+    s.write_all(&out).unwrap();
+    loop {
+        if pg_msg(&mut s).0 == b'Z' {
+            break;
+        }
+    }
+    s
+}
+
+/// Run `sql` over the simple protocol; the first column of the first row.
+fn scalar(s: &mut TcpStream, sql: &str) -> String {
+    let mut b = sql.as_bytes().to_vec();
+    b.push(0);
+    let mut q: Vec<u8> = vec![b'Q'];
+    q.extend_from_slice(&((b.len() + 4) as u32).to_be_bytes());
+    q.extend_from_slice(&b);
+    s.write_all(&q).unwrap();
+    let mut value = None;
+    loop {
+        let (ty, body) = pg_msg(s);
+        match ty {
+            b'D' if value.is_none() => {
+                let len = i32::from_be_bytes([body[2], body[3], body[4], body[5]]) as usize;
+                value = Some(String::from_utf8_lossy(&body[6..6 + len]).into_owned());
+            }
+            b'E' => panic!("{sql}: {}", String::from_utf8_lossy(&body)),
+            b'Z' => break,
+            _ => {}
+        }
+    }
+    value.unwrap_or_default()
+}
+
+#[test]
+fn values_reads_an_instant_into_local_types_in_the_session_zone() {
+    let dir = unique_dir("tokyo");
+    let (raw, addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("d.spgdb"))
+        .with_pgwire()
+        .spawn();
+    let _guard = common::ChildGuard(raw);
+    let mut s = pg_connect(addrs.pgwire.as_ref().expect("pgwire"));
+    scalar(
+        &mut s,
+        "CREATE TABLE z (ts timestamp, d date, txt text, at timestamptz)",
+    );
+    scalar(&mut s, "SET TIME ZONE 'Asia/Tokyo'");
+    scalar(
+        &mut s,
+        "INSERT INTO z VALUES (now()::timestamp, now()::date, now()::text, now())",
+    );
+    assert_eq!(
+        scalar(&mut s, "SELECT ts = (at AT TIME ZONE 'Asia/Tokyo') FROM z"),
+        "t",
+        "the timestamp is Tokyo's wall clock at the stored instant"
+    );
+    // Only discriminating while Tokyo and UTC are on different dates
+    // (15:00-24:00 UTC); outside that window the old code passes it too.
+    // The timestamp above is the witness that always tells them apart.
+    assert_eq!(
+        scalar(
+            &mut s,
+            "SELECT d = (at AT TIME ZONE 'Asia/Tokyo')::date FROM z"
+        ),
+        "t",
+        "the date is Tokyo's"
+    );
+    assert_eq!(
+        scalar(&mut s, "SELECT right(txt, 3) FROM z"),
+        "+09",
+        "the text is rendered in Tokyo, offset and all"
+    );
+}

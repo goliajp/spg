@@ -565,6 +565,7 @@ mod e2e_unknown_column_empty_v7392;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_update_delete;
 mod e2e_utility_wire_shape_v7411;
+mod e2e_values_session_zone_920;
 mod e2e_vector;
 #[allow(
     clippy::cast_lossless,

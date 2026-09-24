@@ -7746,6 +7746,44 @@ fn source_temporal_type(
     }
 }
 
+/// 9.2.0 — one VALUES cell, read the way the session would read it.
+///
+/// VALUES goes through the context-free literal walker, which converts an
+/// instant to a local type as though the session were on UTC. Measured
+/// under `SET TIME ZONE 'Asia/Tokyo'` on the published 9.1.0:
+/// `INSERT … VALUES (now()::timestamp)` stored a value nine hours behind
+/// PostgreSQL 18's, `now()::text` lost its `+09`, while the same
+/// expressions through `INSERT … SELECT` — the full evaluator, which
+/// carries the session — were right. So a cell that turns an instant
+/// into a local reading is handed to that evaluator; every other cell is
+/// the walker's, as before.
+fn values_cell_to_value(
+    e: Expr,
+    catalog: Option<&spg_storage::Catalog>,
+    sess: Option<&crate::eval::DmlSession>,
+    order: crate::eval::DateOrder,
+) -> Result<Value<'static>, EngineError> {
+    if let Some(sess) = sess
+        && let Expr::Cast { expr, target } = &e
+        && matches!(
+            target,
+            spg_sql::ast::CastTarget::Timestamp
+                | spg_sql::ast::CastTarget::Date
+                | spg_sql::ast::CastTarget::Text
+        )
+        && expr_names_an_instant(expr, order)
+    {
+        let no_columns: Vec<ColumnSchema> = Vec::new();
+        let mut ctx = EvalContext::new(&no_columns, None).with_session(sess);
+        if let Some(cat) = catalog {
+            ctx = ctx.with_catalog(cat);
+        }
+        let no_row = spg_storage::Row::new(Vec::new());
+        return crate::eval::eval_expr(&e, &no_row, &ctx).map_err(EngineError::Eval);
+    }
+    literal_expr_to_value_in(e, catalog)
+}
+
 fn expr_names_an_instant(e: &Expr, order: crate::eval::DateOrder) -> bool {
     let text_carries_offset = |s: &str| {
         crate::eval::parse_timestamp_literal_tz_ordered_pub(s, order)
@@ -8101,7 +8139,7 @@ fn parse_insert_rows(
                     if is_column_default_marker(&e) {
                         Ok(None)
                     } else {
-                        literal_expr_to_value_in(e, catalog).map(Some)
+                        values_cell_to_value(e, catalog, insert_sess, date_order).map(Some)
                     }
                 })
                 .collect::<Result<_, _>>()?;
@@ -8276,7 +8314,7 @@ fn parse_insert_rows(
                         resolve_column_default_free(col, clock, insert_sess)?
                     } else {
                         src_is_tstz = expr_names_an_instant(&e, date_order);
-                        literal_expr_to_value_in(e, catalog)?
+                        values_cell_to_value(e, catalog, insert_sess, date_order)?
                     }
                 } else {
                     resolve_column_default_free(col, clock, insert_sess)?
