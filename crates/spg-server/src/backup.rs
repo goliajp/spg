@@ -50,6 +50,12 @@ pub enum BackupError {
     Io(std::io::Error),
     NoWal,
     BadSinceOffset(u64),
+    /// 9.2.0 — a checkpoint removed the WAL after the `SINCE` position;
+    /// the chain has to start again from a full backup.
+    SinceRemoved {
+        since: u64,
+        origin: u64,
+    },
     /// v4.37: v2-format bundle whose trailing CRC32 doesn't match
     /// the computed checksum of the body. Restoration is refused.
     #[allow(dead_code)]
@@ -67,6 +73,11 @@ impl core::fmt::Display for BackupError {
             Self::BadSinceOffset(n) => {
                 write!(f, "incremental SINCE offset {n} exceeds current WAL length")
             }
+            Self::SinceRemoved { since, origin } => write!(
+                f,
+                "incremental SINCE {since}: a checkpoint removed the WAL before {origin}; \
+                 take a full backup"
+            ),
             Self::Corrupt { expected, computed } => write!(
                 f,
                 "backup bundle CRC32 mismatch (expected={expected:#010x}, computed={computed:#010x})"
@@ -90,17 +101,23 @@ impl From<std::io::Error> for BackupError {
 /// every CREATE / INSERT. The `wal_pos` field stays in the
 /// envelope so a follow-up incremental can use it as `SINCE`.
 pub fn take_full_backup(state: &ServerState, dest: &Path) -> Result<u64, BackupError> {
-    let Some(wal_path) = state.wal_path.clone() else {
+    let Some(wal) = state.wal.as_ref() else {
         return Err(BackupError::NoWal);
     };
+    // 9.2.0 — the position is an LSN (see `wal_file`), read under the
+    // engine lock with the snapshot so the two are a pair; it was read
+    // after the lock was released, and a write in between was in neither.
     let (snapshot, wal_pos) = {
         let guard = state
             .engine
             .write()
             .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
         let snap = guard.snapshot();
+        let pos = wal
+            .lock()
+            .map_err(|_| std::io::Error::other("wal mutex poisoned"))?
+            .end_lsn()?;
         drop(guard);
-        let pos = std::fs::metadata(&wal_path).map_or(0, |m| m.len());
         (snap, pos)
     };
     write_bundle(dest, KIND_FULL, 0, &snapshot, wal_pos, &[])?;
@@ -114,24 +131,36 @@ pub fn take_incremental_backup(
     dest: &Path,
     since: u64,
 ) -> Result<u64, BackupError> {
-    let Some(wal_path) = state.wal_path.clone() else {
+    let (Some(wal), Some(wal_path)) = (state.wal.as_ref(), state.wal_path.clone()) else {
         return Err(BackupError::NoWal);
     };
-    let (wal_bytes, wal_pos) = {
+    // 9.2.0 — `since` and the returned position are LSNs (see
+    // `wal_file`): a checkpoint between two incrementals used to make
+    // `SINCE` an offset into a different file.
+    let (wal_bytes, since_off, wal_pos) = {
         let guard = state
             .engine
             .write()
             .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
+        let w = wal
+            .lock()
+            .map_err(|_| std::io::Error::other("wal mutex poisoned"))?;
+        let (origin, end) = (w.origin(), w.end_lsn()?);
+        if since < origin {
+            return Err(BackupError::SinceRemoved { since, origin });
+        }
+        if since > end {
+            return Err(BackupError::BadSinceOffset(since));
+        }
+        let since_off = w.offset_of(since);
         let wb = std::fs::read(&wal_path)?;
+        drop(w);
         drop(guard);
-        let pos = u64::try_from(wb.len()).unwrap_or(u64::MAX);
-        (wb, pos)
+        (wb, since_off, end)
     };
-    let since_usize = usize::try_from(since).unwrap_or(usize::MAX);
-    if since_usize > wal_bytes.len() {
-        return Err(BackupError::BadSinceOffset(since));
-    }
-    let slice = &wal_bytes[since_usize..];
+    let slice = &wal_bytes[usize::try_from(since_off)
+        .unwrap_or(usize::MAX)
+        .min(wal_bytes.len())..];
     write_bundle(dest, KIND_INCREMENTAL, since, &[], wal_pos, slice)?;
     Ok(wal_pos)
 }

@@ -127,7 +127,11 @@ fn concurrent_commits_share_their_fsyncs() {
         .arg_path(&dir.join("d.spgdb"))
         .arg("-")
         .arg_path(&dir.join("d.wal"))
-        .env("SPG_CHAOS_FSYNC_DELAY_US", "3000")
+        // Long enough that every other client's COMMIT arrives while an
+        // fsync is running, however busy the machine: at 3 ms a loaded
+        // host spread the arrivals out (101 fsyncs where an idle one
+        // took 50) and the verdict depended on the scheduler.
+        .env("SPG_CHAOS_FSYNC_DELAY_US", "20000")
         .env("SPG_WAL_TRACE", trace.to_string_lossy().into_owned())
         .with_pgwire()
         .spawn();
@@ -158,6 +162,7 @@ fn concurrent_commits_share_their_fsyncs() {
         commits.to_string()
     );
     let used = fsyncs(&trace) - before;
+    eprintln!("group commit: {used} fsyncs for {commits} COMMITs");
     assert!(
         used > 0,
         "the trace saw no fsync at all — the instrument is not reading"

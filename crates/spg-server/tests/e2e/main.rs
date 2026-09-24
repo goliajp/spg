@@ -116,6 +116,7 @@ mod e2e_chaos_logical;
     unused_variables
 )]
 mod e2e_chaos_netsplit;
+mod e2e_checkpoint_streams_920;
 mod e2e_checkpoint_wire_v7411;
 mod e2e_collation_survives_restart;
 #[allow(unsafe_code)]

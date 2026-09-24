@@ -54,7 +54,7 @@
 //!   db file + WAL length atomically. The actual network send happens
 //!   outside the lock so a slow follower cannot block writes.
 
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -344,22 +344,27 @@ fn serve_follower(mut stream: TcpStream, state: &ServerState) -> std::io::Result
             );
             return Ok(());
         }
-        let Some(wal_path) = state.wal_path.clone() else {
+        if state.wal.is_none() {
             return Ok(());
-        };
-        return tail_wal_v2_filtered(stream, &wal_path, effective_start, filter);
+        }
+        return tail_wal_v2_filtered(stream, state, effective_start, filter);
     }
 
     // Capture snapshot + WAL position under a brief lock so the
     // pair is consistent. If the follower already knows a starting
     // offset (resuming), we skip snapshot and tail from there.
-    let (snapshot, wal_position) = if start_offset == 0 {
-        capture_snapshot(state)?
-    } else {
+    // 9.2.0 — unless a checkpoint has since removed the log after that
+    // position: the follower then starts over from a snapshot, as it
+    // does the first time. (The offset used to be read in the new file
+    // as if it were the old one.)
+    let resume = start_offset != 0 && resumable(state, start_offset)?;
+    let (snapshot, wal_position) = if resume {
         (Vec::new(), start_offset)
+    } else {
+        capture_snapshot(state)?
     };
 
-    if start_offset == 0 {
+    if !resume {
         // Initial reply: snapshot len + bytes + WAL start position.
         // Format unchanged between v1 and v2; the framed stream only
         // applies to the post-snapshot tail.
@@ -396,14 +401,29 @@ fn serve_follower(mut stream: TcpStream, state: &ServerState) -> std::io::Result
     }
 
     // Tail the WAL from `wal_position`.
-    let Some(wal_path) = state.wal_path.clone() else {
+    if state.wal.is_none() {
         // No WAL configured → cannot stream further. Hold the
         // connection open in case future writes happen elsewhere.
         return Ok(());
-    };
+    }
     match protocol {
-        Protocol::V1 => tail_wal_v1(stream, &wal_path, wal_position),
-        Protocol::V2 | Protocol::Sub => tail_wal_v2(stream, &wal_path, wal_position),
+        Protocol::V1 => tail_wal_v1(stream, state, wal_position),
+        Protocol::V2 | Protocol::Sub => tail_wal_v2(stream, state, wal_position),
+    }
+}
+
+/// Can a stream resume at `lsn`: is the log after it still here?
+fn resumable(state: &ServerState, lsn: u64) -> std::io::Result<bool> {
+    match crate::wal_file::WalReader::open(state, Some(lsn)) {
+        Ok(_) => Ok(true),
+        Err(crate::wal_file::OpenAt::Removed { origin }) => {
+            eprintln!(
+                "spg-server: follower asked to resume at {lsn}; a checkpoint removed the log \
+                 before {origin} — sending a snapshot"
+            );
+            Ok(false)
+        }
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -925,7 +945,7 @@ fn strip_ident_punct(s: &str) -> String {
 /// the starting point when a subscriber connects with
 /// `start_offset = 0`: tail from current end.
 fn current_wal_len(state: &ServerState) -> std::io::Result<u64> {
-    let Some(wal_path) = state.wal_path.as_ref() else {
+    let Some(wal) = state.wal.as_ref() else {
         return Ok(0);
     };
     // Hold the engine read-lock briefly to fence against a
@@ -935,7 +955,21 @@ fn current_wal_len(state: &ServerState) -> std::io::Result<u64> {
         .engine
         .read()
         .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
-    Ok(std::fs::metadata(wal_path).map_or(0, |m| m.len()))
+    // 9.2.0 — an LSN; see `wal_file`.
+    wal.lock()
+        .map_err(|_| std::io::Error::other("wal mutex poisoned"))?
+        .end_lsn()
+}
+
+/// The LSN the WAL ends at; the caller holds the engine lock.
+fn current_wal_end(state: &ServerState) -> std::io::Result<u64> {
+    match state.wal.as_ref() {
+        Some(wal) => wal
+            .lock()
+            .map_err(|_| std::io::Error::other("wal mutex poisoned"))?
+            .end_lsn(),
+        None => Ok(0),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1015,19 +1049,15 @@ fn capture_snapshot(state: &ServerState) -> std::io::Result<(Vec<u8>, u64)> {
         .write()
         .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
     let snapshot = engine_guard.snapshot();
-    let wal_position = match &state.wal_path {
-        Some(p) if p.exists() => std::fs::metadata(p).map_or(0, |m| m.len()),
-        _ => 0,
-    };
+    let wal_position = current_wal_end(state)?;
     drop(engine_guard);
     Ok((snapshot, wal_position))
 }
 
 /// v1 tail: stream raw WAL bytes to the follower as they appear.
 /// Polls every 50 ms when idle.
-fn tail_wal_v1(mut stream: TcpStream, wal_path: &Path, start_offset: u64) -> std::io::Result<()> {
-    let mut f = std::fs::File::open(wal_path)?;
-    f.seek(SeekFrom::Start(start_offset))?;
+fn tail_wal_v1(mut stream: TcpStream, state: &ServerState, start: u64) -> std::io::Result<()> {
+    let mut f = crate::wal_file::WalReader::open(state, Some(start))?;
     let mut buf = [0u8; 4096];
     loop {
         let n = f.read(&mut buf)?;
@@ -1046,10 +1076,10 @@ fn tail_wal_v1(mut stream: TcpStream, wal_path: &Path, start_offset: u64) -> std
 /// current WAL file size + wall-clock so the follower can compute
 /// both `lag_bytes` (`primary_pos` − `applied_pos`) and `lag_seconds`
 /// (now − last status wall time).
-fn tail_wal_v2(mut stream: TcpStream, wal_path: &Path, start_offset: u64) -> std::io::Result<()> {
-    let mut f = std::fs::File::open(wal_path)?;
-    f.seek(SeekFrom::Start(start_offset))?;
-    let mut current_offset = start_offset;
+fn tail_wal_v2(mut stream: TcpStream, state: &ServerState, start: u64) -> std::io::Result<()> {
+    // 9.2.0 — positions are LSNs, and the reader follows the log into
+    // the file a checkpoint starts; see `wal_file`.
+    let mut f = crate::wal_file::WalReader::open(state, Some(start))?;
     let mut buf = [0u8; 4096];
     let mut last_status = std::time::Instant::now()
         .checked_sub(STATUS_INTERVAL)
@@ -1058,17 +1088,13 @@ fn tail_wal_v2(mut stream: TcpStream, wal_path: &Path, start_offset: u64) -> std
         let n = f.read(&mut buf)?;
         if n > 0 {
             write_frame(&mut stream, FRAME_TYPE_WAL, &buf[..n])?;
-            current_offset = current_offset.saturating_add(n as u64);
         }
         // Send a status frame on the timer regardless of WAL activity,
         // or when we just made progress (so the follower's lag_bytes
         // tracks fresh data without waiting up to STATUS_INTERVAL).
         if n > 0 || last_status.elapsed() >= STATUS_INTERVAL {
-            // Source-of-truth for primary_pos: the actual on-disk WAL
-            // length, not the byte counter we maintain. They match
-            // unless the file is being truncated under us, which the
-            // engine doesn't do.
-            let primary_pos = std::fs::metadata(wal_path).map_or(current_offset, |m| m.len());
+            // Where the primary's log ends, not where this stream is.
+            let primary_pos = crate::wal::wal_lsn_position().max(f.lsn());
             let wall_time_us = u64::try_from(
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -1094,17 +1120,22 @@ fn tail_wal_v2(mut stream: TcpStream, wal_path: &Path, start_offset: u64) -> std
 #[allow(clippy::too_many_lines)] // record-parser + status timer share state; splitting scatters them
 fn tail_wal_v2_filtered(
     mut stream: TcpStream,
-    wal_path: &Path,
+    state: &ServerState,
     start_offset: u64,
     filter: PublicationFilter,
 ) -> std::io::Result<()> {
     // 9.2.0 — decoded from the start of the log, so the transactions still
     // open at `start_offset` are rebuilt; only units that commit after it
-    // are sent. See `logical`.
-    let mut f = std::fs::File::open(wal_path)?;
+    // are sent. See `logical`. A checkpoint happens only with no
+    // transaction open, so the start of the current file is far enough
+    // back; a position before it was removed with the file it was in.
+    let mut f = crate::wal_file::WalReader::open(state, None)?;
+    if start_offset < f.lsn() {
+        return Err(crate::wal_file::OpenAt::Removed { origin: f.lsn() }.into());
+    }
     let mut decoder = crate::logical::LogicalDecoder::new(filter, start_offset);
-    // Publisher offset of `pending[0]`.
-    let mut pending_at: u64 = 0;
+    // Publisher LSN of `pending[0]`.
+    let mut pending_at: u64 = f.lsn();
     let mut buf = [0u8; 4096];
     let mut pending: Vec<u8> = Vec::with_capacity(4096);
     let mut position_sent = start_offset;
@@ -1134,8 +1165,7 @@ fn tail_wal_v2_filtered(
         }
         // Status frame on the same cadence as `tail_wal_v2`.
         if n > 0 || last_status.elapsed() >= STATUS_INTERVAL {
-            let read_to = pending_at + pending.len() as u64;
-            let primary_pos = std::fs::metadata(wal_path).map_or(read_to, |m| m.len());
+            let primary_pos = crate::wal::wal_lsn_position().max(f.lsn());
             let wall_time_us = u64::try_from(
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)

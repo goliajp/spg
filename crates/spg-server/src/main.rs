@@ -47,6 +47,7 @@ mod pgwire;
 mod replication;
 mod scram;
 mod wal;
+mod wal_file;
 mod wal_session;
 mod wire;
 
@@ -193,6 +194,11 @@ struct ChaosKnobs {
     /// tmpfs-backed test directory (where fsync costs nothing) never
     /// produces. Test-only.
     fsync_delay_us: Option<u64>,
+    /// 9.2.0 — `SPG_CHAOS_CHECKPOINT_EXIT_AFTER=N`: a checkpoint ends the
+    /// process right after its step N (1 manifest, 2 snapshot, 3 new WAL
+    /// file), with nothing flushed or unwound — a crash at that point.
+    /// Test-only.
+    checkpoint_exit_after: Option<u64>,
     /// v4.34: when true, the dispatch-time preflight check that
     /// rejects oversize writes before any engine mutation is
     /// skipped. The append still fails inside `append_wal*`, which
@@ -414,7 +420,8 @@ pub(crate) struct ServerState {
     db_path: Option<PathBuf>,
     audit_log: Mutex<AuditLog>,
     audit_path: Option<PathBuf>,
-    wal: Option<Mutex<File>>,
+    /// 9.2.0 — with where its bytes sit in the LSN space; see `wal_file`.
+    pub(crate) wal: Option<Mutex<wal_file::WalFile>>,
     /// 9.2.0 — this run has written a statement to the WAL, so its
     /// `RUN_START` is there; see `wal_session`.
     wal_run_started: AtomicBool,
@@ -453,8 +460,9 @@ pub(crate) struct ServerState {
     /// 5 ms APFS fsync latency a per-write client takes the
     /// mutex for microseconds (`write_all` only) and runs at
     /// non-fsync-bound throughput. Stays `None` when no WAL is
-    /// configured.
-    wal_sync_clone: Option<Arc<File>>,
+    /// configured. 9.2.0 — replaced with the file when a checkpoint
+    /// starts a new one.
+    wal_sync_clone: RwLock<Option<Arc<File>>>,
     /// Kept so the path can be reported in error messages; runtime appends go
     /// through `wal` directly.
     wal_path: Option<PathBuf>,
@@ -2404,7 +2412,17 @@ fn run(
     let Recovered {
         follower_replay,
         folded_to,
+        baseline_past_end,
     } = replay_wal_into_engine(&mut engine, wal_path.as_deref(), manifest_wal_baseline)?;
+    // 9.2.0 — a checkpoint stopped after starting a new WAL file: the
+    // manifest still names a baseline in the old one. It pairs the
+    // snapshot on disk with the new file from its start, which is what
+    // was just replayed; say so before the file grows past the old
+    // number and recovery would skip records.
+    if baseline_past_end && let Some(db) = db_path.as_deref() {
+        let snapshot = fs::read(db)?;
+        try_write_manifest(db, &snapshot, &cold_segment_paths, 0)?;
+    }
 
     // v7.38.19 — AFTER replay, and the ordering is the whole guard.
     //
@@ -2470,10 +2488,14 @@ fn run(
     }
 
     let (wal, wal_sync_clone) = open_wal_for_append(wal_path.as_deref())?;
-    let wal_len_at_boot = wal_path
-        .as_deref()
-        .and_then(|p| fs::metadata(p).ok())
-        .map_or(0, |m| m.len());
+    // Recovery read what was on disk: durable up to the end.
+    let wal_len_at_boot = match wal.as_ref() {
+        Some(w) => w
+            .lock()
+            .map_err(|_| std::io::Error::other("wal mutex poisoned"))?
+            .end_lsn()?,
+        None => 0,
+    };
 
     let auth_msg = if password.is_some() {
         " (AUTH required)"
@@ -2486,6 +2508,7 @@ fn run(
             .is_ok_and(|s| !s.is_empty() && s != "0"),
         fail_fsync_at: parse_env_u64("SPG_FAIL_FSYNC_AT"),
         fsync_delay_us: parse_env_u64("SPG_CHAOS_FSYNC_DELAY_US"),
+        checkpoint_exit_after: parse_env_u64("SPG_CHAOS_CHECKPOINT_EXIT_AFTER"),
     };
     let cold_preload = parse_cold_preload_env();
     let cold_preload_done = AtomicBool::new(cold_preload.is_empty());
@@ -2505,7 +2528,7 @@ fn run(
         wal_poisoned: AtomicBool::new(false),
         wal_cut_from: std::sync::atomic::AtomicU64::new(0),
         follower_replay: Mutex::new(follower_replay),
-        wal_sync_clone,
+        wal_sync_clone: RwLock::new(wal_sync_clone),
         wal_path,
         commit_queue: Mutex::new(CommitQueueState {
             pending: VecDeque::new(),
@@ -2939,6 +2962,7 @@ fn replay_wal_into_engine(
         let mut bytes = fs::read(p)?;
         let file_len = bytes.len();
         let mut pitr_capped = false;
+        let mut baseline_past_end = false;
         // v4.25 PITR: SPG_REPLAY_UPTO caps replay at a specific
         // byte offset of the WAL. Anything past that offset is
         // ignored on this boot — operator's restore mechanism.
@@ -2985,6 +3009,11 @@ fn replay_wal_into_engine(
             // fallback: replay the whole file. Data isn't lost,
             // just re-applied (and the auto-rollback at end-of-WAL
             // handles any mid-TX leftover).
+            // 9.2.0 — a checkpoint that stopped after starting the new
+            // file leaves exactly this (see `perform_checkpoint`); the
+            // manifest is rewritten once recovery is done, before the
+            // file can grow past the stale baseline.
+            baseline_past_end = true;
             eprintln!(
                 "spg-server: manifest WAL baseline {manifest_wal_baseline} exceeds file size {}; \
                  replaying from start as a safety net",
@@ -3025,6 +3054,7 @@ fn replay_wal_into_engine(
             return Ok(Recovered {
                 follower_replay: Some(replay_state),
                 folded_to: None,
+                baseline_past_end,
             });
         }
         if engine.in_transaction() {
@@ -3036,6 +3066,7 @@ fn replay_wal_into_engine(
         return Ok(Recovered {
             follower_replay: None,
             folded_to: Some((replay_from + replay.valid_bytes) as u64),
+            baseline_past_end,
         });
     } else if let Some(p) = wal_path {
         // Create empty WAL file ahead of time so OpenOptions::append
@@ -3046,6 +3077,7 @@ fn replay_wal_into_engine(
     Ok(Recovered {
         follower_replay: None,
         folded_to: Some(0),
+        baseline_past_end: false,
     })
 }
 
@@ -3058,6 +3090,9 @@ struct Recovered {
     /// with the WAL from here. `None` for a follower, whose open
     /// transactions a snapshot would drop.
     folded_to: Option<u64>,
+    /// The manifest's baseline was past the end of the WAL, so the whole
+    /// file was replayed and the manifest has to say so.
+    baseline_past_end: bool,
 }
 
 /// v7.33 (D) — open the WAL file for append + clone its handle for the
@@ -3066,10 +3101,10 @@ struct Recovered {
 #[allow(clippy::type_complexity)]
 fn open_wal_for_append(
     wal_path: Option<&Path>,
-) -> std::io::Result<(Option<Mutex<File>>, Option<Arc<File>>)> {
+) -> std::io::Result<(Option<Mutex<wal_file::WalFile>>, Option<Arc<File>>)> {
     match wal_path {
         Some(p) => {
-            let file = OpenOptions::new().append(true).open(p).map_err(|e| {
+            let file = wal_file::WalFile::open_append(p).map_err(|e| {
                 std::io::Error::other(format!("open WAL {} for append: {e}", p.display()))
             })?;
             // v5.4.4 — clone the handle for lock-free fsync from the
@@ -4734,15 +4769,30 @@ pub(crate) fn write_manifest_alongside(
     cold_segment_paths: &BTreeMap<u32, PathBuf>,
     wal_baseline_offset: u64,
 ) {
-    let mp = manifest::manifest_path(db_path);
-    if let Some(dir) = mp.parent()
-        && let Err(e) = fs::create_dir_all(dir)
-    {
+    if let Err(e) = try_write_manifest(
+        db_path,
+        snapshot_bytes,
+        cold_segment_paths,
+        wal_baseline_offset,
+    ) {
         eprintln!(
-            "spg-server: manifest dir {} mkdir failed: {e}",
-            dir.display()
+            "spg-server: manifest write for {} failed: {e}",
+            db_path.display()
         );
-        return;
+    }
+}
+
+/// 9.2.0 — [`write_manifest_alongside`] for a caller whose correctness
+/// depends on the manifest landing: the checkpoint.
+pub(crate) fn try_write_manifest(
+    db_path: &Path,
+    snapshot_bytes: &[u8],
+    cold_segment_paths: &BTreeMap<u32, PathBuf>,
+    wal_baseline_offset: u64,
+) -> std::io::Result<()> {
+    let mp = manifest::manifest_path(db_path);
+    if let Some(dir) = mp.parent() {
+        fs::create_dir_all(dir)?;
     }
     let cold_segments: Vec<manifest::ColdSegmentEntry> = cold_segment_paths
         .iter()
@@ -4766,10 +4816,7 @@ pub(crate) fn write_manifest_alongside(
         cold_segments,
         wal_baseline_offset,
     };
-    let bytes = m.serialize();
-    if let Err(e) = write_atomic(&mp, &bytes) {
-        eprintln!("spg-server: manifest write to {} failed: {e}", mp.display());
-    }
+    write_atomic(&mp, &m.serialize())
 }
 
 /// v5.3.1 — boot-side manifest read. Called after the snapshot has

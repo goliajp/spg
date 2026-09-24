@@ -683,6 +683,19 @@ pub fn tmp_base() -> std::path::PathBuf {
     p
 }
 
+/// 9.2.0 — bytes of records in the WAL at `path`: its length, less the
+/// `ORIGIN` header a checkpoint writes at the start of the file it starts
+/// (a v3 record of type 0x0A with an 8-byte payload; see `wal_file`).
+#[allow(dead_code)]
+pub fn wal_record_bytes(path: &std::path::Path) -> u64 {
+    const ORIGIN_RECORD_BYTES: u64 = 9 + 8;
+    let Ok(bytes) = std::fs::read(path) else {
+        return 0;
+    };
+    let has_header = bytes.len() >= ORIGIN_RECORD_BYTES as usize && bytes[8] == 0x0A;
+    bytes.len() as u64 - if has_header { ORIGIN_RECORD_BYTES } else { 0 }
+}
+
 #[cfg(test)]
 mod spawn_verdict_tests {
     use super::{Duration, SPAWN_CONTROL_STALL, host_stalled_the_spawn};

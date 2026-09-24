@@ -405,7 +405,7 @@ pub(crate) fn append_durability_marker(state: &ServerState) -> std::io::Result<u
             let _ = wal.set_len(pre_marker_len);
             return Err(e);
         }
-        pre_marker_offset
+        wal.lsn_at(pre_marker_offset)
         // wal mutex guard dropped here
     };
     // Fsync without holding the wal mutex. Both `wal_sync_clone`
@@ -413,8 +413,13 @@ pub(crate) fn append_durability_marker(state: &ServerState) -> std::io::Result<u
     // needs `&File`. Client INSERTs can re-acquire the mutex
     // freely during the fsync.
     WAL_FSYNCS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    if let Some(sync_handle) = state.wal_sync_clone.as_ref() {
-        wal_sync(sync_handle)?;
+    let sync_handle = state
+        .wal_sync_clone
+        .read()
+        .map_err(|_| std::io::Error::other("wal sync handle poisoned"))?
+        .clone();
+    if let Some(sync_handle) = sync_handle {
+        wal_sync(&sync_handle)?;
     } else {
         // Fallback: `try_clone` failed at startup (very rare). Take
         // the mutex briefly to sync — the slow case, but at least
@@ -477,11 +482,24 @@ pub(crate) static WAL_PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync:
 /// the panel uses. The file's length cannot be forgotten by a new path.
 /// `pg_current_wal_lsn()` is a monitoring call, not a hot path, so the stat
 /// is affordable; 0 when there is no WAL, which is the honest answer there.
+///
+/// 9.2.0 — plus where the file sits in the LSN space, so the position
+/// does not go back to 0 at a checkpoint (see `wal_file`). Read twice
+/// around the stat: a checkpoint in between would pair the new file's
+/// length with the old file's base.
 pub(crate) fn wal_lsn_position() -> u64 {
-    WAL_PATH
-        .get()
-        .and_then(|p| std::fs::metadata(p).ok())
-        .map_or(0, |m| m.len())
+    use crate::wal_file::WAL_LSN_BASE;
+    use std::sync::atomic::Ordering;
+    loop {
+        let base = WAL_LSN_BASE.load(Ordering::Acquire);
+        let len = WAL_PATH
+            .get()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map_or(0, |m| m.len());
+        if WAL_LSN_BASE.load(Ordering::Acquire) == base {
+            return len.wrapping_add(base);
+        }
+    }
 }
 
 pub(crate) static WAL_APPENDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -658,8 +676,8 @@ pub(crate) fn write_wal_group(
         let f = wal
             .lock()
             .map_err(|_| std::io::Error::other("wal mutex poisoned"))?;
-        let len = f.metadata()?.len();
-        return Ok(len..len);
+        let end = f.end_lsn()?;
+        return Ok(end..end);
     }
     let total: usize = entries.iter().map(Vec::len).sum();
     let mut batched = Vec::with_capacity(total + 16);
@@ -742,7 +760,7 @@ pub(crate) fn write_wal_group(
             eprintln!("spg-server: WAL tee append to {tee_path:?} failed: {e}");
         }
     }
-    Ok(pre_append_len..pre_append_len + batched.len() as u64)
+    Ok(f.lsn_at(pre_append_len)..f.lsn_at(pre_append_len + batched.len() as u64))
 }
 
 /// v6.10.6 — read `SPG_WAL_TEE_PATH` once + cache. Returns
@@ -1387,10 +1405,18 @@ pub(crate) fn wal_flush_to(state: &ServerState, end: u64) -> std::io::Result<()>
     if *durable >= end {
         return Ok(());
     }
-    let synced = match state.wal_sync_clone.as_deref() {
+    // The file and where it sits cannot change while `durable` is held:
+    // a checkpoint takes this lock before it starts a new file.
+    let base = crate::wal_file::WAL_LSN_BASE.load(Ordering::Acquire);
+    let sync_handle = state
+        .wal_sync_clone
+        .read()
+        .map_err(|_| std::io::Error::other("wal sync handle poisoned"))?
+        .clone();
+    let synced = match sync_handle {
         Some(f) => f
             .metadata()
-            .and_then(|m| client_fsync(state, f).map(|()| m.len())),
+            .and_then(|m| client_fsync(state, &f).map(|()| m.len())),
         None => {
             let f = wal
                 .lock()
@@ -1401,7 +1427,7 @@ pub(crate) fn wal_flush_to(state: &ServerState, end: u64) -> std::io::Result<()>
     };
     match synced {
         Ok(len) => {
-            *durable = len.max(end);
+            *durable = len.wrapping_add(base).max(end);
             Ok(())
         }
         Err(e) => {
@@ -1410,10 +1436,10 @@ pub(crate) fn wal_flush_to(state: &ServerState, end: u64) -> std::io::Result<()>
                 // What reached the disk is `durable`; everything after it
                 // is unacknowledged, and cutting it keeps a failed commit
                 // from coming back at recovery (r190).
-                if let Ok(m) = f.metadata() {
-                    state.wal_cut_from.store(m.len(), Ordering::Release);
+                if let Ok(end) = f.end_lsn() {
+                    state.wal_cut_from.store(end, Ordering::Release);
                 }
-                let _ = f.set_len(*durable); // the error that matters is `e`
+                let _ = f.set_len(f.offset_of(*durable)); // the error that matters is `e`
             }
             Err(e)
         }
@@ -1553,7 +1579,7 @@ pub(crate) fn write_wal_statement(
             .wal_run_started
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    Ok(pre_append_len + entry.len() as u64)
+    Ok(f.lsn_at(pre_append_len + entry.len() as u64))
 }
 
 /// v4.33: free bytes on the filesystem that owns `path`, via
@@ -1739,6 +1765,8 @@ pub(crate) fn dispatch_v3_record(
             }
             Ok(false)
         }
+        // 9.2.0 — where the file sits in the LSN space; see `wal_file`.
+        crate::wal_file::WAL_V3_TYPE_ORIGIN => Ok(false),
         other => {
             if state.dispatch(other, payload, frame_off, engine)? {
                 return Ok(false);

@@ -458,3 +458,57 @@ fn bootstrapping_an_admin_over_existing_data_does_not_double_it() {
     let mut c = connect(&addrs.pgwire.expect("pgwire"), &[]);
     assert_eq!(ids(&mut c, "SELECT id FROM t ORDER BY id"), "1");
 }
+
+/// A checkpoint that dies at any step leaves a snapshot and a WAL that
+/// recover to what was committed, once. It wrote the snapshot and then a
+/// manifest saying the snapshot covered none of the WAL: dying in between
+/// replayed the whole log on a snapshot that already held it.
+#[test]
+fn a_checkpoint_that_dies_at_any_step_recovers_every_row_once() {
+    for step in 1..=3 {
+        let dir = unique_dir(&format!("ckpt-dies-{step}"));
+        let (raw, addrs) = common::ServerBuilder::new()
+            .arg_path(&dir.join("d.spgdb"))
+            .arg("-")
+            .arg_path(&dir.join("d.wal"))
+            .env("SPG_CHAOS_CHECKPOINT_EXIT_AFTER", step.to_string())
+            .with_pgwire()
+            .spawn();
+        let mut guard = common::ChildGuard(raw);
+        let mut a = connect(&addrs.pgwire.expect("pgwire"), &[]);
+        ok(&mut a, "CREATE TABLE t (id INT)");
+        ok(&mut a, "INSERT INTO t VALUES (1), (2)");
+        // The server exits inside the checkpoint; the connection just ends.
+        let mut q = b"CHECKPOINT\0".to_vec();
+        let mut msg = vec![b'Q'];
+        msg.extend_from_slice(&((q.len() + 4) as u32).to_be_bytes());
+        msg.append(&mut q);
+        a.write_all(&msg).unwrap();
+        let mut sink = [0u8; 256];
+        while matches!(a.read(&mut sink), Ok(n) if n > 0) {}
+        let status = guard.0.wait().expect("the server exits");
+        assert_eq!(status.code(), Some(86), "step {step}: the chaos exit ran");
+
+        let (guard, addr) = spawn(&dir);
+        let mut c = connect(&addr, &[]);
+        assert_eq!(
+            ids(&mut c, "SELECT count(*) FROM t"),
+            "2",
+            "step {step}: two rows"
+        );
+        assert_eq!(
+            query(&mut c, "SELECT sum(id) FROM t").unwrap(),
+            vec!["3".to_string()],
+            "step {step}"
+        );
+        // Writes after that recovery are recovered too, however far past
+        // the old WAL's length they go.
+        for i in 3..=40 {
+            ok(&mut c, &format!("INSERT INTO t VALUES ({i})"));
+        }
+        crash(guard);
+        let (_guard, addr) = spawn(&dir);
+        let mut d = connect(&addr, &[]);
+        assert_eq!(ids(&mut d, "SELECT count(*) FROM t"), "40", "step {step}");
+    }
+}

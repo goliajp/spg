@@ -6,6 +6,7 @@
 use std::fs;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use spg_wire::{build_command_complete, build_error_response};
 
@@ -232,53 +233,103 @@ pub(crate) fn perform_checkpoint(state: &ServerState) -> Result<(), String> {
         return Ok(());
     }
     let snapshot_bytes = engine.snapshot();
-    write_atomic(db_path, &snapshot_bytes)
-        .map_err(|e| format!("CHECKPOINT snapshot write failed: {e}"))?;
     let cold_paths = state
         .cold_segment_paths
         .lock()
         .map(|g| g.clone())
         .unwrap_or_default();
-    // Post-truncate the WAL will start at byte 0, so the manifest's
-    // `wal_baseline_offset` for the *next* boot is also 0 — every
-    // byte after this point is post-checkpoint and must be replayed.
-    write_manifest_alongside(db_path, &snapshot_bytes, &cold_paths, 0);
-    // Truncate WAL last — until the manifest lands, a crash here
-    // would leave the WAL holding old bytes that the manifest CRC
-    // check will detect on the next boot.
-    if let Some(wal_mutex) = state.wal.as_ref() {
-        // 9.2.0 — the durable mark goes back to 0 with the file, taken in
-        // the same order `wal_flush_to` takes the two locks. Left at the
-        // old length it would tell every later commit that an fsync had
-        // already covered it.
-        let mut durable = state
-            .wal_durable
-            .lock()
-            .map_err(|_| String::from("WAL flush mutex poisoned"))?;
-        let wal_lock = wal_mutex
-            .lock()
-            .map_err(|_| String::from("WAL mutex poisoned"))?;
-        // Best-effort on failure: the snapshot + manifest already
-        // landed; on next boot the manifest's CRC will match and the
-        // residual WAL bytes replay as a (defensive) no-op.
-        wal_lock
-            .set_len(0)
-            .map_err(|e| format!("CHECKPOINT WAL truncate failed: {e}"))?;
-        *durable = 0;
-        wal_lock
-            .sync_data()
-            .map_err(|e| format!("CHECKPOINT WAL sync failed: {e}"))?;
-        drop(wal_lock);
-        // 9.2.0 — the sessions' descriptions went with the old file; each
-        // writes its own again in front of its next record.
+    let (Some(wal_mutex), Some(wal_path)) = (state.wal.as_ref(), state.wal_path.as_deref()) else {
+        write_atomic(db_path, &snapshot_bytes)
+            .map_err(|e| format!("CHECKPOINT snapshot write failed: {e}"))?;
+        write_manifest_alongside(db_path, &snapshot_bytes, &cold_paths, 0);
+        return Ok(());
+    };
+    // 9.2.0 — the WAL is replaced, not truncated, and every step leaves
+    // a snapshot and a WAL that recover to the same state:
+    //
+    //   1. the manifest pairs the NEW snapshot with none of the current
+    //      file (baseline = its length). Crash now: the manifest does not
+    //      match the old snapshot, and recovery replays the whole old file
+    //      on the old snapshot, as it always did.
+    //   2. the snapshot. Crash now: the manifest matches and says to skip
+    //      the whole old file, which the snapshot already holds.
+    //   3. a new file, starting at the LSN the old one ends at, renamed
+    //      over it. Crash now: the baseline is past the new file's end, and
+    //      recovery replays the new file from its start (it holds no
+    //      record yet) and rewrites the manifest.
+    //   4. the manifest pairs the snapshot with the new file from its start.
+    //
+    // It used to write the snapshot, then a manifest with baseline 0, then
+    // truncate: a crash between the first two replayed the whole old WAL
+    // on a snapshot that already held it. And the truncate turned every
+    // WAL position anyone held into a position in a different file; see
+    // `wal_file`.
+    //
+    // The two WAL locks are taken in the order `wal_flush_to` takes them;
+    // the engine lock keeps statements out, the WAL mutex the flusher's
+    // durability markers.
+    let mut durable = state
+        .wal_durable
+        .lock()
+        .map_err(|_| String::from("WAL flush mutex poisoned"))?;
+    let mut wal = wal_mutex
+        .lock()
+        .map_err(|_| String::from("WAL mutex poisoned"))?;
+    let old_len = wal
+        .metadata()
+        .map_err(|e| format!("CHECKPOINT WAL stat failed: {e}"))?
+        .len();
+    let end = wal.lsn_at(old_len);
+    crate::try_write_manifest(db_path, &snapshot_bytes, &cold_paths, old_len)
+        .map_err(|e| format!("CHECKPOINT manifest write failed: {e}"))?;
+    crash_here(state, 1);
+    write_atomic(db_path, &snapshot_bytes)
+        .map_err(|e| format!("CHECKPOINT snapshot write failed: {e}"))?;
+    crash_here(state, 2);
+    wal.start_new_file(wal_path, end)
+        .map_err(|e| format!("CHECKPOINT could not start a new WAL file: {e}"))?;
+    crash_here(state, 3);
+    *state
+        .wal_sync_clone
+        .write()
+        .map_err(|_| String::from("WAL sync handle poisoned"))? =
+        wal.try_clone().ok().map(Arc::new);
+    // Everything before the new file is in the snapshot, which is on disk
+    // — for commits waiting on an fsync and for the async-commit flusher,
+    // which would otherwise mark the new file durable for nothing.
+    *durable = wal.origin();
+    state
+        .metrics
+        .last_durable_wal_offset
+        .fetch_max(wal.origin(), std::sync::atomic::Ordering::Relaxed);
+    if let Err(e) = crate::try_write_manifest(db_path, &snapshot_bytes, &cold_paths, 0) {
+        // The manifest still says to skip `old_len` bytes, now of the NEW
+        // file: once it grows past that, recovery would skip records.
+        // Refuse writes until a restart, which repairs the manifest.
         state
-            .wal_sessions_here
-            .lock()
-            .map_err(|_| String::from("WAL session set poisoned"))?
-            .clear();
+            .wal_poisoned
+            .store(true, std::sync::atomic::Ordering::Release);
+        return Err(format!("CHECKPOINT manifest write failed: {e}"));
     }
+    drop(wal);
+    drop(durable);
+    // 9.2.0 — the sessions' descriptions went with the old file; each
+    // writes its own again in front of its next record.
+    state
+        .wal_sessions_here
+        .lock()
+        .map_err(|_| String::from("WAL session set poisoned"))?
+        .clear();
     drop(engine);
     Ok(())
+}
+
+/// `SPG_CHAOS_CHECKPOINT_EXIT_AFTER`: end the process after `step`.
+fn crash_here(state: &ServerState, step: u64) {
+    if state.chaos.checkpoint_exit_after == Some(step) {
+        eprintln!("spg-server: chaos — exiting after checkpoint step {step}");
+        std::process::exit(86);
+    }
 }
 
 /// v6.7.3 — parse `COMPACT COLD SEGMENTS` (case-insensitive,

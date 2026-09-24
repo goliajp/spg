@@ -183,8 +183,10 @@ fn fixture(tag: &str) -> Fixture {
     }
 }
 
-fn wal_len(p: &PathBuf) -> u64 {
-    std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)
+/// Bytes of records in the WAL (a checkpoint's new file starts with a
+/// header that holds none; see `common::wal_record_bytes`).
+fn wal_len(p: &std::path::Path) -> u64 {
+    common::wal_record_bytes(p)
 }
 
 /// The witness: writes grow the WAL, a checkpoint empties it.

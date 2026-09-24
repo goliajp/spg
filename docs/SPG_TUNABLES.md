@@ -284,6 +284,7 @@ name. No shipped code path reads any of them.
 |---|---|---|
 | `SPG_FAIL_FSYNC_AT` / `SPG_FAIL_AUDIT_AT` | unset | Fail the Nth fsync or audit append. Used by the crash matrix; they are named here because a deployer can set them, which makes them part of the interface. |
 | `SPG_CHAOS_FSYNC_DELAY_US` | unset | Every client-path WAL fsync takes this many µs longer. Test-only: lets the group-commit pin run on a tmpfs test directory, where fsync costs nothing. |
+| `SPG_CHAOS_CHECKPOINT_EXIT_AFTER` | unset | A checkpoint ends the process right after step N (1 manifest, 2 snapshot, 3 new WAL file). Test-only: the crash-during-checkpoint pin. |
 
 ## Discovery
 

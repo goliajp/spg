@@ -70,6 +70,7 @@
 | `SPG_FAIL_AUDIT_AT` | `crates/spg-server/src/main.rs:3299` | yes |
 | `SPG_FAIL_FSYNC_AT` | `crates/spg-server/src/main.rs:1702` | yes |
 | `SPG_CHAOS_FSYNC_DELAY_US` | `crates/spg-server/src/main.rs:2467` | yes |
+| `SPG_CHAOS_CHECKPOINT_EXIT_AFTER` | `crates/spg-server/src/main.rs:2511` | yes |
 | `SPG_FAIL_WAL_QUOTA_BYTES` | `crates/spg-server/src/main.rs:1699` | yes |
 | `SPG_FAULT_RECOVERY_PAUSE_MS` | `crates/spg-server/src/wal.rs:1323` | yes |
 | `SPG_FLUSHER_INTERVAL_US` | `crates/spg-server/src/flusher.rs:101` | yes |

@@ -361,7 +361,7 @@ fn checkpoint_truncates_wal_and_persists_through_restart() {
 
         exec_ok(&mut s, "CHECKPOINT");
 
-        let wal_size_after = std::fs::metadata(&wal).unwrap().len();
+        let wal_size_after = crate::common::wal_record_bytes(&wal);
         assert_eq!(
             wal_size_after, 0,
             "CHECKPOINT must truncate WAL to 0 (was {wal_size_before}, after {wal_size_after})"

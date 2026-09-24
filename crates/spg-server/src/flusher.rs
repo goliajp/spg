@@ -158,11 +158,11 @@ fn run(state: &ServerState, config: FlusherConfig) {
         // cycle: concurrent client appends on the same file stall
         // behind an in-flight fsync, and the marker frames themselves
         // grow the WAL for nothing.
-        let wal_len = state.wal.as_ref().and_then(|w| {
-            w.lock()
-                .ok()
-                .and_then(|f| f.metadata().ok().map(|m| m.len()))
-        });
+        // 9.2.0 — positions are LSNs (see `wal_file`), like the marker's.
+        let wal_len = state
+            .wal
+            .as_ref()
+            .and_then(|w| w.lock().ok().and_then(|f| f.end_lsn().ok()));
         if let Some(len) = wal_len
             && len
                 <= state
