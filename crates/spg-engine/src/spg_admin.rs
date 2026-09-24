@@ -1362,9 +1362,9 @@ impl Engine {
             floor = floor.min(min_writer);
         }
         // Held REPEATABLE READ / SERIALIZABLE reader snapshots.
-        for st in self.tx_catalogs.values() {
-            if let Some(s) = st.cached_snapshot.as_ref() {
-                floor = floor.min(s.version);
+        for st in self.shared.open_txs.lock().values() {
+            if let Some(v) = st.snapshot_version {
+                floor = floor.min(v);
             }
         }
         floor

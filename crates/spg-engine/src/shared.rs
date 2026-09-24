@@ -12,7 +12,7 @@
 //! no other pair is ever held at once. A guard is never held across a
 //! call back into the engine.
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -77,6 +77,29 @@ pub(crate) struct Shared {
     /// 9.2.0 — the uncommitted unique keys of every open transaction; see
     /// [`crate::unique_wait`].
     pub(crate) unique_claims: Lock<crate::unique_wait::UniqueClaims>,
+    /// 9.2.0 — who LISTENs on each channel: channel → session ids. A
+    /// session's own `listen_channels` is what it answers for; this is
+    /// what a NOTIFY from any connection reads to route.
+    pub(crate) listeners: Lock<BTreeMap<String, BTreeSet<u32>>>,
+    /// 9.2.0 — bumped whenever one session invalidates cached plans that
+    /// other sessions may hold (DDL, ANALYZE). A session whose cache saw
+    /// an older epoch clears it before the next lookup.
+    pub(crate) plan_epoch: AtomicU64,
+    /// 9.2.0 — every open transaction, as other connections need to see
+    /// it: `in_transaction()`, the DEFERRABLE wait, the prune floor. Kept
+    /// by `Engine::publish_tx` / `Engine::remove_tx_state`.
+    pub(crate) open_txs: Lock<BTreeMap<crate::TxId, TxSummary>>,
+}
+
+/// 9.2.0 — what another connection may read of an open transaction.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TxSummary {
+    /// SERIALIZABLE and not read-only: a DEFERRABLE transaction waits
+    /// for these to end before taking its snapshot.
+    pub(crate) serializable_rw: bool,
+    /// The version of the snapshot a REPEATABLE READ / SERIALIZABLE
+    /// transaction holds: no dead row newer than it may be pruned.
+    pub(crate) snapshot_version: Option<u64>,
 }
 
 impl Shared {
@@ -96,6 +119,8 @@ impl Shared {
         self.table_write_stats.lock().clear();
         self.table_maintenance_stats.lock().clear();
         self.unique_claims.lock().clear();
+        self.open_txs.lock().clear();
+        self.plan_epoch.fetch_add(1, Ordering::Relaxed);
     }
 
     /// A fresh transaction slot id.

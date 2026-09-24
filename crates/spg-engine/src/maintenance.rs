@@ -63,7 +63,8 @@ impl Engine {
                 self.sess_mut().lo_descriptors.clear();
                 self.sess_mut().lo_next_fd = 0;
                 self.sess_mut().cursors.clear();
-                self.sess_mut().listen_channels.clear();
+                let listening = core::mem::take(&mut self.sess_mut().listen_channels);
+                self.unlisten_shared(listening);
                 self.sess_mut().plan_cache.clear();
                 self.refresh_render_style();
             }
@@ -151,8 +152,10 @@ impl Engine {
                     self.evict_plans_referencing(t);
                 }
             } else {
+                let epoch = self.bump_plan_epoch();
                 for bag in self.all_sessions_mut() {
                     bag.plan_cache.clear();
+                    bag.saw_plan_epoch(epoch);
                 }
             }
         }

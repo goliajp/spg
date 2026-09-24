@@ -784,6 +784,7 @@ impl Engine {
                 rebased_at_epoch: self.world.commit_epoch,
             },
         );
+        self.publish_tx(tx_id);
         Ok(QueryResult::CommandOk {
             affected: 0,
             modified_catalog: false,
@@ -815,7 +816,7 @@ impl Engine {
             let tx_id = self
                 .current_tx
                 .ok_or_else(|| EngineError::NoActiveTransaction)?;
-            self.tx_catalogs.remove(&tx_id);
+            self.remove_tx_state(tx_id);
             if let Some(v) = self.tx_writer_versions.remove(&tx_id) {
                 self.abort_writer_version(v);
                 self.release_tx_locks(v);
@@ -996,7 +997,7 @@ impl Engine {
             match conflict {
                 Some(detail) => {
                     // Roll the tx back (PG: a failed COMMIT ends the tx).
-                    self.tx_catalogs.remove(&tx_id);
+                    self.remove_tx_state(tx_id);
                     if let Some(v) = self.tx_writer_versions.remove(&tx_id) {
                         self.abort_writer_version(v);
                         self.release_tx_locks(v);
@@ -1077,7 +1078,7 @@ impl Engine {
                 }
             }
             if let Some(detail) = fk_conflict {
-                self.tx_catalogs.remove(&tx_id);
+                self.remove_tx_state(tx_id);
                 if let Some(v) = self.tx_writer_versions.remove(&tx_id) {
                     self.abort_writer_version(v);
                     self.release_tx_locks(v);
@@ -1087,8 +1088,7 @@ impl Engine {
             }
         }
         let mut state = self
-            .tx_catalogs
-            .remove(&tx_id)
+            .remove_tx_state(tx_id)
             .ok_or_else(|| EngineError::NoActiveTransaction)?;
         // v7.38 P0 元机制 A — TX state has been moved off the
         // `tx_catalogs` map; from the WAL group commit point of
@@ -1255,7 +1255,7 @@ impl Engine {
         let tx_id = self
             .current_tx
             .ok_or_else(|| EngineError::NoActiveTransaction)?;
-        let Some(discarded) = self.tx_catalogs.remove(&tx_id) else {
+        let Some(discarded) = self.remove_tx_state(tx_id) else {
             return Err(EngineError::NoActiveTransaction);
         };
         // 9.0.3 — the counters the rolled-back transaction moved stay

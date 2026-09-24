@@ -747,6 +747,16 @@ impl Engine {
         if sql.len() > PLAN_CACHE_MAX_SQL_BYTES {
             return self.prepare(sql);
         }
+        // 9.2.0 — plans another connection's DDL made stale.
+        let epoch = self
+            .shared
+            .plan_epoch
+            .load(core::sync::atomic::Ordering::Relaxed);
+        if self.sess().plan_epoch_seen != epoch {
+            let bag = self.sess_mut();
+            bag.plan_cache.clear();
+            bag.plan_epoch_seen = epoch;
+        }
         // v6.3.1 — version-aware lookup. If the cached plan was
         // prepared before the most recent ANALYZE, evict and replan.
         let current_version = self.world.statistics.version();
@@ -1220,6 +1230,9 @@ impl Engine {
             if let Some(st) = self.tx_catalogs.get_mut(&tx_id) {
                 st.cached_snapshot = cache;
             }
+        }
+        if let Some(tx_id) = self.current_tx {
+            self.publish_tx(tx_id);
         }
         Ok(QueryResult::CommandOk {
             affected: 0,
@@ -2128,7 +2141,7 @@ impl Engine {
     /// statement's work.
     #[cfg(feature = "std")]
     fn discard_tx_on_panic(&mut self, tx_id: TxId) {
-        self.tx_catalogs.remove(&tx_id);
+        self.remove_tx_state(tx_id);
         if let Some(v) = self.tx_writer_versions.remove(&tx_id) {
             self.abort_writer_version(v);
             self.release_tx_locks(v);

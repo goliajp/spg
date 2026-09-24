@@ -1261,6 +1261,9 @@ pub(crate) struct SessionBag {
     /// serialized. Until 9.2.0 one set served every connection, so a
     /// notification went to every connection once anyone listened.
     pub(crate) listen_channels: BTreeSet<String>,
+    /// 9.2.0 — the shared plan epoch this session's plan cache is
+    /// current with; see `Shared::plan_epoch`.
+    pub(crate) plan_epoch_seen: u64,
     /// v7.39 (round 222) — NOTIFYs raised inside the current transaction,
     /// held until COMMIT (PG: transactional delivery, deduplicated within
     /// the tx); dropped at ROLLBACK.
@@ -1286,6 +1289,18 @@ pub struct RoutedNotification {
     /// The sessions listening on `channel` when it was delivered. Only
     /// they receive it.
     pub listeners: Vec<u32>,
+}
+
+impl SessionBag {
+    /// 9.2.0 — this session's cache was brought up to date with plan
+    /// epoch `epoch` - 1 plus the eviction that made it `epoch`. A cache
+    /// that had not caught up with an earlier epoch keeps its stale mark
+    /// and clears at its next lookup.
+    pub(crate) fn saw_plan_epoch(&mut self, epoch: u64) {
+        if self.plan_epoch_seen + 1 == epoch {
+            self.plan_epoch_seen = epoch;
+        }
+    }
 }
 
 impl Default for SessionBag {
@@ -1341,6 +1356,7 @@ impl Default for SessionBag {
             pending_error_context: None,
             plan_cache: plan_cache::PlanCache::new(),
             listen_channels: BTreeSet::new(),
+            plan_epoch_seen: 0,
             tx_pending_notifies: Vec::new(),
             names: alloc::sync::Arc::new(spg_storage::name_context::NameContext::new()),
         }
@@ -2459,6 +2475,12 @@ impl Engine {
         self.world.publications = core::mem::take(&mut restored.publications);
         self.world.subscriptions = core::mem::take(&mut restored.subscriptions);
         self.world.statistics = core::mem::take(&mut restored.statistics);
+        {
+            let mut open = self.shared.open_txs.lock();
+            for id in self.tx_catalogs.keys() {
+                open.remove(id);
+            }
+        }
         self.tx_catalogs.clear();
         self.tx_writer_versions.clear();
         self.tx_gucs.clear();
@@ -2717,10 +2739,25 @@ impl Engine {
 
     /// Every session's cached plans that read `table` go: the table is
     /// shared, the caches are per session.
+    ///
+    /// 9.2.0 — and the other connections' sessions, which live in their
+    /// own engine handles, learn it from the shared plan epoch: theirs
+    /// clear before their next lookup.
     pub(crate) fn evict_plans_referencing(&mut self, table: &str) {
+        let epoch = self.bump_plan_epoch();
         for bag in self.all_sessions_mut() {
             bag.plan_cache.evict_referencing(table);
+            bag.saw_plan_epoch(epoch);
         }
+    }
+
+    /// 9.2.0 — every session's cached plans may be stale; see
+    /// `Shared::plan_epoch`. Returns the new epoch.
+    pub(crate) fn bump_plan_epoch(&self) -> u64 {
+        self.shared
+            .plan_epoch
+            .fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+            + 1
     }
 
     /// Put this session's name context on the calling thread, so the
@@ -2888,6 +2925,11 @@ impl Engine {
     /// state and release every advisory lock it still held, which is
     /// what PG does at backend exit.
     pub fn end_session(&mut self, id: u32) {
+        // 9.2.0 — a NOTIFY must stop reaching it, whatever else happens.
+        self.shared.listeners.lock().retain(|_, ids| {
+            ids.remove(&id);
+            !ids.is_empty()
+        });
         // v7.39 (round 436) — a TEMPORARY table dies with its session, in
         // both PG and MySQL, and so (round 469) do TEMPORARY sequences and
         // views, which PG also drops at backend exit. Done before the
@@ -3388,8 +3430,34 @@ impl Engine {
     /// invariant: at most one slot active at a time (dispatch holds
     /// `engine.write()` across the entire wrap). v4.42 will let this
     /// return true with multiple slots concurrently.
+    /// Whether ANY connection has a transaction open — the question a
+    /// checkpoint, the freezer and autovacuum ask. (Whether THIS
+    /// connection has one is `is_tx_open` of its slot.)
     pub fn in_transaction(&self) -> bool {
-        !self.tx_catalogs.is_empty()
+        !self.shared.open_txs.lock().is_empty()
+    }
+
+    /// 9.2.0 — record what other connections may read of `tx_id` (see
+    /// `shared::TxSummary`); again whenever its isolation, access mode or
+    /// held snapshot changes.
+    pub(crate) fn publish_tx(&self, tx_id: TxId) {
+        let Some(st) = self.tx_catalogs.get(&tx_id) else {
+            return;
+        };
+        let summary = crate::shared::TxSummary {
+            serializable_rw: st.isolation == spg_sql::ast::IsolationLevel::Serializable
+                && !st.read_only,
+            snapshot_version: st.cached_snapshot.as_ref().map(|s| s.version),
+        };
+        self.shared.open_txs.lock().insert(tx_id, summary);
+    }
+
+    /// 9.2.0 — end `tx_id`'s slot: its state, and its entry among the
+    /// open transactions other connections see. Every end of a
+    /// transaction goes through here.
+    pub(crate) fn remove_tx_state(&mut self, tx_id: TxId) -> Option<TxState> {
+        self.shared.open_txs.lock().remove(&tx_id);
+        self.tx_catalogs.remove(&tx_id)
     }
 
     /// v7.37 C.5 (A.2) — per-connection in-transaction test. A given
@@ -3446,9 +3514,11 @@ impl Engine {
         if me.stmts_run > 0 {
             return false;
         }
-        self.tx_catalogs
+        self.shared
+            .open_txs
+            .lock()
             .iter()
-            .any(|(id, st)| *id != tx_id && st.isolation == Serializable && !st.read_only)
+            .any(|(id, st)| *id != tx_id && st.serializable_rw)
     }
 
     /// v7.40.12 — the host is about to run a multi-statement script and

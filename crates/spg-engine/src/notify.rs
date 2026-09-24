@@ -40,10 +40,12 @@ impl crate::Engine {
     /// Hand (channel, payload) to every session LISTENing on the channel.
     fn deliver_notification(&mut self, channel: String, payload: String) {
         let listeners: Vec<u32> = self
-            .all_sessions_with_ids()
-            .filter(|(_, bag)| bag.listen_channels.contains(&channel))
-            .map(|(id, _)| id)
-            .collect();
+            .shared
+            .listeners
+            .lock()
+            .get(&channel)
+            .map(|ids| ids.iter().copied().collect())
+            .unwrap_or_default();
         if listeners.is_empty() {
             return;
         }
@@ -68,11 +70,32 @@ impl crate::Engine {
     }
 
     /// ROLLBACK boundary — this session's aborted notifications vanish.
+    /// 9.2.0 — take this session off the routing of `channels`.
+    pub(crate) fn unlisten_shared(&self, channels: impl IntoIterator<Item = String>) {
+        let me = self.session_id();
+        let mut listeners = self.shared.listeners.lock();
+        for c in channels {
+            if let Some(ids) = listeners.get_mut(&c) {
+                ids.remove(&me);
+                if ids.is_empty() {
+                    listeners.remove(&c);
+                }
+            }
+        }
+    }
+
     pub(crate) fn notifies_on_rollback(&mut self) {
         self.sess_mut().tx_pending_notifies.clear();
     }
 
     pub(crate) fn exec_listen(&mut self, channel: String) -> Result<QueryResult, EngineError> {
+        let me = self.session_id();
+        self.shared
+            .listeners
+            .lock()
+            .entry(channel.clone())
+            .or_default()
+            .insert(me);
         self.sess_mut().listen_channels.insert(channel);
         Ok(QueryResult::CommandOk {
             affected: 0,
@@ -86,9 +109,13 @@ impl crate::Engine {
     ) -> Result<QueryResult, EngineError> {
         match channel {
             Some(c) => {
+                self.unlisten_shared(core::iter::once(c.clone()));
                 self.sess_mut().listen_channels.remove(&c);
             }
-            None => self.sess_mut().listen_channels.clear(),
+            None => {
+                let all = core::mem::take(&mut self.sess_mut().listen_channels);
+                self.unlisten_shared(all);
+            }
         }
         Ok(QueryResult::CommandOk {
             affected: 0,
