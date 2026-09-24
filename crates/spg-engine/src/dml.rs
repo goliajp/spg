@@ -1338,6 +1338,33 @@ impl Engine {
         Ok(plan_with_old)
     }
 
+    /// 9.1.1 — the floor below which a deleted row version is invisible to
+    /// every reader that exists or can yet begin, for a statement about to
+    /// append row versions. `0` (prune nothing) with in-place MVCC off,
+    /// where a delete removes the row physically and no dead versions
+    /// exist.
+    ///
+    /// Round 493 taught the versioned insert to drop a key's dead index
+    /// entries while it already holds that key's posting list — and only
+    /// INSERT ever published a floor for it to use. UPDATE and MERGE, which
+    /// append a version on every row they touch, left it at 0, so a row
+    /// updated over and over grew one index entry per version under the
+    /// same key until autovacuum rebuilt the index. Measured on a
+    /// one-row `UPDATE … WHERE id = $1` with autovacuum off: 4,868 tps in
+    /// the first five seconds, 1,223 by the eighth, with 82,347 dead
+    /// versions behind the key — every lookup walked them all.
+    ///
+    /// The floor is vacuum's own (`vacuum_oldest_active`), and it only
+    /// rises over time, so a table that keeps an older value is merely
+    /// more conservative.
+    pub(crate) fn version_prune_horizon(&self) -> u64 {
+        if self.mvcc_inplace() {
+            self.vacuum_oldest_active()
+        } else {
+            0
+        }
+    }
+
     fn exec_update_cancel_inner(
         &mut self,
         stmt: &spg_sql::ast::UpdateStatement,
@@ -2172,6 +2199,9 @@ impl Engine {
         // `ExprKeyPlan::row_keys`.
         let key_functions =
             crate::expr_index::function_scope(self.active_catalog(), Some(&stmt.table));
+        // 9.1.1 — see `version_prune_horizon`. Read before the mutable
+        // borrow below, which it cannot share.
+        let prune_horizon = self.version_prune_horizon();
         // Stage 3b — apply the original UPDATE.
         let table = self
             .active_catalog_mut()
@@ -2181,6 +2211,7 @@ impl Engine {
                     name: stmt.table.clone(),
                 })
             })?;
+        table.set_prune_horizon(prune_horizon);
         let expr_plan = crate::expr_index::ExprKeyPlan::for_table(table)?;
         let key_columns = expr_plan.as_ref().map(|_| table.schema().columns.clone());
         // v7.12.5 — fire BEFORE/AFTER UPDATE row-level triggers
@@ -3367,6 +3398,8 @@ impl Engine {
         // carries the keys of the indexes storage cannot key itself.
         let key_functions =
             crate::expr_index::function_scope(self.active_catalog(), Some(&stmt.target));
+        // 9.1.1 — see `version_prune_horizon`.
+        let prune_horizon = self.version_prune_horizon();
         // Apply the plan to the target table.
         let table = self
             .active_catalog_mut()
@@ -3376,6 +3409,7 @@ impl Engine {
                     name: stmt.target.clone(),
                 })
             })?;
+        table.set_prune_horizon(prune_horizon);
         let expr_plan = crate::expr_index::ExprKeyPlan::for_table(table)?;
         let key_columns = expr_plan.as_ref().map(|_| table.schema().columns.clone());
         let row_keys =
@@ -5724,11 +5758,7 @@ impl Engine {
         //
         // Only under in-place MVCC: with the gate off a delete removes the
         // row physically and no dead versions exist to prune.
-        let prune_horizon = if inplace_for_stmt {
-            self.vacuum_oldest_active()
-        } else {
-            0
-        };
+        let prune_horizon = self.version_prune_horizon();
         let functions = crate::expr_index::function_scope(self.active_catalog(), Some(&stmt.table));
         let table = self
             .active_catalog_mut()
