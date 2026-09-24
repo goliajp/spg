@@ -1523,17 +1523,19 @@ fn wal_revert(wal_path: &str, to_seq: u64, out_path: &str) -> Result<u64, String
     let mut applied = 0u64;
     let mut cur = 0usize;
     while cur < wal_bytes.len() && applied < to_seq {
-        let (sql_bytes, total) = decode_one_record(&wal_bytes[cur..])
+        let (record, total) = decode_one_record(&wal_bytes[cur..])
             .map_err(|e| format!("decode at offset {cur}: {e}"))?;
         cur += total;
-        if sql_bytes.is_empty() {
-            // v3 durability-checkpoint marker — skips, doesn't
-            // count against the budget (matches `replay_wal_bytes`
-            // semantics).
-            continue;
-        }
+        let (sql_bytes, mysql) = match record {
+            // Skipped records don't count against the budget (matches
+            // `replay_wal_bytes` semantics).
+            LintRecord::Skip => continue,
+            LintRecord::End => break,
+            LintRecord::Sql(sql, mysql) => (sql, mysql),
+        };
         let sql = std::str::from_utf8(&sql_bytes)
             .map_err(|e| format!("non-UTF-8 SQL at offset {cur}: {e}"))?;
+        engine.set_mysql_dialect(mysql);
         engine
             .execute(sql)
             .map_err(|e| format!("apply rejected {sql:?} at seq {applied}: {e:?}"))?;
@@ -1562,10 +1564,19 @@ fn wal_lint(wal_path: &str, db_path: &str) -> Result<usize, (u64, String)> {
     let mut applied = 0usize;
     let mut cur = 0usize;
     while cur < wal_bytes.len() {
-        let (sql_bytes, header_plus_payload) = decode_one_record(&wal_bytes[cur..])
+        let (record, header_plus_payload) = decode_one_record(&wal_bytes[cur..])
             .map_err(|e| (cur as u64, format!("decode: {e}")))?;
+        let (sql_bytes, mysql) = match record {
+            LintRecord::Skip => {
+                cur += header_plus_payload;
+                continue;
+            }
+            LintRecord::End => break,
+            LintRecord::Sql(sql, mysql) => (sql, mysql),
+        };
         let sql = std::str::from_utf8(&sql_bytes)
             .map_err(|e| (cur as u64, format!("non-UTF-8 SQL: {e}")))?;
+        engine.set_mysql_dialect(mysql);
         if let Err(e) = engine.execute(sql) {
             return Err((cur as u64, format!("apply rejected {sql:?}: {e:?}")));
         }
@@ -1575,20 +1586,44 @@ fn wal_lint(wal_path: &str, db_path: &str) -> Result<usize, (u64, String)> {
     Ok(applied)
 }
 
-/// v6.10.5 — decode one WAL record from a byte tail. Returns
-/// `(sql_bytes, total_header_plus_payload_len)`. Handles the
-/// three on-disk formats (v1: 4-byte len; v2: 4-byte
-/// `len|0x8000_0000` + 4-byte CRC; v3: 4-byte
-/// `len|0xC000_0000` + 4-byte CRC + 1-byte type) just like
-/// `replay_wal_bytes`. CRCs are not re-validated here — the
-/// caller's intent is "does the SQL string parse + apply
-/// against the schema?", not "is the WAL byte stream itself
-/// valid?".
-fn decode_one_record(tail: &[u8]) -> Result<(Vec<u8>, usize), String> {
+/// One WAL record, as `wal-lint` and `revert` read it.
+enum LintRecord {
+    /// SQL to apply, and whether it was written in the MySQL dialect.
+    Sql(Vec<u8>, bool),
+    /// Nothing to apply: a durability marker, or the clock and random
+    /// readings a statement drew from (9.0.4; the tools replay with their
+    /// own).
+    Skip,
+    /// Where the log ends: the zeros a 9.2.0 server writes ahead of its
+    /// records.
+    End,
+}
+
+/// v6.10.5 — decode one WAL record from a byte tail: the record and its
+/// length. Handles the three on-disk formats (v1: 4-byte len; v2:
+/// 4-byte `len|0x8000_0000` + 4-byte CRC; v3: 4-byte `len|0xC000_0000`
+/// + 4-byte CRC + 1-byte type) just like `replay_wal_bytes`. CRCs are
+/// not re-validated here — the caller's intent is "does the SQL string
+/// parse + apply against the schema?", not "is the WAL byte stream
+/// itself valid?".
+///
+/// 9.2.0 — a record naming a session (types 0x06–0x0C) is refused: from
+/// 9.2.0 on a server's WAL says whose each statement is and in which
+/// transaction, and applying the statements in file order on one session
+/// is not what the server did (one connection's ROLLBACK would take
+/// another's committed row). The server's own replay reads them:
+/// `spg-server --replay-only` checks a log, `SPG_REPLAY_UPTO` restores to
+/// a point in it. And the clock readings (0x05) and MySQL records (0x04)
+/// every 9.0.4+ server writes were refused as unknown types, so neither
+/// command read any log a server had written since 9.0.4.
+fn decode_one_record(tail: &[u8]) -> Result<(LintRecord, usize), String> {
     if tail.len() < 4 {
         return Err(format!("truncated record: {} < 4 header bytes", tail.len()));
     }
     let raw_len = u32::from_le_bytes(tail[..4].try_into().unwrap());
+    if raw_len == 0 {
+        return Ok((LintRecord::End, 0));
+    }
     const WAL_V2_SENTINEL: u32 = 0x8000_0000;
     const WAL_V3_FLAG: u32 = 0x4000_0000;
     let is_v2 = raw_len & WAL_V2_SENTINEL != 0;
@@ -1613,39 +1648,41 @@ fn decode_one_record(tail: &[u8]) -> Result<(Vec<u8>, usize), String> {
             tail.len()
         ));
     }
-    if is_v3 {
-        let type_byte = tail[8];
-        // 0x01 = auto_commit_sql; 0x02 = durability checkpoint
-        // (skip — no SQL to apply); 0x03 = compressed SQL.
-        match type_byte {
-            0x01 => {}
-            0x02 => {
-                return Ok((Vec::new(), header_len + rec_len));
-            }
-            0x03 => {
-                // v6.6.1 LZSS-compressed SQL. Decompress on the
-                // fly so the lint applies the canonical text.
-                let compressed = &tail[header_len..header_len + rec_len];
-                if compressed.is_empty() {
-                    return Err("v3 compressed record: empty body".into());
-                }
-                let algo = compressed[0];
-                if algo != 0x01 {
-                    return Err(format!(
-                        "v3 compressed record: unknown algo byte {algo:#04x}"
-                    ));
-                }
-                let decompressed = spg_crypto::lzss::decompress(&compressed[1..])
-                    .map_err(|e| format!("lzss decompress: {e:?}"))?;
-                return Ok((decompressed, header_len + rec_len));
-            }
-            other => {
-                return Err(format!("v3 unknown type byte {other:#04x}"));
-            }
-        }
+    let total = header_len + rec_len;
+    let body = &tail[header_len..total];
+    if !is_v3 {
+        return Ok((LintRecord::Sql(body.to_vec(), false), total));
     }
-    let payload = tail[header_len..header_len + rec_len].to_vec();
-    Ok((payload, header_len + rec_len))
+    // `[algo][bytes]`: 0x00 none, 0x01 LZSS.
+    let unpack = |what: &str| -> Result<Vec<u8>, String> {
+        let (&algo, rest) = body
+            .split_first()
+            .ok_or_else(|| format!("v3 {what} record: empty body"))?;
+        match algo {
+            0x00 => Ok(rest.to_vec()),
+            0x01 => {
+                spg_crypto::lzss::decompress(rest).map_err(|e| format!("lzss decompress: {e:?}"))
+            }
+            other => Err(format!("v3 {what} record: unknown algo byte {other:#04x}")),
+        }
+    };
+    let record = match tail[8] {
+        0x01 => LintRecord::Sql(body.to_vec(), false),
+        0x02 | 0x05 => LintRecord::Skip,
+        0x03 => LintRecord::Sql(unpack("compressed")?, false),
+        0x04 => LintRecord::Sql(unpack("mysql")?, true),
+        0x06..=0x0C => {
+            return Err(
+                "this WAL names the session of each statement (written by spg-server 9.2.0 \
+                 or later); applying it in file order on one session is not what the server \
+                 did — check it with `spg-server --replay-only`, restore to a point in it with \
+                 SPG_REPLAY_UPTO"
+                    .into(),
+            );
+        }
+        other => return Err(format!("v3 unknown type byte {other:#04x}")),
+    };
+    Ok((record, total))
 }
 
 /// Read a `.spgdb` catalog file, validate by round-tripping through the

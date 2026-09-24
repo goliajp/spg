@@ -583,7 +583,9 @@ pub(crate) fn log_native_statement(
     let end = crate::wal::write_wal_statement(state, &records, sql, false)?;
     mark_logged(state, conn);
     conn.tx_logged.store(open_now, Relaxed);
-    if sync_commit && !open_now {
+    if open_now {
+        Ok(()) // the COMMIT is the durability point
+    } else if sync_commit {
         crate::wal::wal_flush_to(state, end)
     } else {
         state
@@ -616,7 +618,7 @@ pub(crate) fn log_session_end(state: &crate::ServerState, conn: &crate::ConnStat
         .swap(false, std::sync::atomic::Ordering::Relaxed)
     {
         let logged = encode_session_close(conn.pid)
-            .and_then(|r| crate::wal::append_wal_v3_group(state, &[r], false));
+            .and_then(|r| crate::wal::write_wal_group(state, &[r]).map(|_| ()));
         if let Err(e) = logged {
             eprintln!(
                 "spg-server: could not log the end of session {}: {e}",
@@ -766,7 +768,8 @@ pub(crate) fn handoff_preamble(
         let w = wal
             .lock()
             .map_err(|_| std::io::Error::other("wal mutex poisoned"))?;
-        let end = w.metadata()?.len();
+        // The records end here; the file runs on in zeros.
+        let end = w.end_offset();
         let mut bytes = std::fs::read(path)?;
         bytes.truncate(usize::try_from(end).unwrap_or(usize::MAX));
         bytes

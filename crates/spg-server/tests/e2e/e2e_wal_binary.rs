@@ -11,7 +11,7 @@
 //!      it silently. This is the forward-compat fence: future
 //!      type tags must bump the version or the binary won't load.
 
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -277,7 +277,7 @@ fn auto_commit_write_emits_single_v3_record() {
         }
     }
 
-    let bytes = fs::read(&wal).expect("WAL file");
+    let bytes = crate::common::wal_log_bytes(&wal);
     let (v1, v2, v3) = count_record_versions(&bytes);
     assert_eq!(
         (v1, v2, v3),
@@ -350,14 +350,8 @@ fn unknown_v3_type_byte_aborts_replay() {
     bad_record.extend_from_slice(&crc.to_le_bytes());
     bad_record.push(0xFE);
     bad_record.extend_from_slice(payload);
-    {
-        let mut f = OpenOptions::new()
-            .append(true)
-            .open(&wal)
-            .expect("open WAL for append");
-        f.write_all(&bad_record).expect("append bad record");
-        f.sync_data().expect("fsync WAL");
-    }
+    // Where the records end, as the next append would land.
+    crate::common::append_to_wal(&wal, &bad_record);
 
     // Phase 3: server must exit non-zero (replay refuses).
     let mut child = spawn_server_expecting_replay_failure(&db, &wal);

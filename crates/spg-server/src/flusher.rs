@@ -162,7 +162,7 @@ fn run(state: &ServerState, config: FlusherConfig) {
         let wal_len = state
             .wal
             .as_ref()
-            .and_then(|w| w.lock().ok().and_then(|f| f.end_lsn().ok()));
+            .and_then(|w| w.lock().ok().map(|f| f.end_lsn()));
         if let Some(len) = wal_len
             && len
                 <= state

@@ -5,7 +5,7 @@
 //!   without a COMMIT) is auto-rolled-back on startup.
 
 use crate::common;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
@@ -167,13 +167,13 @@ fn partial_tx_at_end_of_wal_is_auto_rolled_back() {
 
     // Phase 2: hand-append BEGIN + INSERT (no COMMIT) — simulates a server
     // crash mid-transaction with the WAL entries already fsync'd.
-    let mut f = OpenOptions::new().append(true).open(&wal).unwrap();
+    let mut records = Vec::new();
     for sql in ["BEGIN", "INSERT INTO t VALUES (1)"] {
-        let len = u32::try_from(sql.len()).unwrap().to_le_bytes();
-        f.write_all(&len).unwrap();
-        f.write_all(sql.as_bytes()).unwrap();
+        records.extend_from_slice(&u32::try_from(sql.len()).unwrap().to_le_bytes());
+        records.extend_from_slice(sql.as_bytes());
     }
-    drop(f);
+    // Where the records end, as the next append would land.
+    common::append_to_wal(&wal, &records);
 
     // Phase 3: fresh daemon. Startup must succeed, the table must exist,
     // and the never-committed INSERT must not be visible.

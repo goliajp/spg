@@ -120,8 +120,8 @@ fn round476_wal_lsn_is_the_files_real_byte_position() {
     assert!(first > 0, "a WAL with writes in it is not at 0/0");
     assert_eq!(
         first,
-        std::fs::metadata(&wal).unwrap().len(),
-        "the LSN must be the file's byte length"
+        common::wal_log_bytes(&wal).len() as u64,
+        "the LSN must be where the records end (no checkpoint yet)"
     );
 
     // The route the first cut missed: more traffic must move it.
@@ -131,7 +131,7 @@ fn round476_wal_lsn_is_the_files_real_byte_position() {
         second > first,
         "the LSN must advance with writes: {first} -> {second}"
     );
-    assert_eq!(second, std::fs::metadata(&wal).unwrap().len());
+    assert_eq!(second, common::wal_log_bytes(&wal).len() as u64);
 
     // And the diff between two samples is the real byte delta.
     let diff = first_cell(

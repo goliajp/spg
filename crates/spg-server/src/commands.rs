@@ -275,10 +275,7 @@ pub(crate) fn perform_checkpoint(state: &ServerState) -> Result<(), String> {
     let mut wal = wal_mutex
         .lock()
         .map_err(|_| String::from("WAL mutex poisoned"))?;
-    let old_len = wal
-        .metadata()
-        .map_err(|e| format!("CHECKPOINT WAL stat failed: {e}"))?
-        .len();
+    let old_len = wal.end_offset();
     let end = wal.lsn_at(old_len);
     crate::try_write_manifest(db_path, &snapshot_bytes, &cold_paths, old_len)
         .map_err(|e| format!("CHECKPOINT manifest write failed: {e}"))?;
@@ -293,7 +290,7 @@ pub(crate) fn perform_checkpoint(state: &ServerState) -> Result<(), String> {
         .wal_sync_clone
         .write()
         .map_err(|_| String::from("WAL sync handle poisoned"))? =
-        wal.try_clone().ok().map(Arc::new);
+        wal.file().try_clone().ok().map(Arc::new);
     // Everything before the new file is in the snapshot, which is on disk
     // — for commits waiting on an fsync and for the async-commit flusher,
     // which would otherwise mark the new file durable for nothing.

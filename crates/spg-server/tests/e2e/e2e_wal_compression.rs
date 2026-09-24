@@ -116,7 +116,8 @@ fn workload_wal_size(wal: &std::path::Path, compression: &str) -> u64 {
         }
     }
     graceful_stop(&mut raw);
-    fs::metadata(wal).expect("wal exists").len()
+    // Bytes of records (the file runs on in zeros written ahead of them).
+    common::wal_log_bytes(wal).len() as u64
 }
 
 #[test]

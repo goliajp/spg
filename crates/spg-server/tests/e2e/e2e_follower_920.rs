@@ -203,7 +203,7 @@ fn a_follower_restarted_mid_transaction_keeps_the_first_half() {
     let caught_up = || {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let p = std::fs::metadata(dir.join("p.wal")).map_or(0, |m| m.len());
+            let p = common::wal_log_bytes(&dir.join("p.wal")).len() as u64;
             let f = std::fs::read(dir.join("f.wal.applied_pos"))
                 .ok()
                 .and_then(|b| b.try_into().ok())

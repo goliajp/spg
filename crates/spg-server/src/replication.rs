@@ -977,18 +977,19 @@ fn current_wal_len(state: &ServerState) -> std::io::Result<u64> {
         .read()
         .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
     // 9.2.0 — an LSN; see `wal_file`.
-    wal.lock()
+    Ok(wal
+        .lock()
         .map_err(|_| std::io::Error::other("wal mutex poisoned"))?
-        .end_lsn()
+        .end_lsn())
 }
 
 /// The LSN the WAL ends at; the caller holds the engine lock.
 fn current_wal_end(state: &ServerState) -> std::io::Result<u64> {
     match state.wal.as_ref() {
-        Some(wal) => wal
+        Some(wal) => Ok(wal
             .lock()
             .map_err(|_| std::io::Error::other("wal mutex poisoned"))?
-            .end_lsn(),
+            .end_lsn()),
         None => Ok(0),
     }
 }
@@ -1355,7 +1356,11 @@ fn follow_once(
             })?
         ];
         stream.read_exact(&mut preamble)?;
-        std::fs::write(wal_path, &preamble)?;
+        if let Some(wal) = state.wal.as_ref() {
+            wal.lock()
+                .map_err(|_| std::io::Error::other("wal mutex poisoned"))?
+                .reset_to(&preamble)?;
+        }
         // Load the snapshot into the engine. 9.2.0 — into the one the
         // server set up, not a new one (see `Engine::install_snapshot`).
         let mut g = state
@@ -1387,10 +1392,14 @@ fn follow_once(
     // lag_state. The frame loop never errors on a status drop —
     // status is advisory — but any malformed framing kills the
     // connection so the reconnect loop can resync.
-    let mut wal_appender = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(wal_path)?;
+    // 9.2.0 — the primary's records go into this server's WAL through the
+    // one writer it has (`wal_file::WalFile`), which knows where the
+    // records end: a second handle appending behind its back left that
+    // end where it was, and a subscriber streaming from this follower saw
+    // nothing.
+    let Some(wal) = state.wal.as_ref() else {
+        return Err(std::io::Error::other("a follower needs a WAL"));
+    };
     let mut pending: Vec<u8> = Vec::with_capacity(4096);
     // v6.7.5 — per-segment chunk assembly state. Populated by
     // `FRAME_TYPE_SEGMENT_FILE_CHUNK` frames; drained + committed
@@ -1423,8 +1432,13 @@ fn follow_once(
                 }
             }
             FRAME_TYPE_WAL => {
-                wal_appender.write_all(&payload)?;
-                wal_appender.sync_data()?;
+                {
+                    let mut w = wal
+                        .lock()
+                        .map_err(|_| std::io::Error::other("wal mutex poisoned"))?;
+                    w.append(&payload)?;
+                    w.file().sync_data()?;
+                }
                 pending.extend_from_slice(&payload);
                 // Drain complete records. Three on-disk formats coexist
                 // (same shape `replay_wal_bytes` accepts at startup):

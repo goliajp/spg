@@ -2515,7 +2515,7 @@ fn run(
         Some(w) => w
             .lock()
             .map_err(|_| std::io::Error::other("wal mutex poisoned"))?
-            .end_lsn()?,
+            .end_lsn(),
         None => 0,
     };
 
@@ -3058,7 +3058,10 @@ fn replay_wal_into_engine(
         // A database that had once run out of disk hit exactly this.
         // Never when PITR shortened the replay — those bytes are being
         // held back on purpose, not dropped.
-        if replay.valid_bytes < bytes.len() && !pitr_capped {
+        if replay.valid_bytes < bytes.len()
+            && !pitr_capped
+            && !crate::wal::zeros_from(&bytes, replay.valid_bytes)
+        {
             let keep = replay_from + replay.valid_bytes;
             eprintln!(
                 "spg-server: cutting the WAL at offset {keep} — the {} byte(s) past it                  could not be read and nothing may be written behind them",
@@ -3066,6 +3069,17 @@ fn replay_wal_into_engine(
             );
             let f = fs::OpenOptions::new().write(true).open(p)?;
             f.set_len(keep as u64)?;
+            f.sync_all()?;
+        }
+        // 9.2.0 — and where the records end, at the zeros written ahead of
+        // them (`wal_file::WalFile::append`): they are not records, and
+        // the next write lands where they begin. Held-back PITR records
+        // stay; only the zeros after them go.
+        let content = fs::read(p)?;
+        let end = crate::wal::records_end(&content);
+        if end < content.len() && crate::wal::zeros_from(&content, end) {
+            let f = fs::OpenOptions::new().write(true).open(p)?;
+            f.set_len(end as u64)?;
             f.sync_all()?;
         }
         eprintln!(
@@ -3134,7 +3148,7 @@ fn open_wal_for_append(
             // async-commit flusher. `try_clone` failure (extremely
             // rare; would mean fd exhaustion at startup) degrades
             // gracefully: the flusher falls back to taking the mutex.
-            let sync_clone = file.try_clone().ok().map(Arc::new);
+            let sync_clone = file.file().try_clone().ok().map(Arc::new);
             Ok((Some(Mutex::new(file)), sync_clone))
         }
         None => Ok((None, None)),
@@ -4231,10 +4245,15 @@ fn handle_query_op(
     // it off via SPG_DISABLE_WAL_PREFLIGHT — that path forces
     // the v4.34 rollback to be exercised end-to-end.
     if let Some(quota) = state.chaos.wal_quota_bytes
-        && let Some(wal_path) = &state.wal_path
+        && state.wal_path.is_some()
         && !state.chaos.disable_wal_preflight
     {
-        let cur = fs::metadata(wal_path).map_or(0, |m| m.len());
+        // 9.2.0 — where the records end; the file runs on in zeros.
+        let cur = state
+            .wal
+            .as_ref()
+            .and_then(|w| w.lock().ok().map(|f| f.end_offset()))
+            .unwrap_or(0);
         let needed = if needs_wrap {
             wal_v3_auto_commit_size(&sql)
         } else {

@@ -92,7 +92,7 @@ fn tee_mirrors_primary_wal_bytes() {
     }
     graceful_stop(&mut raw);
 
-    let wal_bytes = std::fs::read(&wal).expect("read wal");
+    let wal_bytes = common::wal_log_bytes(&wal);
     let tee_bytes = std::fs::read(&tee).expect("read tee");
     assert!(!wal_bytes.is_empty(), "wal must have content");
     assert_eq!(
@@ -193,7 +193,7 @@ fn tee_mirrors_what_a_transaction_writes() {
         ],
     );
     graceful_stop(&mut raw);
-    let wal_bytes = std::fs::read(&wal).expect("read wal");
+    let wal_bytes = common::wal_log_bytes(&wal);
     let tee_bytes = std::fs::read(&tee).unwrap_or_default();
     assert!(!wal_bytes.is_empty(), "wal must have content");
     assert_eq!(

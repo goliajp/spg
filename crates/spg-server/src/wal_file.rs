@@ -39,6 +39,25 @@ pub(crate) const WAL_V3_TYPE_ORIGIN: u8 = 0x0A;
 /// Written with the mutex held.
 pub(crate) static WAL_LSN_BASE: AtomicU64 = AtomicU64::new(0);
 
+/// 9.2.0 — the LSN the current WAL file's records begin at, and the LSN
+/// its records end at, for the same readers. The file itself runs on past
+/// its end (see [`WalFile::append`]); a reader stops here.
+pub(crate) static WAL_ORIGIN_LSN: AtomicU64 = AtomicU64::new(0);
+pub(crate) static WAL_END_LSN: AtomicU64 = AtomicU64::new(0);
+
+/// 9.2.0 — how far ahead of its records the WAL file is written with
+/// zeros.
+///
+/// An fsync of a write that makes a file longer also commits the file's
+/// new size, a journal commit of its own; an fsync of a write inside the
+/// file does not. Measured on lx64's ext4, 200-byte records: 2.5 ms per
+/// write + fdatasync appending, 0.8 ms writing into a zero-filled file —
+/// and the same two numbers were SPG's and PostgreSQL's cost of a commit
+/// there (PostgreSQL zero-fills its WAL segments before use). Writing the
+/// zeros once per this many bytes keeps the size change out of the
+/// commits.
+const PREALLOCATE_BYTES: u64 = 1 << 20;
+
 /// The WAL file the server appends to, and where its bytes sit in the
 /// LSN space.
 pub(crate) struct WalFile {
@@ -47,33 +66,42 @@ pub(crate) struct WalFile {
     /// longer than its origin has a "negative" base).
     base: u64,
     header_len: u64,
-}
-
-impl std::ops::Deref for WalFile {
-    type Target = File;
-    fn deref(&self) -> &File {
-        &self.file
-    }
-}
-
-impl std::ops::DerefMut for WalFile {
-    fn deref_mut(&mut self) -> &mut File {
-        &mut self.file
-    }
+    /// Where the records end; the file is zeros from here to `allocated`.
+    end: u64,
+    allocated: u64,
 }
 
 impl WalFile {
-    /// Open `path` for appending and read where it sits.
+    /// Open `path` to append to and read where it sits. Recovery has cut
+    /// the file where its records end.
     pub(crate) fn open_append(path: &Path) -> std::io::Result<Self> {
         let (origin, header_len) = read_header(path)?;
-        let file = std::fs::OpenOptions::new().append(true).open(path)?;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)?;
+        let len = file.metadata()?.len();
         let wal = Self {
             file,
             base: origin.wrapping_sub(header_len),
             header_len,
+            end: len,
+            allocated: len,
         };
-        WAL_LSN_BASE.store(wal.base, Ordering::Release);
+        wal.publish();
         Ok(wal)
+    }
+
+    /// Tell the readers where this file sits and ends.
+    fn publish(&self) {
+        WAL_LSN_BASE.store(self.base, Ordering::Release);
+        WAL_ORIGIN_LSN.store(self.origin(), Ordering::Release);
+        WAL_END_LSN.store(self.end_lsn(), Ordering::Release);
+    }
+
+    /// The file, to sync or clone.
+    pub(crate) fn file(&self) -> &File {
+        &self.file
     }
 
     /// The LSN of file offset `offset`.
@@ -91,9 +119,59 @@ impl WalFile {
         self.lsn_at(self.header_len)
     }
 
-    /// The LSN the file ends at.
-    pub(crate) fn end_lsn(&self) -> std::io::Result<u64> {
-        Ok(self.lsn_at(self.file.metadata()?.len()))
+    /// The file offset the records end at.
+    pub(crate) fn end_offset(&self) -> u64 {
+        self.end
+    }
+
+    /// The LSN the records end at.
+    pub(crate) fn end_lsn(&self) -> u64 {
+        self.lsn_at(self.end)
+    }
+
+    /// Write `bytes` after the last record; the file offset they start at.
+    /// Nothing is synced but the zeros a longer file needs. A failed
+    /// write leaves the end where it was, so the next write lands over
+    /// whatever part of it reached the file.
+    pub(crate) fn append(&mut self, bytes: &[u8]) -> std::io::Result<u64> {
+        use std::os::unix::fs::FileExt;
+        let at = self.end;
+        let need = at + bytes.len() as u64;
+        if need > self.allocated {
+            let to = need.div_ceil(PREALLOCATE_BYTES) * PREALLOCATE_BYTES;
+            let zeros = vec![0u8; usize::try_from(to - self.allocated).unwrap_or(usize::MAX)];
+            self.file.write_all_at(&zeros, self.allocated)?;
+            self.file.sync_data()?;
+            self.allocated = to;
+        }
+        self.file.write_all_at(bytes, at)?;
+        self.end = need;
+        WAL_END_LSN.store(self.end_lsn(), Ordering::Release);
+        Ok(at)
+    }
+
+    /// Make the file hold exactly `records` (a follower starting over from
+    /// its primary's snapshot: its log starts again with them).
+    pub(crate) fn reset_to(&mut self, records: &[u8]) -> std::io::Result<()> {
+        self.file.set_len(0)?;
+        self.end = 0;
+        self.allocated = 0;
+        self.base = 0;
+        self.header_len = 0;
+        self.publish();
+        self.append(records)?;
+        self.file.sync_data()
+    }
+
+    /// Take the records from file offset `offset` on out of the file (a
+    /// failed fsync: they are not durable and must not come back at
+    /// recovery).
+    pub(crate) fn cut(&mut self, offset: u64) -> std::io::Result<()> {
+        self.file.set_len(offset)?;
+        self.end = offset;
+        self.allocated = offset;
+        WAL_END_LSN.store(self.end_lsn(), Ordering::Release);
+        Ok(())
     }
 
     /// Replace the file at `path` with an empty one that starts at LSN
@@ -111,10 +189,15 @@ impl WalFile {
         if let Some(dir) = path.parent() {
             crate::fsync_dir(dir);
         }
-        self.file = std::fs::OpenOptions::new().append(true).open(path)?;
+        self.file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)?;
         self.header_len = header.len() as u64;
         self.base = origin.wrapping_sub(self.header_len);
-        WAL_LSN_BASE.store(self.base, Ordering::Release);
+        self.end = self.header_len;
+        self.allocated = self.header_len;
+        self.publish();
         Ok(())
     }
 }
@@ -206,7 +289,7 @@ impl WalReader {
             .lock()
             .map_err(|_| std::io::Error::other("wal mutex poisoned"))?;
         let origin = w.origin();
-        let end = w.end_lsn()?;
+        let end = w.end_lsn();
         let lsn = lsn.unwrap_or(origin);
         if lsn < origin {
             return Err(OpenAt::Removed { origin });
@@ -229,20 +312,32 @@ impl WalReader {
         self.lsn
     }
 
-    /// Read what the log holds past `lsn()`; 0 when nothing yet.
+    /// Read what the log holds past `lsn()`; 0 when nothing yet. Never
+    /// past where the records end: the file runs on in zeros (see
+    /// [`WalFile::append`]).
     pub(crate) fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let n = self.file.read(buf)?;
-        if n > 0 || WAL_LSN_BASE.load(Ordering::Acquire) == self.base {
+        let (base, end) = loop {
+            let base = WAL_LSN_BASE.load(Ordering::Acquire);
+            let end = WAL_END_LSN.load(Ordering::Acquire);
+            let origin = WAL_ORIGIN_LSN.load(Ordering::Acquire);
+            if WAL_LSN_BASE.load(Ordering::Acquire) != base {
+                continue; // a checkpoint between the loads
+            }
+            // In the file this reader holds, records end at `end` — or,
+            // once a checkpoint has replaced it, where the new file begins.
+            break (base, if base == self.base { end } else { origin });
+        };
+        let room = usize::try_from(end.saturating_sub(self.lsn)).unwrap_or(usize::MAX);
+        if room > 0 {
+            let want = buf.len().min(room);
+            let n = self.file.read(&mut buf[..want])?;
             self.lsn += n as u64;
             return Ok(n);
         }
-        // A checkpoint replaced the file. Its last writes happened before
-        // the switch this thread just saw, so one more read drains them.
-        let n = self.file.read(buf)?;
-        if n > 0 {
-            self.lsn += n as u64;
-            return Ok(n);
+        if base == self.base {
+            return Ok(0);
         }
+        // The old file is read to its end; follow into the new one.
         let mut file = File::open(&self.path)?;
         let mut head = Vec::with_capacity(32);
         (&mut file).take(32).read_to_end(&mut head)?;

@@ -136,8 +136,9 @@ fn pg_drain_to_ready(s: &mut TcpStream) -> Option<String> {
     }
 }
 
+/// Bytes of records (the file runs on in zeros written ahead of them).
 fn wal_len(wal: &std::path::Path) -> u64 {
-    std::fs::metadata(wal).map(|m| m.len()).unwrap_or(0)
+    common::wal_log_bytes(wal).len() as u64
 }
 
 /// Give the append a moment to reach the file; the assertions are about

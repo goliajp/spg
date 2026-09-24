@@ -135,3 +135,86 @@ fn wal_lint_can_validate_a_real_engine_snapshot() {
     // Bonus: catalog deserialise round-trips at this version.
     let _ = Catalog::deserialize(&snapshot).expect("v12 deserialise");
 }
+
+/// One v3 record: `[len | 0xC000_0000][crc(type || payload)][type][payload]`.
+fn v3(tag: u8, payload: &[u8]) -> Vec<u8> {
+    let mut crc_buf = vec![tag];
+    crc_buf.extend_from_slice(payload);
+    let mut out = ((payload.len() as u32) | 0xC000_0000)
+        .to_le_bytes()
+        .to_vec();
+    out.extend_from_slice(&spg_crypto::crc32::crc32(&crc_buf).to_le_bytes());
+    out.push(tag);
+    out.extend_from_slice(payload);
+    out
+}
+
+fn schema_with_t(dir: &std::path::Path) -> PathBuf {
+    let mut engine = Engine::new();
+    engine.execute("CREATE TABLE t (id INT NOT NULL)").unwrap();
+    let db = dir.join("spg.db");
+    std::fs::write(&db, engine.snapshot()).unwrap();
+    db
+}
+
+/// A log as 9.0.4–9.1.x servers write it: each statement preceded by the
+/// clock and random readings it drew from (type 0x05), and a MySQL
+/// session's statements in their own record (type 0x04). Both were
+/// refused as unknown types, so `wal-lint` and `revert` could not read any
+/// log a server had written since 9.0.4.
+#[test]
+fn wal_lint_reads_the_records_a_904_server_writes() {
+    let dir = unique_tmpdir("904");
+    let db = schema_with_t(&dir);
+    let mut wal = Vec::new();
+    wal.extend(v3(0x05, &[0u8; 16]));
+    wal.extend(v3(0x01, b"INSERT INTO t VALUES (1)"));
+    wal.extend(v3(0x05, &[0u8; 16]));
+    let mut mysql = vec![0x00];
+    mysql.extend_from_slice(b"INSERT INTO t VALUES (2)");
+    wal.extend(v3(0x04, &mysql));
+    let path = dir.join("wal.log");
+    std::fs::write(&path, &wal).unwrap();
+    let (code, stdout, stderr) = run_wal_lint(&path, &db);
+    assert_eq!(code, 0, "stderr={stderr}");
+    assert_eq!(
+        stdout.split_whitespace().nth(1),
+        Some("2"),
+        "got {stdout:?}"
+    );
+}
+
+/// A 9.2.0 server writes zeros ahead of its records; the log ends where
+/// they begin.
+#[test]
+fn wal_lint_stops_at_the_zeros_after_the_records() {
+    let dir = unique_tmpdir("zeros");
+    let db = schema_with_t(&dir);
+    let mut wal = v3(0x01, b"INSERT INTO t VALUES (1)");
+    wal.extend(std::iter::repeat_n(0u8, 4096));
+    let path = dir.join("wal.log");
+    std::fs::write(&path, &wal).unwrap();
+    let (code, stdout, stderr) = run_wal_lint(&path, &db);
+    assert_eq!(code, 0, "stderr={stderr}");
+    assert_eq!(
+        stdout.split_whitespace().nth(1),
+        Some("1"),
+        "got {stdout:?}"
+    );
+}
+
+/// A 9.2.0 log names each statement's session; applying it in file order
+/// on one session is not what the server did, so the tool says so and
+/// names the replay that reads sessions.
+#[test]
+fn wal_lint_refuses_a_log_that_names_sessions() {
+    let dir = unique_tmpdir("sessions");
+    let db = schema_with_t(&dir);
+    let mut wal = v3(0x07, &[1, 0, 0, 0, 0]);
+    wal.extend(v3(0x01, b"INSERT INTO t VALUES (1)"));
+    let path = dir.join("wal.log");
+    std::fs::write(&path, &wal).unwrap();
+    let (code, _stdout, stderr) = run_wal_lint(&path, &db);
+    assert_ne!(code, 0);
+    assert!(stderr.contains("--replay-only"), "got {stderr:?}");
+}

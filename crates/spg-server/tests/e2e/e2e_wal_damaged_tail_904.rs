@@ -117,7 +117,8 @@ fn a_damaged_tail_ends_recovery_rather_than_the_boot() {
 
     // Damage the last record, the way a write interrupted by a full disk
     // or a power cut does: the bytes are there and they are wrong.
-    let good = std::fs::read(&wal).unwrap();
+    // The records, not the zeros written ahead of them.
+    let good = common::wal_log_bytes(&wal);
     assert!(
         good.len() > 40,
         "the WAL holds the statements: {}",
@@ -142,6 +143,7 @@ fn a_damaged_tail_ends_recovery_rather_than_the_boot() {
     // And the file was cut there, so the next write does not land behind
     // the damage and vanish on the restart after this one.
     let cut = std::fs::read(&wal).unwrap().len();
+    let cut = cut.min(common::wal_records_end(&std::fs::read(&wal).unwrap()));
     assert!(
         cut < torn.len(),
         "the WAL still ends in bytes recovery cannot read: {cut} of {}",

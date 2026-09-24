@@ -371,8 +371,7 @@ fn compute_durability_lag(state: &crate::ServerState) -> (u64, f64) {
         .wal
         .as_ref()
         .and_then(|m| m.lock().ok())
-        .and_then(|f| f.end_lsn().ok())
-        .unwrap_or(0);
+        .map_or(0, |f| f.end_lsn());
     let lag_bytes = current_wal_len.saturating_sub(durable_offset);
     let last_us = state.metrics.last_fsync_us.load(Ordering::Relaxed);
     let lag_seconds = if last_us == 0 {

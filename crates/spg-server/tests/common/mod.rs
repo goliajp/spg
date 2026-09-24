@@ -683,15 +683,59 @@ pub fn tmp_base() -> std::path::PathBuf {
     p
 }
 
+/// 9.2.0 — where the WAL's records end in `bytes`: the file runs on in
+/// zeros written ahead of them (`wal_file::WalFile::append`). Framing
+/// only: v1 `[len]`, v2 `[len|bit31][crc]`, v3 `[len|bit31|bit30][crc][type]`.
+#[allow(dead_code)]
+pub fn wal_records_end(bytes: &[u8]) -> usize {
+    let mut cur = 0usize;
+    while let Some(head) = bytes.get(cur..cur + 4) {
+        let raw = u32::from_le_bytes(head.try_into().unwrap());
+        if raw == 0 {
+            break;
+        }
+        let (v2, v3) = (raw & 0x8000_0000 != 0, raw & 0xC000_0000 == 0xC000_0000);
+        let len = (raw & if v3 { 0x3FFF_FFFF } else { 0x7FFF_FFFF }) as usize;
+        let header = if v3 {
+            9
+        } else if v2 {
+            8
+        } else {
+            4
+        };
+        if cur + header + len > bytes.len() {
+            break;
+        }
+        cur += header + len;
+    }
+    cur
+}
+
+/// 9.2.0 — the WAL at `path` up to where its records end.
+#[allow(dead_code)]
+pub fn wal_log_bytes(path: &std::path::Path) -> Vec<u8> {
+    let mut bytes = std::fs::read(path).unwrap_or_default();
+    bytes.truncate(wal_records_end(&bytes));
+    bytes
+}
+
+/// 9.2.0 — write `extra` into the WAL at `path` where its records end, as
+/// the next append would land (a test simulating damage or a torn write
+/// has to put it there, not after the zeros).
+#[allow(dead_code)]
+pub fn append_to_wal(path: &std::path::Path, extra: &[u8]) {
+    let mut bytes = wal_log_bytes(path);
+    bytes.extend_from_slice(extra);
+    std::fs::write(path, bytes).unwrap();
+}
+
 /// 9.2.0 — bytes of records in the WAL at `path`: its length, less the
 /// `ORIGIN` header a checkpoint writes at the start of the file it starts
 /// (a v3 record of type 0x0A with an 8-byte payload; see `wal_file`).
 #[allow(dead_code)]
 pub fn wal_record_bytes(path: &std::path::Path) -> u64 {
     const ORIGIN_RECORD_BYTES: u64 = 9 + 8;
-    let Ok(bytes) = std::fs::read(path) else {
-        return 0;
-    };
+    let bytes = wal_log_bytes(path);
     let has_header = bytes.len() >= ORIGIN_RECORD_BYTES as usize && bytes[8] == 0x0A;
     bytes.len() as u64 - if has_header { ORIGIN_RECORD_BYTES } else { 0 }
 }

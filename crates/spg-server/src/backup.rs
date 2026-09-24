@@ -127,7 +127,7 @@ pub fn take_full_backup(state: &ServerState, dest: &Path) -> Result<u64, BackupE
         let pos = wal
             .lock()
             .map_err(|_| std::io::Error::other("wal mutex poisoned"))?
-            .end_lsn()?;
+            .end_lsn();
         drop(guard);
         (snap, pos, preamble)
     };
@@ -156,7 +156,7 @@ pub fn take_incremental_backup(
         let w = wal
             .lock()
             .map_err(|_| std::io::Error::other("wal mutex poisoned"))?;
-        let (origin, end) = (w.origin(), w.end_lsn()?);
+        let (origin, end) = (w.origin(), w.end_lsn());
         if since < origin {
             return Err(BackupError::SinceRemoved { since, origin });
         }
@@ -164,7 +164,9 @@ pub fn take_incremental_backup(
             return Err(BackupError::BadSinceOffset(since));
         }
         let since_off = w.offset_of(since);
-        let wb = std::fs::read(&wal_path)?;
+        let mut wb = std::fs::read(&wal_path)?;
+        // The records end here; the file runs on in zeros.
+        wb.truncate(usize::try_from(w.end_offset()).unwrap_or(usize::MAX));
         drop(w);
         drop(guard);
         (wb, since_off, end)

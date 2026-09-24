@@ -371,7 +371,7 @@ pub(crate) fn append_durability_marker(state: &ServerState) -> std::io::Result<u
         let mut wal = wal_mutex
             .lock()
             .map_err(|_| std::io::Error::other("wal mutex poisoned"))?;
-        let pre_marker_offset = wal.metadata()?.len();
+        let pre_marker_offset = wal.end_offset();
         let entry = encode_durability_marker(pre_marker_offset)?;
         if let Some(quota) = state.chaos.wal_quota_bytes
             && pre_marker_offset.saturating_add(entry.len() as u64) > quota
@@ -397,14 +397,10 @@ pub(crate) fn append_durability_marker(state: &ServerState) -> std::io::Result<u
                 ));
             }
         }
-        // 9.0.4 — see `append_wal_v3_group`: a partial write leaves a
-        // half-record the next append hides behind, and recovery then
-        // refuses to run.
-        let pre_marker_len = wal.metadata()?.len();
-        if let Err(e) = wal.write_all(&entry) {
-            let _ = wal.set_len(pre_marker_len);
-            return Err(e);
-        }
+        // 9.0.4 — see `append_wal_v3_group`: a partial write must not
+        // leave a half-record the next append hides behind; `append`
+        // leaves the end where it was, so the next write lands over it.
+        wal.append(&entry)?;
         tee(&entry);
         wal.lsn_at(pre_marker_offset)
         // wal mutex guard dropped here
@@ -428,7 +424,7 @@ pub(crate) fn append_durability_marker(state: &ServerState) -> std::io::Result<u
         let wal = wal_mutex
             .lock()
             .map_err(|_| std::io::Error::other("wal mutex poisoned"))?;
-        wal_sync(&wal)?;
+        wal_sync(wal.file())?;
     }
     Ok(pre_marker_offset)
 }
@@ -474,33 +470,19 @@ pub(crate) fn append_durability_marker(state: &ServerState) -> std::io::Result<u
 /// its byte position.
 pub(crate) static WAL_PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
-/// The WAL byte position, as `Engine::set_wal_lsn_fn` wants it.
+/// The WAL position, as `Engine::set_wal_lsn_fn` wants it: where the
+/// records end, as an LSN (see `wal_file`).
 ///
-/// Reads the file rather than keeping a counter. There are three append
-/// paths (`append_wal`, the v3 group append, and the durability marker) and
-/// the first cut incremented a counter in only one of them — the LSN then
-/// froze the moment traffic took the group-commit route, which is the route
-/// the panel uses. The file's length cannot be forgotten by a new path.
-/// `pg_current_wal_lsn()` is a monitoring call, not a hot path, so the stat
-/// is affordable; 0 when there is no WAL, which is the honest answer there.
-///
-/// 9.2.0 — plus where the file sits in the LSN space, so the position
-/// does not go back to 0 at a checkpoint (see `wal_file`). Read twice
-/// around the stat: a checkpoint in between would pair the new file's
-/// length with the old file's base.
+/// v7.39 (round 476) read the file's length rather than keep a counter:
+/// three append paths, and the first cut counted in one of them. 9.2.0 —
+/// the file's length is no longer where the records end (it runs on in
+/// zeros), and the one place every append goes through now publishes the
+/// end: `WalFile::append`.
 pub(crate) fn wal_lsn_position() -> u64 {
-    use crate::wal_file::WAL_LSN_BASE;
-    use std::sync::atomic::Ordering;
-    loop {
-        let base = WAL_LSN_BASE.load(Ordering::Acquire);
-        let len = WAL_PATH
-            .get()
-            .and_then(|p| std::fs::metadata(p).ok())
-            .map_or(0, |m| m.len());
-        if WAL_LSN_BASE.load(Ordering::Acquire) == base {
-            return len.wrapping_add(base);
-        }
+    if WAL_PATH.get().is_none() {
+        return 0;
     }
+    crate::wal_file::WAL_END_LSN.load(std::sync::atomic::Ordering::Acquire)
 }
 
 pub(crate) static WAL_APPENDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -677,7 +659,7 @@ pub(crate) fn write_wal_group(
         let f = wal
             .lock()
             .map_err(|_| std::io::Error::other("wal mutex poisoned"))?;
-        let end = f.end_lsn()?;
+        let end = f.end_lsn();
         return Ok(end..end);
     }
     let total: usize = entries.iter().map(Vec::len).sum();
@@ -696,7 +678,7 @@ pub(crate) fn write_wal_group(
         batched.extend_from_slice(e);
     }
     if let Some(quota) = state.chaos.wal_quota_bytes {
-        let current = f.metadata().map_or(0, |m| m.len());
+        let current = f.end_offset();
         if current.saturating_add(batched.len() as u64) > quota {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::StorageFull,
@@ -720,12 +702,12 @@ pub(crate) fn write_wal_group(
             ));
         }
     }
-    // v7.39 (round 190, D13) — remember the pre-append length so a
-    // failed fsync can truncate its own bytes back off. Pre-r190 the
-    // in-memory rollback left the group's bytes in the file, the NEXT
-    // successful fsync made them durable, and replay resurrected the
-    // rolled-back statements (silent-wrong, r190 chaos pin).
-    let pre_append_len = f.metadata()?.len();
+    // v7.39 (round 190, D13) — the range is returned so a failed fsync
+    // can cut its own bytes back off. Pre-r190 the in-memory rollback
+    // left the group's bytes in the file, the NEXT successful fsync made
+    // them durable, and replay resurrected the rolled-back statements
+    // (silent-wrong, r190 chaos pin).
+    //
     // 9.0.4 — a FAILED write leaves what it managed to write. `write_all`
     // can return an error after some of the bytes have landed, and on
     // ENOSPC it does: the WAL then holds a half-record, the next
@@ -738,12 +720,9 @@ pub(crate) fn write_wal_group(
     // — so the database did not come up again at all. Measured by
     // `xtests/gates/g5-diskfull.sh` on the published 9.0.3 against
     // PostgreSQL 18.6, which takes the same filling, the same freeing
-    // and the same restart in its stride. The rollback the fsync path
-    // has always done belongs here too.
-    if let Err(e) = f.write_all(&batched) {
-        let _ = f.set_len(pre_append_len);
-        return Err(e);
-    }
+    // and the same restart in its stride. 9.2.0 — `append` leaves the end
+    // where it was, so the next write lands over the half-record.
+    let pre_append_len = f.append(&batched)?;
     if starts_run {
         state
             .wal_run_started
@@ -1350,7 +1329,7 @@ pub(crate) fn wal_fsync_now(state: &ServerState) -> std::io::Result<()> {
     let f = wal
         .lock()
         .map_err(|_| std::io::Error::other("wal mutex poisoned"))?;
-    client_fsync(state, &f)
+    client_fsync(state, f.file())
 }
 
 pub(crate) fn append_wal(state: &ServerState, sql: &str, sync: bool) -> std::io::Result<()> {
@@ -1421,41 +1400,38 @@ pub(crate) fn wal_flush_to(state: &ServerState, end: u64) -> std::io::Result<()>
     if *durable >= end {
         return Ok(());
     }
-    // The file and where it sits cannot change while `durable` is held:
-    // a checkpoint takes this lock before it starts a new file.
-    let base = crate::wal_file::WAL_LSN_BASE.load(Ordering::Acquire);
+    // The file cannot change while `durable` is held (a checkpoint takes
+    // this lock before it starts a new file). Everything written before
+    // the fsync starts is covered by it.
+    let written = crate::wal_file::WAL_END_LSN.load(Ordering::Acquire);
     let sync_handle = state
         .wal_sync_clone
         .read()
         .map_err(|_| std::io::Error::other("wal sync handle poisoned"))?
         .clone();
     let synced = match sync_handle {
-        Some(f) => f
-            .metadata()
-            .and_then(|m| client_fsync(state, &f).map(|()| m.len())),
+        Some(f) => client_fsync(state, &f),
         None => {
             let f = wal
                 .lock()
                 .map_err(|_| std::io::Error::other("wal mutex poisoned"))?;
-            f.metadata()
-                .and_then(|m| client_fsync(state, &f).map(|()| m.len()))
+            client_fsync(state, f.file())
         }
     };
     match synced {
-        Ok(len) => {
-            *durable = len.wrapping_add(base).max(end);
+        Ok(()) => {
+            *durable = written.max(end);
             Ok(())
         }
         Err(e) => {
             state.wal_poisoned.store(true, Ordering::Release);
-            if let Ok(f) = wal.lock() {
+            if let Ok(mut f) = wal.lock() {
                 // What reached the disk is `durable`; everything after it
                 // is unacknowledged, and cutting it keeps a failed commit
                 // from coming back at recovery (r190).
-                if let Ok(end) = f.end_lsn() {
-                    state.wal_cut_from.store(end, Ordering::Release);
-                }
-                let _ = f.set_len(f.offset_of(*durable)); // the error that matters is `e`
+                state.wal_cut_from.store(f.end_lsn(), Ordering::Release);
+                let at = f.offset_of(*durable);
+                let _ = f.cut(at); // the error that matters is `e`
             }
             Err(e)
         }
@@ -1540,7 +1516,7 @@ pub(crate) fn write_wal_statement(
     // touching the OS so committed state is unaffected. Returned
     // error propagates as a clean ErrorResponse to the client.
     if let Some(quota) = state.chaos.wal_quota_bytes {
-        let current = f.metadata().map_or(0, |m| m.len());
+        let current = f.end_offset();
         if current.saturating_add(entry.len() as u64) > quota {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::StorageFull,
@@ -1570,8 +1546,6 @@ pub(crate) fn write_wal_statement(
             ));
         }
     }
-    // r190 (D13) — same failed-fsync byte rollback as the group path.
-    let pre_append_len = f.metadata()?.len();
     // 9.0.4 — a FAILED write leaves what it managed to write. `write_all`
     // can return an error after some of the bytes have landed, and on
     // ENOSPC it does: the WAL then holds a half-record, the next
@@ -1586,10 +1560,9 @@ pub(crate) fn write_wal_statement(
     // PostgreSQL 18.6, which takes the same filling, the same freeing
     // and the same restart in its stride. The rollback the fsync path
     // has always done belongs here too.
-    if let Err(e) = f.write_all(&entry) {
-        let _ = f.set_len(pre_append_len);
-        return Err(e);
-    }
+    // 9.2.0 — `append` leaves the end where it was, so the next write
+    // lands over the half-record.
+    let pre_append_len = f.append(&entry)?;
     tee(&entry);
     if starts_run {
         state
@@ -1829,6 +1802,9 @@ fn records_follow(bytes: &[u8], at: usize) -> bool {
     let mut cur = at;
     let mut seen = 0usize;
     while cur < bytes.len() {
+        if zeros_from(bytes, cur) {
+            break; // the end of the log (`zeros_from`)
+        }
         if bytes.len() - cur < 4 {
             return false;
         }
@@ -1886,6 +1862,26 @@ fn records_follow(bytes: &[u8], at: usize) -> bool {
     seen > 0
 }
 
+/// 9.2.0 — where the chain of whole records from the start of `bytes`
+/// ends.
+pub(crate) fn records_end(bytes: &[u8]) -> usize {
+    let mut cur = 0;
+    while let Ok(Some(rec)) = next_record(&bytes[cur..]) {
+        cur += rec.len;
+    }
+    cur
+}
+
+/// 9.2.0 — is everything from `at` on zeros: the WAL file is written with
+/// zeros ahead of its records (`wal_file::WalFile::append`), and where
+/// they start, at a record boundary, the log ends. A zero word is not a
+/// record: no writer produces a record of length 0.
+pub(crate) fn zeros_from(bytes: &[u8], at: usize) -> bool {
+    bytes
+        .get(at..)
+        .is_some_and(|rest| rest.iter().all(|b| *b == 0))
+}
+
 /// As [`replay_wal_bytes`], and says where the readable WAL ends.
 pub(crate) fn replay_wal_bytes_reporting(
     bytes: &[u8],
@@ -1919,6 +1915,9 @@ pub(crate) fn replay_wal_bytes_with(
     let mut cur = 0;
     let mut applied = 0usize;
     while cur < bytes.len() {
+        if zeros_from(bytes, cur) {
+            break; // the end of the log (`zeros_from`)
+        }
         if bytes.len() - cur < 4 {
             eprintln!(
                 "spg-server: WAL truncated at offset {cur} (need 4-byte length, have {})",
@@ -2365,6 +2364,9 @@ pub(crate) fn next_record(buf: &[u8]) -> std::io::Result<Option<RawRecord<'_>>> 
         return Ok(None);
     };
     let raw_len = u32::from_le_bytes(head.try_into().expect("four bytes"));
+    if raw_len == 0 {
+        return Ok(None); // the zeros past the log's end (`zeros_from`)
+    }
     let is_v2 = raw_len & WAL_V2_SENTINEL != 0;
     let is_v3 = is_v2 && (raw_len & WAL_V3_FLAG != 0);
     let len_mask = if is_v3 {

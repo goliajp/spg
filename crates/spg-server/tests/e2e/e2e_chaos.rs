@@ -356,7 +356,8 @@ fn chaos_wal_bit_flip_caught_by_crc32_refuses_to_replay() {
     // by the SQL bytes; landing in the file's middle lands inside
     // one of the payloads with high probability.
     let mut bytes = std::fs::read(&wal).unwrap();
-    let len = bytes.len();
+    // The records, not the zeros written ahead of them.
+    let len = common::wal_records_end(&bytes);
     assert!(len > 64, "WAL should be substantial; got {len} bytes");
     let mid = len / 2;
     bytes[mid] ^= 0x01;
