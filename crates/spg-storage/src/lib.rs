@@ -5599,6 +5599,74 @@ pub enum NonTableKind {
     IndexOpclass,
 }
 
+/// 9.1.1 — a catalog collection that a clone SHARES.
+///
+/// A catalog is cloned on every write (the commit round's pre-image, a
+/// statement's undo point), and until 9.1.1 each clone deep-copied every
+/// one of these — the name index, the dirty sets, and every large
+/// object's bytes among them. Written through [`CowMeta::make_mut`],
+/// which copies only if someone else still holds the value.
+///
+/// Two states rather than a bare `Arc` so that [`Catalog::new`] stays a
+/// `const fn`, which is a published signature: an empty collection is
+/// built inline at compile time and moves behind an `Arc` on its first
+/// write. The collections that a public `const fn` hands out by
+/// reference (`functions()`, `comments()`, …) are NOT wrapped — a deref
+/// cannot run in a const fn, and dropping `const` from those accessors is
+/// a major-version change.
+#[derive(Clone)]
+pub(crate) enum CowMeta<T> {
+    Inline(T),
+    Shared(Arc<T>),
+}
+
+impl<T> CowMeta<T> {
+    pub(crate) const fn inline(v: T) -> Self {
+        CowMeta::Inline(v)
+    }
+}
+
+impl<T: Clone + Default> CowMeta<T> {
+    /// The value, for writing: copied first only when shared.
+    pub(crate) fn make_mut(&mut self) -> &mut T {
+        if let CowMeta::Inline(v) = self {
+            *self = CowMeta::Shared(Arc::new(core::mem::take(v)));
+        }
+        match self {
+            CowMeta::Shared(a) => Arc::make_mut(a),
+            CowMeta::Inline(_) => unreachable!("moved behind an Arc just above"),
+        }
+    }
+}
+
+impl<T> core::ops::Deref for CowMeta<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        match self {
+            CowMeta::Inline(v) => v,
+            CowMeta::Shared(a) => a,
+        }
+    }
+}
+
+impl<T: Default> Default for CowMeta<T> {
+    fn default() -> Self {
+        CowMeta::Inline(T::default())
+    }
+}
+
+impl<T: core::fmt::Debug> core::fmt::Debug for CowMeta<T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        (**self).fmt(f)
+    }
+}
+
+impl<T> From<T> for CowMeta<T> {
+    fn from(v: T) -> Self {
+        CowMeta::Inline(v)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Catalog {
     /// v7.39 (pg_stat blks knife) — see [`ColdReadStats`].
@@ -5619,7 +5687,7 @@ pub struct Catalog {
     tables: Vec<Arc<Table>>,
     /// `name → tables[index]`. Kept in lock-step with `tables`.
     /// `create_table` is the only write path.
-    by_name: BTreeMap<String, usize>,
+    by_name: CowMeta<BTreeMap<String, usize>>,
     /// v7.39 (round 436) — the current session's temporary-table namespace.
     /// A temp table is stored under `<prefix><name>`, and every lookup tries
     /// that first: exactly PG's `pg_temp` search-path rule, and MySQL's
@@ -5660,7 +5728,7 @@ pub struct Catalog {
     /// `create_table`, `drop_table`) rather than from the statement
     /// classifier: round 494 tried classification for a correctness gate
     /// and it was wrong, because `SELECT lo_write(…)` reads as read-only.
-    dirty_tables: alloc::collections::BTreeSet<String>,
+    dirty_tables: CowMeta<alloc::collections::BTreeSet<String>>,
     /// 7.38.1 S3.1 (D4) — the non-table twin of `dirty_tables`: which
     /// sequences / views / matviews / enum / domain / composite types
     /// THIS window created, altered, renamed or dropped. Counter
@@ -5669,7 +5737,7 @@ pub struct Catalog {
     /// counters`, and a tx that only consumed ids must not shadow a
     /// neighbour's ALTER SEQUENCE. Cleared by `clear_dirty_tables`
     /// (one window, both records).
-    dirty_nontable: alloc::collections::BTreeSet<(NonTableKind, String)>,
+    dirty_nontable: CowMeta<alloc::collections::BTreeSet<(NonTableKind, String)>>,
     /// v7.37.15 (Phase C.1) — monotonic allocator for stable
     /// [`RelId`](row_header::RelId)s. Pre-incremented on each
     /// `create_table` so real ids start at 1 (0 is `UNASSIGNED`);
@@ -5711,19 +5779,19 @@ pub struct Catalog {
     /// 753): PG fires same-event triggers in NAME order (a_trig
     /// before z_trig regardless of creation order); SPG fires in
     /// insertion order — a real divergence, ledgered as F31-B2.
-    triggers: Vec<TriggerDef>,
+    triggers: CowMeta<Vec<TriggerDef>>,
     /// v7.39 (round 139) — query-rewrite RULEs, flat like triggers.
-    rules: Vec<RuleDef>,
+    rules: CowMeta<Vec<RuleDef>>,
     /// v7.39 (round 280) — extended-statistics objects. Recorded so a
     /// pg_dump restores them and reflection reports them; the planner
     /// does not consult them yet.
-    statistics_ext: Vec<StatisticsExtDef>,
+    statistics_ext: CowMeta<Vec<StatisticsExtDef>>,
     /// v7.39 (round 287) — server-side large objects, keyed by OID.
     /// PG stores them as 2 KB pages in `pg_largeobject`; the page split
     /// is a storage detail of ITS heap, so SPG holds the whole byte
     /// string and renders the pages on read. What must match is the
     /// observable surface: the OIDs, the bytes, and the page rows.
-    large_objects: alloc::collections::BTreeMap<u32, Vec<u8>>,
+    large_objects: CowMeta<alloc::collections::BTreeMap<u32, Vec<u8>>>,
     /// v7.17.0 — catalogued SEQUENCE objects (Phase 1.1). Each
     /// `nextval(name)` reaches in here, atomically increments
     /// `last_value` / flips `is_called`, returns the new value.
@@ -5734,10 +5802,10 @@ pub struct Catalog {
     /// `pg_namespace.nspacl`). EMPTY = PG's default, which is not "nothing":
     /// PUBLIC holds USAGE and the owner holds USAGE + CREATE. Materialised on
     /// the first GRANT / REVOKE, exactly like a table's relacl.
-    schema_acl: Vec<AclItem>,
+    schema_acl: CowMeta<Vec<AclItem>>,
     /// v7.39 (read01 round 60) — the database's ACL. EMPTY = PG's default:
     /// PUBLIC holds CONNECT + TEMPORARY, the owner holds all three.
-    database_acl: Vec<AclItem>,
+    database_acl: CowMeta<Vec<AclItem>>,
     /// v7.17.0 — catalogued VIEW objects (Phase 1.2). Each
     /// `SELECT FROM v` at engine exec-time looks up `v` here and
     /// prepends the view body as a synthetic CTE. Persisted in
@@ -5845,7 +5913,7 @@ pub struct Catalog {
     /// definitions are public structs with no room for one, so it rides
     /// here, keyed the way the dirty window keys them. Persisted from
     /// FILE_VERSION 100; an older image reads back with none recorded.
-    object_owners: BTreeMap<(NonTableKind, String), String>,
+    object_owners: CowMeta<BTreeMap<(NonTableKind, String), String>>,
     /// 8.0.3 — the extensions `CREATE EXTENSION` installed, name → the
     /// schema it was installed into. `pg_extension` lists these (and
     /// `plpgsql`, which every database has); it used to list every
@@ -5862,7 +5930,7 @@ pub struct Catalog {
     /// PostgreSQL as a different index. Persisted from FILE_VERSION 100.
     /// 9.0.0 — one entry per key part (the leading part first), `None`
     /// where that part named no operator class.
-    index_opclasses: BTreeMap<String, Vec<Option<String>>>,
+    index_opclasses: CowMeta<BTreeMap<String, Vec<Option<String>>>>,
 }
 
 /// v7.12.4 — catalogued user-defined function. `body` is the raw
@@ -6500,23 +6568,23 @@ impl Catalog {
                 cold_reads: core::sync::atomic::AtomicU64::new(0),
             },
             tables: Vec::new(),
-            by_name: BTreeMap::new(),
+            by_name: CowMeta::inline(BTreeMap::new()),
             database: None,
             search_path: Vec::new(),
             temp_prefix: None,
             case_insensitive_names: false,
-            dirty_tables: alloc::collections::BTreeSet::new(),
-            dirty_nontable: alloc::collections::BTreeSet::new(),
+            dirty_tables: CowMeta::inline(alloc::collections::BTreeSet::new()),
+            dirty_nontable: CowMeta::inline(alloc::collections::BTreeSet::new()),
             next_rel_id: 0,
             cold_segments: Vec::new(),
             functions: BTreeMap::new(),
-            triggers: Vec::new(),
-            rules: Vec::new(),
-            statistics_ext: Vec::new(),
-            large_objects: alloc::collections::BTreeMap::new(),
+            triggers: CowMeta::inline(Vec::new()),
+            rules: CowMeta::inline(Vec::new()),
+            statistics_ext: CowMeta::inline(Vec::new()),
+            large_objects: CowMeta::inline(alloc::collections::BTreeMap::new()),
             sequences: BTreeMap::new(),
-            schema_acl: Vec::new(),
-            database_acl: Vec::new(),
+            schema_acl: CowMeta::inline(Vec::new()),
+            database_acl: CowMeta::inline(Vec::new()),
             views: BTreeMap::new(),
             materialized_views: BTreeMap::new(),
             enum_types: BTreeMap::new(),
@@ -6528,9 +6596,9 @@ impl Catalog {
             created_databases: alloc::collections::BTreeSet::new(),
             composite_types: BTreeMap::new(),
             schemas: alloc::collections::BTreeSet::new(),
-            object_owners: BTreeMap::new(),
+            object_owners: CowMeta::inline(BTreeMap::new()),
             extensions: BTreeMap::new(),
-            index_opclasses: BTreeMap::new(),
+            index_opclasses: CowMeta::inline(BTreeMap::new()),
         }
     }
 
@@ -6546,9 +6614,11 @@ impl Catalog {
     pub fn set_index_opclasses(&mut self, index: &str, opclasses: Vec<Option<String>>) {
         self.mark_nontable_dirty(NonTableKind::IndexOpclass, index);
         if opclasses.iter().any(Option::is_some) {
-            self.index_opclasses.insert(String::from(index), opclasses);
+            self.index_opclasses
+                .make_mut()
+                .insert(String::from(index), opclasses);
         } else {
-            self.index_opclasses.remove(index);
+            self.index_opclasses.make_mut().remove(index);
         }
     }
 
@@ -6570,6 +6640,7 @@ impl Catalog {
     pub fn set_object_owner(&mut self, kind: NonTableKind, name: &str, owner: &str) {
         self.mark_nontable_dirty(kind, name);
         self.object_owners
+            .make_mut()
             .insert((kind, String::from(name)), String::from(owner));
     }
 
@@ -6577,7 +6648,9 @@ impl Catalog {
     /// later object of the same name does not inherit it.
     pub fn clear_object_owner(&mut self, kind: NonTableKind, name: &str) {
         self.mark_nontable_dirty(kind, name);
-        self.object_owners.remove(&(kind, String::from(name)));
+        self.object_owners
+            .make_mut()
+            .remove(&(kind, String::from(name)));
     }
 
     /// 8.0.3 — the installed extensions, name → schema.
@@ -6729,7 +6802,7 @@ impl Catalog {
     }
 
     pub fn schema_acl_mut(&mut self) -> &mut Vec<AclItem> {
-        &mut self.schema_acl
+        self.schema_acl.make_mut()
     }
 
     /// v7.39 (read01 round 60) — the database's ACL.
@@ -6739,7 +6812,7 @@ impl Catalog {
     }
 
     pub fn database_acl_mut(&mut self) -> &mut Vec<AclItem> {
-        &mut self.database_acl
+        self.database_acl.make_mut()
     }
 
     /// 9.0.3 — take the counters forward from a catalog that is being
@@ -7328,8 +7401,14 @@ impl Catalog {
 
     /// 9.0.0 — carry an owner entry across a rename.
     fn move_object_owner(&mut self, kind: NonTableKind, old: &str, new: &str) {
-        if let Some(owner) = self.object_owners.remove(&(kind, String::from(old))) {
-            self.object_owners.insert((kind, String::from(new)), owner);
+        if let Some(owner) = self
+            .object_owners
+            .make_mut()
+            .remove(&(kind, String::from(old)))
+        {
+            self.object_owners
+                .make_mut()
+                .insert((kind, String::from(new)), owner);
         }
     }
 
@@ -7850,7 +7929,7 @@ impl Catalog {
     /// `update_columns` entry that referenced the renamed
     /// column.
     pub fn triggers_mut(&mut self) -> &mut Vec<TriggerDef> {
-        &mut self.triggers
+        self.triggers.make_mut()
     }
 
     /// v7.12.4 — register a new trigger. With `or_replace = false`,
@@ -7893,11 +7972,11 @@ impl Catalog {
                 def.name, def.table
             ))),
             (Some(i), true) => {
-                self.triggers[i] = def;
+                self.triggers.make_mut()[i] = def;
                 Ok(())
             }
             (None, _) => {
-                self.triggers.push(def);
+                self.triggers.make_mut().push(def);
                 Ok(())
             }
         }
@@ -7908,6 +7987,7 @@ impl Catalog {
     pub fn drop_trigger(&mut self, name: &str, table: &str) -> bool {
         let before = self.triggers.len();
         self.triggers
+            .make_mut()
             .retain(|t| !(t.name == name && t.table == table));
         before != self.triggers.len()
     }
@@ -7947,7 +8027,7 @@ impl Catalog {
         if self.large_objects.contains_key(&id) {
             return Err(format!("large object {id} already exists"));
         }
-        self.large_objects.insert(id, bytes);
+        self.large_objects.make_mut().insert(id, bytes);
         Ok(id)
     }
 
@@ -7955,7 +8035,7 @@ impl Catalog {
     /// with zero bytes if the write starts past the end — PG's
     /// `lo_put` semantics.
     pub fn put_large_object(&mut self, oid: u32, offset: usize, data: &[u8]) -> Result<(), String> {
-        let Some(buf) = self.large_objects.get_mut(&oid) else {
+        let Some(buf) = self.large_objects.make_mut().get_mut(&oid) else {
             return Err(format!("large object {oid} does not exist"));
         };
         let end = offset.saturating_add(data.len());
@@ -7972,7 +8052,7 @@ impl Catalog {
     /// (measured — `lo_truncate(fd, 8)` over a 4-byte object leaves
     /// eight bytes, the last four zero).
     pub fn truncate_large_object(&mut self, oid: u32, len: usize) -> Result<(), String> {
-        let Some(buf) = self.large_objects.get_mut(&oid) else {
+        let Some(buf) = self.large_objects.make_mut().get_mut(&oid) else {
             return Err(format!("large object {oid} does not exist"));
         };
         buf.resize(len, 0);
@@ -7981,7 +8061,7 @@ impl Catalog {
 
     /// Remove a large object. `false` when the OID was not there.
     pub fn unlink_large_object(&mut self, oid: u32) -> bool {
-        self.large_objects.remove(&oid).is_some()
+        self.large_objects.make_mut().remove(&oid).is_some()
     }
 
     /// The next free OID in PG's user band.
@@ -8005,14 +8085,14 @@ impl Catalog {
         if self.statistics_ext.iter().any(|s| s.name == def.name) {
             return Err(def.name);
         }
-        self.statistics_ext.push(def);
+        self.statistics_ext.make_mut().push(def);
         Ok(())
     }
 
     /// Drop one by name; false when absent.
     pub fn drop_statistics_ext(&mut self, name: &str) -> bool {
         let before = self.statistics_ext.len();
-        self.statistics_ext.retain(|s| s.name != name);
+        self.statistics_ext.make_mut().retain(|s| s.name != name);
         before != self.statistics_ext.len()
     }
 
@@ -8034,11 +8114,11 @@ impl Catalog {
                 def.name, def.table
             ))),
             (Some(i), true) => {
-                self.rules[i] = def;
+                self.rules.make_mut()[i] = def;
                 Ok(())
             }
             (None, _) => {
-                self.rules.push(def);
+                self.rules.make_mut().push(def);
                 Ok(())
             }
         }
@@ -8047,7 +8127,9 @@ impl Catalog {
     /// v7.39 (round 139) — drop a RULE by `(name, table)`.
     pub fn drop_rule(&mut self, name: &str, table: &str) -> bool {
         let before = self.rules.len();
-        self.rules.retain(|r| !(r.name == name && r.table == table));
+        self.rules
+            .make_mut()
+            .retain(|r| !(r.name == name && r.table == table));
         before != self.rules.len()
     }
 
@@ -8064,9 +8146,11 @@ impl Catalog {
         // which is what its undeclared text columns compare under.
         t.set_db_collation(self.db_collation());
         self.tables.push(Arc::new(t));
-        self.by_name.insert(name.clone(), idx);
+        self.by_name.make_mut().insert(name.clone(), idx);
         // v7.39 (round 496) — see `dirty_tables`.
-        self.dirty_tables.insert(name);
+        if !self.dirty_tables.contains(&name) {
+            self.dirty_tables.make_mut().insert(name);
+        }
         // v7.37.15 (Phase C.1) — stamp the new relation with a stable,
         // monotonic, never-reused RelId. Pre-increment so ids start at
         // 1 (0 = UNASSIGNED); a later DROP TABLE frees the slot but not
@@ -8109,6 +8193,18 @@ impl Catalog {
         // which is PostgreSQL's rule. The `public` entry is the bare key,
         // so a session that never set a path resolves exactly as before.
         for schema in &self.search_path {
+            // 9.1.1 — the implicit schema's key IS the bare name, so it is
+            // looked up in place. `qualified_key` returns an owned String
+            // either way, and a single UPDATE resolves its table several
+            // times — the allocations were a visible slice of a one-row
+            // write's profile.
+            if spg_sql::namespace::qualifier_is_implicit(schema) {
+                let key = self.in_this_database(name);
+                if let Some(idx) = self.by_name.get(key.as_ref()) {
+                    return Some(*idx);
+                }
+                continue;
+            }
             let qualified = spg_sql::namespace::qualified_key(schema, name);
             let key = self.in_this_database(&qualified);
             if let Some(idx) = self.by_name.get(key.as_ref()) {
@@ -8149,7 +8245,7 @@ impl Catalog {
     /// exact lookup above has already failed to settle.
     fn index_ignoring_case(&self, name: &str) -> Option<usize> {
         let mut found = None;
-        for (k, idx) in &self.by_name {
+        for (k, idx) in self.by_name.iter() {
             if k.len() == name.len() && k.eq_ignore_ascii_case(name) {
                 if found.is_some() {
                     return None;
@@ -8216,7 +8312,9 @@ impl Catalog {
         if written_qualified {
             let key = self.in_this_database(name).into_owned();
             let idx = *self.by_name.get(&key)?;
-            self.dirty_tables.insert(key);
+            if !self.dirty_tables.contains(&key) {
+                self.dirty_tables.make_mut().insert(key);
+            }
             return self.tables.get_mut(idx).map(Arc::make_mut);
         }
         self.get_mut(name)
@@ -8230,7 +8328,9 @@ impl Catalog {
         // through a commit, which is the old behaviour.
         let recorded = self.tables.get(idx).map(|t| t.schema().name.clone());
         if let Some(n) = recorded {
-            self.dirty_tables.insert(n);
+            if !self.dirty_tables.contains(&n) {
+                self.dirty_tables.make_mut().insert(n);
+            }
         }
         self.tables.get_mut(idx).map(Arc::make_mut)
     }
@@ -8247,7 +8347,7 @@ impl Catalog {
     /// clone and must carry the tx's OWN dirty window across (the
     /// base's set is an ever-growing history, never cleared).
     pub fn mark_table_dirty(&mut self, name: &str) {
-        self.dirty_tables.insert(name.into());
+        self.dirty_tables.make_mut().insert(name.into());
     }
 
     /// v7.39 (round 496) — start a fresh recording window. A transaction's
@@ -8255,15 +8355,17 @@ impl Catalog {
     /// 7.38.1 S3.1 — one window covers both records (tables and the
     /// non-table families).
     pub fn clear_dirty_tables(&mut self) {
-        self.dirty_tables.clear();
-        self.dirty_nontable.clear();
+        // A fresh empty value rather than `make_mut().clear()`: the
+        // latter copies a shared set only to empty it.
+        self.dirty_tables = CowMeta::default();
+        self.dirty_nontable = CowMeta::default();
     }
 
     /// 7.38.1 S3.1 (D4) — record a non-table object as changed by this
     /// window. Called from every create/alter/rename/drop of the six
     /// [`NonTableKind`] families; a rename records BOTH names.
     fn mark_nontable_dirty(&mut self, kind: NonTableKind, name: &str) {
-        self.dirty_nontable.insert((kind, name.into()));
+        self.dirty_nontable.make_mut().insert((kind, name.into()));
     }
 
     /// 7.38.1 S3.1 (D4) — reconcile the six non-table families with
@@ -8324,7 +8426,7 @@ impl Catalog {
         merge_map(
             K::IndexOpclass,
             &dirty,
-            &mut self.index_opclasses,
+            self.index_opclasses.make_mut(),
             &base.index_opclasses,
         );
         // An owner belongs to its object's window: the entry this
@@ -8341,10 +8443,10 @@ impl Catalog {
             }
             match base.object_owners.get(&key) {
                 Some(o) => {
-                    self.object_owners.insert(key, o.clone());
+                    self.object_owners.make_mut().insert(key, o.clone());
                 }
                 None => {
-                    self.object_owners.remove(&key);
+                    self.object_owners.make_mut().remove(&key);
                 }
             }
         }
@@ -8362,10 +8464,10 @@ impl Catalog {
             None => {
                 let idx = self.tables.len();
                 self.tables.push(Arc::new(table));
-                self.by_name.insert(name.into(), idx);
+                self.by_name.make_mut().insert(name.into(), idx);
             }
         }
-        self.dirty_tables.insert(name.into());
+        self.dirty_tables.make_mut().insert(name.into());
     }
 
     /// v7.37.42 (docker-fair SCALARSQ attack) — resolve a table name to
@@ -8381,6 +8483,14 @@ impl Catalog {
     /// Direct positional fetch counterpart to [`tables_position_of`].
     /// `idx` must come from `tables_position_of` against the same catalog
     /// snapshot — out-of-range returns `None`.
+    /// 9.1.1 — every table, borrowed, for a sweep that only needs to
+    /// look. `table_names()` allocates each name and `get` re-resolves it
+    /// through the namespace, which a planner that runs once per written
+    /// row paid for every table in the database.
+    pub fn iter_tables(&self) -> impl Iterator<Item = &Table> + '_ {
+        self.tables.iter().map(|t| &**t)
+    }
+
     pub fn tables_at(&self, idx: usize) -> Option<&Table> {
         self.tables.get(idx).map(|t| &**t)
     }
@@ -8855,19 +8965,19 @@ impl Catalog {
                 None => key,
             }
         };
-        let Some(idx) = self.by_name.remove(&key) else {
+        let Some(idx) = self.by_name.make_mut().remove(&key) else {
             return false;
         };
         // v7.39 (round 496) — see `dirty_tables`. Recorded under the
         // RESOLVED key, which is what a commit-time merge looks up.
-        self.dirty_tables.insert(key.clone());
+        self.dirty_tables.make_mut().insert(key.clone());
         // swap_remove invalidates the trailing index → rebuild
         // by_name for affected entries.
         self.tables.swap_remove(idx);
         // Re-stamp moved table's index slot in by_name.
         if idx < self.tables.len() {
             let moved_name = self.tables[idx].schema.name.clone();
-            self.by_name.insert(moved_name, idx);
+            self.by_name.make_mut().insert(moved_name, idx);
         }
         true
     }
@@ -8895,10 +9005,11 @@ impl Catalog {
         }
         let idx = self
             .by_name
+            .make_mut()
             .remove(old)
             .ok_or_else(|| StorageError::TableNotFound { name: old.into() })?;
         Arc::make_mut(&mut self.tables[idx]).schema.name = new.to_string();
-        self.by_name.insert(new.to_string(), idx);
+        self.by_name.make_mut().insert(new.to_string(), idx);
         for t in self.tables.iter_mut().map(Arc::make_mut) {
             for fk in &mut t.schema.foreign_keys {
                 if fk.parent_table == old {
@@ -8906,7 +9017,7 @@ impl Catalog {
                 }
             }
         }
-        for trig in &mut self.triggers {
+        for trig in self.triggers.make_mut().iter_mut() {
             if trig.table == old {
                 trig.table = new.to_string();
             }
@@ -8935,11 +9046,13 @@ impl Catalog {
                 if i.name == old {
                     i.name = new.to_string();
                     // 8.0.3 — the operator class follows the index.
-                    if let Some(op) = self.index_opclasses.remove(old) {
-                        self.index_opclasses.insert(new.to_string(), op);
+                    if let Some(op) = self.index_opclasses.make_mut().remove(old) {
+                        self.index_opclasses.make_mut().insert(new.to_string(), op);
                         self.dirty_nontable
+                            .make_mut()
                             .insert((NonTableKind::IndexOpclass, old.to_string()));
                         self.dirty_nontable
+                            .make_mut()
                             .insert((NonTableKind::IndexOpclass, new.to_string()));
                     }
                     return Ok(());
@@ -11955,7 +12068,7 @@ impl Catalog {
             &mut out,
             u32::try_from(self.triggers.len()).expect("≤ 4G triggers"),
         );
-        for td in &self.triggers {
+        for td in self.triggers.iter() {
             write_str(&mut out, &td.name);
             write_str(&mut out, &td.table);
             write_str(&mut out, &td.timing);
@@ -12205,7 +12318,7 @@ impl Catalog {
             &mut out,
             u32::try_from(self.rules.len()).expect("≤ 4G rules"),
         );
-        for r in &self.rules {
+        for r in self.rules.iter() {
             write_str(&mut out, &r.name);
             write_str(&mut out, &r.table);
             write_str(&mut out, &r.event);
@@ -12228,7 +12341,7 @@ impl Catalog {
             &mut out,
             u32::try_from(self.statistics_ext.len()).expect("≤ 4G statistics objects"),
         );
-        for st in &self.statistics_ext {
+        for st in self.statistics_ext.iter() {
             write_str(&mut out, &st.name);
             write_str(&mut out, &st.table);
             write_u16(
@@ -12254,7 +12367,7 @@ impl Catalog {
             &mut out,
             u32::try_from(self.large_objects.len()).expect("≤ 4G large objects"),
         );
-        for (oid, bytes) in &self.large_objects {
+        for (oid, bytes) in self.large_objects.iter() {
             write_u32(&mut out, *oid);
             write_u32(
                 &mut out,
@@ -12348,7 +12461,7 @@ impl Catalog {
                 &mut out,
                 u32::try_from(self.object_owners.len()).expect("≤ 4G owners"),
             );
-            for ((kind, name), owner) in &self.object_owners {
+            for ((kind, name), owner) in self.object_owners.iter() {
                 out.push(non_table_kind_tag(*kind));
                 write_str(&mut out, name);
                 write_str(&mut out, owner);
@@ -12365,7 +12478,7 @@ impl Catalog {
                 &mut out,
                 u32::try_from(self.index_opclasses.len()).expect("≤ 4G indexes"),
             );
-            for (index, parts) in &self.index_opclasses {
+            for (index, parts) in self.index_opclasses.iter() {
                 write_str(&mut out, index);
                 // 9.0.0 — every part's class (FILE_VERSION 101+); v100
                 // wrote the leading part's alone.
@@ -12526,7 +12639,7 @@ impl Catalog {
                 } else {
                     String::new()
                 };
-                cat.triggers.push(TriggerDef {
+                cat.triggers.make_mut().push(TriggerDef {
                     name,
                     table,
                     timing,
@@ -12801,8 +12914,8 @@ impl Catalog {
                     seq.acl = acl;
                 }
             }
-            cat.schema_acl = read_acl(&mut cur)?;
-            cat.database_acl = read_acl(&mut cur)?;
+            cat.schema_acl = CowMeta::from(read_acl(&mut cur)?);
+            cat.database_acl = CowMeta::from(read_acl(&mut cur)?);
             // v7.39 (read01 round 61) — FUNCTION owner + ACL (v67+; keyed by
             // signature from v68, when overloads became possible).
             if version >= 67 {
@@ -12847,7 +12960,7 @@ impl Catalog {
                 for _ in 0..cmd_count {
                     commands.push(cur.read_str()?);
                 }
-                cat.rules.push(RuleDef {
+                cat.rules.make_mut().push(RuleDef {
                     name,
                     table,
                     event,
@@ -12874,7 +12987,7 @@ impl Catalog {
                 for _ in 0..nc {
                     columns.push(cur.read_str()?);
                 }
-                cat.statistics_ext.push(StatisticsExtDef {
+                cat.statistics_ext.make_mut().push(StatisticsExtDef {
                     name,
                     table,
                     kinds,
@@ -12890,7 +13003,7 @@ impl Catalog {
                 let oid = cur.read_u32()?;
                 let len = cur.read_u32()? as usize;
                 let bytes = cur.read_bytes(len)?;
-                cat.large_objects.insert(oid, bytes);
+                cat.large_objects.make_mut().insert(oid, bytes);
             }
         }
         // v7.39 (round 322, V46) — function-attribute block (FILE_VERSION
@@ -12979,7 +13092,7 @@ impl Catalog {
                 let kind = non_table_kind_from_tag(cur.read_u8()?)?;
                 let name = cur.read_str()?;
                 let owner = cur.read_str()?;
-                cat.object_owners.insert((kind, name), owner);
+                cat.object_owners.make_mut().insert((kind, name), owner);
             }
             let extensions = cur.read_u32()? as usize;
             for _ in 0..extensions {
@@ -13004,7 +13117,7 @@ impl Catalog {
                 } else {
                     alloc::vec![Some(cur.read_str()?)]
                 };
-                cat.index_opclasses.insert(index, parts);
+                cat.index_opclasses.make_mut().insert(index, parts);
             }
         }
         // v7.38.18 (S2) — and every table read back learns it, because a

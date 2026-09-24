@@ -6593,3 +6593,34 @@ fn the_five_new_arrays_survive_a_catalog_round_trip() {
     assert_eq!(t.rows()[0].values, row, "row 0 changed across the codec");
     assert_eq!(t.rows()[1].values, empties, "empty arrays changed");
 }
+
+/// 9.1.1 — the catalog's own collections are shared by a clone too.
+///
+/// Every clone used to deep-copy the name index, the dirty sets, and —
+/// worst — every large object's bytes, three times per write. Asserted
+/// on the sharing: after a clone the large-object store is one
+/// allocation, and a write through one side leaves the other untouched.
+#[test]
+fn a_catalog_clone_shares_its_large_objects_until_one_is_written() {
+    let mut c1 = Catalog::new();
+    c1.create_large_object(1, vec![7u8; 1 << 16]).unwrap();
+    let c2 = c1.clone();
+    let shared = |x: &Catalog, y: &Catalog| match (&x.large_objects, &y.large_objects) {
+        (CowMeta::Shared(a), CowMeta::Shared(b)) => Arc::ptr_eq(a, b),
+        _ => false,
+    };
+    assert!(
+        shared(&c1, &c2),
+        "a clone must not copy 64 KiB of large object"
+    );
+
+    let mut c3 = c2.clone();
+    c3.create_large_object(2, vec![1u8; 8]).unwrap();
+    assert!(!shared(&c2, &c3), "the written side takes its own copy");
+    assert!(shared(&c1, &c2), "the untouched sides still share");
+    assert!(
+        c2.large_object(2).is_none(),
+        "and do not see the other's write"
+    );
+    assert_eq!(c3.large_object(1).map(<[u8]>::len), Some(1 << 16));
+}

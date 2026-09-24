@@ -3326,6 +3326,43 @@ pub(crate) fn enforce_not_null(
 /// each candidate row. Mirrors PG semantics: a `false` result
 /// rejects the mutation; a NULL result *passes* (CHECK rejects
 /// only on definite-false, not on unknown). mailrs round-5 G3.
+/// 9.1.1 — a CHECK's source text, parsed once per thread.
+///
+/// `enforce_check_constraints` re-parsed every CHECK of the table — and
+/// of every domain its columns use — from its SQL text on every INSERT
+/// and UPDATE, before evaluating a single row. A parse is a pure
+/// function of the text, so the text is the whole key: nothing about a
+/// cached entry can go stale, and an `ALTER` that changes a constraint
+/// changes its text and therefore misses. Bounded, and cleared whole
+/// when full — the population is the CHECK texts in use, which is small.
+#[cfg(feature = "std")]
+fn parse_check_cached(src: &str) -> Result<alloc::rc::Rc<Expr>, spg_sql::parser::ParseError> {
+    extern crate std;
+    std::thread_local! {
+        static PARSED: core::cell::RefCell<alloc::collections::BTreeMap<String, alloc::rc::Rc<Expr>>> =
+            const { core::cell::RefCell::new(alloc::collections::BTreeMap::new()) };
+    }
+    const CAP: usize = 512;
+    if let Some(hit) = PARSED.with(|m| m.borrow().get(src).cloned()) {
+        return Ok(hit);
+    }
+    let expr = alloc::rc::Rc::new(spg_sql::parser::parse_expression(src)?);
+    PARSED.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.len() >= CAP {
+            m.clear();
+        }
+        m.insert(String::from(src), alloc::rc::Rc::clone(&expr));
+    });
+    Ok(expr)
+}
+
+/// The embedded (no_std) build is single-threaded and keeps no cache.
+#[cfg(not(feature = "std"))]
+fn parse_check_cached(src: &str) -> Result<alloc::rc::Rc<Expr>, spg_sql::parser::ParseError> {
+    spg_sql::parser::parse_expression(src).map(alloc::rc::Rc::new)
+}
+
 pub(crate) fn enforce_check_constraints(
     catalog: &Catalog,
     table_name: &str,
@@ -3349,7 +3386,7 @@ pub(crate) fn enforce_check_constraints(
     let mut domain_checks_per_col: alloc::vec::Vec<(
         usize,
         String,
-        alloc::vec::Vec<(String, Expr)>,
+        alloc::vec::Vec<(String, alloc::rc::Rc<Expr>)>,
     )> = alloc::vec::Vec::new();
     for (idx, col) in schema.columns.iter().enumerate() {
         let Some(dname) = &col.user_domain_type else {
@@ -3362,11 +3399,11 @@ pub(crate) fn enforce_check_constraints(
         // message can report the constraint that actually failed rather
         // than the auto-name of the domain itself (they differ once a
         // domain has more than one check, or an ALTER-added named one).
-        let mut parsed_for_col: alloc::vec::Vec<(alloc::string::String, Expr)> =
+        let mut parsed_for_col: alloc::vec::Vec<(alloc::string::String, alloc::rc::Rc<Expr>)> =
             alloc::vec::Vec::with_capacity(dom.checks.len());
         for chk in &dom.checks {
             let src = &chk.expr;
-            let expr = spg_sql::parser::parse_expression(src).map_err(|e| {
+            let expr = parse_check_cached(src).map_err(|e| {
                 EngineError::Unsupported(alloc::format!(
                     "DOMAIN {dname:?} CHECK ({src:?}) on column {:?}: re-parse failed: {e:?}",
                     col.name
@@ -3385,9 +3422,9 @@ pub(crate) fn enforce_check_constraints(
     if let Some(s) = sess {
         ctx = ctx.with_session(s);
     }
-    let mut parsed: alloc::vec::Vec<(usize, Expr)> = alloc::vec::Vec::new();
+    let mut parsed: alloc::vec::Vec<(usize, alloc::rc::Rc<Expr>)> = alloc::vec::Vec::new();
     for (i, src) in schema.checks.iter().enumerate() {
-        let expr = spg_sql::parser::parse_expression(&src.expr).map_err(|e| {
+        let expr = parse_check_cached(&src.expr).map_err(|e| {
             let pred = &src.expr;
             EngineError::Unsupported(alloc::format!(
                 "CHECK constraint #{i} on {table_name:?} ({pred:?}) failed to re-parse: {e:?}"
@@ -3914,10 +3951,19 @@ pub(crate) fn plan_fk_parent_deletions(
         .map(|r| (parent_table_name.to_string(), r.clone()))
         .collect();
     while let Some((cur_parent, parent_row)) = work.pop() {
-        for child_name in catalog.table_names() {
-            let child = catalog
-                .get(&child_name)
-                .expect("table_names → catalog.get round-trip is total");
+        // 9.1.1 — see `plan_fk_parent_updates`: once per deleted row,
+        // so the name list was an allocation and a resolution per table
+        // per row.
+        for child in catalog.iter_tables() {
+            if !child
+                .schema()
+                .foreign_keys
+                .iter()
+                .any(|fk| fk.parent_table == cur_parent)
+            {
+                continue;
+            }
+            let child_name = child.schema().name.clone();
             for fk in &child.schema().foreign_keys {
                 if fk.parent_table != cur_parent {
                     continue;
@@ -4114,10 +4160,21 @@ pub(crate) fn plan_fk_parent_updates(
     // Cascade-update plan: child_table → row_idx → col_idx → new_value
     let mut cascade_plan: BTreeMap<String, BTreeMap<(usize, usize), Value>> = BTreeMap::new();
 
-    for child_name in catalog.table_names() {
-        let child = catalog
-            .get(&child_name)
-            .expect("table_names → catalog.get total");
+    // 9.1.1 — the tables themselves, not their names: this runs for
+    // every UPDATE of a table other tables reference, and the name list
+    // cost an allocation and a namespace resolution per table in the
+    // database before the first foreign key was even looked at. Only a
+    // table that does reference this parent has its name taken.
+    for child in catalog.iter_tables() {
+        if !child
+            .schema()
+            .foreign_keys
+            .iter()
+            .any(|fk| fk.parent_table == parent_table_name)
+        {
+            continue;
+        }
+        let child_name = child.schema().name.clone();
         for fk in &child.schema().foreign_keys {
             if fk.parent_table != parent_table_name {
                 continue;
