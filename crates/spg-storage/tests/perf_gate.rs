@@ -277,7 +277,10 @@ fn pv_get_random_under_100ns_avg() {
     // assignment. Reproducible without `rand`.
     let mut state: u64 = 0xC0FFEE_u64;
     const N_PROBES: usize = 100_000;
-    let start = Instant::now();
+    // 9.2.0 — thread CPU time, as the gates above (round 826): on a
+    // loaded commit machine the wall-clock mean crossed 100 ns while the
+    // loop's own work had not changed.
+    let start = thread_cpu_now();
     let mut acc: u64 = 0;
     for _ in 0..N_PROBES {
         state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -289,7 +292,7 @@ fn pv_get_random_under_100ns_avg() {
         let v = pv.get(std::hint::black_box(idx)).unwrap();
         acc = acc.wrapping_add(*v);
     }
-    let elapsed = start.elapsed();
+    let elapsed = thread_cpu_now().saturating_sub(start);
     std::hint::black_box(acc);
     let avg_ns = elapsed.as_nanos() / (N_PROBES as u128);
     let budget_ns: u128 = 100;
@@ -545,14 +548,15 @@ fn sq8_adc_l2_under_200ns_per_pair() {
         .map(|_| quantize(&random_unit_vec_f32(&mut rng, DIM)))
         .collect();
 
-    let t = Instant::now();
+    // 9.2.0 — thread CPU time; see `pv_get_random_under_100ns_avg`.
+    let t = thread_cpu_now();
     let mut acc: f32 = 0.0;
     for i in 0..N_PAIRS {
         let a = &pool[i & 1023];
         let b = &pool[(i.wrapping_mul(2654435761)) & 1023]; // Knuth's mix
         acc += std::hint::black_box(sq8_l2_distance_sq(a, b));
     }
-    let elapsed = t.elapsed();
+    let elapsed = thread_cpu_now().saturating_sub(t);
     std::hint::black_box(acc);
 
     let per_call_ns = elapsed.as_nanos() / N_PAIRS as u128;
