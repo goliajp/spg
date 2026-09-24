@@ -343,7 +343,7 @@ pub(crate) use orderby::{
 };
 pub use select::{DISTINCT_DUP_DROPPED, PROJ_DIRECT_FIRE, PROJ_ROW_BUILT, SCAN_PATH_ENTERED};
 pub(crate) use select::{build_projection, infer_column_types, value_to_order_key};
-pub use sequence::MUTATING_CALL_NEEDLES;
+pub use sequence::{LOGGED_CALL_NEEDLES, MUTATING_CALL_NEEDLES};
 pub(crate) use show::render_create_table;
 pub use subquery::{
     BATCHED_SCALAR_FALL_THROUGH_COUNT, BATCHED_SCALAR_KEYED_FIRE_COUNT,

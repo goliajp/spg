@@ -3601,6 +3601,19 @@ fn sql_is_user_mgmt(sql: &str) -> bool {
 /// plain read (nothing to persist). The WITH arm is a conservative
 /// substring probe: a false positive only appends a harmless
 /// replayed statement to the WAL.
+/// 9.2.0 — does a statement that answered rows have to be logged: DML
+/// with RETURNING, or a call whose effect has to survive a crash
+/// (`spg_engine::LOGGED_CALL_NEEDLES`).
+pub(crate) fn rows_are_logged(sql: &str) -> bool {
+    if sql_is_dmlish(sql) {
+        return true;
+    }
+    let b = sql.as_bytes();
+    spg_engine::LOGGED_CALL_NEEDLES
+        .iter()
+        .any(|n| b.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n)))
+}
+
 pub(crate) fn sql_is_dmlish(sql: &str) -> bool {
     let verb = sql
         .trim_start()
@@ -4304,7 +4317,7 @@ fn handle_query_op(
         // explicit tx those must reach the WAL too (the pre-r178 gate
         // silently dropped them from replay).
         let was_command_ok = matches!(result, Ok(QueryResult::CommandOk { .. }))
-            || (matches!(result, Ok(QueryResult::Rows { .. })) && sql_is_dmlish(&sql));
+            || (matches!(result, Ok(QueryResult::Rows { .. })) && rows_are_logged(&sql));
         let wal_result = if was_command_ok && state.wal.is_some() {
             // `sync_commit` was captured before this branch took the
             // engine write lock — `append_wal` can't read the session

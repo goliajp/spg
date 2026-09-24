@@ -95,6 +95,17 @@ enum Setting {
 }
 
 fn setting_of(sql: &str) -> Setting {
+    // 9.2.0 — `SELECT set_config('name', value, is_local)` is SET in
+    // function form (logged since it has to survive a crash).
+    if let Some(args) = set_config_args(sql) {
+        return match args.as_slice() {
+            [_, _, local] if matches!(local.as_str(), "true" | "t" | "on" | "yes") => {
+                Setting::Local
+            }
+            [name, ..] => Setting::Named(name.clone()),
+            [] => Setting::Named(String::new()),
+        };
+    }
     let mut words = sql
         .split(|c: char| c.is_ascii_whitespace() || c == '=' || c == ';')
         .filter(|w| !w.is_empty())
@@ -308,7 +319,22 @@ fn outside_tx(s: u32, raw: &[u8]) -> std::io::Result<Vec<u8>> {
 /// `SET` / `RESET` — a statement that changes its session and no data.
 fn is_session_setting(sql: &str) -> bool {
     let first = sql.split_ascii_whitespace().next().unwrap_or("");
-    first.eq_ignore_ascii_case("set") || first.eq_ignore_ascii_case("reset")
+    first.eq_ignore_ascii_case("set")
+        || first.eq_ignore_ascii_case("reset")
+        || set_config_args(sql).is_some()
+}
+
+/// The arguments of the `set_config(...)` call in `sql`, split at commas.
+fn set_config_args(sql: &str) -> Option<Vec<String>> {
+    let lower = sql.to_ascii_lowercase();
+    let at = lower.find("set_config(")? + "set_config(".len();
+    let end = at + lower[at..].find(')')?;
+    Some(
+        lower[at..end]
+            .split(',')
+            .map(|a| a.trim().trim_matches('\'').to_string())
+            .collect(),
+    )
 }
 
 fn is_rollback(sql: &str) -> bool {

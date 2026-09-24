@@ -118,6 +118,38 @@ pub const MUTATING_CALL_NEEDLES: &[&[u8]] = &[
     b"pg_drop_replication_slot(",
 ];
 
+/// 9.2.0 — the calls among [`MUTATING_CALL_NEEDLES`] whose effect has to
+/// survive a crash or reach a copy of the log: a sequence's position, a
+/// session setting, a large object (its descriptors too — a `lowrite`
+/// replays only after its `lo_open`), a replication slot. A statement
+/// calling one is logged even when it answers rows. It was not, since a
+/// `SELECT` answers rows: after a crash `nextval` handed out 1 again
+/// where it had handed out 1, 2 and 3, and a `set_config('search_path',
+/// …)` was gone, so the session's later writes recovered into another
+/// schema. Advisory locks, `pg_sleep` and `currval` are not in it:
+/// nothing of theirs outlives the session or is data.
+pub const LOGGED_CALL_NEEDLES: &[&[u8]] = &[
+    b"nextval(",
+    b"setval(",
+    b"set_config(",
+    b"set_limit(",
+    b"lo_from_bytea(",
+    b"lo_put(",
+    b"lo_unlink(",
+    b"lo_create(",
+    b"lo_creat(",
+    b"lo_open(",
+    b"lowrite(",
+    b"lo_lseek(",
+    b"lo_lseek64(",
+    b"lo_close(",
+    b"lo_truncate(",
+    b"lo_truncate64(",
+    b"pg_create_physical_replication_slot(",
+    b"pg_create_logical_replication_slot(",
+    b"pg_drop_replication_slot(",
+];
+
 impl Engine {
     /// v7.17.0 Phase 1.1 — walk a Statement tree and pre-resolve
     /// any sequence FunctionCall nodes inside its Expr slots.

@@ -3295,7 +3295,10 @@ pub(crate) fn log_wire_statement(
         Ok(QueryResult::CommandOk {
             modified_catalog, ..
         }) => *modified_catalog,
-        Ok(QueryResult::Rows { .. }) if crate::sql_is_dmlish(sql) => true,
+        // 9.2.0 — and so does a call whose effect has to survive a crash
+        // (`nextval`, `set_config`, the large objects); see
+        // `spg_engine::LOGGED_CALL_NEEDLES`.
+        Ok(QueryResult::Rows { .. }) if crate::rows_are_logged(sql) => true,
         _ => return Ok(Logged::default()), // read / error — nothing to persist
     };
     // 9.2.0 — CREATE / ALTER / DROP SUBSCRIPTION start and stop a worker,

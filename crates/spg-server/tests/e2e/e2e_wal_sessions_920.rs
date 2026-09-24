@@ -561,3 +561,64 @@ fn a_session_first_logged_inside_a_transaction_recovers_its_rollback() {
     let mut c = connect(&addr, &[]);
     assert_eq!(ids(&mut c, listing), "public2");
 }
+
+/// `set_config` is `SET` in function form, and recovery has to know about
+/// it the same way: a write after `SELECT set_config('search_path', 's1',
+/// false)` recovers into s1.
+#[test]
+fn a_search_path_set_by_set_config_survives_recovery() {
+    let dir = unique_dir("set-config");
+    let (guard, addr) = spawn(&dir);
+    let mut a = connect(&addr, &[]);
+    ok(&mut a, "CREATE SCHEMA s1");
+    ok(&mut a, "CREATE TABLE public.t (id INT)");
+    ok(&mut a, "CREATE TABLE s1.t (id INT)");
+    ok(&mut a, "SELECT set_config('search_path', 's1', false)");
+    ok(&mut a, "INSERT INTO t VALUES (1)");
+    let listing =
+        "SELECT 's1' || id FROM s1.t UNION ALL SELECT 'public' || id FROM public.t ORDER BY 1";
+    assert_eq!(ids(&mut a, listing), "s11");
+    crash(guard);
+    let (_guard, addr) = spawn(&dir);
+    let mut c = connect(&addr, &[]);
+    assert_eq!(ids(&mut c, listing), "s11");
+}
+
+/// A sequence value handed out by `SELECT nextval(...)` is never handed
+/// out again after a crash (PostgreSQL WAL-logs the sequence before it
+/// answers). An id a client already used, given out twice, is a duplicate
+/// key or two rows claiming one identity.
+#[test]
+fn a_sequence_value_is_not_handed_out_again_after_a_crash() {
+    let dir = unique_dir("nextval");
+    let (guard, addr) = spawn(&dir);
+    let mut a = connect(&addr, &[]);
+    ok(&mut a, "CREATE SEQUENCE s");
+    for want in ["1", "2", "3"] {
+        assert_eq!(ids(&mut a, "SELECT nextval('s')"), want);
+    }
+    crash(guard);
+    let (_guard, addr) = spawn(&dir);
+    let mut c = connect(&addr, &[]);
+    let next: i64 = ids(&mut c, "SELECT nextval('s')").parse().unwrap();
+    assert!(
+        next > 3,
+        "nextval after the crash gave {next}, which was already handed out"
+    );
+}
+
+/// A large object written through its functions survives a crash; the
+/// calls answer rows, and a statement that answered rows was not logged.
+#[test]
+fn a_large_object_survives_a_crash() {
+    let dir = unique_dir("lo");
+    let (guard, addr) = spawn(&dir);
+    let mut a = connect(&addr, &[]);
+    let oid = ids(&mut a, "SELECT lo_from_bytea(0, 'hello'::bytea)");
+    let read = format!("SELECT encode(lo_get({oid}), 'escape')");
+    assert_eq!(ids(&mut a, &read), "hello");
+    crash(guard);
+    let (_guard, addr) = spawn(&dir);
+    let mut c = connect(&addr, &[]);
+    assert_eq!(ids(&mut c, &read), "hello");
+}
