@@ -74,6 +74,9 @@ pub(crate) struct Shared {
     /// rolled-back transaction's bump stays, which can only cause an
     /// extra full refresh, never a wrong no-op.
     pub(crate) table_change_seq: Lock<BTreeMap<String, u64>>,
+    /// 9.2.0 — the uncommitted unique keys of every open transaction; see
+    /// [`crate::unique_wait`].
+    pub(crate) unique_claims: Lock<crate::unique_wait::UniqueClaims>,
 }
 
 impl Shared {
@@ -92,6 +95,7 @@ impl Shared {
         self.table_change_seq.lock().clear();
         self.table_write_stats.lock().clear();
         self.table_maintenance_stats.lock().clear();
+        self.unique_claims.lock().clear();
     }
 
     /// A fresh transaction slot id.

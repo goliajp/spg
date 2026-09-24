@@ -5699,6 +5699,13 @@ impl Engine {
                 .iter()
                 .map(|(pos, new_vals, _)| (*pos, new_vals.clone()))
                 .collect();
+            // 9.2.0 — the DO UPDATE's new versions hold their keys (and
+            // wait for a key another transaction holds), as an UPDATE's
+            // do in `check_update_plan`. Found by a pin once the holders
+            // of uncommitted keys had to claim them.
+            let new_rows: Vec<Vec<Value<'static>>> =
+                planned.iter().map(|(_, v)| v.clone()).collect();
+            self.wait_for_uncommitted_unique_keys(&stmt.table, &new_rows)?;
             enforce_unique_updates(
                 self.active_catalog(),
                 &stmt.table,

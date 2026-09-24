@@ -251,7 +251,7 @@ fn auto_commit_write_emits_single_v3_record() {
 
     {
         let (raw_child, addr) = spawn_server_on_ephemeral_port(&db, &wal);
-        let _child = ChildGuard(raw_child);
+        let child = ChildGuard(raw_child);
         let mut s = connect_to(&addr);
         s.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
 
@@ -275,6 +275,13 @@ fn auto_commit_write_emits_single_v3_record() {
             send_query(&mut s, sql);
             expect_cc(&mut s);
         }
+        // The server dies with the connection still open. Closed first,
+        // the server may notice in time and log the session's end — a
+        // twelfth record, 263 bytes: the full suite caught it under load,
+        // and closing, waiting 300 ms, then killing reproduces it every
+        // time.
+        drop(child);
+        drop(s);
     }
 
     let bytes = crate::common::wal_log_bytes(&wal);

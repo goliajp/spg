@@ -2848,6 +2848,11 @@ impl<'a> UniqueIndexKeyer<'a> {
         Ok(predicate_truthy(&v))
     }
 
+    /// 9.2.0 — the index this keys, for naming a claim on one of its keys.
+    pub(crate) fn index_name(&self) -> &str {
+        &self.idx.name
+    }
+
     /// The encoded key this row claims in the index, or `None` when the
     /// row is outside the index or its key sits out of the uniqueness
     /// rule (a NULL under the default NULLS DISTINCT).

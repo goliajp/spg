@@ -2265,10 +2265,12 @@ impl Engine {
     }
 
     /// v7.37.15 (Phase C.4) — release every lock + wait held by
-    /// `version` at transaction end. Called from `exec_commit` /
+    /// `version` at transaction end, and (9.2.0) the unique keys it
+    /// claimed. Called from `exec_commit` /
     /// `exec_rollback` alongside the writer-version bookkeeping.
     pub fn release_tx_locks(&mut self, version: u64) {
         self.shared.locks.lock().release_all(version);
+        self.shared.unique_claims.lock().release(version);
     }
 
     /// 7.38.1 S2.1 — drop the tuple locks an AUTOCOMMIT statement took

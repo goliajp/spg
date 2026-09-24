@@ -211,3 +211,62 @@ fn an_update_onto_a_held_key_waits_then_fails() {
         "1:10,2:20"
     );
 }
+
+/// 9.2.0 — a MERGE whose UPDATE moves a row onto a held key waits like a
+/// plain UPDATE. PostgreSQL 18, two sessions, A inserting (2, 20) and
+/// holding 1.5 s: B's `MERGE … WHEN MATCHED THEN UPDATE SET k = 20` waited
+/// 1.24 s, then 23505, and both rows survive. SPG already did; pinned
+/// because the wait's bookkeeping moved (uncommitted keys are claimed by
+/// their holder instead of found by scanning its transaction).
+#[test]
+fn a_merge_update_onto_a_held_key_waits_then_fails() {
+    let mut e = engine("CREATE TABLE uw (id int, k int UNIQUE)");
+    e.execute("INSERT INTO uw VALUES (1, 10)").unwrap();
+    let a = holder(&mut e, "INSERT INTO uw VALUES (2, 20)");
+    let merge = "MERGE INTO uw USING (SELECT 1 AS id) s ON uw.id = s.id \
+                 WHEN MATCHED THEN UPDATE SET k = 20";
+    waits(
+        e.execute_in(merge, IMPLICIT_TX),
+        "MERGE UPDATE onto a held key",
+    );
+    e.execute_in("COMMIT", a)
+        .expect("the first writer keeps its key");
+    assert!(e.execute_in(merge, IMPLICIT_TX).is_err());
+    assert_eq!(
+        cell(&mut e, "SELECT id, k FROM uw ORDER BY id"),
+        "1:10,2:20"
+    );
+}
+
+/// 9.2.0 — every way a transaction can write a key makes it the key's
+/// holder. The wait used to find holders by scanning each open
+/// transaction's writes, which sees a key however it was written; it now
+/// reads the keys their holders claimed, so a write path that did not
+/// claim would let a second writer through (and fail the first at its
+/// COMMIT with 40001). Each holder shape writes k = 20 and holds; a plain
+/// INSERT of 20 must wait.
+#[test]
+fn every_write_path_holds_the_key_it_wrote() {
+    let holders = [
+        "INSERT INTO uw VALUES (2, 20)",
+        "INSERT INTO uw SELECT 2, 20",
+        "UPDATE uw SET k = 20 WHERE id = 1",
+        "INSERT INTO uw VALUES (3, 10) ON CONFLICT (k) DO UPDATE SET k = 20",
+        "MERGE INTO uw USING (SELECT 1 AS id) s ON uw.id = s.id \
+         WHEN MATCHED THEN UPDATE SET k = 20",
+        "MERGE INTO uw USING (SELECT 2 AS id) s ON uw.id = s.id \
+         WHEN NOT MATCHED THEN INSERT VALUES (2, 20)",
+    ];
+    for h in holders {
+        let mut e = engine("CREATE TABLE uw (id int, k int UNIQUE)");
+        e.execute("INSERT INTO uw VALUES (1, 10)").unwrap();
+        let a = holder(&mut e, h);
+        waits(
+            e.execute_in("INSERT INTO uw VALUES (9, 20)", IMPLICIT_TX),
+            &format!("INSERT of the key `{h}` holds"),
+        );
+        e.execute_in("ROLLBACK", a).unwrap();
+        e.execute_in("INSERT INTO uw VALUES (9, 20)", IMPLICIT_TX)
+            .unwrap_or_else(|x| panic!("after `{h}` rolled back the key is free: {x:?}"));
+    }
+}

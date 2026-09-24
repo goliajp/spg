@@ -39,9 +39,24 @@
 //! uses (`uniqueness_constraint_fold`, `UniqueIndexKeyer`), so a
 //! collated, expression or partial key agrees with the check that will
 //! run after the wait.
+//!
+//! 9.2.0 — the holder CLAIMS its keys, in the same step that found no
+//! one else holding them ([`UniqueClaims`], in the engine's shared
+//! state); a waiter reads the claims. Until then the waiter found holders
+//! by scanning every other open transaction's writes, which reads another
+//! connection's private catalog — impossible once connections run their
+//! statements at the same time — and missed a table the holder had
+//! written through MERGE, whose writes were not recorded as touching it
+//! (a second writer of the key got through and the first failed at
+//! COMMIT with 40001). A claim ends with its transaction
+//! ([`crate::Engine::release_tx_locks`]). A transaction that deletes a row
+//! it inserted keeps the claim until it ends, so a second writer can wait
+//! for a key it would not have had to: the wait ends as the holder does,
+//! and the answer after it is the right one.
 
 extern crate alloc;
 
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -50,30 +65,87 @@ use spg_storage::Value;
 use crate::EngineError;
 use crate::locks::LockOutcome;
 
+/// A unique key as a claim names it: the table (by its stored name), the
+/// rule (a uniqueness constraint or a unique index), the folded key.
+type ClaimKey = (String, String, String);
+
+/// 9.2.0 — the uncommitted unique keys of every open transaction, each
+/// held by the writer version that claimed it first.
+#[derive(Debug, Default)]
+pub(crate) struct UniqueClaims {
+    held: hashbrown::HashMap<ClaimKey, u64>,
+    by_version: BTreeMap<u64, Vec<ClaimKey>>,
+}
+
+impl UniqueClaims {
+    /// The other versions holding any of `keys`, each once.
+    fn holders(&self, keys: &[ClaimKey], me: Option<u64>) -> Vec<u64> {
+        let mut out: Vec<u64> = Vec::new();
+        for k in keys {
+            if let Some(&v) = self.held.get(k)
+                && Some(v) != me
+                && !out.contains(&v)
+            {
+                out.push(v);
+            }
+        }
+        out
+    }
+
+    fn claim(&mut self, v: u64, keys: Vec<ClaimKey>) {
+        let mine = self.by_version.entry(v).or_default();
+        for k in keys {
+            if !self.held.contains_key(&k) {
+                self.held.insert(k.clone(), v);
+                mine.push(k);
+            }
+        }
+    }
+
+    /// Every claim of `v`, at its transaction's end.
+    pub(crate) fn release(&mut self, v: u64) {
+        for k in self.by_version.remove(&v).unwrap_or_default() {
+            self.held.remove(&k);
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.held.clear();
+        self.by_version.clear();
+    }
+}
+
 impl crate::Engine {
     /// Wait (by `LockWouldBlock`) while another live transaction holds
-    /// an uncommitted key that `rows` would write into `table`.
+    /// an uncommitted key that `rows` would write into `table`; inside a
+    /// transaction, claim the keys when no one else does.
     ///
-    /// Costs nothing when no other transaction has touched the table,
-    /// which is every single-session workload.
+    /// An autocommit statement costs one map check when no transaction
+    /// holds any key, which is every single-session workload.
     pub(crate) fn wait_for_uncommitted_unique_keys(
         &mut self,
         table: &str,
         rows: &[Vec<Value<'static>>],
     ) -> Result<(), EngineError> {
-        let me = self.current_tx;
-        let my_version = me.and_then(|tx| self.tx_writer_versions.get(&tx).copied());
-        let others_touch = self
-            .tx_catalogs
-            .iter()
-            .any(|(id, st)| Some(*id) != me && st.touched_tables.contains(table));
-        if rows.is_empty() || !others_touch {
-            if let Some(v) = my_version {
-                self.shared.locks.lock().clear_wait(v);
-            }
+        let my_version = self
+            .current_tx
+            .and_then(|tx| self.tx_writer_versions.get(&tx).copied());
+        if rows.is_empty()
+            || (my_version.is_none() && self.shared.unique_claims.lock().held.is_empty())
+        {
             return Ok(());
         }
-        let holders = self.uncommitted_unique_holders(table, rows)?;
+        let keys = self.unique_claim_keys(table, rows)?;
+        let holders = {
+            let mut claims = self.shared.unique_claims.lock();
+            let holders = claims.holders(&keys, my_version);
+            if holders.is_empty()
+                && let Some(v) = my_version
+            {
+                claims.claim(v, keys);
+            }
+            holders
+        };
         let Some(v) = my_version else {
             // An autocommit statement holds nothing across the retry, so
             // it cannot close a cycle; it waits without an edge.
@@ -93,13 +165,13 @@ impl crate::Engine {
         }
     }
 
-    /// The writer versions of the other transactions whose uncommitted
-    /// rows claim a key `rows` would also claim.
-    fn uncommitted_unique_holders(
+    /// The keys `rows` would claim in `table`, under every uniqueness
+    /// constraint and unique index it has.
+    fn unique_claim_keys(
         &self,
         table: &str,
         rows: &[Vec<Value<'static>>],
-    ) -> Result<Vec<u64>, EngineError> {
+    ) -> Result<Vec<ClaimKey>, EngineError> {
         let Some(t) = self.active_catalog().get(table) else {
             return Ok(Vec::new());
         };
@@ -112,59 +184,34 @@ impl crate::Engine {
             .map(|i| crate::constraints::UniqueIndexKeyer::new(i, schema, mysql))
             .collect::<Result<_, _>>()?;
         let ucs = &schema.uniqueness_constraints;
+        let mut out: Vec<ClaimKey> = Vec::new();
         if ucs.is_empty() && keyers.is_empty() {
-            return Ok(Vec::new());
+            return Ok(out);
         }
-        // One set of claimed keys per rule: constraints first, then
-        // indexes, so a key only matches under the rule that made it.
-        let rule_count = ucs.len() + keyers.len();
-        let claims_of = |values: &[Value<'static>]| -> Result<Vec<Option<String>>, EngineError> {
-            let mut out = Vec::with_capacity(rule_count);
+        // A constraint is named by what it constrains; an index by its
+        // name. Only a key under the same rule is the same claim.
+        let rule_names: Vec<String> = ucs
+            .iter()
+            .map(|uc| alloc::format!("c{}{:?}", u8::from(uc.is_primary_key), uc.columns))
+            .chain(keyers.iter().map(|k| alloc::format!("i{}", k.index_name())))
+            .collect();
+        for values in rows {
+            let mut rule = 0;
             for uc in ucs {
-                out.push(crate::constraints::uniqueness_constraint_claimed_key(
-                    uc, schema, mysql, values,
-                ));
+                if let Some(k) =
+                    crate::constraints::uniqueness_constraint_claimed_key(uc, schema, mysql, values)
+                {
+                    out.push((schema.name.clone(), rule_names[rule].clone(), k));
+                }
+                rule += 1;
             }
             for k in &keyers {
-                out.push(k.claimed_key(values)?);
-            }
-            Ok(out)
-        };
-        let mut mine: Vec<hashbrown::HashSet<String>> =
-            (0..rule_count).map(|_| hashbrown::HashSet::new()).collect();
-        for r in rows {
-            for (rule, key) in claims_of(r)?.into_iter().enumerate() {
-                if let Some(k) = key {
-                    mine[rule].insert(k);
+                if let Some(key) = k.claimed_key(values)? {
+                    out.push((schema.name.clone(), rule_names[rule].clone(), key));
                 }
+                rule += 1;
             }
         }
-        let mut holders: Vec<u64> = Vec::new();
-        for (id, st) in &self.tx_catalogs {
-            if Some(*id) == self.current_tx || !st.touched_tables.contains(table) {
-                continue;
-            }
-            let Some(&v) = self.tx_writer_versions.get(id) else {
-                continue;
-            };
-            let Some(theirs) = st.catalog.get(table) else {
-                continue;
-            };
-            let ws = theirs.extract_tx_writeset(v);
-            let gone: alloc::collections::BTreeSet<spg_storage::row_header::RowId> =
-                ws.tombstoned.iter().map(|(rid, _)| *rid).collect();
-            'rows: for (rid, row) in &ws.inserted {
-                if gone.contains(rid) {
-                    continue;
-                }
-                for (rule, key) in claims_of(&row.values)?.into_iter().enumerate() {
-                    if key.is_some_and(|k| mine[rule].contains(&k)) {
-                        holders.push(v);
-                        break 'rows;
-                    }
-                }
-            }
-        }
-        Ok(holders)
+        Ok(out)
     }
 }
