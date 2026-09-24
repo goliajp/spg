@@ -300,12 +300,29 @@ impl Engine {
     /// every `exec_*` helper transparently sees its TX's shadow
     /// catalog and savepoint stack; restores on exit so the field is
     /// only valid mid-call (no leakage across calls).
+    /// 9.2.0 — a statement that is not part of an open transaction of
+    /// this handle writes the committed database when it finishes (its
+    /// implicit commit), whatever it did before. In a read section that
+    /// write could only fail half-way, so the statement is refused before
+    /// it starts.
+    fn refuse_outside_a_write_section(&self, tx_id: TxId) -> Result<(), EngineError> {
+        if matches!(self.world, crate::world::WorldRef::Shared(_))
+            && !self.tx_catalogs.contains_key(&tx_id)
+        {
+            return Err(EngineError::Internal(String::from(
+                "a statement outside a transaction was run in a read section",
+            )));
+        }
+        Ok(())
+    }
+
     pub fn execute_in_with_cancel(
         &mut self,
         sql: &str,
         tx_id: TxId,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
+        self.refuse_outside_a_write_section(tx_id)?;
         // v7.38 P0 元机制 A — establish the per-engine injection
         // scope for the duration of this execute. The guard pops
         // the store on drop so nested or sibling engines don't see
@@ -1957,6 +1974,7 @@ impl Engine {
         cancel: CancelToken<'_>,
         sql: Option<&str>,
     ) -> Result<QueryResult, EngineError> {
+        self.refuse_outside_a_write_section(tx_id)?;
         // 9.0.0 — one clock reading for this statement; see
         // `Engine::begin_statement`.
         let _stmt_clock = self.begin_statement();

@@ -89,6 +89,10 @@ pub(crate) struct Shared {
     /// it: `in_transaction()`, the DEFERRABLE wait, the prune floor. Kept
     /// by `Engine::publish_tx` / `Engine::remove_tx_state`.
     pub(crate) open_txs: Lock<BTreeMap<crate::TxId, TxSummary>>,
+    /// 9.2.0 — the committed database, once the engine that built it has
+    /// put it here for every handle (`Engine::detach_world`).
+    #[cfg(feature = "std")]
+    pub(crate) world: crate::world::WorldLock,
 }
 
 /// 9.2.0 — what another connection may read of an open transaction.

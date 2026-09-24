@@ -1,0 +1,168 @@
+//! 9.2.0 — one engine handle per connection.
+//!
+//! An engine built with [`Engine::new`] (or restored) owns its committed
+//! database and is all an embedded host needs. A server makes it the root:
+//! [`Engine::detach_world`] puts the committed database where every handle
+//! can reach it, and [`Engine::connect`] gives each connection a handle of
+//! its own — its sessions, its transaction, its statement state — over the
+//! same shared state. A handle enters a [`Section`] to run anything that
+//! reads or writes the committed database: [`Engine::enter_write`] alone,
+//! [`Engine::enter_read`] next to other readers.
+
+extern crate std;
+
+use crate::Engine;
+use crate::world::WorldRef;
+
+/// A handle inside a section; dereferences to the engine and leaves the
+/// section when dropped (panics included).
+pub struct Section<'a> {
+    engine: &'a mut Engine,
+    held: Held,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    /// The handle owns its world outright: nothing to take or give back.
+    Nothing,
+    Read,
+    Write,
+}
+
+impl core::fmt::Debug for Section<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let held = match self.held {
+            Held::Nothing => "owned",
+            Held::Read => "read",
+            Held::Write => "write",
+        };
+        f.debug_struct("Section")
+            .field("held", &held)
+            .finish_non_exhaustive()
+    }
+}
+
+impl core::ops::Deref for Section<'_> {
+    type Target = Engine;
+    fn deref(&self) -> &Engine {
+        self.engine
+    }
+}
+
+impl core::ops::DerefMut for Section<'_> {
+    fn deref_mut(&mut self) -> &mut Engine {
+        self.engine
+    }
+}
+
+impl Drop for Section<'_> {
+    fn drop(&mut self) {
+        match self.held {
+            Held::Nothing => {}
+            Held::Write => {
+                match core::mem::replace(&mut self.engine.world, WorldRef::Detached) {
+                    WorldRef::Owned(world) => self.engine.shared.world.end_write(world),
+                    // Only a section changes a detached handle's world, so
+                    // what it entered with is what it leaves with.
+                    other => unreachable!("a write section left holding {other:?}"),
+                }
+            }
+            Held::Read => {
+                // Drop the shared world before the count goes down: the
+                // next writer takes it as the only holder.
+                self.engine.world = WorldRef::Detached;
+                self.engine.shared.world.end_read();
+            }
+        }
+    }
+}
+
+impl Engine {
+    /// Put this engine's committed database where every handle made by
+    /// [`Self::connect`] reaches it. From here on the engine itself is a
+    /// handle too and runs statements inside sections.
+    pub fn detach_world(&mut self) {
+        match core::mem::replace(&mut self.world, WorldRef::Detached) {
+            WorldRef::Owned(world) => self.shared.world.install(world),
+            other => self.world = other,
+        }
+    }
+
+    /// A handle for another connection: the same committed database and
+    /// shared state, sessions and a transaction of its own, this engine's
+    /// configuration. Detach the world first ([`Self::detach_world`]).
+    #[must_use]
+    pub fn connect(&self) -> Engine {
+        Engine {
+            shared: self.shared.clone(),
+            world: WorldRef::Detached,
+            parallel_runner: self.parallel_runner.clone(),
+            mvcc_inplace: self.mvcc_inplace,
+            autovacuum: self.autovacuum,
+            autovacuum_inline: self.autovacuum_inline,
+            plan_cache_max: self.plan_cache_max,
+            clock: self.clock,
+            salt_fn: self.salt_fn,
+            max_query_rows: self.max_query_rows,
+            max_query_bytes: self.max_query_bytes,
+            temp_run_factory: self.temp_run_factory,
+            activity_provider: self.activity_provider,
+            audit_chain_provider: self.audit_chain_provider,
+            audit_verifier: self.audit_verifier,
+            slow_query_threshold_us: self.slow_query_threshold_us,
+            slow_query_logger: self.slow_query_logger,
+            backend_count_fn: self.backend_count_fn,
+            backend_pid_fn: self.backend_pid_fn,
+            wal_lsn_fn: self.wal_lsn_fn,
+            backend_signal_fn: self.backend_signal_fn,
+            tz_offset_fn: self.tz_offset_fn,
+            tz_localize_fn: self.tz_localize_fn,
+            tz_canon_fn: self.tz_canon_fn,
+            tz_abbrev_fn: self.tz_abbrev_fn,
+            tz_all_fn: self.tz_all_fn,
+            env_cfg: self.env_cfg.clone(),
+            #[cfg(feature = "injection-points")]
+            injection_store: self.injection_store.clone(),
+            redo_capture: self.redo_capture,
+            ..Engine::default()
+        }
+    }
+
+    /// Hold the committed database alone for what follows: a statement
+    /// that writes it, a COMMIT, DDL, maintenance.
+    pub fn enter_write(&mut self) -> Section<'_> {
+        if !matches!(self.world, WorldRef::Detached) {
+            return Section {
+                engine: self,
+                held: Held::Nothing,
+            };
+        }
+        let world = self.shared.world.write();
+        self.world = WorldRef::Owned(world);
+        // Name resolution reads the calling thread's copy of the session's
+        // search path; another handle may have run on this thread since.
+        self.install_thread_names();
+        Section {
+            engine: self,
+            held: Held::Write,
+        }
+    }
+
+    /// Read the committed database next to other readers. Writing it
+    /// inside this section is an internal error, never a lost write.
+    pub fn enter_read(&mut self) -> Section<'_> {
+        if !matches!(self.world, WorldRef::Detached) {
+            return Section {
+                engine: self,
+                held: Held::Nothing,
+            };
+        }
+        let world = self.shared.world.read();
+        self.world = WorldRef::Shared(world);
+        self.install_thread_names();
+        Section {
+            engine: self,
+            held: Held::Read,
+        }
+    }
+}

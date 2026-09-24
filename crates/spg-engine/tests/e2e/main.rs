@@ -303,6 +303,7 @@ mod e2e_dump_roundtrip_r1054;
 mod e2e_duplicate_column_v7392;
 mod e2e_empty_target_list_round341;
 mod e2e_encoding_matrix;
+mod e2e_engine_handles_920;
 mod e2e_enum_and_reg_to_text;
 mod e2e_enum_cast;
 mod e2e_enum_identity_round258;

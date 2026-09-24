@@ -72,11 +72,15 @@ mod fts_es;
 mod fts_fr;
 mod fts_stop;
 mod guc_catalog;
+#[cfg(feature = "std")]
+mod handle;
 mod immutable_fn;
 mod index_access;
 mod index_def;
 mod info_schema;
 mod session_scope;
+#[cfg(feature = "std")]
+pub use handle::Section;
 mod shared;
 mod sync;
 mod world;

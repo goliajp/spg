@@ -23,7 +23,7 @@ use spg_storage::Catalog;
 use crate::users::UserStore;
 use crate::{RowChange, publications, statistics, subscriptions};
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct World {
     /// Committed catalog — what survives `Engine::snapshot()` and what
     /// outside-TX `SELECT`s read.
@@ -165,6 +165,120 @@ impl core::ops::DerefMut for WorldRef {
             WorldRef::Detached => {
                 panic!("the committed database was written outside a statement")
             }
+        }
+    }
+}
+
+/// 9.2.0 — where the committed database lives while connections take
+/// turns: a writer holds it alone, readers share it. The guard is
+/// `crate::Section`; this is only the bookkeeping, with no unsafe code
+/// (a `Mutex` over the counts and a `Condvar` to wait on).
+///
+/// A waiting writer keeps new readers out, so a stream of statements
+/// cannot starve a COMMIT.
+#[cfg(feature = "std")]
+#[derive(Debug, Default)]
+pub(crate) struct WorldLock {
+    state: std::sync::Mutex<LockState>,
+    changed: std::sync::Condvar,
+}
+
+#[cfg(feature = "std")]
+#[derive(Debug, Default)]
+struct LockState {
+    world: Option<Arc<World>>,
+    readers: usize,
+    writer: bool,
+    writers_waiting: usize,
+}
+
+#[cfg(feature = "std")]
+extern crate std;
+
+#[cfg(feature = "std")]
+impl WorldLock {
+    fn state(&self) -> std::sync::MutexGuard<'_, LockState> {
+        // Nothing runs under this mutex but the counts' own updates.
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn wait<'a>(
+        &self,
+        st: std::sync::MutexGuard<'a, LockState>,
+    ) -> std::sync::MutexGuard<'a, LockState> {
+        self.changed
+            .wait(st)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether a world has been put here (`Engine::detach_world`).
+    pub(crate) fn is_installed(&self) -> bool {
+        let st = self.state();
+        st.world.is_some() || st.writer
+    }
+
+    pub(crate) fn install(&self, world: World) {
+        let mut st = self.state();
+        st.world = Some(Arc::new(world));
+        drop(st);
+        self.changed.notify_all();
+    }
+
+    /// Wait until no one else holds the world, then take it.
+    pub(crate) fn write(&self) -> World {
+        let mut st = self.state();
+        st.writers_waiting += 1;
+        while st.writer || st.readers > 0 {
+            st = self.wait(st);
+        }
+        st.writers_waiting -= 1;
+        // Taken before `writer` is set: a panic here leaves the counts as
+        // they were for everyone else.
+        let arc = st
+            .world
+            .take()
+            .expect("a detached engine's world is installed before any section");
+        st.writer = true;
+        drop(st);
+        // Unique: a reader drops its handle on the world before it leaves
+        // (`end_read`). Were one kept anyway, copying keeps every reader's
+        // view intact and costs only time; panicking here would leave
+        // `writer` set and every connection waiting forever.
+        Arc::try_unwrap(arc).unwrap_or_else(|shared| (*shared).clone())
+    }
+
+    pub(crate) fn end_write(&self, world: World) {
+        let mut st = self.state();
+        st.world = Some(Arc::new(world));
+        st.writer = false;
+        drop(st);
+        self.changed.notify_all();
+    }
+
+    /// Wait until no writer holds or awaits the world, then share it.
+    pub(crate) fn read(&self) -> Arc<World> {
+        let mut st = self.state();
+        while st.writer || st.writers_waiting > 0 {
+            st = self.wait(st);
+        }
+        let world = st
+            .world
+            .clone()
+            .expect("a detached engine's world is installed before any section");
+        st.readers += 1;
+        world
+    }
+
+    /// The caller has already dropped the `Arc` `read` gave it.
+    pub(crate) fn end_read(&self) {
+        let mut st = self.state();
+        st.readers -= 1;
+        let last = st.readers == 0;
+        drop(st);
+        if last {
+            self.changed.notify_all();
         }
     }
 }
