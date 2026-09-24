@@ -157,15 +157,28 @@ fn decode_session_open(payload: &[u8], frame_off: usize) -> std::io::Result<(u32
     }
 }
 
+/// What applying a log does with a statement the engine rejects.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ApplyMode {
+    /// Recovery: say so and go on, as it always has (v7.30.1). One
+    /// statement failing to replay is not a corrupt log.
+    #[default]
+    Quarantine,
+    /// A follower: refuse, since it would diverge from its primary from
+    /// there on.
+    Refuse,
+    /// A subscriber: go on past a duplicate the subscriber already holds
+    /// (a table or row it has of its own), refuse anything else (v6.1.4).
+    TolerateDuplicates,
+}
+
 /// Recovery's view of the sessions and transactions the log describes.
 /// A follower applying a primary's log keeps one for as long as it
 /// streams.
 #[derive(Default)]
 pub(crate) struct ReplayState {
-    /// A follower refuses a statement its primary accepted (the two would
-    /// otherwise diverge from there on); recovery quarantines it and goes
-    /// on, as it always has (v7.30.1).
-    strict: bool,
+    /// What a statement the engine rejects does to the stream.
+    mode: ApplyMode,
     /// Added to every session id the log names. A follower serves its own
     /// clients on the same engine, numbered from the same counter as the
     /// primary's connections; without an offset the primary's session 1
@@ -184,8 +197,14 @@ pub(crate) struct ReplayState {
 impl ReplayState {
     /// The state a follower applies its primary's log with.
     pub(crate) fn for_follower() -> Self {
+        Self::follower_boot().streaming()
+    }
+
+    /// The state a subscriber applies its publisher's transactions with:
+    /// the publisher's sessions kept apart from the subscriber's own.
+    pub(crate) fn for_subscriber() -> Self {
         Self {
-            strict: true,
+            mode: ApplyMode::TolerateDuplicates,
             ..Self::follower_boot()
         }
     }
@@ -205,7 +224,7 @@ impl ReplayState {
     /// This state, refusing what it cannot apply from here on.
     pub(crate) fn streaming(self) -> Self {
         Self {
-            strict: true,
+            mode: ApplyMode::Refuse,
             ..self
         }
     }
@@ -268,12 +287,16 @@ impl ReplayState {
         frame_off: usize,
         mysql: bool,
     ) -> std::io::Result<()> {
-        match self.run(engine, sql, mysql) {
-            Ok(_) => Ok(()),
-            Err(e) if self.strict => Err(std::io::Error::other(format!(
-                "follower apply rejected {sql:?} at offset {frame_off}: {e}"
-            ))),
-            Err(e) => {
+        match (self.run(engine, sql, mysql), self.mode) {
+            (Ok(_), _) => Ok(()),
+            (Err(e), ApplyMode::TolerateDuplicates) if is_duplicate(&e) => {
+                eprintln!("spg-server: subscription tolerating apply error on {sql:?}: {e:?}");
+                Ok(())
+            }
+            (Err(e), ApplyMode::Refuse | ApplyMode::TolerateDuplicates) => Err(
+                std::io::Error::other(format!("apply rejected {sql:?} at offset {frame_off}: {e}")),
+            ),
+            (Err(e), ApplyMode::Quarantine) => {
                 eprintln!(
                     "spg-server: WAL replay QUARANTINED statement at offset {frame_off} \
                      (boot continues): {sql:?} rejected: {e:?}"
@@ -428,4 +451,18 @@ pub(crate) fn log_session_end(state: &crate::ServerState, conn: &crate::ConnStat
             );
         }
     }
+}
+
+/// v6.1.4 — the errors a subscriber goes on past: the object it is told
+/// to create already exists there.
+fn is_duplicate(e: &spg_engine::EngineError) -> bool {
+    let msg = format!("{e:?}");
+    [
+        "DuplicateTable",
+        "DuplicateIndex",
+        "DuplicateUser",
+        "AlreadyExists",
+    ]
+    .iter()
+    .any(|k| msg.contains(k))
 }

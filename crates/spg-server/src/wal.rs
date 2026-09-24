@@ -1570,6 +1570,80 @@ pub(crate) fn wal_volume_free_bytes(path: &Path) -> std::io::Result<u64> {
     Ok(bavail.saturating_mul(frsize))
 }
 
+/// The statement a SQL record carries, decompressed, and whether it was
+/// written in the MySQL dialect; `None` for a record that carries none.
+/// Recovery, a follower and a publisher all read statements this way.
+pub(crate) fn statement_of_record(
+    tag: u8,
+    payload: &[u8],
+    frame_off: usize,
+) -> std::io::Result<Option<(String, bool)>> {
+    match tag {
+        WAL_V3_TYPE_AUTO_COMMIT_SQL => {
+            let sql = core::str::from_utf8(payload).map_err(|_| {
+                std::io::Error::other("v3 auto_commit_sql payload has non-UTF-8 SQL")
+            })?;
+            Ok(Some((String::from(sql), false)))
+        }
+        WAL_V3_TYPE_MYSQL_SQL => {
+            // v7.39.2 — replayed in the dialect it was written in, so
+            // the column markers a MySQL CREATE TABLE carries survive
+            // recovery (see `ReplayState::apply`).
+            if payload.is_empty() {
+                return Err(std::io::Error::other(format!(
+                    "WAL mysql_sql at offset {frame_off}: empty payload"
+                )));
+            }
+            let raw = match payload[0] {
+                WAL_COMPRESS_ALGO_NONE => payload[1..].to_vec(),
+                WAL_COMPRESS_ALGO_LZSS => {
+                    spg_crypto::lzss::decompress(&payload[1..]).map_err(|e| {
+                        std::io::Error::other(format!("WAL mysql_sql at offset {frame_off}: {e:?}"))
+                    })?
+                }
+                other => {
+                    return Err(std::io::Error::other(format!(
+                        "WAL mysql_sql at offset {frame_off}: unknown algo {other:#x}"
+                    )));
+                }
+            };
+            let sql = core::str::from_utf8(&raw)
+                .map_err(|_| std::io::Error::other("v3 mysql_sql payload has non-UTF-8 SQL"))?;
+            Ok(Some((String::from(sql), true)))
+        }
+        WAL_V3_TYPE_COMPRESSED_SQL => {
+            // v6.6.1 — `[algo byte][compressed bytes]`. Decompress
+            // via LZSS for algo 0x01, route through Engine::execute.
+            if payload.is_empty() {
+                return Err(std::io::Error::other(format!(
+                    "WAL compressed_sql at offset {frame_off}: empty payload"
+                )));
+            }
+            let algo = payload[0];
+            let compressed = &payload[1..];
+            let raw_bytes = match algo {
+                WAL_COMPRESS_ALGO_LZSS => spg_crypto::lzss::decompress(compressed).map_err(|e| {
+                    std::io::Error::other(format!(
+                        "WAL compressed_sql at offset {frame_off}: LZSS decompress failed: {e:?}"
+                    ))
+                })?,
+                other => {
+                    return Err(std::io::Error::other(format!(
+                        "WAL compressed_sql at offset {frame_off}: unknown algo byte {other:#04x}"
+                    )));
+                }
+            };
+            let sql = core::str::from_utf8(&raw_bytes).map_err(|_| {
+                std::io::Error::other(format!(
+                    "WAL compressed_sql at offset {frame_off}: decompressed bytes are not valid UTF-8"
+                ))
+            })?;
+            Ok(Some((String::from(sql), false)))
+        }
+        _ => Ok(None),
+    }
+}
+
 /// Replay WAL bytes onto `engine`. Returns the number of entries applied.
 /// Handles all three record formats:
 ///   v1 (≤ v4.36): `[u32 len][len bytes]` — no CRC. bit 31 = 0.
@@ -1615,70 +1689,10 @@ pub(crate) fn dispatch_v3_record(
             state.volatiles = Some((micros, random));
             Ok(false)
         }
-        WAL_V3_TYPE_AUTO_COMMIT_SQL => {
-            let sql = core::str::from_utf8(payload).map_err(|_| {
-                std::io::Error::other("v3 auto_commit_sql payload has non-UTF-8 SQL")
-            })?;
-            state.apply(engine, sql, frame_off, false)?;
-            Ok(true)
-        }
-        WAL_V3_TYPE_MYSQL_SQL => {
-            // v7.39.2 — replay it in the dialect it was written in, so
-            // the column markers a MySQL CREATE TABLE carries survive
-            // recovery. The dialect is restored afterwards: the frames
-            // are replayed onto ONE engine and the next one may be a
-            // PostgreSQL statement.
-            if payload.is_empty() {
-                return Err(std::io::Error::other(format!(
-                    "WAL mysql_sql at offset {frame_off}: empty payload"
-                )));
+        WAL_V3_TYPE_AUTO_COMMIT_SQL | WAL_V3_TYPE_MYSQL_SQL | WAL_V3_TYPE_COMPRESSED_SQL => {
+            if let Some((sql, mysql)) = statement_of_record(tag, payload, frame_off)? {
+                state.apply(engine, &sql, frame_off, mysql)?;
             }
-            let raw = match payload[0] {
-                WAL_COMPRESS_ALGO_NONE => payload[1..].to_vec(),
-                WAL_COMPRESS_ALGO_LZSS => {
-                    spg_crypto::lzss::decompress(&payload[1..]).map_err(|e| {
-                        std::io::Error::other(format!("WAL mysql_sql at offset {frame_off}: {e:?}"))
-                    })?
-                }
-                other => {
-                    return Err(std::io::Error::other(format!(
-                        "WAL mysql_sql at offset {frame_off}: unknown algo {other:#x}"
-                    )));
-                }
-            };
-            let sql = core::str::from_utf8(&raw)
-                .map_err(|_| std::io::Error::other("v3 mysql_sql payload has non-UTF-8 SQL"))?;
-            state.apply(engine, sql, frame_off, true)?;
-            Ok(true)
-        }
-        WAL_V3_TYPE_COMPRESSED_SQL => {
-            // v6.6.1 — `[algo byte][compressed bytes]`. Decompress
-            // via LZSS for algo 0x01, route through Engine::execute.
-            if payload.is_empty() {
-                return Err(std::io::Error::other(format!(
-                    "WAL compressed_sql at offset {frame_off}: empty payload"
-                )));
-            }
-            let algo = payload[0];
-            let compressed = &payload[1..];
-            let raw_bytes = match algo {
-                WAL_COMPRESS_ALGO_LZSS => spg_crypto::lzss::decompress(compressed).map_err(|e| {
-                    std::io::Error::other(format!(
-                        "WAL compressed_sql at offset {frame_off}: LZSS decompress failed: {e:?}"
-                    ))
-                })?,
-                other => {
-                    return Err(std::io::Error::other(format!(
-                        "WAL compressed_sql at offset {frame_off}: unknown algo byte {other:#04x}"
-                    )));
-                }
-            };
-            let sql = core::str::from_utf8(&raw_bytes).map_err(|_| {
-                std::io::Error::other(format!(
-                    "WAL compressed_sql at offset {frame_off}: decompressed bytes are not valid UTF-8"
-                ))
-            })?;
-            state.apply(engine, sql, frame_off, false)?;
             Ok(true)
         }
         WAL_V3_TYPE_DURABILITY_CHECKPOINT => {
@@ -2268,4 +2282,63 @@ mod wal_corrupted_length_tests {
         assert_eq!(replay.applied, 2);
         assert!(replay.valid_bytes < cut);
     }
+}
+
+/// One record read off the front of a buffer of WAL bytes.
+pub(crate) struct RawRecord<'a> {
+    /// Bytes the record occupies, header included.
+    pub(crate) len: usize,
+    /// The v3 type tag; `None` for a v1/v2 record, whose payload is SQL.
+    pub(crate) tag: Option<u8>,
+    pub(crate) payload: &'a [u8],
+}
+
+/// The record at the front of `buf`, or `None` while `buf` does not hold
+/// all of it yet. A record that fails its CRC is an error.
+pub(crate) fn next_record(buf: &[u8]) -> std::io::Result<Option<RawRecord<'_>>> {
+    let Some(head) = buf.get(..4) else {
+        return Ok(None);
+    };
+    let raw_len = u32::from_le_bytes(head.try_into().expect("four bytes"));
+    let is_v2 = raw_len & WAL_V2_SENTINEL != 0;
+    let is_v3 = is_v2 && (raw_len & WAL_V3_FLAG != 0);
+    let len_mask = if is_v3 {
+        !(WAL_V2_SENTINEL | WAL_V3_FLAG)
+    } else {
+        !WAL_V2_SENTINEL
+    };
+    let body = (raw_len & len_mask) as usize;
+    let header = if is_v3 {
+        9
+    } else if is_v2 {
+        8
+    } else {
+        4
+    };
+    let Some(payload) = buf.get(header..header + body) else {
+        return Ok(None);
+    };
+    let tag = is_v3.then(|| buf[8]);
+    if is_v2 {
+        let expected = u32::from_le_bytes(buf[4..8].try_into().expect("four bytes"));
+        let actual = match tag {
+            Some(t) => {
+                let mut b = Vec::with_capacity(1 + payload.len());
+                b.push(t);
+                b.extend_from_slice(payload);
+                spg_crypto::crc32::crc32(&b)
+            }
+            None => spg_crypto::crc32::crc32(payload),
+        };
+        if actual != expected {
+            return Err(std::io::Error::other(format!(
+                "WAL record CRC mismatch (expected={expected:#010x}, computed={actual:#010x}, payload_len={body})"
+            )));
+        }
+    }
+    Ok(Some(RawRecord {
+        len: header + body,
+        tag,
+        payload,
+    }))
 }

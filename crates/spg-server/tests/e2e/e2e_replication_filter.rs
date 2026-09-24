@@ -2,11 +2,9 @@
 //!
 //! The publisher's MAGIC_SUB tail walks each WAL record's owner
 //! (the table the SQL touches) and only forwards records that
-//! satisfy the requested publication's scope. Filtered-out records
-//! get a FRAME_TYPE_SKIP frame so the subscriber's
-//! `last_received_pos` still advances byte-for-byte with the
-//! master — reconnect from the same offset doesn't re-stream
-//! filtered records.
+//! satisfy the requested publication's scope. Position frames keep
+//! the subscriber's `last_received_pos` moving past filtered-out
+//! records, so a reconnect does not re-stream them.
 //!
 //! Ship-gate (V6_1_DESIGN.md L2 row 5):
 //!   - `only_published_tables_replicated`
@@ -306,10 +304,11 @@ fn for_all_tables_except_blocks_only_excepted() {
 }
 
 #[test]
-fn skip_frame_advances_subscriber_offset() {
-    // Verify that records the master filters out cause the
-    // subscriber's `last_received_pos` to advance by the skipped
-    // byte count — proving the SKIP frame is wired end-to-end.
+fn filtered_records_still_advance_the_subscriber_position() {
+    // Records the publisher filters out still move the subscriber's
+    // `last_received_pos`: the publisher sends a position frame after
+    // each record it has decoded (9.2.0; a SKIP frame before), so a
+    // subscriber of a quiet publication does not re-read from 0.
     let dir_p = unique_tmpdir("pub3");
     let dir_s = unique_tmpdir("sub3");
 
@@ -347,7 +346,7 @@ fn skip_frame_advances_subscriber_offset() {
 
     // Write only to the filtered-out table. The subscriber must
     // see ZERO row in t_filtered but its last_received_pos must
-    // advance (proving SKIP frames flow).
+    // advance.
     for i in 0..10 {
         exec_ok(
             &mut pub_client,

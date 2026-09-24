@@ -1347,6 +1347,34 @@ Logical-replication policy (v6.1.5):
   problem (the internal design notes design point 3). PG-compatible — PG
   logical decoders also drop DDL.
 
+#### Subscription protocol v2 (9.2.0) — supersedes the frame table and policy above
+
+Magic `b"SPGSUB\x02\x00"`; the rest of the handshake is unchanged. A
+9.2.0 publisher refuses a `b"SPGSUB\x01\x00"` subscriber by name (the
+v1 stream applied rolled-back transactions on the subscriber), and a
+pre-9.2.0 publisher does not answer a v2 subscriber: upgrade both sides.
+
+The publisher decodes its WAL by session and transaction and sends
+UNITS in commit order: an autocommit statement, or a committed
+transaction whole (BEGIN, the statements the publication covers,
+COMMIT). A transaction that rolls back, or whose session ends or whose
+server restarts before it commits, sends nothing. `SET` / `RESET` are
+sent (they change no data but the statements after them depend on
+them), and each session's identity record goes before its first unit on
+a stream. DDL is still not propagated.
+
+```text
+0x00 = FRAME_TYPE_WAL      — WAL records of one or more units.
+0x01 = FRAME_TYPE_STATUS   — as before.
+0x02                       — retired (was SKIP; byte counts only added
+                             up while records went out in log order).
+0x04 = FRAME_TYPE_POSITION — [u64 LE offset]: every unit that committed
+                             at or before this publisher offset has been
+                             sent or dropped. The subscriber records it
+                             as last_received_pos once it has applied
+                             what it received; a reconnect resumes there.
+```
+
 ### Snapshot envelope v4 (v6.1.4)
 
 The snapshot envelope grows a subscriptions trailer. v1/v2/v3

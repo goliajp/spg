@@ -195,17 +195,25 @@ fn a_follower_restarted_mid_transaction_keeps_the_first_half() {
             addrs.pgwire.expect("follower pgwire"),
         )
     };
+    // Caught up = the follower has applied through the end of the
+    // primary's WAL, by the primary offset it records after each batch.
+    // Its own WAL starts wherever its first handshake did — a follower
+    // that connects after the first write gets a snapshot and the rest
+    // from there — so the two files' lengths are not comparable.
     let caught_up = || {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let p = std::fs::metadata(dir.join("p.wal")).map_or(0, |m| m.len());
-            let f = std::fs::metadata(dir.join("f.wal")).map_or(0, |m| m.len());
+            let f = std::fs::read(dir.join("f.wal.applied_pos"))
+                .ok()
+                .and_then(|b| b.try_into().ok())
+                .map_or(0, u64::from_le_bytes);
             if p > 0 && f >= p {
                 return;
             }
             assert!(
                 Instant::now() < deadline,
-                "follower WAL stuck at {f} of {p} bytes"
+                "follower applied through {f} of {p} primary WAL bytes"
             );
             std::thread::sleep(Duration::from_millis(20));
         }

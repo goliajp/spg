@@ -41,6 +41,7 @@ thread_local! {
 }
 mod commands;
 mod hba;
+mod logical;
 mod mysqlwire;
 mod pgwire;
 mod replication;

@@ -79,22 +79,25 @@ const MAGIC_V1: &[u8; 8] = b"SPGREPL\x01";
 ///     can record it as its baseline `last_received_pos`)
 /// Frame format on the post-handshake stream is identical to v2:
 /// `[u8 type][u32 len][payload]` records keep working unchanged.
-pub(crate) const MAGIC_SUB: &[u8; 8] = b"SPGSUB\x01\x00";
+pub(crate) const MAGIC_SUB: &[u8; 8] = b"SPGSUB\x02\x00";
+/// The pre-9.2.0 subscription protocol: records forwarded one by one in
+/// log order, positions carried by byte counts. Refused by name.
+const MAGIC_SUB_V1: &[u8; 8] = b"SPGSUB\x01\x00";
 /// v4.36: framed protocol with periodic status frames carrying the
 /// primary's current WAL position. Old clients keep using v1; new
 /// clients send `\x02` and get lag visibility.
 const MAGIC_V2: &[u8; 8] = b"SPGREPL\x02";
 const FRAME_TYPE_WAL: u8 = 0x00;
 const FRAME_TYPE_STATUS: u8 = 0x01;
-/// v6.1.5 — `FRAME_TYPE_SKIP`. Master emits this on a MAGIC_SUB
-/// stream when records the subscriber would otherwise have seen
-/// were filtered out (not in any of the requested publications,
-/// or DDL/session-control that v6.1.x logical replication never
-/// propagates). Payload is `[u64 LE skipped_bytes]`; the
-/// subscriber advances its `applied_offset` by that many bytes
-/// without applying anything. Followers using MAGIC_V1 / MAGIC_V2
-/// never receive this frame.
-const FRAME_TYPE_SKIP: u8 = 0x02;
+// 0x02 was `FRAME_TYPE_SKIP` (v6.1.5 – 9.1.x): a byte count by which a
+// subscriber advanced its position past filtered records. Retired in
+// 9.2.0 with the pre-9.2.0 subscription protocol; not to be reused.
+/// 9.2.0 — `FRAME_TYPE_POSITION`, on a subscription stream: every
+/// transaction that committed at or before this publisher offset
+/// (`[u64 LE]`) has been sent or dropped, so a subscriber that has
+/// applied what it received may resume from it. Replaces `SKIP`, whose
+/// byte counts only added up while records went out in log order.
+const FRAME_TYPE_POSITION: u8 = 0x04;
 /// v6.7.5 — `FRAME_TYPE_SEGMENT_FILE_CHUNK`. Master ships cold-tier
 /// segment files to a freshly-connected v2 follower in 4 MiB
 /// chunks so the follower can skip the WAL-replay-from-scratch
@@ -274,6 +277,11 @@ fn serve_follower(mut stream: TcpStream, state: &ServerState) -> std::io::Result
         Protocol::V2
     } else if &hs[..8] == MAGIC_SUB {
         Protocol::Sub
+    } else if &hs[..8] == MAGIC_SUB_V1 {
+        return Err(std::io::Error::other(
+            "subscriber speaks the pre-9.2.0 logical protocol, which sent rolled-back \
+             transactions; upgrade the subscriber",
+        ));
     } else {
         return Err(std::io::Error::other("bad replication magic"));
     };
@@ -667,7 +675,7 @@ fn read_publication_list(stream: &mut TcpStream) -> std::io::Result<Vec<String>>
 /// returns one of these; the filter combines per-record `Dml`s
 /// with the publication scope to decide forward-vs-skip.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum OwnerKind {
+pub(crate) enum OwnerKind {
     /// `INSERT INTO <name>` / `UPDATE <name>` / `DELETE FROM <name>`.
     /// The `<name>` is the table the record belongs to.
     Dml(String),
@@ -684,7 +692,7 @@ enum OwnerKind {
 /// scopes (a record is forwarded if ANY requested publication
 /// accepts it). `AllTables` short-circuits the search.
 #[derive(Debug, Clone)]
-struct PublicationFilter {
+pub(crate) struct PublicationFilter {
     /// `true` when any requested publication is `AllTables`. Lets
     /// the filter answer "accept" in O(1) without walking the
     /// table sets.
@@ -715,7 +723,7 @@ impl PublicationFilter {
         }
     }
 
-    fn accepts_owner(&self, owner: &str) -> bool {
+    pub(crate) fn accepts_owner(&self, owner: &str) -> bool {
         if self.any_all_tables {
             return true;
         }
@@ -791,7 +799,7 @@ fn build_publication_filter(state: &ServerState, names: &[String]) -> Publicatio
 /// Worst-case cost is dominated by `to_ascii_uppercase` over the
 /// first ~10 bytes; the budget is the ≤ 200 ns/record ship gate
 /// from `V6_1_DESIGN.md` L2 row 5.
-fn extract_owner_from_sql(sql: &str) -> OwnerKind {
+pub(crate) fn extract_owner_from_sql(sql: &str) -> OwnerKind {
     let s = sql.trim_start();
     let mut chars = s.bytes().enumerate();
     // Read the leading verb token without allocating: scan to the
@@ -1079,14 +1087,10 @@ fn tail_wal_v2(mut stream: TcpStream, wal_path: &Path, start_offset: u64) -> std
     }
 }
 
-/// v6.1.5 — v2 tail variant that parses records out of the WAL
-/// chunks and selectively forwards them based on the publication
-/// filter. Records that don't match get a `FRAME_TYPE_SKIP` frame
-/// instead so the subscriber's `applied_offset` still advances —
-/// the publisher and subscriber stay in byte-position lockstep
-/// regardless of how many records were filtered, which keeps the
-/// reconnect path (start_offset = subscriber's last position)
-/// efficient even on heavily-filtered streams.
+/// v6.1.5 / 9.2.0 — the subscription stream: the publication's
+/// committed transactions, decoded from the log and sent whole
+/// (`logical`), with a `FRAME_TYPE_POSITION` after each batch of
+/// records telling the subscriber where it may resume.
 #[allow(clippy::too_many_lines)] // record-parser + status timer share state; splitting scatters them
 fn tail_wal_v2_filtered(
     mut stream: TcpStream,
@@ -1094,11 +1098,16 @@ fn tail_wal_v2_filtered(
     start_offset: u64,
     filter: PublicationFilter,
 ) -> std::io::Result<()> {
+    // 9.2.0 — decoded from the start of the log, so the transactions still
+    // open at `start_offset` are rebuilt; only units that commit after it
+    // are sent. See `logical`.
     let mut f = std::fs::File::open(wal_path)?;
-    f.seek(SeekFrom::Start(start_offset))?;
-    let mut current_offset = start_offset;
+    let mut decoder = crate::logical::LogicalDecoder::new(filter, start_offset);
+    // Publisher offset of `pending[0]`.
+    let mut pending_at: u64 = 0;
     let mut buf = [0u8; 4096];
     let mut pending: Vec<u8> = Vec::with_capacity(4096);
+    let mut position_sent = start_offset;
     let mut last_status = std::time::Instant::now()
         .checked_sub(STATUS_INTERVAL)
         .unwrap_or_else(std::time::Instant::now);
@@ -1106,102 +1115,27 @@ fn tail_wal_v2_filtered(
         let n = f.read(&mut buf)?;
         if n > 0 {
             pending.extend_from_slice(&buf[..n]);
-            current_offset = current_offset.saturating_add(n as u64);
-            // Drain complete records out of `pending`, forwarding
-            // those the filter accepts and emitting SKIP frames
-            // covering the contiguous spans of those it doesn't.
-            // SKIP-coalescing lets a publication that matches 1%
-            // of records still keep the subscriber-side wire
-            // traffic small.
             let mut cur = 0usize;
-            let mut skip_run_start: Option<usize> = None;
-            loop {
-                if pending.len() - cur < 4 {
-                    break;
+            while let Some(rec) = crate::wal::next_record(&pending[cur..])? {
+                let end = pending_at + (cur + rec.len) as u64;
+                if let Some(unit) = decoder.feed(&rec, &pending[cur..cur + rec.len], end)? {
+                    write_frame(&mut stream, FRAME_TYPE_WAL, &unit)?;
                 }
-                let len_bytes: [u8; 4] = pending[cur..cur + 4].try_into().unwrap();
-                let raw_len = u32::from_le_bytes(len_bytes);
-                let is_v2 = raw_len & crate::WAL_V2_SENTINEL != 0;
-                let is_v3 = is_v2 && (raw_len & crate::WAL_V3_FLAG != 0);
-                let len_mask = if is_v3 {
-                    !(crate::WAL_V2_SENTINEL | crate::WAL_V3_FLAG)
-                } else {
-                    !crate::WAL_V2_SENTINEL
-                };
-                let rec_len = (raw_len & len_mask) as usize;
-                let header_len = if is_v3 {
-                    9
-                } else if is_v2 {
-                    8
-                } else {
-                    4
-                };
-                let total = header_len + rec_len;
-                if pending.len() - cur < total {
-                    break;
-                }
-                let sql_bytes = &pending[cur + header_len..cur + header_len + rec_len];
-                // For v3 type-tag records, only `auto_commit_sql`
-                // carries a SQL string we can extract owner from;
-                // durability checkpoints are no-op markers (skip).
-                let owner_kind = if is_v3 {
-                    let type_byte = pending[cur + 8];
-                    if type_byte == crate::WAL_V3_TYPE_AUTO_COMMIT_SQL {
-                        match core::str::from_utf8(sql_bytes) {
-                            Ok(s) => extract_owner_from_sql(s),
-                            Err(_) => OwnerKind::Skip,
-                        }
-                    } else {
-                        OwnerKind::Skip
-                    }
-                } else {
-                    match core::str::from_utf8(sql_bytes) {
-                        Ok(s) => extract_owner_from_sql(s),
-                        Err(_) => OwnerKind::Skip,
-                    }
-                };
-                // 9.0.4 — a volatile-inputs record names no table, so it
-                // cannot be matched against the publication; it goes to
-                // every subscriber. Each one REPLACES the last, and only
-                // the statement that follows consumes it, so the readings
-                // a filtered-out statement left behind are overwritten
-                // before anything can apply them.
-                let carries_readings =
-                    is_v3 && pending[cur + 8] == crate::WAL_V3_TYPE_VOLATILE_INPUTS;
-                let accept = carries_readings
-                    || match &owner_kind {
-                        OwnerKind::Dml(owner) => filter.accepts_owner(owner),
-                        OwnerKind::Skip => false,
-                    };
-                if accept {
-                    // Flush any pending SKIP run first.
-                    if let Some(start) = skip_run_start.take() {
-                        let skipped = (cur - start) as u64;
-                        write_frame(&mut stream, FRAME_TYPE_SKIP, &skipped.to_le_bytes())?;
-                    }
-                    // Forward this record's bytes (header +
-                    // payload) as a single WAL frame. The
-                    // subscriber's parser slices them out exactly
-                    // as if it had been streaming the raw WAL.
-                    write_frame(&mut stream, FRAME_TYPE_WAL, &pending[cur..cur + total])?;
-                } else if skip_run_start.is_none() {
-                    skip_run_start = Some(cur);
-                }
-                cur += total;
+                cur += rec.len;
             }
-            // Trailing SKIP run that ran up to `cur` (the
-            // start of the next partial record or end of pending).
-            if let Some(start) = skip_run_start.take() {
-                let skipped = (cur - start) as u64;
-                write_frame(&mut stream, FRAME_TYPE_SKIP, &skipped.to_le_bytes())?;
-            }
-            if cur > 0 {
-                pending.drain(0..cur);
+            pending.drain(..cur);
+            pending_at += cur as u64;
+            // Every unit that committed up to here has been sent or
+            // dropped: the subscriber may resume from here.
+            if pending_at > position_sent {
+                write_frame(&mut stream, FRAME_TYPE_POSITION, &pending_at.to_le_bytes())?;
+                position_sent = pending_at;
             }
         }
         // Status frame on the same cadence as `tail_wal_v2`.
         if n > 0 || last_status.elapsed() >= STATUS_INTERVAL {
-            let primary_pos = std::fs::metadata(wal_path).map_or(current_offset, |m| m.len());
+            let read_to = pending_at + pending.len() as u64;
+            let primary_pos = std::fs::metadata(wal_path).map_or(read_to, |m| m.len());
             let wall_time_us = u64::try_from(
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -1615,8 +1549,11 @@ pub fn run_subscription_worker(
     state: Arc<ServerState>,
     shutdown: Arc<AtomicBool>,
 ) {
+    // 9.2.0 — the publisher's sessions, kept across reconnects; the
+    // publisher sends each one's image again on every new stream.
+    let mut replay = crate::wal_session::ReplayState::for_subscriber();
     while !shutdown.load(Ordering::Acquire) {
-        match subscribe_once(&name, &conn_str, &state, &shutdown) {
+        match subscribe_once(&name, &conn_str, &state, &shutdown, &mut replay) {
             Ok(()) => {
                 if shutdown.load(Ordering::Acquire) {
                     return;
@@ -1650,6 +1587,7 @@ fn subscribe_once(
     conn_str: &str,
     state: &Arc<ServerState>,
     shutdown: &Arc<AtomicBool>,
+    replay: &mut crate::wal_session::ReplayState,
 ) -> std::io::Result<()> {
     let (host, port) = parse_conn_str(conn_str).map_err(std::io::Error::other)?;
     let addr = format!("{host}:{port}");
@@ -1704,7 +1642,7 @@ fn subscribe_once(
     // Reply: [u64 effective_start][u64 master_cluster_id].
     let mut reply = [0u8; 16];
     read_exact_with_shutdown(&mut stream, &mut reply, shutdown)?;
-    let mut applied_offset = u64::from_le_bytes(reply[..8].try_into().unwrap());
+    let effective_start = u64::from_le_bytes(reply[..8].try_into().unwrap());
     let master_cluster_id = u64::from_le_bytes(reply[8..].try_into().unwrap());
     if master_cluster_id == state.cluster_id {
         // v6.1.6 — direct self-loop. Master's cluster_id equals
@@ -1723,10 +1661,17 @@ fn subscribe_once(
     // engine's subscription `last_received_pos` instead of
     // `lag_state.follower_applied_pos`, and exit on the
     // shutdown flag between frame reads.
-    let mut pending: Vec<u8> = Vec::with_capacity(4096);
-    // 9.0.4 — carried BETWEEN drains: the volatile-inputs record and
-    // the statement it belongs to can arrive in different frames.
-    let mut volatiles: Option<(i64, u64)> = None;
+    {
+        // Record the publisher's effective start as the baseline, so a
+        // reconnect before the first position frame resumes there.
+        let mut eng = state
+            .engine
+            .write()
+            .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
+        if !eng.subscription_advance(name, effective_start) {
+            return Ok(());
+        }
+    }
     loop {
         if shutdown.load(Ordering::Acquire) {
             return Ok(());
@@ -1743,134 +1688,53 @@ fn subscribe_once(
         }
         match frame_type {
             FRAME_TYPE_WAL => {
-                pending.extend_from_slice(&payload);
+                // 9.2.0 — one frame is one unit: an autocommit statement
+                // or a committed transaction whole, with the session
+                // records it needs (see `logical`). Applied in its
+                // publisher session and transaction, as recovery applies.
+                let mut eng = state
+                    .engine
+                    .write()
+                    .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
                 let mut cur = 0usize;
-                loop {
-                    if pending.len() - cur < 4 {
-                        break;
-                    }
-                    let len_bytes: [u8; 4] = pending[cur..cur + 4].try_into().unwrap();
-                    let raw_len = u32::from_le_bytes(len_bytes);
-                    let is_v2 = raw_len & crate::WAL_V2_SENTINEL != 0;
-                    let is_v3 = is_v2 && (raw_len & crate::WAL_V3_FLAG != 0);
-                    let len_mask = if is_v3 {
-                        !(crate::WAL_V2_SENTINEL | crate::WAL_V3_FLAG)
-                    } else {
-                        !crate::WAL_V2_SENTINEL
-                    };
-                    let rec_len = (raw_len & len_mask) as usize;
-                    let header_len = if is_v3 {
-                        9
-                    } else if is_v2 {
-                        8
-                    } else {
-                        4
-                    };
-                    if pending.len() - cur < header_len + rec_len {
-                        break;
-                    }
-                    let payload_off = cur + header_len;
-                    let sql_bytes = &pending[payload_off..payload_off + rec_len];
-                    if is_v2 {
-                        let expected =
-                            u32::from_le_bytes(pending[cur + 4..cur + 8].try_into().unwrap());
-                        let actual = if is_v3 {
-                            let type_byte = pending[cur + 8];
-                            let mut buf = Vec::with_capacity(1 + sql_bytes.len());
-                            buf.push(type_byte);
-                            buf.extend_from_slice(sql_bytes);
-                            spg_crypto::crc32::crc32(&buf)
-                        } else {
-                            spg_crypto::crc32::crc32(sql_bytes)
-                        };
-                        if actual != expected {
-                            return Err(std::io::Error::other(format!(
-                                "subscription {name:?} WAL CRC mismatch at offset {} \
-                                 (expected={expected:#010x}, computed={actual:#010x}, \
-                                 payload_len={rec_len})",
-                                applied_offset.saturating_add(cur as u64)
-                            )));
-                        }
-                    }
-                    if is_v3 {
-                        let type_byte = pending[cur + 8];
-                        match type_byte {
-                            crate::WAL_V3_TYPE_AUTO_COMMIT_SQL => {}
-                            // 9.0.4 — see the follower loop above.
-                            crate::WAL_V3_TYPE_VOLATILE_INPUTS => {
-                                volatiles = decode_volatile_inputs(sql_bytes);
-                                cur += header_len + rec_len;
-                                applied_offset =
-                                    applied_offset.saturating_add((header_len + rec_len) as u64);
-                                continue;
+                let applied = (|| -> std::io::Result<()> {
+                    while let Some(rec) = crate::wal::next_record(&payload[cur..])? {
+                        match rec.tag {
+                            Some(tag) => {
+                                crate::wal::dispatch_v3_record(
+                                    tag,
+                                    rec.payload,
+                                    cur,
+                                    &mut eng,
+                                    replay,
+                                )?;
                             }
-                            // v6.1.4 silently skips durability-checkpoint
-                            // markers (no engine state to mutate). v6.1.5
-                            // will treat unknown types as fatal once
-                            // publication-filtered streams stabilise.
-                            crate::WAL_V3_TYPE_DURABILITY_CHECKPOINT => {
-                                cur += header_len + rec_len;
-                                applied_offset =
-                                    applied_offset.saturating_add((header_len + rec_len) as u64);
-                                continue;
-                            }
-                            other => {
-                                return Err(std::io::Error::other(format!(
-                                    "subscription {name:?}: unknown WAL v3 type byte \
-                                     {other:#04x} at offset {} — refusing to apply",
-                                    applied_offset.saturating_add(cur as u64)
-                                )));
+                            None => {
+                                let sql = core::str::from_utf8(rec.payload).map_err(|_| {
+                                    std::io::Error::other("non-UTF-8 SQL in subscribed WAL record")
+                                })?;
+                                replay.apply(&mut eng, sql, cur, false)?;
                             }
                         }
+                        cur += rec.len;
                     }
-                    let sql = core::str::from_utf8(sql_bytes).map_err(|_| {
-                        std::io::Error::other("non-UTF-8 SQL in subscribed WAL record")
-                    })?;
-                    let record_size = (header_len + rec_len) as u64;
-                    let new_pos = applied_offset.saturating_add(cur as u64) + record_size;
-                    // Apply + advance under the engine write-lock so
-                    // the SQL execution and the position update are
-                    // observed together by SHOW SUBSCRIPTIONS.
-                    {
-                        let mut eng = state
-                            .engine
-                            .write()
-                            .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
-                        // v6.1.4 ignores subscription-side errors that
-                        // duplicate idempotent DDL (CREATE TABLE that
-                        // happens to exist already). Anything else
-                        // surfaces and kills the connection so the
-                        // worker can reconnect with a clean state.
-                        if let Err(e) = apply_replicated(&mut eng, sql, volatiles.take()) {
-                            // Subscription-friendly tolerant apply:
-                            // "table already exists", "duplicate" → log
-                            // and continue. Anything else bails so the
-                            // operator notices.
-                            let msg = format!("{e:?}");
-                            let tolerant = msg.contains("DuplicateTable")
-                                || msg.contains("DuplicateIndex")
-                                || msg.contains("DuplicateUser")
-                                || msg.contains("AlreadyExists");
-                            if !tolerant {
-                                return Err(std::io::Error::other(format!(
-                                    "subscription {name:?} apply rejected {sql:?}: {msg}"
-                                )));
-                            }
-                            eprintln!(
-                                "spg-server: subscription {name:?} tolerating apply error \
-                                 on {sql:?}: {msg}"
-                            );
-                        }
-                        if !eng.subscription_advance(name, new_pos) {
-                            // The subscription was dropped mid-stream.
-                            return Ok(());
-                        }
-                    }
-                    cur += header_len + rec_len;
-                    applied_offset = applied_offset.saturating_add((header_len + rec_len) as u64);
+                    Ok(())
+                })();
+                if let Err(e) = applied {
+                    // Nothing of a unit that failed stays open.
+                    replay.finish(&mut eng);
+                    return Err(std::io::Error::other(format!("subscription {name:?}: {e}")));
                 }
-                if cur > 0 {
-                    pending.drain(0..cur);
+            }
+            FRAME_TYPE_POSITION if payload.len() == 8 => {
+                let pos = u64::from_le_bytes(payload[..8].try_into().unwrap());
+                let mut eng = state
+                    .engine
+                    .write()
+                    .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
+                if !eng.subscription_advance(name, pos) {
+                    // The subscription was dropped mid-stream.
+                    return Ok(());
                 }
             }
             FRAME_TYPE_STATUS => {
@@ -1878,25 +1742,6 @@ fn subscribe_once(
                 // for SHOW REPLICATION LAG on followers; the
                 // subscriber materialises its own progress via
                 // SHOW SUBSCRIPTIONS.
-            }
-            FRAME_TYPE_SKIP => {
-                // v6.1.5 — master filtered out N bytes' worth of
-                // records (publication scope rejected or DDL).
-                // Advance `applied_offset` and `last_received_pos`
-                // to stay in lock-step with the master's WAL
-                // position, so a future reconnect requests the
-                // right start byte.
-                if payload.len() == 8 {
-                    let skipped = u64::from_le_bytes(payload[..8].try_into().unwrap());
-                    applied_offset = applied_offset.saturating_add(skipped);
-                    let mut eng = state
-                        .engine
-                        .write()
-                        .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
-                    if !eng.subscription_advance(name, applied_offset) {
-                        return Ok(());
-                    }
-                }
             }
             _ => {
                 // Unknown frame type — forward-compat skip.
@@ -1935,32 +1780,6 @@ fn read_exact_with_shutdown(
         }
     }
     Ok(true)
-}
-
-/// 9.0.4 — the `[i64 LE micros][u64 LE random state]` a
-/// `WAL_V3_TYPE_VOLATILE_INPUTS` record carries. A malformed payload
-/// reads as `None`, which applies the next statement the way every
-/// build before 9.0.4 did rather than stopping the stream.
-fn decode_volatile_inputs(payload: &[u8]) -> Option<(i64, u64)> {
-    let arr = <[u8; 16]>::try_from(payload).ok()?;
-    Some((
-        i64::from_le_bytes(arr[..8].try_into().ok()?),
-        u64::from_le_bytes(arr[8..].try_into().ok()?),
-    ))
-}
-
-/// 9.0.4 — run a replicated statement at the readings the primary
-/// recorded for it, so the two sides hold the same rows. A stream from
-/// a primary older than 9.0.4 carries no readings and runs as before.
-fn apply_replicated(
-    engine: &mut spg_engine::Engine,
-    sql: &str,
-    volatiles: Option<(i64, u64)>,
-) -> Result<spg_engine::QueryResult, spg_engine::EngineError> {
-    match volatiles {
-        Some((at, random)) => engine.replay_statement(at, random, sql),
-        None => engine.execute(sql),
-    }
 }
 
 #[cfg(test)]
