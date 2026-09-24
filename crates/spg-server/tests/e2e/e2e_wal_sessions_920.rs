@@ -371,3 +371,28 @@ fn copy_from_a_file_inside_a_transaction_survives_recovery() {
     let mut c = connect(&addr, &[]);
     assert_eq!(ids(&mut c, "SELECT id FROM t ORDER BY id"), "1 2 3");
 }
+
+/// CHECKPOINT while another connection has a transaction open (even a
+/// read-only one). It wrote a fresh snapshot, could not truncate the WAL,
+/// and recorded a replay baseline of 0 — so recovery applied the whole
+/// WAL again on top of a snapshot that already held it. Measured on the
+/// published 9.1.0: `1 2` became `1 1 2 2`.
+#[test]
+fn a_checkpoint_during_an_open_transaction_does_not_double_the_rows() {
+    let dir = unique_dir("checkpoint");
+    let (guard, addr) = spawn(&dir);
+    let mut a = connect(&addr, &[]);
+    let mut b = connect(&addr, &[]);
+    ok(&mut a, "CREATE TABLE t (id INT)");
+    ok(&mut a, "INSERT INTO t VALUES (1)");
+    ok(&mut b, "BEGIN");
+    ok(&mut b, "SELECT 1");
+    ok(&mut a, "INSERT INTO t VALUES (2)");
+    ok(&mut a, "CHECKPOINT");
+    ok(&mut b, "ROLLBACK");
+    assert_eq!(ids(&mut a, "SELECT id FROM t ORDER BY id"), "1 2");
+    crash(guard);
+    let (_guard, addr) = spawn(&dir);
+    let mut c = connect(&addr, &[]);
+    assert_eq!(ids(&mut c, "SELECT id FROM t ORDER BY id"), "1 2");
+}

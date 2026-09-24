@@ -202,46 +202,36 @@ pub(crate) fn run_checkpoint_command(
 /// intercepted the statement since Epic Du and does the real thing;
 /// pgwire is the host that never did.
 ///
-/// `open_tx` overrides the engine-wide transaction test for a caller
-/// that knows its own slot — a pgwire connection asks about ITS
-/// transaction, not about whether any connection has one open.
-///
 /// # Errors
 /// The sentence to report, already worded for the operator.
 pub(crate) fn perform_checkpoint(state: &ServerState) -> Result<(), String> {
     let Some(db_path) = state.db_path.as_deref() else {
         return Err("CHECKPOINT requires a db_path (server started without one)".into());
     };
-    // Acquire write lock so no concurrent mutation can land between
-    // snapshot capture and WAL truncate.
-    let (snapshot_bytes, any_tx_open) = {
-        let engine = state
-            .engine
-            .write()
-            .map_err(|_| String::from("engine rwlock poisoned"))?;
-        // v7.40.11 — an open transaction bars the TRUNCATE, not the
-        // checkpoint.
-        //
-        // This used to refuse outright, and PostgreSQL does not:
-        // `BEGIN; CHECKPOINT; COMMIT;` succeeds there, and so does a
-        // multi-statement script ending in one — which psql -f and
-        // sqlx::migrate!() send as a single frame wrapped in an
-        // implicit block, so the refusal took out the ordinary case.
-        //
-        // The snapshot is COMMITTED state by construction (an open
-        // TX's shadow is never serialised), so writing it is always
-        // safe. The WAL is the part that is not: an in-flight
-        // transaction's records are already in it, and truncating
-        // would leave its later COMMIT replaying alone with nothing to
-        // apply. So the snapshot and the manifest always land, and the
-        // WAL is reclaimed only when nothing is in flight — which is
-        // the same reason PostgreSQL cannot recycle a segment a
-        // running transaction still needs.
-        let any_tx_open = engine.in_transaction();
-        let bytes = engine.snapshot();
-        drop(engine);
-        (bytes, any_tx_open)
-    };
+    // The engine write lock is held from the snapshot to the truncate.
+    // 9.2.0 — every WAL record is written under this lock, so holding it
+    // is what keeps a record written after the snapshot from being cut
+    // with the old log. It used to be released right after the snapshot.
+    let engine = state
+        .engine
+        .write()
+        .map_err(|_| String::from("engine rwlock poisoned"))?;
+    // v7.40.11 — an open transaction does not fail the checkpoint:
+    // `BEGIN; CHECKPOINT; COMMIT;` succeeds on PostgreSQL, and psql -f and
+    // sqlx::migrate!() send whole scripts inside an implicit block.
+    //
+    // 9.2.0 — but with a WAL it does nothing then. An in-flight
+    // transaction's records are already in the log, so the log cannot be
+    // cut; and a fresh snapshot over an uncut log is recovered by
+    // replaying that whole log on top of it — every committed row applied
+    // twice (measured on the published 9.1.0: `1 2` came back `1 1 2 2`).
+    // The old snapshot with the whole log is a consistent pair, which is
+    // all a checkpoint has to leave. Without a WAL the snapshot is
+    // committed state by construction and is always written.
+    if state.wal.is_some() && engine.in_transaction() {
+        return Ok(());
+    }
+    let snapshot_bytes = engine.snapshot();
     write_atomic(db_path, &snapshot_bytes)
         .map_err(|e| format!("CHECKPOINT snapshot write failed: {e}"))?;
     let cold_paths = state
@@ -252,16 +242,10 @@ pub(crate) fn perform_checkpoint(state: &ServerState) -> Result<(), String> {
     // Post-truncate the WAL will start at byte 0, so the manifest's
     // `wal_baseline_offset` for the *next* boot is also 0 — every
     // byte after this point is post-checkpoint and must be replayed.
-    // When the truncate is skipped the baseline stays 0 as well, which
-    // replays the whole WAL over the fresh snapshot: more work at boot,
-    // and every record still applied exactly once.
     write_manifest_alongside(db_path, &snapshot_bytes, &cold_paths, 0);
     // Truncate WAL last — until the manifest lands, a crash here
     // would leave the WAL holding old bytes that the manifest CRC
     // check will detect on the next boot.
-    if any_tx_open {
-        return Ok(());
-    }
     if let Some(wal_mutex) = state.wal.as_ref() {
         // 9.2.0 — the durable mark goes back to 0 with the file, taken in
         // the same order `wal_flush_to` takes the two locks. Left at the
@@ -286,6 +270,7 @@ pub(crate) fn perform_checkpoint(state: &ServerState) -> Result<(), String> {
             .map_err(|e| format!("CHECKPOINT WAL sync failed: {e}"))?;
         drop(wal_lock);
     }
+    drop(engine);
     Ok(())
 }
 
