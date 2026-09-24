@@ -418,7 +418,7 @@ impl Engine {
                         tname,
                         &ucs,
                         &inserted_rows,
-                        self.speaks_mysql,
+                        self.sess().speaks_mysql,
                     ) {
                         return Err(EngineError::SerializationFailure(alloc::format!("{e}")));
                     }
@@ -426,7 +426,7 @@ impl Engine {
                         &fresh,
                         tname,
                         &inserted_rows,
-                        self.speaks_mysql,
+                        self.sess().speaks_mysql,
                     ) {
                         return Err(EngineError::SerializationFailure(alloc::format!("{e}")));
                     }
@@ -615,13 +615,15 @@ impl Engine {
         // its view without a preceding `SET TRANSACTION`.
         // v7.39 — and when it does NOT name one, take the session default
         // rather than leaving whatever the previous transaction set.
-        self.current_isolation_level = isolation.unwrap_or_else(|| self.default_isolation_level());
+        self.sess_mut().current_isolation_level =
+            isolation.unwrap_or_else(|| self.default_isolation_level());
         // v7.39 — same rule for the read/write mode: what the statement
         // named, else the session default.
-        self.current_tx_read_only = modes.read_only.unwrap_or_else(|| self.default_read_only());
+        self.sess_mut().current_tx_read_only =
+            modes.read_only.unwrap_or_else(|| self.default_read_only());
         // v7.40.12 — and the DEFERRABLE property, which the same clause
         // carries and which was dropped on the floor here.
-        self.current_tx_deferrable = modes
+        self.sess_mut().current_tx_deferrable = modes
             .deferrable
             .unwrap_or_else(|| self.default_deferrable());
         // v7.37.15 Phase C — allocate the tx's writer version FIRST
@@ -639,7 +641,7 @@ impl Engine {
         // REPEATABLE READ / SERIALIZABLE so the tx sees a frozen
         // view across statements. READ COMMITTED (the default)
         // gets None so every statement uses a fresh snapshot.
-        let cached_snapshot = match self.current_isolation_level {
+        let cached_snapshot = match self.sess().current_isolation_level {
             spg_sql::ast::IsolationLevel::RepeatableRead
             | spg_sql::ast::IsolationLevel::Serializable => Some(self.current_snapshot()),
             spg_sql::ast::IsolationLevel::ReadUncommitted
@@ -660,13 +662,13 @@ impl Engine {
                 opened_implicitly: false,
                 // v7.40.12 — the session copies, frozen onto the slot so
                 // another connection can read what THIS transaction is.
-                isolation: self.current_isolation_level,
-                read_only: self.current_tx_read_only,
-                deferrable: self.current_tx_deferrable,
+                isolation: self.sess().current_isolation_level,
+                read_only: self.sess().current_tx_read_only,
+                deferrable: self.sess().current_tx_deferrable,
                 cached_snapshot,
                 touched_tables: alloc::collections::BTreeSet::new(),
                 read_tables: alloc::collections::BTreeSet::new(),
-                serializable: self.current_isolation_level
+                serializable: self.sess().current_isolation_level
                     == spg_sql::ast::IsolationLevel::Serializable,
                 begin_commit_seq: self.commit_seq,
                 // 9.0.4 — the BEGIN statement's own reading, so a
@@ -724,9 +726,9 @@ impl Engine {
             }
             self.restore_all_local_gucs(tx_id);
             // v7.39 (read01 round 118, B3) — a failed COMMIT ends the tx too.
-            self.current_isolation_level = self.default_isolation_level();
-            self.current_tx_read_only = self.default_read_only();
-            self.current_tx_deferrable = self.default_deferrable();
+            self.sess_mut().current_isolation_level = self.default_isolation_level();
+            self.sess_mut().current_tx_read_only = self.default_read_only();
+            self.sess_mut().current_tx_deferrable = self.default_deferrable();
             // v7.39 (pg_stat knife A) — a failed COMMIT rolls back.
             self.xact_rollback
                 .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
@@ -843,7 +845,7 @@ impl Engine {
                         tname,
                         &ucs,
                         &inserted_rows,
-                        self.speaks_mysql,
+                        self.sess().speaks_mysql,
                     ) {
                         conflict = Some(alloc::format!("{e}"));
                         break 'merge;
@@ -852,7 +854,7 @@ impl Engine {
                         &fresh,
                         tname,
                         &inserted_rows,
-                        self.speaks_mysql,
+                        self.sess().speaks_mysql,
                     ) {
                         conflict = Some(alloc::format!("{e}"));
                         break 'merge;
@@ -971,7 +973,7 @@ impl Engine {
                     tname,
                     &fks,
                     &rows,
-                    self.speaks_mysql,
+                    self.sess().speaks_mysql,
                 ) {
                     fk_conflict = Some(alloc::format!("{e}"));
                     break 'fk;
@@ -1125,9 +1127,9 @@ impl Engine {
         self.restore_all_local_gucs(tx_id);
         // v7.39 (read01 round 118, B3) — a transaction's isolation level is
         // scoped to the block; PG reverts to the default at COMMIT/ROLLBACK.
-        self.current_isolation_level = self.default_isolation_level();
-        self.current_tx_read_only = self.default_read_only();
-        self.current_tx_deferrable = self.default_deferrable();
+        self.sess_mut().current_isolation_level = self.default_isolation_level();
+        self.sess_mut().current_tx_read_only = self.default_read_only();
+        self.sess_mut().current_tx_deferrable = self.default_deferrable();
         // v7.39 (round 552) — bump the commit sequence and stamp every
         // table this tx wrote, so a concurrent SERIALIZABLE reader can
         // tell that what it read has changed since. Commit order is what
@@ -1184,9 +1186,9 @@ impl Engine {
         self.restore_all_local_gucs(tx_id);
         // v7.39 (read01 round 118, B3) — isolation reverts to the default at
         // transaction end (see exec_commit).
-        self.current_isolation_level = self.default_isolation_level();
-        self.current_tx_read_only = self.default_read_only();
-        self.current_tx_deferrable = self.default_deferrable();
+        self.sess_mut().current_isolation_level = self.default_isolation_level();
+        self.sess_mut().current_tx_read_only = self.default_read_only();
+        self.sess_mut().current_tx_deferrable = self.default_deferrable();
         // v7.39 (pg_stat knife A) — one rolled-back transaction (a
         // COMMIT inside an aborted tx dispatches here too, like PG).
         self.xact_rollback

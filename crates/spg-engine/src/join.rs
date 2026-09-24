@@ -1486,7 +1486,7 @@ impl Engine {
         // semantics inside a MySQL session.
         let ctx = EvalContext::new(&combined_schema, None)
             .with_catalog(self.active_catalog())
-            .with_engine(self)
+            .with_engine_session(self)
             .with_session(&join_sess);
         if joined.is_empty() {
             // Joinless FROM: the primary rows ARE the combined rows —
@@ -1570,7 +1570,7 @@ impl Engine {
                     peer,
                     &combined_schema,
                     pipe.consumed_cols,
-                    self.speaks_mysql,
+                    self.sess().speaks_mysql,
                 );
             // v7.39 (round 588) — an ANSI-89 join writes its condition in the
             // WHERE clause. Give the peer those keys too, so `FROM a, b WHERE
@@ -1588,7 +1588,8 @@ impl Engine {
                         // which is why `FROM l, r WHERE l.s = r.s` stayed
                         // byte-wise and answered 0 while the `JOIN ... ON`
                         // spelling of the same query answered correctly.
-                        let mode = equi_pair_mode(pair, peer, &combined_schema, self.speaks_mysql);
+                        let mode =
+                            equi_pair_mode(pair, peer, &combined_schema, self.sess().speaks_mysql);
                         eq_pairs.push(pair);
                         eq_modes.push(mode);
                         if mode.fold {
@@ -2218,7 +2219,7 @@ impl Engine {
             let eq_pairs_ref = eq_pairs;
             let eq_exprs_ref = eq_exprs;
             let eq_probe_ref = eq_probe_exprs;
-            let results = r.run_shards(n_shards, &|si| {
+            let results = crate::session_scope::run_shards(r, n_shards, &|si| {
                 let lo = si * chunk;
                 let hi = ((si + 1) * chunk).min(n_rights);
                 let mut sctx = EvalContext::new(peer_cols, Some(peer_alias_s));
@@ -3617,7 +3618,7 @@ impl Engine {
         // semantics inside a MySQL session.
         let ctx = EvalContext::new(&combined_schema, None)
             .with_catalog(self.active_catalog())
-            .with_engine(self)
+            .with_engine_session(self)
             .with_session(&join_sess);
         let left_arity = primary_cols.len();
         let mut eq_pairs: Vec<(usize, usize)> = Vec::new();
@@ -3881,7 +3882,7 @@ impl Engine {
             &stmt.items,
             &combined_schema,
             "",
-            self.speaks_mysql,
+            self.sess().speaks_mysql,
             Some(self.active_catalog()),
         )?;
         let mut proj_memo = memoize::MemoizeCache::default();
@@ -4011,7 +4012,7 @@ impl Engine {
         // semantics inside a MySQL session.
         let ctx = EvalContext::new(&combined_schema, None)
             .with_catalog(self.active_catalog())
-            .with_engine(self)
+            .with_engine_session(self)
             .with_session(&join_sess);
         // Hash-joinable left = right equality pairs from ON; anything
         // else stays as a residual conjunct on the candidate row.
@@ -4198,7 +4199,7 @@ impl Engine {
             &stmt.items,
             &combined_schema,
             "",
-            self.speaks_mysql,
+            self.sess().speaks_mysql,
             Some(self.active_catalog()),
         )?;
         let mut proj_memo = memoize::MemoizeCache::default();

@@ -398,7 +398,7 @@ impl Engine {
                             table,
                             alias,
                             &snap,
-                            self.speaks_mysql,
+                            self.sess().speaks_mysql,
                         )
                     });
                     match seek_positions {
@@ -818,7 +818,7 @@ impl Engine {
                     // answers `count`. Pin the name while the call the
                     // column is named for is still in hand.
                     let alias = if alias.is_none() && e != *expr {
-                        Some(default_output_name(expr, self.speaks_mysql))
+                        Some(default_output_name(expr, self.sess().speaks_mysql))
                     } else {
                         alias.clone()
                     };
@@ -843,7 +843,7 @@ impl Engine {
             &rewritten_items,
             &ext_cols,
             alias,
-            self.speaks_mysql,
+            self.sess().speaks_mysql,
             window_nodes.len(),
             Some(self.active_catalog()),
         )?;
@@ -936,7 +936,7 @@ impl Engine {
             out_rows = dedup_rows(
                 out_rows,
                 FoldSpec::of_masks(
-                    self.speaks_mysql,
+                    self.sess().speaks_mysql,
                     &fold_mask(&projection),
                     &pad_mask(&projection),
                 ),
@@ -996,12 +996,14 @@ impl Engine {
         // (which is also where the session user lives), the role store
         // the privilege builtins read, the dialect, and the rendering
         // settings a timestamp is spelled with.
-        temp.session_params.clone_from(&self.session_params);
+        temp.sess_mut()
+            .session_params
+            .clone_from(&self.sess().session_params);
         temp.users.clone_from(&self.users);
-        temp.backslash_escapes = self.backslash_escapes;
-        temp.speaks_mysql = self.speaks_mysql;
-        temp.mysql_strict = self.mysql_strict;
-        temp.render_style = self.render_style;
+        temp.sess_mut().backslash_escapes = self.sess().backslash_escapes;
+        temp.sess_mut().speaks_mysql = self.sess().speaks_mysql;
+        temp.sess_mut().mysql_strict = self.sess().mysql_strict;
+        temp.sess_mut().render_style = self.sess().render_style;
         temp.tz_offset_fn = self.tz_offset_fn;
         temp.tz_localize_fn = self.tz_localize_fn;
         temp.tz_abbrev_fn = self.tz_abbrev_fn;
@@ -1032,7 +1034,7 @@ impl Engine {
                 "__spg_info_columns" => {
                     let (schema, rows) = synth_information_schema_columns(
                         self.active_catalog(),
-                        self.speaks_mysql,
+                        self.sess().speaks_mysql,
                         &self.mysql_schema_name(),
                     );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
@@ -1040,7 +1042,7 @@ impl Engine {
                 "__spg_info_tables" => {
                     let (schema, rows) = synth_information_schema_tables(
                         self.active_catalog(),
-                        self.speaks_mysql,
+                        self.sess().speaks_mysql,
                         &self.mysql_schema_name(),
                     );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
@@ -1118,7 +1120,7 @@ impl Engine {
                 // v7.39 (round 277) — session-scoped prepared statements.
                 "__spg_pg_prepared_statements" => {
                     let (schema, rows) = crate::system_catalog::synth_pg_prepared_statements(
-                        &self.prepared_statements,
+                        &self.sess().prepared_statements,
                     );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
@@ -1598,7 +1600,7 @@ impl Engine {
                 "__spg_info_schemata" => {
                     let (schema, rows) = crate::system_catalog::synth_information_schema_schemata(
                         self.active_catalog(),
-                        self.speaks_mysql,
+                        self.sess().speaks_mysql,
                         &self.listed_database_names(),
                     );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
@@ -1615,7 +1617,7 @@ impl Engine {
                     let (schema, rows) =
                         crate::system_catalog::synth_information_schema_table_constraints(
                             self.active_catalog(),
-                            self.speaks_mysql,
+                            self.sess().speaks_mysql,
                         );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
@@ -2380,7 +2382,7 @@ impl Engine {
                             | Expr::RowCmpSubquery { .. }
                     )
                 {
-                    *alias = Some(default_output_name(expr, self.speaks_mysql));
+                    *alias = Some(default_output_name(expr, self.sess().speaks_mysql));
                 }
                 self.resolve_expr_subqueries(expr, cancel)?;
             }
@@ -2635,7 +2637,7 @@ impl Engine {
                         core::slice::from_ref(item),
                         schema_cols,
                         table_alias,
-                        self.speaks_mysql,
+                        self.sess().speaks_mysql,
                         Some(self.active_catalog()),
                     )
                     .ok()
@@ -2889,7 +2891,7 @@ impl Engine {
             table,
             alias_name,
             pos,
-            self.speaks_mysql,
+            self.sess().speaks_mysql,
         )
         .is_some()
     }
@@ -2921,7 +2923,7 @@ impl Engine {
             alias_name,
             &self.current_snapshot(),
             pos,
-            self.speaks_mysql,
+            self.sess().speaks_mysql,
         ) else {
             return Ok(None);
         };
@@ -2993,7 +2995,7 @@ impl Engine {
             alias_name,
             &snapshot,
             pos,
-            self.speaks_mysql,
+            self.sess().speaks_mysql,
             &mut |v: spg_storage::Value<'_>| {
                 if !wrote_header {
                     emit(crate::StreamItem::Header(&schema))?;
@@ -3054,7 +3056,7 @@ impl Engine {
                 .iter()
                 .map(|o| (o.desc, o.nulls_first))
                 .collect();
-            let mysql = self.speaks_mysql;
+            let mysql = self.sess().speaks_mysql;
             let better = |a: &Row<'static>, b: &Row<'static>| -> bool {
                 for (k, (desc, nf)) in tail_dirs.iter().enumerate() {
                     let av = a.values.get(ord_start + k).unwrap_or(&Value::Null);
@@ -3431,7 +3433,7 @@ impl Engine {
             // v7.39 (round 410) — under MySQL, set-op dedup / matching folds
             // text by the session collation (CI + accent + PAD SPACE), like
             // GROUP BY. PG stays byte-exact.
-            let mysql = self.speaks_mysql;
+            let mysql = self.sess().speaks_mysql;
             // v7.38.14 — the mask, which 7.38.13 recorded as impossible here
             // and was wrong about. `columns` and `peer_cols` are both in
             // scope; what was actually missing is that the branches' output
@@ -4091,7 +4093,7 @@ impl Engine {
         // already takes — without it `SELECT COUNT(*) FROM
         // unnest(ARRAY[…])` either errored at projection time or
         // returned the wrong shape.
-        if aggregate::uses_aggregate_in(stmt, self.speaks_mysql) {
+        if aggregate::uses_aggregate_in(stmt, self.sess().speaks_mysql) {
             // v7.29 — a per-query memo so correlated scalar
             // subqueries batch-evaluate once (group map) instead of
             // executing per group.
@@ -4128,7 +4130,7 @@ impl Engine {
             &stmt.items,
             &schema_cols,
             &alias,
-            self.speaks_mysql,
+            self.sess().speaks_mysql,
             Some(self.active_catalog()),
         )?;
         let mut projected_rows: alloc::vec::Vec<Row<'static>> =
@@ -4354,7 +4356,7 @@ impl Engine {
         // a single 100 row instead of erroring at projection
         // time. GROUP BY / HAVING / ORDER BY over the aggregate
         // output all ride through `aggregate::run`.
-        if aggregate::uses_aggregate_in(stmt, self.speaks_mysql) {
+        if aggregate::uses_aggregate_in(stmt, self.sess().speaks_mysql) {
             // v7.29 — a per-query memo so correlated scalar
             // subqueries batch-evaluate once (group map) instead of
             // executing per group.
@@ -4391,7 +4393,7 @@ impl Engine {
             &stmt.items,
             &schema_cols,
             &alias,
-            self.speaks_mysql,
+            self.sess().speaks_mysql,
             Some(self.active_catalog()),
         )?;
         // v7.39 (round 621) — and here, for the same reason.
@@ -4799,8 +4801,14 @@ impl Engine {
                 .into_iter()
                 .filter_map(|i| table.rows().get(i).map(Cow::Borrowed))
                 .collect();
-            return materialise_in_order(stmt, schema_cols, alias, &ordered, self.speaks_mysql)
-                .map(Some);
+            return materialise_in_order(
+                stmt,
+                schema_cols,
+                alias,
+                &ordered,
+                self.sess().speaks_mysql,
+            )
+            .map(Some);
         }
 
         // v7.34.5 — ORDER BY <indexed col> [DESC|ASC] LIMIT N drives
@@ -4819,10 +4827,16 @@ impl Engine {
             alias,
             self,
             cancel,
-            self.speaks_mysql,
+            self.sess().speaks_mysql,
         ) {
-            return materialise_in_order(stmt, schema_cols, alias, &walked, self.speaks_mysql)
-                .map(Some);
+            return materialise_in_order(
+                stmt,
+                schema_cols,
+                alias,
+                &walked,
+                self.sess().speaks_mysql,
+            )
+            .map(Some);
         }
 
         // Index seek: if WHERE is `col = literal` (or commuted) and the
@@ -4834,14 +4848,14 @@ impl Engine {
         // replacement shape of INSUBQ. Runs BEFORE `indexed_rows` so
         // we don't pay the row materialisation cost twice. Returns
         // a bare `Rows{count}` if the shape matches.
-        if aggregate::uses_aggregate_in(stmt, self.speaks_mysql)
+        if aggregate::uses_aggregate_in(stmt, self.sess().speaks_mysql)
             && let Some(out) = self.try_count_star_pk_in_list_fast(stmt, table, schema_cols, alias)
         {
             return Ok(Some(out));
         }
         // v7.38 (perf) — `count(*) WHERE <indexed BETWEEN>`: count the in-range
         // locators directly, skipping row materialisation + WHERE re-eval.
-        if aggregate::uses_aggregate_in(stmt, self.speaks_mysql)
+        if aggregate::uses_aggregate_in(stmt, self.sess().speaks_mysql)
             && let Some(out) = self.try_count_star_indexed_range_fast(
                 stmt,
                 table,
@@ -5146,7 +5160,7 @@ impl Engine {
 
         // Aggregate path: filter rows first, then hand off to the
         // aggregate executor which does its own projection + ORDER BY.
-        if aggregate::uses_aggregate_in(stmt, self.speaks_mysql) {
+        if aggregate::uses_aggregate_in(stmt, self.sess().speaks_mysql) {
             return self.run_single_table_aggregate(
                 stmt,
                 table,
@@ -5922,7 +5936,7 @@ impl Engine {
             rows
         };
         // Aggregate dispatch (e.g. SELECT COUNT(*) FROM jsonb_each_text…).
-        if aggregate::uses_aggregate_in(stmt, self.speaks_mysql) {
+        if aggregate::uses_aggregate_in(stmt, self.sess().speaks_mysql) {
             let agg_memo = core::cell::RefCell::new(memoize::MemoizeCache::default());
             let agg_correlated = |e: &Expr, r: &Row<'static>, c: &EvalContext<'_>| {
                 self.eval_expr_with_correlated(e, r, c, cancel, Some(&mut agg_memo.borrow_mut()))
@@ -5956,7 +5970,7 @@ impl Engine {
             &stmt.items,
             &schema_cols,
             &alias,
-            self.speaks_mysql,
+            self.sess().speaks_mysql,
             Some(self.active_catalog()),
         )?;
         let mut projected_rows: alloc::vec::Vec<Row<'static>> =
@@ -6160,7 +6174,7 @@ impl Engine {
             rows
         };
         // Aggregate dispatch.
-        if aggregate::uses_aggregate_in(stmt, self.speaks_mysql) {
+        if aggregate::uses_aggregate_in(stmt, self.sess().speaks_mysql) {
             let agg_memo = core::cell::RefCell::new(memoize::MemoizeCache::default());
             let agg_correlated = |e: &Expr, r: &Row<'static>, c: &EvalContext<'_>| {
                 self.eval_expr_with_correlated(e, r, c, cancel, Some(&mut agg_memo.borrow_mut()))
@@ -6194,7 +6208,7 @@ impl Engine {
             &stmt.items,
             &schema_cols,
             alias,
-            self.speaks_mysql,
+            self.sess().speaks_mysql,
             Some(self.active_catalog()),
         )?;
         // v7.39 (round 621) — a target-list SRF expands here too. This tail
@@ -6350,7 +6364,7 @@ impl Engine {
         // scalar projection, where the aggregate name looked like an unknown
         // function. The WHERE filters that one row, so `… WHERE false` leaves
         // the aggregate zero input rows (`count(*)` → 0).
-        if aggregate::uses_aggregate_in(stmt, self.speaks_mysql) {
+        if aggregate::uses_aggregate_in(stmt, self.sess().speaks_mysql) {
             let dummy = Row::new(Vec::new());
             let passes = match &stmt.where_ {
                 Some(w) => matches!(eval::eval_expr(w, &dummy, &ctx)?, Value::Bool(true)),
@@ -6377,7 +6391,7 @@ impl Engine {
             &stmt.items,
             &empty_schema,
             "",
-            self.speaks_mysql,
+            self.sess().speaks_mysql,
             Some(self.active_catalog()),
         )?;
         // `SELECT … WHERE cond` with no FROM — the one conceptual
@@ -6821,8 +6835,13 @@ impl Engine {
             // scan to fall back to, so a key built in the wrong space
             // would answer a COUNT of zero — the comment above said so
             // and the key was still built from the value alone.
-            let key =
-                crate::index_access::probe_key_for_index(table, idx, col, &v, self.speaks_mysql)?;
+            let key = crate::index_access::probe_key_for_index(
+                table,
+                idx,
+                col,
+                &v,
+                self.sess().speaks_mysql,
+            )?;
             if !idx.lookup_eq(&key).is_empty() {
                 count += 1;
             }
@@ -6884,7 +6903,7 @@ impl Engine {
             table,
             alias,
             snapshot,
-            self.speaks_mysql,
+            self.sess().speaks_mysql,
         )?;
         let columns = alloc::vec![ColumnSchema::new(
             "count".to_string(),
@@ -7082,7 +7101,7 @@ impl Engine {
                 type ShardOut = Result<alloc::vec::Vec<usize>, EngineError>;
                 let cw = &compiled_where;
                 let snap_ref = &scan_snapshot;
-                let results = r.run_shards(n_shards, &|s| {
+                let results = crate::session_scope::run_shards(r, n_shards, &|s| {
                     let lo = s * chunk;
                     let hi = ((s + 1) * chunk).min(n);
                     let mut keep: alloc::vec::Vec<usize> = alloc::vec::Vec::with_capacity(hi - lo);
@@ -7235,7 +7254,7 @@ impl Engine {
             &stmt.items,
             schema_cols,
             alias,
-            self.speaks_mysql,
+            self.sess().speaks_mysql,
             Some(self.active_catalog()),
         )?;
         // v7.19 P5 — single-table SELECT path for SRF
@@ -8419,7 +8438,7 @@ impl Engine {
             &stmt.items,
             &cols,
             alias,
-            self.speaks_mysql,
+            self.sess().speaks_mysql,
             Some(self.active_catalog()),
         )?;
         let order_by = stmt.order_by.clone();
@@ -8737,7 +8756,7 @@ impl Engine {
         // column gate asks, for the same reason.
         let order_col = cols.get(order_pos)?;
         if crate::index_access::collated_column(order_col, table.db_collation()).is_none()
-            && !crate::collate::column_key_is_bytewise(order_col, self.speaks_mysql)
+            && !crate::collate::column_key_is_bytewise(order_col, self.sess().speaks_mysql)
         {
             return None;
         }
@@ -8781,7 +8800,7 @@ impl Engine {
             // The prefix is compared with the tree's own ordering, so the
             // leading column has to be one the tree orders bytewise too.
             if crate::index_access::collated_column(lead_col, table.db_collation()).is_none()
-                && !crate::collate::column_key_is_bytewise(lead_col, self.speaks_mysql)
+                && !crate::collate::column_key_is_bytewise(lead_col, self.sess().speaks_mysql)
             {
                 continue;
             }
@@ -8898,7 +8917,7 @@ impl Engine {
             || from.primary.as_of_segment.is_some()
             || from.primary.generate_series_args.is_some()
             || select_has_window(stmt)
-            || aggregate::uses_aggregate_in(stmt, self.speaks_mysql)
+            || aggregate::uses_aggregate_in(stmt, self.sess().speaks_mysql)
         {
             return true;
         }
@@ -9032,7 +9051,7 @@ impl Engine {
         // there is nothing left to keep.
         let order_col = cols.get(order_pos)?;
         if crate::index_access::collated_column(order_col, table.db_collation()).is_none()
-            && !crate::collate::column_key_is_bytewise(order_col, self.speaks_mysql)
+            && !crate::collate::column_key_is_bytewise(order_col, self.sess().speaks_mysql)
         {
             return None;
         }
@@ -9118,7 +9137,7 @@ impl Engine {
                     return None;
                 }
                 if crate::index_access::collated_column(col, table.db_collation()).is_none()
-                    && !crate::collate::column_key_is_bytewise(col, self.speaks_mysql)
+                    && !crate::collate::column_key_is_bytewise(col, self.sess().speaks_mysql)
                 {
                     return None;
                 }
@@ -9201,7 +9220,7 @@ impl Engine {
             &stmt.items,
             &cols,
             alias,
-            self.speaks_mysql,
+            self.sess().speaks_mysql,
             Some(self.active_catalog()),
         )?;
         let columns: Vec<ColumnSchema> = projection.iter().map(|p| p.to_column_schema()).collect();
@@ -9542,7 +9561,7 @@ impl Engine {
             || from.primary.as_of_segment.is_some()
             || from.primary.generate_series_args.is_some()
             || select_has_window(stmt)
-            || aggregate::uses_aggregate_in(stmt, self.speaks_mysql)
+            || aggregate::uses_aggregate_in(stmt, self.sess().speaks_mysql)
         {
             return Ok(None);
         }
@@ -9624,7 +9643,7 @@ impl Engine {
             &stmt.items,
             &cols,
             alias,
-            self.speaks_mysql,
+            self.sess().speaks_mysql,
             Some(self.active_catalog()),
         )?;
         let columns: Vec<ColumnSchema> = projection.iter().map(|p| p.to_column_schema()).collect();
@@ -9758,7 +9777,7 @@ impl Engine {
         // test per row: the short-circuit means the comparison never runs
         // and `prev` is never written.
         let dedup_mask = fold_mask(&projection);
-        let fold = FoldSpec::of(self.speaks_mysql, &dedup_mask);
+        let fold = FoldSpec::of(self.sess().speaks_mysql, &dedup_mask);
         let mut count = 0usize;
         let mut prev: Option<&[Value<'static>]> = None;
         for (_, _, vals) in &sorted {
@@ -9841,7 +9860,7 @@ impl Engine {
             || from.primary.as_of_segment.is_some()
             || from.primary.generate_series_args.is_some()
             || select_has_window(stmt)
-            || aggregate::uses_aggregate_in(stmt, self.speaks_mysql)
+            || aggregate::uses_aggregate_in(stmt, self.sess().speaks_mysql)
         {
             return Ok(None);
         }
@@ -9908,7 +9927,7 @@ impl Engine {
             &stmt.items,
             &cols,
             alias,
-            self.speaks_mysql,
+            self.sess().speaks_mysql,
             Some(self.active_catalog()),
         )?;
         let order_by = stmt.order_by.clone();
@@ -10204,7 +10223,7 @@ impl Engine {
             &stmt.items,
             &cols,
             alias,
-            self.speaks_mysql,
+            self.sess().speaks_mysql,
             Some(self.active_catalog()),
         )?;
 
@@ -10277,7 +10296,7 @@ impl Engine {
                 table,
                 alias,
                 &snapshot,
-                self.speaks_mysql,
+                self.sess().speaks_mysql,
             )
         });
 
@@ -10494,7 +10513,7 @@ impl Engine {
         {
             return Ok(None);
         }
-        if aggregate::uses_aggregate_in(stmt, self.speaks_mysql) {
+        if aggregate::uses_aggregate_in(stmt, self.sess().speaks_mysql) {
             return Ok(None);
         }
         // No window / SRF on the streaming path.
@@ -10575,16 +10594,16 @@ impl Engine {
         // had to be stripped and PostgreSQL's arm does not strip it.
         //
         // `with_engine` is what sets it; the next line already reaches
-        // for `self.backslash_escapes`, so the dialect was in hand.
+        // for `self.sess().backslash_escapes`, so the dialect was in hand.
         let ctx = EvalContext::new(combined_schema, None)
             .with_catalog(self.active_catalog())
-            .with_engine(self)
+            .with_engine_session(self)
             .with_session(&joined_sess);
         let projection = build_projection(
             &stmt.items,
             combined_schema,
             "",
-            self.speaks_mysql,
+            self.sess().speaks_mysql,
             Some(self.active_catalog()),
         )?;
         // Every projection item must be a bound qualified column —
@@ -10770,14 +10789,14 @@ impl Engine {
         // had to be stripped and PostgreSQL's arm does not strip it.
         //
         // `with_engine` is what sets it; the next line already reaches
-        // for `self.backslash_escapes`, so the dialect was in hand.
+        // for `self.sess().backslash_escapes`, so the dialect was in hand.
         let ctx = EvalContext::new(combined_schema, None)
             .with_catalog(self.active_catalog())
-            .with_engine(self)
+            .with_engine_session(self)
             .with_session(&joined_sess);
         // Aggregate path: handle GROUP BY / aggregate calls over the
         // joined+filtered rows.
-        if aggregate::uses_aggregate_in(stmt, self.speaks_mysql) {
+        if aggregate::uses_aggregate_in(stmt, self.sess().speaks_mysql) {
             // v7.32 (P4 borrow channel, increment 2) — borrow each
             // surviving join tuple as a RowRef::Tuple; the aggregate
             // engine reads source cells by reference (bound fast path =
@@ -10815,7 +10834,7 @@ impl Engine {
             &stmt.items,
             combined_schema,
             "",
-            self.speaks_mysql,
+            self.sess().speaks_mysql,
             Some(self.active_catalog()),
         )?;
         // v7.39 (round 734) — a set-returning projection over a JOIN.
@@ -11103,7 +11122,7 @@ impl Engine {
             || !stmt.order_by.is_empty()
             || stmt.offset.is_some()
             || stmt.distinct
-            || aggregate::uses_aggregate_in(stmt, self.speaks_mysql)
+            || aggregate::uses_aggregate_in(stmt, self.sess().speaks_mysql)
         {
             return Err(EngineError::Unsupported(
                 "AS OF SEGMENT supports SELECT projection + WHERE + LIMIT only \
@@ -14996,7 +15015,7 @@ impl crate::Engine {
     /// v7.39.3 — MySQL's column names are case-insensitive; PostgreSQL's
     /// quoted ones are not. See `EvalContext::col_eq`.
     fn col_name_eq(&self, a: &str, b: &str) -> bool {
-        if self.speaks_mysql {
+        if self.sess().speaks_mysql {
             a.eq_ignore_ascii_case(b)
         } else {
             a == b
@@ -15263,7 +15282,7 @@ impl crate::Engine {
         };
         // MySQL reads a number as a truth value, so the rule is
         // PostgreSQL's alone.
-        if self.speaks_mysql {
+        if self.sess().speaks_mysql {
             return Ok(());
         }
         for (e, clause, token) in [
@@ -15452,7 +15471,7 @@ impl crate::Engine {
                     args: args.clone(),
                     syntax: spg_sql::ast::CallSyntax::Written,
                 },
-                self.speaks_mysql,
+                self.sess().speaks_mysql,
             ) {
                 continue;
             }
@@ -16013,7 +16032,7 @@ impl crate::Engine {
         }
         for (c, ctx) in &refs {
             if !known(c, ctx) {
-                if self.speaks_mysql {
+                if self.sess().speaks_mysql {
                     // The QUALIFIER travels with it: MySQL 9.7.2 answers
                     // `Unknown column 'j1.nosuch' in 'on clause'`, not the
                     // bare name. Measured.
@@ -16687,7 +16706,7 @@ fn expand_projection_srfs(
         let mysql = ctx.mysql_dialect;
         let style = ctx.render_style;
         let plan_ref = &plan;
-        let results = r.run_shards(n_shards, &|si| {
+        let results = crate::session_scope::run_shards(r, n_shards, &|si| {
             let lo = si * chunk;
             let hi = ((si + 1) * chunk).min(filtered.len());
             let mut sctx = eval::EvalContext::new(schema_cols, alias);

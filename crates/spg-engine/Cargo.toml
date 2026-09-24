@@ -51,7 +51,7 @@ icu_locale_core = { workspace = true }
 # embedders (spg-server, spg-embedded, tests); downstream bare-metal
 # users can opt out via `default-features = false`.
 default = ["std"]
-std     = []
+std     = ["spg-storage/std"]
 
 # v7.37.16 — the in-place MVCC write path is ON BY DEFAULT (the
 # v7.37.15 gate flipped after the full evidence chain: both engine

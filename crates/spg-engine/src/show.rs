@@ -529,6 +529,7 @@ impl Engine {
             // `SET sql_mode='NO_ZERO_DATE'` both surfaces answer
             // `NO_ZERO_DATE`.
             let value = self
+                .sess()
                 .session_params
                 .get(k)
                 .map_or_else(|| String::from(v.show()), Clone::clone);
@@ -538,7 +539,7 @@ impl Engine {
             let value = if live(k) {
                 v
             } else {
-                self.session_params.get(k).map_or(v, Clone::clone)
+                self.sess().session_params.get(k).map_or(v, Clone::clone)
             };
             named.push((k, value));
         }
@@ -565,7 +566,7 @@ impl Engine {
         // `SHOW` / `current_setting`, which is where they belong. A
         // name that reaches BOTH engines is in the inventory above and
         // was pushed before this loop, so it is not reachable here.
-        for (k, v) in &self.session_params {
+        for (k, v) in &self.sess().session_params {
             // Both PostgreSQL tables, because they are not the same
             // list: `canonical_gucs` is what `SHOW` and `pg_settings`
             // render, and `PG_GUC_CONTEXTS` is the fuller catalogue —
@@ -799,7 +800,7 @@ impl Engine {
         //
         // `SHOW COLUMNS` is not PostgreSQL syntax at all, so a non-MySQL
         // session keeps the shape it had.
-        if self.speaks_mysql {
+        if self.sess().speaks_mysql {
             let columns = alloc::vec![
                 ColumnSchema::new("Field", DataType::Text, false),
                 ColumnSchema::new("Type", DataType::Text, false),

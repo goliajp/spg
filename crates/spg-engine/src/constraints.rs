@@ -4428,7 +4428,7 @@ impl Engine {
     /// current catalog; remaining missing-parent errors propagate
     /// up so the caller knows the import was incomplete.
     pub(crate) fn drain_pending_foreign_keys(&mut self) -> Result<(), EngineError> {
-        let pending = core::mem::take(&mut self.pending_foreign_keys);
+        let pending = core::mem::take(&mut self.sess_mut().pending_foreign_keys);
         for (child, fk) in pending {
             // Resolve against the current catalog. Skip silently
             // when the child table itself was dropped between
@@ -4549,7 +4549,7 @@ impl Engine {
                 .filter(|(i, _)| !t.headers().get(*i).is_some_and(|h| h.is_deleted()))
                 .map(|(_, r)| r.values.clone())
                 .collect();
-            enforce_fk_inserts(&st.catalog, tname, &fks, &rows, self.speaks_mysql)?;
+            enforce_fk_inserts(&st.catalog, tname, &fks, &rows, self.sess().speaks_mysql)?;
         }
         // v7.39 (round 712) — and the deferred PK/UNIQUE constraints,
         // through the whole-table validator (the rows are already in the
@@ -4581,7 +4581,7 @@ impl Engine {
                 })
                 .collect();
             for (uc, _) in &deferred_ucs {
-                validate_uniqueness_whole_table(&st.catalog, tname, uc, self.speaks_mysql)?;
+                validate_uniqueness_whole_table(&st.catalog, tname, uc, self.sess().speaks_mysql)?;
             }
         }
         Ok(())

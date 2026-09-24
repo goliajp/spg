@@ -10,6 +10,8 @@
 #![cfg_attr(target_arch = "aarch64", allow(unsafe_code))]
 
 extern crate alloc;
+#[cfg(feature = "std")]
+extern crate std;
 
 pub mod bignum;
 pub mod bloom;
@@ -17,6 +19,7 @@ mod codec;
 pub mod fts_simple;
 pub mod halfvec;
 pub mod jsonb_gin;
+pub mod name_context;
 mod nsw;
 pub mod persistent;
 pub mod persistent_btree;
@@ -5688,33 +5691,24 @@ pub struct Catalog {
     /// `name → tables[index]`. Kept in lock-step with `tables`.
     /// `create_table` is the only write path.
     by_name: CowMeta<BTreeMap<String, usize>>,
-    /// v7.39 (round 436) — the current session's temporary-table namespace.
-    /// A temp table is stored under `<prefix><name>`, and every lookup tries
-    /// that first: exactly PG's `pg_temp` search-path rule, and MySQL's
-    /// "a TEMPORARY table shadows a permanent one of the same name".
+    /// v7.39 (round 436) / 9.0.0 (C8, C9) — what an unqualified name
+    /// resolves against when the calling thread installed no context of its
+    /// own: the temporary namespace (`<prefix><name>` is tried first, PG's
+    /// `pg_temp` rule and MySQL's TEMPORARY shadowing), the case rule, the
+    /// database and the search path.
     ///
-    /// Process-local, never serialised: the engine sets it per session, and
-    /// a catalog read back from disk starts with none. Kept here rather than
-    /// at each of the ~170 engine call sites because `by_name` is private —
-    /// this is the ONE place a table name becomes an index.
-    temp_prefix: Option<String>,
-    /// v7.39.2 — see [`Catalog::set_case_insensitive_names`].
-    case_insensitive_names: bool,
-    /// 9.0.0 (C8) — the database this session is connected to, when it
-    /// is one `CREATE DATABASE` made. `None` is the datadir's own
-    /// database, whose relations keep the shorter key.
-    ///
-    /// Process-local and never serialised, installed per session like
-    /// `temp_prefix` and `search_path`.
-    database: Option<String>,
-    /// 9.0.0 (C9) — the calling session's `search_path`, the schemas an
-    /// UNQUALIFIED relation name is looked for in, in order. Empty means
-    /// `public` alone, which is what a session that never set one has.
-    ///
-    /// Process-local and never serialised, installed per session the way
-    /// `temp_prefix` is, and for the same reason: one catalog serves every
-    /// connection while the search path is the session's own.
-    search_path: Vec<String>,
+    /// Process-local, never serialised. A server installs its connection's
+    /// context on the connection's THREAD instead — see
+    /// [`name_context`] — because this catalog is shared by every
+    /// connection and cloned into every transaction's shadow; what is kept
+    /// here is what a single-session host uses.
+    names: name_context::NameContext,
+    /// 9.2.0 — whether lookups prefer the calling thread's context over
+    /// `names`. An engine turns it on for the catalog its sessions share
+    /// (and every clone of it — a transaction's shadow — inherits it); a
+    /// scratch catalog built for one query keeps its own empty context,
+    /// whichever session the thread is acting for.
+    follows_thread_names: bool,
     /// v7.39 (round 496) — the names of tables this catalog handle has had
     /// changed since the set was last cleared.
     ///
@@ -6569,10 +6563,8 @@ impl Catalog {
             },
             tables: Vec::new(),
             by_name: CowMeta::inline(BTreeMap::new()),
-            database: None,
-            search_path: Vec::new(),
-            temp_prefix: None,
-            case_insensitive_names: false,
+            names: name_context::NameContext::new(),
+            follows_thread_names: false,
             dirty_tables: CowMeta::inline(alloc::collections::BTreeSet::new()),
             dirty_nontable: CowMeta::inline(alloc::collections::BTreeSet::new()),
             next_rel_id: 0,
@@ -7176,7 +7168,8 @@ impl Catalog {
                 return Some(key);
             }
         }
-        for schema in &self.search_path {
+        let names = self.names();
+        for schema in &names.search_path {
             let qualified = spg_sql::namespace::qualified_key(schema, name);
             let key = self.in_this_database(&qualified).into_owned();
             if self.holds_key(&key) {
@@ -7208,7 +7201,8 @@ impl Catalog {
         // NOTE — `resolved_key` answers a key in the SESSION's own
         // keyspace, so the database prefix `path_key` applies is taken
         // back off here; its callers add it themselves.
-        for schema in &self.search_path {
+        let names = self.names();
+        for schema in &names.search_path {
             let key = spg_sql::namespace::qualified_key(schema, name);
             if self.holds_key(self.in_this_database(&key).as_ref()) {
                 return alloc::borrow::Cow::Owned(key);
@@ -8166,14 +8160,16 @@ impl Catalog {
     /// MySQL's TEMPORARY shadowing does. Every name → index resolution in
     /// this catalog goes through here.
     fn resolve_index(&self, name: &str) -> Option<usize> {
-        if let Some(prefix) = &self.temp_prefix {
+        let names = self.names();
+        let db = names.database.as_deref();
+        if let Some(prefix) = &names.temp_prefix {
             let mut mangled = String::with_capacity(prefix.len() + name.len());
             mangled.push_str(prefix);
             mangled.push_str(name);
             if let Some(idx) = self.by_name.get(&mangled) {
                 return Some(*idx);
             }
-            if self.case_insensitive_names
+            if names.case_insensitive_names
                 && let Some(idx) = self.index_ignoring_case(&mangled)
             {
                 return Some(idx);
@@ -8186,32 +8182,32 @@ impl Catalog {
         // database: a relation another database owns is not reachable
         // from here, which is what `CREATE DATABASE` means.
         if spg_sql::namespace::is_qualified(name) {
-            let key = self.in_this_database(name);
+            let key = Self::in_database(db, name);
             return self.by_name.get(key.as_ref()).copied();
         }
         // …and an unqualified one is looked for along the search path,
         // which is PostgreSQL's rule. The `public` entry is the bare key,
         // so a session that never set a path resolves exactly as before.
-        for schema in &self.search_path {
+        for schema in &names.search_path {
             // 9.1.1 — the implicit schema's key IS the bare name, so it is
             // looked up in place. `qualified_key` returns an owned String
             // either way, and a single UPDATE resolves its table several
             // times — the allocations were a visible slice of a one-row
             // write's profile.
             if spg_sql::namespace::qualifier_is_implicit(schema) {
-                let key = self.in_this_database(name);
+                let key = Self::in_database(db, name);
                 if let Some(idx) = self.by_name.get(key.as_ref()) {
                     return Some(*idx);
                 }
                 continue;
             }
             let qualified = spg_sql::namespace::qualified_key(schema, name);
-            let key = self.in_this_database(&qualified);
+            let key = Self::in_database(db, &qualified);
             if let Some(idx) = self.by_name.get(key.as_ref()) {
                 return Some(*idx);
             }
         }
-        let key = self.in_this_database(name);
+        let key = Self::in_database(db, name);
         if let Some(idx) = self.by_name.get(key.as_ref()) {
             return Some(*idx);
         }
@@ -8234,7 +8230,7 @@ impl Catalog {
         //
         // PostgreSQL sessions never set this: `"MyTable"` and `mytable`
         // are two relations there, and the flag is off.
-        if self.case_insensitive_names {
+        if names.case_insensitive_names {
             return self.index_ignoring_case(name);
         }
         None
@@ -8262,21 +8258,22 @@ impl Catalog {
     /// the way it installs `temp_prefix`: on every session switch, into
     /// the main catalog and into every open transaction's shadow.
     pub fn set_case_insensitive_names(&mut self, on: bool) {
-        self.case_insensitive_names = on;
+        self.names.case_insensitive_names = on;
     }
 
     /// v7.39 (round 436) — install the calling session's temp namespace.
     /// `None` disables temp resolution entirely (a session that never made
     /// one pays a single `Option` check per lookup).
     pub fn set_temp_prefix(&mut self, prefix: Option<String>) {
-        self.temp_prefix = prefix;
+        self.names.temp_prefix = prefix;
     }
 
     /// The mangled storage name a temp table of `name` takes in this
     /// session, or `None` when the session has no temp namespace.
     #[must_use]
     pub fn temp_name_for(&self, name: &str) -> Option<String> {
-        self.temp_prefix
+        self.names()
+            .temp_prefix
             .as_ref()
             .map(|p| alloc::format!("{p}{name}"))
     }
@@ -8943,7 +8940,7 @@ impl Catalog {
         // drops the TEMPORARY one and leaves a permanent namesake standing
         // (measured). Removing by the raw name would have dropped the
         // permanent table out from under every other session.
-        let key = match self.temp_prefix.as_ref() {
+        let key = match self.names().temp_prefix.as_ref() {
             Some(p) => {
                 let mangled = alloc::format!("{p}{name}");
                 if self.by_name.contains_key(&mangled) {
@@ -9130,7 +9127,8 @@ impl Catalog {
         if !bare.starts_with(Self::TEMP_NAME_MARKER) {
             return Some(bare);
         }
-        let prefix = self.temp_prefix.as_ref()?;
+        let names = self.names();
+        let prefix = names.temp_prefix.as_ref()?;
         bare.strip_prefix(prefix.as_str())
     }
 
@@ -9145,6 +9143,12 @@ impl Catalog {
     /// For the datadir's own database that is the key itself, which is
     /// why nothing existing is re-keyed.
     fn in_this_database<'a>(&self, key: &'a str) -> alloc::borrow::Cow<'a, str> {
+        Self::in_database(self.names().database.as_deref(), key)
+    }
+
+    /// [`Catalog::in_this_database`] with the database already read, for a
+    /// caller that resolves several keys against one context.
+    fn in_database<'a>(database: Option<&str>, key: &'a str) -> alloc::borrow::Cow<'a, str> {
         // A synthesised catalog relation is materialised into a scratch
         // catalog under its own internal name and read straight back; it
         // belongs to no database, and the leading underscores keep the
@@ -9152,7 +9156,7 @@ impl Catalog {
         if key.starts_with(Self::INTERNAL_NAME_MARKER) {
             return alloc::borrow::Cow::Borrowed(key);
         }
-        match &self.database {
+        match database {
             None => alloc::borrow::Cow::Borrowed(key),
             Some(db) => {
                 let (schema, name) = spg_sql::namespace::split_key(key);
@@ -9169,21 +9173,32 @@ impl Catalog {
     #[must_use]
     pub fn in_current_database(&self, key: &str) -> bool {
         key.starts_with(Self::INTERNAL_NAME_MARKER)
-            || spg_sql::namespace::database_of(key) == self.database.as_deref()
+            || spg_sql::namespace::database_of(key) == self.names().database.as_deref()
     }
 
     /// 9.0.0 (C8) — install the database this session is connected to.
     /// `None` is the datadir's own. Same shape as
     /// [`Catalog::set_search_path`].
     pub fn set_database(&mut self, database: Option<String>) {
-        self.database = database;
+        self.names.database = database;
     }
 
-    /// The database this session is connected to, or `None` for the
-    /// datadir's own.
+    /// The database this catalog's OWN context names — not the calling
+    /// thread's, which a lookup prefers; see [`name_context`].
     #[must_use]
+    #[deprecated(
+        since = "9.2.0",
+        note = "a server thread's own context overrides it; use `effective_database`"
+    )]
     pub fn database(&self) -> Option<&str> {
-        self.database.as_deref()
+        self.names.database.as_deref()
+    }
+
+    /// 9.2.0 — the database a lookup made now would use: the calling
+    /// thread's context when it installed one, this catalog's otherwise.
+    #[must_use]
+    pub fn effective_database(&self) -> Option<String> {
+        self.names().database.clone()
     }
 
     /// 9.0.0 (C9) — install the calling session's `search_path`. Same
@@ -9191,13 +9206,42 @@ impl Catalog {
     /// catalog serves every connection, so a per-session answer has to be
     /// re-installed on each switch. An empty path means `public` alone.
     pub fn set_search_path(&mut self, path: Vec<String>) {
-        self.search_path = path;
+        self.names.search_path = path;
     }
 
-    /// The schemas an unqualified name is looked for in, in order.
+    /// The search path this catalog's OWN context holds — not the calling
+    /// thread's, which a lookup prefers; see [`name_context`].
     #[must_use]
+    #[deprecated(
+        since = "9.2.0",
+        note = "a server thread's own context overrides it; use `effective_search_path`"
+    )]
     pub fn search_path(&self) -> &[String] {
-        &self.search_path
+        &self.names.search_path
+    }
+
+    /// 9.2.0 — the schemas a lookup made now would search, in order: the
+    /// calling thread's context when it installed one, this catalog's
+    /// otherwise.
+    #[must_use]
+    pub fn effective_search_path(&self) -> Vec<String> {
+        self.names().search_path.clone()
+    }
+
+    /// The name context lookups use right now; see [`name_context`].
+    fn names(&self) -> name_context::Names<'_> {
+        if self.follows_thread_names {
+            name_context::effective(&self.names)
+        } else {
+            name_context::Names::Own(&self.names)
+        }
+    }
+
+    /// 9.2.0 — make lookups on this catalog (and on every clone made from
+    /// it afterwards) prefer the calling thread's name context; see
+    /// [`name_context`]. For the catalog a multi-session host shares.
+    pub fn follow_thread_names(&mut self, on: bool) {
+        self.follows_thread_names = on;
     }
 
     /// The stored KEY of every relation this session may see, in catalog

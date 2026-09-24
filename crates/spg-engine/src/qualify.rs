@@ -157,10 +157,11 @@ pub(crate) fn stored_relation_key(cat: &Catalog, name: &str, qualified: bool) ->
 /// The schemas a bare name is looked for in, in order; a session that
 /// never set a path looks in `public`.
 fn path_order(cat: &Catalog) -> Vec<String> {
-    if cat.search_path().is_empty() {
+    let path = cat.effective_search_path();
+    if path.is_empty() {
         alloc::vec![String::from(spg_sql::namespace::PUBLIC)]
     } else {
-        cat.search_path().to_vec()
+        path
     }
 }
 

@@ -54,7 +54,7 @@ bumpalo     = { version = "3", default-features = false, features = ["collection
 spg-wire     = { path = "crates/spg-wire", version = "9.0" }
 spg-crypto   = { path = "crates/spg-crypto", version = "9.0" }
 spg-sql      = { path = "crates/spg-sql", version = "9.0" }
-spg-storage  = { path = "crates/spg-storage", version = "9.0" }
+spg-storage  = { path = "crates/spg-storage", version = "9.0", default-features = false }
 spg-audit    = { path = "crates/spg-audit", version = "9.0" }
 spg-manifest = { path = "crates/spg-manifest", version = "9.0" }
 spg-tzif     = { path = "crates/spg-tzif", version = "9.0" }

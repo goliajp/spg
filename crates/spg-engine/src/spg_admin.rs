@@ -353,7 +353,10 @@ impl Engine {
     /// `SPG_PLAN_CACHE_MAX` env at startup; uses this to override
     /// the compile-time default of 256.
     pub fn set_plan_cache_max(&mut self, n: usize) {
-        self.plan_cache.set_max_entries(n);
+        self.plan_cache_max = n;
+        for bag in self.all_sessions_mut() {
+            bag.plan_cache.set_max_entries(n);
+        }
     }
 
     /// v6.5.2 — materialise `spg_stat_activity` rows. Pulls a fresh

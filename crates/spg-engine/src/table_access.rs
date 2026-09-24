@@ -404,7 +404,7 @@ impl Engine {
                         idx,
                         col,
                         &value,
-                        self.speaks_mysql,
+                        self.sess().speaks_mysql,
                     )
                 {
                     let mut ids = Vec::new();
@@ -611,7 +611,7 @@ impl Engine {
                         idx,
                         col,
                         &value,
-                        self.speaks_mysql,
+                        self.sess().speaks_mysql,
                     )?;
                     for loc in idx.lookup_eq(&key) {
                         match *loc {

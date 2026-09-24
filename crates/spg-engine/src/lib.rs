@@ -76,6 +76,7 @@ mod immutable_fn;
 mod index_access;
 mod index_def;
 mod info_schema;
+mod session_scope;
 
 /// 9.0.0 (N23) — every `information_schema` relation PostgreSQL 18.6
 /// publishes, for the pin that asks each one whether it answers.
@@ -1018,7 +1019,7 @@ pub struct CatalogSnapshot {
 ///
 /// Rather than thread a session handle through every call site, the
 /// engine keeps the ACTIVE session's state in its own fields — so the
-/// ~40 existing `self.session_params` / `self.backslash_escapes` uses
+/// ~40 existing `self.sess().session_params` / `self.sess().backslash_escapes` uses
 /// are untouched — and swaps the whole bag when the caller announces a
 /// different session. Embedded hosts never announce one and stay on
 /// session 0 forever, exactly as before.
@@ -1144,7 +1145,7 @@ pub(crate) struct SessionBag {
     /// own copy where the rest of its state already lives — the place
     /// r306's comment says every piece of per-connection state belongs
     /// so it never gets a process-wide version to regress from.
-    pub(crate) isolation_level: spg_sql::ast::IsolationLevel,
+    pub(crate) current_isolation_level: spg_sql::ast::IsolationLevel,
     /// v7.39 (round 306) — open large-object descriptors. Per session
     /// from the start, deliberately: r277/r279/r283 each landed a piece
     /// of per-connection state on the process-wide engine first and had
@@ -1168,7 +1169,7 @@ pub(crate) struct SessionBag {
     /// 0; an insert that generates an AUTO_INCREMENT value sets it to the
     /// FIRST one generated; a statement that generates none — an explicit
     /// id, an UPDATE, a DELETE, a plain table — leaves it alone.
-    pub(crate) last_insert_id: i64,
+    pub(crate) last_insert_id: core::sync::atomic::AtomicI64,
     /// v7.39 (round 426) — MySQL's `ROW_COUNT()`. Per SESSION like
     /// `last_insert_id`. MariaDB, measured: a DML statement leaves the
     /// number of rows it CHANGED (an UPDATE that matched but changed
@@ -1190,6 +1191,96 @@ pub(crate) struct SessionBag {
     /// to name the catalog map it lives in.
     pub(crate) temp_sequences: alloc::collections::BTreeSet<String>,
     pub(crate) temp_views: alloc::collections::BTreeSet<String>,
+    /// v7.38.18 (C12) — the diagnostics area of the statement that is
+    /// running RIGHT NOW, which is not the one a read returns. MySQL 9
+    /// answers `SELECT @@warning_count` with the PREVIOUS statement's
+    /// count and only then replaces the visible set with its own (a
+    /// second read in a row therefore answers 0). Producers fill this;
+    /// [`Engine::dispatch_stmt_inner`] publishes it into
+    /// `mysql_warnings` when the statement ends. Never live across
+    /// statements, so it is not part of [`SessionBag`].
+    pub(crate) mysql_stmt_warnings: Vec<MysqlWarning>,
+    /// v7.39 — is the open transaction read-only. `BEGIN READ ONLY` was
+    /// parsed and discarded, so the mode existed only in the SQL text and
+    /// every write inside such a transaction was accepted and committed.
+    pub(crate) current_tx_read_only: bool,
+    /// v7.40.12 — the open transaction's DEFERRABLE property, reported
+    /// by `transaction_deferrable`. Parsed and dropped until now, so
+    /// `BEGIN DEFERRABLE; SHOW transaction_deferrable` answered `off`
+    /// where PG 18.6 answers `on`.
+    pub(crate) current_tx_deferrable: bool,
+    /// v7.39 (GUC knife 3) — parsed DateStyle / IntervalStyle /
+    /// extra_float_digits, kept in lockstep with `session_params` so
+    /// renderers don't re-parse GUC text per cell.
+    pub(crate) render_style: crate::eval::RenderStyle,
+    /// v7.14.0 — when `SET FOREIGN_KEY_CHECKS=0` is in effect
+    /// (mysqldump preamble), the FK existence + arity check at
+    /// CREATE TABLE time is deferred. FKs referencing a
+    /// not-yet-existing parent land in `pending_foreign_keys`
+    /// keyed by child table; `SET FOREIGN_KEY_CHECKS=1` drains
+    /// the queue and resolves each FK against the now-complete
+    /// catalog. Empty by default; the queue is drained on every
+    /// `RESET ALL` too.
+    pub(crate) foreign_key_checks: bool,
+    pub(crate) pending_foreign_keys:
+        Vec<(alloc::string::String, spg_sql::ast::ForeignKeyConstraint)>,
+    /// v7.39 (read01 round 46) — NOTICEs raised by the statement now
+    /// executing. PG emits a NoticeResponse whenever an `IF EXISTS` /
+    /// `IF NOT EXISTS` clause makes it skip work ("table \"t\" does not
+    /// exist, skipping"). The engine appends the PG-worded text here;
+    /// the caller drains it with [`Engine::take_notices`] after each
+    /// statement (pgwire turns each into an 'N' message, embedded
+    /// callers can ignore or surface them). Cleared at the start of
+    /// every statement so a notice never leaks into the next one.
+    pub(crate) pending_notices: Vec<Notice>,
+    /// 9.0.0 (A4b) — the `CONTEXT:` line the last statement's error
+    /// carries, when it was raised inside a PL/pgSQL body.
+    ///
+    /// PostgreSQL ends such an error with
+    /// `CONTEXT:  PL/pgSQL function inline_code_block line 3 at RAISE`
+    /// and SPG sent the ERROR alone, so a client could see that
+    /// something failed but not where inside the function. It rides here
+    /// rather than on `EngineError` for the same reason the NOTICEs do:
+    /// one channel per statement, read by the wire on its way out.
+    pub(crate) pending_error_context: Option<String>,
+    /// v6.3.0 — engine-level plan cache. Caches the post-`prepare()`
+    /// `Statement` keyed on SQL text. In-memory only — does NOT ride
+    /// the snapshot envelope (rebuilt on demand after restart).
+    pub(crate) plan_cache: plan_cache::PlanCache,
+    /// 9.2.0 — what this session's unqualified names resolve against,
+    /// kept in lockstep with the settings it is derived from and installed
+    /// on the thread whenever the thread acts for this session. See
+    /// `spg_storage::name_context`.
+    pub(crate) names: alloc::sync::Arc<spg_storage::name_context::NameContext>,
+    /// v7.39 (round 222) — channels this session LISTENs on. Never
+    /// serialized. Until 9.2.0 one set served every connection, so a
+    /// notification went to every connection once anyone listened.
+    pub(crate) listen_channels: BTreeSet<String>,
+    /// v7.39 (round 222) — NOTIFYs raised inside the current transaction,
+    /// held until COMMIT (PG: transactional delivery, deduplicated within
+    /// the tx); dropped at ROLLBACK.
+    pub(crate) tx_pending_notifies: Vec<(String, String)>,
+}
+
+/// A slot of [`Engine`]'s session table.
+#[derive(Debug)]
+pub(crate) struct SessionEntry {
+    pub(crate) id: u32,
+    pub(crate) bag: SessionBag,
+}
+
+/// 9.2.0 — a committed notification and who is to receive it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoutedNotification {
+    /// The channel it was sent on.
+    pub channel: String,
+    /// Its payload; empty when `NOTIFY` gave none.
+    pub payload: String,
+    /// The session that sent it — PostgreSQL reports its backend pid.
+    pub sender: u32,
+    /// The sessions listening on `channel` when it was delivered. Only
+    /// they receive it.
+    pub listeners: Vec<u32>,
 }
 
 impl Default for SessionBag {
@@ -1225,16 +1316,28 @@ impl Default for SessionBag {
             prepared_statements: BTreeMap::new(),
             seq_currvals: BTreeMap::new(),
             last_sequence_used: None,
-            isolation_level: spg_sql::ast::IsolationLevel::ReadCommitted,
+            current_isolation_level: spg_sql::ast::IsolationLevel::ReadCommitted,
             lo_descriptors: BTreeMap::new(),
             lo_next_fd: 0,
             cursors: BTreeMap::new(),
-            last_insert_id: 0,
+            last_insert_id: core::sync::atomic::AtomicI64::new(0),
             row_count: 0,
             user_vars: BTreeMap::new(),
             temp_tables: alloc::collections::BTreeSet::new(),
             temp_sequences: alloc::collections::BTreeSet::new(),
             temp_views: alloc::collections::BTreeSet::new(),
+            mysql_stmt_warnings: Vec::new(),
+            current_tx_read_only: false,
+            current_tx_deferrable: false,
+            render_style: crate::eval::RenderStyle::default(),
+            foreign_key_checks: true,
+            pending_foreign_keys: Vec::new(),
+            pending_notices: Vec::new(),
+            pending_error_context: None,
+            plan_cache: plan_cache::PlanCache::new(),
+            listen_channels: BTreeSet::new(),
+            tx_pending_notifies: Vec::new(),
+            names: alloc::sync::Arc::new(spg_storage::name_context::NameContext::new()),
         }
     }
 }
@@ -1494,61 +1597,22 @@ pub struct Engine {
     /// statements. Explicit transactions bypass this (their version is
     /// the deterministic `tx_writer_versions` entry).
     stmt_writer_version: Option<u64>,
-    /// v7.22 (round-13 T3) — session string-literal dialect. `false`
-    /// (default) = PG semantics (backslash literal, `''` escape);
-    /// `true` = MySQL semantics (`\'` etc.). Flipped by the
-    /// deterministic session signals each dump emits: `SET sql_mode`
-    /// (only MySQL clients/dumps send it) turns it on,
-    /// `SET standard_conforming_strings = on` (every pg_dump
-    /// preamble) turns it off. The plan cache is cleared on every
-    /// flip — the same SQL text lexes differently per dialect.
-    backslash_escapes: bool,
-    /// v7.39 (round 470) — see [`SessionBag::mysql_strict`].
-    mysql_strict: bool,
-    /// v7.39 — see [`SessionBag::mysql_ansi_quotes`].
-    mysql_ansi_quotes: bool,
-    /// v7.39 — see [`SessionBag::speaks_mysql`].
-    speaks_mysql: bool,
-    /// v7.39.2 — see [`SessionBag::mysql_only_full_group_by`].
-    mysql_only_full_group_by: bool,
-    /// v7.38.18 (C12) — see [`SessionBag::mysql_warnings`]. Lives on
-    /// the Engine like every other live-session field and swaps with
-    /// the bag, because the server runs ONE Engine for every
-    /// connection and per-connection state that does not swap leaks
-    /// across them.
-    mysql_warnings: Vec<MysqlWarning>,
 
-    /// v7.38.18 (C12) — the diagnostics area of the statement that is
-    /// running RIGHT NOW, which is not the one a read returns. MySQL 9
-    /// answers `SELECT @@warning_count` with the PREVIOUS statement's
-    /// count and only then replaces the visible set with its own (a
-    /// second read in a row therefore answers 0). Producers fill this;
-    /// [`Engine::dispatch_stmt_inner`] publishes it into
-    /// `mysql_warnings` when the statement ends. Never live across
-    /// statements, so it is not part of [`SessionBag`].
-    mysql_stmt_warnings: Vec<MysqlWarning>,
-    /// v7.39 (round 306) — the live session's open large-object
-    /// descriptors, swapped in and out with the rest of its bag.
-    pub(crate) lo_descriptors: BTreeMap<i32, LargeObjectDescriptor>,
-    pub(crate) lo_next_fd: i32,
-    /// v7.37.17 — name of the sequence most recently advanced by
-    /// nextval() in this Engine (session). Backs PG's lastval().
-    /// None until the first nextval; PG errors in that state.
-    last_sequence_used: Option<String>,
-    /// v7.39 (round 499) — per-session `currval` values; see
-    /// [`SessionBag::seq_currvals`].
-    seq_currvals: alloc::collections::BTreeMap<String, i64>,
-    /// v7.39 (round 277) — SQL-level prepared statements, session
-    /// scoped exactly as in PG. Keyed by name; each entry keeps the
-    /// parsed body (placeholders intact), the declared parameter type
-    /// names and the statement text `pg_prepared_statements` reports.
-    prepared_statements: alloc::collections::BTreeMap<String, PreparedSqlStatement>,
-    /// v7.39 (round 279) — which connection's state is currently
-    /// installed in the fields above. 0 is the embedded / default
-    /// session.
-    current_session: u32,
-    /// Parked state for every OTHER connection.
-    sessions: BTreeMap<u32, SessionBag>,
+    /// 9.2.0 — the default session (id 0): an embedded host's only one,
+    /// and the one a thread uses when it acts for no session this engine
+    /// knows.
+    session0: SessionBag,
+    /// 9.2.0 — every other session's state. A thread acting for a session
+    /// reads and writes its entry through `sess()` / `sess_mut()`; which
+    /// entry is recorded per THREAD (see `session_scope`), not here, so
+    /// two connections never share one. A slot is emptied when its
+    /// session ends and reused by the next.
+    sessions: Vec<Option<SessionEntry>>,
+    /// Session id → its slot in `sessions`.
+    session_slots: BTreeMap<u32, usize>,
+    /// Capacity a session's plan cache is created with; changed for all of
+    /// them by `set_plan_cache_max`.
+    plan_cache_max: usize,
     /// v7.39 (round 279) — advisory locks, held ACROSS sessions and so
     /// deliberately NOT part of the swapped bag: the whole purpose of
     /// an advisory lock is to be visible to the other connection.
@@ -1609,10 +1673,6 @@ pub struct Engine {
     /// Populated by `ANALYZE`; queried via `spg_statistic` virtual
     /// table. Persistence rides the v5 envelope trailer.
     statistics: statistics::Statistics,
-    /// v6.3.0 — engine-level plan cache. Caches the post-`prepare()`
-    /// `Statement` keyed on SQL text. In-memory only — does NOT ride
-    /// the snapshot envelope (rebuilt on demand after restart).
-    plan_cache: plan_cache::PlanCache,
     /// v6.5.1 — per-distinct-SQL execution stats. In-memory only,
     /// surfaced via `spg_stat_query` virtual table. Updated by the
     /// `execute_*` paths after a successful execute.
@@ -1637,29 +1697,6 @@ pub struct Engine {
     /// = no slow-query logging.
     slow_query_threshold_us: Option<u64>,
     slow_query_logger: Option<SlowQueryLogger>,
-    /// v7.12.1 — session parameters set via `SET <name> = <value>`.
-    /// Only `default_text_search_config` is consumed by the engine
-    /// today (the FTS function dispatcher reads it when
-    /// `to_tsvector(text)` is called without an explicit config).
-    /// All other names are accepted + recorded so PG-dump output
-    /// loads, but have no behavioural effect.
-    pub(crate) session_params: BTreeMap<String, String>,
-    /// v7.39 (round 218) — open server-side cursors (DECLARE … CURSOR),
-    /// keyed by name. Materialized at DECLARE (INSENSITIVE semantics —
-    /// PG's only actual behaviour too); FETCH / MOVE walk the stored rows.
-    /// Lifecycle: created only inside a transaction; COMMIT closes
-    /// non-HOLD cursors and marks WITH HOLD ones held; ROLLBACK closes
-    /// everything not already held by an earlier commit. Never serialized.
-    /// Session-scoped in PG; SPG stores them engine-wide (the same
-    /// process-level session-state architecture wall as `session_params`).
-    pub(crate) cursors: BTreeMap<String, cursor::OpenCursor>,
-    /// v7.39 (round 347, M2) — the current session's LAST_INSERT_ID().
-    /// Swapped with [`SessionBag`] like every other per-connection slot.
-    /// An atomic because `LAST_INSERT_ID(expr)` SETS it while evaluation
-    /// holds only `&Engine` — and `Engine` must stay `Sync`, which a
-    /// `Cell` would have taken away (spg-embedded-tokio shares one across
-    /// tasks; clippy caught it there before the tests did).
-    pub(crate) last_insert_id: core::sync::atomic::AtomicI64,
     /// v7.40.11 — what THIS statement put in an AUTO_INCREMENT column,
     /// which is a different quantity from `LAST_INSERT_ID()` and is the
     /// one the MySQL wire's OK packet carries. Measured on MySQL 9.7.2
@@ -1674,50 +1711,10 @@ pub struct Engine {
     /// turns this field into `getGeneratedKeys()`, and a wrong key there
     /// is worse than none.
     pub(crate) statement_insert_id: core::sync::atomic::AtomicI64,
-    /// v7.39 (round 426) — the current session's ROW_COUNT(). Swapped
-    /// with [`SessionBag`] like every other per-connection slot. A plain
-    /// i64: unlike LAST_INSERT_ID it is only ever WRITTEN from the
-    /// statement driver, which holds `&mut Engine`.
-    pub(crate) row_count: i64,
-    /// v7.39 (round 430) — this session's MySQL USER variables.
-    /// Swapped with [`SessionBag`] like every other per-connection slot.
-    pub(crate) user_vars: BTreeMap<String, spg_storage::Value<'static>>,
-    /// v7.39 (round 436) — the logical names of this session's TEMPORARY
-    /// tables. Swapped with [`SessionBag`]; see `session_temp_name`.
-    pub(crate) temp_tables: BTreeSet<String>,
-    pub(crate) temp_sequences: BTreeSet<String>,
-    pub(crate) temp_views: BTreeSet<String>,
-    /// v7.39 (round 222) — channels this session LISTENs on. Engine-wide
-    /// (the same process-level session-state architecture wall as
-    /// `session_params`). Never serialized.
-    pub(crate) listen_channels: BTreeSet<String>,
-    /// v7.39 (round 222) — NOTIFYs raised inside the current transaction,
-    /// held until COMMIT (PG: transactional delivery, deduplicated within
-    /// the tx); dropped at ROLLBACK.
-    pub(crate) tx_pending_notifies: Vec<(String, String)>,
     /// v7.39 (round 222) — committed notifications on LISTENed channels,
     /// awaiting a drain by the wire layer ('A' NotificationResponse) or an
     /// embedded caller ([`Engine::take_notifications`]).
-    pub(crate) delivered_notifies: Vec<(String, String)>,
-    /// v7.39 (read01 round 46) — NOTICEs raised by the statement now
-    /// executing. PG emits a NoticeResponse whenever an `IF EXISTS` /
-    /// `IF NOT EXISTS` clause makes it skip work ("table \"t\" does not
-    /// exist, skipping"). The engine appends the PG-worded text here;
-    /// the caller drains it with [`Engine::take_notices`] after each
-    /// statement (pgwire turns each into an 'N' message, embedded
-    /// callers can ignore or surface them). Cleared at the start of
-    /// every statement so a notice never leaks into the next one.
-    pending_notices: Vec<Notice>,
-    /// 9.0.0 (A4b) — the `CONTEXT:` line the last statement's error
-    /// carries, when it was raised inside a PL/pgSQL body.
-    ///
-    /// PostgreSQL ends such an error with
-    /// `CONTEXT:  PL/pgSQL function inline_code_block line 3 at RAISE`
-    /// and SPG sent the ERROR alone, so a client could see that
-    /// something failed but not where inside the function. It rides here
-    /// rather than on `EngineError` for the same reason the NOTICEs do:
-    /// one channel per statement, read by the wire on its way out.
-    pending_error_context: Option<String>,
+    pub(crate) delivered_notifies: Vec<RoutedNotification>,
     /// v7.38 (read01 P3.12) — cumulative row-write counters feeding
     /// `pg_stat_database` (database-wide `tup_inserted` / `tup_updated` /
     /// `tup_deleted`). Bumped by the affected-row count of each successful
@@ -1795,10 +1792,6 @@ pub struct Engine {
     /// removal of the slot's `TxState`, which every COMMIT path does
     /// before it reverts these.
     pub(crate) local_guc_saves: BTreeMap<TxId, Vec<(String, Option<String>)>>,
-    /// v7.39 (GUC knife 3) — parsed DateStyle / IntervalStyle /
-    /// extra_float_digits, kept in lockstep with `session_params` so
-    /// renderers don't re-parse GUC text per cell.
-    pub(crate) render_style: crate::eval::RenderStyle,
     pub(crate) savepoint_guc_marks: BTreeMap<TxId, Vec<(String, usize)>>,
     /// v7.12.7 — depth counter for trigger-emitted embedded SQL.
     /// Each time the engine executes a `DeferredEmbeddedStmt` it
@@ -1813,15 +1806,6 @@ pub struct Engine {
     /// rule-rewrite path (which would recurse forever). INSERT captures its
     /// post-image rows directly and needs no such guard.
     rule_rewrite_active: bool,
-    /// v7.14.0 — when `SET FOREIGN_KEY_CHECKS=0` is in effect
-    /// (mysqldump preamble), the FK existence + arity check at
-    /// CREATE TABLE time is deferred. FKs referencing a
-    /// not-yet-existing parent land in `pending_foreign_keys`
-    /// keyed by child table; `SET FOREIGN_KEY_CHECKS=1` drains
-    /// the queue and resolves each FK against the now-complete
-    /// catalog. Empty by default; the queue is drained on every
-    /// `RESET ALL` too.
-    foreign_key_checks: bool,
     /// v7.16.2 — true on the temp Engine an outer
     /// `exec_select_with_meta_views` builds, telling that
     /// temp engine "stop short-circuiting into the meta-view
@@ -1831,7 +1815,6 @@ pub struct Engine {
     /// `__spg_info_columns`) still triggers
     /// `select_references_meta_view`.
     meta_views_materialised: bool,
-    pending_foreign_keys: Vec<(alloc::string::String, spg_sql::ast::ForeignKeyConstraint)>,
     /// v7.38 元机制 D — frozen snapshot of `SPG_TEST_*` env vars. Read
     /// once at construction (`with_env_cfg`) and queried on hot paths
     /// via `engine.env_cfg().<field>`. Production builds keep this at
@@ -1893,21 +1876,6 @@ pub struct Engine {
     /// or any length mismatch (a vacuum moved rows) -> full refresh.
     matview_row_map:
         alloc::collections::BTreeMap<String, (usize, alloc::collections::BTreeMap<u64, usize>)>,
-    /// v7.38 轴 4 — currently-selected SQL isolation level. Set by
-    /// `SET TRANSACTION ISOLATION LEVEL …`; read by
-    /// `SHOW transaction_isolation`. v7.37.8 implements the
-    /// SQL surface; actual semantic differentiation (REPEATABLE READ
-    /// snapshot / SERIALIZABLE SSI) lands in a separate train.
-    pub(crate) current_isolation_level: spg_sql::ast::IsolationLevel,
-    /// v7.39 — is the open transaction read-only. `BEGIN READ ONLY` was
-    /// parsed and discarded, so the mode existed only in the SQL text and
-    /// every write inside such a transaction was accepted and committed.
-    pub(crate) current_tx_read_only: bool,
-    /// v7.40.12 — the open transaction's DEFERRABLE property, reported
-    /// by `transaction_deferrable`. Parsed and dropped until now, so
-    /// `BEGIN DEFERRABLE; SHOW transaction_deferrable` answered `off`
-    /// where PG 18.6 answers `on`.
-    pub(crate) current_tx_deferrable: bool,
 }
 
 /// v7.12.7 — hard cap on nested trigger-emitted embedded SQL
@@ -2058,27 +2026,17 @@ pub type AuditVerifier = fn() -> (i64, i64);
 impl Engine {
     pub fn new() -> Self {
         Self {
-            catalog: Catalog::new(),
+            catalog: Self::shared(Catalog::new()),
             parallel_runner: ParallelRunnerSlot::default(),
             tx_catalogs: BTreeMap::new(),
             table_last_commit: BTreeMap::new(),
             commit_seq: 0,
             current_tx: None,
-            backslash_escapes: false,
-            mysql_strict: true,
-            mysql_ansi_quotes: false,
-            speaks_mysql: false,
-            mysql_only_full_group_by: true,
-            mysql_warnings: Vec::new(),
-            mysql_stmt_warnings: Vec::new(),
-            lo_descriptors: BTreeMap::new(),
-            lo_next_fd: 0,
-            prepared_statements: alloc::collections::BTreeMap::new(),
-            current_session: 0,
-            sessions: BTreeMap::new(),
+            session0: SessionBag::default(),
+            sessions: Vec::new(),
+            session_slots: BTreeMap::new(),
+            plan_cache_max: plan_cache::PLAN_CACHE_MAX_ENTRIES,
             advisory_locks: BTreeMap::new(),
-            last_sequence_used: None,
-            seq_currvals: alloc::collections::BTreeMap::new(),
             next_tx_id: 1,
             active_writer_versions: BTreeSet::new(),
             aborted_versions: BTreeSet::new(),
@@ -2099,27 +2057,14 @@ impl Engine {
             publications: publications::Publications::new(),
             subscriptions: subscriptions::Subscriptions::new(),
             statistics: statistics::Statistics::new(),
-            plan_cache: plan_cache::PlanCache::new(),
             query_stats: query_stats::QueryStats::new(),
             activity_provider: None,
             audit_chain_provider: None,
             audit_verifier: None,
             slow_query_threshold_us: None,
             slow_query_logger: None,
-            session_params: BTreeMap::new(),
-            cursors: BTreeMap::new(),
-            last_insert_id: core::sync::atomic::AtomicI64::new(0),
             statement_insert_id: core::sync::atomic::AtomicI64::new(0),
-            row_count: 0,
-            user_vars: BTreeMap::new(),
-            temp_tables: BTreeSet::new(),
-            temp_sequences: BTreeSet::new(),
-            temp_views: BTreeSet::new(),
-            listen_channels: BTreeSet::new(),
-            tx_pending_notifies: Vec::new(),
             delivered_notifies: Vec::new(),
-            pending_notices: Vec::new(),
-            pending_error_context: None,
             spill_stats: crate::tempstore::SpillStats::default(),
             xact_commit: core::sync::atomic::AtomicU64::new(0),
             xact_rollback: core::sync::atomic::AtomicU64::new(0),
@@ -2139,22 +2084,16 @@ impl Engine {
             stat_tup_updated: 0,
             stat_tup_deleted: 0,
             local_guc_saves: BTreeMap::new(),
-            render_style: crate::eval::RenderStyle::default(),
             savepoint_guc_marks: BTreeMap::new(),
             trigger_recursion_depth: 0,
             rule_rewrite_active: false,
-            foreign_key_checks: true,
             meta_views_materialised: false,
-            pending_foreign_keys: Vec::new(),
             env_cfg: testkit::EnvConfig::default(),
             #[cfg(feature = "injection-points")]
             injection_store: alloc::sync::Arc::new(
                 crate::testkit::injection::InjectionStore::default(),
             ),
             redo_capture: false,
-            current_isolation_level: spg_sql::ast::IsolationLevel::ReadCommitted,
-            current_tx_read_only: false,
-            current_tx_deferrable: false,
             last_redo: Vec::new(),
             table_change_seq: alloc::collections::BTreeMap::new(),
             matview_refresh_watermark: alloc::collections::BTreeMap::new(),
@@ -2586,27 +2525,17 @@ impl Engine {
     pub fn restore(catalog: Catalog) -> Self {
         Self {
             lock_skip_rows: None,
-            catalog,
+            catalog: Self::shared(catalog),
             parallel_runner: ParallelRunnerSlot::default(),
             tx_catalogs: BTreeMap::new(),
             table_last_commit: BTreeMap::new(),
             commit_seq: 0,
             current_tx: None,
-            backslash_escapes: false,
-            mysql_strict: true,
-            mysql_ansi_quotes: false,
-            speaks_mysql: false,
-            mysql_only_full_group_by: true,
-            mysql_warnings: Vec::new(),
-            mysql_stmt_warnings: Vec::new(),
-            lo_descriptors: BTreeMap::new(),
-            lo_next_fd: 0,
-            prepared_statements: alloc::collections::BTreeMap::new(),
-            current_session: 0,
-            sessions: BTreeMap::new(),
+            session0: SessionBag::default(),
+            sessions: Vec::new(),
+            session_slots: BTreeMap::new(),
+            plan_cache_max: plan_cache::PLAN_CACHE_MAX_ENTRIES,
             advisory_locks: BTreeMap::new(),
-            last_sequence_used: None,
-            seq_currvals: alloc::collections::BTreeMap::new(),
             next_tx_id: 1,
             active_writer_versions: BTreeSet::new(),
             aborted_versions: BTreeSet::new(),
@@ -2626,27 +2555,14 @@ impl Engine {
             publications: publications::Publications::new(),
             subscriptions: subscriptions::Subscriptions::new(),
             statistics: statistics::Statistics::new(),
-            plan_cache: plan_cache::PlanCache::new(),
             query_stats: query_stats::QueryStats::new(),
             activity_provider: None,
             audit_chain_provider: None,
             audit_verifier: None,
             slow_query_threshold_us: None,
             slow_query_logger: None,
-            session_params: BTreeMap::new(),
-            cursors: BTreeMap::new(),
-            last_insert_id: core::sync::atomic::AtomicI64::new(0),
             statement_insert_id: core::sync::atomic::AtomicI64::new(0),
-            row_count: 0,
-            user_vars: BTreeMap::new(),
-            temp_tables: BTreeSet::new(),
-            temp_sequences: BTreeSet::new(),
-            temp_views: BTreeSet::new(),
-            listen_channels: BTreeSet::new(),
-            tx_pending_notifies: Vec::new(),
             delivered_notifies: Vec::new(),
-            pending_notices: Vec::new(),
-            pending_error_context: None,
             spill_stats: crate::tempstore::SpillStats::default(),
             xact_commit: core::sync::atomic::AtomicU64::new(0),
             xact_rollback: core::sync::atomic::AtomicU64::new(0),
@@ -2666,22 +2582,16 @@ impl Engine {
             stat_tup_updated: 0,
             stat_tup_deleted: 0,
             local_guc_saves: BTreeMap::new(),
-            render_style: crate::eval::RenderStyle::default(),
             savepoint_guc_marks: BTreeMap::new(),
             trigger_recursion_depth: 0,
             rule_rewrite_active: false,
-            foreign_key_checks: true,
             meta_views_materialised: false,
-            pending_foreign_keys: Vec::new(),
             env_cfg: testkit::EnvConfig::default(),
             #[cfg(feature = "injection-points")]
             injection_store: alloc::sync::Arc::new(
                 crate::testkit::injection::InjectionStore::default(),
             ),
             redo_capture: false,
-            current_isolation_level: spg_sql::ast::IsolationLevel::ReadCommitted,
-            current_tx_read_only: false,
-            current_tx_deferrable: false,
             last_redo: Vec::new(),
             table_change_seq: alloc::collections::BTreeMap::new(),
             matview_refresh_watermark: alloc::collections::BTreeMap::new(),
@@ -2736,27 +2646,17 @@ impl Engine {
                 };
                 Ok(Self {
                     lock_skip_rows: None,
-                    catalog,
+                    catalog: Self::shared(catalog),
                     parallel_runner: ParallelRunnerSlot::default(),
                     tx_catalogs: BTreeMap::new(),
                     table_last_commit: BTreeMap::new(),
                     commit_seq: 0,
                     current_tx: None,
-                    backslash_escapes: false,
-                    mysql_strict: true,
-                    mysql_ansi_quotes: false,
-                    speaks_mysql: false,
-                    mysql_only_full_group_by: true,
-                    mysql_warnings: Vec::new(),
-                    mysql_stmt_warnings: Vec::new(),
-                    lo_descriptors: BTreeMap::new(),
-                    lo_next_fd: 0,
-                    prepared_statements: alloc::collections::BTreeMap::new(),
-                    current_session: 0,
-                    sessions: BTreeMap::new(),
+                    session0: SessionBag::default(),
+                    sessions: Vec::new(),
+                    session_slots: BTreeMap::new(),
+                    plan_cache_max: plan_cache::PLAN_CACHE_MAX_ENTRIES,
                     advisory_locks: BTreeMap::new(),
-                    last_sequence_used: None,
-                    seq_currvals: alloc::collections::BTreeMap::new(),
                     next_tx_id: 1,
                     active_writer_versions: BTreeSet::new(),
                     aborted_versions: BTreeSet::new(),
@@ -2776,27 +2676,14 @@ impl Engine {
                     publications,
                     subscriptions,
                     statistics,
-                    plan_cache: plan_cache::PlanCache::new(),
                     query_stats: query_stats::QueryStats::new(),
                     activity_provider: None,
                     audit_chain_provider: None,
                     audit_verifier: None,
                     slow_query_threshold_us: None,
                     slow_query_logger: None,
-                    session_params: BTreeMap::new(),
-                    cursors: BTreeMap::new(),
-                    last_insert_id: core::sync::atomic::AtomicI64::new(0),
                     statement_insert_id: core::sync::atomic::AtomicI64::new(0),
-                    row_count: 0,
-                    user_vars: BTreeMap::new(),
-                    temp_tables: BTreeSet::new(),
-                    temp_sequences: BTreeSet::new(),
-                    temp_views: BTreeSet::new(),
-                    listen_channels: BTreeSet::new(),
-                    tx_pending_notifies: Vec::new(),
                     delivered_notifies: Vec::new(),
-                    pending_notices: Vec::new(),
-                    pending_error_context: None,
                     spill_stats: crate::tempstore::SpillStats::default(),
                     xact_commit: core::sync::atomic::AtomicU64::new(0),
                     xact_rollback: core::sync::atomic::AtomicU64::new(0),
@@ -2816,22 +2703,16 @@ impl Engine {
                     stat_tup_updated: 0,
                     stat_tup_deleted: 0,
                     local_guc_saves: BTreeMap::new(),
-                    render_style: crate::eval::RenderStyle::default(),
                     savepoint_guc_marks: BTreeMap::new(),
                     trigger_recursion_depth: 0,
                     rule_rewrite_active: false,
-                    foreign_key_checks: true,
                     meta_views_materialised: false,
-                    pending_foreign_keys: Vec::new(),
                     env_cfg: testkit::EnvConfig::default(),
                     #[cfg(feature = "injection-points")]
                     injection_store: alloc::sync::Arc::new(
                         crate::testkit::injection::InjectionStore::default(),
                     ),
                     redo_capture: false,
-                    current_isolation_level: spg_sql::ast::IsolationLevel::ReadCommitted,
-                    current_tx_read_only: false,
-                    current_tx_deferrable: false,
                     last_redo: Vec::new(),
                     table_change_seq: alloc::collections::BTreeMap::new(),
                     matview_refresh_watermark: alloc::collections::BTreeMap::new(),
@@ -2862,79 +2743,122 @@ impl Engine {
         &self.users
     }
 
-    /// Builder: attach a wall clock so `NOW()` / `CURRENT_TIMESTAMP` /
-    /// `CURRENT_DATE` evaluate to a real value instead of erroring out.
-    /// v7.39 (round 279) — announce which connection is about to run.
-    /// The server calls this before every statement; embedded hosts
-    /// never do and stay on session 0.
+    /// v7.39 (round 279) / 9.2.0 — the calling THREAD acts for session
+    /// `id` from here on: every read and write of session state it makes
+    /// goes to `id`'s entry, created on first sight. The server calls this
+    /// before every statement; embedded hosts never do and stay on
+    /// session 0.
     ///
-    /// Swapping parks the outgoing connection's state and installs the
-    /// incoming one's, creating it on first sight. The plan cache is
-    /// cleared because the string-literal dialect is part of what
-    /// swaps and the same SQL text lexes differently under it.
+    /// Until 9.2.0 this installed the session INTO the engine, which held
+    /// one: a statement ran in whichever session was installed last, and a
+    /// reader under the shared lock could not install at all. See
+    /// `session_scope`. Each session also keeps its own plan cache now,
+    /// so a switch no longer throws every plan away.
     pub fn set_current_session(&mut self, id: u32) {
-        if id == self.current_session {
-            return;
-        }
-        let outgoing = SessionBag {
-            session_params: core::mem::take(&mut self.session_params),
-            backslash_escapes: self.backslash_escapes,
-            mysql_strict: self.mysql_strict,
-            mysql_ansi_quotes: self.mysql_ansi_quotes,
-            speaks_mysql: self.speaks_mysql,
-            mysql_only_full_group_by: self.mysql_only_full_group_by,
-            mysql_warnings: core::mem::take(&mut self.mysql_warnings),
-            prepared_statements: core::mem::take(&mut self.prepared_statements),
-            lo_descriptors: core::mem::take(&mut self.lo_descriptors),
-            lo_next_fd: self.lo_next_fd,
-            cursors: core::mem::take(&mut self.cursors),
-            last_insert_id: self
-                .last_insert_id
-                .load(core::sync::atomic::Ordering::Relaxed),
-            row_count: self.row_count,
-            user_vars: core::mem::take(&mut self.user_vars),
-            temp_tables: core::mem::take(&mut self.temp_tables),
-            temp_sequences: core::mem::take(&mut self.temp_sequences),
-            temp_views: core::mem::take(&mut self.temp_views),
-            seq_currvals: core::mem::take(&mut self.seq_currvals),
-            last_sequence_used: self.last_sequence_used.take(),
-            isolation_level: self.current_isolation_level,
+        let slot = if id == 0 {
+            0
+        } else {
+            match self.session_slots.get(&id) {
+                Some(&slot) => slot,
+                None => self.open_session(id),
+            }
         };
-        self.sessions.insert(self.current_session, outgoing);
-        let incoming = self.sessions.remove(&id).unwrap_or_default();
-        self.session_params = incoming.session_params;
-        self.backslash_escapes = incoming.backslash_escapes;
-        self.mysql_strict = incoming.mysql_strict;
-        self.mysql_ansi_quotes = incoming.mysql_ansi_quotes;
-        self.speaks_mysql = incoming.speaks_mysql;
-        self.mysql_only_full_group_by = incoming.mysql_only_full_group_by;
-        self.refresh_name_folding();
-        self.mysql_warnings = incoming.mysql_warnings;
-        self.prepared_statements = incoming.prepared_statements;
-        self.lo_descriptors = incoming.lo_descriptors;
-        self.lo_next_fd = incoming.lo_next_fd;
-        self.cursors = incoming.cursors;
-        self.last_insert_id.store(
-            incoming.last_insert_id,
-            core::sync::atomic::Ordering::Relaxed,
-        );
-        self.row_count = incoming.row_count;
-        self.user_vars = incoming.user_vars;
-        self.temp_tables = incoming.temp_tables;
-        self.temp_sequences = incoming.temp_sequences;
-        self.temp_views = incoming.temp_views;
-        self.seq_currvals = incoming.seq_currvals;
-        self.last_sequence_used = incoming.last_sequence_used;
-        self.current_isolation_level = incoming.isolation_level;
-        self.current_tx_read_only = self.default_read_only();
-        self.current_tx_deferrable = self.default_deferrable();
-        self.current_session = id;
-        // The incoming session's temp namespace must be live before its very
-        // first statement resolves a name.
-        self.refresh_temp_prefix();
-        self.refresh_database();
-        self.refresh_search_path();
-        self.plan_cache.clear();
+        session_scope::set_current(session_scope::ThreadSession { id, slot });
+        self.install_thread_names();
+    }
+
+    /// Give session `id` a slot, reusing an emptied one.
+    fn open_session(&mut self, id: u32) -> usize {
+        let mut bag = SessionBag::default();
+        bag.plan_cache.set_max_entries(self.plan_cache_max);
+        let entry = Some(SessionEntry { id, bag });
+        let slot = match self.sessions.iter().position(Option::is_none) {
+            Some(free) => {
+                self.sessions[free] = entry;
+                free
+            }
+            None => {
+                self.sessions.push(entry);
+                self.sessions.len() - 1
+            }
+        };
+        self.session_slots.insert(id, slot);
+        slot
+    }
+
+    /// The slot of the session the calling thread acts for, or `None` for
+    /// session 0 — which is also where a thread lands whose session this
+    /// engine does not know (it ended, or it belongs to another engine the
+    /// same thread drove).
+    fn resolved_session_slot(&self) -> Option<usize> {
+        let t = session_scope::current();
+        if t.id == 0 {
+            return None;
+        }
+        if let Some(Some(e)) = self.sessions.get(t.slot)
+            && e.id == t.id
+        {
+            return Some(t.slot);
+        }
+        self.session_slots.get(&t.id).copied()
+    }
+
+    /// The state of the session the calling thread acts for.
+    pub(crate) fn sess(&self) -> &SessionBag {
+        match self
+            .resolved_session_slot()
+            .and_then(|s| self.sessions.get(s))
+        {
+            Some(Some(e)) => &e.bag,
+            _ => &self.session0,
+        }
+    }
+
+    /// [`Engine::sess`], for writing.
+    pub(crate) fn sess_mut(&mut self) -> &mut SessionBag {
+        let slot = self.resolved_session_slot();
+        match slot.and_then(|s| self.sessions.get_mut(s)) {
+            Some(Some(e)) => &mut e.bag,
+            _ => &mut self.session0,
+        }
+    }
+
+    /// The id of the session the calling thread acts for.
+    pub(crate) fn session_id(&self) -> u32 {
+        match self
+            .resolved_session_slot()
+            .and_then(|s| self.sessions.get(s))
+        {
+            Some(Some(e)) => e.id,
+            _ => 0,
+        }
+    }
+
+    /// Every session's id and state, the default one first.
+    pub(crate) fn all_sessions_with_ids(&self) -> impl Iterator<Item = (u32, &SessionBag)> {
+        core::iter::once((0, &self.session0))
+            .chain(self.sessions.iter().flatten().map(|e| (e.id, &e.bag)))
+    }
+
+    /// Every session's state, the default one first.
+    pub(crate) fn all_sessions_mut(&mut self) -> impl Iterator<Item = &mut SessionBag> {
+        core::iter::once(&mut self.session0)
+            .chain(self.sessions.iter_mut().flatten().map(|e| &mut e.bag))
+    }
+
+    /// Every session's cached plans that read `table` go: the table is
+    /// shared, the caches are per session.
+    pub(crate) fn evict_plans_referencing(&mut self, table: &str) {
+        for bag in self.all_sessions_mut() {
+            bag.plan_cache.evict_referencing(table);
+        }
+    }
+
+    /// Put this session's name context on the calling thread, so the
+    /// catalog resolves names the way the session would.
+    fn install_thread_names(&self) {
+        #[cfg(feature = "std")]
+        spg_storage::name_context::install_for_thread(Some(self.sess().names.clone()));
     }
 
     /// v7.39 (round 436) — the catalog-name prefix session `id` stores its
@@ -2955,7 +2879,7 @@ impl Engine {
 
     /// The catalog name this session's TEMPORARY table `logical` takes.
     pub(crate) fn session_temp_name(&self, logical: &str) -> String {
-        alloc::format!("{}{logical}", Self::temp_prefix_for(self.current_session))
+        alloc::format!("{}{logical}", Self::temp_prefix_for(self.session_id()))
     }
 
     /// v7.39 (round 436) — point every catalog this session can reach at its
@@ -2988,54 +2912,37 @@ impl Engine {
     /// MySQL's own default list which forbids it.
     #[must_use]
     pub fn group_by_is_loose(&self) -> bool {
-        self.speaks_mysql && !self.mysql_only_full_group_by
+        self.sess().speaks_mysql && !self.sess().mysql_only_full_group_by
     }
 
     #[must_use]
     pub fn folds_relation_names(&self) -> bool {
-        self.speaks_mysql
+        self.sess().speaks_mysql
     }
 
+    /// v7.39.2 — a MySQL session compares relation names without case.
     pub(crate) fn refresh_name_folding(&mut self) {
-        let on = self.speaks_mysql;
-        self.catalog.set_case_insensitive_names(on);
-        // THIS session's open transaction, not every session's.
-        //
-        // v7.39.2 — the first version looped over `tx_catalogs` the way
-        // `refresh_temp_prefix` does, which sets the CURRENT session's
-        // answer into every other connection's shadow: a PostgreSQL
-        // session mid-transaction would start folding the moment a
-        // MySQL client connected. Global where the state is per-slot,
-        // for the third time in this release.
-        //
-        // A shadow is cloned from the main catalog at BEGIN, so it
-        // starts with its own session's value and only needs writing
-        // when that session's dialect changes while it is open.
-        if let Some(tx) = self.current_tx
-            && let Some(shadow) = self.tx_catalogs.get_mut(&tx)
-        {
-            shadow.catalog.set_case_insensitive_names(on);
-        }
+        let on = self.sess().speaks_mysql;
+        self.update_session_names(|n| n.case_insensitive_names = on);
     }
 
+    /// v7.39 (round 436) — the session's temporary namespace, live only
+    /// once it owns a temporary relation (a session that never made one
+    /// pays a single `Option` check per lookup).
     pub(crate) fn refresh_temp_prefix(&mut self) {
-        let prefix = if self.temp_tables.is_empty()
-            && self.temp_sequences.is_empty()
-            && self.temp_views.is_empty()
+        let bag = self.sess();
+        let prefix = if bag.temp_tables.is_empty()
+            && bag.temp_sequences.is_empty()
+            && bag.temp_views.is_empty()
         {
             None
         } else {
-            Some(Self::temp_prefix_for(self.current_session))
+            Some(Self::temp_prefix_for(self.session_id()))
         };
-        self.catalog.set_temp_prefix(prefix.clone());
-        for shadow in self.tx_catalogs.values_mut() {
-            shadow.catalog.set_temp_prefix(prefix.clone());
-        }
+        self.update_session_names(|n| n.temp_prefix = prefix);
     }
 
-    /// 9.0.0 (C8) — install the database this session is connected to
-    /// into every catalog it can reach, the way
-    /// [`Engine::refresh_search_path`] installs the search path.
+    /// 9.0.0 (C8) — the database this session is connected to.
     ///
     /// A name `CREATE DATABASE` made owns its own relations; any other
     /// name is the datadir's own database, which is what every
@@ -3045,22 +2952,16 @@ impl Engine {
     pub(crate) fn refresh_database(&mut self) {
         let named = self.session_param("spg.database").map(String::from);
         let db = named.filter(|n| self.catalog.created_databases().contains(n));
-        self.catalog.set_database(db.clone());
-        for shadow in self.tx_catalogs.values_mut() {
-            shadow.catalog.set_database(db.clone());
-        }
+        self.update_session_names(|n| n.database = db);
     }
 
-    /// 9.0.0 (C9) — install this session's `search_path` into every
-    /// catalog it can reach, the way [`Engine::refresh_temp_prefix`]
-    /// installs its temp namespace and for the same reason: one catalog
-    /// serves every connection while the path is the session's own.
+    /// 9.0.0 (C9) — this session's `search_path`, as the ordered list of
+    /// schemas an unqualified name is looked for in.
     ///
     /// The GUC's spelling is PostgreSQL's — a comma-separated list whose
     /// entries may be quoted, where `$user` is the session user and
     /// `pg_temp` / `pg_catalog` are resolved before it by their own
-    /// rules. What the catalog needs is the ordered list of schemas an
-    /// unqualified name is looked for in.
+    /// rules.
     pub(crate) fn refresh_search_path(&mut self) {
         let raw = self
             .session_param("search_path")
@@ -3084,10 +2985,34 @@ impl Engine {
                 path.push(name);
             }
         }
-        self.catalog.set_search_path(path.clone());
-        for shadow in self.tx_catalogs.values_mut() {
-            shadow.catalog.set_search_path(path.clone());
+        self.update_session_names(|n| n.search_path = path);
+    }
+
+    /// 9.2.0 — change what this session's names resolve against, and make
+    /// the change live on the calling thread.
+    ///
+    /// Until 9.2.0 each answer was installed INTO the catalog and every
+    /// open transaction's shadow, all shared by every connection; see
+    /// `spg_storage::name_context`. A `no_std` host has one session and
+    /// no threads, so there the catalogs still carry it.
+    fn update_session_names(
+        &mut self,
+        f: impl FnOnce(&mut spg_storage::name_context::NameContext),
+    ) {
+        f(alloc::sync::Arc::make_mut(&mut self.sess_mut().names));
+        #[cfg(not(feature = "std"))]
+        {
+            let n = (*self.sess().names).clone();
+            let catalogs = core::iter::once(&mut self.catalog)
+                .chain(self.tx_catalogs.values_mut().map(|t| &mut t.catalog));
+            for c in catalogs {
+                c.set_search_path(n.search_path.clone());
+                c.set_temp_prefix(n.temp_prefix.clone());
+                c.set_database(n.database.clone());
+                c.set_case_insensitive_names(n.case_insensitive_names);
+            }
         }
+        self.install_thread_names();
     }
 
     /// v7.39 (round 279) — a connection has gone away: drop its parked
@@ -3095,70 +3020,57 @@ impl Engine {
     /// what PG does at backend exit.
     pub fn end_session(&mut self, id: u32) {
         // v7.39 (round 436) — a TEMPORARY table dies with its session, in
-        // both PG and MySQL. Done before the bag is dropped, since the bag
-        // is what knows which tables the session owns.
-        let owned: Vec<String> = if id == self.current_session {
-            self.temp_tables.iter().cloned().collect()
+        // both PG and MySQL, and so (round 469) do TEMPORARY sequences and
+        // views, which PG also drops at backend exit. Done before the
+        // session's state goes, since that is what knows what it owns.
+        let slot = if id == 0 {
+            None
         } else {
-            self.sessions
-                .get(&id)
-                .map(|b| b.temp_tables.iter().cloned().collect())
-                .unwrap_or_default()
-        };
-        // v7.39 (round 469) — the same for TEMPORARY sequences and views,
-        // which PG also drops at backend exit.
-        let owned_seqs: Vec<String> = if id == self.current_session {
-            self.temp_sequences.iter().cloned().collect()
-        } else {
-            self.sessions
-                .get(&id)
-                .map(|b| b.temp_sequences.iter().cloned().collect())
-                .unwrap_or_default()
-        };
-        let owned_views: Vec<String> = if id == self.current_session {
-            self.temp_views.iter().cloned().collect()
-        } else {
-            self.sessions
-                .get(&id)
-                .map(|b| b.temp_views.iter().cloned().collect())
-                .unwrap_or_default()
-        };
-        if !owned.is_empty() || !owned_seqs.is_empty() || !owned_views.is_empty() {
-            let prefix = Self::temp_prefix_for(id);
-            for logical in owned {
-                let mangled = alloc::format!("{prefix}{logical}");
-                self.catalog.drop_table(&mangled);
+            match self.session_slots.get(&id) {
+                Some(&slot) => Some(slot),
+                None => {
+                    self.advisory_locks.retain(|_, (owner, _)| *owner != id);
+                    return;
+                }
             }
-            for logical in owned_seqs {
-                let mangled = alloc::format!("{prefix}{logical}");
-                self.catalog.drop_sequence(&mangled);
+        };
+        let bag = match slot.and_then(|s| self.sessions.get(s)) {
+            Some(Some(e)) => &e.bag,
+            _ => &self.session0,
+        };
+        let owned: Vec<String> = bag.temp_tables.iter().cloned().collect();
+        let owned_seqs: Vec<String> = bag.temp_sequences.iter().cloned().collect();
+        let owned_views: Vec<String> = bag.temp_views.iter().cloned().collect();
+        let prefix = Self::temp_prefix_for(id);
+        for logical in owned {
+            let mangled = alloc::format!("{prefix}{logical}");
+            self.catalog.drop_table(&mangled);
+        }
+        for logical in owned_seqs {
+            let mangled = alloc::format!("{prefix}{logical}");
+            self.catalog.drop_sequence(&mangled);
+        }
+        for logical in owned_views {
+            let mangled = alloc::format!("{prefix}{logical}");
+            self.catalog.drop_view(&mangled);
+        }
+        match slot {
+            Some(slot) => {
+                if let Some(entry) = self.sessions.get_mut(slot) {
+                    *entry = None;
+                }
+                self.session_slots.remove(&id);
             }
-            for logical in owned_views {
-                let mangled = alloc::format!("{prefix}{logical}");
-                self.catalog.drop_view(&mangled);
-            }
-            if id == self.current_session {
-                self.temp_tables.clear();
-                self.temp_sequences.clear();
-                self.temp_views.clear();
-                self.refresh_temp_prefix();
+            None => {
+                let mut fresh = SessionBag::default();
+                fresh.plan_cache.set_max_entries(self.plan_cache_max);
+                self.session0 = fresh;
             }
         }
-        self.sessions.remove(&id);
         self.advisory_locks.retain(|_, (owner, _)| *owner != id);
-        if id == self.current_session {
-            self.session_params.clear();
-            self.prepared_statements.clear();
-            self.backslash_escapes = false;
-            self.mysql_strict = true;
-            self.mysql_ansi_quotes = false;
-            self.speaks_mysql = false;
-            self.mysql_only_full_group_by = true;
-            self.refresh_name_folding();
-            self.lo_descriptors.clear();
-            self.lo_next_fd = 0;
-            self.cursors.clear();
-            self.current_session = 0;
+        if session_scope::current().id == id {
+            session_scope::set_current(session_scope::ThreadSession::DEFAULT);
+            self.install_thread_names();
         }
     }
 
@@ -3188,13 +3100,13 @@ impl Engine {
     #[must_use]
     pub fn sql_dialect(&self) -> spg_sql::lexer::Dialect {
         spg_sql::lexer::Dialect {
-            backslash_escapes: self.backslash_escapes,
+            backslash_escapes: self.sess().backslash_escapes,
             // A PG session is never in ANSI_QUOTES' scope: `"…"` is an
             // identifier there. Keyed on `speaks_mysql`, not on the
             // escapes flag — `NO_BACKSLASH_ESCAPES` turns the latter off
             // without making the session any less MySQL.
-            double_quoted_identifiers: !self.speaks_mysql || self.mysql_ansi_quotes,
-            speaks_mysql: self.speaks_mysql,
+            double_quoted_identifiers: !self.sess().speaks_mysql || self.sess().mysql_ansi_quotes,
+            speaks_mysql: self.sess().speaks_mysql,
         }
     }
 
@@ -3225,7 +3137,8 @@ impl Engine {
                 .map(alloc::string::String::from)
                 .collect();
         names.insert(
-            self.session_params
+            self.sess()
+                .session_params
                 .get("spg.database")
                 .cloned()
                 .unwrap_or_else(|| alloc::string::String::from("spg")),
@@ -3248,7 +3161,8 @@ impl Engine {
     /// `SHOW DATABASES` and `USE` already follow.
     #[must_use]
     pub(crate) fn mysql_schema_name(&self) -> alloc::string::String {
-        self.session_params
+        self.sess()
+            .session_params
             .get("spg.database")
             .cloned()
             .unwrap_or_else(|| alloc::string::String::from("spg"))
@@ -3280,27 +3194,27 @@ impl Engine {
     /// one axis behind.
     pub fn set_mysql_dialect(&mut self, on: bool) {
         self.set_backslash_escapes(on);
-        if on == self.speaks_mysql {
+        if on == self.sess().speaks_mysql {
             return;
         }
-        self.speaks_mysql = on;
+        self.sess_mut().speaks_mysql = on;
         if !on {
-            self.mysql_strict = true;
-            self.mysql_ansi_quotes = false;
-            self.mysql_only_full_group_by = true;
+            self.sess_mut().mysql_strict = true;
+            self.sess_mut().mysql_ansi_quotes = false;
+            self.sess_mut().mysql_only_full_group_by = true;
         }
-        self.plan_cache.clear();
+        self.sess_mut().plan_cache.clear();
         self.refresh_name_folding();
     }
 
     pub fn in_mysql_dialect(&self) -> bool {
-        self.speaks_mysql
+        self.sess().speaks_mysql
     }
 
     pub fn set_backslash_escapes(&mut self, flag: bool) {
-        if flag != self.backslash_escapes {
-            self.backslash_escapes = flag;
-            self.plan_cache.clear();
+        if flag != self.sess().backslash_escapes {
+            self.sess_mut().backslash_escapes = flag;
+            self.sess_mut().plan_cache.clear();
         }
     }
 
@@ -3308,7 +3222,7 @@ impl Engine {
     /// when ANOTHER session holds it; re-taking one this session
     /// already holds bumps a depth counter, as in PG.
     pub(crate) fn advisory_try_lock(&mut self, key: i64) -> bool {
-        let me = self.current_session;
+        let me = self.session_id();
         match self.advisory_locks.get_mut(&key) {
             Some((owner, depth)) if *owner == me => {
                 *depth += 1;
@@ -3340,7 +3254,7 @@ impl Engine {
     /// statement-resolved call. A recorded delta says what someone
     /// noticed, not what is true.
     pub(crate) fn advisory_unlock(&mut self, key: i64) -> bool {
-        let me = self.current_session;
+        let me = self.session_id();
         match self.advisory_locks.get_mut(&key) {
             Some((owner, depth)) if *owner == me => {
                 *depth -= 1;
@@ -3360,7 +3274,7 @@ impl Engine {
 
     /// Release every advisory lock this session holds.
     pub(crate) fn advisory_unlock_all(&mut self) {
-        let me = self.current_session;
+        let me = self.session_id();
         self.advisory_locks.retain(|_, (owner, _)| *owner != me);
     }
 
@@ -3370,11 +3284,20 @@ impl Engine {
     /// variables. `None` when it was never set, which the caller turns
     /// into NULL (MariaDB reads an unset user variable as NULL).
     pub(crate) fn user_var(&self, name: &str) -> Option<&spg_storage::Value<'static>> {
-        self.user_vars.get(name)
+        self.sess().user_vars.get(name)
     }
 
-    pub(crate) const fn current_session_id(&self) -> u32 {
-        self.current_session
+    pub(crate) fn current_session_id(&self) -> u32 {
+        self.session_id()
+    }
+
+    /// 9.2.0 — the session the calling thread acts for; see
+    /// [`Engine::set_current_session`]. A host that runs statements on
+    /// behalf of other connections (a commit-queue leader) reads it to
+    /// come back to its own afterwards.
+    #[must_use]
+    pub fn current_session(&self) -> u32 {
+        self.session_id()
     }
 
     /// v7.39 (round 417) — who holds an advisory-lock key (any session id),
@@ -3388,7 +3311,7 @@ impl Engine {
     /// v7.39 (round 417) — MySQL `RELEASE_ALL_LOCKS()` returns the number of
     /// locks it released; PG's `pg_advisory_unlock_all()` returns void.
     pub(crate) fn advisory_unlock_all_count(&mut self) -> i32 {
-        let me = self.current_session;
+        let me = self.session_id();
         // Total depth held by this session, so re-locked keys count as many.
         let mut n: i32 = 0;
         for (_, (owner, depth)) in &self.advisory_locks {
@@ -3739,7 +3662,14 @@ impl Engine {
     /// already discarded (`exec_commit` removed them as each
     /// task's COMMIT ran) by the time this is reached.
     pub fn replace_catalog(&mut self, catalog: Catalog) {
-        self.catalog = catalog;
+        self.catalog = Self::shared(catalog);
+    }
+
+    /// 9.2.0 — the catalog every session of this engine shares resolves
+    /// names by the calling thread's session; see `session_scope`.
+    fn shared(mut catalog: Catalog) -> Catalog {
+        catalog.follow_thread_names(true);
+        catalog
     }
 
     /// v6.7.0 — public shim around `Catalog::freeze_oldest_to_cold`
@@ -3831,7 +3761,7 @@ impl Engine {
         if !crate::collate::is_known(name) {
             return Err(crate::collate::unknown_collation_error(
                 name,
-                self.speaks_mysql,
+                self.sess().speaks_mysql,
             ));
         }
         if !crate::collate::is_supported(name) {
@@ -3861,7 +3791,7 @@ impl Engine {
         if !crate::collate::is_known(name) {
             return Err(crate::collate::unknown_collation_error(
                 name,
-                self.speaks_mysql,
+                self.sess().speaks_mysql,
             ));
         }
         if !crate::collate::is_supported(name) {
@@ -3988,7 +3918,7 @@ impl Engine {
             .current_tx
             .is_some_and(|id| self.tx_catalogs.contains_key(&id))
         {
-            self.current_isolation_level
+            self.sess().current_isolation_level
         } else {
             // v7.39 — outside a transaction PG reports the DEFAULT, and
             // the default is a setting, not a constant. Measured on PG
@@ -4027,7 +3957,8 @@ impl Engine {
     /// be told it held a guarantee nothing was keeping.
     #[must_use]
     pub fn default_read_only(&self) -> bool {
-        self.session_params
+        self.sess()
+            .session_params
             .get("default_transaction_read_only")
             .is_some_and(|v| matches!(v.as_str(), "on" | "true" | "1" | "yes"))
     }
@@ -4054,7 +3985,8 @@ impl Engine {
     /// [`Self::default_read_only`].
     #[must_use]
     pub fn default_deferrable(&self) -> bool {
-        self.session_params
+        self.sess()
+            .session_params
             .get("default_transaction_deferrable")
             .is_some_and(|v| matches!(v.as_str(), "on" | "true" | "1" | "yes"))
     }
@@ -4068,7 +4000,7 @@ impl Engine {
             .current_tx
             .is_some_and(|id| self.tx_catalogs.contains_key(&id))
         {
-            self.current_tx_deferrable
+            self.sess().current_tx_deferrable
         } else {
             self.default_deferrable()
         }
@@ -4080,7 +4012,7 @@ impl Engine {
             .current_tx
             .is_some_and(|id| self.tx_catalogs.contains_key(&id))
         {
-            self.current_tx_read_only
+            self.sess().current_tx_read_only
         } else {
             self.default_read_only()
         }
@@ -4088,7 +4020,10 @@ impl Engine {
 
     #[must_use]
     pub fn default_isolation_level(&self) -> spg_sql::ast::IsolationLevel {
-        if let Some(v) = self.session_params.get("default_transaction_isolation")
+        if let Some(v) = self
+            .sess()
+            .session_params
+            .get("default_transaction_isolation")
             && let Some(level) = spg_sql::ast::IsolationLevel::from_pg_name(v)
         {
             return level;
@@ -4219,13 +4154,13 @@ impl Engine {
     /// reports in its OK packet.
     #[must_use]
     pub fn mysql_warning_count(&self) -> usize {
-        self.mysql_warnings.len()
+        self.sess().mysql_warnings.len()
     }
 
     /// The diagnostics area itself, for `SHOW WARNINGS`.
     #[must_use]
     pub fn mysql_warnings(&self) -> &[MysqlWarning] {
-        &self.mysql_warnings
+        &self.sess().mysql_warnings
     }
 }
 

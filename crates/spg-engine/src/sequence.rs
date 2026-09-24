@@ -565,7 +565,7 @@ impl Engine {
         // the string name to an i64 with FNV-1a-64. NULL name → NULL for
         // every arm, matching MariaDB. Only under a MySQL session — a PG
         // session keeps errors on these names.
-        if self.speaks_mysql
+        if self.sess().speaks_mysql
             && let Some(v) = self.eval_mysql_lock_call(lc, args)?
         {
             return Ok(Some(v));
@@ -770,12 +770,12 @@ impl Engine {
             // not the sequence's current value. Another session may have
             // advanced it since, and answering that hands back a number
             // this session never owned.
-            let Some(seq) = self.last_sequence_used.clone() else {
+            let Some(seq) = self.sess().last_sequence_used.clone() else {
                 return Err(EngineError::Unsupported(
                     "lastval is not yet defined in this session".into(),
                 ));
             };
-            let Some(&v) = self.seq_currvals.get(&seq) else {
+            let Some(&v) = self.sess().seq_currvals.get(&seq) else {
                 return Err(EngineError::Unsupported(
                     "lastval is not yet defined in this session".into(),
                 ));
@@ -826,7 +826,7 @@ impl Engine {
         // plain SELECT, which writes nothing by itself. `currval` and
         // `lastval` only read the session's last value and are allowed.
         if matches!(op, "nextval" | "setval")
-            && self.current_tx_read_only
+            && self.sess().current_tx_read_only
             && self
                 .current_tx
                 .is_some_and(|id| self.tx_catalogs.contains_key(&id))
@@ -878,8 +878,8 @@ impl Engine {
                 .map_err(EngineError::Storage)?;
                 // Register for lastval() and currval() — both are
                 // session-local (round 499).
-                self.last_sequence_used = Some(seq_name.clone());
-                self.seq_currvals.insert(seq_name.clone(), v);
+                self.sess_mut().last_sequence_used = Some(seq_name.clone());
+                self.sess_mut().seq_currvals.insert(seq_name.clone(), v);
                 Ok(Value::BigInt(v))
             }
             "currval" => {
@@ -908,7 +908,7 @@ impl Engine {
                         .sequence_current_value(&seq_name)
                         .map_err(EngineError::Storage)?;
                 }
-                let Some(&v) = self.seq_currvals.get(&seq_name) else {
+                let Some(&v) = self.sess().seq_currvals.get(&seq_name) else {
                     // 9.0.1 (C9) — the BARE name, which is what PG 18.6
                     // prints for a sequence in a schema (measured:
                     // `currval('sq1.s')` says `sequence "s"`). Printing
@@ -1196,9 +1196,9 @@ impl Engine {
                 if self.active_catalog().large_object(key).is_none() {
                     return Err(missing(oid));
                 }
-                let fd = self.lo_next_fd;
-                self.lo_next_fd = self.lo_next_fd.saturating_add(1);
-                self.lo_descriptors.insert(
+                let fd = self.sess().lo_next_fd;
+                self.sess_mut().lo_next_fd = self.sess().lo_next_fd.saturating_add(1);
+                self.sess_mut().lo_descriptors.insert(
                     fd,
                     crate::LargeObjectDescriptor {
                         oid: key,
@@ -1298,7 +1298,7 @@ impl Engine {
                 // the same wording every other call does.
                 self.lo_descriptor(fd)?;
                 let key = i32::try_from(fd).unwrap_or(-1);
-                self.lo_descriptors.remove(&key);
+                self.sess_mut().lo_descriptors.remove(&key);
                 Ok(Some(Value::Int(0)))
             }
             "lo_truncate" | "lo_truncate64" => {
@@ -1325,7 +1325,7 @@ impl Engine {
     /// finished transaction", and "never existed" — as it does in PG.
     fn lo_descriptor(&self, fd: i64) -> Result<&crate::LargeObjectDescriptor, EngineError> {
         let key = i32::try_from(fd).unwrap_or(-1);
-        self.lo_descriptors.get(&key).ok_or_else(|| {
+        self.sess().lo_descriptors.get(&key).ok_or_else(|| {
             EngineError::Unsupported(alloc::format!("invalid large-object descriptor: {fd}"))
         })
     }
@@ -1335,7 +1335,7 @@ impl Engine {
         fd: i64,
     ) -> Result<&mut crate::LargeObjectDescriptor, EngineError> {
         let key = i32::try_from(fd).unwrap_or(-1);
-        self.lo_descriptors.get_mut(&key).ok_or_else(|| {
+        self.sess_mut().lo_descriptors.get_mut(&key).ok_or_else(|| {
             EngineError::Unsupported(alloc::format!("invalid large-object descriptor: {fd}"))
         })
     }

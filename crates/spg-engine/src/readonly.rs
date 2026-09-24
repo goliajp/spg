@@ -241,7 +241,7 @@ impl Engine {
         crate::clock::rewrite_clock_calls_at(
             &mut stmt,
             at,
-            self.speaks_mysql,
+            self.sess().speaks_mysql,
             self.session_tz_offset_at(at.xact),
         );
         if let Statement::Select(rewritten) = stmt {

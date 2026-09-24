@@ -4205,6 +4205,7 @@ pub(crate) fn synth_pg_stat_database(
     // — the shape every monitoring dashboard writes — matched nothing at
     // all and returned an empty result rather than an error.
     let datname = eng
+        .sess()
         .session_params
         .get("spg.database")
         .cloned()
@@ -5257,13 +5258,11 @@ fn index_key_on_path(cat: &Catalog, listed: &str) -> Option<String> {
                 && spg_sql::namespace::schema_of(&ci.name) == schema
         })
     };
-    if cat.search_path().is_empty() {
+    let path = cat.effective_search_path();
+    if path.is_empty() {
         return named(spg_sql::namespace::PUBLIC).map(|ci| ci.name.clone());
     }
-    cat.search_path()
-        .iter()
-        .find_map(|s| named(s))
-        .map(|ci| ci.name.clone())
+    path.iter().find_map(|s| named(s)).map(|ci| ci.name.clone())
 }
 
 /// 9.0.3 — the sequence a bare name reaches, serial columns' own
@@ -5280,10 +5279,11 @@ fn sequence_key_on_path(cat: &Catalog, listed: &str) -> Option<String> {
             .find(|key| spg_sql::namespace::schema_of(key) == schema)
             .cloned()
     };
-    if cat.search_path().is_empty() {
+    let path = cat.effective_search_path();
+    if path.is_empty() {
         return in_schema(spg_sql::namespace::PUBLIC);
     }
-    cat.search_path().iter().find_map(|s| in_schema(s))
+    path.iter().find_map(|s| in_schema(s))
 }
 
 /// 9.0.1 (C9) — how PostgreSQL WRITES the relation an oid names: bare
@@ -19695,6 +19695,7 @@ pub(crate) fn synth_pg_database(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
     // same collation and the same frozen xid. That is the honest
     // rendering of what SPG is; showing one row was not.
     let connected = engine
+        .sess()
         .session_params
         .get("spg.database")
         .cloned()
@@ -22193,6 +22194,7 @@ pub(crate) fn synth_pg_settings(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
     // `reset_val` stay at the compiled-in default.
     let mut push = |name: &str, boot: &str, cat: &str, vartype: &str, context: &str| {
         let overridden = engine
+            .sess()
             .session_params
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
@@ -22265,6 +22267,7 @@ pub(crate) fn synth_pg_settings(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
             continue;
         }
         let overridden = engine
+            .sess()
             .session_params
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
@@ -22275,7 +22278,7 @@ pub(crate) fn synth_pg_settings(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
     }
     // Session-set params not in the canonical list get their own rows;
     // vartype is inferred from the value and source is always "session".
-    for (k, v) in &engine.session_params {
+    for (k, v) in &engine.sess().session_params {
         if defaults.iter().any(|(n, ..)| (*n).eq_ignore_ascii_case(k)) {
             continue;
         }

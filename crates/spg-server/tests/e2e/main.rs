@@ -500,6 +500,7 @@ mod e2e_row_locks_round297;
 mod e2e_schema_catalog_surfaces_901;
 #[allow(clippy::uninlined_format_args)]
 mod e2e_segment_forward;
+mod e2e_session_per_thread_920;
 mod e2e_session_sync_commit_round172;
 mod e2e_set_limit_over_the_wire_900;
 mod e2e_setop_orderby_wire_round233;

@@ -595,12 +595,16 @@ fn client_fsync(state: &ServerState, f: &std::fs::File) -> std::io::Result<()> {
 }
 
 pub(crate) fn session_sync_commit(state: &ServerState) -> bool {
-    let session = state
-        .engine
-        .read()
-        .ok()
-        .and_then(|e| e.session_param("synchronous_commit").map(str::to_string));
-    match session {
+    state.engine.read().map_or_else(
+        |_| !synchronous_commit_disabled(),
+        |e| engine_sync_commit(&e),
+    )
+}
+
+/// Whether the session the calling thread acts for commits synchronously:
+/// its `synchronous_commit`, else the process default.
+pub(crate) fn engine_sync_commit(engine: &spg_engine::Engine) -> bool {
+    match engine.session_param("synchronous_commit") {
         Some(v) => !matches!(v.to_ascii_lowercase().as_str(), "off" | "false" | "0"),
         None => !synchronous_commit_disabled(),
     }
@@ -1032,12 +1036,19 @@ pub(crate) fn run_leader_commit_round(state: &ServerState) {
             // largest single cost of a one-row UPDATE (~110 µs of
             // ~280). Tables are copy-on-write now; see `Catalog::tables`.
             let pre = engine.catalog().clone();
+            let own_session = engine.current_session();
             for task in group {
                 // 9.0.4 — the statement starts HERE, on the leader's
                 // thread, so the instant and the random state recorded
                 // below are the ones it goes on to draw from:
                 // `execute_in_with_cancel`'s own guard is a no-op
                 // inside this one.
+                // 9.2.0 — and in ITS connection's session: its search
+                // path, its time zone, its temporary tables. The leader ran
+                // every task in whichever session happened to be current,
+                // which put 1,301 of 1,922 concurrent INSERTs from two
+                // search paths into the other one's schema.
+                engine.set_current_session(task.session);
                 let _task_clock = engine.begin_statement();
                 let volatiles = engine.statement_volatiles();
                 // r194 — encode the WAL frame BEFORE executing: it
@@ -1107,6 +1118,7 @@ pub(crate) fn run_leader_commit_round(state: &ServerState) {
                     wal_bytes,
                 });
             }
+            engine.set_current_session(own_session);
             // Hand back the pre-image only if we actually
             // mutated state; that's the only case where a fsync
             // failure would need to roll back.

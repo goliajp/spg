@@ -1213,7 +1213,7 @@ impl Engine {
                 .iter()
                 .map(|(_pos, new_vals)| new_vals.clone())
                 .collect();
-            apply_generated_stored_columns(schema_cols, &mut staged, self.speaks_mysql)?;
+            apply_generated_stored_columns(schema_cols, &mut staged, self.sess().speaks_mysql)?;
             for ((_pos, new_vals), recomputed) in planned.iter_mut().zip(staged) {
                 *new_vals = recomputed;
             }
@@ -1253,7 +1253,7 @@ impl Engine {
                     table_name,
                     &now,
                     &new_rows,
-                    self.speaks_mysql,
+                    self.sess().speaks_mysql,
                 )?;
             }
         }
@@ -1311,7 +1311,7 @@ impl Engine {
                 table_name,
                 planned,
                 &changed_cols,
-                self.speaks_mysql,
+                self.sess().speaks_mysql,
             )?;
             // v7.39 (round 210) — EXCLUDE constraints on the post-update rows;
             // each updated row's pre-image is excluded from the scan.
@@ -1371,7 +1371,7 @@ impl Engine {
         view_check: Option<ViewCheck>,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
-        let mysql_dialect = self.speaks_mysql;
+        let mysql_dialect = self.sess().speaks_mysql;
         // v7.37.43-T4.4 — writable CTE outer body (UPDATE).
         if !stmt.ctes.is_empty() {
             return self.exec_update_with_ctes(stmt.clone(), cancel);
@@ -1662,6 +1662,7 @@ impl Engine {
         let before_update_triggers = self.snapshot_update_row_triggers(&stmt.table, "BEFORE");
         let after_update_triggers = self.snapshot_update_row_triggers(&stmt.table, "AFTER");
         let trigger_session_cfg: Option<String> = self
+            .sess()
             .session_params
             .get("default_text_search_config")
             .cloned();
@@ -1688,7 +1689,7 @@ impl Engine {
                 w,
                 &schema_cols,
                 stmt.table.as_str(),
-                self.speaks_mysql,
+                self.sess().speaks_mysql,
                 // v7.38.18 (S2) — this table's database collation.
                 self.active_catalog()
                     .get_written(stmt.table.as_str(), stmt.table_qualified)
@@ -1946,7 +1947,7 @@ impl Engine {
                 table,
                 stmt.table.as_str(),
                 &scan_snapshot,
-                self.speaks_mysql,
+                self.sess().speaks_mysql,
             )
         });
         let mut planned: Vec<(usize, Vec<Value<'static>>)> = Vec::new();
@@ -2089,7 +2090,7 @@ impl Engine {
         // trigger / apply passes below see the ascending-row invariant.
         // UPDATE's ctx above does not thread the engine (a long-standing site,
         // not touched here), so read the dialect straight off the session.
-        if self.speaks_mysql
+        if self.sess().speaks_mysql
             && let Some(ol) = stmt.order_limit.as_deref()
         {
             if !ol.order_by.is_empty() {
@@ -2153,7 +2154,7 @@ impl Engine {
         let v = self.writer_version_for_current_stmt();
         // v7.39 (round 426) — read the dialect BEFORE the table mut-borrow
         // opens; the affected-count rule below needs it.
-        let mysql_changed_count = self.speaks_mysql;
+        let mysql_changed_count = self.sess().speaks_mysql;
         // 7.38.1 S2.1 (MATRIX #20) — tuple locks on the UPDATE targets
         // BEFORE anything mutates. PG's RC serialises same-row writers
         // here; a conflict surfaces as LockWouldBlock and the server
@@ -3304,6 +3305,7 @@ impl Engine {
         let mut merge_deferred: Vec<triggers::DeferredEmbeddedStmt> = Vec::new();
         let mut merge_notices: Vec<(crate::NoticeSeverity, alloc::string::String)> = Vec::new();
         let merge_trigger_cfg: Option<String> = self
+            .sess()
             .session_params
             .get("default_text_search_config")
             .cloned();
@@ -3605,7 +3607,7 @@ impl Engine {
             &expanded,
             &syn,
             "",
-            self.speaks_mysql,
+            self.sess().speaks_mysql,
             Some(self.active_catalog()),
         )?;
         let columns: Vec<ColumnSchema> = projection
@@ -3863,6 +3865,7 @@ impl Engine {
         let before_delete_triggers = self.snapshot_row_triggers(&stmt.table, "DELETE", "BEFORE");
         let after_delete_triggers = self.snapshot_row_triggers(&stmt.table, "DELETE", "AFTER");
         let trigger_session_cfg: Option<String> = self
+            .sess()
             .session_params
             .get("default_text_search_config")
             .cloned();
@@ -3890,7 +3893,7 @@ impl Engine {
                 w,
                 &schema_cols,
                 stmt.table.as_str(),
-                self.speaks_mysql,
+                self.sess().speaks_mysql,
                 // v7.38.18 (S2) — this table's database collation.
                 self.active_catalog()
                     .get_written(stmt.table.as_str(), stmt.table_qualified)
@@ -4064,7 +4067,7 @@ impl Engine {
         // session dialect BEFORE the &mut catalog borrow below, which makes
         // `self` unreachable for the rest of the scan. (DELETE's ctx, like
         // UPDATE's, does not thread the engine — a long-standing site.)
-        let mysql_order_limit = if self.speaks_mysql {
+        let mysql_order_limit = if self.sess().speaks_mysql {
             stmt.order_limit.as_deref()
         } else {
             None
@@ -4072,7 +4075,7 @@ impl Engine {
         // v7.39 (round 524) — with the session: `DELETE … WHERE
         // current_setting('app.tenant') = …` matched nothing.
         let sess = self.dml_session();
-        let mysql_dialect = self.speaks_mysql;
+        let mysql_dialect = self.sess().speaks_mysql;
         let table = self
             .active_catalog_mut()
             .get_written_mut(&stmt.table, stmt.table_qualified)
@@ -4515,6 +4518,7 @@ impl Engine {
         let before_insert_triggers = self.snapshot_row_triggers(table_name, "INSERT", "BEFORE");
         let after_insert_triggers = self.snapshot_row_triggers(table_name, "INSERT", "AFTER");
         let trigger_session_cfg: Option<alloc::string::String> = self
+            .sess()
             .session_params
             .get("default_text_search_config")
             .cloned();
@@ -4581,7 +4585,7 @@ impl Engine {
         // again. That one-time catch-up is what keeps an existing
         // database from colliding on the upgrade; after it, the
         // behaviour is PostgreSQL's.
-        if !self.speaks_mysql {
+        if !self.sess().speaks_mysql {
             for col in pre_borrow_column_meta.iter() {
                 if col.auto_increment {
                     let seq_name = column_counter_sequence(self.active_catalog(), table_name, col);
@@ -4656,6 +4660,7 @@ impl Engine {
             .map(|(n, t)| ColumnSchema::new(n.clone(), *t, true))
             .collect();
         let trigger_cfg: Option<String> = self
+            .sess()
             .session_params
             .get("default_text_search_config")
             .cloned();
@@ -4963,6 +4968,7 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         let (columns, old_rows) = self.scan_relation_rows(&stmt.table, &stmt.where_, cancel)?;
         let trigger_cfg: Option<String> = self
+            .sess()
             .session_params
             .get("default_text_search_config")
             .cloned();
@@ -5050,6 +5056,7 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         let (columns, old_rows) = self.scan_relation_rows(&stmt.table, &stmt.where_, cancel)?;
         let trigger_cfg: Option<String> = self
+            .sess()
             .session_params
             .get("default_text_search_config")
             .cloned();
@@ -5125,7 +5132,7 @@ impl Engine {
         // generated columns are computed both before the row loop and again
         // inside `insert_parsed_rows`, which is a free fn holding the table's
         // mutable borrow and so cannot reach `self`.
-        let insert_mysql_dialect = self.speaks_mysql;
+        let insert_mysql_dialect = self.sess().speaks_mysql;
         // v7.37.43-T4.4 — writable CTE outer body: materialise every
         // leading WITH clause first (running any modifying CTE
         // bodies against the active catalog so their writes land
@@ -5354,10 +5361,10 @@ impl Engine {
         // v7.39 (read01 round 55) — the catalog for user-named casts in VALUES.
         // Taken BEFORE the &mut borrow below (Catalog::clone is an Arc bump).
         let cat_for_insert = self.active_catalog().clone();
-        let insert_mysql = self.speaks_mysql;
+        let insert_mysql = self.sess().speaks_mysql;
         // v7.39 (round 470) — read before the &mut borrow below, same
         // reason `cat_for_insert` is.
-        let insert_non_strict = insert_mysql && !self.mysql_strict;
+        let insert_non_strict = insert_mysql && !self.sess().mysql_strict;
         // v7.39 (round 523) — read BEFORE the table borrow: the zone lives
         // in the session params, and `table` borrows self mutably.
         let session_zone = self.session_coercion();
@@ -5442,7 +5449,9 @@ impl Engine {
         // statement ends, which is what makes a read return the
         // previous statement's warnings the way MySQL 9 does.
         // (Placed once the table borrow above is done.)
-        self.mysql_stmt_warnings.append(&mut stmt_warnings);
+        self.sess_mut()
+            .mysql_stmt_warnings
+            .append(&mut stmt_warnings);
         let uniqueness: Vec<_> = if let Some(tx) = self.current_tx
             && let Some(st) = self.tx_catalogs.get(&tx)
         {
@@ -5471,7 +5480,8 @@ impl Engine {
         // AUTO_INCREMENT column all leave it unchanged). Set once the
         // borrow on `table` is released.
         if let Some(v) = first_auto {
-            self.last_insert_id
+            self.sess()
+                .last_insert_id
                 .store(v, core::sync::atomic::Ordering::Relaxed);
         }
         if let Some(v) = first_auto_key {
@@ -5482,7 +5492,7 @@ impl Engine {
         // the NEXT statement continues where this one stopped. Without
         // it the sequence would answer the same number again: the cursor
         // above is per-statement. MySQL keeps its table-derived rule.
-        if !self.speaks_mysql {
+        if !self.sess().speaks_mysql {
             for (i, next) in &auto_cursors_out {
                 if let Some(col) = column_meta.get(*i) {
                     let seq_name = column_counter_sequence(self.active_catalog(), &stmt.table, col);
@@ -5593,7 +5603,7 @@ impl Engine {
                     &stmt.table,
                     &now,
                     &all_values,
-                    self.speaks_mysql,
+                    self.sess().speaks_mysql,
                 )?;
             }
         }
@@ -5684,7 +5694,7 @@ impl Engine {
                 &stmt.table,
                 &planned,
                 &changed_cols,
-                self.speaks_mysql,
+                self.sess().speaks_mysql,
             )?;
             let exclusions = self
                 .active_catalog()
@@ -5703,7 +5713,7 @@ impl Engine {
         // Both run on the post-ON-CONFLICT row set: conflicting rows
         // already left `all_values` (DO NOTHING drop / DO UPDATE
         // reroute), so what remains must be genuinely unique.
-        let mysql = self.speaks_mysql;
+        let mysql = self.sess().speaks_mysql;
         // v7.39 (round 427) — which MySQL upsert spelling produced the
         // DO UPDATE clause. Both lower onto the same AST; REPLACE is the one
         // whose assignment list is EMPTY (round 419's "take the incoming

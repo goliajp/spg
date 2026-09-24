@@ -314,7 +314,7 @@ impl Engine {
         // v7.39 (read01 round 46) — NOTICEs are per-statement: clear the
         // buffer here so one statement's "…, skipping" can never leak into
         // the next one's NoticeResponse batch.
-        self.pending_notices.clear();
+        self.sess_mut().pending_notices.clear();
         let saved = self.current_tx;
         self.current_tx = Some(tx_id);
         // v7.40.12 — an undrained `pg_sleep` request must not leak into
@@ -389,7 +389,7 @@ impl Engine {
         // A failed statement leaves the previous value alone: MariaDB keeps
         // the last successful statement's count through an error.
         if let Ok(res) = &result {
-            self.row_count = match res {
+            self.sess_mut().row_count = match res {
                 QueryResult::CommandOk { affected, .. } => i64::try_from(*affected).unwrap_or(-1),
                 QueryResult::Rows { .. } => -1,
             };
@@ -429,8 +429,8 @@ impl Engine {
             // does. Same per-slot witness as the epoch bump above —
             // another connection's open transaction must not keep this
             // one's descriptors alive.
-            self.lo_descriptors.clear();
-            self.lo_next_fd = 0;
+            self.sess_mut().lo_descriptors.clear();
+            self.sess_mut().lo_next_fd = 0;
         }
         if self.redo_capture || matview_capture {
             let mut drained = self.active_catalog_mut().drain_redo();
@@ -626,7 +626,7 @@ impl Engine {
             clock_folded = crate::clock::rewrite_clock_calls_at(
                 stmt,
                 at,
-                self.speaks_mysql,
+                self.sess().speaks_mysql,
                 self.session_tz_offset_at(at.xact),
             );
         }
@@ -743,6 +743,7 @@ impl Engine {
         // PARSE and runs the pre-passes here, so the fold reads this
         // execution's clock. See `PreparedPlan::needs_preprocess`.
         let hit = self
+            .sess_mut()
             .plan_cache
             .get(sql)
             .filter(|plan| plan.statistics_version == current_version)
@@ -755,7 +756,7 @@ impl Engine {
         }
         // Stale entry (prepared before the most recent ANALYZE), or no
         // entry — either way, replan.
-        self.plan_cache.evict(sql);
+        self.sess_mut().plan_cache.evict(sql);
         let parsed = parser::parse_statement_with(sql, self.sql_dialect())?;
         let mut stmt = parsed.clone();
         let clock_folded = self.preprocess(&mut stmt);
@@ -767,13 +768,13 @@ impl Engine {
             describe_columns: alloc::vec::Vec::new(),
             needs_preprocess: clock_folded,
         };
-        self.plan_cache.insert(String::from(sql), plan);
+        self.sess_mut().plan_cache.insert(String::from(sql), plan);
         Ok(stmt)
     }
 
     /// v6.3.0 — read-only accessor for tests and v6.3.1 invalidation.
     pub fn plan_cache(&self) -> &plan_cache::PlanCache {
-        &self.plan_cache
+        &self.sess().plan_cache
     }
 
     /// v7.38 (mailrs prod 7.35 pool-exhaustion incident) — boot-time
@@ -825,7 +826,7 @@ impl Engine {
 
     /// v6.3.0 — mutable accessor for v6.3.1 invalidation hooks.
     pub fn plan_cache_mut(&mut self) -> &mut plan_cache::PlanCache {
-        &mut self.plan_cache
+        &mut self.sess_mut().plan_cache
     }
 
     /// v6.3.3 — Describe a prepared `Statement` without executing.
@@ -893,7 +894,7 @@ impl Engine {
     }
 
     fn describe_dialect(&self) -> describe::Dialect {
-        describe::Dialect::of_engine(self.speaks_mysql)
+        describe::Dialect::of_engine(self.sess().speaks_mysql)
     }
 
     pub fn describe_prepared(&self, stmt: &Statement) -> (Vec<u32>, Vec<ColumnSchema>) {
@@ -1083,7 +1084,7 @@ impl Engine {
                     "SET TRANSACTION ISOLATION LEVEL must be called before any query".into(),
                 ));
             }
-            if modes.read_only == Some(false) && self.current_tx_read_only {
+            if modes.read_only == Some(false) && self.sess().current_tx_read_only {
                 return Err(EngineError::Unsupported(
                     "transaction read-write mode must be set before any query".into(),
                 ));
@@ -1137,7 +1138,7 @@ impl Engine {
                         .into(),
                 ));
             }
-            if modes.read_only == Some(false) && self.current_tx_read_only {
+            if modes.read_only == Some(false) && self.sess().current_tx_read_only {
                 return Err(EngineError::Unsupported(
                     "cannot set transaction read-write mode inside a read-only \
                      transaction"
@@ -1146,23 +1147,23 @@ impl Engine {
             }
         }
         if let Some(isolation) = modes.isolation {
-            self.current_isolation_level = isolation;
+            self.sess_mut().current_isolation_level = isolation;
         }
         // v7.39 — the read/write half of the same statement. It was
         // parsed and dropped with the rest of the clause.
         if let Some(ro) = modes.read_only {
-            self.current_tx_read_only = ro;
+            self.sess_mut().current_tx_read_only = ro;
         }
         // v7.40.12 — the DEFERRABLE third of the same clause.
         if let Some(d) = modes.deferrable {
-            self.current_tx_deferrable = d;
+            self.sess_mut().current_tx_deferrable = d;
         }
         // v7.40.12 — and the slot copies other connections read.
         if let Some(tx_id) = self.current_tx {
             let (iso, ro, def) = (
-                self.current_isolation_level,
-                self.current_tx_read_only,
-                self.current_tx_deferrable,
+                self.sess().current_isolation_level,
+                self.sess().current_tx_read_only,
+                self.sess().current_tx_deferrable,
             );
             if let Some(st) = self.tx_catalogs.get_mut(&tx_id) {
                 st.isolation = iso;
@@ -1170,7 +1171,7 @@ impl Engine {
                 st.deferrable = def;
             }
         }
-        let isolation = self.current_isolation_level;
+        let isolation = self.sess().current_isolation_level;
         // v7.37.17 (Phase E2) — inside an open tx, switching to
         // RR/SER BEFORE the first query freezes the tx's view by
         // caching a snapshot now (PG allows the switch until the
@@ -1211,7 +1212,8 @@ impl Engine {
         // and pg_settings never disagree on which params exist.
         let canon = crate::system_catalog::canonical_gucs();
         let effective = |n: &str, boot: &str| -> alloc::string::String {
-            self.session_params
+            self.sess()
+                .session_params
                 .iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case(n))
                 .map(|(_, v)| v.clone())
@@ -1224,7 +1226,7 @@ impl Engine {
             rows.push(Row::new(alloc::vec![
                 Value::text(alloc::string::String::from("transaction_isolation")),
                 Value::text(alloc::string::String::from(
-                    self.current_isolation_level.as_pg_str(),
+                    self.sess().current_isolation_level.as_pg_str(),
                 )),
                 Value::text(alloc::string::String::from(
                     "Shows the current transaction's isolation level.",
@@ -1305,18 +1307,19 @@ impl Engine {
         // client library keys on; the parser folds the whole phrase to
         // this one sentinel so no GUC can collide with it. Same dialect
         // gate as `SHOW WARNINGS` above, for the same reason.
-        if self.speaks_mysql && name.eq_ignore_ascii_case("count(*) warnings") {
+        if self.sess().speaks_mysql && name.eq_ignore_ascii_case("count(*) warnings") {
             let cols = crate::system_catalog::show_parameter_columns(&name);
-            let n = i64::try_from(self.mysql_warnings.len()).unwrap_or(i64::MAX);
+            let n = i64::try_from(self.sess().mysql_warnings.len()).unwrap_or(i64::MAX);
             return Ok(QueryResult::Rows {
                 columns: cols,
                 rows: alloc::vec![Row::new(alloc::vec![Value::BigInt(n)])],
             });
         }
 
-        if self.speaks_mysql && name.eq_ignore_ascii_case("warnings") {
+        if self.sess().speaks_mysql && name.eq_ignore_ascii_case("warnings") {
             let cols = crate::system_catalog::show_parameter_columns(&name);
             let rows: Vec<Row> = self
+                .sess()
                 .mysql_warnings
                 .iter()
                 .map(|w| {
@@ -1706,7 +1709,7 @@ impl Engine {
         body: Statement,
         source: String,
     ) -> Result<QueryResult, EngineError> {
-        if self.prepared_statements.contains_key(&name) {
+        if self.sess().prepared_statements.contains_key(&name) {
             return Err(EngineError::Unsupported(alloc::format!(
                 "prepared statement \"{name}\" already exists"
             )));
@@ -1738,7 +1741,7 @@ impl Engine {
         // point the wire's Parse uses, so the two cannot disagree about
         // which statements are preparable.
         self.describe_prepared_checked(&body)?;
-        self.prepared_statements.insert(
+        self.sess_mut().prepared_statements.insert(
             name,
             crate::PreparedSqlStatement {
                 body,
@@ -1782,7 +1785,7 @@ impl Engine {
     #[must_use]
     pub fn prepared_statement_verb(&self, name: &str) -> Option<&'static str> {
         use spg_sql::ast::Statement as S;
-        let entry = self.prepared_statements.get(name)?;
+        let entry = self.sess().prepared_statements.get(name)?;
         Some(match &entry.body {
             S::Insert(_) => "INSERT",
             S::Update(_) => "UPDATE",
@@ -1799,7 +1802,7 @@ impl Engine {
         args: &[spg_sql::ast::Expr],
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
-        let Some(entry) = self.prepared_statements.get(name) else {
+        let Some(entry) = self.sess().prepared_statements.get(name) else {
             return Err(EngineError::Unsupported(alloc::format!(
                 "prepared statement \"{name}\" does not exist"
             )));
@@ -1833,14 +1836,14 @@ impl Engine {
     fn exec_deallocate(&mut self, name: Option<&str>) -> Result<QueryResult, EngineError> {
         match name {
             None => {
-                self.prepared_statements.clear();
+                self.sess_mut().prepared_statements.clear();
                 Ok(QueryResult::CommandOk {
                     affected: 0,
                     modified_catalog: false,
                 })
             }
             Some(n) => {
-                if self.prepared_statements.remove(n).is_none() {
+                if self.sess_mut().prepared_statements.remove(n).is_none() {
                     return Err(EngineError::Unsupported(alloc::format!(
                         "prepared statement \"{n}\" does not exist"
                     )));
@@ -1966,8 +1969,8 @@ impl Engine {
         // boundary for the same per-slot reason (round 306).
         if !self.tx_catalogs.contains_key(&tx_id) {
             self.commit_epoch = self.commit_epoch.wrapping_add(1);
-            self.lo_descriptors.clear();
-            self.lo_next_fd = 0;
+            self.sess_mut().lo_descriptors.clear();
+            self.sess_mut().lo_next_fd = 0;
         }
         result
     }
@@ -2313,11 +2316,12 @@ impl Engine {
             if n.eq_ignore_ascii_case("warnings")
                 || n.eq_ignore_ascii_case("count(*) warnings"));
         if publishes_warnings {
-            self.mysql_stmt_warnings.clear();
+            self.sess_mut().mysql_stmt_warnings.clear();
         }
         let result = self.dispatch_stmt_body(stmt, cancel);
         if publishes_warnings {
-            self.mysql_warnings = core::mem::take(&mut self.mysql_stmt_warnings);
+            self.sess_mut().mysql_warnings =
+                core::mem::take(&mut self.sess_mut().mysql_stmt_warnings);
         }
         result
     }
@@ -2344,7 +2348,7 @@ impl Engine {
         // `EXECUTE` and `DO` reach it again for their inner statement,
         // which is how PG gets `DO $$ … INSERT … $$` to fail with
         // `cannot execute INSERT` rather than something about DO.
-        if self.current_tx_read_only
+        if self.sess().current_tx_read_only
             && self
                 .current_tx
                 .is_some_and(|id| self.tx_catalogs.contains_key(&id))
@@ -2407,7 +2411,7 @@ impl Engine {
         // elsewhere; `current_tx` is the connection's own slot here, set by
         // `execute_in_with_cancel` before dispatch.
         let in_own_tx = self.current_tx.is_some_and(|t| self.is_tx_open(t));
-        if self.speaks_mysql && in_own_tx && stmt.mysql_implicit_commit() {
+        if self.sess().speaks_mysql && in_own_tx && stmt.mysql_implicit_commit() {
             self.exec_commit()?;
         }
         let result = match stmt {
@@ -2432,6 +2436,7 @@ impl Engine {
                 }
                 if let Some(db) = &st.database {
                     let current = self
+                        .sess()
                         .session_params
                         .get("spg.database")
                         .cloned()
@@ -2484,7 +2489,7 @@ impl Engine {
                     resolved.push((name, value.into_owned()));
                 }
                 for (name, value) in resolved {
-                    self.user_vars.insert(name, value);
+                    self.sess_mut().user_vars.insert(name, value);
                 }
                 // v7.39 (round 554) — the session settings written in
                 // the same statement, applied after the saves. Routed
@@ -3193,7 +3198,8 @@ impl Engine {
             // form makes connection B's BEGIN see connection A's transaction
             // (rounds 279 / 283 / 298 / 304 / 443 / 444 are the same trap).
             Statement::Begin(modes)
-                if self.current_tx.is_some_and(|t| self.is_tx_open(t)) && !self.speaks_mysql =>
+                if self.current_tx.is_some_and(|t| self.is_tx_open(t))
+                    && !self.sess_mut().speaks_mysql =>
             {
                 // v7.40.12 — the BEGIN is a no-op for the transaction's
                 // ROWS, which is what the measurement above established;
@@ -3245,7 +3251,7 @@ impl Engine {
             // above, which leaves a client's trailing ROLLBACK with nothing
             // to roll back.
             Statement::Commit | Statement::Rollback if !self.in_transaction() => {
-                if !self.speaks_mysql {
+                if !self.sess().speaks_mysql {
                     self.warning(alloc::string::String::from(
                         "there is no transaction in progress",
                     ));
@@ -3300,13 +3306,15 @@ impl Engine {
                         // accepted — and a typo silently put the session into
                         // a role that held nothing.
                         self.acl_check_role_exists(&name)?;
-                        self.session_params.insert(
+                        self.sess_mut().session_params.insert(
                             alloc::string::String::from(crate::session::CURRENT_ROLE_KEY),
                             name,
                         );
                     }
                     None => {
-                        self.session_params.remove(crate::session::CURRENT_ROLE_KEY);
+                        self.sess_mut()
+                            .session_params
+                            .remove(crate::session::CURRENT_ROLE_KEY);
                     }
                 }
                 Ok(QueryResult::CommandOk {
@@ -3650,7 +3658,7 @@ impl Engine {
             //    server_version + standard_conforming_strings +
             //    client_encoding; npgsql asks application_name;
             //    asyncpg asks search_path). Any
-            //    SET-tracked override on self.session_params wins.
+            //    SET-tracked override on self.sess().session_params wins.
             // 3. Anything else — error with a list-pointer to
             //    pg_settings (which lists every recognised name).
             Statement::ShowParameter(name) => self.exec_show_parameter(name),

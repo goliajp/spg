@@ -10475,7 +10475,7 @@ fn apply_function_dispatch(
             };
             match args.first() {
                 None => Ok(Value::BigInt(
-                    engine.last_insert_id.load(core::sync::atomic::Ordering::Relaxed),
+                    engine.sess().last_insert_id.load(core::sync::atomic::Ordering::Relaxed),
                 )),
                 Some(Value::Null) => Ok(Value::Null),
                 Some(v) => {
@@ -10486,7 +10486,7 @@ fn apply_function_dispatch(
                         _ => 0,
                     };
                     engine
-                        .last_insert_id
+                        .sess().last_insert_id
                         .store(n, core::sync::atomic::Ordering::Relaxed);
                     Ok(Value::BigInt(n))
                 }
@@ -10501,7 +10501,7 @@ fn apply_function_dispatch(
         // statement". Without an engine (a bare expression evaluation)
         // there is no session to read, so the never-ran answer stands.
         "row_count" => Ok(Value::BigInt(
-            ctx.engine.map_or(-1, |engine| engine.row_count),
+            ctx.engine.map_or(-1, |engine| engine.sess().row_count),
         )),
         // MySQL uuid_short() — 64-bit sequential-ish id off the
         // PRNG (uniqueness within a session, like MySQL's within-

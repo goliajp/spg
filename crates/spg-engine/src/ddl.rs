@@ -1177,7 +1177,7 @@ impl Engine {
                     self.active_catalog(),
                     &child_name,
                     &uc,
-                    self.speaks_mysql,
+                    self.sess().speaks_mysql,
                 ) {
                     let cols = dup.columns.join(", ");
                     let vals = dup
@@ -1394,7 +1394,7 @@ impl Engine {
             tbl,
             core::slice::from_ref(&storage_fk),
             &existing_rows,
-            self.speaks_mysql,
+            self.sess().speaks_mysql,
         )?;
         // Reject duplicate constraint name.
         let table = self
@@ -1682,7 +1682,7 @@ impl Engine {
         // existing row. Column positions don't shift, so we
         // skip index rebuild.
         let clock = self.default_now_micros();
-        let add_mysql = self.speaks_mysql;
+        let add_mysql = self.sess().speaks_mysql;
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
         })?;
@@ -1865,7 +1865,7 @@ impl Engine {
         {
             return Err(crate::collate::unknown_collation_error(
                 name,
-                self.speaks_mysql,
+                self.sess().speaks_mysql,
             ));
         }
         // v7.38.18 — the warning that used to stand here said range
@@ -1883,7 +1883,7 @@ impl Engine {
                  by bytes (the C collation)"
             ));
         }
-        let mysql_dialect = self.speaks_mysql;
+        let mysql_dialect = self.sess().speaks_mysql;
         // v7.39 — under in-place MVCC the row store carries tombstoned
         // versions; their dead values must not join the rewrite (an
         // INT corpse under a TEXT conversion would abort the whole
@@ -2263,7 +2263,7 @@ impl Engine {
                     self.active_catalog(),
                     tbl,
                     &probe,
-                    self.speaks_mysql,
+                    self.sess().speaks_mysql,
                 ) {
                     let cols = dup.columns.join(", ");
                     let vals = dup
@@ -3542,7 +3542,7 @@ impl Engine {
         table.rebuild_nsw_index(&idx_name, target)?;
         // v6.3.1 — ALTER INDEX REBUILD potentially with new encoding
         // changes cost characteristics; evict any cached plans.
-        self.plan_cache.evict_referencing(&table_name);
+        self.evict_plans_referencing(&table_name);
         Ok(QueryResult::CommandOk {
             affected: 0,
             modified_catalog: self.catalog_change_is_committed(),
@@ -4108,7 +4108,7 @@ impl Engine {
                 idx_ref,
                 &snapshot_schema,
                 &snapshot_rows,
-                self.speaks_mysql,
+                self.sess().speaks_mysql,
             ) {
                 let name = stmt.name.clone();
                 self.active_catalog_mut().drop_named_index(&name);
@@ -4124,7 +4124,7 @@ impl Engine {
             .set_index_opclasses(&stmt.name, opclasses);
         // v6.3.1 — adding an index can change the optimal plan for
         // any cached query that references this table.
-        self.plan_cache.evict_referencing(&table_name);
+        self.evict_plans_referencing(&table_name);
         Ok(QueryResult::CommandOk {
             affected: 0,
             modified_catalog: self.catalog_change_is_committed(),
@@ -4231,7 +4231,7 @@ impl Engine {
             let col_name = col_def.name.clone();
             let nullable = col_def.nullable;
             let has_default = col_def.default.is_some() || col_def.auto_increment;
-            let col_schema = column_def_to_schema(col_def, self.speaks_mysql)?;
+            let col_schema = column_def_to_schema(col_def, self.sess().speaks_mysql)?;
             let fill_value: Value<'static> = if has_default || col_schema.runtime_default.is_some()
             {
                 resolve_column_default_free(&col_schema, clock, None)?
@@ -4385,10 +4385,10 @@ impl Engine {
             // Deepest first, so no parent is removed while a child of it
             // is still listed.
             for kid in to_drop.into_iter().rev() {
-                let kid_was_temp = self.temp_tables.contains(&kid);
+                let kid_was_temp = self.sess().temp_tables.contains(&kid);
                 if self.active_catalog_mut().drop_table(&kid) {
                     if kid_was_temp {
-                        self.temp_tables.remove(&kid);
+                        self.sess_mut().temp_tables.remove(&kid);
                         self.refresh_temp_prefix();
                     }
                     self.table_write_stats.remove(&kid);
@@ -4397,7 +4397,7 @@ impl Engine {
             // v7.39 (round 436) — if this was one of the session's TEMPORARY
             // tables, forget it too, so a permanent namesake becomes visible
             // again and `end_session` does not chase a gone table.
-            let was_temp = self.temp_tables.contains(&name);
+            let was_temp = self.sess().temp_tables.contains(&name);
             let dropped_key = self
                 .active_catalog()
                 .get(&name)
@@ -4434,7 +4434,7 @@ impl Engine {
                 }
             }
             if dropped && was_temp {
-                self.temp_tables.remove(&name);
+                self.sess_mut().temp_tables.remove(&name);
                 self.refresh_temp_prefix();
             }
             if dropped {
@@ -4544,7 +4544,7 @@ impl Engine {
             String::from(name)
         } else {
             match cat
-                .search_path()
+                .effective_search_path()
                 .iter()
                 .find(|s| cat.schema_exists(s))
                 .cloned()
@@ -4554,11 +4554,11 @@ impl Engine {
             }
         };
         // 9.0.0 (C8) — and inside the database this session is on.
-        match cat.database() {
+        match cat.effective_database() {
             None => key,
             Some(db) => {
                 let (schema, name) = spg_sql::namespace::split_key(&key);
-                spg_sql::namespace::database_key(db, schema, name)
+                spg_sql::namespace::database_key(&db, schema, name)
             }
         }
     }
@@ -4619,11 +4619,11 @@ impl Engine {
         // Before anything is created, like the ENGINE check above.
         if let Some(dup) = first_duplicate(
             stmt.columns.iter().map(|c| c.name.as_str()),
-            self.speaks_mysql,
+            self.sess().speaks_mysql,
         ) {
             return Err(EngineError::Unsupported(duplicate_column_message(
                 &dup,
-                self.speaks_mysql,
+                self.sess().speaks_mysql,
             )));
         }
         // The same name twice inside one PRIMARY KEY or UNIQUE list.
@@ -4640,9 +4640,9 @@ impl Engine {
             };
             if let Some(dup) = first_duplicate(
                 cols.iter().map(alloc::string::String::as_str),
-                self.speaks_mysql,
+                self.sess().speaks_mysql,
             ) {
-                return Err(EngineError::Unsupported(if self.speaks_mysql {
+                return Err(EngineError::Unsupported(if self.sess().speaks_mysql {
                     alloc::format!("Duplicate column name '{dup}'")
                 } else {
                     alloc::format!("column \"{dup}\" appears twice in {kind} constraint")
@@ -4663,7 +4663,7 @@ impl Engine {
             inner.temporary = false;
             inner.name = mangled;
             let result = self.exec_create_table(inner)?;
-            self.temp_tables.insert(logical);
+            self.sess_mut().temp_tables.insert(logical);
             self.refresh_temp_prefix();
             return Ok(result);
         }
@@ -5414,7 +5414,7 @@ impl Engine {
         // leading column (the existing single-column storage tier)
         // and registers a UniquenessConstraint on the schema for
         // INSERT-time enforcement of the full tuple. mailrs G1/G6.
-        let mysql = self.speaks_mysql;
+        let mysql = self.sess().speaks_mysql;
         let cols = columns
             .into_iter()
             .map(|c| column_def_to_schema(c, mysql))
@@ -5472,7 +5472,7 @@ impl Engine {
                 // name that is not in its catalogue, and so does this.
                 return Err(crate::collate::unknown_collation_error(
                     name,
-                    self.speaks_mysql,
+                    self.sess().speaks_mysql,
                 ));
             }
             if !crate::collate::is_supported(name) {
@@ -5615,11 +5615,13 @@ impl Engine {
             // back on. Self-references stay in-band (the parent is
             // the same as the child we're building).
             let needs_parent = !fk.parent_table.eq_ignore_ascii_case(table_name);
-            if !self.foreign_key_checks
+            if !self.sess().foreign_key_checks
                 && needs_parent
                 && self.active_catalog().get(&fk.parent_table).is_none()
             {
-                self.pending_foreign_keys.push((table_name.to_string(), fk));
+                self.sess_mut()
+                    .pending_foreign_keys
+                    .push((table_name.to_string(), fk));
                 continue;
             }
             fks.push(resolve_foreign_key(
@@ -6721,7 +6723,7 @@ impl Engine {
             inner.temporary = false;
             inner.name = self.session_temp_name(&logical);
             let result = self.exec_create_sequence(inner)?;
-            self.temp_sequences.insert(logical);
+            self.sess_mut().temp_sequences.insert(logical);
             self.refresh_temp_prefix();
             return Ok(result);
         }
@@ -6894,11 +6896,11 @@ impl Engine {
         // the name after that was ambiguous.
         if let Some(dup) = first_duplicate(
             s.columns.iter().map(alloc::string::String::as_str),
-            self.speaks_mysql,
+            self.sess().speaks_mysql,
         ) {
             return Err(EngineError::Unsupported(duplicate_column_message(
                 &dup,
-                self.speaks_mysql,
+                self.sess().speaks_mysql,
             )));
         }
         // v7.39 (round 469) — same as the temporary sequence above: the
@@ -6910,7 +6912,7 @@ impl Engine {
             inner.temporary = false;
             inner.name = self.session_temp_name(&logical);
             let result = self.exec_create_view(inner)?;
-            self.temp_views.insert(logical);
+            self.sess_mut().temp_views.insert(logical);
             self.refresh_temp_prefix();
             return Ok(result);
         }
@@ -8027,7 +8029,7 @@ impl Engine {
             inner.temporary = false;
             inner.name = self.session_temp_name(&logical);
             let result = self.exec_create_materialized_view(inner)?;
-            self.temp_tables.insert(logical);
+            self.sess_mut().temp_tables.insert(logical);
             self.refresh_temp_prefix();
             return Ok(result);
         }
@@ -8122,11 +8124,13 @@ impl Engine {
         // is also where PostgreSQL checks it (its target list, after
         // resolution). Before `create_table`, so a refusal leaves
         // nothing behind.
-        if let Some(dup) = first_duplicate(cols.iter().map(|c| c.name.as_str()), self.speaks_mysql)
-        {
+        if let Some(dup) = first_duplicate(
+            cols.iter().map(|c| c.name.as_str()),
+            self.sess().speaks_mysql,
+        ) {
             return Err(EngineError::Unsupported(duplicate_column_message(
                 &dup,
-                self.speaks_mysql,
+                self.sess().speaks_mysql,
             )));
         }
         let mut schema = spg_storage::TableSchema::new(s.name.clone(), cols);
@@ -8523,7 +8527,7 @@ impl Engine {
                     .clear_object_owner(spg_storage::NonTableKind::View, &key);
             }
             if was_present && key != *name {
-                self.temp_views.remove(name);
+                self.sess_mut().temp_views.remove(name);
                 self.refresh_temp_prefix();
             }
             if !was_present {
@@ -8558,7 +8562,7 @@ impl Engine {
             let key = self.active_catalog().sequence_key(name);
             let was_present = self.active_catalog_mut().drop_sequence(&key);
             if was_present && key != *name {
-                self.temp_sequences.remove(name);
+                self.sess_mut().temp_sequences.remove(name);
                 self.refresh_temp_prefix();
             }
             if !was_present {

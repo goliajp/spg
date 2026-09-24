@@ -239,6 +239,9 @@ struct CommitTask {
     /// it or every MySQL-only column marker is parsed away — measured
     /// on 7.39.1, `TINYINT` came back `smallint` after a restart.
     mysql: bool,
+    /// 9.2.0 — the connection's session: the leader executes the task
+    /// as that session, not as whichever one the leader's thread holds.
+    session: u32,
 }
 
 /// v4.42 — shared commit-barrier state. The mutex serialises queue
@@ -299,14 +302,24 @@ pub(crate) fn commit_queue_execute(
     let mut waits = 0u32;
     loop {
         let (ack_tx, ack_rx) = mpsc::sync_channel::<CommitResult>(1);
+        // The session the statement belongs to — the calling thread's —
+        // and what it says about durability and dialect (recovery needs
+        // the dialect).
+        let (session, sync_commit, mysql) = match state.engine.read() {
+            Ok(e) => (
+                e.current_session(),
+                crate::wal::engine_sync_commit(&e),
+                e.in_mysql_dialect(),
+            ),
+            Err(_) => (0, session_sync_commit(state), false),
+        };
         let task = CommitTask {
             sql: sql.clone(),
             cancel_flag: Arc::clone(cancel_flag),
             ack: ack_tx,
-            sync_commit: session_sync_commit(state),
-            // The dialect the statement is being executed in, read from
-            // the one engine the server runs. Recovery needs it.
-            mysql: state.engine.read().is_ok_and(|e| e.in_mysql_dialect()),
+            sync_commit,
+            mysql,
+            session,
         };
         if std::env::var("SPG_COMMIT_TRACE").is_ok() {
             use std::sync::atomic::Ordering;
@@ -555,13 +568,15 @@ pub(crate) struct ConnState {
     /// can still send the FATAL. `None` when the handle could not be
     /// cloned; the flag is then seen at the next statement boundary.
     pub(crate) sock: Option<std::net::TcpStream>,
-    /// v7.39 (round 222) — LISTEN/NOTIFY per-connection delivery queue.
-    /// Whichever connection reaches a statement boundary first drains the
-    /// engine's committed-notification queue and BROADCASTS to every
-    /// registered connection's queue (including its own); each connection
-    /// then flushes its own queue as 'A' NotificationResponse messages at
-    /// its next statement boundary.
-    pub(crate) notify_queue: std::sync::Mutex<Vec<(String, String)>>,
+    /// v7.39 (round 222) — LISTEN/NOTIFY per-connection delivery queue:
+    /// (channel, payload, sending pid). Whichever connection reaches a
+    /// statement boundary first drains the engine's committed
+    /// notifications and puts each on the queue of every connection that
+    /// LISTENs on its channel; each connection then flushes its own queue
+    /// as 'A' NotificationResponse messages at its next statement
+    /// boundary. Until 9.2.0 every notification went to every connection,
+    /// named with the RECEIVER's pid.
+    pub(crate) notify_queue: std::sync::Mutex<Vec<(String, String, u32)>>,
     /// 9.0.5 — this connection has an open transaction whose `BEGIN` has
     /// NOT been written to the WAL yet.
     ///

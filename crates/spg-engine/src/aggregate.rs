@@ -51,7 +51,7 @@ impl crate::Engine {
         {
             return None;
         }
-        if !uses_aggregate_in(stmt, self.speaks_mysql) {
+        if !uses_aggregate_in(stmt, self.sess().speaks_mysql) {
             return None;
         }
         let from = stmt.from.as_ref()?;
@@ -1031,7 +1031,7 @@ pub(crate) fn run(
             // `Unknown column 'b' in 'having clause'`, because a grouped
             // query's HAVING can only see the grouped columns and the
             // aggregates. That is the scope rule, not the wording.
-            if engine.is_some_and(|e| e.speaks_mysql) {
+            if engine.is_some_and(|e| e.sess().speaks_mysql) {
                 let schema = engine.map_or_else(
                     || alloc::string::String::from("spg"),
                     crate::Engine::mysql_schema_name,
@@ -1370,7 +1370,7 @@ pub(crate) fn run(
         correlated_eval,
         defer_projection,
         catalog,
-        engine.is_some_and(|e| e.speaks_mysql),
+        engine.is_some_and(|e| e.sess().speaks_mysql),
     )?;
 
     // (4) ORDER BY on the aggregated output (the caller applies LIMIT).
@@ -1412,7 +1412,7 @@ pub(crate) fn run(
             correlated_eval,
             keep_n,
             catalog,
-            engine.is_some_and(|e| e.speaks_mysql),
+            engine.is_some_and(|e| e.sess().speaks_mysql),
         )?;
         kept_synth = sorted_synth;
         out_rows = sorted_out;
@@ -1486,7 +1486,7 @@ pub(crate) fn run(
         out_rows = crate::select::dedup_rows(
             out_rows,
             crate::select::FoldSpec::of_masks(
-                engine.is_some_and(|e| e.speaks_mysql),
+                engine.is_some_and(|e| e.sess().speaks_mysql),
                 &crate::select::fold_mask_of_columns(&columns),
                 &crate::select::pad_mask_of_columns(&columns),
             ),
@@ -2434,7 +2434,7 @@ fn with_catalog<'a>(
         None => ctx,
     };
     match engine {
-        Some(e) => ctx.with_engine(e),
+        Some(e) => ctx.with_engine_session(e),
         None => ctx,
     }
 }
@@ -2917,7 +2917,7 @@ fn accumulate_groups(
                 // built from defaults would silently re-render dates and
                 // floats the default way. RenderStyle is Copy.
                 let outer_style = ctx.render_style;
-                let results = r.run_shards(n_shards, &|i| {
+                let results = crate::session_scope::run_shards(r, n_shards, &|i| {
                     let lo = i * chunk;
                     let hi = ((i + 1) * chunk).min(rows.len());
                     let mut local: Vec<FusedAcc> = fused_accs(ops, mysql_for_accs);
@@ -2994,7 +2994,7 @@ fn accumulate_groups(
         let mysql_for_accs = ctx.mysql_dialect;
         // Same session-style carry as the anonymous-group lane.
         let outer_style = ctx.render_style;
-        let results = r.run_shards(n_shards, &|si| {
+        let results = crate::session_scope::run_shards(r, n_shards, &|si| {
             let lo = si * chunk;
             let hi = ((si + 1) * chunk).min(rows.len());
             let mut m = ShardMap {
@@ -4435,7 +4435,7 @@ fn finalize_synth_rows(
         type ShardOut = Result<Vec<Row<'static>>, EvalError>;
         let mysql = ctx.mysql_dialect;
         let style = ctx.render_style;
-        let results = r.run_shards(n_shards, &|si| {
+        let results = crate::session_scope::run_shards(r, n_shards, &|si| {
             let lo = si * chunk;
             let hi = ((si + 1) * chunk).min(order.len());
             let mut sctx = EvalContext::new(schema_cols, table_alias);

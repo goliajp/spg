@@ -248,8 +248,8 @@ impl crate::Engine {
     /// COMMIT boundary: non-HOLD cursors close; WITH HOLD ones become held
     /// (they now survive later ROLLBACKs too).
     pub(crate) fn cursors_on_commit(&mut self) {
-        self.cursors.retain(|_, c| c.hold);
-        for c in self.cursors.values_mut() {
+        self.sess_mut().cursors.retain(|_, c| c.hold);
+        for c in self.sess_mut().cursors.values_mut() {
             c.held = true;
         }
     }
@@ -257,7 +257,7 @@ impl crate::Engine {
     /// ROLLBACK boundary: everything created in the aborted transaction
     /// closes — only cursors already held by an earlier COMMIT survive.
     pub(crate) fn cursors_on_rollback(&mut self) {
-        self.cursors.retain(|_, c| c.held);
+        self.sess_mut().cursors.retain(|_, c| c.held);
     }
 
     /// The scan shape a [`LazyScan`] cursor can serve, or `None` when the
@@ -356,7 +356,7 @@ impl crate::Engine {
             &lz.stmt.items,
             &cols,
             lz.alias.as_str(),
-            self.speaks_mysql,
+            self.sess().speaks_mysql,
             Some(self.active_catalog()),
         )?;
         // Same ceiling the materialising path charges through the
@@ -452,7 +452,7 @@ impl crate::Engine {
                 "DECLARE CURSOR can only be used in transaction blocks",
             )));
         }
-        if self.cursors.contains_key(&name) {
+        if self.sess().cursors.contains_key(&name) {
             return Err(EngineError::Unsupported(alloc::format!(
                 "cursor \"{name}\" already exists"
             )));
@@ -474,7 +474,7 @@ impl crate::Engine {
                     &sel.items,
                     &scols,
                     alias.as_str(),
-                    self.speaks_mysql,
+                    self.sess().speaks_mysql,
                     Some(self.active_catalog()),
                 )?;
                 let columns: Vec<ColumnSchema> = projection
@@ -506,7 +506,7 @@ impl crate::Engine {
                 };
                 (columns, rows, None)
             };
-        self.cursors.insert(
+        self.sess_mut().cursors.insert(
             name,
             OpenCursor {
                 columns,
@@ -533,6 +533,7 @@ impl crate::Engine {
     ) -> Result<crate::QueryResult, EngineError> {
         self.cursor_produce_for(name, direction)?;
         let cur = self
+            .sess_mut()
             .cursors
             .get_mut(name)
             .ok_or_else(|| no_such_cursor(name))?;
@@ -548,7 +549,7 @@ impl crate::Engine {
     ///
     /// The cursor is taken out of the map for the duration: producing
     /// rows reads the catalog through `&self`, which cannot be borrowed
-    /// while a `&mut` into `self.cursors` is live. It goes back
+    /// while a `&mut` into `self.sess().cursors` is live. It goes back
     /// unconditionally — a cursor whose batch raised an error stays open,
     /// as it does in PG.
     fn cursor_produce_for(
@@ -556,7 +557,7 @@ impl crate::Engine {
         name: &str,
         direction: CursorDirection,
     ) -> Result<(), EngineError> {
-        let Some(mut cur) = self.cursors.remove(name) else {
+        let Some(mut cur) = self.sess_mut().cursors.remove(name) else {
             return Err(no_such_cursor(name));
         };
         let outcome = match cur.lazy.as_mut() {
@@ -576,7 +577,7 @@ impl crate::Engine {
         if cur.lazy.as_ref().is_some_and(|lz| lz.done) {
             cur.lazy = None;
         }
-        self.cursors.insert(String::from(name), cur);
+        self.sess_mut().cursors.insert(String::from(name), cur);
         outcome
     }
 
@@ -589,6 +590,7 @@ impl crate::Engine {
     ) -> Result<crate::QueryResult, EngineError> {
         self.cursor_produce_for(name, direction)?;
         let cur = self
+            .sess_mut()
             .cursors
             .get_mut(name)
             .ok_or_else(|| no_such_cursor(name))?;
@@ -606,11 +608,11 @@ impl crate::Engine {
     ) -> Result<crate::QueryResult, EngineError> {
         match name {
             Some(n) => {
-                if self.cursors.remove(n).is_none() {
+                if self.sess_mut().cursors.remove(n).is_none() {
                     return Err(no_such_cursor(n));
                 }
             }
-            None => self.cursors.clear(),
+            None => self.sess_mut().cursors.clear(),
         }
         Ok(crate::QueryResult::CommandOk {
             affected: 0,

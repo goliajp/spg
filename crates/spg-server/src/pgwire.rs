@@ -430,20 +430,7 @@ fn handle_pg_simple_query(
                 // loops issue exactly `SELECT 1` expecting queued
                 // notifications to arrive with it. One uncontended Mutex
                 // lock (normally-empty Vec) — no engine lock touched.
-                let mine: Vec<(String, String)> = conn_state
-                    .notify_queue
-                    .lock()
-                    .map(|mut q| core::mem::take(&mut *q))
-                    .unwrap_or_default();
-                for (channel, payload) in &mine {
-                    let mut body = Vec::with_capacity(channel.len() + payload.len() + 8);
-                    body.extend_from_slice(&conn_state.pid.to_be_bytes());
-                    body.extend_from_slice(channel.as_bytes());
-                    body.push(0);
-                    body.extend_from_slice(payload.as_bytes());
-                    body.push(0);
-                    send_msg(wbuf, b'A', &body)?;
-                }
+                send_queued_notifications(wbuf, conn_state)?;
                 encode_select_int_response(wbuf, n, *tx_state)?;
                 stream.write_all(wbuf)?;
                 wbuf.clear();
@@ -7451,25 +7438,35 @@ fn drain_notifications(
     conn_state: &crate::ConnState,
 ) -> std::io::Result<()> {
     let notifies = match state.engine.write() {
-        Ok(mut e) => e.take_notifications(),
+        Ok(mut e) => e.take_routed_notifications(),
         Err(_) => return Ok(()),
     };
     if !notifies.is_empty()
         && let Ok(conns) = state.connections.read()
     {
         for c in conns.iter() {
+            let theirs = notifies.iter().filter(|n| n.listeners.contains(&c.pid));
             if let Ok(mut q) = c.notify_queue.lock() {
-                q.extend(notifies.iter().cloned());
+                q.extend(theirs.map(|n| (n.channel.clone(), n.payload.clone(), n.sender)));
             }
         }
     }
-    let mine: Vec<(String, String)> = match conn_state.notify_queue.lock() {
+    send_queued_notifications(wbuf, conn_state)
+}
+
+/// Flush this connection's queued notifications as 'A' messages, each
+/// naming the backend that sent it, as PostgreSQL's does.
+fn send_queued_notifications(
+    wbuf: &mut Vec<u8>,
+    conn_state: &crate::ConnState,
+) -> std::io::Result<()> {
+    let mine: Vec<(String, String, u32)> = match conn_state.notify_queue.lock() {
         Ok(mut q) => core::mem::take(&mut *q),
         Err(_) => Vec::new(),
     };
-    for (channel, payload) in &mine {
+    for (channel, payload, sender) in &mine {
         let mut body = Vec::with_capacity(channel.len() + payload.len() + 8);
-        body.extend_from_slice(&conn_state.pid.to_be_bytes());
+        body.extend_from_slice(&sender.to_be_bytes());
         body.extend_from_slice(channel.as_bytes());
         body.push(0);
         body.extend_from_slice(payload.as_bytes());

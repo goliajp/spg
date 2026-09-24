@@ -104,7 +104,7 @@ impl crate::Engine {
             return Ok(Vec::new());
         };
         let schema = t.schema();
-        let mysql = self.speaks_mysql;
+        let mysql = self.sess().speaks_mysql;
         let keyers: Vec<crate::constraints::UniqueIndexKeyer<'_>> = t
             .indices()
             .iter()

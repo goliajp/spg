@@ -59,15 +59,15 @@ impl Engine {
         match target {
             DiscardTarget::All => {
                 self.reset_all_gucs();
-                self.prepared_statements.clear();
-                self.lo_descriptors.clear();
-                self.lo_next_fd = 0;
-                self.cursors.clear();
-                self.listen_channels.clear();
-                self.plan_cache.clear();
+                self.sess_mut().prepared_statements.clear();
+                self.sess_mut().lo_descriptors.clear();
+                self.sess_mut().lo_next_fd = 0;
+                self.sess_mut().cursors.clear();
+                self.sess_mut().listen_channels.clear();
+                self.sess_mut().plan_cache.clear();
                 self.refresh_render_style();
             }
-            DiscardTarget::Plans => self.plan_cache.clear(),
+            DiscardTarget::Plans => self.sess_mut().plan_cache.clear(),
             // SPG has neither temp tables nor per-session sequence state
             // (`currval` reads the catalog), so there is nothing of either
             // kind to throw away. Accepted so a client's sequence of
@@ -148,10 +148,12 @@ impl Engine {
             self.statistics.bump_version();
             if target.is_some() {
                 for t in &names {
-                    self.plan_cache.evict_referencing(t);
+                    self.evict_plans_referencing(t);
                 }
             } else {
-                self.plan_cache.clear();
+                for bag in self.all_sessions_mut() {
+                    bag.plan_cache.clear();
+                }
             }
         }
         // v7.39.9 — MySQL answers `ANALYZE TABLE` with a RESULT SET, not
@@ -159,7 +161,7 @@ impl Engine {
         // `bench.m1  analyze  status  OK`. A client reading those rows
         // gets nothing from a command tag, so the shape follows the
         // dialect.
-        if self.speaks_mysql {
+        if self.sess().speaks_mysql {
             let cols = alloc::vec![
                 spg_storage::ColumnSchema::new("Table", spg_storage::DataType::Text, false),
                 spg_storage::ColumnSchema::new("Op", spg_storage::DataType::Text, false),

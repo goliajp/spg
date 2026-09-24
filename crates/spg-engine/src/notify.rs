@@ -18,30 +18,59 @@ use alloc::vec::Vec;
 use crate::{EngineError, QueryResult};
 
 impl crate::Engine {
-    /// Drain committed notifications (channel, payload). Wire layers emit
-    /// each as a NotificationResponse; embedded callers consume directly.
+    /// Drain committed notifications as (channel, payload), whoever they
+    /// are for. An embedded host has one session, so all of them are its
+    /// own; a host with several uses [`Engine::take_routed_notifications`].
     pub fn take_notifications(&mut self) -> Vec<(String, String)> {
+        core::mem::take(&mut self.delivered_notifies)
+            .into_iter()
+            .map(|n| (n.channel, n.payload))
+            .collect()
+    }
+
+    /// 9.2.0 — drain committed notifications with their sender and the
+    /// sessions that are to receive them. PostgreSQL delivers a
+    /// notification only to the backends LISTENing on its channel, and
+    /// names the backend that sent it; 9.1.0 handed every one to every
+    /// connection and named the receiver.
+    pub fn take_routed_notifications(&mut self) -> Vec<crate::RoutedNotification> {
         core::mem::take(&mut self.delivered_notifies)
     }
 
-    /// COMMIT boundary — release the transaction's pending notifications
-    /// to the delivery queue (only channels someone LISTENs on).
+    /// Hand (channel, payload) to every session LISTENing on the channel.
+    fn deliver_notification(&mut self, channel: String, payload: String) {
+        let listeners: Vec<u32> = self
+            .all_sessions_with_ids()
+            .filter(|(_, bag)| bag.listen_channels.contains(&channel))
+            .map(|(id, _)| id)
+            .collect();
+        if listeners.is_empty() {
+            return;
+        }
+        let sender = self.session_id();
+        self.delivered_notifies.push(crate::RoutedNotification {
+            channel,
+            payload,
+            sender,
+            listeners,
+        });
+    }
+
+    /// COMMIT boundary — release this session's pending notifications.
     pub(crate) fn notifies_on_commit(&mut self) {
-        let pending = core::mem::take(&mut self.tx_pending_notifies);
+        let pending = core::mem::take(&mut self.sess_mut().tx_pending_notifies);
         for (ch, payload) in pending {
-            if self.listen_channels.contains(&ch) {
-                self.delivered_notifies.push((ch, payload));
-            }
+            self.deliver_notification(ch, payload);
         }
     }
 
-    /// ROLLBACK boundary — the aborted transaction's notifications vanish.
+    /// ROLLBACK boundary — this session's aborted notifications vanish.
     pub(crate) fn notifies_on_rollback(&mut self) {
-        self.tx_pending_notifies.clear();
+        self.sess_mut().tx_pending_notifies.clear();
     }
 
     pub(crate) fn exec_listen(&mut self, channel: String) -> Result<QueryResult, EngineError> {
-        self.listen_channels.insert(channel);
+        self.sess_mut().listen_channels.insert(channel);
         Ok(QueryResult::CommandOk {
             affected: 0,
             modified_catalog: false,
@@ -54,9 +83,9 @@ impl crate::Engine {
     ) -> Result<QueryResult, EngineError> {
         match channel {
             Some(c) => {
-                self.listen_channels.remove(&c);
+                self.sess_mut().listen_channels.remove(&c);
             }
-            None => self.listen_channels.clear(),
+            None => self.sess_mut().listen_channels.clear(),
         }
         Ok(QueryResult::CommandOk {
             affected: 0,
@@ -70,19 +99,22 @@ impl crate::Engine {
         payload: Option<String>,
     ) -> Result<QueryResult, EngineError> {
         let payload = payload.unwrap_or_default();
-        if self.in_transaction() {
+        // THIS connection's transaction. `in_transaction()` is true when any
+        // connection holds one, which held an autocommit NOTIFY back as
+        // though it were inside a block — and nothing ever released it.
+        let in_own_tx = self
+            .current_tx
+            .is_some_and(|tx| self.tx_catalogs.contains_key(&tx));
+        if in_own_tx {
             // PG deduplicates identical (channel, payload) pairs within one
             // transaction.
-            if !self
-                .tx_pending_notifies
-                .iter()
-                .any(|(c, p)| *c == channel && *p == payload)
-            {
-                self.tx_pending_notifies.push((channel, payload));
+            let pending = &mut self.sess_mut().tx_pending_notifies;
+            if !pending.iter().any(|(c, p)| *c == channel && *p == payload) {
+                pending.push((channel, payload));
             }
-        } else if self.listen_channels.contains(&channel) {
+        } else {
             // Autocommit: immediate delivery.
-            self.delivered_notifies.push((channel, payload));
+            self.deliver_notification(channel, payload);
         }
         Ok(QueryResult::CommandOk {
             affected: 0,

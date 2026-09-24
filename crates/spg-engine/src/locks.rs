@@ -429,7 +429,7 @@ impl crate::Engine {
                 table,
                 alias_or_name,
                 &snap,
-                self.speaks_mysql,
+                self.sess().speaks_mysql,
             )
         });
         // v7.38.2 (R1, red-first pin) — lock by the row's REAL RowId.

@@ -511,11 +511,28 @@ impl<'a> EvalContext<'a> {
     /// custom (namespaced) settings written with `SET` / `set_config`.
     #[must_use]
     /// v7.39 (read01 round 63) — thread the engine (see `engine`).
+    ///
+    /// Since 9.2.0 this attaches the engine and nothing else: the dialect
+    /// belongs to the session the calling thread acts for, which a `const`
+    /// function cannot read. [`EvalContext::with_engine_session`] does both.
+    #[deprecated(
+        since = "9.2.0",
+        note = "no longer takes the session's dialect; use `with_engine_session`"
+    )]
     pub const fn with_engine(mut self, engine: &'a crate::Engine) -> Self {
-        self.mysql_dialect = engine.speaks_mysql;
+        self.engine = Some(engine);
+        self
+    }
+
+    /// 9.2.0 — thread the engine, and take the dialect of the session the
+    /// calling thread acts for.
+    #[must_use]
+    pub fn with_engine_session(mut self, engine: &'a crate::Engine) -> Self {
+        let mysql = engine.sess().speaks_mysql;
+        self.mysql_dialect = mysql;
         // v7.39 (round 368, M20 P3) — the dialect also decides how a binary
         // string renders in a string context (latin-1 bytes vs PG `\x…`).
-        self.render_style.mysql = engine.speaks_mysql;
+        self.render_style.mysql = mysql;
         self.engine = Some(engine);
         self
     }

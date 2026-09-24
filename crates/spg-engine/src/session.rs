@@ -115,7 +115,8 @@ impl Engine {
     /// `user`, else the Admin default. Drives `session_user`.
     #[must_use]
     pub(crate) fn session_user(&self) -> &str {
-        self.session_params
+        self.sess()
+            .session_params
             .get(SESSION_USER_KEY)
             .map_or(LOGIN_ROLE, String::as_str)
     }
@@ -123,7 +124,8 @@ impl Engine {
     /// v7.39 (read01 round 51) — record the connection's login identity.
     /// The server calls this once per connection from the startup packet.
     pub fn set_session_user(&mut self, user: &str) {
-        self.session_params
+        self.sess_mut()
+            .session_params
             .insert(String::from(SESSION_USER_KEY), String::from(user));
     }
 
@@ -132,21 +134,25 @@ impl Engine {
     /// connection, right after `set_session_user`, when it demanded a
     /// password; open-mode connections never do.
     pub fn set_session_authenticated(&mut self) {
-        self.session_params
+        self.sess_mut()
+            .session_params
             .insert(String::from(SESSION_AUTHENTICATED_KEY), String::from("1"));
     }
 
     /// Was this session's login identity checked against a credential?
     #[must_use]
     pub(crate) fn session_is_authenticated(&self) -> bool {
-        self.session_params.contains_key(SESSION_AUTHENTICATED_KEY)
+        self.sess()
+            .session_params
+            .contains_key(SESSION_AUTHENTICATED_KEY)
     }
 
     /// v7.39 (RLS) — the effective session role: the `SET ROLE` override, or
     /// the login identity. Drives `current_user` and RLS role matching.
     #[must_use]
     pub(crate) fn current_role(&self) -> &str {
-        self.session_params
+        self.sess()
+            .session_params
             .get(CURRENT_ROLE_KEY)
             .map_or_else(|| self.session_user(), String::as_str)
     }
@@ -168,7 +174,7 @@ impl Engine {
         // now. `SET ROLE admin` still is one (the built-in login role), and so
         // is any role created SUPERUSER. PG never inherits the attribute
         // through membership, so this reads the role itself, not its set.
-        match self.session_params.get(CURRENT_ROLE_KEY) {
+        match self.sess().session_params.get(CURRENT_ROLE_KEY) {
             Some(r) => self.role_is_superuser(r),
             // v7.37 (round 830) — with no SET ROLE in effect, the login
             // identity decides IF it was verified. Measured before this:
@@ -263,10 +269,11 @@ impl Engine {
         let key = name.to_ascii_lowercase();
         let is_search_path = key == "search_path";
         if key.contains('.') {
-            self.session_params
+            self.sess_mut()
+                .session_params
                 .insert(key, alloc::string::String::new());
         } else {
-            self.session_params.remove(&key);
+            self.sess_mut().session_params.remove(&key);
         }
         self.refresh_render_style();
         if is_search_path {
@@ -359,8 +366,8 @@ impl Engine {
         // It writes the PostgreSQL name and does not keep its own copy,
         // so `default_read_only()` — which both variable surfaces and
         // the transaction machinery ask — is the one answer.
-        if key == "transaction_read_only" && self.speaks_mysql && (value_on || value_off) {
-            self.session_params.insert(
+        if key == "transaction_read_only" && self.sess().speaks_mysql && (value_on || value_off) {
+            self.sess_mut().session_params.insert(
                 alloc::string::String::from("default_transaction_read_only"),
                 alloc::string::String::from(if value_on { "on" } else { "off" }),
             );
@@ -383,11 +390,13 @@ impl Engine {
                 "character_set_connection",
                 "character_set_results",
             ] {
-                self.session_params
+                self.sess_mut()
+                    .session_params
                     .insert(String::from(k), normalised.clone());
             }
             if let Some(coll) = crate::collate::charset_default_collation(&normalised) {
-                self.session_params
+                self.sess_mut()
+                    .session_params
                     .insert(String::from("collation_connection"), String::from(coll));
             }
             self.refresh_render_style();
@@ -397,11 +406,11 @@ impl Engine {
             || key == "session_replication_role" && normalised.eq_ignore_ascii_case("replica")
         {
             if value_off || key == "session_replication_role" {
-                self.foreign_key_checks = false;
+                self.sess_mut().foreign_key_checks = false;
             } else if value_on
                 || (key == "session_replication_role" && normalised.eq_ignore_ascii_case("origin"))
             {
-                self.foreign_key_checks = true;
+                self.sess_mut().foreign_key_checks = true;
                 // Drain pending FK queue against the now-complete
                 // catalog. Errors here surface as the SET reply —
                 // caller knows enabling checks revealed orphans.
@@ -434,10 +443,10 @@ impl Engine {
             None
         };
         if let Some(flag) = new_escapes
-            && flag != self.backslash_escapes
+            && flag != self.sess().backslash_escapes
         {
-            self.backslash_escapes = flag;
-            self.plan_cache.clear();
+            self.sess_mut().backslash_escapes = flag;
+            self.sess_mut().plan_cache.clear();
         }
         // v7.39 (round 470) — the OTHER thing sql_mode carries: strictness.
         // MariaDB's default list has STRICT_TRANS_TABLES, and a list
@@ -448,7 +457,7 @@ impl Engine {
         // 'too', INT <- 'abc' stores 0 and <- '12xy' stores 12.
         if key == "sql_mode" {
             let upper = normalised.to_ascii_uppercase();
-            self.mysql_strict =
+            self.sess_mut().mysql_strict =
                 upper.contains("STRICT_TRANS_TABLES") || upper.contains("STRICT_ALL_TABLES");
             // v7.39 — and the third thing sql_mode carries: whether
             // `"…"` is an identifier. Measured on MySQL 9.7.2,
@@ -458,16 +467,16 @@ impl Engine {
             // flip invalidates the plan cache exactly as
             // `backslash_escapes` does.
             // Only a MySQL client or a mysqldump preamble sends this.
-            self.speaks_mysql = true;
+            self.sess_mut().speaks_mysql = true;
             self.refresh_name_folding();
             // v7.39.2 — MySQL's default list carries this one, so a
             // session that never sets sql_mode has it; a list without
             // it restores the loose behaviour, which is MySQL's too.
-            self.mysql_only_full_group_by = upper.contains("ONLY_FULL_GROUP_BY");
+            self.sess_mut().mysql_only_full_group_by = upper.contains("ONLY_FULL_GROUP_BY");
             let ansi = upper.contains("ANSI_QUOTES");
-            if ansi != self.mysql_ansi_quotes {
-                self.mysql_ansi_quotes = ansi;
-                self.plan_cache.clear();
+            if ansi != self.sess().mysql_ansi_quotes {
+                self.sess_mut().mysql_ansi_quotes = ansi;
+                self.sess_mut().plan_cache.clear();
             }
         }
         // v7.39 (GUC) — PG stores ms-unit time GUCs as an integer and
@@ -495,7 +504,7 @@ impl Engine {
         // and SHOWs the RESOLVED canonical pair. intervalstyle /
         // extra_float_digits just refresh the cached RenderStyle.
         let normalised = if key == "datestyle" {
-            match parse_datestyle_parts(&normalised, self.render_style) {
+            match parse_datestyle_parts(&normalised, self.sess().render_style) {
                 Some((st, ord)) => String::from(datestyle_canonical(st, ord)),
                 // Invalid values are rejected earlier (validate_known_guc);
                 // an unvalidated caller keeps the raw text.
@@ -517,7 +526,7 @@ impl Engine {
         // 9.0.0 (C8) — and the database this session is on, which the
         // server sets with the same write at connection time.
         let is_database = key == "spg.database";
-        self.session_params.insert(key, normalised);
+        self.sess_mut().session_params.insert(key, normalised);
         if is_render_guc {
             self.refresh_render_style();
         }
@@ -552,7 +561,7 @@ impl Engine {
         if let Some(bo) = self.session_param("bytea_output") {
             style.bytea_escape = bo.trim().eq_ignore_ascii_case("escape");
         }
-        self.render_style = style;
+        self.sess_mut().render_style = style;
     }
 
     /// v7.12.1 — read a session parameter set via `SET`. Used by
@@ -588,7 +597,7 @@ impl Engine {
     /// COPY renderers snapshot it once per statement).
     #[must_use]
     pub fn render_style(&self) -> crate::eval::RenderStyle {
-        self.render_style
+        self.sess().render_style
     }
 
     /// v7.39 (round 547) — apply the GUC defaults `ALTER ROLE … SET` /
@@ -686,9 +695,9 @@ impl Engine {
         // `SHOW` handler reads this, so it must report the live value rather
         // than a seeded "read committed".
         if lower == "transaction_isolation" {
-            return Some(self.current_isolation_level.as_pg_str());
+            return Some(self.sess().current_isolation_level.as_pg_str());
         }
-        self.session_params.get(&lower).map(String::as_str)
+        self.sess().session_params.get(&lower).map(String::as_str)
     }
 
     /// v7.39 (read01 round 46) — raise a PG-style NOTICE for the statement
@@ -696,7 +705,7 @@ impl Engine {
     /// banner (the wire layer adds that); e.g. `table "t" does not exist,
     /// skipping`.
     pub(crate) fn notice(&mut self, text: alloc::string::String) {
-        self.pending_notices.push(crate::Notice {
+        self.sess_mut().pending_notices.push(crate::Notice {
             severity: crate::NoticeSeverity::Notice,
             message: text,
         });
@@ -720,14 +729,15 @@ impl Engine {
         let keep: alloc::vec::Vec<(String, String)> = [SESSION_USER_KEY, "spg.database"]
             .iter()
             .filter_map(|k| {
-                self.session_params
+                self.sess()
+                    .session_params
                     .get(*k)
                     .map(|v| (String::from(*k), v.clone()))
             })
             .collect();
-        self.session_params.clear();
+        self.sess_mut().session_params.clear();
         for (k, v) in keep {
-            self.session_params.insert(k, v);
+            self.sess_mut().session_params.insert(k, v);
         }
         self.refresh_search_path();
     }
@@ -737,7 +747,7 @@ impl Engine {
     /// succeeded but did nothing useful" cases such as `SET CONSTRAINTS`
     /// outside a transaction block.
     pub(crate) fn warning(&mut self, text: alloc::string::String) {
-        self.pending_notices.push(crate::Notice {
+        self.sess_mut().pending_notices.push(crate::Notice {
             severity: crate::NoticeSeverity::Warning,
             message: text,
         });
@@ -758,7 +768,8 @@ impl Engine {
     ) {
         for (severity, message) in raised {
             if self.notice_severity_reaches_client(severity) {
-                self.pending_notices
+                self.sess_mut()
+                    .pending_notices
                     .push(crate::Notice { severity, message });
             }
         }
@@ -769,7 +780,7 @@ impl Engine {
     /// statement's CommandComplete; embedded callers may ignore them.
     #[must_use]
     pub fn take_notices(&mut self) -> alloc::vec::Vec<crate::Notice> {
-        core::mem::take(&mut self.pending_notices)
+        core::mem::take(&mut self.sess_mut().pending_notices)
     }
 
     /// 9.0.0 (A4b) — the `CONTEXT:` line of the last statement's error,
@@ -777,13 +788,13 @@ impl Engine {
     /// attached to a later statement's error.
     #[must_use]
     pub fn take_error_context(&mut self) -> Option<String> {
-        self.pending_error_context.take()
+        self.sess_mut().pending_error_context.take()
     }
 
     /// 9.0.0 (A4b) — record the `CONTEXT:` line for the error about to
     /// be returned.
     pub(crate) fn set_error_context(&mut self, context: String) {
-        self.pending_error_context = Some(context);
+        self.sess_mut().pending_error_context = Some(context);
     }
 
     /// v7.37.7 — PG `statement_timeout` GUC read accessor. Returns the
@@ -919,7 +930,7 @@ impl Engine {
     /// reads UTC, so `SET TimeZone = 'Asia/Tokyo'` left `current_date`
     /// naming yesterday for nine hours of every day.
     pub(crate) fn session_tz_offset_at(&self, utc_micros: i64) -> i64 {
-        let Some(zone) = self.session_params.get("timezone") else {
+        let Some(zone) = self.sess().session_params.get("timezone") else {
             return 0;
         };
         if zone.eq_ignore_ascii_case("utc") || zone.eq_ignore_ascii_case("gmt") {
@@ -937,9 +948,9 @@ impl Engine {
     /// evaluation context. See [`crate::eval::DmlSession`].
     pub(crate) fn dml_session(&self) -> crate::eval::DmlSession {
         crate::eval::DmlSession {
-            gucs: self.session_params.clone(),
+            gucs: self.sess().session_params.clone(),
             users: self.users.clone(),
-            render_style: self.render_style,
+            render_style: self.sess().render_style,
             tz_offset_fn: self.tz_offset_fn,
             tz_localize_fn: self.tz_localize_fn,
             tz_abbrev_fn: self.tz_abbrev_fn,
@@ -958,11 +969,12 @@ impl Engine {
     /// context-free walker read every written date as MDY.
     pub(crate) fn session_coercion(&self) -> Option<crate::eval::SessionCoercion> {
         let zone = self
+            .sess()
             .session_params
             .get("timezone")
             .filter(|z| !z.eq_ignore_ascii_case("utc") && !z.eq_ignore_ascii_case("gmt"))
             .cloned();
-        let order = self.render_style.date_order;
+        let order = self.sess().render_style.date_order;
         if zone.is_none() && order == crate::eval::DateOrder::Mdy {
             return None;
         }
@@ -980,19 +992,19 @@ impl Engine {
         alias: Option<&'a str>,
     ) -> EvalContext<'a> {
         EvalContext::new(columns, alias)
-            .with_render_style(self.render_style)
+            .with_render_style(self.sess().render_style)
             .with_tz_fns(self.tz_offset_fn, self.tz_localize_fn, self.tz_abbrev_fn)
             .with_default_text_search_config(self.session_param("default_text_search_config"))
             // Thread the session GUC map so current_setting resolves
             // custom `SET app.foo = …` settings (request-context / RLS).
-            .with_session_gucs(&self.session_params)
+            .with_session_gucs(&self.sess().session_params)
             // v7.39 (read01 round 58) — and the role store, so the privilege
             // builtins can expand role membership.
             .with_users(&self.users)
             // v7.39 (read01 round 63) — and the engine itself, so a user
             // function whose body has its own FROM can run that body through
             // the real executor (visibility filter and all).
-            .with_engine(self)
+            .with_engine_session(self)
             // v7.37.16 (16.12) — thread the read-only catalog so
             // builtins like pg_partition_root can walk partition
             // roles. Other EvalContext call sites (scan paths,
