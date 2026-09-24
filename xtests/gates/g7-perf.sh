@@ -23,8 +23,12 @@ USERS=${USERS:-1000}
 N="g7$$"
 trap 'docker rm -f $N-s $N-p $N-c >/dev/null 2>&1' EXIT
 
+# Plain connections on both legs. libpq's default is `sslmode=prefer`:
+# SPG offers TLS and the oracle image does not, so the SPG legs paid for
+# encryption the PostgreSQL leg never did (TLS was 11% of SPG's profile of
+# this very transaction).
 pb() { # port conns -> "tps latency_ms"
-  docker run --rm --network host -v "$PWD":/w -e PGPASSWORD=p "$ORACLE" \
+  docker run --rm --network host -v "$PWD":/w -e PGPASSWORD=p -e PGSSLMODE=disable "$ORACLE" \
     pgbench -h 127.0.0.1 -p "$1" -U u -d d -n -M prepared -f /w/ingest.pgb \
     -D issues=$ISSUES -D users=$USERS -c "$2" -j "$2" -T "$SECS" 2>&1 \
   | awk '/^tps/ {t=$3} /latency average/ {l=$4} END {printf "%.1f %s", t, l}'

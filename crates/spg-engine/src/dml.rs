@@ -4536,21 +4536,20 @@ impl Engine {
             .session_params
             .get("default_text_search_config")
             .cloned();
-        // v7.17.0 Phase 1.4 — snapshot the enum label lookup BEFORE
-        // opening the mutable borrow on the table below. We need
-        // catalog-level read access (enum_types lives at the
-        // catalog level, not the table) and the upcoming mutable
-        // borrow shadows it.
-        let pre_borrow_column_meta: Vec<ColumnSchema> = {
-            let preview_table = self.active_catalog().get(table_name).ok_or_else(|| {
+        // v7.17.0 Phase 1.4 — the column lookups are read BEFORE the
+        // mutable borrow on the table opens: enum_types lives at the
+        // catalog level, not the table. 9.2.0 — read from the table in
+        // place: every INSERT cloned the whole column list to read these
+        // three things from it.
+        let (enum_label_lookup, set_variant_lookup, auto_sequences) = {
+            let cat = self.active_catalog();
+            let table = cat.get(table_name).ok_or_else(|| {
                 EngineError::Storage(StorageError::TableNotFound {
                     name: String::from(table_name),
                 })
             })?;
-            preview_table.schema().columns.clone()
-        };
-        let enum_label_lookup: alloc::collections::BTreeMap<usize, Vec<String>> =
-            pre_borrow_column_meta
+            let columns = &table.schema().columns;
+            let enum_label_lookup: alloc::collections::BTreeMap<usize, Vec<String>> = columns
                 .iter()
                 .enumerate()
                 .filter_map(|(i, col)| {
@@ -4562,23 +4561,29 @@ impl Engine {
                         return Some((i, inline.clone()));
                     }
                     col.user_enum_type.as_ref().and_then(|ename| {
-                        self.active_catalog()
-                            .enum_types()
-                            .get(ename)
-                            .map(|e| (i, e.labels.clone()))
+                        cat.enum_types().get(ename).map(|e| (i, e.labels.clone()))
                     })
                 })
                 .collect();
-        // v7.17.0 Phase 3.P0-37 — MySQL inline SET variant lists.
-        // Distinct from enum_label_lookup: SET validates that
-        // every comma-separated token is in the variant list, and
-        // canonicalises the cell to definition-order de-duped text.
-        let set_variant_lookup: alloc::collections::BTreeMap<usize, Vec<String>> =
-            pre_borrow_column_meta
+            // v7.17.0 Phase 3.P0-37 — MySQL inline SET variant lists.
+            // Distinct from enum_label_lookup: SET validates that
+            // every comma-separated token is in the variant list, and
+            // canonicalises the cell to definition-order de-duped text.
+            let set_variant_lookup: alloc::collections::BTreeMap<usize, Vec<String>> = columns
                 .iter()
                 .enumerate()
                 .filter_map(|(i, col)| col.inline_set_variants.as_ref().map(|vs| (i, vs.clone())))
                 .collect();
+            // The counter each auto-increment column draws from; the name
+            // does not change by creating the implicit sequence it names.
+            let auto_sequences: Vec<(usize, String)> = columns
+                .iter()
+                .enumerate()
+                .filter(|(_, col)| col.auto_increment)
+                .map(|(i, col)| (i, column_counter_sequence(cat, table_name, col)))
+                .collect();
+            (enum_label_lookup, set_variant_lookup, auto_sequences)
+        };
         // v7.29 (round-23a) - when the column's implicit sequence
         // exists (born on first nextval/setval address), a setval
         // above the table MAX moves the next auto-assigned id:
@@ -4600,21 +4605,12 @@ impl Engine {
         // database from colliding on the upgrade; after it, the
         // behaviour is PostgreSQL's.
         if !self.sess().speaks_mysql {
-            for col in pre_borrow_column_meta.iter() {
-                if col.auto_increment {
-                    let seq_name = column_counter_sequence(self.active_catalog(), table_name, col);
-                    self.ensure_implicit_sequence(&seq_name);
-                }
+            for (_, seq_name) in &auto_sequences {
+                self.ensure_implicit_sequence(seq_name);
             }
         }
-        for (i, col) in pre_borrow_column_meta.iter().enumerate() {
-            if col.auto_increment
-                && let Some(sd) = self.active_catalog().sequence(&column_counter_sequence(
-                    self.active_catalog(),
-                    table_name,
-                    col,
-                ))
-            {
+        for (i, seq_name) in &auto_sequences {
+            if let Some(sd) = self.active_catalog().sequence(seq_name) {
                 // is_called=false (fresh RESTART / setval(_, false))
                 // means the NEXT value is last_value itself.
                 let floor = if sd.is_called {
@@ -4622,7 +4618,7 @@ impl Engine {
                 } else {
                     sd.last_value
                 };
-                seq_floors.insert(i, floor);
+                seq_floors.insert(*i, floor);
             }
         }
         Ok(InsertSnapshots {
