@@ -2233,6 +2233,16 @@ impl Engine {
                 _ => return Err(EngineError::InFailedTransaction),
             }
         }
+        // 9.2.0 — in a read section, a statement that would write the
+        // committed database is sent back before it does anything, and
+        // does not abort the transaction (it did not fail; it will run
+        // again, alone). See `section_safety`.
+        let mut stmt = stmt;
+        if matches!(self.world, crate::world::WorldRef::Shared(_))
+            && !self.runs_in_a_read_section(&mut stmt)
+        {
+            return Err(EngineError::NeedsWriteSection);
+        }
         let is_rollback_to_savepoint = matches!(stmt, Statement::RollbackToSavepoint(_));
         // v7.37.17 (Phase E2) — READ COMMITTED per-statement visibility:
         // classify (the statement moves into dispatch below), rebase the

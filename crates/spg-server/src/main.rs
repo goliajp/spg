@@ -229,6 +229,31 @@ pub(crate) fn lock_wait_backoff(attempt: u32) {
     std::thread::sleep(std::time::Duration::from_micros(us));
 }
 
+/// 9.2.0 — BEGIN / COMMIT / ROLLBACK / END / ABORT / SAVEPOINT /
+/// RELEASE / START / PREPARE and the like, by their first word: statements
+/// that always need the committed database alone, so a transaction's
+/// statement loop does not try them in a read section first.
+pub(crate) fn statement_is_tx_control(sql: &str) -> bool {
+    let first = sql
+        .trim_start()
+        .split(|c: char| c.is_ascii_whitespace() || c == ';' || c == '(')
+        .next()
+        .unwrap_or("");
+    [
+        "begin",
+        "start",
+        "commit",
+        "end",
+        "rollback",
+        "abort",
+        "savepoint",
+        "release",
+        "prepare",
+    ]
+    .iter()
+    .any(|w| first.eq_ignore_ascii_case(w))
+}
+
 pub(crate) fn commit_queue_execute(
     state: &ServerState,
     conn: Option<&ConnState>,

@@ -45,9 +45,11 @@ impl Table {
     fn alloc_rowid(&mut self) -> crate::row_header::RowId {
         // fetch_add on the lineage-shared counter: clones (transaction
         // shadows, snapshots) mint from the SAME sequence, so ids stay
-        // unique across concurrent shadows. Relaxed suffices — all
-        // minting happens under the engine's single writer guard; the
-        // atomic is for clone-shared identity, not for racing threads.
+        // unique across concurrent shadows — which since 9.2.0 insert on
+        // different threads at once. Relaxed suffices: uniqueness needs
+        // only the atomicity of the add, not an ordering with other
+        // memory. Take the id from here; never predict it by reading the
+        // counter.
         let id = crate::row_header::RowId(
             self.next_rowid
                 .fetch_add(1, core::sync::atomic::Ordering::Relaxed),
@@ -1776,17 +1778,23 @@ impl Table {
             .saturating_add(row_body_encoded_len(&row, &self.schema) as u64);
         // v7.34 — capture the row-level redo before the row is moved in.
         // v7.37.15 (Epic W slice 1) — carry the stable RowId this insert
-        // will receive. `alloc_rowid` below hands out `RowId(next_rowid)`
-        // and bumps the counter unconditionally, so the id read here is
-        // exactly the one the row ends up with. `writer_version` (xmin)
-        // is 0: the writing TxId is not threaded to this layer yet (the
-        // header pushed below is `RowHeader::frozen()`).
-        let redo_rowid =
-            crate::row_header::RowId(self.next_rowid.load(core::sync::atomic::Ordering::Relaxed));
+        // receives. `writer_version` (xmin) is 0: the writing TxId is not
+        // threaded to this layer yet (the header pushed below is
+        // `RowHeader::frozen()`).
+        //
+        // 9.2.0 — the id is ALLOCATED here and the redo carries it. It used
+        // to be read from the counter here and allocated further down, on
+        // the reasoning that nothing could move the counter in between —
+        // true while one engine lock serialized every insert. The counter
+        // is shared by every clone of the table, and two transactions'
+        // shadows now insert at the same time: the second one's
+        // allocation landed between the first one's read and its own, and
+        // the redo named another row's id.
+        let rid = self.alloc_rowid();
         self.record_redo(|table| RowChange::Insert {
             table,
             row: row.clone(),
-            rowid: redo_rowid,
+            rowid: rid,
             writer_version: 0,
         });
         // v4.39.1: push_mut keeps streaming inserts at Vec::push speed when
@@ -1800,18 +1808,9 @@ impl Table {
         // upgrades the inserter to stamp the writing tx's xmin.
         self.headers
             .push_mut(crate::row_header::RowHeader::frozen());
-        // v7.37.15 (Phase C.1) — allocate + push the stable RowId in
-        // lock-step with rows/headers. Index locators still address
-        // by physical slot at this commit; the id is additive
-        // bookkeeping the lock table / HOT chains / WAL migrate to.
-        let rid = self.alloc_rowid();
+        // v7.37.15 (Phase C.1) — the stable RowId, in lock-step with
+        // rows/headers.
         self.rowids.push_mut(rid);
-        // v7.37.15 (Epic W slice 1) — the id captured for the redo log
-        // above must be the one actually assigned to the row.
-        debug_assert_eq!(
-            rid, redo_rowid,
-            "redo-captured RowId must match the allocated RowId"
-        );
         debug_assert_eq!(
             self.rows.len(),
             self.headers.len(),

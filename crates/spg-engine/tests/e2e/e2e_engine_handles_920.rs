@@ -211,3 +211,106 @@ fn a_writer_waits_for_the_readers_and_readers_share() {
     writer.join().unwrap();
     assert!(entered.load(Ordering::SeqCst));
 }
+
+fn read_in(e: &mut Engine, tx: TxId, sql: &str) -> Result<QueryResult, EngineError> {
+    e.enter_read().execute_in(sql, tx)
+}
+
+/// A statement of an open transaction that writes only the transaction's
+/// own catalog runs in a read section, next to other readers.
+#[test]
+fn a_transactions_insert_runs_in_a_read_section() {
+    let mut r = root();
+    let mut a = r.connect();
+    write(&mut a, "CREATE TABLE t (id int PRIMARY KEY, v text)");
+    let tx = a.alloc_tx_id();
+    write_in(&mut a, tx, "BEGIN").unwrap();
+    read_in(&mut a, tx, "INSERT INTO t VALUES (1, 'one')").unwrap();
+    read_in(&mut a, tx, "UPDATE t SET v = 'uno' WHERE id = 1").unwrap();
+    let rows = read_in(&mut a, tx, "SELECT v FROM t").unwrap();
+    assert!(matches!(rows, QueryResult::Rows { ref rows, .. } if rows.len() == 1));
+    write_in(&mut a, tx, "COMMIT").unwrap();
+    assert_eq!(cells(&mut a, "SELECT id, v FROM t"), "1:uno");
+}
+
+/// What writes the committed database — a sequence, a trigger, a function
+/// that may, transaction control — is sent back from a read section before
+/// it does anything, without aborting the transaction; a write section
+/// then runs it as before.
+#[test]
+fn a_statement_that_writes_the_committed_database_is_sent_to_a_write_section() {
+    let mut r = root();
+    let mut a = r.connect();
+    write(&mut a, "CREATE TABLE s (id serial PRIMARY KEY, v int)");
+    write(&mut a, "CREATE SEQUENCE q");
+    write(&mut a, "CREATE TABLE audit (n int)");
+    write(&mut a, "CREATE TABLE trig (n int)");
+    write(
+        &mut a,
+        "CREATE FUNCTION log_it() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN INSERT INTO audit VALUES (NEW.n); RETURN NEW; END $$",
+    );
+    write(
+        &mut a,
+        "CREATE TRIGGER tg AFTER INSERT ON trig FOR EACH ROW EXECUTE FUNCTION log_it()",
+    );
+    let tx = a.alloc_tx_id();
+    write_in(&mut a, tx, "BEGIN").unwrap();
+    for sql in [
+        "INSERT INTO s (v) VALUES (1)",
+        "SELECT nextval('q')",
+        "INSERT INTO trig VALUES (5)",
+        "COMMIT",
+    ] {
+        let got = read_in(&mut a, tx, sql);
+        assert!(
+            matches!(got, Err(EngineError::NeedsWriteSection)),
+            "{sql}: sent to a write section, got {got:?}"
+        );
+    }
+    // Nothing happened and the transaction is still usable.
+    write_in(&mut a, tx, "INSERT INTO s (v) VALUES (1)").unwrap();
+    write_in(&mut a, tx, "SELECT nextval('q')").unwrap();
+    write_in(&mut a, tx, "INSERT INTO trig VALUES (5)").unwrap();
+    write_in(&mut a, tx, "COMMIT").unwrap();
+    assert_eq!(cells(&mut a, "SELECT id, v FROM s"), "1:1");
+    assert_eq!(cells(&mut a, "SELECT n FROM audit"), "5");
+    assert_eq!(cells(&mut a, "SELECT last_value FROM q"), "1");
+}
+
+/// Two connections' transactions insert at the same time, each in a read
+/// section on its own thread; both commit and every row is there.
+#[test]
+fn two_transactions_insert_side_by_side() {
+    let mut r = root();
+    let mut setup = r.connect();
+    write(&mut setup, "CREATE TABLE t (who int, n int)");
+    let go = Arc::new(Barrier::new(2));
+    let workers: Vec<_> = (1..=2)
+        .map(|who| {
+            let mut h = r.connect();
+            let go = go.clone();
+            std::thread::spawn(move || {
+                let tx = h.alloc_tx_id();
+                h.enter_write().execute_in("BEGIN", tx).unwrap();
+                go.wait();
+                for n in 0..200 {
+                    h.enter_read()
+                        .execute_in(&format!("INSERT INTO t VALUES ({who}, {n})"), tx)
+                        .unwrap();
+                }
+                h.enter_write().execute_in("COMMIT", tx).unwrap();
+            })
+        })
+        .collect();
+    for w in workers {
+        w.join().unwrap();
+    }
+    assert_eq!(
+        cells(
+            &mut setup,
+            "SELECT who, count(*) FROM t GROUP BY who ORDER BY who"
+        ),
+        "1:200,2:200"
+    );
+}

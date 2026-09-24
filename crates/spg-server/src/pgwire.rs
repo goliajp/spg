@@ -2905,11 +2905,24 @@ fn execute_with_role(
         // waiting on each other resolve to 40P01 instead of spinning.
         let deadline = lock_wait_deadline(settings);
         let mut waits = 0u32;
+        // 9.2.0 — a statement of an open transaction first runs next to
+        // other connections' (a read section); the engine sends back, before
+        // it does anything, one that writes the committed database, and it
+        // runs again alone. Transaction control always needs the latter.
+        let mut alone = !conn_in_tx || crate::statement_is_tx_control(sql);
         loop {
             let attempt = {
-                let mut engine = crate::handles::write(state)
-                    .map_err(|_| EngineError::Unsupported("engine rwlock poisoned".into()))?;
+                let mut engine = if alone {
+                    crate::handles::write(state)
+                } else {
+                    crate::handles::read(state)
+                }
+                .map_err(|_| EngineError::Unsupported("engine rwlock poisoned".into()))?;
                 let r = engine.execute_in_with_cancel(sql, tx_id, cancel);
+                if matches!(r, Err(EngineError::NeedsWriteSection)) {
+                    alone = true;
+                    continue;
+                }
                 // v7.39 (round 740) — matview delta ground-truth trace,
                 // opt-in; reads the engine's public counters.
                 if std::env::var("SPG_MATVIEW_TRACE").is_ok() {
@@ -5076,41 +5089,43 @@ fn handle_execute(
         // Queue-routed statements were logged and flushed by the leader.
         (result, Ok(Logged::default()))
     } else {
-        let result = {
-            // execute_prepared takes &mut self for symmetry with the
-            // simple-query path, so both read and write hold the write
-            // lock for the duration (single-writer transactional state).
-            let mut eng = crate::handles::write(state)
-                .map_err(|_| proto("Execute: engine lock poisoned".to_string()))?;
-            // Role gate — same shape as `execute_with_role`.
-            if needs_write && matches!(role, Role::ReadOnly) {
-                return Err(proto("permission denied: readonly role".to_string()));
+        // Role gate — same shape as `execute_with_role`.
+        if needs_write && matches!(role, Role::ReadOnly) {
+            return Err(proto("permission denied: readonly role".to_string()));
+        }
+        // 9.2.0 — a statement of an open transaction first runs next to
+        // other connections' (a read section); the engine sends back, before
+        // it does anything, one that writes the committed database, and it
+        // runs again alone. See `execute_with_role`.
+        let mut alone = !ext_conn_in_tx || crate::statement_is_tx_control(&stmt.sql);
+        // v7.39 (round 443) — bound to THIS connection's transaction slot.
+        //
+        // `execute_prepared_with_cancel` hardcodes `IMPLICIT_TX`, so a
+        // `BEGIN` arriving over the extended protocol registered its
+        // transaction on slot 0 instead of the connection's. Nothing
+        // downstream could then see it: `is_tx_open(conn tx_id)` stayed
+        // false, so ReadyForQuery kept reporting 'I', every following
+        // DML took the `tx_state == b'I'` group-commit route, and the
+        // client's COMMIT closed a slot that held none of the writes.
+        // The WAL still recorded BEGIN / … / COMMIT as text, so a
+        // restart replayed the rows the live engine had never applied —
+        // measured in round 442 as a disk image that disagrees with
+        // memory. Every client that prepares statements — sqlx's
+        // `query()`, JDBC, psycopg3, the ORMs on top of them — is on this
+        // path.
+        //
+        // 9.1.0 — with the Parse message's own text, so this statement
+        // reaches `spg_stat_query` and the slow-query log.
+        let run = |alone: bool| -> Result<
+            (Result<QueryResult, EngineError>, std::io::Result<Logged>),
+            (std::borrow::Cow<'static, str>, String),
+        > {
+            let mut eng = if alone {
+                crate::handles::write(state)
+            } else {
+                crate::handles::read(state)
             }
-            // v7.39 (round 443) — bind the statement to THIS connection's
-            // transaction slot.
-            //
-            // `execute_prepared_with_cancel` hardcodes `IMPLICIT_TX`, so a
-            // `BEGIN` arriving over the extended protocol registered its
-            // transaction on slot 0 instead of the connection's. Nothing
-            // downstream could then see it: `is_tx_open(conn tx_id)` stayed
-            // false, so ReadyForQuery kept reporting 'I', every following
-            // DML took the `tx_state == b'I'` group-commit route, and the
-            // client's COMMIT closed a slot that held none of the writes.
-            // The WAL still recorded BEGIN / … / COMMIT as text, so a
-            // restart replayed the rows the live engine had never applied —
-            // measured in round 442 as a disk image that disagrees with
-            // memory.
-            //
-            // Every client that prepares statements — sqlx's `query()`,
-            // JDBC, psycopg3, the ORMs on top of them — is on this path.
-            //
-            // The slot-taking entry point has existed since round 303, which
-            // added it for mysql-wire; its doc comment says pgwire "achieves
-            // [the same] by rendering bind-final SQL through execute_in",
-            // and that was true of the simple-query path only.
-            // 9.1.0 — with the Parse message's own text, so this
-            // statement reaches `spg_stat_query` and the slow-query
-            // log. It is already held here; nothing is rendered.
+            .map_err(|_| proto("Execute: engine lock poisoned".to_string()))?;
             let r = eng.execute_prepared_in_as(
                 stmt.ast.clone(),
                 &portal.params,
@@ -5118,15 +5133,21 @@ fn handle_execute(
                 cancel,
                 Some(stmt.sql.as_str()),
             );
+            if matches!(r, Err(EngineError::NeedsWriteSection)) {
+                return Ok((r, Ok(Logged::default())));
+            }
             let logged = log_prepared(state, &eng, &r, stmt, &portal.params, conn_state);
-            (r, logged)
+            Ok((r, logged))
         };
-        let (result, mut logged) = result;
+        let (mut result, mut logged) = run(alone)?;
+        if matches!(result, Err(EngineError::NeedsWriteSection)) {
+            alone = true;
+            (result, logged) = run(alone)?;
+        }
         // 7.38.1 S2.2 — the row-lock wait loop, extended-protocol
         // edition: retry outside the guard until the holder's
         // COMMIT frees the row (deadlocks resolve via the
         // engine's detector on each re-registered wait edge).
-        let mut result = result;
         let lock_deadline = lock_wait_deadline(settings);
         let mut waits = 0u32;
         while matches!(result, Err(spg_engine::EngineError::LockWouldBlock)) {
@@ -5140,16 +5161,11 @@ fn handle_execute(
             }
             crate::lock_wait_backoff(waits);
             waits += 1;
-            let mut eng = crate::handles::write(state)
-                .map_err(|_| proto("Execute: engine lock poisoned".to_string()))?;
-            result = eng.execute_prepared_in_as(
-                stmt.ast.clone(),
-                &portal.params,
-                conn_state.tx_id,
-                cancel,
-                Some(stmt.sql.as_str()),
-            );
-            logged = log_prepared(state, &eng, &result, stmt, &portal.params, conn_state);
+            (result, logged) = run(alone)?;
+            if matches!(result, Err(EngineError::NeedsWriteSection)) {
+                alone = true;
+                (result, logged) = run(alone)?;
+            }
         }
         (result, logged)
     };

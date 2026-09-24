@@ -81,6 +81,7 @@ mod info_schema;
 mod session_scope;
 #[cfg(feature = "std")]
 pub use handle::{Section, SectionToken};
+mod section_safety;
 mod shared;
 mod sync;
 mod world;
@@ -542,6 +543,12 @@ pub enum EngineError {
     /// in dev/test (`panic = "unwind"`) — and in production once a
     /// later slice flips the release profile to unwind.
     Internal(String),
+    /// 9.2.0 — the statement writes the committed database (a sequence, a
+    /// trigger, a user function, DDL…) and was started in a read section,
+    /// where it may not. It did nothing; run it again in a write section
+    /// (`Engine::enter_write`). A host that never detaches its engine's
+    /// world never sees this.
+    NeedsWriteSection,
     /// 8.0.3 — an error a PL/pgSQL block raised and no handler caught,
     /// with the SQLSTATE PG gives it: `P0001` for `RAISE EXCEPTION`, or the
     /// code of whatever the block's statement failed with. It used to reach
@@ -639,6 +646,9 @@ impl fmt::Display for EngineError {
             Self::UnknownThreadId(id) => write!(f, "Unknown thread id: {id}"),
             Self::ConnectionKilled => f.write_str("Connection was killed"),
             Self::Internal(s) => write!(f, "internal error: {s}"),
+            Self::NeedsWriteSection => {
+                write!(f, "the statement must run with the database held alone")
+            }
             Self::Raised { message, .. } => f.write_str(message),
         }
     }
