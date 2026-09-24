@@ -1048,6 +1048,7 @@ mod e2e_tsvector_order;
 mod e2e_tsvector_position_clamp_round753;
 mod e2e_tsvector_strip_delete;
 mod e2e_tx_abort;
+mod e2e_tx_settings_920;
 mod e2e_txid;
 mod e2e_type_phrase_owner_round344;
 mod e2e_typed_datetime_literals;

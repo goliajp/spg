@@ -4,6 +4,7 @@
 //! from `Engine::execute` (hence pub(crate)) and drive the engine's
 //! transaction + savepoint stack.
 
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -182,15 +183,34 @@ pub(crate) fn classify_stmt_for_tx(stmt: &spg_sql::ast::Statement) -> TxStmtClas
     }
 }
 
+/// 9.2.0 — what a transaction has done to its session's settings.
+///
+/// Until 9.2.0 only `SET LOCAL` was undone at the end of a transaction.
+/// PostgreSQL undoes a plain `SET` too when the transaction rolls back
+/// ("the effects of the SET command disappear when the transaction is
+/// rolled back"; the same for `ROLLBACK TO SAVEPOINT`), and keeps it when
+/// the transaction commits. SPG kept it either way: after `SET search_path
+/// = s1; BEGIN; SET search_path = s2; ROLLBACK` it answered `s2` where
+/// PostgreSQL answers `s1`, and the session's later writes went to the
+/// other schema.
+///
+/// Created at the transaction's first change of a setting (or its first
+/// savepoint), so a transaction that changes nothing copies nothing.
+/// MySQL's variables are not transactional, and a MySQL session's changes
+/// are not recorded.
+#[derive(Debug, Clone)]
+pub(crate) struct TxGucs {
+    /// The settings before the transaction changed any: what ROLLBACK
+    /// restores.
+    before: BTreeMap<String, String>,
+    /// The settings the transaction's plain `SET`s leave, without its
+    /// `SET LOCAL`s: what COMMIT keeps.
+    kept: BTreeMap<String, String>,
+    /// Per savepoint: its name, the settings and `kept` when it was made.
+    savepoints: Vec<(String, BTreeMap<String, String>, BTreeMap<String, String>)>,
+}
+
 impl Engine {
-    /// v7.38 (read01 P3.19) — replay the `SET LOCAL` undo log down to
-    /// `floor`, reverting each transaction-local GUC to the value it held
-    /// before it was set (or removing it if it had none). Popping to
-    /// `floor = 0` reverts every local change (COMMIT / ROLLBACK); a
-    /// non-zero floor reverts only the entries above a savepoint mark
-    /// (`ROLLBACK TO`). Restores go through `set_session_param` so its
-    /// side effects (foreign_key_checks, escape-mode plan-cache flush) are
-    /// replayed too.
     /// The transaction slot THIS statement runs in, open or not.
     ///
     /// v7.39 — the three `SET LOCAL` writers asked `in_transaction()`,
@@ -208,44 +228,117 @@ impl Engine {
         self.current_tx.filter(|t| self.is_tx_open(*t))
     }
 
-    /// Apply a `SET LOCAL`: record the prior value in THIS transaction's
-    /// undo log, then write the new one.
+    /// This session's transaction's record of its settings, made now if
+    /// it has none; `None` outside a transaction block and on the MySQL
+    /// dialect.
+    fn tx_gucs(&mut self) -> Option<&mut TxGucs> {
+        let tx = self.own_open_tx()?;
+        if self.in_mysql_dialect() {
+            return None;
+        }
+        let now = self.sess().session_params.clone();
+        Some(self.tx_gucs.entry(tx).or_insert_with(|| TxGucs {
+            before: now.clone(),
+            kept: now,
+            savepoints: Vec::new(),
+        }))
+    }
+
+    /// Apply a `SET LOCAL`: it lasts until the transaction ends.
     ///
     /// Outside a transaction block PG scopes the change to the implicit
     /// single-statement transaction, so it leaves nothing behind — which
     /// is what returning early does.
     pub(crate) fn set_local_param(&mut self, name: String, value: spg_sql::ast::SetValue) {
-        let Some(tx) = self.own_open_tx() else {
+        if self.own_open_tx().is_none() {
             return;
-        };
-        let prior = self.session_param(&name).map(String::from);
-        self.local_guc_saves
-            .entry(tx)
-            .or_default()
-            .push((name.clone(), prior));
+        }
+        let _ = self.tx_gucs(); // record the settings before the first change
         self.set_session_param(name, value);
     }
 
-    pub(crate) fn restore_local_gucs_to(&mut self, tx_id: TxId, floor: usize) {
-        let Some(log) = self.local_guc_saves.get_mut(&tx_id) else {
+    /// Apply a plain `SET` (or `set_config(…, false)`): in a transaction
+    /// block it is kept at COMMIT and undone at ROLLBACK.
+    pub(crate) fn set_param_in_session(&mut self, name: String, value: spg_sql::ast::SetValue) {
+        let _ = self.tx_gucs();
+        self.set_session_param(name.clone(), value);
+        self.keep_setting(&name);
+    }
+
+    /// `RESET name` — a plain `SET` to the default.
+    pub(crate) fn clear_param_in_session(&mut self, name: &str) {
+        let _ = self.tx_gucs();
+        self.clear_session_param(name);
+        self.keep_setting(name);
+    }
+
+    /// `RESET ALL`.
+    pub(crate) fn reset_all_in_session(&mut self) {
+        let _ = self.tx_gucs();
+        self.reset_all_gucs();
+        let now = self.sess().session_params.clone();
+        if let Some(tx) = self.own_open_tx()
+            && let Some(g) = self.tx_gucs.get_mut(&tx)
+        {
+            g.kept = now;
+        }
+    }
+
+    /// A plain change to `name` is what COMMIT keeps of it.
+    fn keep_setting(&mut self, name: &str) {
+        let Some(tx) = self.own_open_tx() else {
             return;
         };
-        let cut = floor.min(log.len());
-        let mut undo = log.split_off(cut);
-        while let Some((name, prior)) = undo.pop() {
-            match prior {
-                Some(v) => self.set_session_param(name, spg_sql::ast::SetValue::String(v)),
-                None => self.clear_session_param(&name),
+        let key = name.to_ascii_lowercase();
+        let now = self.sess().session_params.get(&key).cloned();
+        if let Some(g) = self.tx_gucs.get_mut(&tx) {
+            match now {
+                Some(v) => g.kept.insert(key, v),
+                None => g.kept.remove(&key),
+            };
+        }
+    }
+
+    /// COMMIT: the settings the plain `SET`s left; `SET LOCAL`s end.
+    pub(crate) fn commit_tx_gucs(&mut self, tx_id: TxId) {
+        if let Some(g) = self.tx_gucs.remove(&tx_id) {
+            self.install_settings(&g.kept);
+        }
+    }
+
+    /// ROLLBACK (and a COMMIT that fails): the settings before the
+    /// transaction changed any.
+    pub(crate) fn rollback_tx_gucs(&mut self, tx_id: TxId) {
+        if let Some(g) = self.tx_gucs.remove(&tx_id) {
+            self.install_settings(&g.before);
+        }
+    }
+
+    /// The settings `target` holds, through `set_session_param` /
+    /// `clear_session_param` so their side effects (foreign_key_checks,
+    /// the escape-mode plan-cache flush, the search path) happen as for
+    /// the statement that set them.
+    fn install_settings(&mut self, target: &BTreeMap<String, String>) {
+        let now = self.sess().session_params.clone();
+        for (k, v) in target {
+            if now.get(k) != Some(v) {
+                self.set_session_param(k.clone(), spg_sql::ast::SetValue::String(v.clone()));
+            }
+        }
+        for k in now.keys() {
+            if !target.contains_key(k) {
+                self.clear_session_param(k);
             }
         }
     }
 
-    /// Revert every `SET LOCAL` of the current transaction and clear the
-    /// savepoint marks — used at COMMIT and ROLLBACK.
-    pub(crate) fn restore_all_local_gucs(&mut self, tx_id: TxId) {
-        self.restore_local_gucs_to(tx_id, 0);
-        self.local_guc_saves.remove(&tx_id);
-        self.savepoint_guc_marks.remove(&tx_id);
+    /// The session's settings as they stood before its open transaction
+    /// changed any (the current ones when it has changed none, or has no
+    /// transaction open).
+    pub(crate) fn settings_outside_tx(&self) -> BTreeMap<String, String> {
+        self.own_open_tx()
+            .and_then(|tx| self.tx_gucs.get(&tx))
+            .map_or_else(|| self.sess().session_params.clone(), |g| g.before.clone())
     }
 
     /// v7.37.17 (Phase E2) — READ COMMITTED per-statement rebase: move
@@ -724,7 +817,7 @@ impl Engine {
                 self.abort_writer_version(v);
                 self.release_tx_locks(v);
             }
-            self.restore_all_local_gucs(tx_id);
+            self.rollback_tx_gucs(tx_id);
             // v7.39 (read01 round 118, B3) — a failed COMMIT ends the tx too.
             self.sess_mut().current_isolation_level = self.default_isolation_level();
             self.sess_mut().current_tx_read_only = self.default_read_only();
@@ -904,7 +997,7 @@ impl Engine {
                         self.abort_writer_version(v);
                         self.release_tx_locks(v);
                     }
-                    self.restore_all_local_gucs(tx_id);
+                    self.rollback_tx_gucs(tx_id);
                     return Err(EngineError::SerializationFailure(detail));
                 }
                 None => {
@@ -985,7 +1078,7 @@ impl Engine {
                     self.abort_writer_version(v);
                     self.release_tx_locks(v);
                 }
-                self.restore_all_local_gucs(tx_id);
+                self.rollback_tx_gucs(tx_id);
                 return Err(EngineError::SerializationFailure(detail));
             }
         }
@@ -1123,8 +1216,8 @@ impl Engine {
         // resets for the next TX (`state.savepoints` is discarded with
         // `state`).
         // v7.38 (read01 P3.19) — SET LOCAL settings expire at the
-        // transaction boundary, reverting to the pre-transaction values.
-        self.restore_all_local_gucs(tx_id);
+        // transaction boundary; 9.2.0 — plain SETs stay (see `TxGucs`).
+        self.commit_tx_gucs(tx_id);
         // v7.39 (read01 round 118, B3) — a transaction's isolation level is
         // scoped to the block; PG reverts to the default at COMMIT/ROLLBACK.
         self.sess_mut().current_isolation_level = self.default_isolation_level();
@@ -1182,8 +1275,9 @@ impl Engine {
             self.release_tx_locks(v);
         }
         // savepoints discarded with the TxState
-        // v7.38 (read01 P3.19) — SET LOCAL settings expire at ROLLBACK too.
-        self.restore_all_local_gucs(tx_id);
+        // v7.38 (read01 P3.19) — SET LOCAL settings expire at ROLLBACK too;
+        // 9.2.0 — and so do plain SETs (see `TxGucs`).
+        self.rollback_tx_gucs(tx_id);
         // v7.39 (read01 round 118, B3) — isolation reverts to the default at
         // transaction end (see exec_commit).
         self.sess_mut().current_isolation_level = self.default_isolation_level();
@@ -1208,9 +1302,6 @@ impl Engine {
         let tx_id = self
             .current_tx
             .ok_or_else(|| EngineError::NoActiveTransaction)?;
-        // v7.38 (read01 P3.19) — remember the SET LOCAL undo-log depth at
-        // this savepoint so `ROLLBACK TO` can unwind only the later ones.
-        let guc_depth = self.local_guc_saves.get(&tx_id).map_or(0, Vec::len);
         let state = self
             .tx_catalogs
             .get_mut(&tx_id)
@@ -1226,9 +1317,14 @@ impl Engine {
         state
             .savepoints
             .push((name.clone(), snapshot, users_snapshot));
-        let marks = self.savepoint_guc_marks.entry(tx_id).or_default();
-        marks.retain(|(n, _)| n != &name);
-        marks.push((name, guc_depth));
+        // v7.38 (read01 P3.19) / 9.2.0 — the settings as they stand here,
+        // for `ROLLBACK TO` (see `TxGucs`).
+        let settings = self.sess().session_params.clone();
+        if let Some(g) = self.tx_gucs() {
+            g.savepoints.retain(|(n, ..)| n != &name);
+            let kept = g.kept.clone();
+            g.savepoints.push((name, settings, kept));
+        }
         Ok(QueryResult::CommandOk {
             affected: 0,
             modified_catalog: false,
@@ -1269,15 +1365,17 @@ impl Engine {
         // after the savepoint; invalidate the epoch gate so the next
         // statement re-folds concurrent commits into it.
         state.rebased_at_epoch = epoch_for_invalidate;
-        // v7.38 (read01 P3.19) — undo any SET LOCAL made after this
-        // savepoint (they roll back with the subtransaction), and drop the
-        // marks nested under it.
-        if let Some(marks) = self.savepoint_guc_marks.get_mut(&tx_id)
-            && let Some(mpos) = marks.iter().rposition(|(n, _)| n == name)
+        // v7.38 (read01 P3.19) / 9.2.0 — the settings go back to where
+        // they stood at the savepoint, `SET` and `SET LOCAL` alike (they
+        // roll back with the subtransaction), and the marks nested under
+        // it go.
+        if let Some(g) = self.tx_gucs.get_mut(&tx_id)
+            && let Some(p) = g.savepoints.iter().rposition(|(n, ..)| n == name)
         {
-            let floor = marks[mpos].1;
-            marks.truncate(mpos + 1);
-            self.restore_local_gucs_to(tx_id, floor);
+            g.savepoints.truncate(p + 1);
+            let (_, settings, kept) = g.savepoints[p].clone();
+            g.kept = kept;
+            self.install_settings(&settings);
         }
         Ok(QueryResult::CommandOk {
             affected: 0,
@@ -1306,12 +1404,12 @@ impl Engine {
         // RELEASE keeps the work since the savepoint, just discards the
         // bookmark plus everything nested under it.
         state.savepoints.truncate(pos);
-        // v7.38 (read01 P3.19) — RELEASE keeps the SET LOCAL changes (they
-        // survive to the outer transaction), only the bookmarks go.
-        if let Some(marks) = self.savepoint_guc_marks.get_mut(&tx_id)
-            && let Some(mpos) = marks.iter().rposition(|(n, _)| n == name)
+        // v7.38 (read01 P3.19) — RELEASE keeps the changes (they survive
+        // to the outer transaction), only the bookmarks go.
+        if let Some(g) = self.tx_gucs.get_mut(&tx_id)
+            && let Some(p) = g.savepoints.iter().rposition(|(n, ..)| n == name)
         {
-            marks.truncate(mpos);
+            g.savepoints.truncate(p);
         }
         Ok(QueryResult::CommandOk {
             affected: 0,

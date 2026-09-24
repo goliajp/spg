@@ -1776,13 +1776,12 @@ pub struct Engine {
     /// Over-approximation is deliberate: read-only statements bump it
     /// too, which only costs an extra (correct) rebase.
     pub(crate) commit_epoch: u64,
-    /// v7.38 (read01 P3.19) — `SET LOCAL` undo log, PER TRANSACTION
-    /// SLOT. Each entry is `(param_name, prior_value)` captured just
-    /// before a `SET LOCAL` overwrote it (`None` = the param had no
-    /// session value, so restoring means removing it). Replayed in
-    /// reverse at COMMIT / ROLLBACK to revert transaction-local
-    /// settings; `savepoint_guc_marks` records the stack depth at each
-    /// open savepoint so `ROLLBACK TO` can unwind just the later ones.
+    /// v7.38 (read01 P3.19) — what each transaction has done to its
+    /// session's settings, PER TRANSACTION SLOT: the settings before its
+    /// first change (ROLLBACK), the ones its plain `SET`s leave (COMMIT),
+    /// and one pair per open savepoint (`ROLLBACK TO`). See
+    /// `transaction::TxGucs`; until 9.2.0 this was an undo log of `SET
+    /// LOCAL` alone, and a plain `SET` survived a ROLLBACK.
     ///
     /// v7.39 — this was one `Vec` for the whole Engine while the values
     /// it restores live in the per-connection `SessionBag`, so a server
@@ -1793,8 +1792,7 @@ pub struct Engine {
     /// like `tx_writer_versions` — per-slot state that must outlive the
     /// removal of the slot's `TxState`, which every COMMIT path does
     /// before it reverts these.
-    pub(crate) local_guc_saves: BTreeMap<TxId, Vec<(String, Option<String>)>>,
-    pub(crate) savepoint_guc_marks: BTreeMap<TxId, Vec<(String, usize)>>,
+    pub(crate) tx_gucs: BTreeMap<TxId, crate::transaction::TxGucs>,
     /// v7.12.7 — depth counter for trigger-emitted embedded SQL.
     /// Each time the engine executes a `DeferredEmbeddedStmt` it
     /// increments this; the recursive `execute_stmt_with_cancel`
@@ -2085,8 +2083,7 @@ impl Engine {
             commit_epoch: 0,
             stat_tup_updated: 0,
             stat_tup_deleted: 0,
-            local_guc_saves: BTreeMap::new(),
-            savepoint_guc_marks: BTreeMap::new(),
+            tx_gucs: BTreeMap::new(),
             trigger_recursion_depth: 0,
             rule_rewrite_active: false,
             meta_views_materialised: false,
@@ -2583,8 +2580,7 @@ impl Engine {
             commit_epoch: 0,
             stat_tup_updated: 0,
             stat_tup_deleted: 0,
-            local_guc_saves: BTreeMap::new(),
-            savepoint_guc_marks: BTreeMap::new(),
+            tx_gucs: BTreeMap::new(),
             trigger_recursion_depth: 0,
             rule_rewrite_active: false,
             meta_views_materialised: false,
@@ -2704,8 +2700,7 @@ impl Engine {
                     commit_epoch: 0,
                     stat_tup_updated: 0,
                     stat_tup_deleted: 0,
-                    local_guc_saves: BTreeMap::new(),
-                    savepoint_guc_marks: BTreeMap::new(),
+                    tx_gucs: BTreeMap::new(),
                     trigger_recursion_depth: 0,
                     rule_rewrite_active: false,
                     meta_views_materialised: false,

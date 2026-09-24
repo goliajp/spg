@@ -512,3 +512,23 @@ fn a_checkpoint_that_dies_at_any_step_recovers_every_row_once() {
         assert_eq!(ids(&mut d, "SELECT count(*) FROM t"), "40", "step {step}");
     }
 }
+
+/// A `SET` inside a transaction that rolls back is undone, as
+/// PostgreSQL documents ("the effects of the SET command disappear when
+/// the transaction is rolled back"); a `SET` inside one that commits
+/// stays. Recovery and a follower reproduce the same.
+#[test]
+fn a_set_in_a_rolled_back_transaction_is_undone() {
+    let dir = unique_dir("set-rollback");
+    let (_guard, addr) = spawn(&dir);
+    let mut a = connect(&addr, &[]);
+    ok(&mut a, "SET search_path = s1");
+    ok(&mut a, "BEGIN");
+    ok(&mut a, "SET search_path = s2");
+    ok(&mut a, "ROLLBACK");
+    assert_eq!(ids(&mut a, "SHOW search_path"), "s1");
+    ok(&mut a, "BEGIN");
+    ok(&mut a, "SET search_path = s3");
+    ok(&mut a, "COMMIT");
+    assert_eq!(ids(&mut a, "SHOW search_path"), "s3");
+}

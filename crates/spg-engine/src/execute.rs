@@ -251,7 +251,7 @@ impl Engine {
         let pval = match value_v {
             Value::Text(s) => s.into_owned(),
             Value::Null => {
-                self.clear_session_param(&pname);
+                self.clear_param_in_session(&pname);
                 return Ok(Some(single(Value::Null)));
             }
             _ => return Ok(None),
@@ -268,7 +268,7 @@ impl Engine {
         if is_local {
             self.set_local_param(pname, spg_sql::ast::SetValue::String(pval.clone()));
         } else {
-            self.set_session_param(pname, spg_sql::ast::SetValue::String(pval.clone()));
+            self.set_param_in_session(pname, spg_sql::ast::SetValue::String(pval.clone()));
         }
         Ok(Some(single(Value::text(pval))))
     }
@@ -3586,7 +3586,7 @@ impl Engine {
                     if local {
                         self.set_local_param("client_encoding".into(), canon);
                     } else {
-                        self.set_session_param("client_encoding".into(), canon);
+                        self.set_param_in_session("client_encoding".into(), canon);
                     }
                     return Ok(QueryResult::CommandOk {
                         affected: 0,
@@ -3619,7 +3619,7 @@ impl Engine {
                                 spg_sql::ast::SetValue::String(canon),
                             );
                         } else {
-                            self.set_session_param(
+                            self.set_param_in_session(
                                 "timezone".into(),
                                 spg_sql::ast::SetValue::String(canon),
                             );
@@ -3639,7 +3639,7 @@ impl Engine {
                 if local {
                     self.set_local_param(name, value);
                 } else {
-                    self.set_session_param(name, value);
+                    self.set_param_in_session(name, value);
                 }
                 Ok(QueryResult::CommandOk {
                     affected: 0,
@@ -3791,9 +3791,9 @@ impl Engine {
                     // those with RESET ALL (they are not GUCs), and
                     // clearing them here made `current_user` fall back to
                     // the admin default mid-session.
-                    None => self.reset_all_gucs(),
+                    None => self.reset_all_in_session(),
                     Some(name) => {
-                        self.clear_session_param(&name);
+                        self.clear_param_in_session(&name);
                     }
                 }
                 self.refresh_render_style();
