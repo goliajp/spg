@@ -57,6 +57,18 @@ pub(crate) fn describe_prepared_in(
     (params, columns)
 }
 
+/// 9.2.0 — the result columns alone, for a caller that already has the
+/// parameter types: a Describe of a portal, which libpq (and pgbench)
+/// send before every Execute. Inferring the parameters again was 4.5% of
+/// sentori's ingest transaction.
+pub(crate) fn describe_columns_in(
+    stmt: &Statement,
+    catalog: &Catalog,
+    dialect: Dialect,
+) -> Vec<ColumnSchema> {
+    describe_output_columns(stmt, catalog, Typing::Evaluated(dialect))
+}
+
 /// A relation chain deep enough to hit this is either pathological or
 /// a cycle the catalog should not contain; stop rather than recurse.
 const MAX_DESCRIBE_DEPTH: usize = 16;

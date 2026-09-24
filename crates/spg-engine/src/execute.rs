@@ -908,6 +908,23 @@ impl Engine {
         describe::Dialect::of_engine(self.sess().speaks_mysql)
     }
 
+    /// 9.2.0 — [`Self::describe_prepared`]'s columns, without inferring
+    /// the parameter types (a portal's are settled by its Bind).
+    #[must_use]
+    pub fn describe_columns(&self, stmt: &Statement) -> Vec<ColumnSchema> {
+        if let Statement::Select(s) = stmt {
+            if crate::system_catalog::select_references_meta_view(s)
+                && let Ok(catalog) = self.meta_view_catalog(s)
+            {
+                return describe::describe_columns_in(stmt, &catalog, self.describe_dialect());
+            }
+            if let Some(catalog) = self.admin_view_catalog(s) {
+                return describe::describe_columns_in(stmt, &catalog, self.describe_dialect());
+            }
+        }
+        describe::describe_columns_in(stmt, self.active_catalog(), self.describe_dialect())
+    }
+
     pub fn describe_prepared(&self, stmt: &Statement) -> (Vec<u32>, Vec<ColumnSchema>) {
         if let Statement::Select(s) = stmt {
             if crate::system_catalog::select_references_meta_view(s)
@@ -1929,6 +1946,13 @@ impl Engine {
         // `Engine::begin_statement`.
         let _stmt_clock = self.begin_statement();
         substitute_placeholders(&mut stmt, params)?;
+        // 9.2.0 — with the parameters in place, their constant parts fold
+        // (r1042): `fingerprint = 'fp' || $1` is `fingerprint = 'fp42'`,
+        // which an index seeks. Folded only at Parse, while it still held
+        // `$1`, it did not fold, and sentori's ingest scanned `issues`
+        // and evaluated the predicate on every row of its first statement
+        // (`SELECT … FOR UPDATE`, 0.28 ms against PostgreSQL's 0.07).
+        crate::constfold::fold_statement(&mut stmt);
         // v7.16.0 — set `current_tx` for the duration of the
         // dispatch so the `exec_*` helpers see the right TX
         // slot (matches what `execute_in_with_cancel` does for
@@ -2238,6 +2262,12 @@ impl Engine {
                     | Statement::Savepoint(_)
                     | Statement::ReleaseSavepoint(_)
                     | Statement::RollbackToSavepoint(_)
+                    // 9.2.0 — a setting is session state, never the
+                    // catalog; the clone was 1.9% of a transaction that
+                    // opens with `SET synchronous_commit = off`.
+                    | Statement::SetParameter { .. }
+                    | Statement::SetParameterList(_)
+                    | Statement::ResetParameter(_)
             ))
         .then(|| self.catalog.clone());
         let result = self.dispatch_stmt_inner(stmt, cancel);

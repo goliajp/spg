@@ -15,20 +15,25 @@
 //! Layout:
 //! - `root: Arc<Node<T>>` — the persistent trie. `Node::Internal(Vec<Arc<Node>>)`
 //!   for non-leaf levels, `Node::Leaf(Vec<T>)` for the bottom.
-//! - `tail: Arc<Vec<T>>` — the open-end buffer (≤ 32 elements). Lives outside
-//!   the trie so `push` to a non-full tail avoids walking the spine.
-//! - `len: usize` — total element count (`trie_size + tail.len()`).
+//! - `tail: Arc<Vec<Arc<Vec<T>>>>` — the open-end buffer (≤ 32 elements),
+//!   in segments. Lives outside the trie so `push` to a non-full tail avoids
+//!   walking the spine. A push appends to the last segment when this handle
+//!   owns it alone and starts a new one when it is shared (9.2.0), so a push
+//!   after a clone copies no elements; the segments are joined once, when
+//!   the full tail becomes a leaf.
+//! - `len: usize` — total element count (`trie_size + tail_len`).
 //! - `shift: u32` — distance from the root to the leaf level, in bits, in
 //!   multiples of `SHIFT`. An empty PV has `shift = SHIFT` and an empty root
 //!   so the first incorporate doesn't have to special-case the root type.
 //!
 //! Invariants (debug-asserted in hot paths):
-//! - `tail.len() ≤ BRANCH`.
-//! - When `tail.len() == BRANCH` we incorporate it into the trie before the
-//!   next push (so post-condition is `tail.len() < BRANCH`, except briefly in
+//! - `tail_len` is the element count over every tail segment, `≤ BRANCH`;
+//!   no segment is empty.
+//! - When `tail_len == BRANCH` we incorporate it into the trie before the
+//!   next push (so post-condition is `tail_len < BRANCH`, except briefly in
 //!   the middle of `push`).
 //! - `shift` is always a multiple of `SHIFT` and ≥ `SHIFT`.
-//! - `trie_size = len - tail.len()` always fits in `1 << (shift + SHIFT)`.
+//! - `trie_size = len - tail_len` always fits in `1 << (shift + SHIFT)`.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -54,9 +59,39 @@ enum Node<T> {
 #[derive(Debug)]
 pub struct PersistentVec<T> {
     root: Arc<Node<T>>,
-    tail: Arc<Vec<T>>,
+    tail: Arc<Segments<T>>,
+    tail_len: usize,
     len: usize,
     shift: u32,
+}
+
+/// The tail's segments; see the module docs.
+type Segments<T> = Vec<Arc<Vec<T>>>;
+
+/// A tail holding `x` alone, with room for the rest of a leaf.
+fn fresh_tail<T>(x: T) -> Segments<T> {
+    let mut seg = Vec::with_capacity(BRANCH);
+    seg.push(x);
+    alloc::vec![Arc::new(seg)]
+}
+
+/// The full tail as one leaf's elements: moved where this handle owns a
+/// segment alone, copied where another handle still reads it.
+fn into_leaf<T: Clone>(tail: Arc<Segments<T>>) -> Vec<T> {
+    let mut segs = Arc::unwrap_or_clone(tail);
+    if segs.len() == 1
+        && let Some(seg) = segs.pop()
+    {
+        return Arc::unwrap_or_clone(seg);
+    }
+    let mut leaf = Vec::with_capacity(BRANCH);
+    for seg in segs {
+        match Arc::try_unwrap(seg) {
+            Ok(v) => leaf.extend(v),
+            Err(shared) => leaf.extend_from_slice(&shared),
+        }
+    }
+    leaf
 }
 
 impl<T> Default for PersistentVec<T> {
@@ -72,6 +107,7 @@ impl<T> Clone for PersistentVec<T> {
         Self {
             root: self.root.clone(),
             tail: self.tail.clone(),
+            tail_len: self.tail_len,
             len: self.len,
             shift: self.shift,
         }
@@ -100,6 +136,7 @@ impl<T> PersistentVec<T> {
         Self {
             root: Arc::new(Node::Internal(Vec::new())),
             tail: Arc::new(Vec::new()),
+            tail_len: 0,
             len: 0,
             shift: SHIFT,
         }
@@ -164,9 +201,10 @@ impl<T> PersistentVec<T> {
         if i >= self.len {
             return None;
         }
-        let trie_size = self.len - self.tail.len();
+        let trie_size = self.len - self.tail_len;
         if i >= trie_size {
-            return Some((&self.tail, i - trie_size));
+            let (k, off) = self.tail_position(i - trie_size)?;
+            return self.tail.get(k).map(|seg| (seg.as_slice(), off));
         }
         let mut node: &Arc<Node<T>> = &self.root;
         let mut shift = self.shift;
@@ -180,6 +218,17 @@ impl<T> PersistentVec<T> {
                 }
             }
         }
+    }
+
+    /// Tail offset `off` as (segment, offset inside it).
+    fn tail_position(&self, mut off: usize) -> Option<(usize, usize)> {
+        for (k, seg) in self.tail.iter().enumerate() {
+            if off < seg.len() {
+                return Some((k, off));
+            }
+            off -= seg.len();
+        }
+        None
     }
 
     /// Sequential iterator, walking a leaf at a time.
@@ -227,21 +276,25 @@ impl<T: Clone> PersistentVec<T> {
     /// internal node except the spine to the newly written tail / leaf).
     #[must_use]
     pub fn push(&self, x: T) -> Self {
-        // Fast path: tail still has room.
-        if self.tail.len() < BRANCH {
+        // Fast path: tail still has room. `self` keeps every segment it
+        // has, so `x` starts a new one.
+        if self.tail_len < BRANCH {
             let mut new_tail = (*self.tail).clone();
-            new_tail.push(x);
+            let mut seg = Vec::with_capacity(BRANCH - self.tail_len);
+            seg.push(x);
+            new_tail.push(Arc::new(seg));
             return Self {
                 root: self.root.clone(),
                 tail: Arc::new(new_tail),
+                tail_len: self.tail_len + 1,
                 len: self.len + 1,
                 shift: self.shift,
             };
         }
         // Slow path: tail is full → incorporate it into the trie as a new
         // Leaf, then start a fresh tail with `x`.
-        let leaf: Arc<Node<T>> = Arc::new(Node::Leaf((*self.tail).clone()));
-        let old_trie_size = self.len - BRANCH; // tail.len() == BRANCH here
+        let leaf: Arc<Node<T>> = Arc::new(Node::Leaf(into_leaf(self.tail.clone())));
+        let old_trie_size = self.len - BRANCH; // tail_len == BRANCH here
         let trie_capacity: usize = 1usize << (self.shift + SHIFT);
         let needs_grow = old_trie_size + BRANCH > trie_capacity;
         let (new_root, new_shift) = if needs_grow {
@@ -261,7 +314,8 @@ impl<T: Clone> PersistentVec<T> {
         };
         Self {
             root: new_root,
-            tail: Arc::new(alloc::vec![x]),
+            tail: Arc::new(fresh_tail(x)),
+            tail_len: 1,
             len: self.len + 1,
             shift: new_shift,
         }
@@ -276,21 +330,33 @@ impl<T: Clone> PersistentVec<T> {
     /// copied just like `push` and the snapshot is unaffected. Either way,
     /// callers observe the same end state as `self = self.push(x)`.
     pub fn push_mut(&mut self, x: T) {
-        if self.tail.len() < BRANCH {
-            // Fast path: room in tail, mutate in place when uniquely owned.
-            let tail = Arc::make_mut(&mut self.tail);
-            tail.push(x);
+        if self.tail_len < BRANCH {
+            // Fast path: room in tail. The last segment takes `x` when this
+            // handle owns it alone; a shared one is left as it is and `x`
+            // starts a segment of its own. Until 9.2.0 the tail was one
+            // buffer, and the first push after a clone copied every element
+            // in it: a transaction's first row into a table deep-copied up
+            // to 31 of that table's rows, and the commit freed them again
+            // (5.5% of sentori's ingest transaction).
+            let room = BRANCH - self.tail_len;
+            let segs = Arc::make_mut(&mut self.tail);
+            if let Some(seg) = segs.last_mut().and_then(Arc::get_mut) {
+                seg.push(x);
+            } else {
+                let mut seg = Vec::with_capacity(room);
+                seg.push(x);
+                segs.push(Arc::new(seg));
+            }
+            self.tail_len += 1;
             self.len += 1;
             return;
         }
         // Slow path: tail full → incorporate into trie, then start a fresh
-        // tail with [x]. Take ownership of the tail Arc to reuse its Vec
-        // when uniquely owned; the placeholder replacement makes self.tail
-        // the fresh `[x]` buffer.
-        let old_tail_arc = core::mem::replace(&mut self.tail, Arc::new(alloc::vec![x]));
-        let old_tail_vec: Vec<T> =
-            Arc::try_unwrap(old_tail_arc).unwrap_or_else(|arc| (*arc).clone());
-        let leaf: Arc<Node<T>> = Arc::new(Node::Leaf(old_tail_vec));
+        // tail with [x]. Taking the segments reuses a segment's Vec when
+        // this handle owns it alone.
+        let old_tail = core::mem::replace(&mut self.tail, Arc::new(fresh_tail(x)));
+        self.tail_len = 1;
+        let leaf: Arc<Node<T>> = Arc::new(Node::Leaf(into_leaf(old_tail)));
         let old_trie_size = self.len - BRANCH;
         let trie_capacity: usize = 1usize << (self.shift + SHIFT);
         let needs_grow = old_trie_size + BRANCH > trie_capacity;
@@ -312,13 +378,18 @@ impl<T: Clone> PersistentVec<T> {
         if i >= self.len {
             return None;
         }
-        let trie_size = self.len - self.tail.len();
+        let trie_size = self.len - self.tail_len;
         if i >= trie_size {
-            let mut new_tail: Vec<T> = (*self.tail).clone();
-            new_tail[i - trie_size] = x;
+            let (k, off) = self.tail_position(i - trie_size)?;
+            let mut new_tail = (*self.tail).clone();
+            let seg = new_tail.get_mut(k)?;
+            let mut new_seg: Vec<T> = (**seg).clone();
+            *new_seg.get_mut(off)? = x;
+            *seg = Arc::new(new_seg);
             return Some(Self {
                 root: self.root.clone(),
                 tail: Arc::new(new_tail),
+                tail_len: self.tail_len,
                 len: self.len,
                 shift: self.shift,
             });
@@ -327,6 +398,7 @@ impl<T: Clone> PersistentVec<T> {
         Some(Self {
             root: new_root,
             tail: self.tail.clone(),
+            tail_len: self.tail_len,
             len: self.len,
             shift: self.shift,
         })
@@ -349,10 +421,14 @@ impl<T: Clone> PersistentVec<T> {
         if i >= self.len {
             return None;
         }
-        let trie_size = self.len - self.tail.len();
+        let trie_size = self.len - self.tail_len;
         if i >= trie_size {
-            let tail = Arc::make_mut(&mut self.tail);
-            return tail.get_mut(i - trie_size);
+            // Only the segment holding `i` is copied, and only if shared.
+            let (k, off) = self.tail_position(i - trie_size)?;
+            let segs = Arc::make_mut(&mut self.tail);
+            return segs
+                .get_mut(k)
+                .and_then(|seg| Arc::make_mut(seg).get_mut(off));
         }
         get_mut_in_trie(&mut self.root, self.shift, i)
     }
@@ -894,6 +970,93 @@ mod tests {
             assert_eq!(a.get(i as usize), Some(&i));
         }
         assert_eq!(a.len(), 200);
+    }
+
+    /// 9.2.0 — an element whose clones are counted.
+    #[derive(Debug, PartialEq)]
+    struct Counted(u64);
+    static CLONES: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+    impl Clone for Counted {
+        fn clone(&self) -> Self {
+            CLONES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            Counted(self.0)
+        }
+    }
+
+    /// 9.2.0 — a push after a clone copies none of the tail. A catalog is
+    /// cloned for every transaction, and until 9.2.0 its first row into a
+    /// table copied every row of that table's tail (20 here).
+    #[test]
+    fn push_mut_after_a_clone_copies_no_element() {
+        let mut pv: PersistentVec<Counted> = PersistentVec::new();
+        for i in 0..20 {
+            pv.push_mut(Counted(i));
+        }
+        let snapshot = pv.clone();
+        CLONES.store(0, core::sync::atomic::Ordering::Relaxed);
+        pv.push_mut(Counted(20));
+        pv.push_mut(Counted(21));
+        assert_eq!(CLONES.load(core::sync::atomic::Ordering::Relaxed), 0);
+        assert_eq!(snapshot.len(), 20);
+        assert_eq!(pv.len(), 22);
+        assert_eq!(pv.get(21), Some(&Counted(21)));
+        assert_eq!(snapshot.get(19), Some(&Counted(19)));
+        assert_eq!(snapshot.get(20), None);
+    }
+
+    /// 9.2.0 — handles cloned between pushes share tail segments; each
+    /// keeps its own contents through writes into shared segments, a
+    /// segment's own `get_mut`, and the incorporation that joins them.
+    #[test]
+    fn segmented_tail_keeps_every_handle_apart() {
+        let mut rng = Splitmix::new(0x5E6_u64);
+        let mut pv: PersistentVec<u64> = PersistentVec::new();
+        let mut oracle: Vec<u64> = Vec::new();
+        let mut kept: Vec<(PersistentVec<u64>, Vec<u64>)> = Vec::new();
+        for step in 0..3_000 {
+            match rng.next() % 5 {
+                0 => kept.push((pv.clone(), oracle.clone())),
+                1 if !oracle.is_empty() => {
+                    let i = (rng.next() as usize) % oracle.len();
+                    let v = rng.next();
+                    *pv.get_mut(i).expect("in bounds") = v;
+                    oracle[i] = v;
+                }
+                2 if !oracle.is_empty() => {
+                    let i = (rng.next() as usize) % oracle.len();
+                    let v = rng.next();
+                    pv = pv.set(i, v).expect("in bounds");
+                    oracle[i] = v;
+                }
+                3 => {
+                    let v = rng.next();
+                    pv = pv.push(v);
+                    oracle.push(v);
+                }
+                _ => {
+                    let v = rng.next();
+                    pv.push_mut(v);
+                    oracle.push(v);
+                }
+            }
+            if step % 97 == 0 {
+                assert_eq!(
+                    pv.iter().copied().collect::<Vec<_>>(),
+                    oracle,
+                    "step {step}"
+                );
+            }
+        }
+        assert!(kept.len() > 100, "the walk kept {} handles", kept.len());
+        assert_eq!(pv.iter().copied().collect::<Vec<_>>(), oracle);
+        for (k, (h, o)) in kept.iter().enumerate() {
+            assert_eq!(h.len(), o.len(), "handle {k}");
+            assert_eq!(h.iter().copied().collect::<Vec<_>>(), *o, "handle {k}");
+            let by_index: Vec<u64> = (0..o.len())
+                .map(|i| *h.get(i).expect("in bounds"))
+                .collect();
+            assert_eq!(by_index, *o, "handle {k} by index");
+        }
     }
 }
 

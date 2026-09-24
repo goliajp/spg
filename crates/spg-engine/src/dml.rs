@@ -1865,8 +1865,9 @@ impl Engine {
         // v7.39 (read01 round 54) — carry the catalog. Without it an
         // `m = 'happy'::mood` (or ::regclass / composite / domain) in an
         // UPDATE / DELETE WHERE failed outright with "unsupported cast target
-        // `::mood`" — the same SELECT worked. Catalog::clone is a structural
-        // Arc bump, so this is cheap and sidesteps the &mut self borrow.
+        // `::mood`" — the same SELECT worked. The clone shares the tables
+        // (Arc bumps) and sidesteps the &mut self borrow; it is dropped
+        // before the write, which would otherwise copy the shared table.
         let cat_for_ctx = self.active_catalog().clone();
         // v7.39 (round 512) — `UPDATE … WHERE ctid …`, the same hook the
         // DELETE path takes: the value is the candidate's own position, and
@@ -2143,6 +2144,12 @@ impl Engine {
             &sess,
             view_check.as_ref(),
         )?;
+        // 9.2.0 — released before the table is written. The copy shares
+        // every table with the catalog it came from, so while it lived the
+        // write below found the table shared and copied all of it — schema
+        // and every index — to write one row (sentori's ingest: two of its
+        // three UPDATEs did this, 1.8% of the transaction).
+        drop(cat_for_ctx);
         // v7.37.15 (Phase C.3, step 4b) — read the in-place kill switch
         // and the writer version BEFORE the table mut borrow. When on,
         // UPDATE tombstones the old row version (xmax = v) and appends
@@ -4060,8 +4067,9 @@ impl Engine {
         // v7.39 (read01 round 54) — carry the catalog. Without it an
         // `m = 'happy'::mood` (or ::regclass / composite / domain) in an
         // UPDATE / DELETE WHERE failed outright with "unsupported cast target
-        // `::mood`" — the same SELECT worked. Catalog::clone is a structural
-        // Arc bump, so it is cheap; taken BEFORE the &mut borrow below.
+        // `::mood`" — the same SELECT worked. The clone shares the tables
+        // (Arc bumps); taken BEFORE the &mut borrow below and dropped
+        // before the write, which would otherwise copy the shared table.
         let cat_for_ctx = self.active_catalog().clone();
         // v7.39 (round 432) — MySQL `DELETE … ORDER BY … [LIMIT n]`. Read the
         // session dialect BEFORE the &mut catalog borrow below, which makes
@@ -4314,6 +4322,12 @@ impl Engine {
             positions = filtered_positions;
             to_delete_rows = filtered_old_rows;
         }
+        // 9.2.0 — released before the table is written. The copy shares
+        // every table with the catalog it came from, so while it lived the
+        // write below found the table shared and copied all of it — schema
+        // and every index — to write one row (sentori's ingest: two of its
+        // three UPDATEs did this on the UPDATE path, 1.8% of the transaction).
+        drop(cat_for_ctx);
         let cascade_plan = plan_fk_parent_deletions(
             self.active_catalog(),
             &stmt.table,

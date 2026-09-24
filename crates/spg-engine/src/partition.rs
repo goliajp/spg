@@ -61,11 +61,12 @@ pub(crate) fn is_partition_parent(catalog: &Catalog, table_name: &str) -> bool {
 /// matches `parent`. Returned in catalog insertion order so the
 /// caller's child-loop order is deterministic.
 pub(crate) fn children_of_parent(catalog: &Catalog, parent: &str) -> Vec<String> {
+    // 9.2.0 — each table as it is stored, not its name cloned and
+    // resolved back: every INSERT/UPDATE asks this about its target, and
+    // that round trip was 1.9% of sentori's ingest transaction.
     let mut out = Vec::new();
-    for name in catalog.table_names() {
-        let Some(t) = catalog.get(&name) else {
-            continue;
-        };
+    for t in catalog.iter_tables() {
+        let name = &t.schema().name;
         match &t.schema().partition_role {
             Some(PartitionRole::Range { parent_name, .. })
             | Some(PartitionRole::Default { parent_name })
@@ -73,14 +74,14 @@ pub(crate) fn children_of_parent(catalog: &Catalog, parent: &str) -> Vec<String>
             | Some(PartitionRole::Hash { parent_name, .. })
                 if parent_name == parent =>
             {
-                out.push(name);
+                out.push(name.clone());
             }
             // v7.39 (round 645) — an inheritance child names one or more
             // parents; it is a child of each of them.
             Some(PartitionRole::Inherits { parent_names })
                 if parent_names.iter().any(|p| p == parent) =>
             {
-                out.push(name);
+                out.push(name.clone());
             }
             _ => {}
         }

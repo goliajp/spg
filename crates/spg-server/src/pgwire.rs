@@ -2497,8 +2497,7 @@ fn run_pg_session(
                                     .engine
                                     .read()
                                     .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
-                                let (_, c) = eng.describe_prepared(&stmt.ast);
-                                c
+                                eng.describe_columns(&stmt.ast)
                             } else {
                                 Vec::new()
                             }
@@ -3976,6 +3975,11 @@ struct PreparedStmt {
     /// cloning the AST + re-rendering it (~2 ms on a 1000-row
     /// VALUES batch — the r198 zoom's extended-vs-simple gap).
     sql: String,
+    /// 9.2.0 — whether the text calls a state-changing function
+    /// (`sql_has_sequence_mutator`): decided once here, not by scanning
+    /// the text again on every Execute (1.4% of a `SELECT … FOR UPDATE`
+    /// transaction's profile).
+    mutating_call: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -4172,6 +4176,7 @@ fn handle_parse(
             placeholder_count,
             param_type_oids,
             row_desc_body,
+            mutating_call: sql_has_sequence_mutator(sql.as_bytes()),
             sql,
         },
     );
@@ -4970,7 +4975,7 @@ fn handle_execute(
     // the `&mut` pre-resolve pass ("requires a sequence resolver"
     // over the extended protocol, caught by the perm-runner). One
     // needle list serves both protocols.
-    let ext_mutating_call = sql_has_sequence_mutator(stmt.sql.as_bytes());
+    let ext_mutating_call = stmt.mutating_call;
     if let (spg_sql::ast::Statement::Select(s), true, 0, false, false) = (
         &stmt.ast,
         portal.params.is_empty(),

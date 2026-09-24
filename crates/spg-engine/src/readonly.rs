@@ -110,6 +110,9 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         cancel.check()?;
         substitute_placeholders(&mut stmt, params)?;
+        // 9.2.0 — fold what the parameters made constant; see
+        // `Engine::execute_prepared_in_as`.
+        crate::constfold::fold_statement(&mut stmt);
         let transient = Engine {
             catalog: snapshot.catalog.clone(),
             statistics: snapshot.statistics.clone(),

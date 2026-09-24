@@ -3704,6 +3704,11 @@ pub(crate) fn rows_are_logged(sql: &str) -> bool {
         return true;
     }
     let b = sql.as_bytes();
+    // No parenthesis, no call: one pass instead of one per name (a
+    // `SELECT … FOR UPDATE` answers rows on every transaction).
+    if !b.contains(&b'(') {
+        return false;
+    }
     spg_engine::LOGGED_CALL_NEEDLES
         .iter()
         .any(|n| b.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n)))
