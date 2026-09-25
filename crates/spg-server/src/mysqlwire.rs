@@ -213,7 +213,7 @@ fn roll_back_after_deadlock(
     }
     engine.set_current_session(session_id);
     let r = engine.execute_in("ROLLBACK", conn_tx_id);
-    crate::pgwire::log_wire_statement(state, &engine, "ROLLBACK", &r, conn_state)
+    crate::pgwire::log_wire_statement(state, &mut engine, "ROLLBACK", &r, conn_state)
 }
 
 fn tx_status(state: &Arc<ServerState>, conn_tx_id: spg_engine::TxId, autocommit: bool) -> u16 {
@@ -1813,7 +1813,7 @@ fn handle_com_query(
             let logged = if matches!(r, Err(spg_engine::EngineError::LockWouldBlock)) {
                 Ok(crate::pgwire::Logged::default())
             } else {
-                crate::pgwire::log_wire_statement(state, &engine, sql, &r, conn_state)
+                crate::pgwire::log_wire_statement(state, &mut engine, sql, &r, conn_state)
             };
             (r, insert_id, logged)
         };
@@ -2229,11 +2229,15 @@ fn handle_com_stmt_execute(
                     Ok(crate::pgwire::Logged::default())
                 }
                 Some(text) => {
-                    crate::pgwire::log_wire_statement(state, &engine, text, &r, conn_state)
+                    crate::pgwire::log_wire_statement(state, &mut engine, text, &r, conn_state)
                 }
-                None if is_select => {
-                    crate::pgwire::log_wire_statement(state, &engine, &entry_sql, &r, conn_state)
-                }
+                None if is_select => crate::pgwire::log_wire_statement(
+                    state,
+                    &mut engine,
+                    &entry_sql,
+                    &r,
+                    conn_state,
+                ),
                 None => Err(std::io::Error::other(
                     "the statement could not be rendered for the write-ahead log",
                 )),

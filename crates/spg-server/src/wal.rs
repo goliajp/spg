@@ -1140,6 +1140,31 @@ pub(crate) fn write_wal_statement_with(
     } else {
         entry.extend_from_slice(&encode_wal_record(sql)?);
     }
+    append_wal_entry(state, wal, entry)
+}
+
+/// 9.2.0 (S1) — append records already encoded (a transaction's rows and
+/// what frames them), under the same checks a statement's record passes.
+/// Returns the LSN just past them.
+pub(crate) fn write_wal_records(state: &ServerState, entry: Vec<u8>) -> std::io::Result<u64> {
+    let Some(wal) = state.wal.as_ref() else {
+        return Ok(0);
+    };
+    if state
+        .wal_poisoned
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return Err(wal_poisoned_error());
+    }
+    WAL_APPENDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    append_wal_entry(state, wal, entry)
+}
+
+fn append_wal_entry(
+    state: &ServerState,
+    wal: &std::sync::Mutex<crate::wal_file::WalFile>,
+    mut entry: Vec<u8>,
+) -> std::io::Result<u64> {
     let mut f = wal
         .lock()
         .map_err(|_| std::io::Error::other("wal mutex poisoned"))?;

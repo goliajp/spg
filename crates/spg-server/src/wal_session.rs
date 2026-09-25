@@ -57,6 +57,52 @@ pub(crate) const WAL_V3_TYPE_TARGET: u8 = 0x0B;
 /// a restart came back without every row it had received, and resumed
 /// past them.
 pub(crate) const WAL_V3_TYPE_SUBSCRIPTION_UNIT: u8 = 0x0C;
+/// 9.2.0 (S1) — rows a transaction wrote, addressed by key: a
+/// `spg_storage::keyed_redo` payload, always behind a `SESSION` prefix
+/// that puts it inside that session's transaction. A transaction the
+/// server logs as its rows writes nothing until it commits, then
+/// `BEGIN`, these, and `COMMIT` in one append; one that has to be logged
+/// as statements after all writes its rows so far here first.
+pub(crate) const WAL_V3_TYPE_ROW_CHANGES: u8 = 0x0D;
+
+/// The largest payload one `ROW_CHANGES` record carries; a transaction's
+/// rows past it go in more records (a v3 frame cannot hold 1 GiB).
+const ROW_CHANGES_CHUNK_BYTES: usize = 16 << 20;
+
+/// `ROW_CHANGES` records for `tables`, each behind a prefix that puts it
+/// inside `session`'s transaction.
+pub(crate) fn encode_row_changes(
+    session: u32,
+    tables: &[spg_storage::keyed_redo::TableChanges],
+) -> std::io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    for t in tables {
+        encode_table_changes(session, t, &mut out)?;
+    }
+    Ok(out)
+}
+
+fn encode_table_changes(
+    session: u32,
+    table: &spg_storage::keyed_redo::TableChanges,
+    out: &mut Vec<u8>,
+) -> std::io::Result<()> {
+    let payload = spg_storage::keyed_redo::encode_keyed_changes(core::slice::from_ref(table));
+    if payload.len() <= ROW_CHANGES_CHUNK_BYTES || table.changes.len() < 2 {
+        out.extend_from_slice(&encode_session_prefix(session, true)?);
+        out.extend_from_slice(&encode_wal_v3_record(WAL_V3_TYPE_ROW_CHANGES, &payload)?);
+        return Ok(());
+    }
+    let (front, back) = table.changes.split_at(table.changes.len() / 2);
+    for half in [front, back] {
+        let part = spg_storage::keyed_redo::TableChanges {
+            changes: half.to_vec(),
+            ..table.clone()
+        };
+        encode_table_changes(session, &part, out)?;
+    }
+    Ok(())
+}
 
 pub(crate) fn encode_subscription_unit(
     name: &str,
@@ -254,6 +300,10 @@ pub(crate) struct ReplayState {
     txs: BTreeMap<u32, TxId>,
     /// Sessions recovery has opened.
     sessions: BTreeSet<u32>,
+    /// 9.2.0 (S1) — sessions whose transaction's rows could not be
+    /// applied: recovery rolled the transaction back, and skips what the
+    /// log holds of it until it ends, so no part of it commits.
+    quarantined: BTreeSet<u32>,
 }
 
 impl ReplayState {
@@ -337,6 +387,11 @@ impl ReplayState {
                 }
                 self.finish(engine);
             }
+            WAL_V3_TYPE_ROW_CHANGES => {
+                let tables = spg_storage::keyed_redo::decode_keyed_changes(payload)
+                    .map_err(|_| bad(frame_off, "row changes"))?;
+                self.apply_rows(engine, &tables, frame_off)?;
+            }
             WAL_V3_TYPE_SUBSCRIPTION_UNIT => {
                 let (name, lsn, unit) = decode_subscription_unit(payload, frame_off)?;
                 let mode = self.mode;
@@ -388,6 +443,60 @@ impl ReplayState {
         }
     }
 
+    /// Apply a transaction's rows inside its session's transaction. Rows
+    /// that do not apply mean the log and the data have parted: a follower
+    /// refuses; recovery rolls the whole transaction back and says so,
+    /// rather than committing the part that did.
+    fn apply_rows(
+        &mut self,
+        engine: &mut Engine,
+        tables: &[spg_storage::keyed_redo::TableChanges],
+        frame_off: usize,
+    ) -> std::io::Result<()> {
+        let Some((session, true)) = self.prefix.take() else {
+            return Err(bad(frame_off, "row changes outside a transaction"));
+        };
+        self.volatiles = None;
+        if self.quarantined.contains(&session) {
+            return Ok(());
+        }
+        // A subscriber's tables are its own: it runs the rows as
+        // statements, under its own constraints, one at a time, and a
+        // duplicate it already holds is passed over as for any statement.
+        if self.mode == ApplyMode::TolerateDuplicates {
+            engine.set_current_session(session);
+            let statements = engine.row_change_statements(tables).map_err(|e| {
+                std::io::Error::other(format!("apply rejected rows at offset {frame_off}: {e}"))
+            })?;
+            for sql in statements {
+                self.prefix = Some((session, true));
+                self.apply(engine, &sql, frame_off, false)?;
+            }
+            return Ok(());
+        }
+        engine.set_current_session(session);
+        self.sessions.insert(session);
+        let tx = self.transaction_for(engine, session, "");
+        let Err(e) = engine.replay_row_changes(Some(tx), tables) else {
+            return Ok(());
+        };
+        match self.mode {
+            ApplyMode::Quarantine => {
+                eprintln!(
+                    "spg-server: WAL replay QUARANTINED a transaction's rows at offset \
+                     {frame_off} (boot continues; the transaction is rolled back): {e:?}"
+                );
+                rollback(engine, tx);
+                self.txs.remove(&session);
+                self.quarantined.insert(session);
+                Ok(())
+            }
+            ApplyMode::Refuse | ApplyMode::TolerateDuplicates => Err(std::io::Error::other(
+                format!("apply rejected a transaction's rows at offset {frame_off}: {e}"),
+            )),
+        }
+    }
+
     /// Run one statement where the log says it ran.
     fn run(
         &mut self,
@@ -402,6 +511,17 @@ impl ReplayState {
                 None
             }
             Some((session, in_tx)) => {
+                // 9.2.0 (S1) — the rest of a transaction whose rows were
+                // quarantined, up to and including its end, is not applied.
+                if in_tx && self.quarantined.contains(&session) {
+                    if crate::wal_tx_edge(sql) != crate::TxEdge::Neither {
+                        self.quarantined.remove(&session);
+                    }
+                    return Ok(spg_engine::QueryResult::CommandOk {
+                        affected: 0,
+                        modified_catalog: false,
+                    });
+                }
                 engine.set_current_session(session);
                 self.sessions.insert(session);
                 in_tx.then(|| self.transaction_for(engine, session, sql))
@@ -858,6 +978,16 @@ fn open_transactions(log: &[u8]) -> std::io::Result<BTreeMap<u32, Vec<u8>>> {
                     txs.remove(&id()?);
                 }
                 Some(WAL_V3_TYPE_RUN_START) => txs.clear(),
+                // 9.2.0 (S1) — rows of an open transaction are part of it.
+                Some(WAL_V3_TYPE_ROW_CHANGES) => {
+                    let mut unit = core::mem::take(&mut prefix);
+                    unit.extend_from_slice(raw);
+                    if let Some((s, true)) = session.take()
+                        && let Some(t) = txs.get_mut(&s)
+                    {
+                        t.extend_from_slice(&unit);
+                    }
+                }
                 _ => {}
             }
             continue;

@@ -578,6 +578,14 @@ impl Table {
     /// ascending order the binary search needs — so the rows a replay
     /// has to find are the rows the binary search is guaranteed to miss,
     /// and every miss walked the whole relation.
+    /// 9.2.0 — the row a RowId names, given the slot it was last seen in
+    /// (see [`Self::rowid_at`]): what a transaction's write-set needs to
+    /// name a row it tombstoned by its key.
+    #[must_use]
+    pub fn row_of_rowid(&self, rid: crate::row_header::RowId, hint: u32) -> Option<&Row<'static>> {
+        self.rowid_at(rid, hint).and_then(|pos| self.rows.get(pos))
+    }
+
     fn rowid_at(&self, rid: crate::row_header::RowId, hint: u32) -> Option<usize> {
         let hint = hint as usize;
         if self.rowids.get(hint) == Some(&rid) {

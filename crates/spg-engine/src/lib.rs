@@ -123,6 +123,7 @@ pub mod reorder;
 mod replay;
 mod rls;
 mod role_directory;
+mod row_redo;
 mod rules;
 pub mod scalarsq_streaming;
 mod select;
@@ -1004,6 +1005,9 @@ struct TxState {
             spg_storage::row_header::RowId,
         )>,
     >,
+    /// 9.2.0 (S1) — the host logs this transaction as the rows it commits,
+    /// not as its statements (see `row_redo`).
+    row_redo: bool,
 }
 
 /// v7.11.0 — frozen read-only view of the engine's committed state.
@@ -1770,6 +1774,13 @@ pub struct Engine {
     /// layer reads them via [`Engine::take_redo`] to write the WAL in
     /// place of the SQL text. Off (default) = zero capture overhead.
     redo_capture: bool,
+    /// 9.2.0 (S1) — what the last COMMIT of a row-redo transaction
+    /// committed, for the host to log (`take_committed_row_changes`).
+    committed_row_changes: Option<alloc::vec::Vec<spg_storage::keyed_redo::TableChanges>>,
+    /// 9.2.0 (S1) — the rows a row-redo transaction had written when it
+    /// left row-redo mode, for the host to log ahead of the statement that
+    /// made it leave (`take_row_redo_handover`).
+    row_redo_handover: Option<alloc::vec::Vec<spg_storage::keyed_redo::TableChanges>>,
     /// Redo captured by the most recent successful mutating `execute`,
     /// awaiting drain by the embedding layer. Cleared on each capture.
     last_redo: Vec<RowChange>,
@@ -1985,6 +1996,8 @@ impl Engine {
                 crate::testkit::injection::InjectionStore::default(),
             ),
             redo_capture: false,
+            committed_row_changes: None,
+            row_redo_handover: None,
             last_redo: Vec::new(),
         }
     }
@@ -2472,6 +2485,8 @@ impl Engine {
                 crate::testkit::injection::InjectionStore::default(),
             ),
             redo_capture: false,
+            committed_row_changes: None,
+            row_redo_handover: None,
             last_redo: Vec::new(),
         }
     }
@@ -2653,6 +2668,8 @@ impl Engine {
                         crate::testkit::injection::InjectionStore::default(),
                     ),
                     redo_capture: false,
+                    committed_row_changes: None,
+                    row_redo_handover: None,
                     last_redo: Vec::new(),
                 })
             }

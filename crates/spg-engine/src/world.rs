@@ -125,6 +125,12 @@ impl WorldRef {
     pub(crate) const fn is_shared(&self) -> bool {
         matches!(self, WorldRef::Shared(_))
     }
+
+    /// 9.2.0 — a write section's: other statements' database, held alone
+    /// for this one.
+    pub(crate) const fn is_write_section(&self) -> bool {
+        matches!(self, WorldRef::Exclusive(_))
+    }
 }
 
 impl core::ops::Deref for WorldRef {

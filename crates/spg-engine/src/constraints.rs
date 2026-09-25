@@ -866,7 +866,15 @@ pub(crate) fn lookup_row_position_by_keys(
     column_positions: &[usize],
     key: &[&Value],
 ) -> Option<usize> {
-    let table = catalog.get(table_name)?;
+    lookup_row_position_in(catalog.get(table_name)?, column_positions, key)
+}
+
+/// [`lookup_row_position_by_keys`] in a table already in hand.
+pub(crate) fn lookup_row_position_in(
+    table: &spg_storage::Table,
+    column_positions: &[usize],
+    key: &[&Value],
+) -> Option<usize> {
     // 9.0.3 — through an index when one can answer.
     if let Some(hits) = hot_rows_with_key(table, column_positions, key, false) {
         return hits.into_iter().min();

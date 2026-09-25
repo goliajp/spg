@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::replication::{OwnerKind, PublicationFilter, extract_owner_from_sql};
 use crate::wal::RawRecord;
 use crate::wal_session::{
-    WAL_V3_TYPE_RUN_START, WAL_V3_TYPE_SESSION, WAL_V3_TYPE_SESSION_CLOSE,
+    WAL_V3_TYPE_ROW_CHANGES, WAL_V3_TYPE_RUN_START, WAL_V3_TYPE_SESSION, WAL_V3_TYPE_SESSION_CLOSE,
     WAL_V3_TYPE_SESSION_OPEN, WAL_V3_TYPE_TARGET,
 };
 
@@ -291,6 +291,33 @@ impl LogicalDecoder {
                         .to_string(),
                 );
                 self.prefix.extend_from_slice(raw);
+            }
+            // 9.2.0 (S1) — a transaction's rows: the published tables' go
+            // with it, the rest are left out.
+            Some(WAL_V3_TYPE_ROW_CHANGES) => {
+                let prefix = core::mem::take(&mut self.prefix);
+                let Some((s, true)) = self.session.take() else {
+                    return Ok(());
+                };
+                let tables = spg_storage::keyed_redo::decode_keyed_changes(rec.payload)
+                    .map_err(|e| std::io::Error::other(format!("row changes in WAL: {e}")))?;
+                let kept: Vec<_> = tables
+                    .iter()
+                    .filter(|t| self.filter.accepts_owner(&t.table))
+                    .cloned()
+                    .collect();
+                if kept.is_empty() {
+                    return Ok(());
+                }
+                let tx = self.txs.entry(s).or_default();
+                if kept.len() == tables.len() {
+                    tx.records.extend_from_slice(&prefix);
+                    tx.records.extend_from_slice(raw);
+                } else {
+                    tx.records
+                        .extend_from_slice(&crate::wal_session::encode_row_changes(s, &kept)?);
+                }
+                tx.worth_sending = true;
             }
             // Durability markers carry nothing a subscriber applies.
             _ => {}

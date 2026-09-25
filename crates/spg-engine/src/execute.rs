@@ -2272,6 +2272,7 @@ impl Engine {
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
         self.ran_as_rollback = false;
+        self.committed_row_changes = None;
         // v7.39 (round 298) — ask THIS transaction, not "is any
         // transaction anywhere aborted".
         if self.current_tx_aborted() {
@@ -2294,6 +2295,14 @@ impl Engine {
         let mut stmt = stmt;
         if self.world.is_shared() && !self.runs_in_a_read_section(&mut stmt) {
             return Err(EngineError::NeedsWriteSection);
+        }
+        // 9.2.0 (S1) — a row-redo transaction's statement that runs alone
+        // is one its rows cannot describe: the rows so far are handed to
+        // the host, which logs them ahead of this statement, and the
+        // transaction is logged as statements from here on.
+        if self.world.is_write_section() && !matches!(stmt, Statement::Commit | Statement::Rollback)
+        {
+            self.hand_over_row_redo()?;
         }
         // 9.2.0 — the clock, read now, in the transaction this statement
         // runs in (a prepared statement keeps its clock calls; see

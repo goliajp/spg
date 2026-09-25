@@ -2779,7 +2779,7 @@ fn execute_and_log(
 /// text, whose first word is all the transaction bookkeeping reads.
 fn log_prepared(
     state: &ServerState,
-    engine: &spg_engine::Engine,
+    engine: &mut spg_engine::Engine,
     result: &Result<QueryResult, EngineError>,
     stmt: &PreparedStmt,
     params: &[spg_storage::Value<'static>],
@@ -2792,7 +2792,10 @@ fn log_prepared(
         return Ok(Logged::default());
     }
     let wrote = result.is_ok() && !matches!(stmt.ast, spg_sql::ast::Statement::Select(_));
-    if wrote && !params.is_empty() {
+    // 9.2.0 (S1) — a statement of a transaction logged as its rows writes
+    // no record, so its bind-final text is not rendered.
+    let as_rows = engine.tx_row_redo(conn_state.tx_id);
+    if wrote && !params.is_empty() && !as_rows {
         let mut bind_ast = stmt.ast.clone();
         spg_engine::substitute_placeholders(&mut bind_ast, params)
             .map_err(|e| std::io::Error::other(format!("bind-final render failed: {e}")))?;
@@ -2834,7 +2837,7 @@ fn execute_with_role(
     // 9.2.0 — run under the engine guard the statement last ran under
     // (the write path only; a read logs nothing), so what it logs lands
     // in the order statements ran. See `log_wire_statement`.
-    log: &mut dyn FnMut(&spg_engine::Engine, &Result<QueryResult, EngineError>),
+    log: &mut dyn FnMut(&mut spg_engine::Engine, &Result<QueryResult, EngineError>),
 ) -> Result<QueryResult, EngineError> {
     // v5.1: cold-tier preload — kept symmetric with the native
     // Op::Query path so a sweep that drives the server through
@@ -2988,7 +2991,7 @@ fn execute_with_role(
                     r,
                     Err(EngineError::LockWouldBlock | EngineError::DeferrableWouldBlock)
                 ) {
-                    log(&engine, &r);
+                    log(&mut engine, &r);
                 }
                 (r, sleep_us)
             }; // guard drops here — the holder can now commit
@@ -3227,6 +3230,76 @@ pub(crate) fn flush_deferred_begin(
     Ok(())
 }
 
+/// 9.2.0 (S1) — a transaction logged as its rows is to be logged as
+/// statements from here on: what it has written so far goes in first,
+/// inside it, behind its `BEGIN`.
+fn log_rows_so_far(
+    state: &ServerState,
+    engine: &spg_engine::Engine,
+    conn_state: &crate::ConnState,
+    rows: &[spg_storage::keyed_redo::TableChanges],
+) -> std::io::Result<()> {
+    use std::sync::atomic::Ordering::Relaxed;
+    if state.wal.is_none() || rows.is_empty() {
+        return Ok(());
+    }
+    flush_deferred_begin(state, engine, conn_state)?;
+    crate::wal::write_wal_records(
+        state,
+        crate::wal_session::encode_row_changes(conn_state.pid, rows)?,
+    )?;
+    conn_state.tx_wrote.store(true, Relaxed);
+    Ok(())
+}
+
+/// 9.2.0 (S1) — the COMMIT of a transaction logged as its rows: its
+/// `BEGIN` (unless already logged), its rows, and its `COMMIT`, in one
+/// append. A crash that tears the append leaves an open transaction at
+/// the end of the log, which recovery rolls back.
+fn log_row_redo_commit(
+    state: &ServerState,
+    engine: &spg_engine::Engine,
+    conn_state: &crate::ConnState,
+    rows: &[spg_storage::keyed_redo::TableChanges],
+) -> std::io::Result<Logged> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut logged = Logged::default();
+    if state.wal.is_none() {
+        return Ok(logged);
+    }
+    let pid = conn_state.pid;
+    let mut entry = Vec::new();
+    // Nothing of the transaction is in the log yet: open it here. Its
+    // isolation does not matter to rows that are applied, not run.
+    if !conn_state.tx_logged.load(Relaxed) {
+        entry.extend_from_slice(&crate::wal_session::session_records(
+            state,
+            pid,
+            Some(conn_state.tx_id),
+            engine,
+            true,
+            "BEGIN",
+        )?);
+        entry.extend_from_slice(&crate::wal::encode_wal_record("BEGIN")?);
+    }
+    entry.extend_from_slice(&crate::wal_session::encode_row_changes(pid, rows)?);
+    entry.extend_from_slice(&crate::wal_session::encode_session_prefix(pid, true)?);
+    entry.extend_from_slice(&crate::wal::encode_wal_record("COMMIT")?);
+    let end = crate::wal::write_wal_records(state, entry)?;
+    crate::wal_session::mark_logged(state, conn_state);
+    conn_state.tx_unlogged.store(false, Relaxed);
+    conn_state.tx_logged.store(false, Relaxed);
+    conn_state.tx_wrote.store(false, Relaxed);
+    if crate::wal::engine_sync_commit(engine) {
+        logged.flush_to = Some(end);
+    } else {
+        state
+            .async_commit_dirty
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+    Ok(logged)
+}
+
 /// Is `sql` a CREATE, ALTER or DROP SUBSCRIPTION?
 fn names_a_subscription(sql: &str) -> bool {
     let mut words = sql.split_ascii_whitespace();
@@ -3308,7 +3381,7 @@ pub(crate) fn finish_logged(state: &Arc<ServerState>, logged: Logged) -> std::io
 /// owes is in the returned [`Logged`].
 pub(crate) fn log_wire_statement(
     state: &ServerState,
-    engine: &spg_engine::Engine,
+    engine: &mut spg_engine::Engine,
     sql: &str,
     result: &Result<QueryResult, EngineError>,
     conn_state: &crate::ConnState,
@@ -3323,6 +3396,19 @@ pub(crate) fn log_wire_statement(
     let tx_id = conn_state.tx_id;
     let edge = crate::wal_tx_edge(sql);
     let open_now = engine.is_tx_open(tx_id);
+    // 9.2.0 (S1) — a transaction logged as its rows that just had to run a
+    // statement alone: its rows so far go in first, inside it.
+    if let Some(rows) = engine.take_row_redo_handover() {
+        log_rows_so_far(state, engine, conn_state, &rows)?;
+    }
+    // 9.2.0 (S1) — the COMMIT of a transaction logged as its rows.
+    if result.is_ok()
+        && edge == crate::TxEdge::Closes
+        && let Some(rows) = engine.take_committed_row_changes()
+        && !rows.is_empty()
+    {
+        return log_row_redo_commit(state, engine, conn_state, &rows);
+    }
     if state.wal.is_some() {
         // 9.2.0 — a logged transaction that is gone without its own
         // closing record (a failed COMMIT) is closed in the log now.
@@ -3385,6 +3471,10 @@ pub(crate) fn log_wire_statement(
                 if !conn_state.tx_logged.load(Relaxed) {
                     conn_state.tx_unlogged.store(true, Relaxed);
                 }
+                // 9.2.0 (S1) — logged as the rows it commits.
+                if result.is_ok() && open_now {
+                    engine.begin_row_redo(tx_id);
+                }
                 return Ok(logged);
             }
             crate::TxEdge::Closes => {
@@ -3401,6 +3491,11 @@ pub(crate) fn log_wire_statement(
         // tells the truth.
         if modified_catalog && state.audit_path.is_some() {
             crate::append_audit_pub(state, sql)?;
+        }
+        // 9.2.0 (S1) — a statement of a transaction logged as its rows
+        // writes no record: its COMMIT logs the rows.
+        if open_now && edge == crate::TxEdge::Neither && engine.tx_row_redo(tx_id) {
+            return Ok(logged);
         }
         // 9.0.5 — this statement is the first thing the transaction
         // logs, so its `BEGIN` goes in front of it.
@@ -5236,7 +5331,7 @@ fn handle_execute(
             if matches!(r, Err(EngineError::NeedsWriteSection)) {
                 return Ok((r, Ok(Logged::default())));
             }
-            let logged = log_prepared(state, &eng, &r, stmt, &portal.params, conn_state);
+            let logged = log_prepared(state, &mut eng, &r, stmt, &portal.params, conn_state);
             Ok((r, logged))
         };
         let (mut result, mut logged) = run(alone)?;
@@ -6494,7 +6589,8 @@ fn copy_in_execute(
         engine
             .execute_in(sql, conn_state.tx_id)
             .map_err(CopyInFailure::Engine)?;
-        copy_log(state, &engine, conn_state, sql).map_err(|e| CopyInFailure::Wal(format!("{e}")))?
+        copy_log(state, &mut engine, conn_state, sql)
+            .map_err(|e| CopyInFailure::Wal(format!("{e}")))?
     };
     if sync {
         crate::wal::wal_flush_to(state, end).map_err(|e| CopyInFailure::Wal(format!("{e}")))?;
@@ -6523,7 +6619,7 @@ fn copy_in_rollback(state: &Arc<ServerState>, conn_state: &crate::ConnState) {
     // way (the engine may already have ended the transaction itself).
     if let Ok(mut engine) = crate::handles::write(state) {
         let _ = engine.execute_in("ROLLBACK", conn_state.tx_id);
-        let _ = copy_log(state, &engine, conn_state, "ROLLBACK");
+        let _ = copy_log(state, &mut engine, conn_state, "ROLLBACK");
     }
     copy_tx_closed(conn_state);
 }
@@ -6566,12 +6662,17 @@ fn copy_tx_closed(conn_state: &crate::ConnState) {
 /// the WAL ends at afterwards.
 fn copy_log(
     state: &ServerState,
-    engine: &spg_engine::Engine,
+    engine: &mut spg_engine::Engine,
     conn_state: &crate::ConnState,
     sql: &str,
 ) -> std::io::Result<u64> {
     if state.wal.is_none() {
         return Ok(0);
+    }
+    // 9.2.0 (S1) — COPY runs alone, so a transaction logged as its rows
+    // left that mode at its first row: what it wrote before goes first.
+    if let Some(rows) = engine.take_row_redo_handover() {
+        log_rows_so_far(state, engine, conn_state, &rows)?;
     }
     // A client transaction whose `BEGIN` is still deferred is opened in
     // the log first, whichever COPY form this is. Only COPY FROM STDIN

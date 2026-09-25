@@ -101,6 +101,19 @@ impl crate::Engine {
         }) {
             return false;
         }
+        // 9.2.0 (S1) — a transaction logged as its rows can only write
+        // tables whose rows a log reader can name; for any other, the host
+        // logs the rows so far and goes on logging statements, which is
+        // what the write section is for.
+        if self.own_tx_row_redo() {
+            let cat = self.active_catalog();
+            if !tables.iter().all(|t| {
+                cat.get(t)
+                    .is_some_and(crate::row_redo::table_is_row_expressible)
+            }) {
+                return false;
+            }
+        }
         !self.statement_calls_a_writer(stmt)
     }
 

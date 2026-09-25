@@ -19,6 +19,7 @@ mod codec;
 pub mod fts_simple;
 pub mod halfvec;
 pub mod jsonb_gin;
+pub mod keyed_redo;
 pub mod name_context;
 mod nsw;
 pub mod persistent;
@@ -8320,6 +8321,26 @@ impl Catalog {
     pub fn get(&self, name: &str) -> Option<&Table> {
         let idx = self.resolve_index(name)?;
         self.tables.get(idx).map(|t| &**t)
+    }
+
+    /// 9.2.0 — the table whose catalog key (its `schema().name`) is `key`,
+    /// with no search path, temporary namespace or database applied: what
+    /// a log record names a table by, since the session that reads it back
+    /// need not resolve names the way the one that wrote it did.
+    #[must_use]
+    pub fn get_by_key(&self, key: &str) -> Option<&Table> {
+        let idx = *self.by_name.get(key)?;
+        self.tables.get(idx).map(|t| &**t)
+    }
+
+    /// The mutable twin of [`Self::get_by_key`]; records the table as
+    /// changed, like every mutable lookup.
+    pub fn get_by_key_mut(&mut self, key: &str) -> Option<&mut Table> {
+        let idx = *self.by_name.get(key)?;
+        if !self.dirty_tables.contains(key) {
+            self.dirty_tables.make_mut().insert(key.into());
+        }
+        self.tables.get_mut(idx).map(Arc::make_mut)
     }
 
     /// 9.0.1 (C9) — the mutable twin of [`Self::get_written`]: a

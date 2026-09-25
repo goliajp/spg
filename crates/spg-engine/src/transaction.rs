@@ -796,6 +796,7 @@ impl Engine {
                 rebase_poisoned: false,
                 stmts_run: 0,
                 update_pairs: alloc::collections::BTreeMap::new(),
+                row_redo: false,
                 // r196 — the BEGIN-time clone IS the current base.
                 rebased_at_epoch: self.world.commit_epoch,
             },
@@ -1114,6 +1115,18 @@ impl Engine {
                 self.rollback_tx_gucs(tx_id);
                 return Err(EngineError::SerializationFailure(detail));
             }
+        }
+        // 9.2.0 (S1) — a row-redo transaction's rows, read before anything
+        // is installed; one its rows cannot describe fails here, rolled
+        // back, rather than committing what its log would not hold.
+        if let Err(e) = self.capture_committed_row_changes(tx_id) {
+            self.remove_tx_state(tx_id);
+            if let Some(v) = self.tx_writer_versions.remove(&tx_id) {
+                self.abort_writer_version(v);
+                self.release_tx_locks(v);
+            }
+            self.rollback_tx_gucs(tx_id);
+            return Err(e);
         }
         let mut state = self
             .remove_tx_state(tx_id)

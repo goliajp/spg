@@ -1,0 +1,457 @@
+//! 9.2.0 (S1) — a transaction's writes, logged as the rows it committed.
+//!
+//! The server's log held statements, and recovery ran them again. A
+//! statement run again is a different statement: `now()`, `random()` and
+//! a sequence answer whatever they answer at replay, and a READ COMMITTED
+//! statement reads whatever the log has applied by its record — which is
+//! why a COMMIT had to wait for every running statement (the record of a
+//! statement had to sit where its snapshot was).
+//!
+//! A transaction in row-redo mode logs nothing until it commits; its
+//! COMMIT logs the rows it left behind, addressed by key
+//! ([`spg_storage::keyed_redo`]). What cannot be said that way — a
+//! statement that has to run in a write section (DDL, a sequence, a
+//! trigger, a cascade, a logged call) or one that writes a table with no
+//! replica identity or with cold-tier rows — is found before it runs: the
+//! host is told [`crate::EngineError::NeedsWriteSection`], logs the rows
+//! so far ([`crate::Engine::row_changes_so_far`]), leaves row-redo mode
+//! ([`crate::Engine::end_row_redo`]) and goes on logging statements.
+
+use alloc::collections::BTreeSet;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_storage::keyed_redo::{KeyedChange, TableChanges};
+use spg_storage::{Catalog, Row, Table, Value};
+
+use alloc::string::ToString;
+
+use crate::{EngineError, TxId};
+
+/// An identifier as SQL writes it, quoted whatever it is.
+fn quoted(ident: &str) -> String {
+    alloc::format!("\"{}\"", ident.replace('"', "\"\""))
+}
+
+/// The columns that name a row of `t` for a log reader: its primary key,
+/// else its first unique key over NOT NULL columns. `None` when it has
+/// neither, and then a row of it cannot be named without its position.
+pub(crate) fn replica_identity(t: &Table) -> Option<Vec<usize>> {
+    let schema = t.schema();
+    let ucs = &schema.uniqueness_constraints;
+    ucs.iter()
+        .find(|u| u.is_primary_key)
+        .or_else(|| {
+            ucs.iter().find(|u| {
+                u.columns
+                    .iter()
+                    .all(|&c| schema.columns.get(c).is_some_and(|col| !col.nullable))
+            })
+        })
+        .map(|u| u.columns.clone())
+}
+
+/// Can a row-redo transaction's writes to `t` be logged as row changes?
+pub(crate) fn table_is_row_expressible(t: &Table) -> bool {
+    // A cold-tier row has no header to stamp and leaves no trace in the
+    // write-set: a DELETE of one edits its locator instead. A temporary
+    // (or internal) table's key carries its session's namespace, which the
+    // session that reads the log back does not share.
+    replica_identity(t).is_some()
+        && !t.has_cold_rows_fast()
+        && !t.schema().name.starts_with(Catalog::INTERNAL_NAME_MARKER)
+}
+
+/// What transaction version `v` left behind in `tables` of `catalog`
+/// (its own catalog), as key-addressed changes.
+///
+/// A row it inserted and then deleted is nothing; a row that existed
+/// before it and was replaced by a row with the same key is an update;
+/// any other replaced row is a delete, and any other new row an insert.
+fn net_changes(
+    catalog: &Catalog,
+    tables: &BTreeSet<String>,
+    v: u64,
+) -> Result<Vec<TableChanges>, EngineError> {
+    let mut out = Vec::new();
+    for name in tables {
+        let Some(t) = catalog.get_by_key(name) else {
+            continue;
+        };
+        let ws = t.extract_tx_writeset(v);
+        if ws.inserted.is_empty() && ws.tombstoned.is_empty() {
+            continue;
+        }
+        let key = replica_identity(t).ok_or_else(|| {
+            EngineError::Unsupported(alloc::format!(
+                "row redo: table {name:?} has no replica identity"
+            ))
+        })?;
+        let project = |row: &[Value<'static>]| -> Vec<Value<'static>> {
+            key.iter()
+                .map(|&c| row.get(c).cloned().unwrap_or(Value::Null))
+                .collect()
+        };
+        let inserted_rids: BTreeSet<_> = ws.inserted.iter().map(|(rid, _)| *rid).collect();
+        let tombstoned_rids: BTreeSet<_> = ws.tombstoned.iter().map(|(rid, _)| *rid).collect();
+        // Rows that existed before the transaction and are gone from it.
+        let mut deleted: Vec<Vec<Value<'static>>> = Vec::new();
+        for &(rid, hint) in &ws.tombstoned {
+            if inserted_rids.contains(&rid) {
+                continue;
+            }
+            let row = t.row_of_rowid(rid, hint).ok_or_else(|| {
+                EngineError::Unsupported(alloc::format!(
+                    "row redo: a row {name:?} tombstoned is not in the table"
+                ))
+            })?;
+            deleted.push(project(&row.values));
+        }
+        let mut changes = Vec::new();
+        let mut inserts = Vec::new();
+        for (rid, row) in &ws.inserted {
+            if tombstoned_rids.contains(rid) {
+                continue;
+            }
+            let k = project(&row.values);
+            if let Some(i) = deleted.iter().position(|d| *d == k) {
+                deleted.swap_remove(i);
+                changes.push(KeyedChange::Update {
+                    key: k,
+                    row: row.values.clone(),
+                });
+            } else {
+                inserts.push(KeyedChange::Insert {
+                    row: row.values.clone(),
+                });
+            }
+        }
+        // Deletes first, so an insert that reuses a deleted row's key finds
+        // it free; updates keep their key and cannot collide.
+        let mut ordered: Vec<KeyedChange> = deleted
+            .into_iter()
+            .map(|key| KeyedChange::Delete { key })
+            .collect();
+        ordered.extend(changes);
+        ordered.extend(inserts);
+        out.push(TableChanges {
+            table: name.clone(),
+            columns: t.schema().columns.iter().map(|c| c.name.clone()).collect(),
+            key,
+            changes: ordered,
+        });
+    }
+    Ok(out)
+}
+
+impl crate::Engine {
+    /// Log transaction `tx`'s writes as row changes at its COMMIT.
+    pub fn begin_row_redo(&mut self, tx: TxId) {
+        if let Some(st) = self.tx_catalogs.get_mut(&tx) {
+            st.row_redo = true;
+        }
+    }
+
+    /// Stop: the host logs `tx`'s statements from here on.
+    pub fn end_row_redo(&mut self, tx: TxId) {
+        if let Some(st) = self.tx_catalogs.get_mut(&tx) {
+            st.row_redo = false;
+        }
+    }
+
+    /// Whether `tx` is open in row-redo mode.
+    #[must_use]
+    pub fn tx_row_redo(&self, tx: TxId) -> bool {
+        self.tx_catalogs.get(&tx).is_some_and(|st| st.row_redo)
+    }
+
+    /// Whether the transaction the calling thread acts in is in row-redo
+    /// mode, for the classification of its next statement.
+    pub(crate) fn own_tx_row_redo(&self) -> bool {
+        self.own_open_tx().is_some_and(|tx| self.tx_row_redo(tx))
+    }
+
+    /// The rows transaction `tx` has written so far, as key-addressed
+    /// changes: what the host logs before `tx` leaves row-redo mode.
+    ///
+    /// # Errors
+    /// `NoActiveTransaction` when `tx` is not open; `Unsupported` when a
+    /// table it wrote cannot name its rows (which the classification
+    /// kept it from doing).
+    pub fn row_changes_so_far(&self, tx: TxId) -> Result<Vec<TableChanges>, EngineError> {
+        let st = self
+            .tx_catalogs
+            .get(&tx)
+            .ok_or(EngineError::NoActiveTransaction)?;
+        let Some(&v) = self.tx_writer_versions.get(&tx) else {
+            return Ok(Vec::new());
+        };
+        // The catalog's record of what it changed is kept by key, which is
+        // what a record must name a table by.
+        net_changes(&st.catalog, st.catalog.dirty_tables(), v)
+    }
+
+    /// If the calling thread's transaction is in row-redo mode, end it
+    /// and hold the rows written so far for the host.
+    pub(crate) fn hand_over_row_redo(&mut self) -> Result<(), EngineError> {
+        let Some(tx) = self.own_open_tx() else {
+            return Ok(());
+        };
+        if !self.tx_row_redo(tx) {
+            return Ok(());
+        }
+        let rows = self.row_changes_so_far(tx)?;
+        self.end_row_redo(tx);
+        self.row_redo_handover = Some(rows);
+        Ok(())
+    }
+
+    /// The rows a row-redo transaction had written when its last statement
+    /// made it leave row-redo mode, once. The host logs them, inside the
+    /// transaction, ahead of that statement.
+    pub fn take_row_redo_handover(&mut self) -> Option<Vec<TableChanges>> {
+        self.row_redo_handover.take()
+    }
+
+    /// At COMMIT, before anything is installed: the changes a row-redo
+    /// transaction leaves, held for the host
+    /// ([`Self::take_committed_row_changes`]).
+    pub(crate) fn capture_committed_row_changes(&mut self, tx: TxId) -> Result<(), EngineError> {
+        self.committed_row_changes = None;
+        let Some(st) = self.tx_catalogs.get(&tx) else {
+            return Ok(());
+        };
+        if !st.row_redo {
+            return Ok(());
+        }
+        if st.rebase_poisoned {
+            return Err(EngineError::Unsupported(
+                "row redo: the transaction ran a statement its rows cannot describe".into(),
+            ));
+        }
+        self.committed_row_changes = Some(self.row_changes_so_far(tx)?);
+        Ok(())
+    }
+
+    /// The row changes of the row-redo transaction the last COMMIT
+    /// committed, once.
+    pub fn take_committed_row_changes(&mut self) -> Option<Vec<TableChanges>> {
+        self.committed_row_changes.take()
+    }
+
+    /// A subscriber's view of `tables`: one statement per change, naming
+    /// columns by name and each table by its schema and name, for the
+    /// subscriber to run under its own constraints — its tables are its
+    /// own, and may hold rows the publisher never sent.
+    ///
+    /// # Errors
+    /// `Unsupported` for a table or column the subscriber does not have;
+    /// a value its column's type cannot render.
+    pub fn row_change_statements(
+        &self,
+        tables: &[TableChanges],
+    ) -> Result<Vec<String>, EngineError> {
+        let mut out = Vec::new();
+        for tc in tables {
+            let t = self.active_catalog().get_by_key(&tc.table).ok_or_else(|| {
+                EngineError::Unsupported(alloc::format!(
+                    "relation {:?} does not exist on the subscriber",
+                    spg_sql::namespace::display_key(&tc.table)
+                ))
+            })?;
+            let cols = &t.schema().columns;
+            let local = |name: &str| {
+                cols.iter().find(|c| c.name == name).ok_or_else(|| {
+                    EngineError::Unsupported(alloc::format!(
+                        "column {name:?} of {:?} does not exist on the subscriber",
+                        spg_sql::namespace::display_key(&tc.table)
+                    ))
+                })
+            };
+            let lit = |name: &str, v: &Value<'static>| -> Result<String, EngineError> {
+                let ty = local(name)?.ty;
+                Ok(
+                    crate::substitute::value_to_literal_expr_typed(v.clone(), Some(ty))?
+                        .to_string(),
+                )
+            };
+            let (schema, bare) = spg_sql::namespace::split_key(&tc.table);
+            let target = alloc::format!("{}.{}", quoted(schema), quoted(bare));
+            // The subscriber computes its own generated columns.
+            let written: Vec<usize> = (0..tc.columns.len())
+                .filter(|&i| local(&tc.columns[i]).is_ok_and(|c| c.generated_stored_expr.is_none()))
+                .collect();
+            let key_match = |key: &[Value<'static>]| -> Result<String, EngineError> {
+                let mut parts = Vec::new();
+                for (&pos, v) in tc.key.iter().zip(key) {
+                    let name = &tc.columns[pos];
+                    parts.push(alloc::format!("{} = {}", quoted(name), lit(name, v)?));
+                }
+                Ok(parts.join(" AND "))
+            };
+            for change in &tc.changes {
+                out.push(match change {
+                    KeyedChange::Insert { row } => {
+                        let names: Vec<String> =
+                            written.iter().map(|&i| quoted(&tc.columns[i])).collect();
+                        let values = written
+                            .iter()
+                            .map(|&i| lit(&tc.columns[i], &row[i]))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        alloc::format!(
+                            "INSERT INTO {target} ({}) VALUES ({})",
+                            names.join(", "),
+                            values.join(", ")
+                        )
+                    }
+                    KeyedChange::Update { key, row } => {
+                        let sets = written
+                            .iter()
+                            .map(|&i| {
+                                Ok(alloc::format!(
+                                    "{} = {}",
+                                    quoted(&tc.columns[i]),
+                                    lit(&tc.columns[i], &row[i])?
+                                ))
+                            })
+                            .collect::<Result<Vec<_>, EngineError>>()?;
+                        alloc::format!(
+                            "UPDATE {target} SET {} WHERE {}",
+                            sets.join(", "),
+                            key_match(key)?
+                        )
+                    }
+                    KeyedChange::Delete { key } => {
+                        alloc::format!("DELETE FROM {target} WHERE {}", key_match(key)?)
+                    }
+                    _ => {
+                        return Err(EngineError::Unsupported(
+                            "row redo: a change of an unknown kind".into(),
+                        ));
+                    }
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Replay: apply `tables` inside transaction `tx`, or, when `tx` is
+    /// `None`, as a transaction of their own in the calling thread's
+    /// session.
+    ///
+    /// A change whose row is not there is refused, never skipped: it means
+    /// the log and the data have parted, and going on would hide it.
+    ///
+    /// # Errors
+    /// `Unsupported` for a missing table or row; whatever storage raises.
+    pub fn replay_row_changes(
+        &mut self,
+        tx: Option<TxId>,
+        tables: &[TableChanges],
+    ) -> Result<(), EngineError> {
+        let Some(tx) = tx else {
+            let own = self.alloc_tx_id();
+            self.execute_in("BEGIN", own)?;
+            if let Err(e) = self.apply_row_changes(own, tables) {
+                let _ = self.execute_in("ROLLBACK", own); // the refusal is the error that matters
+                return Err(e);
+            }
+            self.execute_in("COMMIT", own)?;
+            return Ok(());
+        };
+        self.apply_row_changes(tx, tables)
+    }
+
+    fn apply_row_changes(&mut self, tx: TxId, tables: &[TableChanges]) -> Result<(), EngineError> {
+        let saved = self.current_tx;
+        self.current_tx = Some(tx);
+        let result = self.apply_row_changes_in(tx, tables);
+        self.current_tx = saved;
+        result
+    }
+
+    fn apply_row_changes_in(
+        &mut self,
+        tx: TxId,
+        tables: &[TableChanges],
+    ) -> Result<(), EngineError> {
+        let v = *self
+            .tx_writer_versions
+            .get(&tx)
+            .ok_or(EngineError::NoActiveTransaction)?;
+        for tc in tables {
+            let (plan, columns) = {
+                let t = self.active_catalog().get_by_key(&tc.table).ok_or_else(|| {
+                    EngineError::Unsupported(alloc::format!(
+                        "row redo: table {:?} does not exist",
+                        tc.table
+                    ))
+                })?;
+                (
+                    crate::expr_index::ExprKeyPlan::for_table(t)?,
+                    t.schema().columns.clone(),
+                )
+            };
+            if let Some(st) = self.tx_catalogs.get_mut(&tx) {
+                st.touched_tables.insert(tc.table.clone());
+            }
+            for change in &tc.changes {
+                let (target, row) = match change {
+                    KeyedChange::Insert { row } => (None, Some(row)),
+                    KeyedChange::Update { key, row } => (Some(key), Some(row)),
+                    KeyedChange::Delete { key } => (Some(key), None),
+                    _ => {
+                        return Err(EngineError::Unsupported(
+                            "row redo: a change of an unknown kind".into(),
+                        ));
+                    }
+                };
+                let pos = match target {
+                    Some(key) => {
+                        let refs: Vec<&Value<'static>> = key.iter().collect();
+                        let table = self.active_catalog().get_by_key(&tc.table);
+                        Some(
+                            table
+                                .and_then(|t| {
+                                    crate::constraints::lookup_row_position_in(t, &tc.key, &refs)
+                                })
+                                .ok_or_else(|| {
+                                    EngineError::Unsupported(alloc::format!(
+                                        "row redo: no row of {:?} has key {key:?}",
+                                        tc.table
+                                    ))
+                                })?,
+                        )
+                    }
+                    None => None,
+                };
+                let keys = match (&plan, row) {
+                    (Some(p), Some(r)) => {
+                        Some(p.row_keys(&columns, r, Some(self.active_catalog()))?)
+                    }
+                    _ => None,
+                };
+                let table = self
+                    .active_catalog_mut()
+                    .get_by_key_mut(&tc.table)
+                    .ok_or_else(|| {
+                        EngineError::Unsupported(alloc::format!(
+                            "row redo: table {:?} does not exist",
+                            tc.table
+                        ))
+                    })?;
+                if let Some(pos) = pos {
+                    table
+                        .mark_row_deleted(pos, v)
+                        .map_err(EngineError::Storage)?;
+                }
+                if let Some(row) = row {
+                    table
+                        .insert_with_xmin_keyed(Row::new(row.clone()), v, keys.as_deref())
+                        .map_err(EngineError::Storage)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}

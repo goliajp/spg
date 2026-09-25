@@ -1397,6 +1397,7 @@ mod e2e_row_comparison;
 mod e2e_row_constructor;
 mod e2e_row_in_subquery;
 mod e2e_row_is_null;
+mod e2e_row_redo_920;
 mod e2e_row_stream_types_v73912;
 mod e2e_rows_from;
 mod e2e_runtime_default;
