@@ -5,10 +5,7 @@ use spg_embedded::Database;
 use spg_engine::EngineError;
 
 fn tmpdb(label: &str) -> std::path::PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = crate::common::unique_nanos();
     let dir = std::env::temp_dir()
         .join("spg-tests")
         .join(format!("spg-lock-{label}-{nanos}"));

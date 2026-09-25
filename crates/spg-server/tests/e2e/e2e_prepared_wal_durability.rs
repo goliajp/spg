@@ -20,10 +20,7 @@ use std::time::Duration;
 const READ_TIMEOUT: Duration = Duration::from_secs(15);
 
 fn unique_tmpdir() -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = crate::common::unique_nanos();
     // v7.39 (round 262) — an atomic serial as well as the timestamp: the
     // tests here run in parallel and each removes its directory, and
     // `SystemTime::now()` is not nanosecond-distinct on macOS, so two

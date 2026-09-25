@@ -3,8 +3,9 @@
 //! instead of 90, and the libtest runner parallelises across all
 //! modules in-process. Each module still spawns its own
 //! spg-server child on a kernel-assigned port (common::ServerBuilder
-//! passes 127.0.0.1:0) and uses nanos-stamped scratch dirs, so
-//! in-process concurrency is safe. See .claude notes 2026-06-10.
+//! passes 127.0.0.1:0) and names its scratch dirs by
+//! `common::unique_nanos`, so in-process concurrency is safe (the clock
+//! alone repeats within a microsecond on macOS). See .claude notes 2026-06-10.
 
 #[path = "../common/mod.rs"]
 mod common;
@@ -648,3 +649,11 @@ mod e2e_observability_904;
 mod e2e_statement_atomicity_903;
 mod e2e_text_key_writes_903;
 mod e2e_volatile_inputs_survive_restart_904;
+
+/// Scratch directories are named by `common::unique_nanos`: calls that
+/// land in the same clock tick must still get different names.
+#[test]
+fn scratch_names_never_repeat_within_a_clock_tick() {
+    let names: Vec<u128> = (0..10_000).map(|_| common::unique_nanos()).collect();
+    assert!(names.windows(2).all(|w| w[0] < w[1]));
+}

@@ -2,6 +2,9 @@
 //! merged into one target: one link instead of one per file,
 //! libtest parallelises modules in-process.
 
+#[path = "../common/mod.rs"]
+mod common;
+
 mod e2e_auto_compact;
 #[macro_use]
 mod wait_until;

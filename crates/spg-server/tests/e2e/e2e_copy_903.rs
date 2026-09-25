@@ -192,10 +192,7 @@ fn server_in() -> (common::ChildGuard, TcpStream, std::path::PathBuf) {
     let dir = crate::common::tmp_base().join(format!(
         "spg-e2e-copy903-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
+        crate::common::unique_nanos()
     ));
     std::fs::create_dir_all(&dir).unwrap();
     let (raw, addrs) = common::ServerBuilder::new()

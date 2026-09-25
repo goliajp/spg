@@ -18,10 +18,7 @@ use spg_embedded::Database;
 use spg_storage::Value;
 
 fn unique_tmpdir(label: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = crate::common::unique_nanos();
     let p = std::env::temp_dir()
         .join("spg-tests")
         .join(format!("spg-embed-cp-cow-{label}-{nanos}"));

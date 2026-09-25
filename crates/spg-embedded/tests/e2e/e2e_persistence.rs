@@ -30,10 +30,7 @@ use spg_embedded::Database;
 use spg_storage::Value;
 
 fn unique_tmpfile(label: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = crate::common::unique_nanos();
     std::env::temp_dir()
         .join("spg-tests")
         .join(format!("spg-embed-persist-{label}-{nanos}.spg"))

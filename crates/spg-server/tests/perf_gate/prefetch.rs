@@ -29,10 +29,7 @@ const SEGMENT_BYTES: usize = 8 * 1024 * 1024;
 const REPS: usize = 3;
 
 fn unique_tmpdir() -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = crate::common::unique_nanos();
     let p = std::env::temp_dir()
         .join("spg-tests")
         .join(format!("spg-test-perf-prefetch-{nanos}"));

@@ -87,10 +87,7 @@ fn count(stream: &mut std::net::TcpStream, sql: &str) -> String {
 
 #[test]
 fn a_damaged_tail_ends_recovery_rather_than_the_boot() {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = crate::common::unique_nanos();
     let dir = common::tmp_base().join(format!("spg-waltail-{nanos}"));
     std::fs::create_dir_all(&dir).unwrap();
     let db = dir.join("d.spgdb");
@@ -105,13 +102,18 @@ fn a_damaged_tail_ends_recovery_rather_than_the_boot() {
     // Killed without a checkpoint: the rows exist only in the WAL.
     let (child, addrs) = build().spawn();
     {
-        let _guard = common::ChildGuard(child);
+        let guard = common::ChildGuard(child);
         let mut s = common::connect_to(&addrs.native);
         send(&mut s, "CREATE TABLE t (id int PRIMARY KEY)");
         for i in 1..=5 {
             send(&mut s, &format!("INSERT INTO t VALUES ({i})"));
         }
         assert_eq!(count(&mut s, "SELECT count(*) FROM t"), "5");
+        // Killed while the client is still connected: a disconnect first
+        // would let the server log the session's close after the fifth
+        // insert, and the damage below would land on that record instead.
+        drop(guard);
+        drop(s);
     }
     std::thread::sleep(Duration::from_millis(300));
 

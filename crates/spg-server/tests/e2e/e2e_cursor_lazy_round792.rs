@@ -134,10 +134,7 @@ fn rows(s: &mut TcpStream, sql: &str) -> Vec<String> {
 }
 
 fn spawn(label: &str) -> (common::ChildGuard, common::ServerAddrs) {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = crate::common::unique_nanos();
     let dir: PathBuf = crate::common::tmp_base().join(format!("spg-e2e-lazycur-{label}-{nanos}"));
     std::fs::create_dir_all(&dir).unwrap();
     let (raw, addrs) = common::ServerBuilder::new()
@@ -383,10 +380,7 @@ fn a_commit_from_another_connection_stays_out_of_an_open_cursor() {
 /// they landed inside allocator-reuse noise (one cell measured -2 MB).
 #[test]
 fn a_byte_ceiling_bounds_the_batch_not_the_cursor() {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = crate::common::unique_nanos();
     let dir: PathBuf = crate::common::tmp_base().join(format!("spg-e2e-lazycur-budget-{nanos}"));
     std::fs::create_dir_all(&dir).unwrap();
     let (raw, addrs) = common::ServerBuilder::new()

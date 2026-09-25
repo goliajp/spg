@@ -21,10 +21,7 @@ const BATCH_SIZE: usize = 16;
 const ITERS: u32 = 32;
 
 fn unique_tmpdir(label: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = crate::common::unique_nanos();
     let p = crate::common::tmp_base().join(format!("spg-e2e-pgwire-pipelined-{label}-{nanos}"));
     std::fs::create_dir_all(&p).unwrap();
     p

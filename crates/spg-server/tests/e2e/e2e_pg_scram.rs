@@ -20,10 +20,7 @@ fn local_spawn(db: &std::path::Path, admin_pw: &str) -> (std::process::Child, co
 const READ_TIMEOUT: Duration = Duration::from_secs(3);
 
 fn unique_tmpdir() -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = crate::common::unique_nanos();
     let p = crate::common::tmp_base().join(format!("spg-e2e-scram-{nanos}"));
     std::fs::create_dir_all(&p).unwrap();
     p

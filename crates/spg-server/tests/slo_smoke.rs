@@ -125,10 +125,7 @@ const SLO_WAL_INS_P99_US: u128 = 1_000_000;
 
 #[allow(dead_code)]
 fn unique_tmpdir() -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = crate::common::unique_nanos();
     let p = std::env::temp_dir()
         .join("spg-tests")
         .join(format!("spg-slo-{nanos}"));
@@ -820,10 +817,7 @@ fn run_insert_workload(commit_env: &str, rows: usize, warmup: usize) -> Duration
     // integration tests, inside `target/`, which is always on the
     // repository's own filesystem.
     let dir = {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        let nanos = crate::common::unique_nanos();
         let d = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("slo-async-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();

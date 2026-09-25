@@ -96,10 +96,7 @@ fn round476_wal_lsn_is_the_files_real_byte_position() {
     let dir = crate::common::tmp_base().join(format!(
         "spg-e2e-wal-lsn-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
+        crate::common::unique_nanos()
     ));
     std::fs::create_dir_all(&dir).unwrap();
     let wal = dir.join("wal.log");
@@ -150,10 +147,7 @@ fn round476_no_wal_still_answers_zero() {
     let dir = crate::common::tmp_base().join(format!(
         "spg-e2e-wal-lsn-none-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
+        crate::common::unique_nanos()
     ));
     std::fs::create_dir_all(&dir).unwrap();
     let (raw, addrs) = common::ServerBuilder::new()

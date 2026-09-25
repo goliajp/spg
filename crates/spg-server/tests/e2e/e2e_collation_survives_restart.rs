@@ -69,10 +69,7 @@ fn first(stream: &mut TcpStream, sql: &str) -> String {
 
 #[test]
 fn an_existing_database_keeps_its_collation() {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = crate::common::unique_nanos();
     let dir = common::tmp_base().join(format!("spg-coll-restart-{nanos}"));
     std::fs::create_dir_all(&dir).unwrap();
     let db = dir.join("d.spgdb");
@@ -145,10 +142,7 @@ fn an_existing_database_keeps_its_collation() {
 /// still not upgradable by an environment variable.
 #[test]
 fn a_locale_database_keeps_its_collation_across_a_restart() {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = crate::common::unique_nanos();
     let dir = common::tmp_base().join(format!("spg-coll-locale-restart-{nanos}"));
     std::fs::create_dir_all(&dir).unwrap();
     let db = dir.join("d.spgdb");

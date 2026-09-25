@@ -28,13 +28,12 @@
 //! Differential coverage (V5 fast replay vs V4 slow replay)
 //! continues to live in `lib.rs::tests::ask3_apply_redo_*`.
 
+mod common;
+
 use spg_embedded::Database;
 
 fn tmpdir(suffix: &str) -> std::path::PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = crate::common::unique_nanos();
     let pid = std::process::id();
     let dir = std::env::temp_dir()
         .join("spg-tests")

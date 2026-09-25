@@ -20,10 +20,7 @@ use std::time::{Duration, Instant};
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 fn unique_dir(tag: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = crate::common::unique_nanos();
     let p = common::tmp_base().join(format!("spg-follower-920-{tag}-{nanos}"));
     std::fs::create_dir_all(&p).unwrap();
     p

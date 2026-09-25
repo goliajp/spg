@@ -14,6 +14,8 @@
 //! a simulated crash (skip Drop → no checkpoint) recovers by replaying
 //! the redo + DDL, NOT by re-executing the DML.
 
+mod common;
+
 use spg_embedded::Database;
 use spg_storage::Value;
 
@@ -25,10 +27,7 @@ fn row_redo_survives_simulated_crash() {
         std::env::set_var("SPG_WAL_ROW_REDO", "1");
     }
 
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = crate::common::unique_nanos();
     let dir = std::env::temp_dir()
         .join("spg-tests")
         .join(format!("spg-redo-recovery-{nanos}"));

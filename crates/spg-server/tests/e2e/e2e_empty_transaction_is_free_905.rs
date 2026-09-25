@@ -35,10 +35,7 @@ use spg_wire::{
 };
 
 fn dirs(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = crate::common::unique_nanos();
     let dir = common::tmp_base().join(format!("spg-{tag}-{nanos}"));
     std::fs::create_dir_all(&dir).unwrap();
     (dir.join("d.spgdb"), dir.join("d.wal"), dir)

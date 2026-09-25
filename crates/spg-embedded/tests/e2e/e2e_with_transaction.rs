@@ -62,10 +62,7 @@ fn with_transaction_returns_body_value() {
 fn with_transaction_works_on_persistent_db() {
     let dir = std::env::temp_dir().join("spg-tests").join(format!(
         "spg-embed-tx-persist-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
+        crate::common::unique_nanos()
     ));
     std::fs::create_dir_all(&dir).unwrap();
     let db_path = dir.join("spg.db");
@@ -97,10 +94,7 @@ fn rolled_back_transaction_stays_rolled_back_after_reopen() {
     // cutover production box runs.
     let dir = std::env::temp_dir().join("spg-tests").join(format!(
         "spg-embed-tx-rollback-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
+        crate::common::unique_nanos()
     ));
     std::fs::create_dir_all(&dir).unwrap();
     let db_path = dir.join("spg.db");
@@ -137,10 +131,7 @@ fn committed_transaction_survives_process_crash() {
     // SIGKILL; the reopen must replay the committed writes from WAL.
     let dir = std::env::temp_dir().join("spg-tests").join(format!(
         "spg-embed-tx-crash-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
+        crate::common::unique_nanos()
     ));
     std::fs::create_dir_all(&dir).unwrap();
     let db_path = dir.join("spg.db");
@@ -168,10 +159,7 @@ fn savepoint_rollback_shapes_the_replayed_transaction() {
     // record's script-splitting on replay.
     let dir = std::env::temp_dir().join("spg-tests").join(format!(
         "spg-embed-tx-savepoint-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
+        crate::common::unique_nanos()
     ));
     std::fs::create_dir_all(&dir).unwrap();
     let db_path = dir.join("spg.db");

@@ -52,15 +52,14 @@
 //! arms `0x13` capture. Nothing here mutates the process environment, so
 //! the default parallel test execution is sound.
 
+mod common;
+
 use spg_embedded::Database;
 use spg_storage::Value;
 
 /// A unique temp db path so parallel tests never collide.
 fn fresh_db_path(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = crate::common::unique_nanos();
     let dir = std::env::temp_dir()
         .join("spg-tests")
         .join(format!("spg-tomb-recovery-{tag}-{nanos}"));

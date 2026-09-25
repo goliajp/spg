@@ -2,6 +2,9 @@
 //! merged into one target: one link instead of one per file,
 //! libtest parallelises modules in-process.
 
+#[path = "../common/mod.rs"]
+mod common;
+
 #[allow(clippy::uninlined_format_args)]
 mod e2e_revert;
 #[allow(clippy::uninlined_format_args)]

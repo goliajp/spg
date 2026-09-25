@@ -14,10 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 fn unique_dir(tag: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = crate::common::unique_nanos();
     let p = common::tmp_base().join(format!("spg-mysql-stmt-rollback-{tag}-{nanos}"));
     std::fs::create_dir_all(&p).unwrap();
     p

@@ -10,6 +10,8 @@
 //! pre-crash acked state. Any future embedded WAL-gate regression in
 //! any shape fails by name.
 
+mod common;
+
 use spg_embedded::Database;
 use std::path::PathBuf;
 
@@ -147,10 +149,7 @@ fn subst(template: &str, table: &str) -> String {
 
 #[test]
 fn embedded_dml_crash_matrix() {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = crate::common::unique_nanos();
     let dir = std::env::temp_dir()
         .join("spg-tests")
         .join(format!("spg-embed-matrix-{nanos}"));

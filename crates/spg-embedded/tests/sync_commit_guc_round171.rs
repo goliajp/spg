@@ -9,16 +9,14 @@
 //! shutdown flushes it — PG's documented trade), and data survives a
 //! clean close+reopen in either mode.
 
+mod common;
+
 use spg_embedded::Database;
 
 fn tmp() -> std::path::PathBuf {
-    let p = std::env::temp_dir().join("spg-tests").join(format!(
-        "spg-sync-commit-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let p = std::env::temp_dir()
+        .join("spg-tests")
+        .join(format!("spg-sync-commit-{}", crate::common::unique_nanos()));
     std::fs::create_dir_all(&p).unwrap();
     p
 }

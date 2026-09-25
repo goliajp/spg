@@ -102,10 +102,7 @@ const READ: &str = "SELECT id, lit, ts, u, r FROM n ORDER BY id";
 
 #[test]
 fn a_restart_gives_back_the_values_that_were_written() {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = crate::common::unique_nanos();
     let dir = common::tmp_base().join(format!("spg-volatile-{nanos}"));
     std::fs::create_dir_all(&dir).unwrap();
     let db = dir.join("d.spgdb");
@@ -178,10 +175,7 @@ fn a_restart_gives_back_the_values_that_were_written() {
 #[test]
 fn two_servers_do_not_hand_out_the_same_random_values() {
     let one = || {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        let nanos = crate::common::unique_nanos();
         let dir = common::tmp_base().join(format!("spg-volatile-rng-{nanos}"));
         std::fs::create_dir_all(&dir).unwrap();
         let (child, addrs) = common::ServerBuilder::new()

@@ -162,10 +162,7 @@ fn sqlstate(msgs: &[PgMessage]) -> Option<String> {
 }
 
 fn spawn(label: &str) -> (common::ChildGuard, common::ServerAddrs) {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = crate::common::unique_nanos();
     let dir: PathBuf = crate::common::tmp_base().join(format!("spg-e2e-flush-{label}-{nanos}"));
     std::fs::create_dir_all(&dir).unwrap();
     let (raw, addrs) = common::ServerBuilder::new()

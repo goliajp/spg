@@ -146,10 +146,7 @@ fn ids(s: &mut TcpStream, sql: &str) -> String {
 fn a_full_backup_taken_mid_transaction_restores_all_of_it() {
     let dir = common::tmp_base().join(format!(
         "spg-backup-open-tx-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
+        crate::common::unique_nanos()
     ));
     std::fs::create_dir_all(&dir).unwrap();
     let (raw, addrs) = common::ServerBuilder::new()

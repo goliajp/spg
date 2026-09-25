@@ -38,10 +38,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(60);
 const N: i64 = 70_000;
 
 fn unique_db() -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = crate::common::unique_nanos();
     let p = common::tmp_base().join(format!("spg-sortpar-wire-{nanos}"));
     std::fs::create_dir_all(&p).unwrap();
     p.join("d.spgdb")

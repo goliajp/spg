@@ -14,10 +14,7 @@ const SSL_REQUEST_CODE: u32 = 80_877_103;
 const PROTOCOL_V3: u32 = 196_608; // 0x0003_0000
 
 fn unique_tmpdir(label: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = crate::common::unique_nanos();
     let pid = std::process::id();
     let p = crate::common::tmp_base().join(format!("spg-e2e-pgwire-ssl-{label}-{pid}-{nanos}"));
     std::fs::create_dir_all(&p).unwrap();

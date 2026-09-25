@@ -19,10 +19,7 @@ const OID_INT4: u32 = 23;
 const OID_INT8: u32 = 20;
 
 fn unique_tmpdir(label: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = crate::common::unique_nanos();
     let p = crate::common::tmp_base().join(format!("spg-e2e-canned-{label}-{nanos}"));
     std::fs::create_dir_all(&p).unwrap();
     p

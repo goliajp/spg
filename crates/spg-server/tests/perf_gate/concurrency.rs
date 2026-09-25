@@ -44,10 +44,7 @@ const PER_CLIENT_OPS_MIXED: u64 = 500;
 const CLIENT_COUNTS: &[usize] = &[8, 16, 32];
 
 fn unique_tmpdir() -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = crate::common::unique_nanos();
     let p = std::env::temp_dir()
         .join("spg-tests")
         .join(format!("spg-perf-conc-{nanos}"));

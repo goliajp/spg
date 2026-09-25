@@ -12,14 +12,13 @@
 //! Crash simulation: `mem::forget(db)` skips Drop's checkpoint, so
 //! recovery must come from the WAL alone.
 
+mod common;
+
 use spg_embedded::Database;
 use std::path::PathBuf;
 
 fn tmpdir(tag: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = crate::common::unique_nanos();
     let p = std::env::temp_dir()
         .join("spg-tests")
         .join(format!("spg-ret-dur-{tag}-{nanos}"));

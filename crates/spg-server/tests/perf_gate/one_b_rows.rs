@@ -41,10 +41,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(120);
 const FREEZE_QUIESCENCE_TIMEOUT: Duration = Duration::from_secs(300);
 
 fn unique_tmpdir(label: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = crate::common::unique_nanos();
     let p = std::env::temp_dir()
         .join("spg-tests")
         .join(format!("spg-e2e-1b-{label}-{nanos}"));

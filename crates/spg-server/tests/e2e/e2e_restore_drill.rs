@@ -46,10 +46,7 @@ fn local_spawn(
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn tmpdir(tag: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = crate::common::unique_nanos();
     let p = crate::common::tmp_base().join(format!("spg-drill-{tag}-{nanos}"));
     std::fs::create_dir_all(&p).unwrap();
     p
