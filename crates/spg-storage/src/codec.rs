@@ -947,10 +947,8 @@ fn deserialize_indices(
                     )));
                 }
                 let entry_count = cur.read_u32()? as usize;
-                let mut map: PersistentBTreeMap<
-                    alloc::boxed::Box<[IndexKey]>,
-                    crate::posting::PostingList,
-                > = PersistentBTreeMap::new();
+                let mut map: PersistentBTreeMap<crate::MultiKey, crate::posting::PostingList> =
+                    PersistentBTreeMap::new();
                 for _ in 0..entry_count {
                     let arity = cur.read_u16()? as usize;
                     let mut comps: Vec<IndexKey> = Vec::with_capacity(arity);
@@ -970,7 +968,7 @@ fn deserialize_indices(
                         cur.pos += consumed;
                         locators.push(loc);
                     }
-                    map.insert_mut(comps.into_boxed_slice(), locators);
+                    map.insert_mut(comps.into(), locators);
                 }
                 t.restore_btree_multi_index(idx_name, &column_name, map)?;
             }

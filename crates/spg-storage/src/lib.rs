@@ -2662,6 +2662,13 @@ impl TableSchema {
     }
 }
 
+/// 9.2.0 — a multi-column index key. Shared rather than boxed: a write
+/// next to readers copies each index node on its path, and a node carries
+/// up to seven keys; with a `Box` every copy allocated and copied each
+/// key (and every text component in it), and freeing the superseded node
+/// freed them again. Shared, the copy and the free are reference counts.
+pub type MultiKey = alloc::sync::Arc<[IndexKey]>;
+
 /// Key type accepted by secondary indices. Float / NULL / Vector values
 /// can't participate in a B-tree index — `f64` is only `PartialOrd`, NULL
 /// has SQL-three-valued semantics, and Vector belongs to the (future) HNSW
@@ -3686,7 +3693,7 @@ pub enum IndexKind {
     /// enforcement path, exactly as before.
     ///
     /// Persisted via tag-7 index payload in `FILE_VERSION` 91+.
-    BTreeMulti(PersistentBTreeMap<alloc::boxed::Box<[IndexKey]>, crate::posting::PostingList>),
+    BTreeMulti(PersistentBTreeMap<crate::MultiKey, crate::posting::PostingList>),
 }
 
 impl IndexKind {
@@ -3866,7 +3873,7 @@ pub(crate) fn compose_multi_key(
     values: &[Value<'_>],
     lead: usize,
     extras: &[usize],
-) -> Option<alloc::boxed::Box<[IndexKey]>> {
+) -> Option<crate::MultiKey> {
     let mut comps: Vec<IndexKey> = Vec::with_capacity(1 + extras.len());
     for pos in core::iter::once(lead).chain(extras.iter().copied()) {
         let v = values.get(pos)?;
@@ -3876,7 +3883,7 @@ pub(crate) fn compose_multi_key(
             comps.push(IndexKey::from_value(v)?);
         }
     }
-    Some(comps.into_boxed_slice())
+    Some(comps.into())
 }
 
 /// v7.38.1 (L12) — component-type gate for multi-column B-trees: every
@@ -4117,7 +4124,7 @@ impl Index {
     /// [`IndexKey::Null`] so prefix probes still find the row; `None`
     /// only when a non-null component produces no key, which creation's
     /// component-type gate makes unreachable for well-formed indexes.
-    pub fn multi_key_for_row(&self, values: &[Value<'_>]) -> Option<alloc::boxed::Box<[IndexKey]>> {
+    pub fn multi_key_for_row(&self, values: &[Value<'_>]) -> Option<crate::MultiKey> {
         compose_multi_key(values, self.column_position, &self.extra_column_positions)
     }
 
@@ -4495,8 +4502,8 @@ impl Index {
         let p = prefix.len();
         Some(
             m.range_rev_by(
-                move |k: &alloc::boxed::Box<[IndexKey]>| k[..core::cmp::min(k.len(), p)] > *prefix,
-                move |k: &alloc::boxed::Box<[IndexKey]>| k[..core::cmp::min(k.len(), p)] < *prefix,
+                move |k: &crate::MultiKey| k[..core::cmp::min(k.len(), p)] > *prefix,
+                move |k: &crate::MultiKey| k[..core::cmp::min(k.len(), p)] < *prefix,
             )
             .map(|(k, v)| (&k[..], v)),
         )
@@ -4517,7 +4524,7 @@ impl Index {
             return None;
         }
         let p = prefix.len();
-        let lo: alloc::boxed::Box<[IndexKey]> = prefix.to_vec().into_boxed_slice();
+        let lo: crate::MultiKey = prefix.to_vec().into();
         Some(
             m.range(core::ops::Bound::Included(&lo), core::ops::Bound::Unbounded)
                 .take_while(move |(k, _)| k.len() >= p && k[..p] == *prefix)
@@ -4539,7 +4546,7 @@ impl Index {
         if prefix.is_empty() || prefix.len() > 1 + self.extra_column_positions.len() {
             return None;
         }
-        let lo: alloc::boxed::Box<[IndexKey]> = prefix.to_vec().into_boxed_slice();
+        let lo: crate::MultiKey = prefix.to_vec().into();
         let mut out: Vec<RowLocator> = Vec::new();
         for (k, locs) in m.range(core::ops::Bound::Included(&lo), core::ops::Bound::Unbounded) {
             if k.len() < prefix.len() || k[..prefix.len()] != *prefix {
@@ -4582,9 +4589,9 @@ impl Index {
         // excluding `[x]` would still admit every tuple that begins
         // with `x`. Start at `[x]` included and drop those tuples by
         // the per-key test below, which compares the component.
-        let lo_key: Option<alloc::boxed::Box<[IndexKey]>> = match lo {
+        let lo_key: Option<crate::MultiKey> = match lo {
             core::ops::Bound::Included(k) | core::ops::Bound::Excluded(k) => {
-                Some(alloc::vec![k.clone()].into_boxed_slice())
+                Some(alloc::vec![k.clone()].into())
             }
             core::ops::Bound::Unbounded => None,
         };

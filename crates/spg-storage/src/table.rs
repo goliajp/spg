@@ -2229,7 +2229,7 @@ impl Table {
         &mut self,
         name: String,
         column_name: &str,
-        map: PersistentBTreeMap<alloc::boxed::Box<[IndexKey]>, crate::posting::PostingList>,
+        map: PersistentBTreeMap<crate::MultiKey, crate::posting::PostingList>,
     ) -> Result<(), StorageError> {
         if self.indices.iter().any(|i| i.name == name) {
             return Err(StorageError::DuplicateIndex { name });
@@ -2636,16 +2636,14 @@ impl Table {
                 _ => return Ok(false),
             }
         }
-        let mut pairs: Vec<(alloc::boxed::Box<[IndexKey]>, usize)> =
-            Vec::with_capacity(self.rows.len());
+        let mut pairs: Vec<(crate::MultiKey, usize)> = Vec::with_capacity(self.rows.len());
         for (i, row) in self.rows.iter().enumerate() {
             if let Some(key) = crate::compose_multi_key(&row.values, column_position, &extras) {
                 pairs.push((key, i));
             }
         }
         pairs.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut grouped: Vec<(alloc::boxed::Box<[IndexKey]>, crate::posting::PostingList)> =
-            Vec::new();
+        let mut grouped: Vec<(crate::MultiKey, crate::posting::PostingList)> = Vec::new();
         for (key, i) in pairs {
             match grouped.last_mut() {
                 Some((k, locs)) if *k == key => locs.push(RowLocator::Hot(i)),
@@ -2689,8 +2687,7 @@ impl Table {
             extra_column_positions: extra_column_positions.clone(),
             ..Index::new_btree_multi(String::from(name), column_position)
         };
-        let mut pairs: Vec<(alloc::boxed::Box<[IndexKey]>, usize)> =
-            Vec::with_capacity(self.rows.len());
+        let mut pairs: Vec<(crate::MultiKey, usize)> = Vec::with_capacity(self.rows.len());
         for (i, row) in self.rows.iter().enumerate() {
             if let Some(key) =
                 crate::compose_multi_key(&row.values, column_position, &extra_column_positions)
@@ -2699,8 +2696,7 @@ impl Table {
             }
         }
         pairs.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut grouped: Vec<(alloc::boxed::Box<[IndexKey]>, crate::posting::PostingList)> =
-            Vec::new();
+        let mut grouped: Vec<(crate::MultiKey, crate::posting::PostingList)> = Vec::new();
         for (key, i) in pairs {
             match grouped.last_mut() {
                 Some((k, locs)) if *k == key => locs.push(RowLocator::Hot(i)),
@@ -4027,8 +4023,8 @@ impl Table {
             // not in the index on that side (some component unkeyable).
             MultiMove {
                 idx_pos: usize,
-                old_key: Option<alloc::boxed::Box<[IndexKey]>>,
-                new_key: Option<alloc::boxed::Box<[IndexKey]>>,
+                old_key: Option<crate::MultiKey>,
+                new_key: Option<crate::MultiKey>,
             },
             FullRebuild,
         }
@@ -4537,7 +4533,7 @@ impl Table {
                 // BTree arm; a row with any unkeyable component stays out.
                 RebuildKind::BTreeMulti => {
                     let mut idx = Index::new_btree_multi(name, column_position);
-                    let mut pairs: Vec<(alloc::boxed::Box<[IndexKey]>, usize)> =
+                    let mut pairs: Vec<(crate::MultiKey, usize)> =
                         Vec::with_capacity(self.rows.len());
                     for (i, row) in self.rows.iter().enumerate() {
                         if let Some(key) = crate::compose_multi_key(
@@ -4549,10 +4545,8 @@ impl Table {
                         }
                     }
                     pairs.sort_by(|a, b| a.0.cmp(&b.0));
-                    let mut grouped: Vec<(
-                        alloc::boxed::Box<[IndexKey]>,
-                        crate::posting::PostingList,
-                    )> = Vec::new();
+                    let mut grouped: Vec<(crate::MultiKey, crate::posting::PostingList)> =
+                        Vec::new();
                     for (key, i) in pairs {
                         match grouped.last_mut() {
                             Some((k, locs)) if *k == key => locs.push(RowLocator::Hot(i)),
