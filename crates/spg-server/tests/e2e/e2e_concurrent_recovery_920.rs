@@ -230,3 +230,55 @@ fn a_crash_recovers_exactly_what_concurrent_clients_were_told() {
     check(&mut s, "after kill -9");
     assert_eq!(dump(&mut s), live, "every table reads back as it did live");
 }
+
+/// 9.2.0 — READ COMMITTED writers of one row all succeed, in and out of
+/// transactions, and none of their increments is lost.
+///
+/// A writer's snapshot can be taken while another transaction holds the
+/// row, which then commits and lets go of its lock before the writer asks
+/// for it: the lock is granted, and the row the snapshot sees carries the
+/// committed stamp. That answered 40001, which PostgreSQL 18 never does at
+/// READ COMMITTED; the writer now runs again under a new snapshot. Found
+/// by the test above, about once in twenty runs; this one packs the race.
+#[test]
+fn read_committed_writers_of_one_row_all_succeed() {
+    const WRITERS: usize = 8;
+    const ROUNDS: usize = 150;
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = common::ChildGuard(child);
+    let mut s = connect(&addr);
+    ok(&mut s, "CREATE TABLE hot (id int PRIMARY KEY, n int)");
+    ok(&mut s, "INSERT INTO hot VALUES (1, 0), (2, 0)");
+    let workers: Vec<_> = (0..WRITERS)
+        .map(|w| {
+            let addr = addr.clone();
+            std::thread::spawn(move || {
+                let mut s = connect(&addr);
+                for i in 0..ROUNDS {
+                    let in_tx = (w + i) % 2 == 0;
+                    if in_tx {
+                        ok(&mut s, "BEGIN");
+                    }
+                    ok(&mut s, "UPDATE hot SET n = n + 1 WHERE id = 1");
+                    ok(
+                        &mut s,
+                        "INSERT INTO hot VALUES (2, 1) \
+                         ON CONFLICT (id) DO UPDATE SET n = hot.n + 1",
+                    );
+                    if in_tx {
+                        ok(&mut s, "COMMIT");
+                    }
+                }
+            })
+        })
+        .collect();
+    for w in workers {
+        w.join().expect("every statement succeeded");
+    }
+    let total = (WRITERS * ROUNDS).to_string();
+    assert_eq!(
+        ok(&mut s, "SELECT n FROM hot ORDER BY id"),
+        [total.clone(), total]
+    );
+}

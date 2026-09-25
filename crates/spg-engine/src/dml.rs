@@ -2227,6 +2227,14 @@ impl Engine {
                 return Err(e);
             }
         }
+        if inplace {
+            self.targets_unstamped(
+                &stmt.table,
+                stmt.table_qualified,
+                planned.iter().map(|(pos, _)| *pos),
+                v,
+            )?;
+        }
         // 9.0.3 — the function scope an expression index may call, read
         // before the table is borrowed for the apply; see
         // `ExprKeyPlan::row_keys`.
@@ -3491,6 +3499,18 @@ impl Engine {
             crate::expr_index::function_scope(self.active_catalog(), Some(&stmt.target));
         // 9.1.1 — see `version_prune_horizon`.
         let prune_horizon = self.version_prune_horizon();
+        // 9.2.0 — see `targets_not_updated_concurrently`.
+        if inplace && let Some(t) = self.active_catalog().get(&stmt.target) {
+            targets_not_updated_concurrently(
+                t,
+                updates
+                    .iter()
+                    .map(|(idx, _)| *idx)
+                    .chain(delete_indices.iter().copied()),
+                xmin,
+                self.stamped_answer(),
+            )?;
+        }
         // Apply the plan to the target table.
         let table = self
             .active_catalog_mut()
@@ -4491,6 +4511,14 @@ impl Engine {
                 }
                 return Err(e);
             }
+        }
+        if inplace {
+            self.targets_unstamped(
+                &stmt.table,
+                stmt.table_qualified,
+                positions.iter().copied(),
+                xmax,
+            )?;
         }
         let table = self
             .active_catalog_mut()
@@ -5900,6 +5928,16 @@ impl Engine {
         let mut raised_notices: Vec<(crate::NoticeSeverity, alloc::string::String)> = Vec::new();
         // 9.2.0 (L1c) — worked out next to readers: the rows go in under a
         // short latch on the table. See `latched_update`.
+        // 9.2.0 — the rows ON CONFLICT DO UPDATE replaces; checked before
+        // the first row is inserted. See `targets_not_updated_concurrently`.
+        if inplace_for_stmt && !pending_updates.is_empty() {
+            self.targets_unstamped(
+                &stmt.table,
+                stmt.table_qualified,
+                pending_updates.iter().map(|(pos, _, _)| *pos),
+                xmin_for_stmt,
+            )?;
+        }
         #[cfg(feature = "std")]
         if self.world.is_shared() && self.own_tx_in_place() {
             let fits = before_insert_triggers.is_empty()
@@ -9542,12 +9580,92 @@ fn not_updated_concurrently(
     pos: usize,
     own: u64,
 ) -> Result<(), EngineError> {
-    match table.headers().get(pos) {
-        Some(h) if h.xmax != spg_storage::row_header::XMAX_ALIVE && h.xmax != own => {
-            Err(EngineError::SerializationFailure(
-                "could not serialize access due to concurrent update".into(),
-            ))
+    targets_not_updated_concurrently(table, [pos], own, Stamped::Fail)
+}
+
+/// 9.2.0 — what a statement answers when a row it is about to write has
+/// been stamped by another writer since its snapshot was taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stamped {
+    /// Run again under a new snapshot (the host retries it, as it does a
+    /// row-lock wait): READ COMMITTED takes a snapshot per statement, and
+    /// PostgreSQL's READ COMMITTED writer goes on to the row's newest
+    /// version instead of failing — so does MySQL's, whose writes read the
+    /// latest rows at any level.
+    Rerun,
+    /// 40001: a transaction-wide snapshot cannot move.
+    Fail,
+}
+
+/// Before a statement writes any of `positions`: is each still unstamped by
+/// another writer? Checked before the first write, so a statement run
+/// again has written nothing.
+///
+/// A READ COMMITTED UPDATE answered 40001 here: its snapshot was taken
+/// while another transaction held the row, which then committed and let
+/// go of its row lock before this statement asked for it — so the lock was
+/// granted and the row, visible to the snapshot, carried the committed
+/// stamp. PostgreSQL 18 never fails a READ COMMITTED write this way.
+fn targets_not_updated_concurrently(
+    table: &spg_storage::Table,
+    positions: impl IntoIterator<Item = usize>,
+    own: u64,
+    answer: Stamped,
+) -> Result<(), EngineError> {
+    let stamped = positions.into_iter().any(|pos| {
+        table
+            .headers()
+            .get(pos)
+            .is_some_and(|h| h.xmax != spg_storage::row_header::XMAX_ALIVE && h.xmax != own)
+    });
+    match (stamped, answer) {
+        (false, _) => Ok(()),
+        (true, Stamped::Rerun) => Err(EngineError::LockWouldBlock),
+        (true, Stamped::Fail) => Err(EngineError::SerializationFailure(
+            "could not serialize access due to concurrent update".into(),
+        )),
+    }
+}
+
+impl crate::Engine {
+    /// [`Stamped`] for the statement running now.
+    pub(crate) fn stamped_answer(&self) -> Stamped {
+        use spg_sql::ast::IsolationLevel as L;
+        let tx_wide = matches!(
+            self.current_isolation_level(),
+            L::RepeatableRead | L::Serializable
+        );
+        if tx_wide && !self.sess().speaks_mysql {
+            Stamped::Fail
+        } else {
+            Stamped::Rerun
         }
-        _ => Ok(()),
+    }
+
+    /// [`targets_not_updated_concurrently`] on `table` as this statement
+    /// sees it; an autocommit statement run again lets go of the row locks
+    /// it took (its next run takes a new version).
+    fn targets_unstamped(
+        &mut self,
+        table: &str,
+        qualified: bool,
+        positions: impl IntoIterator<Item = usize>,
+        own: u64,
+    ) -> Result<(), EngineError> {
+        let answer = self.stamped_answer();
+        let in_tx = self
+            .current_tx
+            .is_some_and(|tx| self.tx_catalogs.contains_key(&tx));
+        let t = self
+            .active_catalog()
+            .get_written(table, qualified)
+            .ok_or_else(|| {
+                EngineError::Storage(StorageError::TableNotFound { name: table.into() })
+            })?;
+        let r = targets_not_updated_concurrently(t, positions, own, answer);
+        if r.is_err() && !in_tx {
+            self.shared.locks.lock().release_all(own);
+        }
+        r
     }
 }
