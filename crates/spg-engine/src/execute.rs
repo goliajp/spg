@@ -2337,7 +2337,16 @@ impl Engine {
                     | Statement::ResetParameter(_)
             ))
         .then(|| self.world.catalog.clone());
-        let result = self.dispatch_stmt_inner(stmt, cancel);
+        // 9.2.0 — the locking clauses inside subqueries; see
+        // `lock_nested_subqueries`. Inside the statement, so a NOWAIT
+        // refusal or a lock wait is this statement's outcome like the top
+        // level's.
+        let mut stmt = stmt;
+        let result = match self.lock_nested_subqueries(&mut stmt, cancel) {
+            Ok(()) => self.dispatch_stmt_inner(stmt, cancel),
+            Err(e) => Err(e),
+        };
+        self.lock_skip_rows = None;
         if result.is_err()
             && let Some(before) = undo
         {

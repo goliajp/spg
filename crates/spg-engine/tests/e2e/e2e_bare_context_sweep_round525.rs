@@ -176,3 +176,21 @@ fn round525_the_two_that_already_worked() {
         "1"
     );
 }
+
+/// 9.2.0 — the locking pre-pass evaluated WHERE in a bare context too: a
+/// top-level `FOR UPDATE` filtered by a session setting failed with
+/// `unrecognized configuration parameter`.
+#[test]
+fn a_locking_select_reads_the_session_settings() {
+    let mut e = engine();
+    e.execute("CREATE TABLE k (a INT, t TEXT)").unwrap();
+    e.execute("INSERT INTO k VALUES (1, 'acme'), (2, 'other')")
+        .unwrap();
+    assert_eq!(
+        text(
+            &mut e,
+            "SELECT a FROM k WHERE t = current_setting('app.tenant') FOR UPDATE"
+        ),
+        "1"
+    );
+}

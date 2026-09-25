@@ -244,38 +244,67 @@ fn insert_kind(i: &spg_sql::ast::InsertStatement) -> u8 {
 }
 
 /// Whether a SELECT, one of its CTEs or one of its subqueries carries a
-/// locking clause.
+/// locking clause. Syntactic: a clause SPG does not enforce (see
+/// `Engine::lock_nested_subqueries`) counts too, so enforcing it later
+/// cannot slip a write into a read section.
 fn statement_locks_rows(stmt: &mut Statement) -> bool {
-    let Statement::Select(s) = stmt else {
-        return false;
+    matches!(stmt, Statement::Select(s) if s.locking.is_some())
+        || nested_locking_strength(stmt).is_some()
+}
+
+/// 9.2.0 — the strength of the first locking clause below the statement's
+/// own top-level SELECT: in a CTE, a FROM subquery, a UNION arm or an
+/// expression subquery. `stmt` is only read (the walkers take `&mut`).
+pub(crate) fn nested_locking_strength(stmt: &mut Statement) -> Option<spg_sql::ast::LockStrength> {
+    let found = core::cell::Cell::new(None);
+    let note = |s: &spg_sql::ast::SelectStatement| {
+        if found.get().is_none() {
+            found.set(first_lock(s));
+        }
     };
-    let found = core::cell::Cell::new(select_locks(s));
-    let _ = crate::substitute::walk_select_exprs_mut(s, &mut |e: &mut Expr| {
-        let _ = e.for_each_node_mut::<crate::EngineError>(&mut |_| Ok(()), &mut |sub| {
-            if select_locks(sub) {
-                found.set(true);
-            }
+    if let Statement::Select(s) = stmt {
+        let top = s.locking.take();
+        note(s);
+        s.locking = top;
+    }
+    let mut on_expr = |e: &mut Expr| -> Result<(), crate::EngineError> {
+        e.for_each_node_mut::<crate::EngineError>(&mut |_| Ok(()), &mut |sub| {
+            note(sub);
             Ok(())
-        });
-        Ok(())
-    });
+        })
+    };
+    let _ = match stmt {
+        Statement::Select(s) => crate::substitute::walk_select_exprs_mut(s, &mut on_expr),
+        Statement::Insert(i) => crate::substitute::walk_insert_exprs_mut(i, &mut on_expr),
+        Statement::Update(u) => crate::substitute::walk_update_exprs_mut(u, &mut on_expr),
+        Statement::Delete(d) => crate::substitute::walk_delete_exprs_mut(d, &mut on_expr),
+        _ => Ok(()),
+    };
     found.get()
 }
 
-/// Syntactic: a clause SPG does not enforce yet (inside a join or a
-/// subquery) counts too, so enforcing it later cannot slip a write into a
-/// read section.
-fn select_locks(s: &spg_sql::ast::SelectStatement) -> bool {
-    let from_locks = s.from.as_ref().is_some_and(|f| {
-        core::iter::once(&f.primary)
-            .chain(f.joins.iter().map(|j| &j.table))
-            .any(|t| t.lateral_subquery.as_deref().is_some_and(select_locks))
-    });
-    s.locking.is_some()
-        || from_locks
-        || s.unions.iter().any(|(_, q)| select_locks(q))
-        || s.ctes.iter().any(|c| match &c.body {
-            CteBody::Select(q) => select_locks(q),
-            _ => false,
+/// The first locking clause of `s` itself or below it (FROM subqueries,
+/// UNION arms, CTEs).
+fn first_lock(s: &spg_sql::ast::SelectStatement) -> Option<spg_sql::ast::LockStrength> {
+    if let Some(l) = &s.locking {
+        return Some(l.strength);
+    }
+    if let Some(f) = &s.from {
+        for t in core::iter::once(&f.primary).chain(f.joins.iter().map(|j| &j.table)) {
+            if let Some(q) = t.lateral_subquery.as_deref()
+                && let Some(l) = first_lock(q)
+            {
+                return Some(l);
+            }
+        }
+    }
+    s.unions
+        .iter()
+        .find_map(|(_, q)| first_lock(q))
+        .or_else(|| {
+            s.ctes.iter().find_map(|c| match &c.body {
+                CteBody::Select(q) => first_lock(q),
+                _ => None,
+            })
         })
 }

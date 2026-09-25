@@ -551,6 +551,119 @@ fn a_deferred_key_is_checked_against_what_the_commit_installs() {
     assert_eq!(cells(&mut a, "SELECT count(*) FROM c"), "0", "no orphan");
 }
 
+fn jobs(r: &mut Engine) -> (Engine, Engine) {
+    let mut a = r.connect();
+    let b = r.connect();
+    write(&mut a, "CREATE TABLE jobs (id int PRIMARY KEY, taken int)");
+    write(&mut a, "INSERT INTO jobs VALUES (1, 0), (2, 0), (3, 0)");
+    (a, b)
+}
+
+fn first_cell(r: Result<QueryResult, EngineError>) -> String {
+    match r {
+        Ok(QueryResult::Rows { rows, .. }) => spg_engine::eval::value_to_text(&rows[0].values[0]),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The queue shape: each worker's subquery locks the job it picks and
+/// skips the ones another worker holds. PostgreSQL 18 hands the second
+/// worker job 2; SPG ignored the clause and made it wait for job 1.
+#[test]
+fn a_locking_subquery_skips_what_another_transaction_holds() {
+    let mut r = root();
+    let (mut a, mut b) = jobs(&mut r);
+    let take = |n: i32| {
+        format!(
+            "UPDATE jobs SET taken = {n} WHERE id = (SELECT id FROM jobs WHERE taken = 0 \
+             ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id"
+        )
+    };
+    let ta = a.alloc_tx_id();
+    write_in(&mut a, ta, "BEGIN").unwrap();
+    assert_eq!(first_cell(write_in(&mut a, ta, &take(1))), "1");
+    let tb = b.alloc_tx_id();
+    write_in(&mut b, tb, "BEGIN").unwrap();
+    assert_eq!(first_cell(write_in(&mut b, tb, &take(2))), "2");
+    write_in(&mut a, ta, "COMMIT").unwrap();
+    write_in(&mut b, tb, "COMMIT").unwrap();
+    assert_eq!(
+        cells(&mut a, "SELECT id, taken FROM jobs ORDER BY id"),
+        "1:1,2:2,3:0"
+    );
+}
+
+/// A locking clause in a scalar subquery and in a FROM subquery takes its
+/// locks: another transaction's NOWAIT on those rows fails (PostgreSQL 18:
+/// 55P03), where SPG let it through.
+#[test]
+fn locking_clauses_inside_subqueries_take_their_locks() {
+    let mut r = root();
+    let (mut a, mut b) = jobs(&mut r);
+    let ta = a.alloc_tx_id();
+    write_in(&mut a, ta, "BEGIN").unwrap();
+    write_in(
+        &mut a,
+        ta,
+        "SELECT (SELECT id FROM jobs WHERE id = 1 FOR UPDATE)",
+    )
+    .unwrap();
+    write_in(
+        &mut a,
+        ta,
+        "SELECT * FROM (SELECT id FROM jobs WHERE id = 3 FOR UPDATE) s",
+    )
+    .unwrap();
+    let tb = b.alloc_tx_id();
+    write_in(&mut b, tb, "BEGIN").unwrap();
+    for id in [1, 3] {
+        let got = write_in(
+            &mut b,
+            tb,
+            &format!("SELECT id FROM jobs WHERE id = {id} FOR UPDATE NOWAIT"),
+        );
+        assert!(
+            got.as_ref()
+                .is_err_and(|e| e.to_string().contains("could not obtain lock")),
+            "row {id} is held: {got:?}"
+        );
+        write_in(&mut b, tb, "ROLLBACK").unwrap();
+        write_in(&mut b, tb, "BEGIN").unwrap();
+    }
+    let got = write_in(
+        &mut b,
+        tb,
+        "SELECT id FROM jobs WHERE id = 2 FOR UPDATE NOWAIT",
+    );
+    assert!(got.is_ok(), "row 2 is free: {got:?}");
+    write_in(&mut b, tb, "ROLLBACK").unwrap();
+    write_in(&mut a, ta, "ROLLBACK").unwrap();
+}
+
+/// What SPG cannot enforce yet is said, not swallowed: a correlated
+/// locking subquery runs unlocked with the notice the top level gives a
+/// join.
+#[test]
+fn an_unenforced_locking_subquery_says_so() {
+    let mut r = root();
+    let (mut a, _b) = jobs(&mut r);
+    let ta = a.alloc_tx_id();
+    write_in(&mut a, ta, "BEGIN").unwrap();
+    let _ = a.take_notices();
+    write_in(
+        &mut a,
+        ta,
+        "SELECT j.id FROM jobs j WHERE j.taken = (SELECT k.taken FROM jobs k WHERE k.id = j.id FOR UPDATE)",
+    )
+    .unwrap();
+    let notices: Vec<String> = a.take_notices().iter().map(|n| format!("{n:?}")).collect();
+    assert!(
+        notices.iter().any(|n| n.contains("NOT enforced")),
+        "the client is told: {notices:?}"
+    );
+    write_in(&mut a, ta, "ROLLBACK").unwrap();
+}
+
 /// Two connections' transactions insert at the same time, each in a read
 /// section on its own thread; both commit and every row is there.
 #[test]
