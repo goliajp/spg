@@ -1781,6 +1781,9 @@ pub struct Engine {
     /// left row-redo mode, for the host to log ahead of the statement that
     /// made it leave (`take_row_redo_handover`).
     row_redo_handover: Option<alloc::vec::Vec<spg_storage::keyed_redo::TableChanges>>,
+    /// 9.2.0 (S2) — the host asked for the next statement's rows
+    /// (`request_row_redo`); taken when it starts.
+    row_redo_requested: bool,
     /// Redo captured by the most recent successful mutating `execute`,
     /// awaiting drain by the embedding layer. Cleared on each capture.
     last_redo: Vec<RowChange>,
@@ -1998,6 +2001,7 @@ impl Engine {
             redo_capture: false,
             committed_row_changes: None,
             row_redo_handover: None,
+            row_redo_requested: false,
             last_redo: Vec::new(),
         }
     }
@@ -2487,6 +2491,7 @@ impl Engine {
             redo_capture: false,
             committed_row_changes: None,
             row_redo_handover: None,
+            row_redo_requested: false,
             last_redo: Vec::new(),
         }
     }
@@ -2670,6 +2675,7 @@ impl Engine {
                     redo_capture: false,
                     committed_row_changes: None,
                     row_redo_handover: None,
+                    row_redo_requested: false,
                     last_redo: Vec::new(),
                 })
             }

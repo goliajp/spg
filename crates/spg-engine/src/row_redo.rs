@@ -78,6 +78,9 @@ fn net_changes(
         let Some(t) = catalog.get_by_key(name) else {
             continue;
         };
+        if !t.wrote_as(v) {
+            continue;
+        }
         let ws = t.extract_tx_writeset(v);
         if ws.inserted.is_empty() && ws.tombstoned.is_empty() {
             continue;
@@ -109,8 +112,8 @@ fn net_changes(
         }
         let mut changes = Vec::new();
         let mut inserts = Vec::new();
-        for (rid, row) in &ws.inserted {
-            if tombstoned_rids.contains(rid) {
+        for (rid, row) in ws.inserted {
+            if tombstoned_rids.contains(&rid) {
                 continue;
             }
             let k = project(&row.values);
@@ -118,12 +121,10 @@ fn net_changes(
                 deleted.swap_remove(i);
                 changes.push(KeyedChange::Update {
                     key: k,
-                    row: row.values.clone(),
+                    row: row.values,
                 });
             } else {
-                inserts.push(KeyedChange::Insert {
-                    row: row.values.clone(),
-                });
+                inserts.push(KeyedChange::Insert { row: row.values });
             }
         }
         // Deletes first, so an insert that reuses a deleted row's key finds
@@ -147,9 +148,52 @@ fn net_changes(
 impl crate::Engine {
     /// Log transaction `tx`'s writes as row changes at its COMMIT.
     pub fn begin_row_redo(&mut self, tx: TxId) {
+        // Without in-place versions a write leaves no stamp to find.
+        if !self.mvcc_inplace {
+            return;
+        }
         if let Some(st) = self.tx_catalogs.get_mut(&tx) {
             st.row_redo = true;
         }
+    }
+
+    /// 9.2.0 (S2) — log the next statement, if it runs outside a
+    /// transaction and writes only rows a log reader can name, as its rows
+    /// ([`Self::take_committed_row_changes`] after it).
+    pub fn request_row_redo(&mut self) {
+        self.row_redo_requested = true;
+    }
+
+    /// At the start of a host's statement that asked for row redo: will
+    /// its rows be captured?
+    pub(crate) fn autocommit_logs_rows(&mut self, stmt: &mut spg_sql::ast::Statement) -> bool {
+        // A write outside a transaction runs in a write section; in a read
+        // section it is about to be sent there (and asked for again).
+        if !self.mvcc_inplace || self.world.is_shared() || self.own_open_tx().is_some() {
+            return false;
+        }
+        if !self.writes_only_expressible_rows(stmt) {
+            return false;
+        }
+        // The catalog's changed-table record starts here, so that at the
+        // end it names what this statement wrote.
+        self.active_catalog_mut().clear_dirty_tables();
+        true
+    }
+
+    /// At the end of such a statement: its rows, or nothing when it failed
+    /// (the host logs nothing for it) or they cannot be read (the host
+    /// logs its text).
+    pub(crate) fn capture_autocommit_rows(&mut self, ok: bool) {
+        if !ok {
+            return;
+        }
+        let Some(v) = self.stmt_writer_version else {
+            self.committed_row_changes = Some(Vec::new());
+            return;
+        };
+        let cat = self.active_catalog();
+        self.committed_row_changes = net_changes(cat, cat.dirty_tables(), v).ok();
     }
 
     /// Stop: the host logs `tx`'s statements from here on.
@@ -231,6 +275,15 @@ impl crate::Engine {
         }
         self.committed_row_changes = Some(self.row_changes_so_far(tx)?);
         Ok(())
+    }
+
+    /// Whether the last statement left rows for the host to log (so its
+    /// text will not be).
+    #[must_use]
+    pub fn row_changes_pending(&self) -> bool {
+        self.committed_row_changes
+            .as_ref()
+            .is_some_and(|rows| !rows.is_empty())
     }
 
     /// The row changes of the row-redo transaction the last COMMIT

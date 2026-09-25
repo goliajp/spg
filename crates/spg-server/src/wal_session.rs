@@ -76,9 +76,35 @@ pub(crate) fn encode_row_changes(
     tables: &[spg_storage::keyed_redo::TableChanges],
 ) -> std::io::Result<Vec<u8>> {
     let mut out = Vec::new();
+    // One record for the whole transaction when it fits, which is nearly
+    // always; a large one goes table by table, halving what does not fit.
+    let whole = spg_storage::keyed_redo::encode_keyed_changes(tables);
+    if whole.len() <= ROW_CHANGES_CHUNK_BYTES {
+        out.extend_from_slice(&encode_session_prefix(session, true)?);
+        out.extend_from_slice(&encode_wal_v3_record(WAL_V3_TYPE_ROW_CHANGES, &whole)?);
+        return Ok(out);
+    }
     for t in tables {
         encode_table_changes(session, t, &mut out)?;
     }
+    Ok(out)
+}
+
+/// 9.2.0 (S1/S2) — rows committed as one transaction of `session`:
+/// `BEGIN`, the rows, `COMMIT`, to be appended at once. A crash that tears
+/// them leaves an open transaction at the end of the log, which recovery
+/// rolls back.
+pub(crate) fn encode_rows_as_transaction(
+    state: &crate::ServerState,
+    session: u32,
+    engine: &Engine,
+    tables: &[spg_storage::keyed_redo::TableChanges],
+) -> std::io::Result<Vec<u8>> {
+    let mut out = session_records(state, session, None, engine, true, "BEGIN")?;
+    out.extend_from_slice(&crate::wal::encode_wal_record("BEGIN")?);
+    out.extend_from_slice(&encode_row_changes(session, tables)?);
+    out.extend_from_slice(&encode_session_prefix(session, true)?);
+    out.extend_from_slice(&crate::wal::encode_wal_record("COMMIT")?);
     Ok(out)
 }
 

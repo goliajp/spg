@@ -826,22 +826,17 @@ pub(crate) fn run_autocommit(
         let mysql = engine.in_mysql_dialect();
         let _clock = engine.begin_statement();
         let volatiles = engine.statement_volatiles();
-        let encoded = if mysql {
-            encode_wal_auto_commit_sql_mysql(sql, &state.metrics)
-        } else {
-            encode_wal_auto_commit_sql_metrics(sql, &state.metrics)
-        };
+        // What the statement's text record says about its session is read
+        // before it runs (a `SET` it makes must not describe it); the text
+        // itself is only encoded if it is the record — 9.2.0 (S2) logs a
+        // statement that writes nameable rows as the rows.
         let prefix = if tagged {
             crate::wal_session::session_records(state, session, None, &engine, false, sql)
         } else {
             Ok(Vec::new())
         };
-        let wal_bytes = match prefix.and_then(|p| encoded.map(|b| (p, b))) {
-            Ok((mut framed, b)) => {
-                framed.extend_from_slice(&encode_wal_volatile_inputs(volatiles));
-                framed.extend_from_slice(&b);
-                framed
-            }
+        let prefix = match prefix {
+            Ok(p) => p,
             Err(e) => {
                 return (
                     Err(spg_engine::EngineError::Unsupported(format!(
@@ -853,8 +848,24 @@ pub(crate) fn run_autocommit(
                 );
             }
         };
+        let text_record = |prefix: Vec<u8>| -> std::io::Result<Vec<u8>> {
+            let body = if mysql {
+                encode_wal_auto_commit_sql_mysql(sql, &state.metrics)?
+            } else {
+                encode_wal_auto_commit_sql_metrics(sql, &state.metrics)?
+            };
+            let mut framed = prefix;
+            framed.extend_from_slice(&encode_wal_volatile_inputs(volatiles));
+            framed.extend_from_slice(&body);
+            Ok(framed)
+        };
         let pre = engine.catalog().clone();
         let tx_id = engine.alloc_tx_id();
+        // 9.2.0 (S2) — a statement that writes only rows a log reader can
+        // name is logged as those rows.
+        if tagged {
+            engine.request_row_redo();
+        }
         let exec = engine.execute_in_with_cancel(
             sql,
             tx_id,
@@ -866,7 +877,23 @@ pub(crate) fn run_autocommit(
         let Ok(result) = exec else {
             unreachable!("only a successful statement is logged");
         };
-        let written = audit_and_write_one(state, &mut engine, sql, &result, &wal_bytes, &pre);
+        let rows = engine
+            .take_committed_row_changes()
+            .filter(|rows| !rows.is_empty())
+            .map(|rows| {
+                crate::wal_session::encode_rows_as_transaction(state, session, &engine, &rows)
+            });
+        let record = match rows {
+            Some(bytes) => bytes,
+            None => text_record(prefix),
+        };
+        let written = match record {
+            Ok(bytes) => audit_and_write_one(state, &mut engine, sql, &result, &bytes, &pre),
+            Err(e) => {
+                engine.replace_catalog(pre.clone());
+                Err(e)
+            }
+        };
         if written.is_ok()
             && tagged
             && let Ok(mut here) = state.wal_sessions_here.lock()

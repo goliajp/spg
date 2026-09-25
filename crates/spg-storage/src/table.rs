@@ -578,6 +578,16 @@ impl Table {
     /// ascending order the binary search needs — so the rows a replay
     /// has to find are the rows the binary search is guaranteed to miss,
     /// and every miss walked the whole relation.
+    /// 9.2.0 — whether writer version `v` stamped any row of this table.
+    /// Every stamp records itself in the write track (the insert and
+    /// tombstone funnels, and the replay's), so a table whose track names
+    /// another version was not written by `v` — and extracting `v`'s
+    /// write-set from it would scan every header to find nothing.
+    #[must_use]
+    pub fn wrote_as(&self, v: u64) -> bool {
+        self.tx_write_track.as_ref().is_some_and(|t| t.version == v)
+    }
+
     /// 9.2.0 — the row a RowId names, given the slot it was last seen in
     /// (see [`Self::rowid_at`]): what a transaction's write-set needs to
     /// name a row it tombstoned by its key.

@@ -1801,6 +1801,11 @@ fn handle_com_query(
             // engine, so a concurrent connection's insert between the
             // unlock and the reply would otherwise be reported as this
             // connection's generated key.
+            // 9.2.0 (S2) — a write outside a transaction that only writes
+            // rows a log reader can name is logged as them.
+            if state.wal.is_some() {
+                engine.request_row_redo();
+            }
             let r = engine.execute_in(sql, conn_tx_id);
             if matches!(r, Err(spg_engine::EngineError::NeedsWriteSection)) {
                 alone = true;
@@ -2209,6 +2214,9 @@ fn handle_com_stmt_execute(
             // 9.1.0 — with the PREPARE's own text, so the statement
             // reaches `spg_stat_query` and the slow-query log the way a
             // simple-query one does.
+            if state.wal.is_some() {
+                engine.request_row_redo();
+            }
             let r = engine.execute_prepared_in_as(
                 stmt,
                 &params,

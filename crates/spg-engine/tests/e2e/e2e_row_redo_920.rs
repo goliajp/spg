@@ -244,3 +244,26 @@ fn a_change_lands_in_its_own_table_whatever_the_search_path() {
         rows(&mut live, "SELECT count(*) FROM sa.p")
     );
 }
+
+/// 9.2.0 (S2) — each statement outside a transaction hands over its own
+/// rows and nothing it did not write.
+#[test]
+fn an_autocommit_statement_hands_over_only_its_own_rows() {
+    let mut root = Engine::new();
+    root.detach_world();
+    let mut a = root.connect();
+    a.enter_write()
+        .execute("CREATE TABLE p (id int PRIMARY KEY, v text)")
+        .unwrap();
+    for id in 1..=3 {
+        let mut w = a.enter_write();
+        w.request_row_redo();
+        w.execute(&format!("INSERT INTO p VALUES ({id}, 'v{id}')"))
+            .unwrap();
+        let rows = w
+            .take_committed_row_changes()
+            .expect("an autocommit write on a keyed table leaves its rows");
+        let n: usize = rows.iter().map(|t| t.changes.len()).sum();
+        assert_eq!(n, 1, "statement {id} handed over {rows:?}");
+    }
+}

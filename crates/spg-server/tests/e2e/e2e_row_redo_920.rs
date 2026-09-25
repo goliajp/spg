@@ -294,3 +294,75 @@ fn a_rolled_back_row_redo_transaction_leaves_nothing() {
     let (after, _guard) = after_a_crash(&dir, child, &["SELECT count(*) FROM p"]);
     assert_eq!(after[0], ["0"]);
 }
+
+/// 9.2.0 (S2) — a statement outside a transaction that writes only rows a
+/// log reader can name is logged as them; one on a table without a key is
+/// logged as its text, as before.
+#[test]
+fn an_autocommit_write_is_logged_as_its_rows() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let mut s = connect(&addr);
+    ok(&mut s, SCHEMA);
+    ok(&mut s, "CREATE TABLE k (x int, at timestamptz)");
+    ok(
+        &mut s,
+        &format!("/* s2-marker-a */ INSERT INTO p VALUES (1, 'one', {VOLATILE})"),
+    );
+    ok(
+        &mut s,
+        &format!("INSERT INTO p VALUES (2, 'two', {VOLATILE})"),
+    );
+    ok(
+        &mut s,
+        "/* s2-marker-b */ UPDATE p SET r = random(), t = clock_timestamp() WHERE id = 1",
+    );
+    ok(&mut s, "/* s2-marker-c */ DELETE FROM p WHERE id = 2");
+    ok(&mut s, "UPDATE p SET v = 'none' WHERE id = 99");
+    ext(
+        &mut s,
+        &format!("/* s2-marker-d */ INSERT INTO p VALUES (3, 'three', {VOLATILE})"),
+    );
+    ext(
+        &mut s,
+        "/* s2-marker-e */ UPDATE p SET id = 30 WHERE id = 3",
+    );
+    // A session with a statement timeout runs its writes outside the
+    // commit queue, on the extended protocol's own path.
+    ok(&mut s, "SET statement_timeout = '30s'");
+    ext(
+        &mut s,
+        &format!("/* s2-marker-f */ INSERT INTO p VALUES (4, 'four', {VOLATILE})"),
+    );
+    // Two statements on this path: each must hand over its own rows only.
+    ext(
+        &mut s,
+        "/* s2-marker-g */ UPDATE p SET id = 40, v = 'forty' WHERE id = 4",
+    );
+    ok(&mut s, "RESET statement_timeout");
+    ok(
+        &mut s,
+        "/* s2-marker-text */ INSERT INTO k VALUES (1, now())",
+    );
+    let reads = ["SELECT * FROM p ORDER BY id", "SELECT * FROM k"];
+    let live: Vec<_> = reads.iter().map(|r| ok(&mut s, r)).collect();
+    assert_eq!(live[0].len(), 3, "{live:?}");
+    drop(s);
+    for marker in [
+        "s2-marker-a",
+        "s2-marker-b",
+        "s2-marker-c",
+        "s2-marker-d",
+        "s2-marker-e",
+        "s2-marker-f",
+        "s2-marker-g",
+    ] {
+        assert!(!wal_holds(&dir, marker), "{marker}: logged as text");
+    }
+    assert!(
+        wal_holds(&dir, "s2-marker-text"),
+        "a keyless table's write is logged as text"
+    );
+    let (after, _guard) = after_a_crash(&dir, child, &reads);
+    assert_eq!(after, live);
+}

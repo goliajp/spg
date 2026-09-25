@@ -2794,7 +2794,7 @@ fn log_prepared(
     let wrote = result.is_ok() && !matches!(stmt.ast, spg_sql::ast::Statement::Select(_));
     // 9.2.0 (S1) — a statement of a transaction logged as its rows writes
     // no record, so its bind-final text is not rendered.
-    let as_rows = engine.tx_row_redo(conn_state.tx_id);
+    let as_rows = engine.tx_row_redo(conn_state.tx_id) || engine.row_changes_pending();
     if wrote && !params.is_empty() && !as_rows {
         let mut bind_ast = stmt.ast.clone();
         spg_engine::substitute_placeholders(&mut bind_ast, params)
@@ -2965,6 +2965,9 @@ fn execute_with_role(
                     crate::handles::read(state)
                 }
                 .map_err(|_| EngineError::Unsupported("engine rwlock poisoned".into()))?;
+                if state.wal.is_some() {
+                    engine.request_row_redo();
+                }
                 let r = engine.execute_in_with_cancel(sql, tx_id, cancel);
                 if matches!(r, Err(EngineError::NeedsWriteSection)) {
                     alone = true;
@@ -3401,12 +3404,16 @@ pub(crate) fn log_wire_statement(
     if let Some(rows) = engine.take_row_redo_handover() {
         log_rows_so_far(state, engine, conn_state, &rows)?;
     }
-    // 9.2.0 (S1) — the COMMIT of a transaction logged as its rows.
+    // 9.2.0 (S1/S2) — the COMMIT of a transaction logged as its rows, or
+    // a statement outside a transaction logged as its rows.
     if result.is_ok()
-        && edge == crate::TxEdge::Closes
+        && (edge == crate::TxEdge::Closes || (!open_now && edge == crate::TxEdge::Neither))
         && let Some(rows) = engine.take_committed_row_changes()
         && !rows.is_empty()
     {
+        if edge == crate::TxEdge::Neither && state.audit_path.is_some() {
+            crate::append_audit_pub(state, sql)?;
+        }
         return log_row_redo_commit(state, engine, conn_state, &rows);
     }
     if state.wal.is_some() {
@@ -5320,6 +5327,10 @@ fn handle_execute(
             .map_err(|_| proto("Execute: engine lock poisoned".to_string()))?;
             if let Some(d) = describe.as_deref_mut() {
                 *d = Some(eng.describe_columns(&stmt.ast));
+            }
+            // 9.2.0 (S2) — see `execute_with_role`.
+            if state.wal.is_some() {
+                eng.request_row_redo();
             }
             let r = eng.execute_prepared_in_as(
                 stmt.ast.clone(),

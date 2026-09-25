@@ -2188,7 +2188,7 @@ impl Engine {
         stmt: Statement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
-        self.catch_stmt_panic(|s| s.execute_stmt_with_cancel(stmt, cancel))
+        self.catch_stmt_panic(|s| s.execute_top_level(stmt, cancel))
     }
 
     /// `no_std` variant — there is no unwinding runtime, so statement
@@ -2199,7 +2199,31 @@ impl Engine {
         stmt: Statement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
-        self.execute_stmt_with_cancel(stmt, cancel)
+        self.execute_top_level(stmt, cancel)
+    }
+
+    /// 9.2.0 (S1/S2) — a statement a host asked the engine to run, as
+    /// opposed to one a trigger, a function or a cursor runs inside it:
+    /// what it leaves for the host's log is set here, once.
+    fn execute_top_level(
+        &mut self,
+        mut stmt: Statement,
+        cancel: CancelToken<'_>,
+    ) -> Result<QueryResult, EngineError> {
+        self.committed_row_changes = None;
+        // An autocommit statement's writer version is its own: the
+        // extended protocol's entry kept the last statement's, so every
+        // autocommit statement a connection sent that way wrote under one
+        // version — and a failed one aborted it under rows already
+        // committed.
+        self.stmt_writer_version = None;
+        let as_rows =
+            core::mem::take(&mut self.row_redo_requested) && self.autocommit_logs_rows(&mut stmt);
+        let result = self.execute_stmt_with_cancel(stmt, cancel);
+        if as_rows {
+            self.capture_autocommit_rows(result.is_ok());
+        }
+        result
     }
 
     /// v7.38 Epic P — discard an in-flight tx's shadow after a caught panic,
@@ -2232,7 +2256,7 @@ impl Engine {
         // can record into spg_stat_query. Skip when the engine has
         // no clock attached (no_std embedded callers).
         let start_us = self.clock.map(|f| f());
-        let result = self.execute_stmt_with_cancel(stmt, cancel);
+        let result = self.execute_top_level(stmt, cancel);
         if let (Some(t0), Ok(ok)) = (start_us, &result) {
             let now = self.clock.map_or(t0, |f| f());
             let elapsed = now.saturating_sub(t0).max(0) as u64;
@@ -2272,7 +2296,6 @@ impl Engine {
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
         self.ran_as_rollback = false;
-        self.committed_row_changes = None;
         // v7.39 (round 298) — ask THIS transaction, not "is any
         // transaction anywhere aborted".
         if self.current_tx_aborted() {

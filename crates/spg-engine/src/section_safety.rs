@@ -85,8 +85,39 @@ impl crate::Engine {
             }
             TxStmtClass::Other => return false,
         };
+        // 9.2.0 (S1) — a transaction logged as its rows can only write
+        // tables whose rows a log reader can name; for any other, the host
+        // logs the rows so far and goes on logging statements, which is
+        // what the write section is for.
+        self.writes_only_its_tables(stmt, &tables)
+            && (!self.own_tx_row_redo() || self.tables_are_row_expressible(&tables))
+    }
+
+    /// 9.2.0 (S2) — does `stmt`, run outside a transaction, write nothing
+    /// but rows of tables a log reader can name, so that its rows can be
+    /// logged instead of its text?
+    pub(crate) fn writes_only_expressible_rows(&self, stmt: &mut Statement) -> bool {
+        let TxStmtClass::Dml(tables) = classify_stmt_for_tx(stmt) else {
+            return false;
+        };
+        !tables.is_empty()
+            && self.writes_only_its_tables(stmt, &tables)
+            && self.tables_are_row_expressible(&tables)
+    }
+
+    fn tables_are_row_expressible(&self, tables: &[String]) -> bool {
+        let cat = self.active_catalog();
+        tables.iter().all(|t| {
+            cat.get(t)
+                .is_some_and(crate::row_redo::table_is_row_expressible)
+        })
+    }
+
+    /// Does `stmt` change nothing but the rows of `tables` — no sequence,
+    /// trigger, rule, cascade, partition route or state-changing call?
+    fn writes_only_its_tables(&self, stmt: &mut Statement, tables: &[String]) -> bool {
         let kinds = write_kinds(stmt);
-        if !tables.iter().all(|t| {
+        tables.iter().all(|t| {
             // A target the walk below did not name gets every kind.
             let kind = kinds
                 .iter()
@@ -98,23 +129,7 @@ impl crate::Engine {
                 kind
             };
             self.table_writes_stay_in_the_transaction(t, kind)
-        }) {
-            return false;
-        }
-        // 9.2.0 (S1) — a transaction logged as its rows can only write
-        // tables whose rows a log reader can name; for any other, the host
-        // logs the rows so far and goes on logging statements, which is
-        // what the write section is for.
-        if self.own_tx_row_redo() {
-            let cat = self.active_catalog();
-            if !tables.iter().all(|t| {
-                cat.get(t)
-                    .is_some_and(crate::row_redo::table_is_row_expressible)
-            }) {
-                return false;
-            }
-        }
-        !self.statement_calls_a_writer(stmt)
+        }) && !self.statement_calls_a_writer(stmt)
     }
 
     fn table_writes_stay_in_the_transaction(&self, table: &str, kind: u8) -> bool {
