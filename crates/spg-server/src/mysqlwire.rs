@@ -183,7 +183,8 @@ fn open_implicit_transaction(
 }
 
 fn tx_status(state: &Arc<ServerState>, conn_tx_id: spg_engine::TxId, autocommit: bool) -> u16 {
-    let in_tx = crate::handles::read(state).is_ok_and(|e| e.is_tx_open(conn_tx_id));
+    // 9.2.0 — the connection's own transaction: no section.
+    let in_tx = crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn_tx_id));
     let mut flags = 0;
     if autocommit {
         flags |= SERVER_STATUS_AUTOCOMMIT;
@@ -1708,9 +1709,21 @@ fn handle_com_query(
     // same statement slept over one wire and returned at once over the
     // other.
     let mut pending_sleep_us;
+    // 9.2.0 — first next to other connections' statements (a read
+    // section) unless the statement ends a transaction or commits as it
+    // ends; the engine sends back, before it does anything, one that
+    // writes the committed database, and it runs again alone. With
+    // autocommit off a transaction is opened before the statement runs.
+    let in_tx = (!*autocommit && !is_tx_control(sql))
+        || crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn_tx_id));
+    let mut alone = crate::statement_starts_alone(sql, in_tx);
     let (outcome, insert_id, logged) = loop {
         let attempt = {
-            let Ok(mut engine) = crate::handles::write(state) else {
+            let Ok(mut engine) = (if alone {
+                crate::handles::write(state)
+            } else {
+                crate::handles::read(state)
+            }) else {
                 return write_packet(
                     stream,
                     start_seqno,
@@ -1729,6 +1742,10 @@ fn handle_com_query(
             // unlock and the reply would otherwise be reported as this
             // connection's generated key.
             let r = engine.execute_in(sql, conn_tx_id);
+            if matches!(r, Err(spg_engine::EngineError::NeedsWriteSection)) {
+                alone = true;
+                continue;
+            }
             let insert_id = engine.statement_insert_id();
             pending_sleep_us = engine.take_pending_sleep_us();
             // 9.2.0 — logged under the guard it ran under; see
@@ -1771,7 +1788,7 @@ fn handle_com_query(
             // by COM_INIT_DB, so reading that copy answered `spg` for a
             // connection that had said `USE testdb`.
             let db = {
-                let eng = crate::handles::read(state).expect("engine");
+                let eng = crate::handles::local(state).expect("engine");
                 eng.session_param("spg.database")
                     .unwrap_or("spg")
                     .to_string()
@@ -1900,7 +1917,8 @@ fn handle_com_stmt_prepare(
     let sql_owned = rewrite_question_placeholders(sql);
     let sql = sql_owned.as_str();
     let (param_count, columns) = {
-        let Ok(mut engine) = crate::handles::write(state) else {
+        // 9.2.0 — a PREPARE reads the catalog and writes nothing of it.
+        let Ok(mut engine) = crate::handles::read(state) else {
             return write_packet(
                 stream,
                 start_seqno,
@@ -2064,9 +2082,17 @@ fn handle_com_stmt_execute(
     // Bind + execute via engine.
     // 7.38.1 S2.2 — row-lock wait loop (see handle_com_query).
     let mut waits = 0u32;
+    // 9.2.0 — read section first; see handle_com_query.
+    let in_tx = (!autocommit && !is_tx_control(&entry.sql))
+        || crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn_tx_id));
+    let mut alone = crate::statement_starts_alone(&entry.sql, in_tx);
     let (outcome, insert_id, logged) = loop {
         let attempt = {
-            let Ok(mut engine) = crate::handles::write(state) else {
+            let Ok(mut engine) = (if alone {
+                crate::handles::write(state)
+            } else {
+                crate::handles::read(state)
+            }) else {
                 return write_packet(
                     stream,
                     start_seqno,
@@ -2114,6 +2140,10 @@ fn handle_com_stmt_execute(
                 spg_engine::CancelToken::none(),
                 Some(entry_sql.as_str()),
             );
+            if matches!(r, Err(spg_engine::EngineError::NeedsWriteSection)) {
+                alone = true;
+                continue;
+            }
             let insert_id = engine.statement_insert_id();
             // 9.2.0 — logged under the guard it ran under; see
             // `log_wire_statement`. A write whose bind-final text could not
@@ -2157,7 +2187,7 @@ fn handle_com_stmt_execute(
             // by COM_INIT_DB, so reading that copy answered `spg` for a
             // connection that had said `USE testdb`.
             let db = {
-                let eng = crate::handles::read(state).expect("engine");
+                let eng = crate::handles::local(state).expect("engine");
                 eng.session_param("spg.database")
                     .unwrap_or("spg")
                     .to_string()

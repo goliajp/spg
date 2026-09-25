@@ -2221,3 +2221,53 @@ fn an_implicit_mysql_transaction_survives_a_crash() {
     let mut b = auth_open_mode(&addr);
     assert_eq!(query_scalar(&mut b, "SELECT COUNT(*) FROM t"), "1");
 }
+
+fn scalar(s: &mut TcpStream, sql: &str) -> String {
+    send_query(s, sql);
+    let (_seq, cc) = read_packet(s);
+    assert_ne!(cc[0], 0xff, "{sql}: {:?}", String::from_utf8_lossy(&cc));
+    let (_seq, _col) = read_packet(s);
+    read_columns_eof(s);
+    let (_seq, row) = read_packet(s);
+    let (v, _) = read_lenenc_string(&row, 0);
+    read_result_eof(s);
+    String::from_utf8(v).unwrap()
+}
+
+/// The OK packet's (affected rows, last insert id).
+fn ok_ids(s: &mut TcpStream, sql: &str) -> (u64, u64) {
+    send_query(s, sql);
+    let (_seq, ok) = read_packet(s);
+    assert_eq!(ok[0], 0x00, "{sql}: {:?}", String::from_utf8_lossy(&ok));
+    let (affected, n) = read_lenenc(&ok, 1);
+    let (id, _) = read_lenenc(&ok, 1 + n);
+    (affected, id)
+}
+
+/// 9.2.0 — a MySQL statement inside a transaction runs next to other
+/// connections' first and is run again alone when it writes the committed
+/// database (an AUTO_INCREMENT counter, a DDL's implicit commit). Each
+/// path keeps MySQL's answers: the generated key in the OK packet, the
+/// rows the DDL committed surviving the ROLLBACK after it.
+#[test]
+fn a_transaction_sent_to_a_write_section_keeps_mysqls_answers() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode(&addr);
+    ok_ids(
+        &mut s,
+        "CREATE TABLE s (id INT AUTO_INCREMENT PRIMARY KEY, v INT)",
+    );
+    ok_ids(&mut s, "SET autocommit = 0");
+    assert_eq!(ok_ids(&mut s, "INSERT INTO s (v) VALUES (10)"), (1, 1));
+    assert_eq!(ok_ids(&mut s, "INSERT INTO s (v) VALUES (20)"), (1, 2));
+    assert_eq!(scalar(&mut s, "SELECT count(*) FROM s"), "2");
+    ok_ids(&mut s, "CREATE TABLE u (x INT)");
+    ok_ids(&mut s, "ROLLBACK");
+    ok_ids(&mut s, "SET autocommit = 1");
+    let mut other = auth_open_mode(&addr);
+    assert_eq!(
+        scalar(&mut other, "SELECT count(*) FROM s"),
+        "2",
+        "the CREATE TABLE committed the inserts before the ROLLBACK"
+    );
+}

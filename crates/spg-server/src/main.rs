@@ -4173,7 +4173,8 @@ fn handle_query_op(
     // write paths. RwLock read-borrow is dropped before the wrap path's
     // write leader needs the lock.
     let session_timeout_ms = {
-        let engine_guard = crate::handles::read(state)
+        // 9.2.0 — a session setting: no section.
+        let engine_guard = crate::handles::local(state)
             .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?;
         engine_guard.session_statement_timeout_ms()
     };
@@ -4206,7 +4207,7 @@ fn handle_query_op(
     let (result, wal_result, snapshot, leader_audited) = if needs_wrap {
         // r178 — shared helper (also used by the pgwire plain-DML
         // path); resolves sync_commit from the session GUC itself.
-        let native_lock_deadline = crate::handles::read(state)
+        let native_lock_deadline = crate::handles::local(state)
             .ok()
             .and_then(|e| e.session_param("lock_timeout").map(str::to_string))
             .and_then(|v| crate::pgwire::parse_timeout_ms_pub(&v))
@@ -4226,16 +4227,27 @@ fn handle_query_op(
         // sync it explicitly anyway against the engine
         // state so a hypothetical engine-internal
         // mismatch can't drift.
-        *in_tx = crate::handles::read(state).is_ok_and(|e| e.is_tx_open(conn.tx_id));
+        *in_tx = crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn.tx_id));
         (result, wal_outcome, None, leader_audited)
     } else {
         // 7.38.1 S2.2 — the row-lock wait loop, native edition: a
         // statement that would-blocks retries after the guard drops
         // (the holder needs the engine to COMMIT).
         let mut waits = 0u32;
+        // 9.2.0 — a statement of a transaction first runs next to other
+        // connections' (see `execute_with_role`). Not with an audit chain
+        // (its failure puts back the committed catalog) nor in snapshot
+        // mode (it writes the committed catalog after every write).
+        let mut alone = state.audit_path.is_some()
+            || state.wal.is_none()
+            || statement_starts_alone(&sql, *in_tx);
         let (mut engine, result, pre_image) = loop {
-            let mut engine = crate::handles::write(state)
-                .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?;
+            let mut engine = if alone {
+                crate::handles::write(state)
+            } else {
+                crate::handles::read(state)
+            }
+            .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?;
             let budget = usize::try_from(
                 state
                     .limits
@@ -4260,6 +4272,10 @@ fn handle_query_op(
                 spg_engine::CancelToken::from_flag(&cancel_flag),
             );
             alloc_budget::clear_query_budget();
+            if matches!(result, Err(spg_engine::EngineError::NeedsWriteSection)) {
+                alone = true;
+                continue;
+            }
             if matches!(result, Err(spg_engine::EngineError::LockWouldBlock)) {
                 drop(engine);
                 lock_wait_backoff(waits);

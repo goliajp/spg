@@ -595,7 +595,8 @@ fn client_fsync(state: &ServerState, f: &std::fs::File) -> std::io::Result<()> {
 }
 
 pub(crate) fn session_sync_commit(state: &ServerState) -> bool {
-    crate::handles::read(state).map_or_else(
+    // 9.2.0 — a session setting: no section.
+    crate::handles::local(state).map_or_else(
         |_| !synchronous_commit_disabled(),
         |e| engine_sync_commit(&e),
     )
