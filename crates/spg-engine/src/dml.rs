@@ -1249,7 +1249,7 @@ impl Engine {
             // here; COMMIT (or SET CONSTRAINTS IMMEDIATE) runs it.
             let now = self.immediate_fks(&self_fks);
             if !now.is_empty() {
-                enforce_fk_inserts(
+                let waits = enforce_fk_inserts(
                     self.active_catalog(),
                     table_name,
                     &now,
@@ -1257,6 +1257,7 @@ impl Engine {
                     self.sess().speaks_mysql,
                     &self.check_snapshot(),
                 )?;
+                self.wait_for_versions(&waits.0)?;
             }
         }
         // v7.13.0 — CHECK constraint enforcement on UPDATE
@@ -1334,7 +1335,15 @@ impl Engine {
         // v7.6.6 — Stage 2b: inbound FK check. For every row that
         // changed value in a column that *some other table* uses as
         // a FK parent column, react per `on_update` action.
-        let child_plan = plan_fk_parent_updates(self.active_catalog(), table_name, &plan_with_old)?;
+        let child_plan = match plan_fk_parent_updates(
+            self.active_catalog(),
+            table_name,
+            &plan_with_old,
+            &self.check_snapshot(),
+        )? {
+            crate::constraints::ChildPlan::Steps(steps) => steps,
+            crate::constraints::ChildPlan::Wait(w) => return Err(self.waiting_for(&w.0)),
+        };
         // Stage 3a — apply each child-side action.
         for step in &child_plan {
             apply_fk_child_step(self.active_catalog_mut(), step)?;
@@ -4398,12 +4407,16 @@ impl Engine {
         // and every index — to write one row (sentori's ingest: two of its
         // three UPDATEs did this on the UPDATE path, 1.8% of the transaction).
         drop(cat_for_ctx);
-        let cascade_plan = plan_fk_parent_deletions(
+        let cascade_plan = match plan_fk_parent_deletions(
             self.active_catalog(),
             &stmt.table,
             &positions,
             &to_delete_rows,
-        )?;
+            &self.check_snapshot(),
+        )? {
+            crate::constraints::ChildPlan::Steps(steps) => steps,
+            crate::constraints::ChildPlan::Wait(w) => return Err(self.waiting_for(&w.0)),
+        };
         // Stage 3a — apply each FK child step (SET NULL / SET
         // DEFAULT / CASCADE delete) before deleting the parent.
         // The plan is already ordered: nulls/defaults first, then
@@ -5682,7 +5695,7 @@ impl Engine {
             // v7.39 (round 288) — same split on the INSERT path.
             let now = self.immediate_fks(&fks);
             if !now.is_empty() {
-                enforce_fk_inserts(
+                let waits = enforce_fk_inserts(
                     self.active_catalog(),
                     &stmt.table,
                     &now,
@@ -5690,6 +5703,7 @@ impl Engine {
                     self.sess().speaks_mysql,
                     &self.check_snapshot(),
                 )?;
+                self.wait_for_versions(&waits.0)?;
             }
         }
         // v7.13.0 — CHECK constraint enforcement (mailrs round-5 G3).

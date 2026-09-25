@@ -133,9 +133,7 @@ impl crate::Engine {
         rows: &[Vec<Value<'static>>],
         changed: Option<&hashbrown::HashSet<usize>>,
     ) -> Result<(), EngineError> {
-        let my_version = self
-            .current_tx
-            .and_then(|tx| self.tx_writer_versions.get(&tx).copied());
+        let my_version = self.own_writer_version();
         if rows.is_empty()
             || (my_version.is_none() && self.shared.unique_claims.lock().held.is_empty())
         {
@@ -152,23 +150,42 @@ impl crate::Engine {
             }
             holders
         };
-        let Some(v) = my_version else {
-            // An autocommit statement holds nothing across the retry, so
-            // it cannot close a cycle; it waits without an edge.
-            return if holders.is_empty() {
-                Ok(())
-            } else {
-                Err(EngineError::LockWouldBlock)
-            };
-        };
-        if holders.is_empty() {
+        self.wait_for_versions(&holders)
+    }
+
+    /// 9.2.0 — let the statement wait until the transactions writing
+    /// under `holders` end (see [`Self::waiting_for`]); `Ok` when there
+    /// are none. Shared by the unique-key wait and the foreign-key checks.
+    pub(crate) fn wait_for_versions(&mut self, holders: &[u64]) -> Result<(), EngineError> {
+        if !holders.is_empty() {
+            return Err(self.waiting_for(holders));
+        }
+        if let Some(v) = self.own_writer_version() {
             self.shared.locks.lock().clear_wait(v);
-            return Ok(());
         }
-        match self.shared.locks.lock().wait_on_versions(v, &holders) {
-            LockOutcome::Deadlock { victim } if victim == v => Err(EngineError::LockDeadlock),
-            _ => Err(EngineError::LockWouldBlock),
+        Ok(())
+    }
+
+    /// 9.2.0 — the answer of a statement that must wait for the
+    /// transactions writing under `holders` (not empty) to end:
+    /// `LockWouldBlock`, which the host answers by running it again once
+    /// they have, or `LockDeadlock` when waiting would close a cycle and
+    /// this transaction is the one to give way.
+    pub(crate) fn waiting_for(&mut self, holders: &[u64]) -> EngineError {
+        // An autocommit statement holds nothing across the retry, so it
+        // cannot close a cycle; it waits without an edge.
+        let Some(v) = self.own_writer_version() else {
+            return EngineError::LockWouldBlock;
+        };
+        match self.shared.locks.lock().wait_on_versions(v, holders) {
+            LockOutcome::Deadlock { victim } if victim == v => EngineError::LockDeadlock,
+            _ => EngineError::LockWouldBlock,
         }
+    }
+
+    fn own_writer_version(&self) -> Option<u64> {
+        self.current_tx
+            .and_then(|tx| self.tx_writer_versions.get(&tx).copied())
     }
 
     /// The keys `rows` would claim in `table`, under every uniqueness

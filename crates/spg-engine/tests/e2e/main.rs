@@ -1189,6 +1189,7 @@ mod e2e_fk_delete_restrict;
 mod e2e_fk_delete_set;
 mod e2e_fk_insert;
 mod e2e_fk_update;
+mod e2e_fk_waits_920;
 mod e2e_floor;
 mod e2e_for_update;
 mod e2e_format;

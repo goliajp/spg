@@ -636,6 +636,111 @@ fn locator_is_tombstoned(
     loc.as_hot().is_some_and(|i| !table.is_row_visible(i, live))
 }
 
+/// 9.2.0 — transactions still running whose outcome decides a foreign-key
+/// check: they insert, delete or re-key a row the check found. The
+/// statement waits for them and runs again, as PostgreSQL waits on the
+/// row's lock. Empty when the check was decided.
+#[derive(Debug, Default)]
+#[must_use]
+pub(crate) struct InFlight(pub(crate) Vec<u64>);
+
+impl InFlight {
+    fn add(&mut self, version: u64) {
+        if !self.0.contains(&version) {
+            self.0.push(version);
+        }
+    }
+}
+
+/// 9.2.0 — what a row version a foreign-key check found will be once the
+/// transactions still running end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowFate {
+    /// Visible, and no one else is removing it.
+    Live,
+    /// Visible, and this transaction, still running, deletes or replaces it.
+    Leaving(u64),
+    /// Not yet visible: this transaction, still running, inserted it.
+    Arriving(u64),
+    /// Gone whatever happens: deleted by a committed transaction or by the
+    /// reader itself, or inserted by one that rolled back.
+    Dead,
+}
+
+fn row_fate(
+    table: &spg_storage::Table,
+    pos: usize,
+    live: &spg_storage::snapshot::Snapshot,
+) -> RowFate {
+    use spg_storage::row_header::XMAX_ALIVE;
+    let Some(h) = table.headers().get(pos) else {
+        return RowFate::Dead;
+    };
+    let running = |v: u64| !live.is_own(v) && live.in_progress.contains(v);
+    if table.is_row_visible(pos, live) {
+        if h.xmax != XMAX_ALIVE && running(h.xmax) {
+            RowFate::Leaving(h.xmax)
+        } else {
+            RowFate::Live
+        }
+    } else if h.xmax == XMAX_ALIVE && running(h.xmin) {
+        RowFate::Arriving(h.xmin)
+    } else {
+        RowFate::Dead
+    }
+}
+
+/// Whether a referenced key is there for a referencing row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyThere {
+    Yes,
+    No,
+    /// Transactions still running decide it; they were added to the
+    /// statement's [`InFlight`].
+    Undecided,
+}
+
+/// Does a parent key, held by the row versions at `positions` (every
+/// version holding it), stand for a referencing row? A version another
+/// transaction is removing stands only if that transaction keeps the key
+/// (a new version of its own holds it); otherwise the answer waits for
+/// it. A parent another transaction inserted and has not committed does
+/// not stand: PostgreSQL 18 refuses the child at once.
+fn parent_key_stands(
+    parent: &spg_storage::Table,
+    positions: &[usize],
+    live: &spg_storage::snapshot::Snapshot,
+    pending: &mut InFlight,
+) -> KeyThere {
+    use spg_storage::row_header::XMAX_ALIVE;
+    let mut leaving = Vec::new();
+    for &p in positions {
+        match row_fate(parent, p, live) {
+            RowFate::Live => return KeyThere::Yes,
+            RowFate::Leaving(x) => {
+                let kept = positions.iter().any(|&q| {
+                    parent
+                        .headers()
+                        .get(q)
+                        .is_some_and(|h| h.xmin == x && h.xmax == XMAX_ALIVE)
+                });
+                if kept {
+                    return KeyThere::Yes;
+                }
+                leaving.push(x);
+            }
+            RowFate::Arriving(_) | RowFate::Dead => {}
+        }
+    }
+    if leaving.is_empty() {
+        return KeyThere::No;
+    }
+    for x in leaving {
+        pending.add(x);
+    }
+    KeyThere::Undecided
+}
+
 /// v7.9.8 — check whether the BTree index on `column_pos` of
 /// `table_name` already has a row with this key.
 fn on_conflict_key_exists(
@@ -3707,7 +3812,8 @@ pub(crate) fn enforce_fk_inserts(
     rows: &[Vec<Value<'static>>],
     mysql: bool,
     live: &spg_storage::snapshot::Snapshot,
-) -> Result<(), EngineError> {
+) -> Result<InFlight, EngineError> {
+    let mut pending = InFlight::default();
     for fk in fks {
         let parent_is_self = fk.parent_table == child_table;
         let parent = if parent_is_self {
@@ -3818,10 +3924,14 @@ pub(crate) fn enforce_fk_inserts(
                 // the child FK insert must FAIL "no parent" (PG
                 // agrees — a deleted parent violates the FK). Gate-off
                 // has no tombstones → every locator counts → unchanged.
-                let present_committed = idx
-                    .lookup_eq(&key)
+                // 9.2.0 — every version holding the key, judged by what it
+                // will be once the transactions still running end (see
+                // `parent_key_stands`); a cold row is committed.
+                let locators = idx.lookup_eq(&key);
+                let hot: Vec<usize> = locators
                     .iter()
-                    .any(|loc| !locator_is_tombstoned(parent, loc, live));
+                    .filter_map(spg_storage::RowLocator::as_hot)
+                    .collect();
                 // v7.6.7 self-ref widening: also accept a match
                 // against earlier rows in this same batch when the
                 // FK points at the table being inserted into.
@@ -3829,7 +3939,13 @@ pub(crate) fn enforce_fk_inserts(
                     && rows[..batch_idx]
                         .iter()
                         .any(|earlier| earlier.get(parent_col) == Some(v));
-                if !(present_committed || present_in_batch) {
+                let there = if present_in_batch || locators.iter().any(|loc| loc.as_hot().is_none())
+                {
+                    KeyThere::Yes
+                } else {
+                    parent_key_stands(parent, &hot, live, &mut pending)
+                };
+                if there == KeyThere::No {
                     // v7.39 (SQLSTATE fidelity) — PG's exact 23503 phrasing.
                     let child = catalog.get(child_table).ok_or_else(|| {
                         EngineError::Storage(StorageError::TableNotFound {
@@ -3886,11 +4002,16 @@ pub(crate) fn enforce_fk_inserts(
                 // FK (mirror of the single-column fast path above). Cold
                 // parent rows cannot be tombstoned in place. `is_deleted()`
                 // is never true under the default gate → gate-off unchanged.
-                let hot_parent_match = parent.rows().iter().enumerate().any(|(row_idx, prow)| {
-                    parent.is_row_visible(row_idx, live) && matches_parent_row(prow)
-                });
-                let parent_match_committed =
-                    hot_parent_match || cold_parent_rows.iter().any(&matches_parent_row);
+                // 9.2.0 — every version holding the key; see
+                // `parent_key_stands`.
+                let holding: Vec<usize> = parent
+                    .rows()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, prow)| matches_parent_row(prow))
+                    .map(|(row_idx, _)| row_idx)
+                    .collect();
+
                 let parent_match_in_batch = parent_is_self
                     && rows[..batch_idx].iter().any(|earlier| {
                         fk.parent_columns
@@ -3898,7 +4019,13 @@ pub(crate) fn enforce_fk_inserts(
                             .enumerate()
                             .all(|(i, &pi)| earlier.get(pi) == Some(local[i]))
                     });
-                if !(parent_match_committed || parent_match_in_batch) {
+                let there =
+                    if parent_match_in_batch || cold_parent_rows.iter().any(&matches_parent_row) {
+                        KeyThere::Yes
+                    } else {
+                        parent_key_stands(parent, &holding, live, &mut pending)
+                    };
+                if there == KeyThere::No {
                     let child = catalog.get(child_table).ok_or_else(|| {
                         EngineError::Storage(StorageError::TableNotFound {
                             name: child_table.into(),
@@ -3914,7 +4041,7 @@ pub(crate) fn enforce_fk_inserts(
             }
         }
     }
-    Ok(())
+    Ok(pending)
 }
 
 /// v7.6.4 / v7.6.5 — one step of the FK action plan computed for a
@@ -3977,16 +4104,37 @@ pub(crate) fn any_fk_child_references(catalog: &Catalog, table_name: &str) -> bo
     })
 }
 
+/// 9.2.0 — what a parent's DELETE or key UPDATE does to the rows that
+/// reference it: the steps its actions take, or — when a referencing row
+/// is being inserted or removed by a transaction still running — the
+/// transactions to wait for first.
+pub(crate) enum ChildPlan {
+    Steps(Vec<FkChildStep>),
+    Wait(InFlight),
+}
+
+impl ChildPlan {
+    fn of(steps: Vec<FkChildStep>, waits: InFlight) -> Self {
+        if waits.0.is_empty() {
+            Self::Steps(steps)
+        } else {
+            Self::Wait(waits)
+        }
+    }
+}
+
 pub(crate) fn plan_fk_parent_deletions(
     catalog: &Catalog,
     parent_table_name: &str,
     to_delete_positions: &[usize],
     to_delete_rows: &[Vec<Value<'static>>],
-) -> Result<Vec<FkChildStep>, EngineError> {
+    live: &spg_storage::snapshot::Snapshot,
+) -> Result<ChildPlan, EngineError> {
     use alloc::collections::{BTreeMap, BTreeSet};
     if to_delete_rows.is_empty() {
-        return Ok(Vec::new());
+        return Ok(ChildPlan::Steps(Vec::new()));
     }
+    let mut waits = InFlight::default();
     let mut delete_plan: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
     // setnull / setdefault keyed by child_table → (row_idx, col_idx) → optional default
     let mut setnull_plan: BTreeMap<String, BTreeSet<(usize, usize)>> = BTreeMap::new();
@@ -4061,6 +4209,19 @@ pub(crate) fn plan_fk_parent_deletions(
                         .all(|(i, &li)| child_row.values.get(li) == Some(parent_key[i]));
                     if !matches_key {
                         continue;
+                    }
+                    // 9.2.0 — only a row that is there counts; one a
+                    // transaction still running inserts or removes
+                    // decides nothing until it ends. (Every version used
+                    // to count, the dead ones included: a parent whose
+                    // child had been deleted could not be deleted.)
+                    match row_fate(child, child_row_idx, live) {
+                        RowFate::Live => {}
+                        RowFate::Leaving(x) | RowFate::Arriving(x) => {
+                            waits.add(x);
+                            continue;
+                        }
+                        RowFate::Dead => continue,
                     }
                     match fk.on_delete {
                         spg_storage::FkAction::Restrict | spg_storage::FkAction::NoAction => {
@@ -4170,7 +4331,7 @@ pub(crate) fn plan_fk_parent_deletions(
             },
         });
     }
-    Ok(steps)
+    Ok(ChildPlan::of(steps, waits))
 }
 
 /// v7.6.6 — plan FK fallout for an UPDATE that mutates parent-side
@@ -4193,11 +4354,13 @@ pub(crate) fn plan_fk_parent_updates(
     catalog: &Catalog,
     parent_table_name: &str,
     plan_with_old: &[(usize, Vec<Value<'static>>, Vec<Value<'static>>)],
-) -> Result<Vec<FkChildStep>, EngineError> {
+    live: &spg_storage::snapshot::Snapshot,
+) -> Result<ChildPlan, EngineError> {
     use alloc::collections::BTreeMap;
     if plan_with_old.is_empty() {
-        return Ok(Vec::new());
+        return Ok(ChildPlan::Steps(Vec::new()));
     }
+    let mut waits = InFlight::default();
     // For each child table we may touch, build per-child step
     // lists. UPDATE never deletes children — `delete_plan` stays
     // empty here but is kept structurally aligned with
@@ -4279,6 +4442,19 @@ pub(crate) fn plan_fk_parent_updates(
                         .all(|(i, &li)| child_row.values.get(li) == Some(old_key[i]));
                     if !matches_key {
                         continue;
+                    }
+                    // 9.2.0 — only a row that is there counts; one a
+                    // transaction still running inserts or removes
+                    // decides nothing until it ends. (Every version used
+                    // to count, the dead ones included: a parent whose
+                    // child had been deleted could not be deleted.)
+                    match row_fate(child, child_row_idx, live) {
+                        RowFate::Live => {}
+                        RowFate::Leaving(x) | RowFate::Arriving(x) => {
+                            waits.add(x);
+                            continue;
+                        }
+                        RowFate::Dead => continue,
                     }
                     match fk.on_update {
                         spg_storage::FkAction::Restrict | spg_storage::FkAction::NoAction => {
@@ -4393,7 +4569,7 @@ pub(crate) fn plan_fk_parent_updates(
         });
     }
     let _ = delete_plan; // UPDATE never deletes children.
-    Ok(steps)
+    Ok(ChildPlan::of(steps, waits))
 }
 
 /// v7.6.5 — apply one FK child step to the catalog. Encapsulates
@@ -4559,6 +4735,9 @@ impl Engine {
             return Ok(());
         };
         let live = &self.check_snapshot();
+        // Transactions still running that a deferred check depends on; the
+        // statement waits for them once the checks are done.
+        let mut waiting: alloc::vec::Vec<u64> = alloc::vec::Vec::new();
         let Some(st) = self.tx_catalogs.get(&tx_id) else {
             return Ok(());
         };
@@ -4606,7 +4785,7 @@ impl Engine {
                 .filter(|(i, _)| t.is_row_visible(*i, live))
                 .map(|(_, r)| r.values.clone())
                 .collect();
-            enforce_fk_inserts(
+            let waits = enforce_fk_inserts(
                 cat,
                 tname,
                 &fks,
@@ -4614,6 +4793,7 @@ impl Engine {
                 self.sess().speaks_mysql,
                 &self.check_snapshot(),
             )?;
+            waiting.extend(waits.0);
         }
         // v7.39 (round 712) — and the deferred PK/UNIQUE constraints,
         // through the whole-table validator (the rows are already in the
@@ -4654,7 +4834,7 @@ impl Engine {
                 )?;
             }
         }
-        Ok(())
+        self.wait_for_versions(&waiting)
     }
 }
 

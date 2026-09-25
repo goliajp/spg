@@ -1044,9 +1044,21 @@ impl Engine {
         // another connection deletes the parent, COMMIT installed the
         // orphan (1 child, 0 parents). PostgreSQL 18 fails the COMMIT with
         // 23503.
-        if let Err(e) = self.run_deferred_fk_checks() {
-            let _ = self.exec_rollback();
-            return Err(e);
+        //
+        // 9.2.0 — a check that waits for another transaction (a parent it
+        // is still removing) makes an in-place transaction's COMMIT wait:
+        // nothing has been installed yet, and the host runs the COMMIT
+        // again once that transaction ends. A copy that was just rebased
+        // for this COMMIT cannot wait, and rolls back as for a violation.
+        match self.run_deferred_fk_checks() {
+            Err(EngineError::LockWouldBlock) if self.own_tx_in_place() => {
+                return Err(EngineError::LockWouldBlock);
+            }
+            Err(e) => {
+                let _ = self.exec_rollback();
+                return Err(e);
+            }
+            Ok(()) => {}
         }
         // v7.37.17 (Phase E4) — FK re-validation against the catalog
         // about to install. A child row this tx inserted references a
@@ -1107,7 +1119,10 @@ impl Engine {
                 if rows.is_empty() {
                     continue;
                 }
-                if let Err(e) = crate::constraints::enforce_fk_inserts(
+                // A parent another transaction is still removing is a
+                // conflict here too: this COMMIT cannot wait halfway, so it
+                // fails as a serialization failure the client retries.
+                match crate::constraints::enforce_fk_inserts(
                     cat,
                     tname,
                     &fks,
@@ -1115,8 +1130,17 @@ impl Engine {
                     self.sess().speaks_mysql,
                     &self.check_snapshot(),
                 ) {
-                    fk_conflict = Some(alloc::format!("{e}"));
-                    break 'fk;
+                    Ok(waits) if waits.0.is_empty() => {}
+                    Ok(_) => {
+                        fk_conflict = Some(alloc::format!(
+                            "a row \"{tname}\" references is being removed by a transaction still running"
+                        ));
+                        break 'fk;
+                    }
+                    Err(e) => {
+                        fk_conflict = Some(alloc::format!("{e}"));
+                        break 'fk;
+                    }
                 }
             }
             if let Some(detail) = fk_conflict {

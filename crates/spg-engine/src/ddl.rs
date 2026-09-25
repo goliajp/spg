@@ -1382,22 +1382,28 @@ impl Engine {
         let storage_fk = resolve_foreign_key(tbl, &cols_snapshot, fk, self.active_catalog())?;
         // Verify existing rows. Treat them as a virtual
         // INSERT batch — reusing the v7.6.2 enforce helper.
-        let existing_rows: Vec<Vec<Value<'static>>> = self
-            .active_catalog()
-            .get(tbl)
-            .expect("checked above")
-            .rows()
-            .iter()
-            .map(|r| r.values.clone())
-            .collect();
-        enforce_fk_inserts(
+        // 9.2.0 — the rows that are there: every version used to be
+        // checked, so a row deleted but not yet vacuumed could refuse the
+        // constraint.
+        let live = self.check_snapshot();
+        let existing_rows: Vec<Vec<Value<'static>>> = {
+            let t = self.active_catalog().get(tbl).expect("checked above");
+            t.rows()
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| t.is_row_visible(*i, &live))
+                .map(|(_, r)| r.values.clone())
+                .collect()
+        };
+        let waits = enforce_fk_inserts(
             self.active_catalog(),
             tbl,
             core::slice::from_ref(&storage_fk),
             &existing_rows,
             self.sess().speaks_mysql,
-            &self.check_snapshot(),
+            &live,
         )?;
+        self.wait_for_versions(&waits.0)?;
         // Reject duplicate constraint name.
         let table = self
             .active_catalog_mut()
