@@ -2956,8 +2956,11 @@ fn execute_with_role(
         // 9.2.0 — a statement first runs next to other connections' (a
         // read section); the engine sends back, before it does anything,
         // one that writes the committed database, and it runs again alone.
-        let mut section =
-            crate::handles::Section::first(crate::statement_starts_alone(sql, conn_in_tx));
+        // 9.2.0 (N4c) — a COMMIT too, when this host logs its rows.
+        let splits = state.wal.is_some() && crate::statement_commits(sql);
+        let mut section = crate::handles::Section::first(
+            crate::statement_starts_alone(sql, conn_in_tx) && !splits,
+        );
         loop {
             let attempt = {
                 let mut engine = section
@@ -2965,6 +2968,7 @@ fn execute_with_role(
                     .map_err(|_| EngineError::Unsupported("engine rwlock poisoned".into()))?;
                 if state.wal.is_some() {
                     engine.request_row_redo();
+                    engine.request_split_commit();
                 }
                 let r = engine.execute_in_with_cancel(sql, tx_id, cancel);
                 if let Some(next) = crate::handles::Section::retry(&r) {
@@ -3380,6 +3384,21 @@ pub(crate) fn finish_logged(state: &Arc<ServerState>, logged: Logged) -> std::io
 /// `racing_updates_recover_to_the_value_they_ran_to` pin, two runs in
 /// three). Nothing here waits on the disk; the fsync the caller still
 /// owes is in the returned [`Logged`].
+/// 9.2.0 (N4c) — end the transaction a split COMMIT prepared, now that
+/// its rows are in the log; or, when the log could not take them, leave
+/// it failed for the ROLLBACK that ends it. A no-op after any other
+/// statement.
+fn settle_prepared_commit(engine: &mut spg_engine::Engine, logged: bool) {
+    if !engine.commit_prepared() {
+        return;
+    }
+    if logged {
+        let _ = engine.finish_prepared_commit(); // a prepared COMMIT has nothing left to refuse
+    } else {
+        engine.abandon_prepared_commit();
+    }
+}
+
 pub(crate) fn log_wire_statement(
     state: &ServerState,
     engine: &mut spg_engine::Engine,
@@ -3412,8 +3431,13 @@ pub(crate) fn log_wire_statement(
         if edge == crate::TxEdge::Neither && state.audit_path.is_some() {
             crate::append_audit_pub(state, sql)?;
         }
-        return log_row_redo_commit(state, engine, conn_state, &rows);
+        let logged = log_row_redo_commit(state, engine, conn_state, &rows);
+        settle_prepared_commit(engine, logged.is_ok());
+        return logged;
     }
+    // 9.2.0 (N4c) — a split COMMIT with no rows to log ends here.
+    settle_prepared_commit(engine, true);
+    let open_now = engine.is_tx_open(tx_id);
     if state.wal.is_some() {
         // 9.2.0 — a logged transaction that is gone without its own
         // closing record (a failed COMMIT) is closed in the log now.
@@ -5294,10 +5318,11 @@ fn handle_execute(
         // other connections' (a read section); the engine sends back, before
         // it does anything, one that writes the committed database, and it
         // runs again alone. See `execute_with_role`.
-        let mut section = crate::handles::Section::first(crate::statement_starts_alone(
-            &stmt.sql,
-            ext_conn_in_tx,
-        ));
+        // 9.2.0 (N4c) — a COMMIT too, when this host logs its rows.
+        let splits = state.wal.is_some() && crate::statement_commits(&stmt.sql);
+        let mut section = crate::handles::Section::first(
+            crate::statement_starts_alone(&stmt.sql, ext_conn_in_tx) && !splits,
+        );
         // v7.39 (round 443) — bound to THIS connection's transaction slot.
         //
         // `execute_prepared_with_cancel` hardcodes `IMPLICIT_TX`, so a
@@ -5329,6 +5354,7 @@ fn handle_execute(
             // 9.2.0 (S2) — see `execute_with_role`.
             if state.wal.is_some() {
                 eng.request_row_redo();
+                eng.request_split_commit();
             }
             let r = eng.execute_prepared_in_as(
                 stmt.ast.clone(),

@@ -86,6 +86,7 @@ pub use handle::{Section, SectionToken};
 mod latched_update;
 mod section_safety;
 mod shared;
+mod split_commit;
 mod sync;
 mod world;
 
@@ -1816,6 +1817,16 @@ pub struct Engine {
     /// 9.2.0 (S2) — the host asked for the next statement's rows
     /// (`request_row_redo`); taken when it starts.
     row_redo_requested: bool,
+    /// 9.2.0 (N4c) — the host asked that the next statement, if it is an
+    /// in-place transaction's COMMIT, stop before ending the transaction
+    /// (`request_split_commit`); taken when it starts, into
+    /// `commit_may_split` for its run.
+    split_commit_requested: bool,
+    commit_may_split: bool,
+    /// 9.2.0 (N4c) — a COMMIT that ran next to readers and stopped before
+    /// ending its transaction, for the host to finish once it has logged
+    /// the rows (`finish_prepared_commit`).
+    prepared_commit: Option<TxId>,
     /// 9.2.0 (N1) — how to take back the last autocommit write if its
     /// log record cannot be written or made durable
     /// (`take_statement_undo`).
@@ -2043,6 +2054,9 @@ impl Engine {
             committed_row_changes: None,
             row_redo_handover: None,
             row_redo_requested: false,
+            split_commit_requested: false,
+            commit_may_split: false,
+            prepared_commit: None,
             statement_undo: None,
             preparsed: None,
             alone_rows: None,
@@ -2560,6 +2574,9 @@ impl Engine {
             committed_row_changes: None,
             row_redo_handover: None,
             row_redo_requested: false,
+            split_commit_requested: false,
+            commit_may_split: false,
+            prepared_commit: None,
             statement_undo: None,
             preparsed: None,
             alone_rows: None,
@@ -2748,6 +2765,9 @@ impl Engine {
                     committed_row_changes: None,
                     row_redo_handover: None,
                     row_redo_requested: false,
+                    split_commit_requested: false,
+                    commit_may_split: false,
+                    prepared_commit: None,
                     statement_undo: None,
                     preparsed: None,
                     alone_rows: None,

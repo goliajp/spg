@@ -488,3 +488,126 @@ fn row_changed_meanwhile(company: Company) {
         "b+a"
     );
 }
+
+/// N4c — the COMMIT a host splits runs next to readers and stops before
+/// ending the transaction: its rows stay unseen, and its row locks held,
+/// until the host has logged them and finishes it.
+#[test]
+fn a_split_commit_ends_the_transaction_only_when_finished() {
+    let r = root();
+    let (mut a, mut b) = setup(&r);
+    let tx = begin(&mut a, "");
+    assert!(ask(&mut a, tx, "UPDATE p SET v = 'uno' WHERE id = 1").is_ok());
+    {
+        let mut s = a.enter_read();
+        s.request_split_commit();
+        let got = s.execute_in("COMMIT", tx);
+        assert!(got.is_ok(), "{got:?}");
+        assert!(s.commit_prepared());
+    }
+    assert_eq!(
+        cells(&mut b, "SELECT v FROM p WHERE id = 1"),
+        "one",
+        "not yet"
+    );
+    let waits = b
+        .enter_rows(vec![String::from("p")])
+        .execute("UPDATE p SET v = 'b' WHERE id = 1");
+    assert!(
+        matches!(waits, Err(EngineError::LockWouldBlock)),
+        "its row lock is still held: {waits:?}"
+    );
+    {
+        let mut s = a.enter_read();
+        s.finish_prepared_commit().unwrap();
+        assert!(!s.commit_prepared());
+    }
+    assert_eq!(cells(&mut b, "SELECT v FROM p WHERE id = 1"), "uno");
+    b.enter_write()
+        .execute("UPDATE p SET v = 'b' WHERE id = 1")
+        .expect("the lock went with the transaction");
+}
+
+/// N4c — a COMMIT nobody splits, or of a transaction working on a copy,
+/// still needs the database alone.
+#[test]
+fn a_commit_runs_next_to_readers_only_when_split_and_in_place() {
+    let r = root();
+    let (mut a, _b) = setup(&r);
+    let tx = begin(&mut a, "");
+    assert!(matches!(
+        ask(&mut a, tx, "COMMIT"),
+        Err(EngineError::NeedsWriteSection)
+    ));
+    w(&mut a, tx, "ROLLBACK").unwrap();
+    // A transaction the host did not put in place.
+    let copy = a.alloc_tx_id();
+    a.enter_read().execute_in("BEGIN", copy).unwrap();
+    let got = {
+        let mut s = a.enter_read();
+        s.request_split_commit();
+        s.execute_in("COMMIT", copy)
+    };
+    assert!(
+        matches!(got, Err(EngineError::NeedsWriteSection)),
+        "{got:?}"
+    );
+    w(&mut a, copy, "COMMIT").unwrap();
+}
+
+/// N4c — a split COMMIT that fails (a deferred key) is sent to run alone,
+/// untouched, and fails there, rolled back, as it always did.
+#[test]
+fn a_split_commit_that_fails_goes_to_run_alone() {
+    let r = root();
+    let mut a = r.connect();
+    for sql in [
+        "CREATE TABLE dp (id int PRIMARY KEY)",
+        "CREATE TABLE dc (id int PRIMARY KEY, pid int REFERENCES dp (id) DEFERRABLE INITIALLY DEFERRED)",
+    ] {
+        a.enter_write().execute(sql).expect(sql);
+    }
+    let tx = begin(&mut a, "");
+    w(&mut a, tx, "INSERT INTO dc VALUES (1, 42)").unwrap();
+    let got = {
+        let mut s = a.enter_read();
+        s.request_split_commit();
+        s.execute_in("COMMIT", tx)
+    };
+    assert!(
+        matches!(got, Err(EngineError::NeedsWriteSection)),
+        "{got:?}"
+    );
+    let alone = w(&mut a, tx, "COMMIT");
+    assert!(
+        matches!(&alone, Err(e) if e.to_string().contains("foreign key")),
+        "the violation, not a quiet ROLLBACK: {alone:?}"
+    );
+    assert_eq!(cells(&mut a, "SELECT count(*) FROM dc"), "0");
+}
+
+/// N4c — when the log cannot take a prepared COMMIT's rows, the
+/// transaction does not end committed: it is failed, and its ROLLBACK
+/// takes the rows back.
+#[test]
+fn an_abandoned_split_commit_leaves_the_transaction_failed() {
+    let r = root();
+    let (mut a, mut b) = setup(&r);
+    let tx = begin(&mut a, "");
+    let keys = vec![String::from("p")];
+    a.enter_rows(keys)
+        .execute_in("INSERT INTO p VALUES (3, 'three')", tx)
+        .unwrap();
+    {
+        let mut s = a.enter_read();
+        s.request_split_commit();
+        s.execute_in("COMMIT", tx).unwrap();
+        s.abandon_prepared_commit();
+    }
+    assert!(matches!(
+        ask(&mut a, tx, "SELECT 1"),
+        Err(EngineError::InFailedTransaction)
+    ));
+    w(&mut a, tx, "ROLLBACK").unwrap();
+    assert_eq!(cells(&mut b, "SELECT count(*) FROM p"), "2");
+}

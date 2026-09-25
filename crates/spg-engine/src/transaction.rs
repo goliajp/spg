@@ -856,6 +856,11 @@ impl Engine {
         // writes and both commit. A failed COMMIT ends the tx, as PG's
         // does.
         if let Some(msg) = self.serializable_read_conflict(tx_id) {
+            // 9.2.0 (N4c) — failing ends the transaction, which takes its
+            // rows back: alone.
+            if self.world.is_shared() {
+                return Err(EngineError::NeedsWriteSection);
+            }
             let _ = self.exec_rollback();
             return Err(EngineError::SerializationFailure(msg));
         }
@@ -1054,6 +1059,9 @@ impl Engine {
             Err(EngineError::LockWouldBlock) if self.own_tx_in_place() => {
                 return Err(EngineError::LockWouldBlock);
             }
+            // 9.2.0 (N4c) — failing ends the transaction, which takes its
+            // rows back: alone, where this runs again and fails the same way.
+            Err(_) if self.world.is_shared() => return Err(EngineError::NeedsWriteSection),
             Err(e) => {
                 let _ = self.exec_rollback();
                 return Err(e);
@@ -1157,10 +1165,32 @@ impl Engine {
         // is installed; one its rows cannot describe fails here, rolled
         // back, rather than committing what its log would not hold.
         if let Err(e) = self.capture_committed_row_changes(tx_id) {
+            if self.world.is_shared() {
+                return Err(EngineError::NeedsWriteSection);
+            }
             self.abandon_tx(tx_id);
             self.rollback_tx_gucs(tx_id);
             return Err(e);
         }
+        // 9.2.0 (N4c) — next to readers, an in-place transaction stops
+        // here: everything that can refuse the COMMIT has run, and its rows
+        // are captured. It ends when the host has logged them
+        // (`finish_prepared_commit`), so no transaction waiting for its
+        // rows can commit, and be logged, ahead of it.
+        if self.world.is_shared() {
+            self.prepared_commit = Some(tx_id);
+            return Ok(QueryResult::CommandOk {
+                affected: 0,
+                modified_catalog: true,
+            });
+        }
+        self.finish_commit(tx_id)
+    }
+
+    /// The end of a COMMIT that nothing can refuse any more: the
+    /// transaction's state goes, anything it installs is installed, its
+    /// versions become committed and its locks and claims are released.
+    pub(crate) fn finish_commit(&mut self, tx_id: TxId) -> Result<QueryResult, EngineError> {
         let mut state = self
             .remove_tx_state(tx_id)
             .ok_or_else(|| EngineError::NoActiveTransaction)?;

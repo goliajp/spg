@@ -248,6 +248,18 @@ pub(crate) fn statement_ends_a_transaction(sql: &str) -> bool {
         .any(|w| first.eq_ignore_ascii_case(w))
 }
 
+/// 9.2.0 (N4c) — `COMMIT` / `END`: under a host that splits it, an
+/// in-place transaction's COMMIT starts next to readers like any other
+/// statement of the transaction (`Engine::request_split_commit`); the
+/// engine sends back one that must run alone.
+pub(crate) fn statement_commits(sql: &str) -> bool {
+    let first = sql
+        .split(|c: char| c.is_ascii_whitespace() || c == ';')
+        .find(|w| !w.is_empty())
+        .unwrap_or("");
+    first.eq_ignore_ascii_case("commit") || first.eq_ignore_ascii_case("end")
+}
+
 /// 9.2.0 — a statement failed while this host waited to run it again (a
 /// lock timeout, a cancel between retries); tell the engine, which only
 /// saw it sent back, so the transaction fails as PostgreSQL's does.

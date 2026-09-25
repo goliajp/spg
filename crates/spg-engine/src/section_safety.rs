@@ -89,6 +89,7 @@ impl crate::Engine {
             TxStmtClass::ReadOnly => alloc::vec::Vec::new(),
             TxStmtClass::Dml(tables) => tables,
             TxStmtClass::TxControl => {
+                // 9.2.0 (N4c) — and an in-place COMMIT the host splits.
                 return matches!(
                     stmt,
                     Statement::Begin(_)
@@ -96,7 +97,8 @@ impl crate::Engine {
                         | Statement::ReleaseSavepoint(_)
                         | Statement::RollbackToSavepoint(_)
                         | Statement::SetTransaction { .. }
-                );
+                ) || matches!(stmt, Statement::Commit)
+                    && self.commit_runs_next_to_readers();
             }
             TxStmtClass::Other => return false,
         };

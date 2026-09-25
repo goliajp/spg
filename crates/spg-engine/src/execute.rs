@@ -2219,9 +2219,15 @@ impl Engine {
         // committed.
         self.release_statement_fk_claims();
         self.stmt_writer_version = None;
+        debug_assert!(
+            self.prepared_commit.is_none(),
+            "a prepared COMMIT was never finished"
+        );
+        self.commit_may_split = core::mem::take(&mut self.split_commit_requested);
         let as_rows =
             core::mem::take(&mut self.row_redo_requested) && self.autocommit_logs_rows(&mut stmt);
         let result = self.execute_stmt_with_cancel(stmt, cancel);
+        self.commit_may_split = false;
         if as_rows {
             self.capture_autocommit_rows(result.is_ok());
         }
@@ -2303,7 +2309,11 @@ impl Engine {
         if self.current_tx_aborted() {
             match stmt {
                 Statement::Rollback | Statement::RollbackToSavepoint(_) => {}
-                // PG performs a ROLLBACK for a COMMIT in an aborted tx.
+                // PG performs a ROLLBACK for a COMMIT in an aborted tx —
+                // which takes back rows in the committed tables, alone.
+                Statement::Commit if self.world.is_shared() => {
+                    return Err(EngineError::NeedsWriteSection);
+                }
                 Statement::Commit => {
                     let r = self.dispatch_stmt_inner(Statement::Rollback, cancel);
                     self.set_current_tx_aborted(false);
@@ -2522,10 +2532,14 @@ impl Engine {
             // made the FIRST block poison the transaction, so the
             // retry hit the abort firewall and the waiter lost a
             // deadlock it should have won.
-        } else if matches!(result, Err(EngineError::NeedsRowSection(_))) {
+        } else if matches!(
+            result,
+            Err(EngineError::NeedsRowSection(_) | EngineError::NeedsWriteSection)
+        ) {
             // 9.2.0 (L1) — nor this: a write worked out next to readers
             // that must be made in a row section after all wrote nothing,
-            // and runs again there.
+            // and runs again there; (N4c) nor a COMMIT that must fail
+            // alone.
         } else if result.is_err() {
             match statement_image {
                 // MySQL rolls the whole transaction back on a deadlock;
