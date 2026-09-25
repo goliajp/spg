@@ -12,7 +12,7 @@ use super::*;
 impl Table {
     pub fn new(schema: TableSchema) -> Self {
         Self {
-            schema,
+            schema: alloc::sync::Arc::new(schema),
             db_collation: None,
             expr_index_complete: alloc::collections::BTreeSet::new(),
             rel_id: crate::row_header::RelId::UNASSIGNED,
@@ -892,15 +892,15 @@ impl Table {
         best
     }
 
-    pub const fn schema(&self) -> &TableSchema {
+    pub fn schema(&self) -> &TableSchema {
         &self.schema
     }
 
     /// v6.7.2 — mutable schema accessor for ALTER TABLE paths.
     /// Used by `Engine::exec_alter_table` to flip per-table
     /// settings like `hot_tier_bytes`.
-    pub const fn schema_mut(&mut self) -> &mut TableSchema {
-        &mut self.schema
+    pub fn schema_mut(&mut self) -> &mut TableSchema {
+        alloc::sync::Arc::make_mut(&mut self.schema)
     }
 
     /// v4.39: returns the persistent row vector by reference. Callers that
@@ -2048,10 +2048,11 @@ impl Table {
                     let recoded = recode_vector_cell(cell, target)?;
                     row.values[col_pos] = recoded;
                 }
-                self.schema.columns[col_pos].ty = DataType::Vector {
-                    dim,
-                    encoding: target,
-                };
+                alloc::sync::Arc::make_mut(&mut self.schema).columns[col_pos].ty =
+                    DataType::Vector {
+                        dim,
+                        encoding: target,
+                    };
             }
         }
         // 2. Drop the existing index slot + rebuild from row payload.
@@ -3152,7 +3153,9 @@ impl Table {
     /// don't shift since the new column lands at the end — so no
     /// index rebuild is needed.
     pub fn add_column(&mut self, col: ColumnSchema, fill_value: Value<'static>) {
-        self.schema.columns.push(col);
+        alloc::sync::Arc::make_mut(&mut self.schema)
+            .columns
+            .push(col);
         let mut new_rows: PersistentVec<Row<'static>> = PersistentVec::new();
         for row in self.rows.iter() {
             let mut values = row.values.clone();
@@ -3186,7 +3189,9 @@ impl Table {
         // shift; `drop_column` drops them for the same reason and the
         // enforcement falls back to a scan until they are rebuilt.
         self.excl_indexes.clear();
-        self.schema.columns.insert(at, col);
+        alloc::sync::Arc::make_mut(&mut self.schema)
+            .columns
+            .insert(at, col);
         let mut new_rows: PersistentVec<Row<'static>> = PersistentVec::new();
         for row in self.rows.iter() {
             let mut values = row.values.clone();
@@ -3214,14 +3219,14 @@ impl Table {
                 }
             }
         }
-        for uc in &mut self.schema.uniqueness_constraints {
+        for uc in &mut alloc::sync::Arc::make_mut(&mut self.schema).uniqueness_constraints {
             for c in &mut uc.columns {
                 if *c >= at {
                     *c += 1;
                 }
             }
         }
-        for fk in &mut self.schema.foreign_keys {
+        for fk in &mut alloc::sync::Arc::make_mut(&mut self.schema).foreign_keys {
             for c in &mut fk.local_columns {
                 if *c >= at {
                     *c += 1;
@@ -3241,8 +3246,12 @@ impl Table {
             return;
         }
         self.excl_indexes.clear();
-        let col = self.schema.columns.remove(from);
-        self.schema.columns.insert(to, col);
+        let col = alloc::sync::Arc::make_mut(&mut self.schema)
+            .columns
+            .remove(from);
+        alloc::sync::Arc::make_mut(&mut self.schema)
+            .columns
+            .insert(to, col);
         let mut new_rows: PersistentVec<Row<'static>> = PersistentVec::new();
         for row in self.rows.iter() {
             let mut values = row.values.clone();
@@ -3273,12 +3282,12 @@ impl Table {
                 remap(extra);
             }
         }
-        for uc in &mut self.schema.uniqueness_constraints {
+        for uc in &mut alloc::sync::Arc::make_mut(&mut self.schema).uniqueness_constraints {
             for c in &mut uc.columns {
                 remap(c);
             }
         }
-        for fk in &mut self.schema.foreign_keys {
+        for fk in &mut alloc::sync::Arc::make_mut(&mut self.schema).foreign_keys {
             for c in &mut fk.local_columns {
                 remap(c);
             }
@@ -3314,7 +3323,7 @@ impl Table {
     /// uses, so the two spellings cannot come to disagree. A table with
     /// no auto-increment column is a no-op, as it is on MySQL.
     pub fn set_auto_increment_next(&mut self, n: i64) {
-        for col in &mut self.schema.columns {
+        for col in &mut alloc::sync::Arc::make_mut(&mut self.schema).columns {
             if col.auto_increment {
                 col.auto_restart = Some(n);
             }
@@ -3344,7 +3353,7 @@ impl Table {
     /// predicate sources itself.
     pub fn rename_column(&mut self, col_pos: usize, new_name: &str) {
         debug_assert!(col_pos < self.schema.columns.len());
-        self.schema.columns[col_pos].name = new_name.to_string();
+        alloc::sync::Arc::make_mut(&mut self.schema).columns[col_pos].name = new_name.to_string();
     }
 
     /// v7.13.3 — drop the column at `col_pos`. Removes the entry
@@ -3366,7 +3375,9 @@ impl Table {
         // column position).
         self.excl_indexes.clear();
         // Strip the column from the schema.
-        self.schema.columns.remove(col_pos);
+        alloc::sync::Arc::make_mut(&mut self.schema)
+            .columns
+            .remove(col_pos);
         // Rewrite every row to omit the cell at col_pos.
         let mut new_rows: PersistentVec<Row> = PersistentVec::new();
         for row in self.rows.iter() {
@@ -3408,7 +3419,9 @@ impl Table {
         // happen in practice — caller has already CASCADE-removed
         // FKs and there's no general CASCADE for UCs).
         let mut surviving_ucs: Vec<UniquenessConstraint> = Vec::new();
-        for mut uc in core::mem::take(&mut self.schema.uniqueness_constraints) {
+        for mut uc in core::mem::take(
+            &mut alloc::sync::Arc::make_mut(&mut self.schema).uniqueness_constraints,
+        ) {
             uc.columns.retain(|&c| c != col_pos);
             if uc.columns.is_empty() {
                 continue;
@@ -3420,10 +3433,10 @@ impl Table {
             }
             surviving_ucs.push(uc);
         }
-        self.schema.uniqueness_constraints = surviving_ucs;
+        alloc::sync::Arc::make_mut(&mut self.schema).uniqueness_constraints = surviving_ucs;
         // Shift FK local_columns (parent-pointing column positions
         // are off-table and untouched).
-        for fk in &mut self.schema.foreign_keys {
+        for fk in &mut alloc::sync::Arc::make_mut(&mut self.schema).foreign_keys {
             for c in &mut fk.local_columns {
                 if *c > col_pos {
                     *c -= 1;

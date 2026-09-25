@@ -5379,7 +5379,11 @@ pub fn brin_scalar(v: &Value<'_>) -> Option<i64> {
 
 #[derive(Debug, Clone)]
 pub struct Table {
-    schema: TableSchema,
+    /// 9.2.0 — shared between copies of the table: a transaction's copy
+    /// of a table it writes used to deep-copy every column's schema (and
+    /// free it again at the next rebase), 5% of a concurrent ingest's
+    /// CPU. Copied only when the schema itself changes.
+    schema: alloc::sync::Arc<TableSchema>,
     /// v7.38.18 (S2) — the DATABASE's collation, copied in by the
     /// catalog that owns this table.
     ///
@@ -9005,10 +9009,10 @@ impl Catalog {
             .make_mut()
             .remove(old)
             .ok_or_else(|| StorageError::TableNotFound { name: old.into() })?;
-        Arc::make_mut(&mut self.tables[idx]).schema.name = new.to_string();
+        Arc::make_mut(&mut self.tables[idx]).schema_mut().name = new.to_string();
         self.by_name.make_mut().insert(new.to_string(), idx);
         for t in self.tables.iter_mut().map(Arc::make_mut) {
-            for fk in &mut t.schema.foreign_keys {
+            for fk in &mut t.schema_mut().foreign_keys {
                 if fk.parent_table == old {
                     fk.parent_table = new.to_string();
                 }

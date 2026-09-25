@@ -2968,3 +2968,30 @@ fn v73819_a_constant_array_predicate_is_compilable() {
         "an array mentioning a column is not constant"
     );
 }
+
+/// 9.2.0 — the catalogs a COMMIT replaces are dropped after its write
+/// section lets the database go, and none outlives the section.
+#[test]
+fn a_commit_drops_what_it_replaced_after_its_section() {
+    let mut root = Engine::new();
+    root.detach_world();
+    let mut a = root.connect();
+    let mut b = root.connect();
+    a.enter_write().execute("CREATE TABLE t (id int)").unwrap();
+    let tx = a.alloc_tx_id();
+    a.enter_write().execute_in("BEGIN", tx).unwrap();
+    a.enter_write()
+        .execute_in("INSERT INTO t VALUES (1)", tx)
+        .unwrap();
+    // Another commit moves the base, so this COMMIT rebases and installs.
+    b.enter_write().execute("INSERT INTO t VALUES (2)").unwrap();
+    {
+        let mut s = a.enter_write();
+        s.execute_in("COMMIT", tx).unwrap();
+        assert!(
+            !s.section_garbage.is_empty(),
+            "the replaced catalogs wait for the section to end"
+        );
+    }
+    assert!(a.section_garbage.is_empty(), "and are gone once it has");
+}

@@ -1588,6 +1588,11 @@ pub struct Engine {
     /// would cost `Engine: Sync`, which the server's `RwLock<Engine>`
     /// needs — see the RFC's §5.6.)
     pub(crate) lock_skip_rows: Option<(String, alloc::collections::BTreeSet<usize>)>,
+    /// 9.2.0 — catalogs a write section replaced (a transaction's old
+    /// shadow at its commit-time rebase, the committed catalog its COMMIT
+    /// installs over), dropped once the section has let the database go.
+    /// Dropping them was 14.7% of a COMMIT's time inside the section.
+    pub(crate) section_garbage: Vec<Catalog>,
     tx_writer_versions: BTreeMap<TxId, u64>,
     /// v7.37.15 (Epic W slice 2) — the current statement's autocommit
     /// writer version, memoized. In autocommit
@@ -1942,6 +1947,7 @@ impl Engine {
             autovacuum: true,
             autovacuum_inline: true,
             lock_skip_rows: None,
+            section_garbage: Vec::new(),
             tx_writer_versions: BTreeMap::new(),
             stmt_writer_version: None,
             clock: None,
@@ -2400,6 +2406,7 @@ impl Engine {
     pub fn restore(catalog: Catalog) -> Self {
         Self {
             lock_skip_rows: None,
+            section_garbage: Vec::new(),
             world: crate::world::WorldRef::Owned(crate::world::World {
                 catalog: Self::shared(catalog),
                 table_last_commit: BTreeMap::new(),
@@ -2579,6 +2586,7 @@ impl Engine {
                 };
                 Ok(Self {
                     lock_skip_rows: None,
+                    section_garbage: Vec::new(),
                     world: crate::world::WorldRef::Owned(crate::world::World {
                         catalog: Self::shared(catalog),
                         table_last_commit: BTreeMap::new(),

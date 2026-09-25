@@ -566,6 +566,7 @@ impl Engine {
             let leftover = new_t.replay_tx_writeset_keyed(&phase2, v, keys.as_deref());
             debug_assert!(leftover.is_empty(), "insert replay must be clean");
         }
+        let mut replaced = None;
         if let Some(st) = self.tx_catalogs.get_mut(&tx_id) {
             // r1059 — the shadow's dirty window must keep meaning
             // "changed by THIS tx": `fresh` is a base clone carrying
@@ -577,10 +578,13 @@ impl Engine {
             for n in &own_dirty {
                 fresh.mark_table_dirty(n);
             }
-            st.catalog = fresh;
+            replaced = Some(core::mem::replace(&mut st.catalog, fresh));
             // r196 — this rebase folded everything up to the current
             // epoch; the next statement skips unless it moves again.
             st.rebased_at_epoch = self.world.commit_epoch;
+        }
+        if let Some(old) = replaced {
+            self.discard_catalog(old);
         }
         Ok(())
     }
@@ -1011,6 +1015,7 @@ impl Engine {
                     return Err(EngineError::SerializationFailure(detail));
                 }
                 None => {
+                    let mut replaced = None;
                     if let Some(st) = self.tx_catalogs.get_mut(&tx_id) {
                         // r1059 — same dirty-window transfer as the RC
                         // rebase above; see that comment.
@@ -1019,7 +1024,10 @@ impl Engine {
                         for n in &own_dirty {
                             fresh.mark_table_dirty(n);
                         }
-                        st.catalog = fresh;
+                        replaced = Some(core::mem::replace(&mut st.catalog, fresh));
+                    }
+                    if let Some(old) = replaced {
+                        self.discard_catalog(old);
                     }
                 }
             }
@@ -1205,9 +1213,11 @@ impl Engine {
                 // map. The shadow's per-window dirty record decides,
                 // name by name, which side survives.
                 merged.merge_nontable_objects_from(&self.world.catalog);
-                self.world.catalog = merged;
+                let old = core::mem::replace(&mut self.world.catalog, merged);
+                self.discard_catalog(old);
             } else {
-                self.world.catalog = state.catalog;
+                let old = core::mem::replace(&mut self.world.catalog, state.catalog);
+                self.discard_catalog(old);
             }
             self.world.catalog.restore_sequence_counters(&live_counters);
         }
