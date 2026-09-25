@@ -5772,7 +5772,7 @@ pub struct Catalog {
     /// between `$$ ... $$`; the engine re-parses on each
     /// invocation. This keeps `spg-storage` free of `spg-sql`
     /// dependency — same pattern as partial-index predicates.
-    functions: BTreeMap<String, FunctionDef>,
+    functions: CowMeta<BTreeMap<String, FunctionDef>>,
     /// v7.12.4 — triggers in insertion order. PG18-measured (round
     /// 753): PG fires same-event triggers in NAME order (a_trig
     /// before z_trig regardless of creation order); SPG fires in
@@ -5795,7 +5795,7 @@ pub struct Catalog {
     /// `last_value` / flips `is_called`, returns the new value.
     /// Persisted in catalog FILE_VERSION 26+; older catalogs
     /// deserialise with an empty map.
-    sequences: BTreeMap<String, SequenceDef>,
+    sequences: CowMeta<BTreeMap<String, SequenceDef>>,
     /// v7.39 (read01 round 60) — the `public` schema's ACL (PG
     /// `pg_namespace.nspacl`). EMPTY = PG's default, which is not "nothing":
     /// PUBLIC holds USAGE and the owner holds USAGE + CREATE. Materialised on
@@ -5809,26 +5809,26 @@ pub struct Catalog {
     /// prepends the view body as a synthetic CTE. Persisted in
     /// catalog FILE_VERSION 27+; older catalogs deserialise with
     /// an empty map.
-    views: BTreeMap<String, ViewDef>,
+    views: CowMeta<BTreeMap<String, ViewDef>>,
     /// v7.17.0 — catalogued MATERIALIZED VIEW source registry
     /// (Phase 1.3). Maps name → SELECT source. The materialised
     /// rows themselves live as a regular `Table` with the same
     /// name; REFRESH re-parses + re-executes the source against
     /// the table. Persisted in catalog FILE_VERSION 28+;
     /// older catalogs deserialise with an empty map.
-    materialized_views: BTreeMap<String, String>,
+    materialized_views: CowMeta<BTreeMap<String, String>>,
     /// v7.17.0 — catalogued user-defined ENUM types (Phase 1.4).
     /// Maps name → label list. Columns reference these by name
     /// via `ColumnSchema.user_enum_type`. Persisted in catalog
     /// FILE_VERSION 29+; older catalogs deserialise with an empty
     /// map.
-    enum_types: BTreeMap<String, EnumDef>,
+    enum_types: CowMeta<BTreeMap<String, EnumDef>>,
     /// v7.17.0 — catalogued user-defined DOMAIN types (Phase 1.5).
     /// Maps name → base + CHECK constraints. Columns reference
     /// these by name via `ColumnSchema.user_domain_type`.
     /// Persisted in catalog FILE_VERSION 30+; older catalogs
     /// deserialise with an empty map.
-    domain_types: BTreeMap<String, DomainDef>,
+    domain_types: CowMeta<BTreeMap<String, DomainDef>>,
     /// v7.39 (read01 round 50) — `COMMENT ON <kind> <obj> IS '…'` store.
     /// Keyed by a canonical `"<kind>:<name>"` string (`"table:t"`,
     /// `"column:t.c"`, `"index:i"`, `"view:v"`, …) so a new commentable
@@ -5836,7 +5836,7 @@ pub struct Catalog {
     /// entry. Persisted in catalog FILE_VERSION 61+; older catalogs
     /// deserialise with an empty map. Read back by obj_description /
     /// col_description and the pg_description view.
-    comments: BTreeMap<String, String>,
+    comments: CowMeta<BTreeMap<String, String>>,
     /// v7.39 (round 547) — PG's `pg_db_role_setting`: the GUC defaults
     /// `ALTER ROLE … SET` / `ALTER DATABASE … SET` record, applied when
     /// a session starts.
@@ -5846,7 +5846,7 @@ pub struct Catalog {
     /// `("", "")`, `ALTER DATABASE d SET` is `(d, "")`, `ALTER ROLE r
     /// SET` is `("", r)` and `ALTER ROLE r IN DATABASE d SET` is
     /// `(d, r)`. The value is that scope's parameter list.
-    db_role_settings: BTreeMap<(String, String), BTreeMap<String, String>>,
+    db_role_settings: CowMeta<BTreeMap<(String, String), BTreeMap<String, String>>>,
     /// v7.39 (round 550) — replication slots, by name.
     ///
     /// A slot in PG is two things: a named record, and a reservation
@@ -5858,7 +5858,7 @@ pub struct Catalog {
     /// it worked and a setup script created nothing.
     ///
     /// Value: (plugin, slot_type). `plugin` is empty for a physical slot.
-    replication_slots: BTreeMap<String, (String, String)>,
+    replication_slots: CowMeta<BTreeMap<String, (String, String)>>,
     /// v7.38.18 (S1) — the collation this database was CREATED with, and
     /// the one every text column that declares none is compared under.
     ///
@@ -5887,7 +5887,7 @@ pub struct Catalog {
     /// Reported by sentori against 7.38.18. Runtime only, like
     /// `db_collation`: the statement is audited whenever it records a
     /// name, so replay rebuilds the set.
-    created_databases: alloc::collections::BTreeSet<String>,
+    created_databases: CowMeta<alloc::collections::BTreeSet<String>>,
     /// v7.37.42-T2 ζ-B — catalogued user-defined COMPOSITE types
     /// (`CREATE TYPE name AS (field_name field_type, …)`). Columns
     /// reference these by name via
@@ -5895,7 +5895,7 @@ pub struct Catalog {
     /// `user_enum_type` / `user_domain_type`). Persisted in catalog
     /// FILE_VERSION 52+; older catalogs deserialise with an empty
     /// map.
-    composite_types: BTreeMap<String, CompositeDef>,
+    composite_types: CowMeta<BTreeMap<String, CompositeDef>>,
     /// v7.17.0 — schema-namespace registry (Phase 1.6). Tracks
     /// which schemas exist. `public`, `pg_catalog`, and
     /// `information_schema` are built-in and always present.
@@ -5904,7 +5904,7 @@ pub struct Catalog {
     /// schema-as-isolation is v7.18+ scope. Persisted in catalog
     /// FILE_VERSION 31+; older catalogs deserialise with just
     /// the built-ins.
-    schemas: alloc::collections::BTreeSet<String>,
+    schemas: CowMeta<alloc::collections::BTreeSet<String>>,
     /// 8.0.3 — the role that created each view and user-defined type
     /// (PG `pg_class.relowner` / `pg_type.typowner`). Tables, sequences and
     /// functions record theirs on the definition; these four families'
@@ -5918,7 +5918,7 @@ pub struct Catalog {
     /// extension the BUILD provides, so a dump of a database that created
     /// none of them re-created five in PostgreSQL. Persisted from
     /// FILE_VERSION 100.
-    extensions: BTreeMap<String, String>,
+    extensions: CowMeta<BTreeMap<String, String>>,
     /// 8.0.3 — the operator class each index's key was declared with, by
     /// index name. `Index` is a public struct with no room for it; the
     /// class is not used to build the index (SPG picks its structure from
@@ -6573,27 +6573,27 @@ impl Catalog {
             dirty_nontable: CowMeta::inline(alloc::collections::BTreeSet::new()),
             next_rel_id: 0,
             cold_segments: Vec::new(),
-            functions: BTreeMap::new(),
+            functions: CowMeta::inline(BTreeMap::new()),
             triggers: CowMeta::inline(Vec::new()),
             rules: CowMeta::inline(Vec::new()),
             statistics_ext: CowMeta::inline(Vec::new()),
             large_objects: CowMeta::inline(alloc::collections::BTreeMap::new()),
-            sequences: BTreeMap::new(),
+            sequences: CowMeta::inline(BTreeMap::new()),
             schema_acl: CowMeta::inline(Vec::new()),
             database_acl: CowMeta::inline(Vec::new()),
-            views: BTreeMap::new(),
-            materialized_views: BTreeMap::new(),
-            enum_types: BTreeMap::new(),
-            domain_types: BTreeMap::new(),
-            comments: BTreeMap::new(),
-            db_role_settings: BTreeMap::new(),
-            replication_slots: BTreeMap::new(),
+            views: CowMeta::inline(BTreeMap::new()),
+            materialized_views: CowMeta::inline(BTreeMap::new()),
+            enum_types: CowMeta::inline(BTreeMap::new()),
+            domain_types: CowMeta::inline(BTreeMap::new()),
+            comments: CowMeta::inline(BTreeMap::new()),
+            db_role_settings: CowMeta::inline(BTreeMap::new()),
+            replication_slots: CowMeta::inline(BTreeMap::new()),
             db_collation: None,
-            created_databases: alloc::collections::BTreeSet::new(),
-            composite_types: BTreeMap::new(),
-            schemas: alloc::collections::BTreeSet::new(),
+            created_databases: CowMeta::inline(alloc::collections::BTreeSet::new()),
+            composite_types: CowMeta::inline(BTreeMap::new()),
+            schemas: CowMeta::inline(alloc::collections::BTreeSet::new()),
             object_owners: CowMeta::inline(BTreeMap::new()),
-            extensions: BTreeMap::new(),
+            extensions: CowMeta::inline(BTreeMap::new()),
             index_opclasses: CowMeta::inline(BTreeMap::new()),
         }
     }
@@ -6651,7 +6651,7 @@ impl Catalog {
 
     /// 8.0.3 — the installed extensions, name → schema.
     #[must_use]
-    pub const fn extensions(&self) -> &BTreeMap<String, String> {
+    pub fn extensions(&self) -> &BTreeMap<String, String> {
         &self.extensions
     }
 
@@ -6662,6 +6662,7 @@ impl Catalog {
         }
         self.mark_nontable_dirty(NonTableKind::Extension, name);
         self.extensions
+            .make_mut()
             .insert(String::from(name), String::from(schema));
         true
     }
@@ -6669,13 +6670,13 @@ impl Catalog {
     /// 8.0.3 — remove an installed extension; `false` when it was not.
     pub fn uninstall_extension(&mut self, name: &str) -> bool {
         self.mark_nontable_dirty(NonTableKind::Extension, name);
-        self.extensions.remove(name).is_some()
+        self.extensions.make_mut().remove(name).is_some()
     }
 
     /// v7.12.4 — read-only view of catalogued user-defined
     /// functions. Engine callers go through here to look up the
     /// function body before re-parsing it for invocation.
-    pub const fn functions(&self) -> &BTreeMap<String, FunctionDef> {
+    pub fn functions(&self) -> &BTreeMap<String, FunctionDef> {
         &self.functions
     }
 
@@ -6699,7 +6700,7 @@ impl Catalog {
                 def.name
             )));
         }
-        self.functions.insert(key, def);
+        self.functions.make_mut().insert(key, def);
         Ok(())
     }
 
@@ -6710,6 +6711,7 @@ impl Catalog {
     /// dump writes, which names each overload in turn.
     pub fn functions_named_mut(&mut self, name: &str) -> Vec<&mut FunctionDef> {
         self.functions
+            .make_mut()
             .values_mut()
             .filter(|f| f.name.eq_ignore_ascii_case(name))
             .collect()
@@ -6732,7 +6734,7 @@ impl Catalog {
 
     /// v7.39 (read01 round 62) — drop ONE overload. `true` if it was there.
     pub fn drop_function_by_key(&mut self, key: &str) -> bool {
-        self.functions.remove(key).is_some()
+        self.functions.make_mut().remove(key).is_some()
     }
 
     /// v7.12.4 — remove a user-defined function by name. Returns
@@ -6751,7 +6753,7 @@ impl Catalog {
             .collect();
         let hit = !keys.is_empty();
         for k in keys {
-            self.functions.remove(&k);
+            self.functions.make_mut().remove(&k);
         }
         hit
     }
@@ -6775,7 +6777,7 @@ impl Catalog {
             .collect();
         let mut moved = 0;
         for k in keys {
-            let Some(mut def) = self.functions.remove(&k) else {
+            let Some(mut def) = self.functions.make_mut().remove(&k) else {
                 continue;
             };
             // The key is `<name>(<argtypes>)`; only the name part moves.
@@ -6784,7 +6786,7 @@ impl Catalog {
                 None => String::from(new_name),
             };
             def.name = String::from(new_name);
-            self.functions.insert(new_key, def);
+            self.functions.make_mut().insert(new_key, def);
             moved += 1;
         }
         moved
@@ -6875,7 +6877,7 @@ impl Catalog {
     /// permanent sequence's counter is untouched while the temp exists.
     pub fn sequence_mut(&mut self, name: &str) -> Option<&mut SequenceDef> {
         let key = self.sequence_key(name);
-        self.sequences.get_mut(&key)
+        self.sequences.make_mut().get_mut(&key)
     }
 
     /// 9.0.0 — mark a sequence dirty after `ALTER SEQUENCE … OWNER TO`
@@ -6888,14 +6890,14 @@ impl Catalog {
 
     /// v7.39 (read01 round 61) — mutable function access, for GRANT.
     pub fn function_mut(&mut self, name: &str) -> Option<&mut FunctionDef> {
-        self.functions.get_mut(name)
+        self.functions.make_mut().get_mut(name)
     }
 
     /// Every catalogued sequence, temp ones included under their mangled
     /// storage names. Listing code filters these through
     /// [`Self::listed_name`]; anything resolving ONE name by its logical
     /// spelling wants [`Self::sequence`] instead.
-    pub const fn sequences_all(&self) -> &BTreeMap<String, SequenceDef> {
+    pub fn sequences_all(&self) -> &BTreeMap<String, SequenceDef> {
         &self.sequences
     }
 
@@ -6958,7 +6960,7 @@ impl Catalog {
             )));
         }
         self.mark_nontable_dirty(NonTableKind::Sequence, &def.name);
-        self.sequences.insert(def.name.clone(), def);
+        self.sequences.make_mut().insert(def.name.clone(), def);
         Ok(())
     }
 
@@ -6981,16 +6983,16 @@ impl Catalog {
         }
         self.mark_nontable_dirty(NonTableKind::Sequence, old);
         self.mark_nontable_dirty(NonTableKind::Sequence, new);
-        if let Some(mut def) = self.sequences.remove(old) {
+        if let Some(mut def) = self.sequences.make_mut().remove(old) {
             def.name = new.to_string();
-            self.sequences.insert(new.to_string(), def);
+            self.sequences.make_mut().insert(new.to_string(), def);
         }
         Ok(())
     }
 
     pub fn drop_sequence(&mut self, name: &str) -> bool {
         self.mark_nontable_dirty(NonTableKind::Sequence, name);
-        self.sequences.remove(name).is_some()
+        self.sequences.make_mut().remove(name).is_some()
     }
 
     /// v7.17.0 — atomic nextval. Increments `last_value` per
@@ -7018,7 +7020,7 @@ impl Catalog {
     /// absent from the saved set and keeps the value it was given.
     pub fn restore_sequence_counters(&mut self, saved: &[(String, i64, bool)]) {
         for (k, last, called) in saved {
-            if let Some(d) = self.sequences.get_mut(k) {
+            if let Some(d) = self.sequences.make_mut().get_mut(k) {
                 d.last_value = *last;
                 d.is_called = *called;
             }
@@ -7027,7 +7029,7 @@ impl Catalog {
 
     pub fn sequence_next_value(&mut self, name: &str) -> Result<i64, StorageError> {
         let key = self.sequence_key(name);
-        let Some(seq) = self.sequences.get_mut(&key) else {
+        let Some(seq) = self.sequences.make_mut().get_mut(&key) else {
             return Err(StorageError::TableNotFound { name: name.into() });
         };
         // PG semantics: when !is_called (fresh sequence or
@@ -7103,7 +7105,7 @@ impl Catalog {
         is_called: bool,
     ) -> Result<i64, StorageError> {
         let key = self.sequence_key(name);
-        let Some(seq) = self.sequences.get_mut(&key) else {
+        let Some(seq) = self.sequences.make_mut().get_mut(&key) else {
             return Err(StorageError::TableNotFound { name: name.into() });
         };
         // v7.39 (round 244) — PG refuses a value outside the sequence's
@@ -7124,7 +7126,7 @@ impl Catalog {
     /// are in here under their mangled storage names; listing code filters
     /// through [`Self::listed_name`], and anything resolving ONE name by
     /// its logical spelling wants [`Self::view`].
-    pub const fn views_all(&self) -> &BTreeMap<String, ViewDef> {
+    pub fn views_all(&self) -> &BTreeMap<String, ViewDef> {
         &self.views
     }
 
@@ -7262,7 +7264,7 @@ impl Catalog {
             if or_replace {
                 self.mark_nontable_dirty(NonTableKind::View, &def.name);
                 self.mark_nontable_dirty(NonTableKind::View, &def.name);
-                self.views.insert(def.name.clone(), def);
+                self.views.make_mut().insert(def.name.clone(), def);
                 return Ok(());
             }
             if if_not_exists {
@@ -7288,7 +7290,7 @@ impl Catalog {
                 def.name
             )));
         }
-        self.views.insert(def.name.clone(), def);
+        self.views.make_mut().insert(def.name.clone(), def);
         Ok(())
     }
 
@@ -7313,9 +7315,9 @@ impl Catalog {
         }
         self.mark_nontable_dirty(NonTableKind::View, old);
         self.mark_nontable_dirty(NonTableKind::View, new);
-        if let Some(mut def) = self.views.remove(old) {
+        if let Some(mut def) = self.views.make_mut().remove(old) {
             def.name = String::from(new);
-            self.views.insert(String::from(new), def);
+            self.views.make_mut().insert(String::from(new), def);
         }
         self.move_object_owner(NonTableKind::View, old, new);
         Ok(())
@@ -7338,8 +7340,10 @@ impl Catalog {
         self.rename_table(old, new)?;
         self.mark_nontable_dirty(NonTableKind::MaterializedView, old);
         self.mark_nontable_dirty(NonTableKind::MaterializedView, new);
-        if let Some(body) = self.materialized_views.remove(old) {
-            self.materialized_views.insert(String::from(new), body);
+        if let Some(body) = self.materialized_views.make_mut().remove(old) {
+            self.materialized_views
+                .make_mut()
+                .insert(String::from(new), body);
         }
         self.move_object_owner(NonTableKind::MaterializedView, old, new);
         Ok(())
@@ -7366,21 +7370,23 @@ impl Catalog {
         self.mark_nontable_dirty(kind, new);
         match kind {
             NonTableKind::EnumType => {
-                if let Some(mut def) = self.enum_types.remove(old) {
+                if let Some(mut def) = self.enum_types.make_mut().remove(old) {
                     def.name = String::from(new);
-                    self.enum_types.insert(String::from(new), def);
+                    self.enum_types.make_mut().insert(String::from(new), def);
                 }
             }
             NonTableKind::CompositeType => {
-                if let Some(mut def) = self.composite_types.remove(old) {
+                if let Some(mut def) = self.composite_types.make_mut().remove(old) {
                     def.name = String::from(new);
-                    self.composite_types.insert(String::from(new), def);
+                    self.composite_types
+                        .make_mut()
+                        .insert(String::from(new), def);
                 }
             }
             NonTableKind::DomainType => {
-                if let Some(mut def) = self.domain_types.remove(old) {
+                if let Some(mut def) = self.domain_types.make_mut().remove(old) {
                     def.name = String::from(new);
-                    self.domain_types.insert(String::from(new), def);
+                    self.domain_types.make_mut().insert(String::from(new), def);
                 }
             }
             _ => unreachable!("kind is one of the three set just above"),
@@ -7413,7 +7419,7 @@ impl Catalog {
     /// 9.0.0 — replace a view's stored body, for the rewrite a rename of
     /// a relation it reads needs. `false` = no such view.
     pub fn set_view_body(&mut self, name: &str, body: String) -> bool {
-        let Some(def) = self.views.get_mut(name) else {
+        let Some(def) = self.views.make_mut().get_mut(name) else {
             return false;
         };
         def.body = body;
@@ -7426,7 +7432,9 @@ impl Catalog {
         if !self.materialized_views.contains_key(name) {
             return false;
         }
-        self.materialized_views.insert(String::from(name), body);
+        self.materialized_views
+            .make_mut()
+            .insert(String::from(name), body);
         self.mark_nontable_dirty(NonTableKind::MaterializedView, name);
         true
     }
@@ -7435,13 +7443,13 @@ impl Catalog {
     /// a view was removed.
     pub fn drop_view(&mut self, name: &str) -> bool {
         self.mark_nontable_dirty(NonTableKind::View, name);
-        self.views.remove(name).is_some()
+        self.views.make_mut().remove(name).is_some()
     }
 
     /// v7.17.0 Phase 1.3 — read-only handle to the materialised-
     /// view source registry. Each entry pairs with a regular
     /// table of the same name that holds the cached rows.
-    pub const fn materialized_views(&self) -> &BTreeMap<String, String> {
+    pub fn materialized_views(&self) -> &BTreeMap<String, String> {
         &self.materialized_views
     }
 
@@ -7449,7 +7457,7 @@ impl Catalog {
     /// view. Caller has already created the backing table.
     pub fn register_materialized_view(&mut self, name: String, body: String) {
         self.mark_nontable_dirty(NonTableKind::MaterializedView, &name);
-        self.materialized_views.insert(name, body);
+        self.materialized_views.make_mut().insert(name, body);
     }
 
     /// v7.17.0 Phase 1.3 — drop the source registry entry. Returns
@@ -7457,12 +7465,12 @@ impl Catalog {
     /// the backing table.
     pub fn drop_materialized_view_source(&mut self, name: &str) -> bool {
         self.mark_nontable_dirty(NonTableKind::MaterializedView, name);
-        self.materialized_views.remove(name).is_some()
+        self.materialized_views.make_mut().remove(name).is_some()
     }
 
     /// v7.17.0 Phase 1.4 — read-only handle to user-defined ENUM
     /// catalog.
-    pub const fn enum_types(&self) -> &BTreeMap<String, EnumDef> {
+    pub fn enum_types(&self) -> &BTreeMap<String, EnumDef> {
         &self.enum_types
     }
 
@@ -7477,7 +7485,7 @@ impl Catalog {
             )));
         }
         self.mark_nontable_dirty(NonTableKind::EnumType, &def.name);
-        self.enum_types.insert(def.name.clone(), def);
+        self.enum_types.make_mut().insert(def.name.clone(), def);
         Ok(())
     }
 
@@ -7500,6 +7508,7 @@ impl Catalog {
     ) -> Result<(), StorageError> {
         let def = self
             .enum_types
+            .make_mut()
             .get_mut(type_name)
             .ok_or_else(|| StorageError::Corrupt(format!("type {type_name:?} does not exist")))?;
         if def.labels.iter().any(|l| l == new) {
@@ -7519,10 +7528,12 @@ impl Catalog {
     pub fn set_comment(&mut self, key: &str, text: Option<&str>) {
         match text {
             Some(t) => {
-                self.comments.insert(key.to_string(), t.to_string());
+                self.comments
+                    .make_mut()
+                    .insert(key.to_string(), t.to_string());
             }
             None => {
-                self.comments.remove(key);
+                self.comments.make_mut().remove(key);
             }
         }
     }
@@ -7547,15 +7558,16 @@ impl Catalog {
         match value {
             Some(v) => {
                 self.db_role_settings
+                    .make_mut()
                     .entry(key)
                     .or_default()
                     .insert(param.to_ascii_lowercase(), v.to_string());
             }
             None => {
-                if let Some(m) = self.db_role_settings.get_mut(&key) {
+                if let Some(m) = self.db_role_settings.make_mut().get_mut(&key) {
                     m.remove(&param.to_ascii_lowercase());
                     if m.is_empty() {
-                        self.db_role_settings.remove(&key);
+                        self.db_role_settings.make_mut().remove(&key);
                     }
                 }
             }
@@ -7576,7 +7588,7 @@ impl Catalog {
         if self.replication_slots.contains_key(name) {
             return Err(alloc::format!("replication slot \"{name}\" already exists"));
         }
-        self.replication_slots.insert(
+        self.replication_slots.make_mut().insert(
             name.to_string(),
             (plugin.to_string(), slot_type.to_string()),
         );
@@ -7587,7 +7599,7 @@ impl Catalog {
     /// When no slot of that name exists — PG's message, and the case
     /// that used to report success.
     pub fn drop_replication_slot(&mut self, name: &str) -> Result<(), String> {
-        if self.replication_slots.remove(name).is_none() {
+        if self.replication_slots.make_mut().remove(name).is_none() {
             return Err(alloc::format!("replication slot \"{name}\" does not exist"));
         }
         Ok(())
@@ -7658,11 +7670,11 @@ impl Catalog {
 
     /// Record a name a `CREATE DATABASE` asked for; `true` when new.
     pub fn record_created_database(&mut self, name: &str) -> bool {
-        self.created_databases.insert(name.to_string())
+        self.created_databases.make_mut().insert(name.to_string())
     }
 
     /// The names `CREATE DATABASE` has been asked for.
-    pub const fn created_databases(&self) -> &alloc::collections::BTreeSet<String> {
+    pub fn created_databases(&self) -> &alloc::collections::BTreeSet<String> {
         &self.created_databases
     }
 
@@ -7670,10 +7682,10 @@ impl Catalog {
     /// relations are dropped by the caller, which is the one that knows
     /// the three kinds apart.
     pub fn forget_created_database(&mut self, name: &str) -> bool {
-        self.created_databases.remove(name)
+        self.created_databases.make_mut().remove(name)
     }
 
-    pub const fn replication_slots(&self) -> &BTreeMap<String, (String, String)> {
+    pub fn replication_slots(&self) -> &BTreeMap<String, (String, String)> {
         &self.replication_slots
     }
 
@@ -7682,18 +7694,19 @@ impl Catalog {
     /// ALL` left the ALL, the database and the role-in-database rows.
     pub fn reset_db_role_settings(&mut self, database: &str, role: &str) {
         self.db_role_settings
+            .make_mut()
             .remove(&(database.to_string(), role.to_string()));
     }
 
     #[must_use]
-    pub const fn db_role_settings(&self) -> &BTreeMap<(String, String), BTreeMap<String, String>> {
+    pub fn db_role_settings(&self) -> &BTreeMap<(String, String), BTreeMap<String, String>> {
         &self.db_role_settings
     }
 
     /// v7.39 (read01 round 50) — every `(key, text)` pair, for the
     /// pg_description view.
     #[must_use]
-    pub const fn comments(&self) -> &BTreeMap<String, String> {
+    pub fn comments(&self) -> &BTreeMap<String, String> {
         &self.comments
     }
 
@@ -7705,6 +7718,7 @@ impl Catalog {
         let exact = alloc::format!("{kind}:{name}");
         let col_prefix = alloc::format!("column:{name}.");
         self.comments
+            .make_mut()
             .retain(|k, _| *k != exact && !k.starts_with(&col_prefix));
     }
 
@@ -7718,6 +7732,7 @@ impl Catalog {
         self.mark_nontable_dirty(NonTableKind::EnumType, type_name);
         let def = self
             .enum_types
+            .make_mut()
             .get_mut(type_name)
             .ok_or_else(|| StorageError::Corrupt(format!("type {type_name:?} does not exist")))?;
         if def.labels.iter().any(|l| l == label) {
@@ -7750,11 +7765,11 @@ impl Catalog {
 
     pub fn drop_enum_type(&mut self, name: &str) -> bool {
         self.mark_nontable_dirty(NonTableKind::EnumType, name);
-        self.enum_types.remove(name).is_some()
+        self.enum_types.make_mut().remove(name).is_some()
     }
 
     /// v7.17.0 Phase 1.5 — read-only handle to DOMAIN catalog.
-    pub const fn domain_types(&self) -> &BTreeMap<String, DomainDef> {
+    pub fn domain_types(&self) -> &BTreeMap<String, DomainDef> {
         &self.domain_types
     }
 
@@ -7768,21 +7783,21 @@ impl Catalog {
             )));
         }
         self.mark_nontable_dirty(NonTableKind::DomainType, &def.name);
-        self.domain_types.insert(def.name.clone(), def);
+        self.domain_types.make_mut().insert(def.name.clone(), def);
         Ok(())
     }
 
     /// v7.17.0 Phase 1.5 — drop a DOMAIN by name.
     pub fn drop_domain_type(&mut self, name: &str) -> bool {
         self.mark_nontable_dirty(NonTableKind::DomainType, name);
-        self.domain_types.remove(name).is_some()
+        self.domain_types.make_mut().remove(name).is_some()
     }
 
     /// v7.37.42-T2 ζ-B — read-only handle to user-defined COMPOSITE
     /// catalog. Used by the engine to resolve
     /// `ColumnSchema.user_composite_type` lookups + by
     /// information_schema-style introspection.
-    pub const fn composite_types(&self) -> &BTreeMap<String, CompositeDef> {
+    pub fn composite_types(&self) -> &BTreeMap<String, CompositeDef> {
         &self.composite_types
     }
 
@@ -7798,7 +7813,9 @@ impl Catalog {
             )));
         }
         self.mark_nontable_dirty(NonTableKind::CompositeType, &def.name);
-        self.composite_types.insert(def.name.clone(), def);
+        self.composite_types
+            .make_mut()
+            .insert(def.name.clone(), def);
         Ok(())
     }
 
@@ -7806,7 +7823,7 @@ impl Catalog {
     /// true if a type was removed.
     pub fn drop_composite_type(&mut self, name: &str) -> bool {
         self.mark_nontable_dirty(NonTableKind::CompositeType, name);
-        self.composite_types.remove(name).is_some()
+        self.composite_types.make_mut().remove(name).is_some()
     }
 
     /// v7.17.0 Phase 1.6 — read-only handle to the user-created
@@ -7814,7 +7831,7 @@ impl Catalog {
     /// `information_schema`) are NOT included here; use
     /// [`schema_exists`](Self::schema_exists) for the full
     /// check.
-    pub const fn user_schemas(&self) -> &alloc::collections::BTreeSet<String> {
+    pub fn user_schemas(&self) -> &alloc::collections::BTreeSet<String> {
         &self.schemas
     }
 
@@ -7846,7 +7863,7 @@ impl Catalog {
                 "schema {name:?} already exists"
             )));
         }
-        self.schemas.insert(name);
+        self.schemas.make_mut().insert(name);
         Ok(())
     }
 
@@ -7862,7 +7879,7 @@ impl Catalog {
                 "schema {name:?} is built-in and cannot be dropped"
             )));
         }
-        Ok(self.schemas.remove(name))
+        Ok(self.schemas.make_mut().remove(name))
     }
 
     /// v7.17.0 — ALTER SEQUENCE option merge. Caller-provided
@@ -7884,7 +7901,7 @@ impl Catalog {
         owned_by: Option<Option<(String, String)>>,
     ) -> Result<(), StorageError> {
         self.mark_nontable_dirty(NonTableKind::Sequence, name);
-        let Some(seq) = self.sequences.get_mut(name) else {
+        let Some(seq) = self.sequences.make_mut().get_mut(name) else {
             return Err(StorageError::TableNotFound { name: name.into() });
         };
         if let Some(v) = increment {
@@ -8382,9 +8399,16 @@ impl Catalog {
         fn merge_map<V: Clone>(
             kind: NonTableKind,
             dirty: &alloc::collections::BTreeSet<(NonTableKind, String)>,
-            mine: &mut BTreeMap<String, V>,
-            theirs: &BTreeMap<String, V>,
+            mine: &mut CowMeta<BTreeMap<String, V>>,
+            theirs: &CowMeta<BTreeMap<String, V>>,
         ) {
+            // A family this window did not touch is base's, whole: share
+            // it instead of copying ours to overwrite every entry.
+            if !dirty.iter().any(|(k, _)| *k == kind) {
+                *mine = theirs.clone();
+                return;
+            }
+            let mine = mine.make_mut();
             let names: alloc::vec::Vec<String> =
                 mine.keys().chain(theirs.keys()).cloned().collect();
             for n in names {
@@ -8427,7 +8451,7 @@ impl Catalog {
         merge_map(
             K::IndexOpclass,
             &dirty,
-            self.index_opclasses.make_mut(),
+            &mut self.index_opclasses,
             &base.index_opclasses,
         );
         // An owner belongs to its object's window: the entry this
@@ -12198,7 +12222,7 @@ impl Catalog {
             &mut out,
             u32::try_from(self.materialized_views.len()).expect("≤ 4G materialized views"),
         );
-        for (name, body) in &self.materialized_views {
+        for (name, body) in self.materialized_views.iter() {
             write_str(&mut out, name);
             write_str_long(&mut out, body);
         }
@@ -12260,7 +12284,7 @@ impl Catalog {
             &mut out,
             u32::try_from(self.schemas.len()).expect("≤ 4G schemas"),
         );
-        for name in &self.schemas {
+        for name in self.schemas.iter() {
             write_str(&mut out, name);
         }
         // v7.37.42-T2 ζ-B — COMPOSITE types catalog block
@@ -12296,7 +12320,7 @@ impl Catalog {
             &mut out,
             u32::try_from(self.comments.len()).expect("≤ 4G comments"),
         );
-        for (k, v) in &self.comments {
+        for (k, v) in self.comments.iter() {
             write_str(&mut out, k);
             write_str_long(&mut out, v);
         }
@@ -12470,7 +12494,7 @@ impl Catalog {
             &mut out,
             u32::try_from(self.db_role_settings.len()).expect("≤ 4G scopes"),
         );
-        for ((db, role), params) in &self.db_role_settings {
+        for ((db, role), params) in self.db_role_settings.iter() {
             write_str(&mut out, db);
             write_str(&mut out, role);
             write_u32(&mut out, u32::try_from(params.len()).expect("≤ 4G params"));
@@ -12485,7 +12509,7 @@ impl Catalog {
             &mut out,
             u32::try_from(self.replication_slots.len()).expect("≤ 4G slots"),
         );
-        for (name, (plugin, slot_type)) in &self.replication_slots {
+        for (name, (plugin, slot_type)) in self.replication_slots.iter() {
             write_str(&mut out, name);
             write_str(&mut out, plugin);
             write_str(&mut out, slot_type);
@@ -12518,7 +12542,7 @@ impl Catalog {
                 &mut out,
                 u32::try_from(self.extensions.len()).expect("≤ 4G extensions"),
             );
-            for (name, schema) in &self.extensions {
+            for (name, schema) in self.extensions.iter() {
                 write_str(&mut out, name);
                 write_str(&mut out, schema);
             }
@@ -12627,7 +12651,7 @@ impl Catalog {
                 let language = cur.read_str()?;
                 let body = cur.read_str_long()?;
                 let key = function_signature_key(&name, &args_repr);
-                cat.functions.insert(
+                cat.functions.make_mut().insert(
                     key,
                     FunctionDef {
                         name,
@@ -12737,7 +12761,7 @@ impl Catalog {
                 };
                 let last_value = cur.read_i64()?;
                 let is_called = cur.read_u8()? != 0;
-                cat.sequences.insert(
+                cat.sequences.make_mut().insert(
                     name.clone(),
                     SequenceDef {
                         name,
@@ -12772,7 +12796,7 @@ impl Catalog {
                 // v7.39 (round 132) — check-option marker added at FILE_VERSION
                 // 69; older catalogs default to 0 (no check option).
                 let check_option = if version >= 69 { cur.read_u8()? } else { 0 };
-                cat.views.insert(
+                cat.views.make_mut().insert(
                     name.clone(),
                     ViewDef {
                         name,
@@ -12790,7 +12814,7 @@ impl Catalog {
             for _ in 0..mv_count {
                 let name = cur.read_str()?;
                 let body = cur.read_str_long()?;
-                cat.materialized_views.insert(name, body);
+                cat.materialized_views.make_mut().insert(name, body);
             }
         }
         // v7.17.0 Phase 1.4 — ENUM types catalog block
@@ -12805,6 +12829,7 @@ impl Catalog {
                     labels.push(cur.read_str()?);
                 }
                 cat.enum_types
+                    .make_mut()
                     .insert(name.clone(), EnumDef { name, labels });
             }
         }
@@ -12857,7 +12882,7 @@ impl Catalog {
                 } else {
                     None
                 };
-                cat.domain_types.insert(
+                cat.domain_types.make_mut().insert(
                     name.clone(),
                     DomainDef {
                         name,
@@ -12876,7 +12901,7 @@ impl Catalog {
             let sch_count = cur.read_u32()? as usize;
             for _ in 0..sch_count {
                 let name = cur.read_str()?;
-                cat.schemas.insert(name);
+                cat.schemas.make_mut().insert(name);
             }
         }
         // v7.37.42-T2 ζ-B — COMPOSITE types catalog block
@@ -12910,7 +12935,7 @@ impl Catalog {
                     fields.push((fname, fty));
                     field_user_types.push(ut);
                 }
-                cat.composite_types.insert(
+                cat.composite_types.make_mut().insert(
                     name.clone(),
                     CompositeDef {
                         name,
@@ -12926,7 +12951,7 @@ impl Catalog {
             for _ in 0..comment_count {
                 let key = cur.read_str()?;
                 let text = cur.read_str_long()?;
-                cat.comments.insert(key, text);
+                cat.comments.make_mut().insert(key, text);
             }
         }
         // v7.39 (read01 round 60) — non-table ACLs (FILE_VERSION 66+).
@@ -12957,7 +12982,7 @@ impl Catalog {
                     None
                 };
                 let acl = read_acl(&mut cur)?;
-                if let Some(seq) = cat.sequences.get_mut(&name) {
+                if let Some(seq) = cat.sequences.make_mut().get_mut(&name) {
                     seq.owner = owner;
                     seq.acl = acl;
                 }
@@ -12985,7 +13010,7 @@ impl Catalog {
                     // the old formula, which re-attaches them.
                     let target = resolve_stored_function_key(&cat.functions, &name);
                     if let Some(k) = target
-                        && let Some(f) = cat.functions.get_mut(&k)
+                        && let Some(f) = cat.functions.make_mut().get_mut(&k)
                     {
                         f.owner = owner;
                         f.acl = acl;
@@ -13065,7 +13090,7 @@ impl Catalog {
                 let parallel = cur.read_u8()?;
                 let cost = f64::from_le_bytes(cur.read_bytes(8)?.try_into().unwrap_or([0; 8]));
                 let rows = f64::from_le_bytes(cur.read_bytes(8)?.try_into().unwrap_or([0; 8]));
-                if let Some(f) = cat.functions.get_mut(&key) {
+                if let Some(f) = cat.functions.make_mut().get_mut(&key) {
                     f.volatility = volatility;
                     f.strict = flags & 1 != 0;
                     f.security_definer = flags & 2 != 0;
@@ -13091,7 +13116,7 @@ impl Catalog {
                     m.insert(name, value);
                 }
                 if !m.is_empty() {
-                    cat.db_role_settings.insert((db, role), m);
+                    cat.db_role_settings.make_mut().insert((db, role), m);
                 }
             }
         }
@@ -13102,7 +13127,9 @@ impl Catalog {
                 let name = cur.read_str()?;
                 let plugin = cur.read_str()?;
                 let slot_type = cur.read_str()?;
-                cat.replication_slots.insert(name, (plugin, slot_type));
+                cat.replication_slots
+                    .make_mut()
+                    .insert(name, (plugin, slot_type));
             }
         }
         // v7.38.18 (S1) — the database collation (FILE_VERSION 92+).
@@ -13146,7 +13173,7 @@ impl Catalog {
             for _ in 0..extensions {
                 let name = cur.read_str()?;
                 let schema = cur.read_str()?;
-                cat.extensions.insert(name, schema);
+                cat.extensions.make_mut().insert(name, schema);
             }
             let opclasses = cur.read_u32()? as usize;
             for _ in 0..opclasses {
