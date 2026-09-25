@@ -66,6 +66,7 @@ mod expr_analysis;
 mod expr_index;
 mod extension;
 pub(crate) mod extsort;
+mod fk_claims;
 pub mod fts;
 mod fts_de;
 mod fts_es;
@@ -1624,6 +1625,10 @@ pub struct Engine {
     /// installs over), dropped once the section has let the database go.
     /// Dropping them was 14.7% of a COMMIT's time inside the section.
     pub(crate) section_garbage: Vec<Catalog>,
+    /// 9.2.0 — the writer versions under which statements outside a
+    /// transaction claimed referenced keys ([`crate::fk_claims`]), held
+    /// until their rows are published.
+    pub(crate) statement_fk_claims: Vec<u64>,
     /// 9.2.0 — the statement just run was a COMMIT that an aborted
     /// transaction turned into a ROLLBACK; see
     /// [`Engine::statement_ran_as_rollback`].
@@ -2001,6 +2006,7 @@ impl Engine {
             autovacuum_inline: true,
             lock_skip_rows: None,
             section_garbage: Vec::new(),
+            statement_fk_claims: Vec::new(),
             ran_as_rollback: false,
             tx_writer_versions: BTreeMap::new(),
             stmt_writer_version: None,
@@ -2298,6 +2304,7 @@ impl Engine {
     pub fn release_tx_locks(&mut self, version: u64) {
         self.shared.locks.lock().release_all(version);
         self.shared.unique_claims.lock().release(version);
+        self.shared.fk_claims.lock().release(version);
     }
 
     /// 7.38.1 S2.1 — drop the tuple locks an AUTOCOMMIT statement took
@@ -2491,6 +2498,7 @@ impl Engine {
         Self {
             lock_skip_rows: None,
             section_garbage: Vec::new(),
+            statement_fk_claims: Vec::new(),
             ran_as_rollback: false,
             world: crate::world::WorldRef::Owned(crate::world::World {
                 catalog: Self::shared(catalog),
@@ -2595,8 +2603,10 @@ impl Engine {
         }
         {
             let mut claims = self.shared.unique_claims.lock();
+            let mut fk = self.shared.fk_claims.lock();
             for v in self.tx_writer_versions.values() {
                 claims.release(*v);
+                fk.release(*v);
             }
         }
         {
@@ -2676,6 +2686,7 @@ impl Engine {
                 Ok(Self {
                     lock_skip_rows: None,
                     section_garbage: Vec::new(),
+                    statement_fk_claims: Vec::new(),
                     ran_as_rollback: false,
                     world: crate::world::WorldRef::Owned(crate::world::World {
                         catalog: Self::shared(catalog),

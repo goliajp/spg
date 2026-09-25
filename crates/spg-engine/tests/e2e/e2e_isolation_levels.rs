@@ -334,13 +334,14 @@ fn savepoint_rollback_interleaves_with_rebase() {
 #[test]
 fn fk_child_insert_vs_concurrent_parent_delete_keeps_integrity() {
     // E4 matrix catch #2: the tx's child insert is invisible to the
-    // base, so a concurrent parent DELETE passes its reverse-FK check;
-    // the tx's insert-time FK check passed too (parent alive in its
-    // view). Without the commit-time FK re-validation the commit
-    // installed an ORPHAN child. PG serializes via FOR KEY SHARE and
-    // fails the DELETE (23503, child wins); SPG can't retroactively
-    // fail a committed autocommit DELETE, so the tx loses with 40001
-    // (first-committer-wins) and integrity holds either way.
+    // base, so a concurrent parent DELETE passed its reverse-FK check,
+    // and the commit installed an ORPHAN child; the commit-time
+    // re-validation then failed the child's transaction with 40001.
+    //
+    // 9.2.0 — PostgreSQL 18's answer: the child's check holds the parent
+    // key (FOR KEY SHARE there, a key claim here), so the DELETE waits
+    // for the child's transaction, and once it commits the DELETE fails
+    // with 23503. The child wins; both rows stay.
     if !Engine::new().mvcc_inplace() {
         return;
     }
@@ -352,18 +353,23 @@ fn fk_child_insert_vs_concurrent_parent_delete_keeps_integrity() {
     let tx = e.alloc_tx_id();
     e.execute_in("BEGIN", tx).unwrap();
     e.execute_in("INSERT INTO c VALUES (1)", tx).unwrap();
-    e.execute_in("DELETE FROM p WHERE id = 1", IMPLICIT_TX)
-        .unwrap();
-    let err = e.execute_in("COMMIT", tx).unwrap_err();
+    let waited = e.execute_in("DELETE FROM p WHERE id = 1", IMPLICIT_TX);
     assert!(
-        matches!(err, spg_engine::EngineError::SerializationFailure(_)),
-        "orphaning commit must fail with 40001, got {err:?}"
+        matches!(waited, Err(spg_engine::EngineError::LockWouldBlock)),
+        "the delete waits for the child's transaction, got {waited:?}"
     );
-    let QueryResult::Rows { rows, .. } = e.execute_in("SELECT pid FROM c", IMPLICIT_TX).unwrap()
-    else {
-        panic!("rows")
-    };
-    assert!(rows.is_empty(), "no orphan child row");
+    e.execute_in("COMMIT", tx).unwrap();
+    let refused = e.execute_in("DELETE FROM p WHERE id = 1", IMPLICIT_TX);
+    assert!(
+        matches!(&refused, Err(err) if err.to_string().contains("violates foreign key constraint")),
+        "{refused:?}"
+    );
+    for (sql, want) in [("SELECT pid FROM c", 1), ("SELECT id FROM p", 1)] {
+        let QueryResult::Rows { rows, .. } = e.execute_in(sql, IMPLICIT_TX).unwrap() else {
+            panic!("rows")
+        };
+        assert_eq!(rows.len(), want, "{sql}");
+    }
 }
 
 #[test]

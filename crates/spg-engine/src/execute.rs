@@ -2217,6 +2217,7 @@ impl Engine {
         // autocommit statement a connection sent that way wrote under one
         // version — and a failed one aborted it under rows already
         // committed.
+        self.release_statement_fk_claims();
         self.stmt_writer_version = None;
         let as_rows =
             core::mem::take(&mut self.row_redo_requested) && self.autocommit_logs_rows(&mut stmt);

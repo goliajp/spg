@@ -1130,7 +1130,7 @@ impl Engine {
                     self.sess().speaks_mysql,
                     &self.check_snapshot(),
                 ) {
-                    Ok(waits) if waits.0.is_empty() => {}
+                    Ok(found) if found.waits.0.is_empty() => {}
                     Ok(_) => {
                         fk_conflict = Some(alloc::format!(
                             "a row \"{tname}\" references is being removed by a transaction still running"

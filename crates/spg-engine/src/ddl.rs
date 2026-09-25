@@ -1403,7 +1403,7 @@ impl Engine {
             self.sess().speaks_mysql,
             &live,
         )?;
-        self.wait_for_versions(&waits.0)?;
+        self.wait_for_versions(&waits.waits.0)?;
         // Reject duplicate constraint name.
         let table = self
             .active_catalog_mut()

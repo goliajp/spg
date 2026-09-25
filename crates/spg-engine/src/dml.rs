@@ -1249,7 +1249,7 @@ impl Engine {
             // here; COMMIT (or SET CONSTRAINTS IMMEDIATE) runs it.
             let now = self.immediate_fks(&self_fks);
             if !now.is_empty() {
-                let waits = enforce_fk_inserts(
+                let found = enforce_fk_inserts(
                     self.active_catalog(),
                     table_name,
                     &now,
@@ -1257,7 +1257,8 @@ impl Engine {
                     self.sess().speaks_mysql,
                     &self.check_snapshot(),
                 )?;
-                self.wait_for_versions(&waits.0)?;
+                self.wait_for_versions(&found.waits.0)?;
+                self.rely_on_fk_keys(found.relies_on)?;
             }
         }
         // v7.13.0 — CHECK constraint enforcement on UPDATE
@@ -1341,7 +1342,10 @@ impl Engine {
             &plan_with_old,
             &self.check_snapshot(),
         )? {
-            crate::constraints::ChildPlan::Steps(steps) => steps,
+            crate::constraints::ChildPlan::Steps(steps, removes) => {
+                self.remove_fk_keys(removes)?;
+                steps
+            }
             crate::constraints::ChildPlan::Wait(w) => return Err(self.waiting_for(&w.0)),
         };
         // Stage 3a — apply each child-side action.
@@ -4414,7 +4418,10 @@ impl Engine {
             &to_delete_rows,
             &self.check_snapshot(),
         )? {
-            crate::constraints::ChildPlan::Steps(steps) => steps,
+            crate::constraints::ChildPlan::Steps(steps, removes) => {
+                self.remove_fk_keys(removes)?;
+                steps
+            }
             crate::constraints::ChildPlan::Wait(w) => return Err(self.waiting_for(&w.0)),
         };
         // Stage 3a — apply each FK child step (SET NULL / SET
@@ -5695,7 +5702,7 @@ impl Engine {
             // v7.39 (round 288) — same split on the INSERT path.
             let now = self.immediate_fks(&fks);
             if !now.is_empty() {
-                let waits = enforce_fk_inserts(
+                let found = enforce_fk_inserts(
                     self.active_catalog(),
                     &stmt.table,
                     &now,
@@ -5703,7 +5710,8 @@ impl Engine {
                     self.sess().speaks_mysql,
                     &self.check_snapshot(),
                 )?;
-                self.wait_for_versions(&waits.0)?;
+                self.wait_for_versions(&found.waits.0)?;
+                self.rely_on_fk_keys(found.relies_on)?;
             }
         }
         // v7.13.0 — CHECK constraint enforcement (mailrs round-5 G3).

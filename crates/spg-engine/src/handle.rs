@@ -271,6 +271,11 @@ impl Engine {
                 other => unreachable!("a row section left holding {other:?}"),
             },
         }
+        // 9.2.0 — a statement outside a transaction held its referenced
+        // keys until its rows were published, which leaving did.
+        if token.held != Held::Nothing {
+            self.release_statement_fk_claims();
+        }
         // After: a debug build's check may panic, and must not leave every
         // other connection waiting on the lock.
         #[cfg(debug_assertions)]

@@ -77,6 +77,9 @@ pub(crate) struct Shared {
     /// 9.2.0 — the uncommitted unique keys of every open transaction; see
     /// [`crate::unique_wait`].
     pub(crate) unique_claims: Lock<crate::unique_wait::UniqueClaims>,
+    /// 9.2.0 — the referenced keys foreign-key checks rely on; see
+    /// [`crate::fk_claims`].
+    pub(crate) fk_claims: Lock<crate::fk_claims::FkClaims>,
     /// 9.2.0 — who LISTENs on each channel: channel → session ids. A
     /// session's own `listen_channels` is what it answers for; this is
     /// what a NOTIFY from any connection reads to route.

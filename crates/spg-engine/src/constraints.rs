@@ -652,6 +652,16 @@ impl InFlight {
     }
 }
 
+/// 9.2.0 — what a child's foreign-key check found: the parent keys it
+/// relies on (to claim, see [`crate::fk_claims`]), or the transactions
+/// whose outcome decides it.
+#[derive(Debug)]
+#[must_use]
+pub(crate) struct FkFound {
+    pub(crate) waits: InFlight,
+    pub(crate) relies_on: Vec<crate::fk_claims::RefKey>,
+}
+
 /// 9.2.0 — what a row version a foreign-key check found will be once the
 /// transactions still running end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -693,7 +703,9 @@ fn row_fate(
 /// Whether a referenced key is there for a referencing row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeyThere {
-    Yes,
+    /// At this position of the parent table, or not in one the check can
+    /// name (a cold row, or a row of the same statement).
+    Yes(Option<usize>),
     No,
     /// Transactions still running decide it; they were added to the
     /// statement's [`InFlight`].
@@ -716,16 +728,16 @@ fn parent_key_stands(
     let mut leaving = Vec::new();
     for &p in positions {
         match row_fate(parent, p, live) {
-            RowFate::Live => return KeyThere::Yes,
+            RowFate::Live => return KeyThere::Yes(Some(p)),
             RowFate::Leaving(x) => {
-                let kept = positions.iter().any(|&q| {
+                let kept = positions.iter().copied().find(|&q| {
                     parent
                         .headers()
                         .get(q)
                         .is_some_and(|h| h.xmin == x && h.xmax == XMAX_ALIVE)
                 });
-                if kept {
-                    return KeyThere::Yes;
+                if kept.is_some() {
+                    return KeyThere::Yes(kept);
                 }
                 leaving.push(x);
             }
@@ -3812,8 +3824,9 @@ pub(crate) fn enforce_fk_inserts(
     rows: &[Vec<Value<'static>>],
     mysql: bool,
     live: &spg_storage::snapshot::Snapshot,
-) -> Result<InFlight, EngineError> {
+) -> Result<FkFound, EngineError> {
     let mut pending = InFlight::default();
+    let mut relies_on = Vec::new();
     for fk in fks {
         let parent_is_self = fk.parent_table == child_table;
         let parent = if parent_is_self {
@@ -3941,10 +3954,19 @@ pub(crate) fn enforce_fk_inserts(
                         .any(|earlier| earlier.get(parent_col) == Some(v));
                 let there = if present_in_batch || locators.iter().any(|loc| loc.as_hot().is_none())
                 {
-                    KeyThere::Yes
+                    KeyThere::Yes(None)
                 } else {
                     parent_key_stands(parent, &hot, live, &mut pending)
                 };
+                if let KeyThere::Yes(Some(p)) = there
+                    && let Some(prow) = parent.rows().get(p)
+                {
+                    relies_on.push(crate::fk_claims::ref_key(
+                        parent,
+                        &fk.parent_columns,
+                        &prow.values,
+                    ));
+                }
                 if there == KeyThere::No {
                     // v7.39 (SQLSTATE fidelity) — PG's exact 23503 phrasing.
                     let child = catalog.get(child_table).ok_or_else(|| {
@@ -4021,10 +4043,19 @@ pub(crate) fn enforce_fk_inserts(
                     });
                 let there =
                     if parent_match_in_batch || cold_parent_rows.iter().any(&matches_parent_row) {
-                        KeyThere::Yes
+                        KeyThere::Yes(None)
                     } else {
                         parent_key_stands(parent, &holding, live, &mut pending)
                     };
+                if let KeyThere::Yes(Some(p)) = there
+                    && let Some(prow) = parent.rows().get(p)
+                {
+                    relies_on.push(crate::fk_claims::ref_key(
+                        parent,
+                        &fk.parent_columns,
+                        &prow.values,
+                    ));
+                }
                 if there == KeyThere::No {
                     let child = catalog.get(child_table).ok_or_else(|| {
                         EngineError::Storage(StorageError::TableNotFound {
@@ -4041,7 +4072,10 @@ pub(crate) fn enforce_fk_inserts(
             }
         }
     }
-    Ok(pending)
+    Ok(FkFound {
+        waits: pending,
+        relies_on,
+    })
 }
 
 /// v7.6.4 / v7.6.5 — one step of the FK action plan computed for a
@@ -4109,14 +4143,20 @@ pub(crate) fn any_fk_child_references(catalog: &Catalog, table_name: &str) -> bo
 /// is being inserted or removed by a transaction still running — the
 /// transactions to wait for first.
 pub(crate) enum ChildPlan {
-    Steps(Vec<FkChildStep>),
+    /// The steps, and the referenced keys the write removes (to claim,
+    /// see [`crate::fk_claims`]).
+    Steps(Vec<FkChildStep>, Vec<crate::fk_claims::RefKey>),
     Wait(InFlight),
 }
 
 impl ChildPlan {
-    fn of(steps: Vec<FkChildStep>, waits: InFlight) -> Self {
+    fn of(
+        steps: Vec<FkChildStep>,
+        removes: Vec<crate::fk_claims::RefKey>,
+        waits: InFlight,
+    ) -> Self {
         if waits.0.is_empty() {
-            Self::Steps(steps)
+            Self::Steps(steps, removes)
         } else {
             Self::Wait(waits)
         }
@@ -4132,9 +4172,10 @@ pub(crate) fn plan_fk_parent_deletions(
 ) -> Result<ChildPlan, EngineError> {
     use alloc::collections::{BTreeMap, BTreeSet};
     if to_delete_rows.is_empty() {
-        return Ok(ChildPlan::Steps(Vec::new()));
+        return Ok(ChildPlan::Steps(Vec::new(), Vec::new()));
     }
     let mut waits = InFlight::default();
+    let mut removes = Vec::new();
     let mut delete_plan: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
     // setnull / setdefault keyed by child_table → (row_idx, col_idx) → optional default
     let mut setnull_plan: BTreeMap<String, BTreeSet<(usize, usize)>> = BTreeMap::new();
@@ -4172,6 +4213,13 @@ pub(crate) fn plan_fk_parent_deletions(
                     .collect();
                 if parent_key.iter().any(|v| matches!(v, Value::Null)) {
                     continue;
+                }
+                if let Some(parent) = catalog.get(&cur_parent) {
+                    removes.push(crate::fk_claims::ref_key(
+                        parent,
+                        &fk.parent_columns,
+                        &parent_row,
+                    ));
                 }
                 // v7.36 (cold-tier coverage) — DELETE-cascade FK
                 // planner walked `child.rows()` only. Any cold-tier
@@ -4331,7 +4379,7 @@ pub(crate) fn plan_fk_parent_deletions(
             },
         });
     }
-    Ok(ChildPlan::of(steps, waits))
+    Ok(ChildPlan::of(steps, removes, waits))
 }
 
 /// v7.6.6 — plan FK fallout for an UPDATE that mutates parent-side
@@ -4358,9 +4406,10 @@ pub(crate) fn plan_fk_parent_updates(
 ) -> Result<ChildPlan, EngineError> {
     use alloc::collections::BTreeMap;
     if plan_with_old.is_empty() {
-        return Ok(ChildPlan::Steps(Vec::new()));
+        return Ok(ChildPlan::Steps(Vec::new(), Vec::new()));
     }
     let mut waits = InFlight::default();
+    let mut removes = Vec::new();
     // For each child table we may touch, build per-child step
     // lists. UPDATE never deletes children — `delete_plan` stays
     // empty here but is kept structurally aligned with
@@ -4406,6 +4455,13 @@ pub(crate) fn plan_fk_parent_updates(
                 if old_key.iter().any(|v| matches!(v, Value::Null)) {
                     // NULL parent has no children — skip.
                     continue;
+                }
+                if let Some(parent) = catalog.get(parent_table_name) {
+                    removes.push(crate::fk_claims::ref_key(
+                        parent,
+                        &fk.parent_columns,
+                        old_row,
+                    ));
                 }
                 let new_key: Vec<&Value> =
                     fk.parent_columns.iter().map(|&pi| &new_row[pi]).collect();
@@ -4569,7 +4625,7 @@ pub(crate) fn plan_fk_parent_updates(
         });
     }
     let _ = delete_plan; // UPDATE never deletes children.
-    Ok(ChildPlan::of(steps, waits))
+    Ok(ChildPlan::of(steps, removes, waits))
 }
 
 /// v7.6.5 — apply one FK child step to the catalog. Encapsulates
@@ -4793,7 +4849,7 @@ impl Engine {
                 self.sess().speaks_mysql,
                 &self.check_snapshot(),
             )?;
-            waiting.extend(waits.0);
+            waiting.extend(waits.waits.0);
         }
         // v7.39 (round 712) — and the deferred PK/UNIQUE constraints,
         // through the whole-table validator (the rows are already in the

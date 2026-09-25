@@ -202,3 +202,46 @@ fn a_deferred_check_at_commit_waits_for_the_parents_delete() {
     assert!(is_fk_violation(&w(&mut b, child, "COMMIT")));
     assert_eq!(state(&mut b), "- / -");
 }
+
+/// The narrow case: a child's row is written but its section has not yet
+/// published it when a parent DELETE, latching only the parent table,
+/// looks for children. The child's check left a claim on the key, so the
+/// DELETE waits; once the child's row is published it is refused.
+#[test]
+fn a_parent_delete_waits_for_a_child_not_yet_published() {
+    let (root, mut a, mut b) = setup();
+    let mut other = root.connect();
+    let _reader = other.enter_read(); // so the child's section shares
+    {
+        let mut child = a.enter_rows(vec![String::from("c")]);
+        child.execute("INSERT INTO c VALUES (1, 1)").unwrap();
+        let got = b
+            .enter_rows(vec![String::from("p")])
+            .execute("DELETE FROM p WHERE id = 1");
+        assert!(matches!(got, Err(EngineError::LockWouldBlock)), "{got:?}");
+    }
+    assert!(is_fk_violation(
+        &b.enter_rows(vec![String::from("p")])
+            .execute("DELETE FROM p WHERE id = 1")
+    ));
+}
+
+/// A statement outside a transaction holds the keys it relied on only
+/// until its section ends: one that failed after its foreign-key check
+/// (here a CHECK refuses its second row) leaves no child, and once its
+/// section is over a parent DELETE goes through.
+#[test]
+fn a_failed_statement_lets_go_of_its_keys_when_its_section_ends() {
+    let (_root, mut a, mut b) = setup();
+    a.enter_write()
+        .execute("ALTER TABLE c ADD CHECK (id < 100)")
+        .unwrap();
+    let failed = a
+        .enter_write()
+        .execute("INSERT INTO c VALUES (1, 1), (200, 1)");
+    assert!(failed.is_err(), "{failed:?}");
+    b.enter_write()
+        .execute("DELETE FROM p WHERE id = 1")
+        .expect("no child references 1, and no one holds it");
+    assert_eq!(state(&mut b), "2 / 7:2");
+}
