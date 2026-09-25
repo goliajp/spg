@@ -1829,12 +1829,20 @@ fn parse_string(bytes: &[u8], p: &mut usize) -> Result<String, ParseError> {
             }
             c if c < 0x20 => return Err(ParseError::Unexpected(c as char, *p)),
             _ => {
-                // Multi-byte UTF-8: consume the whole codepoint.
-                let s = core::str::from_utf8(&bytes[*p..])
-                    .map_err(|_| ParseError::Unexpected(bytes[*p] as char, *p))?;
-                let c = s.chars().next().unwrap();
-                out.push(c);
-                *p += c.len_utf8();
+                // 9.2.0 — a run of plain characters, copied at once. Each
+                // byte that ends a run (`"`, `\`, a control byte) is ASCII,
+                // so a run is whole characters. This used to take one
+                // character at a time and validate from it to the END OF
+                // THE DOCUMENT to decode it: quadratic in the document, and
+                // 9.6% of the instructions of sentori's ingest transaction
+                // (its `events.payload`, about a kilobyte of JSON).
+                let start = *p;
+                while *p < bytes.len() && !matches!(bytes[*p], b'"' | b'\\' | 0..=0x1f) {
+                    *p += 1;
+                }
+                let run = core::str::from_utf8(&bytes[start..*p])
+                    .map_err(|_| ParseError::Unexpected(bytes[start] as char, start))?;
+                out.push_str(run);
             }
         }
     }
@@ -3956,6 +3964,19 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].0, "a");
         assert_eq!(entries[1].0, "b");
+    }
+
+    /// 9.2.0 — a string is decoded from its own bytes: what follows it is
+    /// not read (it was, to the end of the document, for every character).
+    #[test]
+    fn a_string_is_decoded_without_reading_past_it() {
+        let bytes = b"\"a\xc3\xa9b\\n\xe2\x82\xacc\" \xff";
+        let mut p = 0;
+        assert_eq!(
+            parse_string(bytes, &mut p).ok().as_deref(),
+            Some("a\u{e9}b\n\u{20ac}c")
+        );
+        assert_eq!(p, bytes.len() - 2);
     }
 
     #[test]
