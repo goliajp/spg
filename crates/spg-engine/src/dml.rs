@@ -1828,7 +1828,8 @@ impl Engine {
                     name: stmt.table.clone(),
                 })
             })?;
-        let schema_cols: Vec<ColumnSchema> = table.schema().columns.clone();
+        let schema = table.schema_shared();
+        let schema_cols: &[ColumnSchema] = &schema.columns;
         // v7.39 (round 533) — finish the `UPDATE … FROM` lowering the
         // parser could only start. It classifies a QUALIFIED leaf and
         // leaves everything else in the target's scope, because deciding
@@ -1845,7 +1846,7 @@ impl Engine {
         //   SPG   wrote the target's own value
         //
         // Before `targets` below, which borrows the assignments.
-        let resolved = self.resolve_update_from_leaves(stmt, &schema_cols)?;
+        let resolved = self.resolve_update_from_leaves(stmt, schema_cols)?;
         let stmt = resolved.as_ref().unwrap_or(stmt);
         let table = self
             .active_catalog()
@@ -1901,15 +1902,21 @@ impl Engine {
             .where_
             .as_ref()
             .is_some_and(crate::select::expr_references_ctid);
-        let mut schema_cols = schema_cols;
-        if wants_ctid {
-            schema_cols.push(ColumnSchema::new(
-                alloc::string::String::from(crate::select::CTID_COLUMN),
-                spg_storage::DataType::Text,
-                false,
-            ));
-        }
-        let schema_cols = schema_cols;
+        let with_ctid: Vec<ColumnSchema>;
+        let schema_cols: &[ColumnSchema] = if wants_ctid {
+            with_ctid = schema_cols
+                .iter()
+                .cloned()
+                .chain([ColumnSchema::new(
+                    alloc::string::String::from(crate::select::CTID_COLUMN),
+                    spg_storage::DataType::Text,
+                    false,
+                )])
+                .collect();
+            &with_ctid
+        } else {
+            schema_cols
+        };
         // v7.39 (round 533) — finish the `UPDATE … FROM` lowering the
         // parser could only start. It classifies a QUALIFIED leaf and
         // leaves everything else in the target's scope, because deciding
@@ -1942,7 +1949,7 @@ impl Engine {
         // statement.
         let sess = self.dml_session();
         let ctx = EvalContext::new(
-            &schema_cols,
+            schema_cols,
             Some(stmt.alias.as_deref().unwrap_or(stmt.table.as_str())),
         )
         .with_default_text_search_config(ts_cfg.as_deref())
@@ -1969,7 +1976,7 @@ impl Engine {
         let seek_positions: Option<Vec<usize>> = stmt.where_.as_ref().and_then(|w| {
             try_index_seek_positions(
                 w,
-                &schema_cols,
+                schema_cols,
                 table,
                 stmt.table.as_str(),
                 &scan_snapshot,
@@ -2164,7 +2171,7 @@ impl Engine {
         let plan_with_old = self.check_update_plan(
             &stmt.table,
             stmt.table_qualified,
-            &schema_cols,
+            schema_cols,
             &mut planned,
             &sess,
             view_check.as_ref(),
@@ -2333,17 +2340,13 @@ impl Engine {
                 // no listed column actually differs between OLD and
                 // NEW for this row.
                 if !filter.is_empty()
-                    && !any_column_changed(filter, &schema_cols, &old_row, &new_row)
+                    && !any_column_changed(filter, schema_cols, &old_row, &new_row)
                 {
                     continue;
                 }
                 // v7.39 (round 138) — WHEN filter over OLD / NEW.
-                if !triggers::trigger_when_holds(
-                    when,
-                    Some(&new_row),
-                    Some(&old_row),
-                    &schema_cols,
-                )? {
+                if !triggers::trigger_when_holds(when, Some(&new_row), Some(&old_row), schema_cols)?
+                {
                     continue;
                 }
                 let raise_sink = triggers::NoticeSink::default();
@@ -2352,7 +2355,7 @@ impl Engine {
                     Some(new_row.clone()),
                     Some(&old_row),
                     &stmt.table,
-                    &schema_cols,
+                    schema_cols,
                     &[],
                     trigger_session_cfg.as_deref(),
                     false,
@@ -2383,7 +2386,7 @@ impl Engine {
                 // `NEW.v`. PG's order is BEFORE trigger → generated → write.
                 if !before_update_triggers.is_empty() {
                     let mut one = [core::mem::take(&mut new_row.values)];
-                    apply_generated_stored_columns(&schema_cols, &mut one, mysql_dialect)?;
+                    apply_generated_stored_columns(schema_cols, &mut one, mysql_dialect)?;
                     new_row.values = core::mem::take(&mut one[0]);
                 }
                 applied_after_before.push((*pos, new_row, old_row));
@@ -2463,17 +2466,13 @@ impl Engine {
             }
             for (fd, filter, when, tgname) in &after_update_triggers {
                 if !filter.is_empty()
-                    && !any_column_changed(filter, &schema_cols, &old_row, &new_row)
+                    && !any_column_changed(filter, schema_cols, &old_row, &new_row)
                 {
                     continue;
                 }
                 // v7.39 (round 138) — WHEN filter over OLD / NEW.
-                if !triggers::trigger_when_holds(
-                    when,
-                    Some(&new_row),
-                    Some(&old_row),
-                    &schema_cols,
-                )? {
+                if !triggers::trigger_when_holds(when, Some(&new_row), Some(&old_row), schema_cols)?
+                {
                     continue;
                 }
                 let raise_sink = triggers::NoticeSink::default();
@@ -2482,7 +2481,7 @@ impl Engine {
                     Some(new_row.clone()),
                     Some(&old_row),
                     &stmt.table,
-                    &schema_cols,
+                    schema_cols,
                     &[],
                     trigger_session_cfg.as_deref(),
                     true,
@@ -5512,14 +5511,13 @@ impl Engine {
                     name: stmt.table.clone(),
                 })
             })?;
-        // v3.1.5: clone the columns vector only (not the whole
-        // TableSchema — saves one String alloc for the table name).
-        // We need an owned snapshot because we'll call `table.insert`
-        // (mutable borrow on `table`) inside the row loop while
-        // reading schema fields.
-        let column_meta: Vec<ColumnSchema> = table.schema().columns.clone();
+        // The columns outlive the table's borrow: the row loop takes the
+        // table mutably while it reads them. 9.2.0 — shared, not copied
+        // (see `Table::schema_shared`).
+        let schema = table.schema_shared();
+        let column_meta: &[ColumnSchema] = &schema.columns;
         let schema_cols_len = column_meta.len();
-        let tuple_pos = build_tuple_pos(&stmt.columns, &column_meta, &stmt.table)?;
+        let tuple_pos = build_tuple_pos(&stmt.columns, column_meta, &stmt.table)?;
         let expected_tuple_len = stmt.columns.as_ref().map_or(schema_cols_len, Vec::len);
         // v7.6.2 — snapshot this table's FK list before the
         // mutable-borrow window so we can run parent lookups
@@ -5543,7 +5541,7 @@ impl Engine {
             table,
             Some(&cat_for_insert),
             stmt.rows,
-            &column_meta,
+            column_meta,
             &tuple_pos,
             expected_tuple_len,
             clock,
@@ -5644,7 +5642,7 @@ impl Engine {
         // (so the expression sees the materialised row)but BEFORE
         // FK / CHECK / UNIQUE so those guards reason about the
         // computed value the way they would for any literal column.
-        apply_generated_stored_columns(&column_meta, &mut all_values, insert_mysql_dialect)?;
+        apply_generated_stored_columns(column_meta, &mut all_values, insert_mysql_dialect)?;
         // v7.39 (round 141) — conditional DO INSTEAD NOTHING: drop the proposed
         // rows a rule's WHERE (over NEW = the post-default row) blocks, before any
         // constraint check, matching PG's query-rewrite ordering.
@@ -5672,7 +5670,7 @@ impl Engine {
                     .iter()
                     .map(|v| (Some(Row::new(v.clone())), None))
                     .collect();
-                self.run_also_rules(&cond_cmd, &column_meta, &pairs, CancelToken::none())?;
+                self.run_also_rules(&cond_cmd, column_meta, &pairs, CancelToken::none())?;
             }
         }
         if !cond_ins.is_empty() {
@@ -5685,7 +5683,7 @@ impl Engine {
                         &r.when_condition,
                         Some(&new_row),
                         None,
-                        &column_meta,
+                        column_meta,
                     )? {
                         blocked = true;
                         break;
@@ -5718,7 +5716,7 @@ impl Engine {
                 .into_iter()
                 .map(|v| (Some(Row::new(v)), None))
                 .collect();
-            self.run_also_rules(&instead_ins, &column_meta, &rows, CancelToken::none())?;
+            self.run_also_rules(&instead_ins, column_meta, &rows, CancelToken::none())?;
             return Ok(QueryResult::CommandOk {
                 affected: n,
                 modified_catalog: self.catalog_change_is_committed(),
@@ -5759,12 +5757,12 @@ impl Engine {
         self.rls_check_new_rows(
             &stmt.table,
             spg_storage::PolicyCmd::Insert,
-            &column_meta,
+            column_meta,
             &all_values,
         )?;
         // v7.39 (round 132) — WITH CHECK OPTION on the assembled base rows.
         if let Some(check) = &view_check {
-            self.enforce_view_check(check, &all_values, &column_meta, &stmt.table)?;
+            self.enforce_view_check(check, &all_values, column_meta, &stmt.table)?;
         }
         // NOTE (mailrs embed round-12): UNIQUE / PRIMARY KEY and
         // UNIQUE INDEX enforcement moved BELOW the ON CONFLICT
@@ -5957,7 +5955,7 @@ impl Engine {
                     xmin: xmin_for_stmt,
                     inplace: inplace_for_stmt,
                     prune_horizon,
-                    column_meta: &column_meta,
+                    column_meta,
                     trigger_session_cfg: trigger_session_cfg.as_deref(),
                     returning: stmt.returning.is_some(),
                     mysql_dialect: insert_mysql_dialect,
@@ -5973,7 +5971,7 @@ impl Engine {
                     returning: stmt.returning.as_ref(),
                 },
                 &also_ins,
-                &column_meta,
+                column_meta,
                 raised_notices,
                 applied,
             );
@@ -6005,7 +6003,7 @@ impl Engine {
             pending_updates,
             &before_insert_triggers,
             &after_insert_triggers,
-            &column_meta,
+            column_meta,
             &stmt.table,
             trigger_session_cfg.as_deref(),
             stmt.returning.is_some() || !also_ins.is_empty(),
@@ -6026,7 +6024,7 @@ impl Engine {
                 returning: stmt.returning.as_ref(),
             },
             &also_ins,
-            &column_meta,
+            column_meta,
             raised_notices,
             applied,
         )

@@ -1016,6 +1016,14 @@ impl Table {
         &self.schema
     }
 
+    /// 9.2.0 — the schema itself, shared, for a statement that reads the
+    /// columns while it writes the table: until 9.2.0 each UPDATE and
+    /// INSERT copied every column definition (name, type, default) to get
+    /// the same independence from the table's borrow.
+    pub fn schema_shared(&self) -> alloc::sync::Arc<TableSchema> {
+        alloc::sync::Arc::clone(&self.schema)
+    }
+
     /// v6.7.2 — mutable schema accessor for ALTER TABLE paths.
     /// Used by `Engine::exec_alter_table` to flip per-table
     /// settings like `hot_tier_bytes`.
