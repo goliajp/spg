@@ -33,7 +33,8 @@ impl Table {
             cold_row_count_stale: false,
             redo_log: None,
             excl_indexes: Vec::new(),
-            tx_write_track: None,
+            tx_write_tracks: alloc::vec::Vec::new(),
+            tx_write_evicted: 0,
             prune_horizon: 0,
         }
     }
@@ -285,14 +286,39 @@ impl Table {
     /// writer per shadow; on the base this bounds memory to the last
     /// writer's footprint). See `Table::tx_write_track`.
     fn write_track_for(&mut self, v: u64) -> &mut TxWriteTrack {
-        let replace = self.tx_write_track.as_ref().is_none_or(|t| t.version != v);
-        if replace {
-            self.tx_write_track = Some(TxWriteTrack {
-                version: v,
-                ..TxWriteTrack::default()
-            });
+        /// Writers of one table at once, before the least recently written
+        /// track goes.
+        const MAX_WRITE_TRACKS: usize = 8;
+        let tracks = &mut self.tx_write_tracks;
+        match tracks.iter().position(|t| t.version == v) {
+            // Most recently written last, so the front is what goes.
+            Some(i) if i + 1 != tracks.len() => {
+                let t = tracks.remove(i);
+                tracks.push(t);
+            }
+            Some(_) => {}
+            None => {
+                if tracks.len() >= MAX_WRITE_TRACKS {
+                    let old = tracks.remove(0);
+                    self.tx_write_evicted = self.tx_write_evicted.max(old.version);
+                }
+                self.tx_write_tracks.push(TxWriteTrack {
+                    version: v,
+                    complete: v > self.tx_write_evicted,
+                    ..TxWriteTrack::default()
+                });
+            }
         }
-        self.tx_write_track.as_mut().expect("just ensured")
+        self.tx_write_tracks
+            .last_mut()
+            .expect("the track for v is last")
+    }
+
+    /// The track that records every row `v` stamped here, if there is one.
+    fn complete_track(&self, v: u64) -> Option<&TxWriteTrack> {
+        self.tx_write_tracks
+            .iter()
+            .find(|t| t.version == v && t.complete)
     }
 
     /// v7.39 (round 493) — publish the snapshot floor the insert path may
@@ -490,9 +516,7 @@ impl Table {
         // scan below — the track can be incomplete for a version it
         // does not name, never for the one it does, because claiming a
         // version resets it and every marker for that version appends.
-        if let Some(track) = &self.tx_write_track
-            && track.version == v
-        {
+        if let Some(track) = self.complete_track(v) {
             let mut inserted: alloc::vec::Vec<(crate::row_header::RowId, Row<'static>)> =
                 alloc::vec::Vec::with_capacity(track.inserted.len());
             let mut ok = true;
@@ -578,6 +602,30 @@ impl Table {
     /// ascending order the binary search needs — so the rows a replay
     /// has to find are the rows the binary search is guaranteed to miss,
     /// and every miss walked the whole relation.
+    /// Every row `v` stamped here, found by reading the headers: what a
+    /// track that lost some of them answers instead.
+    fn scanned_track(&self, v: u64) -> TxWriteTrack {
+        let mut track = TxWriteTrack {
+            version: v,
+            complete: true,
+            ..TxWriteTrack::default()
+        };
+        for (i, h) in self.headers.iter().enumerate() {
+            let rid = self
+                .rowids
+                .get(i)
+                .copied()
+                .unwrap_or(crate::row_header::RowId::UNASSIGNED);
+            if h.xmin == v {
+                track.inserted.push((i, rid));
+            }
+            if h.xmax == v {
+                track.tombstoned.push((i, rid));
+            }
+        }
+        track
+    }
+
     /// 9.2.0 (N1) — take back what writer version `v` did to this table:
     /// a row it inserted is left deleted by an ancient committed
     /// transaction (`xmax = XMIN_FROZEN`), which every snapshot reads as
@@ -592,10 +640,15 @@ impl Table {
         if !self.wrote_as(v) {
             return false;
         }
-        let track = self
-            .tx_write_track
-            .take()
-            .expect("wrote_as checked the track names v");
+        let track = match self.tx_write_tracks.iter().position(|t| t.version == v) {
+            Some(i) if self.tx_write_tracks[i].complete => self.tx_write_tracks.remove(i),
+            found => {
+                if let Some(i) = found {
+                    self.tx_write_tracks.remove(i);
+                }
+                self.scanned_track(v)
+            }
+        };
         // Deletes first: a row `v` inserted and then deleted is alive again
         // for a moment, and the loop after it deletes it for good.
         for &(hint, rid) in &track.tombstoned {
@@ -634,7 +687,7 @@ impl Table {
     /// write-set from it would scan every header to find nothing.
     #[must_use]
     pub fn wrote_as(&self, v: u64) -> bool {
-        self.tx_write_track.as_ref().is_some_and(|t| t.version == v)
+        self.tx_write_tracks.iter().any(|t| t.version == v) || v <= self.tx_write_evicted
     }
 
     /// 9.2.0 — the row a RowId names, given the slot it was last seen in

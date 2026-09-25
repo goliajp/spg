@@ -6662,3 +6662,58 @@ fn undoing_a_version_restores_what_every_snapshot_saw() {
     assert!(!t.wrote_as(20), "the version's track is consumed");
     assert_eq!(t.dead_rows(), 2, "the two rows 20 inserted are dead");
 }
+
+/// 9.2.0 — versions writing one table side by side keep their write-sets
+/// apart: one version's writes no longer erase the record of another's.
+#[test]
+fn interleaved_versions_extract_their_own_writes() {
+    let mut cat = Catalog::new();
+    cat.create_table(bigint_pk_users_schema()).unwrap();
+    let t = cat.get_mut("users").unwrap();
+    t.insert_with_xmin(make_user_row(1, "a"), 10).unwrap();
+    t.insert_with_xmin(make_user_row(2, "b"), 11).unwrap();
+    t.insert_with_xmin(make_user_row(3, "c"), 10).unwrap();
+    t.mark_row_deleted(1, 10).unwrap();
+    let ws10 = t.extract_tx_writeset(10);
+    let ws11 = t.extract_tx_writeset(11);
+    assert_eq!(ws10.inserted.len(), 2);
+    assert_eq!(ws10.tombstoned.len(), 1);
+    assert_eq!(ws11.inserted.len(), 1);
+    assert!(ws11.tombstoned.is_empty());
+}
+
+/// 9.2.0 — a version whose track was evicted is still answered, by the
+/// headers: it wrote here, its write-set is whole, and it can be undone.
+/// A track it starts again after the eviction knows only its later writes,
+/// and is not trusted for the whole.
+#[test]
+fn an_evicted_version_is_answered_from_the_headers() {
+    use crate::snapshot::{InProgressSet, Snapshot};
+
+    let mut cat = Catalog::new();
+    cat.create_table(bigint_pk_users_schema()).unwrap();
+    let t = cat.get_mut("users").unwrap();
+    // (Version 1 is the frozen sentinel; real versions start above it.)
+    t.insert_with_xmin(make_user_row(1, "first"), 20).unwrap();
+    for v in 21..=29u64 {
+        t.insert_with_xmin(make_user_row(v as i64 * 10, "later"), v)
+            .unwrap();
+    }
+    // Version 20's track is gone (eight at most); it writes again.
+    t.insert_with_xmin(make_user_row(2, "again"), 20).unwrap();
+    assert!(t.wrote_as(20));
+    assert_eq!(
+        t.extract_tx_writeset(20).inserted.len(),
+        2,
+        "both of version 20's rows, not only the one after the eviction"
+    );
+    assert!(t.undo_version(20));
+    let s = Snapshot::new(100, InProgressSet::empty(), 100, 0);
+    let visible = (0..t.row_count())
+        .filter(|&i| t.is_row_visible(i, &s))
+        .count();
+    assert_eq!(
+        visible, 9,
+        "the nine later versions' rows, none of version 20's"
+    );
+}

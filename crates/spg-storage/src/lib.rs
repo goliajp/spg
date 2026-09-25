@@ -5341,6 +5341,11 @@ pub struct ExclRangeIndex {
 #[derive(Debug, Clone, Default)]
 struct TxWriteTrack {
     version: u64,
+    /// 9.2.0 — every row `version` stamped here is recorded. False for a
+    /// track begun after an earlier one of the same version was evicted
+    /// (see `Table::tx_write_tracks`): it knows only the later writes, so
+    /// extraction and undo scan the headers instead of trusting it.
+    complete: bool,
     inserted: Vec<(usize, row_header::RowId)>,
     /// 9.0.4 — `(slot, RowId)`. The slot is what the tombstone was
     /// applied to, and it travels with the write-set so a replay onto a
@@ -5539,15 +5544,18 @@ pub struct Table {
     /// three version-marking funnels (`insert_with_xmin`,
     /// `mark_row_deleted`, `mark_rows_deleted`) record here instead.
     ///
-    /// One track per table, keyed by the LAST writer version: a shadow
-    /// belongs to one transaction, so a different version claiming the
-    /// table simply replaces the track (on the committed base that
-    /// makes memory bounded by the last writer's footprint). Extraction
-    /// verifies every recorded position still carries the version —
-    /// any mismatch (compaction, inherited track, pre-track rows)
-    /// falls back to the full scan, so the fast path can be wrong
-    /// about NOTHING, only slow.
-    tx_write_track: Option<TxWriteTrack>,
+    /// 9.2.0 — one track per writer version, most recently written last,
+    /// at most `MAX_WRITE_TRACKS`: versions write the committed tables
+    /// side by side now, and one track per table let each writer erase
+    /// the one before it. A version evicted from here raises
+    /// `tx_write_evicted`, and anything asked of a version at or below it
+    /// is answered by scanning the headers. Extraction verifies every
+    /// recorded position still carries the version — any mismatch
+    /// (compaction, inherited track, pre-track rows) falls back to the
+    /// full scan, so the fast path can be wrong about NOTHING, only slow.
+    tx_write_tracks: alloc::vec::Vec<TxWriteTrack>,
+    /// The highest version whose track was evicted.
+    tx_write_evicted: u64,
     /// v7.39 (round 493) — the snapshot floor below which a deleted row
     /// version is invisible to everyone, as of the statement now running.
     ///
