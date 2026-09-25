@@ -1240,11 +1240,13 @@ impl Engine {
         // v7.6.6 — Stage 2a: outbound FK check. For every row whose
         // local FK columns changed, the new value must exist in the
         // parent.
+        // The post-update rows, once for every check below (each used to
+        // copy them for itself).
+        let new_rows: Vec<Vec<Value<'static>>> = planned
+            .iter()
+            .map(|(_pos, new_vals)| new_vals.clone())
+            .collect();
         if !self_fks.is_empty() {
-            let new_rows: Vec<Vec<Value<'static>>> = planned
-                .iter()
-                .map(|(_pos, new_vals)| new_vals.clone())
-                .collect();
             // v7.39 (round 288) — a DEFERRED constraint is not checked
             // here; COMMIT (or SET CONSTRAINTS IMMEDIATE) runs it.
             let now = self.immediate_fks(&self_fks);
@@ -1265,10 +1267,6 @@ impl Engine {
         // (mailrs round-5 G3). Predicates evaluated against the
         // candidate post-UPDATE row; false rejects the UPDATE.
         {
-            let new_rows: Vec<Vec<Value<'static>>> = planned
-                .iter()
-                .map(|(_pos, new_vals)| new_vals.clone())
-                .collect();
             // v7.39 (read01 round 117) — NOT NULL on the post-update rows,
             // pre-write with PG's `DETAIL: Failing row contains (...)`. Before
             // CHECK, matching PG's ordering.
@@ -1300,11 +1298,7 @@ impl Engine {
                 }
             }
         }
-        {
-            let new_rows: Vec<Vec<Value<'static>>> =
-                planned.iter().map(|(_, v)| v.clone()).collect();
-            self.wait_for_uncommitted_unique_keys(table_name, &new_rows, Some(&changed_cols))?;
-        }
+        self.wait_for_uncommitted_unique_keys(table_name, &new_rows, Some(&changed_cols))?;
         // v7.38 (read01 U1) — UNIQUE / PRIMARY KEY + unique-index
         // enforcement on UPDATE. The pre-image of each updated row is
         // excluded from the existing-key set (see enforce_unique_updates),

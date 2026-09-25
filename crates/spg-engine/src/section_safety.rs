@@ -305,7 +305,7 @@ impl crate::Engine {
     }
 
     fn function_writes(&self, name: &str) -> bool {
-        let bare = spg_sql::namespace::bare_of(name).to_ascii_lowercase();
+        let bare = spg_sql::namespace::bare_of(name);
         crate::sequence::LOGGED_CALL_NEEDLES.iter().any(|needle| {
             needle
                 .strip_suffix(b"(")
@@ -314,7 +314,7 @@ impl crate::Engine {
             .active_catalog()
             .functions()
             .values()
-            .any(|f| spg_sql::namespace::bare_of(&f.name).eq_ignore_ascii_case(&bare))
+            .any(|f| spg_sql::namespace::bare_of(&f.name).eq_ignore_ascii_case(bare))
     }
 }
 

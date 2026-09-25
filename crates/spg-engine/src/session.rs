@@ -692,7 +692,14 @@ impl Engine {
 
     #[must_use]
     pub fn session_param(&self, name: &str) -> Option<&str> {
-        let lower = name.to_ascii_lowercase();
+        // 9.2.0 — callers name a setting in lower case; lowering a copy
+        // of every name was an allocation per lookup, several per
+        // statement.
+        let lower: alloc::borrow::Cow<'_, str> = if name.bytes().any(|b| b.is_ascii_uppercase()) {
+            alloc::borrow::Cow::Owned(name.to_ascii_lowercase())
+        } else {
+            alloc::borrow::Cow::Borrowed(name)
+        };
         // v7.39 (read01 round 118, B3) — `transaction_isolation` is not a plain
         // session GUC in the params map; it tracks the live per-transaction
         // level (`BEGIN ISOLATION LEVEL …`, reset at COMMIT/ROLLBACK). The wire
@@ -701,7 +708,10 @@ impl Engine {
         if lower == "transaction_isolation" {
             return Some(self.sess().current_isolation_level.as_pg_str());
         }
-        self.sess().session_params.get(&lower).map(String::as_str)
+        self.sess()
+            .session_params
+            .get(lower.as_ref())
+            .map(String::as_str)
     }
 
     /// v7.39 (read01 round 46) — raise a PG-style NOTICE for the statement
