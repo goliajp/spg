@@ -237,27 +237,6 @@ impl Engine {
         })
     }
 
-    /// Re-apply `rewrite_clock_calls` to a previously-prepared AST
-    /// (cache-friendly: the cached AST's embedded clock literal gets
-    /// re-pointed to current time without re-parsing).
-    pub fn refresh_clock(&self, s: &mut spg_sql::ast::SelectStatement) {
-        let Some(at) = self.clock_at() else {
-            return;
-        };
-        // Wrap as Statement::Select temporarily to reuse the public
-        // walker; cheap (one enum tag manipulation).
-        let mut stmt = Statement::Select(core::mem::take(s));
-        crate::clock::rewrite_clock_calls_at(
-            &mut stmt,
-            at,
-            self.sess().speaks_mysql,
-            self.session_tz_offset_at(at.xact),
-        );
-        if let Statement::Select(rewritten) = stmt {
-            *s = rewritten;
-        }
-    }
-
     /// v7.37.x (docker-fair SCALARSQ wire-overhead attack) — prepared
     /// SELECT that returns the full materialised `QueryResult` instead
     /// of driving an emit closure per row. The streaming variant is

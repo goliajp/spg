@@ -190,11 +190,10 @@ impl crate::Engine {
     pub fn replay_statement_in(
         &mut self,
         tx: TxId,
-        at_micros: i64,
-        random_state: u64,
+        inputs: crate::StatementInputs,
         sql: &str,
     ) -> Result<QueryResult, EngineError> {
-        self.replay_with_inputs(at_micros, random_state, |e| e.execute_in(sql, tx))
+        self.replay_with_inputs(inputs, |e| e.execute_in(sql, tx))
     }
 
     /// The `BEGIN` that opens a transaction like the one open in slot `tx`

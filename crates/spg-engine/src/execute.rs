@@ -485,21 +485,16 @@ impl Engine {
     /// `execute_prepared`'s substitution walk.
     ///
     /// Pgwire's `Parse` (P) message lands here.
+    /// 9.2.0 — the clock calls stay: a prepared statement reads the clock
+    /// when it runs, as PostgreSQL's does. Folded here, an extended-protocol
+    /// statement answered `now()` with the moment it was PARSED, not the
+    /// start of the transaction it ran in.
     pub fn prepare(&self, sql: &str) -> Result<Statement, ParseError> {
         let mut stmt = parser::parse_statement_with(sql, self.sql_dialect())?;
-        self.preprocess(&mut stmt);
+        self.preprocess_rest(&mut stmt);
         Ok(stmt)
     }
 
-    /// 9.0.0 — begin a statement: read the clock once, here, and hand
-    /// back the guard that releases the reading. Every clock function
-    /// the statement folds — including the ones inside a view's body,
-    /// which is parsed during execution — answers from it.
-    ///
-    /// Beginning a statement inside one is a no-op, so an entry point
-    /// may open it without asking whether its caller already did.
-    /// The wire layers open it per protocol message; the engine's own
-    /// entry points open it for callers that embed the engine.
     /// 9.2.0 — whether the statement just run was a COMMIT that its
     /// aborted transaction turned into a ROLLBACK. A host that logs
     /// statements must log it as ROLLBACK: the statement that failed was
@@ -511,8 +506,29 @@ impl Engine {
         self.ran_as_rollback
     }
 
+    /// 9.0.0 — begin a statement: read the clock once, here, and hand
+    /// back the guard that releases the reading. Every clock function
+    /// the statement folds — including the ones inside a view's body,
+    /// which is parsed during execution — answers from it.
+    ///
+    /// Beginning a statement inside one is a no-op, so an entry point
+    /// may open it without asking whether its caller already did.
+    /// The wire layers open it per protocol message; the engine's own
+    /// entry points open it for callers that embed the engine.
     pub fn begin_statement(&self) -> crate::clock::StatementClock {
         crate::clock::StatementClock::begin(self.clock)
+    }
+
+    /// 9.2.0 — begin a statement whose clock reading is `micros` (the
+    /// statements of one simple-query message share the moment it
+    /// arrived, as PostgreSQL's `statement_timestamp()` does), drawing on
+    /// the session's random state as it stands.
+    pub fn begin_statement_at(&self, micros: i64) -> crate::clock::StatementClock {
+        crate::clock::StatementClock::begin_at(crate::StatementInputs {
+            at: micros,
+            random: crate::eval::math::random_state(),
+            uuid_floor: crate::clock::current_uuid_floor(),
+        })
     }
 
     /// The floor a statement has to cross to reach the slow-query log,
@@ -564,7 +580,7 @@ impl Engine {
     /// `None` when no statement is running, or when no clock is
     /// installed — there is nothing to record then.
     #[must_use]
-    pub fn statement_volatiles(&self) -> Option<(i64, u64)> {
+    pub fn statement_volatiles(&self) -> Option<crate::StatementInputs> {
         crate::statement_volatiles()
     }
 
@@ -585,21 +601,20 @@ impl Engine {
     /// Whatever the statement raises.
     pub fn replay_statement(
         &mut self,
-        at_micros: i64,
-        random_state: u64,
+        inputs: crate::StatementInputs,
         sql: &str,
     ) -> Result<QueryResult, EngineError> {
-        self.replay_with_inputs(at_micros, random_state, |e| e.execute(sql))
+        self.replay_with_inputs(inputs, |e| e.execute(sql))
     }
 
     /// Run `run` with the clock answering `at_micros` and the PRNG in
     /// `random_state`, as the statement being replayed first ran.
     pub(crate) fn replay_with_inputs(
         &mut self,
-        at_micros: i64,
-        random_state: u64,
+        inputs: crate::StatementInputs,
         run: impl FnOnce(&mut Self) -> Result<QueryResult, EngineError>,
     ) -> Result<QueryResult, EngineError> {
+        let at_micros = inputs.at;
         let saved_clock = self.clock;
         let saved_fixed = crate::FIXED_CLOCK_MICROS.load(core::sync::atomic::Ordering::Relaxed);
         crate::FIXED_CLOCK_MICROS.store(at_micros, core::sync::atomic::Ordering::Relaxed);
@@ -608,7 +623,7 @@ impl Engine {
         // recorded instant too, not just the statement guard.
         self.clock = Some(crate::fixed_clock_from_env);
         let out = {
-            let _stmt = crate::clock::StatementClock::begin_at(at_micros, random_state);
+            let _stmt = crate::clock::StatementClock::begin_at(inputs);
             run(self)
         };
         self.clock = saved_clock;
@@ -620,17 +635,21 @@ impl Engine {
     /// the transaction's BEGIN when this slot has one open, the statement's
     /// own start otherwise, and the wall clock. See `clock::ClockAt`.
     pub(crate) fn clock_at(&self) -> Option<crate::clock::ClockAt> {
-        let wall = self.clock.map(|f| f())?;
+        let clock = self.clock?;
         // 9.0.0 — the statement's start is read once, when it starts, so
         // everything it grows on the way — a view's body above all —
         // folds to the same instant. See `clock::StatementClock`.
-        let stmt = crate::clock::stmt_start_micros().unwrap_or(wall);
+        let stmt = crate::clock::stmt_start_micros().unwrap_or_else(clock);
         let xact = self
             .current_tx
             .and_then(|tx| self.tx_catalogs.get(&tx))
             .and_then(|st| st.xact_start_micros)
             .unwrap_or(stmt);
-        Some(crate::clock::ClockAt { xact, stmt, wall })
+        Some(crate::clock::ClockAt {
+            xact,
+            stmt,
+            wall: crate::clock::WallClock::Read(clock),
+        })
     }
 
     /// r1043 — every pre-pass a parsed statement gets before execution,
@@ -655,15 +674,30 @@ impl Engine {
     /// now holds an instant, which is why the plan cache may not keep
     /// it (see `PreparedPlan::needs_preprocess`).
     pub(crate) fn preprocess(&self, stmt: &mut Statement) -> bool {
-        let mut clock_folded = false;
-        if let Some(at) = self.clock_at() {
-            clock_folded = crate::clock::rewrite_clock_calls_at(
-                stmt,
-                at,
-                self.sess().speaks_mysql,
-                self.session_tz_offset_at(at.xact),
-            );
-        }
+        let clock_folded = self.fold_clock_calls(stmt);
+        self.preprocess_rest(stmt);
+        clock_folded
+    }
+
+    /// 9.2.0 — replace `now()` and its family with this statement's
+    /// readings (the transaction's start, the statement's, the wall
+    /// clock); whether any was there.
+    pub(crate) fn fold_clock_calls(&self, stmt: &mut Statement) -> bool {
+        let Some(at) = self.clock_at() else {
+            return false;
+        };
+        crate::clock::rewrite_clock_calls_at(
+            stmt,
+            at,
+            self.sess().speaks_mysql,
+            self.session_tz_offset_at(at.xact),
+        )
+    }
+
+    /// 9.2.0 — every pre-pass but the clock's: what a statement prepared
+    /// now and run later gets now. Its clock is read when it runs
+    /// (`execute_stmt_with_cancel`), in the transaction it runs in.
+    pub(crate) fn preprocess_rest(&self, stmt: &mut Statement) {
         // r1042 — evaluate the constant parts of every predicate once,
         // here, instead of once per row. A cast on a literal is the
         // common case and it was costing an index seek: `WHERE id = 7`
@@ -686,7 +720,6 @@ impl Engine {
                 self.env_cfg.plan_deterministic,
             );
         }
-        clock_folded
     }
 
     /// v6.3.0 — cached prepare. Returns a cloned `Statement` from
@@ -794,7 +827,7 @@ impl Engine {
             .map(|plan| (plan.stmt.clone(), plan.needs_preprocess));
         if let Some((mut stmt, needs_preprocess)) = hit {
             if needs_preprocess {
-                self.preprocess(&mut stmt);
+                self.preprocess_rest(&mut stmt);
             }
             return Ok(stmt);
         }
@@ -803,7 +836,10 @@ impl Engine {
         self.sess_mut().plan_cache.evict(sql);
         let parsed = parser::parse_statement_with(sql, self.sql_dialect())?;
         let mut stmt = parsed.clone();
-        let clock_folded = self.preprocess(&mut stmt);
+        // 9.2.0 — unfolded (see `prepare`); whether it reads the clock
+        // still decides what the cache keeps.
+        let clock_folded = crate::clock::statement_reads_the_clock(&stmt, self.sess().speaks_mysql);
+        self.preprocess_rest(&mut stmt);
         let source_tables = plan_cache::collect_source_tables(&stmt);
         let plan = plan_cache::PreparedPlan {
             stmt: if clock_folded { parsed } else { stmt.clone() },
@@ -2258,6 +2294,12 @@ impl Engine {
         let mut stmt = stmt;
         if self.world.is_shared() && !self.runs_in_a_read_section(&mut stmt) {
             return Err(EngineError::NeedsWriteSection);
+        }
+        // 9.2.0 — the clock, read now, in the transaction this statement
+        // runs in (a prepared statement keeps its clock calls; see
+        // `prepare`).
+        if self.fold_clock_calls(&mut stmt) {
+            crate::constfold::fold_statement(&mut stmt);
         }
         let is_rollback_to_savepoint = matches!(stmt, Statement::RollbackToSavepoint(_));
         // 9.2.0 — MySQL undoes a failed statement and keeps the

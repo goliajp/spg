@@ -1573,6 +1573,14 @@ fn dispatch_pg_simple_query_multi(
     // at the top left those two in autocommit, each standing on its own.
     let script = stmts.len() > 1;
     let mut implicit_tx = false;
+    // 9.2.0 — the moment the message arrived, every statement's clock
+    // reading. The statements took none here (the single-statement path
+    // takes its own before it gets here), so their records carried no
+    // readings and a restart ran `now()`, `random()` and
+    // `gen_random_uuid()` again: measured, `BEGIN; INSERT …; COMMIT;` in
+    // one message came back with `now()` half a second later and every
+    // random value different.
+    let arrived = crate::wall_clock_micros();
     for (i, stmt) in stmts.iter().enumerate() {
         if script && !implicit_tx && *tx_state == b'I' && i + 1 < stmts.len() {
             let mut discard = Vec::new();
@@ -1595,9 +1603,15 @@ fn dispatch_pg_simple_query_multi(
             implicit_tx = true;
         }
         let pre_len = wbuf.len();
+        // Each statement pins the random state it starts from: the next one
+        // draws on after it, and replay restores each one's own.
+        let clock = crate::handles::local(state)
+            .ok()
+            .map(|e| e.begin_statement_at(arrived));
         handle_pg_simple_query_one_into_wbuf(
             stmt, state, conn_state, role, tx_state, settings, wbuf,
         )?;
+        drop(clock);
         // An explicit COMMIT/ROLLBACK inside the script closes whatever
         // was open, ours included — note this AFTER running the
         // statement, so the next iteration sees an idle connection and
@@ -3192,7 +3206,21 @@ pub(crate) fn flush_deferred_begin(
         true,
         &text,
     )?;
-    crate::wal::write_wal_statement(state, &records, &text, engine.in_mysql_dialect())?;
+    // 9.2.0 — under the transaction's own start, which is what `now()`
+    // answers inside it: the readings of the statement that happens to be
+    // logged first put `now()` that much later on replay (measured: every
+    // in-transaction `now()` moved by the gap between BEGIN and it).
+    let volatiles = spg_engine::statement_volatiles().map(|v| spg_engine::StatementInputs {
+        at: engine.xact_start_micros(conn_state.tx_id).unwrap_or(v.at),
+        ..v
+    });
+    crate::wal::write_wal_statement_with(
+        state,
+        &records,
+        &text,
+        engine.in_mysql_dialect(),
+        volatiles,
+    )?;
     crate::wal_session::mark_logged(state, conn_state);
     conn_state.tx_logged.store(true, Relaxed);
     conn_state.tx_wrote.store(false, Relaxed);
@@ -4007,6 +4035,11 @@ struct PreparedStmt {
     /// the text again on every Execute (1.4% of a `SELECT … FOR UPDATE`
     /// transaction's profile).
     mutating_call: bool,
+    /// 9.2.0 — whether it calls `now()` or another clock function: the
+    /// statement keeps those calls until it runs (`Engine::prepare`), and
+    /// the streaming SELECT entry, which takes the statement as it is,
+    /// cannot read the clock for it.
+    reads_clock: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -4196,6 +4229,7 @@ fn handle_parse(
             *slot = *inferred;
         }
     }
+    let reads_clock = spg_engine::statement_reads_the_clock(&ast, false);
     prepared.insert(
         name,
         PreparedStmt {
@@ -4204,6 +4238,7 @@ fn handle_parse(
             param_type_oids,
             row_desc_body,
             mutating_call: sql_has_sequence_mutator(sql.as_bytes()),
+            reads_clock,
             sql,
         },
     );
@@ -5007,7 +5042,8 @@ fn handle_execute(
         portal.params.is_empty(),
         max_rows,
         wants_binary,
-        ext_conn_in_tx || ext_mutating_call,
+        // 9.2.0 — nor one that reads the clock: see `reads_clock`.
+        ext_conn_in_tx || ext_mutating_call || stmt.reads_clock,
     ) {
         if matches!(role, Role::ReadOnly) {
             // SELECT is always read-allowed; the role check stays

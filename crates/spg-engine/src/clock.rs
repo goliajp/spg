@@ -110,7 +110,7 @@ pub(crate) fn rewrite_clock_calls(
         ClockAt {
             xact: now,
             stmt: now,
-            wall: now,
+            wall: WallClock::At(now),
         },
         mysql,
         tz_offset,
@@ -133,7 +133,26 @@ pub(crate) fn rewrite_clock_calls(
 pub(crate) struct ClockAt {
     pub(crate) xact: i64,
     pub(crate) stmt: i64,
-    pub(crate) wall: i64,
+    pub(crate) wall: WallClock,
+}
+
+/// 9.2.0 — the wall clock, read only by the one family that asks for it
+/// (`clock_timestamp()`): a statement folds its clock calls when it runs,
+/// and reading the host clock for every statement to fold nothing cost a
+/// clock call per statement.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum WallClock {
+    At(i64),
+    Read(crate::ClockFn),
+}
+
+impl WallClock {
+    fn read(self) -> i64 {
+        match self {
+            WallClock::At(v) => v,
+            WallClock::Read(f) => f(),
+        }
+    }
 }
 
 /// 9.0.0 — what one rewrite of one statement needs, and what it found.
@@ -188,13 +207,31 @@ pub(crate) fn folds_clock_call(e: &Expr, mysql: bool) -> bool {
         at: ClockAt {
             xact: 0,
             stmt: 0,
-            wall: 0,
+            wall: WallClock::At(0),
         },
         mysql,
         tz_offset: 0,
         folded: core::cell::Cell::new(false),
     };
     clock_replacement_for(e, &cx).is_some()
+}
+
+/// 9.2.0 — whether `stmt` calls anything in the clock family, asked of
+/// the folder itself on a copy (any instant will do). For a host that has
+/// to route a statement by it, and for the plan cache; not per execution.
+#[must_use]
+pub fn statement_reads_the_clock(stmt: &Statement, mysql: bool) -> bool {
+    let mut probe = stmt.clone();
+    rewrite_clock_calls_at(
+        &mut probe,
+        ClockAt {
+            xact: 0,
+            stmt: 0,
+            wall: WallClock::At(0),
+        },
+        mysql,
+        0,
+    )
 }
 
 fn rewrite_stmt_clock(stmt: &mut Statement, cx: &ClockFold) {
@@ -682,7 +719,7 @@ fn clock_replacement_for(e: &Expr, cx: &ClockFold) -> Option<Expr> {
     let now = if kind == ClockSite::Fn && name.eq_ignore_ascii_case("statement_timestamp") {
         cx.at.stmt
     } else if kind == ClockSite::Fn && name.eq_ignore_ascii_case("clock_timestamp") {
-        cx.at.wall
+        cx.at.wall.read()
     } else {
         cx.at.xact
     };
@@ -825,6 +862,109 @@ fn store_stmt_start(v: i64) {
     STMT_START.store(v, core::sync::atomic::Ordering::Relaxed);
 }
 
+#[cfg(feature = "std")]
+std::thread_local! {
+    /// 9.2.0 — calls numbered within the running statement; see
+    /// [`next_statement_seq`].
+    static STMT_SEQ: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
+
+#[cfg(not(feature = "std"))]
+static STMT_SEQ: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+#[cfg(feature = "std")]
+fn reset_statement_seq() {
+    STMT_SEQ.with(|c| c.set(0));
+}
+
+#[cfg(not(feature = "std"))]
+fn reset_statement_seq() {
+    STMT_SEQ.store(0, core::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(feature = "std")]
+std::thread_local! {
+    /// 9.2.0 — the last `uuidv7` this backend minted, packed as
+    /// `(millisecond << 12) | 12-bit field`; see [`next_uuidv7_slot`].
+    static UUID_FLOOR: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+    /// ... and what it was when the running statement started, which is
+    /// the statement's input (recorded with it, pinned on replay).
+    static STMT_UUID_FLOOR: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
+#[cfg(not(feature = "std"))]
+static UUID_FLOOR: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+#[cfg(not(feature = "std"))]
+static STMT_UUID_FLOOR: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+#[cfg(feature = "std")]
+fn uuid_floor() -> u64 {
+    UUID_FLOOR.with(core::cell::Cell::get)
+}
+#[cfg(not(feature = "std"))]
+fn uuid_floor() -> u64 {
+    UUID_FLOOR.load(core::sync::atomic::Ordering::Relaxed)
+}
+#[cfg(feature = "std")]
+fn set_uuid_floor(v: u64) {
+    UUID_FLOOR.with(|c| c.set(v));
+}
+#[cfg(not(feature = "std"))]
+fn set_uuid_floor(v: u64) {
+    UUID_FLOOR.store(v, core::sync::atomic::Ordering::Relaxed);
+}
+#[cfg(feature = "std")]
+fn stmt_uuid_floor() -> u64 {
+    STMT_UUID_FLOOR.with(core::cell::Cell::get)
+}
+#[cfg(not(feature = "std"))]
+fn stmt_uuid_floor() -> u64 {
+    STMT_UUID_FLOOR.load(core::sync::atomic::Ordering::Relaxed)
+}
+#[cfg(feature = "std")]
+fn set_stmt_uuid_floor(v: u64) {
+    STMT_UUID_FLOOR.with(|c| c.set(v));
+}
+#[cfg(not(feature = "std"))]
+fn set_stmt_uuid_floor(v: u64) {
+    STMT_UUID_FLOOR.store(v, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// 9.2.0 — the backend's last `uuidv7` time field (for a host beginning a
+/// statement with readings of its own; see `Engine::begin_statement_at`).
+pub(crate) fn current_uuid_floor() -> u64 {
+    uuid_floor()
+}
+
+/// 9.2.0 — the `uuidv7` time field to mint: `natural` (the statement's
+/// instant and the call's number), or one past the last one this backend
+/// minted when that is not below it. PostgreSQL 18 keeps a backend's
+/// uuidv7 values strictly increasing; the floor is what makes that hold
+/// across statements that start in the same instant, and it is one of the
+/// statement's inputs so a replay mints the same values.
+pub(crate) fn next_uuidv7_slot(natural: u64) -> u64 {
+    let v = natural.max(uuid_floor().saturating_add(1));
+    set_uuid_floor(v);
+    v
+}
+
+/// 9.2.0 — 0, 1, 2 … for the calls of the running statement that need an
+/// order of their own (`uuidv7`): a function of the statement alone, so a
+/// replay of the statement numbers them the same.
+#[cfg(feature = "std")]
+pub(crate) fn next_statement_seq() -> u32 {
+    STMT_SEQ.with(|c| {
+        let n = c.get();
+        c.set(n.saturating_add(1));
+        n
+    })
+}
+
+#[cfg(not(feature = "std"))]
+pub(crate) fn next_statement_seq() -> u32 {
+    STMT_SEQ.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+}
+
 /// The instant the running statement started, if one is running.
 pub(crate) fn stmt_start_micros() -> Option<i64> {
     let v = load_stmt_start();
@@ -877,8 +1017,27 @@ pub(crate) fn stmt_random_state() -> Option<u64> {
 /// clock: there is nothing to record then, and a WAL record without
 /// them replays the way every build before 9.0.4 did.
 #[must_use]
-pub fn statement_volatiles() -> Option<(i64, u64)> {
-    Some((stmt_start_micros()?, stmt_random_state()?))
+pub fn statement_volatiles() -> Option<StatementInputs> {
+    Some(StatementInputs {
+        at: stmt_start_micros()?,
+        random: stmt_random_state()?,
+        uuid_floor: stmt_uuid_floor(),
+    })
+}
+
+/// 9.2.0 — what a statement drew on besides its SQL: the instant it
+/// started, the random state it started from, and the last `uuidv7` its
+/// backend had minted. A host that logs statements as text records these
+/// with each one and hands them back on replay
+/// ([`crate::Engine::replay_statement`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatementInputs {
+    /// Microseconds since the Unix epoch.
+    pub at: i64,
+    /// The session PRNG's state.
+    pub random: u64,
+    /// The backend's last `uuidv7` time field, packed.
+    pub uuid_floor: u64,
 }
 
 /// 9.0.0 — a running statement, for the length of one.
@@ -930,6 +1089,8 @@ impl StatementClock {
             && let Some(f) = clock
         {
             let us = f();
+            reset_statement_seq();
+            set_stmt_uuid_floor(uuid_floor());
             store_stmt_start(us);
             // 9.0.5 — mirror it where the scan paths can read it, so
             // `pg_stat_user_tables.last_seq_scan` costs a relaxed store
@@ -943,10 +1104,18 @@ impl StatementClock {
     /// 9.0.4 — pin the readings recovery recorded, rather than taking
     /// fresh ones, and put the PRNG back on the state the statement
     /// drew from.
-    pub(crate) fn begin_at(micros: i64, random: u64) -> Self {
+    pub(crate) fn begin_at(inputs: StatementInputs) -> Self {
+        let StatementInputs {
+            at: micros,
+            random,
+            uuid_floor,
+        } = inputs;
         let prev = load_stmt_start();
         let prev_random = load_stmt_random();
         if prev == UNSET {
+            reset_statement_seq();
+            set_uuid_floor(uuid_floor);
+            set_stmt_uuid_floor(uuid_floor);
             store_stmt_start(micros);
             spg_storage::set_statement_micros(micros);
             crate::eval::math::restore_random_state(random);

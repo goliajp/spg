@@ -247,7 +247,7 @@ pub(crate) struct ReplayState {
     /// `SUBSCRIPTION_UNIT` records this log holds.
     subscriptions: BTreeMap<String, ReplayState>,
     /// What the last volatile-inputs record carried (9.0.4).
-    pub(crate) volatiles: Option<(i64, u64)>,
+    pub(crate) volatiles: Option<spg_engine::StatementInputs>,
     /// What the last `SESSION` prefix said, waiting for its statement.
     prefix: Option<(u32, bool)>,
     /// Each session's open transaction, in recovery's own slots.
@@ -412,9 +412,9 @@ impl ReplayState {
             engine.set_mysql_dialect(true);
         }
         let outcome = match (tx, volatiles) {
-            (Some(tx), Some((at, random))) => engine.replay_statement_in(tx, at, random, sql),
+            (Some(tx), Some(inputs)) => engine.replay_statement_in(tx, inputs, sql),
             (Some(tx), None) => engine.execute_in(sql, tx),
-            (None, Some((at, random))) => engine.replay_statement(at, random, sql),
+            (None, Some(inputs)) => engine.replay_statement(inputs, sql),
             (None, None) => engine.execute(sql),
         };
         if mysql && !dialect_was {

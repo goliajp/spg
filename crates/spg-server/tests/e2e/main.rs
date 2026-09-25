@@ -579,6 +579,7 @@ mod e2e_update_delete;
 mod e2e_utility_wire_shape_v7411;
 mod e2e_values_session_zone_920;
 mod e2e_vector;
+mod e2e_volatile_replay_920;
 #[allow(
     clippy::cast_lossless,
     clippy::cast_possible_truncation,

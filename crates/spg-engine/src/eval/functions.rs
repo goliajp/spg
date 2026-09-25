@@ -11235,12 +11235,11 @@ fn apply_function_dispatch(
         // sorts by generation time, making it the preferred PK for
         // write-heavy indexes.
         //
-        // v7.38 (read01 P6.08) — the prefix is now the host wall clock
-        // (µs → ms) when one is attached, giving a real time-ordered
-        // value; with no host clock it falls back to the deterministic
-        // 2020-01-01 anchor. Either way the process-wide monotonic guard
-        // (`uuidv7_monotonic`) keeps successive UUIDs strictly ordered
-        // within a millisecond and across a backward clock step.
+        // v7.38 (read01 P6.08) — the prefix is the host wall clock (µs →
+        // ms) when one is attached, giving a real time-ordered value; with
+        // no host clock it falls back to the deterministic 2020-01-01
+        // anchor. 9.2.0 — the statement's instant, ordered within the
+        // statement by the call's number (see the arm).
         "uuidv7" | "uuid_generate_v7" | "gen_uuid_v7" => {
             // v7.39 (round 510) — `uuidv7(shift interval)` offsets the
             // embedded timestamp, which is how PG18 lets a caller mint an
@@ -11278,11 +11277,24 @@ fn apply_function_dispatch(
             };
             const ANCHOR_MS: u64 = 1_577_836_800_000;
             let rand_b = super::math::prng_next_u64();
-            let base_ms = match ctx.clock {
-                Some(f) => ((f().saturating_add(shift_us)).max(0) as u64) / 1000,
-                None => (ANCHOR_MS as i64).saturating_add(shift_us / 1000).max(0) as u64,
-            };
-            let (ts, counter) = super::math::uuidv7_monotonic(base_ms);
+            // 9.2.0 — the statement's own instant, not the clock at the
+            // call, and a 12-bit field of its sub-millisecond part plus the
+            // call's number within the statement (PostgreSQL 18 also
+            // spends those bits on sub-millisecond time): a replay of the
+            // statement mints the same ids. They were read off the live
+            // clock and a process-wide counter, so a restart rewrote every
+            // stored uuidv7 (measured).
+            let base_us = crate::clock::stmt_start_micros()
+                .or_else(|| ctx.clock.map(|f| f()))
+                .unwrap_or(ANCHOR_MS as i64 * 1000)
+                .saturating_add(shift_us)
+                .max(0) as u64;
+            let slot = (base_us % 1000) * 4096 / 1000
+                + u64::from(crate::clock::next_statement_seq());
+            let natural = ((base_us / 1000 + slot / 4096) << 12) | (slot % 4096);
+            let packed = crate::clock::next_uuidv7_slot(natural);
+            let ts = packed >> 12;
+            let counter = (packed & 0xFFF) as u16;
             let mut b = [0u8; 16];
             // 48-bit big-endian timestamp.
             b[0] = (ts >> 40) as u8;

@@ -120,16 +120,22 @@ pub(crate) const WAL_COMPRESS_MIN_BYTES: usize = 256;
 /// the statement drew from. `None` (no statement running, or no clock
 /// installed) writes nothing: the SQL record then replays as it always
 /// did.
-pub(crate) fn encode_wal_volatile_inputs(volatiles: Option<(i64, u64)>) -> Vec<u8> {
-    let Some((micros, random)) = volatiles else {
+/// 9.2.0 — 24 bytes: the instant, the random state and the backend's
+/// `uuidv7` floor (`spg_engine::StatementInputs`). Records written before
+/// 9.2.0 carry the first two (16 bytes) and read back with a floor of 0.
+pub(crate) fn encode_wal_volatile_inputs(
+    volatiles: Option<spg_engine::StatementInputs>,
+) -> Vec<u8> {
+    let Some(v) = volatiles else {
         return Vec::new();
     };
-    let mut payload = [0u8; 16];
-    payload[..8].copy_from_slice(&micros.to_le_bytes());
-    payload[8..].copy_from_slice(&random.to_le_bytes());
-    // 16 bytes cannot alias the framing sentinels, so this cannot fail.
+    let mut payload = [0u8; 24];
+    payload[..8].copy_from_slice(&v.at.to_le_bytes());
+    payload[8..16].copy_from_slice(&v.random.to_le_bytes());
+    payload[16..].copy_from_slice(&v.uuid_floor.to_le_bytes());
+    // 24 bytes cannot alias the framing sentinels, so this cannot fail.
     encode_wal_v3_record(WAL_V3_TYPE_VOLATILE_INPUTS, &payload)
-        .expect("a 16-byte payload is always encodable")
+        .expect("a 24-byte payload is always encodable")
 }
 
 pub(crate) fn encode_wal_record(sql: &str) -> std::io::Result<Vec<u8>> {
@@ -1097,6 +1103,19 @@ pub(crate) fn write_wal_statement(
     sql: &str,
     mysql: bool,
 ) -> std::io::Result<u64> {
+    write_wal_statement_with(state, prefix, sql, mysql, spg_engine::statement_volatiles())
+}
+
+/// [`write_wal_statement`] with the readings `sql` ran under given
+/// explicitly: a record written for another statement than the one this
+/// thread is running (a deferred BEGIN).
+pub(crate) fn write_wal_statement_with(
+    state: &ServerState,
+    prefix: &[u8],
+    sql: &str,
+    mysql: bool,
+    volatiles: Option<spg_engine::StatementInputs>,
+) -> std::io::Result<u64> {
     let Some(wal) = state.wal.as_ref() else {
         return Ok(0);
     };
@@ -1115,9 +1134,7 @@ pub(crate) fn write_wal_statement(
     // paths, and both readings live per backend anyway.
     // 9.2.0 — whose statement it is goes first; see `wal_session`.
     let mut entry = prefix.to_vec();
-    entry.extend_from_slice(&encode_wal_volatile_inputs(
-        spg_engine::statement_volatiles(),
-    ));
+    entry.extend_from_slice(&encode_wal_volatile_inputs(volatiles));
     if mysql {
         entry.extend_from_slice(&encode_wal_auto_commit_sql_mysql(sql, &state.metrics)?);
     } else {
@@ -1336,15 +1353,24 @@ pub(crate) fn dispatch_v3_record(
 ) -> std::io::Result<bool> {
     match tag {
         WAL_V3_TYPE_VOLATILE_INPUTS => {
-            let Ok(arr) = <[u8; 16]>::try_from(payload) else {
+            if payload.len() != 16 && payload.len() != 24 {
                 return Err(std::io::Error::other(format!(
-                    "WAL volatile_inputs at offset {frame_off} has {}-byte payload (expected 16)",
+                    "WAL volatile_inputs at offset {frame_off} has {}-byte payload (expected 16 or 24)",
                     payload.len()
                 )));
+            }
+            let word = |at: usize| {
+                <[u8; 8]>::try_from(&payload[at..at + 8]).expect("length checked above")
             };
-            let micros = i64::from_le_bytes(arr[..8].try_into().expect("checked len above"));
-            let random = u64::from_le_bytes(arr[8..].try_into().expect("checked len above"));
-            state.volatiles = Some((micros, random));
+            state.volatiles = Some(spg_engine::StatementInputs {
+                at: i64::from_le_bytes(word(0)),
+                random: u64::from_le_bytes(word(8)),
+                uuid_floor: if payload.len() == 24 {
+                    u64::from_le_bytes(word(16))
+                } else {
+                    0
+                },
+            });
             Ok(false)
         }
         WAL_V3_TYPE_AUTO_COMMIT_SQL | WAL_V3_TYPE_MYSQL_SQL | WAL_V3_TYPE_COMPRESSED_SQL => {

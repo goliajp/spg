@@ -54,3 +54,23 @@ fn uuidv7_monotonic_without_a_clock() {
     let mut e = Engine::new();
     assert_eq!(text(&mut e, "SELECT (uuidv7() < uuidv7())::text"), "true");
 }
+
+/// 9.2.0 — a statement prepared now and run later reads the clock when it
+/// runs, in the transaction it runs in: `prepare` used to fold `now()`
+/// into the moment it was prepared.
+#[test]
+fn a_prepared_statement_reads_the_clock_of_its_execution() {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    static T: AtomicI64 = AtomicI64::new(1_700_000_000_000_000);
+    fn ticking() -> i64 {
+        T.fetch_add(1_000, Ordering::SeqCst)
+    }
+    let mut e = Engine::new().with_clock(ticking);
+    e.execute("CREATE TABLE w (t timestamptz)").unwrap();
+    let insert = e.prepare("INSERT INTO w VALUES (now())").unwrap();
+    e.execute("BEGIN").unwrap();
+    e.execute("SELECT 1").unwrap();
+    e.execute_prepared(insert, &[]).unwrap();
+    assert_eq!(text(&mut e, "SELECT (t = now())::text FROM w"), "true");
+    e.execute("COMMIT").unwrap();
+}
