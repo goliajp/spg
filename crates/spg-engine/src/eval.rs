@@ -755,7 +755,7 @@ impl SessionCoercion {
 /// and a grep for `dml_session` finds every path that has it.
 pub(crate) struct DmlSession {
     pub gucs: alloc::collections::BTreeMap<String, String>,
-    pub users: crate::users::UserStore,
+    pub users: alloc::sync::Arc<crate::users::UserStore>,
     pub render_style: RenderStyle,
     pub tz_offset_fn: Option<crate::TzOffsetFn>,
     pub tz_localize_fn: Option<crate::TzLocalizeFn>,

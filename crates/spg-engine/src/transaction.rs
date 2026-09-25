@@ -1159,7 +1159,7 @@ impl Engine {
         // committed roles vanished (measured: count 0 after COMMIT).
         // The shadow exists only if role DDL ran, so this is precise.
         if let Some(shadow) = state.users.take() {
-            self.world.users = shadow;
+            self.world.users = alloc::sync::Arc::new(shadow);
         }
         let live_counters = self.world.catalog.sequence_counters();
         if state.shadow_dirty {

@@ -1420,7 +1420,7 @@ pub(crate) struct PreparedSqlStatement {
 #[derive(Debug, Clone)]
 pub struct EngineSnapshot {
     catalog: Catalog,
-    users: UserStore,
+    users: alloc::sync::Arc<UserStore>,
     publications: publications::Publications,
     subscriptions: subscriptions::Subscriptions,
     statistics: statistics::Statistics,
@@ -1927,7 +1927,7 @@ impl Engine {
                 catalog: Self::shared(Catalog::new()),
                 table_last_commit: BTreeMap::new(),
                 commit_seq: 0,
-                users: UserStore::new(),
+                users: alloc::sync::Arc::new(UserStore::new()),
                 publications: publications::Publications::new(),
                 subscriptions: subscriptions::Subscriptions::new(),
                 statistics: statistics::Statistics::new(),
@@ -2417,7 +2417,7 @@ impl Engine {
                 catalog: Self::shared(catalog),
                 table_last_commit: BTreeMap::new(),
                 commit_seq: 0,
-                users: UserStore::new(),
+                users: alloc::sync::Arc::new(UserStore::new()),
                 publications: publications::Publications::new(),
                 subscriptions: subscriptions::Subscriptions::new(),
                 statistics: statistics::Statistics::new(),
@@ -2598,7 +2598,7 @@ impl Engine {
                         catalog: Self::shared(catalog),
                         table_last_commit: BTreeMap::new(),
                         commit_seq: 0,
-                        users,
+                        users: alloc::sync::Arc::new(users),
                         publications,
                         subscriptions,
                         statistics,
@@ -3629,7 +3629,7 @@ impl Engine {
                     .get(&tx)
                     .is_some_and(|state| state.users.is_none())
                 {
-                    let committed = self.world.users.clone();
+                    let committed = (*self.world.users).clone();
                     if let Some(state) = self.tx_catalogs.get_mut(&tx) {
                         state.users = Some(committed);
                     }
@@ -3639,7 +3639,7 @@ impl Engine {
                     .and_then(|state| state.users.as_mut())
                     .expect("role shadow ensured just above for an open tx slot")
             }
-            None => &mut self.world.users,
+            None => alloc::sync::Arc::make_mut(&mut self.world.users),
         }
     }
 

@@ -20,56 +20,67 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use spg_storage::{Table, Value};
 
-/// The parsed expression of every B-tree expression index on a table, one
-/// slot per entry of `table.indices()`, `None` where the index keys on a
-/// column of its own.
+/// What a new row version must carry for each entry of `table.indices()`,
+/// slot by slot. `None` from [`ExprKeyPlan::for_table`] when no slot needs
+/// a supplied key.
 pub(crate) struct ExprKeyPlan {
-    exprs: Vec<Option<spg_sql::ast::Expr>>,
-    /// v7.38.18 (S0) — slot-parallel too: the collation an index keys
-    /// under when it keys on a column that collates by a locale. The two
-    /// are exclusive by construction (`Table::index_collation` answers
-    /// `None` for an index that has an expression).
-    collations: Vec<Option<alloc::string::String>>,
-    /// Slot-parallel key column position, for the collated slots.
-    key_columns: Vec<usize>,
+    slots: Vec<KeySlot>,
+}
+
+/// One index's supplied key.
+enum KeySlot {
+    /// The index keys on a column of its own; storage derives the key.
+    Column,
+    /// v7.38.18 (S0) — the index keys on a column that collates by a
+    /// locale: the key is the column's value as an ICU sort key, which is
+    /// what makes the byte-ordered B-tree order it by the locale.
+    ///
+    /// 9.2.0 — the collator is resolved once, with the plan. It was
+    /// resolved per ROW, and resolving builds an ICU collator.
+    /// `None` when this build cannot perform the collation, which enters
+    /// no key.
+    Collated {
+        column: usize,
+        collated: Option<crate::collate::Collated>,
+    },
+    /// An expression index: the key is the expression's value.
+    Expr(spg_sql::ast::Expr),
 }
 
 impl ExprKeyPlan {
     /// `None` when the table has no expression index — the ordinary case,
     /// and the one that must stay free.
     pub(crate) fn for_table(table: &Table) -> Result<Option<Self>, EngineError> {
-        // v7.38.18 (S0) — a locale-collated column index takes a supplied
-        // key too, so the plan has to cover it or its slot arrives empty
-        // and the index retires on the first insert.
-        let collations: Vec<Option<alloc::string::String>> = table
+        // A locale-collated column index and an expression are exclusive
+        // by construction: `Table::index_collation` answers `None` for an
+        // index that has an expression.
+        if !table
             .indices()
             .iter()
-            .map(|i| table.index_collation(i).map(alloc::string::String::from))
-            .collect();
-        if !table.indices().iter().any(|i| i.expression.is_some())
-            && collations.iter().all(Option::is_none)
+            .any(|i| i.expression.is_some() || table.index_collation(i).is_some())
         {
             return Ok(None);
         }
-        let mut exprs = Vec::with_capacity(table.indices().len());
+        let mut slots = Vec::with_capacity(table.indices().len());
         for idx in table.indices() {
-            let parsed = match &idx.expression {
-                Some(src) => Some(spg_sql::parser::parse_expression(src).map_err(|e| {
+            let slot = if let Some(src) = &idx.expression {
+                KeySlot::Expr(spg_sql::parser::parse_expression(src).map_err(|e| {
                     EngineError::Unsupported(alloc::format!(
                         "index {:?} expression {src:?} failed to re-parse: {e:?}",
                         idx.name
                     ))
-                })?),
-                None => None,
+                })?)
+            } else if let Some(coll) = table.index_collation(idx) {
+                KeySlot::Collated {
+                    column: idx.column_position,
+                    collated: crate::collate::Collated::resolve(coll),
+                }
+            } else {
+                KeySlot::Column
             };
-            exprs.push(parsed);
+            slots.push(slot);
         }
-        let key_columns: Vec<usize> = table.indices().iter().map(|i| i.column_position).collect();
-        Ok(Some(Self {
-            exprs,
-            collations,
-            key_columns,
-        }))
+        Ok(Some(Self { slots }))
     }
 
     /// 9.0.3 — [`Self::keys_for`] with its evaluation context built from
@@ -107,29 +118,24 @@ impl ExprKeyPlan {
         values: &[Value<'static>],
         ctx: &eval::EvalContext<'_>,
     ) -> Result<Vec<Option<Value<'static>>>, EngineError> {
-        let row = spg_storage::Row {
-            values: values.to_vec(),
-        };
-        let mut out = Vec::with_capacity(self.exprs.len());
-        for (slot, expr) in self.exprs.iter().enumerate() {
-            // v7.38.18 (S0) — the collated slot: this column's value
-            // encoded as an ICU sort key, which is what makes the
-            // byte-ordered B-tree order it by the locale.
-            if let Some(Some(coll)) = self.collations.get(slot) {
-                let pos = self.key_columns[slot];
-                out.push(
-                    crate::collate::Collated::resolve(coll)
-                        .and_then(|c| collated_key(&c, values.get(pos))),
-                );
-                continue;
-            }
-            out.push(match expr {
-                Some(e) => {
-                    let v = eval::eval_expr(e, &row, ctx)
+        // Only an expression reads the row as a `Row`; copy it once, and
+        // only when a slot needs it.
+        let mut row: Option<spg_storage::Row<'static>> = None;
+        let mut out = Vec::with_capacity(self.slots.len());
+        for slot in &self.slots {
+            out.push(match slot {
+                KeySlot::Column => None,
+                KeySlot::Collated { column, collated } => collated
+                    .as_ref()
+                    .and_then(|c| collated_key(c, values.get(*column))),
+                KeySlot::Expr(e) => {
+                    let row = row.get_or_insert_with(|| spg_storage::Row {
+                        values: values.to_vec(),
+                    });
+                    let v = eval::eval_expr(e, row, ctx)
                         .map_err(|e| EngineError::Unsupported(alloc::format!("{e:?}")))?;
                     (!v.is_null()).then_some(v)
                 }
-                None => None,
             });
         }
         Ok(out)

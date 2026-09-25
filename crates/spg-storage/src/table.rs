@@ -1492,6 +1492,14 @@ impl Table {
         // holding `indices` mutably.
         let horizon = self.prune_horizon;
         let headers = &self.headers;
+        let keep_live = |loc: RowLocator| match loc {
+            RowLocator::Hot(i) => headers
+                .get(i)
+                .is_none_or(|h| !crate::vacuum::is_reclaimable(h.xmax, horizon)),
+            RowLocator::Cold { .. } => true,
+        };
+        // A horizon of 0 keeps everything, so there is nothing to prune.
+        let prune: Option<&dyn Fn(RowLocator) -> bool> = (horizon > 0).then_some(&keep_live);
         // Pre-validate before mutating: ensure indices receive an IndexKey.
         // For NSW we defer the graph update to *after* the row is pushed
         // so the kNN search can see it in `self.rows`.
@@ -1555,9 +1563,6 @@ impl Table {
                         // in-place MVCC an UPDATE appends a new row VERSION, so an
                         // ordinary `SET flag = 'done'` over a batch lands every
                         // one of them on the same key.
-                        let mut entries = map
-                            .insert_mut(key.clone(), crate::posting::PostingList::new())
-                            .unwrap_or_default();
                         // v7.39 (round 493) — drop this key's dead versions while
                         // the list is already in hand.
                         //
@@ -1571,8 +1576,7 @@ impl Table {
                         //
                         // Vacuum already prunes them — by rebuilding every index,
                         // which is why it runs rarely enough for this to matter.
-                        // Here the work is free: the list is cloned on this path
-                        // anyway and is about to be written back.
+                        // Here the work is free: the list is already in hand.
                         //
                         // Safety is vacuum's own argument: `prune_horizon` is the
                         // floor of every live snapshot, so a version reclaimable
@@ -1603,16 +1607,7 @@ impl Table {
                         // can only delay reclamation; it never drops a live
                         // locator, so the safety argument in the note above is
                         // untouched.
-                        if horizon > 0 && entries.len() > 1 && entries.len().is_power_of_two() {
-                            entries.retain(|loc| match loc {
-                                RowLocator::Hot(i) => headers.get(i).is_none_or(|h| {
-                                    !crate::vacuum::is_reclaimable(h.xmax, horizon)
-                                }),
-                                RowLocator::Cold { .. } => true,
-                            });
-                        }
-                        entries.push(RowLocator::Hot(new_row_idx));
-                        map.insert_mut(key, entries);
+                        append_version(map, key, RowLocator::Hot(new_row_idx), prune);
                     }
                 }
                 // v7.38.1 (L12) — multi-column key: every component must
@@ -1626,19 +1621,7 @@ impl Table {
                         idx.column_position,
                         &idx.extra_column_positions,
                     ) {
-                        let mut entries = map
-                            .insert_mut(key.clone(), crate::posting::PostingList::new())
-                            .unwrap_or_default();
-                        if horizon > 0 && entries.len() > 1 && entries.len().is_power_of_two() {
-                            entries.retain(|loc| match loc {
-                                RowLocator::Hot(i) => headers.get(i).is_none_or(|h| {
-                                    !crate::vacuum::is_reclaimable(h.xmax, horizon)
-                                }),
-                                RowLocator::Cold { .. } => true,
-                            });
-                        }
-                        entries.push(RowLocator::Hot(new_row_idx));
-                        map.insert_mut(key, entries);
+                        append_version(map, key, RowLocator::Hot(new_row_idx), prune);
                     }
                 }
                 IndexKind::Gin(map) => {
@@ -2355,6 +2338,37 @@ impl Table {
     }
 }
 
+/// 9.2.0 — add a row version's locator under `key`, creating the list
+/// when the key is new, in ONE descent.
+///
+/// It took the list out with `insert_mut(key, empty)` and put it back with
+/// a second `insert_mut` — two walks down the tree and, under a shared
+/// snapshot, two path copies — for every version on every index. The
+/// sentori ingest transaction writes eleven row versions into six
+/// indexes each.
+///
+/// `prune_dead`, when given, drops locators it rejects once the list has
+/// doubled since it was last pruned (see the note at the call site in
+/// `insert_keyed`).
+fn append_version<K: Ord + Clone>(
+    map: &mut crate::persistent_btree::PersistentBTreeMap<K, crate::posting::PostingList>,
+    key: K,
+    locator: RowLocator,
+    prune_dead: Option<&dyn Fn(RowLocator) -> bool>,
+) {
+    if let Some(entries) = map.get_mut(&key) {
+        if let Some(keep) = prune_dead
+            && entries.len() > 1
+            && entries.len().is_power_of_two()
+        {
+            entries.retain(keep);
+        }
+        entries.push(locator);
+    } else {
+        map.insert_mut(key, crate::posting::PostingList::single(locator));
+    }
+}
+
 /// Extend one posting list, creating it when the key is new.
 fn push_posting(
     map: &mut crate::persistent_btree::PersistentBTreeMap<String, crate::posting::PostingList>,
@@ -2380,11 +2394,7 @@ impl Table {
         match &mut idx.kind {
             IndexKind::BTree(map) => {
                 if let Some(key) = IndexKey::from_value(cell) {
-                    let mut entries = map
-                        .insert_mut(key.clone(), crate::posting::PostingList::new())
-                        .unwrap_or_default();
-                    entries.push(RowLocator::Hot(row_idx));
-                    map.insert_mut(key, entries);
+                    append_version(map, key, RowLocator::Hot(row_idx), None);
                 }
             }
             IndexKind::Gin(map) => {

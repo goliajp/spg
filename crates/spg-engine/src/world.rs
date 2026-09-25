@@ -49,7 +49,10 @@ pub(crate) struct World {
     /// (open mode vs legacy single-password mode). User CRUD goes
     /// through `create_user`/`drop_user`/`verify_user`; persistence
     /// rides the snapshot envelope alongside the catalog.
-    pub(crate) users: UserStore,
+    /// 9.2.0 — shared, so a write statement's evaluation context
+    /// (`Engine::dml_session`) takes it by a reference count instead of
+    /// deep-copying every role and membership per statement.
+    pub(crate) users: alloc::sync::Arc<UserStore>,
     /// v6.1.2 logical-replication publication catalog. Empty until
     /// `CREATE PUBLICATION` runs. Persistence rides the v3 envelope
     /// trailer (see `build_envelope`).
