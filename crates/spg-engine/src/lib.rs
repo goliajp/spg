@@ -551,6 +551,11 @@ pub enum EngineError {
     /// (`Engine::enter_write`). A host that never detaches its engine's
     /// world never sees this.
     NeedsWriteSection,
+    /// 9.2.0 (N4) — the statement writes only rows of these tables
+    /// (catalog keys), stamped with its transaction's version, and was
+    /// started in a read section. It did nothing; run it again in a row
+    /// section over them (`Engine::enter_rows`), or in a write section.
+    NeedsRowSection(Vec<String>),
     /// 8.0.3 — an error a PL/pgSQL block raised and no handler caught,
     /// with the SQLSTATE PG gives it: `P0001` for `RAISE EXCEPTION`, or the
     /// code of whatever the block's statement failed with. It used to reach
@@ -650,6 +655,13 @@ impl fmt::Display for EngineError {
             Self::Internal(s) => write!(f, "internal error: {s}"),
             Self::NeedsWriteSection => {
                 write!(f, "the statement must run with the database held alone")
+            }
+            Self::NeedsRowSection(tables) => {
+                write!(
+                    f,
+                    "the statement must run with {} latched",
+                    tables.join(", ")
+                )
             }
             Self::Raised { message, .. } => f.write_str(message),
         }

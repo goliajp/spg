@@ -117,6 +117,43 @@ pub(crate) fn rows(state: &ServerState, tables: Vec<String>) -> Result<EngineUse
     })
 }
 
+/// 9.2.0 — the section a statement runs in: first next to readers, then
+/// wherever the engine sends it back to.
+#[derive(Debug, Clone)]
+pub(crate) enum Section {
+    Read,
+    /// (N4) Rows of these tables (catalog keys), next to readers.
+    Rows(Vec<String>),
+    Write,
+}
+
+impl Section {
+    /// `Write` when `alone`, else `Read`.
+    pub(crate) const fn first(alone: bool) -> Self {
+        if alone { Self::Write } else { Self::Read }
+    }
+
+    pub(crate) fn enter(&self, state: &ServerState) -> Result<EngineUse, Unavailable> {
+        match self {
+            Self::Read => read(state),
+            Self::Rows(tables) => rows(state, tables.clone()),
+            Self::Write => write(state),
+        }
+    }
+
+    /// Where the statement that answered `r` runs again, if the engine
+    /// sent it back before it did anything.
+    pub(crate) fn retry<T>(r: &Result<T, spg_engine::EngineError>) -> Option<Self> {
+        match r {
+            Err(spg_engine::EngineError::NeedsWriteSection) => Some(Self::Write),
+            Err(spg_engine::EngineError::NeedsRowSection(tables)) => {
+                Some(Self::Rows(tables.clone()))
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Read the committed database next to other readers.
 pub(crate) fn read(state: &ServerState) -> Result<EngineUse, Unavailable> {
     let (mut engine, installed) = take_handle(state);

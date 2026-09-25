@@ -218,3 +218,162 @@ fn a_parent_another_transaction_has_not_committed_satisfies_no_foreign_key() {
     w(&mut a, tx, "ROLLBACK").unwrap();
     assert_eq!(cells(&mut b, "SELECT count(*) FROM c"), "0", "no orphan");
 }
+
+/// Where a host first runs a statement of an open transaction: next to
+/// readers. Its answer says where to run it again.
+fn ask(e: &mut Engine, tx: TxId, sql: &str) -> Result<QueryResult, EngineError> {
+    e.enter_read().execute_in(sql, tx)
+}
+
+fn tables_asked(e: &mut Engine, tx: TxId, sql: &str) -> Vec<String> {
+    match ask(e, tx, sql) {
+        Err(EngineError::NeedsRowSection(tables)) => tables,
+        other => panic!("{sql}: a row section over its tables, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_write_of_rows_it_stamps_asks_only_for_its_tables() {
+    let r = root();
+    let (mut a, _b) = setup(&r);
+    a.enter_write()
+        .execute("CREATE TABLE nokey (v int)")
+        .unwrap();
+    let tx = begin(&mut a, "");
+    let keys = tables_asked(&mut a, tx, "INSERT INTO p VALUES (3, 'three')");
+    assert_eq!(keys.len(), 1, "{keys:?}");
+    assert_eq!(
+        tables_asked(&mut a, tx, "UPDATE p SET v = 'x' WHERE id = 1"),
+        keys
+    );
+    // What its rows cannot say, or what no stamp takes back, needs the
+    // database.
+    for sql in ["INSERT INTO nokey VALUES (1)", "CREATE TABLE z (i int)"] {
+        assert!(
+            matches!(ask(&mut a, tx, sql), Err(EngineError::NeedsWriteSection)),
+            "{sql}"
+        );
+    }
+    let got = a
+        .enter_rows(keys)
+        .execute_in("INSERT INTO p VALUES (3, 'three')", tx);
+    assert!(got.is_ok(), "{got:?}");
+    w(&mut a, tx, "COMMIT").unwrap();
+    assert_eq!(cells(&mut a, "SELECT v FROM p WHERE id = 3"), "three");
+}
+
+#[test]
+fn a_row_section_write_next_to_a_reader_stays_its_own_until_commit() {
+    let r = root();
+    let (mut a, mut b) = setup(&r);
+    let tx = begin(&mut a, "");
+    let keys = tables_asked(&mut a, tx, "INSERT INTO p VALUES (3, 'three')");
+    {
+        // A reader is in: the write works on a copy and publishes its
+        // table when it leaves.
+        let mut reader = b.enter_read();
+        a.enter_rows(keys)
+            .execute_in("INSERT INTO p VALUES (3, 'three')", tx)
+            .unwrap();
+        let during = match reader.execute_readonly("SELECT count(*) FROM p").unwrap() {
+            QueryResult::Rows { rows, .. } => spg_engine::eval::value_to_text(&rows[0].values[0]),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(during, "2");
+    }
+    assert_eq!(cells(&mut b, "SELECT count(*) FROM p"), "2", "in flight");
+    assert_eq!(
+        cells_in(&mut a, tx, "SELECT count(*) FROM p"),
+        "3",
+        "its own"
+    );
+    w(&mut a, tx, "COMMIT").unwrap();
+    assert_eq!(cells(&mut b, "SELECT count(*) FROM p"), "3");
+}
+
+#[test]
+fn a_row_section_write_is_taken_back_after_a_statement_fails_there() {
+    let r = root();
+    let (mut a, mut b) = setup(&r);
+    let tx = begin(&mut a, "");
+    let keys = tables_asked(&mut a, tx, "INSERT INTO p VALUES (3, 'three')");
+    {
+        let _reader = b.enter_read();
+        a.enter_rows(keys.clone())
+            .execute_in("INSERT INTO p VALUES (3, 'three')", tx)
+            .unwrap();
+        let dup = a
+            .enter_rows(keys)
+            .execute_in("INSERT INTO p VALUES (1, 'again')", tx);
+        assert!(dup.is_err(), "duplicate key: {dup:?}");
+    }
+    assert!(matches!(
+        ask(&mut a, tx, "SELECT 1"),
+        Err(EngineError::InFailedTransaction)
+    ));
+    w(&mut a, tx, "ROLLBACK").unwrap();
+    assert_eq!(
+        cells(
+            &mut b,
+            "SELECT string_agg(id::text, ',' ORDER BY id) FROM p"
+        ),
+        "1,2"
+    );
+    b.enter_write()
+        .execute("INSERT INTO p VALUES (3, 'b')")
+        .expect("the key the rolled-back transaction held is free");
+}
+
+/// A cold row's delete edits its locator and stamps nothing, so the rows a
+/// transaction logs at COMMIT (found by its stamps) would not say it: the
+/// statement leaves row redo, and the transaction is logged as statements
+/// — or, logged as rows, the delete is among them.
+#[test]
+fn a_delete_of_a_cold_row_is_not_lost_from_the_log() {
+    let r = root();
+    let mut a = r.connect();
+    for sql in [
+        "CREATE TABLE f (id int PRIMARY KEY, v text)",
+        "INSERT INTO f SELECT g, 'r' || g FROM generate_series(1, 20) g",
+    ] {
+        a.enter_write().execute(sql).expect(sql);
+    }
+    let index = a
+        .enter_read()
+        .catalog()
+        .get("f")
+        .and_then(|t| t.indices().first().map(|i| i.name.clone()))
+        .expect("the primary key's index");
+    let frozen = a
+        .enter_write()
+        .freeze_oldest_to_cold("f", &index, 8)
+        .expect("freeze");
+    assert_eq!(frozen.frozen_rows, 8);
+    let tx = begin(&mut a, "");
+    let sql = "DELETE FROM f WHERE id = 1";
+    let got = match ask(&mut a, tx, sql) {
+        Err(EngineError::NeedsWriteSection) => {
+            let mut s = a.enter_write();
+            let got = s.execute_in(sql, tx);
+            let _ = s.take_row_redo_handover(); // a host logs these ahead of the statement
+            got
+        }
+        Err(EngineError::NeedsRowSection(tables)) => a.enter_rows(tables).execute_in(sql, tx),
+        other => panic!("{sql}: {other:?}"),
+    };
+    assert!(got.is_ok(), "{got:?}");
+    let as_rows = a.tx_row_redo(tx);
+    w(&mut a, tx, "COMMIT").unwrap();
+    let deletes = a.take_committed_row_changes().map_or(0, |tables| {
+        tables
+            .iter()
+            .flat_map(|t| &t.changes)
+            .filter(|c| matches!(c, spg_storage::keyed_redo::KeyedChange::Delete { .. }))
+            .count()
+    });
+    assert!(
+        !as_rows || deletes == 1,
+        "logged as rows, the log must hold the delete (it holds {deletes})"
+    );
+    assert_eq!(cells(&mut a, "SELECT count(*) FROM f"), "19");
+}

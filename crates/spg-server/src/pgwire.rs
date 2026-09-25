@@ -2956,21 +2956,19 @@ fn execute_with_role(
         // 9.2.0 — a statement first runs next to other connections' (a
         // read section); the engine sends back, before it does anything,
         // one that writes the committed database, and it runs again alone.
-        let mut alone = crate::statement_starts_alone(sql, conn_in_tx);
+        let mut section =
+            crate::handles::Section::first(crate::statement_starts_alone(sql, conn_in_tx));
         loop {
             let attempt = {
-                let mut engine = if alone {
-                    crate::handles::write(state)
-                } else {
-                    crate::handles::read(state)
-                }
-                .map_err(|_| EngineError::Unsupported("engine rwlock poisoned".into()))?;
+                let mut engine = section
+                    .enter(state)
+                    .map_err(|_| EngineError::Unsupported("engine rwlock poisoned".into()))?;
                 if state.wal.is_some() {
                     engine.request_row_redo();
                 }
                 let r = engine.execute_in_with_cancel(sql, tx_id, cancel);
-                if matches!(r, Err(EngineError::NeedsWriteSection)) {
-                    alone = true;
+                if let Some(next) = crate::handles::Section::retry(&r) {
+                    section = next;
                     continue;
                 }
                 // v7.39 (round 740) — matview delta ground-truth trace,
@@ -5296,7 +5294,10 @@ fn handle_execute(
         // other connections' (a read section); the engine sends back, before
         // it does anything, one that writes the committed database, and it
         // runs again alone. See `execute_with_role`.
-        let mut alone = crate::statement_starts_alone(&stmt.sql, ext_conn_in_tx);
+        let mut section = crate::handles::Section::first(crate::statement_starts_alone(
+            &stmt.sql,
+            ext_conn_in_tx,
+        ));
         // v7.39 (round 443) — bound to THIS connection's transaction slot.
         //
         // `execute_prepared_with_cancel` hardcodes `IMPLICIT_TX`, so a
@@ -5315,16 +5316,13 @@ fn handle_execute(
         //
         // 9.1.0 — with the Parse message's own text, so this statement
         // reaches `spg_stat_query` and the slow-query log.
-        let mut run = |alone: bool| -> Result<
+        let mut run = |section: &crate::handles::Section| -> Result<
             (Result<QueryResult, EngineError>, std::io::Result<Logged>),
             (std::borrow::Cow<'static, str>, String),
         > {
-            let mut eng = if alone {
-                crate::handles::write(state)
-            } else {
-                crate::handles::read(state)
-            }
-            .map_err(|_| proto("Execute: engine lock poisoned".to_string()))?;
+            let mut eng = section
+                .enter(state)
+                .map_err(|_| proto("Execute: engine lock poisoned".to_string()))?;
             if let Some(d) = describe.as_deref_mut() {
                 *d = Some(eng.describe_columns(&stmt.ast));
             }
@@ -5339,16 +5337,16 @@ fn handle_execute(
                 cancel,
                 Some(stmt.sql.as_str()),
             );
-            if matches!(r, Err(EngineError::NeedsWriteSection)) {
+            if crate::handles::Section::retry(&r).is_some() {
                 return Ok((r, Ok(Logged::default())));
             }
             let logged = log_prepared(state, &mut eng, &r, stmt, &portal.params, conn_state);
             Ok((r, logged))
         };
-        let (mut result, mut logged) = run(alone)?;
-        if matches!(result, Err(EngineError::NeedsWriteSection)) {
-            alone = true;
-            (result, logged) = run(alone)?;
+        let (mut result, mut logged) = run(&section)?;
+        while let Some(next) = crate::handles::Section::retry(&result) {
+            section = next;
+            (result, logged) = run(&section)?;
         }
         // 7.38.1 S2.2 — the row-lock wait loop, extended-protocol
         // edition: retry outside the guard until the holder's
@@ -5371,10 +5369,10 @@ fn handle_execute(
             }
             crate::lock_wait_backoff(waits);
             waits += 1;
-            (result, logged) = run(alone)?;
-            if matches!(result, Err(EngineError::NeedsWriteSection)) {
-                alone = true;
-                (result, logged) = run(alone)?;
+            (result, logged) = run(&section)?;
+            while let Some(next) = crate::handles::Section::retry(&result) {
+                section = next;
+                (result, logged) = run(&section)?;
             }
         }
         (result, logged)

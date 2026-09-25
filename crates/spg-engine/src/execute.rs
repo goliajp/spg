@@ -2318,7 +2318,16 @@ impl Engine {
         // again, alone). See `section_safety`.
         let mut stmt = stmt;
         if self.world.is_shared() && !self.runs_in_a_read_section(&mut stmt) {
-            return Err(EngineError::NeedsWriteSection);
+            // 9.2.0 (N4) — an in-place transaction's write of rows it
+            // stamps needs only the tables it writes, not the database.
+            // Outside a transaction the commit queue asks before it runs
+            // (`row_section_targets`).
+            return Err(match self.own_open_tx() {
+                Some(_) => self
+                    .row_section_keys(&mut stmt)
+                    .map_or(EngineError::NeedsWriteSection, EngineError::NeedsRowSection),
+                None => EngineError::NeedsWriteSection,
+            });
         }
         // 9.2.0 (N3) — a row section writes only the tables it latched.
         if let Some(latched) = self

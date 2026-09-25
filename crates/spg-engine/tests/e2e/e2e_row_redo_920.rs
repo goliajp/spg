@@ -142,7 +142,7 @@ fn the_rows_so_far_and_the_statements_after_replay_to_the_same_rows() {
 /// In row-redo mode a transaction that writes a table whose rows a log
 /// reader can name stays in row-redo mode; a write to any other hands the
 /// rows so far to the host and leaves it. (An in-place transaction runs its
-/// writes in a write section.)
+/// keyed writes in a row section over their tables.)
 #[test]
 fn a_table_without_a_replica_identity_leaves_row_redo() {
     let mut root = Engine::new();
@@ -161,8 +161,8 @@ fn a_table_without_a_replica_identity_leaves_row_redo() {
         .enter_read()
         .execute_in("INSERT INTO p VALUES (1, 'one')", tx);
     assert!(
-        matches!(got, Err(spg_engine::EngineError::NeedsWriteSection)),
-        "an in-place write needs a write section: {got:?}"
+        matches!(&got, Err(spg_engine::EngineError::NeedsRowSection(t)) if t.len() == 1),
+        "an in-place write needs a row section over its table: {got:?}"
     );
     {
         let mut w = a.enter_write();

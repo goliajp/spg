@@ -155,13 +155,14 @@ impl crate::Engine {
     }
 
     /// 9.2.0 (N3) — the catalog keys of the tables `stmt` writes, when it
-    /// may run in a row section: outside a transaction, writing only rows
-    /// a log reader can name. `None` for anything else.
+    /// may run in a row section: it writes only rows a log reader can
+    /// name — rows it stamps, since a table with cold-tier rows is not one
+    /// of them — outside a transaction or (N4) inside one, whose versions
+    /// take them back. (A transaction that does not write in place runs
+    /// such a statement next to readers, on its own copy, and never asks.)
+    /// `None` for anything else.
     pub(crate) fn row_section_keys(&self, stmt: &mut Statement) -> Option<Vec<String>> {
-        if self.own_open_tx().is_some() || !self.mvcc_inplace {
-            return None;
-        }
-        if !self.writes_only_expressible_rows(stmt) {
+        if !self.mvcc_inplace || !self.writes_only_expressible_rows(stmt) {
             return None;
         }
         let TxStmtClass::Dml(tables) = classify_stmt_for_tx(stmt) else {

@@ -4252,16 +4252,15 @@ fn handle_query_op(
         // connections' (see `execute_with_role`). Not with an audit chain
         // (its failure puts back the committed catalog) nor in snapshot
         // mode (it writes the committed catalog after every write).
-        let mut alone = state.audit_path.is_some()
-            || state.wal.is_none()
-            || statement_starts_alone(&sql, *in_tx);
+        let mut section = crate::handles::Section::first(
+            state.audit_path.is_some()
+                || state.wal.is_none()
+                || statement_starts_alone(&sql, *in_tx),
+        );
         let (mut engine, result, pre_image) = loop {
-            let mut engine = if alone {
-                crate::handles::write(state)
-            } else {
-                crate::handles::read(state)
-            }
-            .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?;
+            let mut engine = section
+                .enter(state)
+                .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?;
             let budget = usize::try_from(
                 state
                     .limits
@@ -4286,8 +4285,8 @@ fn handle_query_op(
                 spg_engine::CancelToken::from_flag(&cancel_flag),
             );
             alloc_budget::clear_query_budget();
-            if matches!(result, Err(spg_engine::EngineError::NeedsWriteSection)) {
-                alone = true;
+            if let Some(next) = crate::handles::Section::retry(&result) {
+                section = next;
                 continue;
             }
             if matches!(result, Err(spg_engine::EngineError::LockWouldBlock)) {
