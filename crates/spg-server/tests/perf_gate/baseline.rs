@@ -3,8 +3,7 @@
 //! Cover the six query shapes the SPGS-side `scripts/wire-latency-probe.sh`
 //! exercises, but go straight through `Engine::execute` (no pgwire, no
 //! docker psql) so the eprintln below carries the wire-free baseline.
-//! Pair with the wire-probe SPGS + PG18 numbers and the per-query red-line
-//! evaluation in `.claude/notes/perf-baseline-vX.Y.Z.md`.
+//! Pair with the wire-probe SPGS + PG18 numbers.
 //!
 //! Naming discipline (memory: feedback-spgs-spge-perf-bar):
 //!   * SPGS = server wire (pgwire, docker psql in the probe).
@@ -1256,8 +1255,8 @@ fn baseline_mailrs_distinct_aggs_100k() {
 // === mailrs prod /api/conversations?limit=50 verbatim SQL ===
 //
 // Source: `mailrs/crates/mailbox/src/pg/thread_ops/query.rs:135–165`
-// `PgMailboxStore::list_conversations` — confirmed via
-// `mailrs/.claude/notes/spg-7.37.3-prod-conversations-real-sql-2026-06-18.md`.
+// `PgMailboxStore::list_conversations`, as mailrs reported it on
+// 2026-06-18.
 //
 // Client stack is `spg-sqlx::SpgPool` (in-process) when mailrs is built
 // with `--features spg` (prod docker image). That = SPG `Engine::execute`

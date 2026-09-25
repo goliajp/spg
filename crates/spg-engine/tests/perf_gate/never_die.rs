@@ -1,5 +1,5 @@
 //! v7.33 (C1) — the never-die gate. The ceiling-first / never-die
-//! axiom (design doc .claude/notes/v7.31-memory-design.md "验收形态"):
+//! axiom:
 //! under a tiny per-query byte budget, a barrage of fat queries must
 //!
 //!   1. be rejected cleanly — every error is `QueryBytesExceeded`,

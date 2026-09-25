@@ -3,8 +3,7 @@
 //! ("identifier / text fits in u16") at the FIRST snapshot encode
 //! after a big-body INSERT was already acknowledged; the freezer
 //! additionally refused rows wider than a segment page, so big
-//! mail could never reach the cold tier. Note:
-//! `.claude/notes/mailrs-embed-round14-u16-text-panic.md`.
+//! mail could never reach the cold tier.
 
 use spg_embedded::{Database, Value};
 use std::path::PathBuf;

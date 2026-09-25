@@ -2,7 +2,7 @@
 
 ## Prod context
 
-Filed by: `stables/mailrs/.claude/notes/spg-7.37.3-prod-conversations-real-sql-2026-06-18.md`
+Filed by: `mailrs report spg-7.37.3-prod-conversations-real-sql-2026-06-18`
 
 Track A is the `/api/conversations` listing query — the slowest
 single statement in the mailrs hot path. The query stitches

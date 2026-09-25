@@ -8355,9 +8355,8 @@ fn value_cmp(a: &Value, b: &Value) -> core::cmp::Ordering {
     }
 }
 
-/// v7.37.9 Phase 0 diagnostic counters — see
-/// `.claude/notes/v7.37.9-class-a-c-cascade-closure-plan.md`. These
-/// are read-only telemetry, do not gate any code path. Used by
+/// v7.37.9 Phase 0 diagnostic counters. These are read-only
+/// telemetry, do not gate any code path. Used by
 /// `xtests/dogfood_replay/src/bin/counter_dump.rs` to verify
 /// whether the DISTA A-3 + array_agg-ordered fast paths actually
 /// fire on the mailrs Class A SQL shape.

@@ -2,7 +2,7 @@
 
 ## Prod context
 
-Filed by mailrs: `stables/mailrs/.claude/notes/spg-7.37.6-prod-pool-cascade-4th-recurrence-2026-06-22.md`
+Filed by mailrs: `mailrs report spg-7.37.6-prod-pool-cascade-4th-recurrence-2026-06-22`
 **4th recurrence of the same cascade**. Class B contributed 8 of the 25 budget
 breaches in the 2h pre-restart window. It is the simplest of the three classes;
 the report explicitly flags this fixture as the highest-leverage starting point:
@@ -64,8 +64,6 @@ Per `docs/PERF_METHODOLOGY_VS_FOSS.md`:
    validate cumulative.
 3. **Phase C — re-bench 13-shape sweep**. Ensure no regression on other shapes.
 
-Decomp doc: `.claude/notes/v7.37.7-mailrs-cascade-class-b-decomp.md` (to be
-authored as Phase A's first step).
 
 ## DO NOT
 

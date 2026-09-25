@@ -2,8 +2,8 @@
 //!
 //! Opens prod snapshot + runs Track A SQL via spg-embedded `Database`.
 //! Track A = the GROUP BY + 14-aggregate + 3-correlated-scalar + NOT EXISTS
-//! shape that produces /api/conversations rows. Reference SQL in
-//! `~/workspace/stables/mailrs/.claude/notes/spg-7.37.3-prod-conversations-real-sql-2026-06-18.md`.
+//! shape that produces /api/conversations rows, as mailrs reported it
+//! on 2026-06-18.
 //!
 //! Run:
 //!     CARGO_PROFILE_RELEASE_DEBUG=true \

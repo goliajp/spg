@@ -1,7 +1,6 @@
 //! v7.38 suite library — the pieces `suite-run` orchestrates with.
 //!
-//! Design is fixed in `.claude/testsuite/AUDIT-2026-08-17.md` (D1-D24);
-//! this crate implements, it does not decide. Layers, dependencies
+//! This crate implements the design, it does not decide it. Layers, dependencies
 //! pointing inward only:
 //!
 //! - [`proclib`]   — start/stop/kill real server processes, ports from

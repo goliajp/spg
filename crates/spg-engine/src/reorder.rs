@@ -263,9 +263,8 @@ pub fn reorder_joins_with(
     rewrite_from_with_trailing(from, &tables, &edges, &order, split);
 }
 
-/// v7.37.9 Phase 0 diagnostic counters — see
-/// `.claude/notes/v7.37.9-class-a-c-cascade-closure-plan.md`. These
-/// are read-only telemetry, do not gate any code path.
+/// v7.37.9 Phase 0 diagnostic counters. These are read-only
+/// telemetry, do not gate any code path.
 pub static REORDER_INNER_RUN_TRIED: core::sync::atomic::AtomicU64 =
     core::sync::atomic::AtomicU64::new(0);
 pub static REORDER_INNER_RUN_FIRED: core::sync::atomic::AtomicU64 =

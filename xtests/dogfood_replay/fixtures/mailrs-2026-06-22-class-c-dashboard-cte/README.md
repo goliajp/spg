@@ -2,7 +2,7 @@
 
 ## Prod context
 
-Filed by mailrs: `stables/mailrs/.claude/notes/spg-7.37.6-prod-pool-cascade-4th-recurrence-2026-06-22.md`
+Filed by mailrs: `mailrs report spg-7.37.6-prod-pool-cascade-4th-recurrence-2026-06-22`
 **4th recurrence**. Class C is the dashboard counter (homepage); 3 hits in the
 2h pre-restart window. Each hit averaged 3.6s — every dashboard refresh adds
 one to the cascade.

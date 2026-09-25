@@ -25,9 +25,6 @@
 //   - lateral subquery / UNNEST / generate_series in FROM
 //   - AS OF SEGMENT cold-tier scans
 //   - any projection item containing a top-level UNNEST SRF
-//
-// See `.claude/notes/v7.37.42-scalarsq-specialized-executor-design.md`
-// for the full (A3) attack design.
 
 use alloc::borrow::Cow;
 use alloc::string::ToString;

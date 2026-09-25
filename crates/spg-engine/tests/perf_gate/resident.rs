@@ -1,5 +1,4 @@
-//! v7.33 (C1) — the resident gate. The ceiling-first design
-//! (.claude/notes/v7.31-memory-design.md, "桶 E 放大系数 k"): the
+//! v7.33 (C1) — the resident gate. The ceiling-first design: the
 //! engine's resident footprint is ~k × the raw dataset, and k must
 //! stay bounded — the R30 prod incident was an 11× resident blow-up.
 //! This loads a known quantity of fat rows and asserts the engine's

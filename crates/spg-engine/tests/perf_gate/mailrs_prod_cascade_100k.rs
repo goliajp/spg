@@ -1,9 +1,7 @@
 //! v7.37.x — T3 mailrs prod 100k cascade general-shape perf gate.
 //!
-//! Reproduces the two prod query shapes from
-//! `stables/mailrs/.claude/notes/spg-7.37.3-prod-pool-cascade-restarted-2026-06-19.md`
-//! and `spg-7.37.3-prod-slow-queries-worsened-2026-06-20.md` at a
-//! synthetic 100k seed, on a SPG-generic two-table schema with
+//! Reproduces two query shapes mailrs reported from production
+//! (2026-06-19 and 2026-06-20) at a synthetic 100k seed, on a SPG-generic two-table schema with
 //! the same JOIN + NOT EXISTS + ORDER BY pk DESC LIMIT N shape.
 //!
 //! Two shapes, both must come in well under 200 ms on the fixture:

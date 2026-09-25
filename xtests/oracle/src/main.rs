@@ -8,8 +8,7 @@
 //! Scaffolding stage (v7.38 C): the CLI is wired and the
 //! orchestrator dispatches to the right adapter, but SPG / sqlx
 //! execution hooks are stubs marked `todo!()`. Filling them is the
-//! first task of v7.38 P1 (see
-//! `.claude/notes/v7.38-differential-oracle-design.md` §11).
+//! first task of v7.38 P1.
 
 use anyhow::{Context, Result, anyhow};
 use clap::{Parser, Subcommand};

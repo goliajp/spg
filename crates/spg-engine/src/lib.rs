@@ -1596,7 +1596,7 @@ pub struct Engine {
     /// until the write path + PG18 differential tests are proven.
     mvcc_inplace: bool,
     /// v7.37.16 — threshold-triggered synchronous vacuum at DML statement
-    /// exit (autovacuum-lite; see .claude/state/autovacuum-design.md).
+    /// exit (autovacuum-lite).
     /// Default ON; hosts may disable via `SPG_AUTOVACUUM=0`.
     autovacuum: bool,
     /// v7.39 (round 173) — whether the statement-exit trigger runs the

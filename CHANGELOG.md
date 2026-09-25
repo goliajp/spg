@@ -13262,9 +13262,8 @@ vs PG18 baseline (`<100 ms cold` reported by mailrs) SPG now at
   `Database::open_path`, including a per-WAL-record-type histogram
   inside `replay_wal_filtered`. v7.37.5's claimed 646 ms open_path
   was on a synthetic V5-record path; real prod snapshot replays
-  V4 SQL records and takes 218-250 s. The audit lives in
-  `.claude/notes/v7.37.7-A1-open-path-audit.md` with Option A/B/C
-  fix paths for a separate train.
+  V4 SQL records and takes 218-250 s. The fix is left to a
+  separate train.
 
 **SQL surface — 8 of 11 baseline-corpus gaps closed**
 - `EXPLAIN (COSTS OFF)` — PG-standard option; strips wall-clock
@@ -13295,8 +13294,7 @@ visible.
 LATERAL / PARTITION BY RANGE / GENERATED ALWAYS … STORED /
 GIN-on-jsonb / jsonb_each_text SRF / Epic 7 throughput perf_gate
 all confirmed shipped in v7.37.4-6 trains; this release adds an
-LATERAL-beyond-jsonb-each-text probe and writes the audit into
-`.claude/notes/v7.37-backlog-checklist.md`.
+LATERAL-beyond-jsonb-each-text probe.
 
 **Methodology change**
 v7.37.7 added a hard new principle to the project methodology:
@@ -13306,9 +13304,7 @@ the K01 attack against that surface was sub-noise because the
 *cost mechanism* was per-row call frequency, not the eager
 `VecDeque` alloc samply pointed at. Runtime counters at the
 predicted cost site disambiguate "where the CPU lives" from
-"which code path drives it". See
-`memory/feedback-counter-first-not-samply.md` + the full lesson
-note `.claude/notes/v7.37.7-k02-lesson-samply-vs-counters.md`.
+"which code path drives it".
 
 **Validation**
 - `cargo test -p spg-engine`: 253 lib + 1820+ e2e PASS, 0 fail
@@ -13317,10 +13313,8 @@ note `.claude/notes/v7.37.7-k02-lesson-samply-vs-counters.md`.
 - `cargo test -p spg-embedded`: 12 + 146 + 1 PASS
 - 4-run stress harness stable at Class B amplification 1.12-1.22×
 
-Cascade-closure ack drafted at
-`stables/mailrs/.claude/notes/spg-7.37.7-cascade-closure-2026-06-22.md`
-with self-criticism first, full investigation narrative, and the
-counter-first methodology change documented.
+A cascade-closure acknowledgement went to mailrs with the full
+investigation and the counter-first methodology change.
 
 ---
 
@@ -14488,8 +14482,7 @@ missed real data round-trip. The new four-gate protocol:
    `minimal-with-data` fixture)
 4. `xtests/data_compat/run.sh` — explicit row-count assertion
    after a pg_dump-shape data load
-   — plus `.claude/scripts/validate-spg-zero-change.sh` for the
-   mailrs end-to-end check.
+   — plus a mailrs end-to-end check.
 
 `feedback-three-release-gates` memory note → updated to
 `feedback-four-release-gates` after the v7.15.0 ship lands.
@@ -14652,8 +14645,7 @@ new seed shapes; the dumps are checked in as fixtures.
 
 - `xtests/dump_compat/run.sh local-build` → 9/9 PASS,
   253/253 statements
-- `.claude/scripts/validate-spg-zero-change.sh local-build`
-  → mailrs 42/42 `ZERO-CHANGE CUTOVER VERIFIED`
+- mailrs end-to-end check → 42/42 `ZERO-CHANGE CUTOVER VERIFIED`
 - `cargo run -p sqllogictest --release --locked` → 373/373
   = 100% (one v7.14-driven `pg_regress` test update to
   reflect the new DROP TABLE support)
@@ -14680,7 +14672,7 @@ Out-of-scope for this round, on the v7.14.x docket:
 
 ## [7.13.3] — 2026-06-06 (mailrs round-7 — 42/42 ZERO-CHANGE CUTOVER VERIFIED)
 
-Closes mailrs round-7 ack (`.claude/notes/mailrs-migration-feedback-followup-d-validate-7.md`).
+Closes mailrs round-7 ack.
 v7.13.2 brought migrations 38/42; v7.13.3 brings the remaining 4
 (S8/S9/S10 + the migrate-033 cascade S10 closes) to **42/42 PASS**
 against the full mailrs `init-schema.sql + 42 migrate-*.sql` path,
@@ -14691,10 +14683,7 @@ zero mailrs-side edit.
 Before this round, SPG-side ack of "all closed" was based on
 synthetic unit tests + spot probes. mailrs has had to file 3
 follow-up rounds to surface PG-customer-visible shapes those
-tests missed. Going forward, the gate is:
-
-  `.claude/scripts/validate-spg-zero-change.sh local-build`
-
+tests missed. Going forward, the gate is a zero-change check
 which spawns a real spg-server, pipes mailrs's actual
 init-schema + 42 migrate-*.sql through psql at PG-wire 5432,
 and exits 0 iff the output ends with
@@ -14758,8 +14747,7 @@ exit-zero.** Same gate runs against the docker image post-build
 
 ### Acceptance harness
 
-`.claude/scripts/validate-spg-zero-change.sh` is the new
-release-prep gate alongside `cargo test --workspace --locked`
+A zero-change check against mailrs is the new release-prep gate alongside `cargo test --workspace --locked`
 and `cargo run -p sqllogictest --release`. Two modes:
 
 - `local-build` — fast iteration. Builds `spg-server` from the
@@ -14784,8 +14772,8 @@ self-verified before ping.
 
 ### Validation
 
-- `.claude/scripts/validate-spg-zero-change.sh local-build`
-  → `ZERO-CHANGE CUTOVER VERIFIED` (18 + 42 SQL files, 0 ERROR)
+- mailrs zero-change check → `ZERO-CHANGE CUTOVER VERIFIED`
+  (18 + 42 SQL files, 0 ERROR)
 - `cargo test --workspace --locked` → 0 failures
 - `cargo run -p sqllogictest --release` → 372/372 = 100%
 - 13 new e2e tests in `tests/e2e_round7_surfaces.rs`
@@ -14796,8 +14784,7 @@ Catalog FILE_VERSION stays at 23 (no new persistent fields).
 
 ## [7.13.2] — 2026-06-06 (mailrs round-6 derived-shape coverage — 7 surfaces closed)
 
-mailrs ran the v7.13.0 image end-to-end (round-6 ack:
-`.claude/notes/mailrs-migration-feedback-followup-d-validate-6.md`).
+mailrs ran the v7.13.0 image end-to-end (round-6 ack).
 Image side (C1–C7) verified perfect drop-in. SQL cold-start went
 14/42 → **32/42** migrations passing, +128%. The remaining 10
 failures clustered on 7 derived shapes of round-5 categories
@@ -15068,7 +15055,7 @@ regression catches at hotfix-prep time:
 
 Zero runtime change, again. No crates / docker re-publish.
 
-Lessons baked into `.claude/git-flow.md` red lines: any
+Lesson kept as a release rule: any
 version bump on a release/hotfix branch MUST be followed by
 `cargo check --workspace` (regenerates lockfile) AND
 `cargo test --workspace --locked` (verifies it) BEFORE
@@ -15123,7 +15110,7 @@ What this tag carries that v7.12.7 didn't:
   in v7.9, CREATE TRIGGER + CREATE FUNCTION in v7.12).
 - **`prod_ready` CI gate restored.** Was
   `continue-on-error: true` since v7.11.x when the source docs
-  moved into `.claude/internal-docs/`. The harness has had a
+  left the repository. The harness has had a
   graceful skip-on-missing path for a while (45 / 45 on master
   CI), so the soft-fail is dead weight masking real
   regressions. Dropped.
@@ -15209,8 +15196,6 @@ maintains `search_vector` from `subject || sender || clean_text`
 all execute end-to-end. Fallback search via the
 `@@` UNION branch and `ts_rank` ordering (which mailrs
 unwound in D-pre #1) works without any mailrs-side change.
-A separate ack note (`.claude/notes/mailrs-ack-v7.12.7-fts-epic.md`)
-walks the mailrs side through what to revert.
 
 Sub-version commit count: 8 (v7.12.0–v7.12.6 + this rollup).
 Catalog FILE_VERSION on tag: 22 (rises by 1 each time the
@@ -15609,8 +15594,7 @@ Sub-versions:
   v7.9.30  K1 engine + storage — partial-unique enforcement on INSERT (FILE_VERSION 16)
   v7.9.31  D-validate-4 ship: tag v7.9.4 + crates.io + docker
 
-This closes the blocker list in
-`.claude/notes/mailrs-migration-feedback.md`. Remaining items
+This closes mailrs's migration blocker list. Remaining items
 (native BYTES type, TEXT[] arrays, async spg-embedded pool)
 slip to v7.10+.
 

@@ -15,9 +15,7 @@
 //!     evaluation shows up immediately.
 //!   full tier (`#[ignore]`) — `single_writer_500wps_2kb_latency_
 //!     distribution` runs a longer sweep and prints p50 / p95 / p99
-//!     plus total wall time. Reported via `eprintln!`; the audit
-//!     note in `.claude/notes/v7.37.9-epic7-throughput-audit.md`
-//!     captures the numbers each run produces.
+//!     plus total wall time. Reported via `eprintln!`.
 //!
 //! Both tests use the canonical sentori shape: partitioned parent
 //! by RANGE(received_at) with two monthly children + a DEFAULT

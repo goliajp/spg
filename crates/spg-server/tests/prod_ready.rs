@@ -92,8 +92,8 @@ fn prod_ready_md() -> String {
 }
 
 /// v7.11.x — PROD_READY.md and the rest of the prod-ready doc set
-/// (DEPLOYMENT.md / RUNBOOK.md / PERFORMANCE.md) live under the
-/// gitignored `.claude/internal-docs/` tree by project convention.
+/// (DEPLOYMENT.md / RUNBOOK.md / PERFORMANCE.md) are not part of the
+/// repository.
 /// When they're absent at workspace root, every doc-presence test
 /// in this file would `panic!("must exist at ...")`. Skip such
 /// tests gracefully instead so a workspace-wide `cargo test`

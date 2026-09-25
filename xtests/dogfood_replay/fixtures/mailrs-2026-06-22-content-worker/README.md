@@ -2,7 +2,7 @@
 
 ## Prod context
 
-Filed by: `stables/mailrs/.claude/notes/spg-7.37.4-prod-deploy-2026-06-22.md`
+Filed by: `mailrs report spg-7.37.4-prod-deploy-2026-06-22`
 
 The content_worker hot loop runs the SQL in `queries.sql` once per
 attachment-eligible message. On the 825 MB cold-tier catalog the

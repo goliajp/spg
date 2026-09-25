@@ -115,8 +115,7 @@ sub-directories. Until then, the surface stays parse-only.
 ## Reference
 
 - Tablespace SQL surface acceptance: v7.37.18 (18.8) — accept-
-  and-no-op of `ALTER TABLE SET TABLESPACE` documented in
-  `.claude/notes/v7.37.x-complete-roadmap.md`.
+  and-no-op of `ALTER TABLE SET TABLESPACE`.
 - Per-table hot-tier budget: `crates/spg-engine/src/ddl.rs::
   alter_set_hot_tier_bytes`.
 - Cold-segment sizing: `SPG_COMPACTION_TARGET_SEGMENT_BYTES`

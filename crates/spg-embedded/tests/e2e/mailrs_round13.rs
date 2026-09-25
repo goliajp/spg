@@ -1,8 +1,7 @@
 //! mailrs embed round-13 — regression coverage for the 7 PG 18.4
 //! pg_dump shapes the prod cutover dry-run surfaced (2026-06-11).
-//! Every statement below is verbatim from the real dump (note:
-//! `.claude/notes/mailrs-embed-round13-pg18-dump-import-gaps.md`);
-//! the script must load through the embed path with ZERO
+//! Every statement below is verbatim from the real dump; the script
+//! must load through the embed path with ZERO
 //! preprocessing, and the constraints must ENFORCE, not just parse.
 
 use spg_embedded::Database;

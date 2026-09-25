@@ -1,5 +1,5 @@
 -- Track A — /api/conversations REAL prod SQL.
--- Source: stables/mailrs/.claude/notes/spg-7.37.3-prod-conversations-real-sql-2026-06-18.md
+-- Source: mailrs report spg-7.37.3-prod-conversations-real-sql-2026-06-18
 -- mailrs source: crates/mailbox/src/pg/thread_ops/query.rs:135–165 (list_conversations)
 -- Prod baseline (2026-06-22): median 3.7s, p95 4.4s, max 8.3s
 -- Post-fix expected: warm < 5ms, p95 < 10ms, cold < 100ms

@@ -1,6 +1,4 @@
 //! mailrs rounds 15 + 16 — first hours of real production traffic.
-//! Notes: `.claude/notes/mailrs-embed-round15-string-to-array.md`,
-//! `.claude/notes/mailrs-embed-round16-runtime-errors-and-trigger-eval.md`.
 
 use spg_embedded::{Database, QueryResult, Value};
 

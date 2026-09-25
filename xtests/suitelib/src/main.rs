@@ -1,7 +1,6 @@
 //! suite-run — the v7.38 tier orchestrator (S0.1 skeleton).
 //!
-//! Design fixed in `.claude/testsuite/` (D1: bash entry stays thin,
-//! this binary owns orchestration). At S0.1 it knows its usage and its
+//! The bash entry stays thin; this binary owns orchestration. At S0.1 it knows its usage and its
 //! layers; S0.3 teaches it `xtests/suite.toml`, S0.10 wires the
 //! precommit steps.
 
@@ -1059,8 +1058,7 @@ fn usage() -> &'static str {
        precommit    current-version pins + fastest regressions   (budget 150 s hard)\n\
        prerelease   all regressions + goals + ironrules          (budget 25 min hard)\n\
        full         find problems: no blind spots                (nightly)\n\
-     \n\
-     Canonical design: .claude/testsuite/ (CHECKLIST.md is the build plan).\n"
+"
 }
 
 /// `/tmp` entries with the suite's own prefixes — the leak surface

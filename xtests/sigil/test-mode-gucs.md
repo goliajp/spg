@@ -4,7 +4,6 @@
 > Adding a new GUC must update this table in the same commit; CI lint
 > rejects any `SPG_TEST_*` symbol that does not appear below.
 >
-> Design: `.claude/notes/v7.38-test-mode-gucs-design.md`.
 > Framework: `crates/spg-engine/src/testkit/env_config.rs`.
 
 ## Index

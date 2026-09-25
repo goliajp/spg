@@ -3,9 +3,8 @@
 # /api/conversations?limit=50 prod 2.5s vs staging 46ms regression.
 #
 # Sister to wire-latency-probe.sh but seeded to 100 k messages and
-# running the EXACT prod SQL from
-# `.../mailrs/.claude/notes/spg-7.37.3-prod-conversations-still-2.5s
-#  -user-visible-2026-06-18.md`, with two ablation variants:
+# running the EXACT prod SQL mailrs reported on 2026-06-18, with two
+# ablation variants:
 #   PROD       — verbatim prod SQL with correlated subq on MAX(m.id)
 #   NO_SUBQ    — drop the COALESCE subquery, keep DISTINCT aggs
 #   MINIMAL    — just GROUP BY + MAX(internal_date) + ORDER BY MAX LIMIT

@@ -6,8 +6,6 @@
 
 # Local dev sandboxes / scratch
 /scratch
-/.claude/handoff.md
-.claude/
 /dist/
 /references/
 

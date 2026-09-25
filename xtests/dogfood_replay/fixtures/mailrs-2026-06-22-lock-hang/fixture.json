@@ -2,7 +2,7 @@
   "name": "mailrs-2026-06-22-lock-hang",
   "filed": "2026-06-22",
   "source": "mailrs",
-  "report": "stables/mailrs/.claude/notes/spg-7.37.4-prod-deploy-2026-06-22.md",
+  "report": "mailrs report spg-7.37.4-prod-deploy-2026-06-22",
   "production": true,
   "kind": {
     "type": "lock-hang-recovery",

@@ -219,8 +219,7 @@ fn every_value_survives_its_literal() {
         }
     }
     // Values SPG cannot store yet, by name: a change here (support landing,
-    // or a new refusal) is news either way. Multidimensional arrays are
-    // epic D.3 in `.claude/state/v7.37-architectural-checklist.md`.
+    // or a new refusal) is news either way.
     let refused_names: Vec<&str> = refused
         .iter()
         .map(|r| r.split_once(':').map_or(r.as_str(), |(n, _)| n))

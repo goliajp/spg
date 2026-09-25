@@ -5,7 +5,7 @@
 //! spg-server child on a kernel-assigned port (common::ServerBuilder
 //! passes 127.0.0.1:0) and names its scratch dirs by
 //! `common::unique_nanos`, so in-process concurrency is safe (the clock
-//! alone repeats within a microsecond on macOS). See .claude notes 2026-06-10.
+//! alone repeats within a microsecond on macOS).
 
 #[path = "../common/mod.rs"]
 mod common;

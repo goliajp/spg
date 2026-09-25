@@ -6,7 +6,6 @@
 //! field to its `EnvConfig::default()` value — the optimiser can
 //! const-fold every `if env_cfg.<field>` branch away.
 //!
-//! Design doc: `.claude/notes/v7.38-test-mode-gucs-design.md`.
 //! Index of acceptors / tests: `xtests/sigil/test-mode-gucs.md`.
 
 pub mod env_config;

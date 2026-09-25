@@ -6,10 +6,8 @@
 # :25432). Each shape: 1 warm + 10 measured iterations, median + min.
 #
 # Pair this with `cargo test --release -p spg-server --test perf_gate
-# baseline_ -- --nocapture` for the SPGE-side numbers; the
-# `.claude/notes/perf-baseline-v*.md` ledger merges the three columns
-# and applies the red lines (SPGS vs PG18 / SPGE vs SPGS) per
-# [[feedback-spgs-spge-perf-bar]].
+# baseline_ -- --nocapture` for the SPGE-side numbers; the red lines
+# are SPGS vs PG18 and SPGE vs SPGS.
 #
 # Naming discipline:
 #   * SPGS = server wire (this script, pgwire over psql).
@@ -157,5 +155,5 @@ measure "$SPG_PORT" spg spg "" "get_conversations_in_60" "$SQL_GET_CONVS"
 echo "== done =="
 echo "Pair this output with:"
 echo "  cargo test --release -p spg-server --test perf_gate baseline_ -- --nocapture 2>&1 | grep 'SPGE:'"
-echo "to populate the SPGE column in the .claude/notes/perf-baseline-v*.md ledger."
+echo "for the SPGE column."
 echo "Red lines: SPGS >= PG18 wire ; SPGE measurably faster than SPGS (else wire arbitrage, not real internal speed)."

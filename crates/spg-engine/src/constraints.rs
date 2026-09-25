@@ -515,8 +515,7 @@ pub(crate) fn on_conflict_arbiters(
                 .into(),
         ));
     };
-    // DELIBERATE divergence, recorded and awaiting the owner's decision
-    // (see `.claude/state/nodefer-train-checklist.md`, A2-mailrs): PG
+    // DELIBERATE divergence, awaiting the owner's decision: PG
     // refuses a column target that nothing it can infer enforces (42P10);
     // SPG arbitrates on the columns, and on a partial unique index over
     // exactly them when the clause's WHERE does not name its predicate.

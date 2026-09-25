@@ -2,7 +2,7 @@
   "name": "mailrs-2026-06-22-class-b-unread-not-exists",
   "filed": "2026-06-22",
   "source": "mailrs",
-  "report": "stables/mailrs/.claude/notes/spg-7.37.6-prod-pool-cascade-4th-recurrence-2026-06-22.md",
+  "report": "mailrs report spg-7.37.6-prod-pool-cascade-4th-recurrence-2026-06-22",
   "production": true,
   "kind": {
     "type": "query",

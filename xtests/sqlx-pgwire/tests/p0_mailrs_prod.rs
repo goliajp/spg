@@ -1,8 +1,7 @@
 //! v7.38 P0 mailrs prod reproducer.
 //!
-//! Goal: run the exact /api/conversations?limit=50 SQL from
-//! `.../mailrs/.claude/notes/spg-7.37.3-prod-conversations-still-2.5s
-//!  -user-visible-2026-06-18.md` via the sqlx → spg-server extended
+//! Goal: run the exact /api/conversations?limit=50 SQL mailrs reported
+//! on 2026-06-18 via the sqlx → spg-server extended
 //! protocol path (the path mailrs actually uses in prod), seed N
 //! messages, time it on PG18 and SPG side-by-side.
 //!

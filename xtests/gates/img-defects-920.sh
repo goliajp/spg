@@ -2,7 +2,7 @@
 # Which of the defects fixed in 9.2.0 does an image carry?
 #   xtests/gates/img-defects-920.sh <image>
 # Each line compares the image's answer with PostgreSQL 18's / MySQL 9.7's
-# (measured, see .claude/state/engine-lock-split-design.md). Measured
+# (measured). Measured
 # 2026-09-25: goliakk/spg:9.1.0 carries all nine; a candidate built from
 # 1bc8644f carries none.
 set -uo pipefail

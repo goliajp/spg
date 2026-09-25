@@ -1273,7 +1273,7 @@ impl Engine {
         }
     }
 
-    /// v7.37.16 (autovacuum-lite, see .claude/state/autovacuum-design.md)
+    /// v7.37.16 (autovacuum-lite)
     /// — threshold check + single-table synchronous vacuum, called at the
     /// exit of an in-place DML statement. Fires only when: autovacuum is
     /// on, the in-place gate is on (gate-off produces no tombstones — the

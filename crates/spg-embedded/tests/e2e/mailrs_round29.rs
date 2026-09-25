@@ -1,8 +1,7 @@
 //! mailrs embed round-29 — aggregate `FILTER (WHERE …)` clause.
 //! Standard SQL since SQL:2003 (T612) / PG core since 9.4. Reported
 //! as a hard parse error that a consumer swallowed into wrong numbers
-//! ("0 unread" on full mailboxes). Note:
-//! `.claude/notes/mailrs-embed-round29-aggregate-filter-clause-unsupported.md`.
+//! ("0 unread" on full mailboxes).
 //!
 //! FILTER is implemented as a first-class per-aggregate row predicate
 //! (not desugared to `agg(CASE WHEN p THEN arg END)` — that rewrite is

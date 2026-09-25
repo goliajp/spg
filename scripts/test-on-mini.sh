@@ -3,8 +3,8 @@
 # instead of the dev machine, so local builds/sessions and the
 # test sweep stop fighting over CPU and the cargo build lock.
 #
-# Syncs the working tree (gitignore-filtered, so target/ and
-# .claude/ never travel) to $SPG_MINI_HOST:$SPG_MINI_DIR and execs
+# Syncs the working tree (gitignore-filtered, so ignored files such as
+# target/ never travel) to $SPG_MINI_HOST:$SPG_MINI_DIR and execs
 # gate.sh there. The remote keeps its own target/ between runs, so
 # repeat runs build incrementally — see the `P /target/` protect rule
 # at the rsync below for why the gitignore filter alone did not do it.
@@ -37,6 +37,8 @@
 # we sync .git so `git rev-parse` etc work in biz harness paths.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# shellcheck source=lib/git-excludes.sh
+. scripts/lib/git-excludes.sh
 
 HOST="${SPG_MINI_HOST:-mini.local}"
 RDIR="${SPG_MINI_DIR:-workspace/goliajp/spg-ci}"
@@ -95,8 +97,10 @@ ssh "$HOST" "mkdir -p '$RDIR'"
 # is size-and-mtime, and a `git stash` / `git checkout` / `cargo fmt`
 # rewrites mtimes on byte-identical files, which makes cargo rebuild
 # them on the far side. Measured: 1,618 files by mtime, 1 by content.
+global_excludes=$(global_excludes_rsync_args)
 rsync -azc --delete --filter='P /target/' --filter=':- .gitignore' \
-    ./ "$HOST:$RDIR/"
+    ${global_excludes:+"$global_excludes"} ./ "$HOST:$RDIR/"
+mirror_global_excludes "$HOST" "$RDIR" || true
 
 # Stage what just arrived, because the selectors here are diffs.
 #

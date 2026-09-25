@@ -310,8 +310,7 @@ run_case "stock.transaction_rollback" \
   "CREATE TABLE tx2 (id INT); BEGIN; INSERT INTO tx2 VALUES (1); ROLLBACK; SELECT count(*) FROM tx2;"
 
 # --- mailrs embed round-12 shapes (active since v7.21.0) ---
-# Wire-level mirrors of crates/spg-sqlx/tests/mailrs_round12.rs; see
-# .claude/notes/mailrs-embed-round12-gaps-and-fixes.md.
+# Wire-level mirrors of crates/spg-sqlx/tests/mailrs_round12.rs.
 run_case "round12.upsert_via_unique_index" \
   "CREATE TABLE r12_a (id SERIAL PRIMARY KEY, email TEXT NOT NULL, reason TEXT NOT NULL DEFAULT ''); CREATE UNIQUE INDEX r12_a_email ON r12_a (email); INSERT INTO r12_a (email, reason) VALUES ('a@x', 'first') ON CONFLICT (email) DO UPDATE SET reason = 'second'; INSERT INTO r12_a (email, reason) VALUES ('a@x', 'third') ON CONFLICT (email) DO UPDATE SET reason = 'second'; SELECT reason FROM r12_a;"
 run_case "round12.bitwise_flag_math" \

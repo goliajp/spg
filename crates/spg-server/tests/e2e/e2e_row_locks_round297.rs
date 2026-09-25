@@ -9,8 +9,7 @@
 //! PG's 4x4 conflict matrix, three wait policies, deadlock victim
 //! selection, release wired into COMMIT/ROLLBACK). Nothing called it.
 //!
-//! Two things this round established the hard way, both recorded in
-//! `.claude/state/e3-row-locks-rfc.md`:
+//! Two things this round established the hard way:
 //!
 //!   * THREE layers routed around the lock table before the engine ever
 //!     saw a locking SELECT — the streaming fast path, the `is_read`

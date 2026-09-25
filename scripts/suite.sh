@@ -7,7 +7,6 @@
 #
 # All orchestration lives in `suite-run` (xtests/suitelib); this file
 # only checks the environment the tier is entitled to and forwards.
-# Canonical design: .claude/testsuite/ — CHECKLIST.md is the build plan.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -134,9 +133,12 @@ if [[ "${1:-}" == "--on-mini" ]]; then
     # That is where the tier's time went. Hashing 1,600 small files on
     # both sides costs seconds; rebuilding the workspace three times
     # costs most of an hour.
+    # shellcheck source=lib/git-excludes.sh
+    . scripts/lib/git-excludes.sh
+    global_excludes=$(global_excludes_rsync_args)
     rsync -azc --delete --filter='P /target/' \
         --filter='+ /tmp/' --filter='+ /tmp/docs/***' --filter='- /tmp/*' \
-        --filter=':- .gitignore' \
+        --filter=':- .gitignore' ${global_excludes:+"$global_excludes"} \
         --out-format='%n' ./ "$HOST:$RDIR/" | grep -E '\.(rs|toml)$' > /tmp/spg-synced.txt || true
     if [ -s /tmp/spg-synced.txt ]; then
         # shellcheck disable=SC2016
@@ -174,6 +176,7 @@ if [[ "${1:-}" == "--on-mini" ]]; then
         rm -f "$_idx"
         exit $_rc
     )
+    mirror_global_excludes "$HOST" "$RDIR" || true
     remote_tree=$(ssh -n "$HOST" "cd '$RDIR' && git read-tree --empty && git add -A && git write-tree" 2>/dev/null) || remote_tree=""
     if [ "$local_tree" != "$remote_tree" ]; then
         echo "suite: ${HOST}'s tree is ${remote_tree:-unreadable}, this run is ${local_tree}" >&2

@@ -46,8 +46,7 @@
 #
 #   * It covered the dogfood corpus only. The whole ORDER BY surface was
 #     outside it, which is how 29 losing cells out of 32 went unreported
-#     until a one-off sweep found them (see
-#     `.claude/state/orderby-perf-design-2026-08-09.md`). The shapes are
+#     until a one-off sweep found them. The shapes are
 #     built in below and run at four sizes.
 #
 # Inputs:

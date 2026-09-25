@@ -1,6 +1,5 @@
 //! mailrs embed round-21 — the BYTEA twin of round-14 (fired during
 //! a PRODUCTION migration window) + namespace-aware lock liveness.
-//! Note: `.claude/notes/mailrs-embed-round21-bytea-u16-and-container-lock.md`.
 
 use spg_embedded::{Database, Value};
 use std::path::PathBuf;

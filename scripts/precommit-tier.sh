@@ -35,6 +35,8 @@
 #   SPG_NO_OFFLOAD=1  run locally, no questions
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# shellcheck source=lib/git-excludes.sh
+. scripts/lib/git-excludes.sh
 
 host="${SPG_TESTBED:-mini.local}"
 path="${SPG_TESTBED_PATH:-workspace/goliajp/spg-ci}"
@@ -79,8 +81,14 @@ if ssh -n "$host" "cd ${path} 2>/dev/null || exit 1
     run_local
 fi
 
-rsync -a --delete --exclude target --exclude .git ./ "${host}:${path}/" || {
+global_excludes=$(global_excludes_rsync_args)
+rsync -a --delete --exclude target --exclude .git ${global_excludes:+"$global_excludes"} \
+    ./ "${host}:${path}/" || {
     echo "precommit: rsync to ${host} failed — running here"
+    run_local
+}
+mirror_global_excludes "$host" "$path" || {
+    echo "precommit: could not give ${host} this machine's ignore rules — running here"
     run_local
 }
 

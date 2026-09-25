@@ -80,8 +80,7 @@ ask() { # <port> <sql> -> yes / no / err:…
 # was ever asked, and therefore a gap this panel could never see.
 #
 # A real slow QUERY, not `pg_sleep`: a sleep's time is spent in the host
-# that performs it, and SPG's log does not see that (recorded as a
-# residual in .claude/notes/sentori-gates-5-7-results.md). What an
+# that performs it, and SPG's log does not see that. What an
 # operator turns this knob on for is a query that is slow because of the
 # work it does, which is what this asks.
 slowlog() { # <container> <port>

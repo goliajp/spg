@@ -9,10 +9,10 @@ dist/
 xtests/sqllogictest/report.md
 xtests/sqllogictest/report.json
 
-# Local-only research material (gitignored).
-.claude/researches/
+# Tool and version-control state kept in dot-directories at the root;
+# the build copies only what it names.
+.*
 
 # IDE + OS noise.
-.git/
 .DS_Store
 *.swp

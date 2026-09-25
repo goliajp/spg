@@ -1,6 +1,6 @@
 //! mailrs embed round-17 — the four parser gaps under the INBOX
 //! list + search queries (prod inbox alive only via the kevy
-//! cache). Note: `.claude/notes/mailrs-embed-round17-inbox-query-shapes.md`.
+//! cache).
 
 use spg_embedded::{Database, QueryResult, Value};
 

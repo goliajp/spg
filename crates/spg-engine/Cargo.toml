@@ -76,7 +76,7 @@ mvcc-inplace-off = []
 # the current engine's `InjectionStore` via a thread-local and runs
 # the attached action (wait/wakeup/error/notice). Test binaries
 # enable it via dev-deps; CI runs `cargo test --features
-# injection-points`. See `.claude/notes/v7.38-injection-points-design.md`.
+# injection-points`.
 injection-points = []
 
 # v7.37.9 T3 — diagnostic perf counters for Step VM / aggregate hot

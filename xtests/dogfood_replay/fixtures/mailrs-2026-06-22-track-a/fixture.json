@@ -2,7 +2,7 @@
   "name": "mailrs-2026-06-22-track-a",
   "filed": "2026-06-22",
   "source": "mailrs",
-  "report": "stables/mailrs/.claude/notes/spg-7.37.3-prod-conversations-real-sql-2026-06-18.md",
+  "report": "mailrs report spg-7.37.3-prod-conversations-real-sql-2026-06-18",
   "production": true,
   "kind": {
     "type": "query",
