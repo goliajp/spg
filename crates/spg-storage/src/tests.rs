@@ -3328,10 +3328,13 @@ fn lookup_by_pk_mixes_hot_and_cold_tiers() {
             )
         })
         .collect();
+    assert!(!cat.get("users").unwrap().has_cold_rows_fast());
     cat.get_mut("users")
         .unwrap()
         .register_cold_locators("by_id", pairs)
         .unwrap();
+    // 9.2.0 — the paths that skip the cold tier ask this.
+    assert!(cat.get("users").unwrap().has_cold_rows_fast());
 
     // Hot tier hits.
     assert_eq!(

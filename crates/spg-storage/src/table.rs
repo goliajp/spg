@@ -3165,6 +3165,12 @@ impl Table {
             }
             count += 1;
         }
+        // 9.2.0 — the cached count no longer covers them: without this a
+        // table given cold rows here answered `has_cold_rows_fast() ==
+        // false`, and every path that skips the cold tier on it did.
+        if count > 0 {
+            self.cold_row_count_stale = true;
+        }
         Ok(count)
     }
 
