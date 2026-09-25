@@ -8341,6 +8341,25 @@ impl Catalog {
         self.tables.get(idx).map(|t| &**t)
     }
 
+    /// 9.2.0 (N3) — the table under `key`, as the shared handle a
+    /// published database holds it by.
+    #[must_use]
+    pub fn table_arc_by_key(&self, key: &str) -> Option<Arc<Table>> {
+        let idx = *self.by_name.get(key)?;
+        self.tables.get(idx).cloned()
+    }
+
+    /// 9.2.0 (N3) — put `table` under `key`, replacing the table there:
+    /// how a statement that wrote a table on a copy of the database hands
+    /// it to the database everyone reads. `false` when no table has `key`.
+    pub fn set_table_arc_by_key(&mut self, key: &str, table: Arc<Table>) -> bool {
+        let Some(&idx) = self.by_name.get(key) else {
+            return false;
+        };
+        self.tables[idx] = table;
+        true
+    }
+
     /// The mutable twin of [`Self::get_by_key`]; records the table as
     /// changed, like every mutable lookup.
     pub fn get_by_key_mut(&mut self, key: &str) -> Option<&mut Table> {

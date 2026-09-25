@@ -37,6 +37,10 @@ enum Held {
     Nothing,
     Read,
     Write,
+    /// 9.2.0 (N3) — a row section; see [`Engine::enter_rows`].
+    Rows,
+    /// A row section that found no one else in, and holds the world alone.
+    RowsAlone,
 }
 
 impl core::fmt::Debug for Section<'_> {
@@ -155,6 +159,52 @@ impl Engine {
         }
     }
 
+    /// 9.2.0 (N3) — write rows of `tables` (catalog keys) next to readers
+    /// and to writers of other tables: the statement works on a copy of
+    /// the committed database, and leaving the section puts the tables it
+    /// wrote into the database everyone reads. The engine refuses, before
+    /// it does anything, a statement that would write anything else
+    /// ([`crate::EngineError::NeedsWriteSection`]).
+    pub fn enter_rows(&mut self, tables: alloc::vec::Vec<alloc::string::String>) -> Section<'_> {
+        let token = self.begin_rows(tables);
+        Section {
+            engine: self,
+            token: Some(token),
+        }
+    }
+
+    /// [`Self::enter_rows`] for a host that keeps no borrow: leave with
+    /// [`Self::end_section`].
+    pub fn begin_rows(
+        &mut self,
+        mut tables: alloc::vec::Vec<alloc::string::String>,
+    ) -> SectionToken {
+        if !matches!(self.world, WorldRef::Detached) {
+            return SectionToken {
+                held: Held::Nothing,
+            };
+        }
+        tables.sort();
+        tables.dedup();
+        let held = match self.shared.world.rows(&tables) {
+            crate::world::RowsGrant::Alone(world) => {
+                self.world = WorldRef::Exclusive(world);
+                self.alone_rows = Some(tables);
+                Held::RowsAlone
+            }
+            crate::world::RowsGrant::Shared(base) => {
+                self.world = WorldRef::Rows {
+                    world: alloc::boxed::Box::new((*base).clone()),
+                    base,
+                    latched: tables,
+                };
+                Held::Rows
+            }
+        };
+        self.install_thread_names();
+        SectionToken { held }
+    }
+
     /// [`Self::enter_write`] for a host that keeps no borrow: leave with
     /// [`Self::end_section`].
     pub fn begin_write(&mut self) -> SectionToken {
@@ -194,21 +244,32 @@ impl Engine {
         }
         match token.held {
             Held::Nothing => {}
-            Held::Write => match core::mem::replace(&mut self.world, WorldRef::Detached) {
-                WorldRef::Exclusive(world) => {
-                    self.shared.world.end_write(world);
-                    self.section_garbage.clear();
+            Held::Write | Held::RowsAlone => {
+                match core::mem::replace(&mut self.world, WorldRef::Detached) {
+                    WorldRef::Exclusive(world) => {
+                        self.alone_rows = None;
+                        self.shared.world.end_write(world);
+                        self.section_garbage.clear();
+                    }
+                    // Only a section changes a detached handle's world, so what
+                    // it entered with is what it leaves with.
+                    other => unreachable!("a write section left holding {other:?}"),
                 }
-                // Only a section changes a detached handle's world, so what
-                // it entered with is what it leaves with.
-                other => unreachable!("a write section left holding {other:?}"),
-            },
+            }
             Held::Read => {
                 // Drop the shared world before the count goes down: the
                 // next writer takes it as the only holder.
                 self.world = WorldRef::Detached;
                 self.shared.world.end_read();
             }
+            Held::Rows => match core::mem::replace(&mut self.world, WorldRef::Detached) {
+                WorldRef::Rows {
+                    world,
+                    base,
+                    latched,
+                } => self.shared.world.end_rows(&world, &base, &latched),
+                other => unreachable!("a row section left holding {other:?}"),
+            },
         }
         // After: a debug build's check may panic, and must not leave every
         // other connection waiting on the lock.

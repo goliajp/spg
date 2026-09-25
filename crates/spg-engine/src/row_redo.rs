@@ -228,6 +228,27 @@ impl crate::Engine {
         }
     }
 
+    /// 9.2.0 (N3) — the tables `sql` writes, as catalog keys, when it can
+    /// run in a row section ([`Self::enter_rows`]); `None` when it needs a
+    /// write section (or only reads). Asked in a read section; the parse is
+    /// kept for the statement's run.
+    ///
+    /// # Errors
+    /// What parsing `sql` raises.
+    pub fn row_section_targets(&mut self, sql: &str) -> Result<Option<Vec<String>>, EngineError> {
+        let mut stmt = self.prepare(sql)?;
+        let keys = self.row_section_keys(&mut stmt);
+        self.preparsed = Some((String::from(sql), stmt));
+        Ok(keys)
+    }
+
+    /// [`Self::row_section_targets`] for a statement already parsed (the
+    /// extended protocol's).
+    pub fn row_section_targets_of(&self, stmt: &spg_sql::ast::Statement) -> Option<Vec<String>> {
+        let mut stmt = stmt.clone();
+        self.row_section_keys(&mut stmt)
+    }
+
     /// 9.2.0 (N1) — take back a failed autocommit statement's writes by
     /// its version, in every table it stamped.
     pub(crate) fn undo_autocommit_version(&mut self, v: u64) {

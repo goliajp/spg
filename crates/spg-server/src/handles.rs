@@ -105,6 +105,18 @@ pub(crate) fn write(state: &ServerState) -> Result<EngineUse, Unavailable> {
     })
 }
 
+/// 9.2.0 (N3) — write rows of `tables` (catalog keys) next to readers and
+/// to writers of other tables; see `Engine::enter_rows`.
+pub(crate) fn rows(state: &ServerState, tables: Vec<String>) -> Result<EngineUse, Unavailable> {
+    let (mut engine, installed) = take_handle(state);
+    let token = engine.begin_rows(tables);
+    Ok(EngineUse {
+        engine: Some(engine),
+        token: Some(token),
+        installed,
+    })
+}
+
 /// Read the committed database next to other readers.
 pub(crate) fn read(state: &ServerState) -> Result<EngineUse, Unavailable> {
     let (mut engine, installed) = take_handle(state);

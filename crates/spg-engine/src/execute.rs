@@ -2252,7 +2252,11 @@ impl Engine {
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
         cancel.check()?;
-        let stmt = self.prepare(sql)?;
+        // 9.2.0 (N3) — the parse `row_section_targets` already did.
+        let stmt = match self.preparsed.take() {
+            Some((text, stmt)) if text == sql => stmt,
+            _ => self.prepare(sql)?,
+        };
         // v6.5.1 — wrap the executor with a wall-clock window so we
         // can record into spg_stat_query. Skip when the engine has
         // no clock attached (no_std embedded callers).
@@ -2318,6 +2322,16 @@ impl Engine {
         // again, alone). See `section_safety`.
         let mut stmt = stmt;
         if self.world.is_shared() && !self.runs_in_a_read_section(&mut stmt) {
+            return Err(EngineError::NeedsWriteSection);
+        }
+        // 9.2.0 (N3) — a row section writes only the tables it latched.
+        if let Some(latched) = self
+            .world
+            .latched_tables()
+            .or(self.alone_rows.as_deref())
+            .map(<[String]>::to_vec)
+            && !self.fits_the_row_section(&mut stmt, &latched)
+        {
             return Err(EngineError::NeedsWriteSection);
         }
         // 9.2.0 (S1) — a row-redo transaction's statement that runs alone

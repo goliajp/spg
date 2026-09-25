@@ -816,9 +816,48 @@ pub(crate) fn run_autocommit(
     bool,
     bool,
 ) {
+    // 9.2.0 (N3) — a statement that writes only rows a log reader can name
+    // runs in a row section: next to readers, and to writers of other
+    // tables. The engine sends back one that turns out to need the whole
+    // database (a DDL landed in between), and it runs again alone. A
+    // statement that does not parse runs in a write section and reports
+    // its own error there.
+    let targets = if tagged && state.wal.is_some() {
+        crate::handles::read(state)
+            .ok()
+            .and_then(|mut e| e.row_section_targets(sql).ok().flatten())
+    } else {
+        None
+    };
+    if let Some(tables) = targets {
+        let outcome = run_autocommit_in(state, tagged, sql, cancel_flag, Some(tables));
+        if !matches!(outcome.0, Err(spg_engine::EngineError::NeedsWriteSection)) {
+            return outcome;
+        }
+    }
+    run_autocommit_in(state, tagged, sql, cancel_flag, None)
+}
+
+/// [`run_autocommit`] in a row section over `rows`, or alone.
+fn run_autocommit_in(
+    state: &ServerState,
+    tagged: bool,
+    sql: &str,
+    cancel_flag: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    rows: Option<Vec<String>>,
+) -> (
+    Result<QueryResult, spg_engine::EngineError>,
+    std::io::Result<()>,
+    bool,
+    bool,
+) {
     let audits = state.audit_path.is_some();
     let (written, undo, result, sync_commit, session) = {
-        let Ok(mut engine) = crate::handles::write(state) else {
+        let section = match rows {
+            Some(tables) => crate::handles::rows(state, tables),
+            None => crate::handles::write(state),
+        };
+        let Ok(mut engine) = section else {
             unreachable!("a section is never poisoned");
         };
         let session = engine.current_session();

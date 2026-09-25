@@ -120,6 +120,39 @@ impl crate::Engine {
             && self.writes_only_its_tables(stmt, &tables)
     }
 
+    /// 9.2.0 (N3) — the catalog keys of the tables `stmt` writes, when it
+    /// may run in a row section: outside a transaction, writing only rows
+    /// a log reader can name. `None` for anything else.
+    pub(crate) fn row_section_keys(&self, stmt: &mut Statement) -> Option<Vec<String>> {
+        if self.own_open_tx().is_some() || !self.mvcc_inplace {
+            return None;
+        }
+        if !self.writes_only_expressible_rows(stmt) {
+            return None;
+        }
+        let TxStmtClass::Dml(tables) = classify_stmt_for_tx(stmt) else {
+            return None;
+        };
+        let cat = self.active_catalog();
+        tables
+            .iter()
+            .map(|t| cat.get(t).map(|t| t.schema().name.clone()))
+            .collect()
+    }
+
+    /// 9.2.0 (N3) — may `stmt` run in the row section this handle holds?
+    /// A read may; a write only if it is one a row section takes and
+    /// every table it writes is latched.
+    pub(crate) fn fits_the_row_section(&self, stmt: &mut Statement, latched: &[String]) -> bool {
+        if matches!(classify_stmt_for_tx(stmt), TxStmtClass::ReadOnly)
+            && !matches!(stmt, Statement::Explain { .. })
+        {
+            return !self.statement_calls_a_writer(stmt) && !statement_locks_rows(stmt);
+        }
+        self.row_section_keys(stmt)
+            .is_some_and(|keys| keys.iter().all(|k| latched.contains(k)))
+    }
+
     fn tables_are_row_expressible(&self, tables: &[String]) -> bool {
         let cat = self.active_catalog();
         tables.iter().all(|t| {

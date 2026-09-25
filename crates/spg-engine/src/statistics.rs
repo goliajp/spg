@@ -53,7 +53,11 @@ pub struct Statistics {
     /// Keyed on `(table_name, column_name)`. BTreeMap orders by
     /// `(table, column)` so iteration is deterministic for
     /// snapshot byte-stability and SHOW-style introspection.
-    inner: BTreeMap<(String, String), ColumnStats>,
+    ///
+    /// 9.2.0 — shared: a statement that writes rows works on a copy of
+    /// the database, and the histograms are the one part of it only
+    /// ANALYZE writes.
+    inner: alloc::sync::Arc<BTreeMap<(String, String), ColumnStats>>,
     /// Per-table modified-row counter since the last ANALYZE on
     /// that table. v6.2.1 auto-analyze fires when this fraction
     /// crosses 10 % of the live row count.
@@ -105,14 +109,14 @@ impl Statistics {
     /// Replace (or insert) the stats for one `(table, column)`.
     /// Called by ANALYZE per column.
     pub fn set(&mut self, table: String, column: String, stats: ColumnStats) {
-        self.inner.insert((table, column), stats);
+        alloc::sync::Arc::make_mut(&mut self.inner).insert((table, column), stats);
     }
 
     /// Drop every row whose table key matches `table`. Called
     /// before re-ANALYZE on a table so columns dropped between
     /// analyses don't leave stale rows behind.
     pub fn clear_table(&mut self, table: &str) {
-        self.inner.retain(|(t, _), _| t != table);
+        alloc::sync::Arc::make_mut(&mut self.inner).retain(|(t, _), _| t != table);
     }
 
     /// Reset the modified-row counter for `table`. Called at the
@@ -128,6 +132,17 @@ impl Statistics {
     pub fn record_modifications(&mut self, table: &str, n: u64) {
         let entry = self.modified_since.entry(table.to_string()).or_default();
         *entry = entry.saturating_add(n);
+    }
+
+    /// 9.2.0 (N3) — every table's modified-row counter.
+    pub(crate) fn modified_counters(&self) -> &BTreeMap<String, u64> {
+        &self.modified_since
+    }
+
+    /// 9.2.0 (N3) — set one table's modified-row counter, as a statement
+    /// that wrote it on a copy of the database left it.
+    pub(crate) fn set_modified(&mut self, table: &str, n: u64) {
+        self.modified_since.insert(table.to_string(), n);
     }
 
     pub fn modified_since_last_analyze(&self, table: &str) -> u64 {
@@ -163,7 +178,7 @@ impl Statistics {
         let mut out = Vec::with_capacity(2 + self.inner.len() * 32);
         let n = u16::try_from(self.inner.len()).expect("≤ 65,535 column-stats rows");
         out.extend_from_slice(&n.to_le_bytes());
-        for ((table, col), stats) in &self.inner {
+        for ((table, col), stats) in self.inner.iter() {
             write_str(&mut out, table);
             write_str(&mut out, col);
             out.extend_from_slice(&stats.null_frac.to_le_bytes());
@@ -233,7 +248,7 @@ impl Statistics {
             )));
         }
         Ok(Self {
-            inner,
+            inner: alloc::sync::Arc::new(inner),
             modified_since,
             version: 0,
         })

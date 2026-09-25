@@ -1789,6 +1789,12 @@ pub struct Engine {
     /// log record cannot be written or made durable
     /// (`take_statement_undo`).
     statement_undo: Option<StatementUndo>,
+    /// 9.2.0 (N3) — a statement parsed by `row_section_targets`, reused by
+    /// the run of the same text.
+    preparsed: Option<(String, spg_sql::ast::Statement)>,
+    /// 9.2.0 (N3) — the tables a row section that holds the world alone
+    /// may write (`Engine::begin_rows`).
+    alone_rows: Option<alloc::vec::Vec<String>>,
     /// Redo captured by the most recent successful mutating `execute`,
     /// awaiting drain by the embedding layer. Cleared on each capture.
     last_redo: Vec<RowChange>,
@@ -2006,6 +2012,8 @@ impl Engine {
             row_redo_handover: None,
             row_redo_requested: false,
             statement_undo: None,
+            preparsed: None,
+            alone_rows: None,
             last_redo: Vec::new(),
         }
     }
@@ -2495,6 +2503,8 @@ impl Engine {
             row_redo_handover: None,
             row_redo_requested: false,
             statement_undo: None,
+            preparsed: None,
+            alone_rows: None,
             last_redo: Vec::new(),
         }
     }
@@ -2678,6 +2688,8 @@ impl Engine {
                     row_redo_handover: None,
                     row_redo_requested: false,
                     statement_undo: None,
+                    preparsed: None,
+                    alone_rows: None,
                     last_redo: Vec::new(),
                 })
             }

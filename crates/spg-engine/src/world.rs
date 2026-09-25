@@ -11,6 +11,10 @@
 //! - `Shared`: the handle reads it next to other readers, and asking to
 //!   change it is a bug, reported as one — a write that went to a private
 //!   copy instead would be lost without a word;
+//! - `Rows`: the handle writes rows of tables it holds the latches of,
+//!   on a copy of the database, next to readers and to writers of other
+//!   tables; leaving puts those tables into the database everyone reads
+//!   (9.2.0, N3);
 //! - `Detached`: between statements; nothing may be read.
 
 use alloc::collections::BTreeMap;
@@ -104,6 +108,14 @@ pub(crate) enum WorldRef {
     /// A write section's: the one reference, changed in place.
     Exclusive(Arc<World>),
     Shared(Arc<World>),
+    /// A row section's: `world` is this statement's copy of `base`, and it
+    /// may change rows of the tables in `latched` (catalog keys), whose
+    /// latches it holds.
+    Rows {
+        world: alloc::boxed::Box<World>,
+        base: Arc<World>,
+        latched: Vec<String>,
+    },
     Detached,
 }
 
@@ -124,6 +136,15 @@ impl WorldRef {
     pub(crate) const fn is_write_section(&self) -> bool {
         matches!(self, WorldRef::Exclusive(_))
     }
+
+    /// 9.2.0 (N3) — a row section's: the catalog keys of the tables it
+    /// may write.
+    pub(crate) fn latched_tables(&self) -> Option<&[String]> {
+        match self {
+            WorldRef::Rows { latched, .. } => Some(latched),
+            _ => None,
+        }
+    }
 }
 
 impl core::ops::Deref for WorldRef {
@@ -132,6 +153,7 @@ impl core::ops::Deref for WorldRef {
         match self {
             WorldRef::Owned(w) => w,
             WorldRef::Exclusive(w) | WorldRef::Shared(w) => w,
+            WorldRef::Rows { world, .. } => world,
             WorldRef::Detached => {
                 panic!("the committed database was read outside a statement")
             }
@@ -148,6 +170,7 @@ impl core::ops::DerefMut for WorldRef {
             WorldRef::Exclusive(w) => {
                 Arc::get_mut(w).expect("a write section's world has no other holder")
             }
+            WorldRef::Rows { world, .. } => world,
             WorldRef::Shared(_) => {
                 panic!("the committed database was written by a statement that only reads it")
             }
@@ -156,6 +179,15 @@ impl core::ops::DerefMut for WorldRef {
             }
         }
     }
+}
+
+/// 9.2.0 (N3) — how a row section holds the world: alone, when no one else
+/// was in (it is then a write section that may write only its tables), or
+/// shared, working on a copy.
+#[derive(Debug)]
+pub(crate) enum RowsGrant {
+    Alone(Arc<World>),
+    Shared(Arc<World>),
 }
 
 /// 9.2.0 — where the committed database lives while connections take
@@ -176,7 +208,10 @@ pub(crate) struct WorldLock {
 #[derive(Debug, Default)]
 struct LockState {
     world: Option<Arc<World>>,
+    /// Readers, row sections included.
     readers: usize,
+    /// 9.2.0 (N3) — the tables row sections are writing, by catalog key.
+    latched: alloc::collections::BTreeSet<String>,
     writer: bool,
     writers_waiting: usize,
     /// Threads inside `wait`. A section leaving with no one waiting
@@ -280,6 +315,77 @@ impl WorldLock {
             .expect("a detached engine's world is installed before any section");
         st.readers += 1;
         world
+    }
+
+    /// 9.2.0 (N3) — wait until no writer holds or awaits the world and no
+    /// row section holds any of `tables`, then latch them and share the
+    /// world. `tables` are catalog keys, sorted and distinct (they are
+    /// taken all at once, so two sections cannot each wait on the other).
+    pub(crate) fn rows(&self, tables: &[String]) -> RowsGrant {
+        let mut st = self.state();
+        while st.writer || st.writers_waiting > 0 || tables.iter().any(|t| st.latched.contains(t)) {
+            st = self.wait(st);
+        }
+        // No one else is in: take the world as a writer would, and change
+        // it in place. A copy shares every table with the database it was
+        // taken from, so each write path-copies what it could change in
+        // place — worth paying only when someone is reading next to it.
+        if st.readers == 0 && st.latched.is_empty() {
+            let arc = st
+                .world
+                .take()
+                .expect("a detached engine's world is installed before any section");
+            st.writer = true;
+            drop(st);
+            let mut arc = arc;
+            if Arc::get_mut(&mut arc).is_none() {
+                arc = Arc::new((*arc).clone());
+            }
+            return RowsGrant::Alone(arc);
+        }
+        let world = st
+            .world
+            .clone()
+            .expect("a detached engine's world is installed before any section");
+        st.readers += 1;
+        st.latched.extend(tables.iter().cloned());
+        RowsGrant::Shared(world)
+    }
+
+    /// 9.2.0 (N3) — leave a row section: the tables it latched go from
+    /// `private` (its copy of `base`) into the world everyone reads, with
+    /// the modified-row counters it moved, and the latches go.
+    ///
+    /// Only this section could change those tables since `base`, so taking
+    /// them whole is exact; everything else comes from the world as it is
+    /// now, which other row sections may have moved.
+    pub(crate) fn end_rows(&self, private: &World, base: &World, tables: &[String]) {
+        let mut st = self.state();
+        let current = st
+            .world
+            .take()
+            .expect("a row section leaves the world it shared installed");
+        let mut next = (*current).clone();
+        drop(current);
+        for key in tables {
+            if let Some(t) = private.catalog.table_arc_by_key(key) {
+                next.catalog.set_table_arc_by_key(key, t);
+            }
+        }
+        let before = base.statistics.modified_counters();
+        for (table, n) in private.statistics.modified_counters() {
+            if before.get(table) != Some(n) {
+                next.statistics.set_modified(table, *n);
+            }
+        }
+        // Rows committed: another transaction's next statement rebases.
+        next.commit_epoch = next.commit_epoch.wrapping_add(1);
+        st.world = Some(Arc::new(next));
+        st.readers -= 1;
+        for key in tables {
+            st.latched.remove(key);
+        }
+        self.wake(st);
     }
 
     /// The caller has already dropped the `Arc` `read` gave it.
