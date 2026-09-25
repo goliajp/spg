@@ -15167,15 +15167,7 @@ impl crate::Engine {
         &self,
         stmt: &SelectStatement,
     ) -> Result<(), EngineError> {
-        let cat = self.active_catalog();
-        let mut cols: Vec<ColumnSchema> = Vec::new();
-        if let Some(from) = &stmt.from {
-            for t in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
-                if let Some(table) = cat.get_written(&t.name, t.qualified) {
-                    cols.extend(table.schema().columns.iter().cloned());
-                }
-            }
-        }
+        let cols = from_columns(self.active_catalog(), stmt);
         let mut found: Option<(spg_storage::DataType, spg_storage::DataType, &'static str)> = None;
         let mut visit = |e: &Expr| {
             if found.is_some() {
@@ -15270,15 +15262,7 @@ impl crate::Engine {
         &self,
         stmt: &SelectStatement,
     ) -> Result<(), EngineError> {
-        let cat = self.active_catalog();
-        let mut cols: Vec<ColumnSchema> = Vec::new();
-        if let Some(from) = &stmt.from {
-            for t in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
-                if let Some(table) = cat.get_written(&t.name, t.qualified) {
-                    cols.extend(table.schema().columns.iter().cloned());
-                }
-            }
-        }
+        let cols = from_columns(self.active_catalog(), stmt);
         let certain = |e: &Expr| -> Option<spg_storage::DataType> {
             match e {
                 Expr::Column(_) | Expr::Cast { .. } | Expr::Literal(_) => {
@@ -15334,15 +15318,7 @@ impl crate::Engine {
         // The columns a name in this statement could resolve to. Only
         // plain base tables; anything else and the types are not
         // statically knowable, so nothing is refused early.
-        let cat = self.active_catalog();
-        let mut cols: Vec<ColumnSchema> = Vec::new();
-        if let Some(from) = &stmt.from {
-            for t in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
-                if let Some(table) = cat.get_written(&t.name, t.qualified) {
-                    cols.extend(table.schema().columns.iter().cloned());
-                }
-            }
-        }
+        let cols = from_columns(self.active_catalog(), stmt);
         for (name, args) in calls {
             let Ok(i) = crate::eval::arity::REFUSED_ARITIES
                 .binary_search_by(|(n, _)| (*n).cmp(name.as_str()))
@@ -15427,14 +15403,7 @@ impl crate::Engine {
             return Ok(());
         }
         let cat = self.active_catalog();
-        let mut cols: Vec<ColumnSchema> = Vec::new();
-        if let Some(from) = &stmt.from {
-            for t in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
-                if let Some(table) = cat.get_written(&t.name, t.qualified) {
-                    cols.extend(table.schema().columns.iter().cloned());
-                }
-            }
-        }
+        let cols = from_columns(cat, stmt);
         for (name, args) in calls {
             let lowered = name.to_ascii_lowercase();
             if crate::eval::arity::KNOWN_FUNCTION_NAMES
@@ -15535,15 +15504,7 @@ impl crate::Engine {
         &self,
         stmt: &SelectStatement,
     ) -> Result<(), EngineError> {
-        let cat = self.active_catalog();
-        let mut cols: Vec<ColumnSchema> = Vec::new();
-        if let Some(from) = &stmt.from {
-            for t in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
-                if let Some(table) = cat.get_written(&t.name, t.qualified) {
-                    cols.extend(table.schema().columns.iter().cloned());
-                }
-            }
-        }
+        let cols = from_columns(self.active_catalog(), stmt);
         if cols.is_empty() {
             return Ok(());
         }
@@ -18240,4 +18201,32 @@ fn dml_shaped_select(
         where_: where_.cloned(),
         ..SelectStatement::default()
     }
+}
+
+/// 9.2.0 — the columns of the tables a SELECT's FROM names, in order: the
+/// one table's own list when there is one, joined only for a join. Each of
+/// the checks before a scan built this list by copying every column of
+/// every table, five copies per single-table query.
+fn from_columns<'a>(
+    cat: &'a spg_storage::Catalog,
+    stmt: &SelectStatement,
+) -> alloc::borrow::Cow<'a, [ColumnSchema]> {
+    let Some(from) = &stmt.from else {
+        return alloc::borrow::Cow::Borrowed(&[]);
+    };
+    let mut tables = core::iter::once(&from.primary)
+        .chain(from.joins.iter().map(|j| &j.table))
+        .filter_map(|t| cat.get_written(&t.name, t.qualified))
+        .peekable();
+    let Some(first) = tables.next() else {
+        return alloc::borrow::Cow::Borrowed(&[]);
+    };
+    if tables.peek().is_none() {
+        return alloc::borrow::Cow::Borrowed(first.schema().columns.as_slice());
+    }
+    let mut cols = first.schema().columns.clone();
+    for t in tables {
+        cols.extend(t.schema().columns.iter().cloned());
+    }
+    alloc::borrow::Cow::Owned(cols)
 }

@@ -279,7 +279,7 @@ fn write_rows(
 ) -> Result<Vec<(RowId, RowId)>, EngineError> {
     table.set_prune_horizon(prune_horizon);
     let expr_plan = crate::expr_index::ExprKeyPlan::for_table(table)?;
-    let columns = expr_plan.as_ref().map(|_| table.schema().columns.clone());
+    let columns = expr_plan.as_ref().map(|_| table.schema_shared());
     let mut pairs = Vec::with_capacity(rows.len());
     for (pos, _old, new) in rows {
         let old_rid = table.rowids().get(*pos).copied();
@@ -287,7 +287,7 @@ fn write_rows(
             .mark_row_deleted(*pos, v)
             .map_err(EngineError::Storage)?;
         let keys = match (&expr_plan, &columns) {
-            (Some(plan), Some(cols)) => Some(plan.row_keys(cols, new, key_functions)?),
+            (Some(plan), Some(cols)) => Some(plan.row_keys(&cols.columns, new, key_functions)?),
             _ => None,
         };
         table

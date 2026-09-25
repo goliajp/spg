@@ -410,13 +410,14 @@ impl crate::Engine {
         let rel = table.rel_id();
         // Reproduce the row choice: visible rows, WHERE, ORDER BY.
         let snap = self.current_snapshot();
-        let cols = table.schema().columns.clone();
+        let schema = table.schema_shared();
+        let cols: &[spg_storage::ColumnSchema] = &schema.columns;
         let alias = from.primary.alias.clone();
         // 9.2.0 — the executor's context, session settings included: a
         // bare one refused `current_setting('app.tenant')` (the round-525
         // sweep's shape), which a FROM subquery's lock now reaches.
         let ctx = self
-            .ev_ctx(&cols, alias.as_deref())
+            .ev_ctx(cols, alias.as_deref())
             .with_catalog(self.active_catalog());
         // v7.38.2 (R1) — candidates come from the SAME index-seek
         // machinery the executor uses. The 10:40 tpcc profile put this
@@ -429,7 +430,7 @@ impl crate::Engine {
         let seeked: Option<alloc::vec::Vec<usize>> = stmt.where_.as_ref().and_then(|pred| {
             crate::index_access::try_index_seek_positions(
                 pred,
-                &cols,
+                cols,
                 table,
                 alias_or_name,
                 &snap,

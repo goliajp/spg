@@ -1275,15 +1275,15 @@ impl Engine {
             enforce_not_null(self.active_catalog(), table_name, &new_rows)?;
             enforce_check_constraints(self.active_catalog(), table_name, &new_rows, Some(sess))?;
             // v7.39 (RLS) Phase 2 — UPDATE WITH CHECK on the post-update rows.
-            let cols = self
+            let schema = self
                 .active_catalog()
                 .get_written(table_name, qualified)
-                .map(|t| t.schema().columns.clone())
-                .unwrap_or_default();
-            self.rls_check_new_rows(table_name, spg_storage::PolicyCmd::Update, &cols, &new_rows)?;
+                .map(spg_storage::Table::schema_shared);
+            let cols: &[ColumnSchema] = schema.as_ref().map_or(&[], |s| &s.columns);
+            self.rls_check_new_rows(table_name, spg_storage::PolicyCmd::Update, cols, &new_rows)?;
             // v7.39 (round 132) — WITH CHECK OPTION on the post-update rows.
             if let Some(check) = view_check {
-                self.enforce_view_check(check, &new_rows, &cols, table_name)?;
+                self.enforce_view_check(check, &new_rows, cols, table_name)?;
             }
         }
         // 8.0.3 — an UPDATE that moves a row onto a key another
@@ -2316,7 +2316,7 @@ impl Engine {
             })?;
         table.set_prune_horizon(prune_horizon);
         let expr_plan = crate::expr_index::ExprKeyPlan::for_table(table)?;
-        let key_columns = expr_plan.as_ref().map(|_| table.schema().columns.clone());
+        let key_columns = expr_plan.as_ref().map(|_| table.schema_shared());
         // v7.12.5 — fire BEFORE/AFTER UPDATE row-level triggers
         // around the apply loop. BEFORE sees NEW=candidate +
         // OLD=current; may rewrite NEW or RETURN NULL to skip.
@@ -2444,9 +2444,11 @@ impl Engine {
                 not_updated_concurrently(table, pos, v)?;
                 let _ = table.mark_row_deleted(pos, v);
                 let keys = match (&expr_plan, &key_columns) {
-                    (Some(plan), Some(cols)) => {
-                        Some(plan.row_keys(cols, &new_row.values, key_functions.as_ref())?)
-                    }
+                    (Some(plan), Some(cols)) => Some(plan.row_keys(
+                        &cols.columns,
+                        &new_row.values,
+                        key_functions.as_ref(),
+                    )?),
                     _ => None,
                 };
                 table
@@ -3521,13 +3523,15 @@ impl Engine {
             })?;
         table.set_prune_horizon(prune_horizon);
         let expr_plan = crate::expr_index::ExprKeyPlan::for_table(table)?;
-        let key_columns = expr_plan.as_ref().map(|_| table.schema().columns.clone());
+        let key_columns = expr_plan.as_ref().map(|_| table.schema_shared());
         let row_keys =
             |vals: &[Value<'static>]| -> Result<Option<Vec<Option<Value<'static>>>>, EngineError> {
                 match (&expr_plan, &key_columns) {
-                    (Some(plan), Some(cols)) => {
-                        Ok(Some(plan.row_keys(cols, vals, key_functions.as_ref())?))
-                    }
+                    (Some(plan), Some(cols)) => Ok(Some(plan.row_keys(
+                        &cols.columns,
+                        vals,
+                        key_functions.as_ref(),
+                    )?)),
                     _ => Ok(None),
                 }
             };
