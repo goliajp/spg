@@ -104,6 +104,23 @@ pub(crate) struct Shared {
     /// committed database, so BEGIN and ROLLBACK, which write it, each
     /// held that database alone.
     pub(crate) tx_versions: Lock<TxVersions>,
+    /// 9.2.0 — the order transactions committed in, and when each table
+    /// was last written by one (see [`CommitLog`]). It lived in the
+    /// committed database, so a COMMIT held that database alone to count.
+    pub(crate) commits: Lock<CommitLog>,
+}
+
+/// v7.39 (round 552) — commit order, for SERIALIZABLE: a reader asks
+/// whether a table it read was written by a transaction that committed
+/// after it began. Commit order, not begin order — a transaction that
+/// began first can commit last, so the writer version allocated at BEGIN
+/// cannot answer "did this change after I read it".
+#[derive(Debug, Default)]
+pub(crate) struct CommitLog {
+    /// Bumped once per successful COMMIT.
+    pub(crate) seq: u64,
+    /// The commit sequence at which each table was last written.
+    pub(crate) table_last: BTreeMap<String, u64>,
 }
 
 /// Writer versions by what became of their transaction: still running, or

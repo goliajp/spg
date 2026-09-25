@@ -578,6 +578,55 @@ impl Table {
     /// ascending order the binary search needs — so the rows a replay
     /// has to find are the rows the binary search is guaranteed to miss,
     /// and every miss walked the whole relation.
+    /// 9.2.0 (N1) — take back what writer version `v` did to this table:
+    /// a row it inserted is left deleted by an ancient committed
+    /// transaction (`xmax = XMIN_FROZEN`), which every snapshot reads as
+    /// gone and vacuum reclaims; a row it deleted is alive again. Read from
+    /// the write track, so it touches exactly the rows `v` stamped.
+    ///
+    /// The versions are the rows' own, so this is what a rollback does
+    /// where the rows are shared — no copy of the table from before is
+    /// needed. Returns `false` when the track does not name `v`: `v` wrote
+    /// nothing here.
+    pub fn undo_version(&mut self, v: u64) -> bool {
+        if !self.wrote_as(v) {
+            return false;
+        }
+        let track = self
+            .tx_write_track
+            .take()
+            .expect("wrote_as checked the track names v");
+        // Deletes first: a row `v` inserted and then deleted is alive again
+        // for a moment, and the loop after it deletes it for good.
+        for &(hint, rid) in &track.tombstoned {
+            let Some(pos) = self.rowid_at(rid, u32::try_from(hint).unwrap_or(u32::MAX)) else {
+                continue;
+            };
+            let mut h = *self.headers.get(pos).expect("rowid_at found the slot");
+            if h.xmax == v {
+                h.xmax = crate::row_header::XMAX_ALIVE;
+                if let Some(new_headers) = self.headers.set(pos, h) {
+                    self.headers = new_headers;
+                }
+                self.dead_rows = self.dead_rows.saturating_sub(1);
+            }
+        }
+        for &(hint, rid) in &track.inserted {
+            let Some(pos) = self.rowid_at(rid, u32::try_from(hint).unwrap_or(u32::MAX)) else {
+                continue;
+            };
+            let mut h = *self.headers.get(pos).expect("rowid_at found the slot");
+            if h.xmin == v {
+                h.xmax = crate::row_header::XMIN_FROZEN;
+                if let Some(new_headers) = self.headers.set(pos, h) {
+                    self.headers = new_headers;
+                }
+                self.dead_rows += 1;
+            }
+        }
+        true
+    }
+
     /// 9.2.0 — whether writer version `v` stamped any row of this table.
     /// Every stamp records itself in the write track (the insert and
     /// tombstone funnels, and the replay's), so a table whose track names

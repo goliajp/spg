@@ -653,13 +653,9 @@ impl Engine {
             return None;
         }
         let floor = st.begin_commit_seq;
+        let commits = self.shared.commits.lock();
         for t in &st.read_tables {
-            if self
-                .world
-                .table_last_commit
-                .get(t)
-                .is_some_and(|v| *v > floor)
-            {
+            if commits.table_last.get(t).is_some_and(|v| *v > floor) {
                 return Some(alloc::format!(
                     "could not serialize access due to read/write dependencies \
                      among transactions: {t:?} was written by a concurrent \
@@ -781,7 +777,7 @@ impl Engine {
                 read_tables: alloc::collections::BTreeSet::new(),
                 serializable: self.sess().current_isolation_level
                     == spg_sql::ast::IsolationLevel::Serializable,
-                begin_commit_seq: self.world.commit_seq,
+                begin_commit_seq: self.shared.commits.lock().seq,
                 // 9.0.4 — the BEGIN statement's own reading, so a
                 // transaction replayed from the WAL starts at the
                 // instant it started the first time (and `now()`,
@@ -1274,10 +1270,13 @@ impl Engine {
         // table this tx wrote, so a concurrent SERIALIZABLE reader can
         // tell that what it read has changed since. Commit order is what
         // matters: a tx that began first can commit last.
-        self.world.commit_seq = self.world.commit_seq.saturating_add(1);
-        let seq = self.world.commit_seq;
-        for t in &state.touched_tables {
-            self.world.table_last_commit.insert(t.clone(), seq);
+        {
+            let mut commits = self.shared.commits.lock();
+            commits.seq = commits.seq.saturating_add(1);
+            let seq = commits.seq;
+            for t in &state.touched_tables {
+                commits.table_last.insert(t.clone(), seq);
+            }
         }
         // v7.39 (pg_stat knife A) — one committed transaction.
         self.shared

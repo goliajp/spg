@@ -318,6 +318,7 @@ pub use execute::{RowCells, StreamItem};
 /// 9.0.0 — see [`Engine::prepare_select_streaming`].
 pub use readonly::PreparedSelect;
 pub use replay::SessionImage;
+pub use row_redo::StatementUndo;
 
 use bytebudget::*;
 pub(crate) use clock::{rewrite_clock_calls, value_to_literal};
@@ -1784,6 +1785,10 @@ pub struct Engine {
     /// 9.2.0 (S2) — the host asked for the next statement's rows
     /// (`request_row_redo`); taken when it starts.
     row_redo_requested: bool,
+    /// 9.2.0 (N1) — how to take back the last autocommit write if its
+    /// log record cannot be written or made durable
+    /// (`take_statement_undo`).
+    statement_undo: Option<StatementUndo>,
     /// Redo captured by the most recent successful mutating `execute`,
     /// awaiting drain by the embedding layer. Cleared on each capture.
     last_redo: Vec<RowChange>,
@@ -1939,8 +1944,6 @@ impl Engine {
         Self {
             world: crate::world::WorldRef::Owned(crate::world::World {
                 catalog: Self::shared(Catalog::new()),
-                table_last_commit: BTreeMap::new(),
-                commit_seq: 0,
                 users: alloc::sync::Arc::new(UserStore::new()),
                 publications: publications::Publications::new(),
                 subscriptions: subscriptions::Subscriptions::new(),
@@ -2002,6 +2005,7 @@ impl Engine {
             committed_row_changes: None,
             row_redo_handover: None,
             row_redo_requested: false,
+            statement_undo: None,
             last_redo: Vec::new(),
         }
     }
@@ -2432,8 +2436,6 @@ impl Engine {
             ran_as_rollback: false,
             world: crate::world::WorldRef::Owned(crate::world::World {
                 catalog: Self::shared(catalog),
-                table_last_commit: BTreeMap::new(),
-                commit_seq: 0,
                 users: alloc::sync::Arc::new(UserStore::new()),
                 publications: publications::Publications::new(),
                 subscriptions: subscriptions::Subscriptions::new(),
@@ -2492,6 +2494,7 @@ impl Engine {
             committed_row_changes: None,
             row_redo_handover: None,
             row_redo_requested: false,
+            statement_undo: None,
             last_redo: Vec::new(),
         }
     }
@@ -2550,7 +2553,7 @@ impl Engine {
         self.tx_writer_versions.clear();
         self.tx_gucs.clear();
         self.shared.reset_for_snapshot();
-        self.world.table_last_commit.clear();
+        self.shared.commits.lock().table_last.clear();
         self.world.matview_refresh_watermark.clear();
         self.world.matview_maintainable.clear();
         self.world.matview_delta_buf.clear();
@@ -2616,8 +2619,6 @@ impl Engine {
                     ran_as_rollback: false,
                     world: crate::world::WorldRef::Owned(crate::world::World {
                         catalog: Self::shared(catalog),
-                        table_last_commit: BTreeMap::new(),
-                        commit_seq: 0,
                         users: alloc::sync::Arc::new(users),
                         publications,
                         subscriptions,
@@ -2676,6 +2677,7 @@ impl Engine {
                     committed_row_changes: None,
                     row_redo_handover: None,
                     row_redo_requested: false,
+                    statement_undo: None,
                     last_redo: Vec::new(),
                 })
             }

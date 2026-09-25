@@ -2211,6 +2211,7 @@ impl Engine {
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
         self.committed_row_changes = None;
+        self.statement_undo = None;
         // An autocommit statement's writer version is its own: the
         // extended protocol's entry kept the last statement's, so every
         // autocommit statement a connection sent that way wrote under one
@@ -2393,7 +2394,17 @@ impl Engine {
         // catalog before the statement is kept (a clone is structural
         // sharing, which is what BEGIN already relies on) and put back if
         // the statement returns an error.
-        let undo = (!self.current_tx.is_some_and(|tx| self.is_tx_open(tx))
+        // 9.2.0 (N1) — a write that only stamps rows is taken back by its
+        // version (`undo_autocommit_version`), not by a copy of the whole
+        // database from before it: the copy shared every table with the
+        // statement, so each write path-copied what it could have changed
+        // in place, and the superseded nodes were freed after it.
+        let mut stmt = stmt;
+        let stamp_undo = self.mvcc_inplace
+            && !self.current_tx.is_some_and(|tx| self.is_tx_open(tx))
+            && self.writes_only_stamped_rows(&mut stmt);
+        let undo = (!stamp_undo
+            && !self.current_tx.is_some_and(|tx| self.is_tx_open(tx))
             && !stmt.is_readonly()
             && !matches!(
                 stmt,
@@ -2415,7 +2426,6 @@ impl Engine {
         // `lock_nested_subqueries`. Inside the statement, so a NOWAIT
         // refusal or a lock wait is this statement's outcome like the top
         // level's.
-        let mut stmt = stmt;
         let result = match self.lock_nested_subqueries(&mut stmt, cancel) {
             Ok(()) => self.dispatch_stmt_inner(stmt, cancel),
             Err(e) => Err(e),
@@ -2431,6 +2441,22 @@ impl Engine {
             if let Some(v) = self.stmt_writer_version {
                 self.abort_writer_version(v);
             }
+        } else if result.is_err()
+            && stamp_undo
+            && let Some(v) = self.stmt_writer_version
+        {
+            self.undo_autocommit_version(v);
+            self.abort_writer_version(v);
+        } else if result.is_ok() {
+            // What the host needs if the statement's log record cannot be
+            // written or made durable: the same undo, handed over.
+            self.statement_undo = match (stamp_undo, self.stmt_writer_version, undo) {
+                (true, Some(v), _) => Some(crate::StatementUndo::Version(v)),
+                (false, _, Some(before)) => Some(crate::StatementUndo::Catalog(
+                    alloc::boxed::Box::new(before),
+                )),
+                _ => None,
+            };
         }
         // 9.0.3 — an autocommit statement's row locks end with it, as its
         // implicit transaction does in PostgreSQL. Only the UPDATE and

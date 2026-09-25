@@ -6624,3 +6624,41 @@ fn a_catalog_clone_shares_its_large_objects_until_one_is_written() {
     );
     assert_eq!(c3.large_object(1).map(<[u8]>::len), Some(1 << 16));
 }
+
+/// 9.2.0 (N1) — undoing a writer version leaves the table as every new
+/// snapshot saw it before the version wrote: a row it deleted is back, a
+/// row it inserted is gone, and a row it inserted and then replaced (an
+/// UPDATE of its own row) is gone too — never resurrected.
+#[test]
+fn undoing_a_version_restores_what_every_snapshot_saw() {
+    use crate::snapshot::{InProgressSet, Snapshot};
+
+    let mut cat = Catalog::new();
+    cat.create_table(bigint_pk_users_schema()).unwrap();
+    let t = cat.get_mut("users").unwrap();
+    for (id, name) in [(1, "a"), (2, "b")] {
+        t.insert_with_xmin(make_user_row(id, name), 10).unwrap();
+    }
+    let visible = |t: &crate::Table| -> Vec<usize> {
+        let s = Snapshot::new(100, InProgressSet::empty(), 100, 0);
+        (0..t.row_count())
+            .filter(|&i| t.is_row_visible(i, &s))
+            .collect()
+    };
+    let before = visible(t);
+    assert_eq!(before, [0, 1]);
+    // Version 20: delete row 0, insert a row, then replace that new row.
+    t.mark_row_deleted(0, 20).unwrap();
+    t.insert_with_xmin(make_user_row(3, "c"), 20).unwrap();
+    t.mark_row_deleted(2, 20).unwrap();
+    t.insert_with_xmin(make_user_row(3, "c2"), 20).unwrap();
+    assert!(t.wrote_as(20));
+    assert!(
+        !t.undo_version(21),
+        "a version that wrote nothing here undoes nothing"
+    );
+    assert!(t.undo_version(20));
+    assert_eq!(visible(t), before, "exactly the rows from before");
+    assert!(!t.wrote_as(20), "the version's track is consumed");
+    assert_eq!(t.dead_rows(), 2, "the two rows 20 inserted are dead");
+}

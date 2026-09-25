@@ -105,6 +105,21 @@ impl crate::Engine {
             && self.tables_are_row_expressible(&tables)
     }
 
+    /// 9.2.0 (N1) — does `stmt` change nothing but rows it stamps with its
+    /// version, so that its version alone can take it back? A cold-tier
+    /// row's delete edits a locator and leaves no stamp.
+    pub(crate) fn writes_only_stamped_rows(&self, stmt: &mut Statement) -> bool {
+        let TxStmtClass::Dml(tables) = classify_stmt_for_tx(stmt) else {
+            return false;
+        };
+        let cat = self.active_catalog();
+        !tables.is_empty()
+            && tables
+                .iter()
+                .all(|t| cat.get(t).is_some_and(|t| !t.has_cold_rows_fast()))
+            && self.writes_only_its_tables(stmt, &tables)
+    }
+
     fn tables_are_row_expressible(&self, tables: &[String]) -> bool {
         let cat = self.active_catalog();
         tables.iter().all(|t| {

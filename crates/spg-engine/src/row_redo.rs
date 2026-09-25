@@ -33,6 +33,18 @@ fn quoted(ident: &str) -> String {
     alloc::format!("\"{}\"", ident.replace('"', "\"\""))
 }
 
+/// 9.2.0 (N1) — how an autocommit write is taken back after it succeeded,
+/// when its log record could not be written or made durable.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum StatementUndo {
+    /// Every row it wrote carries this version: undo the version.
+    Version(u64),
+    /// It wrote more than rows (a sequence, a trigger's effects …): the
+    /// database from before it.
+    Catalog(alloc::boxed::Box<Catalog>),
+}
+
 /// The columns that name a row of `t` for a log reader: its primary key,
 /// else its first unique key over NOT NULL columns. `None` when it has
 /// neither, and then a row of it cannot be named without its position.
@@ -194,6 +206,43 @@ impl crate::Engine {
         };
         let cat = self.active_catalog();
         self.committed_row_changes = net_changes(cat, cat.dirty_tables(), v).ok();
+    }
+
+    /// How to take back the last autocommit write, once: what a host
+    /// whose log record for it failed applies with
+    /// [`Self::apply_statement_undo`].
+    pub fn take_statement_undo(&mut self) -> Option<crate::StatementUndo> {
+        self.statement_undo.take()
+    }
+
+    /// Take back an autocommit write whose record could not be logged.
+    pub fn apply_statement_undo(&mut self, undo: crate::StatementUndo) {
+        match undo {
+            crate::StatementUndo::Version(v) => self.undo_autocommit_version(v),
+            crate::StatementUndo::Catalog(before) => {
+                let discarded = core::mem::replace(&mut self.world.catalog, *before);
+                // No sequence value is handed out twice.
+                self.world.catalog.carry_counters_from(&discarded);
+                self.discard_catalog(discarded);
+            }
+        }
+    }
+
+    /// 9.2.0 (N1) — take back a failed autocommit statement's writes by
+    /// its version, in every table it stamped.
+    pub(crate) fn undo_autocommit_version(&mut self, v: u64) {
+        let written: Vec<String> = self
+            .world
+            .catalog
+            .iter_tables()
+            .filter(|t| t.wrote_as(v))
+            .map(|t| t.schema().name.clone())
+            .collect();
+        for key in written {
+            if let Some(t) = self.world.catalog.get_by_key_mut(&key) {
+                t.undo_version(v);
+            }
+        }
     }
 
     /// Stop: the host logs `tx`'s statements from here on.

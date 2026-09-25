@@ -28,13 +28,6 @@ pub(crate) struct World {
     /// Committed catalog — what survives `Engine::snapshot()` and what
     /// outside-TX `SELECT`s read.
     pub(crate) catalog: Catalog,
-    /// Monotonic, bumped once per successful COMMIT.
-    pub(crate) commit_seq: u64,
-    /// v7.39 (round 552) — the COMMIT SEQUENCE at which each table was
-    /// last written. Commit order, not begin order: a transaction that
-    /// began first can commit last, so the writer version allocated at
-    /// BEGIN cannot answer "did this change after I read it".
-    pub(crate) table_last_commit: BTreeMap<String, u64>,
     /// v7.39 (round 196) — bumped after every completed statement that
     /// ran OUTSIDE a transaction block (any autocommit statement, plus
     /// COMMIT itself via the post-statement check). An open tx whose

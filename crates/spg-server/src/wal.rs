@@ -817,7 +817,7 @@ pub(crate) fn run_autocommit(
     bool,
 ) {
     let audits = state.audit_path.is_some();
-    let (written, pre, result, sync_commit, session) = {
+    let (written, undo, result, sync_commit, session) = {
         let Ok(mut engine) = crate::handles::write(state) else {
             unreachable!("a section is never poisoned");
         };
@@ -859,7 +859,6 @@ pub(crate) fn run_autocommit(
             framed.extend_from_slice(&body);
             Ok(framed)
         };
-        let pre = engine.catalog().clone();
         let tx_id = engine.alloc_tx_id();
         // 9.2.0 (S2) — a statement that writes only rows a log reader can
         // name is logged as those rows.
@@ -877,6 +876,11 @@ pub(crate) fn run_autocommit(
         let Ok(result) = exec else {
             unreachable!("only a successful statement is logged");
         };
+        // 9.2.0 (N1) — how to take the statement back if its record cannot
+        // be written or made durable; the engine kept it (its version, or
+        // the database from before it) instead of this copying the whole
+        // database ahead of every statement.
+        let mut undo = engine.take_statement_undo();
         let rows = engine
             .take_committed_row_changes()
             .filter(|rows| !rows.is_empty())
@@ -888,9 +892,11 @@ pub(crate) fn run_autocommit(
             None => text_record(prefix),
         };
         let written = match record {
-            Ok(bytes) => audit_and_write_one(state, &mut engine, sql, &result, &bytes, &pre),
+            Ok(bytes) => audit_and_write_one(state, &mut engine, sql, &result, &bytes, &mut undo),
             Err(e) => {
-                engine.replace_catalog(pre.clone());
+                if let Some(u) = undo.take() {
+                    engine.apply_statement_undo(u);
+                }
                 Err(e)
             }
         };
@@ -900,7 +906,7 @@ pub(crate) fn run_autocommit(
         {
             here.insert(session);
         }
-        (written, pre, result, sync_commit, session)
+        (written, undo, result, sync_commit, session)
     }; // write section left here
 
     let outcome: std::io::Result<()> = match written {
@@ -908,7 +914,7 @@ pub(crate) fn run_autocommit(
             Ok(()) => Ok(()),
             Err(e) => {
                 if let Ok(mut engine) = crate::handles::write(state) {
-                    undo_unsynced_group(state, &mut engine, range.start, range.end, pre);
+                    undo_unsynced_group(state, &mut engine, range.start, range.end, undo);
                     if tagged && let Ok(mut here) = state.wal_sessions_here.lock() {
                         here.remove(&session);
                     }
@@ -931,8 +937,8 @@ pub(crate) fn run_autocommit(
 }
 
 /// The statement's audit entry, then its WAL record, inside the write
-/// section it ran in. On a failure of either the catalog goes back to
-/// `pre` and the client is told nothing happened.
+/// section it ran in. On a failure of either the statement is taken back
+/// by `undo` and the client is told nothing happened.
 ///
 /// r1055 (D29) — ack ⇒ durable AND audited; error ⇒ NO effect. The audit
 /// entry lands BEFORE any WAL byte, so an audit failure leaves the WAL
@@ -943,8 +949,13 @@ fn audit_and_write_one(
     sql: &str,
     result: &QueryResult,
     wal_bytes: &[u8],
-    pre: &spg_storage::Catalog,
+    undo: &mut Option<spg_engine::StatementUndo>,
 ) -> std::io::Result<std::ops::Range<u64>> {
+    let mut take_back = |engine: &mut Engine| {
+        if let Some(u) = undo.take() {
+            engine.apply_statement_undo(u);
+        }
+    };
     if state.audit_path.is_some()
         && matches!(
             result,
@@ -955,13 +966,13 @@ fn audit_and_write_one(
         )
         && let Err(e) = crate::append_audit_pub(state, sql)
     {
-        engine.replace_catalog(pre.clone());
+        take_back(engine);
         return Err(e);
     }
     match write_wal_group(state, &[wal_bytes.to_vec()]) {
         Ok(range) => Ok(range),
         Err(e) => {
-            engine.replace_catalog(pre.clone());
+            take_back(engine);
             if state.audit_path.is_some() {
                 let _ = crate::append_audit_pub(
                     state,
@@ -1098,7 +1109,8 @@ pub(crate) fn wal_flush_to(state: &ServerState, end: u64) -> std::io::Result<()>
 /// the only thing the cut removed: its WAL bytes spanned exactly
 /// `start..end`, nothing before `start` was waiting for the disk, and
 /// nothing was written after `end`. Then the catalog can go back to
-/// `pre` and the log is again exactly what memory holds, so writes are
+/// how it was before the group (`undo`) and the log is again exactly what
+/// memory holds, so writes are
 /// accepted again (the r190 contract: a failed write is gone from memory
 /// and from recovery, and the server carries on). Otherwise the WAL stays
 /// refusing writes. Called with the engine lock held, so nothing runs in
@@ -1108,7 +1120,7 @@ pub(crate) fn undo_unsynced_group(
     engine: &mut Engine,
     start: u64,
     end: u64,
-    pre: spg_storage::Catalog,
+    undo: Option<spg_engine::StatementUndo>,
 ) -> bool {
     use std::sync::atomic::Ordering;
     let Ok(durable) = state.wal_durable.lock() else {
@@ -1116,7 +1128,9 @@ pub(crate) fn undo_unsynced_group(
     };
     let only_ours = *durable == start && state.wal_cut_from.load(Ordering::Acquire) == end;
     if only_ours {
-        engine.replace_catalog(pre);
+        if let Some(u) = undo {
+            engine.apply_statement_undo(u);
+        }
         state.wal_poisoned.store(false, Ordering::Release);
     }
     only_ours
