@@ -14,7 +14,7 @@ name: CI
 #
 # Twelve jobs became five, and nineteen runners on a develop push
 # became five, by paying each build once instead of once per question
-# asked of it. See .claude/git-flow.md for the branch map.
+# asked of it.
 on:
   push:
     branches:

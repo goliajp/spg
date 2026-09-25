@@ -10,7 +10,7 @@
 # fifteen statements checking it, run against MariaDB. SPG reports itself
 # as MySQL, and MariaDB is a different engine with different answers, so
 # the only systematic corpus SPG had for its MySQL face was measuring the
-# wrong oracle. See `RUNNER.md`.
+# wrong oracle.
 set -uo pipefail
 export PATH="$HOME/.orbstack/bin:/Applications/OrbStack.app/Contents/MacOS/xbin:$PATH"
 HERE="$(cd "$(dirname "$0")" && pwd)"

@@ -5354,8 +5354,7 @@ a defect (`->` accepts a literal left operand where MySQL raises a
 syntax error, so SPG is the more permissive). Everything else it found
 is fixed below.
 
-Five "findings" along the way were the harness's own, and each is
-written into `RUNNER.md` rather than left to be rediscovered: without
+Five "findings" along the way were the harness's own: without
 `--force` the client stops at the first error, so one missing function
 deleted fifteen lines of answers below it; without naming the
 connection charset on both legs, `CHAR_LENGTH('日本')` was 6 on one and

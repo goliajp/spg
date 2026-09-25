@@ -1212,6 +1212,6 @@ fi
 if (( SORT_OVER > 0 )); then
   echo "SORT PANEL: ${SORT_OVER} cell(s) past the ${SORT_CEILING}x ceiling (worst ${SORT_WORST}x)."
   echo "            The sort is known to be behind; getting FURTHER behind is not"
-  echo "            allowed to pass quietly. See docs/PERF-FINDING-2026-08-24-sort-and-collation.md"
+  echo "            allowed to pass quietly."
   exit 1
 fi

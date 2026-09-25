@@ -1,9 +1,5 @@
 //! `spg-dogfood-replay` — the dogfood-replay testbed CLI.
 //!
-//! See `xtests/dogfood_replay/README.md` (TODO) and the design note
-//! at `.claude/notes/v7.37.5-dogfood-replay-framework-design.md`
-//! for the framework rationale.
-//!
 //! Subcommands:
 //!
 //! - `list` — enumerate every fixture under `fixtures/`.

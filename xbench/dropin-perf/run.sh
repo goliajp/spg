@@ -178,8 +178,8 @@ echo "reference: $REF  (control = a second container on the same image)"
 echo "rounds:    N=$N, each sample min-of-3, legs interleaved with a rotating start"
 # v7.38.19 — `uptime` is not on every container's PATH, and this line is
 # context rather than a measurement, so its absence must not stop a run.
-# Found by listing what the script actually calls after the README
-# claimed it needed three commands: it calls ten.
+# Found by listing what the script actually calls: ten commands, where
+# three had been documented.
 load_line() { command -v uptime >/dev/null 2>&1 && uptime || echo "(uptime unavailable)"; }
 echo "load before: $(load_line)"
 

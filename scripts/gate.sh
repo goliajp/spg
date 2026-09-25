@@ -225,7 +225,7 @@ run_e2e() {
     # 3 core permutations (embedded / server_simple / topk_off) over
     # the fast_tier_sample corpus subset (~15 fixtures). Full tier
     # walks every non-full-only permutation over the include_globs.
-    # See xtests/perm-runner/README.md for the matrix definition.
+    # The matrix is defined in xtests/perm-runner/src/permutation.rs.
     banner "e2e: perm-runner"
     ensure_release_build
     if [[ "$FULL" == 1 ]]; then
