@@ -228,6 +228,36 @@ impl crate::Engine {
         }
     }
 
+    /// 9.2.0 (N2) — the view a constraint check reads rows under: the
+    /// latest state, not a statement's or a frozen transaction's snapshot
+    /// (a unique key is taken or not now), with this transaction's (or
+    /// this autocommit statement's) own writes as its own, and every other
+    /// transaction still in flight left out — its inserts do not exist yet,
+    /// its deletes have not happened. Rows rolled back are dead by their
+    /// stamps.
+    pub(crate) fn check_snapshot(&self) -> spg_storage::snapshot::Snapshot {
+        let own = self
+            .current_tx
+            .and_then(|t| self.tx_writer_versions.get(&t).copied())
+            .or(self.stmt_writer_version)
+            .unwrap_or(0);
+        let others: Vec<u64> = self
+            .shared
+            .tx_versions
+            .lock()
+            .active
+            .iter()
+            .copied()
+            .filter(|&v| v != own)
+            .collect();
+        spg_storage::snapshot::Snapshot::new(
+            u64::MAX,
+            spg_storage::snapshot::InProgressSet::from_sorted(others),
+            0,
+            own,
+        )
+    }
+
     /// 9.2.0 (N3) — the tables `sql` writes, as catalog keys, when it can
     /// run in a row section ([`Self::enter_rows`]); `None` when it needs a
     /// write section (or only reads). Asked in a read section; the parse is
@@ -536,7 +566,12 @@ impl crate::Engine {
                         Some(
                             table
                                 .and_then(|t| {
-                                    crate::constraints::lookup_row_position_in(t, &tc.key, &refs)
+                                    crate::constraints::lookup_row_position_in(
+                                        t,
+                                        &tc.key,
+                                        &refs,
+                                        &self.check_snapshot(),
+                                    )
                                 })
                                 .ok_or_else(|| {
                                     EngineError::Unsupported(alloc::format!(

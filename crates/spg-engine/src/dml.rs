@@ -1254,6 +1254,7 @@ impl Engine {
                     &now,
                     &new_rows,
                     self.sess().speaks_mysql,
+                    &self.check_snapshot(),
                 )?;
             }
         }
@@ -1312,6 +1313,7 @@ impl Engine {
                 planned,
                 &changed_cols,
                 self.sess().speaks_mysql,
+                &self.check_snapshot(),
             )?;
             // v7.39 (round 210) — EXCLUDE constraints on the post-update rows;
             // each updated row's pre-image is excluded from the scan.
@@ -1325,6 +1327,7 @@ impl Engine {
                 table_name,
                 &exclusions,
                 planned,
+                &self.check_snapshot(),
             )?;
         }
         // v7.6.6 — Stage 2b: inbound FK check. For every row that
@@ -5616,6 +5619,7 @@ impl Engine {
                     &now,
                     &all_values,
                     self.sess().speaks_mysql,
+                    &self.check_snapshot(),
                 )?;
             }
         }
@@ -5714,6 +5718,7 @@ impl Engine {
                 &planned,
                 &changed_cols,
                 self.sess().speaks_mysql,
+                &self.check_snapshot(),
             )?;
             let exclusions = self
                 .active_catalog()
@@ -5725,6 +5730,7 @@ impl Engine {
                 &stmt.table,
                 &exclusions,
                 &planned,
+                &self.check_snapshot(),
             )?;
         }
         // v7.9.19 — composite UNIQUE / PRIMARY KEY enforcement.
@@ -5758,13 +5764,21 @@ impl Engine {
             &uniqueness,
             &all_values,
             mysql,
+            &self.check_snapshot(),
         )?;
-        enforce_unique_index_inserts(self.active_catalog(), &stmt.table, &all_values, mysql)?;
+        enforce_unique_index_inserts(
+            self.active_catalog(),
+            &stmt.table,
+            &all_values,
+            mysql,
+            &self.check_snapshot(),
+        )?;
         crate::constraints::enforce_exclusion_inserts(
             self.active_catalog(),
             &stmt.table,
             &exclusions,
             &all_values,
+            &self.check_snapshot(),
         )?;
         // v7.39 (round 140) — DO ALSO INSERT rules: capture the post-image rows
         // (RETURNING is forced on so defaults / sequences are reflected) and run
@@ -6056,6 +6070,7 @@ impl Engine {
                             cols,
                             &refs,
                             arbiter.predicate.as_deref(),
+                            &self.check_snapshot(),
                         ) {
                             if first_hit {
                                 hit_arbiter = ai;
@@ -6065,7 +6080,13 @@ impl Engine {
                     }
                     (crate::constraints::ArbiterKey::Index(_), Some((idx, keyer))) => {
                         match crate::constraints::index_arbiter_hit(
-                            catalog, table, idx, keyer, &kt, mysql,
+                            catalog,
+                            table,
+                            idx,
+                            keyer,
+                            &kt,
+                            mysql,
+                            &self.check_snapshot(),
                         )? {
                             crate::constraints::ArbiterHit::None => {}
                             hit => {
@@ -6122,7 +6143,13 @@ impl Engine {
                         (crate::constraints::ArbiterKey::Index(_), None) => None,
                         (crate::constraints::ArbiterKey::Columns(cols), _) => {
                             let refs: Vec<&Value> = key_tuple_owned.iter().collect();
-                            lookup_row_position_by_keys(catalog, table_name, cols, &refs)
+                            lookup_row_position_by_keys(
+                                catalog,
+                                table_name,
+                                cols,
+                                &refs,
+                                &self.check_snapshot(),
+                            )
                         }
                     }
                     .ok_or_else(|| {

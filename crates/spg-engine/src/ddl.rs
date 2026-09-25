@@ -1178,6 +1178,7 @@ impl Engine {
                     &child_name,
                     &uc,
                     self.sess().speaks_mysql,
+                    &self.check_snapshot(),
                 ) {
                     let cols = dup.columns.join(", ");
                     let vals = dup
@@ -1395,6 +1396,7 @@ impl Engine {
             core::slice::from_ref(&storage_fk),
             &existing_rows,
             self.sess().speaks_mysql,
+            &self.check_snapshot(),
         )?;
         // Reject duplicate constraint name.
         let table = self
@@ -2264,6 +2266,7 @@ impl Engine {
                     tbl,
                     &probe,
                     self.sess().speaks_mysql,
+                    &self.check_snapshot(),
                 ) {
                     let cols = dup.columns.join(", ");
                     let vals = dup

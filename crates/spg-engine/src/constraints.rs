@@ -574,6 +574,7 @@ pub(crate) fn index_arbiter_hit(
     keyer: &UniqueIndexKeyer<'_>,
     key: &[Value<'static>],
     mysql: bool,
+    live: &spg_storage::snapshot::Snapshot,
 ) -> Result<ArbiterHit, EngineError> {
     let encoded = aggregate::encode_key(key);
     let candidate = |values: &[Value<'static>]| -> Result<bool, EngineError> {
@@ -589,7 +590,7 @@ pub(crate) fn index_arbiter_hit(
             let spg_storage::RowLocator::Hot(ri) = loc else {
                 continue;
             };
-            if table.headers().get(*ri).is_some_and(|h| h.is_deleted()) {
+            if !table.is_row_visible(*ri, live) {
                 continue;
             }
             if let Some(row) = table.rows().get(*ri)
@@ -601,7 +602,7 @@ pub(crate) fn index_arbiter_hit(
         return Ok(ArbiterHit::None);
     }
     for (ri, row) in table.rows().iter().enumerate() {
-        if table.headers().get(ri).is_some_and(|h| h.is_deleted()) {
+        if !table.is_row_visible(ri, live) {
             continue;
         }
         if candidate(&row.values)? {
@@ -627,9 +628,12 @@ pub(crate) fn index_arbiter_hit(
 /// default gate (physical delete) no header is ever tombstoned, so
 /// this returns `false` for every hot locator and the gate-off path
 /// is byte-for-byte unchanged.
-fn locator_is_tombstoned(table: &spg_storage::Table, loc: &spg_storage::RowLocator) -> bool {
-    loc.as_hot()
-        .is_some_and(|i| table.headers().get(i).is_some_and(|h| h.is_deleted()))
+fn locator_is_tombstoned(
+    table: &spg_storage::Table,
+    loc: &spg_storage::RowLocator,
+    live: &spg_storage::snapshot::Snapshot,
+) -> bool {
+    loc.as_hot().is_some_and(|i| !table.is_row_visible(i, live))
 }
 
 /// v7.9.8 — check whether the BTree index on `column_pos` of
@@ -639,6 +643,7 @@ fn on_conflict_key_exists(
     table_name: &str,
     column_pos: usize,
     key: &Value,
+    live: &spg_storage::snapshot::Snapshot,
 ) -> bool {
     let Some(table) = catalog.get(table_name) else {
         return false;
@@ -682,7 +687,7 @@ fn on_conflict_key_exists(
             && unique_probe_key(table, idx, column_pos, false, key).is_some_and(|ik| {
                 idx.lookup_eq(&ik)
                     .iter()
-                    .any(|loc| !locator_is_tombstoned(table, loc))
+                    .any(|loc| !locator_is_tombstoned(table, loc, live))
             })
     });
     if probed {
@@ -764,7 +769,7 @@ fn on_conflict_key_exists(
     let schema = table.schema();
     let want = collated_key_cell(key, column_pos, schema, false);
     table.rows().iter().enumerate().any(|(row_idx, r)| {
-        !table.headers().get(row_idx).is_some_and(|h| h.is_deleted())
+        table.is_row_visible(row_idx, live)
             && r.values
                 .get(column_pos)
                 .is_some_and(|v| collated_key_cell(v, column_pos, schema, false) == want)
@@ -792,9 +797,10 @@ fn hot_rows_with_key(
     columns: &[usize],
     key: &[&Value],
     mysql: bool,
+    live: &spg_storage::snapshot::Snapshot,
 ) -> Option<Vec<usize>> {
     let live_match = |ri: usize| {
-        !table.headers().get(ri).is_some_and(|h| h.is_deleted())
+        table.is_row_visible(ri, live)
             && table.rows().get(ri).is_some_and(|r| {
                 columns
                     .iter()
@@ -865,8 +871,9 @@ pub(crate) fn lookup_row_position_by_keys(
     table_name: &str,
     column_positions: &[usize],
     key: &[&Value],
+    live: &spg_storage::snapshot::Snapshot,
 ) -> Option<usize> {
-    lookup_row_position_in(catalog.get(table_name)?, column_positions, key)
+    lookup_row_position_in(catalog.get(table_name)?, column_positions, key, live)
 }
 
 /// [`lookup_row_position_by_keys`] in a table already in hand.
@@ -874,9 +881,10 @@ pub(crate) fn lookup_row_position_in(
     table: &spg_storage::Table,
     column_positions: &[usize],
     key: &[&Value],
+    live: &spg_storage::snapshot::Snapshot,
 ) -> Option<usize> {
     // 9.0.3 — through an index when one can answer.
-    if let Some(hits) = hot_rows_with_key(table, column_positions, key, false) {
+    if let Some(hits) = hot_rows_with_key(table, column_positions, key, false, live) {
         return hits.into_iter().min();
     }
     crate::bump_counter!(crate::constraints::ON_CONFLICT_ROW_SCANS);
@@ -887,7 +895,7 @@ pub(crate) fn lookup_row_position_in(
     // header check reuses the same index. `is_deleted()` is never true
     // under the default gate → gate-off path byte-for-byte unchanged.
     table.rows().iter().enumerate().position(|(row_idx, r)| {
-        !table.headers().get(row_idx).is_some_and(|h| h.is_deleted())
+        table.is_row_visible(row_idx, live)
             && column_positions
                 .iter()
                 .enumerate()
@@ -903,9 +911,10 @@ pub(crate) fn on_conflict_keys_exist(
     table_name: &str,
     column_positions: &[usize],
     key: &[&Value],
+    live: &spg_storage::snapshot::Snapshot,
 ) -> bool {
     if column_positions.len() == 1 {
-        return on_conflict_key_exists(catalog, table_name, column_positions[0], key[0]);
+        return on_conflict_key_exists(catalog, table_name, column_positions[0], key[0], live);
     }
     let Some(table) = catalog.get(table_name) else {
         return false;
@@ -922,13 +931,15 @@ pub(crate) fn on_conflict_keys_exist(
     // tombstoned in place. `is_deleted()` is never true under the
     // default gate → gate-off path byte-for-byte unchanged.
     // 9.0.3 — through an index when one can answer; the rows otherwise.
-    let hot_hit = match hot_rows_with_key(table, column_positions, key, false) {
+    let hot_hit = match hot_rows_with_key(table, column_positions, key, false, live) {
         Some(hits) => !hits.is_empty(),
         None => {
             crate::bump_counter!(crate::constraints::ON_CONFLICT_ROW_SCANS);
-            table.rows().iter().enumerate().any(|(row_idx, r)| {
-                !table.headers().get(row_idx).is_some_and(|h| h.is_deleted()) && matches(r)
-            })
+            table
+                .rows()
+                .iter()
+                .enumerate()
+                .any(|(row_idx, r)| table.is_row_visible(row_idx, live) && matches(r))
         }
     };
     if hot_hit {
@@ -975,9 +986,10 @@ pub(crate) fn on_conflict_keys_exist_where(
     column_positions: &[usize],
     key: &[&Value],
     predicate: Option<&str>,
+    live: &spg_storage::snapshot::Snapshot,
 ) -> bool {
     let Some(pred) = predicate else {
-        return on_conflict_keys_exist(catalog, table_name, column_positions, key);
+        return on_conflict_keys_exist(catalog, table_name, column_positions, key, live);
     };
     let Some(table) = catalog.get(table_name) else {
         return false;
@@ -990,13 +1002,15 @@ pub(crate) fn on_conflict_keys_exist_where(
             && row_satisfies_index_predicate(catalog, table_name, pred, r)
     };
     // 9.0.3 — through an index when one can answer; the rows otherwise.
-    let hot_hit = match hot_rows_with_key(table, column_positions, key, false) {
+    let hot_hit = match hot_rows_with_key(table, column_positions, key, false, live) {
         Some(hits) => !hits.is_empty(),
         None => {
             crate::bump_counter!(crate::constraints::ON_CONFLICT_ROW_SCANS);
-            table.rows().iter().enumerate().any(|(row_idx, r)| {
-                !table.headers().get(row_idx).is_some_and(|h| h.is_deleted()) && matches(r)
-            })
+            table
+                .rows()
+                .iter()
+                .enumerate()
+                .any(|(row_idx, r)| table.is_row_visible(row_idx, live) && matches(r))
         }
     };
     if hot_hit {
@@ -1447,12 +1461,13 @@ fn probe_expr_key_conflict(
     table: &spg_storage::Table,
     idx: &spg_storage::Index,
     key: &spg_storage::IndexKey,
+    live: &spg_storage::snapshot::Snapshot,
 ) -> Option<usize> {
     for loc in idx.lookup_eq(key) {
         let spg_storage::RowLocator::Hot(ri) = loc else {
             continue;
         };
-        if table.headers().get(*ri).is_some_and(|h| h.is_deleted()) {
+        if !table.is_row_visible(*ri, live) {
             continue;
         }
         if table.rows().get(*ri).is_some() {
@@ -1473,12 +1488,13 @@ pub(crate) fn probe_parts_conflict(
     keyer: &UniqueIndexKeyer<'_>,
     lead: &spg_storage::IndexKey,
     encoded: &str,
+    live: &spg_storage::snapshot::Snapshot,
 ) -> Result<Option<usize>, EngineError> {
     for loc in idx.lookup_eq(lead) {
         let spg_storage::RowLocator::Hot(ri) = loc else {
             continue;
         };
-        if table.headers().get(*ri).is_some_and(|h| h.is_deleted()) {
+        if !table.is_row_visible(*ri, live) {
             continue;
         }
         let Some(row) = table.rows().get(*ri) else {
@@ -1522,6 +1538,7 @@ fn probe_key_conflict(
     ik: &spg_storage::IndexKey,
     key: &[Value<'static>],
     fold: &dyn Fn(&[Value<'static>]) -> Vec<Value<'static>>,
+    live: &spg_storage::snapshot::Snapshot,
 ) -> Option<usize> {
     crate::bump_counter!(crate::constraints::UNIQ_PROBE_CALLS);
     crate::bump_counter!(
@@ -1532,7 +1549,7 @@ fn probe_key_conflict(
         let spg_storage::RowLocator::Hot(ri) = loc else {
             continue;
         };
-        if table.headers().get(*ri).is_some_and(|h| h.is_deleted()) {
+        if !table.is_row_visible(*ri, live) {
             continue;
         }
         let Some(prow) = table.rows().get(*ri) else {
@@ -1551,6 +1568,7 @@ pub(crate) fn enforce_uniqueness_inserts(
     constraints: &[spg_storage::UniquenessConstraint],
     rows: &[Vec<Value<'static>>],
     mysql: bool,
+    live: &spg_storage::snapshot::Snapshot,
 ) -> Result<(), EngineError> {
     // 9.0.3 — no rows, nothing to check. ON CONFLICT drops the rows that
     // conflicted before this runs, and an empty batch has no sample to
@@ -1613,7 +1631,9 @@ pub(crate) fn enforce_uniqueness_inserts(
                     break;
                 };
                 let dup_in_batch = !batch_seen.insert(aggregate::encode_key(&key));
-                if dup_in_batch || probe_key_conflict(table, idx, &ik, &key, &fold_key).is_some() {
+                if dup_in_batch
+                    || probe_key_conflict(table, idx, &ik, &key, &fold_key, live).is_some()
+                {
                     let conname = crate::system_catalog::pg_unique_conname(table, uc, child_table);
                     return Err(unique_violation(
                         &conname,
@@ -1645,7 +1665,7 @@ pub(crate) fn enforce_uniqueness_inserts(
             // the default gate (physical delete) no header is ever
             // tombstoned, so this skip is never taken and the gate-off
             // path is byte-for-byte unchanged.
-            if table.headers().get(row_idx).is_some_and(|h| h.is_deleted()) {
+            if !table.is_row_visible(row_idx, live) {
                 continue;
             }
             let key = fold_key(&prow.values);
@@ -1764,6 +1784,7 @@ fn excl_probe_existing(
     index_col: usize,
     newr: &[Value<'static>],
     exclude: Option<&hashbrown::HashSet<usize>>,
+    live: &spg_storage::snapshot::Snapshot,
 ) -> Result<ExclProbe, EngineError> {
     let Some(map) = table.excl_range_index(index_col) else {
         return Ok(ExclProbe::Inconclusive);
@@ -1782,7 +1803,7 @@ fn excl_probe_existing(
             };
             let mut saw_live = false;
             for loc in locs {
-                if locator_is_tombstoned(table, loc) {
+                if locator_is_tombstoned(table, loc, live) {
                     continue;
                 }
                 let spg_storage::RowLocator::Hot(ri) = loc else {
@@ -1844,6 +1865,7 @@ pub(crate) fn enforce_exclusion_inserts(
     child_table: &str,
     constraints: &[spg_storage::ExclusionConstraint],
     rows: &[Vec<Value<'static>>],
+    live: &spg_storage::snapshot::Snapshot,
 ) -> Result<(), EngineError> {
     if constraints.is_empty() {
         return Ok(());
@@ -1869,7 +1891,7 @@ pub(crate) fn enforce_exclusion_inserts(
         for newr in rows.iter() {
             let mut proved_clear = false;
             if let Some(col) = idx_col {
-                match excl_probe_existing(table, ex, col, newr, None)? {
+                match excl_probe_existing(table, ex, col, newr, None, live)? {
                     ExclProbe::Conflict(old) => {
                         return Err(exclusion_violation(table, ex, child_table, newr, &old));
                     }
@@ -1883,7 +1905,7 @@ pub(crate) fn enforce_exclusion_inserts(
             // O(n) fallback (no index, unkeyable candidate, or an all-dead
             // probe key under gate-on tombstones — always correct).
             for (row_idx, prow) in table.rows().iter().enumerate() {
-                if table.headers().get(row_idx).is_some_and(|h| h.is_deleted()) {
+                if !table.is_row_visible(row_idx, live) {
                     continue;
                 }
                 if conflicts(ex, newr, &prow.values)? {
@@ -2022,6 +2044,7 @@ pub(crate) fn enforce_exclusion_updates(
     table_name: &str,
     constraints: &[spg_storage::ExclusionConstraint],
     planned: &[(usize, Vec<Value<'static>>)],
+    live: &spg_storage::snapshot::Snapshot,
 ) -> Result<(), EngineError> {
     if constraints.is_empty() || planned.is_empty() {
         return Ok(());
@@ -2045,7 +2068,7 @@ pub(crate) fn enforce_exclusion_updates(
         for (_pos, newr) in planned {
             let mut proved_clear = false;
             if let Some(col) = idx_col {
-                match excl_probe_existing(table, ex, col, newr, Some(&updated))? {
+                match excl_probe_existing(table, ex, col, newr, Some(&updated), live)? {
                     ExclProbe::Conflict(old) => {
                         return Err(exclusion_violation(table, ex, table_name, newr, &old));
                     }
@@ -2057,7 +2080,7 @@ pub(crate) fn enforce_exclusion_updates(
                 continue;
             }
             for (row_idx, prow) in table.rows().iter().enumerate() {
-                if table.headers().get(row_idx).is_some_and(|h| h.is_deleted()) {
+                if !table.is_row_visible(row_idx, live) {
                     continue;
                 }
                 if updated.contains(&row_idx) {
@@ -2450,6 +2473,7 @@ pub(crate) fn enforce_unique_index_inserts(
     table_name: &str,
     rows: &[alloc::vec::Vec<spg_storage::Value<'static>>],
     mysql: bool,
+    live: &spg_storage::snapshot::Snapshot,
 ) -> Result<(), EngineError> {
     // 9.0.3 — see `enforce_uniqueness_inserts`: an empty batch.
     if rows.is_empty() {
@@ -2509,7 +2533,7 @@ pub(crate) fn enforce_unique_index_inserts(
                     break;
                 };
                 if !batch_seen.insert(aggregate::encode_key(core::slice::from_ref(&v)))
-                    || probe_expr_key_conflict(table, idx, &ik).is_some()
+                    || probe_expr_key_conflict(table, idx, &ik, live).is_some()
                 {
                     return Err(unique_violation(
                         &idx.name,
@@ -2593,7 +2617,7 @@ pub(crate) fn enforce_unique_index_inserts(
                         break;
                     };
                     if !batch_seen.insert(aggregate::encode_key(&key))
-                        || probe_key_conflict(table, idx, &ik, &key, &fold).is_some()
+                        || probe_key_conflict(table, idx, &ik, &key, &fold, live).is_some()
                     {
                         // v7.39 (round 473) — a unique INDEX is a unique
                         // constraint to a client, and PG gives it the same
@@ -2642,7 +2666,7 @@ pub(crate) fn enforce_unique_index_inserts(
                 };
                 let encoded = aggregate::encode_key(&key);
                 if !batch_seen.insert(encoded.clone())
-                    || probe_parts_conflict(table, idx, &keyer, &lead, &encoded)?.is_some()
+                    || probe_parts_conflict(table, idx, &keyer, &lead, &encoded, live)?.is_some()
                 {
                     return Err(unique_violation(
                         &idx.name,
@@ -2671,7 +2695,7 @@ pub(crate) fn enforce_unique_index_inserts(
             // `enforce_uniqueness_inserts`; `is_deleted()` is never true
             // under the default gate (physical delete), so the gate-off
             // path is byte-for-byte unchanged.
-            if table.headers().get(row_idx).is_some_and(|h| h.is_deleted()) {
+            if !table.is_row_visible(row_idx, live) {
                 continue;
             }
             if !participates(&prow.values)? {
@@ -2976,6 +3000,7 @@ fn probe_replay(
     key_str: &KeyStrFn<'_>,
     on_conflict: &dyn Fn(usize) -> EngineError,
     mysql: bool,
+    live: &spg_storage::snapshot::Snapshot,
 ) -> Result<bool, EngineError> {
     let fold = |values: &[Value<'static>]| -> Vec<Value<'static>> {
         columns
@@ -3012,7 +3037,7 @@ fn probe_replay(
                 let Some(ik) = unique_probe_key(table, idx, probe_col, mysql, &leading) else {
                     return Ok(false);
                 };
-                if let Some(ri) = probe_key_conflict(table, idx, &ik, &key_vec, &fold)
+                if let Some(ri) = probe_key_conflict(table, idx, &ik, &key_vec, &fold, live)
                     && ri != *pos
                 {
                     return Err(on_conflict(*pos));
@@ -3030,6 +3055,7 @@ pub(crate) fn enforce_unique_updates(
     planned: &[(usize, Vec<Value<'static>>)],
     changed_cols: &hashbrown::HashSet<usize>,
     mysql: bool,
+    live: &spg_storage::snapshot::Snapshot,
 ) -> Result<(), EngineError> {
     if planned.is_empty() {
         return Ok(());
@@ -3051,7 +3077,7 @@ pub(crate) fn enforce_unique_updates(
         let mut index: hashbrown::HashSet<String> =
             hashbrown::HashSet::with_capacity(table.rows().len());
         for (row_idx, prow) in table.rows().iter().enumerate() {
-            if table.headers().get(row_idx).is_some_and(|h| h.is_deleted()) {
+            if !table.is_row_visible(row_idx, live) {
                 continue;
             }
             if let Some(k) = key_str(&prow.values)? {
@@ -3173,6 +3199,7 @@ pub(crate) fn enforce_unique_updates(
             &key_str,
             &on_conflict,
             mysql,
+            live,
         )? {
             continue;
         }
@@ -3246,6 +3273,7 @@ pub(crate) fn enforce_unique_updates(
                 &key_str,
                 &on_conflict,
                 mysql,
+                live,
             )?
         {
             continue;
@@ -3678,6 +3706,7 @@ pub(crate) fn enforce_fk_inserts(
     fks: &[spg_storage::ForeignKeyConstraint],
     rows: &[Vec<Value<'static>>],
     mysql: bool,
+    live: &spg_storage::snapshot::Snapshot,
 ) -> Result<(), EngineError> {
     for fk in fks {
         let parent_is_self = fk.parent_table == child_table;
@@ -3792,7 +3821,7 @@ pub(crate) fn enforce_fk_inserts(
                 let present_committed = idx
                     .lookup_eq(&key)
                     .iter()
-                    .any(|loc| !locator_is_tombstoned(parent, loc));
+                    .any(|loc| !locator_is_tombstoned(parent, loc, live));
                 // v7.6.7 self-ref widening: also accept a match
                 // against earlier rows in this same batch when the
                 // FK points at the table being inserted into.
@@ -3858,11 +3887,7 @@ pub(crate) fn enforce_fk_inserts(
                 // parent rows cannot be tombstoned in place. `is_deleted()`
                 // is never true under the default gate → gate-off unchanged.
                 let hot_parent_match = parent.rows().iter().enumerate().any(|(row_idx, prow)| {
-                    !parent
-                        .headers()
-                        .get(row_idx)
-                        .is_some_and(|h| h.is_deleted())
-                        && matches_parent_row(prow)
+                    parent.is_row_visible(row_idx, live) && matches_parent_row(prow)
                 });
                 let parent_match_committed =
                     hot_parent_match || cold_parent_rows.iter().any(&matches_parent_row);
@@ -4533,6 +4558,7 @@ impl Engine {
         let Some(tx_id) = self.current_tx else {
             return Ok(());
         };
+        let live = &self.check_snapshot();
         let Some(st) = self.tx_catalogs.get(&tx_id) else {
             return Ok(());
         };
@@ -4570,10 +4596,17 @@ impl Engine {
                 .rows()
                 .iter()
                 .enumerate()
-                .filter(|(i, _)| !t.headers().get(*i).is_some_and(|h| h.is_deleted()))
+                .filter(|(i, _)| t.is_row_visible(*i, live))
                 .map(|(_, r)| r.values.clone())
                 .collect();
-            enforce_fk_inserts(&st.catalog, tname, &fks, &rows, self.sess().speaks_mysql)?;
+            enforce_fk_inserts(
+                &st.catalog,
+                tname,
+                &fks,
+                &rows,
+                self.sess().speaks_mysql,
+                &self.check_snapshot(),
+            )?;
         }
         // v7.39 (round 712) — and the deferred PK/UNIQUE constraints,
         // through the whole-table validator (the rows are already in the
@@ -4605,7 +4638,13 @@ impl Engine {
                 })
                 .collect();
             for (uc, _) in &deferred_ucs {
-                validate_uniqueness_whole_table(&st.catalog, tname, uc, self.sess().speaks_mysql)?;
+                validate_uniqueness_whole_table(
+                    &st.catalog,
+                    tname,
+                    uc,
+                    self.sess().speaks_mysql,
+                    &self.check_snapshot(),
+                )?;
             }
         }
         Ok(())
@@ -4651,8 +4690,9 @@ pub(crate) fn validate_uniqueness_whole_table(
     tname: &str,
     uc: &spg_storage::UniquenessConstraint,
     mysql: bool,
+    live: &spg_storage::snapshot::Snapshot,
 ) -> Result<(), EngineError> {
-    match first_duplicate_key(catalog, tname, uc, mysql) {
+    match first_duplicate_key(catalog, tname, uc, mysql, live) {
         None => Ok(()),
         Some(dup) => Err(unique_violation(
             &dup.conname,
@@ -4688,12 +4728,13 @@ pub(crate) fn first_duplicate_key(
     tname: &str,
     uc: &spg_storage::UniquenessConstraint,
     mysql: bool,
+    live: &spg_storage::snapshot::Snapshot,
 ) -> Option<DuplicateKey> {
     let table = catalog.get(tname)?;
     let schema = table.schema();
     let mut seen: hashbrown::HashSet<alloc::string::String> = hashbrown::HashSet::new();
     for (i, row) in table.rows().iter().enumerate() {
-        if table.headers().get(i).is_some_and(|h| h.is_deleted()) {
+        if !table.is_row_visible(i, live) {
             continue;
         }
         let key: Vec<Value<'static>> = uc

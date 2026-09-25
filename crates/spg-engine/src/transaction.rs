@@ -521,6 +521,7 @@ impl Engine {
                         &ucs,
                         &inserted_rows,
                         self.sess().speaks_mysql,
+                        &self.check_snapshot(),
                     ) {
                         return Err(EngineError::SerializationFailure(alloc::format!("{e}")));
                     }
@@ -529,6 +530,7 @@ impl Engine {
                         tname,
                         &inserted_rows,
                         self.sess().speaks_mysql,
+                        &self.check_snapshot(),
                     ) {
                         return Err(EngineError::SerializationFailure(alloc::format!("{e}")));
                     }
@@ -540,6 +542,7 @@ impl Engine {
                         tname,
                         &excls,
                         &inserted_rows,
+                        &self.check_snapshot(),
                     ) {
                         return Err(EngineError::SerializationFailure(alloc::format!("{e}")));
                     }
@@ -948,6 +951,7 @@ impl Engine {
                         &ucs,
                         &inserted_rows,
                         self.sess().speaks_mysql,
+                        &self.check_snapshot(),
                     ) {
                         conflict = Some(alloc::format!("{e}"));
                         break 'merge;
@@ -957,6 +961,7 @@ impl Engine {
                         tname,
                         &inserted_rows,
                         self.sess().speaks_mysql,
+                        &self.check_snapshot(),
                     ) {
                         conflict = Some(alloc::format!("{e}"));
                         break 'merge;
@@ -969,6 +974,7 @@ impl Engine {
                         tname,
                         &excls,
                         &inserted_rows,
+                        &self.check_snapshot(),
                     ) {
                         conflict = Some(alloc::format!("{e}"));
                         break 'merge;
@@ -1097,6 +1103,7 @@ impl Engine {
                     &fks,
                     &rows,
                     self.sess().speaks_mysql,
+                    &self.check_snapshot(),
                 ) {
                     fk_conflict = Some(alloc::format!("{e}"));
                     break 'fk;
