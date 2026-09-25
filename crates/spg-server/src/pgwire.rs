@@ -3004,7 +3004,7 @@ fn execute_with_role(
                         // spelled-out message lands on the catch-all
                         // 42000, so a client waiting for 57014 sees a
                         // class it reads as a programming error.
-                        return Err(EngineError::Cancelled);
+                        return Err(crate::failed_wait(state, tx_id, EngineError::Cancelled));
                     }
                     crate::lock_wait_backoff(waits);
                     waits += 1;
@@ -3013,8 +3013,12 @@ fn execute_with_role(
                     if let Some(d) = deadline
                         && std::time::Instant::now() >= d
                     {
-                        return Err(EngineError::Unsupported(
-                            "canceling statement due to lock timeout".into(),
+                        return Err(crate::failed_wait(
+                            state,
+                            tx_id,
+                            EngineError::Unsupported(
+                                "canceling statement due to lock timeout".into(),
+                            ),
                         ));
                     }
                     crate::lock_wait_backoff(waits);
@@ -3282,6 +3286,12 @@ pub(crate) fn log_wire_statement(
     conn_state: &crate::ConnState,
 ) -> std::io::Result<Logged> {
     use std::sync::atomic::Ordering::Relaxed;
+    // 9.2.0 — what ran, not what was asked for.
+    let sql = if engine.statement_ran_as_rollback() {
+        "ROLLBACK"
+    } else {
+        sql
+    };
     let tx_id = conn_state.tx_id;
     let edge = crate::wal_tx_edge(sql);
     let open_now = engine.is_tx_open(tx_id);
@@ -5208,8 +5218,12 @@ fn handle_execute(
             if let Some(d) = lock_deadline
                 && std::time::Instant::now() >= d
             {
-                result = Err(spg_engine::EngineError::Unsupported(
-                    "canceling statement due to lock timeout".into(),
+                result = Err(crate::failed_wait(
+                    state,
+                    conn_state.tx_id,
+                    spg_engine::EngineError::Unsupported(
+                        "canceling statement due to lock timeout".into(),
+                    ),
                 ));
                 break;
             }

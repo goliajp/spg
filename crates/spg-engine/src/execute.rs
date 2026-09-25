@@ -500,6 +500,17 @@ impl Engine {
     /// may open it without asking whether its caller already did.
     /// The wire layers open it per protocol message; the engine's own
     /// entry points open it for callers that embed the engine.
+    /// 9.2.0 — whether the statement just run was a COMMIT that its
+    /// aborted transaction turned into a ROLLBACK. A host that logs
+    /// statements must log it as ROLLBACK: the statement that failed was
+    /// never logged, so a replay of `COMMIT` would commit the transaction
+    /// the live server rolled back (measured: 0 rows live, 1 after a
+    /// restart).
+    #[must_use]
+    pub const fn statement_ran_as_rollback(&self) -> bool {
+        self.ran_as_rollback
+    }
+
     pub fn begin_statement(&self) -> crate::clock::StatementClock {
         crate::clock::StatementClock::begin(self.clock)
     }
@@ -2224,6 +2235,7 @@ impl Engine {
         stmt: Statement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
+        self.ran_as_rollback = false;
         // v7.39 (round 298) — ask THIS transaction, not "is any
         // transaction anywhere aborted".
         if self.current_tx_aborted() {
@@ -2233,6 +2245,7 @@ impl Engine {
                 Statement::Commit => {
                     let r = self.dispatch_stmt_inner(Statement::Rollback, cancel);
                     self.set_current_tx_aborted(false);
+                    self.ran_as_rollback = r.is_ok();
                     return r;
                 }
                 _ => return Err(EngineError::InFailedTransaction),
@@ -2247,6 +2260,12 @@ impl Engine {
             return Err(EngineError::NeedsWriteSection);
         }
         let is_rollback_to_savepoint = matches!(stmt, Statement::RollbackToSavepoint(_));
+        // 9.2.0 — MySQL undoes a failed statement and keeps the
+        // transaction (measured on 9.7: `BEGIN; INSERT 1; INSERT 1
+        // (duplicate); INSERT 2; COMMIT` commits 1 and 2). SPG aborted the
+        // whole block, PostgreSQL's rule, so the COMMIT rolled back rows
+        // the client had been told were inserted.
+        let statement_image = self.mysql_statement_image(&stmt);
         // v7.37.17 (Phase E2) — READ COMMITTED per-statement visibility:
         // classify (the statement moves into dispatch below), rebase the
         // open RC tx's shadow onto the latest committed catalog, then
@@ -2365,10 +2384,39 @@ impl Engine {
             // retry hit the abort firewall and the waiter lost a
             // deadlock it should have won.
         } else if result.is_err() {
-            // A failure inside an open transaction aborts the whole block.
-            self.set_current_tx_aborted(true);
+            match statement_image {
+                // MySQL rolls the whole transaction back on a deadlock;
+                // the host does that in a write section (a ROLLBACK writes
+                // the committed catalog), so the block stays aborted here.
+                Some(image) if !matches!(result, Err(EngineError::LockDeadlock)) => {
+                    self.restore_statement_image(image);
+                }
+                // A failure inside an open transaction aborts the whole block.
+                _ => self.set_current_tx_aborted(true),
+            }
         }
         result
+    }
+
+    /// What a MySQL statement inside a transaction started from, so its
+    /// failure can undo it alone; `None` for any other statement.
+    fn mysql_statement_image(
+        &self,
+        stmt: &Statement,
+    ) -> Option<crate::transaction::StatementImage> {
+        if !self.sess().speaks_mysql
+            || matches!(
+                crate::classify_stmt_for_tx(stmt),
+                crate::TxStmtClass::TxControl
+            )
+        {
+            return None;
+        }
+        let st = self.tx_catalogs.get(&self.own_open_tx()?)?;
+        Some(crate::transaction::StatementImage {
+            catalog: st.catalog.clone(),
+            users: st.users.clone(),
+        })
     }
 
     /// v7.38.18 (C12) — the one gate MySQL's diagnostics area passes

@@ -182,6 +182,40 @@ fn open_implicit_transaction(
     }
 }
 
+/// 9.2.0 — when a statement waiting for a row lock gives up: the session's
+/// `innodb_lock_wait_timeout` from now (MySQL 9.7.2: 50 s by default,
+/// then 1205). The MySQL wire waited forever.
+fn mysql_lock_deadline(state: &Arc<ServerState>) -> std::time::Instant {
+    let secs = crate::handles::local(state).map_or(50, |e| e.mysql_lock_wait_timeout_secs());
+    std::time::Instant::now() + std::time::Duration::from_secs(secs)
+}
+
+/// 9.2.0 — MySQL rolls the whole transaction back when a statement in it
+/// loses a deadlock (InnoDB); the engine leaves that to the host because a
+/// ROLLBACK writes the committed catalog, which the statement's read
+/// section could not. Only the ROLLBACK's failure to log is reported: were
+/// its record lost, recovery rolls the unclosed transaction back anyway.
+fn roll_back_after_deadlock(
+    state: &Arc<ServerState>,
+    session_id: u32,
+    conn_tx_id: spg_engine::TxId,
+    conn_state: &crate::ConnState,
+    outcome: &Result<QueryResult, spg_engine::EngineError>,
+) -> std::io::Result<crate::pgwire::Logged> {
+    if !matches!(outcome, Err(spg_engine::EngineError::LockDeadlock)) {
+        return Ok(crate::pgwire::Logged::default());
+    }
+    let Ok(mut engine) = crate::handles::write(state) else {
+        return Ok(crate::pgwire::Logged::default());
+    };
+    if !engine.is_tx_open(conn_tx_id) {
+        return Ok(crate::pgwire::Logged::default());
+    }
+    engine.set_current_session(session_id);
+    let r = engine.execute_in("ROLLBACK", conn_tx_id);
+    crate::pgwire::log_wire_statement(state, &engine, "ROLLBACK", &r, conn_state)
+}
+
 fn tx_status(state: &Arc<ServerState>, conn_tx_id: spg_engine::TxId, autocommit: bool) -> u16 {
     // 9.2.0 — the connection's own transaction: no section.
     let in_tx = crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn_tx_id));
@@ -1583,6 +1617,31 @@ fn mysql_error_parts_inner(
                     },
                 );
             }
+            // 9.2.0 — the three ways a row-lock wait ends in failure, in
+            // MySQL 9.7.2's words (measured): a deadlock, a wait that ran
+            // out of `innodb_lock_wait_timeout`, and NOWAIT. They carried
+            // 1064, a syntax error, so a client never retried.
+            if pg_state == "40P01" {
+                return (
+                    1213,
+                    "40001",
+                    "Deadlock found when trying to get lock; try restarting transaction".into(),
+                );
+            }
+            if pg_state == "55P03" && msg.contains("lock timeout") {
+                return (
+                    1205,
+                    "HY000",
+                    "Lock wait timeout exceeded; try restarting transaction".into(),
+                );
+            }
+            if pg_state == "55P03" {
+                return (
+                    3572,
+                    "HY000",
+                    "Statement aborted because lock(s) could not be acquired immediately and NOWAIT is set.".into(),
+                );
+            }
             let (errno, my_state) = mysql_code_for_sqlstate(&pg_state);
             (errno, my_state, msg)
         }
@@ -1717,6 +1776,7 @@ fn handle_com_query(
     let in_tx = (!*autocommit && !is_tx_control(sql))
         || crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn_tx_id));
     let mut alone = crate::statement_starts_alone(sql, in_tx);
+    let lock_deadline = mysql_lock_deadline(state);
     let (outcome, insert_id, logged) = loop {
         let attempt = {
             let Ok(mut engine) = (if alone {
@@ -1758,6 +1818,19 @@ fn handle_com_query(
             (r, insert_id, logged)
         };
         if matches!(attempt.0, Err(spg_engine::EngineError::LockWouldBlock)) {
+            if std::time::Instant::now() >= lock_deadline {
+                break (
+                    Err(crate::failed_wait(
+                        state,
+                        conn_tx_id,
+                        spg_engine::EngineError::Unsupported(
+                            "canceling statement due to lock timeout".into(),
+                        ),
+                    )),
+                    attempt.1,
+                    attempt.2,
+                );
+            }
             crate::lock_wait_backoff(waits);
             waits += 1;
             continue;
@@ -1767,6 +1840,8 @@ fn handle_com_query(
     if pending_sleep_us > 0 && outcome.is_ok() {
         let _ = crate::pgwire::serve_pg_sleep(pending_sleep_us, spg_engine::CancelToken::none());
     }
+    let logged =
+        roll_back_after_deadlock(state, session_id, conn_tx_id, conn_state, &outcome).and(logged);
     // v7.33 (A1) — persist the write (WAL/snapshot + audit) before
     // acking. The mysql-wire path was non-durable like pgwire pre-7.33:
     // a COM_QUERY write was lost on crash. A durability failure turns
@@ -2086,6 +2161,7 @@ fn handle_com_stmt_execute(
     let in_tx = (!autocommit && !is_tx_control(&entry.sql))
         || crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn_tx_id));
     let mut alone = crate::statement_starts_alone(&entry.sql, in_tx);
+    let lock_deadline = mysql_lock_deadline(state);
     let (outcome, insert_id, logged) = loop {
         let attempt = {
             let Ok(mut engine) = (if alone {
@@ -2165,12 +2241,27 @@ fn handle_com_stmt_execute(
             (r, insert_id, logged)
         };
         if matches!(attempt.0, Err(spg_engine::EngineError::LockWouldBlock)) {
+            if std::time::Instant::now() >= lock_deadline {
+                break (
+                    Err(crate::failed_wait(
+                        state,
+                        conn_tx_id,
+                        spg_engine::EngineError::Unsupported(
+                            "canceling statement due to lock timeout".into(),
+                        ),
+                    )),
+                    attempt.1,
+                    attempt.2,
+                );
+            }
             crate::lock_wait_backoff(waits);
             waits += 1;
             continue;
         }
         break attempt;
     };
+    let logged =
+        roll_back_after_deadlock(state, session_id, conn_tx_id, conn_state, &outcome).and(logged);
     let status = tx_status(state, conn_tx_id, autocommit);
     conn_state.in_transaction.store(
         status & SERVER_STATUS_IN_TRANS != 0,

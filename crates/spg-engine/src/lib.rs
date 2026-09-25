@@ -1593,6 +1593,10 @@ pub struct Engine {
     /// installs over), dropped once the section has let the database go.
     /// Dropping them was 14.7% of a COMMIT's time inside the section.
     pub(crate) section_garbage: Vec<Catalog>,
+    /// 9.2.0 — the statement just run was a COMMIT that an aborted
+    /// transaction turned into a ROLLBACK; see
+    /// [`Engine::statement_ran_as_rollback`].
+    ran_as_rollback: bool,
     tx_writer_versions: BTreeMap<TxId, u64>,
     /// v7.37.15 (Epic W slice 2) — the current statement's autocommit
     /// writer version, memoized. In autocommit
@@ -1948,6 +1952,7 @@ impl Engine {
             autovacuum_inline: true,
             lock_skip_rows: None,
             section_garbage: Vec::new(),
+            ran_as_rollback: false,
             tx_writer_versions: BTreeMap::new(),
             stmt_writer_version: None,
             clock: None,
@@ -2407,6 +2412,7 @@ impl Engine {
         Self {
             lock_skip_rows: None,
             section_garbage: Vec::new(),
+            ran_as_rollback: false,
             world: crate::world::WorldRef::Owned(crate::world::World {
                 catalog: Self::shared(catalog),
                 table_last_commit: BTreeMap::new(),
@@ -2587,6 +2593,7 @@ impl Engine {
                 Ok(Self {
                     lock_skip_rows: None,
                     section_garbage: Vec::new(),
+                    ran_as_rollback: false,
                     world: crate::world::WorldRef::Owned(crate::world::World {
                         catalog: Self::shared(catalog),
                         table_last_commit: BTreeMap::new(),

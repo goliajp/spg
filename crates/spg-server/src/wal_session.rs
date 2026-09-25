@@ -571,6 +571,13 @@ pub(crate) fn log_native_statement(
     sync_commit: bool,
 ) -> std::io::Result<()> {
     use std::sync::atomic::Ordering::Relaxed;
+    // 9.2.0 — what ran, not what was asked for; see
+    // `Engine::statement_ran_as_rollback`.
+    let sql = if engine.statement_ran_as_rollback() {
+        "ROLLBACK"
+    } else {
+        sql
+    };
     let edge = crate::wal_tx_edge(sql);
     let open_now = engine.is_tx_open(conn.tx_id);
     if conn.tx_logged.load(Relaxed) && !open_now && edge != crate::TxEdge::Closes {

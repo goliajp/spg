@@ -248,6 +248,20 @@ pub(crate) fn statement_ends_a_transaction(sql: &str) -> bool {
         .any(|w| first.eq_ignore_ascii_case(w))
 }
 
+/// 9.2.0 — a statement failed while this host waited to run it again (a
+/// lock timeout, a cancel between retries); tell the engine, which only
+/// saw it sent back, so the transaction fails as PostgreSQL's does.
+pub(crate) fn failed_wait(
+    state: &ServerState,
+    tx: spg_engine::TxId,
+    e: spg_engine::EngineError,
+) -> spg_engine::EngineError {
+    if let Ok(mut engine) = crate::handles::local(state) {
+        engine.abort_after_failed_wait(tx);
+    }
+    e
+}
+
 /// 9.2.0 — where a statement is tried first. Outside a transaction an
 /// INSERT / UPDATE / DELETE / MERGE commits as it ends, so it goes to a
 /// write section directly rather than being sent back from a read one.

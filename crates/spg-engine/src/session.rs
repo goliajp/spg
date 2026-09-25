@@ -89,6 +89,7 @@ pub(crate) fn guc_name_accepted_beyond_pg(key: &str) -> bool {
                 | "time_zone"
                 | "sql_safe_updates"
                 | "innodb_strict_mode"
+                | "innodb_lock_wait_timeout"
                 | "net_write_timeout"
                 | "net_read_timeout"
                 | "wait_timeout"

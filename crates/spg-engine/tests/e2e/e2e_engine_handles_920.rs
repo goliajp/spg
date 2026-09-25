@@ -526,6 +526,31 @@ fn another_connections_transaction_changes_nothing_here() {
     assert_eq!(cells(&mut a, "SELECT count(*) FROM t"), "2");
 }
 
+/// A deferred foreign key is checked against what COMMIT installs, not
+/// against the transaction's last view: a parent another connection
+/// deleted meanwhile fails the COMMIT (PostgreSQL 18: 23503), where SPG
+/// installed the orphan.
+#[test]
+fn a_deferred_key_is_checked_against_what_the_commit_installs() {
+    let mut r = root();
+    let mut a = r.connect();
+    let mut b = r.connect();
+    write(&mut a, "CREATE TABLE p (id int PRIMARY KEY)");
+    write(
+        &mut a,
+        "CREATE TABLE c (pid int REFERENCES p (id) DEFERRABLE INITIALLY DEFERRED)",
+    );
+    write(&mut a, "INSERT INTO p VALUES (1)");
+    let tx = a.alloc_tx_id();
+    write_in(&mut a, tx, "BEGIN").unwrap();
+    write_in(&mut a, tx, "INSERT INTO c VALUES (1)").unwrap();
+    write(&mut b, "DELETE FROM p WHERE id = 1");
+    let got = write_in(&mut a, tx, "COMMIT");
+    assert!(got.is_err(), "the COMMIT fails, got {got:?}");
+    assert!(!a.is_tx_open(tx), "and ends the transaction");
+    assert_eq!(cells(&mut a, "SELECT count(*) FROM c"), "0", "no orphan");
+}
+
 /// Two connections' transactions insert at the same time, each in a read
 /// section on its own thread; both commit and every row is there.
 #[test]

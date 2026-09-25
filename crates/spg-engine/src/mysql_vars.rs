@@ -127,6 +127,10 @@ pub(crate) const CONSTANT: &[(&str, VarValue)] = &[
     // v7.40.11 — the statement the server runs for each connecting
     // client. SPG runs none, and MySQL's own default is empty too.
     ("init_connect", VarValue::Text("")),
+    // 9.2.0 — seconds a statement waits for a row lock before it fails
+    // with 1205. Measured on MySQL 9.7.2: 50, session-settable. SPG's
+    // MySQL wire waited forever.
+    ("innodb_lock_wait_timeout", VarValue::Text("50")),
     ("innodb_stats_on_metadata", VarValue::Bool(false)),
     // v7.40.11 — seconds of idle before the server closes the
     // connection. Measured: with `SPG_IDLE_TIMEOUT_SEC=2` set, a
@@ -204,6 +208,20 @@ pub(crate) fn constant(name: &str) -> Option<VarValue> {
         .iter()
         .find(|(n, _)| n.eq_ignore_ascii_case(name))
         .map(|&(_, v)| v)
+}
+
+impl crate::Engine {
+    /// 9.2.0 — the session's `innodb_lock_wait_timeout` in seconds: what
+    /// it set, else the server's.
+    #[must_use]
+    pub fn mysql_lock_wait_timeout_secs(&self) -> u64 {
+        let default = constant("innodb_lock_wait_timeout").map_or("50", VarValue::show);
+        self.session_param("innodb_lock_wait_timeout")
+            .unwrap_or(default)
+            .trim()
+            .parse()
+            .unwrap_or(50)
+    }
 }
 
 /// Does the constant inventory carry this name? Used by the two

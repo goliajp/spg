@@ -96,3 +96,21 @@ fn a_native_transaction_mixes_read_and_write_sections_and_recovers() {
         "the sequence advanced once"
     );
 }
+
+/// A COMMIT in an aborted transaction is logged as the ROLLBACK it ran as
+/// (see `e2e_aborted_commit_920`).
+#[test]
+fn a_native_commit_after_a_failure_stays_rolled_back_after_a_restart() {
+    let dir = unique_dir();
+    {
+        let (_guard, mut s) = spawn(&dir);
+        ok(&mut s, "CREATE TABLE t (id INT PRIMARY KEY)");
+        ok(&mut s, "BEGIN");
+        ok(&mut s, "INSERT INTO t VALUES (1)");
+        assert!(run(&mut s, "INSERT INTO t VALUES (1)").is_err());
+        ok(&mut s, "COMMIT");
+        assert_eq!(ok(&mut s, "SELECT id FROM t"), 0);
+    }
+    let (_guard, mut s) = spawn(&dir);
+    assert_eq!(ok(&mut s, "SELECT id FROM t"), 0, "the replay committed it");
+}

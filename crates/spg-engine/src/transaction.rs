@@ -183,6 +183,13 @@ pub(crate) fn classify_stmt_for_tx(stmt: &spg_sql::ast::Statement) -> TxStmtClas
     }
 }
 
+/// 9.2.0 — a transaction's catalog and roles before one statement; see
+/// `Engine::restore_statement_image`.
+pub(crate) struct StatementImage {
+    pub(crate) catalog: spg_storage::Catalog,
+    pub(crate) users: Option<crate::users::UserStore>,
+}
+
 /// 9.2.0 — what a transaction has done to its session's settings.
 ///
 /// Until 9.2.0 only `SET LOCAL` was undone at the end of a transaction.
@@ -801,15 +808,6 @@ impl Engine {
     }
 
     pub(crate) fn exec_commit(&mut self) -> Result<QueryResult, EngineError> {
-        // v7.39 (round 288) — everything the transaction deferred is
-        // checked HERE, before anything installs. A violation fails the
-        // COMMIT with the ordinary 23503 wording, and ENDS the
-        // transaction: PG's failed COMMIT rolls back, it does not leave
-        // the session sitting in an aborted block.
-        if let Err(e) = self.run_deferred_fk_checks() {
-            let _ = self.exec_rollback();
-            return Err(e);
-        }
         // v7.37.17 (Phase E2) — final rebase before the shadow is
         // installed: COMMIT replaces the whole committed catalog with
         // the shadow, so anything committed concurrently AFTER this
@@ -1032,6 +1030,23 @@ impl Engine {
                 }
             }
         }
+        // v7.39 (round 288) — everything the transaction deferred is
+        // checked HERE, before anything installs. A violation fails the
+        // COMMIT with the ordinary 23503 wording, and ENDS the
+        // transaction: PG's failed COMMIT rolls back, it does not leave
+        // the session sitting in an aborted block.
+        //
+        // 9.2.0 — after the rebase / merge above, against the catalog
+        // about to install. It ran first, on the view of the transaction's
+        // last statement, so a parent another connection deleted since was
+        // still there: measured, `INSERT` a child under a deferred key,
+        // another connection deletes the parent, COMMIT installed the
+        // orphan (1 child, 0 parents). PostgreSQL 18 fails the COMMIT with
+        // 23503.
+        if let Err(e) = self.run_deferred_fk_checks() {
+            let _ = self.exec_rollback();
+            return Err(e);
+        }
         // v7.37.17 (Phase E4) — FK re-validation against the catalog
         // about to install. A child row this tx inserted references a
         // parent that a CONCURRENTLY-COMMITTED tx deleted: the tx's
@@ -1057,8 +1072,8 @@ impl Engine {
                     continue;
                 };
                 // v7.39 (round 288) — DEFERRED constraints are handled by
-                // `run_deferred_fk_checks` at the top of this function,
-                // which re-verifies LIVE rows. This race check works off
+                // `run_deferred_fk_checks` just above, which re-verifies
+                // LIVE rows. This race check works off
                 // the insert write-set, so a row inserted and then deleted
                 // in the same transaction would still be checked here.
                 let fks: Vec<_> = t
@@ -1352,6 +1367,20 @@ impl Engine {
         })
     }
 
+    /// Put the open transaction back where `image` found it, as
+    /// `ROLLBACK TO SAVEPOINT` does, and force the next statement's rebase.
+    pub(crate) fn restore_statement_image(&mut self, image: StatementImage) {
+        let epoch_for_invalidate = self.world.commit_epoch.wrapping_sub(1);
+        let Some(tx_id) = self.current_tx else {
+            return;
+        };
+        if let Some(state) = self.tx_catalogs.get_mut(&tx_id) {
+            state.catalog = image.catalog;
+            state.users = image.users;
+            state.rebased_at_epoch = epoch_for_invalidate;
+        }
+    }
+
     pub(crate) fn exec_rollback_to_savepoint(
         &mut self,
         name: &str,
@@ -1456,6 +1485,21 @@ impl crate::Engine {
             && let Some(st) = self.tx_catalogs.get_mut(&tx)
         {
             st.aborted = on;
+        }
+    }
+
+    /// 9.2.0 — a statement of `tx` failed while the host waited for it
+    /// (a lock timeout, a cancel between retries): the engine only ever
+    /// saw it send back `LockWouldBlock`, which leaves nothing behind, so
+    /// the failure is recorded here. PostgreSQL aborts the transaction
+    /// (measured on 18.6: the COMMIT after a lock timeout rolls back);
+    /// MySQL fails the statement alone.
+    pub fn abort_after_failed_wait(&mut self, tx: TxId) {
+        if self.sess().speaks_mysql {
+            return;
+        }
+        if let Some(st) = self.tx_catalogs.get_mut(&tx) {
+            st.aborted = true;
         }
     }
 }
