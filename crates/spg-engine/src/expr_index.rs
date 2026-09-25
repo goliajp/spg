@@ -41,7 +41,7 @@ enum KeySlot {
     /// no key.
     Collated {
         column: usize,
-        collated: Option<crate::collate::Collated>,
+        collated: Option<alloc::sync::Arc<crate::collate::Collated>>,
     },
     /// An expression index: the key is the expression's value.
     Expr(spg_sql::ast::Expr),
@@ -73,7 +73,7 @@ impl ExprKeyPlan {
             } else if let Some(coll) = table.index_collation(idx) {
                 KeySlot::Collated {
                     column: idx.column_position,
-                    collated: crate::collate::Collated::resolve(coll),
+                    collated: crate::collate::Collated::shared(coll),
                 }
             } else {
                 KeySlot::Column

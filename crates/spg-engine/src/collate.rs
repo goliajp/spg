@@ -103,14 +103,21 @@ pub(crate) fn sort_key(collation: &str, s: &str) -> Option<alloc::vec::Vec<u8>> 
         return None;
     }
     // v7.38.19 — resolve through `Collated`, which is where the collator
-    // lives, instead of parsing the locale and building a fresh one on
-    // every call. Both callers are per-ROW: one builds an index entry,
-    // the other an index probe, so this ran once per row of a collated
-    // index. It is the same defect the scan filter had -- `Collated`
-    // exists for exactly this and two more paths were never connected to
-    // it.
-    Collated::resolve(name)?.sort_key_of(s)
+    // lives. Both callers are per-ROW: one builds an index entry, the
+    // other an index probe.
+    //
+    // 9.2.0 — and resolve it once per NAME, not per call. The v7.38.19
+    // note above said this stopped "building a fresh one on every call";
+    // `Collated::resolve` still built one — parse the locale, walk its
+    // fallback chain, load the collation data — for every key, which was
+    // 4% of the instructions of sentori's ingest transaction.
+    Collated::shared(name)?.sort_key_of(s)
 }
+
+/// 9.2.0 — every collation resolved so far, by name; `None` for a name
+/// this build cannot perform. A database uses a handful.
+static RESOLVED: crate::sync::Lock<alloc::vec::Vec<(String, Option<alloc::sync::Arc<Collated>>)>> =
+    crate::sync::Lock::new(alloc::vec::Vec::new());
 
 /// v7.38.18 — a collation resolved ONCE, for a comparator that will be
 /// called millions of times.
@@ -170,6 +177,17 @@ impl Collated {
             collator: Some(collator),
             ascii_byte_order: ascii_alnum_is_byte_order(&normalised),
         })
+    }
+
+    /// [`Self::resolve`], built once per name for the whole process.
+    pub(crate) fn shared(name: &str) -> Option<alloc::sync::Arc<Self>> {
+        let mut resolved = RESOLVED.lock();
+        if let Some((_, c)) = resolved.iter().find(|(n, _)| n == name) {
+            return c.clone();
+        }
+        let c = Self::resolve(name).map(alloc::sync::Arc::new);
+        resolved.push((String::from(name), c.clone()));
+        c
     }
 
     /// Whether `[0-9a-z]` orders by bytes under this collation.
@@ -880,6 +898,22 @@ mod survey;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 9.2.0 — a collation is built once per name: the per-row key
+    /// functions (index entries, index probes) used to build one per call.
+    #[test]
+    fn a_collation_is_built_once_per_name() {
+        let a = Collated::shared("en_US.utf8").expect("resolvable");
+        let b = Collated::shared("en_US.utf8").expect("resolvable");
+        assert!(alloc::sync::Arc::ptr_eq(&a, &b));
+        assert!(Collated::shared("xx_NOT_A_LOCALE@@").is_none());
+        assert!(Collated::shared("xx_NOT_A_LOCALE@@").is_none());
+        assert_eq!(
+            sort_key("en_US.utf8", "b"),
+            Collated::resolve("en_US.utf8").and_then(|c| c.sort_key_of("b"))
+        );
+    }
+
     /// v7.38.18 (S0 feasibility) — the property the whole
     /// collation-aware index key rests on: comparing two sort keys as
     /// BYTES must give the same answer as `compare` gives on the strings.

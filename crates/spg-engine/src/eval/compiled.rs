@@ -877,8 +877,7 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
             let collated = tc
                 .order
                 .as_deref()
-                .and_then(crate::collate::Collated::resolve)
-                .map(alloc::sync::Arc::new);
+                .and_then(crate::collate::Collated::shared);
             steps.push(if cmp && needs_fold {
                 Step::BinaryCi(*op, tc, collated)
             } else if ci {
