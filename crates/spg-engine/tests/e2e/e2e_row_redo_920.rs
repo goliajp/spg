@@ -142,7 +142,7 @@ fn the_rows_so_far_and_the_statements_after_replay_to_the_same_rows() {
 /// In row-redo mode a transaction that writes a table whose rows a log
 /// reader can name stays in row-redo mode; a write to any other hands the
 /// rows so far to the host and leaves it. (An in-place transaction runs its
-/// keyed writes in a row section over their tables.)
+/// keyed writes next to readers.)
 #[test]
 fn a_table_without_a_replica_identity_leaves_row_redo() {
     let mut root = Engine::new();
@@ -157,17 +157,12 @@ fn a_table_without_a_replica_identity_leaves_row_redo() {
     let tx = a.alloc_tx_id();
     a.enter_write().execute_in("BEGIN", tx).unwrap();
     a.begin_row_redo(tx);
-    let got = a
-        .enter_read()
-        .execute_in("INSERT INTO p VALUES (1, 'one')", tx);
-    assert!(
-        matches!(&got, Err(spg_engine::EngineError::NeedsRowSection(t)) if t.len() == 1),
-        "an in-place write needs a row section over its table: {got:?}"
-    );
     {
-        let mut w = a.enter_write();
-        w.execute_in("INSERT INTO p VALUES (1, 'one')", tx).unwrap();
-        assert!(w.take_row_redo_handover().is_none());
+        // A keyed write runs next to readers (it latches its table only to
+        // write) and hands nothing over.
+        let mut r = a.enter_read();
+        r.execute_in("INSERT INTO p VALUES (1, 'one')", tx).unwrap();
+        assert!(r.take_row_redo_handover().is_none());
     }
     assert!(a.tx_row_redo(tx), "a keyed write stays in row redo");
     {

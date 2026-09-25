@@ -5473,9 +5473,12 @@ impl Engine {
         // in the session params, and `table` borrows self mutably.
         let session_zone = self.session_coercion();
         let insert_sess_bag = self.dml_session();
+        // 9.2.0 (L1) — read, not written: the rows are built from the
+        // schema; the write below borrows the table again. (Next to
+        // readers the statement may not take it mutably at all.)
         let table = self
-            .active_catalog_mut()
-            .get_written_mut(&stmt.table, stmt.table_qualified)
+            .active_catalog()
+            .get_written(&stmt.table, stmt.table_qualified)
             .ok_or_else(|| {
                 EngineError::Storage(StorageError::TableNotFound {
                     name: stmt.table.clone(),
@@ -5894,6 +5897,49 @@ impl Engine {
         // row physically and no dead versions exist to prune.
         let prune_horizon = self.version_prune_horizon();
         let functions = crate::expr_index::function_scope(self.active_catalog(), Some(&stmt.table));
+        let mut raised_notices: Vec<(crate::NoticeSeverity, alloc::string::String)> = Vec::new();
+        // 9.2.0 (L1c) — worked out next to readers: the rows go in under a
+        // short latch on the table. See `latched_update`.
+        #[cfg(feature = "std")]
+        if self.world.is_shared() && self.own_tx_in_place() {
+            let fits = before_insert_triggers.is_empty()
+                && after_insert_triggers.is_empty()
+                && also_ins.is_empty()
+                && exclusions.is_empty()
+                && mysql_upsert_kind.is_none()
+                && skipped_count == 0;
+            let applied = self.insert_latched(
+                &LatchedInsert {
+                    table: &stmt.table,
+                    qualified: stmt.table_qualified,
+                    fits,
+                    uniqueness: &uniqueness,
+                    mysql,
+                    functions: functions.as_ref(),
+                    xmin: xmin_for_stmt,
+                    inplace: inplace_for_stmt,
+                    prune_horizon,
+                    column_meta: &column_meta,
+                    trigger_session_cfg: trigger_session_cfg.as_deref(),
+                    returning: stmt.returning.is_some(),
+                    mysql_dialect: insert_mysql_dialect,
+                },
+                all_values,
+                pending_updates,
+                &mut raised_notices,
+            )?;
+            return self.finish_insert(
+                InsertTarget {
+                    table: &stmt.table,
+                    alias: stmt.alias.as_deref(),
+                    returning: stmt.returning.as_ref(),
+                },
+                &also_ins,
+                &column_meta,
+                raised_notices,
+                applied,
+            );
+        }
         let table = self
             .active_catalog_mut()
             .get_written_mut(&stmt.table, stmt.table_qualified)
@@ -5905,31 +5951,29 @@ impl Engine {
         table.set_prune_horizon(prune_horizon);
         // Stage 3 — insert the surviving rows + fire row triggers under
         // a fresh mutable borrow, then apply queued ON CONFLICT updates.
-        let mut raised_notices: Vec<(crate::NoticeSeverity, alloc::string::String)> = Vec::new();
-        let (returning_rows, deferred_embedded, affected, oc_pairs, oc_old_images, oc_xmax) =
-            insert_parsed_rows(
-                table,
-                functions.as_ref(),
-                xmin_for_stmt,
-                // v7.39 (round 427) — MySQL's upsert row accounting. REPLACE
-                // and ON DUPLICATE KEY UPDATE both lower onto the same
-                // DO UPDATE clause; the parser distinguishes them by the
-                // assignment list, which REPLACE leaves EMPTY ("take the
-                // incoming row", round 419). They count an unchanged row
-                // differently, so the distinction has to survive to here.
-                mysql_upsert_kind,
-                inplace_for_stmt,
-                all_values,
-                pending_updates,
-                &before_insert_triggers,
-                &after_insert_triggers,
-                &column_meta,
-                &stmt.table,
-                trigger_session_cfg.as_deref(),
-                stmt.returning.is_some() || !also_ins.is_empty(),
-                &mut raised_notices,
-                insert_mysql_dialect,
-            )?;
+        let applied = insert_parsed_rows(
+            table,
+            functions.as_ref(),
+            xmin_for_stmt,
+            // v7.39 (round 427) — MySQL's upsert row accounting. REPLACE
+            // and ON DUPLICATE KEY UPDATE both lower onto the same
+            // DO UPDATE clause; the parser distinguishes them by the
+            // assignment list, which REPLACE leaves EMPTY ("take the
+            // incoming row", round 419). They count an unchanged row
+            // differently, so the distinction has to survive to here.
+            mysql_upsert_kind,
+            inplace_for_stmt,
+            all_values,
+            pending_updates,
+            &before_insert_triggers,
+            &after_insert_triggers,
+            &column_meta,
+            &stmt.table,
+            trigger_session_cfg.as_deref(),
+            stmt.returning.is_some() || !also_ins.is_empty(),
+            &mut raised_notices,
+            insert_mysql_dialect,
+        )?;
         let _ = skipped_count;
         // v7.12.7 — drop the table mut borrow and drain any
         // trigger-emitted embedded SQL queued during this INSERT.
@@ -5937,9 +5981,35 @@ impl Engine {
         // stmt may UPDATE / INSERT / DELETE the same (or another)
         // table — including, in principle, this one.
         let _ = table;
+        self.finish_insert(
+            InsertTarget {
+                table: &stmt.table,
+                alias: stmt.alias.as_deref(),
+                returning: stmt.returning.as_ref(),
+            },
+            &also_ins,
+            &column_meta,
+            raised_notices,
+            applied,
+        )
+    }
+
+    /// What an INSERT does once its rows are in the table: the ON
+    /// CONFLICT update pairs recorded, trigger SQL and DO ALSO rules run,
+    /// RETURNING projected, the modified-row count kept.
+    fn finish_insert(
+        &mut self,
+        stmt: InsertTarget<'_>,
+        also_ins: &[spg_storage::RuleDef],
+        column_meta: &[ColumnSchema],
+        raised_notices: Vec<(crate::NoticeSeverity, alloc::string::String)>,
+        applied: InsertApplied,
+    ) -> Result<QueryResult, EngineError> {
+        let (returning_rows, deferred_embedded, affected, oc_pairs, oc_old_images, oc_xmax) =
+            applied;
         // v7.37.17 (E4 r3) — persist ON CONFLICT update pairs on the tx
         // (after the table borrow drops).
-        self.record_update_pairs(&stmt.table, oc_pairs);
+        self.record_update_pairs(stmt.table, oc_pairs);
         self.queue_raised(raised_notices);
         self.execute_deferred_trigger_stmts(deferred_embedded, CancelToken::none())?;
         // v7.39 (round 140) — fire DO ALSO INSERT rules per inserted row. NEW is
@@ -5949,20 +6019,20 @@ impl Engine {
                 .iter()
                 .map(|v| (Some(Row::new(v.clone())), None))
                 .collect();
-            self.run_also_rules(&also_ins, &column_meta, &rows, CancelToken::none())?;
+            self.run_also_rules(also_ins, column_meta, &rows, CancelToken::none())?;
         }
         // v7.9.4/v7.9.9 — RETURNING streams the rows that ended
         // up in the table after this statement (insert or
         // post-update on conflict).
-        if let Some(items) = &stmt.returning {
+        if let Some(items) = stmt.returning {
             // v7.39 (round 126/129) — INSERT: NEW = the inserted-or-updated row
             // (= default). OLD is all-NULL for a plain insert and the pre-update
             // conflicting row for an ON CONFLICT DO UPDATE (r129 threads the
             // per-row OLD image out of insert_parsed_rows).
             let new_for_returning = returning_rows.clone();
             return self.build_returning_rows_old_new(
-                &stmt.table,
-                stmt.alias.as_deref(),
+                stmt.table,
+                stmt.alias,
                 items,
                 returning_rows,
                 Some(oc_old_images),
@@ -5983,7 +6053,7 @@ impl Engine {
         if self.catalog_change_is_committed() && affected > 0 {
             self.world
                 .statistics
-                .record_modifications(&stmt.table, affected as u64);
+                .record_modifications(stmt.table, affected as u64);
         }
         Ok(QueryResult::CommandOk {
             affected,
@@ -8563,6 +8633,126 @@ fn parse_insert_rows(
         all_values.push(values);
     }
     Ok(all_values)
+}
+
+/// The parts of an INSERT its finish reads (its rows are gone by then).
+#[derive(Clone, Copy)]
+struct InsertTarget<'a> {
+    table: &'a str,
+    alias: Option<&'a str>,
+    returning: Option<&'a Vec<spg_sql::ast::SelectItem>>,
+}
+
+/// What [`insert_parsed_rows`] hands back: the RETURNING rows, trigger SQL
+/// to run, the affected count, the ON CONFLICT update pairs, the OLD image
+/// and `xmax` of each RETURNING row.
+type InsertApplied = (
+    Vec<Vec<Value<'static>>>,
+    Vec<triggers::DeferredEmbeddedStmt>,
+    usize,
+    Vec<(
+        spg_storage::row_header::RowId,
+        spg_storage::row_header::RowId,
+    )>,
+    Vec<Vec<Value<'static>>>,
+    Vec<i64>,
+);
+
+/// 9.2.0 (L1c) — what an INSERT worked out next to readers takes into the
+/// latch that writes it.
+#[cfg(feature = "std")]
+struct LatchedInsert<'a> {
+    table: &'a str,
+    qualified: bool,
+    /// No trigger, rule, exclusion constraint or MySQL upsert accounting,
+    /// and no row an ON CONFLICT DO NOTHING skipped.
+    fits: bool,
+    uniqueness: &'a [spg_storage::UniquenessConstraint],
+    mysql: bool,
+    functions: Option<&'a spg_storage::Catalog>,
+    xmin: u64,
+    inplace: bool,
+    prune_horizon: u64,
+    column_meta: &'a [ColumnSchema],
+    trigger_session_cfg: Option<&'a str>,
+    returning: bool,
+    mysql_dialect: bool,
+}
+
+#[cfg(feature = "std")]
+impl crate::Engine {
+    /// 9.2.0 (L1c) — write an in-place transaction's INSERT, worked out
+    /// next to readers, under a short latch on its table. Under the latch:
+    /// each row an ON CONFLICT DO UPDATE replaces must still be the
+    /// version it read, and the new rows' unique keys must still be free
+    /// in the table as it is now (a writer outside a transaction claims no
+    /// key, so it may have committed one since; one inside a transaction
+    /// could not have, because this statement claimed its keys). Anything
+    /// else — or a shape this does not take — goes back whole to a row
+    /// section (`NeedsRowSection`), which runs it as before.
+    fn insert_latched(
+        &mut self,
+        l: &LatchedInsert<'_>,
+        all_values: Vec<Vec<Value<'static>>>,
+        pending_updates: Vec<(usize, Vec<Value<'static>>, Vec<Value<'static>>)>,
+        raised_notices: &mut Vec<(crate::NoticeSeverity, alloc::string::String)>,
+    ) -> Result<InsertApplied, EngineError> {
+        let read = self
+            .active_catalog()
+            .get_written(l.table, l.qualified)
+            .ok_or_else(|| {
+                EngineError::Storage(StorageError::TableNotFound {
+                    name: l.table.into(),
+                })
+            })?;
+        let key = read.schema().name.clone();
+        let back = || EngineError::NeedsRowSection(alloc::vec![key.clone()]);
+        let updated: Vec<crate::latched_update::UpdatedRow> = pending_updates
+            .iter()
+            .map(|(pos, new, old)| (*pos, old.clone(), new.clone()))
+            .collect();
+        if !l.fits || !self.update_checks_hold_later(read, &updated) {
+            return Err(back());
+        }
+        let positions: Vec<usize> = pending_updates.iter().map(|(pos, _, _)| *pos).collect();
+        let Some(targets) = self.read_targets(&key, &positions) else {
+            return Err(back());
+        };
+        let written = self.write_latched(
+            &key,
+            |cat: &spg_storage::Catalog,
+             live: &spg_storage::snapshot::Snapshot,
+             (rows, _): &(Vec<Vec<Value<'static>>>, _)| {
+                cat.get_by_key(&key)
+                    .is_some_and(|t| crate::latched_update::rows_unchanged(t, &targets))
+                    && enforce_uniqueness_inserts(cat, l.table, l.uniqueness, rows, l.mysql, live)
+                        .is_ok()
+                    && enforce_unique_index_inserts(cat, l.table, rows, l.mysql, live).is_ok()
+            },
+            (all_values, pending_updates),
+            |table: &mut spg_storage::Table, (rows, pending)| {
+                table.set_prune_horizon(l.prune_horizon);
+                insert_parsed_rows(
+                    table,
+                    l.functions,
+                    l.xmin,
+                    None,
+                    l.inplace,
+                    rows,
+                    pending,
+                    &[],
+                    &[],
+                    l.column_meta,
+                    l.table,
+                    l.trigger_session_cfg,
+                    l.returning,
+                    raised_notices,
+                    l.mysql_dialect,
+                )
+            },
+        )?;
+        written.ok_or_else(back)
+    }
 }
 
 /// Stage 3 — insert the surviving rows under a mutable table borrow,

@@ -96,40 +96,69 @@ impl crate::Engine {
         prune_horizon: u64,
         key_functions: Option<&spg_storage::Catalog>,
     ) -> Result<Option<Vec<(RowId, RowId)>>, EngineError> {
-        // What this statement read: each row's id and version.
-        let Some(read) = self.world.catalog.get_by_key(key) else {
+        let positions: Vec<usize> = rows.iter().map(|(pos, _, _)| *pos).collect();
+        let Some(targets) = self.read_targets(key, &positions) else {
             return Ok(None);
         };
-        let targets: Vec<(usize, RowId, u64)> = rows
+        self.write_latched(
+            key,
+            |cat: &spg_storage::Catalog, _: &spg_storage::snapshot::Snapshot, _: &()| {
+                cat.get_by_key(key)
+                    .is_some_and(|t| rows_unchanged(t, &targets))
+            },
+            (),
+            |t: &mut Table, ()| write_rows(t, rows, v, prune_horizon, key_functions),
+        )
+    }
+
+    /// What this statement read at `positions` of the table under `key`:
+    /// each row's position, id and version, for [`rows_unchanged`] to
+    /// confirm under the latch. `None` when a position is not there.
+    pub(crate) fn read_targets(
+        &self,
+        key: &str,
+        positions: &[usize],
+    ) -> Option<Vec<(usize, RowId, u64)>> {
+        let read = self.world.catalog.get_by_key(key)?;
+        positions
             .iter()
-            .filter_map(|(pos, _, _)| {
-                Some((
-                    *pos,
-                    *read.rowids().get(*pos)?,
-                    read.headers().get(*pos)?.xmin,
-                ))
-            })
-            .collect();
-        if targets.len() != rows.len() {
-            return Ok(None);
-        }
+            .map(|&pos| Some((pos, *read.rowids().get(pos)?, read.headers().get(pos)?.xmin)))
+            .collect()
+    }
+
+    /// Latch the table under `key` from this read section and, if `check`
+    /// holds on the database as it is now (under a snapshot taken now),
+    /// run `write` on that table and put it back. `Ok(None)` — nothing
+    /// written — when `check` fails or the table is gone. `data` goes to
+    /// `check` by reference and to `write` by value.
+    ///
+    /// # Errors
+    /// What `write` fails with; nothing is published then.
+    pub(crate) fn write_latched<D, T>(
+        &mut self,
+        key: &str,
+        check: impl FnOnce(&spg_storage::Catalog, &spg_storage::snapshot::Snapshot, &D) -> bool,
+        data: D,
+        write: impl FnOnce(&mut Table, D) -> Result<T, EngineError>,
+    ) -> Result<Option<T>, EngineError> {
         let shared = Arc::clone(&self.shared);
         let mut latch = Latch::take(&shared.world, String::from(key));
+        // After the latch: a writer that got in first is committed or in
+        // progress in it.
+        let live = self.check_snapshot();
         if latch.is_alone() {
             // The only one in: this reader's own view shares the world with
-            // the one the latch took; let it go, so the tables change in
+            // the one the latch took; let it go, so the table changes in
             // place instead of being copied for a reader that is not there.
             self.world = crate::world::WorldRef::Detached;
             let world = latch.world_mut();
-            let written = match world.catalog.get_by_key(key) {
-                Some(t) if rows_unchanged(t, &targets) => {
-                    let t = world
-                        .catalog
-                        .get_by_key_mut(key)
-                        .expect("the table was just read under this key");
-                    write_rows(t, rows, v, prune_horizon, key_functions).map(Some)
+            let written = if check(&world.catalog, &live, &data) {
+                match world.catalog.get_by_key_mut(key) {
+                    Some(t) => write(t, data).map(Some),
+                    None => Ok(None),
                 }
-                _ => Ok(None),
+            } else {
+                Ok(None)
             };
             if matches!(written, Ok(Some(_))) {
                 world.commit_epoch = world.commit_epoch.wrapping_add(1);
@@ -137,28 +166,22 @@ impl crate::Engine {
             self.world = crate::world::WorldRef::Shared(latch.give_back());
             return written;
         }
+        if !check(&latch.shared_world().catalog, &live, &data) {
+            return Ok(None);
+        }
         let Some(mut table) = latch.shared_world().catalog.table_arc_by_key(key) else {
             return Ok(None);
         };
-        if !rows_unchanged(&table, &targets) {
-            return Ok(None);
-        }
-        let pairs = write_rows(
-            Arc::make_mut(&mut table),
-            rows,
-            v,
-            prune_horizon,
-            key_functions,
-        )?;
+        let out = write(Arc::make_mut(&mut table), data)?;
         latch.publish(table);
-        Ok(Some(pairs))
+        Ok(Some(out))
     }
 }
 
 /// Is each row this statement read still where and what it read? Rows are
 /// only appended or stamped outside a write section, so a row keeps its
 /// position unless vacuum moved it, which its id tells.
-fn rows_unchanged(table: &Table, targets: &[(usize, RowId, u64)]) -> bool {
+pub(crate) fn rows_unchanged(table: &Table, targets: &[(usize, RowId, u64)]) -> bool {
     targets.iter().all(|&(pos, rid, xmin)| {
         table.rowids().get(pos) == Some(&rid)
             && table

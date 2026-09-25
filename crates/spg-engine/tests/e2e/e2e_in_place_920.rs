@@ -240,15 +240,12 @@ fn a_write_of_rows_it_stamps_asks_only_for_its_tables() {
         .execute("CREATE TABLE nokey (v int)")
         .unwrap();
     let tx = begin(&mut a, "");
-    let keys = tables_asked(&mut a, tx, "INSERT INTO p VALUES (3, 'three')");
+    // A write that changes a key asks for a row section over its table
+    // alone; one that changes none works out its write next to readers
+    // and makes it there (`latched_update`).
+    let keys = tables_asked(&mut a, tx, "UPDATE p SET id = 7 WHERE id = 2");
     assert_eq!(keys.len(), 1, "{keys:?}");
-    // An UPDATE that changes no key works out its write next to readers
-    // and makes it there (`latched_update`); one that changes a key asks
-    // for the row section.
-    assert_eq!(
-        tables_asked(&mut a, tx, "UPDATE p SET id = 7 WHERE id = 2"),
-        keys
-    );
+    assert!(ask(&mut a, tx, "INSERT INTO p VALUES (4, 'four')").is_ok());
     // What its rows cannot say, or what no stamp takes back, needs the
     // database.
     for sql in ["INSERT INTO nokey VALUES (1)", "CREATE TABLE z (i int)"] {
@@ -270,7 +267,7 @@ fn a_row_section_write_next_to_a_reader_stays_its_own_until_commit() {
     let r = root();
     let (mut a, mut b) = setup(&r);
     let tx = begin(&mut a, "");
-    let keys = tables_asked(&mut a, tx, "INSERT INTO p VALUES (3, 'three')");
+    let keys = vec![String::from("p")];
     {
         // A reader is in: the write works on a copy and publishes its
         // table when it leaves.
@@ -299,7 +296,7 @@ fn a_row_section_write_is_taken_back_after_a_statement_fails_there() {
     let r = root();
     let (mut a, mut b) = setup(&r);
     let tx = begin(&mut a, "");
-    let keys = tables_asked(&mut a, tx, "INSERT INTO p VALUES (3, 'three')");
+    let keys = vec![String::from("p")];
     {
         let _reader = b.enter_read();
         a.enter_rows(keys.clone())
@@ -610,4 +607,101 @@ fn an_abandoned_split_commit_leaves_the_transaction_failed() {
     ));
     w(&mut a, tx, "ROLLBACK").unwrap();
     assert_eq!(cells(&mut b, "SELECT count(*) FROM p"), "2");
+}
+
+/// L1c — an INSERT is worked out next to readers and written under a
+/// short latch, its rows its own until COMMIT.
+#[test]
+fn an_insert_next_to_a_reader_is_written_there_and_stays_its_own() {
+    let r = root();
+    let (mut a, mut b) = setup(&r);
+    let tx = begin(&mut a, "");
+    {
+        let _reader = b.enter_read();
+        let got = ask(&mut a, tx, "INSERT INTO p VALUES (3, 'three')");
+        assert!(
+            matches!(got, Ok(QueryResult::CommandOk { affected: 1, .. })),
+            "{got:?}"
+        );
+    }
+    assert_eq!(cells(&mut b, "SELECT count(*) FROM p"), "2", "in flight");
+    assert_eq!(
+        cells_in(&mut a, tx, "SELECT v FROM p WHERE id = 3"),
+        "three"
+    );
+    w(&mut a, tx, "COMMIT").unwrap();
+    assert_eq!(cells(&mut b, "SELECT v FROM p WHERE id = 3"), "three");
+}
+
+/// L1c — a key another connection committed after this statement's view
+/// was taken (a writer outside a transaction claims no key): the write
+/// under the latch finds it and sends the statement to a row section,
+/// which refuses the duplicate. Written as worked out, the key would be
+/// there twice.
+#[test]
+fn an_insert_whose_key_was_taken_meanwhile_is_refused_in_a_row_section() {
+    let r = root();
+    let (mut a, mut b) = setup(&r);
+    let tx = begin(&mut a, "");
+    let keys = {
+        let mut view = a.enter_read();
+        b.enter_rows(vec![String::from("p")])
+            .execute("INSERT INTO p VALUES (5, 'b')")
+            .expect("autocommit insert in a row section");
+        match view.execute_in("INSERT INTO p VALUES (5, 'a')", tx) {
+            Err(EngineError::NeedsRowSection(keys)) => keys,
+            other => panic!("the key is taken now: {other:?}"),
+        }
+    };
+    let got = a
+        .enter_rows(keys)
+        .execute_in("INSERT INTO p VALUES (5, 'a')", tx);
+    assert!(
+        matches!(&got, Err(e) if e.to_string().contains("duplicate key")),
+        "{got:?}"
+    );
+    let _ = w(&mut a, tx, "ROLLBACK");
+    assert_eq!(cells(&mut b, "SELECT v FROM p WHERE id = 5"), "b");
+}
+
+/// L1c — an ON CONFLICT DO UPDATE whose target row another connection
+/// replaced, and committed, after the view: the upsert goes to a row
+/// section and updates the version now current.
+#[test]
+fn an_upsert_whose_row_changed_meanwhile_goes_to_a_row_section() {
+    let r = root();
+    let (mut a, mut b) = setup(&r);
+    let tx = begin(&mut a, "");
+    let sql = "INSERT INTO p VALUES (1, 'x') ON CONFLICT (id) DO UPDATE SET v = p.v || '+a'";
+    let keys = {
+        let mut view = a.enter_read();
+        b.enter_rows(vec![String::from("p")])
+            .execute("UPDATE p SET v = 'b' WHERE id = 1")
+            .expect("autocommit update in a row section");
+        match view.execute_in(sql, tx) {
+            Err(EngineError::NeedsRowSection(keys)) => keys,
+            other => panic!("the row it read is gone: {other:?}"),
+        }
+    };
+    a.enter_rows(keys).execute_in(sql, tx).unwrap();
+    w(&mut a, tx, "COMMIT").unwrap();
+    assert_eq!(cells(&mut b, "SELECT v FROM p WHERE id = 1"), "b+a");
+}
+
+/// L1c — an ON CONFLICT DO NOTHING that skipped a row goes to a row
+/// section: the row it skipped for may be gone by the time it writes.
+#[test]
+fn an_insert_that_skipped_a_row_asks_for_a_row_section() {
+    let r = root();
+    let (mut a, _b) = setup(&r);
+    let tx = begin(&mut a, "");
+    assert!(matches!(
+        ask(
+            &mut a,
+            tx,
+            "INSERT INTO p VALUES (1, 'x') ON CONFLICT DO NOTHING"
+        ),
+        Err(EngineError::NeedsRowSection(_))
+    ));
+    w(&mut a, tx, "ROLLBACK").unwrap();
 }
