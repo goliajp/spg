@@ -32,12 +32,31 @@
 //!   tail:   [L, L, L]                        <- < BLOCK, owned
 //! ```
 //!
-//! Cloning copies the block POINTERS and the tail. The tail is bounded by
-//! `BLOCK`, so a clone costs a few kilobytes however long the list is, and
-//! — unlike the `Arc<Vec<_>>` shape — appending afterwards needs no
-//! copy at all: the tail is already owned. Pushing past `BLOCK` freezes
-//! the tail into a new shared block, which the next clone will only
-//! point at.
+//! 9.2.0 — and both halves shared in turn, so cloning a list is two
+//! reference counts:
+//!
+//! ```text
+//!   frozen: Arc<[Arc<[L; 256]>, Arc<[L; 256]>, …]>
+//!   tail:   Arc<[L, L, L]>                         <- < BLOCK
+//! ```
+//!
+//! The copy moves to the first append after the clone, and it is bounded
+//! the same way: `Arc::make_mut` on the tail copies at most `BLOCK - 1`
+//! locators, and the frozen blocks stay shared (their pointer list is
+//! copied only when a block freezes). That is not round 1026's shape,
+//! whose first append copied the whole list. What it changes is who pays:
+//! a node copy used to copy every list in the node — seven, for a write
+//! that appends to one. Writes next to readers copy a node per index per
+//! statement (sentori's ingest: every UPDATE of `issues`, whose primary
+//! key gains a version per UPDATE), and each copied the tails of all
+//! seven keys around the one it touched. Now the node copy is pointers,
+//! and only the touched key's tail is copied. A bulk load that touches
+//! most keys of a node pays what it paid before, per list it touches.
+//!
+//! Before 9.2.0 cloning copied the block pointers and the tail, and
+//! appending afterwards needed no copy (the tail was owned). Pushing past
+//! `BLOCK` freezes the tail into a new shared block, which a clone only
+//! points at.
 //!
 //! # Cost
 //!
@@ -64,10 +83,12 @@ const BLOCK: usize = 256;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PostingList {
     /// Full blocks, shared. Every one holds exactly `BLOCK` locators, so
-    /// the length is derivable and is not stored.
-    frozen: Vec<Arc<[RowLocator]>>,
-    /// The open block: owned, always shorter than `BLOCK`.
-    tail: Vec<RowLocator>,
+    /// the length is derivable and is not stored. `None` when there are
+    /// none, so an empty list allocates nothing.
+    frozen: Option<Arc<Vec<Arc<[RowLocator]>>>>,
+    /// The open block, always shorter than `BLOCK`; copied on the first
+    /// append after the list was cloned. `None` when empty.
+    tail: Option<Arc<Vec<RowLocator>>>,
 }
 
 impl PostingList {
@@ -75,8 +96,8 @@ impl PostingList {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            frozen: Vec::new(),
-            tail: Vec::new(),
+            frozen: None,
+            tail: None,
         }
     }
 
@@ -85,30 +106,41 @@ impl PostingList {
     #[must_use]
     pub fn single(locator: RowLocator) -> Self {
         Self {
-            frozen: Vec::new(),
-            tail: alloc::vec![locator],
+            frozen: None,
+            tail: Some(Arc::new(alloc::vec![locator])),
         }
+    }
+
+    fn frozen(&self) -> &[Arc<[RowLocator]>] {
+        self.frozen.as_deref().map_or(&[], Vec::as_slice)
+    }
+
+    fn tail(&self) -> &[RowLocator] {
+        self.tail.as_deref().map_or(&[], Vec::as_slice)
     }
 
     /// Append one locator.
     pub fn push(&mut self, locator: RowLocator) {
-        self.tail.push(locator);
-        if self.tail.len() >= BLOCK {
-            let full = core::mem::take(&mut self.tail);
-            self.frozen.push(Arc::from(full.into_boxed_slice()));
+        let tail = Arc::make_mut(self.tail.get_or_insert_with(Default::default));
+        tail.push(locator);
+        if tail.len() >= BLOCK {
+            let full = core::mem::take(tail);
+            self.tail = None;
+            Arc::make_mut(self.frozen.get_or_insert_with(Default::default))
+                .push(Arc::from(full.into_boxed_slice()));
         }
     }
 
     /// Number of locators.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.frozen.len() * BLOCK + self.tail.len()
+        self.frozen().len() * BLOCK + self.tail().len()
     }
 
     /// Whether the list holds no locators.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.frozen.is_empty() && self.tail.is_empty()
+        self.frozen().is_empty() && self.tail().is_empty()
     }
 
     /// The locators in insertion order.
@@ -129,19 +161,19 @@ impl PostingList {
     /// The first locator, if any.
     #[must_use]
     pub fn first(&self) -> Option<RowLocator> {
-        self.frozen
+        self.frozen()
             .first()
             .and_then(|b| b.first().copied())
-            .or_else(|| self.tail.first().copied())
+            .or_else(|| self.tail().first().copied())
     }
 
     /// The last locator, if any.
     #[must_use]
     pub fn last(&self) -> Option<RowLocator> {
-        self.tail
+        self.tail()
             .last()
             .copied()
-            .or_else(|| self.frozen.last().and_then(|b| b.last().copied()))
+            .or_else(|| self.frozen().last().and_then(|b| b.last().copied()))
     }
 
     /// Whether `locator` appears in the list.
@@ -197,8 +229,9 @@ impl<'a> Iterator for Iter<'a> {
     type Item = &'a RowLocator;
 
     fn next(&mut self) -> Option<&'a RowLocator> {
-        while self.block < self.list.frozen.len() {
-            let block = &self.list.frozen[self.block];
+        let frozen = self.list.frozen();
+        while self.block < frozen.len() {
+            let block = &frozen[self.block];
             if let Some(locator) = block.get(self.pos) {
                 self.pos += 1;
                 return Some(locator);
@@ -206,7 +239,7 @@ impl<'a> Iterator for Iter<'a> {
             self.block += 1;
             self.pos = 0;
         }
-        let locator = self.list.tail.get(self.pos)?;
+        let locator = self.list.tail().get(self.pos)?;
         self.pos += 1;
         Some(locator)
     }
@@ -309,6 +342,25 @@ mod tests {
         assert_eq!(snapshot.len(), BLOCK * 2);
         assert_eq!(original.len(), BLOCK * 2 + 1);
         assert_eq!(snapshot.last(), Some(hot(BLOCK * 2 - 1)));
+    }
+
+    #[test]
+    fn a_clone_does_not_see_appends_to_a_shared_tail() {
+        // 9.2.0 — the tail is shared by a clone too; the first append
+        // after it must copy, not write through.
+        let mut original: PostingList = (0..5).map(hot).collect();
+        let snapshot = original.clone();
+        original.push(hot(9999));
+        assert_eq!(snapshot.len(), 5);
+        assert_eq!(snapshot.last(), Some(hot(4)));
+        assert_eq!(original.len(), 6);
+        // And across the freeze of a shared tail.
+        let mut full: PostingList = (0..BLOCK - 1).map(hot).collect();
+        let before = full.clone();
+        full.push(hot(BLOCK - 1));
+        assert_eq!(before.len(), BLOCK - 1);
+        assert_eq!(full.len(), BLOCK);
+        assert_eq!(full.iter().count(), BLOCK);
     }
 
     #[test]
