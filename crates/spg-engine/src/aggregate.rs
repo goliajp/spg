@@ -7935,6 +7935,27 @@ fn encode_one_raw(out: &mut String, v: &Value) {
             out.push_str(s);
             out.push('|');
         }
+        // 9.2.0 — these went through the `Debug` fallback below, which
+        // writes a UUID as a list of 16 decimal bytes: every uniqueness
+        // check, uncommitted-key wait and foreign-key claim on a UUID key
+        // formatted it that way (3.6% of sentori's ingest transaction,
+        // whose keys are UUIDs).
+        Value::Uuid(b) => {
+            out.push('u');
+            push_hex(out, b);
+            out.push('|');
+        }
+        Value::Bytes(b) => {
+            out.push('x');
+            push_hex(out, b);
+            out.push('|');
+        }
+        Value::Time(t) => {
+            let _ = write!(out, "h{t}|");
+        }
+        Value::Money(m) => {
+            let _ = write!(out, "M{m}|");
+        }
         // v7.5.0 — Value is #[non_exhaustive] for downstream
         // forward-compat. Any future variant lacking explicit
         // handling here will share a debug-derived group key,
@@ -7944,6 +7965,16 @@ fn encode_one_raw(out: &mut String, v: &Value) {
             out.push_str(&format!("{v:?}"));
             out.push('|');
         }
+    }
+}
+
+/// `bytes` as lowercase hex.
+fn push_hex(out: &mut String, bytes: &[u8]) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    out.reserve(bytes.len() * 2);
+    for &b in bytes {
+        out.push(char::from(HEX[usize::from(b >> 4)]));
+        out.push(char::from(HEX[usize::from(b & 0xf)]));
     }
 }
 
@@ -8450,5 +8481,35 @@ mod value_cmp_mixed_numeric_tests {
                 "{n} should be case-insensitive"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod key_encoding_tests {
+    use super::*;
+
+    /// 9.2.0 — a UUID key is its hex, not the `Debug` form (a list of 16
+    /// decimal bytes), and the encodings still tell values apart.
+    #[test]
+    fn uuid_and_bytes_keys_are_hex_and_distinct() {
+        let a = [0xab_u8; 16];
+        let mut b = a;
+        b[15] = 0xac;
+        let key = encode_key(&[Value::Uuid(a)]);
+        assert_eq!(key, alloc::format!("u{}|", "ab".repeat(16)));
+        assert_ne!(key, encode_key(&[Value::Uuid(b)]));
+        assert_ne!(
+            key,
+            encode_key(&[Value::Bytes(alloc::borrow::Cow::Owned(a.to_vec()))])
+        );
+        assert_ne!(
+            encode_key(&[Value::Bytes(alloc::borrow::Cow::Owned(alloc::vec![]))]),
+            encode_key(&[Value::Bytes(alloc::borrow::Cow::Owned(alloc::vec![0]))])
+        );
+        assert_eq!(encode_key(&[Value::Time(5)]), "h5|");
+        assert_ne!(
+            encode_key(&[Value::Money(5)]),
+            encode_key(&[Value::Time(5)])
+        );
     }
 }
