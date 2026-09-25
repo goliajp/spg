@@ -489,3 +489,27 @@ fn add_partition_rejects_conflicting_default_rows() {
     e.execute("CREATE TABLE p_mid PARTITION OF p FOR VALUES FROM (10) TO (20)")
         .unwrap();
 }
+
+/// 9.2.0 — a row deleted from the DEFAULT partition does not stop a new
+/// range partition that would have held it; a row still there does.
+/// PostgreSQL 18.6: `r_10` is created, `r_20` refused ("updated partition
+/// constraint for default partition would be violated").
+#[test]
+fn a_deleted_default_row_does_not_block_a_new_range() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE r (k int) PARTITION BY RANGE (k)",
+        "CREATE TABLE r_d PARTITION OF r DEFAULT",
+        "INSERT INTO r VALUES (15), (25)",
+        "DELETE FROM r WHERE k = 15",
+    ] {
+        e.execute(sql).expect(sql);
+    }
+    e.execute("CREATE TABLE r_10 PARTITION OF r FOR VALUES FROM (10) TO (20)")
+        .expect("the row that would fall in [10, 20) is deleted");
+    assert!(
+        e.execute("CREATE TABLE r_20 PARTITION OF r FOR VALUES FROM (20) TO (30)")
+            .is_err(),
+        "25 is still in the default partition"
+    );
+}

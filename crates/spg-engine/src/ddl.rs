@@ -5035,7 +5035,13 @@ impl Engine {
                         // strand that row in the wrong partition. PG rejects
                         // rather than allow the inconsistency.
                         Some(PartitionRole::Default { .. }) => {
-                            for row in t.rows().iter() {
+                            // 9.2.0 — the rows that are there: a deleted
+                            // one, not yet vacuumed, refused the range.
+                            let live = self.check_snapshot();
+                            for (i, row) in t.rows().iter().enumerate() {
+                                if !t.is_row_visible(i, &live) {
+                                    continue;
+                                }
                                 let Some(v) = row.values.get(key_pos) else {
                                     continue;
                                 };
