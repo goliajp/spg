@@ -1073,20 +1073,24 @@ impl Engine {
         // DELETE, so the LOSER is this tx — first-committer-wins,
         // consistent with the update-update delta — and integrity
         // holds. RC txs are already rebased; RR/SER just merged.
+        //
+        // 9.2.0 — only a transaction that worked on a copy. One in place
+        // checked each key against the committed tables when it wrote,
+        // waiting for writers still changing the parent, and holds its
+        // claim on the key until it ends (`fk_claims`): a parent DELETE
+        // after its check waits for it. Re-reading its writes here was a
+        // scan of each table's row headers once the table's write record
+        // no longer held its version (4.8% of the server's CPU in the
+        // sentori ingest at c=8, inside COMMIT's write section).
         if self.mvcc_inplace
             && let Some(st) = self.tx_catalogs.get(&tx_id)
+            && !st.in_place
             && !st.rebase_poisoned
             && !st.touched_tables.is_empty()
             && let Some(&v) = self.tx_writer_versions.get(&tx_id)
         {
             let mut fk_conflict: Option<String> = None;
-            // 9.2.0 (N4) — an in-place transaction's rows are in the
-            // committed tables, under its own version or its savepoints'.
-            let cat = if st.in_place {
-                &self.world.catalog
-            } else {
-                &st.catalog
-            };
+            let cat = &st.catalog;
             let versions: Vec<u64> = core::iter::once(v)
                 .chain(st.place_savepoints.iter().map(|(_, s)| *s))
                 .collect();
