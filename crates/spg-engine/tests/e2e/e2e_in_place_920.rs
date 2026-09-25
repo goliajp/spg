@@ -242,8 +242,11 @@ fn a_write_of_rows_it_stamps_asks_only_for_its_tables() {
     let tx = begin(&mut a, "");
     let keys = tables_asked(&mut a, tx, "INSERT INTO p VALUES (3, 'three')");
     assert_eq!(keys.len(), 1, "{keys:?}");
+    // An UPDATE that changes no key works out its write next to readers
+    // and makes it there (`latched_update`); one that changes a key asks
+    // for the row section.
     assert_eq!(
-        tables_asked(&mut a, tx, "UPDATE p SET v = 'x' WHERE id = 1"),
+        tables_asked(&mut a, tx, "UPDATE p SET id = 7 WHERE id = 2"),
         keys
     );
     // What its rows cannot say, or what no stamp takes back, needs the
@@ -376,4 +379,112 @@ fn a_delete_of_a_cold_row_is_not_lost_from_the_log() {
         "logged as rows, the log must hold the delete (it holds {deletes})"
     );
     assert_eq!(cells(&mut a, "SELECT count(*) FROM f"), "19");
+}
+
+/// L1 — an UPDATE that changes no key: worked out next to readers, written
+/// under a short latch on its table, its rows its own until COMMIT.
+#[test]
+fn an_update_next_to_a_reader_is_written_there_and_stays_its_own() {
+    let r = root();
+    let (mut a, mut b) = setup(&r);
+    let tx = begin(&mut a, "");
+    {
+        let _reader = b.enter_read();
+        let got = ask(&mut a, tx, "UPDATE p SET v = 'uno' WHERE id = 1");
+        assert!(
+            matches!(got, Ok(QueryResult::CommandOk { affected: 1, .. })),
+            "{got:?}"
+        );
+    }
+    assert_eq!(
+        cells(&mut b, "SELECT v FROM p WHERE id = 1"),
+        "one",
+        "in flight"
+    );
+    assert_eq!(cells_in(&mut a, tx, "SELECT v FROM p WHERE id = 1"), "uno");
+    w(&mut a, tx, "COMMIT").unwrap();
+    assert_eq!(cells(&mut b, "SELECT v FROM p WHERE id = 1"), "uno");
+    assert_eq!(cells(&mut b, "SELECT count(*) FROM p"), "2");
+}
+
+/// L1 — ROLLBACK takes back an UPDATE written next to readers.
+#[test]
+fn an_update_written_next_to_readers_rolls_back() {
+    let r = root();
+    let (mut a, mut b) = setup(&r);
+    let tx = begin(&mut a, "");
+    assert!(ask(&mut a, tx, "UPDATE p SET v = 'uno' WHERE id = 1").is_ok());
+    w(&mut a, tx, "ROLLBACK").unwrap();
+    assert_eq!(
+        cells(
+            &mut b,
+            "SELECT string_agg(id || ':' || v, ',' ORDER BY id) FROM p"
+        ),
+        "1:one,2:two"
+    );
+}
+
+/// L1 — the row it read was replaced, and committed, after the statement
+/// took its view of the database: the write under the latch finds another
+/// version there and sends the statement to a row section, which updates
+/// the version now current (READ COMMITTED, as PostgreSQL re-evaluates the
+/// updated row). Written over the version it read, the key would be live
+/// twice.
+#[test]
+fn an_update_whose_row_changed_meanwhile_goes_to_a_row_section() {
+    row_changed_meanwhile(Company::None);
+}
+
+/// The same with another reader in, so the write copies the table it
+/// latched instead of taking the database alone.
+#[test]
+fn an_update_whose_row_changed_meanwhile_goes_to_a_row_section_next_to_a_reader() {
+    row_changed_meanwhile(Company::AnotherReader);
+}
+
+/// Who else is in when the write latches its table.
+enum Company {
+    None,
+    AnotherReader,
+}
+
+fn row_changed_meanwhile(company: Company) {
+    let r = root();
+    let (mut a, mut b) = setup(&r);
+    let mut other = match company {
+        Company::None => None,
+        Company::AnotherReader => Some(r.connect()),
+    };
+    let tx = begin(&mut a, "");
+    let keys = {
+        let _reading = other.as_mut().map(Engine::enter_read);
+        let mut view = a.enter_read();
+        // Another connection replaces row 1 after this view was taken.
+        b.enter_rows(vec![String::from("p")])
+            .execute("UPDATE p SET v = 'b' WHERE id = 1")
+            .expect("autocommit update in a row section");
+        match view.execute_in("UPDATE p SET v = v || '+a' WHERE id = 1", tx) {
+            Err(EngineError::NeedsRowSection(keys)) => keys,
+            other => panic!("the version it read is gone: {other:?}"),
+        }
+    };
+    // On another thread with a deadline: a write that gave up must have
+    // released its latch, and if it did not, this fails instead of waiting
+    // forever for it.
+    let (done, got) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let r = a
+            .enter_rows(keys)
+            .execute_in("UPDATE p SET v = v || '+a' WHERE id = 1", tx);
+        let _ = done.send((a, r)); // the receiver may have timed out
+    });
+    let (mut a, r) = got
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("the table is latched by a write that gave up");
+    r.unwrap();
+    w(&mut a, tx, "COMMIT").unwrap();
+    assert_eq!(
+        cells(&mut b, "SELECT string_agg(v, ',') FROM p WHERE id = 1"),
+        "b+a"
+    );
 }

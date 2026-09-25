@@ -68,15 +68,19 @@ impl crate::Engine {
 
     fn runs_inside_a_transaction(&self, stmt: &mut Statement) -> bool {
         // 9.2.0 (N4) — an in-place transaction writes the committed tables,
-        // and taking a savepoint back writes them too.
-        if self.own_tx_in_place()
-            && matches!(
-                classify_stmt_for_tx(stmt),
-                TxStmtClass::Dml(_) | TxStmtClass::Other
-            )
-            || self.own_tx_in_place() && matches!(stmt, Statement::RollbackToSavepoint(_))
-        {
-            return false;
+        // and taking a savepoint back writes them too. (L1) An UPDATE that
+        // a row section would take works out its write here and latches
+        // its table only to make it (`latched_update`).
+        if self.own_tx_in_place() {
+            match classify_stmt_for_tx(stmt) {
+                TxStmtClass::Dml(_) => {
+                    return matches!(stmt, Statement::Update(_))
+                        && self.row_section_keys(stmt).is_some();
+                }
+                TxStmtClass::Other => return false,
+                _ if matches!(stmt, Statement::RollbackToSavepoint(_)) => return false,
+                _ => {}
+            }
         }
         let tables = match classify_stmt_for_tx(stmt) {
             // EXPLAIN is classed read-only for the rebase, but ANALYZE

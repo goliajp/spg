@@ -106,6 +106,19 @@ cmd = "scripts/gate.sh lint"
 budget_s = 330
 
 [[step]]
+# 9.2.0 — the crates that say `#![no_std]`, built without `std`. No step
+# built them that way, and spg-engine stopped compiling so (4305b5ad put
+# a method every build calls into the std-only `handle` module); every
+# gate stayed green. Its own target directory: another feature set in
+# `target/` would rebuild the shared graph for the steps around it.
+tier = "prerelease"
+name = "no-std"
+impl = "external"
+cmd = "CARGO_TARGET_DIR=target/no-std cargo build -q --locked -p spg-engine -p spg-storage -p spg-sql -p spg-wire -p spg-crypto -p spg-audit --no-default-features"
+# not yet observed as a step; 19 s incremental on lx64 by hand
+budget_s = 120
+
+[[step]]
 # v7.39.12 — doc tests moved off the release path.
 #
 # The step is rustdoc alone now: `--lib --bins` left it because that

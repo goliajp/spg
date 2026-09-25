@@ -2454,7 +2454,7 @@ pub(crate) fn check_existing_unique_violation(
 /// v7.9.29 — full key tuple for a UNIQUE INDEX (leading +
 /// extra positions). For single-column indexes this is just
 /// `[column_position]`.
-fn unique_key_positions(idx: &spg_storage::Index) -> alloc::vec::Vec<usize> {
+pub(crate) fn unique_key_positions(idx: &spg_storage::Index) -> alloc::vec::Vec<usize> {
     let mut out = alloc::vec::Vec::with_capacity(1 + idx.extra_column_positions.len());
     out.push(idx.column_position);
     out.extend_from_slice(&idx.extra_column_positions);

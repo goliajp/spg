@@ -81,6 +81,8 @@ mod info_schema;
 mod session_scope;
 #[cfg(feature = "std")]
 pub use handle::{Section, SectionToken};
+#[cfg(feature = "std")]
+mod latched_update;
 mod section_safety;
 mod shared;
 mod sync;

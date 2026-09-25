@@ -154,6 +154,22 @@ impl WorldRef {
     }
 }
 
+impl crate::Engine {
+    /// Drop a catalog a statement replaced: after the write section it
+    /// was replaced in has let the database go, or now outside one. A
+    /// section that runs many statements (a replay) keeps at most
+    /// `SECTION_GARBAGE_MAX` of them alive.
+    pub(crate) fn discard_catalog(&mut self, old: spg_storage::Catalog) {
+        const SECTION_GARBAGE_MAX: usize = 16;
+        if matches!(self.world, WorldRef::Exclusive(_)) {
+            if self.section_garbage.len() >= SECTION_GARBAGE_MAX {
+                self.section_garbage.clear();
+            }
+            self.section_garbage.push(old);
+        }
+    }
+}
+
 impl core::ops::Deref for WorldRef {
     type Target = World;
     fn deref(&self) -> &World {
@@ -230,6 +246,13 @@ struct LockState {
 
 #[cfg(feature = "std")]
 extern crate std;
+
+/// 9.2.0 (L1) — see [`WorldLock::latch`].
+#[cfg(feature = "std")]
+pub(crate) enum Latched {
+    Alone(Arc<World>),
+    Shared(Arc<World>),
+}
 
 #[cfg(feature = "std")]
 impl WorldLock {
@@ -389,6 +412,85 @@ impl WorldLock {
         next.commit_epoch = next.commit_epoch.wrapping_add(1);
         st.world = Some(Arc::new(next));
         st.readers -= 1;
+        for key in tables {
+            st.latched.remove(key);
+        }
+        self.wake(st);
+    }
+
+    /// 9.2.0 (L1) — a reader that has worked out its write latches
+    /// `tables` (catalog keys, sorted and distinct) to make it, without
+    /// leaving: no write section can run until it does, so nothing it read
+    /// has been redefined since. It waits only for row sections holding any
+    /// of `tables` — never for a waiting writer, which is itself waiting
+    /// for this reader.
+    ///
+    /// When it is the only one in (no other reader, no row section), it
+    /// takes the world as a writer would ([`Latched::Alone`]), so the write
+    /// changes the tables in place instead of copying what readers share;
+    /// it gives the world back with [`Self::end_latched_alone`]. Otherwise
+    /// it gets the world as it is now ([`Latched::Shared`]), whose versions
+    /// of `tables` it writes and hands back with [`Self::publish_latched`]
+    /// (or [`Self::unlatch`]).
+    pub(crate) fn latch(&self, tables: &[String]) -> Latched {
+        let mut st = self.state();
+        while tables.iter().any(|t| st.latched.contains(t)) {
+            st = self.wait(st);
+        }
+        if st.readers == 1 && st.latched.is_empty() {
+            let world = st
+                .world
+                .take()
+                .expect("a reader's world stays installed: no writer runs while it reads");
+            st.writer = true;
+            st.latched.extend(tables.iter().cloned());
+            return Latched::Alone(world);
+        }
+        st.latched.extend(tables.iter().cloned());
+        Latched::Shared(
+            st.world
+                .clone()
+                .expect("a reader's world stays installed: no writer runs while it reads"),
+        )
+    }
+
+    /// 9.2.0 (L1) — give back the world [`Latched::Alone`] took, with what
+    /// was written in it, and release the latches.
+    pub(crate) fn end_latched_alone(&self, world: Arc<World>, tables: &[String]) {
+        let mut st = self.state();
+        st.world = Some(world);
+        st.writer = false;
+        for key in tables {
+            st.latched.remove(key);
+        }
+        self.wake(st);
+    }
+
+    /// 9.2.0 (L1) — put the tables written under [`Self::latch`] into the
+    /// world everyone reads, and release their latches.
+    pub(crate) fn publish_latched(&self, tables: &[(String, Arc<spg_storage::Table>)]) {
+        let mut st = self.state();
+        let current = st
+            .world
+            .take()
+            .expect("a reader's world stays installed: no writer runs while it reads");
+        let mut next = (*current).clone();
+        drop(current);
+        for (key, table) in tables {
+            next.catalog.set_table_arc_by_key(key, table.clone());
+        }
+        next.commit_epoch = next.commit_epoch.wrapping_add(1);
+        st.world = Some(Arc::new(next));
+        for (key, _) in tables {
+            st.latched.remove(key);
+        }
+        self.wake(st);
+    }
+
+    /// 9.2.0 (L1) — release latches taken with [`Self::latch`], writing
+    /// nothing.
+    pub(crate) fn unlatch(&self, tables: &[String]) {
+        let mut st = self.state();
         for key in tables {
             st.latched.remove(key);
         }

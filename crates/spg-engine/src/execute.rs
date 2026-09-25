@@ -2521,6 +2521,10 @@ impl Engine {
             // made the FIRST block poison the transaction, so the
             // retry hit the abort firewall and the waiter lost a
             // deadlock it should have won.
+        } else if matches!(result, Err(EngineError::NeedsRowSection(_))) {
+            // 9.2.0 (L1) — nor this: a write worked out next to readers
+            // that must be made in a row section after all wrote nothing,
+            // and runs again there.
         } else if result.is_err() {
             match statement_image {
                 // MySQL rolls the whole transaction back on a deadlock;

@@ -278,18 +278,4 @@ impl Engine {
             self.check_published_session_images();
         }
     }
-
-    /// Drop a catalog a statement replaced: after the write section it
-    /// was replaced in has let the database go, or now outside one. A
-    /// section that runs many statements (a replay) keeps at most
-    /// `SECTION_GARBAGE_MAX` of them alive.
-    pub(crate) fn discard_catalog(&mut self, old: spg_storage::Catalog) {
-        const SECTION_GARBAGE_MAX: usize = 16;
-        if matches!(self.world, WorldRef::Exclusive(_)) {
-            if self.section_garbage.len() >= SECTION_GARBAGE_MAX {
-                self.section_garbage.clear();
-            }
-            self.section_garbage.push(old);
-        }
-    }
 }

@@ -834,7 +834,8 @@ impl Engine {
         // evaluator can refill it. Do that here, while the statement
         // still holds the relation, so the index does not quietly stop
         // being used after the table's first UPDATE.
-        if r.is_ok() {
+        // (Next to readers the write refilled its own copy of the table.)
+        if r.is_ok() && !self.world.is_shared() {
             crate::expr_index::refresh_named(self.active_catalog_mut(), &table)?;
         }
         // 7.38.1 S2.1 — an AUTOCOMMIT writer's tuple locks live only
@@ -1676,7 +1677,15 @@ impl Engine {
         // pick it up and apply the assignments. Lookups for the key
         // never observe a gap because `promote_cold_row` inserts the
         // hot row before retiring the cold locator.
-        if let Some(w) = &stmt.where_ {
+        // 9.2.0 — only a table that has cold rows: the promote finds
+        // nothing in any other, and asking cost the table's mutable
+        // borrow (a copy of it when shared, and a write a statement next
+        // to readers may not make).
+        let has_cold_rows = self
+            .active_catalog()
+            .get_written(&stmt.table, stmt.table_qualified)
+            .is_some_and(spg_storage::Table::has_cold_rows_fast);
+        if has_cold_rows && let Some(w) = &stmt.where_ {
             let schema_cols = self
                 .active_catalog()
                 .get_written(&stmt.table, stmt.table_qualified)
@@ -2213,6 +2222,61 @@ impl Engine {
         // 9.1.1 — see `version_prune_horizon`. Read before the mutable
         // borrow below, which it cannot share.
         let prune_horizon = self.version_prune_horizon();
+        // 9.2.0 (L1) — run next to readers (an in-place transaction's
+        // update of rows it can stamp): everything above read under the
+        // snapshot; only the write below takes the table, briefly. See
+        // `latched_update`.
+        #[cfg(feature = "std")]
+        if self.world.is_shared() && self.own_tx_in_place() {
+            let table = self
+                .active_catalog()
+                .get_written(&stmt.table, stmt.table_qualified)
+                .ok_or_else(|| {
+                    EngineError::Storage(StorageError::TableNotFound {
+                        name: stmt.table.clone(),
+                    })
+                })?;
+            let key = table.schema().name.clone();
+            let latched = inplace
+                && before_update_triggers.is_empty()
+                && after_update_triggers.is_empty()
+                && self.update_checks_hold_later(table, &plan_with_old);
+            let pairs = if latched {
+                self.write_update_latched(
+                    &key,
+                    &plan_with_old,
+                    v,
+                    prune_horizon,
+                    key_functions.as_ref(),
+                )?
+            } else {
+                None
+            };
+            let Some(pairs) = pairs else {
+                return Err(EngineError::NeedsRowSection(alloc::vec![key]));
+            };
+            self.record_update_pairs(&stmt.table, pairs);
+            let affected = plan_with_old.len();
+            if let Some(items) = &stmt.returning {
+                let (old, new): (Vec<_>, Vec<_>) = plan_with_old
+                    .into_iter()
+                    .map(|(_pos, old, new)| (old, new))
+                    .unzip();
+                return self.build_returning_rows_old_new(
+                    &stmt.table,
+                    stmt.alias.as_deref(),
+                    items,
+                    new.clone(),
+                    Some(old),
+                    Some(new),
+                    Some(alloc::vec![0i64; affected]),
+                );
+            }
+            return Ok(QueryResult::CommandOk {
+                affected,
+                modified_catalog: self.catalog_change_is_committed(),
+            });
+        }
         // Stage 3b — apply the original UPDATE.
         let table = self
             .active_catalog_mut()
