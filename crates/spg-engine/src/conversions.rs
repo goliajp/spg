@@ -1307,11 +1307,13 @@ pub(crate) fn parse_range_element(
                         return None;
                     }
                     let d = crate::eval::parse_date_literal(date_part.trim())?;
-                    let mut t = i64::from(d) * 86_400_000_000;
+                    // 9.2.0 — checked: `infinity+00` reached here as the
+                    // infinite date and overflowed (PostgreSQL 18: invalid
+                    // input).
+                    let t = i64::from(d).checked_mul(86_400_000_000)?;
                     // Apply the offset (east-positive) back to UTC.
                     let secs = parse_hhmm_offset_secs(off)?;
-                    t -= i64::from(secs) * 1_000_000;
-                    Some(t)
+                    t.checked_sub(i64::from(secs) * 1_000_000)
                 })
                 .map(Value::Timestamp)
         }
@@ -1347,7 +1349,12 @@ pub(crate) fn format_range_str(v: &Value) -> alloc::string::String {
     // the per-value wire SessionTz channel.)
     let elem = |v: &Value| -> alloc::string::String {
         let base = format_range_element(v);
-        if matches!(kind, spg_storage::RangeKind::TsTz) && matches!(v, Value::Timestamp(_)) {
+        // 9.2.0 — not on an infinity, which has no zone: it read back
+        // `infinity+00`, which PostgreSQL 18 never writes and SPG's own
+        // input could not parse (it overflowed).
+        if matches!(kind, spg_storage::RangeKind::TsTz)
+            && matches!(v, Value::Timestamp(t) if *t != i64::MAX && *t != i64::MIN)
+        {
             alloc::format!("{base}+00")
         } else {
             base

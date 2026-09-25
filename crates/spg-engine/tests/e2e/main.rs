@@ -523,6 +523,7 @@ mod e2e_limit_placeholder_nested_v7410;
 mod e2e_limit_rowcount_round239;
 mod e2e_listen_notify_round222;
 mod e2e_literal_coercion_round71;
+mod e2e_literal_round_trip_920;
 mod e2e_lo_descriptors_round306;
 mod e2e_lo_file_round343;
 mod e2e_load_call_pg_dump_compat;

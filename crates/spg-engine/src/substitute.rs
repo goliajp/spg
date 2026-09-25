@@ -518,6 +518,12 @@ pub(crate) fn value_to_literal_expr_permissive(v: Value) -> Result<Expr, EngineE
                 target: spg_sql::ast::CastTarget::BigInt,
             });
         }
+        // 9.2.0 — `NaN`, the infinities and -0 have no numeric-literal
+        // spelling: they were written `NaN.0` / `inf.0` (a syntax error on
+        // replay) and `-0.0` (read back as 0).
+        Value::Float(x) if !x.is_finite() || (x == 0.0 && x.is_sign_negative()) => {
+            return canonical_cast(&Value::Float(x));
+        }
         Value::Float(x) => Literal::Float(x),
         Value::Text(s) | Value::Json(s) => Literal::String(s.into_owned()),
         // v7.38.18 — `CHAR(n)` needs its width, and the catch-all below
@@ -573,11 +579,17 @@ pub(crate) fn value_to_literal_expr_permissive(v: Value) -> Result<Expr, EngineE
         // Date / Timestamp / Timestamptz / Numeric round-trip
         // through a TEXT literal that `coerce_value` re-parses
         // against the target column type.
-        Value::Date(days) => {
-            let micros = crate::conversions::date_days_to_micros(days);
-            Literal::String(format_timestamp_micros_as_date(micros))
-        }
-        Value::Timestamp(us) => Literal::String(format_timestamp_micros(us)),
+        // 9.2.0 — through the type's own text form, which knows the
+        // infinities and BC; see `canonical_cast`.
+        v @ Value::Date(_) => return canonical_cast(&v),
+        // Untyped, as before: `timestamp` and `timestamptz` both hold this
+        // value, and a cast to either would be read in the session's zone
+        // by the other. The target column parses the text; only the text
+        // changes, to the canonical form (the infinities and BC).
+        v @ Value::Timestamp(_) => Literal::String(crate::eval::values::value_to_text_typed(
+            &v,
+            &spg_storage::DataType::Timestamp,
+        )),
         Value::Numeric {
             scaled,
             scale,
@@ -616,58 +628,46 @@ pub(crate) fn value_to_literal_expr_permissive(v: Value) -> Result<Expr, EngineE
         Value::TsVector(lexemes) => {
             Literal::String(crate::eval::textsearch::format_tsvector(&lexemes))
         }
-        other => {
-            let ty = crate::conversions::pg_type_name_for_error_opt(other.data_type());
-            return Err(EngineError::Unsupported(alloc::format!(
-                "INSERT … SELECT cannot materialise a value of type {ty}. \
-                 This is a gap in SPG, not something the query can work \
-                 around: the value already has that type."
-            )));
-        }
+        // 9.2.0 — every other type through its own text form (below).
+        other => return canonical_cast(&other),
     };
     Ok(Expr::Literal(lit))
 }
 
-fn format_timestamp_micros(us: i64) -> String {
-    // Same Y/M/D split used by the wire layer; epoch-relative.
-    let days = us.div_euclid(86_400_000_000);
-    let intra_day = us.rem_euclid(86_400_000_000);
-    let date = format_timestamp_micros_as_date(days * 86_400_000_000);
-    let secs = intra_day / 1_000_000;
-    let us_rem = intra_day % 1_000_000;
-    let h = (secs / 3600) % 24;
-    let m = (secs / 60) % 60;
-    let s = secs % 60;
-    if us_rem == 0 {
-        alloc::format!("{date} {h:02}:{m:02}:{s:02}")
-    } else {
-        alloc::format!("{date} {h:02}:{m:02}:{s:02}.{us_rem:06}")
-    }
-}
-
-fn format_timestamp_micros_as_date(us: i64) -> String {
-    // Days since 1970-01-01 → calendar Y-M-D via the proleptic
-    // Gregorian conversion used by spg-engine's date helpers.
-    let days = us.div_euclid(86_400_000_000);
-    // 1970-01-01 = JDN 2440588.
-    let jdn = days + 2_440_588;
-    let (y, mo, d) = jdn_to_ymd(jdn);
-    alloc::format!("{y:04}-{mo:02}-{d:02}")
-}
-
-fn jdn_to_ymd(jdn: i64) -> (i64, u32, u32) {
-    // Fliegel & Van Flandern (1968) — works for all positive JDNs.
-    let l = jdn + 68569;
-    let n = (4 * l) / 146_097;
-    let l = l - (146_097 * n + 3) / 4;
-    let i = (4000 * (l + 1)) / 1_461_001;
-    let l = l - (1461 * i) / 4 + 31;
-    let j = (80 * l) / 2447;
-    let day = (l - (2447 * j) / 80) as u32;
-    let l = j / 11;
-    let month = (j + 2 - 12 * l) as u32;
-    let year = 100 * (n - 49) + i + l;
-    (year, month, day)
+/// 9.2.0 — `v` written as its type's canonical text, cast back to that
+/// type: the output → input round trip PostgreSQL promises for every type,
+/// and the one this file had re-implemented type by type. Those arms wrote
+/// `date 'infinity'` as `'294247-01-10'` (the live server stored that),
+/// could not write a BC date, and refused `real`, `time`, `timetz`,
+/// `interval`, `inet`, `cidr`, `macaddr` and the ranges outright — as a
+/// bound parameter too, since a prepared statement is executed through
+/// this. What goes into the write-ahead log is this text, and recovery
+/// parses it: `e2e_literal_round_trip_920` holds every type to it.
+fn canonical_cast(v: &Value) -> Result<Expr, EngineError> {
+    let refused = || {
+        let ty = crate::conversions::pg_type_name_for_error_opt(v.data_type());
+        EngineError::Unsupported(alloc::format!(
+            "a value of type {ty} cannot be written back as SQL. \
+             This is a gap in SPG, not something the query can work \
+             around: the value already has that type."
+        ))
+    };
+    let Some(dt) = v.data_type() else {
+        return Err(refused());
+    };
+    let text = crate::eval::values::value_to_text_typed(v, &dt);
+    let name = crate::conversions::pg_type_name_for_error(dt);
+    // The one-word spellings the expression parser reads as type names.
+    let ty = match name.as_str() {
+        "double precision" => "float8",
+        "time without time zone" => "time",
+        "time with time zone" => "timetz",
+        "timestamp without time zone" => "timestamp",
+        "timestamp with time zone" => "timestamptz",
+        other => other,
+    };
+    let sql = alloc::format!("CAST('{}' AS {ty})", text.replace('\'', "''"));
+    spg_sql::parser::parse_expression(&sql).map_err(|_| refused())
 }
 
 pub(crate) fn format_numeric(scaled: i128, scale: u16) -> String {
