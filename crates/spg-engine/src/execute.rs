@@ -1048,10 +1048,23 @@ impl Engine {
         };
         let now = self.clock.map_or(t0, |f| f());
         let elapsed = now.saturating_sub(t0).max(0) as u64;
+        let key = match self.stat_keys.touch(text) {
+            Some(key) => alloc::sync::Arc::clone(key),
+            None => {
+                let key: alloc::sync::Arc<str> =
+                    crate::query_stats::QueryStats::normalize_sql(text).into();
+                self.stat_keys.insert(
+                    String::from(text),
+                    alloc::sync::Arc::clone(&key),
+                    crate::query_stats::STAT_KEYS_PER_HANDLE,
+                );
+                key
+            }
+        };
         self.shared
             .query_stats
             .lock()
-            .record_with_rows(text, elapsed, now as u64, row_count);
+            .record_normalized(&key, elapsed, now as u64, row_count);
         if let (Some(threshold), Some(logger)) =
             (self.slow_query_threshold_us(), self.slow_query_logger)
             && elapsed >= threshold

@@ -11,7 +11,6 @@
 //! AST reuse, not observability. The query-stats layer is purely
 //! introspection.
 
-use alloc::collections::{BTreeMap, VecDeque};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -19,6 +18,10 @@ use alloc::vec::Vec;
 /// defaults to 5000; SPG ships 1024 because typical app workloads
 /// reuse far fewer distinct statements. Configurable in v6.5.6.
 pub(crate) const QUERY_STATS_MAX: usize = 1024;
+
+/// 9.2.0 — statement texts whose normalised key one engine handle keeps
+/// (`Engine::stat_keys`).
+pub(crate) const STAT_KEYS_PER_HANDLE: usize = 256;
 
 #[derive(Debug, Clone, Default)]
 pub struct QueryStat {
@@ -43,10 +46,7 @@ pub struct QueryStats {
     /// SQL string → stat counters. BTreeMap for deterministic
     /// iteration (the `spg_stat_query` virtual table needs stable
     /// row order across reads).
-    entries: BTreeMap<String, QueryStat>,
-    /// LRU order. Most-recently-recorded at the back. `record`
-    /// touches this; `evict` pops the front.
-    lru: VecDeque<String>,
+    entries: crate::lru_map::LruMap<QueryStat>,
 }
 
 impl QueryStats {
@@ -69,7 +69,7 @@ impl QueryStats {
     /// callers don't have to know about the normalisation rules.
     pub fn get(&self, sql: &str) -> Option<&QueryStat> {
         let key = Self::normalize_sql(sql);
-        self.entries.get(&key)
+        self.entries.peek(&key)
     }
 
     /// Iterate every recorded entry in deterministic (BTreeMap)
@@ -217,27 +217,21 @@ impl QueryStats {
     /// affected). Aggregates over the normalised template into
     /// `total_rows` (cumulative) and `max_rows` (per-call peak).
     pub fn record_with_rows(&mut self, sql: &str, elapsed_us: u64, now_us: u64, rows: u64) {
-        let sql = &Self::normalize_sql(sql);
-        let sql: &str = sql.as_str();
-        if let Some(stat) = self.entries.get_mut(sql) {
+        self.record_normalized(&Self::normalize_sql(sql), elapsed_us, now_us, rows);
+    }
+
+    /// 9.2.0 — [`Self::record_with_rows`] for a `sql` already put through
+    /// [`Self::normalize_sql`], so a caller can normalise a text once
+    /// and outside the lock the table sits behind.
+    pub fn record_normalized(&mut self, sql: &str, elapsed_us: u64, now_us: u64, rows: u64) {
+        if let Some(stat) = self.entries.touch(sql) {
             stat.exec_count = stat.exec_count.saturating_add(1);
             stat.total_us = stat.total_us.saturating_add(elapsed_us);
             stat.max_us = stat.max_us.max(elapsed_us);
             stat.last_seen_us = now_us;
             stat.total_rows = stat.total_rows.saturating_add(rows);
             stat.max_rows = stat.max_rows.max(rows);
-            // Promote to MRU in lru queue.
-            if let Some(idx) = self.lru.iter().position(|k| k == sql) {
-                let key = self.lru.remove(idx).expect("idx from position");
-                self.lru.push_back(key);
-            }
             return;
-        }
-        // New entry: enforce cap.
-        if self.entries.len() >= QUERY_STATS_MAX
-            && let Some(oldest) = self.lru.pop_front()
-        {
-            self.entries.remove(&oldest);
         }
         self.entries.insert(
             String::from(sql),
@@ -249,14 +243,13 @@ impl QueryStats {
                 total_rows: rows,
                 max_rows: rows,
             },
+            QUERY_STATS_MAX,
         );
-        self.lru.push_back(String::from(sql));
     }
 
     /// v6.5.6 — operator-controlled clear (e.g. for ops resets).
     pub fn clear(&mut self) {
         self.entries.clear();
-        self.lru.clear();
     }
 
     pub fn cap(&self) -> usize {
@@ -266,9 +259,10 @@ impl QueryStats {
     /// Snapshot rows in LRU order (oldest → newest). Used by
     /// `spg_stat_query` ORDER BY default.
     pub fn snapshot(&self) -> Vec<(String, QueryStat)> {
-        self.lru
-            .iter()
-            .filter_map(|sql| self.entries.get(sql).map(|s| (sql.clone(), s.clone())))
+        self.entries
+            .by_recency()
+            .into_iter()
+            .map(|(sql, s)| (sql.clone(), s.clone()))
             .collect()
     }
 }
@@ -353,7 +347,7 @@ mod tests {
         qs.record("SELECT 1", 200, 2000);
         let s = qs
             .entries
-            .get("select $1")
+            .peek("select $1")
             .expect("normalised template present");
         assert_eq!(s.exec_count, 2);
         assert_eq!(s.total_us, 300);
@@ -390,10 +384,10 @@ mod tests {
         qs.record("SELECT new_col FROM t", 1, QUERY_STATS_MAX as u64);
         assert_eq!(qs.len(), QUERY_STATS_MAX);
         assert!(
-            !qs.entries.contains_key("select c0 from t"),
+            qs.entries.peek("select c0 from t").is_none(),
             "oldest evicted"
         );
-        assert!(qs.entries.contains_key("select new_col from t"));
+        assert!(qs.entries.peek("select new_col from t").is_some());
     }
 
     #[test]

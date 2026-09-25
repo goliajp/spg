@@ -106,6 +106,7 @@ pub mod json;
 pub mod largeobject;
 mod limit_expr;
 pub mod locks;
+mod lru_map;
 mod maintenance;
 pub mod memoize;
 mod mysql_vars;
@@ -1630,6 +1631,11 @@ pub struct Engine {
     /// transaction claimed referenced keys ([`crate::fk_claims`]), held
     /// until their rows are published.
     pub(crate) statement_fk_claims: Vec<u64>,
+    /// 9.2.0 — the `spg_stat_query` key of each statement text this
+    /// handle ran lately. A prepared statement's text was normalised again
+    /// on every execution, inside the lock every connection records
+    /// under: 3% of sentori's ingest transaction.
+    pub(crate) stat_keys: crate::lru_map::LruMap<alloc::sync::Arc<str>>,
     /// 9.2.0 — the statement just run was a COMMIT that an aborted
     /// transaction turned into a ROLLBACK; see
     /// [`Engine::statement_ran_as_rollback`].
@@ -2018,6 +2024,7 @@ impl Engine {
             lock_skip_rows: None,
             section_garbage: Vec::new(),
             statement_fk_claims: Vec::new(),
+            stat_keys: crate::lru_map::LruMap::default(),
             ran_as_rollback: false,
             tx_writer_versions: BTreeMap::new(),
             stmt_writer_version: None,
@@ -2513,6 +2520,7 @@ impl Engine {
             lock_skip_rows: None,
             section_garbage: Vec::new(),
             statement_fk_claims: Vec::new(),
+            stat_keys: crate::lru_map::LruMap::default(),
             ran_as_rollback: false,
             world: crate::world::WorldRef::Owned(crate::world::World {
                 catalog: Self::shared(catalog),
@@ -2704,6 +2712,7 @@ impl Engine {
                     lock_skip_rows: None,
                     section_garbage: Vec::new(),
                     statement_fk_claims: Vec::new(),
+                    stat_keys: crate::lru_map::LruMap::default(),
                     ran_as_rollback: false,
                     world: crate::world::WorldRef::Owned(crate::world::World {
                         catalog: Self::shared(catalog),

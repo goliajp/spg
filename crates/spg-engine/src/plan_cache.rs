@@ -12,11 +12,9 @@
 //! `describe_columns` is reserved for v6.3.3 Describe pre-Execute —
 //! v6.3.0 leaves it empty.
 //!
-//! Cache is bounded by `PLAN_CACHE_MAX_ENTRIES` (256). Eviction is
-//! LRU via a `VecDeque<String>` move-to-back on get. Both `get` and
-//! `insert` are sub-microsecond at 256 entries.
+//! Cache is bounded by `PLAN_CACHE_MAX_ENTRIES` (256), displacing the
+//! plan used least recently ([`crate::lru_map::LruMap`]).
 
-use alloc::collections::{BTreeMap, VecDeque};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -60,14 +58,9 @@ pub struct PreparedPlan {
 
 #[derive(Debug, Clone)]
 pub struct PlanCache {
-    /// SQL string → cached plan. `BTreeMap` for deterministic
-    /// iteration (test stability); ordering of LRU is tracked
-    /// separately in `lru`.
-    entries: BTreeMap<String, PreparedPlan>,
-    /// LRU queue. Newest entry at the back. `get` moves the
-    /// referenced key to the back; `insert` pushes to the back and
-    /// evicts the front when at cap.
-    lru: VecDeque<String>,
+    /// SQL string → cached plan, displacing the one used least
+    /// recently at the cap.
+    entries: crate::lru_map::LruMap<PreparedPlan>,
     /// v6.5.6 — runtime-configurable cap. Defaults to
     /// `PLAN_CACHE_MAX_ENTRIES` (256); spg-server reads
     /// `SPG_PLAN_CACHE_MAX` env at startup and overrides via
@@ -78,8 +71,7 @@ pub struct PlanCache {
 impl Default for PlanCache {
     fn default() -> Self {
         Self {
-            entries: BTreeMap::new(),
-            lru: VecDeque::new(),
+            entries: crate::lru_map::LruMap::default(),
             max_entries: PLAN_CACHE_MAX_ENTRIES,
         }
     }
@@ -115,55 +107,29 @@ impl PlanCache {
     /// and v6.3.1 tests that want to inspect a cached plan's
     /// metadata without mutating the cache.
     pub fn get_snapshot(&self, sql: &str) -> Option<&PreparedPlan> {
-        self.entries.get(sql)
+        self.entries.peek(sql)
     }
 
     /// Returns the cached plan if present and promotes it to most-
     /// recently-used. Returns `None` on miss.
     pub fn get(&mut self, sql: &str) -> Option<&PreparedPlan> {
-        if !self.entries.contains_key(sql) {
-            return None;
-        }
-        if let Some(idx) = self.lru.iter().position(|k| k == sql) {
-            let key = self.lru.remove(idx).expect("idx came from position()");
-            self.lru.push_back(key);
-        }
-        self.entries.get(sql)
+        self.entries.touch(sql).map(|plan| &*plan)
     }
 
     /// Inserts (or replaces) the plan. Evicts the oldest entry if
     /// we'd exceed `PLAN_CACHE_MAX_ENTRIES`.
     pub fn insert(&mut self, sql: String, plan: PreparedPlan) {
-        if self.entries.contains_key(&sql) {
-            if let Some(idx) = self.lru.iter().position(|k| k == &sql) {
-                let key = self.lru.remove(idx).expect("idx came from position()");
-                self.lru.push_back(key);
-            }
-            self.entries.insert(sql, plan);
-            return;
-        }
-        if self.entries.len() >= self.max_entries {
-            if let Some(oldest) = self.lru.pop_front() {
-                self.entries.remove(&oldest);
-            }
-        }
-        self.lru.push_back(sql.clone());
-        self.entries.insert(sql, plan);
+        self.entries.insert(sql, plan, self.max_entries);
     }
 
     pub fn clear(&mut self) {
         self.entries.clear();
-        self.lru.clear();
     }
 
     /// v6.3.1 will use this for explicit invalidation. v6.3.0
     /// exposes it for tests + future use.
     pub fn evict(&mut self, sql: &str) -> Option<PreparedPlan> {
-        let plan = self.entries.remove(sql)?;
-        if let Some(idx) = self.lru.iter().position(|k| k == sql) {
-            self.lru.remove(idx);
-        }
-        Some(plan)
+        self.entries.remove(sql)
     }
 
     /// v6.3.1 will use this to evict every plan that references a
@@ -183,9 +149,6 @@ impl PlanCache {
         let n = to_evict.len();
         for k in to_evict {
             self.entries.remove(&k);
-            if let Some(idx) = self.lru.iter().position(|x| x == &k) {
-                self.lru.remove(idx);
-            }
         }
         n
     }
