@@ -57,9 +57,7 @@ pub fn classify(path: &Path) -> Result<Kind> {
     } else if name.starts_with("depd.") {
         Ok(Kind::Depd)
     } else {
-        Err(anyhow!(
-            "fixture `{name}` missing port./orig./depd. prefix — see xtests/oracle/README.md"
-        ))
+        Err(anyhow!("fixture `{name}` missing port./orig./depd. prefix"))
     }
 }
 

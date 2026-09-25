@@ -12,7 +12,7 @@
     clippy::items_after_statements
 )]
 
-//! Regression-catch perf gate for `spg-storage`. Budgets in `BUDGETS.md`.
+//! Regression-catch perf gate for `spg-storage`. Each budget sits beside its test.
 //!
 //! Every `#[test]` here measures wall-clock cost (push throughput,
 //! distance ns/pair, segment lookup p99, …) and so must NOT run

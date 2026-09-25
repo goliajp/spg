@@ -292,9 +292,8 @@ fn mailrs_content_worker_100k_join_under_budget() {
     // its own worktree put both versions at ~32 ms with fully
     // overlapping spread — no regression, just a slower machine. At
     // 500 ms this still catches the 3-5 s shape with 6-10x of margin
-    // and sits 15x above the measured value — which is the ~10x this
-    // crate's BUDGETS.md asks of every gate, and which 100 ms (3x) had
-    // never actually met.
+    // and sits 15x above the measured value — past the ~10x margin
+    // every gate here keeps, which 100 ms (3x) had never actually met.
     //
     // The instrument this really wants is a ratio against a reference
     // query timed on the same box, which no amount of hardware drift

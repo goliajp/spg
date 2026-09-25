@@ -110,7 +110,6 @@ IDENTICAL.
 Those two lines are the one difference this version records as a
 DECISION rather than a defect: `->` and `->>` accept a literal left
 operand where MySQL raises a syntax error, so SPG is the more permissive
-of the two. Everything else the corpus found is fixed. `FINDINGS.md`
-beside this file has every line, with the measurement behind it.
+of the two. Everything else the corpus found is fixed.
 
 Three consecutive runs of the gate exit 0.

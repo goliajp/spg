@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
-# 差分 runner —— 见 RUNNER.md 的三条归一化
+# Differential runner: each corpus file against SPG and a live PostgreSQL,
+# diffed. Three normalisations are built in: NULL prints as `<NULL>`
+# (`psql -tA` prints it as an empty line); markers are `SELECT 'Tnn';`, so
+# they travel in the same buffered stream as the results; an error is
+# compared on its `ERROR:` line alone (PostgreSQL decorates it with LINE /
+# HINT / DETAIL lines SPG does not print).
 set -uo pipefail
 export PATH=/Applications/OrbStack.app/Contents/MacOS/xbin:$PATH
 HERE="$(cd "$(dirname "$0")" && pwd)"

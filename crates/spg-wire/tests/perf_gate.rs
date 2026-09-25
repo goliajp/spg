@@ -10,7 +10,7 @@
     clippy::similar_names
 )]
 
-//! Regression-catch perf gate for `spg-wire`. Budgets in `BUDGETS.md`.
+//! Regression-catch perf gate for `spg-wire`. Each budget sits beside its test.
 //! Not publishable numbers — see `benches/frames.rs` for those.
 
 use std::time::Instant;

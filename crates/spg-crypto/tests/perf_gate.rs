@@ -11,9 +11,8 @@
     clippy::similar_names
 )]
 
-//! Regression-catch perf gate. Budgets and methodology live in
-//! `crates/spg-crypto/BUDGETS.md`. Run via `cargo test -p spg-crypto
-//! --test perf_gate`.
+//! Regression-catch perf gate. Each budget sits beside its test. Run
+//! via `cargo test -p spg-crypto --test perf_gate`.
 //!
 //! These are *not* publishable numbers. The criterion bench medians in
 //! `crates/spg-crypto/benches/hash.rs` are; quote those instead.

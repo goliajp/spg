@@ -10,7 +10,7 @@
     clippy::similar_names
 )]
 
-//! Regression-catch perf gate for `spg-audit`. Budgets in `BUDGETS.md`.
+//! Regression-catch perf gate for `spg-audit`. Each budget sits beside its test.
 
 use std::time::Instant;
 

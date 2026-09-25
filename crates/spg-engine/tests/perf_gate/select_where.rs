@@ -1,4 +1,4 @@
-//! Regression-catch perf gate for `spg-engine`. Budgets in `BUDGETS.md`.
+//! Regression-catch perf gate for `spg-engine`. Each budget sits beside its test.
 
 use std::time::Instant;
 

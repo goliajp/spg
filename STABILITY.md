@@ -1975,13 +1975,12 @@ first-class. Each addition is wire-frozen here.
 
 - Internal storage types (`Catalog`, `Table`, `Row`, `Value`)
   — only the on-disk serialization is stable.
-- Bench harness output format — `xtests/v4_*.md` reports are
-  not API.
+- Bench harness output format — not API.
 - Stderr log message wording — `SPG_LOG_FORMAT=json` gives you
   a structured event stream; the field set is the contract,
   not the text rendering.
-- `cargo-target-dir`, `BUDGETS.md`, perf gate budgets — these
-  are internal development infrastructure, not user-facing.
+- `cargo-target-dir`, perf gate budgets — these are internal
+  development infrastructure, not user-facing.
 - Exact wording in internal readiness matrix / operational runbook / etc. — the docs
   evolve; the system behaviors they describe stay stable per
   the rules above.

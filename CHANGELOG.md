@@ -5352,8 +5352,7 @@ Its first run scored **85** differing lines. The recorded baseline is
 are the single difference this version keeps as a decision rather than
 a defect (`->` accepts a literal left operand where MySQL raises a
 syntax error, so SPG is the more permissive). Everything else it found
-is fixed below, and every line is in
-`xtests/mysqlcorpus/FINDINGS.md` with the measurement behind it.
+is fixed below.
 
 Five "findings" along the way were the harness's own, and each is
 written into `RUNNER.md` rather than left to be rediscovered: without
@@ -19801,7 +19800,7 @@ numbers.
   (`xbench/competitor/` with docker-compose).
 - **v3.1** index planner proof, ORDER BY LIMIT partial sort,
   catalog O(log n) sidecar, in-memory backup bench.
-- **v3.0** 8-stone bench infra + BUDGETS.md + perf_gate.rs +
+- **v3.0** 8-stone bench infra + per-crate perf gates +
   HNSW build/search 15× speedup + dense row encoding (FILE_VERSION 8).
 
 ## v2.x — feature expansion (pre-perf)

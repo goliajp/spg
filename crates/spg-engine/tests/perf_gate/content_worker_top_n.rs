@@ -23,7 +23,6 @@
 //! enough that release-build noise is irrelevant, tight enough that
 //! a regression to the linear path (~50 ms at this scale, growing
 //! quadratically with N) would still trip well before the budget.
-//! Budgets in `BUDGETS.md`.
 
 use std::time::Instant;
 

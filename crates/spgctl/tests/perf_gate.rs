@@ -10,7 +10,7 @@
     clippy::similar_names
 )]
 
-//! Regression-catch perf gate for `spg-cli`. Budgets in `BUDGETS.md`.
+//! Regression-catch perf gate for `spg-cli`. Each budget sits beside its test.
 //!
 //! v5.3.5 split: the original `backup_roundtrip_under_budget` measured
 //! `fs::read + Catalog::deserialize + Catalog::serialize + fs::write`,
