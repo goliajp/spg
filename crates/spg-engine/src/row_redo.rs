@@ -80,20 +80,27 @@ pub(crate) fn table_is_row_expressible(t: &Table) -> bool {
 /// A row it inserted and then deleted is nothing; a row that existed
 /// before it and was replaced by a row with the same key is an update;
 /// any other replaced row is a delete, and any other new row an insert.
-fn net_changes(
+fn net_changes<'a>(
     catalog: &Catalog,
-    tables: &BTreeSet<String>,
-    v: u64,
+    tables: impl IntoIterator<Item = &'a String>,
+    versions: &[u64],
 ) -> Result<Vec<TableChanges>, EngineError> {
     let mut out = Vec::new();
     for name in tables {
         let Some(t) = catalog.get_by_key(name) else {
             continue;
         };
-        if !t.wrote_as(v) {
+        if !versions.iter().any(|&v| t.wrote_as(v)) {
             continue;
         }
-        let ws = t.extract_tx_writeset(v);
+        // A transaction's writes are under its own version and its
+        // savepoints': together they are what it did.
+        let mut ws = spg_storage::TxWriteSet::default();
+        for &v in versions {
+            let part = t.extract_tx_writeset(v);
+            ws.inserted.extend(part.inserted);
+            ws.tombstoned.extend(part.tombstoned);
+        }
         if ws.inserted.is_empty() && ws.tombstoned.is_empty() {
             continue;
         }
@@ -164,8 +171,48 @@ impl crate::Engine {
         if !self.mvcc_inplace {
             return;
         }
+        // 9.2.0 (N4) — and the transaction writes the committed tables
+        // itself: no copy of the database, so no rebase and nothing to
+        // install. (A MySQL session's statement-level rollback is a copy of
+        // its transaction; it keeps the copy.)
+        let mysql = self.sess().speaks_mysql;
         if let Some(st) = self.tx_catalogs.get_mut(&tx) {
             st.row_redo = true;
+            if !mysql {
+                st.in_place = true;
+                st.stamped_world = true;
+                st.catalog = Catalog::new();
+            }
+        }
+    }
+
+    /// 9.2.0 (N4) — the calling thread's transaction is in place.
+    pub(crate) fn own_tx_in_place(&self) -> bool {
+        self.own_open_tx()
+            .and_then(|t| self.tx_catalogs.get(&t))
+            .is_some_and(|s| s.in_place)
+    }
+
+    /// 9.2.0 (N4) — an in-place transaction is about to run a statement
+    /// that writes more than stamped rows (DDL, a cascade, MERGE, a
+    /// cold-tier row …): from here it works on a copy of the database, as
+    /// transactions did before, so what it does stays its own until it
+    /// commits. The copy holds what it stamped so far (those rows are in
+    /// the tables it copies); it is not rebased, since a rebase would
+    /// replay rows the committed tables already hold.
+    pub(crate) fn leave_in_place(&mut self) {
+        let Some(tx) = self.own_open_tx() else {
+            return;
+        };
+        let copy = {
+            let mut c = self.world.catalog.clone();
+            c.clear_dirty_tables();
+            c
+        };
+        if let Some(st) = self.tx_catalogs.get_mut(&tx) {
+            st.in_place = false;
+            st.rebase_poisoned = true;
+            st.catalog = copy;
         }
     }
 
@@ -205,7 +252,7 @@ impl crate::Engine {
             return;
         };
         let cat = self.active_catalog();
-        self.committed_row_changes = net_changes(cat, cat.dirty_tables(), v).ok();
+        self.committed_row_changes = net_changes(cat, cat.dirty_tables(), &[v]).ok();
     }
 
     /// How to take back the last autocommit write, once: what a host
@@ -218,7 +265,7 @@ impl crate::Engine {
     /// Take back an autocommit write whose record could not be logged.
     pub fn apply_statement_undo(&mut self, undo: crate::StatementUndo) {
         match undo {
-            crate::StatementUndo::Version(v) => self.undo_autocommit_version(v),
+            crate::StatementUndo::Version(v) => self.undo_version_in_world(v),
             crate::StatementUndo::Catalog(before) => {
                 let discarded = core::mem::replace(&mut self.world.catalog, *before);
                 // No sequence value is handed out twice.
@@ -241,6 +288,7 @@ impl crate::Engine {
             .and_then(|t| self.tx_writer_versions.get(&t).copied())
             .or(self.stmt_writer_version)
             .unwrap_or(0);
+        let subs = self.own_savepoint_versions();
         let others: Vec<u64> = self
             .shared
             .tx_versions
@@ -248,14 +296,16 @@ impl crate::Engine {
             .active
             .iter()
             .copied()
-            .filter(|&v| v != own)
+            .filter(|&v| v != own && !subs.contains(v))
             .collect();
-        spg_storage::snapshot::Snapshot::new(
+        let mut snap = spg_storage::snapshot::Snapshot::new(
             u64::MAX,
             spg_storage::snapshot::InProgressSet::from_sorted(others),
             0,
             own,
-        )
+        );
+        snap.own_also = subs;
+        snap
     }
 
     /// 9.2.0 (N3) — the tables `sql` writes, as catalog keys, when it can
@@ -279,9 +329,10 @@ impl crate::Engine {
         self.row_section_keys(&mut stmt)
     }
 
-    /// 9.2.0 (N1) — take back a failed autocommit statement's writes by
-    /// its version, in every table it stamped.
-    pub(crate) fn undo_autocommit_version(&mut self, v: u64) {
+    /// 9.2.0 (N1) — take back writer version `v`'s writes in every table
+    /// of the committed database it stamped: a failed autocommit
+    /// statement's, or an in-place transaction's that is not committing.
+    pub(crate) fn undo_version_in_world(&mut self, v: u64) {
         let written: Vec<String> = self
             .world
             .catalog
@@ -330,9 +381,23 @@ impl crate::Engine {
         let Some(&v) = self.tx_writer_versions.get(&tx) else {
             return Ok(Vec::new());
         };
+        let versions: Vec<u64> = core::iter::once(v)
+            .chain(st.place_savepoints.iter().map(|(_, s)| *s))
+            .collect();
+        if st.in_place {
+            // Its rows are in the committed tables; which ones, the tables
+            // say (every stamp is recorded by the table it is in).
+            let cat = &self.world.catalog;
+            let keys: Vec<String> = cat
+                .iter_tables()
+                .filter(|t| versions.iter().any(|&x| t.wrote_as(x)))
+                .map(|t| t.schema().name.clone())
+                .collect();
+            return net_changes(cat, &keys, &versions);
+        }
         // The catalog's record of what it changed is kept by key, which is
         // what a record must name a table by.
-        net_changes(&st.catalog, st.catalog.dirty_tables(), v)
+        net_changes(&st.catalog, st.catalog.dirty_tables(), &versions)
     }
 
     /// If the calling thread's transaction is in row-redo mode, end it

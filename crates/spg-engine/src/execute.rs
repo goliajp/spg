@@ -2236,11 +2236,7 @@ impl Engine {
     /// statement's work.
     #[cfg(feature = "std")]
     fn discard_tx_on_panic(&mut self, tx_id: TxId) {
-        self.remove_tx_state(tx_id);
-        if let Some(v) = self.tx_writer_versions.remove(&tx_id) {
-            self.abort_writer_version(v);
-            self.release_tx_locks(v);
-        }
+        self.abandon_tx(tx_id);
         // Per-statement scratch: reset so no stale writer version leaks into
         // the next statement (the caller also restores the saved value).
         self.stmt_writer_version = None;
@@ -2338,9 +2334,19 @@ impl Engine {
         // is one its rows cannot describe: the rows so far are handed to
         // the host, which logs them ahead of this statement, and the
         // transaction is logged as statements from here on.
-        if self.world.is_write_section() && !matches!(stmt, Statement::Commit | Statement::Rollback)
+        // (A statement that can be said as rows stays in row redo: an
+        // in-place transaction runs its writes alone too.)
+        if self.world.is_write_section()
+            && !matches!(stmt, Statement::Commit | Statement::Rollback)
+            && self.own_tx_row_redo()
+            && self.needs_statement_log(&mut stmt)
         {
             self.hand_over_row_redo()?;
+        }
+        // 9.2.0 (N4) — what an in-place transaction cannot do in place, it
+        // does on a copy from here on.
+        if self.own_tx_in_place() && !self.stays_in_place(&mut stmt) {
+            self.leave_in_place();
         }
         // 9.2.0 — the clock, read now, in the transaction this statement
         // runs in (a prepared statement keeps its clock calls; see
@@ -2409,7 +2415,7 @@ impl Engine {
         // sharing, which is what BEGIN already relies on) and put back if
         // the statement returns an error.
         // 9.2.0 (N1) — a write that only stamps rows is taken back by its
-        // version (`undo_autocommit_version`), not by a copy of the whole
+        // version (`undo_version_in_world`), not by a copy of the whole
         // database from before it: the copy shared every table with the
         // statement, so each write path-copied what it could have changed
         // in place, and the superseded nodes were freed after it.
@@ -2459,7 +2465,7 @@ impl Engine {
             && stamp_undo
             && let Some(v) = self.stmt_writer_version
         {
-            self.undo_autocommit_version(v);
+            self.undo_version_in_world(v);
             self.abort_writer_version(v);
         } else if result.is_ok() {
             // What the host needs if the statement's log record cannot be

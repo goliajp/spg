@@ -239,8 +239,8 @@ fn a_transaction_that_leaves_row_redo_recovers_its_rows_and_its_statements() {
     assert_eq!(after, live);
 }
 
-/// COPY runs alone, so the transaction leaves row redo at its first row;
-/// the rows written before it must be logged BEFORE its rows — here the
+/// A COPY inside a transaction logged as its rows: the COPY rows are
+/// logged once, with the rest, in the order they were written — here the
 /// COPY re-inserts a key the transaction deleted just before, which only
 /// replays if the delete comes first.
 #[test]

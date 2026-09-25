@@ -2353,6 +2353,7 @@ impl Engine {
                 // new version (xmin = v). Appending does not shift earlier
                 // physical positions, so later `pos` values stay valid.
                 let old_rid = table.rowids().get(pos).copied();
+                not_updated_concurrently(table, pos, v)?;
                 let _ = table.mark_row_deleted(pos, v);
                 let keys = match (&expr_plan, &key_columns) {
                     (Some(plan), Some(cols)) => {
@@ -3442,6 +3443,7 @@ impl Engine {
                 // MVCC: tombstone old version (xmax = xmin) + append new
                 // version (xmin). Appending keeps earlier positions valid,
                 // so the remaining `idx` values in this loop stay correct.
+                not_updated_concurrently(table, *idx, xmin)?;
                 let _ = table.mark_row_deleted(*idx, xmin);
                 let keys = row_keys(new_vals)?;
                 table
@@ -4427,6 +4429,9 @@ impl Engine {
             // visibility-gated WHERE scan above, so every entry is a
             // live, visible row and the count equals the distinct
             // position count the per-row loop used to compute.
+            for &pos in &positions {
+                not_updated_concurrently(table, pos, xmax)?;
+            }
             table.mark_rows_deleted(&positions, xmax) + cold_shadow_count
         } else {
             table.delete_rows(&positions) + cold_shadow_count
@@ -8726,6 +8731,7 @@ fn insert_parsed_rows(
             // MVCC: tombstone the conflicting old version (xmax = xmin)
             // + append the DO UPDATE result as a new version (xmin).
             let old_rid = table.rowids().get(pos).copied();
+            not_updated_concurrently(table, pos, xmin)?;
             let _ = table.mark_row_deleted(pos, xmin);
             // 9.0.3 — the new version carries the keys the fresh rows
             // above carry; see `ExprKeyPlan::row_keys`.
@@ -9245,4 +9251,27 @@ fn mysql_datetime_column_error(
             "Incorrect datetime value: '{value}' for column '{col}' at row {row_no}"
         ),
     })
+}
+
+/// 9.2.0 (N4) — a row about to be updated or deleted must not have been
+/// deleted by another transaction since the statement found it. Under
+/// REPEATABLE READ the statement sees the row as of its snapshot while
+/// another transaction has since committed a change to it; PostgreSQL
+/// fails the statement, and so does this — stamping over it would have
+/// kept the first deleter's stamp and added a new version beside it, a
+/// lost update. The statement's own version is not a conflict (it can meet
+/// a row twice).
+fn not_updated_concurrently(
+    table: &spg_storage::Table,
+    pos: usize,
+    own: u64,
+) -> Result<(), EngineError> {
+    match table.headers().get(pos) {
+        Some(h) if h.xmax != spg_storage::row_header::XMAX_ALIVE && h.xmax != own => {
+            Err(EngineError::SerializationFailure(
+                "could not serialize access due to concurrent update".into(),
+            ))
+        }
+        _ => Ok(()),
+    }
 }

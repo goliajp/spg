@@ -1009,6 +1009,18 @@ struct TxState {
     /// 9.2.0 (S1) — the host logs this transaction as the rows it commits,
     /// not as its statements (see `row_redo`).
     row_redo: bool,
+    /// 9.2.0 (N4) — the transaction writes its row versions into the
+    /// committed tables, hidden from others by its writer versions being in
+    /// flight, instead of into a copy of the database (`catalog` is then
+    /// empty). See `in_place`.
+    in_place: bool,
+    /// 9.2.0 (N4) — for an in-place transaction, its open savepoints, each
+    /// with the writer version its writes carry, innermost last.
+    place_savepoints: Vec<(String, u64)>,
+    /// 9.2.0 (N4) — its versions have stamped rows of the committed tables
+    /// (it began in place), so ending it without committing takes them
+    /// back there, even after it moved to a copy.
+    stamped_world: bool,
 }
 
 /// v7.11.0 — frozen read-only view of the engine's committed state.
@@ -2133,7 +2145,9 @@ impl Engine {
             && let Some(state) = self.tx_catalogs.get(&tx_id)
             && let Some(s) = state.cached_snapshot.as_ref()
         {
-            return s.clone();
+            let mut s = s.clone();
+            s.own_also = self.own_savepoint_versions();
+            return s;
         }
         // v7.37.15 (Phase C.3, step 1) — carry the current tx's writer
         // version as the snapshot's `tx_id` so the visibility gate's
@@ -2164,12 +2178,28 @@ impl Engine {
         let sorted: alloc::vec::Vec<u64> = versions.active.iter().copied().collect();
         drop(versions);
         let oldest = *sorted.first().unwrap_or(&version);
-        spg_storage::snapshot::Snapshot::new(
+        let mut snap = spg_storage::snapshot::Snapshot::new(
             version,
             spg_storage::snapshot::InProgressSet::from_sorted(sorted),
             oldest,
             reader_tx_id,
-        )
+        );
+        snap.own_also = self.own_savepoint_versions();
+        snap
+    }
+
+    /// 9.2.0 (N4) — the writer versions of the calling thread's
+    /// transaction's open savepoints, sorted: rows they stamped are the
+    /// transaction's own.
+    pub(crate) fn own_savepoint_versions(&self) -> spg_storage::snapshot::InProgressSet {
+        let mut subs: alloc::vec::Vec<u64> = self
+            .current_tx
+            .and_then(|t| self.tx_catalogs.get(&t))
+            .map(|st| st.place_savepoints.iter().map(|(_, v)| *v).collect())
+            .unwrap_or_default();
+        subs.sort_unstable();
+        subs.dedup();
+        spg_storage::snapshot::InProgressSet::from_sorted(subs)
     }
 
     /// v7.37.15 (Phase C) — allocate the next writer version AND
@@ -2421,7 +2451,13 @@ impl Engine {
         if let Some(tx_id) = self.current_tx
             && let Some(&v) = self.tx_writer_versions.get(&tx_id)
         {
-            return v;
+            // 9.2.0 (N4) — inside a savepoint of an in-place transaction,
+            // the savepoint's own version.
+            return self
+                .tx_catalogs
+                .get(&tx_id)
+                .and_then(|st| st.place_savepoints.last())
+                .map_or(v, |(_, s)| *s);
         }
         // Autocommit shape: fresh version, immediately "committed"
         // (no entry in active_writer_versions, so subsequent
@@ -3500,12 +3536,43 @@ impl Engine {
     /// seam the background-checkpoint worker rides in CoW-2.
     pub fn snapshot_data(&self) -> EngineSnapshot {
         EngineSnapshot {
-            catalog: self.world.catalog.clone(),
+            catalog: self.committed_catalog(),
             users: self.world.users.clone(),
             publications: self.world.publications.clone(),
             subscriptions: self.world.subscriptions.clone(),
             statistics: self.world.statistics.clone(),
         }
+    }
+
+    /// 9.2.0 (N4) — the committed catalog as a checkpoint, a backup or a
+    /// follower must hold it: without the rows of transactions still in
+    /// flight. An in-place transaction's rows sit in the committed tables
+    /// under its versions; an image that kept them would, once loaded
+    /// where those versions mean nothing, show them as committed. Each is
+    /// taken back on the copy, as a rollback would.
+    fn committed_catalog(&self) -> Catalog {
+        let mut catalog = self.world.catalog.clone();
+        let active: Vec<u64> = self
+            .shared
+            .tx_versions
+            .lock()
+            .active
+            .iter()
+            .copied()
+            .collect();
+        for v in active {
+            let keys: Vec<String> = catalog
+                .iter_tables()
+                .filter(|t| t.wrote_as(v))
+                .map(|t| t.schema().name.clone())
+                .collect();
+            for key in keys {
+                if let Some(t) = catalog.get_by_key_mut(&key) {
+                    t.undo_version(v);
+                }
+            }
+        }
+        catalog
     }
 
     /// Serialize the *committed* catalog to bytes. v0.6 was full-snapshot; v0.9
@@ -3861,17 +3928,22 @@ impl Engine {
     /// the committed catalog, so a table created earlier in the same
     /// transaction did not exist: `psql -1` restored no COPY at all.
     pub(crate) fn catalog_of_tx(&self, tx_id: TxId) -> &Catalog {
-        self.tx_catalogs
-            .get(&tx_id)
-            .map_or(&self.world.catalog, |s| &s.catalog)
+        // 9.2.0 (N4) — an in-place transaction's tables are the committed
+        // ones (see `active_catalog`).
+        match self.tx_catalogs.get(&tx_id) {
+            Some(s) if !s.in_place => &s.catalog,
+            _ => &self.world.catalog,
+        }
     }
 
     pub(crate) fn active_catalog(&self) -> &Catalog {
         match self.current_tx {
-            Some(t) => self
-                .tx_catalogs
-                .get(&t)
-                .map_or(&self.world.catalog, |s| &s.catalog),
+            // 9.2.0 (N4) — an in-place transaction reads the committed
+            // database; its own rows there carry its versions.
+            Some(t) => match self.tx_catalogs.get(&t) {
+                Some(s) if !s.in_place => &s.catalog,
+                _ => &self.world.catalog,
+            },
             None => &self.world.catalog,
         }
     }
@@ -3880,12 +3952,12 @@ impl Engine {
         let tx = self.current_tx;
         match tx {
             Some(t) => match self.tx_catalogs.get_mut(&t) {
-                Some(s) => {
+                Some(s) if !s.in_place => {
                     // v7.39 (round 494) — see `TxState::shadow_dirty`.
                     s.shadow_dirty = true;
                     &mut s.catalog
                 }
-                None => &mut self.world.catalog,
+                _ => &mut self.world.catalog,
             },
             None => &mut self.world.catalog,
         }

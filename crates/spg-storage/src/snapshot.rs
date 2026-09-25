@@ -159,8 +159,15 @@ impl InProgressSet {
 /// non-Copy field; bounded at active-tx count which is small).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
-    /// The upper bound. A row whose `xmin` exceeds this is
-    /// in the snapshot's future — invisible.
+    /// The upper bound: the first version not yet handed out when the
+    /// snapshot was taken (PostgreSQL's snapshot `xmax`). A row whose
+    /// `xmin` is this or later is in the snapshot's future — invisible.
+    ///
+    /// 9.2.0 — `row_header::next_version` hands out the value
+    /// `current_version` reads, so the first writer after the snapshot
+    /// stamps exactly this version; the rule said "exceeds" and showed it.
+    /// A transaction reading a frozen copy of the database never met it;
+    /// one reading the committed tables does.
     pub version: u64,
     /// In-flight transactions at snapshot time.
     pub in_progress: InProgressSet,
@@ -172,6 +179,11 @@ pub struct Snapshot {
     /// visible to you even before commit. `0` for non-
     /// transactional reads (autocommit SELECT).
     pub tx_id: u64,
+    /// 9.2.0 (N4) — the reading transaction's other versions: one per
+    /// SAVEPOINT it has open, each its own writer version so that a
+    /// ROLLBACK TO takes back exactly what was written after it. Rows any
+    /// of them stamped are the reader's own, like `tx_id`'s.
+    pub own_also: InProgressSet,
     /// v7.39 (round 297, E3 Phase 1b) — rows a `SKIP LOCKED` pre-pass
     /// found held by another transaction, as `(relation, row indices)`.
     ///
@@ -197,6 +209,7 @@ impl Snapshot {
     pub const fn unbounded() -> Self {
         Self {
             locked_out: None,
+            own_also: InProgressSet::empty(),
             version: u64::MAX,
             in_progress: InProgressSet::empty(),
             oldest_active: u64::MAX,
@@ -212,11 +225,20 @@ impl Snapshot {
     pub fn new(version: u64, in_progress: InProgressSet, oldest_active: u64, tx_id: u64) -> Self {
         Self {
             locked_out: None,
+            own_also: InProgressSet::empty(),
             version,
             in_progress,
             oldest_active,
             tx_id,
         }
+    }
+
+    /// 9.2.0 (N4) — was version `v` written by the reader itself (its
+    /// transaction or one of its savepoints)? Never for 0, which is no
+    /// transaction.
+    #[must_use]
+    pub fn is_own(&self, v: u64) -> bool {
+        v != 0 && (v == self.tx_id || self.own_also.contains(v))
     }
 
     /// Should the row be visible to a reader holding this
@@ -239,16 +261,14 @@ impl Snapshot {
         // not deleted is visible. (If `xmin == tx_id` and it isn't the
         // deleter, `xmax` can only be ALIVE — no other transaction can
         // delete a row this uncommitted tx inserted.)
-        if self.tx_id != 0 {
-            if h.xmax == self.tx_id {
-                return false;
-            }
-            if h.xmin == self.tx_id {
-                return true;
-            }
+        if self.is_own(h.xmax) {
+            return false;
+        }
+        if self.is_own(h.xmin) {
+            return true;
         }
         // Step 2: future.
-        if h.xmin > self.version {
+        if h.xmin >= self.version {
             return false;
         }
         // Step 3: in-flight at snapshot time.
@@ -260,7 +280,7 @@ impl Snapshot {
             return true;
         }
         // Step 5: deletion is future or in-flight → still visible.
-        if h.xmax > self.version || self.in_progress.contains(h.xmax) {
+        if h.xmax >= self.version || self.in_progress.contains(h.xmax) {
             return true;
         }
         // Step 6: deletion committed before our snapshot.
@@ -293,13 +313,11 @@ impl Snapshot {
         // Step 1: your own writes (see `visible` for the rationale). A
         // row this tx deleted is invisible; a row it inserted and has
         // not deleted is visible.
-        if self.tx_id != 0 {
-            if h.xmax == self.tx_id {
-                return false;
-            }
-            if h.xmin == self.tx_id {
-                return true;
-            }
+        if self.is_own(h.xmax) {
+            return false;
+        }
+        if self.is_own(h.xmin) {
+            return true;
         }
         // Frozen fast path: frozen + alive is visible to everyone and
         // never consults the oracle (a frozen xmin is committed-and-old
@@ -308,7 +326,7 @@ impl Snapshot {
             return true;
         }
         // Step 2: future.
-        if h.xmin > self.version {
+        if h.xmin >= self.version {
             return false;
         }
         // Step 3: in-flight at snapshot time.
@@ -324,7 +342,7 @@ impl Snapshot {
             return true;
         }
         // Step 6: deletion is future or in-flight → still visible.
-        if h.xmax > self.version || self.in_progress.contains(h.xmax) {
+        if h.xmax >= self.version || self.in_progress.contains(h.xmax) {
             return true;
         }
         // Step 7 (NEW): xmax aborted → the delete never took effect.
@@ -365,6 +383,24 @@ mod tests {
         let s = Snapshot::new(100, ips(&[]), 100, 0);
         let row = RowHeader::alive(150); // written after snapshot
         assert!(!s.visible(&row));
+    }
+
+    /// The bound is the first version not yet handed out, so the first
+    /// writer after the snapshot stamps exactly it: that insert is future,
+    /// and that delete has not happened yet — through both rules.
+    #[test]
+    fn a_write_stamped_with_the_bound_itself_is_in_the_future() {
+        let s = Snapshot::new(100, ips(&[]), 100, 0);
+        let inserted = RowHeader::alive(100);
+        let deleted = RowHeader {
+            xmin: 50,
+            xmax: 100,
+            flags: 0,
+        };
+        assert!(!s.visible(&inserted));
+        assert!(s.visible(&deleted));
+        assert!(!s.visible_with_status(&inserted, &AllCommitted));
+        assert!(s.visible_with_status(&deleted, &AllCommitted));
     }
 
     #[test]

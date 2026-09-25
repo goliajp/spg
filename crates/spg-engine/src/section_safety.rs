@@ -67,6 +67,17 @@ impl crate::Engine {
     }
 
     fn runs_inside_a_transaction(&self, stmt: &mut Statement) -> bool {
+        // 9.2.0 (N4) — an in-place transaction writes the committed tables,
+        // and taking a savepoint back writes them too.
+        if self.own_tx_in_place()
+            && matches!(
+                classify_stmt_for_tx(stmt),
+                TxStmtClass::Dml(_) | TxStmtClass::Other
+            )
+            || self.own_tx_in_place() && matches!(stmt, Statement::RollbackToSavepoint(_))
+        {
+            return false;
+        }
         let tables = match classify_stmt_for_tx(stmt) {
             // EXPLAIN is classed read-only for the rebase, but ANALYZE
             // runs the statement it explains.
@@ -103,6 +114,29 @@ impl crate::Engine {
         !tables.is_empty()
             && self.writes_only_its_tables(stmt, &tables)
             && self.tables_are_row_expressible(&tables)
+    }
+
+    /// 9.2.0 (S1) — must `stmt`, run in a transaction logged as its rows,
+    /// be logged as a statement: it changes something its rows cannot say
+    /// (a sequence, a setting a call records, a large object, the schema)?
+    pub(crate) fn needs_statement_log(&self, stmt: &mut Statement) -> bool {
+        match classify_stmt_for_tx(stmt) {
+            TxStmtClass::TxControl => false,
+            TxStmtClass::ReadOnly => self.statement_calls_a_writer(stmt),
+            TxStmtClass::Dml(_) => !self.writes_only_expressible_rows(stmt),
+            TxStmtClass::Other => true,
+        }
+    }
+
+    /// 9.2.0 (N4) — may an in-place transaction run `stmt` and stay in
+    /// place: it reads, controls the transaction, or changes nothing but
+    /// rows it stamps.
+    pub(crate) fn stays_in_place(&self, stmt: &mut Statement) -> bool {
+        match classify_stmt_for_tx(stmt) {
+            TxStmtClass::ReadOnly | TxStmtClass::TxControl => true,
+            TxStmtClass::Dml(_) => self.writes_only_stamped_rows(stmt),
+            TxStmtClass::Other => false,
+        }
     }
 
     /// 9.2.0 (N1) — does `stmt` change nothing but rows it stamps with its

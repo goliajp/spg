@@ -4562,6 +4562,13 @@ impl Engine {
         let Some(st) = self.tx_catalogs.get(&tx_id) else {
             return Ok(());
         };
+        // 9.2.0 (N4) — an in-place transaction's rows are in the committed
+        // tables.
+        let cat = if st.in_place {
+            &self.world.catalog
+        } else {
+            &st.catalog
+        };
         let tables: alloc::vec::Vec<String> = st.touched_tables.iter().cloned().collect();
         let deferred_now = |fk: &spg_storage::ForeignKeyConstraint| {
             if let Some(names) = only
@@ -4575,7 +4582,7 @@ impl Engine {
             fk.deferrable && fk_deferred_in(st, fk)
         };
         for tname in &tables {
-            let Some(t) = st.catalog.get(tname) else {
+            let Some(t) = cat.get(tname) else {
                 continue;
             };
             let fks: alloc::vec::Vec<_> = t
@@ -4600,7 +4607,7 @@ impl Engine {
                 .map(|(_, r)| r.values.clone())
                 .collect();
             enforce_fk_inserts(
-                &st.catalog,
+                cat,
                 tname,
                 &fks,
                 &rows,
@@ -4613,7 +4620,7 @@ impl Engine {
         // table at this point; see its doc for why the insert-time probe
         // cannot be reused).
         for tname in &tables {
-            let Some(t) = st.catalog.get(tname) else {
+            let Some(t) = cat.get(tname) else {
                 continue;
             };
             let deferred_ucs: alloc::vec::Vec<(
@@ -4639,7 +4646,7 @@ impl Engine {
                 .collect();
             for (uc, _) in &deferred_ucs {
                 validate_uniqueness_whole_table(
-                    &st.catalog,
+                    cat,
                     tname,
                     uc,
                     self.sess().speaks_mysql,

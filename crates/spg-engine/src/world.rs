@@ -137,6 +137,13 @@ impl WorldRef {
         matches!(self, WorldRef::Exclusive(_))
     }
 
+    /// 9.2.0 (N4) — may the committed database be changed through this
+    /// reference right now (an owned world, or a write section's)? A read
+    /// section shares it and a row section works on a copy.
+    pub(crate) const fn can_write_committed(&self) -> bool {
+        matches!(self, WorldRef::Owned(_) | WorldRef::Exclusive(_))
+    }
+
     /// 9.2.0 (N3) — a row section's: the catalog keys of the tables it
     /// may write.
     pub(crate) fn latched_tables(&self) -> Option<&[String]> {

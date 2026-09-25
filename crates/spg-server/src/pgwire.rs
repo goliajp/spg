@@ -6680,10 +6680,16 @@ fn copy_log(
     if state.wal.is_none() {
         return Ok(0);
     }
-    // 9.2.0 (S1) — COPY runs alone, so a transaction logged as its rows
-    // left that mode at its first row: what it wrote before goes first.
+    // 9.2.0 (S1) — a row COPY could not say as a row made the
+    // transaction leave row redo: what it wrote before goes first.
     if let Some(rows) = engine.take_row_redo_handover() {
         log_rows_so_far(state, engine, conn_state, &rows)?;
+    }
+    // 9.2.0 (N4) — a transaction still logged as its rows logs its COPY
+    // rows with the rest, at COMMIT; a record here too would apply them
+    // twice on recovery.
+    if engine.tx_row_redo(conn_state.tx_id) {
+        return Ok(0);
     }
     // A client transaction whose `BEGIN` is still deferred is opened in
     // the log first, whichever COPY form this is. Only COPY FROM STDIN

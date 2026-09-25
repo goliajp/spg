@@ -139,12 +139,12 @@ fn the_rows_so_far_and_the_statements_after_replay_to_the_same_rows() {
     assert_eq!(state(&mut replica), state(&mut live));
 }
 
-/// In row-redo mode a transaction may write, in a read section, only
-/// tables whose rows a log reader can name; a write to any other is sent to
-/// a write section before it does anything, which is where the host logs
-/// the rows so far and leaves row-redo mode.
+/// In row-redo mode a transaction that writes a table whose rows a log
+/// reader can name stays in row-redo mode; a write to any other hands the
+/// rows so far to the host and leaves it. (An in-place transaction runs its
+/// writes in a write section.)
 #[test]
-fn a_table_without_a_replica_identity_sends_the_statement_to_a_write_section() {
+fn a_table_without_a_replica_identity_leaves_row_redo() {
     let mut root = Engine::new();
     root.detach_world();
     let mut a = root.connect();
@@ -157,18 +157,25 @@ fn a_table_without_a_replica_identity_sends_the_statement_to_a_write_section() {
     let tx = a.alloc_tx_id();
     a.enter_write().execute_in("BEGIN", tx).unwrap();
     a.begin_row_redo(tx);
-    a.enter_read()
-        .execute_in("INSERT INTO p VALUES (1, 'one')", tx)
-        .expect("a keyed table stays in the read section");
-    let got = a.enter_read().execute_in("INSERT INTO k VALUES (1)", tx);
+    let got = a
+        .enter_read()
+        .execute_in("INSERT INTO p VALUES (1, 'one')", tx);
     assert!(
         matches!(got, Err(spg_engine::EngineError::NeedsWriteSection)),
-        "{got:?}"
+        "an in-place write needs a write section: {got:?}"
     );
-    a.end_row_redo(tx);
-    a.enter_read()
-        .execute_in("INSERT INTO k VALUES (1)", tx)
-        .expect("out of row-redo mode it shares the database as before");
+    {
+        let mut w = a.enter_write();
+        w.execute_in("INSERT INTO p VALUES (1, 'one')", tx).unwrap();
+        assert!(w.take_row_redo_handover().is_none());
+    }
+    assert!(a.tx_row_redo(tx), "a keyed write stays in row redo");
+    {
+        let mut w = a.enter_write();
+        w.execute_in("INSERT INTO k VALUES (1)", tx).unwrap();
+        assert!(w.take_row_redo_handover().is_some());
+    }
+    assert!(!a.tx_row_redo(tx), "a keyless write leaves row redo");
     a.enter_write().execute_in("COMMIT", tx).unwrap();
 }
 
@@ -189,7 +196,7 @@ fn a_statement_run_alone_hands_over_the_rows_so_far() {
     let tx = a.alloc_tx_id();
     a.enter_write().execute_in("BEGIN", tx).unwrap();
     a.begin_row_redo(tx);
-    a.enter_read()
+    a.enter_write()
         .execute_in("INSERT INTO p VALUES (1, 'one')", tx)
         .unwrap();
     assert!(a.take_row_redo_handover().is_none());
@@ -265,5 +272,92 @@ fn an_autocommit_statement_hands_over_only_its_own_rows() {
             .expect("an autocommit write on a keyed table leaves its rows");
         let n: usize = rows.iter().map(|t| t.changes.len()).sum();
         assert_eq!(n, 1, "statement {id} handed over {rows:?}");
+    }
+}
+
+/// 9.2.0 (N4) — an in-place REPEATABLE READ transaction reads the committed
+/// tables through its frozen snapshot: a row another connection commits
+/// after that snapshot stays out of what it reads, and out of what it
+/// writes from what it read.
+#[test]
+fn an_in_place_repeatable_read_transaction_keeps_its_snapshot() {
+    let mut root = Engine::new();
+    root.detach_world();
+    let mut a = root.connect();
+    let mut b = root.connect();
+    for sql in [
+        "CREATE TABLE t (id int PRIMARY KEY)",
+        "CREATE TABLE seen (n bigint PRIMARY KEY)",
+    ] {
+        a.enter_write().execute(sql).expect(sql);
+    }
+    let tx = a.alloc_tx_id();
+    a.enter_read()
+        .execute_in("BEGIN ISOLATION LEVEL REPEATABLE READ", tx)
+        .unwrap();
+    a.begin_row_redo(tx);
+    let n = |e: &mut Engine, sql: &str, tx| match e.enter_read().execute_in(sql, tx).unwrap() {
+        QueryResult::Rows { rows, .. } => spg_engine::eval::value_to_text(&rows[0].values[0]),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(n(&mut a, "SELECT count(*) FROM t", tx), "0");
+    b.enter_write().execute("INSERT INTO t VALUES (1)").unwrap();
+    assert_eq!(n(&mut a, "SELECT count(*) FROM t", tx), "0", "a plain read");
+    a.enter_write()
+        .execute_in("INSERT INTO seen SELECT count(*) FROM t", tx)
+        .unwrap();
+    assert_eq!(
+        n(&mut a, "SELECT n FROM seen", tx),
+        "0",
+        "what it wrote from what it read"
+    );
+    a.enter_write().execute_in("COMMIT", tx).unwrap();
+}
+
+/// 9.2.0 (N4) — an in-place transaction's writes, a delete of a committed
+/// row among them, are what it commits.
+#[test]
+fn an_in_place_transaction_commits_what_it_wrote() {
+    let mut root = Engine::new();
+    root.detach_world();
+    let mut a = root.connect();
+    a.enter_write()
+        .execute("CREATE TABLE p (id int PRIMARY KEY, v text)")
+        .unwrap();
+    a.enter_write()
+        .execute("INSERT INTO p VALUES (2, 'old')")
+        .unwrap();
+    let tx = a.alloc_tx_id();
+    a.enter_read().execute_in("BEGIN", tx).unwrap();
+    a.begin_row_redo(tx);
+    for sql in [
+        "INSERT INTO p (id, v) VALUES (1, 'before')",
+        "DELETE FROM p WHERE id = 2",
+        "INSERT INTO p (id, v) VALUES (2, 'copied')",
+        "INSERT INTO p (id, v) VALUES (3, 'copied')",
+        "UPDATE p SET v = 'after' WHERE id = 3",
+    ] {
+        a.enter_write().execute_in(sql, tx).expect(sql);
+    }
+    a.enter_write().execute_in("COMMIT", tx).unwrap();
+    let mut r = a.enter_read();
+    match r
+        .execute_readonly("SELECT id, v FROM p ORDER BY id")
+        .unwrap()
+    {
+        QueryResult::Rows { rows, .. } => {
+            let got: Vec<String> = rows
+                .iter()
+                .map(|r| {
+                    r.values
+                        .iter()
+                        .map(spg_engine::eval::value_to_text)
+                        .collect::<Vec<_>>()
+                        .join("|")
+                })
+                .collect();
+            assert_eq!(got, ["1|before", "2|copied", "3|after"]);
+        }
+        other => panic!("{other:?}"),
     }
 }

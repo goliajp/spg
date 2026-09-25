@@ -389,7 +389,9 @@ impl Engine {
         // the holder's COMMIT). The epoch gate below already answers
         // "did the base move" exactly, and costs nothing when it
         // did not.
-        if state.cached_snapshot.is_some() || state.rebase_poisoned {
+        // 9.2.0 (N4) — an in-place transaction has no copy to rebase: it
+        // reads the committed database itself.
+        if state.cached_snapshot.is_some() || state.rebase_poisoned || state.in_place {
             return Ok(());
         }
         // r196 — epoch gate: nothing committed to the base since this
@@ -796,6 +798,9 @@ impl Engine {
                 stmts_run: 0,
                 update_pairs: alloc::collections::BTreeMap::new(),
                 row_redo: false,
+                in_place: false,
+                place_savepoints: Vec::new(),
+                stamped_world: false,
                 // r196 — the BEGIN-time clone IS the current base.
                 rebased_at_epoch: self.world.commit_epoch,
             },
@@ -823,11 +828,7 @@ impl Engine {
             let tx_id = self
                 .current_tx
                 .ok_or_else(|| EngineError::NoActiveTransaction)?;
-            self.remove_tx_state(tx_id);
-            if let Some(v) = self.tx_writer_versions.remove(&tx_id) {
-                self.abort_writer_version(v);
-                self.release_tx_locks(v);
-            }
+            self.abandon_tx(tx_id);
             self.rollback_tx_gucs(tx_id);
             // v7.39 (read01 round 118, B3) — a failed COMMIT ends the tx too.
             self.sess_mut().current_isolation_level = self.default_isolation_level();
@@ -876,6 +877,7 @@ impl Engine {
             && let Some(st) = self.tx_catalogs.get(&tx_id)
             && st.cached_snapshot.is_some()
             && !st.rebase_poisoned
+            && !st.in_place
             && !st.touched_tables.is_empty()
             && let Some(&v) = self.tx_writer_versions.get(&tx_id)
         {
@@ -1007,11 +1009,7 @@ impl Engine {
             match conflict {
                 Some(detail) => {
                     // Roll the tx back (PG: a failed COMMIT ends the tx).
-                    self.remove_tx_state(tx_id);
-                    if let Some(v) = self.tx_writer_versions.remove(&tx_id) {
-                        self.abort_writer_version(v);
-                        self.release_tx_locks(v);
-                    }
+                    self.abandon_tx(tx_id);
                     self.rollback_tx_gucs(tx_id);
                     return Err(EngineError::SerializationFailure(detail));
                 }
@@ -1070,8 +1068,18 @@ impl Engine {
             && let Some(&v) = self.tx_writer_versions.get(&tx_id)
         {
             let mut fk_conflict: Option<String> = None;
+            // 9.2.0 (N4) — an in-place transaction's rows are in the
+            // committed tables, under its own version or its savepoints'.
+            let cat = if st.in_place {
+                &self.world.catalog
+            } else {
+                &st.catalog
+            };
+            let versions: Vec<u64> = core::iter::once(v)
+                .chain(st.place_savepoints.iter().map(|(_, s)| *s))
+                .collect();
             'fk: for tname in &st.touched_tables {
-                let Some(t) = st.catalog.get(tname) else {
+                let Some(t) = cat.get(tname) else {
                     continue;
                 };
                 // v7.39 (round 288) — DEFERRED constraints are handled by
@@ -1091,14 +1099,16 @@ impl Engine {
                 if fks.is_empty() {
                     continue;
                 }
-                let ws = t.extract_tx_writeset(v);
-                if ws.inserted.is_empty() {
+                let rows: Vec<Vec<spg_storage::Value<'static>>> = versions
+                    .iter()
+                    .flat_map(|&x| t.extract_tx_writeset(x).inserted)
+                    .map(|(_, r)| r.values)
+                    .collect();
+                if rows.is_empty() {
                     continue;
                 }
-                let rows: Vec<Vec<spg_storage::Value<'static>>> =
-                    ws.inserted.iter().map(|(_, r)| r.values.clone()).collect();
                 if let Err(e) = crate::constraints::enforce_fk_inserts(
-                    &st.catalog,
+                    cat,
                     tname,
                     &fks,
                     &rows,
@@ -1110,11 +1120,7 @@ impl Engine {
                 }
             }
             if let Some(detail) = fk_conflict {
-                self.remove_tx_state(tx_id);
-                if let Some(v) = self.tx_writer_versions.remove(&tx_id) {
-                    self.abort_writer_version(v);
-                    self.release_tx_locks(v);
-                }
+                self.abandon_tx(tx_id);
                 self.rollback_tx_gucs(tx_id);
                 return Err(EngineError::SerializationFailure(detail));
             }
@@ -1123,17 +1129,15 @@ impl Engine {
         // is installed; one its rows cannot describe fails here, rolled
         // back, rather than committing what its log would not hold.
         if let Err(e) = self.capture_committed_row_changes(tx_id) {
-            self.remove_tx_state(tx_id);
-            if let Some(v) = self.tx_writer_versions.remove(&tx_id) {
-                self.abort_writer_version(v);
-                self.release_tx_locks(v);
-            }
+            self.abandon_tx(tx_id);
             self.rollback_tx_gucs(tx_id);
             return Err(e);
         }
         let mut state = self
             .remove_tx_state(tx_id)
             .ok_or_else(|| EngineError::NoActiveTransaction)?;
+        // 9.2.0 (N4) — savepoints still open commit with the transaction.
+        let commit_subs: Vec<u64> = state.place_savepoints.iter().map(|(_, v)| *v).collect();
         // v7.38 P0 元机制 A — TX state has been moved off the
         // `tx_catalogs` map; from the WAL group commit point of
         // view, this thread is now the leader.
@@ -1257,10 +1261,11 @@ impl Engine {
         // observe the tx's writes. No-op if the registry never
         // saw a begin (e.g. autocommit-only paths).
         if let Some(v) = self.tx_writer_versions.remove(&tx_id) {
-            self.commit_writer_version(v);
-            // v7.37.15 Phase C.4 — release the tx's row locks. No-op
-            // until the in-place write path (C.3) starts acquiring.
-            self.release_tx_locks(v);
+            for &x in commit_subs.iter().chain(core::iter::once(&v)) {
+                self.commit_writer_version(x);
+                // v7.37.15 Phase C.4 — release the tx's row locks.
+                self.release_tx_locks(x);
+            }
         }
         // All savepoints become permanent at COMMIT and the stack
         // resets for the next TX (`state.savepoints` is discarded with
@@ -1300,19 +1305,59 @@ impl Engine {
         })
     }
 
+    /// 9.2.0 (N4) — end transaction `tx_id` without committing: its state
+    /// goes, and every writer version it wrote under (its own and its open
+    /// savepoints') is taken back and marked aborted, its row locks and
+    /// claimed keys released. An in-place transaction's rows are in the
+    /// committed tables, so taking them back writes there: where that
+    /// cannot happen now (a read section), the transaction is marked failed
+    /// instead, and the ROLLBACK or COMMIT that ends it — which runs alone —
+    /// takes them back.
+    pub(crate) fn abandon_tx(&mut self, tx_id: TxId) {
+        let in_place = self
+            .tx_catalogs
+            .get(&tx_id)
+            .is_some_and(|s| s.stamped_world);
+        if in_place && !self.world.can_write_committed() {
+            if let Some(st) = self.tx_catalogs.get_mut(&tx_id) {
+                st.aborted = true;
+            }
+            return;
+        }
+        let subs: Vec<u64> = self
+            .remove_tx_state(tx_id)
+            .map(|s| s.place_savepoints.into_iter().map(|(_, v)| v).collect())
+            .unwrap_or_default();
+        if let Some(v) = self.tx_writer_versions.remove(&tx_id) {
+            let all: Vec<u64> = core::iter::once(v).chain(subs).collect();
+            if in_place {
+                for &x in &all {
+                    self.undo_version_in_world(x);
+                }
+            }
+            for &x in &all {
+                self.abort_writer_version(x);
+                self.release_tx_locks(x);
+            }
+        }
+    }
+
     pub(crate) fn exec_rollback(&mut self) -> Result<QueryResult, EngineError> {
         let tx_id = self
             .current_tx
             .ok_or_else(|| EngineError::NoActiveTransaction)?;
-        let Some(discarded) = self.remove_tx_state(tx_id) else {
+        let Some(st) = self.tx_catalogs.get(&tx_id) else {
             return Err(EngineError::NoActiveTransaction);
         };
         // 9.0.3 — the counters the rolled-back transaction moved stay
         // moved, as they do in PostgreSQL: `BEGIN; INSERT; ROLLBACK;`
         // then INSERT gave a serial column id 1 twice where PostgreSQL
         // 18.6 gives 1 then 2. An explicit sequence was already right,
-        // because `nextval` writes the base catalog.
-        self.world.catalog.carry_counters_from(&discarded.catalog);
+        // because `nextval` writes the base catalog. (An in-place
+        // transaction moved the committed counters themselves.)
+        if !st.in_place {
+            self.world.catalog.carry_counters_from(&st.catalog);
+        }
         // v7.37.15 Phase C.2 — mark the writer version ABORTED. Under
         // today's catalog-COW model the shadow catalog never reached
         // self.world.catalog so the tx's rows never hit storage, making this
@@ -1322,12 +1367,10 @@ impl Engine {
         // place until vacuum, and the abort-aware visibility oracle
         // must hide them). Fixes the long-standing "rollback treated as
         // commit" shortcut here.
-        if let Some(v) = self.tx_writer_versions.remove(&tx_id) {
-            self.abort_writer_version(v);
-            // v7.37.15 Phase C.4 — release the tx's row locks on abort
-            // too, so a rolled-back FOR UPDATE never leaves a row locked.
-            self.release_tx_locks(v);
-        }
+        // v7.37.15 Phase C.4 — and release its row locks, so a rolled-back
+        // FOR UPDATE never leaves a row locked. 9.2.0 (N4) — an in-place
+        // transaction's rows are taken back here too.
+        self.abandon_tx(tx_id);
         // savepoints discarded with the TxState
         // v7.38 (read01 P3.19) — SET LOCAL settings expire at ROLLBACK too;
         // 9.2.0 — and so do plain SETs (see `TxGucs`).
@@ -1357,6 +1400,27 @@ impl Engine {
         let tx_id = self
             .current_tx
             .ok_or_else(|| EngineError::NoActiveTransaction)?;
+        // 9.2.0 (N4) — an in-place transaction marks a savepoint with a
+        // writer version of its own: what is written after it carries that
+        // version, so ROLLBACK TO takes back exactly that. A name already
+        // in use is shadowed, not dropped — the older savepoint's writes
+        // are still the transaction's.
+        if self.tx_catalogs.get(&tx_id).is_some_and(|s| s.in_place) {
+            let v = self.begin_writer_version();
+            if let Some(state) = self.tx_catalogs.get_mut(&tx_id) {
+                state.place_savepoints.push((name.clone(), v));
+            }
+            let settings = self.sess().session_params.clone();
+            if let Some(g) = self.tx_gucs() {
+                g.savepoints.retain(|(n, ..)| n != &name);
+                let kept = g.kept.clone();
+                g.savepoints.push((name, settings, kept));
+            }
+            return Ok(QueryResult::CommandOk {
+                affected: 0,
+                modified_catalog: false,
+            });
+        }
         let state = self
             .tx_catalogs
             .get_mut(&tx_id)
@@ -1407,6 +1471,49 @@ impl Engine {
         let tx_id = self
             .current_tx
             .ok_or_else(|| EngineError::NoActiveTransaction)?;
+        // 9.2.0 (N4) — in place: take back the savepoint's version and every
+        // one after it, and mark the savepoint again.
+        if self.tx_catalogs.get(&tx_id).is_some_and(|s| s.in_place) {
+            let pos = self
+                .tx_catalogs
+                .get(&tx_id)
+                .and_then(|s| s.place_savepoints.iter().rposition(|(n, _)| n == name))
+                .ok_or_else(|| {
+                    EngineError::Unsupported(alloc::format!("savepoint not found: {name}"))
+                })?;
+            let gone: Vec<u64> = self
+                .tx_catalogs
+                .get_mut(&tx_id)
+                .map(|s| {
+                    s.place_savepoints
+                        .split_off(pos)
+                        .into_iter()
+                        .map(|(_, v)| v)
+                        .collect()
+                })
+                .unwrap_or_default();
+            for &v in &gone {
+                self.undo_version_in_world(v);
+                self.abort_writer_version(v);
+                self.release_tx_locks(v);
+            }
+            let fresh = self.begin_writer_version();
+            if let Some(s) = self.tx_catalogs.get_mut(&tx_id) {
+                s.place_savepoints.push((String::from(name), fresh));
+            }
+            if let Some(g) = self.tx_gucs.get_mut(&tx_id)
+                && let Some(p) = g.savepoints.iter().rposition(|(n, ..)| n == name)
+            {
+                g.savepoints.truncate(p + 1);
+                let (_, settings, kept) = g.savepoints[p].clone();
+                g.kept = kept;
+                self.install_settings(&settings);
+            }
+            return Ok(QueryResult::CommandOk {
+                affected: 0,
+                modified_catalog: false,
+            });
+        }
         // r196 — captured before the &mut borrow below; forces the
         // next statement's rebase after the shadow restore.
         let epoch_for_invalidate = self.world.commit_epoch.wrapping_sub(1);
@@ -1459,6 +1566,32 @@ impl Engine {
         let tx_id = self
             .current_tx
             .ok_or_else(|| EngineError::NoActiveTransaction)?;
+        // 9.2.0 (N4) — in place: the savepoint and those nested in it lose
+        // their names; their versions stay the transaction's, and commit
+        // with it.
+        if let Some(st) = self.tx_catalogs.get_mut(&tx_id)
+            && st.in_place
+        {
+            let pos = st
+                .place_savepoints
+                .iter()
+                .rposition(|(n, _)| n == name)
+                .ok_or_else(|| {
+                    EngineError::Unsupported(alloc::format!("savepoint not found: {name}"))
+                })?;
+            for (n, _) in &mut st.place_savepoints[pos..] {
+                n.clear();
+            }
+            if let Some(g) = self.tx_gucs.get_mut(&tx_id)
+                && let Some(p) = g.savepoints.iter().rposition(|(n, ..)| n == name)
+            {
+                g.savepoints.truncate(p);
+            }
+            return Ok(QueryResult::CommandOk {
+                affected: 0,
+                modified_catalog: false,
+            });
+        }
         let state = self
             .tx_catalogs
             .get_mut(&tx_id)
