@@ -130,6 +130,9 @@ impl Engine {
             R::Named(n) => n.clone(),
             R::CurrentUser | R::CurrentRole => String::from(self.current_role()),
             R::SessionUser => String::from(self.session_user()),
+            // No role is called that, which is what an OWNER TO naming it
+            // is told; a GRANT reads PUBLIC before it gets here.
+            R::Public => String::from("public"),
         }
     }
 

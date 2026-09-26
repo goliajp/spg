@@ -254,15 +254,16 @@ pub struct SetDbRoleSettingStatement {
     pub value: Option<String>,
 }
 
-/// 9.2.0 — a role as `OWNER TO` names it: a role's name, or one of the
-/// keywords that stand for the session's (unquoted — `"current_user"` is
-/// a role called that).
+/// 9.2.0 — a role as `OWNER TO` or a GRANT names it: a role's name, or
+/// one of the keywords that stand for the session's (unquoted —
+/// `"current_user"` is a role called that). `Public` is a grantee only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoleSpec {
     Named(String),
     CurrentUser,
     CurrentRole,
     SessionUser,
+    Public,
 }
 
 impl fmt::Display for RoleSpec {
@@ -272,6 +273,7 @@ impl fmt::Display for RoleSpec {
             Self::CurrentUser => f.write_str("CURRENT_USER"),
             Self::CurrentRole => f.write_str("CURRENT_ROLE"),
             Self::SessionUser => f.write_str("SESSION_USER"),
+            Self::Public => f.write_str("PUBLIC"),
         }
     }
 }
@@ -6762,8 +6764,8 @@ pub struct GrantStatement {
     pub privileges: Vec<GrantPriv>,
     /// What the privileges are on.
     pub object: GrantObject,
-    /// The roles granted to / revoked from. An empty string entry = PUBLIC.
-    pub grantees: Vec<String>,
+    /// The roles granted to / revoked from.
+    pub grantees: Vec<RoleSpec>,
     /// GRANT: a trailing `WITH GRANT OPTION`. REVOKE: a leading
     /// `GRANT OPTION FOR` (revoke only the right to re-grant, keep the
     /// privilege itself).
@@ -6865,17 +6867,7 @@ impl GrantStatement {
             GrantObject::AllTablesInSchema => "ALL TABLES IN SCHEMA public".into(),
             GrantObject::Other(k) => k.clone(),
         };
-        let who: Vec<_> = self
-            .grantees
-            .iter()
-            .map(|g| {
-                if g.is_empty() {
-                    "PUBLIC".into()
-                } else {
-                    quote_ident(g)
-                }
-            })
-            .collect();
+        let who: Vec<String> = self.grantees.iter().map(ToString::to_string).collect();
         if let GrantObject::Roles(_) = &self.object {
             let _ = if grant {
                 write!(s, "GRANT {obj} TO {}", who.join(", "))

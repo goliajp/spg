@@ -363,9 +363,10 @@ impl Engine {
     fn exec_grant_functions_or_all_tables(
         &mut self,
         g: &GrantStatement,
+        grantees: &[String],
         grant: bool,
     ) -> Result<crate::QueryResult, EngineError> {
-        for r in &g.grantees {
+        for r in grantees {
             self.acl_check_role_exists(r)?;
         }
         match &g.object {
@@ -424,7 +425,7 @@ impl Engine {
                     keys.push(key);
                 }
                 for k in &keys {
-                    self.acl_apply_function(k, mask, &g.grantees, grant, g.grant_option)?;
+                    self.acl_apply_function(k, mask, grantees, grant, g.grant_option)?;
                 }
             }
             _ => {
@@ -450,7 +451,7 @@ impl Engine {
                 }
                 let tables = self.active_catalog().table_names();
                 for t in tables {
-                    self.acl_apply(&t, mask, &g.grantees, grant, g.grant_option)?;
+                    self.acl_apply(&t, mask, grantees, grant, g.grant_option)?;
                 }
             }
         }
@@ -464,6 +465,7 @@ impl Engine {
     fn exec_grant_non_table(
         &mut self,
         g: &GrantStatement,
+        grantees: &[String],
         grant: bool,
     ) -> Result<crate::QueryResult, EngineError> {
         let all_mask = match &g.object {
@@ -488,7 +490,7 @@ impl Engine {
                 };
             }
         }
-        for r in &g.grantees {
+        for r in grantees {
             self.acl_check_role_exists(r)?;
         }
         match &g.object {
@@ -501,7 +503,7 @@ impl Engine {
                     }
                 }
                 for n in names {
-                    self.acl_apply_sequence(n, mask, &g.grantees, grant, g.grant_option)?;
+                    self.acl_apply_sequence(n, mask, grantees, grant, g.grant_option)?;
                 }
             }
             GrantObject::Schemas(names) => {
@@ -512,10 +514,10 @@ impl Engine {
                         )));
                     }
                 }
-                self.acl_apply_catalog(true, mask, &g.grantees, grant, g.grant_option)?;
+                self.acl_apply_catalog(true, mask, grantees, grant, g.grant_option)?;
             }
             _ => {
-                self.acl_apply_catalog(false, mask, &g.grantees, grant, g.grant_option)?;
+                self.acl_apply_catalog(false, mask, grantees, grant, g.grant_option)?;
             }
         }
         Ok(crate::QueryResult::CommandOk {
@@ -975,19 +977,30 @@ impl Engine {
         g: &GrantStatement,
         grant: bool,
     ) -> Result<crate::QueryResult, EngineError> {
+        // 9.2.0 — CURRENT_USER and its kin name the session's role; PUBLIC
+        // stays the empty name the privilege tables use for it.
+        let grantees: Vec<String> = g
+            .grantees
+            .iter()
+            .map(|r| match r {
+                spg_sql::ast::RoleSpec::Public => String::new(),
+                other => self.role_named_by(other),
+            })
+            .collect();
+        let grantees = grantees.as_slice();
         if let GrantObject::Roles(roles) = &g.object {
-            return self.exec_role_membership(roles, &g.grantees, grant);
+            return self.exec_role_membership(roles, grantees, grant);
         }
         // v7.39 (read01 round 60) — the non-table objects.
         if let GrantObject::Sequences(_) | GrantObject::Schemas(_) | GrantObject::Databases(_) =
             &g.object
         {
-            return self.exec_grant_non_table(g, grant);
+            return self.exec_grant_non_table(g, grantees, grant);
         }
         // v7.39 (read01 round 61) — functions, and the `ALL TABLES IN SCHEMA`
         // expansion (which used to report success and do nothing).
         if let GrantObject::Functions(_) | GrantObject::AllTablesInSchema = &g.object {
-            return self.exec_grant_functions_or_all_tables(g, grant);
+            return self.exec_grant_functions_or_all_tables(g, grantees, grant);
         }
         let GrantObject::Tables(tables) = &g.object else {
             return Ok(crate::QueryResult::CommandOk {
@@ -1045,15 +1058,15 @@ impl Engine {
                 }
             }
         }
-        for r in &g.grantees {
+        for r in grantees {
             self.acl_check_role_exists(r)?;
         }
         for t in tables {
             if table_mask != 0 {
-                self.acl_apply(t, table_mask, &g.grantees, grant, g.grant_option)?;
+                self.acl_apply(t, table_mask, grantees, grant, g.grant_option)?;
             }
             for (bit, cols) in &column_masks {
-                self.acl_apply_columns(t, *bit, cols, &g.grantees, grant, g.grant_option)?;
+                self.acl_apply_columns(t, *bit, cols, grantees, grant, g.grant_option)?;
             }
         }
         Ok(crate::QueryResult::CommandOk {

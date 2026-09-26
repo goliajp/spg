@@ -1675,7 +1675,7 @@ impl Parser {
 
     /// `TO <roles>` (grant) / `FROM <roles>` (revoke). An empty-string entry is
     /// PUBLIC.
-    fn parse_grantee_list(&mut self, grant: bool) -> Result<Vec<String>, ParseError> {
+    fn parse_grantee_list(&mut self, grant: bool) -> Result<Vec<crate::ast::RoleSpec>, ParseError> {
         if grant {
             if matches!(self.peek(), Token::To) {
                 self.advance();
@@ -1687,7 +1687,7 @@ impl Parser {
         } else {
             self.expect_keyword_ident("from")?;
         }
-        let mut grantees: Vec<String> = Vec::new();
+        let mut grantees: Vec<crate::ast::RoleSpec> = Vec::new();
         loop {
             // `GROUP name` is the legacy spelling of a plain role name.
             if self.peek_keyword_ident("group") {
@@ -1695,9 +1695,9 @@ impl Parser {
             }
             if self.peek_keyword_ident("public") {
                 self.advance();
-                grantees.push(String::new()); // PUBLIC
+                grantees.push(crate::ast::RoleSpec::Public);
             } else {
-                grantees.push(self.expect_ident_like()?);
+                grantees.push(self.parse_role_spec()?);
             }
             if matches!(self.peek(), Token::Comma) {
                 self.advance();
@@ -2345,10 +2345,10 @@ impl Parser {
                 // Only the roles BEFORE the TO are the ones that must
                 // exist — `TO` names the new owner, which PG checks as
                 // well, so both lists are collected.
-                let mut names = self.take_comma_separated_names();
+                let mut names = self.take_role_names()?;
                 if matches!(self.peek(), Token::To) {
                     self.advance();
-                    names.extend(self.take_comma_separated_names());
+                    names.extend(self.take_role_names()?);
                 }
                 self.consume_until_statement_boundary();
                 return Ok(Statement::ValidateOnly {
@@ -3277,7 +3277,7 @@ impl Parser {
                         if self.peek_is_by() {
                             self.advance();
                         }
-                        let names = self.take_comma_separated_names();
+                        let names = self.take_role_names()?;
                         self.consume_until_statement_boundary();
                         Ok(Statement::ValidateOnly {
                             kind: crate::ast::ValidateOnlyKind::RoleName,
@@ -25020,6 +25020,23 @@ impl Parser {
     /// the first token that is not one. Schema qualifiers collapse to the
     /// last part, which is what every other name path here does (SPG is
     /// single-schema).
+    /// 9.2.0 — the roles of `DROP OWNED BY` / `REASSIGN OWNED BY`, for the
+    /// engine to check they exist. CURRENT_USER and its kin always do, so
+    /// they are left out (they were checked as roles of those names).
+    fn take_role_names(&mut self) -> Result<Vec<String>, ParseError> {
+        let mut out = Vec::new();
+        loop {
+            if let crate::ast::RoleSpec::Named(n) = self.parse_role_spec()? {
+                out.push(n);
+            }
+            if matches!(self.peek(), Token::Comma) {
+                self.advance();
+            } else {
+                return Ok(out);
+            }
+        }
+    }
+
     fn take_comma_separated_names(&mut self) -> Vec<String> {
         let mut out = Vec::new();
         while let Token::Ident(n) | Token::QuotedIdent(n) = self.peek().clone() {
