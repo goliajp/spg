@@ -16103,7 +16103,7 @@ fn apply_function_dispatch(
                                 .collect(),
                         };
                     let mut def = alloc::format!(
-                        "FOREIGN KEY ({}) REFERENCES {}({})",
+                        "FOREIGN KEY ({}) REFERENCES {}({}){}",
                         local.join(", "),
                         // 9.0.2 (C9) — the parent written by its OWN schema:
                         // prefixing `public.` onto its key wrote
@@ -16121,7 +16121,12 @@ fn apply_function_dispatch(
                             ),
                             |w| spg_sql::namespace::display_key(&w),
                         ),
-                        parent_names.join(", ")
+                        parent_names.join(", "),
+                        if fk.match_type == spg_storage::MatchType::Full {
+                            " MATCH FULL"
+                        } else {
+                            ""
+                        }
                     );
                     use spg_storage::FkAction;
                     // SPG stores Restrict as the unspecified-action
@@ -16142,6 +16147,18 @@ fn apply_function_dispatch(
                     }
                     if let Some(w) = action_word(fk.on_delete) {
                         def.push_str(&alloc::format!(" ON DELETE {w}"));
+                    }
+                    // 9.2.0 — and the rest of what it was declared with, in
+                    // PostgreSQL 18's order. pg_dump restores a key from
+                    // this text, so a DEFERRABLE key came back immediate.
+                    if fk.deferrable {
+                        def.push_str(" DEFERRABLE");
+                    }
+                    if fk.initially_deferred {
+                        def.push_str(" INITIALLY DEFERRED");
+                    }
+                    if !fk.validated {
+                        def.push_str(" NOT VALID");
                     }
                     return Ok(Value::text(def));
                 }

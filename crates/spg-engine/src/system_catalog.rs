@@ -19411,10 +19411,12 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
                 Value::text(conname),
                 Value::BigInt(connamespace),
                 char1("f"), // contype
-                Value::Bool(false),
-                Value::Bool(false),
-                Value::Bool(true), /* conenforced */
-                Value::Bool(true),
+                // 9.2.0 — what the key was declared with; these were
+                // constants, so a DEFERRABLE key read as immediate.
+                Value::Bool(fk.deferrable),         // condeferrable
+                Value::Bool(fk.initially_deferred), // condeferred
+                Value::Bool(true),                  /* conenforced */
+                Value::Bool(fk.validated),          // convalidated
                 Value::BigInt(conrelid),
                 Value::BigInt(0),
                 Value::BigInt(0),
@@ -19422,7 +19424,10 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
                 Value::BigInt(confrelid),
                 char1(upd_action), // confupdtype
                 char1(del_action), // confdeltype
-                char1("s"),        // confmatchtype: 's' SIMPLE (default)
+                char1(match fk.match_type {
+                    spg_storage::MatchType::Simple => "s",
+                    spg_storage::MatchType::Full => "f",
+                }), // confmatchtype
                 Value::Bool(true),
                 Value::SmallInt(0), // coninhcount
                 Value::Bool(true),

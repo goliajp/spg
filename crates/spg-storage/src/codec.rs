@@ -145,11 +145,11 @@ pub(crate) fn deserialize_table(
             // v7.39 (round 288) — constraint-timing byte (FILE_VERSION
             // 79+); older catalogs are NOT DEFERRABLE, which is what
             // they behaved as.
-            let (deferrable, initially_deferred) = if version >= 79 {
+            let (deferrable, initially_deferred, validated) = if version >= 79 {
                 let bits = cur.read_u8()?;
-                (bits & 1 != 0, bits & 2 != 0)
+                (bits & 1 != 0, bits & 2 != 0, bits & 4 == 0)
             } else {
-                (false, false)
+                (false, false, true)
             };
             fks.push(ForeignKeyConstraint {
                 name,
@@ -161,6 +161,7 @@ pub(crate) fn deserialize_table(
                 match_type,
                 deferrable,
                 initially_deferred,
+                validated,
             });
         }
         t.schema_mut().foreign_keys = fks;

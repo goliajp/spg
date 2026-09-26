@@ -2596,6 +2596,11 @@ pub struct ForeignKeyConstraint {
     /// `INITIALLY DEFERRED`: the check runs at COMMIT rather than at
     /// the statement, unless `SET CONSTRAINTS … IMMEDIATE` pulls it in.
     pub initially_deferred: bool,
+    /// 9.2.0 — `false` for a key added `NOT VALID`: the rows already there
+    /// were not checked, and `pg_constraint.convalidated` says so. New
+    /// rows are checked either way. Bit 2 of the timing byte; a catalog
+    /// written before it reads as validated, which every key it held was.
+    pub validated: bool,
 }
 
 /// v7.38 (read01, T29) — FK MATCH type. Mirrors `spg_sql::ast::MatchType`.
@@ -11530,7 +11535,11 @@ impl Catalog {
                 out.push(fk.match_type.tag());
                 // v7.39 (round 288) — constraint timing (FILE_VERSION 79+).
                 // One byte, bit 0 = DEFERRABLE, bit 1 = INITIALLY DEFERRED.
-                out.push(u8::from(fk.deferrable) | (u8::from(fk.initially_deferred) << 1));
+                out.push(
+                    u8::from(fk.deferrable)
+                        | (u8::from(fk.initially_deferred) << 1)
+                        | (u8::from(!fk.validated) << 2),
+                );
             }
             // v7.9.19 — UniquenessConstraint appendix (catalog
             // FILE_VERSION 15+). Layout per table after the FK

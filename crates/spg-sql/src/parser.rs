@@ -12197,7 +12197,8 @@ impl Parser {
                     let kind = self.tokens.get(kind_pos).cloned();
                     if matches!(&kind, Some(Token::Ident(s)) if s.eq_ignore_ascii_case("foreign"))
                     {
-                        let fk = self.parse_table_level_fk()?;
+                        let mut fk = self.parse_table_level_fk()?;
+                        fk.not_valid = self.parse_not_valid_suffix();
                         return Ok(alloc::vec![
                             crate::ast::AlterTableTarget::AddForeignKey(fk)
                         ]);
@@ -12289,7 +12290,8 @@ impl Parser {
                         || s.eq_ignore_ascii_case("foreign")
                 );
                 if is_fk {
-                    let fk = self.parse_table_level_fk()?;
+                    let mut fk = self.parse_table_level_fk()?;
+                    fk.not_valid = self.parse_not_valid_suffix();
                     return Ok(alloc::vec![crate::ast::AlterTableTarget::AddForeignKey(fk)]);
                 }
                 // v7.14.0 — bare ADD PRIMARY KEY / UNIQUE / CHECK
@@ -17306,6 +17308,7 @@ impl Parser {
             match_type,
             deferrable,
             initially_deferred,
+            not_valid: false,
         })
     }
 
@@ -18020,6 +18023,7 @@ impl Parser {
             match_type,
             deferrable,
             initially_deferred,
+            not_valid: false,
         };
         Ok((col, Some(fk)))
     }

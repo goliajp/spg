@@ -3487,6 +3487,9 @@ pub struct ForeignKeyConstraint {
     /// `INITIALLY DEFERRED` — the check moves to COMMIT unless
     /// `SET CONSTRAINTS … IMMEDIATE` pulls it forward.
     pub initially_deferred: bool,
+    /// 9.2.0 — `NOT VALID` (ALTER TABLE ADD CONSTRAINT only): the rows
+    /// already there are not checked until `VALIDATE CONSTRAINT`.
+    pub not_valid: bool,
 }
 
 /// v7.38 (read01, T29) — FK `MATCH` type. SIMPLE (default) skips the check when
@@ -9016,6 +9019,18 @@ impl fmt::Display for ForeignKeyConstraint {
         }
         if self.on_update != FkAction::Restrict {
             write!(f, " ON UPDATE {}", self.on_update)?;
+        }
+        if self.match_type == MatchType::Full {
+            f.write_str(" MATCH FULL")?;
+        }
+        if self.deferrable {
+            f.write_str(" DEFERRABLE")?;
+        }
+        if self.initially_deferred {
+            f.write_str(" INITIALLY DEFERRED")?;
+        }
+        if self.not_valid {
+            f.write_str(" NOT VALID")?;
         }
         Ok(())
     }

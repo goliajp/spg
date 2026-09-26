@@ -1250,12 +1250,26 @@ impl Engine {
             // v7.39 (round 288) — a DEFERRED constraint is not checked
             // here; COMMIT (or SET CONSTRAINTS IMMEDIATE) runs it.
             let now = self.immediate_fks(&self_fks);
-            if !now.is_empty() {
+            // 9.2.0 — each key checks only the rows whose key columns the
+            // UPDATE changes, as the comment above always said and as
+            // PostgreSQL 18 does: a row that broke a key added NOT VALID
+            // could not have any other column updated.
+            for fk in &now {
+                let changed: Vec<Vec<Value<'static>>> = plan_with_old
+                    .iter()
+                    .filter(|(_, old, new)| {
+                        fk.local_columns.iter().any(|&c| old.get(c) != new.get(c))
+                    })
+                    .map(|(_, _, new)| new.clone())
+                    .collect();
+                if changed.is_empty() {
+                    continue;
+                }
                 let found = enforce_fk_inserts(
                     self.active_catalog(),
                     table_name,
-                    &now,
-                    &new_rows,
+                    core::slice::from_ref(fk),
+                    &changed,
                     self.sess().speaks_mysql,
                     &self.check_snapshot(),
                 )?;

@@ -1380,30 +1380,11 @@ impl Engine {
             .columns
             .clone();
         let storage_fk = resolve_foreign_key(tbl, &cols_snapshot, fk, self.active_catalog())?;
-        // Verify existing rows. Treat them as a virtual
-        // INSERT batch — reusing the v7.6.2 enforce helper.
-        // 9.2.0 — the rows that are there: every version used to be
-        // checked, so a row deleted but not yet vacuumed could refuse the
-        // constraint.
-        let live = self.check_snapshot();
-        let existing_rows: Vec<Vec<Value<'static>>> = {
-            let t = self.active_catalog().get(tbl).expect("checked above");
-            t.rows()
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| t.is_row_visible(*i, &live))
-                .map(|(_, r)| r.values.clone())
-                .collect()
-        };
-        let waits = enforce_fk_inserts(
-            self.active_catalog(),
-            tbl,
-            core::slice::from_ref(&storage_fk),
-            &existing_rows,
-            self.sess().speaks_mysql,
-            &live,
-        )?;
-        self.wait_for_versions(&waits.waits.0)?;
+        // 9.2.0 — `NOT VALID`: the rows already there wait for `VALIDATE
+        // CONSTRAINT`.
+        if storage_fk.validated {
+            self.check_existing_rows_against_fk(tbl, &storage_fk)?;
+        }
         // Reject duplicate constraint name.
         let table = self
             .active_catalog_mut()
@@ -1423,6 +1404,40 @@ impl Engine {
         }
         table.schema_mut().foreign_keys.push(storage_fk);
         Ok(())
+    }
+
+    /// Every row of `tbl` there is now must satisfy `fk`: the check
+    /// `ADD FOREIGN KEY` makes, and `VALIDATE CONSTRAINT` makes later for
+    /// one added `NOT VALID`. The rows are checked as an INSERT of them
+    /// would be. 9.2.0 — the rows that are there: every version used to be
+    /// checked, so a row deleted but not yet vacuumed could refuse the
+    /// constraint.
+    fn check_existing_rows_against_fk(
+        &mut self,
+        tbl: &str,
+        fk: &spg_storage::ForeignKeyConstraint,
+    ) -> Result<(), EngineError> {
+        let live = self.check_snapshot();
+        let existing_rows: Vec<Vec<Value<'static>>> = {
+            let t = self.active_catalog().get(tbl).ok_or_else(|| {
+                EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
+            })?;
+            t.rows()
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| t.is_row_visible(*i, &live))
+                .map(|(_, r)| r.values.clone())
+                .collect()
+        };
+        let waits = enforce_fk_inserts(
+            self.active_catalog(),
+            tbl,
+            core::slice::from_ref(fk),
+            &existing_rows,
+            self.sess().speaks_mysql,
+            &live,
+        )?;
+        self.wait_for_versions(&waits.waits.0)
     }
 
     /// v7.13.2 / v7.37.18 (18.17 widened) — DROP CONSTRAINT for
@@ -2036,12 +2051,25 @@ impl Engine {
         })?;
         let names = crate::system_catalog::pg_check_connames(table, tbl, &table.schema().checks);
         let Some(idx) = names.iter().position(|n| n.eq_ignore_ascii_case(name)) else {
-            // PG names the relation it looked in. A constraint that is
-            // not a CHECK lands here too — SPG has no unvalidated shape
-            // for the others, so there is nothing this could validate.
-            return Err(EngineError::Unsupported(alloc::format!(
-                "constraint \"{name}\" of relation \"{tbl}\" does not exist"
-            )));
+            // 9.2.0 — or a foreign key, which can be added NOT VALID too.
+            let fk_at = table.schema().foreign_keys.iter().position(|fk| {
+                crate::system_catalog::pg_fk_conname(table, fk, tbl).eq_ignore_ascii_case(name)
+            });
+            let Some(at) = fk_at else {
+                // PG names the relation it looked in.
+                return Err(EngineError::Unsupported(alloc::format!(
+                    "constraint \"{name}\" of relation \"{tbl}\" does not exist"
+                )));
+            };
+            let fk = table.schema().foreign_keys[at].clone();
+            if fk.validated {
+                return Ok(());
+            }
+            self.check_existing_rows_against_fk(tbl, &fk)?;
+            if let Some(t) = self.active_catalog_mut().get_mut(tbl) {
+                t.schema_mut().foreign_keys[at].validated = true;
+            }
+            return Ok(());
         };
         if table.schema().checks[idx].validated {
             return Ok(());

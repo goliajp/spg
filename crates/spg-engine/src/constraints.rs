@@ -171,6 +171,7 @@ pub(crate) fn resolve_foreign_key(
         deferrable: fk.deferrable,
         initially_deferred: fk.initially_deferred,
         match_type,
+        validated: !fk.not_valid,
     })
 }
 

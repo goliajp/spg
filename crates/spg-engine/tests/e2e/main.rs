@@ -343,6 +343,7 @@ mod e2e_factorial_width_bucket;
 mod e2e_failed_do_block_leaves_nothing;
 mod e2e_fast_predicate_round482;
 mod e2e_fk_match_full;
+mod e2e_fk_not_valid_920;
 mod e2e_float8_range;
 mod e2e_float8_shortest_round292;
 mod e2e_float_range_round270;
