@@ -36,7 +36,57 @@ extern crate alloc;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
+use spg_sql::ast::TableLockMode;
 use spg_storage::row_header::{RelId, RowId};
+
+/// 9.2.0 — the modes `requested` cannot be granted beside, as a bit per
+/// mode (weakest = bit 0), PostgreSQL's table-level conflict table.
+const fn rel_conflict_mask(requested: TableLockMode) -> u8 {
+    match requested {
+        TableLockMode::AccessShare => 0b1000_0000,
+        TableLockMode::RowShare => 0b1100_0000,
+        TableLockMode::RowExclusive => 0b1111_0000,
+        TableLockMode::ShareUpdateExclusive => 0b1111_1000,
+        TableLockMode::Share => 0b1110_1100,
+        TableLockMode::ShareRowExclusive => 0b1111_1100,
+        TableLockMode::Exclusive => 0b1111_1110,
+        TableLockMode::AccessExclusive => 0b1111_1111,
+    }
+}
+
+/// 9.2.0 — may `held` and `requested` not be held on one table at once?
+#[must_use]
+pub const fn rel_modes_conflict(held: TableLockMode, requested: TableLockMode) -> bool {
+    rel_conflict_mask(requested) & (1u8 << (held as u8)) != 0
+}
+
+/// 9.2.0 — a table-level mode that blocks a plain write (and so also a
+/// plain read, which only `AccessExclusive` blocks): while none is held or
+/// waited for, a statement outside a transaction takes no table lock.
+#[must_use]
+pub const fn rel_mode_is_strong(mode: TableLockMode) -> bool {
+    rel_modes_conflict(mode, TableLockMode::RowExclusive)
+}
+
+/// 9.2.0 — one table-level lock, held or asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RelLock {
+    /// The session: a session's own locks never conflict with each other,
+    /// and its place in a queue survives the retries of one statement.
+    owner: u32,
+    /// The writer version it was taken under, released with it, and the
+    /// node the wait-for graph knows it by.
+    version: u64,
+    mode: TableLockMode,
+}
+
+/// 9.2.0 — the locks on one table: those granted, and those waiting in
+/// the order they asked.
+#[derive(Debug, Default, Clone)]
+struct RelEntry {
+    granted: Vec<RelLock>,
+    queue: Vec<RelLock>,
+}
 
 /// A PG tuple-lock strength. `FOR KEY SHARE` / `FOR SHARE` / `FOR NO
 /// KEY UPDATE` / `FOR UPDATE`, plus the implicit modes a write takes:
@@ -127,6 +177,8 @@ struct LockEntry {
 #[derive(Debug, Default, Clone)]
 pub struct LockTable {
     entries: BTreeMap<(RelId, RowId), LockEntry>,
+    /// 9.2.0 — table-level locks.
+    relations: BTreeMap<RelId, RelEntry>,
     /// `waiter → versions it is blocked on`. Rebuilt as waits are
     /// added / released; the deadlock detector walks it.
     wait_for: BTreeMap<u64, BTreeSet<u64>>,
@@ -208,10 +260,138 @@ impl LockTable {
             e.waiters.retain(|&w| w != version);
             !(e.holders.is_empty() && e.waiters.is_empty())
         });
+        // Table locks taken under it; a session's place in a queue is its
+        // own to give up (`withdraw_relation_requests`).
+        self.relations.retain(|_, e| {
+            e.granted.retain(|h| h.version != version);
+            !(e.granted.is_empty() && e.queue.is_empty())
+        });
         self.wait_for.remove(&version);
         for edges in self.wait_for.values_mut() {
             edges.remove(&version);
         }
+    }
+
+    /// 9.2.0 — take `mode` on table `rel` for session `owner`, writing
+    /// under `version`.
+    ///
+    /// Granted unless another session holds a conflicting mode, or — for
+    /// a session that holds nothing on the table yet — asked for one
+    /// earlier and still waits: a request that waits blocks the ones
+    /// behind it, so an `ALTER TABLE` waiting for a long transaction is
+    /// not overtaken forever by the writers arriving after it. A session
+    /// already holding a lock on the table does not queue behind a waiter,
+    /// which would otherwise wait for it.
+    pub fn acquire_relation(
+        &mut self,
+        rel: RelId,
+        mode: TableLockMode,
+        owner: u32,
+        version: u64,
+        policy: WaitPolicy,
+    ) -> LockOutcome {
+        let e = self.relations.entry(rel).or_default();
+        if e.granted.iter().any(|h| h.owner == owner && h.mode == mode) {
+            return LockOutcome::Granted;
+        }
+        let holds_any = e.granted.iter().any(|h| h.owner == owner);
+        let mut blockers: Vec<u64> = Vec::new();
+        for h in &e.granted {
+            if h.owner != owner
+                && rel_modes_conflict(h.mode, mode)
+                && !blockers.contains(&h.version)
+            {
+                blockers.push(h.version);
+            }
+        }
+        if !holds_any {
+            let ahead = e
+                .queue
+                .iter()
+                .position(|q| q.owner == owner)
+                .unwrap_or(e.queue.len());
+            for q in &e.queue[..ahead] {
+                if q.owner != owner
+                    && rel_modes_conflict(q.mode, mode)
+                    && !blockers.contains(&q.version)
+                {
+                    blockers.push(q.version);
+                }
+            }
+        }
+        if blockers.is_empty() {
+            e.granted.push(RelLock {
+                owner,
+                version,
+                mode,
+            });
+            e.queue.retain(|q| q.owner != owner);
+            self.wait_for.remove(&version);
+            return LockOutcome::Granted;
+        }
+        match policy {
+            WaitPolicy::NoWait | WaitPolicy::SkipLocked => LockOutcome::NotAvailable,
+            WaitPolicy::Wait => {
+                match e.queue.iter_mut().find(|q| q.owner == owner) {
+                    Some(q) => {
+                        q.version = version;
+                        q.mode = mode;
+                    }
+                    None => e.queue.push(RelLock {
+                        owner,
+                        version,
+                        mode,
+                    }),
+                }
+                self.wait_on_versions(version, &blockers)
+            }
+        }
+    }
+
+    /// 9.2.0 — every table lock of session `owner`, held or asked for:
+    /// its transaction, or the statement it ran outside one, has ended.
+    pub fn release_relations_of(&mut self, owner: u32) {
+        self.relations.retain(|_, e| {
+            e.granted.retain(|h| h.owner != owner);
+            e.queue.retain(|q| q.owner != owner);
+            !(e.granted.is_empty() && e.queue.is_empty())
+        });
+    }
+
+    /// 9.2.0 — session `owner` stops waiting for table locks (its wait
+    /// timed out or was cancelled); what it holds, it keeps.
+    pub fn withdraw_relation_requests(&mut self, owner: u32) {
+        self.relations.retain(|_, e| {
+            e.queue.retain(|q| q.owner != owner);
+            !(e.granted.is_empty() && e.queue.is_empty())
+        });
+    }
+
+    /// 9.2.0 — table locks in a strong mode ([`rel_mode_is_strong`]),
+    /// held or asked for.
+    #[must_use]
+    pub fn strong_relation_locks(&self) -> usize {
+        self.relations
+            .values()
+            .flat_map(|e| e.granted.iter().chain(e.queue.iter()))
+            .filter(|l| rel_mode_is_strong(l.mode))
+            .count()
+    }
+
+    /// 9.2.0 — every table lock, as `(relation, writer version, mode,
+    /// granted)`, for `pg_locks`.
+    #[must_use]
+    pub fn enumerate_relations(&self) -> Vec<(RelId, u64, TableLockMode, bool)> {
+        let mut out = Vec::new();
+        for (&rel, e) in &self.relations {
+            for h in &e.granted {
+                out.push((rel, h.version, h.mode, true));
+            }
+            for q in &e.queue {
+                out.push((rel, q.version, q.mode, false));
+            }
+        }
+        out
     }
 
     /// 8.0.3 — park `waiter` behind whole transactions rather than a
@@ -815,6 +995,160 @@ mod tests {
         assert_eq!(
             t.acquire(R, row(1), LockMode::Exclusive, 10, WaitPolicy::Wait),
             LockOutcome::Granted
+        );
+    }
+
+    fn rel(n: u64) -> RelId {
+        RelId(n)
+    }
+
+    /// 9.2.0 — PostgreSQL's table-level conflict table, row by row as its
+    /// documentation prints it (requested mode down, held mode across).
+    #[test]
+    fn table_lock_conflicts_match_pg() {
+        use TableLockMode::*;
+        let modes = [
+            AccessShare,
+            RowShare,
+            RowExclusive,
+            ShareUpdateExclusive,
+            Share,
+            ShareRowExclusive,
+            Exclusive,
+            AccessExclusive,
+        ];
+        let x = true;
+        let o = false;
+        let table = [
+            [o, o, o, o, o, o, o, x],
+            [o, o, o, o, o, o, x, x],
+            [o, o, o, o, x, x, x, x],
+            [o, o, o, x, x, x, x, x],
+            [o, o, x, x, o, x, x, x],
+            [o, o, x, x, x, x, x, x],
+            [o, x, x, x, x, x, x, x],
+            [x, x, x, x, x, x, x, x],
+        ];
+        for (r, req) in modes.iter().enumerate() {
+            for (h, held) in modes.iter().enumerate() {
+                assert_eq!(
+                    rel_modes_conflict(*held, *req),
+                    table[r][h],
+                    "{req:?} requested beside {held:?} held"
+                );
+            }
+        }
+        let strong: Vec<_> = modes.iter().filter(|m| rel_mode_is_strong(**m)).collect();
+        assert_eq!(
+            strong,
+            [&Share, &ShareRowExclusive, &Exclusive, &AccessExclusive]
+        );
+    }
+
+    /// 9.2.0 — a waiting `AccessExclusive` blocks a reader that arrives
+    /// after it, but not a session that already holds a lock on the table.
+    #[test]
+    fn a_waiting_request_holds_back_later_ones_but_not_holders() {
+        use TableLockMode::*;
+        let mut t = LockTable::new();
+        let w = WaitPolicy::Wait;
+        assert_eq!(
+            t.acquire_relation(rel(1), AccessShare, 1, 10, w),
+            LockOutcome::Granted
+        );
+        assert!(matches!(
+            t.acquire_relation(rel(1), AccessExclusive, 2, 20, w),
+            LockOutcome::WouldBlock { .. }
+        ));
+        assert_eq!(
+            t.acquire_relation(rel(1), AccessShare, 3, 30, w),
+            LockOutcome::WouldBlock {
+                on: alloc::vec![20]
+            },
+            "a later reader queues behind the waiting request"
+        );
+        assert_eq!(
+            t.acquire_relation(rel(1), RowExclusive, 1, 10, w),
+            LockOutcome::Granted,
+            "a holder does not queue behind a request waiting for it"
+        );
+        assert_eq!(
+            t.acquire_relation(rel(1), Share, 3, 30, WaitPolicy::NoWait),
+            LockOutcome::NotAvailable
+        );
+        assert_eq!(t.strong_relation_locks(), 1);
+        // Session 1's transaction ends: the waiting request is next.
+        t.release_all(10);
+        assert_eq!(
+            t.acquire_relation(rel(1), AccessExclusive, 2, 21, w),
+            LockOutcome::Granted
+        );
+        assert!(matches!(
+            t.acquire_relation(rel(1), AccessShare, 3, 30, w),
+            LockOutcome::WouldBlock { .. }
+        ));
+        t.release_relations_of(2);
+        assert_eq!(
+            t.acquire_relation(rel(1), AccessShare, 3, 30, w),
+            LockOutcome::Granted
+        );
+        assert_eq!(t.strong_relation_locks(), 0);
+    }
+
+    /// 9.2.0 — a request whose wait was given up leaves the queue, and a
+    /// request that retries keeps its place with its new version.
+    #[test]
+    fn a_withdrawn_request_leaves_and_a_retry_keeps_its_place() {
+        use TableLockMode::*;
+        let mut t = LockTable::new();
+        let w = WaitPolicy::Wait;
+        assert_eq!(
+            t.acquire_relation(rel(1), RowExclusive, 1, 10, w),
+            LockOutcome::Granted
+        );
+        assert!(matches!(
+            t.acquire_relation(rel(1), Share, 2, 20, w),
+            LockOutcome::WouldBlock { .. }
+        ));
+        // The same session asks again under the next statement version.
+        assert!(matches!(
+            t.acquire_relation(rel(1), Share, 2, 22, w),
+            LockOutcome::WouldBlock { .. }
+        ));
+        assert_eq!(
+            t.acquire_relation(rel(1), RowExclusive, 3, 30, w),
+            LockOutcome::WouldBlock {
+                on: alloc::vec![22]
+            }
+        );
+        t.withdraw_relation_requests(2);
+        assert_eq!(
+            t.acquire_relation(rel(1), RowExclusive, 3, 30, w),
+            LockOutcome::Granted
+        );
+    }
+
+    /// 9.2.0 — a table lock and a row lock can close one deadlock.
+    #[test]
+    fn a_cycle_through_a_table_lock_and_a_row_lock_is_a_deadlock() {
+        use TableLockMode::*;
+        let mut t = LockTable::new();
+        let w = WaitPolicy::Wait;
+        assert_eq!(
+            t.acquire_relation(rel(1), AccessShare, 1, 10, w),
+            LockOutcome::Granted
+        );
+        assert_eq!(
+            t.acquire(rel(2), row(1), LockMode::Exclusive, 20, w),
+            LockOutcome::Granted
+        );
+        assert!(matches!(
+            t.acquire(rel(2), row(1), LockMode::Exclusive, 10, w),
+            LockOutcome::WouldBlock { .. }
+        ));
+        assert_eq!(
+            t.acquire_relation(rel(1), AccessExclusive, 2, 20, w),
+            LockOutcome::Deadlock { victim: 20 }
         );
     }
 }

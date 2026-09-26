@@ -45,13 +45,22 @@ fn listen_notify_unlisten_no_op() {
     ddl(&mut e, "UNLISTEN *");
 }
 
+/// 9.2.0 — LOCK TABLE takes its lock, inside a transaction block (which
+/// is where pg_dump runs it); outside one PostgreSQL refuses it.
 #[test]
-fn lock_table_no_op() {
+fn lock_table_in_a_transaction() {
     let mut e = Engine::new();
     ddl(&mut e, "CREATE TABLE t (id INT)");
+    ddl(&mut e, "BEGIN");
     ddl(&mut e, "LOCK TABLE t");
     ddl(&mut e, "LOCK TABLE t IN EXCLUSIVE MODE");
     ddl(&mut e, "LOCK TABLE t IN ACCESS SHARE MODE NOWAIT");
+    ddl(&mut e, "COMMIT");
+    let err = e.execute("LOCK TABLE t").unwrap_err().to_string();
+    assert!(
+        err.contains("can only be used in transaction blocks"),
+        "{err}"
+    );
 }
 
 // CHECKPOINT at the *engine* layer is a no-op: the no_std engine

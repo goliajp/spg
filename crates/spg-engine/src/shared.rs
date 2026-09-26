@@ -27,6 +27,10 @@ pub(crate) struct Shared {
     /// before stamping xmax; `exec_commit` / `exec_rollback` release the
     /// whole transaction's locks at its end.
     pub(crate) locks: Lock<crate::locks::LockTable>,
+    /// 9.2.0 — table locks in a strong mode, held or waited for, kept in
+    /// step with `locks` under it: while it is 0 a statement outside a
+    /// transaction takes no table lock ([`crate::table_locks`]).
+    pub(crate) rel_strong: core::sync::atomic::AtomicUsize,
     /// v7.39 (round 279) — advisory locks, held across sessions: the
     /// purpose of one is to be visible to the other connection.
     /// key → (owning session, re-entrant depth). PostgreSQL lets a
@@ -161,6 +165,7 @@ impl Shared {
     /// statistics of the database it replaces.
     pub(crate) fn reset_for_snapshot(&self) {
         *self.locks.lock() = crate::locks::LockTable::new();
+        self.rel_strong.store(0, Ordering::Release);
         self.advisory_locks.lock().clear();
         self.table_change_seq.lock().clear();
         self.table_write_stats.lock().clear();

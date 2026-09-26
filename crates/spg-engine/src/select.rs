@@ -3272,6 +3272,7 @@ impl Engine {
             don_stmt = s;
             (&don_stmt, hidden, deferred, top1_tail)
         };
+        self.take_select_locks(stmt)?;
         self.acl_check_select_as(stmt, as_role)?;
         validate_aggregate_placement(stmt)?;
         // BEFORE the fast paths below, not after: a name that resolves to

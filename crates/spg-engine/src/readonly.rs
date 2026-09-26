@@ -298,6 +298,7 @@ impl Engine {
         // v7.39 (read01 round 57) — this path can short-circuit STRAIGHT into
         // the scalarsq streaming executor, below `exec_select_cancel` and its
         // gate. Check here too.
+        self.take_select_locks(s)?;
         self.acl_check_select(s)?;
         // v7.39.2 — and the same for the unknown-column check, for the same
         // reason and found the same way. `SELECT a FROM t WHERE nosuch = 1`
@@ -354,6 +355,7 @@ impl Engine {
         let _stmt_clock = self.begin_statement();
         // v7.39 (read01 round 57) — same story: the joined-streaming shortcut
         // runs below `exec_select_cancel`.
+        self.take_select_locks(s)?;
         self.acl_check_select(s)?;
         // v7.39.2 — and the unknown-column check, same story again. THIS is
         // the route an autocommit SELECT takes over the PostgreSQL wire,

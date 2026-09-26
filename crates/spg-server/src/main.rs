@@ -4085,7 +4085,12 @@ fn handle_query_op(
         alloc_budget::clear_query_budget();
         drop(engine);
         watchdog.cancel();
-        if !matches!(&result, Err(EngineError::WriteRequired)) {
+        // 9.2.0 — a read that must wait for a table lock goes the same
+        // way: the write path below retries it outside the engine lock.
+        if !matches!(
+            &result,
+            Err(EngineError::WriteRequired | EngineError::LockWouldBlock)
+        ) {
             return emit_result(stream, result);
         }
     }

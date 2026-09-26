@@ -101,14 +101,19 @@ fn an_open_transaction_and_its_locks_are_visible_from_another_connection() {
     assert_eq!(
         one(
             &mut b,
-            "SELECT count(*) FROM pg_locks WHERE relation = 't' AND granted"
+            "SELECT count(*) FROM pg_locks WHERE relation = 't' AND granted \
+             AND locktype = 'tuple'"
         ),
         "1",
         "the row A holds",
     );
+    // 9.2.0 — and the table, in the mode a locking read takes.
     assert_eq!(
-        one(&mut b, "SELECT locktype, mode FROM pg_locks"),
-        "tuple|AccessExclusiveLock",
+        rows(
+            &mut b,
+            "SELECT locktype, mode FROM pg_locks ORDER BY locktype"
+        ),
+        "relation|RowShareLock\ntuple|AccessExclusiveLock\n",
     );
 
     // And both go back when the transaction ends.

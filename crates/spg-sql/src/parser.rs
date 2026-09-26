@@ -4121,22 +4121,18 @@ impl Parser {
                     ))),
                 }
             }
-            // v7.37.17 (17.6 sibling) — LOCK [TABLE] [ONLY] <table>
-            // [IN <mode> MODE] [NOWAIT]. SPG's engine holds a
-            // process-wide write lock today; explicit LOCK has no
-            // effect. Accept-and-no-op for pg_dump / migration
-            // compat.
+            // LOCK [TABLE] [ONLY] <table> [, …] [IN <mode> MODE] [NOWAIT].
+            // 9.2.0 — the mode and NOWAIT are carried out: the engine
+            // takes the lock (it used to only check the names exist).
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("lock") => {
                 self.advance();
-                // v7.39 (round 696) — the LOCK still has no effect (SPG's
-                // engine holds a process-wide write lock), but the TABLE
-                // NAME is now carried out so the engine can refuse one that
-                // does not exist, as PG18 does. MySQL's `LOCK TABLES …
-                // READ|WRITE` is a different statement with the same first
-                // word; it keeps the old no-op, because a MySQL dump's
-                // bracket names tables it is about to create.
-                let mysql_tables = matches!(self.peek(), Token::Ident(k)
-                    if k.eq_ignore_ascii_case("tables"));
+                // MySQL's `LOCK TABLES … READ|WRITE` is a different
+                // statement with the same first word; it stays a no-op,
+                // because a MySQL dump's bracket names tables it is about
+                // to create.
+                // MySQL spells it `LOCK TABLE` too, and there it is a
+                // session lock outside any transaction.
+                let mysql_tables = self.mysql_dialect || matches!(self.peek(), Token::Tables);
                 if mysql_tables {
                     self.consume_until_statement_boundary();
                     return Ok(Statement::Empty);
@@ -4144,11 +4140,57 @@ impl Parser {
                 if matches!(self.peek(), Token::Table) {
                     self.advance();
                 }
+                if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("only")) {
+                    self.advance();
+                }
                 let names = self.take_comma_separated_names();
+                let mut mode = crate::ast::TableLockMode::AccessExclusive;
+                if matches!(self.peek(), Token::In) {
+                    self.advance();
+                    // The error names the first word that no mode's
+                    // spelling continues with, as PostgreSQL's grammar does
+                    // (`IN SHARE ROW MODE` is refused at `MODE`).
+                    let mut words: Vec<String> = Vec::new();
+                    loop {
+                        match self.peek().clone() {
+                            Token::Ident(w) if w.eq_ignore_ascii_case("mode") => {
+                                let parts: Vec<&str> = words.iter().map(String::as_str).collect();
+                                match crate::ast::TableLockMode::from_words(&parts) {
+                                    Some(m) => mode = m,
+                                    None => {
+                                        return Err(self.err(String::from("expected a lock mode")));
+                                    }
+                                }
+                                self.advance();
+                                break;
+                            }
+                            Token::Ident(w) => {
+                                let mut parts: Vec<&str> =
+                                    words.iter().map(String::as_str).collect();
+                                parts.push(&w);
+                                if !crate::ast::TableLockMode::starts_a_mode(&parts) {
+                                    return Err(self.err(String::from("expected a lock mode")));
+                                }
+                                self.advance();
+                                words.push(w);
+                            }
+                            other => {
+                                return Err(
+                                    self.err(format!("unexpected token {other:?} in a lock mode"))
+                                );
+                            }
+                        }
+                    }
+                }
+                let nowait = matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("nowait"));
+                if nowait {
+                    self.advance();
+                }
                 self.consume_until_statement_boundary();
-                Ok(Statement::ValidateOnly {
-                    kind: crate::ast::ValidateOnlyKind::LockTable,
+                Ok(Statement::LockTable {
                     names,
+                    mode,
+                    nowait,
                 })
             }
             // v7.37.17 (17.6 sibling) — CHECKPOINT. Forces a WAL

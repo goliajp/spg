@@ -326,6 +326,8 @@ impl Engine {
         // version into ours, and ours never leaks to the next statement.
         let saved_stmt_wv = self.stmt_writer_version;
         self.stmt_writer_version = None;
+        self.rel_lock_waiting
+            .store(false, core::sync::atomic::Ordering::Relaxed);
         // 9.0.0 — and the statement's own clock reading, taken before
         // anything it contains is folded. A re-entrant execute (a
         // trigger's SQL) inherits the reading of the statement that
@@ -2232,6 +2234,8 @@ impl Engine {
         // committed.
         self.release_statement_fk_claims();
         self.stmt_writer_version = None;
+        self.rel_lock_waiting
+            .store(false, core::sync::atomic::Ordering::Relaxed);
         debug_assert!(
             self.prepared_commit.is_none(),
             "a prepared COMMIT was never finished"
@@ -2392,6 +2396,9 @@ impl Engine {
         {
             self.leave_in_place();
         }
+        // 9.2.0 — the table locks it takes, before it reads or writes
+        // anything (see `table_locks`).
+        self.take_statement_locks(&stmt)?;
         // 9.2.0 — the clock, read now, in the transaction this statement
         // runs in (a prepared statement keeps its clock calls; see
         // `prepare`).
@@ -3007,18 +3014,14 @@ impl Engine {
                     modified_catalog: self.catalog_change_is_committed(),
                 })
             }
+            Statement::LockTable {
+                names,
+                mode,
+                nowait,
+            } => self.exec_lock_table(&names, mode, nowait),
             Statement::ValidateOnly { kind, names } => {
                 use spg_sql::ast::ValidateOnlyKind as K;
                 match kind {
-                    K::LockTable => {
-                        for n in names {
-                            if self.world.catalog.get(n.as_str()).is_none() {
-                                return Err(EngineError::Storage(
-                                    spg_storage::StorageError::TableNotFound { name: n.clone() },
-                                ));
-                            }
-                        }
-                    }
                     K::RoleName | K::SessionAuthorization => {
                         for n in names {
                             if !self.role_exists(n.as_str()) {

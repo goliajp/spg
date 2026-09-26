@@ -2934,9 +2934,35 @@ fn execute_with_role(
     // executor that threads the transaction snapshot. Autocommit reads keep the
     // shared read lock (correct: they see committed data, and stay parallel).
     if is_read && !conn_in_tx {
-        let engine = crate::handles::read(state)
-            .map_err(|_| EngineError::Unsupported("engine rwlock poisoned".into()))?;
-        engine.execute_readonly_with_cancel(sql, cancel)
+        // 9.2.0 — a read waits while a table it reads is locked against
+        // it (`LOCK TABLE`, a DDL statement waiting): retried outside the
+        // engine lock, as every other wait is.
+        let deadline = lock_wait_deadline(settings);
+        let mut waits = 0u32;
+        loop {
+            let r = {
+                let engine = crate::handles::read(state)
+                    .map_err(|_| EngineError::Unsupported("engine rwlock poisoned".into()))?;
+                engine.execute_readonly_with_cancel(sql, cancel)
+            };
+            if !matches!(r, Err(EngineError::LockWouldBlock)) {
+                break r;
+            }
+            if cancel.is_cancelled() {
+                return Err(crate::failed_wait(state, tx_id, EngineError::Cancelled));
+            }
+            if let Some(d) = deadline
+                && std::time::Instant::now() >= d
+            {
+                return Err(crate::failed_wait(
+                    state,
+                    tx_id,
+                    EngineError::Unsupported("canceling statement due to lock timeout".into()),
+                ));
+            }
+            crate::lock_wait_backoff(waits);
+            waits += 1;
+        }
     } else {
         // v7.39 (round 299, E3 Phase 2) — the blocking `FOR UPDATE`
         // wait lives HERE, outside the engine lock.
@@ -5183,6 +5209,8 @@ fn handle_execute(
         // function writing the committed database is sent back before it
         // emits anything and runs again alone.
         let mut alone = false;
+        let lock_deadline = lock_wait_deadline(settings);
+        let mut waits = 0u32;
         let stream_emit_result = loop {
             let mut eng = if alone {
                 crate::handles::write(state)
@@ -5225,6 +5253,30 @@ fn handle_execute(
             );
             if matches!(r, Err(EngineError::NeedsWriteSection)) && !alone {
                 alone = true;
+                continue;
+            }
+            // 9.2.0 — a table lock it must wait for (taken before any row
+            // is emitted): retried with the guard dropped.
+            if matches!(r, Err(EngineError::LockWouldBlock)) {
+                drop(eng);
+                if cancel.is_cancelled() {
+                    break Err(crate::failed_wait(
+                        state,
+                        conn_state.tx_id,
+                        EngineError::Cancelled,
+                    ));
+                }
+                if let Some(d) = lock_deadline
+                    && std::time::Instant::now() >= d
+                {
+                    break Err(crate::failed_wait(
+                        state,
+                        conn_state.tx_id,
+                        EngineError::Unsupported("canceling statement due to lock timeout".into()),
+                    ));
+                }
+                crate::lock_wait_backoff(waits);
+                waits += 1;
                 continue;
             }
             break r;

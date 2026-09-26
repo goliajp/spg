@@ -167,7 +167,10 @@ pub fn error_to_wire(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, Stri
     // reporting the generic 42000 would be caught by nothing.
     {
         let msg = e.to_string();
-        if msg.contains("could not obtain lock on row in relation") {
+        // 9.2.0 — and `LOCK TABLE … NOWAIT` on a table another holds.
+        if msg.contains("could not obtain lock on row in relation")
+            || msg.contains("could not obtain lock on relation")
+        {
             return (alloc::borrow::Cow::Borrowed("55P03"), msg);
         }
     }
@@ -317,6 +320,10 @@ pub fn error_to_wire(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, Stri
             || msg.contains("cannot run inside a transaction block")
         {
             "25001"
+        // 9.2.0 — PG's RequireTransactionBlock family (LOCK TABLE,
+        // DECLARE CURSOR): 25P01 NO_ACTIVE_SQL_TRANSACTION.
+        } else if msg.contains("can only be used in transaction blocks") {
+            "25P01"
         // v7.39 (bpchar epic) — CHAR(n)/VARCHAR(n) overflow is PG's 22001
         // STRING_DATA_RIGHT_TRUNCATION.
         } else if msg.contains("value too long for type") {

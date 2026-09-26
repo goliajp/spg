@@ -267,12 +267,81 @@ pub enum AlterObjectKind {
     Function,
 }
 
+/// 9.2.0 — a table-level lock mode, as `LOCK TABLE … IN <mode> MODE`
+/// names it; weakest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TableLockMode {
+    AccessShare,
+    RowShare,
+    RowExclusive,
+    ShareUpdateExclusive,
+    Share,
+    ShareRowExclusive,
+    Exclusive,
+    AccessExclusive,
+}
+
+impl TableLockMode {
+    /// The words `LOCK TABLE … IN <words> MODE` spells it with.
+    #[must_use]
+    pub const fn sql_words(self) -> &'static str {
+        match self {
+            Self::AccessShare => "ACCESS SHARE",
+            Self::RowShare => "ROW SHARE",
+            Self::RowExclusive => "ROW EXCLUSIVE",
+            Self::ShareUpdateExclusive => "SHARE UPDATE EXCLUSIVE",
+            Self::Share => "SHARE",
+            Self::ShareRowExclusive => "SHARE ROW EXCLUSIVE",
+            Self::Exclusive => "EXCLUSIVE",
+            Self::AccessExclusive => "ACCESS EXCLUSIVE",
+        }
+    }
+
+    /// Do `words` begin some mode's spelling?
+    #[must_use]
+    pub fn starts_a_mode(words: &[&str]) -> bool {
+        Self::ALL.into_iter().any(|m| {
+            let want: Vec<&str> = m.sql_words().split(' ').collect();
+            words.len() <= want.len()
+                && words
+                    .iter()
+                    .zip(&want)
+                    .all(|(g, w)| g.eq_ignore_ascii_case(w))
+        })
+    }
+
+    const ALL: [Self; 8] = [
+        Self::AccessShare,
+        Self::RowShare,
+        Self::RowExclusive,
+        Self::ShareUpdateExclusive,
+        Self::Share,
+        Self::ShareRowExclusive,
+        Self::Exclusive,
+        Self::AccessExclusive,
+    ];
+
+    /// The mode for `words`, compared without regard to case or spacing.
+    #[must_use]
+    pub fn from_words(words: &[&str]) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| {
+            let mut want = m.sql_words().split(' ');
+            let mut got = words.iter();
+            loop {
+                match (want.next(), got.next()) {
+                    (None, None) => return true,
+                    (Some(w), Some(g)) if w.eq_ignore_ascii_case(g) => {}
+                    _ => return false,
+                }
+            }
+        })
+    }
+}
+
 /// v7.39 (round 696) — which operand a [`Statement::ValidateOnly`] names,
 /// and therefore which catalog answers whether it exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValidateOnlyKind {
-    /// `LOCK TABLE <t> [, …]` — the relation must exist.
-    LockTable,
     /// Every role named must exist: `DROP OWNED BY <r> [, …]`,
     /// `REASSIGN OWNED BY <r> [, …] TO <r>`, `ALTER ROLE <r> …`.
     RoleName,
@@ -453,6 +522,12 @@ pub enum Statement {
         kind: AlterObjectKind,
         name: String,
         new_name: String,
+    },
+    /// 9.2.0 — `LOCK [TABLE] [ONLY] name [, …] [IN mode MODE] [NOWAIT]`.
+    LockTable {
+        names: Vec<String>,
+        mode: TableLockMode,
+        nowait: bool,
     },
     ValidateOnly {
         kind: ValidateOnlyKind,
@@ -4227,6 +4302,9 @@ impl Statement {
             // v7.39.9 — MySQL's RENAME TABLE is DDL, refused read-only
             // for the same reason ALTER TABLE … RENAME TO is.
             Self::RenameTables(_) => Some("RENAME TABLE"),
+            // 9.2.0 — a read-only transaction may take any mode: measured
+            // on PostgreSQL 18, `BEGIN READ ONLY; LOCK TABLE t` succeeds.
+            Self::LockTable { .. } => None,
             // ---- writes rows -------------------------------------------
             Self::Insert { .. } => Some("INSERT"),
             Self::Update { .. } => Some("UPDATE"),
@@ -6505,6 +6583,7 @@ impl Statement {
             // written; PG classes LOCK and the OWNED BY pair as writers and
             // a read-only session refuses them there.
             Statement::ValidateOnly { .. } => false,
+            Statement::LockTable { .. } => true,
             Statement::AlterObjectOwner { .. } | Statement::AlterObjectRename { .. } => false,
             // v7.39 (round 750) — a credential rotation persists.
             Statement::AlterRolePassword { .. } => true,
@@ -6860,8 +6939,23 @@ impl fmt::Display for Statement {
                     None => f.write_str(" PASSWORD NULL"),
                 }
             }
+            Self::LockTable {
+                names,
+                mode,
+                nowait,
+            } => {
+                write!(
+                    f,
+                    "LOCK TABLE {} IN {} MODE",
+                    names.join(", "),
+                    mode.sql_words()
+                )?;
+                if *nowait {
+                    f.write_str(" NOWAIT")?;
+                }
+                Ok(())
+            }
             Self::ValidateOnly { kind, names } => match kind {
-                ValidateOnlyKind::LockTable => write!(f, "LOCK TABLE {}", names.join(", ")),
                 ValidateOnlyKind::RoleName => {
                     write!(f, "DROP OWNED BY {}", names.join(", "))
                 }

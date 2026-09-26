@@ -50,13 +50,18 @@ fn err_of(e: &mut Engine, sql: &str) -> String {
 fn round696_lock_table_refuses_a_missing_relation() {
     let mut e = Engine::new();
     e.execute("CREATE TABLE lk(i INT)").unwrap();
-    // Every legitimate spelling still passes.
+    // Every legitimate spelling still passes, in a transaction block
+    // (9.2.0: outside one it is refused, as PostgreSQL does).
+    ok(&mut e, "BEGIN");
     ok(&mut e, "LOCK TABLE lk");
     ok(&mut e, "LOCK lk");
     ok(&mut e, "LOCK TABLE lk IN ACCESS EXCLUSIVE MODE");
     ok(&mut e, "LOCK TABLE lk NOWAIT");
     ok(&mut e, "LOCK TABLE lk, lk");
+    ok(&mut e, "COMMIT");
+    ok(&mut e, "BEGIN");
     assert!(err_of(&mut e, "LOCK TABLE nosuch696").contains("nosuch696"));
+    ok(&mut e, "ROLLBACK");
 }
 
 /// MySQL's `LOCK TABLES … READ|WRITE` is a different statement that happens

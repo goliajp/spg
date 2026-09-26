@@ -1,0 +1,325 @@
+//! 9.2.0 — table-level locks.
+//!
+//! SPG had none. A DDL statement ran as soon as it had the database to
+//! itself, between another transaction's writes and that transaction's
+//! COMMIT, and the log then held the COMMIT's rows after the DDL that
+//! changed their table. Measured against PostgreSQL 18 on the same host:
+//! PG's DDL waited for the open transaction in every case; SPG's did not,
+//! and `ALTER COLUMN … TYPE bigint` beside a transaction that went on to
+//! commit lost that transaction at the next recovery.
+//!
+//! Whether a statement waited is judged by order, not by a clock
+//! threshold: the holder notes the moment just before it ends its
+//! transaction, and a statement that waited for it finishes after that
+//! moment; one that did not finishes before it.
+
+use crate::common;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+fn unique_dir() -> PathBuf {
+    let nanos = crate::common::unique_nanos();
+    let p = common::tmp_base().join(format!("spg-table-locks-920-{nanos}"));
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+fn msg(s: &mut TcpStream) -> (u8, Vec<u8>) {
+    let mut h = [0u8; 5];
+    s.read_exact(&mut h).expect("pg header");
+    let len = u32::from_be_bytes([h[1], h[2], h[3], h[4]]) as usize;
+    let mut body = vec![0u8; len.saturating_sub(4)];
+    if !body.is_empty() {
+        s.read_exact(&mut body).expect("pg body");
+    }
+    (h[0], body)
+}
+
+fn connect(addr: &str) -> TcpStream {
+    let mut s = common::connect_to(addr);
+    s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    let mut body = 196_608u32.to_be_bytes().to_vec();
+    body.extend_from_slice(b"user\0bench\0\0");
+    let mut out = ((body.len() + 4) as u32).to_be_bytes().to_vec();
+    out.extend_from_slice(&body);
+    s.write_all(&out).unwrap();
+    while msg(&mut s).0 != b'Z' {}
+    s
+}
+
+/// Simple query: every row as `a|b|…`, or the error as `CODE message`.
+fn q(s: &mut TcpStream, sql: &str) -> Result<Vec<String>, String> {
+    let mut b = sql.as_bytes().to_vec();
+    b.push(0);
+    let mut out = vec![b'Q'];
+    out.extend_from_slice(&((b.len() + 4) as u32).to_be_bytes());
+    out.extend_from_slice(&b);
+    s.write_all(&out).unwrap();
+    let (mut rows, mut err) = (Vec::new(), None);
+    loop {
+        let (ty, body) = msg(s);
+        match ty {
+            b'D' => {
+                let n = u16::from_be_bytes([body[0], body[1]]) as usize;
+                let (mut at, mut cells) = (2, Vec::with_capacity(n));
+                for _ in 0..n {
+                    let len =
+                        i32::from_be_bytes([body[at], body[at + 1], body[at + 2], body[at + 3]]);
+                    at += 4;
+                    if len < 0 {
+                        cells.push("NULL".to_string());
+                    } else {
+                        let len = len as usize;
+                        cells.push(String::from_utf8_lossy(&body[at..at + len]).into_owned());
+                        at += len;
+                    }
+                }
+                rows.push(cells.join("|"));
+            }
+            b'E' => {
+                let (mut code, mut text) = (String::new(), String::new());
+                for field in body.split(|b| *b == 0) {
+                    match field.first() {
+                        Some(b'C') => code = String::from_utf8_lossy(&field[1..]).into_owned(),
+                        Some(b'M') => text = String::from_utf8_lossy(&field[1..]).into_owned(),
+                        _ => {}
+                    }
+                }
+                err = Some(format!("{code} {text}"));
+            }
+            b'Z' => return err.map_or(Ok(rows), Err),
+            _ => {}
+        }
+    }
+}
+
+fn ok(s: &mut TcpStream, sql: &str) -> Vec<String> {
+    q(s, sql).unwrap_or_else(|e| panic!("{sql}: {e}"))
+}
+
+fn spawn(dir: &Path) -> (std::process::Child, String) {
+    let (child, addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("d.spgdb"))
+        .arg("-")
+        .arg_path(&dir.join("d.wal"))
+        .with_pgwire()
+        .spawn();
+    (child, addrs.pgwire.expect("pgwire"))
+}
+
+/// Session A runs `hold` in a transaction and keeps it open; once that
+/// has returned, session B runs `other`. A ends its transaction with
+/// `end` after `hold_for`. Returns B's answer and whether B finished
+/// after A began to end (so: waited for it).
+fn beside(
+    addr: &str,
+    hold: &[&str],
+    other: &str,
+    end: &str,
+    hold_for: Duration,
+) -> (Result<Vec<String>, String>, bool) {
+    let mut a = connect(addr);
+    ok(&mut a, "BEGIN");
+    for sql in hold {
+        ok(&mut a, sql);
+    }
+    let addr_b = addr.to_string();
+    let other = other.to_string();
+    let b = std::thread::spawn(move || {
+        let mut s = connect(&addr_b);
+        let r = q(&mut s, &other);
+        (r, Instant::now())
+    });
+    std::thread::sleep(hold_for);
+    let ending = Instant::now();
+    ok(&mut a, end);
+    let (r, finished) = b.join().unwrap();
+    (r, finished >= ending)
+}
+
+const HOLD: Duration = Duration::from_millis(1500);
+
+fn fresh_table(addr: &str) {
+    let mut s = connect(addr);
+    ok(&mut s, "DROP TABLE IF EXISTS t");
+    ok(&mut s, "CREATE TABLE t (id int PRIMARY KEY, v int)");
+    ok(&mut s, "INSERT INTO t VALUES (0, 0)");
+}
+
+/// The defect that started this: the DDL waits for the transaction, and
+/// the transaction's commit survives a crash.
+#[test]
+fn a_column_type_change_waits_for_a_writer_and_its_commit_survives_a_crash() {
+    let dir = unique_dir();
+    let (mut child, addr) = spawn(&dir);
+    fresh_table(&addr);
+    let (r, waited) = beside(
+        &addr,
+        &[
+            "INSERT INTO t VALUES (1, 1)",
+            "UPDATE t SET v = 5 WHERE id = 0",
+        ],
+        "ALTER TABLE t ALTER COLUMN v TYPE bigint",
+        "COMMIT",
+        HOLD,
+    );
+    r.expect("the ALTER runs once the writer is done");
+    assert!(waited, "the ALTER waited for the writer");
+    let mut s = connect(&addr);
+    let live = ok(&mut s, "SELECT id, v FROM t ORDER BY id");
+    assert_eq!(live, ["0|5", "1|1"]);
+    drop(s);
+    child.kill().expect("kill -9");
+    let _ = child.wait();
+    let (child, addr) = spawn(&dir);
+    let _guard = common::ChildGuard(child);
+    let mut s = connect(&addr);
+    assert_eq!(ok(&mut s, "SELECT id, v FROM t ORDER BY id"), live);
+}
+
+/// A reader holds its table to the end of its transaction; a DDL waits
+/// for it, and a reader arriving after the waiting DDL waits behind it.
+#[test]
+fn a_reader_holds_back_ddl_and_a_waiting_ddl_holds_back_later_readers() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = common::ChildGuard(child);
+    fresh_table(&addr);
+    let mut a = connect(&addr);
+    ok(&mut a, "BEGIN");
+    ok(&mut a, "SELECT count(*) FROM t");
+    let addr_b = addr.clone();
+    let ddl = std::thread::spawn(move || {
+        let mut s = connect(&addr_b);
+        let r = q(&mut s, "ALTER TABLE t ADD COLUMN x int");
+        (r, Instant::now())
+    });
+    std::thread::sleep(Duration::from_millis(400));
+    let addr_c = addr.clone();
+    let reader = std::thread::spawn(move || {
+        let mut s = connect(&addr_c);
+        let r = q(&mut s, "SELECT count(*) FROM t");
+        (r, Instant::now())
+    });
+    std::thread::sleep(HOLD);
+    let ending = Instant::now();
+    ok(&mut a, "COMMIT");
+    let (d, d_at) = ddl.join().unwrap();
+    let (r, r_at) = reader.join().unwrap();
+    d.expect("the ALTER runs");
+    assert_eq!(r.expect("the reader runs"), ["1"]);
+    assert!(d_at >= ending, "the ALTER waited for the reader");
+    assert!(r_at >= ending, "the later reader waited behind the ALTER");
+}
+
+/// CREATE INDEX (SHARE) waits for a writer and not for a reader.
+#[test]
+fn create_index_waits_for_writers_not_readers() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = common::ChildGuard(child);
+    fresh_table(&addr);
+    let (r, waited) = beside(
+        &addr,
+        &["INSERT INTO t VALUES (1, 1)"],
+        "CREATE INDEX ti ON t (v)",
+        "COMMIT",
+        HOLD,
+    );
+    r.expect("CREATE INDEX beside a writer");
+    assert!(waited, "CREATE INDEX waited for the writer");
+    let (r, waited) = beside(
+        &addr,
+        &["SELECT count(*) FROM t"],
+        "CREATE INDEX ti2 ON t (v)",
+        "COMMIT",
+        HOLD,
+    );
+    r.expect("CREATE INDEX beside a reader");
+    assert!(!waited, "CREATE INDEX did not wait for a reader");
+}
+
+/// `LOCK TABLE … IN SHARE MODE` holds back writers and lets readers in;
+/// the default mode holds back readers too.
+#[test]
+fn lock_table_modes_hold_back_what_they_conflict_with() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = common::ChildGuard(child);
+    fresh_table(&addr);
+    let (r, waited) = beside(
+        &addr,
+        &["LOCK TABLE t IN SHARE MODE"],
+        "INSERT INTO t VALUES (2, 2)",
+        "COMMIT",
+        HOLD,
+    );
+    r.expect("the INSERT runs after");
+    assert!(waited, "SHARE held back a writer");
+    let (r, waited) = beside(
+        &addr,
+        &["LOCK TABLE t IN SHARE MODE"],
+        "SELECT count(*) FROM t",
+        "COMMIT",
+        HOLD,
+    );
+    assert_eq!(r.expect("the reader runs"), ["2"]);
+    assert!(!waited, "SHARE let a reader in");
+    let (r, waited) = beside(
+        &addr,
+        &["LOCK TABLE t"],
+        "SELECT count(*) FROM t",
+        "ROLLBACK",
+        HOLD,
+    );
+    assert_eq!(r.expect("the reader runs"), ["2"]);
+    assert!(waited, "ACCESS EXCLUSIVE held back a reader");
+}
+
+/// PostgreSQL 18's answers, measured: NOWAIT on a conflicting lock is
+/// 55P03, and LOCK TABLE outside a transaction block is 25P01.
+#[test]
+fn lock_table_nowait_and_outside_a_transaction_answer_as_pg() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = common::ChildGuard(child);
+    fresh_table(&addr);
+    let mut a = connect(&addr);
+    ok(&mut a, "BEGIN");
+    ok(&mut a, "LOCK TABLE t IN ROW EXCLUSIVE MODE");
+    let mut b = connect(&addr);
+    ok(&mut b, "BEGIN");
+    assert_eq!(
+        q(&mut b, "LOCK TABLE t IN SHARE MODE NOWAIT").unwrap_err(),
+        "55P03 could not obtain lock on relation \"t\""
+    );
+    ok(&mut b, "ROLLBACK");
+    ok(&mut a, "COMMIT");
+    assert_eq!(
+        q(&mut b, "LOCK TABLE t").unwrap_err(),
+        "25P01 LOCK TABLE can only be used in transaction blocks"
+    );
+}
+
+/// PostgreSQL 18, measured: a read-only transaction may take any mode, and
+/// a mode spelled wrong is refused at the first word no mode continues
+/// with.
+#[test]
+fn lock_table_read_only_and_misspelt_modes_answer_as_pg() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = common::ChildGuard(child);
+    fresh_table(&addr);
+    let mut s = connect(&addr);
+    ok(&mut s, "BEGIN READ ONLY");
+    ok(&mut s, "LOCK TABLE t IN ACCESS EXCLUSIVE MODE");
+    ok(&mut s, "ROLLBACK");
+    ok(&mut s, "BEGIN");
+    assert_eq!(
+        q(&mut s, "LOCK TABLE t IN SHARE ROW MODE").unwrap_err(),
+        "42601 syntax error at or near \"MODE\""
+    );
+    ok(&mut s, "ROLLBACK");
+}

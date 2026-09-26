@@ -48,26 +48,6 @@ pub(crate) enum TxStmtClass {
 /// READ set, which nothing recorded.
 pub(crate) fn read_tables_of(stmt: &spg_sql::ast::Statement) -> Vec<String> {
     use spg_sql::ast::Statement as S;
-    fn from_select(sel: &spg_sql::ast::SelectStatement, out: &mut Vec<String>) {
-        if let Some(from) = &sel.from {
-            for t in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
-                if !t.name.is_empty() {
-                    out.push(t.name.clone());
-                }
-                if let Some(body) = &t.lateral_subquery {
-                    from_select(body, out);
-                }
-            }
-        }
-        for (_, peer) in &sel.unions {
-            from_select(peer, out);
-        }
-        for c in &sel.ctes {
-            if let spg_sql::ast::CteBody::Select(b) = &c.body {
-                from_select(b, out);
-            }
-        }
-    }
     let mut out = Vec::new();
     match stmt {
         S::Select(sel) => from_select(sel, &mut out),
@@ -84,6 +64,35 @@ pub(crate) fn read_tables_of(stmt: &spg_sql::ast::Statement) -> Vec<String> {
     }
     out.retain(|t| !t.starts_with("__spg_"));
     out
+}
+
+/// 9.2.0 — [`read_tables_of`] for a SELECT, without wrapping it.
+pub(crate) fn read_tables_of_select(sel: &spg_sql::ast::SelectStatement) -> Vec<String> {
+    let mut out = Vec::new();
+    from_select(sel, &mut out);
+    out.retain(|t| !t.starts_with("__spg_"));
+    out
+}
+
+fn from_select(sel: &spg_sql::ast::SelectStatement, out: &mut Vec<String>) {
+    if let Some(from) = &sel.from {
+        for t in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
+            if !t.name.is_empty() {
+                out.push(t.name.clone());
+            }
+            if let Some(body) = &t.lateral_subquery {
+                from_select(body, out);
+            }
+        }
+    }
+    for (_, peer) in &sel.unions {
+        from_select(peer, out);
+    }
+    for c in &sel.ctes {
+        if let spg_sql::ast::CteBody::Select(b) = &c.body {
+            from_select(b, out);
+        }
+    }
 }
 
 pub(crate) fn classify_stmt_for_tx(stmt: &spg_sql::ast::Statement) -> TxStmtClass {
@@ -111,7 +120,10 @@ pub(crate) fn classify_stmt_for_tx(stmt: &spg_sql::ast::Statement) -> TxStmtClas
         | S::Savepoint(_)
         | S::RollbackToSavepoint(_)
         | S::ReleaseSavepoint(_)
-        | S::SetTransaction { .. } => TxStmtClass::TxControl,
+        | S::SetTransaction { .. }
+        // 9.2.0 — it takes locks and writes nothing; it runs alone, since
+        // it may take a mode that holds back other statements.
+        | S::LockTable { .. } => TxStmtClass::TxControl,
         S::Select(sel) => match cte_targets(&sel.ctes) {
             Some(t) if t.is_empty() => TxStmtClass::ReadOnly,
             Some(t) => TxStmtClass::Dml(t),
@@ -1325,6 +1337,8 @@ impl Engine {
                 self.release_tx_locks(x);
             }
         }
+        // 9.2.0 — and its table locks.
+        self.release_session_table_locks();
         // All savepoints become permanent at COMMIT and the stack
         // resets for the next TX (`state.savepoints` is discarded with
         // `state`).
@@ -1398,6 +1412,8 @@ impl Engine {
                 self.release_tx_locks(x);
             }
         }
+        // 9.2.0 — and its table locks.
+        self.release_session_table_locks();
     }
 
     pub(crate) fn exec_rollback(&mut self) -> Result<QueryResult, EngineError> {
@@ -1705,6 +1721,9 @@ impl crate::Engine {
     /// (measured on 18.6: the COMMIT after a lock timeout rolls back);
     /// MySQL fails the statement alone.
     pub fn abort_after_failed_wait(&mut self, tx: TxId) {
+        // 9.2.0 — a table-lock request it was waiting on leaves the queue.
+        let in_tx = self.is_tx_open(tx);
+        self.withdraw_session_table_locks(in_tx);
         if self.sess().speaks_mysql {
             return;
         }
@@ -1760,8 +1779,9 @@ pub(crate) fn takes_a_snapshot(stmt: &spg_sql::ast::Statement) -> bool {
             | S::Listen(_)
             | S::Unlisten(_)
             | S::Notify { .. }
+            | S::LockTable { .. }
             | S::ValidateOnly {
-                kind: K::LockTable | K::SessionAuthorization,
+                kind: K::SessionAuthorization,
                 ..
             }
     )

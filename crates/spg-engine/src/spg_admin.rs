@@ -887,41 +887,73 @@ impl Engine {
                 Some((rel.0, n))
             })
             .collect();
-        let rows: Vec<Row<'static>> = self
-            .shared
-            .locks
-            .lock()
-            .enumerate()
+        let database = self
+            .session_param("spg.database")
+            .map_or_else(|| String::from("spg"), String::from);
+        let (tuples, relations) = {
+            let locks = self.shared.locks.lock();
+            (locks.enumerate(), locks.enumerate_relations())
+        };
+        // 9.2.0 — table-level locks, as PG reports them.
+        let relation_rows = relations.into_iter().map(|(rel, version, mode, granted)| {
+            use spg_sql::ast::TableLockMode as M;
+            Row::new(alloc::vec![
+                Value::text(String::from("relation")),
+                Value::text(database.clone()),
+                names.get(&rel.0).map_or_else(
+                    || Value::text(alloc::format!("{}", rel.0)),
+                    |n| Value::text(n.clone()),
+                ),
+                Value::text(alloc::format!("{version}")),
+                Value::Int(0),
+                Value::text(String::from(match mode {
+                    M::AccessShare => "AccessShareLock",
+                    M::RowShare => "RowShareLock",
+                    M::RowExclusive => "RowExclusiveLock",
+                    M::ShareUpdateExclusive => "ShareUpdateExclusiveLock",
+                    M::Share => "ShareLock",
+                    M::ShareRowExclusive => "ShareRowExclusiveLock",
+                    M::Exclusive => "ExclusiveLock",
+                    M::AccessExclusive => "AccessExclusiveLock",
+                })),
+                Value::Bool(granted),
+                Value::Bool(false),
+                Value::Null,
+            ])
+        });
+        let rows: Vec<Row<'static>> = relation_rows
+            .collect::<Vec<_>>()
             .into_iter()
-            .map(|(rel, row, version, mode, granted)| {
-                Row::new(alloc::vec![
-                    Value::text(String::from("tuple")),
-                    // The same source `current_database()` reads; "spg"
-                    // is the embedded default there too.
-                    Value::text(
-                        self.session_param("spg.database")
-                            .map_or_else(|| String::from("spg"), String::from),
-                    ),
-                    names.get(&rel.0).map_or_else(
-                        || Value::text(alloc::format!("{}", rel.0)),
-                        |n| Value::text(n.clone()),
-                    ),
-                    // PG's `virtualtransaction` is "backendID/localXID";
-                    // SPG's writer version is the identity a lock is
-                    // held under, and the row id says which row.
-                    Value::text(alloc::format!("{version}/{}", row.0)),
-                    Value::Int(0),
-                    Value::text(String::from(match mode {
-                        crate::locks::LockMode::KeyShare => "KeyShareLock",
-                        crate::locks::LockMode::Share => "ShareLock",
-                        crate::locks::LockMode::NoKeyUpdate => "ExclusiveLock",
-                        crate::locks::LockMode::Exclusive => "AccessExclusiveLock",
-                    })),
-                    Value::Bool(granted),
-                    Value::Bool(false),
-                    Value::Null,
-                ])
-            })
+            .chain(
+                tuples
+                    .into_iter()
+                    .map(|(rel, row, version, mode, granted)| {
+                        Row::new(alloc::vec![
+                            Value::text(String::from("tuple")),
+                            // The same source `current_database()` reads; "spg"
+                            // is the embedded default there too.
+                            Value::text(database.clone()),
+                            names.get(&rel.0).map_or_else(
+                                || Value::text(alloc::format!("{}", rel.0)),
+                                |n| Value::text(n.clone()),
+                            ),
+                            // PG's `virtualtransaction` is "backendID/localXID";
+                            // SPG's writer version is the identity a lock is
+                            // held under, and the row id says which row.
+                            Value::text(alloc::format!("{version}/{}", row.0)),
+                            Value::Int(0),
+                            Value::text(String::from(match mode {
+                                crate::locks::LockMode::KeyShare => "KeyShareLock",
+                                crate::locks::LockMode::Share => "ShareLock",
+                                crate::locks::LockMode::NoKeyUpdate => "ExclusiveLock",
+                                crate::locks::LockMode::Exclusive => "AccessExclusiveLock",
+                            })),
+                            Value::Bool(granted),
+                            Value::Bool(false),
+                            Value::Null,
+                        ])
+                    }),
+            )
             .collect();
         QueryResult::Rows { columns, rows }
     }

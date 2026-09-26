@@ -144,6 +144,7 @@ pub mod subscriptions;
 mod substitute;
 mod system_catalog;
 mod table_access;
+mod table_locks;
 pub mod tempstore;
 pub mod testkit;
 mod transaction;
@@ -1636,6 +1637,9 @@ pub struct Engine {
     /// on every execution, inside the lock every connection records
     /// under: 3% of sentori's ingest transaction.
     pub(crate) stat_keys: crate::lru_map::LruMap<alloc::sync::Arc<str>>,
+    /// 9.2.0 — this statement is waiting for a table lock: it keeps its
+    /// place in the queue for its next try ([`crate::table_locks`]).
+    pub(crate) rel_lock_waiting: core::sync::atomic::AtomicBool,
     /// 9.2.0 — the statement just run was a COMMIT that an aborted
     /// transaction turned into a ROLLBACK; see
     /// [`Engine::statement_ran_as_rollback`].
@@ -2025,6 +2029,7 @@ impl Engine {
             section_garbage: Vec::new(),
             statement_fk_claims: Vec::new(),
             stat_keys: crate::lru_map::LruMap::default(),
+            rel_lock_waiting: core::sync::atomic::AtomicBool::new(false),
             ran_as_rollback: false,
             tx_writer_versions: BTreeMap::new(),
             stmt_writer_version: None,
@@ -2342,6 +2347,14 @@ impl Engine {
         if let Some(v) = self.stmt_writer_version {
             self.shared.locks.lock().release_all(v);
         }
+        // 9.2.0 — and its table locks, unless it is waiting for one and
+        // keeps its place for the next try.
+        if !self
+            .rel_lock_waiting
+            .load(core::sync::atomic::Ordering::Relaxed)
+        {
+            self.release_session_table_locks();
+        }
     }
 
     /// v7.37.15 (Phase C.4) — number of rows currently locked, for the
@@ -2521,6 +2534,7 @@ impl Engine {
             section_garbage: Vec::new(),
             statement_fk_claims: Vec::new(),
             stat_keys: crate::lru_map::LruMap::default(),
+            rel_lock_waiting: core::sync::atomic::AtomicBool::new(false),
             ran_as_rollback: false,
             world: crate::world::WorldRef::Owned(crate::world::World {
                 catalog: Self::shared(catalog),
@@ -2713,6 +2727,7 @@ impl Engine {
                     section_garbage: Vec::new(),
                     statement_fk_claims: Vec::new(),
                     stat_keys: crate::lru_map::LruMap::default(),
+                    rel_lock_waiting: core::sync::atomic::AtomicBool::new(false),
                     ran_as_rollback: false,
                     world: crate::world::WorldRef::Owned(crate::world::World {
                         catalog: Self::shared(catalog),
@@ -3168,6 +3183,15 @@ impl Engine {
             .advisory_locks
             .lock()
             .retain(|_, (owner, _)| *owner != id);
+        // 9.2.0 — and its table locks, held or waited for.
+        {
+            let mut locks = self.shared.locks.lock();
+            locks.release_relations_of(id);
+            self.shared.rel_strong.store(
+                locks.strong_relation_locks(),
+                core::sync::atomic::Ordering::Release,
+            );
+        }
         if session_scope::current().id == id {
             session_scope::set_current(session_scope::ThreadSession::DEFAULT);
             self.install_thread_names();
