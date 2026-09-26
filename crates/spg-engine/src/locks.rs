@@ -680,6 +680,21 @@ impl crate::Engine {
         let limit = stmt.limit_literal().map(|n| n as usize);
         let want = limit.map(|n| n.saturating_add(offset));
         let mut skipped: alloc::collections::BTreeSet<usize> = alloc::collections::BTreeSet::new();
+        // 9.2.0 — a run after a wait takes only the rows its first run
+        // matched (`epq`); the others are left out of the SELECT too.
+        if let Some(epq) = self.epq_rows() {
+            let mut kept: alloc::vec::Vec<usize> = picked.iter().map(|p| p.0).collect();
+            epq.retain(table, &mut kept, |i| *i);
+            let kept: alloc::collections::BTreeSet<usize> = kept.into_iter().collect();
+            picked.retain(|(idx, _, _)| {
+                let keep = kept.contains(idx);
+                if !keep {
+                    skipped.insert(*idx);
+                }
+                keep
+            });
+        }
+        let matched: alloc::vec::Vec<usize> = picked.iter().map(|p| p.0).collect();
         let mut taken = 0usize;
         for (idx, rid, _) in &picked {
             if want.is_some_and(|w| taken >= w) {
@@ -700,7 +715,9 @@ impl crate::Engine {
                 // retries; blocking here would stop every connection,
                 // including the one whose COMMIT frees this row.
                 LockOutcome::WouldBlock { .. } => {
-                    return Err(crate::EngineError::LockWouldBlock);
+                    let e = crate::EngineError::LockWouldBlock;
+                    self.note_epq_rows(&tname, from.primary.qualified, matched, &e);
+                    return Err(e);
                 }
                 // v7.39 (round 300) — the detector NAMES a victim, and
                 // only the victim dies. PG breaks a cycle by aborting
@@ -712,7 +729,9 @@ impl crate::Engine {
                     return Err(crate::EngineError::LockDeadlock);
                 }
                 LockOutcome::Deadlock { .. } => {
-                    return Err(crate::EngineError::LockWouldBlock);
+                    let e = crate::EngineError::LockWouldBlock;
+                    self.note_epq_rows(&tname, from.primary.qualified, matched, &e);
+                    return Err(e);
                 }
             }
         }

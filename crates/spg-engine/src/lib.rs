@@ -99,6 +99,7 @@ mod world;
 pub fn info_schema_relation_names_for_test() -> alloc::vec::Vec<&'static str> {
     info_schema::info_schema_relation_names().collect()
 }
+mod epq;
 mod join;
 mod join_using;
 mod joinfold;
@@ -1640,6 +1641,9 @@ pub struct Engine {
     /// 9.2.0 — this statement is waiting for a table lock: it keeps its
     /// place in the queue for its next try ([`crate::table_locks`]).
     pub(crate) rel_lock_waiting: core::sync::atomic::AtomicBool,
+    /// 9.2.0 — the rows this statement's first run matched, kept while it
+    /// waits and runs again ([`crate::epq`]).
+    pub(crate) epq: hashbrown::HashMap<crate::epq::EpqOwner, crate::epq::EpqRows>,
     /// 9.2.0 — the statement just run was a COMMIT that an aborted
     /// transaction turned into a ROLLBACK; see
     /// [`Engine::statement_ran_as_rollback`].
@@ -2030,6 +2034,7 @@ impl Engine {
             statement_fk_claims: Vec::new(),
             stat_keys: crate::lru_map::LruMap::default(),
             rel_lock_waiting: core::sync::atomic::AtomicBool::new(false),
+            epq: hashbrown::HashMap::new(),
             ran_as_rollback: false,
             tx_writer_versions: BTreeMap::new(),
             stmt_writer_version: None,
@@ -2535,6 +2540,7 @@ impl Engine {
             statement_fk_claims: Vec::new(),
             stat_keys: crate::lru_map::LruMap::default(),
             rel_lock_waiting: core::sync::atomic::AtomicBool::new(false),
+            epq: hashbrown::HashMap::new(),
             ran_as_rollback: false,
             world: crate::world::WorldRef::Owned(crate::world::World {
                 catalog: Self::shared(catalog),
@@ -2728,6 +2734,7 @@ impl Engine {
                     statement_fk_claims: Vec::new(),
                     stat_keys: crate::lru_map::LruMap::default(),
                     rel_lock_waiting: core::sync::atomic::AtomicBool::new(false),
+                    epq: hashbrown::HashMap::new(),
                     ran_as_rollback: false,
                     world: crate::world::WorldRef::Owned(crate::world::World {
                         catalog: Self::shared(catalog),
@@ -3128,6 +3135,8 @@ impl Engine {
             !ids.is_empty()
         });
         self.shared.session_images.lock().remove(&id);
+        // 9.2.0 — and what its statements noted while they waited.
+        self.clear_epq_of_session(id);
         // v7.39 (round 436) — a TEMPORARY table dies with its session, in
         // both PG and MySQL, and so (round 469) do TEMPORARY sequences and
         // views, which PG also drops at backend exit. Done before the

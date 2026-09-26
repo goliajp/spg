@@ -1724,6 +1724,7 @@ impl crate::Engine {
         // 9.2.0 — a table-lock request it was waiting on leaves the queue.
         let in_tx = self.is_tx_open(tx);
         self.withdraw_session_table_locks(in_tx);
+        self.clear_epq_after_failed_wait(in_tx.then_some(tx));
         if self.sess().speaks_mysql {
             return;
         }

@@ -2162,6 +2162,15 @@ impl Engine {
         // assuming ascending row order, which the full-scan path
         // guaranteed implicitly.
         planned.sort_by_key(|(i, _)| *i);
+        // 9.2.0 — a run after a wait keeps only the rows its first run
+        // matched, at their newest version (`epq`).
+        if self.epq_rows().is_some()
+            && let Some(t) = self
+                .active_catalog()
+                .get_written(&stmt.table, stmt.table_qualified)
+        {
+            self.epq_retain(t, &mut planned, |(p, _)| *p);
+        }
         let plan_with_old = self.check_update_plan(
             &stmt.table,
             stmt.table_qualified,
@@ -2225,16 +2234,30 @@ impl Engine {
                 if !dml_in_tx {
                     self.shared.locks.lock().release_all(v);
                 }
+                self.note_epq_rows(
+                    &stmt.table,
+                    stmt.table_qualified,
+                    planned.iter().map(|(pos, _)| *pos),
+                    &e,
+                );
                 return Err(e);
             }
         }
-        if inplace {
-            self.targets_unstamped(
+        if inplace
+            && let Err(e) = self.targets_unstamped(
                 &stmt.table,
                 stmt.table_qualified,
                 planned.iter().map(|(pos, _)| *pos),
                 v,
-            )?;
+            )
+        {
+            self.note_epq_rows(
+                &stmt.table,
+                stmt.table_qualified,
+                planned.iter().map(|(pos, _)| *pos),
+                &e,
+            );
+            return Err(e);
         }
         // 9.0.3 — the function scope an expression index may call, read
         // before the table is borrowed for the apply; see
@@ -4180,6 +4203,9 @@ impl Engine {
         } else {
             None
         };
+        // 9.2.0 — the rows a first run matched, if this is a run after a
+        // wait (`epq`); put back once the scan below lets go of `self`.
+        let epq = self.take_epq_rows();
         // v7.39 (round 524) — with the session: `DELETE … WHERE
         // current_setting('app.tenant') = …` matched nothing.
         let sess = self.dml_session();
@@ -4262,6 +4288,12 @@ impl Engine {
                 (0..table.row_count()).collect()
             }
         };
+        // 9.2.0 — a run after a wait keeps only the rows its first run
+        // matched, at their newest version (`epq`).
+        let mut candidate_positions = candidate_positions;
+        if let Some(epq) = &epq {
+            epq.retain(table, &mut candidate_positions, |p| *p);
+        }
         for (loop_n, &i) in candidate_positions.iter().enumerate() {
             if loop_n.is_multiple_of(256) {
                 cancel.check()?;
@@ -4368,6 +4400,7 @@ impl Engine {
         // cascade plan that stage 3 applies after the primary delete.
         // SET NULL / SET DEFAULT remain Unsupported until v7.6.5.
         let _ = table;
+        self.put_epq_rows(epq);
         // v7.12.5 — BEFORE DELETE row-level triggers. Each fires
         // with NEW=None / OLD=pre-delete row; RETURN OLD (or NEW)
         // = proceed, RETURN NULL = skip the row entirely. The
@@ -4506,16 +4539,30 @@ impl Engine {
                 if !dml_in_tx {
                     self.shared.locks.lock().release_all(xmax);
                 }
+                self.note_epq_rows(
+                    &stmt.table,
+                    stmt.table_qualified,
+                    positions.iter().copied(),
+                    &e,
+                );
                 return Err(e);
             }
         }
-        if inplace {
-            self.targets_unstamped(
+        if inplace
+            && let Err(e) = self.targets_unstamped(
                 &stmt.table,
                 stmt.table_qualified,
                 positions.iter().copied(),
                 xmax,
-            )?;
+            )
+        {
+            self.note_epq_rows(
+                &stmt.table,
+                stmt.table_qualified,
+                positions.iter().copied(),
+                &e,
+            );
+            return Err(e);
         }
         let table = self
             .active_catalog_mut()

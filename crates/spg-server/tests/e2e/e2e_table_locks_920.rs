@@ -323,3 +323,47 @@ fn lock_table_read_only_and_misspelt_modes_answer_as_pg() {
     );
     ok(&mut s, "ROLLBACK");
 }
+
+/// 9.2.0 — a READ COMMITTED statement that waited for a row re-checks the
+/// rows its own snapshot matched, at their newest version, and does not
+/// take up a row the snapshot never saw. PostgreSQL 18, measured with A
+/// inserting row 1 and moving row 0 to 5 in an open transaction that then
+/// commits: every answer below is PostgreSQL's. SPG used to run the
+/// statement again under a new snapshot, and changed, deleted or locked
+/// row 1 as well.
+#[test]
+fn a_statement_that_waited_rechecks_only_the_rows_its_snapshot_matched() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = common::ChildGuard(child);
+    let a_writes = [
+        "INSERT INTO t VALUES (1, 1)",
+        "UPDATE t SET v = 5 WHERE id = 0",
+    ];
+    for (other, answer, after) in [
+        ("UPDATE t SET v = v + 100", vec![], vec!["0|105", "1|1"]),
+        (
+            "UPDATE t SET v = v + 1000 WHERE v < 3",
+            vec![],
+            vec!["0|5", "1|1"],
+        ),
+        ("DELETE FROM t", vec![], vec!["1|1"]),
+        ("DELETE FROM t WHERE v < 3", vec![], vec!["0|5", "1|1"]),
+        (
+            "SELECT id FROM t ORDER BY id FOR UPDATE",
+            vec!["0"],
+            vec!["0|5", "1|1"],
+        ),
+    ] {
+        fresh_table(&addr);
+        let (r, waited) = beside(&addr, &a_writes, other, "COMMIT", HOLD);
+        assert!(waited, "{other}: waited for the writer");
+        assert_eq!(r.expect(other), answer, "{other}");
+        let mut s = connect(&addr);
+        assert_eq!(
+            ok(&mut s, "SELECT id, v FROM t ORDER BY id"),
+            after,
+            "{other}"
+        );
+    }
+}

@@ -2543,6 +2543,11 @@ impl Engine {
         //
         // PostgreSQL 18.6 answers `UPDATE 1`.
         self.release_autocommit_stmt_locks();
+        // 9.2.0 — the rows a first run matched are kept only while the
+        // statement waits to run again.
+        if !matches!(result, Err(EngineError::LockWouldBlock)) {
+            self.clear_epq();
+        }
         if result.is_ok() {
             self.record_tx_stmt(&tx_class, takes_snapshot);
             self.record_tx_reads(read_tables);
