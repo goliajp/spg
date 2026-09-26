@@ -294,7 +294,7 @@ impl crate::Engine {
             .tx_versions
             .lock()
             .active
-            .iter()
+            .keys()
             .copied()
             .filter(|&v| v != own && !subs.contains(v))
             .collect();

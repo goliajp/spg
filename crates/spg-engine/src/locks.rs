@@ -78,6 +78,22 @@ struct RelLock {
     /// node the wait-for graph knows it by.
     version: u64,
     mode: TableLockMode,
+    /// A request's: when it began to wait (the host's clock), kept across
+    /// the retries it keeps its place through.
+    since_us: Option<i64>,
+}
+
+/// 9.2.0 — a table lock as `pg_locks` lists it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RelLockRow {
+    pub rel: RelId,
+    /// The session that holds it or asks for it.
+    pub owner: u32,
+    pub version: u64,
+    pub mode: TableLockMode,
+    pub granted: bool,
+    /// For a request: when it began to wait.
+    pub since_us: Option<i64>,
 }
 
 /// 9.2.0 — the locks on one table: those granted, and those waiting in
@@ -324,6 +340,7 @@ impl LockTable {
                 owner,
                 version,
                 mode,
+                since_us: None,
             });
             e.queue.retain(|q| q.owner != owner);
             self.wait_for.remove(&version);
@@ -341,6 +358,7 @@ impl LockTable {
                         owner,
                         version,
                         mode,
+                        since_us: None,
                     }),
                 }
                 self.wait_on_versions(version, &blockers)
@@ -378,17 +396,60 @@ impl LockTable {
             .count()
     }
 
-    /// 9.2.0 — every table lock, as `(relation, writer version, mode,
-    /// granted)`, for `pg_locks`.
+    /// 9.2.0 — every table lock, held or asked for, for `pg_locks`.
     #[must_use]
-    pub fn enumerate_relations(&self) -> Vec<(RelId, u64, TableLockMode, bool)> {
+    pub fn enumerate_relations(&self) -> Vec<RelLockRow> {
         let mut out = Vec::new();
         for (&rel, e) in &self.relations {
-            for h in &e.granted {
-                out.push((rel, h.version, h.mode, true));
+            for (l, granted) in e
+                .granted
+                .iter()
+                .map(|h| (h, true))
+                .chain(e.queue.iter().map(|q| (q, false)))
+            {
+                out.push(RelLockRow {
+                    rel,
+                    owner: l.owner,
+                    version: l.version,
+                    mode: l.mode,
+                    granted,
+                    since_us: l.since_us,
+                });
             }
-            for q in &e.queue {
-                out.push((rel, q.version, q.mode, false));
+        }
+        out
+    }
+
+    /// 9.2.0 — session `owner`'s requests began to wait at `now`, unless
+    /// they already had.
+    pub fn mark_relation_wait(&mut self, owner: u32, now: Option<i64>) {
+        for e in self.relations.values_mut() {
+            for q in &mut e.queue {
+                if q.owner == owner && q.since_us.is_none() {
+                    q.since_us = now;
+                }
+            }
+        }
+    }
+
+    /// 9.2.0 — the sessions a table-lock request of `owner` waits behind:
+    /// those holding a conflicting mode, and those asking for one ahead of
+    /// it in the queue — what `pg_blocking_pids` counts, and the same
+    /// question [`Self::acquire_relation`] asks.
+    #[must_use]
+    pub fn relation_blockers_of(&self, owner: u32) -> Vec<u32> {
+        let mut out = Vec::new();
+        for e in self.relations.values() {
+            let Some(at) = e.queue.iter().position(|q| q.owner == owner) else {
+                continue;
+            };
+            let mode = e.queue[at].mode;
+            let holds_any = e.granted.iter().any(|h| h.owner == owner);
+            let ahead: &[RelLock] = if holds_any { &[] } else { &e.queue[..at] };
+            for l in e.granted.iter().chain(ahead) {
+                if l.owner != owner && rel_modes_conflict(l.mode, mode) && !out.contains(&l.owner) {
+                    out.push(l.owner);
+                }
             }
         }
         out
@@ -765,13 +826,15 @@ impl crate::Engine {
                 .acquire(rel, *rid, mode, version, WaitPolicy::Wait)
             {
                 LockOutcome::Granted => {}
-                LockOutcome::WouldBlock { .. } => {
+                LockOutcome::WouldBlock { on } => {
+                    self.note_wait(&on, Some((rel, *rid, mode)));
                     return Err(crate::EngineError::LockWouldBlock);
                 }
                 LockOutcome::Deadlock { victim } if victim == version => {
                     return Err(crate::EngineError::LockDeadlock);
                 }
                 LockOutcome::Deadlock { .. } => {
+                    self.note_wait(&[], Some((rel, *rid, mode)));
                     return Err(crate::EngineError::LockWouldBlock);
                 }
                 // Wait policy never yields Skip / NotAvailable.

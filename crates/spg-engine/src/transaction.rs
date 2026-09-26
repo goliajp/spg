@@ -1725,6 +1725,7 @@ impl crate::Engine {
         let in_tx = self.is_tx_open(tx);
         self.withdraw_session_table_locks(in_tx);
         self.clear_epq_after_failed_wait(in_tx.then_some(tx));
+        self.clear_wait_note();
         if self.sess().speaks_mysql {
             return;
         }

@@ -415,6 +415,25 @@ impl Engine {
     /// `state` derived from the in-transaction / running-query flags.
     pub(crate) fn exec_pg_stat_activity(&self) -> QueryResult {
         let columns = pg_stat_activity_schema();
+        // 9.2.0 — a statement waiting for a lock says what on, as
+        // PostgreSQL's does: a transaction to end, or a table.
+        let waiting_on_tx: alloc::collections::BTreeSet<u32> = self
+            .shared
+            .waits
+            .lock()
+            .iter()
+            .filter(|(_, w)| !w.on.is_empty())
+            .map(|(pid, _)| *pid)
+            .collect();
+        let waiting_on_table: alloc::collections::BTreeSet<u32> = self
+            .shared
+            .locks
+            .lock()
+            .enumerate_relations()
+            .into_iter()
+            .filter(|l| !l.granted)
+            .map(|l| l.owner)
+            .collect();
         let rows: Vec<Row<'static>> = self
             .activity_provider
             .map(|f| f())
@@ -489,8 +508,18 @@ impl Engine {
                         started
                     }, // query_start
                     Value::Null, // state_change
-                    Value::text(r.wait_event_type),
-                    Value::text(r.wait_event),
+                    if waiting_on_tx.contains(&r.pid) || waiting_on_table.contains(&r.pid) {
+                        Value::text("Lock")
+                    } else {
+                        Value::text(r.wait_event_type)
+                    },
+                    if waiting_on_tx.contains(&r.pid) {
+                        Value::text("transactionid")
+                    } else if waiting_on_table.contains(&r.pid) {
+                        Value::text("relation")
+                    } else {
+                        Value::text(r.wait_event)
+                    },
                     if state.is_empty() {
                         Value::Null
                     } else {
@@ -533,7 +562,10 @@ impl Engine {
             let versions = self.shared.tx_versions.lock();
             (
                 versions.active.len() as i32,
-                versions.active.first().copied().unwrap_or(cv as u64) as i64,
+                versions
+                    .active
+                    .first_key_value()
+                    .map_or(cv as u64, |(v, _)| *v) as i64,
             )
         };
         let rows = alloc::vec![Row::new(alloc::vec![
@@ -874,87 +906,173 @@ impl Engine {
     /// PostgreSQL 18.6 on the published 9.0.3, with a `FOR UPDATE`
     /// transaction running: PG listed 11 rows, SPG 0.
     pub(crate) fn exec_pg_locks(&self) -> QueryResult {
+        use spg_sql::ast::TableLockMode as M;
         let columns = pg_locks_schema();
-        // The relation a `RelId` names, so `relation` reads as a table
-        // name rather than as an internal number.
-        let names: alloc::collections::BTreeMap<u64, String> = self
-            .world
-            .catalog
+        let cat = self.active_catalog();
+        // 9.2.0 — `relation` is the table's oid, as `pg_class` numbers it:
+        // a monitor joins the two, or compares with `'t'::regclass`.
+        let tables: BTreeMap<u64, (i64, &spg_storage::Table)> = cat
             .table_names()
             .into_iter()
-            .filter_map(|n| {
-                let rel = self.world.catalog.get(&n)?.rel_id();
-                Some((rel.0, n))
+            .enumerate()
+            .filter_map(|(pos, n)| {
+                let t = cat.get(&n)?;
+                Some((
+                    t.rel_id().0,
+                    (crate::system_catalog::OID_TABLE_BASE + pos as i64, t),
+                ))
             })
             .collect();
-        let database = self
-            .session_param("spg.database")
-            .map_or_else(|| String::from("spg"), String::from);
-        let (tuples, relations) = {
-            let locks = self.shared.locks.lock();
-            (locks.enumerate(), locks.enumerate_relations())
+        let oid_of = |rel: spg_storage::row_header::RelId| tables.get(&rel.0).map(|(oid, _)| *oid);
+        let database = Value::BigInt(crate::system_catalog::CONNECTED_DATABASE_OID);
+        let relations = self.shared.locks.lock().enumerate_relations();
+        let active: BTreeMap<u64, u32> = self.shared.tx_versions.lock().active.clone();
+        let waits: BTreeMap<u32, crate::lock_waits::Wait> = self.shared.waits.lock().clone();
+        // A backend's locks share one `virtualtransaction`: its session,
+        // and its transaction's writer version (0 outside one).
+        let mut own_version: BTreeMap<u32, u64> = BTreeMap::new();
+        for (&v, &owner) in &active {
+            own_version.entry(owner).or_insert(v);
+        }
+        for (&pid, w) in &waits {
+            if let Some(v) = w.own {
+                own_version.entry(pid).or_insert(v);
+            }
+        }
+        let vtx = |pid: u32| {
+            Value::text(alloc::format!(
+                "{pid}/{}",
+                own_version.get(&pid).copied().unwrap_or(0)
+            ))
         };
-        // 9.2.0 — table-level locks, as PG reports them.
-        let relation_rows = relations.into_iter().map(|(rel, version, mode, granted)| {
-            use spg_sql::ast::TableLockMode as M;
+        let xid = |v: u64| Value::Xid(u32::try_from(v).unwrap_or(u32::MAX));
+        let pid_value = |pid: u32| Value::Int(i32::try_from(pid).unwrap_or(i32::MAX));
+        let since = |us: Option<i64>| us.map_or(Value::Null, Value::Timestamp);
+        let row = |locktype: &str,
+                   relation: Option<i64>,
+                   tid: Option<(i32, i16)>,
+                   transactionid: Option<u64>,
+                   pid: u32,
+                   mode: &str,
+                   granted: bool,
+                   waitstart: Value<'static>| {
             Row::new(alloc::vec![
-                Value::text(String::from("relation")),
-                Value::text(database.clone()),
-                names.get(&rel.0).map_or_else(
-                    || Value::text(alloc::format!("{}", rel.0)),
-                    |n| Value::text(n.clone()),
-                ),
-                Value::text(alloc::format!("{version}")),
-                Value::Int(0),
-                Value::text(String::from(match mode {
-                    M::AccessShare => "AccessShareLock",
-                    M::RowShare => "RowShareLock",
-                    M::RowExclusive => "RowExclusiveLock",
-                    M::ShareUpdateExclusive => "ShareUpdateExclusiveLock",
-                    M::Share => "ShareLock",
-                    M::ShareRowExclusive => "ShareRowExclusiveLock",
-                    M::Exclusive => "ExclusiveLock",
-                    M::AccessExclusive => "AccessExclusiveLock",
-                })),
+                Value::text(String::from(locktype)),
+                if relation.is_some() {
+                    database.clone()
+                } else {
+                    Value::Null
+                },
+                relation.map_or(Value::Null, Value::BigInt),
+                tid.map_or(Value::Null, |(p, _)| Value::Int(p)),
+                tid.map_or(Value::Null, |(_, t)| Value::SmallInt(t)),
+                Value::Null, // virtualxid: SPG takes no lock on one
+                transactionid.map_or(Value::Null, xid),
+                Value::Null, // classid
+                Value::Null, // objid
+                Value::Null, // objsubid
+                vtx(pid),
+                pid_value(pid),
+                Value::text(String::from(mode)),
                 Value::Bool(granted),
                 Value::Bool(false),
-                Value::Null,
+                waitstart,
             ])
-        });
-        let rows: Vec<Row<'static>> = relation_rows
-            .collect::<Vec<_>>()
-            .into_iter()
-            .chain(
-                tuples
-                    .into_iter()
-                    .map(|(rel, row, version, mode, granted)| {
-                        Row::new(alloc::vec![
-                            Value::text(String::from("tuple")),
-                            // The same source `current_database()` reads; "spg"
-                            // is the embedded default there too.
-                            Value::text(database.clone()),
-                            names.get(&rel.0).map_or_else(
-                                || Value::text(alloc::format!("{}", rel.0)),
-                                |n| Value::text(n.clone()),
-                            ),
-                            // PG's `virtualtransaction` is "backendID/localXID";
-                            // SPG's writer version is the identity a lock is
-                            // held under, and the row id says which row.
-                            Value::text(alloc::format!("{version}/{}", row.0)),
-                            Value::Int(0),
-                            Value::text(String::from(match mode {
-                                crate::locks::LockMode::KeyShare => "KeyShareLock",
-                                crate::locks::LockMode::Share => "ShareLock",
-                                crate::locks::LockMode::NoKeyUpdate => "ExclusiveLock",
-                                crate::locks::LockMode::Exclusive => "AccessExclusiveLock",
-                            })),
-                            Value::Bool(granted),
-                            Value::Bool(false),
-                            Value::Null,
-                        ])
-                    }),
-            )
-            .collect();
+        };
+        let mut rows: Vec<Row<'static>> = Vec::new();
+        // Table-level locks, held and asked for.
+        for l in relations {
+            let mode = match l.mode {
+                M::AccessShare => "AccessShareLock",
+                M::RowShare => "RowShareLock",
+                M::RowExclusive => "RowExclusiveLock",
+                M::ShareUpdateExclusive => "ShareUpdateExclusiveLock",
+                M::Share => "ShareLock",
+                M::ShareRowExclusive => "ShareRowExclusiveLock",
+                M::Exclusive => "ExclusiveLock",
+                M::AccessExclusive => "AccessExclusiveLock",
+            };
+            rows.push(row(
+                "relation",
+                oid_of(l.rel),
+                None,
+                None,
+                l.owner,
+                mode,
+                l.granted,
+                since(l.since_us),
+            ));
+        }
+        // A statement waiting holds the lock on the row it waits for, in
+        // the strength it asked (the mode names are PostgreSQL's), and
+        // asks to share the id of each transaction it waits for. The
+        // rows a transaction has locked are not listed: PostgreSQL marks
+        // them on the row, and lists only the transaction's id.
+        for (&pid, w) in &waits {
+            if let Some((rel, rid, mode)) = w.row {
+                let tid = tables
+                    .get(&rel.0)
+                    .and_then(|(_, t)| t.rowid_position(rid))
+                    .map(|pos| (0, i16::try_from(pos + 1).unwrap_or(i16::MAX)));
+                let mode = match mode {
+                    crate::locks::LockMode::KeyShare => "AccessShareLock",
+                    crate::locks::LockMode::Share => "RowShareLock",
+                    crate::locks::LockMode::NoKeyUpdate => "ExclusiveLock",
+                    crate::locks::LockMode::Exclusive => "AccessExclusiveLock",
+                };
+                rows.push(row(
+                    "tuple",
+                    oid_of(rel),
+                    tid,
+                    None,
+                    pid,
+                    mode,
+                    true,
+                    Value::Null,
+                ));
+            }
+            if let Some(v) = w.own
+                && !active.contains_key(&v)
+            {
+                rows.push(row(
+                    "transactionid",
+                    None,
+                    None,
+                    Some(v),
+                    pid,
+                    "ExclusiveLock",
+                    true,
+                    Value::Null,
+                ));
+            }
+            for &v in &w.on {
+                if active.contains_key(&v) {
+                    rows.push(row(
+                        "transactionid",
+                        None,
+                        None,
+                        Some(v),
+                        pid,
+                        "ShareLock",
+                        false,
+                        since(w.since_us),
+                    ));
+                }
+            }
+        }
+        // Each transaction in flight holds its own id exclusively.
+        for (&v, &owner) in &active {
+            rows.push(row(
+                "transactionid",
+                None,
+                None,
+                Some(v),
+                owner,
+                "ExclusiveLock",
+                true,
+                Value::Null,
+            ));
+        }
         QueryResult::Rows { columns, rows }
     }
 
@@ -1411,9 +1529,15 @@ impl Engine {
     #[must_use]
     pub fn vacuum_oldest_active(&self) -> u64 {
         let mut floor = spg_storage::row_header::current_version();
-        // In-flight writers: `active_writer_versions` is a BTreeSet, so
-        // `.iter().next()` is its minimum.
-        let min_writer = self.shared.tx_versions.lock().active.first().copied();
+        // In-flight writers: the map is ordered, so its first key is the
+        // minimum.
+        let min_writer = self
+            .shared
+            .tx_versions
+            .lock()
+            .active
+            .first_key_value()
+            .map(|(v, _)| *v);
         if let Some(min_writer) = min_writer {
             floor = floor.min(min_writer);
         }
@@ -1437,19 +1561,28 @@ pub static AUTOVACUUM_FIRE_COUNT: core::sync::atomic::AtomicU64 =
 /// `exec_pg_locks`, which is why `pg_locks` answered a query and had
 /// no `pg_attribute` rows.
 pub(crate) fn pg_locks_schema() -> Vec<ColumnSchema> {
+    // 9.2.0 — PostgreSQL 18's sixteen columns, in its order and with its
+    // types. There were nine, `database` and `relation` were names, and
+    // `waitstart` was `waitstart_us`: a monitor comparing `relation` with
+    // `'t'::regclass`, or joining it to `pg_class.oid`, failed.
     alloc::vec![
         ColumnSchema::new("locktype", DataType::Text, false),
-        ColumnSchema::new("database", DataType::Text, false),
-        ColumnSchema::new("relation", DataType::Text, false),
+        ColumnSchema::new("database", DataType::Oid, true),
+        ColumnSchema::new("relation", DataType::Oid, true),
+        ColumnSchema::new("page", DataType::Int, true),
+        ColumnSchema::new("tuple", DataType::SmallInt, true),
+        ColumnSchema::new("virtualxid", DataType::Text, true),
+        ColumnSchema::new("transactionid", DataType::Xid, true),
+        ColumnSchema::new("classid", DataType::Oid, true),
+        ColumnSchema::new("objid", DataType::Oid, true),
+        ColumnSchema::new("objsubid", DataType::SmallInt, true),
         ColumnSchema::new("virtualtransaction", DataType::Text, false),
         ColumnSchema::new("pid", DataType::Int, false),
         ColumnSchema::new("mode", DataType::Text, false),
         ColumnSchema::new("granted", DataType::Bool, false),
         ColumnSchema::new("fastpath", DataType::Bool, false),
-        // 9.0.4 — nullable, as PostgreSQL's `waitstart` is: a granted
-        // lock never waited. Declared NOT NULL, the first row
-        // `pg_locks` ever produced was refused by its own schema.
-        ColumnSchema::new("waitstart_us", DataType::BigInt, true),
+        // Nullable: a granted lock never waited.
+        ColumnSchema::new("waitstart", DataType::Timestamptz, true),
     ]
 }
 

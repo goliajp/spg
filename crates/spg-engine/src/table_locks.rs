@@ -286,6 +286,9 @@ impl crate::Engine {
         if outcome.is_ok() && !in_tx {
             locks.release_relations_of(owner);
         }
+        if matches!(outcome, Err(EngineError::LockWouldBlock)) {
+            locks.mark_relation_wait(owner, self.clock.map(|c| c()));
+        }
         self.shared
             .rel_strong
             .store(locks.strong_relation_locks(), Ordering::Release);

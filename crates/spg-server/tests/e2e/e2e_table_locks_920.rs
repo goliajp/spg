@@ -367,3 +367,204 @@ fn a_statement_that_waited_rechecks_only_the_rows_its_snapshot_matched() {
         );
     }
 }
+
+/// Session A runs `hold` in a transaction; session B then runs `other`
+/// and waits for A. Once B is seen waiting, a third session runs each of
+/// `looks` (`{a}` and `{b}` stand for the two sessions' pids). A then
+/// commits, B finishes, and `after` is run. Returns the answers to
+/// `looks`, then to `after`.
+fn watch_a_wait(
+    addr: &str,
+    hold: &[&str],
+    other: &str,
+    looks: &[&str],
+    after: &[&str],
+) -> (
+    Vec<Result<Vec<String>, String>>,
+    Vec<Result<Vec<String>, String>>,
+) {
+    let mut a = connect(addr);
+    let a_pid = ok(&mut a, "SELECT pg_backend_pid()").remove(0);
+    ok(&mut a, "BEGIN");
+    for sql in hold {
+        ok(&mut a, sql);
+    }
+    let mut b = connect(addr);
+    let b_pid = ok(&mut b, "SELECT pg_backend_pid()").remove(0);
+    let other = other.to_string();
+    let waiter = std::thread::spawn(move || q(&mut b, &other));
+    let mut c = connect(addr);
+    let is_waiting = format!("SELECT wait_event_type FROM pg_stat_activity WHERE pid = {b_pid}");
+    assert!(
+        common::wait_until(Duration::from_secs(10), || {
+            q(&mut c, &is_waiting).is_ok_and(|r| r == ["Lock"])
+        }),
+        "B never waited: {:?}",
+        q(&mut c, &is_waiting)
+    );
+    let fill = |sql: &str| sql.replace("{a}", &a_pid).replace("{b}", &b_pid);
+    let seen = looks.iter().map(|sql| q(&mut c, &fill(sql))).collect();
+    ok(&mut a, "COMMIT");
+    waiter.join().unwrap().expect("B ran once A committed");
+    let later = after.iter().map(|sql| q(&mut c, &fill(sql))).collect();
+    (seen, later)
+}
+
+/// A statement waiting for a row is visible to a monitor, in the shape
+/// PostgreSQL 18 gives it. SPG listed nothing that was not granted,
+/// `pg_blocking_pids` answered NULL whoever waited, and `pg_locks` could
+/// not be joined to anything (`relation "pg_locks" does not exist`).
+#[test]
+fn a_statement_waiting_for_a_row_is_seen_as_pg_shows_it() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = common::ChildGuard(child);
+    fresh_table(&addr);
+    let (seen, later) = watch_a_wait(
+        &addr,
+        &["UPDATE t SET v = 1 WHERE id = 0"],
+        "UPDATE t SET v = 2 WHERE id = 0",
+        &[
+            "SELECT locktype, mode, granted, waitstart IS NOT NULL FROM pg_locks \
+             WHERE pid = {b} ORDER BY 1, 2",
+            "SELECT relation = 't'::regclass, page, tuple FROM pg_locks \
+             WHERE pid = {b} AND locktype = 'tuple'",
+            "SELECT pg_blocking_pids({b}) = ARRAY[{a}], pg_blocking_pids({a})",
+            "SELECT wait_event_type, wait_event FROM pg_stat_activity WHERE pid = {b}",
+            "SELECT l.locktype, l.mode FROM pg_locks l JOIN pg_class c ON c.oid = l.relation \
+             WHERE c.relname = 't' AND l.pid = {a}",
+            "SELECT count(*) FROM pg_locks h JOIN pg_locks w ON h.transactionid = w.transactionid \
+             WHERE h.granted AND NOT w.granted AND h.pid = {a} AND w.pid = {b}",
+            "SELECT count(*) FROM pg_stat_activity blocked JOIN pg_stat_activity blocking \
+             ON blocking.pid = ANY(pg_blocking_pids(blocked.pid)) \
+             WHERE blocked.pid = {b} AND blocking.pid = {a}",
+        ],
+        &[
+            "SELECT count(*) FROM pg_locks WHERE pid IN ({a}, {b})",
+            "SELECT pg_blocking_pids({b})",
+        ],
+    );
+    let expect: [&[&str]; 7] = [
+        &[
+            "transactionid|ExclusiveLock|t|f",
+            "transactionid|ShareLock|f|t",
+            "tuple|ExclusiveLock|t|f",
+        ],
+        &["t|0|1"],
+        &["t|{}"],
+        &["Lock|transactionid"],
+        &["relation|RowExclusiveLock"],
+        &["1"],
+        &["1"],
+    ];
+    for (got, want) in seen.iter().zip(expect) {
+        assert_eq!(
+            got,
+            &Ok(want.iter().map(|w| w.to_string()).collect::<Vec<_>>())
+        );
+    }
+    assert_eq!(
+        later,
+        [Ok(vec!["0".to_string()]), Ok(vec!["{}".to_string()])]
+    );
+}
+
+/// The waiter's `tuple` lock carries the strength it asked for, under
+/// PostgreSQL's mode names (measured on 18.6).
+#[test]
+fn a_waiter_holds_its_row_in_the_mode_pg_names() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = common::ChildGuard(child);
+    for (hold, other, mode) in [
+        (
+            "DELETE FROM t WHERE id = 0",
+            "SELECT id FROM t WHERE id = 0 FOR KEY SHARE",
+            "AccessShareLock",
+        ),
+        (
+            "UPDATE t SET v = 1 WHERE id = 0",
+            "SELECT id FROM t WHERE id = 0 FOR SHARE",
+            "RowShareLock",
+        ),
+        (
+            "UPDATE t SET v = 1 WHERE id = 0",
+            "SELECT id FROM t WHERE id = 0 FOR NO KEY UPDATE",
+            "ExclusiveLock",
+        ),
+        (
+            "UPDATE t SET v = 1 WHERE id = 0",
+            "SELECT id FROM t WHERE id = 0 FOR UPDATE",
+            "AccessExclusiveLock",
+        ),
+        (
+            "UPDATE t SET v = 1 WHERE id = 0",
+            "DELETE FROM t WHERE id = 0",
+            "AccessExclusiveLock",
+        ),
+    ] {
+        fresh_table(&addr);
+        let (seen, _) = watch_a_wait(
+            &addr,
+            &[hold],
+            other,
+            &["SELECT mode FROM pg_locks WHERE pid = {b} AND locktype = 'tuple'"],
+            &[],
+        );
+        assert_eq!(seen, [Ok(vec![mode.to_string()])], "{other}");
+    }
+}
+
+/// A statement waiting for a table is seen waiting for it.
+#[test]
+fn a_statement_waiting_for_a_table_is_seen_as_pg_shows_it() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = common::ChildGuard(child);
+    fresh_table(&addr);
+    let (seen, _) = watch_a_wait(
+        &addr,
+        &["LOCK TABLE t IN ACCESS EXCLUSIVE MODE"],
+        "SELECT count(*) FROM t",
+        &[
+            "SELECT locktype, relation = 't'::regclass, mode, granted, waitstart IS NOT NULL \
+             FROM pg_locks WHERE pid = {b}",
+            "SELECT pg_blocking_pids({b}) = ARRAY[{a}]",
+            "SELECT wait_event_type, wait_event FROM pg_stat_activity WHERE pid = {b}",
+        ],
+        &[],
+    );
+    let expect: [&[&str]; 3] = [
+        &["relation|t|AccessShareLock|f|t"],
+        &["t"],
+        &["Lock|relation"],
+    ];
+    for (got, want) in seen.iter().zip(expect) {
+        assert_eq!(
+            got,
+            &Ok(want.iter().map(|w| w.to_string()).collect::<Vec<_>>())
+        );
+    }
+}
+
+/// `pg_locks` has PostgreSQL 18's sixteen columns, with its types.
+#[test]
+fn pg_locks_has_pg_columns() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = common::ChildGuard(child);
+    let mut s = connect(&addr);
+    assert_eq!(
+        ok(
+            &mut s,
+            "SELECT string_agg(attname || ':' || atttypid::regtype::text, ' ' ORDER BY attnum) \
+             FROM pg_attribute WHERE attrelid = 'pg_locks'::regclass AND attnum > 0"
+        ),
+        [
+            "locktype:text database:oid relation:oid page:integer tuple:smallint \
+          virtualxid:text transactionid:xid classid:oid objid:oid objsubid:smallint \
+          virtualtransaction:text pid:integer mode:text granted:boolean fastpath:boolean \
+          waitstart:timestamp with time zone"
+        ]
+    );
+}

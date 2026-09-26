@@ -172,6 +172,7 @@ impl crate::Engine {
     /// they have, or `LockDeadlock` when waiting would close a cycle and
     /// this transaction is the one to give way.
     pub(crate) fn waiting_for(&mut self, holders: &[u64]) -> EngineError {
+        self.note_wait(holders, None);
         // An autocommit statement holds nothing across the retry, so it
         // cannot close a cycle; it waits without an edge.
         let Some(v) = self.own_writer_version() else {

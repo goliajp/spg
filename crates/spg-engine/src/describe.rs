@@ -520,8 +520,13 @@ fn describe_select_items(
             // A qualified wildcard over a single relation describes the
             // same as `*`; the multi-relation case is refused above.
             SelectItem::Wildcard | SelectItem::QualifiedWildcard(_) => {
-                for c in schema_cols {
-                    out.push(c.clone());
+                // `*` skips the system columns a catalog view carries, by
+                // the executor's own rule, so the two agree on its shape.
+                let skip = crate::select::synthetic_system_positions(schema_cols);
+                for (c, skipped) in schema_cols.iter().zip(skip) {
+                    if !skipped {
+                        out.push(c.clone());
+                    }
                 }
             }
             SelectItem::Expr { expr, alias } => {

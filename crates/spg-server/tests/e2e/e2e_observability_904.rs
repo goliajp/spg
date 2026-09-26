@@ -98,22 +98,15 @@ fn an_open_transaction_and_its_locks_are_visible_from_another_connection() {
         "1",
         "and says when the transaction began",
     );
-    assert_eq!(
-        one(
-            &mut b,
-            "SELECT count(*) FROM pg_locks WHERE relation = 't' AND granted \
-             AND locktype = 'tuple'"
-        ),
-        "1",
-        "the row A holds",
-    );
-    // 9.2.0 — and the table, in the mode a locking read takes.
+    // 9.2.0 — as PostgreSQL 18 lists a transaction holding a row: by its
+    // transaction id (the row carries the mark), and the table, in the
+    // mode a locking read takes.
     assert_eq!(
         rows(
             &mut b,
             "SELECT locktype, mode FROM pg_locks ORDER BY locktype"
         ),
-        "relation|RowShareLock\ntuple|AccessExclusiveLock\n",
+        "relation|RowShareLock\ntransactionid|ExclusiveLock\n",
     );
 
     // And both go back when the transaction ends.

@@ -36,6 +36,9 @@ const AGREE: &[&str] = &[
     "SELECT tablename FROM pg_tables",
     "SELECT table_name FROM information_schema.tables",
     "SELECT name FROM pg_settings",
+    // 9.2.0 — `*` over a catalog view skips the system columns it
+    // carries, in Describe as in Execute.
+    "SELECT * FROM pg_namespace",
     // The second family: views that never reach the catalog at all —
     // each is a fixed row set built inside its own exec_* function.
     "SELECT pid FROM pg_stat_activity",

@@ -198,11 +198,8 @@ fn v7_37_14_wait_event_type_column_position() {
 }
 
 /// v7.37.14 (B6.5 TDD) — `pg_locks` is a queryable SQL surface.
-/// Row set is empty until v7.37.15 lands per-row tuple locks; the
-/// 9-column schema (locktype / database / relation /
-/// virtualtransaction / pid / mode / granted / fastpath /
-/// waitstart_us) ships now so adopters can build monitoring
-/// queries that survive the v7.37.15 transition unchanged.
+/// 9.2.0 — with PostgreSQL 18's sixteen columns; empty while nothing is
+/// locked.
 #[test]
 fn v7_37_14_pg_locks_surface_queryable() {
     let dir = unique_tmpdir("pglocks");
@@ -215,25 +212,18 @@ fn v7_37_14_pg_locks_surface_queryable() {
     let msgs = read_until_ready(&mut s);
     let rd = msgs.iter().find(|m| m.ty == b'T').expect("RowDescription");
     let cell_count = u16::from_be_bytes([rd.body[0], rd.body[1]]) as usize;
-    assert_eq!(
-        cell_count, 9,
-        "pg_locks has 9 columns (locktype, database, relation, virtualtransaction, \
-         pid, mode, granted, fastpath, waitstart_us)"
-    );
-    // Row set empty until v7.37.15 lands tuple locks.
+    assert_eq!(cell_count, 16, "pg_locks has PostgreSQL 18's 16 columns");
     let data_rows: Vec<&PgMessage> = msgs.iter().filter(|m| m.ty == b'D').collect();
     assert!(
         data_rows.is_empty(),
-        "pre-v7.37.15 pg_locks should be empty (single-writer + Arc snapshot — \
-         no per-tuple lock chain to enumerate); got {} rows",
+        "nothing is locked, so pg_locks is empty; got {} rows",
         data_rows.len()
     );
 }
 
 /// v7.37.14 (B6.5 TDD) — `pg_blocking_pids(pid)` is callable as a
-/// scalar SQL function. Returns NULL pre-v7.37.15 (no per-row
-/// lock chain to walk) — but the function exists so dashboards
-/// can use the standard PG monitoring shape unchanged.
+/// scalar SQL function. 9.2.0 — a pid that waits for nothing answers
+/// `{}`, as PostgreSQL 18 does (it answered NULL).
 #[test]
 fn v7_37_14_pg_blocking_pids_function_callable() {
     let dir = unique_tmpdir("pblock");
@@ -251,16 +241,13 @@ fn v7_37_14_pg_blocking_pids_function_callable() {
         "pg_blocking_pids returns exactly one row per call (got {} rows)",
         data_rows.len()
     );
-    // The single column is NULL pre-v7.37.15.
     // pgwire DataRow body: [u16 col_count][per col: i32 len, len bytes (or -1 = NULL)]
     let body = &data_rows[0].body;
     let col_count = u16::from_be_bytes([body[0], body[1]]);
     assert_eq!(col_count, 1, "one column (the function result)");
     let len = i32::from_be_bytes([body[2], body[3], body[4], body[5]]);
-    assert_eq!(
-        len, -1,
-        "pre-v7.37.15 pg_blocking_pids returns NULL (sentinel len = -1)"
-    );
+    assert_eq!(len, 2, "an empty array");
+    assert_eq!(&body[6..8], b"{}", "an empty array");
 }
 
 /// v7.37.15 (Phase F TDD) — `spg_stat_mvcc` exposes the engine's

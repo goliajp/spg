@@ -106,6 +106,7 @@ mod joinfold;
 pub mod json;
 pub mod largeobject;
 mod limit_expr;
+mod lock_waits;
 pub mod locks;
 mod lru_map;
 mod maintenance;
@@ -1644,6 +1645,10 @@ pub struct Engine {
     /// 9.2.0 — the rows this statement's first run matched, kept while it
     /// waits and runs again ([`crate::epq`]).
     pub(crate) epq: hashbrown::HashMap<crate::epq::EpqOwner, crate::epq::EpqRows>,
+    /// 9.2.0 — for the engine a catalog query runs in: the server's shared
+    /// state it was made from, which its lock observers read
+    /// ([`crate::lock_waits`]).
+    pub(crate) observed: Option<alloc::sync::Arc<crate::shared::Shared>>,
     /// 9.2.0 — the statement just run was a COMMIT that an aborted
     /// transaction turned into a ROLLBACK; see
     /// [`Engine::statement_ran_as_rollback`].
@@ -2035,6 +2040,7 @@ impl Engine {
             stat_keys: crate::lru_map::LruMap::default(),
             rel_lock_waiting: core::sync::atomic::AtomicBool::new(false),
             epq: hashbrown::HashMap::new(),
+            observed: None,
             ran_as_rollback: false,
             tx_writer_versions: BTreeMap::new(),
             stmt_writer_version: None,
@@ -2226,7 +2232,7 @@ impl Engine {
                 reader_tx_id,
             );
         }
-        let sorted: alloc::vec::Vec<u64> = versions.active.iter().copied().collect();
+        let sorted: alloc::vec::Vec<u64> = versions.active.keys().copied().collect();
         drop(versions);
         let oldest = *sorted.first().unwrap_or(&version);
         let mut snap = spg_storage::snapshot::Snapshot::new(
@@ -2260,7 +2266,8 @@ impl Engine {
     /// writer can stamp it on `xmin` / `xmax`.
     pub fn begin_writer_version(&mut self) -> u64 {
         let v = spg_storage::row_header::next_version();
-        self.shared.tx_versions.lock().active.insert(v);
+        let session = self.session_id();
+        self.shared.tx_versions.lock().active.insert(v, session);
         v
     }
 
@@ -2322,10 +2329,21 @@ impl Engine {
         version: u64,
         policy: crate::locks::WaitPolicy,
     ) -> crate::locks::LockOutcome {
-        self.shared
+        let outcome = self
+            .shared
             .locks
             .lock()
-            .acquire(rel, row, mode, version, policy)
+            .acquire(rel, row, mode, version, policy);
+        match &outcome {
+            crate::locks::LockOutcome::WouldBlock { on } => {
+                self.note_locking_read_wait(on, Some((rel, row, mode)));
+            }
+            crate::locks::LockOutcome::Deadlock { victim } if *victim != version => {
+                self.note_locking_read_wait(&[], Some((rel, row, mode)));
+            }
+            _ => {}
+        }
+        outcome
     }
 
     /// v7.37.15 (Phase C.4) — release every lock + wait held by
@@ -2541,6 +2559,7 @@ impl Engine {
             stat_keys: crate::lru_map::LruMap::default(),
             rel_lock_waiting: core::sync::atomic::AtomicBool::new(false),
             epq: hashbrown::HashMap::new(),
+            observed: None,
             ran_as_rollback: false,
             world: crate::world::WorldRef::Owned(crate::world::World {
                 catalog: Self::shared(catalog),
@@ -2735,6 +2754,7 @@ impl Engine {
                     stat_keys: crate::lru_map::LruMap::default(),
                     rel_lock_waiting: core::sync::atomic::AtomicBool::new(false),
                     epq: hashbrown::HashMap::new(),
+                    observed: None,
                     ran_as_rollback: false,
                     world: crate::world::WorldRef::Owned(crate::world::World {
                         catalog: Self::shared(catalog),
@@ -3137,6 +3157,7 @@ impl Engine {
         self.shared.session_images.lock().remove(&id);
         // 9.2.0 — and what its statements noted while they waited.
         self.clear_epq_of_session(id);
+        self.clear_wait_note_of(id);
         // v7.39 (round 436) — a TEMPORARY table dies with its session, in
         // both PG and MySQL, and so (round 469) do TEMPORARY sequences and
         // views, which PG also drops at backend exit. Done before the
@@ -3644,7 +3665,7 @@ impl Engine {
             .tx_versions
             .lock()
             .active
-            .iter()
+            .keys()
             .copied()
             .collect();
         for v in active {

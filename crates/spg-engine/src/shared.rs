@@ -111,6 +111,12 @@ pub(crate) struct Shared {
     /// committed database, so BEGIN and ROLLBACK, which write it, each
     /// held that database alone.
     pub(crate) tx_versions: Lock<TxVersions>,
+    /// 9.2.0 — the statements waiting for a lock, by session
+    /// ([`crate::lock_waits`]).
+    pub(crate) waits: Lock<BTreeMap<u32, crate::lock_waits::Wait>>,
+    /// How many there are, read without the lock by every statement that
+    /// asks whether it is one of them.
+    pub(crate) waits_len: core::sync::atomic::AtomicUsize,
     /// 9.2.0 — the order transactions committed in, and when each table
     /// was last written by one (see [`CommitLog`]). It lived in the
     /// committed database, so a COMMIT held that database alone to count.
@@ -134,8 +140,9 @@ pub(crate) struct CommitLog {
 /// rolled back. A version in neither committed (or was never handed out).
 #[derive(Debug, Default)]
 pub(crate) struct TxVersions {
-    /// Handed out, neither committed nor rolled back.
-    pub(crate) active: BTreeSet<u64>,
+    /// Handed out, neither committed nor rolled back, with the session
+    /// that holds each (`pg_locks` names a transaction by its backend).
+    pub(crate) active: BTreeMap<u64, u32>,
     /// Rolled back: rows they stamped stay invisible until vacuum.
     pub(crate) aborted: BTreeSet<u64>,
 }

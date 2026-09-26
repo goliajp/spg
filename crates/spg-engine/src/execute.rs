@@ -958,7 +958,7 @@ impl Engine {
             let staged = if crate::system_catalog::select_references_meta_view(s) {
                 Some(self.meta_view_catalog(s)?)
             } else {
-                self.admin_view_catalog(s)
+                None
             };
             let cat = staged.as_ref().unwrap_or_else(|| self.active_catalog());
             self.validate_from_relations(s, cat)?;
@@ -989,9 +989,6 @@ impl Engine {
             {
                 return describe::describe_columns_in(stmt, &catalog, self.describe_dialect());
             }
-            if let Some(catalog) = self.admin_view_catalog(s) {
-                return describe::describe_columns_in(stmt, &catalog, self.describe_dialect());
-            }
         }
         describe::describe_columns_in(stmt, self.active_catalog(), self.describe_dialect())
     }
@@ -1001,9 +998,6 @@ impl Engine {
             if crate::system_catalog::select_references_meta_view(s)
                 && let Ok(catalog) = self.meta_view_catalog(s)
             {
-                return describe::describe_prepared_in(stmt, &catalog, self.describe_dialect());
-            }
-            if let Some(catalog) = self.admin_view_catalog(s) {
                 return describe::describe_prepared_in(stmt, &catalog, self.describe_dialect());
             }
         }
@@ -2531,6 +2525,12 @@ impl Engine {
                 _ => None,
             };
         }
+        // 9.2.0 — the rows a first run matched, and the note that it
+        // waits, are kept only while the statement waits to run again.
+        if !matches!(result, Err(EngineError::LockWouldBlock)) {
+            self.clear_epq();
+            self.clear_wait_note();
+        }
         // 9.0.3 — an autocommit statement's row locks end with it, as its
         // implicit transaction does in PostgreSQL. Only the UPDATE and
         // DELETE paths released them, so `SELECT … FOR UPDATE` outside a
@@ -2543,11 +2543,6 @@ impl Engine {
         //
         // PostgreSQL 18.6 answers `UPDATE 1`.
         self.release_autocommit_stmt_locks();
-        // 9.2.0 — the rows a first run matched are kept only while the
-        // statement waits to run again.
-        if !matches!(result, Err(EngineError::LockWouldBlock)) {
-            self.clear_epq();
-        }
         if result.is_ok() {
             self.record_tx_stmt(&tx_class, takes_snapshot);
             self.record_tx_reads(read_tables);

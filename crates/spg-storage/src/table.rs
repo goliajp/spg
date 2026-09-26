@@ -706,7 +706,10 @@ impl Table {
         self.rowid_position(rid)
     }
 
-    fn rowid_position(&self, rid: crate::row_header::RowId) -> Option<usize> {
+    /// 9.2.0 — the slot the row a RowId names occupies now, the place
+    /// `ctid` reports; `None` once it is gone.
+    #[must_use]
+    pub fn rowid_position(&self, rid: crate::row_header::RowId) -> Option<usize> {
         let n = self.rowids.len();
         let (mut lo, mut hi) = (0usize, n);
         while lo < hi {

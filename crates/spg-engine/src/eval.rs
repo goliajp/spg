@@ -300,7 +300,7 @@ impl<'a> XactView<'a> {
     pub fn status(&self, v: u64) -> spg_storage::snapshot::XactStatus {
         use spg_storage::snapshot::XactStatus;
         let versions = self.versions.lock();
-        if versions.active.contains(&v) {
+        if versions.active.contains_key(&v) {
             XactStatus::InProgress
         } else if versions.aborted.contains(&v) {
             XactStatus::Aborted

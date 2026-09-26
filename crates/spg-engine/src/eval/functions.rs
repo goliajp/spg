@@ -19310,18 +19310,29 @@ fn apply_function_dispatch(
             };
             Ok(Value::text(alloc::format!("{op}{lo},{hi}{cl}")))
         }
-        // v7.37.14 (B6.5) — PG `pg_blocking_pids(pid)` returns the
-        // array of pids currently blocking `pid`. SPG's single-
-        // writer + Arc-snapshot model means there is no per-tuple
-        // lock chain to walk (write-lock contention is at most
-        // 1-deep, fully observable via spg_stat_activity.wait_event).
-        // Until v7.37.15 lands per-row tuple locks, this function
-        // always returns NULL — but its presence keeps PG-shaped
-        // monitoring queries (`SELECT pg_blocking_pids(pid)`)
-        // syntactically valid against SPG. Tests / dashboards
-        // written today against this surface keep working when
-        // v7.37.15 starts populating real chains.
-        "pg_blocking_pids" => Ok(Value::Null),
+        // 9.2.0 — the sessions `pid` waits behind: the transactions it
+        // waits for to end, and those ahead of it for a table it asked to
+        // lock. It answered NULL, in every build, whoever was waiting; a
+        // pid that waits for nothing (or is no session) answers `{}`, as
+        // PostgreSQL 18 does.
+        "pg_blocking_pids" => {
+            let pid = match args.first() {
+                Some(Value::Int(n)) => i64::from(*n),
+                Some(Value::BigInt(n)) => *n,
+                Some(Value::SmallInt(n)) => i64::from(*n),
+                _ => return Ok(Value::Null),
+            };
+            let blockers = match (u32::try_from(pid), ctx.engine) {
+                (Ok(pid), Some(engine)) => engine.blocking_pids(pid),
+                _ => alloc::vec::Vec::new(),
+            };
+            Ok(Value::IntArray(
+                blockers
+                    .into_iter()
+                    .map(|p| Some(i32::try_from(p).unwrap_or(i32::MAX)))
+                    .collect(),
+            ))
+        }
         // v7.37.16 (16.12) — PG partition catalog scalar functions.
         // PG `pg_partition_root(regclass)` returns the top-most
         // ancestor of a partition (a partition PARENT is its own

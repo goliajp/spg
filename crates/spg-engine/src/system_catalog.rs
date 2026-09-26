@@ -4806,6 +4806,9 @@ pub(crate) fn synth_information_schema_table_constraints(
 /// here, and so does the `::regclass` cast, which is what makes the
 /// joins between them line up.
 pub(crate) const OID_TABLE_BASE: i64 = 16384;
+/// The oid of the database a session is connected to: the first row of
+/// `pg_database`, which is the connected one.
+pub(crate) const CONNECTED_DATABASE_OID: i64 = 16384;
 pub(crate) const OID_VIEW_BASE: i64 = 32768;
 pub(crate) const OID_INDEX_BASE: i64 = 100_000;
 
@@ -19715,7 +19718,7 @@ pub(crate) fn synth_pg_database(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
         .enumerate()
         .map(|(i, dbname)| {
             Row::new(alloc::vec![
-                Value::BigInt(16384 + i as i64),
+                Value::BigInt(CONNECTED_DATABASE_OID + i as i64),
                 // The name `current_database()` answers, read from the same place
                 // it reads, so the two cannot drift apart again.
                 Value::text(dbname),
@@ -23957,7 +23960,9 @@ pub(crate) fn collect_meta_view_names(
             || name.starts_with("__spg_mysql_")
     }
     fn walk_table(t: &spg_sql::ast::TableRef, into: &mut alloc::collections::BTreeSet<String>) {
-        if is_meta(&t.name) {
+        // 9.2.0 — and the views built from live state (`pg_locks`, …),
+        // unqualified as the parser leaves them.
+        if is_meta(&t.name) || crate::select::meta_view_named(&t.name).is_some() {
             into.insert(t.name.clone());
         }
         // A derived table (`FROM (SELECT …) x`, LATERAL or not) rides

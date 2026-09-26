@@ -1007,6 +1007,13 @@ impl Engine {
         temp.tz_offset_fn = self.tz_offset_fn;
         temp.tz_localize_fn = self.tz_localize_fn;
         temp.tz_abbrev_fn = self.tz_abbrev_fn;
+        // `WHERE pid = pg_backend_pid()` is how a monitor leaves itself
+        // out; the temp engine answers it for the connection asking.
+        temp.backend_pid_fn = self.backend_pid_fn;
+        // And the locks of the server, not of this private copy.
+        temp.observed = Some(alloc::sync::Arc::clone(
+            self.observed.as_ref().unwrap_or(&self.shared),
+        ));
         temp.world.meta_views_materialised = true;
         temp.exec_select_cancel(stmt, cancel)
     }
@@ -1027,7 +1034,7 @@ impl Engine {
         collect_meta_view_names(stmt, &mut needed);
         let mut catalog = self.active_catalog().clone();
         for view in &needed {
-            if catalog.get(view).is_some() {
+            if catalog.get(view).is_some() || catalog.has_view(view) {
                 continue;
             }
             match view.as_str() {
@@ -1714,6 +1721,21 @@ impl Engine {
                     let (schema, rows) =
                         crate::system_catalog::synth_empty_pg_catalog(other).expect("just checked");
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
+                }
+                // The views built by their own `exec_*` from live state
+                // (`pg_locks`, `pg_stat_activity`, …). They used to be
+                // staged only when they were the whole FROM clause, so a
+                // join — how every lock monitor reads them — answered
+                // that the relation does not exist.
+                other if meta_view_named(other).is_some() => {
+                    let (_, build) = meta_view_named(other).expect("just checked");
+                    let QueryResult::Rows { columns, rows } = build(self) else {
+                        return Err(EngineError::Unsupported(alloc::format!(
+                            "meta view {view:?} built no rows"
+                        )));
+                    };
+                    let cols = infer_column_types(&columns, &rows);
+                    materialise_meta_view(&mut catalog, view, cols, rows)?;
                 }
                 _ => {
                     return Err(EngineError::Unsupported(alloc::format!(
@@ -2661,47 +2683,6 @@ impl Engine {
     /// loop; HNSW kNN graph walks and the aggregate executor don't
     /// honour it yet (deferred — those paths bound their work
     /// internally by `LIMIT k` and `GROUP BY` cardinality).
-    /// v7.38 (read01 P3.NEW3) — materialise a `spg_*` / `pg_*` meta-view by
-    /// its (lowercased) name, or None if the name isn't a virtual view.
-    /// Callers decide whether to return it directly (`SELECT *`) or stage
-    /// it as a temp table for the full query pipeline.
-    fn meta_view_result(&self, name: &str) -> Option<QueryResult> {
-        let (_, build) = META_VIEWS.iter().find(|(n, _)| *n == name)?;
-        Some(build(self))
-    }
-
-    /// v7.39 (round 462) — the catalog an admin / stat view SELECT
-    /// describes against: this engine's catalog with the view staged as a
-    /// table, exactly as `exec_select_cancel_as` stages it for a
-    /// non-bare query.
-    ///
-    /// These views never reach the catalog — each is a fixed row set built
-    /// inside its own `exec_*` — so Describe reported no columns for all
-    /// seventeen of them. Rows are deliberately not inserted: Describe
-    /// only needs the shape, and `infer_column_types` reads the rows we
-    /// already have in hand.
-    pub(crate) fn admin_view_catalog(&self, stmt: &SelectStatement) -> Option<Catalog> {
-        let from = stmt.from.as_ref()?;
-        if !from.joins.is_empty()
-            || self
-                .active_catalog()
-                .get_written(&from.primary.name, from.primary.qualified)
-                .is_some()
-        {
-            return None;
-        }
-        let lower = from.primary.name.to_ascii_lowercase();
-        let QueryResult::Rows { columns, rows } = self.meta_view_result(&lower)? else {
-            return None;
-        };
-        let mut catalog = self.active_catalog().clone();
-        let cols = infer_column_types(&columns, &rows);
-        catalog
-            .create_table(TableSchema::new(from.primary.name.clone(), cols))
-            .ok()?;
-        Some(catalog)
-    }
-
     pub(crate) fn exec_select_cancel(
         &self,
         stmt: &SelectStatement,
@@ -3686,67 +3667,6 @@ impl Engine {
             && let Some(seg_id) = from.primary.as_of_segment
         {
             return self.exec_select_as_of_segment(stmt, from, seg_id);
-        }
-        // v6.2.0 / v6.5.0 — virtual-table short-circuits. Detected
-        // pre-CTE because they don't read from the catalog and
-        // shouldn't participate in regular FROM resolution.
-        // v6.2.0 / v6.5.0 / v7.38 (read01 P3.NEW3) — virtual-table
-        // short-circuits. A meta-view FROM materialises to a fixed row
-        // set. For a bare `SELECT *` we return it directly; otherwise we
-        // stage it as a temp table and run the normal pipeline, so
-        // projection / WHERE / ORDER BY / aggregates work over these views
-        // (they were `SELECT *`-only before). A real table shadowing the
-        // name wins (checked first), which also stops the staged re-run
-        // from recursing back into meta-view detection.
-        if let Some(from) = &stmt.from
-            && from.joins.is_empty()
-            && self
-                .active_catalog()
-                .get_written(&from.primary.name, from.primary.qualified)
-                .is_none()
-        {
-            let lower = from.primary.name.to_ascii_lowercase();
-            if let Some(result) = self.meta_view_result(&lower) {
-                let bare = stmt.where_.is_none()
-                    && stmt.group_by.is_none()
-                    && stmt.having.is_none()
-                    && stmt.unions.is_empty()
-                    && stmt.order_by.is_empty()
-                    && stmt.limit.is_none()
-                    && stmt.offset.is_none()
-                    && !stmt.distinct
-                    && stmt.items.iter().all(|i| matches!(i, SelectItem::Wildcard));
-                if bare {
-                    return Ok(result);
-                }
-                if let QueryResult::Rows { columns, rows } = result {
-                    let mut catalog = self.active_catalog().clone();
-                    let cols = infer_column_types(&columns, &rows);
-                    let schema = TableSchema::new(from.primary.name.clone(), cols);
-                    catalog.create_table(schema).map_err(EngineError::Storage)?;
-                    let t = catalog
-                        .get_mut(&from.primary.name)
-                        .expect("just-created meta-view table must exist");
-                    for row in rows {
-                        t.insert(row).map_err(EngineError::Storage)?;
-                    }
-                    let mut eng = Engine::restore(catalog);
-                    if let Some(c) = self.clock {
-                        eng = eng.with_clock(c);
-                    }
-                    if let Some(f) = self.salt_fn {
-                        eng = eng.with_salt_fn(f);
-                    }
-                    // v7.39 (read01 pgstatfuncs.c) — carry the calling-
-                    // connection identity so `WHERE pid = pg_backend_pid()`
-                    // matches inside the staged meta-view run.
-                    if let Some(f) = self.backend_pid_fn {
-                        eng.set_backend_pid_fn(f);
-                    }
-                    return eng.exec_select_cancel(stmt, cancel);
-                }
-                return Ok(result);
-            }
         }
         // v4.11: CTEs materialise into a temporary enriched catalog
         // *before* anything else — the body SELECT can then refer
@@ -12514,7 +12434,7 @@ fn system_column_tail_start(cols: &[ColumnSchema]) -> Option<usize> {
 /// `alias.column` and lays the peers out end to end, so a peer's six sit
 /// in the MIDDLE of the whole list. Grouping by qualifier first puts the
 /// "trailing six" test back on the block it was written for.
-fn synthetic_system_positions(cols: &[ColumnSchema]) -> alloc::vec::Vec<bool> {
+pub(crate) fn synthetic_system_positions(cols: &[ColumnSchema]) -> alloc::vec::Vec<bool> {
     let mut skip = alloc::vec![false; cols.len()];
     fn qualifier(n: &str) -> Option<&str> {
         n.rsplit_once('.').map(|(q, _)| q)
@@ -15840,7 +15760,7 @@ impl crate::Engine {
             || cat.has_view(name)
             || cat.sequence(name).is_some()
             || cat.materialized_views().contains_key(name)
-            || is_meta_view_name(&name.to_ascii_lowercase())
+            || is_meta_view_name(name)
     }
 
     pub(crate) fn validate_clause_columns(
@@ -18134,10 +18054,15 @@ static META_VIEWS: &[(&str, MetaViewFn)] = &[
     ("spg_database_ddl", Engine::exec_spg_database_ddl),
 ];
 
-/// Is this (lowercased) name one of [`META_VIEWS`]? The cheap half of
-/// the same question `meta_view_result` answers expensively.
+/// The entry of [`META_VIEWS`] this relation name reads, in any case.
+pub(crate) fn meta_view_named(name: &str) -> Option<&'static (&'static str, MetaViewFn)> {
+    META_VIEWS
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
+}
+
 fn is_meta_view_name(name: &str) -> bool {
-    META_VIEWS.iter().any(|(n, _)| *n == name)
+    meta_view_named(name).is_some()
 }
 
 /// Every `SelectStatement` nested directly inside `e`. Split out so the
