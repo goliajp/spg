@@ -17501,7 +17501,7 @@ fn apply_function_dispatch(
             };
             let terminate = name == "pg_terminate_backend";
             Ok(Value::Bool(
-                crate::host::signal_backend(pid, terminate),
+                !ctx.typing_only && crate::host::signal_backend(pid, terminate),
             ))
         }
         // v7.37.17 (17.6 siblings) — string / catalog helpers.

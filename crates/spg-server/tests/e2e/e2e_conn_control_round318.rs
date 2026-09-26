@@ -293,3 +293,36 @@ fn set_constraints_outside_a_block_warns() {
     send_query(&mut s, "ROLLBACK");
     let _ = read_until_ready(&mut s);
 }
+
+/// Describing a statement does not run it. Describe learns a computed
+/// column's type by evaluating the expression once, where nothing with an
+/// effect can happen; once the host's hooks were kept for the process,
+/// `pg_terminate_backend` in that evaluation ended the backend, so a
+/// Parse and Describe alone terminated it — and a query that did run
+/// signalled it twice, the second time answering `f`.
+#[test]
+fn describing_pg_terminate_backend_does_not_terminate() {
+    let (_guard, addr) = spawn();
+    let mut asker = open(&addr, "asker");
+    let mut victim = open(&addr, "victim");
+    let victim_pid = scalar(&mut victim, "SELECT pg_backend_pid()");
+    let frame = |ty: u8, body: &[u8]| {
+        let mut out = vec![ty];
+        out.extend_from_slice(&((body.len() + 4) as u32).to_be_bytes());
+        out.extend_from_slice(body);
+        out
+    };
+    let mut parse = b"\0".to_vec();
+    parse.extend_from_slice(format!("SELECT pg_terminate_backend({victim_pid})").as_bytes());
+    parse.extend_from_slice(b"\0\0\0");
+    let mut wire = frame(b'P', &parse);
+    wire.extend(frame(b'D', b"S\0"));
+    wire.extend(frame(b'S', &[]));
+    asker.write_all(&wire).unwrap();
+    read_until_ready(&mut asker);
+    assert_eq!(
+        scalar(&mut victim, "SELECT 1"),
+        "1",
+        "the backend a Describe named is still there"
+    );
+}

@@ -25,7 +25,10 @@
 //! type Describe announces is, by construction, the type of the value the
 //! wire will carry. A fresh evaluation context carries no sequence,
 //! session or engine resolver, so nothing with a side effect can run
-//! here: such a call errors and Describe keeps its previous answer.
+//! here: such a call errors and Describe keeps its previous answer. What
+//! the host does for the whole process — signalling a backend — is not
+//! behind a resolver, so the context says it is typing only, and that
+//! call answers without signalling.
 
 extern crate alloc;
 
@@ -85,6 +88,7 @@ pub(crate) fn sampled_type(
         .collect();
     let mut ctx = eval::EvalContext::new(schema_cols, None);
     ctx.mysql_dialect = matches!(dialect, Dialect::MySql);
+    ctx.typing_only = true;
     let v = eval::eval_expr(e, &Row::new(values), &ctx).ok()?;
     if v.is_null() {
         return None;

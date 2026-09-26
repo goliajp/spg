@@ -259,6 +259,9 @@ pub struct EvalContext<'a> {
     /// the first call allocates one here and later calls in the same statement
     /// reuse it — `SELECT txid_current(), txid_current()` must agree, as in PG.
     pub assigned_xid: core::cell::Cell<Option<u64>>,
+    /// 9.2.0 — the expression is evaluated only to learn its result's
+    /// type (see `describe_sample`): nothing with an effect may happen.
+    pub(crate) typing_only: bool,
 }
 
 /// v7.38 (T24) — the transaction-id surface PG's `txid_*` family exposes.
@@ -381,6 +384,7 @@ impl<'a> EvalContext<'a> {
             clock: None,
             xact: None,
             assigned_xid: core::cell::Cell::new(None),
+            typing_only: false,
         }
     }
 
