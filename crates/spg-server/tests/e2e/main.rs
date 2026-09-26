@@ -477,6 +477,7 @@ mod e2e_query_cancel;
 mod e2e_query_ns_budget;
 #[allow(unused_mut, unused_variables)]
 mod e2e_rbac;
+mod e2e_read_section_errors_920;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_recursive_cte;
 #[allow(clippy::uninlined_format_args, unsafe_code)]

@@ -2478,7 +2478,14 @@ impl Engine {
             && self.writes_only_stamped_rows_with(
                 facts.get_or_insert_with(|| self.section_facts(&mut stmt)),
             );
+        // A statement in a read section cannot write the committed
+        // database, so there is nothing to take back — and putting the copy
+        // back would itself be the write. Which statements run there is
+        // `runs_in_a_read_section_with`, not `is_readonly`: `SET ROLE` and
+        // `SET SESSION AUTHORIZATION` naming a missing role are the first
+        // and not the second, and their error aborted the server.
         let undo = (!stamp_undo
+            && !self.world.is_shared()
             && !self.current_tx.is_some_and(|tx| self.is_tx_open(tx))
             && !stmt.is_readonly()
             && !matches!(
