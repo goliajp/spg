@@ -349,6 +349,7 @@ impl Engine {
             // restored into SPG kept the restoring role as every table's
             // owner, and the next dump said so.
             T::OwnerTo { role } => {
+                let role = self.role_named_by(&role);
                 if !self.role_exists(&role) {
                     return Err(EngineError::Unsupported(alloc::format!(
                         "role \"{role}\" does not exist"

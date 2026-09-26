@@ -254,6 +254,28 @@ pub struct SetDbRoleSettingStatement {
     pub value: Option<String>,
 }
 
+/// 9.2.0 — a role as `OWNER TO` names it: a role's name, or one of the
+/// keywords that stand for the session's (unquoted — `"current_user"` is
+/// a role called that).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoleSpec {
+    Named(String),
+    CurrentUser,
+    CurrentRole,
+    SessionUser,
+}
+
+impl fmt::Display for RoleSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Named(n) => f.write_str(&quote_ident(n)),
+            Self::CurrentUser => f.write_str("CURRENT_USER"),
+            Self::CurrentRole => f.write_str("CURRENT_ROLE"),
+            Self::SessionUser => f.write_str("SESSION_USER"),
+        }
+    }
+}
+
 /// 9.0.0 — the object kinds `ALTER … OWNER TO` and `ALTER … RENAME TO`
 /// name besides a table. `Type` covers all three of enum, composite and
 /// domain: which one a name is is the catalog's to say, not the
@@ -512,7 +534,7 @@ pub enum Statement {
     AlterObjectOwner {
         kind: AlterObjectKind,
         name: String,
-        role: String,
+        role: RoleSpec,
     },
     /// 9.0.0 — `ALTER {VIEW|MATERIALIZED VIEW|TYPE} <name> RENAME TO
     /// <new>`. The sequence form worked; these three reported success
@@ -1832,7 +1854,7 @@ pub enum AlterTableTarget {
     /// there is nothing to record; what PG does that SPG did not is
     /// REFUSE a role that does not exist. The name has to reach the
     /// engine for that, because only the engine knows the roles.
-    OwnerTo { role: String },
+    OwnerTo { role: RoleSpec },
     /// v7.39 (round 652) — `CLUSTER ON <index>` and `SET WITHOUT
     /// CLUSTER` (the latter as `None`). SPG has no clustered storage, so
     /// the hint is still a no-op; naming an index that does not exist is
@@ -6928,12 +6950,7 @@ impl fmt::Display for Statement {
                     AlterObjectKind::Type => "TYPE",
                     AlterObjectKind::Function => "FUNCTION",
                 };
-                write!(
-                    f,
-                    "ALTER {what} {} OWNER TO {}",
-                    quote_ident(name),
-                    quote_ident(role)
-                )
+                write!(f, "ALTER {what} {} OWNER TO {role}", quote_ident(name))
             }
             Self::AlterRolePassword { name, password } => {
                 write!(f, "ALTER ROLE {}", quote_ident(name))?;
@@ -8714,7 +8731,7 @@ fn fmt_alter_target(f: &mut fmt::Formatter<'_>, t: &AlterTableTarget) -> fmt::Re
         AlterTableTarget::ValidateConstraint { name } => {
             write!(f, "VALIDATE CONSTRAINT {}", quote_ident(name))
         }
-        AlterTableTarget::OwnerTo { role } => write!(f, "OWNER TO {}", quote_ident(role)),
+        AlterTableTarget::OwnerTo { role } => write!(f, "OWNER TO {role}"),
         AlterTableTarget::ClusterOn { index } => match index {
             Some(i) => write!(f, "CLUSTER ON {}", quote_ident(i)),
             None => f.write_str("SET WITHOUT CLUSTER"),

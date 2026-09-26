@@ -2997,6 +2997,7 @@ impl Engine {
             // the owner and these five did not, so a dump re-created them
             // owned by whoever ran the restore.
             Statement::AlterObjectOwner { kind, name, role } => {
+                let role = self.role_named_by(&role);
                 self.exec_alter_object_owner(kind, &name, &role)?;
                 Ok(QueryResult::CommandOk {
                     affected: 0,

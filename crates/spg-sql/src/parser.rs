@@ -6820,14 +6820,39 @@ impl Parser {
     /// ones only validated the role name, and the view / type / function
     /// ones fell into the consume-to-boundary tail and did nothing at
     /// all, so a dump restored them under the restoring role.
-    fn parse_owner_to_role(&mut self) -> Result<String, ParseError> {
+    fn parse_owner_to_role(&mut self) -> Result<crate::ast::RoleSpec, ParseError> {
         self.advance();
         if matches!(self.peek(), Token::To) {
             self.advance();
         } else {
             self.expect_keyword_ident("to")?;
         }
-        self.expect_ident_like()
+        self.parse_role_spec()
+    }
+
+    /// 9.2.0 — a role name, or the unquoted CURRENT_USER / CURRENT_ROLE /
+    /// SESSION_USER that stand for the session's. They were read as role
+    /// names, so `ALTER TABLE t OWNER TO CURRENT_USER` said role
+    /// "current_user" does not exist.
+    fn parse_role_spec(&mut self) -> Result<crate::ast::RoleSpec, ParseError> {
+        use crate::ast::RoleSpec;
+        let special = match self.peek() {
+            Token::Ident(s) if s.eq_ignore_ascii_case("current_user") => {
+                Some(RoleSpec::CurrentUser)
+            }
+            Token::Ident(s) if s.eq_ignore_ascii_case("current_role") => {
+                Some(RoleSpec::CurrentRole)
+            }
+            Token::Ident(s) if s.eq_ignore_ascii_case("session_user") => {
+                Some(RoleSpec::SessionUser)
+            }
+            _ => None,
+        };
+        if let Some(r) = special {
+            self.advance();
+            return Ok(r);
+        }
+        Ok(RoleSpec::Named(self.expect_ident_like()?))
     }
 
     fn parse_alter_sequence_after_keyword(&mut self) -> Result<Statement, ParseError> {
@@ -12013,7 +12038,7 @@ impl Parser {
                 if matches!(self.peek(), Token::To) {
                     self.advance();
                 }
-                let role = self.expect_ident_like()?;
+                let role = self.parse_role_spec()?;
                 Ok(alloc::vec![crate::ast::AlterTableTarget::OwnerTo {
                     role
                 }])

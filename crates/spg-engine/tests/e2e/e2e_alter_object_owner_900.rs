@@ -149,3 +149,45 @@ fn a_name_that_does_not_exist_is_refused_the_way_pg_refuses_it() {
         assert!(got.contains(want), "{sql}: {got}");
     }
 }
+
+/// 9.2.0 — unquoted CURRENT_USER, CURRENT_ROLE and SESSION_USER name the
+/// session's role, as in PostgreSQL 18; they were read as role names, and
+/// every one said `role "current_user" does not exist`. Quoted, it is a
+/// role called that, and is refused as PostgreSQL refuses it.
+#[test]
+fn owner_to_current_user_names_the_sessions_role() {
+    let mut e = seeded();
+    let me = col(&mut e, "SELECT current_user").remove(0);
+    for (sql, owner) in [
+        (
+            "ALTER TABLE ot OWNER TO CURRENT_USER",
+            "SELECT tableowner FROM pg_tables WHERE tablename = 'ot'",
+        ),
+        (
+            "ALTER TABLE ot OWNER TO SESSION_USER",
+            "SELECT tableowner FROM pg_tables WHERE tablename = 'ot'",
+        ),
+        (
+            "ALTER VIEW ov OWNER TO CURRENT_ROLE",
+            "SELECT viewowner FROM pg_views WHERE viewname = 'ov'",
+        ),
+        (
+            "ALTER SEQUENCE os OWNER TO CURRENT_USER",
+            "SELECT pg_get_userbyid(relowner) FROM pg_class WHERE relname = 'os'",
+        ),
+    ] {
+        let to_other = sql
+            .replace("CURRENT_USER", "o9")
+            .replace("SESSION_USER", "o9")
+            .replace("CURRENT_ROLE", "o9");
+        e.execute(&to_other).unwrap();
+        assert_eq!(col(&mut e, owner), ["o9"], "{to_other}");
+        e.execute(sql)
+            .unwrap_or_else(|err| panic!("{sql}: {err:?}"));
+        assert_eq!(col(&mut e, owner), core::slice::from_ref(&me), "{sql}");
+    }
+    assert!(
+        err(&mut e, "ALTER TABLE ot OWNER TO \"current_user\"")
+            .contains("role \"current_user\" does not exist")
+    );
+}

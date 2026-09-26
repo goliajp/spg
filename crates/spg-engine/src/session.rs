@@ -122,6 +122,17 @@ impl Engine {
             .map_or(LOGIN_ROLE, String::as_str)
     }
 
+    /// 9.2.0 — the role a role specification names: its name, or the
+    /// session's `current_user` / `session_user`.
+    pub(crate) fn role_named_by(&self, role: &spg_sql::ast::RoleSpec) -> String {
+        use spg_sql::ast::RoleSpec as R;
+        match role {
+            R::Named(n) => n.clone(),
+            R::CurrentUser | R::CurrentRole => String::from(self.current_role()),
+            R::SessionUser => String::from(self.session_user()),
+        }
+    }
+
     /// v7.39 (read01 round 51) — record the connection's login identity.
     /// The server calls this once per connection from the startup packet.
     pub fn set_session_user(&mut self, user: &str) {
