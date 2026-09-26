@@ -97,7 +97,9 @@ fn take_handle(state: &ServerState) -> (Engine, bool) {
 /// Hold the committed database alone.
 pub(crate) fn write(state: &ServerState) -> Result<EngineUse, Unavailable> {
     let (mut engine, installed) = take_handle(state);
+    crate::conn_waits(1);
     let token = engine.begin_write();
+    crate::conn_waits(0);
     Ok(EngineUse {
         engine: Some(engine),
         token: Some(token),
@@ -109,7 +111,9 @@ pub(crate) fn write(state: &ServerState) -> Result<EngineUse, Unavailable> {
 /// to writers of other tables; see `Engine::enter_rows`.
 pub(crate) fn rows(state: &ServerState, tables: Vec<String>) -> Result<EngineUse, Unavailable> {
     let (mut engine, installed) = take_handle(state);
+    crate::conn_waits(1);
     let token = engine.begin_rows(tables);
+    crate::conn_waits(0);
     Ok(EngineUse {
         engine: Some(engine),
         token: Some(token),
@@ -157,7 +161,9 @@ impl Section {
 /// Read the committed database next to other readers.
 pub(crate) fn read(state: &ServerState) -> Result<EngineUse, Unavailable> {
     let (mut engine, installed) = take_handle(state);
+    crate::conn_waits(1);
     let token = engine.begin_read();
+    crate::conn_waits(0);
     Ok(EngineUse {
         engine: Some(engine),
         token: Some(token),

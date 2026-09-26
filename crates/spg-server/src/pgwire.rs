@@ -690,13 +690,6 @@ fn handle_pg_simple_query(
         wbuf.clear();
         return Ok(());
     }
-    // v6.5.5 — wait_event = write_lock around the
-    // engine lock acquisition. Cleared in all paths
-    // below (success, error, panic via guard would be
-    // overkill — execute_with_role returns Result).
-    conn_state
-        .wait_event
-        .store(1, std::sync::atomic::Ordering::Relaxed);
     // v7.17.0 Phase 2.3 — resolve per-statement deadline
     // from the session `statement_timeout` GUC (default
     // `0` → `CancelToken::none()`, hot path unchanged).
@@ -1080,9 +1073,6 @@ fn handle_pg_simple_query(
         // after the lock is gone.
         let slow_floor_us = engine_lock.slow_query_threshold_us();
         drop(engine_lock);
-        conn_state
-            .wait_event
-            .store(0, std::sync::atomic::Ordering::Relaxed);
         match stream_result {
             Ok(n) => {
                 // 9.0.4 — a streamed SELECT reaches the slow-query log.
@@ -1159,10 +1149,6 @@ fn handle_pg_simple_query(
                 return Ok(());
             }
         }
-        // Restart the wait_event flag for the fall-back path below.
-        conn_state
-            .wait_event
-            .store(1, std::sync::atomic::Ordering::Relaxed);
     }
     // v7.39 (read01 round 85 follow-up) — a COMMIT issued in an aborted
     // transaction is downgraded to a ROLLBACK by the engine firewall; PG tags
@@ -1187,9 +1173,6 @@ fn handle_pg_simple_query(
                 settings,
             ),
         };
-    conn_state
-        .wait_event
-        .store(0, std::sync::atomic::Ordering::Relaxed);
     drain_notices(state, wbuf)?;
     drain_notifications(state, wbuf, conn_state)?;
     // v7.33 (A1) — the write is durable (WAL/snapshot + audit)
@@ -1447,9 +1430,6 @@ fn handle_pg_simple_query_one_into_wbuf(
         .cancel_flag
         .store(false, std::sync::atomic::Ordering::Relaxed);
     let cancel = statement_cancel(settings, &conn_state.cancel_flag);
-    conn_state
-        .wait_event
-        .store(1, std::sync::atomic::Ordering::Relaxed);
     // r178 — same commit-barrier routing as the single-statement
     // handler; per-statement of a multi-statement script each split
     // statement is a candidate on its own.
@@ -1468,9 +1448,6 @@ fn handle_pg_simple_query_one_into_wbuf(
                 settings,
             ),
         };
-    conn_state
-        .wait_event
-        .store(0, std::sync::atomic::Ordering::Relaxed);
     drain_notices(state, wbuf)?;
     drain_notifications(state, wbuf, conn_state)?;
     let result = settle(state, result, logged);
@@ -1965,7 +1942,7 @@ fn run_pg_session(
 
     // v7.39 (read01 pgstatfuncs.c) — stamp this connection's pid into the
     // thread-local the engine's pg_backend_pid() slot reads.
-    crate::set_conn_pid(conn_state.pid);
+    crate::set_conn(&conn_state);
     if let Ok(mut conns) = state.connections.write() {
         conns.push(Arc::clone(&conn_state));
     }
@@ -3086,6 +3063,13 @@ fn execute_with_role(
 /// The slice is small enough that a 500 ms `statement_timeout` lands
 /// within a few milliseconds of PG's, and large enough not to spin.
 pub(crate) fn serve_pg_sleep(micros: u64, cancel: CancelToken<'_>) -> Result<(), EngineError> {
+    crate::conn_waits(4);
+    let slept = sleep_for(micros, cancel);
+    crate::conn_waits(0);
+    slept
+}
+
+fn sleep_for(micros: u64, cancel: CancelToken<'_>) -> Result<(), EngineError> {
     // Slice against an ABSOLUTE end, not a remaining count: every
     // `thread::sleep` overshoots a little, and subtracting the REQUESTED
     // slice each time accumulates that overshoot. Measured with 5 ms

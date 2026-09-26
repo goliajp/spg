@@ -466,6 +466,29 @@ impl Engine {
                 } else {
                     "idle"
                 };
+                // 9.2.0 — what it waits for, in PostgreSQL's names: a lock;
+                // else what the host saw it wait for; else, idle, the
+                // client (`Client` / `ClientRead`); a running statement
+                // that waits for nothing says NULL, not ''.
+                let (wait_type, wait_event) = if waiting_on_tx.contains(&r.pid) {
+                    (String::from("Lock"), String::from("transactionid"))
+                } else if waiting_on_table.contains(&r.pid) {
+                    (String::from("Lock"), String::from("relation"))
+                } else if !r.wait_event.is_empty() {
+                    (r.wait_event_type, r.wait_event)
+                } else if state.starts_with("idle") {
+                    (String::from("Client"), String::from("ClientRead"))
+                } else {
+                    (String::new(), String::new())
+                };
+                let wait_text = |w: String| {
+                    if w.is_empty() {
+                        Value::Null
+                    } else {
+                        Value::text(w)
+                    }
+                };
+                let (wait_type, wait_event) = (wait_text(wait_type), wait_text(wait_event));
                 let started = Value::Timestamp(r.started_at_us);
                 Row::new(alloc::vec![
                     Value::Null, // datid
@@ -508,18 +531,8 @@ impl Engine {
                         started
                     }, // query_start
                     Value::Null, // state_change
-                    if waiting_on_tx.contains(&r.pid) || waiting_on_table.contains(&r.pid) {
-                        Value::text("Lock")
-                    } else {
-                        Value::text(r.wait_event_type)
-                    },
-                    if waiting_on_tx.contains(&r.pid) {
-                        Value::text("transactionid")
-                    } else if waiting_on_table.contains(&r.pid) {
-                        Value::text("relation")
-                    } else {
-                        Value::text(r.wait_event)
-                    },
+                    wait_type,
+                    wait_event,
                     if state.is_empty() {
                         Value::Null
                     } else {

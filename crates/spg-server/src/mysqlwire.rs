@@ -775,7 +775,7 @@ fn command_loop(
     });
     // Stamp the id into the thread slot `pg_backend_pid()` /
     // `CONNECTION_ID()` read during evaluation on this thread.
-    crate::set_conn_pid(conn_id);
+    crate::set_conn(&conn_state);
     if let Ok(mut conns) = state.connections.write() {
         conns.push(Arc::clone(&conn_state));
     }

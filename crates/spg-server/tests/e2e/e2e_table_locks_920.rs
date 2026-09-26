@@ -651,3 +651,41 @@ fn a_transaction_altering_the_table_a_statement_waits_in_is_a_deadlock() {
         assert_eq!(ok(&mut s, "SELECT * FROM t"), ["0|1|NULL"], "{waiter}");
     }
 }
+
+/// `pg_stat_activity` says what each session waits for in PostgreSQL 18's
+/// names. Every statement read `Lock` / `write_lock` for as long as it
+/// ran, so a monitor saw lock contention wherever a query was running.
+#[test]
+fn wait_events_name_what_a_session_waits_for() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = common::ChildGuard(child);
+    let mut idle = connect(&addr);
+    let idle_pid = ok(&mut idle, "SELECT pg_backend_pid()").remove(0);
+    ok(&mut idle, "BEGIN");
+    ok(&mut idle, "SELECT 1");
+    let mut sleeper = connect(&addr);
+    let sleeper_pid = ok(&mut sleeper, "SELECT pg_backend_pid()").remove(0);
+    let sleeping = std::thread::spawn(move || q(&mut sleeper, "SELECT pg_sleep(2)"));
+    let mut c = connect(&addr);
+    let asks = format!(
+        "SELECT CASE pid WHEN {idle_pid} THEN 'idle' WHEN {sleeper_pid} THEN 'sleeping' \
+         ELSE 'self' END, coalesce(wait_event_type, 'NULL'), coalesce(wait_event, 'NULL') \
+         FROM pg_stat_activity WHERE pid IN ({idle_pid}, {sleeper_pid}, pg_backend_pid()) \
+         ORDER BY 1"
+    );
+    let want = [
+        "idle|Client|ClientRead",
+        "self|NULL|NULL",
+        "sleeping|Timeout|PgSleep",
+    ];
+    assert!(
+        common::wait_until(Duration::from_secs(10), || {
+            q(&mut c, &asks).is_ok_and(|r| r == want)
+        }),
+        "{:?}",
+        q(&mut c, &asks)
+    );
+    sleeping.join().unwrap().expect("pg_sleep");
+    ok(&mut idle, "COMMIT");
+}

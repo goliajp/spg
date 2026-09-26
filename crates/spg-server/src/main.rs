@@ -518,8 +518,8 @@ pub(crate) struct ConnState {
     pub(crate) user: String,
     pub(crate) started_at_us: i64,
     pub(crate) current_sql: RwLock<String>,
-    /// 0 = idle, 1 = write_lock, 2 = fsync, 3 = group_commit.
-    /// String mapping handled at snapshot time.
+    /// 0 = not waiting, 1 = for the engine (to enter a section),
+    /// 4 = in `pg_sleep`. String mapping handled at snapshot time.
     pub(crate) wait_event: AtomicU8,
     pub(crate) last_query_start_us: AtomicI64,
     pub(crate) in_transaction: AtomicBool,
@@ -693,8 +693,7 @@ impl ConnState {
     pub(crate) fn wait_event_str(&self) -> &'static str {
         match self.wait_event.load(Ordering::Relaxed) {
             1 => "write_lock",
-            2 => "fsync",
-            3 => "group_commit",
+            4 => "PgSleep",
             _ => "",
         }
     }
@@ -706,10 +705,9 @@ impl ConnState {
     /// product translation.
     pub(crate) fn wait_event_type_str(&self) -> &'static str {
         match self.wait_event.load(Ordering::Relaxed) {
-            1 => "Lock", // write_lock — engine RwLock contention
-            2 => "IO",   // fsync — WAL durability stall
-            3 => "IPC",  // group_commit — leader/follower coordination
-            _ => "",     // idle / no wait
+            1 => "Lock",    // write_lock — waiting to enter the engine
+            4 => "Timeout", // PgSleep, as PostgreSQL names it
+            _ => "",        // not waiting
         }
     }
 }
@@ -3284,6 +3282,10 @@ fn live_backend_count() -> u32 {
 // BackendPidFn slot reads it back during evaluation on that thread.
 thread_local! {
     static CONN_PID: std::cell::Cell<u32> = const { std::cell::Cell::new(1) };
+    /// 9.2.0 — the connection this thread serves, so what it waits for can
+    /// be said where the wait happens.
+    static CONN_STATE: std::cell::RefCell<Option<Arc<ConnState>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// v7.39 (round 323, V24) — strip SPG's internal error-class vocabulary
@@ -3339,8 +3341,20 @@ fn strip_layer_prefixes(msg: &str, peel_unsupported: bool) -> &str {
     }
 }
 
-pub(crate) fn set_conn_pid(pid: u32) {
-    CONN_PID.with(|c| c.set(pid));
+/// This thread serves `conn` from now on.
+pub(crate) fn set_conn(conn: &Arc<ConnState>) {
+    CONN_PID.with(|c| c.set(conn.pid));
+    CONN_STATE.with(|c| *c.borrow_mut() = Some(Arc::clone(conn)));
+}
+
+/// What the connection this thread serves is waiting for now (see
+/// [`ConnState::wait_event`]); nothing on a thread that serves none.
+pub(crate) fn conn_waits(event: u8) {
+    CONN_STATE.with(|c| {
+        if let Some(conn) = c.borrow().as_ref() {
+            conn.wait_event.store(event, Ordering::Relaxed);
+        }
+    });
 }
 
 /// v7.39 (round 317, V36) — the ONE connection-id allocator, shared by
@@ -3534,7 +3548,7 @@ fn native_conn(state: &Arc<ServerState>, stream: &TcpStream) -> Arc<ConnState> {
         tx_logged: AtomicBool::new(false),
         tx_wrote: AtomicBool::new(false),
     });
-    set_conn_pid(pid);
+    set_conn(&conn);
     if let Ok(mut conns) = state.connections.write() {
         conns.push(Arc::clone(&conn));
     }
