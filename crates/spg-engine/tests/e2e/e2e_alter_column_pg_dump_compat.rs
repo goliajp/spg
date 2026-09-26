@@ -62,3 +62,42 @@ fn alter_constraint_deferrable_accepted() {
     e.execute("ALTER TABLE c ALTER CONSTRAINT c_pid_fk NOT DEFERRABLE")
         .unwrap();
 }
+
+/// 9.2.0 — a subaction accepted without effect ends at the comma that
+/// starts the next one. It consumed to the statement's end, so every
+/// subaction after it was dropped while the statement reported success
+/// (measured on the published 9.1.0 image). PostgreSQL 18 runs them all.
+#[test]
+fn a_subaction_without_effect_does_not_swallow_the_next() {
+    let columns = |e: &mut Engine| -> Vec<String> {
+        match e
+            .execute(
+                "SELECT column_name FROM information_schema.columns \
+                 WHERE table_name = 't' ORDER BY ordinal_position",
+            )
+            .unwrap()
+        {
+            spg_engine::QueryResult::Rows { rows, .. } => {
+                rows.iter().map(|r| format!("{:?}", r.values[0])).collect()
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    for noop in [
+        "ALTER COLUMN name SET STATISTICS 100",
+        "ALTER COLUMN name SET STORAGE PLAIN",
+        "SET (fillfactor = 70, autovacuum_enabled = false)",
+        "RESET (fillfactor)",
+        "SET WITHOUT CLUSTER",
+        "SET LOGGED",
+        "SET TABLESPACE pg_default",
+        "REPLICA IDENTITY FULL",
+    ] {
+        let mut e = fresh();
+        e.execute(&format!(
+            "ALTER TABLE t ADD COLUMN x INT, {noop}, ADD COLUMN y INT"
+        ))
+        .unwrap();
+        assert_eq!(columns(&mut e).len(), 4, "{noop}: {:?}", columns(&mut e));
+    }
+}

@@ -1939,6 +1939,27 @@ impl Parser {
         Ok(Statement::Deallocate(Some(name)))
     }
 
+    /// 9.2.0 — the rest of one ALTER TABLE subaction: up to the comma
+    /// that starts the next one, or the statement's end. A comma inside
+    /// parentheses is the subaction's own (`SET (fillfactor = 70,
+    /// autovacuum_enabled = off)`). A subaction SPG accepts without effect
+    /// used to consume to the statement's end, and every subaction after
+    /// it went with it: `ALTER TABLE t ALTER COLUMN v SET STATISTICS 100,
+    /// ADD COLUMN x int` answered success and added no column.
+    fn consume_subaction(&mut self) {
+        let mut depth = 0usize;
+        loop {
+            match self.peek() {
+                Token::Semicolon | Token::Eof => return,
+                Token::Comma if depth == 0 => return,
+                Token::LParen => depth += 1,
+                Token::RParen => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            self.advance();
+        }
+    }
+
     fn consume_until_statement_boundary(&mut self) {
         loop {
             match self.peek() {
@@ -11881,7 +11902,7 @@ impl Parser {
                 // v7.37.18 (18.7-18.15) — SET ( option = value, … )
                 // storage parameters: paren-prefixed; consume.
                 if matches!(self.peek(), Token::LParen) {
-                    self.consume_until_statement_boundary();
+                    self.consume_subaction();
                     return Ok(Vec::new());
                 }
                 let setting = self.expect_ident_like()?;
@@ -11913,7 +11934,7 @@ impl Parser {
                 // is carried rather than consumed.
                 if setting.eq_ignore_ascii_case("schema") {
                     let target = self.expect_one_ident()?;
-                    self.consume_until_statement_boundary();
+                    self.consume_subaction();
                     return Ok(alloc::vec![crate::ast::AlterTableTarget::SetSchema(
                         target
                     )]);
@@ -11923,17 +11944,17 @@ impl Parser {
                     || setting.eq_ignore_ascii_case("unlogged")
                     || setting.eq_ignore_ascii_case("without")
                 {
-                    self.consume_until_statement_boundary();
+                    self.consume_subaction();
                     return Ok(Vec::new());
                 }
                 if setting.eq_ignore_ascii_case("replica") {
                     // SET REPLICA IDENTITY {DEFAULT|FULL|NOTHING|USING INDEX <name>}
-                    self.consume_until_statement_boundary();
+                    self.consume_subaction();
                     return Ok(Vec::new());
                 }
                 // SET (option=value, …) — storage parameters.
                 if matches!(self.peek(), Token::LParen) {
-                    self.consume_until_statement_boundary();
+                    self.consume_subaction();
                     return Ok(Vec::new());
                 }
                 Err(self.err(alloc::format!(
@@ -11948,7 +11969,7 @@ impl Parser {
             Token::Ident(s) if s.eq_ignore_ascii_case("inherit") => {
                 self.advance();
                 let parent = self.expect_ident_like()?;
-                self.consume_until_statement_boundary();
+                self.consume_subaction();
                 Ok(alloc::vec![crate::ast::AlterTableTarget::Inherit {
                     parent,
                     detach: false
@@ -11970,13 +11991,13 @@ impl Parser {
                 {
                     self.advance();
                     let parent = self.expect_ident_like()?;
-                    self.consume_until_statement_boundary();
+                    self.consume_subaction();
                     return Ok(alloc::vec![crate::ast::AlterTableTarget::Inherit {
                         parent,
                         detach: true
                     }]);
                 }
-                self.consume_until_statement_boundary();
+                self.consume_subaction();
                 Ok(Vec::new())
             }
             // v7.37.18 (18.10) — ALTER TABLE OWNER TO <user>. SPG is
@@ -12039,12 +12060,12 @@ impl Parser {
                         self.advance();
                     }
                     let index = self.expect_ident_like()?;
-                    self.consume_until_statement_boundary();
+                    self.consume_subaction();
                     return Ok(alloc::vec![
                         crate::ast::AlterTableTarget::ReplicaIdentityUsingIndex { index }
                     ]);
                 }
-                self.consume_until_statement_boundary();
+                self.consume_subaction();
                 Ok(Vec::new())
             }
             // v7.37.18 (18.15) — ALTER TABLE VALIDATE CONSTRAINT <name>.
@@ -12071,7 +12092,7 @@ impl Parser {
             // engine-manages those parameters; accept-and-no-op.
             Token::Ident(s) if s.eq_ignore_ascii_case("reset") => {
                 self.advance();
-                self.consume_until_statement_boundary();
+                self.consume_subaction();
                 Ok(Vec::new())
             }
             // v7.37.18 (18.18) — OF <type_name> / NOT OF. Composite-
@@ -12083,7 +12104,7 @@ impl Parser {
                 self.advance();
                 // v7.39 (round 710) — the type name is validated now.
                 let type_name = self.expect_ident_like()?;
-                self.consume_until_statement_boundary();
+                self.consume_subaction();
                 Ok(alloc::vec![crate::ast::AlterTableTarget::OfType {
                     type_name
                 }])
@@ -12093,7 +12114,7 @@ impl Parser {
             // so it needs its own arm. Accept-and-no-op same as OF.
             Token::Not => {
                 self.advance();
-                self.consume_until_statement_boundary();
+                self.consume_subaction();
                 Ok(Vec::new())
             }
             // v7.39 (RLS) — FORCE ROW LEVEL SECURITY (sets relforcerowsecurity).
@@ -12455,7 +12476,7 @@ impl Parser {
                 // immediately; accept-and-no-op.
                 if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("constraint")) {
                     self.advance();
-                    self.consume_until_statement_boundary();
+                    self.consume_subaction();
                     return Ok(Vec::new());
                 }
                 if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("column")) {
@@ -12497,7 +12518,7 @@ impl Parser {
                             } else {
                                 crate::ast::IdentityKind::ByDefault
                             };
-                            self.consume_until_statement_boundary();
+                            self.consume_subaction();
                             return Ok(alloc::vec![
                                 crate::ast::AlterTableTarget::AlterColumnSetIdentityKind {
                                     column: col_name,
@@ -12569,7 +12590,7 @@ impl Parser {
                                 // STORAGE, COMPRESSION, …) stay no-ops —
                                 // storage hints with no SPG semantics.
                                 let _ = other;
-                                self.consume_until_statement_boundary();
+                                self.consume_subaction();
                                 return Ok(Vec::new());
                             }
                         }
@@ -12964,7 +12985,7 @@ impl Parser {
                 ])
             }
             _ => {
-                self.consume_until_statement_boundary();
+                self.consume_subaction();
                 Ok(Vec::new())
             }
         }
