@@ -1046,7 +1046,7 @@ impl Engine {
                 ));
             }
             for &v in &w.on {
-                if active.contains_key(&v) {
+                if active.contains_key(&v) || waits.values().any(|o| o.node == v) {
                     rows.push(row(
                         "transactionid",
                         None,

@@ -446,6 +446,7 @@ fn a_statement_waiting_for_a_row_is_seen_as_pg_shows_it() {
     );
     let expect: [&[&str]; 7] = [
         &[
+            "relation|RowExclusiveLock|t|f",
             "transactionid|ExclusiveLock|t|f",
             "transactionid|ShareLock|f|t",
             "tuple|ExclusiveLock|t|f",
@@ -567,4 +568,86 @@ fn pg_locks_has_pg_columns() {
           waitstart:timestamp with time zone"
         ]
     );
+}
+
+/// Runs `sql` on a new session in the background once it has been seen
+/// waiting for a lock; returns its pid and its answer to come.
+fn start_waiting(
+    addr: &str,
+    sql: &str,
+) -> (String, std::thread::JoinHandle<Result<Vec<String>, String>>) {
+    let mut s = connect(addr);
+    let pid = ok(&mut s, "SELECT pg_backend_pid()").remove(0);
+    let sql = sql.to_string();
+    let run = std::thread::spawn(move || q(&mut s, &sql));
+    let mut c = connect(addr);
+    let asks = format!("SELECT wait_event_type FROM pg_stat_activity WHERE pid = {pid}");
+    assert!(
+        common::wait_until(Duration::from_secs(10), || {
+            q(&mut c, &asks).is_ok_and(|r| r == ["Lock"])
+        }),
+        "never seen waiting: {:?}",
+        q(&mut c, &asks)
+    );
+    (pid, run)
+}
+
+/// A DDL that comes while a statement waits for a row runs after it, as
+/// in PostgreSQL 18. The statement kept no table lock between its tries,
+/// so the DDL went first and the statement then failed with `column "v"
+/// does not exist`.
+#[test]
+fn a_ddl_waits_behind_a_statement_that_waits() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = common::ChildGuard(child);
+    for (waiter, answer) in [
+        ("UPDATE t SET v = 2 WHERE id = 0", vec![]),
+        (
+            "SELECT v FROM t WHERE id = 0 FOR UPDATE",
+            vec!["1".to_string()],
+        ),
+    ] {
+        fresh_table(&addr);
+        let mut a = connect(&addr);
+        ok(&mut a, "BEGIN");
+        ok(&mut a, "UPDATE t SET v = 1 WHERE id = 0");
+        let (_, b) = start_waiting(&addr, waiter);
+        let (_, c) = start_waiting(&addr, "ALTER TABLE t DROP COLUMN v");
+        ok(&mut a, "COMMIT");
+        assert_eq!(b.join().unwrap(), Ok(answer), "{waiter}");
+        assert_eq!(c.join().unwrap(), Ok(vec![]), "{waiter}");
+        let mut s = connect(&addr);
+        assert_eq!(ok(&mut s, "SELECT * FROM t"), ["0"], "{waiter}");
+    }
+}
+
+/// A transaction that alters the table a statement is waiting in closes a
+/// cycle: the statement gives way with a deadlock, as in PostgreSQL 18.
+/// Holding its table lock across tries without an identity the deadlock
+/// check knows would leave both waiting for ever.
+#[test]
+fn a_transaction_altering_the_table_a_statement_waits_in_is_a_deadlock() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = common::ChildGuard(child);
+    for waiter in [
+        "UPDATE t SET v = 2 WHERE id = 0",
+        "SELECT v FROM t WHERE id = 0 FOR UPDATE",
+    ] {
+        fresh_table(&addr);
+        let mut a = connect(&addr);
+        ok(&mut a, "BEGIN");
+        ok(&mut a, "UPDATE t SET v = 1 WHERE id = 0");
+        let (_, b) = start_waiting(&addr, waiter);
+        ok(&mut a, "ALTER TABLE t ADD COLUMN w int");
+        assert_eq!(
+            b.join().unwrap(),
+            Err("40P01 deadlock detected".to_string()),
+            "{waiter}"
+        );
+        ok(&mut a, "COMMIT");
+        let mut s = connect(&addr);
+        assert_eq!(ok(&mut s, "SELECT * FROM t"), ["0|1|NULL"], "{waiter}");
+    }
 }

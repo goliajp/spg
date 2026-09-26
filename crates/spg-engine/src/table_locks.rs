@@ -143,7 +143,7 @@ impl crate::Engine {
         if matches!(stmt, Statement::Select(_) | Statement::LockTable { .. }) {
             return Ok(());
         }
-        if !self.table_locks_needed() && !takes_a_strong_lock(stmt) {
+        if !self.table_locks_needed() && !takes_a_strong_lock(stmt) && !self.statement_waits() {
             return Ok(());
         }
         let read_tables = crate::transaction::read_tables_of(stmt);
@@ -160,7 +160,7 @@ impl crate::Engine {
     /// 9.2.0 — `AccessShare` on every table a SELECT reads; `RowShare`
     /// for one with a locking clause.
     pub(crate) fn take_select_locks(&self, s: &SelectStatement) -> Result<(), EngineError> {
-        if !self.table_locks_needed() {
+        if !self.table_locks_needed() && (s.locking.is_none() || !self.statement_waits()) {
             return Ok(());
         }
         let mode = if s.locking.is_some() {
@@ -220,13 +220,16 @@ impl crate::Engine {
             return Ok(());
         }
         let in_tx = self.own_open_tx().is_some();
+        // A statement running again after a wait keeps what it takes, as
+        // a transaction does (see `lock_waits`).
+        let keeps = in_tx || self.statement_waits();
         let weak = wanted.iter().all(|(_, m)| {
             matches!(
                 m,
                 TableLockMode::AccessShare | TableLockMode::RowShare | TableLockMode::RowExclusive
             )
         });
-        if !in_tx && weak && self.shared.rel_strong.load(Ordering::Acquire) == 0 {
+        if !keeps && weak && self.shared.rel_strong.load(Ordering::Acquire) == 0 {
             return Ok(());
         }
         let mut rels: Vec<(RelId, String, TableLockMode)> = Vec::with_capacity(wanted.len());
@@ -283,7 +286,7 @@ impl crate::Engine {
         // conflicting one can run beside this statement (it runs alone),
         // so what the request was for is the wait. A request still
         // waiting keeps its place.
-        if outcome.is_ok() && !in_tx {
+        if outcome.is_ok() && !keeps {
             locks.release_relations_of(owner);
         }
         if matches!(outcome, Err(EngineError::LockWouldBlock)) {
@@ -309,8 +312,10 @@ impl crate::Engine {
                 .and_then(|st| st.place_savepoints.last())
                 .map_or(v, |(_, s)| *s);
         }
-        self.stmt_writer_version
-            .unwrap_or_else(|| self.next_writer_version())
+        let v = self
+            .stmt_writer_version
+            .unwrap_or_else(|| self.next_writer_version());
+        self.lock_identity(v)
     }
 
     /// 9.2.0 — the table locks of this session end: its transaction has,

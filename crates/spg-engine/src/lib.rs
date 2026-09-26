@@ -2336,10 +2336,10 @@ impl Engine {
             .acquire(rel, row, mode, version, policy);
         match &outcome {
             crate::locks::LockOutcome::WouldBlock { on } => {
-                self.note_locking_read_wait(on, Some((rel, row, mode)));
+                self.note_locking_read_wait(on, Some((rel, row, mode)), version);
             }
             crate::locks::LockOutcome::Deadlock { victim } if *victim != version => {
-                self.note_locking_read_wait(&[], Some((rel, row, mode)));
+                self.note_locking_read_wait(&[], Some((rel, row, mode)), version);
             }
             _ => {}
         }
@@ -2365,6 +2365,11 @@ impl Engine {
             .current_tx
             .is_some_and(|tx| self.tx_writer_versions.contains_key(&tx));
         if in_tx {
+            return;
+        }
+        // 9.2.0 — a statement that waits keeps what it holds until it ends
+        // (see `lock_waits`).
+        if self.statement_waits() {
             return;
         }
         if let Some(v) = self.stmt_writer_version {

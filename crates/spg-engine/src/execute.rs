@@ -2238,6 +2238,14 @@ impl Engine {
         let as_rows =
             core::mem::take(&mut self.row_redo_requested) && self.autocommit_logs_rows(&mut stmt);
         let result = self.execute_stmt_with_cancel(stmt, cancel);
+        // 9.2.0 — the rows a first run matched, the note that it waits and
+        // what it holds meanwhile are kept only while the statement waits
+        // to run again; asked here, where the statement ends, not where a
+        // trigger's or a function's statement inside it does.
+        if !matches!(result, Err(EngineError::LockWouldBlock)) {
+            self.clear_epq();
+            self.end_waiting_statement();
+        }
         self.commit_may_split = false;
         if as_rows {
             self.capture_autocommit_rows(result.is_ok());
@@ -2524,12 +2532,6 @@ impl Engine {
                 )),
                 _ => None,
             };
-        }
-        // 9.2.0 — the rows a first run matched, and the note that it
-        // waits, are kept only while the statement waits to run again.
-        if !matches!(result, Err(EngineError::LockWouldBlock)) {
-            self.clear_epq();
-            self.clear_wait_note();
         }
         // 9.0.3 — an autocommit statement's row locks end with it, as its
         // implicit transaction does in PostgreSQL. Only the UPDATE and

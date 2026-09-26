@@ -2228,11 +2228,14 @@ impl Engine {
                         .collect(),
                 )
             };
-            if let Err(e) = self.lock_dml_rows(rel, &rids, crate::locks::LockMode::NoKeyUpdate, v) {
+            let who = self.lock_identity(v);
+            if let Err(e) = self.lock_dml_rows(rel, &rids, crate::locks::LockMode::NoKeyUpdate, who)
+            {
                 // A failed AUTOCOMMIT statement is a failed implicit tx:
-                // drop everything it acquired (and its wait edges).
-                if !dml_in_tx {
-                    self.shared.locks.lock().release_all(v);
+                // drop everything it acquired (and its wait edges) — unless
+                // it waits, when it keeps them (see `lock_waits`).
+                if !dml_in_tx && !matches!(e, EngineError::LockWouldBlock) {
+                    self.shared.locks.lock().release_all(who);
                 }
                 self.note_epq_rows(
                     &stmt.table,
@@ -4534,10 +4537,10 @@ impl Engine {
                         .collect(),
                 )
             };
-            if let Err(e) = self.lock_dml_rows(rel, &rids, crate::locks::LockMode::Exclusive, xmax)
-            {
-                if !dml_in_tx {
-                    self.shared.locks.lock().release_all(xmax);
+            let who = self.lock_identity(xmax);
+            if let Err(e) = self.lock_dml_rows(rel, &rids, crate::locks::LockMode::Exclusive, who) {
+                if !dml_in_tx && !matches!(e, EngineError::LockWouldBlock) {
+                    self.shared.locks.lock().release_all(who);
                 }
                 self.note_epq_rows(
                     &stmt.table,

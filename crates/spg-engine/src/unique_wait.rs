@@ -160,7 +160,7 @@ impl crate::Engine {
         if !holders.is_empty() {
             return Err(self.waiting_for(holders));
         }
-        if let Some(v) = self.own_writer_version() {
+        if let Some(v) = self.waiter_identity() {
             self.shared.locks.lock().clear_wait(v);
         }
         Ok(())
@@ -172,16 +172,23 @@ impl crate::Engine {
     /// they have, or `LockDeadlock` when waiting would close a cycle and
     /// this transaction is the one to give way.
     pub(crate) fn waiting_for(&mut self, holders: &[u64]) -> EngineError {
-        self.note_wait(holders, None);
-        // An autocommit statement holds nothing across the retry, so it
-        // cannot close a cycle; it waits without an edge.
-        let Some(v) = self.own_writer_version() else {
+        let Some(v) = self.waiter_identity() else {
             return EngineError::LockWouldBlock;
         };
+        self.note_wait(holders, None, v);
         match self.shared.locks.lock().wait_on_versions(v, holders) {
             LockOutcome::Deadlock { victim } if victim == v => EngineError::LockDeadlock,
             _ => EngineError::LockWouldBlock,
         }
+    }
+
+    /// The identity this statement waits under: its transaction's writer
+    /// version, or, outside one, the one it keeps across its tries (see
+    /// `lock_waits`).
+    fn waiter_identity(&self) -> Option<u64> {
+        self.own_writer_version()
+            .or(self.stmt_writer_version)
+            .map(|v| self.lock_identity(v))
     }
 
     fn own_writer_version(&self) -> Option<u64> {

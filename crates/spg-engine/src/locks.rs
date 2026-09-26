@@ -647,7 +647,9 @@ impl crate::Engine {
         // PostgreSQL 18.6 answers `UPDATE 1`). And every autocommit
         // statement shared the one version, so two connections locking
         // the same row did not conflict with each other either.
-        let version = stmt_version;
+        // 9.2.0 — outside a transaction, a statement that waited keeps one
+        // identity for all its tries (see `lock_waits`).
+        let version = self.lock_identity(stmt_version);
         let rel = table.rel_id();
         // Reproduce the row choice: visible rows, WHERE, ORDER BY.
         let snap = self.current_snapshot();
@@ -819,22 +821,24 @@ impl crate::Engine {
         version: u64,
     ) -> Result<(), crate::EngineError> {
         for rid in rids {
-            match self
-                .shared
-                .locks
-                .lock()
-                .acquire(rel, *rid, mode, version, WaitPolicy::Wait)
-            {
+            // Bound first: the arms below note the wait, which takes the
+            // lock table again.
+            let outcome =
+                self.shared
+                    .locks
+                    .lock()
+                    .acquire(rel, *rid, mode, version, WaitPolicy::Wait);
+            match outcome {
                 LockOutcome::Granted => {}
                 LockOutcome::WouldBlock { on } => {
-                    self.note_wait(&on, Some((rel, *rid, mode)));
+                    self.note_wait(&on, Some((rel, *rid, mode)), version);
                     return Err(crate::EngineError::LockWouldBlock);
                 }
                 LockOutcome::Deadlock { victim } if victim == version => {
                     return Err(crate::EngineError::LockDeadlock);
                 }
                 LockOutcome::Deadlock { .. } => {
-                    self.note_wait(&[], Some((rel, *rid, mode)));
+                    self.note_wait(&[], Some((rel, *rid, mode)), version);
                     return Err(crate::EngineError::LockWouldBlock);
                 }
                 // Wait policy never yields Skip / NotAvailable.
