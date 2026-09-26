@@ -84,7 +84,7 @@ fn drop_role_refuses_what_postgres_refuses() {
     ] {
         assert_eq!(err(&mut e, sql), want, "{sql}");
     }
-    e.execute("CREATE ROLE drs").unwrap();
+    e.execute("CREATE ROLE drs SUPERUSER").unwrap();
     e.execute("SET ROLE drs").unwrap();
     assert_eq!(
         err(&mut e, "DROP ROLE admin"),

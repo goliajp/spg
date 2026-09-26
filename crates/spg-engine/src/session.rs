@@ -210,8 +210,7 @@ impl Engine {
             // `role_is_superuser` still exempts the admin and bootstrap
             // logins and any role created SUPERUSER, so authenticating as an
             // administrator changes nothing.
-            None if self.session_is_authenticated() => self.role_is_superuser(self.session_user()),
-            None => true,
+            None => self.session_user_is_superuser(),
         }
     }
 

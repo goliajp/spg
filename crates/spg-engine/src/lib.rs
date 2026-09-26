@@ -130,6 +130,7 @@ mod readonly;
 pub mod reorder;
 mod replay;
 mod rls;
+mod role_admin;
 mod role_directory;
 mod row_redo;
 mod rules;

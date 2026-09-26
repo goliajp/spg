@@ -605,6 +605,7 @@ impl Engine {
         for m in members {
             self.acl_check_role_exists(m)?;
         }
+        self.check_role_membership(roles, grant)?;
         // v7.37 (round 828) — memberships are role catalog state too:
         // routed through the TX shadow so GRANT/REVOKE roll back.
         let store = self.role_ddl_users_mut();

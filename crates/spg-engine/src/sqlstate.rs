@@ -730,6 +730,8 @@ pub fn error_to_wire(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, Stri
             || msg.contains("permission denied for schema")
             || msg.contains("permission denied for function")
             || msg.contains("must be owner of table")
+            || msg.contains("must be owner of database")
+            || msg.contains("permission denied to ")
         {
             "42501"
         } else if msg.contains("role \"") && msg.contains("does not exist") {

@@ -6308,6 +6308,7 @@ impl Engine {
         &mut self,
         s: &CreateUserStatement,
     ) -> Result<QueryResult, EngineError> {
+        self.check_create_role()?;
         // v7.37 (round 828) — no transaction guard any more. PG treats
         // roles as ordinary catalog rows: BEGIN; CREATE ROLE r;
         // ROLLBACK leaves nothing, COMMIT publishes (measured against
@@ -6381,6 +6382,7 @@ impl Engine {
         names: &[spg_sql::ast::RoleSpec],
         if_exists: bool,
     ) -> Result<QueryResult, EngineError> {
+        self.check_drop_role()?;
         // v7.37 (round 828) — transactional now; see exec_create_user.
         // 9.2.0 — every name is looked up before any is checked for what
         // depends on it, and nothing is dropped unless all of them can be:

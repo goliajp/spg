@@ -891,6 +891,7 @@ mod e2e_returning_old_new_round126;
 mod e2e_returning_xmax_is_new_v7382;
 mod e2e_reverse;
 mod e2e_rls_role_membership_round202;
+mod e2e_role_admin_920;
 mod e2e_role_cleanup_pg_dump_compat;
 mod e2e_role_spec_920;
 mod e2e_roles_round58;

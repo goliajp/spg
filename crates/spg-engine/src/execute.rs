@@ -2783,6 +2783,7 @@ impl Engine {
                         )));
                     }
                 }
+                self.check_alter_role_setting(st.role.as_deref(), st.database.as_deref())?;
                 let db = st.database.clone().unwrap_or_default();
                 let role = st.role.clone().unwrap_or_default();
                 let cat = self.active_catalog_mut();
@@ -2992,6 +2993,7 @@ impl Engine {
                         "role \"{name}\" does not exist"
                     )));
                 }
+                self.check_alter_role_password(&name)?;
                 self.alter_user_password(&name, password.as_deref())
                     .map_err(|e| EngineError::Unsupported(alloc::format!("ALTER ROLE: {e}")))?;
                 Ok(QueryResult::CommandOk {
@@ -3647,6 +3649,7 @@ impl Engine {
                         // accepted — and a typo silently put the session into
                         // a role that held nothing.
                         self.acl_check_role_exists(&name)?;
+                        self.check_set_role(&name)?;
                         self.sess_settings_mut().session_params.insert(
                             alloc::string::String::from(crate::session::CURRENT_ROLE_KEY),
                             name,
