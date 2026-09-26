@@ -105,10 +105,7 @@ pub(crate) fn classify_stmt_for_tx(stmt: &spg_sql::ast::Statement) -> TxStmtClas
                 CteBody::Insert(i) => targets.push(i.table.clone()),
                 CteBody::Update(u) => targets.push(u.table.clone()),
                 CteBody::Delete(d) => targets.push(d.table.clone()),
-                // v7.39 (round 149) — a MERGE body poisons the rebase
-                // for the same reason top-level `S::Merge` does below:
-                // its DELETE branch's write-set is unextractable.
-                CteBody::Merge(_) => return None,
+                CteBody::Merge(m) => targets.push(m.target.clone()),
             }
         }
         Some(targets)
@@ -153,12 +150,19 @@ pub(crate) fn classify_stmt_for_tx(stmt: &spg_sql::ast::Statement) -> TxStmtClas
             }
             TxStmtClass::Dml(t)
         }
-        // v7.37.17 (E4 r3) — MERGE's DELETE branch still physically
-        // removes rows even under the in-place gate (no tombstone), so
-        // its write-set is unextractable: a rebase would resurrect the
-        // merged-away rows. Poison until MERGE DELETE is inplace-ified
-        // (recorded residual).
-        S::Merge(_) => TxStmtClass::Other,
+        // 9.2.0 — row DML on its target, now that its DELETE branch
+        // tombstones in place as a DELETE does. As `Other` it held no
+        // RowExclusive lock, was left out of the tables a transaction
+        // wrote (so COMMIT checked no deferred constraint and stamped no
+        // SERIALIZABLE conflict for it), and moved an in-place
+        // transaction onto a copy, losing its savepoints.
+        S::Merge(m) => match cte_targets(&m.ctes) {
+            Some(mut t) => {
+                t.push(m.target.clone());
+                TxStmtClass::Dml(t)
+            }
+            None => TxStmtClass::Other,
+        },
         // v7.39 (round 495) — the SET family is SESSION state, not catalog
         // data, so it cannot invalidate a write-set replay and must not
         // poison the rebase.

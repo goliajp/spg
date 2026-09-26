@@ -3602,7 +3602,19 @@ impl Engine {
             }
         }
         if !delete_indices.is_empty() {
-            table.delete_rows(&delete_indices);
+            if inplace {
+                // 9.2.0 — tombstoned, as a DELETE's rows are. Removed
+                // outright, the rows left the snapshot of every reader
+                // sharing the committed tables: a REPEATABLE READ reader
+                // counted 5 rows, a MERGE deleted 2 and committed, and the
+                // reader's second count said 3 where PostgreSQL 18 says 5.
+                for &idx in &delete_indices {
+                    not_updated_concurrently(table, idx, xmin)?;
+                    let _ = table.mark_row_deleted(idx, xmin);
+                }
+            } else {
+                table.delete_rows(&delete_indices);
+            }
         }
         let _ = table; // drop the mut borrow before the INSERTs and RETURNING.
         // 9.0.3 — the AFTER triggers of the rows this MERGE changed, now

@@ -800,3 +800,95 @@ fn validating_a_constraint_lets_reads_and_writes_go_on() {
         ok(&mut a, "COMMIT");
     }
 }
+
+const MERGE_DELETE: &str = "MERGE INTO md USING (SELECT id FROM md WHERE id <= 2) s \
+     ON md.id = s.id WHEN MATCHED THEN DELETE";
+
+fn fresh_md(addr: &str) -> TcpStream {
+    let mut s = connect(addr);
+    ok(&mut s, "DROP TABLE IF EXISTS md");
+    ok(&mut s, "CREATE TABLE md (id int PRIMARY KEY, v int)");
+    ok(
+        &mut s,
+        "INSERT INTO md SELECT g, g FROM generate_series(1, 5) g",
+    );
+    s
+}
+
+/// A MERGE's deletes leave a REPEATABLE READ reader's snapshot alone, as
+/// a DELETE's do. They removed the rows outright, from under every reader
+/// of the committed tables: the reader counted 5, then 3.
+#[test]
+fn a_merge_delete_keeps_out_of_a_repeatable_read_snapshot() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = common::ChildGuard(child);
+    let mut s = fresh_md(&addr);
+    let mut reader = connect(&addr);
+    ok(&mut reader, "BEGIN ISOLATION LEVEL REPEATABLE READ");
+    assert_eq!(ok(&mut reader, "SELECT count(*) FROM md"), ["5"]);
+    ok(&mut s, MERGE_DELETE);
+    assert_eq!(ok(&mut reader, "SELECT count(*) FROM md"), ["5"]);
+    ok(&mut reader, "COMMIT");
+    assert_eq!(ok(&mut reader, "SELECT count(*) FROM md"), ["3"]);
+}
+
+/// A MERGE inside a transaction keeps its savepoints, and takes
+/// `RowExclusive` on its target, as a DELETE does. It moved the transaction
+/// off its in-place writes, and `ROLLBACK TO` then said the savepoint did
+/// not exist.
+#[test]
+fn a_merge_in_a_transaction_keeps_its_savepoints_and_locks_its_target() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = common::ChildGuard(child);
+    let mut s = fresh_md(&addr);
+    ok(&mut s, "BEGIN");
+    ok(&mut s, "SAVEPOINT sp");
+    ok(&mut s, MERGE_DELETE);
+    assert_eq!(
+        ok(
+            &mut s,
+            "SELECT mode FROM pg_locks WHERE relation = 'md'::regclass AND pid = pg_backend_pid() \
+             ORDER BY mode"
+        ),
+        ["AccessShareLock", "RowExclusiveLock"]
+    );
+    ok(&mut s, "ROLLBACK TO sp");
+    ok(&mut s, "COMMIT");
+    assert_eq!(ok(&mut s, "SELECT count(*) FROM md"), ["5"]);
+}
+
+/// Two SERIALIZABLE transactions that each read the table and MERGE a
+/// different row cannot both commit — the same write skew two UPDATEs
+/// are refused for. A MERGE's write was never recorded against the
+/// table, so both committed.
+#[test]
+fn merge_write_skew_is_refused_under_serializable() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = common::ChildGuard(child);
+    let mut s = connect(&addr);
+    ok(&mut s, "CREATE TABLE sk (id int PRIMARY KEY, v int)");
+    ok(&mut s, "INSERT INTO sk VALUES (1, 1), (2, 1)");
+    let merge = |id: u8| {
+        format!(
+            "MERGE INTO sk USING (SELECT {id} AS id) s ON sk.id = s.id \
+             WHEN MATCHED THEN UPDATE SET v = 0"
+        )
+    };
+    let mut a = connect(&addr);
+    let mut b = connect(&addr);
+    for c in [&mut a, &mut b] {
+        ok(c, "BEGIN ISOLATION LEVEL SERIALIZABLE");
+        assert_eq!(ok(c, "SELECT sum(v) FROM sk"), ["2"]);
+    }
+    ok(&mut b, &merge(2));
+    ok(&mut b, "COMMIT");
+    let refused = q(&mut a, &merge(1)).and_then(|_| q(&mut a, "COMMIT"));
+    assert!(
+        refused.as_ref().is_err_and(|e| e.starts_with("40001")),
+        "{refused:?}"
+    );
+    assert_eq!(ok(&mut s, "SELECT sum(v) FROM sk"), ["1"]);
+}
