@@ -43,50 +43,94 @@ use spg_storage::FkAction;
 
 use crate::transaction::{TxStmtClass, classify_stmt_for_tx};
 
+/// 9.2.0 — what classifying one statement for its section found.
+///
+/// A statement is asked several questions on its way in — may it run next
+/// to readers, in a row section, in place; must it be logged as text — and
+/// each question walked its whole expression tree again (whether it calls
+/// a function that writes) and scanned every table's foreign keys, rules
+/// and partitions (whether its writes stay in its tables): three or four
+/// walks per statement, about 4% of sentori's ingest transaction. The
+/// answers do not change while one statement is classified, so they are
+/// worked out once, here, and the questions read them.
+pub(crate) struct SectionFacts {
+    class: TxStmtClass,
+    /// An expression calls a user-defined function or a built-in that
+    /// writes the committed database.
+    calls_writer: bool,
+    /// A locking clause, at the top level or nested.
+    locks_rows: bool,
+    /// For DML: it changes nothing but the rows of the tables it names.
+    only_its_tables: bool,
+}
+
 impl crate::Engine {
+    /// [`SectionFacts`] for `stmt` (only read; `&mut` for the walkers).
+    pub(crate) fn section_facts(&self, stmt: &mut Statement) -> SectionFacts {
+        let class = classify_stmt_for_tx(stmt);
+        // Each walk only for the classes whose questions read it.
+        let calls_writer = matches!(class, TxStmtClass::ReadOnly | TxStmtClass::Dml(_))
+            && self.statement_calls_a_writer(stmt);
+        let locks_rows = matches!(class, TxStmtClass::ReadOnly) && statement_locks_rows(stmt);
+        let only_its_tables = match &class {
+            TxStmtClass::Dml(tables) => !calls_writer && self.writes_stay_in(stmt, tables),
+            _ => false,
+        };
+        SectionFacts {
+            class,
+            calls_writer,
+            locks_rows,
+            only_its_tables,
+        }
+    }
+
     /// May `stmt` run while other statements share the committed database?
     /// `stmt` is only read; it is `&mut` because the expression walkers
     /// are.
     pub(crate) fn runs_in_a_read_section(&self, stmt: &mut Statement) -> bool {
+        let facts = self.section_facts(stmt);
+        self.runs_in_a_read_section_with(stmt, &facts)
+    }
+
+    /// [`Self::runs_in_a_read_section`] from facts already worked out.
+    pub(crate) fn runs_in_a_read_section_with(&self, stmt: &Statement, f: &SectionFacts) -> bool {
         if self.own_open_tx().is_some() {
-            self.runs_inside_a_transaction(stmt)
+            self.runs_inside_a_transaction(stmt, f)
         } else {
-            self.runs_outside_a_transaction(stmt)
+            Self::runs_outside_a_transaction(stmt, f)
         }
     }
 
-    fn runs_outside_a_transaction(&self, stmt: &mut Statement) -> bool {
-        match classify_stmt_for_tx(stmt) {
+    fn runs_outside_a_transaction(stmt: &Statement, f: &SectionFacts) -> bool {
+        match &f.class {
             TxStmtClass::TxControl => matches!(stmt, Statement::Begin(_)),
             TxStmtClass::ReadOnly if matches!(stmt, Statement::Explain { .. }) => false,
-            TxStmtClass::ReadOnly => {
-                !self.statement_calls_a_writer(stmt) && !statement_locks_rows(stmt)
-            }
+            TxStmtClass::ReadOnly => !f.calls_writer && !f.locks_rows,
             TxStmtClass::Dml(_) | TxStmtClass::Other => false,
         }
     }
 
-    fn runs_inside_a_transaction(&self, stmt: &mut Statement) -> bool {
+    fn runs_inside_a_transaction(&self, stmt: &Statement, f: &SectionFacts) -> bool {
         // 9.2.0 (N4) — an in-place transaction writes the committed tables,
         // and taking a savepoint back writes them too. (L1) An UPDATE or
         // INSERT that a row section would take works out its write here
         // and latches its table only to make it (`latched_update`).
         if self.own_tx_in_place() {
-            match classify_stmt_for_tx(stmt) {
+            match &f.class {
                 TxStmtClass::Dml(_) => {
                     return matches!(stmt, Statement::Update(_) | Statement::Insert(_))
-                        && self.row_section_keys(stmt).is_some();
+                        && self.row_section_keys_with(f).is_some();
                 }
                 TxStmtClass::Other => return false,
                 _ if matches!(stmt, Statement::RollbackToSavepoint(_)) => return false,
                 _ => {}
             }
         }
-        let tables = match classify_stmt_for_tx(stmt) {
+        let tables: &[String] = match &f.class {
             // EXPLAIN is classed read-only for the rebase, but ANALYZE
             // runs the statement it explains.
             TxStmtClass::ReadOnly if matches!(stmt, Statement::Explain { .. }) => return false,
-            TxStmtClass::ReadOnly => alloc::vec::Vec::new(),
+            TxStmtClass::ReadOnly => &[],
             TxStmtClass::Dml(tables) => tables,
             TxStmtClass::TxControl => {
                 // 9.2.0 (N4c) — and an in-place COMMIT the host splits.
@@ -105,31 +149,39 @@ impl crate::Engine {
         // 9.2.0 (S1) — a transaction logged as its rows can only write
         // tables whose rows a log reader can name; for any other, the host
         // logs the rows so far and goes on logging statements, which is
-        // what the write section is for.
-        self.writes_only_its_tables(stmt, &tables)
-            && (!self.own_tx_row_redo() || self.tables_are_row_expressible(&tables))
+        // what the write section is for. A read-only statement writes no
+        // table, and passes when it calls no writer.
+        let stays = if tables.is_empty() {
+            !f.calls_writer
+        } else {
+            f.only_its_tables
+        };
+        stays && (!self.own_tx_row_redo() || self.tables_are_row_expressible(tables))
     }
 
     /// 9.2.0 (S2) — does `stmt`, run outside a transaction, write nothing
     /// but rows of tables a log reader can name, so that its rows can be
     /// logged instead of its text?
     pub(crate) fn writes_only_expressible_rows(&self, stmt: &mut Statement) -> bool {
-        let TxStmtClass::Dml(tables) = classify_stmt_for_tx(stmt) else {
+        let facts = self.section_facts(stmt);
+        self.writes_only_expressible_rows_with(&facts)
+    }
+
+    fn writes_only_expressible_rows_with(&self, f: &SectionFacts) -> bool {
+        let TxStmtClass::Dml(tables) = &f.class else {
             return false;
         };
-        !tables.is_empty()
-            && self.writes_only_its_tables(stmt, &tables)
-            && self.tables_are_row_expressible(&tables)
+        !tables.is_empty() && f.only_its_tables && self.tables_are_row_expressible(tables)
     }
 
     /// 9.2.0 (S1) — must `stmt`, run in a transaction logged as its rows,
     /// be logged as a statement: it changes something its rows cannot say
     /// (a sequence, a setting a call records, a large object, the schema)?
-    pub(crate) fn needs_statement_log(&self, stmt: &mut Statement) -> bool {
-        match classify_stmt_for_tx(stmt) {
+    pub(crate) fn needs_statement_log_with(&self, f: &SectionFacts) -> bool {
+        match &f.class {
             TxStmtClass::TxControl => false,
-            TxStmtClass::ReadOnly => self.statement_calls_a_writer(stmt),
-            TxStmtClass::Dml(_) => !self.writes_only_expressible_rows(stmt),
+            TxStmtClass::ReadOnly => f.calls_writer,
+            TxStmtClass::Dml(_) => !self.writes_only_expressible_rows_with(f),
             TxStmtClass::Other => true,
         }
     }
@@ -137,10 +189,10 @@ impl crate::Engine {
     /// 9.2.0 (N4) — may an in-place transaction run `stmt` and stay in
     /// place: it reads, controls the transaction, or changes nothing but
     /// rows it stamps.
-    pub(crate) fn stays_in_place(&self, stmt: &mut Statement) -> bool {
-        match classify_stmt_for_tx(stmt) {
+    pub(crate) fn stays_in_place_with(&self, f: &SectionFacts) -> bool {
+        match &f.class {
             TxStmtClass::ReadOnly | TxStmtClass::TxControl => true,
-            TxStmtClass::Dml(_) => self.writes_only_stamped_rows(stmt),
+            TxStmtClass::Dml(_) => self.writes_only_stamped_rows_with(f),
             TxStmtClass::Other => false,
         }
     }
@@ -148,8 +200,8 @@ impl crate::Engine {
     /// 9.2.0 (N1) — does `stmt` change nothing but rows it stamps with its
     /// version, so that its version alone can take it back? A cold-tier
     /// row's delete edits a locator and leaves no stamp.
-    pub(crate) fn writes_only_stamped_rows(&self, stmt: &mut Statement) -> bool {
-        let TxStmtClass::Dml(tables) = classify_stmt_for_tx(stmt) else {
+    pub(crate) fn writes_only_stamped_rows_with(&self, f: &SectionFacts) -> bool {
+        let TxStmtClass::Dml(tables) = &f.class else {
             return false;
         };
         let cat = self.active_catalog();
@@ -157,7 +209,7 @@ impl crate::Engine {
             && tables
                 .iter()
                 .all(|t| cat.get(t).is_some_and(|t| !t.has_cold_rows_fast()))
-            && self.writes_only_its_tables(stmt, &tables)
+            && f.only_its_tables
     }
 
     /// 9.2.0 (N3) — the catalog keys of the tables `stmt` writes, when it
@@ -168,10 +220,16 @@ impl crate::Engine {
     /// such a statement next to readers, on its own copy, and never asks.)
     /// `None` for anything else.
     pub(crate) fn row_section_keys(&self, stmt: &mut Statement) -> Option<Vec<String>> {
-        if !self.mvcc_inplace || !self.writes_only_expressible_rows(stmt) {
+        let facts = self.section_facts(stmt);
+        self.row_section_keys_with(&facts)
+    }
+
+    /// [`Self::row_section_keys`] from facts already worked out.
+    pub(crate) fn row_section_keys_with(&self, f: &SectionFacts) -> Option<Vec<String>> {
+        if !self.mvcc_inplace || !self.writes_only_expressible_rows_with(f) {
             return None;
         }
-        let TxStmtClass::Dml(tables) = classify_stmt_for_tx(stmt) else {
+        let TxStmtClass::Dml(tables) = &f.class else {
             return None;
         };
         let cat = self.active_catalog();
@@ -184,13 +242,16 @@ impl crate::Engine {
     /// 9.2.0 (N3) — may `stmt` run in the row section this handle holds?
     /// A read may; a write only if it is one a row section takes and
     /// every table it writes is latched.
-    pub(crate) fn fits_the_row_section(&self, stmt: &mut Statement, latched: &[String]) -> bool {
-        if matches!(classify_stmt_for_tx(stmt), TxStmtClass::ReadOnly)
-            && !matches!(stmt, Statement::Explain { .. })
-        {
-            return !self.statement_calls_a_writer(stmt) && !statement_locks_rows(stmt);
+    pub(crate) fn fits_the_row_section_with(
+        &self,
+        stmt: &Statement,
+        f: &SectionFacts,
+        latched: &[String],
+    ) -> bool {
+        if matches!(f.class, TxStmtClass::ReadOnly) && !matches!(stmt, Statement::Explain { .. }) {
+            return !f.calls_writer && !f.locks_rows;
         }
-        self.row_section_keys(stmt)
+        self.row_section_keys_with(f)
             .is_some_and(|keys| keys.iter().all(|k| latched.contains(k)))
     }
 
@@ -202,9 +263,10 @@ impl crate::Engine {
         })
     }
 
-    /// Does `stmt` change nothing but the rows of `tables` — no sequence,
-    /// trigger, rule, cascade, partition route or state-changing call?
-    fn writes_only_its_tables(&self, stmt: &mut Statement, tables: &[String]) -> bool {
+    /// Does `stmt` change nothing but the rows of `tables` through them —
+    /// no sequence, trigger, rule, cascade or partition route? (A
+    /// state-changing call is [`SectionFacts::calls_writer`].)
+    fn writes_stay_in(&self, stmt: &Statement, tables: &[String]) -> bool {
         let kinds = write_kinds(stmt);
         tables.iter().all(|t| {
             // A target the walk below did not name gets every kind.
@@ -218,7 +280,7 @@ impl crate::Engine {
                 kind
             };
             self.table_writes_stay_in_the_transaction(t, kind)
-        }) && !self.statement_calls_a_writer(stmt)
+        })
     }
 
     fn table_writes_stay_in_the_transaction(&self, table: &str, kind: u8) -> bool {

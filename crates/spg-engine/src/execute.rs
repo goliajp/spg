@@ -2341,17 +2341,22 @@ impl Engine {
         // does not abort the transaction (it did not fail; it will run
         // again, alone). See `section_safety`.
         let mut stmt = stmt;
-        if self.world.is_shared() && !self.runs_in_a_read_section(&mut stmt) {
-            // 9.2.0 (N4) — an in-place transaction's write of rows it
-            // stamps needs only the tables it writes, not the database.
-            // Outside a transaction the commit queue asks before it runs
-            // (`row_section_targets`).
-            return Err(match self.own_open_tx() {
-                Some(_) => self
-                    .row_section_keys(&mut stmt)
-                    .map_or(EngineError::NeedsWriteSection, EngineError::NeedsRowSection),
-                None => EngineError::NeedsWriteSection,
-            });
+        // 9.2.0 — classified once, for every question below that asks.
+        let mut facts: Option<crate::section_safety::SectionFacts> = None;
+        if self.world.is_shared() {
+            let f = facts.get_or_insert_with(|| self.section_facts(&mut stmt));
+            if !self.runs_in_a_read_section_with(&stmt, f) {
+                // 9.2.0 (N4) — an in-place transaction's write of rows it
+                // stamps needs only the tables it writes, not the
+                // database. Outside a transaction the commit queue asks
+                // before it runs (`row_section_targets`).
+                return Err(match self.own_open_tx() {
+                    Some(_) => self
+                        .row_section_keys_with(f)
+                        .map_or(EngineError::NeedsWriteSection, EngineError::NeedsRowSection),
+                    None => EngineError::NeedsWriteSection,
+                });
+            }
         }
         // 9.2.0 (N3) — a row section writes only the tables it latched.
         if let Some(latched) = self
@@ -2359,9 +2364,11 @@ impl Engine {
             .latched_tables()
             .or(self.alone_rows.as_deref())
             .map(<[String]>::to_vec)
-            && !self.fits_the_row_section(&mut stmt, &latched)
         {
-            return Err(EngineError::NeedsWriteSection);
+            let f = facts.get_or_insert_with(|| self.section_facts(&mut stmt));
+            if !self.fits_the_row_section_with(&stmt, f, &latched) {
+                return Err(EngineError::NeedsWriteSection);
+            }
         }
         // 9.2.0 (S1) — a row-redo transaction's statement that runs alone
         // is one its rows cannot describe: the rows so far are handed to
@@ -2372,13 +2379,17 @@ impl Engine {
         if self.world.is_write_section()
             && !matches!(stmt, Statement::Commit | Statement::Rollback)
             && self.own_tx_row_redo()
-            && self.needs_statement_log(&mut stmt)
+            && self.needs_statement_log_with(
+                facts.get_or_insert_with(|| self.section_facts(&mut stmt)),
+            )
         {
             self.hand_over_row_redo()?;
         }
         // 9.2.0 (N4) — what an in-place transaction cannot do in place, it
         // does on a copy from here on.
-        if self.own_tx_in_place() && !self.stays_in_place(&mut stmt) {
+        if self.own_tx_in_place()
+            && !self.stays_in_place_with(facts.get_or_insert_with(|| self.section_facts(&mut stmt)))
+        {
             self.leave_in_place();
         }
         // 9.2.0 — the clock, read now, in the transaction this statement
@@ -2455,7 +2466,9 @@ impl Engine {
         let mut stmt = stmt;
         let stamp_undo = self.mvcc_inplace
             && !self.current_tx.is_some_and(|tx| self.is_tx_open(tx))
-            && self.writes_only_stamped_rows(&mut stmt);
+            && self.writes_only_stamped_rows_with(
+                facts.get_or_insert_with(|| self.section_facts(&mut stmt)),
+            );
         let undo = (!stamp_undo
             && !self.current_tx.is_some_and(|tx| self.is_tx_open(tx))
             && !stmt.is_readonly()
