@@ -728,16 +728,14 @@ impl Engine {
         let Ok(target) = u32::try_from(target) else {
             return Err(crate::EngineError::UnknownThreadId(u32::MAX));
         };
-        let signalled = self
-            .backend_signal_fn
-            .is_some_and(|f| f(target, !query_only));
+        let signalled = crate::host::signal_backend(target, !query_only);
         if !signalled {
             return Err(crate::EngineError::UnknownThreadId(target));
         }
         // Killing your own connection works — and then you are told so.
         // Only the CONNECTION form ends the session; KILL QUERY on
         // yourself just cancels the statement you are already past.
-        if !query_only && self.backend_pid_fn.is_some_and(|f| f() == target) {
+        if !query_only && crate::host::backend_pid() == target {
             return Err(crate::EngineError::ConnectionKilled);
         }
         Ok(QueryResult::CommandOk {

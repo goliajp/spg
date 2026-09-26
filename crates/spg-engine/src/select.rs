@@ -1009,7 +1009,6 @@ impl Engine {
         temp.tz_abbrev_fn = self.tz_abbrev_fn;
         // `WHERE pid = pg_backend_pid()` is how a monitor leaves itself
         // out; the temp engine answers it for the connection asking.
-        temp.backend_pid_fn = self.backend_pid_fn;
         // And the locks of the server, not of this private copy.
         temp.observed = Some(alloc::sync::Arc::clone(
             self.observed.as_ref().unwrap_or(&self.shared),

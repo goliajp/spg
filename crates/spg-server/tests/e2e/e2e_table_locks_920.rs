@@ -689,3 +689,37 @@ fn wait_events_name_what_a_session_waits_for() {
     sleeping.join().unwrap().expect("pg_sleep");
     ok(&mut idle, "COMMIT");
 }
+
+/// `pg_backend_pid()` answers the caller in every clause, as in
+/// PostgreSQL 18. Evaluated in a WHERE, EXISTS or ORDER BY it answered 1,
+/// so a monitor's `WHERE pid <> pg_backend_pid()` kept its own rows.
+#[test]
+fn pg_backend_pid_answers_the_caller_in_every_clause() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = common::ChildGuard(child);
+    let mut s = connect(&addr);
+    ok(&mut s, "CREATE TABLE u (p int)");
+    // The caller's pid from a source that does not ask pg_backend_pid().
+    ok(&mut s, "SET application_name = 'pid_pin'");
+    ok(
+        &mut s,
+        "INSERT INTO u SELECT pid FROM pg_stat_activity WHERE application_name = 'pid_pin'",
+    );
+    ok(&mut s, "INSERT INTO u VALUES (0)");
+    for sql in [
+        "SELECT count(*) = 1 FROM u WHERE p = pg_backend_pid()",
+        "SELECT count(*) = 2 FROM u a JOIN u b ON true WHERE a.p = pg_backend_pid()",
+        "SELECT count(*) = 1 FROM u a JOIN u b ON a.p = b.p AND a.p = pg_backend_pid()",
+        "SELECT count(*) = 2 FROM u a WHERE EXISTS (SELECT 1 FROM u b WHERE b.p = pg_backend_pid())",
+        "SELECT count(*) FILTER (WHERE p = pg_backend_pid()) = 1 FROM u",
+        "SELECT count(*) = 1 FROM (WITH c AS (SELECT p FROM u) SELECT * FROM c \
+         WHERE p = pg_backend_pid()) s",
+        "SELECT count(*) = 1 FROM pg_stat_activity a JOIN pg_stat_activity b \
+         ON a.pid = b.pid WHERE a.pid = pg_backend_pid()",
+        "SELECT count(*) = 1 FROM (SELECT p FROM u GROUP BY p HAVING p = pg_backend_pid()) s",
+        "SELECT (SELECT p FROM u ORDER BY p = pg_backend_pid() DESC LIMIT 1) = pg_backend_pid()",
+    ] {
+        assert_eq!(ok(&mut s, sql), ["t"], "{sql}");
+    }
+}

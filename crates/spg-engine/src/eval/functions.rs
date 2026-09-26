@@ -10459,7 +10459,7 @@ fn apply_function_dispatch(
         // it) instead of the constant 1 every connection used to see.
         // Embedded (no host slot) keeps 1: one logical connection.
         "connection_id" => Ok(Value::BigInt(
-            ctx.backend_pid_fn.map_or(1, |f| i64::from(f())),
+            i64::from(crate::host::backend_pid()),
         )),
         "sleep" | "benchmark" => Ok(Value::Int(0)),
         // v7.39 (round 347, M2) — LAST_INSERT_ID() answers the session's
@@ -17182,8 +17182,7 @@ fn apply_function_dispatch(
         // calling-connection id (the same value pg_stat_activity.pid and
         // BackendKeyData carry), via the host slot; embedded runs → 1.
         "pg_backend_pid" => Ok(Value::Int(
-            ctx.backend_pid_fn
-                .map_or(1, |f| i32::try_from(f()).unwrap_or(i32::MAX)),
+            i32::try_from(crate::host::backend_pid()).unwrap_or(i32::MAX),
         )),
         // v7.37.17 (17.6 siblings) — PG 16+ system_user() returns
         // the authenticated identity in "auth_method:user_name"
@@ -17502,7 +17501,7 @@ fn apply_function_dispatch(
             };
             let terminate = name == "pg_terminate_backend";
             Ok(Value::Bool(
-                ctx.backend_signal_fn.is_some_and(|f| f(pid, terminate)),
+                crate::host::signal_backend(pid, terminate),
             ))
         }
         // v7.37.17 (17.6 siblings) — string / catalog helpers.
@@ -19107,7 +19106,7 @@ fn apply_function_dispatch(
         | "pg_current_wal_insert_lsn"
         | "pg_last_wal_receive_lsn"
         | "pg_last_wal_replay_lsn" => {
-            let pos = ctx.wal_lsn_fn.map_or(0, |f| f());
+            let pos = crate::host::wal_lsn();
             Ok(Value::text(format!("{:X}/{:X}", pos >> 32, pos & 0xFFFF_FFFF)))
         }
         // pg_last_xact_replay_timestamp — replica lag probe.

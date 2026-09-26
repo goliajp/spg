@@ -100,6 +100,7 @@ pub fn info_schema_relation_names_for_test() -> alloc::vec::Vec<&'static str> {
     info_schema::info_schema_relation_names().collect()
 }
 mod epq;
+mod host;
 mod join;
 mod join_using;
 mod joinfold;
@@ -1758,12 +1759,6 @@ pub struct Engine {
     /// pg_stat_database.numbackends (ClockFn-style fn slot; the server
     /// wires its connection registry, embedded stays None -> 1).
     pub(crate) backend_count_fn: Option<BackendCountFn>,
-    pub(crate) backend_pid_fn: Option<BackendPidFn>,
-    /// v7.39 (round 476) — see [`WalLsnFn`].
-    pub(crate) wal_lsn_fn: Option<WalLsnFn>,
-    /// v7.39 (round 318, V51) — host connection-control hook. See
-    /// [`BackendSignalFn`].
-    pub(crate) backend_signal_fn: Option<BackendSignalFn>,
     /// v7.39 (tz epic) — injected IANA timezone lookups; None on a
     /// host without zoneinfo (named zones then fail to SET, honestly).
     pub(crate) tz_offset_fn: Option<TzOffsetFn>,
@@ -2057,9 +2052,6 @@ impl Engine {
             slow_query_logger: None,
             statement_insert_id: core::sync::atomic::AtomicI64::new(0),
             backend_count_fn: None,
-            backend_pid_fn: None,
-            wal_lsn_fn: None,
-            backend_signal_fn: None,
             tz_offset_fn: None,
             tz_localize_fn: None,
             tz_canon_fn: None,
@@ -2419,19 +2411,20 @@ impl Engine {
     /// v7.39 (read01 pgstatfuncs.c) — inject the host's calling-connection
     /// identity for pg_backend_pid().
     /// v7.39 (round 476) — register the WAL byte-position provider.
+    /// 9.2.0 — for the process, not this handle (see `host`).
     pub fn set_wal_lsn_fn(&mut self, f: WalLsnFn) {
-        self.wal_lsn_fn = Some(f);
+        crate::host::set_wal_lsn(f);
     }
 
     pub fn set_backend_pid_fn(&mut self, f: BackendPidFn) {
-        self.backend_pid_fn = Some(f);
+        crate::host::set_backend_pid(f);
     }
 
     /// v7.39 (round 318, V51) — inject the host's connection-control hook,
     /// so `pg_cancel_backend` / `pg_terminate_backend` / `KILL` act instead
     /// of answering a constant.
     pub fn set_backend_signal_fn(&mut self, f: BackendSignalFn) {
-        self.backend_signal_fn = Some(f);
+        crate::host::set_backend_signal(f);
     }
 
     /// v7.39 (round 786, T35 Phase A) — install the host's spill-run
@@ -2606,9 +2599,6 @@ impl Engine {
             slow_query_logger: None,
             statement_insert_id: core::sync::atomic::AtomicI64::new(0),
             backend_count_fn: None,
-            backend_pid_fn: None,
-            wal_lsn_fn: None,
-            backend_signal_fn: None,
             tz_offset_fn: None,
             tz_localize_fn: None,
             tz_canon_fn: None,
@@ -2801,9 +2791,6 @@ impl Engine {
                     slow_query_logger: None,
                     statement_insert_id: core::sync::atomic::AtomicI64::new(0),
                     backend_count_fn: None,
-                    backend_pid_fn: None,
-                    wal_lsn_fn: None,
-                    backend_signal_fn: None,
                     tz_offset_fn: None,
                     tz_localize_fn: None,
                     tz_canon_fn: None,

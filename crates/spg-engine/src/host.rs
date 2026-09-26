@@ -1,0 +1,56 @@
+//! 9.2.0 — what the host process tells the engine about itself: the
+//! connection the calling thread serves, how to signal another one, and
+//! where its log stands.
+//!
+//! These are the same for every handle and every expression, so they are
+//! kept once for the process. They rode on each evaluation context, and a
+//! context built without them answered `pg_backend_pid()` with 1: in a
+//! WHERE, a join's ON, EXISTS, an aggregate's FILTER or an ORDER BY —
+//! where PostgreSQL 18 answers the caller's pid in all of them — so a
+//! monitor's `WHERE pid <> pg_backend_pid()` kept its own rows.
+
+use crate::sync::Lock;
+use crate::{BackendPidFn, BackendSignalFn, WalLsnFn};
+
+struct Hooks {
+    backend_pid: Option<BackendPidFn>,
+    backend_signal: Option<BackendSignalFn>,
+    wal_lsn: Option<WalLsnFn>,
+}
+
+static HOOKS: Lock<Hooks> = Lock::new(Hooks {
+    backend_pid: None,
+    backend_signal: None,
+    wal_lsn: None,
+});
+
+pub(crate) fn set_backend_pid(f: BackendPidFn) {
+    HOOKS.lock().backend_pid = Some(f);
+}
+
+pub(crate) fn set_backend_signal(f: BackendSignalFn) {
+    HOOKS.lock().backend_signal = Some(f);
+}
+
+pub(crate) fn set_wal_lsn(f: WalLsnFn) {
+    HOOKS.lock().wal_lsn = Some(f);
+}
+
+/// The calling connection's id; 1 with no host (one logical connection).
+pub(crate) fn backend_pid() -> u32 {
+    let f = HOOKS.lock().backend_pid;
+    f.map_or(1, |f| f())
+}
+
+/// Ask the host to cancel (or end) connection `pid`; false with no host,
+/// which has nothing to signal.
+pub(crate) fn signal_backend(pid: u32, terminate: bool) -> bool {
+    let f = HOOKS.lock().backend_signal;
+    f.is_some_and(|f| f(pid, terminate))
+}
+
+/// Where the log stands; 0 with no host.
+pub(crate) fn wal_lsn() -> u64 {
+    let f = HOOKS.lock().wal_lsn;
+    f.map_or(0, |f| f())
+}
