@@ -775,6 +775,7 @@ impl Engine {
             tx_id,
             TxState {
                 deferred_fk_keys: alloc::collections::BTreeMap::new(),
+                deferred_uc_tables: alloc::collections::BTreeSet::new(),
                 // v7.39 (round 496) — the clone inherits the base's dirty
                 // record; clear it so the set means "changed by THIS tx".
                 catalog: {

@@ -3171,6 +3171,9 @@ pub(crate) fn enforce_unique_updates(
     table_name: &str,
     planned: &[(usize, Vec<Value<'static>>)],
     changed_cols: &hashbrown::HashSet<usize>,
+    // Per PK/UNIQUE constraint, in order: deferred right now, so COMMIT
+    // checks it instead.
+    deferred: &[bool],
     mysql: bool,
     live: &spg_storage::snapshot::Snapshot,
 ) -> Result<(), EngineError> {
@@ -3223,8 +3226,10 @@ pub(crate) fn enforce_unique_updates(
     };
 
     // ── composite / column UNIQUE + PRIMARY KEY constraints ──
-    for uc in &schema.uniqueness_constraints {
-        if !uc.columns.iter().any(|c| changed_cols.contains(c)) {
+    for (ui, uc) in schema.uniqueness_constraints.iter().enumerate() {
+        if !uc.columns.iter().any(|c| changed_cols.contains(c))
+            || deferred.get(ui).copied().unwrap_or(false)
+        {
             continue;
         }
         let key_str = |values: &[Value<'static>]| -> Result<Option<String>, EngineError> {
@@ -3244,17 +3249,9 @@ pub(crate) fn enforce_unique_updates(
         let on_conflict = |pos: usize| -> EngineError {
             // v7.39 (SQLSTATE fidelity) — PG's 23505 phrasing (see the
             // INSERT-path twin above).
-            let conname = if uc.is_primary_key {
-                alloc::format!("{table_name}_pkey")
-            } else {
-                let cols = uc
-                    .columns
-                    .iter()
-                    .map(|&i| schema.columns[i].name.clone())
-                    .collect::<Vec<_>>()
-                    .join("_");
-                alloc::format!("{table_name}_{cols}_key")
-            };
+            // 9.2.0 — the constraint's own name: a declared one was
+            // reported as the synthesised `<table>_<cols>_key`.
+            let conname = crate::system_catalog::pg_unique_conname(table, uc, table_name);
             // 8.0.2 — it DOES have a key DETAIL to give.
             //
             // `pos` is the row being updated and `planned` carries its
@@ -4795,6 +4792,39 @@ impl Engine {
         }
     }
 
+    /// 9.2.0 — for each PK/UNIQUE constraint of `table`, in order: is it
+    /// deferred right now? A statement writing the table then leaves it to
+    /// COMMIT, which is told the table.
+    pub(crate) fn uniques_deferred_now(&mut self, table: &str) -> alloc::vec::Vec<bool> {
+        let deferred: alloc::vec::Vec<bool> = {
+            let Some(t) = self.active_catalog().get(table) else {
+                return alloc::vec::Vec::new();
+            };
+            let ucs = &t.schema().uniqueness_constraints;
+            match self.current_tx.and_then(|tx| self.tx_catalogs.get(&tx)) {
+                Some(st) => ucs
+                    .iter()
+                    .map(|uc| {
+                        uc.deferrable
+                            && uc_deferred_in(
+                                st,
+                                uc,
+                                &crate::system_catalog::pg_unique_conname(t, uc, table),
+                            )
+                    })
+                    .collect(),
+                None => alloc::vec![false; ucs.len()],
+            }
+        };
+        if deferred.iter().any(|d| *d)
+            && let Some(st) = self.current_tx.and_then(|tx| self.tx_catalogs.get_mut(&tx))
+        {
+            st.deferred_uc_tables
+                .insert(alloc::string::String::from(table));
+        }
+        deferred
+    }
+
     /// v7.39 (round 288) — run every deferred FK check that this
     /// transaction has postponed. Called at COMMIT, and by
     /// `SET CONSTRAINTS … IMMEDIATE`, which is where PG runs them too.
@@ -4922,7 +4952,12 @@ impl Engine {
         // through the whole-table validator (the rows are already in the
         // table at this point; see its doc for why the insert-time probe
         // cannot be reused).
-        for tname in &tables {
+        let uc_tables: alloc::collections::BTreeSet<String> = tables
+            .iter()
+            .cloned()
+            .chain(st.deferred_uc_tables.iter().cloned())
+            .collect();
+        for tname in &uc_tables {
             let Some(t) = cat.get(tname) else {
                 continue;
             };

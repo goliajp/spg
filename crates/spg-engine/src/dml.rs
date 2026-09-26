@@ -1328,11 +1328,13 @@ impl Engine {
         // excluded from the existing-key set (see enforce_unique_updates),
         // and only keys whose columns actually changed are scanned.
         {
+            let deferred = self.uniques_deferred_now(table_name);
             enforce_unique_updates(
                 self.active_catalog(),
                 table_name,
                 planned,
                 &changed_cols,
+                &deferred,
                 self.sess().speaks_mysql,
                 &self.check_snapshot(),
             )?;
@@ -5657,27 +5659,16 @@ impl Engine {
         self.sess_mut()
             .mysql_stmt_warnings
             .append(&mut stmt_warnings);
-        let uniqueness: Vec<_> = if let Some(tx) = self.current_tx
-            && let Some(st) = self.tx_catalogs.get(&tx)
-        {
-            let tname = stmt.table.clone();
-            uniqueness
-                .into_iter()
-                .filter(|uc| {
-                    if !uc.deferrable {
-                        return true;
-                    }
-                    let conname = st
-                        .catalog
-                        .get(tname.as_str())
-                        .map(|t| crate::system_catalog::pg_unique_conname(t, uc, &tname))
-                        .unwrap_or_default();
-                    !crate::constraints::uc_deferred_in(st, uc, &conname)
-                })
-                .collect()
-        } else {
-            uniqueness
-        };
+        // 9.2.0 — named through the active catalog: the transaction's copy
+        // is empty for one that writes in place, so `SET CONSTRAINTS name`
+        // could not find the constraint there.
+        let deferred = self.uniques_deferred_now(&stmt.table);
+        let uniqueness: Vec<_> = uniqueness
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| !deferred.get(*i).copied().unwrap_or(false))
+            .map(|(_, uc)| uc)
+            .collect();
         // v7.39 (round 347, M2) — MySQL's LAST_INSERT_ID() reports the
         // FIRST value this statement generated, and is left ALONE by a
         // statement that generated none (measured on MariaDB 11: an
@@ -5905,11 +5896,13 @@ impl Engine {
             let new_rows: Vec<Vec<Value<'static>>> =
                 planned.iter().map(|(_, v)| v.clone()).collect();
             self.wait_for_uncommitted_unique_keys(&stmt.table, &new_rows, Some(&changed_cols))?;
+            let deferred = self.uniques_deferred_now(&stmt.table);
             enforce_unique_updates(
                 self.active_catalog(),
                 &stmt.table,
                 &planned,
                 &changed_cols,
+                &deferred,
                 self.sess().speaks_mysql,
                 &self.check_snapshot(),
             )?;

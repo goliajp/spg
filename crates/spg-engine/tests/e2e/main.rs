@@ -265,6 +265,7 @@ mod e2e_default_text_follows_v7399;
 mod e2e_deferrable;
 mod e2e_deferrable_fk_round288;
 mod e2e_deferrable_trailer_round621;
+mod e2e_deferred_unique_920;
 mod e2e_delimiter;
 mod e2e_derived_join_round572;
 mod e2e_derived_table;
