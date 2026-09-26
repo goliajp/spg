@@ -663,11 +663,12 @@ impl Engine {
     /// The read/write antidependency Snapshot Isolation cannot see.
     ///
     /// PG's message, measured: `could not serialize access due to
-    /// read/write dependencies among transactions`. PG adds a DETAIL
-    /// naming the pivot; SPG's check is coarser than PG's pivot
-    /// analysis — it aborts on the antidependency itself — so it says
-    /// what it actually found rather than borrowing a reason code it
-    /// did not compute.
+    /// read/write dependencies among transactions`, with a DETAIL naming
+    /// the pivot and the HINT `The transaction might succeed if retried.`
+    /// The message is PG's word for word — a client may match it — and
+    /// the DETAIL says what SPG found: its check is coarser than PG's
+    /// pivot analysis (it aborts on the antidependency itself), so it
+    /// does not borrow a reason code it did not compute.
     fn serializable_read_conflict(&self, tx_id: crate::TxId) -> Option<String> {
         let st = self.tx_catalogs.get(&tx_id)?;
         if !st.serializable {
@@ -679,8 +680,9 @@ impl Engine {
             if commits.table_last.get(t).is_some_and(|v| *v > floor) {
                 return Some(alloc::format!(
                     "could not serialize access due to read/write dependencies \
-                     among transactions: {t:?} was written by a concurrent \
-                     transaction after this one read it"
+                     among transactions DETAIL: Reason code: {t:?} was written by \
+                     a concurrent transaction after this one read it.\nHINT:  The \
+                     transaction might succeed if retried."
                 ));
             }
         }

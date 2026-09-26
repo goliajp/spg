@@ -178,11 +178,22 @@ fn write_skew_between_two_serializable_transactions_aborts_one() {
         "the second commit closes the dependency cycle and must abort; got: {}",
         error_field(&second, b'M').unwrap_or_else(|| "no error at all".into())
     );
+    // PG's own sentence, word for word, so a client matching on text sees
+    // no difference; what SPG found goes in the DETAIL, and the HINT is
+    // PG's. 9.2.0 — the sentence had SPG's finding appended to it, which
+    // a `contains` check here could not see.
+    assert_eq!(
+        error_field(&second, b'M').as_deref(),
+        Some("could not serialize access due to read/write dependencies among transactions")
+    );
     assert!(
-        error_field(&second, b'M')
-            .unwrap_or_default()
-            .contains("could not serialize access due to read/write dependencies"),
-        "PG's own sentence, so a client matching on text sees no difference"
+        error_field(&second, b'D').is_some_and(|d| d.starts_with("Reason code: ")),
+        "{:?}",
+        error_field(&second, b'D')
+    );
+    assert_eq!(
+        error_field(&second, b'H').as_deref(),
+        Some("The transaction might succeed if retried.")
     );
 
     // And the outcome is the serial one: T1 ran, T2 did not.
