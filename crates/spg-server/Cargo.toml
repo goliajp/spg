@@ -36,6 +36,8 @@ spg-storage  = { workspace = true }
 # scratch + projection buffer live in the arena (bulk reset at
 # query end instead of per-row Drop).
 bumpalo      = { workspace = true }
+# 9.2.0 — the allocator under `alloc_budget::BudgetAllocator`.
+mimalloc     = { workspace = true }
 spg-audit    = { workspace = true }
 spg-crypto   = { workspace = true }
 # v7.1 — manifest format extracted into a standalone crate so

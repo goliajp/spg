@@ -53,10 +53,9 @@ COPY crates ./crates
 COPY xtests ./xtests
 COPY xbench ./xbench
 
-# Pick the right musl target based on the requested platform.
-# Cross-build is structurally simple here — SPG has zero external
-# C dependencies, so `cargo build --release` with the target
-# triple just works once the musl linker is in PATH.
+# Pick the target for the requested platform.
+# The one C dependency is the server's allocator (mimalloc), which
+# the image's own C compiler builds.
 # v7.0 — link to glibc (dynamic). The runtime stage is
 # `distroless/cc-debian12` which ships glibc + libgcc +
 # libstdc++ from the same Debian base — so a glibc-dynamic

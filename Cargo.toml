@@ -47,6 +47,9 @@ criterion = { version = "0.5", default-features = false, features = ["cargo_benc
 # Already a transitive dep via sqlx; pinned here explicitly so spg-
 # storage / spg-engine / spg-server can import without churn.
 bumpalo     = { version = "3", default-features = false, features = ["collections"] }
+# 9.2.0 — the server's allocator, under its per-query budget accounting
+# (crates/spg-server/src/alloc_budget.rs).
+mimalloc    = { version = "0.1", default-features = false }
 # v7.8.1 — internal crates declared once here so `cargo publish` sees
 # `version = "X.Y"` alongside the `path = …`. crates.io strips paths
 # and uses the version; `path` keeps local development from going via

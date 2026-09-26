@@ -2,8 +2,8 @@
 //!
 //! A runaway query (a cartesian join, an unbounded `IN` materialisation, a
 //! degenerate `ORDER BY`) can drive the process to the OS OOM killer before
-//! the row-count / wall-clock limits ever trip. This module wraps the system
-//! allocator so each query thread tracks how many bytes it currently holds and
+//! the row-count / wall-clock limits ever trip. This module wraps the
+//! process allocator so each query thread tracks how many bytes it currently holds and
 //! trips the query's existing cancel flag once it crosses `SPG_MAX_QUERY_BYTES`
 //! — the engine's 256-row cancel checkpoints then bail with
 //! `EngineError::Cancelled`, exactly like a wall-clock timeout.
@@ -30,7 +30,9 @@
 // an unsafe trait and the cancel-flag raw pointer deref is intrinsically unsafe.
 // Workspace denies unsafe_code by default; main.rs uses the same per-site allow.
 
-use std::alloc::{GlobalAlloc, Layout, System};
+use std::alloc::{GlobalAlloc, Layout};
+
+use mimalloc::MiMalloc;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -49,13 +51,22 @@ thread_local! {
     static QUERY_CANCEL: Cell<*const AtomicBool> = const { Cell::new(core::ptr::null()) };
 }
 
-/// `GlobalAlloc` wrapper around `System` that maintains the per-thread query
-/// byte counter and trips the cancel flag on overshoot.
+/// `GlobalAlloc` wrapper around mimalloc that maintains the per-thread
+/// query byte counter and trips the cancel flag on overshoot.
+///
+/// 9.2.0 — mimalloc, not the platform allocator (`System`, glibc's malloc
+/// on the published image). Measured on sentori's ingest transaction
+/// (lx64, interleaved): server CPU per transaction 0.84 → 0.68 ms at eight
+/// clients and 0.56 → 0.48 ms at one; a 1M-row INSERT … SELECT 2.2 →
+/// 1.6–1.9 s; peak RSS of that load 718 → 758 MB. Allocation had been
+/// a quarter of the branch misses and a sixth of the L1 misses of a
+/// transaction; jemalloc measured the same, but its build needs `make` the
+/// image's builder stage does not have.
 pub struct BudgetAllocator;
 
 unsafe impl GlobalAlloc for BudgetAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let p = unsafe { System.alloc(layout) };
+        let p = unsafe { MiMalloc.alloc(layout) };
         if !p.is_null() {
             note_alloc(layout.size());
         }
@@ -63,7 +74,7 @@ unsafe impl GlobalAlloc for BudgetAllocator {
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        let p = unsafe { System.alloc_zeroed(layout) };
+        let p = unsafe { MiMalloc.alloc_zeroed(layout) };
         if !p.is_null() {
             note_alloc(layout.size());
         }
@@ -72,11 +83,11 @@ unsafe impl GlobalAlloc for BudgetAllocator {
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         note_dealloc(layout.size());
-        unsafe { System.dealloc(ptr, layout) };
+        unsafe { MiMalloc.dealloc(ptr, layout) };
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let p = unsafe { System.realloc(ptr, layout, new_size) };
+        let p = unsafe { MiMalloc.realloc(ptr, layout, new_size) };
         if !p.is_null() {
             if new_size >= layout.size() {
                 note_alloc(new_size - layout.size());
