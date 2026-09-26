@@ -723,3 +723,80 @@ fn pg_backend_pid_answers_the_caller_in_every_clause() {
         assert_eq!(ok(&mut s, sql), ["t"], "{sql}");
     }
 }
+
+/// Adding a foreign key locks the table it references, as PostgreSQL 18
+/// does (`ShareRowExclusive` on both). It locked only its own table, so
+/// another session could delete the referenced row while the constraint
+/// was being added, and once both committed the constraint stood over a
+/// row that broke it.
+#[test]
+fn adding_a_foreign_key_holds_back_a_change_to_the_row_it_references() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = common::ChildGuard(child);
+    for change in [
+        "DELETE FROM p WHERE id = 1",
+        "UPDATE p SET id = 9 WHERE id = 1",
+    ] {
+        let mut s = connect(&addr);
+        ok(&mut s, "DROP TABLE IF EXISTS c");
+        ok(&mut s, "DROP TABLE IF EXISTS p");
+        ok(&mut s, "CREATE TABLE p (id int PRIMARY KEY)");
+        ok(&mut s, "CREATE TABLE c (id int, pid int)");
+        ok(&mut s, "INSERT INTO p VALUES (1), (2)");
+        ok(&mut s, "INSERT INTO c VALUES (1, 1)");
+        let mut a = connect(&addr);
+        ok(&mut a, "BEGIN");
+        ok(
+            &mut a,
+            "ALTER TABLE c ADD CONSTRAINT fk FOREIGN KEY (pid) REFERENCES p (id)",
+        );
+        let (_, b) = start_waiting(&addr, change);
+        ok(&mut a, "COMMIT");
+        let answer = b.join().unwrap();
+        assert!(
+            answer.as_ref().is_err_and(|e| e.starts_with("23503")),
+            "{change}: {answer:?}"
+        );
+        assert_eq!(
+            ok(
+                &mut s,
+                "SELECT count(*) FROM c WHERE pid NOT IN (SELECT id FROM p)"
+            ),
+            ["0"],
+            "{change}"
+        );
+    }
+}
+
+/// `VALIDATE CONSTRAINT` and `CLUSTER ON` take `ShareUpdateExclusive`, as
+/// in PostgreSQL 18: reads and writes of the table go on beside them.
+#[test]
+fn validating_a_constraint_lets_reads_and_writes_go_on() {
+    let dir = unique_dir();
+    let (child, addr) = spawn(&dir);
+    let _guard = common::ChildGuard(child);
+    for sub in ["VALIDATE CONSTRAINT ck", "CLUSTER ON ti"] {
+        fresh_table(&addr);
+        let mut s = connect(&addr);
+        ok(
+            &mut s,
+            "ALTER TABLE t ADD CONSTRAINT ck CHECK (v >= 0) NOT VALID",
+        );
+        ok(&mut s, "CREATE INDEX ti ON t (v)");
+        let mut a = connect(&addr);
+        ok(&mut a, "BEGIN");
+        ok(&mut a, &format!("ALTER TABLE t {sub}"));
+        assert_eq!(
+            ok(
+                &mut s,
+                "SELECT mode FROM pg_locks WHERE relation = 't'::regclass AND granted"
+            ),
+            ["ShareUpdateExclusiveLock"],
+            "{sub}"
+        );
+        assert_eq!(ok(&mut s, "SELECT count(*) FROM t"), ["1"], "{sub}");
+        ok(&mut s, "UPDATE t SET v = 3 WHERE id = 0");
+        ok(&mut a, "COMMIT");
+    }
+}

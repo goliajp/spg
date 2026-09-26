@@ -64,7 +64,7 @@ fn statement_table_locks(stmt: &Statement, read_tables: &[String]) -> Vec<(Targe
     match stmt {
         Statement::DropTable { names, .. } => tables(&mut out, names, M::AccessExclusive),
         Statement::Truncate { tables: names, .. } => tables(&mut out, names, M::AccessExclusive),
-        Statement::AlterTable(a) => tables(&mut out, [&a.name], M::AccessExclusive),
+        Statement::AlterTable(a) => alter_table_locks(&mut out, a),
         Statement::CreateIndex(c) => tables(
             &mut out,
             [&c.table],
@@ -114,6 +114,38 @@ fn statement_table_locks(stmt: &Statement, read_tables: &[String]) -> Vec<(Targe
         }
     }
     out
+}
+
+/// 9.2.0 — the modes PostgreSQL 18 takes for each subaction of an
+/// `ALTER TABLE`, measured: most take `AccessExclusive`; `VALIDATE
+/// CONSTRAINT` and `CLUSTER ON` take `ShareUpdateExclusive`, which lets
+/// reads and writes go on; `ADD FOREIGN KEY` takes `ShareRowExclusive` on
+/// the table AND on the table it references. That last one was missing,
+/// and it was not only a matter of waiting: while one transaction added a
+/// foreign key, another could delete the row it references and commit
+/// first, leaving the constraint in place over a row that breaks it.
+/// A subaction accepted without effect leaves no target, and keeps
+/// `AccessExclusive`.
+fn alter_table_locks(
+    out: &mut Vec<(Target, TableLockMode)>,
+    a: &spg_sql::ast::AlterTableStatement,
+) {
+    use TableLockMode as M;
+    use spg_sql::ast::AlterTableTarget as T;
+    if a.targets.is_empty() {
+        out.push((Target::Table(a.name.clone()), M::AccessExclusive));
+    }
+    for t in &a.targets {
+        let mode = match t {
+            T::ValidateConstraint { .. } | T::ClusterOn { .. } => M::ShareUpdateExclusive,
+            T::AddForeignKey(fk) => {
+                out.push((Target::Table(fk.parent_table.clone()), M::ShareRowExclusive));
+                M::ShareRowExclusive
+            }
+            _ => M::AccessExclusive,
+        };
+        out.push((Target::Table(a.name.clone()), mode));
+    }
 }
 
 /// Does `stmt` take a mode stronger than a write's — DDL, maintenance?
