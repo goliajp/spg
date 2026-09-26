@@ -892,7 +892,7 @@ pub enum Statement {
     /// `DROP USER 'name'` (v4.1). v7.39 (read01 round 58) — `IF EXISTS` is
     /// carried through: PG skips with a NOTICE rather than erroring.
     DropUser {
-        name: String,
+        names: Vec<RoleSpec>,
         if_exists: bool,
     },
     /// v7.39 (RLS) — `SET ROLE { name | NONE | DEFAULT }` / `RESET ROLE`.
@@ -7358,9 +7358,14 @@ impl fmt::Display for Statement {
                 quote_ident(&s.name),
                 s.role
             ),
-            Self::DropUser { name, if_exists } => {
+            Self::DropUser { names, if_exists } => {
                 let ie = if *if_exists { "IF EXISTS " } else { "" };
-                write!(f, "DROP USER {ie}{}", quote_ident(name))
+                write!(f, "DROP USER {ie}")?;
+                for (i, n) in names.iter().enumerate() {
+                    let sep = if i == 0 { "" } else { ", " };
+                    write!(f, "{sep}{n}")?;
+                }
+                Ok(())
             }
             Self::SetRole(Some(r)) => write!(f, "SET ROLE {}", quote_ident(r)),
             Self::SetRole(None) => f.write_str("RESET ROLE"),

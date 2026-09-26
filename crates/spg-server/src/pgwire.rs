@@ -3807,7 +3807,9 @@ fn command_tag_ddl_object(sql: &str, first: &str) -> String {
             "ROLE",
         ];
         match object {
-            Some(w) if w.eq_ignore_ascii_case("user") => format!("{first} ROLE"),
+            Some(w) if w.eq_ignore_ascii_case("user") || w.eq_ignore_ascii_case("group") => {
+                format!("{first} ROLE")
+            }
             Some(w) if w.eq_ignore_ascii_case("materialized") && first != "CREATE" => {
                 format!("{first} MATERIALIZED VIEW")
             }

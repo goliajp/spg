@@ -3637,7 +3637,7 @@ impl Engine {
             Statement::ShowPublications => Ok(self.exec_show_publications()),
             Statement::ShowSubscriptions => Ok(self.exec_show_subscriptions()),
             Statement::CreateUser(s) => self.exec_create_user(&s),
-            Statement::DropUser { name, if_exists } => self.exec_drop_user(&name, if_exists),
+            Statement::DropUser { names, if_exists } => self.exec_drop_user(&names, if_exists),
             Statement::SetRole(role) => {
                 match role {
                     Some(name) => {

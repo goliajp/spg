@@ -3322,9 +3322,11 @@ impl Parser {
                         // v7.39 (read01 round 58) — DROP ROLE is DROP USER: a
                         // login user IS a role in PG, and SPG's store holds
                         // both. `IF EXISTS` is accepted on either spelling.
-                        let if_exists = self.consume_if_exists();
-                        let name = self.expect_ident_or_string()?;
-                        Ok(Statement::DropUser { name, if_exists })
+                        self.parse_drop_role_names()
+                    }
+                    Token::Group => {
+                        self.advance();
+                        self.parse_drop_role_names()
                     }
                     // v7.39 (round 806) — DROP DATABASE [IF EXISTS] <name>.
                     // CREATE DATABASE has parsed since v7.14 and this did
@@ -6834,6 +6836,28 @@ impl Parser {
     /// SESSION_USER that stand for the session's. They were read as role
     /// names, so `ALTER TABLE t OWNER TO CURRENT_USER` said role
     /// "current_user" does not exist.
+    /// `[IF EXISTS] role [, …]` after `DROP {ROLE|USER|GROUP}`. A MySQL
+    /// account name may be a string.
+    fn parse_drop_role_names(&mut self) -> Result<Statement, ParseError> {
+        let if_exists = self.consume_if_exists();
+        let mut names = Vec::new();
+        loop {
+            names.push(match self.peek() {
+                Token::String(s) => {
+                    let s = s.clone();
+                    self.advance();
+                    crate::ast::RoleSpec::Named(s)
+                }
+                _ => self.parse_role_spec()?,
+            });
+            if !matches!(self.peek(), Token::Comma) {
+                break;
+            }
+            self.advance();
+        }
+        Ok(Statement::DropUser { names, if_exists })
+    }
+
     fn parse_role_spec(&mut self) -> Result<crate::ast::RoleSpec, ParseError> {
         use crate::ast::RoleSpec;
         let special = match self.peek() {
@@ -31458,10 +31482,10 @@ mod tests {
         // Pre-v6.1.2 DROP USER took the bare-ident path; v6.1.2
         // tokenises DROP. Both targets must still parse.
         let s = parse("DROP USER 'alice'");
-        let Statement::DropUser { name, .. } = s else {
+        let Statement::DropUser { names, .. } = s else {
             panic!("expected DropUser, got {s:?}")
         };
-        assert_eq!(name, "alice");
+        assert_eq!(names, [crate::ast::RoleSpec::Named("alice".into())]);
         // And DROP PUBLICATION lands the new variant.
         let s = parse("DROP PUBLICATION p1");
         assert!(matches!(s, Statement::DropPublication { .. }));

@@ -283,9 +283,14 @@ pub fn error_to_wire(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, Stri
     let code =
         // v7.37.17 (Phase E3) — isolation switch after the tx's first
         // query: PG's 25001 ACTIVE_SQL_TRANSACTION.
-        if msg.contains("cannot drop the currently open database") {
+        if msg.contains("cannot drop the currently open database")
+            || msg.contains("current user cannot be dropped")
+            || msg.contains("session user cannot be dropped")
+        {
             // PG 18.4, measured: 55006 OBJECT_IN_USE.
             "55006"
+        } else if msg.contains("cannot use special role specifier in") {
+            "22023"
         } else if msg.contains("database \"") && msg.ends_with("does not exist") {
             // `contains`, not `starts_with`: EngineError::Unsupported's
             // Display prefixes "unsupported: ", so every arm in this
@@ -746,6 +751,7 @@ pub fn error_to_wire(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, Stri
             // catch-all 42000 — so a migration tool that branches on
             // 2BP01 to run the CASCADE form saw an unclassified error.
             || msg.contains("because other objects depend on it")
+            || msg.contains("because it is required by the database system")
         {
             "2BP01"
         // v7.39 (read01 round 62) — an overloaded name with no signature to

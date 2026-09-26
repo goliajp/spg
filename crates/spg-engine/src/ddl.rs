@@ -6378,49 +6378,100 @@ impl Engine {
 
     pub(crate) fn exec_drop_user(
         &mut self,
-        name: &str,
+        names: &[spg_sql::ast::RoleSpec],
         if_exists: bool,
     ) -> Result<QueryResult, EngineError> {
         // v7.37 (round 828) — transactional now; see exec_create_user.
-        // v7.39 (read01 round 58) — PG's IF EXISTS skip NOTICE.
-        if if_exists && !self.effective_users().contains(name) {
-            self.notice(alloc::format!("role {name:?} does not exist, skipping"));
+        // 9.2.0 — every name is looked up before any is checked for what
+        // depends on it, and nothing is dropped unless all of them can be:
+        // PG 18.6 answers `DROP ROLE pg_monitor, nosuchrole` with the
+        // missing role, not the pinned one.
+        let mut doomed: alloc::vec::Vec<&str> = alloc::vec::Vec::new();
+        for spec in names {
+            let name = match spec {
+                spg_sql::ast::RoleSpec::Named(n) if n != "public" => n.as_str(),
+                _ => {
+                    return Err(EngineError::Unsupported(alloc::string::String::from(
+                        "cannot use special role specifier in DROP ROLE",
+                    )));
+                }
+            };
+            if !self.role_exists(name) {
+                // v7.39 (read01 round 58) — PG's IF EXISTS skip NOTICE.
+                if if_exists {
+                    self.notice(alloc::format!("role {name:?} does not exist, skipping"));
+                    continue;
+                }
+                return Err(EngineError::Unsupported(alloc::format!(
+                    "role \"{name}\" does not exist"
+                )));
+            }
+            if name == self.current_role() {
+                return Err(EngineError::Unsupported(alloc::string::String::from(
+                    "current user cannot be dropped",
+                )));
+            }
+            if name == self.session_user() {
+                return Err(EngineError::Unsupported(alloc::string::String::from(
+                    "session user cannot be dropped",
+                )));
+            }
+            doomed.push(name);
+        }
+        for &name in &doomed {
+            // The roles no CREATE ROLE made: the bootstrap superuser, the
+            // engine's default identity and PG's predefined `pg_*` roles.
+            if !self.effective_users().contains(name) {
+                return Err(EngineError::Unsupported(alloc::format!(
+                    "cannot drop role {name} because it is required by the database system"
+                )));
+            }
+            // v7.39 (read01 round 58) — PG refuses to drop a role that still
+            // holds privileges: they would become dangling aclitems. It names
+            // the tables.
+            let depends: alloc::vec::Vec<alloc::string::String> = self
+                .active_catalog()
+                .table_names()
+                .into_iter()
+                .filter(|t| {
+                    self.active_catalog().get(t).is_some_and(|tb| {
+                        tb.schema()
+                            .acl
+                            .iter()
+                            .any(|a| a.grantee.eq_ignore_ascii_case(name))
+                            || tb
+                                .schema()
+                                .owner
+                                .as_deref()
+                                .is_some_and(|o| o.eq_ignore_ascii_case(name))
+                    })
+                })
+                .collect();
+            if !depends.is_empty() {
+                return Err(EngineError::Unsupported(alloc::format!(
+                    "role \"{name}\" cannot be dropped because some objects depend on it DETAIL: privileges for table {}",
+                    depends.join(", ")
+                )));
+            }
+        }
+        if doomed.is_empty() {
             return Ok(QueryResult::CommandOk {
                 affected: 0,
                 modified_catalog: false,
             });
         }
-        // v7.39 (read01 round 58) — PG refuses to drop a role that still holds
-        // privileges: they would become dangling aclitems. It names the tables.
-        let depends: alloc::vec::Vec<alloc::string::String> = self
-            .active_catalog()
-            .table_names()
+        let doomed: alloc::vec::Vec<alloc::string::String> = doomed
             .into_iter()
-            .filter(|t| {
-                self.active_catalog().get(t).is_some_and(|tb| {
-                    tb.schema()
-                        .acl
-                        .iter()
-                        .any(|a| a.grantee.eq_ignore_ascii_case(name))
-                        || tb
-                            .schema()
-                            .owner
-                            .as_deref()
-                            .is_some_and(|o| o.eq_ignore_ascii_case(name))
-                })
-            })
+            .map(alloc::string::String::from)
             .collect();
-        if !depends.is_empty() {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "role \"{name}\" cannot be dropped because some objects depend on it DETAIL: privileges for table {}",
-                depends.join(", ")
-            )));
+        let store = self.role_ddl_users_mut();
+        for name in &doomed {
+            store
+                .drop(name)
+                .expect("a role effective_users lists is in the store");
         }
-        self.role_ddl_users_mut()
-            .drop(name)
-            .map_err(|e| EngineError::Unsupported(alloc::format!("DROP USER: {e}")))?;
         Ok(QueryResult::CommandOk {
-            affected: 1,
+            affected: doomed.len(),
             modified_catalog: true,
         })
     }
