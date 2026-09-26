@@ -138,3 +138,74 @@ fn an_unnamed_foreign_key_can_be_added_not_valid() {
         [[Value::text("nvc_pid_fkey|false")]]
     );
 }
+
+/// A deferred key is checked at COMMIT on the rows the transaction wrote
+/// with a key it inserted or changed — not on every row of the table.
+/// COMMIT read the whole table, so one old row breaking a key added NOT
+/// VALID failed every later COMMIT, where PostgreSQL 18 commits.
+#[test]
+fn commit_checks_a_deferred_key_on_this_transactions_rows_only() {
+    let mut e = fresh();
+    e.execute(
+        "ALTER TABLE nvc ADD CONSTRAINT nfk FOREIGN KEY (pid) REFERENCES nvp (id) \
+         DEFERRABLE INITIALLY DEFERRED NOT VALID",
+    )
+    .unwrap();
+    for sql in ["BEGIN", "INSERT INTO nvc VALUES (3, 1)", "COMMIT"] {
+        e.execute(sql).unwrap();
+    }
+    for sql in ["BEGIN", "UPDATE nvc SET id = 20 WHERE id = 2", "COMMIT"] {
+        e.execute(sql).unwrap();
+    }
+    e.execute("BEGIN").unwrap();
+    e.execute("INSERT INTO nvc VALUES (4, 77)").unwrap();
+    assert!(
+        e.execute("COMMIT").is_err(),
+        "a new row that breaks the key"
+    );
+    // Inserted and deleted again inside the transaction: nothing to check.
+    for sql in [
+        "BEGIN",
+        "INSERT INTO nvc VALUES (5, 77)",
+        "DELETE FROM nvc WHERE id = 5",
+        "COMMIT",
+    ] {
+        e.execute(sql).unwrap();
+    }
+}
+
+/// MERGE's rows are checked at COMMIT too. Neither branch was: MERGE is
+/// left out of the tables a transaction's write-set is replayed from,
+/// and COMMIT looked for deferred keys only there — the published 9.1.0
+/// image commits both.
+#[test]
+fn merge_rows_meet_a_deferred_key_at_commit() {
+    for merge in [
+        "MERGE INTO dc USING (SELECT 1 AS id) s ON dc.id = s.id \
+         WHEN MATCHED THEN UPDATE SET pid = 55",
+        "MERGE INTO dc USING (SELECT 7 AS id) s ON dc.id = s.id \
+         WHEN NOT MATCHED THEN INSERT VALUES (7, 55)",
+    ] {
+        let mut e = Engine::new();
+        for sql in [
+            "CREATE TABLE dp (id int PRIMARY KEY)",
+            "CREATE TABLE dc (id int PRIMARY KEY, pid int REFERENCES dp (id) \
+             DEFERRABLE INITIALLY DEFERRED)",
+            "INSERT INTO dp VALUES (1)",
+            "INSERT INTO dc VALUES (1, 1)",
+            "BEGIN",
+            merge,
+        ] {
+            e.execute(sql).unwrap();
+        }
+        assert!(e.execute("COMMIT").is_err(), "{merge}");
+        assert_eq!(
+            cells(
+                &mut e,
+                "SELECT count(*) FROM dc WHERE pid NOT IN (SELECT id FROM dp)"
+            ),
+            [[Value::BigInt(0)]],
+            "{merge}"
+        );
+    }
+}

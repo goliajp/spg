@@ -4762,14 +4762,51 @@ impl Engine {
             .collect()
     }
 
+    /// 9.2.0 — `rows` of `table` were just written: for each of `fks`
+    /// deferred right now, remember the keys they carry, for COMMIT.
+    pub(crate) fn note_deferred_fk_rows(
+        &mut self,
+        table: &str,
+        fks: &[spg_storage::ForeignKeyConstraint],
+        rows: &[alloc::vec::Vec<Value<'static>>],
+    ) {
+        if rows.is_empty() {
+            return;
+        }
+        let deferred: alloc::vec::Vec<alloc::vec::Vec<usize>> = fks
+            .iter()
+            .filter(|fk| self.fk_is_deferred_now(fk))
+            .map(|fk| fk.local_columns.clone())
+            .collect();
+        if deferred.is_empty() {
+            return;
+        }
+        let Some(st) = self.current_tx.and_then(|tx| self.tx_catalogs.get_mut(&tx)) else {
+            return;
+        };
+        for cols in deferred {
+            let keys = st
+                .deferred_fk_keys
+                .entry((alloc::string::String::from(table), cols.clone()))
+                .or_default();
+            for r in rows {
+                keys.insert(fk_key(r, &cols));
+            }
+        }
+    }
+
     /// v7.39 (round 288) — run every deferred FK check that this
     /// transaction has postponed. Called at COMMIT, and by
     /// `SET CONSTRAINTS … IMMEDIATE`, which is where PG runs them too.
     ///
-    /// The whole table is re-verified rather than a queue of rows
-    /// replayed: a row inserted early can be updated or deleted later
-    /// in the same transaction, and a queued copy would then be
-    /// checked against a value that no longer exists.
+    /// The rows checked are this transaction's, as they are now: those it
+    /// wrote that are still live, whose key is one it inserted or changed
+    /// (see `deferred_fk_keys`). Not a queue of copies — a row inserted
+    /// early can be updated or deleted later in the same transaction — and
+    /// not the whole table, which checked rows the transaction never
+    /// touched: every COMMIT read every row, and one old row that broke a
+    /// key added NOT VALID failed every later COMMIT, where PostgreSQL 18
+    /// commits.
     pub(crate) fn run_deferred_fk_checks(&mut self) -> Result<(), EngineError> {
         self.run_deferred_fk_checks_inner(None)
     }
@@ -4805,6 +4842,15 @@ impl Engine {
             &st.catalog
         };
         let tables: alloc::vec::Vec<String> = st.touched_tables.iter().cloned().collect();
+        // The versions this transaction's rows carry: its own, and its
+        // savepoints'.
+        let own: alloc::vec::Vec<u64> = self
+            .tx_writer_versions
+            .get(&tx_id)
+            .copied()
+            .into_iter()
+            .chain(st.place_savepoints.iter().map(|(_, v)| *v))
+            .collect();
         let deferred_now = |fk: &spg_storage::ForeignKeyConstraint| {
             if let Some(names) = only
                 && !fk
@@ -4816,7 +4862,12 @@ impl Engine {
             }
             fk.deferrable && fk_deferred_in(st, fk)
         };
-        for tname in &tables {
+        // The tables whose rows took a deferred key — not `touched_tables`,
+        // which leaves MERGE out (its write-set is not replayable), so a
+        // MERGE's rows were never checked at COMMIT.
+        let fk_tables: alloc::collections::BTreeSet<String> =
+            st.deferred_fk_keys.keys().map(|(t, _)| t.clone()).collect();
+        for tname in &fk_tables {
             let Some(t) = cat.get(tname) else {
                 continue;
             };
@@ -4830,26 +4881,42 @@ impl Engine {
             if fks.is_empty() {
                 continue;
             }
-            // `rows()` includes MVCC tombstones. A row inserted and then
-            // deleted inside this same transaction must NOT be checked —
-            // PG commits that cleanly — so skip the dead ones, the way
-            // the rest of this module already does.
-            let rows: alloc::vec::Vec<alloc::vec::Vec<Value<'static>>> = t
-                .rows()
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| t.is_row_visible(*i, live))
-                .map(|(_, r)| r.values.clone())
-                .collect();
-            let waits = enforce_fk_inserts(
-                cat,
-                tname,
-                &fks,
-                &rows,
-                self.sess().speaks_mysql,
-                &self.check_snapshot(),
-            )?;
-            waiting.extend(waits.waits.0);
+            for fk in &fks {
+                let Some(keys) = st
+                    .deferred_fk_keys
+                    .get(&(tname.clone(), fk.local_columns.clone()))
+                else {
+                    continue;
+                };
+                // `rows()` includes MVCC tombstones. A row inserted and then
+                // deleted inside this same transaction must NOT be checked —
+                // PG commits that cleanly — so skip the dead ones, the way
+                // the rest of this module already does.
+                let headers = t.headers();
+                let rows: alloc::vec::Vec<alloc::vec::Vec<Value<'static>>> = t
+                    .rows()
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, r)| {
+                        t.is_row_visible(*i, live)
+                            && headers.get(*i).is_some_and(|h| own.contains(&h.xmin))
+                            && keys.contains(&fk_key(&r.values, &fk.local_columns))
+                    })
+                    .map(|(_, r)| r.values.clone())
+                    .collect();
+                if rows.is_empty() {
+                    continue;
+                }
+                let waits = enforce_fk_inserts(
+                    cat,
+                    tname,
+                    core::slice::from_ref(fk),
+                    &rows,
+                    self.sess().speaks_mysql,
+                    &self.check_snapshot(),
+                )?;
+                waiting.extend(waits.waits.0);
+            }
         }
         // v7.39 (round 712) — and the deferred PK/UNIQUE constraints,
         // through the whole-table validator (the rows are already in the
@@ -5007,6 +5074,16 @@ pub(crate) fn first_duplicate_key(
         }
     }
     None
+}
+
+/// A row's key under a foreign key's columns, as the deferred-check
+/// record spells it.
+fn fk_key(row: &[Value<'static>], cols: &[usize]) -> alloc::string::String {
+    let key: alloc::vec::Vec<Value<'static>> = cols
+        .iter()
+        .map(|&c| row.get(c).cloned().unwrap_or(Value::Null))
+        .collect();
+    crate::aggregate::encode_key(&key)
 }
 
 pub(crate) fn fk_deferred_in(st: &crate::TxState, fk: &spg_storage::ForeignKeyConstraint) -> bool {

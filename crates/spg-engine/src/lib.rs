@@ -1042,6 +1042,12 @@ struct TxState {
     /// (it began in place), so ending it without committing takes them
     /// back there, even after it moved to a copy.
     stamped_world: bool,
+    /// 9.2.0 — for each table and the columns of a deferred foreign key,
+    /// the keys this transaction's rows took there: rows it inserted, and
+    /// rows it updated that key's columns of. COMMIT checks those rows,
+    /// and only those, as PostgreSQL does.
+    deferred_fk_keys:
+        alloc::collections::BTreeMap<(String, Vec<usize>), alloc::collections::BTreeSet<String>>,
 }
 
 /// v7.11.0 — frozen read-only view of the engine's committed state.
