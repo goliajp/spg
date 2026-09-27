@@ -80,6 +80,7 @@ mod immutable_fn;
 mod index_access;
 mod index_def;
 mod info_schema;
+mod info_schema_columns;
 mod session_scope;
 #[cfg(feature = "std")]
 pub use handle::{Section, SectionToken};
@@ -355,6 +356,7 @@ use expr_analysis::*;
 pub use expr_index::INDEX_REBUILDS;
 pub use index_access::MULTI_EQ_PROBES;
 use index_access::*;
+use info_schema_columns::synth_information_schema_columns;
 pub use join::{ANTI_JOIN_FAST_PATH_FIRED, ANTI_JOIN_FAST_PATH_TRIED};
 pub(crate) use orderby::{
     OrderKey, apply_offset_and_limit, apply_offset_and_limit_tagged, build_order_keys,

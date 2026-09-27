@@ -70,14 +70,12 @@ fn a_mysql_session_reads_the_charset_and_collation_of_every_column() {
 fn a_postgresql_session_keeps_pgs_view_of_the_same_columns() {
     let mut e = Engine::new();
     e.execute(DDL).unwrap();
-    // No `character_set_name` at all on this side — PG has no such
-    // column, and answering one would be a claim about a view PG owns.
+    // PG 18.6's view has `character_set_name` too, and it is NULL for
+    // every column: PG does not fill the SQL standard's character sets.
+    let charsets = rows(&mut e, Q);
     assert!(
-        e.execute(Q)
-            .unwrap_err()
-            .to_string()
-            .contains("character_set_name"),
-        "PG's information_schema.columns has no character_set_name"
+        charsets.iter().all(|r| r[1] == "<NULL>"),
+        "PG leaves character_set_name NULL: {charsets:?}"
     );
     // And `collation_name` keeps PG's rule: the DECLARED name or NULL.
     let got = rows(

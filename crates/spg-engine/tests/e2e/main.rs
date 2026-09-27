@@ -420,6 +420,7 @@ mod e2e_infinity_datetime;
 mod e2e_info_constraints_round266;
 mod e2e_info_schema_ccu;
 mod e2e_info_schema_check_constraints;
+mod e2e_info_schema_columns_920;
 mod e2e_info_schema_columns_widened;
 mod e2e_info_schema_domains_round330;
 mod e2e_info_schema_mysql_shape_v7392;
