@@ -12735,7 +12735,7 @@ impl Parser {
                 // `parse_column_type_name` discarded it: `ALTER COLUMN t
                 // TYPE text COLLATE "C"` parsed clean and changed
                 // nothing. Keep the clause; the engine re-collates.
-                let (new_type, _, _, _, coll, coll_explicit, coll_name, _, _, _, _, _, _, _) =
+                let (new_type, _, _, user_type, coll, coll_explicit, coll_name, _, _, _, _, _, _, _) =
                     self.parse_type_with_implied_flags()?;
                 let collation = if coll_explicit {
                     coll_name.map(|n| (coll, n))
@@ -12752,6 +12752,7 @@ impl Parser {
                 Ok(alloc::vec![crate::ast::AlterTableTarget::AlterColumnType {
                     column: col_name,
                     new_type,
+                    user_type,
                     using,
                     collation,
                 }])

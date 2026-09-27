@@ -8606,7 +8606,7 @@ fn parse_insert_rows(
                 let src_instant = map[i].is_some_and(|j| slot_is_tstz[j]);
                 let coerced = localize_assignment_to_tstz(coerced, col, src_instant, session_zone);
                 let coerced = naive_assignment_from_tstz(coerced, col, src_instant, session_zone);
-                enforce_enum_label(enum_label_lookup, i, &col.name, &coerced)?;
+                enforce_enum_label(enum_label_lookup, i, col, &coerced)?;
                 let coerced = canonicalize_set_value(set_variant_lookup, i, &col.name, coerced)?;
                 let coerced = crate::conversions::truncate_to_column_fsp(coerced, col);
                 let coerced = crate::conversions::round_to_column_float_md(coerced, col)?;
@@ -8733,7 +8733,7 @@ fn parse_insert_rows(
                 let coerced = coerce_value(raw, col.ty, &col.name, i)?;
                 let coerced = localize_assignment_to_tstz(coerced, col, src_is_tstz, session_zone);
                 let coerced = naive_assignment_from_tstz(coerced, col, src_is_tstz, session_zone);
-                enforce_enum_label(enum_label_lookup, i, &col.name, &coerced)?;
+                enforce_enum_label(enum_label_lookup, i, col, &coerced)?;
                 let coerced = canonicalize_set_value(set_variant_lookup, i, &col.name, coerced)?;
                 let coerced = crate::conversions::truncate_to_column_fsp(coerced, col);
                 let coerced = crate::conversions::round_to_column_float_md(coerced, col)?;

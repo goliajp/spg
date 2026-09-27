@@ -254,7 +254,9 @@ pub fn error_to_wire(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, Stri
         }
         // v7.39 (round 233) — two set-operation branch columns with no
         // common type are PG's 42804 DATATYPE_MISMATCH.
-        if msg.contains(" types ") && msg.contains(" cannot be matched") {
+        if (msg.contains(" types ") && msg.contains(" cannot be matched"))
+            || msg.contains("cannot be cast automatically to type ")
+        {
             return (alloc::borrow::Cow::Borrowed("42804"), msg);
         }
     }
@@ -350,6 +352,7 @@ pub fn error_to_wire(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, Stri
         // v7.39 (read01 utils/adt) — the generic bad-literal class
         // (boolean, money, …) is 22P02 INVALID_TEXT_REPRESENTATION.
         } else if msg.contains("invalid input syntax for type")
+            || msg.contains("invalid input value for enum ")
             || msg.contains("invalid Roman numeral")
             || msg.contains("invalid cidr value")
         {

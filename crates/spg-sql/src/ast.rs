@@ -1814,6 +1814,9 @@ pub enum AlterTableTarget {
     AlterColumnType {
         column: String,
         new_type: ColumnTypeName,
+        /// The name of a type the parser does not know (an enum, a domain,
+        /// a composite type, or none); `new_type` is then a placeholder.
+        user_type: Option<String>,
         using: Option<Expr>,
         /// v7.39 (round 713) — `COLLATE <name>` between the type and
         /// USING. PG re-collates the column, and an ABSENT clause RESETS
@@ -8695,10 +8698,19 @@ fn fmt_alter_target(f: &mut fmt::Formatter<'_>, t: &AlterTableTarget) -> fmt::Re
         AlterTableTarget::AlterColumnType {
             column,
             new_type,
+            user_type,
             using,
             collation,
         } => {
-            write!(f, "ALTER COLUMN {} TYPE {new_type}", quote_ident(column))?;
+            match user_type {
+                Some(t) => write!(
+                    f,
+                    "ALTER COLUMN {} TYPE {}",
+                    quote_ident(column),
+                    quote_ident(t)
+                )?,
+                None => write!(f, "ALTER COLUMN {} TYPE {new_type}", quote_ident(column))?,
+            }
             if let Some((_, name)) = collation {
                 write!(f, " COLLATE {}", quote_ident(name))?;
             }

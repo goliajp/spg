@@ -46,6 +46,7 @@ mod clock;
 mod collate;
 mod collate_derive;
 mod collation_catalog;
+mod column_type;
 mod constfold;
 mod constraints;
 mod conversions;

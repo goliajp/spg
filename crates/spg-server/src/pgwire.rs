@@ -5952,6 +5952,7 @@ fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                 // caret under `'x'`.
                 if let Some(v) = msg
                     .strip_prefix("invalid input syntax for type ")
+                    .or_else(|| msg.strip_prefix("invalid input value for enum "))
                     .and_then(|rest| rest.split('"').nth(1))
                 {
                     return spg_sql::parser::string_literal_position(

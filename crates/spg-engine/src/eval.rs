@@ -910,7 +910,7 @@ fn eval_stack_ptr() -> usize {
 /// on a value being cast to it (`x::domain`). NULL fails a NOT NULL domain;
 /// otherwise every CHECK (which references the pseudo-column `VALUE`) must not
 /// evaluate to false. Returns the value unchanged when all constraints pass.
-fn apply_domain_constraints<'a>(
+pub(crate) fn apply_domain_constraints<'a>(
     v: Value<'a>,
     dom: &spg_storage::DomainDef,
     name: &str,
