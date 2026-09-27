@@ -18062,7 +18062,7 @@ fn dml_shaped_select(
 /// one table's own list when there is one, joined only for a join. Each of
 /// the checks before a scan built this list by copying every column of
 /// every table, five copies per single-table query.
-fn from_columns<'a>(
+pub(crate) fn from_columns<'a>(
     cat: &'a spg_storage::Catalog,
     stmt: &SelectStatement,
 ) -> alloc::borrow::Cow<'a, [ColumnSchema]> {

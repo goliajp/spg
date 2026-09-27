@@ -6107,6 +6107,7 @@ impl Engine {
         s: spg_sql::ast::CreateFunctionStatement,
     ) -> Result<QueryResult, EngineError> {
         self.check_function_types(&s)?;
+        self.check_function_body(&s)?;
         let args_repr = render_function_args(&s.args);
         let returns = match &s.returns {
             spg_sql::ast::FunctionReturn::Trigger => alloc::string::String::from("TRIGGER"),

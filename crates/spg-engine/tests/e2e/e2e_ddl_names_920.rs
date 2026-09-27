@@ -13,6 +13,7 @@ fn err(e: &mut Engine, sql: &str) -> String {
     let msg = msg
         .strip_prefix("eval: type mismatch: ")
         .or_else(|| msg.strip_prefix("unsupported: "))
+        .or_else(|| msg.strip_prefix("parse: "))
         .unwrap_or(&msg);
     format!("{code} {msg}")
 }
@@ -169,4 +170,52 @@ fn explain_plans_only_what_resolves() {
         "42703 column \"nosuchcol\" does not exist"
     );
     ok(&mut e, "EXPLAIN SELECT a FROM t WHERE a > 0");
+}
+
+#[test]
+fn a_sql_function_body_is_checked_when_the_function_is_made() {
+    let mut e = Engine::new();
+    ok(&mut e, "CREATE TABLE t (a int, b text)");
+    for (sql, want) in [
+        (
+            "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT nosuchcol FROM t'",
+            "42703 column \"nosuchcol\" does not exist",
+        ),
+        (
+            "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT a FROM nosuch_t'",
+            "42P01 relation \"nosuch_t\" does not exist",
+        ),
+        (
+            "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT nosuchfn(1)'",
+            "42883 function nosuchfn(integer) does not exist",
+        ),
+        (
+            "CREATE FUNCTION f() RETURNS void LANGUAGE sql AS 'INSERT INTO nosuch_t VALUES (1)'",
+            "42P01 relation \"nosuch_t\" does not exist",
+        ),
+        (
+            "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELEC 1'",
+            "42601 syntax error at or near \"SELEC\"",
+        ),
+        // Analysed before any of it runs.
+        (
+            "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'CREATE TABLE n (x int); SELECT x FROM n'",
+            "42P01 relation \"n\" does not exist",
+        ),
+        (
+            "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1; SELECT nosuchcol FROM t'",
+            "42703 column \"nosuchcol\" does not exist",
+        ),
+    ] {
+        assert_eq!(err(&mut e, sql), want, "{sql}");
+    }
+    for sql in [
+        "CREATE FUNCTION f3(x int) RETURNS int LANGUAGE sql AS 'SELECT x + a FROM t'",
+        "CREATE FUNCTION f4(a int) RETURNS int LANGUAGE sql AS 'SELECT a FROM t'",
+        "CREATE FUNCTION f5(int) RETURNS int LANGUAGE sql AS 'SELECT $1 + 1'",
+        "SET check_function_bodies = off",
+        "CREATE FUNCTION f6() RETURNS int LANGUAGE sql AS 'SELECT nosuchcol FROM nosuch_t'",
+    ] {
+        ok(&mut e, sql);
+    }
 }

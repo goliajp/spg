@@ -71,6 +71,7 @@ mod expr_names;
 mod extension;
 pub(crate) mod extsort;
 mod fk_claims;
+mod fn_body;
 pub mod fts;
 mod fts_de;
 mod fts_es;

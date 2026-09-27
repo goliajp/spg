@@ -823,7 +823,9 @@ pub fn syntax_error_position(
 }
 
 mod routine;
+mod script;
 mod sequence_options;
+pub use script::parse_statements;
 
 struct Parser {
     tokens: Vec<Token>,
