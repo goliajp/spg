@@ -823,6 +823,7 @@ pub fn syntax_error_position(
 }
 
 mod routine;
+mod schema;
 mod script;
 mod sequence_options;
 pub use script::parse_statements;
@@ -5362,22 +5363,9 @@ impl Parser {
                 self.advance();
                 self.parse_create_domain_after_keyword()
             }
-            // v7.17.0 Phase 1.6 — CREATE SCHEMA [IF NOT EXISTS]
-            // name [AUTHORIZATION user]. Real catalog registry
-            // (was silent-no-op'd pre-v7.17).
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("schema") => {
                 self.advance();
-                let if_not_exists = self.parse_if_not_exists();
-                let name = self.expect_ident_like()?;
-                // Optional `AUTHORIZATION <user>` trailer — accepted,
-                // ignored (single-user catalog).
-                if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s)
-                    if s.eq_ignore_ascii_case("authorization"))
-                {
-                    self.advance();
-                    let _ = self.expect_ident_like()?;
-                }
-                Ok(Statement::CreateSchema { name, if_not_exists })
+                self.parse_create_schema_after_keyword()
             }
             // v7.17.0 Phase 1.3 — CREATE MATERIALIZED VIEW …
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("materialized") => {
@@ -11429,7 +11417,7 @@ impl Parser {
             Token::Ident(s) | Token::QuotedIdent(s)
                 if matches!(
                     s.to_ascii_lowercase().as_str(),
-                    "view" | "function" | "materialized"
+                    "view" | "function" | "materialized" | "schema"
                 ) && (self.alter_keyword_follows_name(
                     s.eq_ignore_ascii_case("materialized"),
                     "owner",
@@ -11441,6 +11429,7 @@ impl Parser {
                 let kind = match s.to_ascii_lowercase().as_str() {
                     "view" => crate::ast::AlterObjectKind::View,
                     "function" => crate::ast::AlterObjectKind::Function,
+                    "schema" => crate::ast::AlterObjectKind::Schema,
                     _ => {
                         // MATERIALIZED VIEW: the second word is already
                         // known to be `view` by the lookahead.
@@ -11450,7 +11439,10 @@ impl Parser {
                 };
                 // 9.0.2 (C9) — a view's name is a relation name; its
                 // schema is kept. A function keeps the older reading.
-                let name = if matches!(kind, crate::ast::AlterObjectKind::Function) {
+                let name = if matches!(
+                    kind,
+                    crate::ast::AlterObjectKind::Function | crate::ast::AlterObjectKind::Schema
+                ) {
                     self.expect_ident_like()?
                 } else {
                     self.expect_relation_name()?

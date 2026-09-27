@@ -108,6 +108,7 @@ fn schema_qualified_table_belongs_to_its_schema() {
 #[test]
 fn schema_with_authorization_clause_accepted() {
     let mut e = Engine::new();
+    e.execute("CREATE ROLE someuser").unwrap();
     e.execute("CREATE SCHEMA app AUTHORIZATION someuser")
         .unwrap();
     assert!(e.catalog().schema_exists("app"));

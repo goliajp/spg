@@ -1,0 +1,90 @@
+//! The SQLSTATEs of a few families of errors, each listed as PostgreSQL 18.6
+//! gives them.
+
+/// v7.39 (read01 round 230) — SQLSTATE for the window-clause errors, or
+/// `None` when the message isn't one. PG answers every window-clause
+/// complaint with 42P20 WINDOWING_ERROR and reserves 42704
+/// UNDEFINED_OBJECT for a genuinely missing window name — a split worth
+/// keeping straight, since the copy and redefinition wordings also carry
+/// `window "w1"`. Matches on substrings because the engine's `Unsupported`
+/// Display prefixes the message.
+pub(super) fn window_sqlstate(msg: &str) -> Option<&'static str> {
+    if msg.contains("window functions are not allowed in ")
+        || msg.contains("frame start cannot be ")
+        || msg.contains("frame end cannot be ")
+        || msg.contains("frame starting from ")
+        || msg.contains("cannot override PARTITION BY clause of window ")
+        || msg.contains("cannot override ORDER BY clause of window ")
+        || msg.contains("because it has a frame clause")
+        || msg.contains("RANGE with offset PRECEDING/FOLLOWING ")
+        || (msg.contains("window \"") && msg.contains("\" is already defined"))
+    {
+        return Some("42P20");
+    }
+    if msg.contains("window \"") && msg.contains("\" does not exist") {
+        return Some("42704");
+    }
+    // v7.39 (round 230) — PG implements neither modifier for a windowed
+    // call and reports the gap as 0A000 FEATURE_NOT_SUPPORTED.
+    if msg.contains("is not implemented for window functions") {
+        return Some("0A000");
+    }
+    None
+}
+
+/// v7.39 (round 429) — crate-visible so the MySQL wire can derive its own
+/// errno from the SAME classification: the two protocols disagree only on
+/// the code's spelling, never on which failure it was.
+/// The SQLSTATE PostgreSQL 18.6 gives each COPY refusal. The codes do
+/// not follow one rule — FORCE_QUOTE on a COPY FROM is 0A000 while
+/// FORCE_NULL on a COPY TO is 22023 — so each is listed as measured.
+pub(super) fn copy_sqlstate(msg: &str) -> Option<&'static str> {
+    if msg.contains("missing data for column")
+        || msg.contains("extra data after last expected column")
+        || msg.contains("in header line")
+    {
+        return Some("22P04");
+    }
+    if msg.contains("rows due to data type incompatibility") {
+        return Some("22P02");
+    }
+    if msg.contains("not referenced by COPY") {
+        return Some("42P10");
+    }
+    if msg.contains("cannot be used with COPY TO")
+        || msg.contains("requires ON_ERROR to be set to IGNORE")
+        || (msg.contains("REJECT_LIMIT (") && msg.contains("must be greater than zero"))
+        || (msg.contains("COPY ON_ERROR \"") && msg.contains("not recognized"))
+        || (msg.contains("COPY LOG_VERBOSITY \"") && msg.contains("not recognized"))
+        || (msg.contains("COPY format \"") && msg.contains("not recognized"))
+    {
+        return Some("22023");
+    }
+    if msg.contains("cannot be used with COPY FROM")
+        || msg.contains("with HEADER in COPY TO")
+        || msg.contains("COPY format \"binary\" is not supported")
+    {
+        return Some("0A000");
+    }
+    None
+}
+
+/// 9.2.0 — schemas, and who may give or change one.
+pub(super) fn schema_sqlstate(msg: &str) -> Option<&'static str> {
+    if msg.contains("schema \"") && msg.ends_with("does not exist") {
+        return Some("3F000");
+    }
+    if msg.contains("schema \"") && msg.ends_with("already exists") {
+        return Some("42P06");
+    }
+    if msg.contains("unacceptable schema name") {
+        return Some("42939");
+    }
+    if msg.contains("invalid privilege type ") {
+        return Some("0LP01");
+    }
+    if msg.contains("must be owner of schema") || msg.contains("must be able to SET ROLE") {
+        return Some("42501");
+    }
+    None
+}

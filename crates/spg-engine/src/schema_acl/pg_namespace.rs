@@ -1,0 +1,162 @@
+//! `pg_namespace`, and the initial privileges `pg_init_privs` records for
+//! the schemas initdb makes.
+
+use alloc::vec::Vec;
+
+use spg_storage::{Catalog, ColumnSchema, DataType, Row, Value};
+
+use crate::system_catalog::{TEMP_NS_OID_BASE, user_schema_oid};
+
+/// v7.17.0 Phase 3.P0-52 — synthesise `pg_catalog.pg_namespace`.
+/// SPG is single-schema so we expose the canonical PG schemas:
+/// `public` (user-facing), `pg_catalog` (built-in), and
+/// `information_schema` (PG meta).
+pub(crate) fn synth_pg_namespace(
+    cat: &Catalog,
+    dir: &crate::role_directory::RoleDirectory,
+) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
+    // 8.0.3 — `public` belongs to `pg_database_owner` (6171), as in every
+    // PostgreSQL since 15; the other schemas to the bootstrap superuser.
+    // It read 10, so `pg_dump` wrote `ALTER SCHEMA public OWNER TO
+    // postgres` and a GRANT/REVOKE block for an owner PostgreSQL does not
+    // have.
+    let schema = alloc::vec![
+        ColumnSchema::new("oid", DataType::Oid, false),
+        ColumnSchema::new("nspname", DataType::Name, false),
+        ColumnSchema::new("nspowner", DataType::Oid, false),
+        // v7.39 (read01 round 60) — the schema ACL. Never NULL for `public`:
+        // PG ships it with PUBLIC holding USAGE (but NOT create).
+        ColumnSchema::new("nspacl", DataType::AclItemArray, true),
+    ];
+    // 9.2.0 — owners and ACLs are recorded per schema.
+    let owner = |name: &str| Value::BigInt(crate::schema_acl::schema_owner_oid(cat, dir, name));
+    let acl = |name: &str| {
+        crate::schema_acl::render_nspacl(cat, dir, name).map_or(Value::Null, Value::text)
+    };
+    // v7.38.14 — every session that owns a temporary relation also owns a
+    // `pg_temp_N` namespace, and `pg_class.relnamespace` now points at it.
+    // Without the matching row the join simply drops those relations, which
+    // would trade one wrong answer for a missing one. Derived from the
+    // catalog's own names rather than tracked separately, so a namespace
+    // cannot outlive the objects that put it here.
+    let mut temp_ns: alloc::vec::Vec<u32> = cat
+        .table_names()
+        .iter()
+        .filter_map(|n| crate::Engine::temp_session_of(n.as_str()))
+        .chain(
+            cat.sequences_all()
+                .keys()
+                .filter_map(|n| crate::Engine::temp_session_of(n)),
+        )
+        .chain(
+            cat.views_all()
+                .keys()
+                .filter_map(|n| crate::Engine::temp_session_of(n)),
+        )
+        .collect();
+    temp_ns.sort_unstable();
+    temp_ns.dedup();
+    let mut rows = alloc::vec![
+        Row::new(alloc::vec![
+            Value::BigInt(11),
+            Value::text("pg_catalog"),
+            owner("pg_catalog"),
+            acl("pg_catalog"),
+        ]),
+        Row::new(alloc::vec![
+            Value::BigInt(2200),
+            Value::text("public"),
+            owner("public"),
+            acl("public"),
+        ]),
+        Row::new(alloc::vec![
+            Value::BigInt(13000),
+            Value::text("information_schema"),
+            owner("information_schema"),
+            acl("information_schema"),
+        ]),
+        // v7.39 (round 661) — F34. SPG answers 86 functions PG18 does not
+        // have: the MySQL-dialect family, four `spg_*` of its own, the
+        // extension families (uuid-ossp, pg_trgm, pg_prewarm) and fifty
+        // `pg_*` names PG never had — `pg_stat_get_idx_scan` against PG's
+        // `pg_stat_get_numscans`, `pg_start_backup` which PG15 removed.
+        // Every one of them is callable (measured, 86/86), so removing the
+        // rows would cost discoverability; leaving them at
+        // `pronamespace = 11` claims PostgreSQL provides them, which is the
+        // same lie round 653 refused when it kept 149 dialect names OUT of
+        // pg_proc. PG's own answer for functions core does not have is a
+        // different namespace — that is where extension functions live —
+        // so that is what these get.
+        Row::new(alloc::vec![
+            Value::BigInt(13500),
+            Value::text("pg_spg"),
+            Value::BigInt(10),
+            Value::Null,
+        ]),
+    ];
+    // 9.0.0 (C9) — every schema `CREATE SCHEMA` made. The registry has
+    // held these names since v7.17.0 and nothing published them, so a
+    // client asking whether its schema exists was told no while
+    // `CREATE SCHEMA … IF NOT EXISTS` said it already did.
+    for name in cat.user_schemas() {
+        let Some(oid) = user_schema_oid(cat, name) else {
+            continue;
+        };
+        rows.push(Row::new(alloc::vec![
+            Value::BigInt(oid),
+            Value::text(name.clone()),
+            owner(name),
+            acl(name),
+        ]));
+    }
+    for sid in temp_ns {
+        rows.push(Row::new(alloc::vec![
+            Value::BigInt(TEMP_NS_OID_BASE + i64::from(sid)),
+            Value::text(alloc::format!("pg_temp_{sid}")),
+            Value::BigInt(10),
+            Value::Null,
+        ]));
+    }
+    (schema, rows)
+}
+
+/// `pg_init_privs`: the ACLs `pg_catalog` and `public` start with, which is
+/// what pg_dump diffs a schema's ACL against. With no rows it took
+/// `pg_catalog`'s default `=U` for a grant made later and wrote
+/// `GRANT USAGE ON SCHEMA pg_catalog TO PUBLIC` into every dump. The other
+/// catalogs' initial privileges are not listed yet.
+pub(crate) fn synth_pg_init_privs(
+    cat: &Catalog,
+    dir: &crate::role_directory::RoleDirectory,
+) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
+    let (schema, _) = crate::system_catalog::synth_empty_pg_catalog("__spg_pg_init_privs")
+        .expect("pg_init_privs has a shape");
+    let initial = |oid: i64, name: &str| {
+        let owner = crate::schema_acl::schema_owner(cat, name).unwrap_or(dir.owner_name(None));
+        let acl = alloc::format!("{{{owner}=UC/{owner},=U/{owner}}}");
+        Row::new(alloc::vec![
+            Value::BigInt(oid),
+            Value::BigInt(2615),
+            Value::Int(0),
+            Value::text("i"),
+            Value::text(acl),
+        ])
+    };
+    (
+        schema,
+        alloc::vec![initial(11, "pg_catalog"), initial(2200, "public")],
+    )
+}
+
+/// `pg_namespace` or `pg_init_privs`, by its staged name.
+pub(crate) fn synth(engine: &crate::Engine, view: &str) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
+    let (cat, dir) = (
+        engine.active_catalog(),
+        crate::role_directory::RoleDirectory::of(engine),
+    );
+    if view == "__spg_pg_namespace" {
+        synth_pg_namespace(cat, &dir)
+    } else {
+        synth_pg_init_privs(cat, &dir)
+    }
+}

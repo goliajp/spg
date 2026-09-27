@@ -29,8 +29,10 @@ pub mod posting;
 pub mod quantize;
 pub mod row_header;
 pub mod row_locator;
+mod schema_acls;
 pub mod segment;
 mod sequence;
+pub use schema_acls::DefaultAclKey;
 pub use sequence::SequenceDef;
 pub mod snapshot;
 mod table;
@@ -5628,6 +5630,8 @@ pub enum NonTableKind {
     Extension,
     /// 8.0.3 — the operator class an index was declared with.
     IndexOpclass,
+    /// 9.2.0 — a schema's owner (its ACL is `schema_acls`).
+    Schema,
 }
 
 /// 9.1.1 — a catalog collection that a clone SHARES.
@@ -5820,11 +5824,6 @@ pub struct Catalog {
     /// Persisted in catalog FILE_VERSION 26+; older catalogs
     /// deserialise with an empty map.
     sequences: CowMeta<BTreeMap<String, SequenceDef>>,
-    /// v7.39 (read01 round 60) — the `public` schema's ACL (PG
-    /// `pg_namespace.nspacl`). EMPTY = PG's default, which is not "nothing":
-    /// PUBLIC holds USAGE and the owner holds USAGE + CREATE. Materialised on
-    /// the first GRANT / REVOKE, exactly like a table's relacl.
-    schema_acl: CowMeta<Vec<AclItem>>,
     /// v7.39 (read01 round 60) — the database's ACL. EMPTY = PG's default:
     /// PUBLIC holds CONNECT + TEMPORARY, the owner holds all three.
     database_acl: CowMeta<Vec<AclItem>>,
@@ -5929,6 +5928,9 @@ pub struct Catalog {
     /// FILE_VERSION 31+; older catalogs deserialise with just
     /// the built-ins.
     schemas: CowMeta<alloc::collections::BTreeSet<String>>,
+    /// 9.2.0 — every schema's ACL, `public`'s included; see `schema_acls`.
+    schema_acls: CowMeta<BTreeMap<String, Vec<AclItem>>>,
+    default_acls: CowMeta<BTreeMap<DefaultAclKey, Vec<AclItem>>>,
     /// 8.0.3 — the role that created each view and user-defined type
     /// (PG `pg_class.relowner` / `pg_type.typowner`). Tables, sequences and
     /// functions record theirs on the definition; these four families'
@@ -6571,7 +6573,6 @@ impl Catalog {
             statistics_ext: CowMeta::inline(Vec::new()),
             large_objects: CowMeta::inline(alloc::collections::BTreeMap::new()),
             sequences: CowMeta::inline(BTreeMap::new()),
-            schema_acl: CowMeta::inline(Vec::new()),
             database_acl: CowMeta::inline(Vec::new()),
             views: CowMeta::inline(BTreeMap::new()),
             materialized_views: CowMeta::inline(BTreeMap::new()),
@@ -6584,6 +6585,8 @@ impl Catalog {
             created_databases: CowMeta::inline(alloc::collections::BTreeSet::new()),
             composite_types: CowMeta::inline(BTreeMap::new()),
             schemas: CowMeta::inline(alloc::collections::BTreeSet::new()),
+            schema_acls: CowMeta::inline(BTreeMap::new()),
+            default_acls: CowMeta::inline(BTreeMap::new()),
             object_owners: CowMeta::inline(BTreeMap::new()),
             extensions: CowMeta::inline(BTreeMap::new()),
             index_opclasses: CowMeta::inline(BTreeMap::new()),
@@ -6785,16 +6788,6 @@ impl Catalog {
     }
 
     /// v7.17.0 — read-only handle to catalogued sequences.
-    /// v7.39 (read01 round 60) — the `public` schema's ACL (PG nspacl).
-    #[must_use]
-    pub fn schema_acl(&self) -> &[AclItem] {
-        &self.schema_acl
-    }
-
-    pub fn schema_acl_mut(&mut self) -> &mut Vec<AclItem> {
-        self.schema_acl.make_mut()
-    }
-
     /// v7.39 (read01 round 60) — the database's ACL.
     #[must_use]
     pub fn database_acl(&self) -> &[AclItem] {
@@ -7818,7 +7811,11 @@ impl Catalog {
                 "schema {name:?} is built-in and cannot be dropped"
             )));
         }
-        Ok(self.schemas.make_mut().remove(name))
+        let removed = self.schemas.make_mut().remove(name);
+        if removed {
+            self.forget_schema(name);
+        }
+        Ok(removed)
     }
 
     /// v7.17.0 — ALTER SEQUENCE option merge. Caller-provided
@@ -10927,7 +10924,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// a database whose relations are all in `public` is byte-identical —
 /// but the version has to move so an older binary refuses the image by
 /// its version rather than by misreading a name.
-const FILE_VERSION: u8 = 105;
+/// 9.2.0 — v106 adds every schema's ACL and the default privileges.
+const FILE_VERSION: u8 = 106;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -10940,6 +10938,7 @@ const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
         NonTableKind::CompositeType => 5,
         NonTableKind::Extension => 6,
         NonTableKind::IndexOpclass => 7,
+        NonTableKind::Schema => 8,
     }
 }
 
@@ -10953,6 +10952,7 @@ fn non_table_kind_from_tag(tag: u8) -> Result<NonTableKind, StorageError> {
         5 => NonTableKind::CompositeType,
         6 => NonTableKind::Extension,
         7 => NonTableKind::IndexOpclass,
+        8 => NonTableKind::Schema,
         other => {
             return Err(StorageError::Corrupt(format!(
                 "object owner kind: unknown byte {other}"
@@ -12310,15 +12310,7 @@ impl Catalog {
         // wide and written last so a v65 reader stops before them. The sequence
         // block itself sits mid-image and cannot grow without breaking older
         // readers, so a sequence's owner + ACL rides here, keyed by name.
-        let acl_out = |out: &mut Vec<u8>, acl: &[AclItem]| {
-            write_u16(out, u16::try_from(acl.len()).expect("≤ 65k aclitems"));
-            for a in acl {
-                write_str(out, &a.grantee);
-                write_u16(out, a.privs);
-                write_u16(out, a.grantable);
-                write_str(out, &a.grantor);
-            }
-        };
+        let acl_out = schema_acls::write_acl;
         let owned: Vec<&SequenceDef> = self
             .sequences
             .values()
@@ -12339,7 +12331,9 @@ impl Catalog {
             }
             acl_out(&mut out, &seq.acl);
         }
-        acl_out(&mut out, &self.schema_acl);
+        // `public`'s ACL before FILE_VERSION 106; it lives in the
+        // schema-ACL appendix now.
+        acl_out(&mut out, &[]);
         acl_out(&mut out, &self.database_acl);
         // v7.39 (read01 round 61) — FUNCTION owner + ACL (FILE_VERSION 67+).
         // The function block sits mid-image like the sequence one, so this
@@ -12557,6 +12551,9 @@ impl Catalog {
                     );
                 }
             }
+        }
+        if version >= 106 {
+            self.write_schema_acls(&mut out);
         }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
@@ -12938,23 +12935,7 @@ impl Catalog {
         }
         // v7.39 (read01 round 60) — non-table ACLs (FILE_VERSION 66+).
         if version >= 66 {
-            let read_acl = |cur: &mut Cursor| -> Result<Vec<AclItem>, StorageError> {
-                let n = cur.read_u16()? as usize;
-                let mut acl = Vec::with_capacity(n);
-                for _ in 0..n {
-                    let grantee = cur.read_str()?;
-                    let privs = cur.read_u16()?;
-                    let grantable = cur.read_u16()?;
-                    let grantor = cur.read_str()?;
-                    acl.push(AclItem {
-                        grantee,
-                        privs,
-                        grantable,
-                        grantor,
-                    });
-                }
-                Ok(acl)
-            };
+            let read_acl = schema_acls::read_acl;
             let seq_count = cur.read_u32()? as usize;
             for _ in 0..seq_count {
                 let name = cur.read_str()?;
@@ -12969,7 +12950,12 @@ impl Catalog {
                     seq.acl = acl;
                 }
             }
-            cat.schema_acl = CowMeta::from(read_acl(&mut cur)?);
+            let public_acl = read_acl(&mut cur)?;
+            if !public_acl.is_empty() {
+                cat.schema_acls
+                    .make_mut()
+                    .insert(String::from("public"), public_acl);
+            }
             cat.database_acl = CowMeta::from(read_acl(&mut cur)?);
             // v7.39 (read01 round 61) — FUNCTION owner + ACL (v67+; keyed by
             // signature from v68, when overloads became possible).
@@ -13176,6 +13162,9 @@ impl Catalog {
                 };
                 cat.index_opclasses.make_mut().insert(index, parts);
             }
+        }
+        if version >= 106 {
+            cat.read_schema_acls(&mut cur)?;
         }
         // v7.38.18 (S2) — and every table read back learns it, because a
         // table decides for itself which of its indexes key under a

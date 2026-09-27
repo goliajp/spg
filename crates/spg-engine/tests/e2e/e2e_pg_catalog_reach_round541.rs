@@ -216,7 +216,6 @@ fn round541_reloptions_is_an_array_pg_dump_can_use() {
 fn round541_empty_catalogs_exist() {
     let mut e = engine();
     for name in [
-        "pg_init_privs",
         "pg_foreign_table",
         "pg_foreign_data_wrapper",
         "pg_foreign_server",

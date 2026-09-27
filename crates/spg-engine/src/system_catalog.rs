@@ -19709,6 +19709,7 @@ const EMPTY_PG_CATALOGS: &[(&str, &[(&str, DataType)])] = &[
             ("error", DataType::Text),
         ],
     ),
+    // Its shape; the rows are `pg_namespace::synth_pg_init_privs`'s.
     (
         "pg_init_privs",
         &[
@@ -19716,7 +19717,7 @@ const EMPTY_PG_CATALOGS: &[(&str, &[(&str, DataType)])] = &[
             ("classoid", DataType::BigInt),
             ("objsubid", DataType::Int),
             ("privtype", DataType::Text),
-            ("initprivs", DataType::TextArray),
+            ("initprivs", DataType::AclItemArray),
         ],
     ),
     (
@@ -23017,111 +23018,7 @@ pub(crate) fn synth_pg_index_raw(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
     (schema, rows)
 }
 
-/// v7.17.0 Phase 3.P0-52 — synthesise `pg_catalog.pg_namespace`.
-/// SPG is single-schema so we expose the canonical PG schemas:
-/// `public` (user-facing), `pg_catalog` (built-in), and
-/// `information_schema` (PG meta).
-pub(crate) fn synth_pg_namespace(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    // 8.0.3 — `public` belongs to `pg_database_owner` (6171), as in every
-    // PostgreSQL since 15; the other schemas to the bootstrap superuser.
-    // It read 10, so `pg_dump` wrote `ALTER SCHEMA public OWNER TO
-    // postgres` and a GRANT/REVOKE block for an owner PostgreSQL does not
-    // have.
-    let schema = alloc::vec![
-        ColumnSchema::new("oid", DataType::Oid, false),
-        ColumnSchema::new("nspname", DataType::Name, false),
-        ColumnSchema::new("nspowner", DataType::Oid, false),
-        // v7.39 (read01 round 60) — the schema ACL. Never NULL for `public`:
-        // PG ships it with PUBLIC holding USAGE (but NOT create).
-        ColumnSchema::new("nspacl", DataType::AclItemArray, true),
-    ];
-    let public_acl = crate::acl::render_nspacl(cat);
-    // v7.38.14 — every session that owns a temporary relation also owns a
-    // `pg_temp_N` namespace, and `pg_class.relnamespace` now points at it.
-    // Without the matching row the join simply drops those relations, which
-    // would trade one wrong answer for a missing one. Derived from the
-    // catalog's own names rather than tracked separately, so a namespace
-    // cannot outlive the objects that put it here.
-    let mut temp_ns: alloc::vec::Vec<u32> = cat
-        .table_names()
-        .iter()
-        .filter_map(|n| crate::Engine::temp_session_of(n.as_str()))
-        .chain(
-            cat.sequences_all()
-                .keys()
-                .filter_map(|n| crate::Engine::temp_session_of(n)),
-        )
-        .chain(
-            cat.views_all()
-                .keys()
-                .filter_map(|n| crate::Engine::temp_session_of(n)),
-        )
-        .collect();
-    temp_ns.sort_unstable();
-    temp_ns.dedup();
-    let mut rows = alloc::vec![
-        Row::new(alloc::vec![
-            Value::BigInt(11),
-            Value::text("pg_catalog"),
-            Value::BigInt(10),
-            Value::Null,
-        ]),
-        Row::new(alloc::vec![
-            Value::BigInt(2200),
-            Value::text("public"),
-            Value::BigInt(crate::role_directory::DATABASE_OWNER_OID),
-            Value::text(public_acl),
-        ]),
-        Row::new(alloc::vec![
-            Value::BigInt(13000),
-            Value::text("information_schema"),
-            Value::BigInt(10),
-            Value::Null,
-        ]),
-        // v7.39 (round 661) — F34. SPG answers 86 functions PG18 does not
-        // have: the MySQL-dialect family, four `spg_*` of its own, the
-        // extension families (uuid-ossp, pg_trgm, pg_prewarm) and fifty
-        // `pg_*` names PG never had — `pg_stat_get_idx_scan` against PG's
-        // `pg_stat_get_numscans`, `pg_start_backup` which PG15 removed.
-        // Every one of them is callable (measured, 86/86), so removing the
-        // rows would cost discoverability; leaving them at
-        // `pronamespace = 11` claims PostgreSQL provides them, which is the
-        // same lie round 653 refused when it kept 149 dialect names OUT of
-        // pg_proc. PG's own answer for functions core does not have is a
-        // different namespace — that is where extension functions live —
-        // so that is what these get.
-        Row::new(alloc::vec![
-            Value::BigInt(13500),
-            Value::text("pg_spg"),
-            Value::BigInt(10),
-            Value::Null,
-        ]),
-    ];
-    // 9.0.0 (C9) — every schema `CREATE SCHEMA` made. The registry has
-    // held these names since v7.17.0 and nothing published them, so a
-    // client asking whether its schema exists was told no while
-    // `CREATE SCHEMA … IF NOT EXISTS` said it already did.
-    for name in cat.user_schemas() {
-        let Some(oid) = user_schema_oid(cat, name) else {
-            continue;
-        };
-        rows.push(Row::new(alloc::vec![
-            Value::BigInt(oid),
-            Value::text(name.clone()),
-            Value::BigInt(10),
-            Value::Null,
-        ]));
-    }
-    for sid in temp_ns {
-        rows.push(Row::new(alloc::vec![
-            Value::BigInt(TEMP_NS_OID_BASE + i64::from(sid)),
-            Value::text(alloc::format!("pg_temp_{sid}")),
-            Value::BigInt(10),
-            Value::Null,
-        ]));
-    }
-    (schema, rows)
-}
+pub(crate) use crate::schema_acl::pg_namespace::synth_pg_namespace;
 
 /// v7.16.2 — drop the synthesised meta view into the enriched
 /// catalog so the regular FROM-resolution path can see it.
@@ -23382,7 +23279,9 @@ pub(crate) fn catalog_relation_columns(name: &str, cat: &Catalog) -> Option<Vec<
         "pg_ts_template" => synth_pg_ts_template(cat).0,
         "pg_largeobject" => synth_pg_largeobject(cat).0,
         "pg_largeobject_metadata" => synth_pg_largeobject_metadata(cat).0,
-        "pg_namespace" => synth_pg_namespace(cat).0,
+        "pg_namespace" => {
+            synth_pg_namespace(cat, &crate::role_directory::RoleDirectory::for_shape_only()).0
+        }
         "pg_opclass" => synth_pg_opclass(cat).0,
         "pg_opfamily" => synth_pg_opfamily(cat).0,
         "pg_operator" => synth_pg_operator(cat).0,

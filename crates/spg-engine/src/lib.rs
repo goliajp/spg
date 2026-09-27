@@ -85,6 +85,7 @@ mod index_access;
 mod index_def;
 mod info_schema;
 mod info_schema_columns;
+mod schema_acl;
 mod session_scope;
 #[cfg(feature = "std")]
 pub use handle::{Section, SectionToken};

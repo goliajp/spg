@@ -28,11 +28,11 @@ use crate::{
     synth_info_key_column_usage, synth_info_referential_constraints, synth_info_routines,
     synth_info_statistics, synth_information_schema_columns, synth_information_schema_tables,
     synth_mysql_db, synth_mysql_user, synth_pg_attribute, synth_pg_class, synth_pg_constraint,
-    synth_pg_database, synth_pg_extension, synth_pg_index_raw, synth_pg_indexes,
-    synth_pg_namespace, synth_pg_operator, synth_pg_proc, synth_pg_roles, synth_pg_sequence,
-    synth_pg_settings, synth_pg_timezone_abbrevs, synth_pg_timezone_names, synth_pg_trigger,
-    synth_pg_type, synth_pg_views, topk_trim, try_gin_jsonb_seek, try_gin_seek, try_index_seek,
-    try_nsw_knn, try_pk_walk_top_n, try_trgm_seek, value_is_bigint, value_is_integer, value_to_i64,
+    synth_pg_database, synth_pg_extension, synth_pg_index_raw, synth_pg_indexes, synth_pg_operator,
+    synth_pg_proc, synth_pg_roles, synth_pg_sequence, synth_pg_settings, synth_pg_timezone_abbrevs,
+    synth_pg_timezone_names, synth_pg_trigger, synth_pg_type, synth_pg_views, topk_trim,
+    try_gin_jsonb_seek, try_gin_seek, try_index_seek, try_nsw_knn, try_pk_walk_top_n,
+    try_trgm_seek, value_is_bigint, value_is_integer, value_to_i64,
 };
 
 /// v7.39 (round 618) — a recursive term that can be run over the working set
@@ -1101,8 +1101,8 @@ impl Engine {
                 }
                 // v7.17.0 Phase 3.P0-52 — pg_catalog.pg_namespace
                 // (schema list for admin tools' tree views).
-                "__spg_pg_namespace" => {
-                    let (schema, rows) = synth_pg_namespace(self.active_catalog());
+                "__spg_pg_namespace" | "__spg_pg_init_privs" => {
+                    let (schema, rows) = crate::schema_acl::pg_namespace::synth(self, view);
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 // v7.39 — pg_tables convenience view (was a pgwire
@@ -1738,12 +1738,7 @@ impl Engine {
                 }
                 _ => {
                     return Err(EngineError::Unsupported(alloc::format!(
-                        "meta view {view:?} is not yet materialisable; \
-                         v7.16.2 covers information_schema.columns / .tables \
-                         and pg_catalog.pg_class / pg_attribute; \
-                         v7.17.0 P0-50..P0-57 add pg_type / pg_proc / pg_namespace / \
-                         pg_indexes / pg_index / pg_constraint / pg_database / pg_roles / \
-                         pg_user / pg_views / pg_matviews / pg_settings"
+                        "meta view {view:?} is not yet materialisable"
                     )));
                 }
             }

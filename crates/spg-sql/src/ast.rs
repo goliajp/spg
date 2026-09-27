@@ -12,10 +12,12 @@ use alloc::vec::Vec;
 use core::fmt;
 
 mod routine;
+mod schema;
 mod sequence;
 pub use routine::{
     FunctionArg, FunctionArgMode, FunctionArgType, FunctionBody, FunctionReturn, RoutineKind,
 };
+pub use schema::CreateSchemaStatement;
 pub use sequence::{SeqBound, SequenceDataType, SequenceOptions, SequenceOwnedBy};
 
 /// `COPY … TO STDOUT` output format. `text` is PG's default
@@ -296,6 +298,8 @@ pub enum AlterObjectKind {
     MaterializedView,
     Type,
     Function,
+    /// 9.2.0
+    Schema,
 }
 
 /// 9.2.0 — a table-level lock mode, as `LOCK TABLE … IN <mode> MODE`
@@ -1281,19 +1285,8 @@ pub enum Statement {
         names: Vec<String>,
         if_exists: bool,
     },
-    /// v7.17.0 Phase 1.6 — `CREATE SCHEMA [IF NOT EXISTS]
-    /// name [AUTHORIZATION user]`. SPG is single-database;
-    /// schemas are tracked as a namespace registry so pg_dump
-    /// multi-schema declarations land cleanly and `SELECT *
-    /// FROM information_schema.schemata` returns real entries.
-    /// Schema-qualified `schema.table` references still strip
-    /// the prefix at lookup time per PG (schemas are not
-    /// isolation boundaries in v7.17 — see project-next-docket
-    /// for the v7.18+ isolation tracking).
-    CreateSchema {
-        name: String,
-        if_not_exists: bool,
-    },
+    /// `CREATE SCHEMA`; see [`CreateSchemaStatement`].
+    CreateSchema(CreateSchemaStatement),
     /// v7.17.0 Phase 1.6 — `DROP SCHEMA [IF EXISTS] name
     /// [, name…] [CASCADE | RESTRICT]`. Removes the schema
     /// from the registry; built-in `public` / `pg_catalog` /
@@ -4285,10 +4278,11 @@ impl Statement {
                     AlterObjectKind::MaterializedView => "ALTER MATERIALIZED VIEW",
                     AlterObjectKind::Type => "ALTER TYPE",
                     AlterObjectKind::Function => "ALTER FUNCTION",
+                    AlterObjectKind::Schema => "ALTER SCHEMA",
                 })
             }
             Self::DropDomain { .. } => Some("DROP DOMAIN"),
-            Self::CreateSchema { .. } => Some("CREATE SCHEMA"),
+            Self::CreateSchema(_) => Some("CREATE SCHEMA"),
             Self::DropSchema { .. } => Some("DROP SCHEMA"),
             Self::CreateFunction { .. } => Some("CREATE FUNCTION"),
             Self::DropFunction { kind, .. } => Some(match kind {
@@ -6485,7 +6479,7 @@ impl Statement {
             | Self::CreateDomain(_)
             | Self::AlterDomain { .. }
             | Self::DropDomain { .. }
-            | Self::CreateSchema { .. }
+            | Self::CreateSchema(_)
             | Self::DropSchema { .. }
             | Self::CreateUser { .. }
             | Self::DropUser { .. }
@@ -6644,7 +6638,7 @@ impl Statement {
             | Statement::DropType { .. }
             | Statement::CreateDomain(_)
             | Statement::DropDomain { .. }
-            | Statement::CreateSchema { .. }
+            | Statement::CreateSchema(_)
             | Statement::DropSchema { .. }
             // v7.39 (round 218) — cursors mutate per-session cursor state
             // (open/position/close) on the writer engine: writer path.
@@ -6836,6 +6830,7 @@ impl fmt::Display for Statement {
                     AlterObjectKind::MaterializedView => "MATERIALIZED VIEW",
                     AlterObjectKind::Type => "TYPE",
                     AlterObjectKind::Function => "FUNCTION",
+                    AlterObjectKind::Schema => "SCHEMA",
                 };
                 write!(
                     f,
@@ -6851,6 +6846,7 @@ impl fmt::Display for Statement {
                     AlterObjectKind::MaterializedView => "MATERIALIZED VIEW",
                     AlterObjectKind::Type => "TYPE",
                     AlterObjectKind::Function => "FUNCTION",
+                    AlterObjectKind::Schema => "SCHEMA",
                 };
                 write!(f, "ALTER {what} {} OWNER TO {role}", quote_ident(name))
             }
@@ -7688,16 +7684,7 @@ impl fmt::Display for Statement {
                 }
                 Ok(())
             }
-            Self::CreateSchema {
-                name,
-                if_not_exists,
-            } => {
-                f.write_str("CREATE SCHEMA ")?;
-                if *if_not_exists {
-                    f.write_str("IF NOT EXISTS ")?;
-                }
-                write!(f, "{}", quote_ident(name))
-            }
+            Self::CreateSchema(s) => write!(f, "{s}"),
             Self::DropSchema {
                 names,
                 if_exists,

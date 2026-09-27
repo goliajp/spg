@@ -6978,6 +6978,7 @@ impl Engine {
                 }
             }
             K::Sequence => cat.rename_sequence(name, new_name)?,
+            K::Schema => return self.rename_schema(name, new_name),
             // 9.0.0 (S1) — `ALTER FUNCTION f(…) RENAME TO g`. It was
             // refused outright, on the reasoning that the statement
             // names one SIGNATURE which SPG's bare-name carrier cannot
@@ -7034,6 +7035,7 @@ impl Engine {
             })
         };
         match kind {
+            K::Schema => return self.alter_schema_owner(name, role),
             K::Sequence => {
                 let def = self
                     .active_catalog_mut()
@@ -7401,29 +7403,6 @@ impl Engine {
         })
     }
 
-    /// v7.17.0 Phase 1.6 — `CREATE SCHEMA [IF NOT EXISTS] name`.
-    /// Registers the schema in the catalog. Schema-qualified
-    /// table references continue to strip the prefix at lookup
-    /// time (prefix routing, not isolation — see project-next-
-    /// docket for the v7.18+ real-isolation tracking).
-    pub(crate) fn exec_create_schema(
-        &mut self,
-        name: String,
-        if_not_exists: bool,
-    ) -> Result<QueryResult, EngineError> {
-        // v7.39 (read01 round 46) — PG's IF NOT EXISTS skip NOTICE.
-        if if_not_exists && self.active_catalog().schema_exists(&name) {
-            self.notice(alloc::format!("schema {name:?} already exists, skipping"));
-        }
-        self.active_catalog_mut()
-            .create_schema(name, if_not_exists)
-            .map_err(EngineError::Storage)?;
-        Ok(QueryResult::CommandOk {
-            affected: 0,
-            modified_catalog: self.catalog_change_is_committed(),
-        })
-    }
-
     /// v7.17.0 Phase 1.6 — `DROP SCHEMA [IF EXISTS] names`.
     /// Built-in schemas always reject the drop with a clear
     /// error.
@@ -7560,7 +7539,7 @@ impl Engine {
         }
     }
 
-    fn relations_in_schema(&self, schema: &str) -> Vec<String> {
+    pub(crate) fn relations_in_schema(&self, schema: &str) -> Vec<String> {
         let cat = self.active_catalog();
         let mine = |key: &String| spg_sql::namespace::schema_of(key) == schema;
         let mut out: Vec<String> = cat.table_names().into_iter().filter(mine).collect();

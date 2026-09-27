@@ -139,26 +139,15 @@ pub(crate) fn render_relacl(schema: &TableSchema) -> Option<String> {
     render_acl_list(&schema.acl)
 }
 
-/// v7.39 (read01 round 60) — the privileges `roles` hold on the schema
-/// (`on_schema`) or the database, straight off the catalog's ACL — with PG's
-/// defaults when nothing has been granted yet. Shared by the enforcement gate
-/// and the `has_*_privilege` probes, so the two can never drift apart.
-pub(crate) fn catalog_object_privs(
+/// v7.39 (read01 round 60) — the privileges `roles` hold on the database,
+/// with PG's defaults when nothing has been granted yet.
+pub(crate) fn database_privs_of(
     cat: &spg_storage::Catalog,
-    on_schema: bool,
     roles: &alloc::collections::BTreeSet<String>,
 ) -> u16 {
-    let acl = if on_schema {
-        cat.schema_acl()
-    } else {
-        cat.database_acl()
-    };
+    let acl = cat.database_acl();
     if acl.is_empty() {
-        return if on_schema {
-            priv_bits::USAGE
-        } else {
-            priv_bits::CONNECT | priv_bits::TEMPORARY
-        };
+        return priv_bits::CONNECT | priv_bits::TEMPORARY;
     }
     let mut held = 0;
     for a in acl {
@@ -167,16 +156,6 @@ pub(crate) fn catalog_object_privs(
         }
     }
     held
-}
-
-/// v7.39 (read01 round 60) — `pg_namespace.nspacl` for `public`. Unlike a
-/// table's relacl this is NEVER null: PG ships the schema with PUBLIC holding
-/// USAGE, and prints that even before anyone grants anything.
-pub(crate) fn render_nspacl(cat: &spg_storage::Catalog) -> String {
-    if let Some(rendered) = render_acl_list(cat.schema_acl()) {
-        return rendered;
-    }
-    alloc::format!("{{{o}=UC/{o},=U/{o}}}", o = SCHEMA_OWNER_ROLE)
 }
 
 /// v7.39 (read01 round 59) — the privileges `roles` hold on ONE column: its own
@@ -478,7 +457,7 @@ impl Engine {
             mask = all_mask;
         } else {
             for p in &g.privileges {
-                mask |= if p.word.eq_ignore_ascii_case("ALL") {
+                let bits = if p.word.eq_ignore_ascii_case("ALL") {
                     all_mask
                 } else {
                     priv_from_word(&p.word).ok_or_else(|| {
@@ -488,6 +467,19 @@ impl Engine {
                         ))
                     })?
                 };
+                // 9.2.0 — `GRANT SELECT ON SCHEMA s` was taken.
+                if bits & !all_mask != 0 {
+                    let what = match &g.object {
+                        GrantObject::Sequences(_) => "sequence",
+                        GrantObject::Schemas(_) => "schema",
+                        _ => "database",
+                    };
+                    return Err(EngineError::Unsupported(alloc::format!(
+                        "invalid privilege type {} for {what}",
+                        p.word.to_ascii_uppercase()
+                    )));
+                }
+                mask |= bits;
             }
         }
         for r in grantees {
@@ -508,16 +500,16 @@ impl Engine {
             }
             GrantObject::Schemas(names) => {
                 for n in names {
-                    if !spg_storage::is_builtin_schema(n) {
-                        return Err(EngineError::Unsupported(alloc::format!(
-                            "schema \"{n}\" does not exist"
-                        )));
+                    if !self.active_catalog().schema_exists(n) {
+                        return Err(crate::schema_acl::schema_missing(n));
                     }
                 }
-                self.acl_apply_catalog(true, mask, grantees, grant, g.grant_option)?;
+                for n in names {
+                    self.acl_apply_schema(n, mask, grantees, grant, g.grant_option)?;
+                }
             }
             _ => {
-                self.acl_apply_catalog(false, mask, grantees, grant, g.grant_option)?;
+                self.acl_apply_database(mask, grantees, grant, g.grant_option)?;
             }
         }
         Ok(crate::QueryResult::CommandOk {
@@ -1416,11 +1408,7 @@ pub(crate) fn bare_table_ref(name: String) -> TableRef {
 // SELECT, and a model that started them full would let any role create tables.
 // ===========================================================================
 
-/// PG's owner of the `public` schema — a bootstrap role, not a user.
-pub(crate) const SCHEMA_OWNER_ROLE: &str = "pg_database_owner";
-/// What PUBLIC holds on the `public` schema before anyone grants anything.
-const DEFAULT_SCHEMA_PUBLIC: u16 = priv_bits::USAGE;
-/// …and on the database.
+/// What PUBLIC holds on the database before anyone grants anything.
 const DEFAULT_DATABASE_PUBLIC: u16 = priv_bits::CONNECT | priv_bits::TEMPORARY;
 
 impl Engine {
@@ -1428,13 +1416,13 @@ impl Engine {
     /// role) holds USAGE + CREATE; everyone else gets PG's PUBLIC default until
     /// a GRANT says otherwise.
     pub(crate) fn schema_privs(&self, roles: &alloc::collections::BTreeSet<String>) -> u16 {
-        catalog_object_privs(self.active_catalog(), true, roles)
+        crate::schema_acl::schema_privs_of(self.active_catalog(), "public", roles)
     }
 
     /// The privileges `roles` hold on the database.
     #[allow(dead_code)]
     pub(crate) fn database_privs(&self, roles: &alloc::collections::BTreeSet<String>) -> u16 {
-        catalog_object_privs(self.active_catalog(), false, roles)
+        database_privs_of(self.active_catalog(), roles)
     }
 
     /// The privileges `roles` hold on one sequence: the owner's implicit
@@ -1496,48 +1484,31 @@ impl Engine {
         }
     }
 
-    /// GRANT / REVOKE on the schema or the database. Both materialise the whole
-    /// list on the first grant, PG's default entries included — the same shape
-    /// a table's relacl has.
-    pub(crate) fn acl_apply_catalog(
+    /// GRANT / REVOKE on the database. The whole list is materialised on the
+    /// first grant, PG's default entries included — the same shape a table's
+    /// relacl has.
+    pub(crate) fn acl_apply_database(
         &mut self,
-        on_schema: bool,
         mask: u16,
         grantees: &[String],
         grant: bool,
         grant_option: bool,
     ) -> Result<(), EngineError> {
-        // PG's `public` schema is owned by the bootstrap role `pg_database_owner`,
-        // not by a user — that is the name its nspacl carries, so SPG uses it too.
-        let owner = if on_schema {
-            alloc::string::String::from(SCHEMA_OWNER_ROLE)
-        } else {
-            alloc::string::String::from(self.current_role())
-        };
-        let (default_public, owner_all) = if on_schema {
-            (DEFAULT_SCHEMA_PUBLIC, priv_bits::ALL_SCHEMA)
-        } else {
-            (DEFAULT_DATABASE_PUBLIC, priv_bits::ALL_DATABASE)
-        };
-        let cat = self.active_catalog_mut();
-        let acl = if on_schema {
-            cat.schema_acl_mut()
-        } else {
-            cat.database_acl_mut()
-        };
+        let owner = alloc::string::String::from(self.current_role());
+        let acl = self.active_catalog_mut().database_acl_mut();
         if acl.is_empty() {
             // Materialise PG's defaults before layering the grant on top —
-            // otherwise the first `GRANT CREATE` would silently REVOKE PUBLIC's
-            // implicit USAGE.
+            // otherwise the first grant would silently revoke PUBLIC's
+            // implicit CONNECT and TEMPORARY.
             acl.push(AclItem {
                 grantee: owner.clone(),
-                privs: owner_all,
+                privs: priv_bits::ALL_DATABASE,
                 grantable: 0,
                 grantor: owner.clone(),
             });
             acl.push(AclItem {
                 grantee: String::new(),
-                privs: default_public,
+                privs: DEFAULT_DATABASE_PUBLIC,
                 grantable: 0,
                 grantor: owner.clone(),
             });

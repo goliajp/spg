@@ -122,6 +122,15 @@ const CHECKS: &[(&str, &str)] = &[
         "SELECT count(*) FROM pg_namespace WHERE nspname = 'public' AND nspacl::text LIKE '%cg=%'",
     ),
     (
+        "GRANT USAGE ON SCHEMA cs TO ch",
+        "SELECT count(*) FROM pg_namespace WHERE nspname = 'cs' AND nspacl::text LIKE '%ch=U/%'",
+    ),
+    (
+        "ALTER SCHEMA cs OWNER TO cg",
+        "SELECT count(*) FROM pg_namespace n JOIN pg_roles r ON r.oid = n.nspowner \
+         WHERE nspname = 'cs' AND rolname = 'cg'",
+    ),
+    (
         "COMMENT ON TABLE cc IS 'kept'",
         "SELECT count(*) FROM pg_description d JOIN pg_class c ON c.oid = d.objoid WHERE c.relname = 'cc'",
     ),

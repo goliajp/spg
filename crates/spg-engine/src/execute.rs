@@ -4097,10 +4097,7 @@ impl Engine {
             Statement::CreateDomain(s) => self.exec_create_domain(s),
             Statement::AlterDomain { name, action } => self.exec_alter_domain(&name, action),
             Statement::DropDomain { names, if_exists } => self.exec_drop_domain(&names, if_exists),
-            Statement::CreateSchema {
-                name,
-                if_not_exists,
-            } => self.exec_create_schema(name, if_not_exists),
+            Statement::CreateSchema(s) => self.exec_create_schema(s),
             Statement::DropSchema {
                 names,
                 if_exists,

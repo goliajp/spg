@@ -120,6 +120,12 @@ impl Catalog {
             &start.large_objects,
         );
         merge_set(&mut self.schemas, &base.schemas, &start.schemas);
+        merge_map(&mut self.schema_acls, &base.schema_acls, &start.schema_acls);
+        merge_map(
+            &mut self.default_acls,
+            &base.default_acls,
+            &start.default_acls,
+        );
         merge_set(
             &mut self.created_databases,
             &base.created_databases,
@@ -132,7 +138,6 @@ impl Catalog {
             &base.statistics_ext,
             &start.statistics_ext,
         );
-        merge_whole(&mut self.schema_acl, &base.schema_acl, &start.schema_acl);
         merge_whole(
             &mut self.database_acl,
             &base.database_acl,

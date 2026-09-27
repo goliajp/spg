@@ -1098,6 +1098,9 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
     // own list beside the ALWAYS one so an 8.0.x image still reads.
     // FIFTEENTH.
     const EMPTY_IDENTITY_BY_DEFAULT_APPENDIX: usize = 2;
+    // 9.2.0 — schema ACLs and default privileges (FILE_VERSION 106): two
+    // `u32` counts of 0. SIXTEENTH.
+    const EMPTY_SCHEMA_ACLS_APPENDIX: usize = 8;
     let tail_v60plus = EMPTY_CONSTRAINT_NAME_APPENDIX
         + EMPTY_COMPOSITE_APPENDIX
         + EMPTY_OWNER_ACL_APPENDIX
@@ -1112,7 +1115,8 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
         + EMPTY_MYSQL_DECLARED_TS_APPENDIX
         + EMPTY_MYSQL_FLOAT_MD_APPENDIX
         + EMPTY_IDENTITY_ALWAYS_APPENDIX
-        + EMPTY_IDENTITY_BY_DEFAULT_APPENDIX;
+        + EMPTY_IDENTITY_BY_DEFAULT_APPENDIX
+        + EMPTY_SCHEMA_ACLS_APPENDIX;
     let mut v52 = Vec::with_capacity(v53.len() - appendix.len() - trailing_v53plus - tail_v60plus);
     v52.extend_from_slice(&v53[..start - trailing_v53plus]);
     v52.extend_from_slice(&v53[start + appendix.len() + tail_v60plus..]);
@@ -1296,12 +1300,13 @@ fn v66_roundtrip_preserves_sequence_schema_and_database_acls() {
         false,
     )
     .unwrap();
-    c.schema_acl_mut().push(AclItem {
-        grantee: String::new(),
-        privs: priv_bits::USAGE,
-        grantable: 0,
-        grantor: "pg_database_owner".into(),
-    });
+    c.schema_acl_or_insert_with("public", Vec::new)
+        .push(AclItem {
+            grantee: String::new(),
+            privs: priv_bits::USAGE,
+            grantable: 0,
+            grantor: "pg_database_owner".into(),
+        });
     c.database_acl_mut().push(AclItem {
         grantee: "eve".into(),
         privs: priv_bits::CONNECT | priv_bits::TEMPORARY,
@@ -1314,8 +1319,9 @@ fn v66_roundtrip_preserves_sequence_schema_and_database_acls() {
     assert_eq!(sq.owner.as_deref(), Some("alice"));
     assert_eq!(sq.acl.len(), 1);
     assert_eq!(sq.acl[0].privs, priv_bits::USAGE);
-    assert_eq!(restored.schema_acl().len(), 1);
-    assert_eq!(restored.schema_acl()[0].grantee, "", "PUBLIC");
+    let public = restored.schema_acl_of("public").unwrap();
+    assert_eq!(public.len(), 1);
+    assert_eq!(public[0].grantee, "", "PUBLIC");
     assert_eq!(restored.database_acl()[0].grantee, "eve");
 }
 

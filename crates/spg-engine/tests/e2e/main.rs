@@ -916,6 +916,7 @@ mod e2e_scalar_subquery_timestamptz_v7411;
 mod e2e_scalar_subquery_type_900;
 mod e2e_scalar_subquery_type_round189;
 mod e2e_scan_memory_round656;
+mod e2e_schema_owner_920;
 mod e2e_security_definer_round334;
 mod e2e_seek_exactness;
 mod e2e_seek_skips_dead_round490;

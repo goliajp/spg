@@ -1,0 +1,202 @@
+//! A schema's ACL, and the default privileges `ALTER DEFAULT PRIVILEGES`
+//! records (FILE_VERSION 106+).
+//!
+//! A schema with no entry has never been granted on and has PostgreSQL's
+//! default; one whose entry is empty has had everything revoked (`{}`, not
+//! NULL). Images before 106 carried only `public`'s, in a slot of their own
+//! that is read into here. A default ACL is keyed by the role
+//! whose future objects it covers, the schema it is limited to (empty for
+//! all) and PostgreSQL's object-type letter (`r`, `S`, `f`, `T`, `n`).
+
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::codec::{Cursor, write_str, write_u16, write_u32};
+use crate::{AclItem, Catalog, NonTableKind, StorageError};
+
+/// `(role, schema or "", object type)`.
+pub type DefaultAclKey = (String, String, u8);
+
+pub(crate) fn write_acl(out: &mut Vec<u8>, acl: &[AclItem]) {
+    write_u16(out, u16::try_from(acl.len()).expect("≤ 65k aclitems"));
+    for a in acl {
+        write_str(out, &a.grantee);
+        write_u16(out, a.privs);
+        write_u16(out, a.grantable);
+        write_str(out, &a.grantor);
+    }
+}
+
+pub(crate) fn read_acl(cur: &mut Cursor) -> Result<Vec<AclItem>, StorageError> {
+    let n = cur.read_u16()? as usize;
+    let mut acl = Vec::with_capacity(n);
+    for _ in 0..n {
+        let grantee = cur.read_str()?;
+        let privs = cur.read_u16()?;
+        let grantable = cur.read_u16()?;
+        let grantor = cur.read_str()?;
+        acl.push(AclItem {
+            grantee,
+            privs,
+            grantable,
+            grantor,
+        });
+    }
+    Ok(acl)
+}
+
+impl Catalog {
+    /// `schema`'s ACL; `None` when nothing was ever granted on it.
+    #[must_use]
+    pub fn schema_acl_of(&self, schema: &str) -> Option<&[AclItem]> {
+        self.schema_acls.get(schema).map(Vec::as_slice)
+    }
+
+    /// `schema`'s ACL for writing, when it has one.
+    pub fn schema_acl_mut(&mut self, schema: &str) -> Option<&mut Vec<AclItem>> {
+        if !self.schema_acls.contains_key(schema) {
+            return None;
+        }
+        self.schema_acls.make_mut().get_mut(schema)
+    }
+
+    /// `schema`'s ACL for writing, set to `default()` first if it had none.
+    pub fn schema_acl_or_insert_with(
+        &mut self,
+        schema: &str,
+        default: impl FnOnce() -> Vec<AclItem>,
+    ) -> &mut Vec<AclItem> {
+        self.schema_acls
+            .make_mut()
+            .entry(String::from(schema))
+            .or_insert_with(default)
+    }
+
+    /// Replace `schema`'s ACL; `None` returns it to the default.
+    pub fn set_schema_acl(&mut self, schema: &str, acl: Option<Vec<AclItem>>) {
+        match acl {
+            Some(a) => {
+                self.schema_acls.make_mut().insert(String::from(schema), a);
+            }
+            None => {
+                self.schema_acls.make_mut().remove(schema);
+            }
+        }
+    }
+
+    /// The role that owns `schema`, when one was recorded.
+    #[must_use]
+    pub fn schema_owner(&self, schema: &str) -> Option<&str> {
+        self.object_owner(NonTableKind::Schema, schema)
+    }
+
+    #[must_use]
+    pub fn default_acls(&self) -> &BTreeMap<DefaultAclKey, Vec<AclItem>> {
+        &self.default_acls
+    }
+
+    pub fn default_acl_mut(&mut self, key: DefaultAclKey) -> &mut Vec<AclItem> {
+        self.default_acls.make_mut().entry(key).or_default()
+    }
+
+    pub fn remove_default_acl(&mut self, key: &DefaultAclKey) {
+        self.default_acls.make_mut().remove(key);
+    }
+
+    /// A dropped schema takes its ACL and owner with it.
+    pub(crate) fn forget_schema(&mut self, schema: &str) {
+        self.schema_acls.make_mut().remove(schema);
+        self.clear_object_owner(NonTableKind::Schema, schema);
+    }
+
+    /// Layout: `[u32 n]([str schema][acl] × n)` then
+    /// `[u32 m]([str role][str schema][u8 type][acl] × m)`.
+    pub(crate) fn write_schema_acls(&self, out: &mut Vec<u8>) {
+        write_u32(
+            out,
+            u32::try_from(self.schema_acls.len()).expect("≤ 4G schemas"),
+        );
+        for (schema, acl) in self.schema_acls.iter() {
+            write_str(out, schema);
+            write_acl(out, acl);
+        }
+        write_u32(
+            out,
+            u32::try_from(self.default_acls.len()).expect("≤ 4G defaults"),
+        );
+        for ((role, schema, kind), acl) in self.default_acls.iter() {
+            write_str(out, role);
+            write_str(out, schema);
+            out.push(*kind);
+            write_acl(out, acl);
+        }
+    }
+
+    pub(crate) fn read_schema_acls(&mut self, cur: &mut Cursor) -> Result<(), StorageError> {
+        let n = cur.read_u32()? as usize;
+        for _ in 0..n {
+            let schema = cur.read_str()?;
+            let acl = read_acl(cur)?;
+            self.schema_acls.make_mut().insert(schema, acl);
+        }
+        let m = cur.read_u32()? as usize;
+        for _ in 0..m {
+            let role = cur.read_str()?;
+            let schema = cur.read_str()?;
+            let kind = cur.read_u8()?;
+            let acl = read_acl(cur)?;
+            self.default_acls
+                .make_mut()
+                .insert((role, schema, kind), acl);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    use crate::codec::write_u32;
+    use crate::{AclItem, Catalog, FILE_MAGIC, priv_bits};
+
+    /// An image from before 106 kept `public`'s ACL in the slot just ahead
+    /// of the database's, and had no schema-ACL appendix.
+    #[test]
+    fn a_v105_image_reads_publics_acl_from_its_old_slot() {
+        let mut c = Catalog::new();
+        c.database_acl_mut().push(AclItem {
+            grantee: "zz_marker".into(),
+            privs: priv_bits::CONNECT,
+            grantable: 0,
+            grantor: "zz_grantor".into(),
+        });
+        let img = c.serialize();
+        let body = &img[..img.len() - 4];
+        let mut db = Vec::new();
+        super::write_acl(&mut db, c.database_acl());
+        let at = body
+            .windows(db.len())
+            .position(|w| w == db.as_slice())
+            .expect("database ACL in the image");
+        assert_eq!(&body[at - 2..at], &[0, 0], "public's old slot, empty");
+        let public = alloc::vec![AclItem {
+            grantee: String::new(),
+            privs: priv_bits::USAGE | priv_bits::CREATE,
+            grantable: 0,
+            grantor: "pg_database_owner".into(),
+        }];
+        let mut v105 = body[..at - 2].to_vec();
+        super::write_acl(&mut v105, &public);
+        // Without the two empty counts of the 106 appendix.
+        v105.extend_from_slice(&body[at..body.len() - 8]);
+        v105[FILE_MAGIC.len()] = 105;
+        let crc = spg_crypto::crc32c::crc32c(&v105);
+        write_u32(&mut v105, crc);
+        let restored = Catalog::deserialize(&v105).expect("v105 image loads");
+        assert_eq!(restored.schema_acl_of("public"), Some(public.as_slice()));
+        assert_eq!(restored.schema_acl_of("s"), None);
+    }
+}
