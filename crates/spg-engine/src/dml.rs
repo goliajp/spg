@@ -744,6 +744,7 @@ fn and_optional_predicates(
 }
 use spg_storage::{ColumnSchema, DataType, Row, StorageError, Value};
 
+use crate::auto_counter::{SeqCounter, auto_cursor_seed, column_counter_sequence, pg_next_auto};
 use crate::eval::{EvalContext, EvalError};
 use crate::{
     CancelToken, Engine, EngineError, QueryResult, any_column_changed, apply_fk_child_step,
@@ -769,7 +770,7 @@ struct InsertSnapshots {
     trigger_session_cfg: Option<String>,
     enum_label_lookup: alloc::collections::BTreeMap<usize, Vec<String>>,
     set_variant_lookup: alloc::collections::BTreeMap<usize, Vec<String>>,
-    seq_floors: alloc::collections::BTreeMap<usize, i64>,
+    seq_floors: alloc::collections::BTreeMap<usize, SeqCounter>,
 }
 
 impl Engine {
@@ -4727,6 +4728,8 @@ impl Engine {
         &mut self,
         table_name: &str,
     ) -> Result<InsertSnapshots, EngineError> {
+        // The column counters below read their sequences from the catalog.
+        self.write_out_draws();
         // v7.9.21 — snapshot the clock reading before the mut borrow on
         // the catalog opens; runtime DEFAULT eval needs it inside the
         // row hot loop.
@@ -4798,7 +4801,7 @@ impl Engine {
         // whose sequence was never addressed keep the bare max+1
         // path (identical pre-7.29 behaviour, no lookup cost
         // beyond one map probe per auto column per statement).
-        let mut seq_floors: alloc::collections::BTreeMap<usize, i64> =
+        let mut seq_floors: alloc::collections::BTreeMap<usize, SeqCounter> =
             alloc::collections::BTreeMap::new();
         // 9.0.0 — PostgreSQL's nextval is a COUNTER: it does not consult
         // the table, so an explicit id does not move it. Measured on
@@ -4825,7 +4828,13 @@ impl Engine {
                 } else {
                     sd.last_value
                 };
-                seq_floors.insert(*i, floor);
+                seq_floors.insert(
+                    *i,
+                    SeqCounter {
+                        floor,
+                        def: sd.clone(),
+                    },
+                );
             }
         }
         Ok(InsertSnapshots {
@@ -5705,9 +5714,12 @@ impl Engine {
                 if let Some(col) = column_meta.get(*i) {
                     let seq_name = column_counter_sequence(self.active_catalog(), &stmt.table, col);
                     if self.active_catalog().has_sequence(&seq_name) {
-                        let _ =
-                            self.active_catalog_mut()
-                                .sequence_set_value(&seq_name, next - 1, true);
+                        let _ = self
+                            .active_catalog_mut()
+                            .sequence_set_value(&seq_name, *next, true);
+                        if let Some(def) = self.active_catalog().sequence(&seq_name).cloned() {
+                            crate::stmt_sequences::refresh(&seq_name, def);
+                        }
                     }
                 }
             }
@@ -7743,80 +7755,6 @@ fn explicit_auto_value(raw: &Value<'_>) -> Option<i64> {
     }
 }
 
-/// 9.0.2 — the sequence a numbered column draws from.
-///
-/// A `DEFAULT nextval('s')` naming a sequence the schema CREATED draws
-/// from THAT sequence; only a column with no such sequence (a `serial`,
-/// or a default naming its own implicit one) counts in `<table>_<col>_seq`.
-/// Every such column counted in the implicit one, so the named sequence
-/// was never read and never moved. sentori, measured on every build from
-/// 7.40.11 to 9.0.1: `CREATE SEQUENCE s START 100` and a column
-/// `DEFAULT nextval('s')` gave ids 1, 2 where PostgreSQL 18.6 gives
-/// 100, 101 — and two tables sharing `s` collided on their first row.
-pub(crate) fn column_counter_sequence(
-    cat: &spg_storage::Catalog,
-    table: &str,
-    col: &ColumnSchema,
-) -> String {
-    let implicit = alloc::format!("{table}_{}_seq", col.name);
-    col.default_text
-        .as_deref()
-        .and_then(crate::system_catalog::nextval_target)
-        .filter(|named| cat.has_sequence(named))
-        .unwrap_or(implicit)
-}
-
-/// v7.39 (round 433) — the statement-local AUTO_INCREMENT cursor's starting
-/// point for `col`: the table's next value, floored by any sequence restart.
-/// Extracted so the generate path and the explicit-value bump path below can
-/// never seed from different places.
-/// RD-12 — the next value for a `serial` / `DEFAULT nextval(…)` column.
-///
-/// The table's maximum plus one, where PostgreSQL reads a counter that
-/// knows nothing about the table. After a row supplies its own id, the
-/// two part company: three inserts with `50` in the middle give
-/// PostgreSQL `1, 2, 50` and give us `1, 50, 51`.
-///
-/// Neither is simply right. PostgreSQL's counter will eventually reach
-/// 50 and collide; ours never hands out a value the table already
-/// holds. The COST of ours is closed — v7.38.19 reads the column's
-/// B-tree instead of walking every row, 3.666 ms to 1.106 on a
-/// 200,000-row table against PostgreSQL's 1.075 — so what remains is
-/// the decision. `docs/RECORDED_DELTAS.md` carries the measurements.
-fn auto_cursor_seed(
-    table: &spg_storage::Table,
-    i: usize,
-    col: &ColumnSchema,
-    seq_floors: &alloc::collections::BTreeMap<usize, i64>,
-) -> Result<i64, EngineError> {
-    let base = table.next_auto_value(i).ok_or_else(|| {
-        EngineError::Unsupported(alloc::format!(
-            "AUTO_INCREMENT applies to integer columns only (column `{}`)",
-            col.name
-        ))
-    })?;
-    Ok(base.max(seq_floors.get(&i).copied().unwrap_or(i64::MIN)))
-}
-
-/// 9.0.0 — the next auto value PostgreSQL would hand out: the column's
-/// implicit sequence and nothing else. The table's MAX is MySQL's rule
-/// (an explicit `50` moves `AUTO_INCREMENT` to 51 there, measured), not
-/// PostgreSQL's, where `nextval` never consults the table.
-fn pg_auto_cursor_seed(
-    i: usize,
-    col: &ColumnSchema,
-    seq_floors: &alloc::collections::BTreeMap<usize, i64>,
-) -> Option<i64> {
-    let from_sequence = seq_floors.get(&i).copied()?;
-    // `ALTER … RESTART WITH n` (and `CREATE TABLE … AUTO_INCREMENT = n`)
-    // records a floor on the column; it is the counter's new position, so
-    // it wins over where the sequence stood.
-    Some(match col.auto_restart {
-        Some(floor) => from_sequence.max(floor),
-        None => from_sequence,
-    })
-}
-
 /// The `DEFAULT`-slot marker expression (`__column_default()`), used to
 /// force a column to its declared default / sequence value.
 fn column_default_marker() -> Expr {
@@ -8263,7 +8201,7 @@ fn parse_insert_rows(
     // 9.0.4 — the transaction's clock reading, not the clock itself: a
     // runtime DEFAULT answers with the instant the statement started.
     clock: Option<i64>,
-    seq_floors: &alloc::collections::BTreeMap<usize, i64>,
+    seq_floors: &alloc::collections::BTreeMap<usize, SeqCounter>,
     enum_label_lookup: &alloc::collections::BTreeMap<usize, Vec<String>>,
     set_variant_lookup: &alloc::collections::BTreeMap<usize, Vec<String>>,
     overriding: spg_sql::ast::Overriding,
@@ -8479,14 +8417,16 @@ fn parse_insert_rows(
                     None => resolve_column_default_free(col, clock, insert_sess)?,
                 };
                 if auto_increment_needs_value(col, &raw, mysql) {
-                    let next = match auto_cursors.get(&i) {
-                        Some(n) => *n,
-                        None => match (mysql, pg_auto_cursor_seed(i, col, seq_floors)) {
-                            (false, Some(from_sequence)) => from_sequence,
-                            _ => auto_cursor_seed(table, i, col, seq_floors)?,
-                        },
+                    let next = if mysql {
+                        let next = match auto_cursors.get(&i) {
+                            Some(n) => *n,
+                            None => auto_cursor_seed(table, i, col, seq_floors)?,
+                        };
+                        auto_cursors.insert(i, next + 1);
+                        next
+                    } else {
+                        pg_next_auto(table, i, col, seq_floors, auto_cursors)?
                     };
-                    auto_cursors.insert(i, next + 1);
                     if first_auto.is_none() {
                         *first_auto = Some(next);
                     }
@@ -8640,14 +8580,16 @@ fn parse_insert_rows(
                     resolve_column_default_free(col, clock, insert_sess)?
                 };
                 if auto_increment_needs_value(col, &raw, mysql) {
-                    let next = match auto_cursors.get(&i) {
-                        Some(n) => *n,
-                        None => match (mysql, pg_auto_cursor_seed(i, col, seq_floors)) {
-                            (false, Some(from_sequence)) => from_sequence,
-                            _ => auto_cursor_seed(table, i, col, seq_floors)?,
-                        },
+                    let next = if mysql {
+                        let next = match auto_cursors.get(&i) {
+                            Some(n) => *n,
+                            None => auto_cursor_seed(table, i, col, seq_floors)?,
+                        };
+                        auto_cursors.insert(i, next + 1);
+                        next
+                    } else {
+                        pg_next_auto(table, i, col, seq_floors, auto_cursors)?
                     };
-                    auto_cursors.insert(i, next + 1);
                     if first_auto.is_none() {
                         *first_auto = Some(next);
                     }

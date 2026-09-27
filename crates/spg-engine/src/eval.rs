@@ -36,6 +36,7 @@ mod inet;
 pub(crate) mod math;
 mod regexp;
 mod resolve;
+mod sequence_fns;
 mod strings;
 pub(crate) mod textsearch;
 pub(crate) mod values;

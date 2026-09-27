@@ -920,6 +920,7 @@ mod e2e_seek_exactness;
 mod e2e_seek_skips_dead_round490;
 mod e2e_sentori_902;
 mod e2e_sequence_counter_900;
+mod e2e_sequence_draws_920;
 mod e2e_sequence_functions_round244;
 mod e2e_sequence_last_value;
 mod e2e_sequence_sqlstate_round698;

@@ -29,6 +29,8 @@ pub mod quantize;
 pub mod row_header;
 pub mod row_locator;
 pub mod segment;
+mod sequence;
+pub use sequence::SequenceDef;
 pub mod snapshot;
 mod table;
 pub mod trgm;
@@ -6250,38 +6252,6 @@ pub struct RuleDef {
     pub commands: Vec<String>,
 }
 
-/// v7.17.0 — catalogued SEQUENCE. PG semantics: a counter object
-/// returning monotonically increasing values via `nextval(name)`.
-/// `last_value` is the most recent value handed out; `is_called`
-/// is false until the first `nextval`/`setval`. Stored separately
-/// from tables in the catalog.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SequenceDef {
-    pub name: String,
-    /// Data type — narrows the i64 range. PG default BIGINT.
-    pub data_type: SequenceDataType,
-    pub start: i64,
-    pub increment: i64,
-    pub min_value: i64,
-    pub max_value: i64,
-    pub cache: i64,
-    pub cycle: bool,
-    /// `OWNED BY` target — `(table, column)` or NONE.
-    pub owned_by: Option<(String, String)>,
-    /// Most recently handed-out value. Meaningless when
-    /// `is_called == false`; in that case the NEXT `nextval`
-    /// will return `start`.
-    pub last_value: i64,
-    pub is_called: bool,
-    /// v7.39 (read01 round 60) — the role that ran CREATE SEQUENCE. `None` = an
-    /// image written before FILE_VERSION 66, which predates sequence owners.
-    pub owner: Option<String>,
-    /// v7.39 (read01 round 60) — explicit GRANTs on this sequence. A sequence's
-    /// meaningful privileges are SELECT (`currval`), UPDATE (`setval`) and
-    /// USAGE (`nextval`).
-    pub acl: Vec<AclItem>,
-}
-
 /// v7.17.0 — sequence integer width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SequenceDataType {
@@ -7053,49 +7023,7 @@ impl Catalog {
         let Some(seq) = self.sequences.make_mut().get_mut(&key) else {
             return Err(StorageError::TableNotFound { name: name.into() });
         };
-        // PG semantics: when !is_called (fresh sequence or
-        // setval(_, false)), the next nextval returns the stored
-        // `last_value`. When is_called, it advances by `increment`
-        // and CYCLE-wraps on overflow.
-        let candidate = if seq.is_called {
-            let next = seq.last_value.checked_add(seq.increment).ok_or_else(|| {
-                StorageError::Corrupt(format!("sequence {name:?} arithmetic overflow"))
-            })?;
-            if seq.increment > 0 {
-                if next > seq.max_value {
-                    if seq.cycle {
-                        seq.min_value
-                    } else {
-                        // v7.39 (round 220) — PG's 2200H wording, not a
-                        // Corrupt-classed error.
-                        return Err(StorageError::SequenceExhausted {
-                            name: name.into(),
-                            limit: seq.max_value,
-                            is_max: true,
-                        });
-                    }
-                } else {
-                    next
-                }
-            } else if next < seq.min_value {
-                if seq.cycle {
-                    seq.max_value
-                } else {
-                    return Err(StorageError::SequenceExhausted {
-                        name: name.into(),
-                        limit: seq.min_value,
-                        is_max: false,
-                    });
-                }
-            } else {
-                next
-            }
-        } else {
-            seq.last_value
-        };
-        seq.last_value = candidate;
-        seq.is_called = true;
-        Ok(candidate)
+        seq.advance(name)
     }
 
     /// v7.17.0 — currval. Errors if the session has never called
@@ -7129,18 +7057,7 @@ impl Catalog {
         let Some(seq) = self.sequences.make_mut().get_mut(&key) else {
             return Err(StorageError::TableNotFound { name: name.into() });
         };
-        // v7.39 (round 244) — PG refuses a value outside the sequence's
-        // range (22003); SPG accepted it silently, leaving last_value out
-        // of bounds.
-        if value < seq.min_value || value > seq.max_value {
-            return Err(StorageError::Unsupported(format!(
-                "setval: value {value} is out of bounds for sequence \"{name}\" ({}..{})",
-                seq.min_value, seq.max_value
-            )));
-        }
-        seq.last_value = value;
-        seq.is_called = is_called;
-        Ok(value)
+        seq.set(name, value, is_called)
     }
 
     /// v7.17.0 Phase 1.2 — read-only handle to catalogued views. Temp ones

@@ -158,7 +158,7 @@ fn implicit_serial_sequence_addressable_after_import() {
         .unwrap();
     match r {
         spg_embedded::QueryResult::Rows { rows, .. } => {
-            assert_eq!(rows[0].values[0], spg_embedded::Value::Int(24304));
+            assert_eq!(rows[0].values[0], spg_embedded::Value::BigInt(24304));
         }
         other => panic!("{other:?}"),
     }
@@ -182,7 +182,7 @@ fn implicit_serial_sequence_addressable_after_import() {
     let r = db.execute("SELECT nextval('messages_id_seq')").unwrap();
     match r {
         spg_embedded::QueryResult::Rows { rows, .. } => {
-            assert_eq!(rows[0].values[0], spg_embedded::Value::Int(24306));
+            assert_eq!(rows[0].values[0], spg_embedded::Value::BigInt(24306));
         }
         other => panic!("{other:?}"),
     }

@@ -151,14 +151,13 @@ pub const LOGGED_CALL_NEEDLES: &[&[u8]] = &[
 ];
 
 impl Engine {
-    /// v7.17.0 Phase 1.1 — walk a Statement tree and pre-resolve
-    /// any sequence FunctionCall nodes inside its Expr slots.
-    /// Delegates per-statement-kind: SELECT projection +
-    /// WHERE, INSERT VALUES, UPDATE SET, DELETE WHERE.
+    /// v7.17.0 Phase 1.1 — resolve the state-changing calls of a
+    /// statement before it runs; see `stmt_sequences` for `nextval`.
     pub(crate) fn pre_resolve_sequence_calls_in_statement(
         &mut self,
         stmt: &mut Statement,
     ) -> Result<(), EngineError> {
+        self.mark_sequence_draws(stmt)?;
         match stmt {
             Statement::Select(s) => self.pre_resolve_sequence_calls_in_select(s),
             Statement::Insert(s) => {
@@ -332,8 +331,14 @@ impl Engine {
                     return Ok(());
                 }
                 if lc == "nextval" || lc == "currval" || lc == "setval" || lc == "lastval" {
+                    // All four are `bigint` in PostgreSQL; a bare literal
+                    // types as `integer` (`setval(pg_get_serial_sequence(…),
+                    // n)` folds here, its name not being a literal).
                     let v = self.eval_sequence_call(&lc, args)?;
-                    *expr = Expr::Literal(value_to_literal(v));
+                    *expr = Expr::Cast {
+                        expr: alloc::boxed::Box::new(Expr::Literal(value_to_literal(v))),
+                        target: spg_sql::ast::CastTarget::BigInt,
+                    };
                 } else if lc == "pg_get_serial_sequence" && args.len() == 2 {
                     // v7.29 (round-23a) — resolves to the implicit
                     // sequence name so the pg_dump idiom
@@ -902,7 +907,9 @@ impl Engine {
                 // where the counter moves. A sequence the transaction itself
                 // CREATED is not there yet and keeps using the shadow — its
                 // definition is still transactional, which is also PG.
-                let v = if self.world.catalog.has_sequence(&seq_name) {
+                let v = if crate::stmt_sequences::holds(&seq_name) {
+                    crate::stmt_sequences::draw(&seq_name)
+                } else if self.world.catalog.has_sequence(&seq_name) {
                     self.world.catalog.sequence_next_value(&seq_name)
                 } else {
                     self.active_catalog_mut().sequence_next_value(&seq_name)
@@ -985,7 +992,9 @@ impl Engine {
                 };
                 // Same shared state as `nextval` — PG does not roll setval
                 // back either.
-                let v = if self.world.catalog.has_sequence(&seq_name) {
+                let v = if crate::stmt_sequences::holds(&seq_name) {
+                    crate::stmt_sequences::set(&seq_name, value, is_called)
+                } else if self.world.catalog.has_sequence(&seq_name) {
                     self.world
                         .catalog
                         .sequence_set_value(&seq_name, value, is_called)

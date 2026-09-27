@@ -11,6 +11,9 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt;
 
+mod sequence;
+pub use sequence::{SeqBound, SequenceDataType, SequenceOptions, SequenceOwnedBy};
+
 /// `COPY … TO STDOUT` output format. `text` is PG's default
 /// (tab-separated, `\N` nulls, backslash escapes); `csv` follows
 /// RFC-4180-style quoting.
@@ -1507,45 +1510,6 @@ pub struct CreateSequenceStatement {
     pub options: SequenceOptions,
 }
 
-/// v7.17.0 — narrow type for `AS` clause of CREATE SEQUENCE.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SequenceDataType {
-    SmallInt,
-    Int,
-    BigInt,
-}
-
-/// v7.17.0 — option grammar shared by CREATE / ALTER SEQUENCE.
-/// All fields are optional. `min_value`/`max_value` carry
-/// `Some(SeqBound::NoBound)` for `NO MINVALUE` / `NO MAXVALUE`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SequenceOptions {
-    pub increment: Option<i64>,
-    pub min_value: Option<SeqBound>,
-    pub max_value: Option<SeqBound>,
-    pub start: Option<i64>,
-    /// `RESTART [WITH n]` — ALTER-only. `Some(None)` = bare
-    /// RESTART, `Some(Some(n))` = RESTART WITH n.
-    pub restart: Option<Option<i64>>,
-    pub cache: Option<i64>,
-    pub cycle: Option<bool>,
-    pub owned_by: Option<SequenceOwnedBy>,
-}
-
-/// v7.17.0 — `MINVALUE n` / `NO MINVALUE`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SeqBound {
-    Value(i64),
-    NoBound,
-}
-
-/// v7.17.0 — `OWNED BY {table.col | NONE}`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SequenceOwnedBy {
-    None,
-    Column { table: String, column: String },
-}
-
 /// v7.17.0 Phase 1.3 — `CREATE MATERIALIZED VIEW` AST node.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateMaterializedViewStatement {
@@ -1991,6 +1955,9 @@ pub enum AlterTableTarget {
         column: String,
         kind: IdentityKind,
         seq_name: Option<String>,
+        /// 9.2.0 — the options inside the parentheses, which pg_dump
+        /// writes out in full (`START WITH`, `INCREMENT BY`, …).
+        options: SequenceOptions,
     },
     /// 9.0.0 — `ALTER COLUMN c SET GENERATED { ALWAYS | BY DEFAULT }`,
     /// which changes the flavour of a column that is already one. It
@@ -3392,6 +3359,9 @@ pub struct ColumnDef {
     /// Both flavours also set `auto_increment`; `None` with
     /// `auto_increment` is `serial`.
     pub identity: Option<IdentityKind>,
+    /// 9.2.0 — `GENERATED … AS IDENTITY (START WITH 10 INCREMENT BY 5 …)`:
+    /// the options of the column's sequence.
+    pub identity_options: Option<SequenceOptions>,
     /// v7.39 (round 386, type-fidelity epic P1) — the declared MySQL narrow
     /// integer width (TINYINT / MEDIUMINT), captured before the type
     /// collapses to SmallInt / Int. The engine copies it to

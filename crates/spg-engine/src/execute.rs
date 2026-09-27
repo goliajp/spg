@@ -2237,7 +2237,9 @@ impl Engine {
         self.commit_may_split = core::mem::take(&mut self.split_commit_requested);
         let as_rows =
             core::mem::take(&mut self.row_redo_requested) && self.autocommit_logs_rows(&mut stmt);
+        crate::stmt_sequences::clear();
         let result = self.execute_stmt_with_cancel(stmt, cancel);
+        self.finish_draws();
         // 9.2.0 — the rows a first run matched, the note that it waits and
         // what it holds meanwhile are kept only while the statement waits
         // to run again; asked here, where the statement ends, not where a
@@ -2694,28 +2696,12 @@ impl Engine {
                 "cannot execute {tag} in a read-only transaction"
             )));
         }
-        // v7.17.0 Phase 1.1 — pre-resolve nextval / currval /
-        // setval calls in the statement tree. Walks SELECT
-        // projection, INSERT VALUES, UPDATE SET, DELETE WHERE,
-        // and DEFAULT exprs; replaces sequence FunctionCall
-        // nodes with concrete Literal values minted against the
-        // catalog. This is the only place that mutates sequence
-        // state from a SELECT-shaped path (exec_select_cancel is
-        // `&self` and can't reach the catalog mutably).
-        //
-        // Fast-path: when no sequences exist anywhere in the
-        // catalog (the typical hot-path INSERT load), skip the
-        // walker entirely. Single map-emptiness check on the
-        // catalog beats walking every expression on every call.
+        // The calls that change engine state — sequences, advisory locks,
+        // `pg_sleep`, large objects — resolved before the statement runs;
+        // `nextval` / `currval` outside VALUES become per-row draws (see
+        // `stmt_sequences`). Always run: the committed and the
+        // transaction's catalog can disagree about which sequences exist.
         let mut stmt = stmt;
-        // v7.17 dump-compat — the fast-path check
-        // `sequences().is_empty()` skips pre-resolve when no
-        // sequence exists in the *currently active* catalog
-        // snapshot. The committed catalog or the implicit-TX
-        // catalog may legitimately disagree on this between
-        // CREATE SEQUENCE and a later setval(): always run the
-        // resolver — the walk is O(expr-count) and dwarfed by
-        // the parse cost we just paid.
         self.pre_resolve_sequence_calls_in_statement(&mut stmt)?;
         // v7.39 (round 305, V23) — evaluate any non-constant LIMIT /
         // OFFSET down to a literal row count. It belongs here, at the

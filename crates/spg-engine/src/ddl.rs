@@ -466,7 +466,8 @@ impl Engine {
                 column,
                 kind,
                 seq_name,
-            } => self.alter_column_add_identity(tbl, &column, kind, seq_name),
+                options,
+            } => self.alter_column_add_identity(tbl, &column, kind, seq_name, options),
             T::AlterColumnSetIdentityKind { column, kind } => {
                 self.alter_column_set_identity_kind(tbl, &column, kind)
             }
@@ -661,6 +662,7 @@ impl Engine {
         column: &str,
         kind: spg_sql::ast::IdentityKind,
         seq_name: Option<String>,
+        options: spg_sql::ast::SequenceOptions,
     ) -> Result<(), EngineError> {
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
@@ -684,10 +686,9 @@ impl Engine {
         let col = &mut table.schema_mut().columns[pos];
         col.auto_increment = true;
         col.identity = Some(kind);
-        // The sequence options ride SPG's max+1 semantics, as the
-        // auto-increment lowering this replaced already recorded.
-        let _ = seq_name;
-        Ok(())
+        let col = col.clone();
+        self.create_identity_sequence(tbl, &col, seq_name, options)
+            .map(|_| ())
     }
 
     /// 9.0.0 — `ALTER COLUMN c SET GENERATED { ALWAYS | BY DEFAULT }`:
@@ -1751,6 +1752,9 @@ impl Engine {
         // work. (The separate `ADD CONSTRAINT` form was always enforced —
         // only the inline-on-ADD-COLUMN spelling vanished.)
         let inline_check = column.check.clone().map(|e| e.to_string());
+        let identity_options = column
+            .identity
+            .map(|_| column.identity_options.clone().unwrap_or_default());
         let mut col_schema = column_def_to_schema(column, add_mysql)?;
         self.resolve_declared_type(&mut col_schema)?;
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
@@ -1824,6 +1828,17 @@ impl Engine {
                     expr: src,
                     validated: true,
                 });
+        }
+        if let Some(options) = identity_options {
+            let pos = table
+                .schema()
+                .columns
+                .iter()
+                .position(|c| c.name == col_name)
+                .expect("the column was just added");
+            let col = table.schema().columns[pos].clone();
+            let seq = self.create_identity_sequence(tbl, &col, None, options)?;
+            self.fill_identity_column(tbl, pos, &seq)?;
         }
         Ok(())
     }
@@ -4543,6 +4558,17 @@ impl Engine {
             .map(|c| c.name.clone())
             .collect();
         let like_specs = core::mem::take(&mut stmt.like_specs);
+        let identity_specs: Vec<(String, spg_sql::ast::SequenceOptions)> = stmt
+            .columns
+            .iter()
+            .filter(|c| c.identity.is_some())
+            .map(|c| {
+                (
+                    c.name.clone(),
+                    c.identity_options.clone().unwrap_or_default(),
+                )
+            })
+            .collect();
         let mut schema = self.build_create_table_schema(
             &table_name,
             stmt.columns,
@@ -4716,6 +4742,7 @@ impl Engine {
             }
         }
         self.active_catalog_mut().create_table(schema)?;
+        self.create_identity_sequences(&table_name, identity_specs)?;
         // v7.39 (round 621) — the indexes an `INCLUDING INDEXES` asked for,
         // created once the table they sit on exists.
         for mut ci in like_indexes {
@@ -6520,75 +6547,16 @@ impl Engine {
             self.refresh_temp_prefix();
             return Ok(result);
         }
-        use spg_sql::ast::{SeqBound, SequenceDataType as AstDt};
-        use spg_storage::{SequenceDataType, SequenceDef};
+        use spg_sql::ast::SequenceDataType as AstDt;
+        use spg_storage::SequenceDataType;
         let dt = match s.data_type {
             None => SequenceDataType::BigInt,
             Some(AstDt::SmallInt) => SequenceDataType::SmallInt,
             Some(AstDt::Int) => SequenceDataType::Int,
             Some(AstDt::BigInt) => SequenceDataType::BigInt,
         };
-        let increment = s.options.increment.unwrap_or(1);
-        if increment == 0 {
-            return Err(EngineError::Unsupported(
-                "INCREMENT must not be zero".into(),
-            ));
-        }
-        let (def_min, def_max) = dt.default_bounds(increment > 0);
-        let min_value = match s.options.min_value {
-            None | Some(SeqBound::NoBound) => def_min,
-            Some(SeqBound::Value(n)) => n,
-        };
-        let max_value = match s.options.max_value {
-            None | Some(SeqBound::NoBound) => def_max,
-            Some(SeqBound::Value(n)) => n,
-        };
-        if min_value > max_value {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "MINVALUE ({min_value}) must be <= MAXVALUE ({max_value})"
-            )));
-        }
-        let start = s
-            .options
-            .start
-            .unwrap_or(if increment > 0 { min_value } else { max_value });
-        // v7.39 (round 244) — PG splits the refusal into two named cases
-        // (22023): below MINVALUE and above MAXVALUE.
-        if start < min_value {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "START value ({start}) cannot be less than MINVALUE ({min_value})"
-            )));
-        }
-        if start > max_value {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "START value ({start}) cannot be greater than MAXVALUE ({max_value})"
-            )));
-        }
-        let cache = s.options.cache.unwrap_or(1);
-        if cache < 1 {
-            return Err(EngineError::Unsupported("CACHE must be >= 1".into()));
-        }
-        let cycle = s.options.cycle.unwrap_or(false);
-        let owned_by = match s.options.owned_by {
-            None | Some(spg_sql::ast::SequenceOwnedBy::None) => None,
-            Some(spg_sql::ast::SequenceOwnedBy::Column { table, column }) => Some((table, column)),
-        };
-        let def = SequenceDef {
-            name: s.name.clone(),
-            data_type: dt,
-            start,
-            increment,
-            min_value,
-            max_value,
-            cache,
-            cycle,
-            owned_by,
-            last_value: start,
-            is_called: false,
-            // v7.39 (read01 round 60) — whoever runs CREATE SEQUENCE owns it.
-            owner: Some(alloc::string::String::from(self.current_role())),
-            acl: alloc::vec::Vec::new(),
-        };
+        let owner = alloc::string::String::from(self.current_role());
+        let def = crate::sequence_def::sequence_def(s.name.clone(), dt, s.options.clone(), owner)?;
         // v7.39 (read01 round 46) — PG's IF NOT EXISTS skip NOTICE. The
         // storage call swallows the collision when the flag is set, so
         // detect it here before handing over.
