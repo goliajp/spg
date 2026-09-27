@@ -73,3 +73,100 @@ fn stored_expressions_must_name_what_exists() {
         ok(&mut e, sql);
     }
 }
+
+#[test]
+fn a_function_names_types_that_exist() {
+    let mut e = Engine::new();
+    for (sql, want) in [
+        (
+            "CREATE FUNCTION f() RETURNS nosuchtype LANGUAGE sql AS 'SELECT 1'",
+            "42704 type \"nosuchtype\" does not exist",
+        ),
+        (
+            "CREATE FUNCTION f(nosuchtype) RETURNS int LANGUAGE sql AS 'SELECT 1'",
+            "42704 type nosuchtype does not exist",
+        ),
+        (
+            "CREATE FUNCTION f() RETURNS SETOF nosuchtype LANGUAGE sql AS 'SELECT 1'",
+            "42704 type \"nosuchtype\" does not exist",
+        ),
+    ] {
+        assert_eq!(err(&mut e, sql), want, "{sql}");
+    }
+    for sql in [
+        "CREATE TYPE mood AS ENUM ('ok')",
+        "CREATE TABLE t (a int)",
+        "CREATE FUNCTION f1(mood) RETURNS mood LANGUAGE sql AS 'SELECT $1'",
+        "CREATE FUNCTION f2() RETURNS SETOF t LANGUAGE sql AS 'SELECT * FROM t'",
+        "CREATE FUNCTION f3(anyelement) RETURNS anyelement LANGUAGE sql AS 'SELECT $1'",
+        "CREATE FUNCTION f4() RETURNS TABLE (x int) LANGUAGE sql AS 'SELECT 1'",
+        "CREATE FUNCTION f5() RETURNS int[] LANGUAGE sql AS 'SELECT ARRAY[1]'",
+        "CREATE FUNCTION f6(a int[3], b double precision, c mood[][]) RETURNS void LANGUAGE sql AS 'SELECT 1'",
+    ] {
+        ok(&mut e, sql);
+    }
+}
+
+#[test]
+fn drop_routine_answers_as_postgres() {
+    let mut e = Engine::new();
+    ok(
+        &mut e,
+        "CREATE FUNCTION dfx(int) RETURNS int LANGUAGE sql AS 'SELECT 1'",
+    );
+    for (sql, want) in [
+        (
+            "DROP PROCEDURE nosuch_p",
+            "42883 could not find a procedure named \"nosuch_p\"",
+        ),
+        (
+            "DROP ROUTINE nosuch_r",
+            "42883 could not find a function named \"nosuch_r\"",
+        ),
+        (
+            "DROP FUNCTION nosuch_f",
+            "42883 could not find a function named \"nosuch_f\"",
+        ),
+        (
+            "DROP PROCEDURE dfx(int)",
+            "42809 dfx(integer) is not a procedure",
+        ),
+        (
+            "DROP PROCEDURE dfx",
+            "42883 could not find a procedure named \"dfx\"",
+        ),
+        (
+            "DROP FUNCTION nosuch_f(int, text)",
+            "42883 function nosuch_f(integer, text) does not exist",
+        ),
+        // All or none.
+        (
+            "DROP FUNCTION dfx(int), nosuch_f()",
+            "42883 function nosuch_f() does not exist",
+        ),
+    ] {
+        assert_eq!(err(&mut e, sql), want, "{sql}");
+    }
+    ok(&mut e, "DROP FUNCTION IF EXISTS nosuch_f(int), nosuch_g");
+    ok(
+        &mut e,
+        "CREATE FUNCTION dfy() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+    );
+    ok(&mut e, "DROP ROUTINE dfx(int), dfy");
+    assert!(err(&mut e, "DROP FUNCTION dfx(int)").contains("does not exist"));
+}
+
+#[test]
+fn explain_plans_only_what_resolves() {
+    let mut e = Engine::new();
+    ok(&mut e, "CREATE TABLE t (a int)");
+    assert_eq!(
+        err(&mut e, "EXPLAIN SELECT * FROM nosuch_t"),
+        "42P01 relation \"nosuch_t\" does not exist"
+    );
+    assert_eq!(
+        err(&mut e, "EXPLAIN SELECT nosuchcol FROM t"),
+        "42703 column \"nosuchcol\" does not exist"
+    );
+    ok(&mut e, "EXPLAIN SELECT a FROM t WHERE a > 0");
+}

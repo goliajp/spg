@@ -108,6 +108,69 @@ impl Engine {
         }))
     }
 
+    /// The name to report when `raw` is a type name that resolves to
+    /// nothing; `None` when it resolves, or is a shape this does not judge
+    /// (`TABLE (…)`, `%TYPE`, a multi-word or modified built-in name).
+    pub(crate) fn unknown_type_name(&self, raw: &str) -> Option<String> {
+        let t = raw.trim();
+        let t = t
+            .get(..6)
+            .filter(|p| p.eq_ignore_ascii_case("setof "))
+            .map_or(t, |_| t[6..].trim_start());
+        // `int[]`, `int[3]`, `int[][]`.
+        let mut t = t;
+        while let Some(open) = t.strip_suffix(']').and_then(|u| u.rfind('[')) {
+            t = t[..open].trim_end();
+        }
+        if t.is_empty() || t.contains([' ', '(', ')', '%', '"']) {
+            return None;
+        }
+        let bare = t.rsplit('.').next().unwrap_or(t);
+        let cat = self.active_catalog();
+        let known = crate::conversions::type_name_to_data_type(bare).is_some()
+            || crate::conversions::pseudo_type(bare).is_some()
+            || ["void", "trigger", "event_trigger"]
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case(bare))
+            // Types an extension brings; SPG reads their values as text.
+            || ["citext", "hstore", "ltree", "vector", "halfvec", "sparsevec", "geometry", "geography", "cube", "lo"]
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case(bare))
+            || [t, bare].iter().any(|n| {
+                cat.enum_types().contains_key(*n)
+                    || cat.domain_types().contains_key(*n)
+                    || cat.composite_types().contains_key(*n)
+                    || cat.get(n).is_some()
+            });
+        (!known).then(|| String::from(t))
+    }
+
+    /// `CREATE FUNCTION`'s argument and return types, in the order
+    /// PostgreSQL 18.6 reads them and with its two spellings (the argument
+    /// unquoted, the return type quoted).
+    pub(crate) fn check_function_types(
+        &self,
+        s: &spg_sql::ast::CreateFunctionStatement,
+    ) -> Result<(), EngineError> {
+        for a in &s.args {
+            if let spg_sql::ast::FunctionArgType::Raw(raw) = &a.ty
+                && let Some(t) = self.unknown_type_name(raw)
+            {
+                return Err(EngineError::Unsupported(alloc::format!(
+                    "type {t} does not exist"
+                )));
+            }
+        }
+        if let spg_sql::ast::FunctionReturn::Other(raw) = &s.returns
+            && let Some(t) = self.unknown_type_name(raw)
+        {
+            return Err(EngineError::Unsupported(alloc::format!(
+                "type \"{t}\" does not exist"
+            )));
+        }
+        Ok(())
+    }
+
     /// `check_expr_names` over the columns of `table`, when it exists; a
     /// missing table is refused by the statement's own lookup.
     pub(crate) fn check_table_expr(

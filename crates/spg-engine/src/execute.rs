@@ -4037,10 +4037,10 @@ impl Engine {
                 if_exists,
             } => self.exec_drop_rule(&name, &table, if_exists),
             Statement::DropFunction {
-                name,
-                args,
+                kind,
+                items,
                 if_exists,
-            } => self.exec_drop_function(&name, args.as_deref(), if_exists),
+            } => self.exec_drop_function(kind, &items, if_exists),
             Statement::CreateSequence(s) => self.exec_create_sequence(s),
             Statement::AlterSequence(s) => self.exec_alter_sequence(s),
             Statement::DropSequence { names, if_exists } => {

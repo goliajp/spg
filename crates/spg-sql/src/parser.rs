@@ -822,6 +822,7 @@ pub fn syntax_error_position(
     Some(input[..byte_off].chars().count() + 1)
 }
 
+mod routine;
 mod sequence_options;
 
 struct Parser {
@@ -3392,35 +3393,22 @@ impl Parser {
                             if_exists,
                         })
                     }
-                    // v7.12.4 — DROP FUNCTION [IF EXISTS] name [(args)].
-                    // v7.12.4 ignores any optional arg-list (signature-
-                    // based overload disambiguation lands in v7.12.5+).
-                    Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("function") => {
-                        self.advance();
-                        let if_exists = self.consume_if_exists();
-                        let name = self.expect_ident_like()?;
-                        // v7.39 (read01 round 62) — the argument list identifies
-                        // WHICH overload to drop, so it is captured, not
-                        // discarded. `DROP FUNCTION f` (no list) is legal when
-                        // the name is unambiguous; the engine enforces that.
-                        let args = if matches!(self.peek(), Token::LParen) {
-                            Some(self.parse_function_signature_types()?)
+                    // v7.12.4 — DROP {FUNCTION | PROCEDURE | ROUTINE} [IF
+                    // EXISTS] name [(args)] [, …].
+                    Token::Ident(s) | Token::QuotedIdent(s)
+                        if s.eq_ignore_ascii_case("function")
+                            || s.eq_ignore_ascii_case("procedure")
+                            || s.eq_ignore_ascii_case("routine") =>
+                    {
+                        let kind = if s.eq_ignore_ascii_case("function") {
+                            crate::ast::RoutineKind::Function
+                        } else if s.eq_ignore_ascii_case("procedure") {
+                            crate::ast::RoutineKind::Procedure
                         } else {
-                            None
+                            crate::ast::RoutineKind::Routine
                         };
-                        // v7.39 (round 621) — the `CASCADE` / `RESTRICT`
-                        // trailer, which `DROP TABLE` and `DROP INDEX` have
-                        // accepted since v7.14 and this one refused outright.
-                        // pg_dump writes it, so refusing was a parse error in
-                        // the middle of a restore. SPG drops the function
-                        // either way — it tracks no dependents to cascade to —
-                        // which is the same reading the other two give it.
-                        self.consume_drop_behaviour();
-                        Ok(Statement::DropFunction {
-                            name,
-                            args,
-                            if_exists,
-                        })
+                        self.advance();
+                        self.parse_drop_routines(kind)
                     }
                     // v7.14.0 — DROP TABLE [IF EXISTS] name [, name…]
                     // [CASCADE|RESTRICT]. pg_dump and mysqldump both
@@ -3679,8 +3667,6 @@ impl Parser {
                                 | "large"
                                 | "role"
                                 | "access"
-                                | "procedure"
-                                | "routine"
                         ) =>
                     {
                         self.consume_until_statement_boundary();

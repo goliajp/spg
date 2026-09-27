@@ -59,6 +59,7 @@ pub mod describe;
 mod describe_sample;
 mod distinct;
 mod dml;
+mod drop_routine;
 mod dump;
 mod envelope;
 pub mod eval;

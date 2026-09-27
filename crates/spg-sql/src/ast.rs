@@ -11,7 +11,11 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt;
 
+mod routine;
 mod sequence;
+pub use routine::{
+    FunctionArg, FunctionArgMode, FunctionArgType, FunctionBody, FunctionReturn, RoutineKind,
+};
 pub use sequence::{SeqBound, SequenceDataType, SequenceOptions, SequenceOwnedBy};
 
 /// `COPY … TO STDOUT` output format. `text` is PG's default
@@ -1137,14 +1141,14 @@ pub enum Statement {
         table: String,
         if_exists: bool,
     },
-    /// v7.12.4 — `DROP FUNCTION [IF EXISTS] name`. Same shape as
-    /// DROP TRIGGER but global (no table scope).
+    /// v7.12.4 — `DROP {FUNCTION | PROCEDURE | ROUTINE} [IF EXISTS] name
+    /// [(types)] [, …]`.
     DropFunction {
-        name: String,
-        /// v7.39 (read01 round 62) — the argument TYPES, when the statement gave
-        /// them: `DROP FUNCTION f(int)` drops that overload only. `None` = no
+        kind: RoutineKind,
+        /// Each name with the argument TYPES, when the statement gave them:
+        /// `DROP FUNCTION f(int)` drops that overload only. `None` = no
         /// argument list, which PG accepts only when the name is unambiguous.
-        args: Option<Vec<String>>,
+        items: Vec<(String, Option<Vec<String>>)>,
         if_exists: bool,
     },
     /// v7.17.0 — `CREATE [TEMPORARY] SEQUENCE [IF NOT EXISTS] name
@@ -2291,77 +2295,6 @@ pub struct CreateFunctionStatement {
     /// on either side of the body; before this they were a parse error, so
     /// PG's own `pg_dump` output would not restore.
     pub attrs: FunctionAttrs,
-}
-
-/// v7.12.4 — one positional argument to a `CREATE FUNCTION`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct FunctionArg {
-    /// `IN` / `OUT` / `INOUT` mode. v7.12.4 only accepts `IN`
-    /// (the default); `OUT` / `INOUT` parse but the executor
-    /// refuses them.
-    pub mode: FunctionArgMode,
-    /// Optional arg name. Trigger functions traditionally don't
-    /// name their args (they read NEW/OLD instead), so `None` is
-    /// the common case.
-    pub name: Option<String>,
-    /// Declared type, normalised to the SPG `DataType` mapping
-    /// where one exists. Unknown / extension types parse as a
-    /// raw string under [`FunctionArgType::Raw`].
-    pub ty: FunctionArgType,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FunctionArgMode {
-    In,
-    Out,
-    InOut,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum FunctionArgType {
-    Typed(ColumnTypeName),
-    /// Unknown / extension types — kept as the parser-side raw
-    /// identifier so error messages can name them precisely.
-    Raw(String),
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum FunctionReturn {
-    /// `RETURNS TRIGGER` — the row-level trigger function shape.
-    /// v7.12.4 ships exactly this for execution.
-    Trigger,
-    /// `RETURNS VOID`. Parses; executor rejects in v7.12.4 unless
-    /// the function is unused (since v7.12.4 doesn't ship scalar
-    /// function invocation).
-    Void,
-    /// `RETURNS <type>` for any concrete data type. Reserved for
-    /// v7.12.5+'s scalar UDF surface.
-    Type(ColumnTypeName),
-    /// `RETURNS <ident>` for types SPG doesn't know — extension
-    /// types, RETURNS SETOF rows, RETURNS TABLE(...), etc.
-    Other(String),
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum FunctionBody {
-    /// v7.12.4 — parsed PL/pgSQL `BEGIN … END` block. The
-    /// trigger-function executor walks this directly without
-    /// re-parsing.
-    ///
-    /// 9.0.0 — and the SOURCE TEXT beside it. `pg_proc.prosrc` is the
-    /// text between the dollar quotes on PostgreSQL, verbatim; SPG
-    /// stored a re-render of the parsed block, so a body with a comment
-    /// and `RETURN x + 1;` came back as `BEGIN\n  RETURN (x + 1);\nEND`
-    /// — comment gone, parens added, the surrounding newlines gone. A
-    /// `LANGUAGE sql` body was already stored verbatim, so the two
-    /// languages disagreed about what `prosrc` is.
-    PlPgSql { block: PlPgSqlBlock, src: String },
-    /// Raw source text — parser couldn't (or didn't try to)
-    /// structure-parse the body. Used for `LANGUAGE sql`
-    /// functions and any PL/pgSQL body that contains v7.12.5+
-    /// features the v7.12.4 parser doesn't yet recognise. The
-    /// executor returns an unsupported error when invoked.
-    Raw(String),
 }
 
 /// v7.12.4 — PL/pgSQL `BEGIN ... END;` block. v7.12.6 widens
@@ -4358,7 +4291,11 @@ impl Statement {
             Self::CreateSchema { .. } => Some("CREATE SCHEMA"),
             Self::DropSchema { .. } => Some("DROP SCHEMA"),
             Self::CreateFunction { .. } => Some("CREATE FUNCTION"),
-            Self::DropFunction { .. } => Some("DROP FUNCTION"),
+            Self::DropFunction { kind, .. } => Some(match kind {
+                RoutineKind::Function => "DROP FUNCTION",
+                RoutineKind::Procedure => "DROP PROCEDURE",
+                RoutineKind::Routine => "DROP ROUTINE",
+            }),
             Self::CreateTrigger { .. } => Some("CREATE TRIGGER"),
             Self::DropTrigger { .. } => Some("DROP TRIGGER"),
             Self::CreateRule { .. } => Some("CREATE RULE"),
@@ -7601,17 +7538,26 @@ impl fmt::Display for Statement {
                 write!(f, "{} ON {}", quote_ident(name), quote_ident(table))
             }
             Self::DropFunction {
-                name,
-                args,
+                kind,
+                items,
                 if_exists,
             } => {
-                f.write_str("DROP FUNCTION ")?;
+                f.write_str(match kind {
+                    RoutineKind::Function => "DROP FUNCTION ",
+                    RoutineKind::Procedure => "DROP PROCEDURE ",
+                    RoutineKind::Routine => "DROP ROUTINE ",
+                })?;
                 if *if_exists {
                     f.write_str("IF EXISTS ")?;
                 }
-                write!(f, "{}", quote_ident(name))?;
-                if let Some(a) = args {
-                    write!(f, "({})", a.join(", "))?;
+                for (i, (name, args)) in items.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{}", quote_ident(name))?;
+                    if let Some(a) = args {
+                        write!(f, "({})", a.join(", "))?;
+                    }
                 }
                 Ok(())
             }

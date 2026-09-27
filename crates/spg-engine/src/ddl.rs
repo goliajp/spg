@@ -6106,6 +6106,7 @@ impl Engine {
         &mut self,
         s: spg_sql::ast::CreateFunctionStatement,
     ) -> Result<QueryResult, EngineError> {
+        self.check_function_types(&s)?;
         let args_repr = render_function_args(&s.args);
         let returns = match &s.returns {
             spg_sql::ast::FunctionReturn::Trigger => alloc::string::String::from("TRIGGER"),
@@ -6361,57 +6362,6 @@ impl Engine {
             return Err(EngineError::Unsupported(alloc::format!(
                 "rule \"{name}\" for relation \"{table}\" does not exist"
             )));
-        }
-        Ok(QueryResult::CommandOk {
-            affected: usize::from(removed),
-            modified_catalog: removed,
-        })
-    }
-
-    pub(crate) fn exec_drop_function(
-        &mut self,
-        name: &str,
-        args: Option<&[alloc::string::String]>,
-        if_exists: bool,
-    ) -> Result<QueryResult, EngineError> {
-        // v7.39 (read01 round 62) — with overloads, the signature says WHICH one.
-        let removed = match args {
-            Some(types) => {
-                let repr = alloc::format!("({})", types.join(", "));
-                let key = spg_storage::function_signature_key(name, &repr);
-                self.active_catalog_mut().drop_function_by_key(&key)
-            }
-            None => {
-                // PG refuses a bare `DROP FUNCTION f` when `f` is overloaded —
-                // it cannot know which one is meant.
-                if self.active_catalog().functions_named(name).len() > 1 {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "function name \"{name}\" is not unique DETAIL: Specify the argument list to select the function unambiguously."
-                    )));
-                }
-                self.active_catalog_mut().drop_function(name)
-            }
-        };
-        if !removed && !if_exists {
-            return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                alloc::format!("function {name:?} does not exist"),
-            )));
-        }
-        // v7.39 (round 282) — the skipped-function NOTICE. Alone among the
-        // IF EXISTS family PG does NOT quote the name, because it renders a
-        // signature rather than an identifier.
-        if !removed && if_exists {
-            let sig = match args {
-                Some(types) => types
-                    .iter()
-                    .map(|t| pg_signature_type_name(t))
-                    .collect::<alloc::vec::Vec<_>>()
-                    .join(","),
-                None => alloc::string::String::new(),
-            };
-            self.notice(alloc::format!(
-                "function {name}({sig}) does not exist, skipping"
-            ));
         }
         Ok(QueryResult::CommandOk {
             affected: usize::from(removed),
@@ -8996,7 +8946,7 @@ fn hex_of(bytes: &[u8]) -> alloc::string::String {
 /// equally valid `int4` prints as `int4`, and `date` — not a type keyword
 /// in that production — prints as `date`. Every entry below was read off
 /// live PG 18.4 rather than inferred from the list's shape.
-fn pg_signature_type_name(raw: &str) -> alloc::string::String {
+pub(crate) fn pg_signature_type_name(raw: &str) -> alloc::string::String {
     let mut norm = alloc::string::String::new();
     for word in raw.split_whitespace() {
         if !norm.is_empty() {

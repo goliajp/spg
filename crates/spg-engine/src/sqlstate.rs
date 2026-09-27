@@ -215,15 +215,12 @@ pub fn error_to_wire(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, Stri
         if msg.contains("must appear in the GROUP BY clause") {
             return (alloc::borrow::Cow::Borrowed("42803"), msg);
         }
-        // v7.39 (round 620) — a cast target that names no type is PG's 42704
-        // UNDEFINED_OBJECT. It used to reach the wire as the generic 42000,
-        // under SPG's own wording.
-        if msg.contains("does not exist") && strip_error_class(&msg).starts_with("type \"") {
+        // A cast target or a function argument (named unquoted) that names
+        // no type is PG's 42704 UNDEFINED_OBJECT.
+        if msg.contains("does not exist") && strip_error_class(&msg).starts_with("type ") {
             return (alloc::borrow::Cow::Borrowed("42704"), msg);
         }
-        // v7.39 (round 244) — sequence-range errors: a setval outside the
-        // range is 22003 NUMERIC_VALUE_OUT_OF_RANGE, the CREATE SEQUENCE
-        // option refusals 22023.
+        // A setval outside the range is 22003; CREATE SEQUENCE's refusals 22023.
         if msg.contains("is out of bounds for sequence") {
             return (alloc::borrow::Cow::Borrowed("22003"), msg);
         }
@@ -252,8 +249,7 @@ pub fn error_to_wire(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, Stri
         if msg.contains("invalid input syntax for type bigint") {
             return (alloc::borrow::Cow::Borrowed("22P02"), msg);
         }
-        // v7.39 (round 233) — two set-operation branch columns with no
-        // common type are PG's 42804 DATATYPE_MISMATCH.
+        // Set-operation branches with no common type: 42804.
         if (msg.contains(" types ") && msg.contains(" cannot be matched"))
             || msg.contains("cannot be cast automatically to type ")
         {
@@ -766,8 +762,12 @@ pub fn error_to_wire(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, Stri
             "42725"
         // …and a call / GRANT / DROP naming a function that has no such
         // signature (PG 42883 undefined_function).
-        } else if msg.contains("function") && msg.contains("does not exist") {
+        } else if (msg.contains("function") || msg.contains("procedure"))
+            && (msg.contains("does not exist") || msg.contains("could not find a "))
+        {
             "42883"
+        } else if msg.contains(" is not a procedure") {
+            "42809"
         // v7.39 (round 622, S05a) — a value of the wrong type reaching a
         // function, an operator or a cast was classified 42000, which is the
         // CLASS code and carries no information: a client dispatching on

@@ -1614,17 +1614,10 @@ fn build_plan_tree(stmt: &SelectStatement, engine: &Engine) -> PlanNode {
         d.cost = Some((ct, ct + cr as f64 * 0.0025, (cr / 10).max(1), cw));
         node = d;
     }
-    // r1044 — the walk that replaces the sort entirely. `EXPLAIN` used to
-    // print `Sort` over `Seq Scan` for a query the executor served by
-    // walking the index: `SELECT pad FROM t ORDER BY id` on 400,000 rows
-    // took 34.9 ms against 147.0 for the same query ordered by an
-    // unindexed column, so the walk was plainly running and the plan
-    // named the wrong access path. Both now ask
-    // `Engine::index_order_walk_target`.
-    // v7.39.13 — the prefix walk is asked first, exactly as the executor
-    // asks it. A plan that names `Seq Scan -> Sort` for a statement the
-    // engine answers off an index is the r1044 defect in a new place,
-    // and EXPLAIN is the first thing any performance question opens.
+    // The index walk that replaces the sort, asked exactly as the executor
+    // asks it (the prefix walk first, then `index_order_walk_target`):
+    // `EXPLAIN` used to print `Sort` over `Seq Scan` for a query served by
+    // walking the index.
     let walk = stmt.from.as_ref().and_then(|from| {
         engine
             .index_prefix_walk_target(stmt, from)
@@ -1952,6 +1945,9 @@ impl Engine {
         e: &spg_sql::ast::ExplainStatement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
+        // PostgreSQL plans only what analyses: a missing relation or column
+        // is refused, not drawn as a Seq Scan.
+        self.describe_prepared_checked(&e.inner)?;
         let mut lines = Vec::<String>::new();
         // v7.39 (round 226) — keep the tree so FORMAT JSON can render PG's
         // nested node objects instead of a per-line fallback.
