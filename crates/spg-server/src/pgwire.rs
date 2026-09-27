@@ -5890,6 +5890,11 @@ fn plpgsql_body_position(sql: &str, body_token: usize, body_off: usize) -> Optio
 }
 
 fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> {
+    // An error that states its own code (RAISE, a setting's check) carries
+    // no position in PostgreSQL.
+    if let EngineError::Raised { .. } = e {
+        return None;
+    }
     // 9.0.0 (N17) — an error from inside a PL/pgSQL body. `token_pos` is
     // the body TOKEN in this statement and `body_pos` the byte offset
     // inside the body, so the caret lands where PostgreSQL's does:

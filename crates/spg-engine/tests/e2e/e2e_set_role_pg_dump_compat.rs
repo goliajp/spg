@@ -26,7 +26,7 @@ fn set_role_to_an_unknown_role_is_an_error() {
     let mut e = Engine::new();
     assert_eq!(
         format!("{}", e.execute("SET ROLE nosuchrole").unwrap_err()),
-        "unsupported: role \"nosuchrole\" does not exist"
+        "role \"nosuchrole\" does not exist"
     );
 }
 

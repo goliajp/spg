@@ -7,7 +7,8 @@
 //! AUTHORIZATION`. Naming a role that does not exist made either one
 //! write the shared database on its way out, and the release server
 //! aborted: any connection could stop it with one statement.
-//! PostgreSQL 18.6 answers 42704 `role "…" does not exist`.
+//! PostgreSQL 18.6 answers 22023 `role "…" does not exist`: both are
+//! settings there, checked as one.
 
 use crate::common;
 use std::io::{Read, Write};
@@ -89,7 +90,7 @@ fn naming_a_missing_role_is_an_error_not_a_stopped_server() {
     ] {
         assert_eq!(
             q(&mut s, sql),
-            Err("42704 role \"nosuchrole\" does not exist".to_string()),
+            Err("22023 role \"nosuchrole\" does not exist".to_string()),
             "{sql}"
         );
         assert_eq!(

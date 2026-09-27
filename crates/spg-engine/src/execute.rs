@@ -3034,7 +3034,12 @@ impl Engine {
             Statement::ValidateOnly { kind, names } => {
                 use spg_sql::ast::ValidateOnlyKind as K;
                 match kind {
-                    K::RoleName | K::SessionAuthorization => {
+                    K::SessionAuthorization => {
+                        for n in names {
+                            self.check_role_setting_names_a_role(&n)?;
+                        }
+                    }
+                    K::RoleName => {
                         for n in names {
                             if !self.role_exists(n.as_str()) {
                                 return Err(EngineError::Unsupported(alloc::format!(
@@ -3648,7 +3653,7 @@ impl Engine {
                         // there was nothing to check against, so any name was
                         // accepted — and a typo silently put the session into
                         // a role that held nothing.
-                        self.acl_check_role_exists(&name)?;
+                        self.check_role_setting_names_a_role(&name)?;
                         self.check_set_role(&name)?;
                         self.sess_settings_mut().session_params.insert(
                             alloc::string::String::from(crate::session::CURRENT_ROLE_KEY),

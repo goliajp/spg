@@ -107,7 +107,7 @@ fn set_role_rejects_a_role_that_does_not_exist() {
     // the session into a role that held nothing.
     assert_eq!(
         err(&mut e, "SET ROLE nosuchrole"),
-        "unsupported: role \"nosuchrole\" does not exist"
+        "role \"nosuchrole\" does not exist"
     );
     ok(&mut e, "SET ROLE ann");
 }

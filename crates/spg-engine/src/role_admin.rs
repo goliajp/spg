@@ -22,6 +22,18 @@ impl Engine {
         !self.session_is_authenticated() || self.role_is_superuser(self.session_user())
     }
 
+    /// `SET ROLE` and `SET SESSION AUTHORIZATION` are settings in
+    /// PostgreSQL, and a setting's value that names no role is 22023.
+    pub(crate) fn check_role_setting_names_a_role(&self, role: &str) -> Result<(), EngineError> {
+        if self.role_exists(role) {
+            return Ok(());
+        }
+        Err(EngineError::Raised {
+            sqlstate: alloc::borrow::Cow::Borrowed("22023"),
+            message: format!("role \"{role}\" does not exist"),
+        })
+    }
+
     /// `SET ROLE role`: the session user must be a member of it, unless it
     /// is a superuser.
     pub(crate) fn check_set_role(&self, role: &str) -> Result<(), EngineError> {
