@@ -382,6 +382,7 @@ mod e2e_geo_ops_batch2;
 mod e2e_geometric_constructors;
 mod e2e_geometric_tail;
 mod e2e_get_format;
+mod e2e_grant_qualified_920;
 mod e2e_group_by_alias_round528;
 mod e2e_group_by_strict_round620;
 mod e2e_group_concat;

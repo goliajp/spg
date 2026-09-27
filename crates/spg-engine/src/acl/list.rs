@@ -279,3 +279,16 @@ pub(crate) struct Change<'a> {
     pub grant: bool,
     pub grant_option: bool,
 }
+
+/// A GRANT naming a relation that is not there, in PostgreSQL's words: the
+/// schema first, then the relation as it was written.
+pub(crate) fn relation_missing(cat: &spg_storage::Catalog, key: &str) -> EngineError {
+    let schema = spg_sql::namespace::schema_of(key);
+    if spg_sql::namespace::is_qualified(key) && !cat.schema_exists(schema) {
+        return crate::schema_acl::schema_missing(schema);
+    }
+    EngineError::Unsupported(alloc::format!(
+        "relation \"{}\" does not exist",
+        spg_sql::namespace::display_key(key)
+    ))
+}

@@ -1448,16 +1448,12 @@ impl Parser {
                     self.advance();
                     let mut names: Vec<String> = Vec::new();
                     loop {
-                        let mut parts: Vec<String> = Vec::new();
-                        loop {
-                            parts.push(self.expect_ident_like()?);
-                            if matches!(self.peek(), Token::Dot) {
-                                self.advance();
-                            } else {
-                                break;
-                            }
-                        }
-                        names.push(parts.pop().expect("at least one part"));
+                        // A sequence is a relation, keyed with its schema.
+                        names.push(if lc == "sequence" {
+                            self.expect_relation_name()?
+                        } else {
+                            self.expect_ident_like()?
+                        });
                         if matches!(self.peek(), Token::Comma) {
                             self.advance();
                         } else {
@@ -1557,21 +1553,11 @@ impl Parser {
             _ => {}
         }
         let _ = class;
-        // The table list. Schema-qualified names drop their qualifier (SPG is
-        // single-schema) — but read the dotted parts from raw tokens, since
-        // `expect_ident_like` would silently swallow the leading part.
+        // The table list, as relation keys. 9.2.0 — a schema qualifier was
+        // dropped, so `ON s1.t` named whatever `t` the search path reached.
         let mut tables: Vec<String> = Vec::new();
         loop {
-            let mut parts: Vec<String> = Vec::new();
-            loop {
-                parts.push(self.expect_ident_like()?);
-                if matches!(self.peek(), Token::Dot) {
-                    self.advance();
-                } else {
-                    break;
-                }
-            }
-            tables.push(parts.pop().expect("at least one part"));
+            tables.push(self.expect_relation_name()?);
             if matches!(self.peek(), Token::Comma) {
                 self.advance();
             } else {

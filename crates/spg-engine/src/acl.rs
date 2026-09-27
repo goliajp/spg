@@ -488,9 +488,7 @@ impl Engine {
             GrantObject::Sequences(names) => {
                 for n in names {
                     if self.active_catalog().sequence(n).is_none() {
-                        return Err(EngineError::Unsupported(alloc::format!(
-                            "relation \"{n}\" does not exist"
-                        )));
+                        return Err(crate::acl::list::relation_missing(self.active_catalog(), n));
                     }
                 }
                 for n in names {
@@ -650,7 +648,7 @@ impl Engine {
         };
         let target = crate::acl::list::Target {
             kind: "table",
-            name: table,
+            name: spg_sql::namespace::bare_of(table),
             owner: &owner,
         };
         let change = crate::acl::list::Change {
@@ -994,9 +992,7 @@ impl Engine {
         }
         for t in tables {
             let Some(tb) = self.active_catalog().get(t) else {
-                return Err(EngineError::Unsupported(alloc::format!(
-                    "relation \"{t}\" does not exist"
-                )));
+                return Err(crate::acl::list::relation_missing(self.active_catalog(), t));
             };
             // Every named column has to exist, PG's wording and all.
             for (_, cols) in &column_masks {
@@ -1008,7 +1004,8 @@ impl Engine {
                         .any(|sc| sc.name.eq_ignore_ascii_case(c))
                     {
                         return Err(EngineError::Unsupported(alloc::format!(
-                            "column \"{c}\" of relation \"{t}\" does not exist"
+                            "column \"{c}\" of relation \"{}\" does not exist",
+                            spg_sql::namespace::bare_of(t)
                         )));
                     }
                 }
@@ -1465,7 +1462,7 @@ impl Engine {
             .unwrap_or_else(|| String::from(crate::session::LOGIN_ROLE));
         let target = crate::acl::list::Target {
             kind: "sequence",
-            name: seq,
+            name: spg_sql::namespace::bare_of(seq),
             owner: &owner,
         };
         self.grant_on(&target, crate::acl::list::SEQUENCE, change, seq, |e, k| {
