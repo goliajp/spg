@@ -1194,12 +1194,12 @@ fn v68_overloads_are_separate_functions_with_separate_acls() {
         parallel: crate::FN_PARALLEL_UNSAFE,
         cost: None,
         rows: None,
-        acl: alloc::vec![AclItem {
+        acl: Some(alloc::vec![AclItem {
             grantee: grantee.into(),
             privs: priv_bits::EXECUTE,
             grantable: 0,
             grantor: "alice".into(),
-        }],
+        }]),
     };
     let mut c = Catalog::new();
     c.create_function(mk("(x INT)", "SELECT 'int'", "bob"), false)
@@ -1216,13 +1216,14 @@ fn v68_overloads_are_separate_functions_with_separate_acls() {
         .expect("integer folds to int");
     assert_eq!(by_alias.body, "SELECT 'int'");
     assert_eq!(
-        by_alias.acl[0].grantee, "bob",
+        by_alias.acl.as_ref().unwrap()[0].grantee,
+        "bob",
         "each overload keeps its OWN acl"
     );
     let text_one = restored
         .function_by_key(&crate::function_signature_key("f", "(TEXT)"))
         .expect("bare type, no arg name");
-    assert_eq!(text_one.acl[0].grantee, "eve");
+    assert_eq!(text_one.acl.as_ref().unwrap()[0].grantee, "eve");
 }
 
 #[test]
@@ -1247,12 +1248,12 @@ fn v67_roundtrip_preserves_function_owner_and_acl() {
             parallel: crate::FN_PARALLEL_UNSAFE,
             cost: None,
             rows: None,
-            acl: alloc::vec![AclItem {
+            acl: Some(alloc::vec![AclItem {
                 grantee: "fred".into(),
                 privs: priv_bits::EXECUTE,
                 grantable: 0,
                 grantor: "alice".into(),
-            }],
+            }]),
         },
         false,
     )
@@ -1263,9 +1264,9 @@ fn v67_roundtrip_preserves_function_owner_and_acl() {
         .function_by_key(&crate::function_signature_key("f1", "(x INT)"))
         .unwrap();
     assert_eq!(f.owner.as_deref(), Some("alice"));
-    assert_eq!(f.acl.len(), 1);
-    assert_eq!(f.acl[0].grantee, "fred");
-    assert_eq!(f.acl[0].privs, priv_bits::EXECUTE);
+    assert_eq!(f.acl.as_ref().map(Vec::len), Some(1));
+    assert_eq!(f.acl.as_ref().unwrap()[0].grantee, "fred");
+    assert_eq!(f.acl.as_ref().unwrap()[0].privs, priv_bits::EXECUTE);
 }
 
 #[test]
@@ -1290,12 +1291,12 @@ fn v66_roundtrip_preserves_sequence_schema_and_database_acls() {
             last_value: 0,
             is_called: false,
             owner: Some("alice".into()),
-            acl: alloc::vec![AclItem {
+            acl: Some(alloc::vec![AclItem {
                 grantee: "eve".into(),
                 privs: priv_bits::USAGE,
                 grantable: 0,
                 grantor: "alice".into(),
-            }],
+            }]),
         },
         false,
     )
@@ -1307,22 +1308,24 @@ fn v66_roundtrip_preserves_sequence_schema_and_database_acls() {
             grantable: 0,
             grantor: "pg_database_owner".into(),
         });
-    c.database_acl_mut().push(AclItem {
-        grantee: "eve".into(),
-        privs: priv_bits::CONNECT | priv_bits::TEMPORARY,
-        grantable: 0,
-        grantor: "admin".into(),
-    });
+    c.database_acl_mut()
+        .get_or_insert_with(Vec::new)
+        .push(AclItem {
+            grantee: "eve".into(),
+            privs: priv_bits::CONNECT | priv_bits::TEMPORARY,
+            grantable: 0,
+            grantor: "admin".into(),
+        });
 
     let restored = Catalog::deserialize(&c.serialize()).expect("v66 image loads");
     let sq = restored.sequence("sq").unwrap();
     assert_eq!(sq.owner.as_deref(), Some("alice"));
-    assert_eq!(sq.acl.len(), 1);
-    assert_eq!(sq.acl[0].privs, priv_bits::USAGE);
+    assert_eq!(sq.acl.as_ref().map(Vec::len), Some(1));
+    assert_eq!(sq.acl.as_ref().unwrap()[0].privs, priv_bits::USAGE);
     let public = restored.schema_acl_of("public").unwrap();
     assert_eq!(public.len(), 1);
     assert_eq!(public[0].grantee, "", "PUBLIC");
-    assert_eq!(restored.database_acl()[0].grantee, "eve");
+    assert_eq!(restored.database_acl().unwrap()[0].grantee, "eve");
 }
 
 #[test]
@@ -1335,7 +1338,7 @@ fn v64_roundtrip_preserves_owner_and_acl() {
     let mut c = Catalog::new();
     let mut schema = TableSchema::new("ac", vec![ColumnSchema::new("id", DataType::Int, false)]);
     schema.owner = Some("alice".into());
-    schema.acl = alloc::vec![
+    schema.acl = Some(alloc::vec![
         AclItem {
             grantee: "alice".into(),
             privs: priv_bits::ALL,
@@ -1355,18 +1358,19 @@ fn v64_roundtrip_preserves_owner_and_acl() {
             grantable: 0,
             grantor: "alice".into(),
         },
-    ];
+    ]);
     c.create_table(schema).unwrap();
 
     let restored = Catalog::deserialize(&c.serialize()).expect("v64 image loads");
     let sc = restored.get("ac").unwrap().schema();
     assert_eq!(sc.owner.as_deref(), Some("alice"));
-    assert_eq!(sc.acl.len(), 3);
-    assert_eq!(sc.acl[1].grantee, "bob");
-    assert_eq!(sc.acl[1].privs, priv_bits::SELECT | priv_bits::UPDATE);
-    assert_eq!(sc.acl[1].grantable, priv_bits::SELECT);
-    assert_eq!(sc.acl[1].grantor, "alice");
-    assert_eq!(sc.acl[2].grantee, "", "PUBLIC rides the empty grantee");
+    let sc_acl = sc.acl.as_ref().unwrap();
+    assert_eq!(sc_acl.len(), 3);
+    assert_eq!(sc_acl[1].grantee, "bob");
+    assert_eq!(sc_acl[1].privs, priv_bits::SELECT | priv_bits::UPDATE);
+    assert_eq!(sc_acl[1].grantable, priv_bits::SELECT);
+    assert_eq!(sc_acl[1].grantor, "alice");
+    assert_eq!(sc_acl[2].grantee, "", "PUBLIC rides the empty grantee");
 }
 
 #[test]

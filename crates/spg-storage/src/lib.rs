@@ -2316,11 +2316,11 @@ pub struct TableSchema {
     /// entirely; those tables read back as owned by the login role.
     pub owner: Option<String>,
     /// v7.39 (read01 round 57, ACL) — explicit GRANTs on this table
-    /// (PG `pg_class.relacl`). EMPTY means "never granted": PG leaves relacl
-    /// NULL while only the owner's implicit privileges apply, and materialises
-    /// the whole list — owner's default entry included — on the first GRANT.
-    /// Once materialised it stays, even after every grant is revoked.
-    pub acl: Vec<AclItem>,
+    /// (PG `pg_class.relacl`). `None` means "never granted": relacl is NULL
+    /// and the owner holds everything. The first GRANT or REVOKE writes that
+    /// default out; from then on the list is all there is, and an empty one
+    /// (everything revoked) is `{}`, not NULL.
+    pub acl: Option<Vec<AclItem>>,
 }
 
 /// v7.39 (read01 round 57) — one PG `aclitem`: what `grantee` may do to a
@@ -5826,7 +5826,7 @@ pub struct Catalog {
     sequences: CowMeta<BTreeMap<String, SequenceDef>>,
     /// v7.39 (read01 round 60) — the database's ACL. EMPTY = PG's default:
     /// PUBLIC holds CONNECT + TEMPORARY, the owner holds all three.
-    database_acl: CowMeta<Vec<AclItem>>,
+    database_acl: CowMeta<Option<Vec<AclItem>>>,
     /// v7.17.0 — catalogued VIEW objects (Phase 1.2). Each
     /// `SELECT FROM v` at engine exec-time looks up `v` here and
     /// prepends the view body as a synthetic CTE. Persisted in
@@ -5984,11 +5984,11 @@ pub struct FunctionDef {
     pub body: String,
     /// v7.39 (read01 round 61) — the role that ran CREATE FUNCTION.
     pub owner: Option<String>,
-    /// v7.39 (read01 round 61) — explicit GRANTs (PG `pg_proc.proacl`). EMPTY
+    /// v7.39 (read01 round 61) — explicit GRANTs (PG `pg_proc.proacl`). `None`
     /// is NOT "nobody may call it": PG grants EXECUTE to PUBLIC by default, and
     /// leaves proacl NULL to say so. The list materialises on the first
-    /// GRANT / REVOKE.
-    pub acl: Vec<AclItem>,
+    /// GRANT / REVOKE; `Some([])` is everything revoked.
+    pub acl: Option<Vec<AclItem>>,
     /// v7.39 (round 322, V46) — `IMMUTABLE` / `STRICT` / `PARALLEL SAFE` /
     /// `SECURITY DEFINER` / `LEAKPROOF` / `COST` / `ROWS`. `strict` is the
     /// only one with execution semantics today (a NULL argument yields a
@@ -6573,7 +6573,7 @@ impl Catalog {
             statistics_ext: CowMeta::inline(Vec::new()),
             large_objects: CowMeta::inline(alloc::collections::BTreeMap::new()),
             sequences: CowMeta::inline(BTreeMap::new()),
-            database_acl: CowMeta::inline(Vec::new()),
+            database_acl: CowMeta::inline(None),
             views: CowMeta::inline(BTreeMap::new()),
             materialized_views: CowMeta::inline(BTreeMap::new()),
             enum_types: CowMeta::inline(BTreeMap::new()),
@@ -6790,11 +6790,11 @@ impl Catalog {
     /// v7.17.0 — read-only handle to catalogued sequences.
     /// v7.39 (read01 round 60) — the database's ACL.
     #[must_use]
-    pub fn database_acl(&self) -> &[AclItem] {
-        &self.database_acl
+    pub fn database_acl(&self) -> Option<&[AclItem]> {
+        self.database_acl.as_deref()
     }
 
-    pub fn database_acl_mut(&mut self) -> &mut Vec<AclItem> {
+    pub fn database_acl_mut(&mut self) -> &mut Option<Vec<AclItem>> {
         self.database_acl.make_mut()
     }
 
@@ -6915,7 +6915,9 @@ impl Catalog {
     }
 
     /// The storage key a sequence of this logical name resolves to — the
-    /// session's temp mangling when it has one, else the name itself.
+    /// session's temp mangling when it has one, else what [`Self::sequence`]
+    /// finds. 9.2.0 — it stopped at the name itself, so `ds1.sq` read through
+    /// `sequence` and wrote through `sequence_mut` to nothing.
     #[must_use]
     pub fn sequence_key(&self, name: &str) -> String {
         if let Some(mangled) = self.temp_name_for(name)
@@ -6923,7 +6925,10 @@ impl Catalog {
         {
             return mangled;
         }
-        name.into()
+        if self.sequences.contains_key(name) {
+            return name.into();
+        }
+        self.resolved_key(name).into_owned()
     }
 
     /// v7.17.0 — register a new SEQUENCE. Errors if `name`
@@ -10580,7 +10585,7 @@ impl TableSchema {
             row_security: false,
             force_row_security: false,
             owner: None,
-            acl: Vec::new(),
+            acl: None,
         }
     }
 }
@@ -10925,7 +10930,7 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// but the version has to move so an older binary refuses the image by
 /// its version rather than by misreading a name.
 /// 9.2.0 — v106 adds every schema's ACL and the default privileges.
-const FILE_VERSION: u8 = 106;
+const FILE_VERSION: u8 = 107;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -11834,16 +11839,7 @@ impl Catalog {
                 }
                 None => out.push(0),
             }
-            write_u16(
-                &mut out,
-                u16::try_from(t.schema.acl.len()).expect("≤ 65k aclitems/table"),
-            );
-            for a in &t.schema.acl {
-                write_str(&mut out, &a.grantee);
-                write_u16(&mut out, a.privs);
-                write_u16(&mut out, a.grantable);
-                write_str(&mut out, &a.grantor);
-            }
+            schema_acls::write_opt_acl(&mut out, t.schema.acl.as_deref(), version);
             // v7.39 (read01 round 59) — COLUMN acl appendix (FILE_VERSION 65+),
             // sparse: only columns that carry a grant land here, so a v64 reader
             // stops before it and its columns read back un-granted, which is
@@ -12314,7 +12310,7 @@ impl Catalog {
         let owned: Vec<&SequenceDef> = self
             .sequences
             .values()
-            .filter(|s| s.owner.is_some() || !s.acl.is_empty())
+            .filter(|s| s.owner.is_some() || s.acl.is_some())
             .collect();
         write_u32(
             &mut out,
@@ -12329,19 +12325,19 @@ impl Catalog {
                 }
                 None => out.push(0),
             }
-            acl_out(&mut out, &seq.acl);
+            schema_acls::write_opt_acl(&mut out, seq.acl.as_deref(), version);
         }
         // `public`'s ACL before FILE_VERSION 106; it lives in the
         // schema-ACL appendix now.
         acl_out(&mut out, &[]);
-        acl_out(&mut out, &self.database_acl);
+        schema_acls::write_opt_acl(&mut out, self.database_acl.as_deref(), version);
         // v7.39 (read01 round 61) — FUNCTION owner + ACL (FILE_VERSION 67+).
         // The function block sits mid-image like the sequence one, so this
         // rides the catalog-wide tail too, keyed by name.
         let fns: Vec<&FunctionDef> = self
             .functions
             .values()
-            .filter(|f| f.owner.is_some() || !f.acl.is_empty())
+            .filter(|f| f.owner.is_some() || f.acl.is_some())
             .collect();
         write_u32(&mut out, u32::try_from(fns.len()).expect("≤ 4G functions"));
         for f in fns {
@@ -12355,7 +12351,7 @@ impl Catalog {
                 }
                 None => out.push(0),
             }
-            acl_out(&mut out, &f.acl);
+            schema_acls::write_opt_acl(&mut out, f.acl.as_deref(), version);
         }
         // v7.39 (round 139) — RULE catalog block (FILE_VERSION 71+), catalog-
         // wide and written last (right before the CRC trailer) so every older
@@ -12639,7 +12635,7 @@ impl Catalog {
                         language,
                         body,
                         owner: None,
-                        acl: Vec::new(),
+                        acl: None,
                         volatility: FN_VOLATILE,
                         strict: false,
                         security_definer: false,
@@ -12755,7 +12751,7 @@ impl Catalog {
                         last_value,
                         is_called,
                         owner: None,
-                        acl: Vec::new(),
+                        acl: None,
                     },
                 );
             }
@@ -12944,7 +12940,7 @@ impl Catalog {
                 } else {
                     None
                 };
-                let acl = read_acl(&mut cur)?;
+                let acl = schema_acls::read_opt_acl(&mut cur, version)?;
                 if let Some(seq) = cat.sequences.make_mut().get_mut(&name) {
                     seq.owner = owner;
                     seq.acl = acl;
@@ -12956,7 +12952,7 @@ impl Catalog {
                     .make_mut()
                     .insert(String::from("public"), public_acl);
             }
-            cat.database_acl = CowMeta::from(read_acl(&mut cur)?);
+            cat.database_acl = CowMeta::from(schema_acls::read_opt_acl(&mut cur, version)?);
             // v7.39 (read01 round 61) — FUNCTION owner + ACL (v67+; keyed by
             // signature from v68, when overloads became possible).
             if version >= 67 {
@@ -12968,7 +12964,7 @@ impl Catalog {
                     } else {
                         None
                     };
-                    let acl = read_acl(&mut cur)?;
+                    let acl = schema_acls::read_opt_acl(&mut cur, version)?;
                     // v7.39 (round 315, V19) — the stored key was computed
                     // by whichever formula was current when the image was
                     // written. A miss is not "no such function": before the

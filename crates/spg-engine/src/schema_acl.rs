@@ -143,45 +143,17 @@ impl Engine {
         let cat = self.active_catalog_mut();
         cat.set_object_owner(NonTableKind::Schema, schema, role);
         // With no list of its own the default follows the owner by itself.
-        let Some(acl) = cat.schema_acl_mut(schema) else {
-            return Ok(());
-        };
-        for a in acl.iter_mut() {
-            if a.grantee.eq_ignore_ascii_case(&old) {
-                a.grantee = String::from(role);
-            }
-            if a.grantor.eq_ignore_ascii_case(&old) {
-                a.grantor = String::from(role);
-            }
+        if let Some(acl) = cat.schema_acl_mut(schema) {
+            crate::acl::list::change_owner(acl, &old, role);
         }
-        // The new owner may already have had an entry of its own.
-        let mut merged: Vec<AclItem> = Vec::with_capacity(acl.len());
-        for a in acl.drain(..) {
-            match merged
-                .iter_mut()
-                .find(|m| m.grantee == a.grantee && m.grantor == a.grantor)
-            {
-                Some(m) => {
-                    m.privs |= a.privs;
-                    m.grantable |= a.grantable;
-                }
-                None => merged.push(a),
-            }
-        }
-        *acl = merged;
         Ok(())
     }
 
-    /// GRANT / REVOKE on one schema. The first one writes the default list
-    /// out, so a `REVOKE` of something never granted still leaves
-    /// `{owner=UC/owner}` behind, as PostgreSQL does.
+    /// GRANT / REVOKE on one schema; see `acl_list` for the rules.
     pub(crate) fn acl_apply_schema(
         &mut self,
         schema: &str,
-        mask: u16,
-        grantees: &[String],
-        grant: bool,
-        grant_option: bool,
+        change: &crate::acl::list::Change<'_>,
     ) -> Result<(), EngineError> {
         let cat = self.active_catalog();
         if !cat.schema_exists(schema) {
@@ -189,43 +161,28 @@ impl Engine {
         }
         let bootstrap = String::from(RoleDirectory::of(self).owner_name(None));
         let cat = self.active_catalog();
-        let defaults = effective_acl(cat, schema, &bootstrap);
+        let in_force = effective_acl(cat, schema, &bootstrap);
         let owner = String::from(schema_owner(cat, schema).unwrap_or(&bootstrap));
+        let target = crate::acl::list::Target {
+            kind: "schema",
+            name: schema,
+            owner: &owner,
+        };
         let Some((mask, grantor)) =
-            self.schema_grant_authority(schema, &defaults, owner, mask, grant)?
+            self.grant_authority(&target, &in_force, change.mask, change.grant)?
         else {
             return Ok(());
         };
-        let acl = self
-            .active_catalog_mut()
-            .schema_acl_or_insert_with(schema, || defaults);
-        for g in grantees {
-            let at = acl.iter().position(|a| a.grantee.eq_ignore_ascii_case(g));
-            match (grant, at) {
-                (true, Some(i)) => {
-                    acl[i].privs |= mask;
-                    if grant_option {
-                        acl[i].grantable |= mask;
-                    }
-                }
-                (true, None) => acl.push(AclItem {
-                    grantee: g.clone(),
-                    privs: mask,
-                    grantable: if grant_option { mask } else { 0 },
-                    grantor: grantor.clone(),
-                }),
-                (false, Some(i)) => {
-                    acl[i].grantable &= !mask;
-                    if !grant_option {
-                        acl[i].privs &= !mask;
-                    }
-                    if acl[i].privs == 0 {
-                        acl.remove(i);
-                    }
-                }
-                (false, None) => {}
-            }
-        }
+        let mut next = in_force;
+        crate::acl::list::edit(
+            &mut next,
+            mask,
+            change.grantees,
+            change.grant,
+            change.grant_option,
+            &grantor,
+        );
+        self.active_catalog_mut().set_schema_acl(schema, Some(next));
         Ok(())
     }
 }
@@ -233,15 +190,9 @@ impl Engine {
 impl Engine {
     /// A superuser, or a role that has the owner's privileges.
     fn owns_schema(&self, schema: &str) -> bool {
-        if self.is_superuser() {
-            return true;
-        }
         let bootstrap = String::from(RoleDirectory::of(self).owner_name(None));
         let owner = schema_owner(self.active_catalog(), schema).unwrap_or(&bootstrap);
-        self.effective_users()
-            .effective_roles(self.current_role())
-            .iter()
-            .any(|r| r.eq_ignore_ascii_case(owner))
+        self.acts_as_owner(owner)
     }
 
     fn require_schema_owner(&self, schema: &str) -> Result<(), EngineError> {
@@ -269,57 +220,6 @@ impl Engine {
         Err(EngineError::Unsupported(alloc::format!(
             "must be able to SET ROLE \"{role}\""
         )))
-    }
-
-    /// What a GRANT or REVOKE by the current role may touch, and the grantor
-    /// it is recorded under. The owner grants as the owner; anyone else only
-    /// what it holds WITH GRANT OPTION, as itself — and, holding nothing at
-    /// all, is refused. `None`: nothing to do, a WARNING already said so.
-    fn schema_grant_authority(
-        &mut self,
-        schema: &str,
-        acl: &[AclItem],
-        owner: String,
-        mask: u16,
-        grant: bool,
-    ) -> Result<Option<(u16, String)>, EngineError> {
-        if self.owns_schema(schema) {
-            return Ok(Some((mask, owner)));
-        }
-        let roles = self.effective_users().effective_roles(self.current_role());
-        let (mut held, mut grantable) = (0, 0);
-        for a in acl {
-            if roles.iter().any(|r| a.grantee.eq_ignore_ascii_case(r)) {
-                held |= a.privs;
-                grantable |= a.grantable;
-            } else if a.grantee.is_empty() {
-                held |= a.privs;
-            }
-        }
-        if held == 0 {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "permission denied for schema {schema}"
-            )));
-        }
-        let (none, some) = if grant {
-            (
-                "no privileges were granted",
-                "not all privileges were granted",
-            )
-        } else {
-            (
-                "no privileges could be revoked",
-                "not all privileges could be revoked",
-            )
-        };
-        if grantable & mask == 0 {
-            self.warning(alloc::format!("{none} for \"{schema}\""));
-            return Ok(None);
-        }
-        if grantable & mask != mask {
-            self.warning(alloc::format!("{some} for \"{schema}\""));
-        }
-        Ok(Some((grantable & mask, String::from(self.current_role()))))
     }
 }
 

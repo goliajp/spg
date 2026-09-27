@@ -28,8 +28,40 @@ pub(crate) fn write_acl(out: &mut Vec<u8>, acl: &[AclItem]) {
     }
 }
 
+/// A table's, sequence's, function's or the database's ACL. From
+/// FILE_VERSION 107 a count of `NOT_SET` is "never granted on"; before, an
+/// empty list was, and an emptied one could not be written.
+pub(crate) fn write_opt_acl(out: &mut Vec<u8>, acl: Option<&[AclItem]>, version: u8) {
+    match acl {
+        Some(a) => {
+            assert!(a.len() < usize::from(NOT_SET), "≤ 65k aclitems");
+            write_acl(out, a);
+        }
+        None => write_u16(out, if version >= 107 { NOT_SET } else { 0 }),
+    }
+}
+
+pub(crate) fn read_opt_acl(
+    cur: &mut Cursor,
+    version: u8,
+) -> Result<Option<Vec<AclItem>>, StorageError> {
+    let n = cur.read_u16()?;
+    if version >= 107 && n == NOT_SET {
+        return Ok(None);
+    }
+    let acl = read_acl_items(cur, n)?;
+    Ok((version >= 107 || !acl.is_empty()).then_some(acl))
+}
+
+const NOT_SET: u16 = u16::MAX;
+
 pub(crate) fn read_acl(cur: &mut Cursor) -> Result<Vec<AclItem>, StorageError> {
-    let n = cur.read_u16()? as usize;
+    let n = cur.read_u16()?;
+    read_acl_items(cur, n)
+}
+
+fn read_acl_items(cur: &mut Cursor, n: u16) -> Result<Vec<AclItem>, StorageError> {
+    let n = usize::from(n);
     let mut acl = Vec::with_capacity(n);
     for _ in 0..n {
         let grantee = cur.read_str()?;
@@ -167,16 +199,18 @@ mod tests {
     #[test]
     fn a_v105_image_reads_publics_acl_from_its_old_slot() {
         let mut c = Catalog::new();
-        c.database_acl_mut().push(AclItem {
-            grantee: "zz_marker".into(),
-            privs: priv_bits::CONNECT,
-            grantable: 0,
-            grantor: "zz_grantor".into(),
-        });
+        c.database_acl_mut()
+            .get_or_insert_with(Vec::new)
+            .push(AclItem {
+                grantee: "zz_marker".into(),
+                privs: priv_bits::CONNECT,
+                grantable: 0,
+                grantor: "zz_grantor".into(),
+            });
         let img = c.serialize();
         let body = &img[..img.len() - 4];
         let mut db = Vec::new();
-        super::write_acl(&mut db, c.database_acl());
+        super::write_opt_acl(&mut db, c.database_acl(), crate::FILE_VERSION);
         let at = body
             .windows(db.len())
             .position(|w| w == db.as_slice())
@@ -198,5 +232,23 @@ mod tests {
         let restored = Catalog::deserialize(&v105).expect("v105 image loads");
         assert_eq!(restored.schema_acl_of("public"), Some(public.as_slice()));
         assert_eq!(restored.schema_acl_of("s"), None);
+    }
+
+    /// From 107 an empty list and no list are two things; before, an empty
+    /// count was the only way to say "never granted on".
+    #[test]
+    fn an_acl_count_reads_by_the_images_version() {
+        use crate::codec::Cursor;
+        let read = |bytes: &[u8], version| {
+            super::read_opt_acl(&mut Cursor::new(bytes), version).expect("reads")
+        };
+        assert_eq!(read(&[0, 0], 106), None);
+        assert_eq!(read(&[0, 0], 107), Some(Vec::new()));
+        assert_eq!(read(&[0xFF, 0xFF], 107), None);
+        let mut out = Vec::new();
+        super::write_opt_acl(&mut out, None, 107);
+        super::write_opt_acl(&mut out, Some(&[]), 107);
+        super::write_opt_acl(&mut out, None, 106);
+        assert_eq!(out, [0xFF, 0xFF, 0, 0, 0, 0]);
     }
 }

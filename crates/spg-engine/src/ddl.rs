@@ -6056,15 +6056,9 @@ impl Engine {
                 .into_iter()
                 .filter(|t| {
                     self.active_catalog().get(t).is_some_and(|tb| {
-                        tb.schema()
-                            .acl
-                            .iter()
-                            .any(|a| a.grantee.eq_ignore_ascii_case(name))
-                            || tb
-                                .schema()
-                                .owner
-                                .as_deref()
-                                .is_some_and(|o| o.eq_ignore_ascii_case(name))
+                        let (s, named) = (tb.schema(), |r: &str| r.eq_ignore_ascii_case(name));
+                        s.acl.iter().flatten().any(|a| named(&a.grantee))
+                            || s.owner.as_deref().is_some_and(named)
                     })
                 })
                 .collect();
@@ -6128,7 +6122,7 @@ impl Engine {
             body: body_text,
             // v7.39 (read01 round 61) — whoever runs CREATE FUNCTION owns it.
             owner: Some(alloc::string::String::from(self.current_role())),
-            acl: alloc::vec::Vec::new(),
+            acl: None,
             // v7.39 (round 322, V46) — the declared attribute clauses.
             volatility: match s.attrs.volatility {
                 spg_sql::ast::FunctionVolatility::Immutable => spg_storage::FN_IMMUTABLE,

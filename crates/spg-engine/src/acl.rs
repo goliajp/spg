@@ -20,6 +20,8 @@
 //!   session that has explicitly assumed a non-admin role — byte-identical to a
 //!   customer on real PG connected as a superuser.
 
+pub(crate) mod list;
+
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -40,15 +42,15 @@ const PRIV_LETTERS: [(u16, char); 13] = [
     (priv_bits::TRUNCATE, 'D'),
     (priv_bits::REFERENCES, 'x'),
     (priv_bits::TRIGGER, 't'),
-    (priv_bits::MAINTAIN, 'm'),
-    // v7.39 (read01 round 60) — the non-table privileges. PG renders a sequence
-    // owner's default as `rwU` and the public schema's as `UC`, which is what
-    // this ORDER produces.
+    // v7.39 (read01 round 60) — the non-table privileges, in PostgreSQL's
+    // order: a sequence owner's default prints `rwU`, a schema's `UC`, the
+    // database's `CTc`.
+    (priv_bits::EXECUTE, 'X'),
     (priv_bits::USAGE, 'U'),
     (priv_bits::CREATE, 'C'),
-    (priv_bits::CONNECT, 'c'),
     (priv_bits::TEMPORARY, 'T'),
-    (priv_bits::EXECUTE, 'X'),
+    (priv_bits::CONNECT, 'c'),
+    (priv_bits::MAINTAIN, 'm'),
 ];
 
 /// The privilege word → bit. `None` for a word PG would reject.
@@ -136,7 +138,7 @@ pub(crate) fn render_acl_list(acl: &[AclItem]) -> Option<String> {
 
 /// `pg_class.relacl` for a table.
 pub(crate) fn render_relacl(schema: &TableSchema) -> Option<String> {
-    render_acl_list(&schema.acl)
+    crate::acl::list::render(schema.acl.as_deref())
 }
 
 /// v7.39 (read01 round 60) — the privileges `roles` hold on the database,
@@ -145,17 +147,12 @@ pub(crate) fn database_privs_of(
     cat: &spg_storage::Catalog,
     roles: &alloc::collections::BTreeSet<String>,
 ) -> u16 {
-    let acl = cat.database_acl();
-    if acl.is_empty() {
-        return priv_bits::CONNECT | priv_bits::TEMPORARY;
-    }
-    let mut held = 0;
-    for a in acl {
-        if a.grantee.is_empty() || roles.iter().any(|r| a.grantee.eq_ignore_ascii_case(r)) {
-            held |= a.privs;
-        }
-    }
-    held
+    crate::acl::list::held(
+        cat.database_acl(),
+        crate::acl::list::DATABASE,
+        crate::session::BOOTSTRAP_ROLE,
+        roles,
+    )
 }
 
 /// v7.39 (read01 round 59) — the privileges `roles` hold on ONE column: its own
@@ -174,8 +171,8 @@ pub(crate) fn column_privs(
     held
 }
 
-/// The privileges `role` holds on `schema`, ignoring superuser-ness: the
-/// owner's implicit ALL, plus any explicit grant to the role or to PUBLIC.
+/// The privileges `role` holds on `schema`, ignoring superuser-ness: its
+/// ACL's, or with none the owner's default ALL.
 ///
 /// v7.39 (read01 round 58) — `roles` is the role's EFFECTIVE set: itself plus
 /// every role it inherits from (`UserStore::effective_roles`). A grant to a
@@ -186,17 +183,7 @@ pub(crate) fn privs_of_roles(
     owner: &str,
     roles: &alloc::collections::BTreeSet<String>,
 ) -> u16 {
-    if roles.iter().any(|r| r.eq_ignore_ascii_case(owner)) {
-        return priv_bits::ALL;
-    }
-    let mut held = 0;
-    for a in &schema.acl {
-        // Empty grantee = PUBLIC: held by every role.
-        if a.grantee.is_empty() || roles.iter().any(|r| a.grantee.eq_ignore_ascii_case(r)) {
-            held |= a.privs;
-        }
-    }
-    held
+    crate::acl::list::held(schema.acl.as_deref(), crate::acl::list::TABLE, owner, roles)
 }
 
 /// v7.39 (read01 round 59) — what a statement reads from ONE table: either
@@ -403,8 +390,14 @@ impl Engine {
                     };
                     keys.push(key);
                 }
+                let change = crate::acl::list::Change {
+                    mask,
+                    grantees,
+                    grant,
+                    grant_option: g.grant_option,
+                };
                 for k in &keys {
-                    self.acl_apply_function(k, mask, grantees, grant, g.grant_option)?;
+                    self.acl_apply_function(k, &change)?;
                 }
             }
             _ => {
@@ -485,6 +478,12 @@ impl Engine {
         for r in grantees {
             self.acl_check_role_exists(r)?;
         }
+        let change = crate::acl::list::Change {
+            mask,
+            grantees,
+            grant,
+            grant_option: g.grant_option,
+        };
         match &g.object {
             GrantObject::Sequences(names) => {
                 for n in names {
@@ -495,7 +494,7 @@ impl Engine {
                     }
                 }
                 for n in names {
-                    self.acl_apply_sequence(n, mask, grantees, grant, g.grant_option)?;
+                    self.acl_apply_sequence(n, &change)?;
                 }
             }
             GrantObject::Schemas(names) => {
@@ -505,12 +504,15 @@ impl Engine {
                     }
                 }
                 for n in names {
-                    self.acl_apply_schema(n, mask, grantees, grant, g.grant_option)?;
+                    self.acl_apply_schema(n, &change)?;
                 }
             }
-            _ => {
-                self.acl_apply_database(mask, grantees, grant, g.grant_option)?;
+            GrantObject::Databases(names) => {
+                for n in names {
+                    self.acl_apply_database(n, &change)?;
+                }
             }
+            _ => {}
         }
         Ok(crate::QueryResult::CommandOk {
             affected: 0,
@@ -640,67 +642,28 @@ impl Engine {
         grant: bool,
         grant_option: bool,
     ) -> Result<(), EngineError> {
-        self.acl_require_owner(table)?;
-        let grantor = self.current_role().to_string();
         let owner = {
             let t = self.active_catalog().get(table).ok_or_else(|| {
                 EngineError::Unsupported(alloc::format!("relation \"{table}\" does not exist"))
             })?;
             self.table_owner(t.schema()).to_string()
         };
-        let cat = self.active_catalog_mut();
-        let t = cat.get_mut(table).ok_or_else(|| {
-            EngineError::Unsupported(alloc::format!("relation \"{table}\" does not exist"))
-        })?;
-        let acl = &mut t.schema_mut().acl;
-        // PG materialises the whole list — owner's default entry first — the
-        // moment the first GRANT lands. A REVOKE against a never-granted table
-        // has nothing to take away, so it leaves relacl NULL.
-        if acl.is_empty() {
-            if !grant {
-                return Ok(());
-            }
-            acl.push(AclItem {
-                grantee: owner.clone(),
-                privs: priv_bits::ALL,
-                grantable: 0,
-                grantor: owner.clone(),
-            });
-        }
-        for g in grantees {
-            let pos = acl.iter().position(|a| a.grantee.eq_ignore_ascii_case(g));
-            if grant {
-                match pos {
-                    Some(i) => {
-                        acl[i].privs |= mask;
-                        if grant_option {
-                            acl[i].grantable |= mask;
-                        }
-                    }
-                    None => acl.push(AclItem {
-                        grantee: g.clone(),
-                        privs: mask,
-                        grantable: if grant_option { mask } else { 0 },
-                        grantor: grantor.clone(),
-                    }),
-                }
-            } else if let Some(i) = pos {
-                if grant_option {
-                    // `REVOKE GRANT OPTION FOR …` takes away only the right to
-                    // re-grant; the privilege itself stays.
-                    acl[i].grantable &= !mask;
-                } else {
-                    acl[i].privs &= !mask;
-                    acl[i].grantable &= !mask;
-                }
-                // An entry with nothing left disappears — except the owner's,
-                // which PG keeps for as long as relacl is materialised.
-                if acl[i].privs == 0 && !acl[i].grantee.eq_ignore_ascii_case(&owner) {
-                    acl.remove(i);
-                }
-            }
-        }
-        Ok(())
+        let target = crate::acl::list::Target {
+            kind: "table",
+            name: table,
+            owner: &owner,
+        };
+        let change = crate::acl::list::Change {
+            mask,
+            grantees,
+            grant,
+            grant_option,
+        };
+        self.grant_on(&target, crate::acl::list::TABLE, &change, table, |e, k| {
+            e.active_catalog_mut()
+                .get_mut(k)
+                .map(|t| &mut t.schema_mut().acl)
+        })
     }
 }
 
@@ -1408,9 +1371,6 @@ pub(crate) fn bare_table_ref(name: String) -> TableRef {
 // SELECT, and a model that started them full would let any role create tables.
 // ===========================================================================
 
-/// What PUBLIC holds on the database before anyone grants anything.
-const DEFAULT_DATABASE_PUBLIC: u16 = priv_bits::CONNECT | priv_bits::TEMPORARY;
-
 impl Engine {
     /// The privileges `roles` hold on the `public` schema. An owner (the login
     /// role) holds USAGE + CREATE; everyone else gets PG's PUBLIC default until
@@ -1425,8 +1385,8 @@ impl Engine {
         database_privs_of(self.active_catalog(), roles)
     }
 
-    /// The privileges `roles` hold on one sequence: the owner's implicit
-    /// `rwU`, plus any explicit grant to them or to PUBLIC.
+    /// The privileges `roles` hold on one sequence: its ACL's, or with none
+    /// the owner's `rwU`.
     pub(crate) fn sequence_privs(
         &self,
         seq: &str,
@@ -1436,16 +1396,7 @@ impl Engine {
             return 0;
         };
         let owner = s.owner.as_deref().unwrap_or(crate::session::LOGIN_ROLE);
-        if roles.iter().any(|r| r.eq_ignore_ascii_case(owner)) {
-            return priv_bits::ALL_SEQUENCE;
-        }
-        let mut held = 0;
-        for a in &s.acl {
-            if a.grantee.is_empty() || roles.iter().any(|r| a.grantee.eq_ignore_ascii_case(r)) {
-                held |= a.privs;
-            }
-        }
-        held
+        crate::acl::list::held(s.acl.as_deref(), crate::acl::list::SEQUENCE, owner, roles)
     }
 
     /// Enforce a sequence privilege. PG's message names the SEQUENCE, not the
@@ -1484,126 +1435,42 @@ impl Engine {
         }
     }
 
-    /// GRANT / REVOKE on the database. The whole list is materialised on the
-    /// first grant, PG's default entries included — the same shape a table's
-    /// relacl has.
+    /// GRANT / REVOKE on the database, owned by the bootstrap superuser.
     pub(crate) fn acl_apply_database(
         &mut self,
-        mask: u16,
-        grantees: &[String],
-        grant: bool,
-        grant_option: bool,
+        name: &str,
+        change: &crate::acl::list::Change<'_>,
     ) -> Result<(), EngineError> {
-        let owner = alloc::string::String::from(self.current_role());
-        let acl = self.active_catalog_mut().database_acl_mut();
-        if acl.is_empty() {
-            // Materialise PG's defaults before layering the grant on top —
-            // otherwise the first grant would silently revoke PUBLIC's
-            // implicit CONNECT and TEMPORARY.
-            acl.push(AclItem {
-                grantee: owner.clone(),
-                privs: priv_bits::ALL_DATABASE,
-                grantable: 0,
-                grantor: owner.clone(),
-            });
-            acl.push(AclItem {
-                grantee: String::new(),
-                privs: DEFAULT_DATABASE_PUBLIC,
-                grantable: 0,
-                grantor: owner.clone(),
-            });
-        }
-        for g in grantees {
-            let at = acl.iter().position(|a| a.grantee.eq_ignore_ascii_case(g));
-            if grant {
-                match at {
-                    Some(i) => {
-                        acl[i].privs |= mask;
-                        if grant_option {
-                            acl[i].grantable |= mask;
-                        }
-                    }
-                    None => acl.push(AclItem {
-                        grantee: g.clone(),
-                        privs: mask,
-                        grantable: if grant_option { mask } else { 0 },
-                        grantor: owner.clone(),
-                    }),
-                }
-            } else if let Some(i) = at {
-                if grant_option {
-                    acl[i].grantable &= !mask;
-                } else {
-                    acl[i].privs &= !mask;
-                    acl[i].grantable &= !mask;
-                }
-                if acl[i].privs == 0 && !acl[i].grantee.eq_ignore_ascii_case(&owner) {
-                    acl.remove(i);
-                }
-            }
-        }
-        Ok(())
+        let owner = String::from(crate::role_directory::RoleDirectory::of(self).owner_name(None));
+        let target = crate::acl::list::Target {
+            kind: "database",
+            name,
+            owner: &owner,
+        };
+        self.grant_on(&target, crate::acl::list::DATABASE, change, name, |e, _| {
+            Some(e.active_catalog_mut().database_acl_mut())
+        })
     }
 
     /// GRANT / REVOKE on a sequence.
     pub(crate) fn acl_apply_sequence(
         &mut self,
         seq: &str,
-        mask: u16,
-        grantees: &[String],
-        grant: bool,
-        grant_option: bool,
+        change: &crate::acl::list::Change<'_>,
     ) -> Result<(), EngineError> {
-        let grantor = alloc::string::String::from(self.current_role());
         let owner = self
             .active_catalog()
-            .sequences_all()
-            .get(seq)
+            .sequence(seq)
             .and_then(|s| s.owner.clone())
-            .unwrap_or_else(|| alloc::string::String::from(crate::session::LOGIN_ROLE));
-        let cat = self.active_catalog_mut();
-        let s = cat.sequence_mut(seq).ok_or_else(|| {
-            EngineError::Unsupported(alloc::format!("relation \"{seq}\" does not exist"))
-        })?;
-        if s.acl.is_empty() {
-            if !grant {
-                return Ok(());
-            }
-            s.acl.push(AclItem {
-                grantee: owner.clone(),
-                privs: priv_bits::ALL_SEQUENCE,
-                grantable: 0,
-                grantor: owner,
-            });
-        }
-        for g in grantees {
-            let at = s.acl.iter().position(|a| a.grantee.eq_ignore_ascii_case(g));
-            if grant {
-                match at {
-                    Some(i) => {
-                        s.acl[i].privs |= mask;
-                        if grant_option {
-                            s.acl[i].grantable |= mask;
-                        }
-                    }
-                    None => s.acl.push(AclItem {
-                        grantee: g.clone(),
-                        privs: mask,
-                        grantable: if grant_option { mask } else { 0 },
-                        grantor: grantor.clone(),
-                    }),
-                }
-            } else if let Some(i) = at
-                && !s.acl[i].grantee.is_empty()
-            {
-                s.acl[i].privs &= !mask;
-                s.acl[i].grantable &= !mask;
-                if s.acl[i].privs == 0 {
-                    s.acl.remove(i);
-                }
-            }
-        }
-        Ok(())
+            .unwrap_or_else(|| String::from(crate::session::LOGIN_ROLE));
+        let target = crate::acl::list::Target {
+            kind: "sequence",
+            name: seq,
+            owner: &owner,
+        };
+        self.grant_on(&target, crate::acl::list::SEQUENCE, change, seq, |e, k| {
+            e.active_catalog_mut().sequence_mut(k).map(|s| &mut s.acl)
+        })
     }
 }
 
@@ -1628,27 +1495,14 @@ pub(crate) fn function_arg_count(args_repr: &str) -> usize {
     }
 }
 
-/// The privileges `roles` hold on a function: the owner's implicit EXECUTE,
-/// plus PG's default grant to PUBLIC when nothing has been granted yet.
+/// The privileges `roles` hold on a function: its ACL's, or with none PG's
+/// default — EXECUTE for PUBLIC and the owner.
 pub(crate) fn function_privs(
     def: &spg_storage::FunctionDef,
     roles: &alloc::collections::BTreeSet<String>,
 ) -> u16 {
-    if def.acl.is_empty() {
-        // The default: PUBLIC may EXECUTE.
-        return priv_bits::EXECUTE;
-    }
     let owner = def.owner.as_deref().unwrap_or(crate::session::LOGIN_ROLE);
-    if roles.iter().any(|r| r.eq_ignore_ascii_case(owner)) {
-        return priv_bits::ALL_FUNCTION;
-    }
-    let mut held = 0;
-    for a in &def.acl {
-        if a.grantee.is_empty() || roles.iter().any(|r| a.grantee.eq_ignore_ascii_case(r)) {
-            held |= a.privs;
-        }
-    }
-    held
+    crate::acl::list::held(def.acl.as_deref(), crate::acl::list::FUNCTION, owner, roles)
 }
 
 impl Engine {
@@ -1657,64 +1511,25 @@ impl Engine {
         &mut self,
         // v7.39 (read01 round 62) — the SIGNATURE key: two overloads, two ACLs.
         name: &str,
-        mask: u16,
-        grantees: &[String],
-        grant: bool,
-        grant_option: bool,
+        change: &crate::acl::list::Change<'_>,
     ) -> Result<(), EngineError> {
-        let grantor = alloc::string::String::from(self.current_role());
-        let owner = self
-            .active_catalog()
-            .functions()
-            .get(name)
-            .and_then(|f| f.owner.clone())
-            .unwrap_or_else(|| alloc::string::String::from(crate::session::LOGIN_ROLE));
-        let cat = self.active_catalog_mut();
-        let f = cat.function_mut(name).ok_or_else(|| {
-            EngineError::Unsupported(alloc::format!("function {name} does not exist"))
-        })?;
-        if f.acl.is_empty() {
-            // Materialise PG's defaults — the owner's EXECUTE and PUBLIC's —
-            // before layering the change on top. A `REVOKE … FROM PUBLIC` that
-            // started from an empty list would otherwise look like a no-op.
-            f.acl.push(AclItem {
-                grantee: owner.clone(),
-                privs: priv_bits::EXECUTE,
-                grantable: 0,
-                grantor: owner.clone(),
-            });
-            f.acl.push(AclItem {
-                grantee: String::new(),
-                privs: priv_bits::EXECUTE,
-                grantable: 0,
-                grantor: owner.clone(),
-            });
-        }
-        for g in grantees {
-            let at = f.acl.iter().position(|a| a.grantee.eq_ignore_ascii_case(g));
-            if grant {
-                match at {
-                    Some(i) => {
-                        f.acl[i].privs |= mask;
-                        if grant_option {
-                            f.acl[i].grantable |= mask;
-                        }
-                    }
-                    None => f.acl.push(AclItem {
-                        grantee: g.clone(),
-                        privs: mask,
-                        grantable: if grant_option { mask } else { 0 },
-                        grantor: grantor.clone(),
-                    }),
-                }
-            } else if let Some(i) = at {
-                f.acl[i].privs &= !mask;
-                f.acl[i].grantable &= !mask;
-                if f.acl[i].privs == 0 && !f.acl[i].grantee.eq_ignore_ascii_case(&owner) {
-                    f.acl.remove(i);
-                }
-            }
-        }
-        Ok(())
+        let (owner, bare) = {
+            let f = self.active_catalog().functions().get(name).ok_or_else(|| {
+                EngineError::Unsupported(alloc::format!("function {name} does not exist"))
+            })?;
+            let owner = f
+                .owner
+                .clone()
+                .unwrap_or_else(|| String::from(crate::session::LOGIN_ROLE));
+            (owner, f.name.clone())
+        };
+        let target = crate::acl::list::Target {
+            kind: "function",
+            name: &bare,
+            owner: &owner,
+        };
+        self.grant_on(&target, crate::acl::list::FUNCTION, change, name, |e, k| {
+            e.active_catalog_mut().function_mut(k).map(|f| &mut f.acl)
+        })
     }
 }

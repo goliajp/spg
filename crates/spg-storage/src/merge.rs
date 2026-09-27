@@ -11,7 +11,6 @@
 //! it changed keeps its own.
 
 use alloc::collections::{BTreeMap, BTreeSet};
-use alloc::vec::Vec;
 
 use crate::{Catalog, CowMeta};
 
@@ -88,9 +87,9 @@ fn merge_set<K: Ord + Clone>(
 
 /// A list the transaction changed is its own; one it did not is theirs.
 fn merge_whole<T: Clone + PartialEq>(
-    mine: &mut CowMeta<Vec<T>>,
-    theirs: &CowMeta<Vec<T>>,
-    start: &CowMeta<Vec<T>>,
+    mine: &mut CowMeta<T>,
+    theirs: &CowMeta<T>,
+    start: &CowMeta<T>,
 ) {
     if untouched(mine, start) {
         *mine = theirs.clone();

@@ -122,7 +122,7 @@ fn an_old_images_acl_key_still_resolves() {
         language: "sql".into(),
         body: " SELECT 1 ".into(),
         owner: None,
-        acl: Vec::new(),
+        acl: None,
         volatility: spg_storage::FN_VOLATILE,
         strict: false,
         security_definer: false,

@@ -34,8 +34,9 @@ pub struct SequenceDef {
     pub owner: Option<String>,
     /// v7.39 (read01 round 60) — explicit GRANTs on this sequence. A sequence's
     /// meaningful privileges are SELECT (`currval`), UPDATE (`setval`) and
-    /// USAGE (`nextval`).
-    pub acl: Vec<AclItem>,
+    /// USAGE (`nextval`). `None` = never granted on: the owner holds all
+    /// three.
+    pub acl: Option<Vec<AclItem>>,
 }
 
 impl SequenceDef {

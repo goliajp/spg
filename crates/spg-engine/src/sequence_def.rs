@@ -72,7 +72,7 @@ pub(crate) fn sequence_def(
         is_called: false,
         // v7.39 (read01 round 60) — whoever creates it owns it.
         owner: Some(owner),
-        acl: alloc::vec::Vec::new(),
+        acl: None,
     })
 }
 

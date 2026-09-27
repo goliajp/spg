@@ -5593,7 +5593,7 @@ pub(crate) fn synth_pg_class(
             Value::Bool(true),
             char1("n"), // relreplident
             Value::Bool(false),
-            crate::acl::render_acl_list(&def.acl).map_or(Value::Null, Value::text),
+            crate::acl::list::render(def.acl.as_deref()).map_or(Value::Null, Value::text),
         ]));
     }
     // v7.39 (round 623, S05b) — the catalogs themselves.
@@ -16777,7 +16777,7 @@ pub(crate) fn synth_pg_proc(
             Value::Null,                   // probin
             Value::Null,                   // prosqlbody
             Value::Null,                   // proconfig
-            crate::acl::render_acl_list(&def.acl).map_or(Value::Null, Value::text),
+            crate::acl::list::render(def.acl.as_deref()).map_or(Value::Null, Value::text),
         ]));
     }
     (schema, rows)
@@ -19317,7 +19317,7 @@ pub(crate) fn pg_database_schema() -> Vec<ColumnSchema> {
         ColumnSchema::new("datlocale", DataType::Text, true),
         ColumnSchema::new("daticurules", DataType::Text, true),
         ColumnSchema::new("datcollversion", DataType::Text, true),
-        ColumnSchema::new("datacl", DataType::Text, true),
+        ColumnSchema::new("datacl", DataType::AclItemArray, true),
     ]
 }
 
@@ -19388,7 +19388,9 @@ pub(crate) fn synth_pg_database(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
                 Value::Null, // datlocale
                 Value::Null, // daticurules
                 Value::Null, // datcollversion
-                Value::Null, // datacl
+                // 9.2.0 — it read NULL whatever had been granted.
+                crate::acl::list::render(engine.active_catalog().database_acl())
+                    .map_or(Value::Null, Value::text),
             ])
         })
         .collect();
@@ -22085,32 +22087,21 @@ pub(crate) fn synth_info_role_table_grants(
             .owner
             .clone()
             .unwrap_or_else(|| alloc::string::String::from(crate::session::LOGIN_ROLE));
-        // An un-granted table reports only the owner's implicit set; once
-        // relacl materialises, the ACL itself is the whole truth (its first
-        // entry IS the owner's).
-        let acl: Vec<(alloc::string::String, u16, u16, alloc::string::String)> =
-            if sc.acl.is_empty() {
-                alloc::vec![(
-                    owner.clone(),
-                    spg_storage::priv_bits::ALL,
-                    spg_storage::priv_bits::ALL,
-                    owner.clone(),
-                )]
+        // The list in force: the owner's default until one is written out.
+        let list = sc
+            .acl
+            .clone()
+            .unwrap_or_else(|| crate::acl::list::TABLE.list(&owner));
+        let acl = list.iter().map(|a| {
+            // The owner's own row is grantable throughout; a grantee's is
+            // grantable only where WITH GRANT OPTION was given.
+            let grantable = if a.grantee.eq_ignore_ascii_case(&owner) {
+                a.privs
             } else {
-                sc.acl
-                    .iter()
-                    .map(|a| {
-                        // The owner's own row is grantable throughout; a grantee's
-                        // is grantable only where WITH GRANT OPTION was given.
-                        let grantable = if a.grantee.eq_ignore_ascii_case(&owner) {
-                            a.privs
-                        } else {
-                            a.grantable
-                        };
-                        (a.grantee.clone(), a.privs, grantable, a.grantor.clone())
-                    })
-                    .collect()
+                a.grantable
             };
+            (a.grantee.clone(), a.privs, grantable, a.grantor.clone())
+        });
         for (who, privs, grantable, grantor) in acl {
             // information_schema is the SQL standard's view, so it lists only
             // the standard privileges — PG's non-standard MAINTAIN shows up in

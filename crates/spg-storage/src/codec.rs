@@ -473,21 +473,7 @@ pub(crate) fn deserialize_table(
             let owner = cur.read_str()?;
             t.schema_mut().owner = Some(owner);
         }
-        let acl_count = cur.read_u16()? as usize;
-        let mut acl = alloc::vec::Vec::with_capacity(acl_count);
-        for _ in 0..acl_count {
-            let grantee = cur.read_str()?;
-            let privs = cur.read_u16()?;
-            let grantable = cur.read_u16()?;
-            let grantor = cur.read_str()?;
-            acl.push(crate::AclItem {
-                grantee,
-                privs,
-                grantable,
-                grantor,
-            });
-        }
-        t.schema_mut().acl = acl;
+        t.schema_mut().acl = crate::schema_acls::read_opt_acl(cur, version)?;
     }
     // v7.39 (read01 round 59) — column-level ACL (FILE_VERSION 65+).
     if version >= 65 {

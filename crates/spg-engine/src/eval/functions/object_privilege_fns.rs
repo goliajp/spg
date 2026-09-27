@@ -61,6 +61,13 @@ pub(super) fn apply(
         },
         |u| u.effective_roles(&role),
     );
+    // A superuser holds everything on whatever exists.
+    let superuser = role.eq_ignore_ascii_case(crate::session::LOGIN_ROLE)
+        || role.eq_ignore_ascii_case(crate::session::BOOTSTRAP_ROLE)
+        || ctx
+            .users
+            .and_then(|u| u.get(&role))
+            .is_some_and(|r| r.superuser);
     let held = if is_seq {
         let Some(sname) = regclass_name_of(obj_arg) else {
             return Ok(Value::Bool(true));
@@ -71,16 +78,15 @@ pub(super) fn apply(
             });
         };
         let owner = seq.owner.as_deref().unwrap_or(crate::session::LOGIN_ROLE);
-        if roles.iter().any(|r| r.eq_ignore_ascii_case(owner)) {
-            spg_storage::priv_bits::ALL_SEQUENCE
+        if superuser {
+            valid
         } else {
-            let mut h = 0;
-            for a in &seq.acl {
-                if a.grantee.is_empty() || roles.iter().any(|r| a.grantee.eq_ignore_ascii_case(r)) {
-                    h |= a.privs;
-                }
-            }
-            h
+            crate::acl::list::held(
+                seq.acl.as_deref(),
+                crate::acl::list::SEQUENCE,
+                owner,
+                &roles,
+            )
         }
     } else if on_schema {
         let Value::Text(schema) = obj_arg else {
@@ -91,17 +97,13 @@ pub(super) fn apply(
                 detail: alloc::format!("schema \"{}\" does not exist", schema.as_ref()),
             });
         }
-        let superuser = role.eq_ignore_ascii_case(crate::session::LOGIN_ROLE)
-            || role.eq_ignore_ascii_case(crate::session::BOOTSTRAP_ROLE)
-            || ctx
-                .users
-                .and_then(|u| u.get(&role))
-                .is_some_and(|r| r.superuser);
         if superuser {
-            spg_storage::priv_bits::ALL_SCHEMA
+            valid
         } else {
             crate::schema_acl::schema_privs_of(cat, schema.as_ref(), &roles)
         }
+    } else if superuser {
+        valid
     } else {
         crate::acl::database_privs_of(cat, &roles)
     };

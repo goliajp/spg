@@ -1444,7 +1444,7 @@ pub(crate) fn implicit_sequences(
                 last_value: if last > 0 { last } else { 1 },
                 is_called: last > 0,
                 owner: None,
-                acl: alloc::vec::Vec::new(),
+                acl: None,
             });
         }
     }
