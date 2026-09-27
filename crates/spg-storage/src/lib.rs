@@ -20,6 +20,7 @@ pub mod fts_simple;
 pub mod halfvec;
 pub mod jsonb_gin;
 pub mod keyed_redo;
+mod merge;
 pub mod name_context;
 mod nsw;
 pub mod persistent;

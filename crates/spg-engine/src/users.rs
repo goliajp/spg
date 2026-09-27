@@ -22,6 +22,8 @@ use spg_storage::{ColumnSchema, DataType, Row, Value};
 
 use crate::{Engine, QueryResult};
 
+mod merge;
+
 const SALT_LEN: usize = 16;
 const HASH_LEN: usize = 32;
 /// v7.17.0 Phase 3.P0-71 — length of SHA1(SHA1(password)) stored
@@ -74,7 +76,7 @@ impl Role {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserRecord {
     pub role: Role,
     salt: [u8; SALT_LEN],
@@ -132,7 +134,7 @@ pub struct UserRecord {
 /// `salt` and `iters` are sent to the client in server-first;
 /// `stored_key` and `server_key` are kept secret and used in the
 /// final-message verification.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScramSecrets {
     pub iters: u32,
     pub salt: [u8; SCRAM_SALT_LEN],

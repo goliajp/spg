@@ -607,6 +607,7 @@ impl Engine {
                 fresh.mark_table_dirty(n);
             }
             replaced = Some(core::mem::replace(&mut st.catalog, fresh));
+            st.aligned = self.world.catalog.clone();
             // r196 — this rebase folded everything up to the current
             // epoch; the next statement skips unless it moves again.
             st.rebased_at_epoch = self.world.commit_epoch;
@@ -784,6 +785,8 @@ impl Engine {
                 deferred_uc_tables: alloc::collections::BTreeSet::new(),
                 // v7.39 (round 496) — the clone inherits the base's dirty
                 // record; clear it so the set means "changed by THIS tx".
+                aligned: self.world.catalog.clone(),
+                users_start: None,
                 catalog: {
                     let mut c = self.world.catalog.clone();
                     c.clear_dirty_tables();
@@ -1256,8 +1259,14 @@ impl Engine {
         // the catalog — its commit skipped this whole block and the
         // committed roles vanished (measured: count 0 after COMMIT).
         // The shadow exists only if role DDL ran, so this is precise.
+        // 9.2.0 — merged three ways, as the catalog's registries are: a
+        // role another connection made or granted meanwhile survives.
         if let Some(shadow) = state.users.take() {
-            self.world.users = alloc::sync::Arc::new(shadow);
+            let merged = match state.users_start.take() {
+                Some(start) => shadow.merged_with(&start, &self.world.users),
+                None => shadow,
+            };
+            self.world.users = alloc::sync::Arc::new(merged);
         }
         let live_counters = self.world.catalog.sequence_counters();
         if state.shadow_dirty {
@@ -1290,20 +1299,10 @@ impl Engine {
             // wholesale install stays correct there.
             let table_merge = self.mvcc_inplace && state.rebase_poisoned;
             if table_merge {
-                // r1059 (second cut) — merge FROM the shadow, not from
-                // the base. The first cut built a base clone and copied
-                // the dirty tables over; everything the tx created
-                // OUTSIDE the table map — CREATE SEQUENCE, views —
-                // vanished at its own COMMIT (round-283 pin caught the
-                // sequence). The shadow carries the tx's own DDL of
-                // every kind, so it is the side that must survive;
-                // relations the tx did NOT touch are pulled from the
-                // latest base (or dropped, if a neighbour dropped
-                // them). Non-table DDL committed by a NEIGHBOUR while
-                // this poisoned tx ran is still overwritten — recorded
-                // (MATRIX), strictly narrower than the pre-r1059
-                // wholesale install; live sequence VALUES are restored
-                // right below via `restore_sequence_counters`.
+                // r1059 — merge FROM the shadow, which carries the tx's
+                // own DDL of every kind; relations it did NOT touch come
+                // from the latest base (or go, if a neighbour dropped
+                // them). Live sequence VALUES are restored right below.
                 let dirty = state.catalog.dirty_tables().clone();
                 let mut merged = state.catalog;
                 for name in self.world.catalog.table_names() {
@@ -1318,14 +1317,12 @@ impl Engine {
                         merged.drop_table(&name);
                     }
                 }
-                // 7.38.1 S3.1 (D4, MATRIX #19) — the same reconciliation
-                // for the non-table families: a neighbour's CREATE /
-                // ALTER / DROP of a sequence, view, matview, enum,
-                // domain or composite type used to vanish under this
-                // poisoned COMMIT because those live outside the table
-                // map. The shadow's per-window dirty record decides,
-                // name by name, which side survives.
+                // The same for everything outside the table map, so a
+                // neighbour's DDL survives this COMMIT: the non-table
+                // objects by the shadow's dirty record, the registries
+                // (functions, schemas, comments, ACLs, …) three ways.
                 merged.merge_nontable_objects_from(&self.world.catalog);
+                merged.merge_registries_from(&self.world.catalog, &state.aligned);
                 let old = core::mem::replace(&mut self.world.catalog, merged);
                 self.discard_catalog(old);
             } else {

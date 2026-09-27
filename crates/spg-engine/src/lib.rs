@@ -884,18 +884,17 @@ struct TxState {
     /// installs it over `Engine.catalog`. `Catalog::clone()` is O(1)
     /// since v4.40 (`PersistentVec` rows + `PersistentBTreeMap` indices).
     catalog: Catalog,
-    /// v7.37 (round 828) — the TX's shadow copy of the user store,
-    /// following exactly the catalog's model one field up: created
-    /// lazily by the first role DDL inside the TX (an ordinary TX
-    /// never pays the clone), written through for the rest of the TX,
-    /// installed over `Engine.users` at COMMIT, discarded on ROLLBACK.
-    /// PG treats roles as ordinary catalog rows — `BEGIN; CREATE ROLE
-    /// r; ROLLBACK` leaves no role — and SPG used to refuse the
-    /// statement instead, which no drop-in client expects.
-    ///
-    /// Other sessions and the auth path keep reading the committed
-    /// store, so an uncommitted role can neither log in nor be seen
-    /// elsewhere — the isolation PG gives via its catalog MVCC.
+    /// 9.2.0 — the committed catalog `catalog` was last aligned with (at
+    /// BEGIN, then at each rebase). COMMIT merges the registries outside
+    /// the table map three ways against it.
+    aligned: Catalog,
+    /// 9.2.0 — the committed user store `users` was copied from.
+    users_start: Option<alloc::sync::Arc<crate::users::UserStore>>,
+    /// v7.37 (round 828) — the TX's shadow copy of the user store, made by
+    /// its first role DDL and merged in at COMMIT, so `BEGIN; CREATE ROLE
+    /// r; ROLLBACK` leaves no role. Other sessions and the auth path read
+    /// the committed store: an uncommitted role can neither log in nor be
+    /// seen elsewhere.
     users: Option<crate::users::UserStore>,
     /// Per-TX savepoint stack. Each entry pairs the savepoint name with
     /// a clone of `catalog` (and of the role shadow, which subtransactions
@@ -3854,8 +3853,10 @@ impl Engine {
                     .is_some_and(|state| state.users.is_none())
                 {
                     let committed = (*self.world.users).clone();
+                    let start = self.world.users.clone();
                     if let Some(state) = self.tx_catalogs.get_mut(&tx) {
                         state.users = Some(committed);
+                        state.users_start = Some(start);
                     }
                 }
                 self.tx_catalogs

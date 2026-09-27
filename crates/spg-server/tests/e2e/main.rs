@@ -125,6 +125,7 @@ mod e2e_collation_survives_restart;
 mod e2e_commit_disk_920;
 #[allow(unsafe_code)]
 mod e2e_compression_metrics;
+mod e2e_concurrent_ddl_920;
 mod e2e_concurrent_recovery_920;
 mod e2e_conn_attrs_round319;
 mod e2e_conn_control_round318;
