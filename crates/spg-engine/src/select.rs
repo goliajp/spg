@@ -15325,79 +15325,9 @@ impl crate::Engine {
         let cat = self.active_catalog();
         let cols = from_columns(cat, stmt);
         for (name, args) in calls {
-            let lowered = name.to_ascii_lowercase();
-            if crate::eval::arity::KNOWN_FUNCTION_NAMES
-                .binary_search(&lowered.as_str())
-                .is_ok()
-            {
-                continue;
+            if let Some(e) = self.unresolved_call(&name.to_ascii_lowercase(), &args, &cols) {
+                return Err(e);
             }
-            // Everything else a call can resolve to, none of which the
-            // dispatch table describes: a user function, an aggregate,
-            // a window function, a table function, a type's
-            // constructor. Asking the catalog is cheap and asking it
-            // here keeps the refusal to names nothing at all answers.
-            if cat
-                .functions()
-                .values()
-                .any(|f| f.name.eq_ignore_ascii_case(&lowered))
-            {
-                continue;
-            }
-            if crate::aggregate::is_aggregate_name(&lowered) {
-                continue;
-            }
-            // An EXTENSION's function exists only once the extension
-            // is installed, which is exactly what PostgreSQL says too.
-            // The table is derived on an engine with none installed, so
-            // every pg_trgm and uuid-ossp name reads as unknown there;
-            // here the catalog knows.
-            if let Some(ext) = crate::extension::supplying_extension(&lowered)
-                && cat.extensions().keys().any(|k| k.eq_ignore_ascii_case(ext))
-            {
-                continue;
-            }
-            // The clock family never reaches the scalar dispatch either:
-            // `preprocess` folds `now()` and its siblings to an instant
-            // before anything dispatches, so the probe that built the
-            // table calls those names unknown too. Asked of the folder.
-            if crate::clock::folds_clock_call(
-                &Expr::FunctionCall {
-                    name: lowered.clone(),
-                    args: args.clone(),
-                    syntax: spg_sql::ast::CallSyntax::Written,
-                },
-                self.sess().speaks_mysql,
-            ) {
-                continue;
-            }
-            // A set-returning call never reaches the scalar dispatch —
-            // the SRF machinery expands it — so the probe that built
-            // the table calls it unknown. `unnest`, `generate_series`
-            // and the jsonb element family are all here.
-            if top_level_srf_kind(&Expr::FunctionCall {
-                name: lowered.clone(),
-                args: args.clone(),
-                syntax: spg_sql::ast::CallSyntax::Written,
-            })
-            .is_some()
-            {
-                continue;
-            }
-            let mut types: Vec<alloc::string::String> = Vec::new();
-            for a in &args {
-                let Some(t) = static_arg_type(a, &cols) else {
-                    types.clear();
-                    break;
-                };
-                types.push(t);
-            }
-            if types.len() != args.len() {
-                continue;
-            }
-            return Err(EngineError::Eval(EvalError::TypeMismatch {
-                detail: alloc::format!("function {lowered}({}) does not exist", types.join(", ")),
-            }));
         }
         Ok(())
     }

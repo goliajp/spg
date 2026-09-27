@@ -746,6 +746,7 @@ pub fn error_to_wire(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, Stri
         // column a view reads. Neither has a way to say "do it anyway",
         // which is what 0A000 means here.
         } else if msg.contains("cannot truncate a table referenced in a foreign key constraint")
+            || msg.contains("cannot use column reference in DEFAULT expression")
             || msg.contains("cannot alter type of a column used by a view or rule")
         {
             "0A000"

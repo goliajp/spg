@@ -66,6 +66,7 @@ mod execute;
 mod explain;
 mod expr_analysis;
 mod expr_index;
+mod expr_names;
 mod extension;
 pub(crate) mod extsort;
 mod fk_claims;

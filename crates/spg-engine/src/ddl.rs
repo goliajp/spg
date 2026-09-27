@@ -599,132 +599,6 @@ impl Engine {
         Ok(())
     }
 
-    /// v7.38 (read01, T28) — `ALTER COLUMN col DROP IDENTITY [IF EXISTS]`:
-    /// de-generate an identity column into a plain column. Errors when the
-    /// column is not an identity column, unless `IF EXISTS` was given.
-    fn alter_column_drop_identity(
-        &mut self,
-        tbl: &str,
-        column: String,
-        if_exists: bool,
-    ) -> Result<(), EngineError> {
-        let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
-            EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
-        })?;
-        let pos = table
-            .schema()
-            .columns
-            .iter()
-            .position(|c| c.name.eq_ignore_ascii_case(&column))
-            .ok_or_else(|| {
-                EngineError::Unsupported(alloc::format!(
-                    "ALTER COLUMN DROP IDENTITY: column {column:?} not in table {tbl:?}"
-                ))
-            })?;
-        if !table.schema().columns[pos].auto_increment {
-            if if_exists {
-                // 9.0.0 — PG says so rather than staying silent; the
-                // whole point of the IF EXISTS spelling is that the
-                // operator wanted to know either way.
-                self.notice(alloc::format!(
-                    "column \"{column}\" of relation \"{tbl}\" is not an identity column, \
-                     skipping"
-                ));
-                return Ok(());
-            }
-            // PG18.4: `column "a" of relation "t3" is not an identity column`.
-            return Err(EngineError::Unsupported(alloc::format!(
-                "column {column:?} of relation {tbl:?} is not an identity column"
-            )));
-        }
-        table.schema_mut().columns[pos].auto_increment = false;
-        // v7.38 (read01) — a dropped identity is a plain column: clear the
-        // ALWAYS marker too so explicit INSERT values are accepted again.
-        table.schema_mut().columns[pos].identity = None;
-        Ok(())
-    }
-
-    /// 9.0.0 — `ALTER COLUMN c ADD GENERATED { ALWAYS | BY DEFAULT } AS
-    /// IDENTITY`.
-    ///
-    /// It used to lower to the auto-increment marker alone, so the
-    /// column read `is_identity NO` afterwards and PostgreSQL's two
-    /// refusals never fired. Measured on PG 18.6:
-    ///
-    /// ```text
-    ///   column "id" of relation "t" must be declared NOT NULL before
-    ///     identity can be added
-    ///   column "id" of relation "t" is already an identity column
-    /// ```
-    fn alter_column_add_identity(
-        &mut self,
-        tbl: &str,
-        column: &str,
-        kind: spg_sql::ast::IdentityKind,
-        seq_name: Option<String>,
-        options: spg_sql::ast::SequenceOptions,
-    ) -> Result<(), EngineError> {
-        let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
-            EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
-        })?;
-        let pos = table
-            .schema()
-            .column_position(column)
-            .ok_or_else(|| Self::identity_no_such_column(tbl, column))?;
-        let col = &table.schema().columns[pos];
-        if col.identity.is_some() {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "column \"{column}\" of relation \"{tbl}\" is already an identity column"
-            )));
-        }
-        if col.nullable {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "column \"{column}\" of relation \"{tbl}\" must be declared NOT NULL \
-                 before identity can be added"
-            )));
-        }
-        let col = &mut table.schema_mut().columns[pos];
-        col.auto_increment = true;
-        col.identity = Some(kind);
-        let col = col.clone();
-        self.create_identity_sequence(tbl, &col, seq_name, options)
-            .map(|_| ())
-    }
-
-    /// 9.0.0 — `ALTER COLUMN c SET GENERATED { ALWAYS | BY DEFAULT }`:
-    /// change the flavour of a column that is already an identity one.
-    /// The SET tail's catch-all swallowed it.
-    fn alter_column_set_identity_kind(
-        &mut self,
-        tbl: &str,
-        column: &str,
-        kind: spg_sql::ast::IdentityKind,
-    ) -> Result<(), EngineError> {
-        let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
-            EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
-        })?;
-        let pos = table
-            .schema()
-            .column_position(column)
-            .ok_or_else(|| Self::identity_no_such_column(tbl, column))?;
-        if table.schema().columns[pos].identity.is_none() {
-            // PG 18.6's sentence for the same shape on DROP IDENTITY.
-            return Err(EngineError::Unsupported(alloc::format!(
-                "column \"{column}\" of relation \"{tbl}\" is not an identity column"
-            )));
-        }
-        table.schema_mut().columns[pos].identity = Some(kind);
-        Ok(())
-    }
-
-    /// PostgreSQL 18.6's wording for a column an identity ALTER names
-    /// and the relation does not have.
-    fn identity_no_such_column(tbl: &str, column: &str) -> EngineError {
-        EngineError::Unsupported(alloc::format!(
-            "column \"{column}\" of relation \"{tbl}\" does not exist"
-        ))
-    }
-
     /// v7.37.18 (18.1) — set / drop column default.
     fn alter_column_set_default(
         &mut self,
@@ -732,6 +606,7 @@ impl Engine {
         column: String,
         default_expr: spg_sql::ast::Expr,
     ) -> Result<(), EngineError> {
+        self.check_table_expr(tbl, &default_expr, crate::expr_names::Place::Default)?;
         // Volatile defaults (now(), nextval(), …) go through the
         // runtime_default path; literal defaults freeze into `default`.
         let display = alloc::format!("{}", default_expr);
@@ -1755,6 +1630,15 @@ impl Engine {
         let identity_options = column
             .identity
             .map(|_| column.identity_options.clone().unwrap_or_default());
+        {
+            let mut cols = table.schema().columns.clone();
+            cols.push(ColumnSchema::new(column.name.clone(), DataType::Text, true));
+            for (e, place) in
+                crate::expr_names::stored_exprs_of(core::slice::from_ref(&column), &[])
+            {
+                self.check_expr_names(&e, &cols, place)?;
+            }
+        }
         let mut col_schema = column_def_to_schema(column, add_mysql)?;
         self.resolve_declared_type(&mut col_schema)?;
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
@@ -1893,6 +1777,9 @@ impl Engine {
         // refused `USING INDEX` sits there.
         at: spg_sql::ast::SrcToken,
     ) -> Result<(), EngineError> {
+        if let spg_sql::ast::TableConstraint::Check { expr, .. } = &tc {
+            self.check_table_expr(tbl, expr, crate::expr_names::Place::Row)?;
+        }
         // v7.14.0 — pg_dump emits PKs as a separate
         // ALTER TABLE ADD CONSTRAINT post-CREATE-TABLE.
         // For PRIMARY KEY / UNIQUE, install a UC entry
@@ -3445,6 +3332,9 @@ impl Engine {
         &mut self,
         mut stmt: CreateIndexStatement,
     ) -> Result<QueryResult, EngineError> {
+        for e in stmt.partial_predicate.iter().chain(stmt.expression.iter()) {
+            self.check_table_expr(&stmt.table, e, crate::expr_names::Place::Row)?;
+        }
         // v7.39 (read01 round 93) — an omitted index name (`CREATE INDEX
         // ON t (a)`) is filled in with a PG-style generated name here, so
         // the name is chosen against the live catalog (for the collision
@@ -4558,6 +4448,8 @@ impl Engine {
             .map(|c| c.name.clone())
             .collect();
         let like_specs = core::mem::take(&mut stmt.like_specs);
+        let stored_exprs =
+            crate::expr_names::stored_exprs_of(&stmt.columns, &stmt.table_constraints);
         let identity_specs: Vec<(String, spg_sql::ast::SequenceOptions)> = stmt
             .columns
             .iter()
@@ -4740,6 +4632,9 @@ impl Engine {
                 };
                 Self::check_partition_unique_covers_key(&schema, &table_name, kind, &uc.columns)?;
             }
+        }
+        for (e, place) in &stored_exprs {
+            self.check_expr_names(e, &schema.columns, *place)?;
         }
         self.active_catalog_mut().create_table(schema)?;
         self.create_identity_sequences(&table_name, identity_specs)?;
@@ -5909,6 +5804,9 @@ impl Engine {
         &mut self,
         s: spg_sql::ast::CreatePolicyStatement,
     ) -> Result<QueryResult, EngineError> {
+        for e in s.using.iter().chain(s.with_check.iter()) {
+            self.check_table_expr(&s.table, e, crate::expr_names::Place::Row)?;
+        }
         let cmd = policy_cmd_to_storage(s.cmd);
         let using_expr = s.using.as_ref().map(deparse_policy_qual);
         let with_check_expr = s.with_check.as_ref().map(deparse_policy_qual);
@@ -7450,6 +7348,16 @@ impl Engine {
         &mut self,
         s: spg_sql::ast::CreateDomainStatement,
     ) -> Result<QueryResult, EngineError> {
+        {
+            let value = [ColumnSchema::new(
+                "value",
+                column_type_to_data_type(s.base_type),
+                true,
+            )];
+            for e in &s.checks {
+                self.check_expr_names(e, &value, crate::expr_names::Place::Row)?;
+            }
+        }
         let cat = self.active_catalog();
         if cat.domain_types().contains_key(&s.name) {
             return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
