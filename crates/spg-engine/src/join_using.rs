@@ -42,11 +42,11 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use spg_sql::ast::{
-    BinOp, ColumnName, Expr, JoinKind, Literal, SelectItem, SelectStatement, TableRef,
-};
+use spg_sql::ast::{BinOp, ColumnName, Expr, JoinKind, Literal, SelectItem, SelectStatement};
 
 use crate::{Engine, EngineError};
+
+mod columns;
 
 impl Engine {
     /// Resolve `NATURAL` / `USING` joins in `stmt`'s FROM clause into an
@@ -260,50 +260,6 @@ impl Engine {
         }
 
         Ok(Some(new_stmt))
-    }
-
-    /// The qualifier a column reference would use for this table (alias if
-    /// present, else the table name) plus its ordered column-name list
-    /// (`None` for a non-catalog source).
-    fn table_qual_and_columns(&self, tref: &TableRef) -> (String, Option<Vec<String>>) {
-        let qual = tref.alias.clone().unwrap_or_else(|| tref.name.clone());
-        // v7.39 (round 778, F31-F1) — a derived table / VALUES source
-        // has a resolvable schema too: the `x(id, v)` alias list wins,
-        // else the inner projection's own output names (PG accepts
-        // USING/NATURAL over these; SPG refused with "requires table
-        // sources with known schemas").
-        if let Some(inner) = tref.lateral_subquery.as_deref() {
-            if !tref.unnest_column_aliases.is_empty() {
-                return (qual, Some(tref.unnest_column_aliases.clone()));
-            }
-            let mut names: Vec<String> = Vec::with_capacity(inner.items.len());
-            for item in &inner.items {
-                match item {
-                    spg_sql::ast::SelectItem::Expr { expr, alias } => {
-                        names.push(
-                            alias
-                                .clone()
-                                .unwrap_or_else(|| crate::select::default_output_name(expr, false)),
-                        );
-                    }
-                    // A wildcard-bearing inner projection is not
-                    // resolvable here — keep the old refusal.
-                    _ => return (qual, None),
-                }
-            }
-            return (qual, Some(names));
-        }
-        let is_non_catalog = tref.unnest_expr.is_some()
-            || tref.generate_series_args.is_some()
-            || tref.jsonb_each_text_arg.is_some();
-        if is_non_catalog {
-            return (qual, None);
-        }
-        let cols = self
-            .active_catalog()
-            .get_written(&tref.name, tref.qualified)
-            .map(|t| t.schema().columns.iter().map(|c| c.name.clone()).collect());
-        (qual, cols)
     }
 }
 

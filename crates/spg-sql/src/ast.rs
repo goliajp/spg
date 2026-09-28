@@ -5093,6 +5093,11 @@ pub struct TableRef {
     /// `FROM (SELECT unnest(…)) s`, which is a subquery and does NOT collapse —
     /// only the parser knows which one it built, so it says so here.
     pub scalar_fn_item: bool,
+    /// The parser moved this set-returning call here from a select list
+    /// with no FROM (`SELECT generate_series(1, 2)`): no one wrote it in
+    /// FROM, which PostgreSQL tells apart (a locking clause over it is
+    /// refused as over a target-list SRF).
+    pub from_target_list: bool,
     /// v7.39 (read01 round 74) — `ROWS FROM (f(a), g(b))`: N table functions
     /// zipped in LOCKSTEP, the shorter padded with NULLs (the same rule the
     /// target-list SRFs follow — see round 67). The array-returning family keeps
@@ -5213,6 +5218,7 @@ impl TableRef {
             unnest_column_aliases: _,
             with_ordinality: _,
             scalar_fn_item,
+            from_target_list: _,
             unnest_expr,
             generate_series_args,
             lateral_subquery,
@@ -5291,6 +5297,7 @@ impl TableRef {
             unnest_column_aliases: _,
             with_ordinality: _,
             scalar_fn_item: _,
+            from_target_list: _,
             // The seven that carry something to walk.
             unnest_expr,
             generate_series_args,
@@ -5361,6 +5368,7 @@ impl TableRef {
             unnest_column_aliases: _,
             with_ordinality: _,
             scalar_fn_item: _,
+            from_target_list: _,
             unnest_expr,
             generate_series_args,
             lateral_subquery,
@@ -10847,22 +10855,8 @@ mod tests {
             items: vec![SelectItem::Wildcard],
             from: Some(FromClause {
                 primary: TableRef {
-                    qualified: false,
-                    token: crate::ast::SrcToken::NONE,
                     name: "users".into(),
-                    alias: None,
-                    only: false,
-                    as_of_segment: None,
-                    unnest_expr: None,
-                    unnest_column_aliases: Vec::new(),
-                    with_ordinality: false,
-                    generate_series_args: None,
-                    lateral_subquery: None,
-                    jsonb_each_text_arg: None,
-                    table_fn_call: None,
-                    rows_from: None,
-                    json_table: None,
-                    scalar_fn_item: false,
+                    ..Default::default()
                 },
                 joins: vec![],
             }),

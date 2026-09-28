@@ -13894,18 +13894,11 @@ impl Parser {
         //       [ OF table_name [, …] ]
         //       [ NOWAIT | SKIP LOCKED ]
         // Multiple FOR clauses may stack (PG: `FOR UPDATE OF t1
-        // FOR SHARE OF t2`). SPG is a single-writer engine — every
-        // SELECT already returns a consistent snapshot — so these
-        // are accept-and-discard: the parser absorbs them so
-        // mailrs / Rails / Django code paths that emit `SELECT
-        // … FOR UPDATE` for advisory pessimistic locking load
-        // without a parser error. The on-disk locking model is
-        // unchanged; callers that rely on FOR UPDATE for read-
-        // through-write ordering still get the right answer
-        // because SPG serialises writes anyway.
-        head.locking = self
-            .consume_optional_for_lock_clauses()
-            .map(alloc::boxed::Box::new);
+        // FOR SHARE OF t2`); the engine takes the row locks. A
+        // parenthesized group keeps its own when nothing follows it.
+        if let Some(lock) = self.consume_optional_for_lock_clauses() {
+            head.locking = Some(alloc::boxed::Box::new(lock));
+        }
         Ok(())
     }
 
@@ -14664,37 +14657,30 @@ impl Parser {
             // group head, then wrap the group as a derived table
             // (SELECT * FROM (group)) so the outer chain / outer
             // tail can't clobber the group's own ordering or limit.
-            let has_tail = matches!(self.peek(), Token::Order | Token::Limit | Token::Offset)
-                || matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s)
+            let has_tail = matches!(
+                self.peek(),
+                Token::Order | Token::Limit | Token::Offset | Token::For
+            ) || matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s)
                     if s.eq_ignore_ascii_case("fetch"));
             if has_tail {
                 self.parse_select_tail_into(&mut head)?;
+                // A locking clause applies to the group as a whole, so it
+                // stays on the outside, where a set operation beside it
+                // is refused as PostgreSQL refuses it.
+                let locking = head.locking.take();
                 head = SelectStatement {
                     where_token: SrcToken::NONE,
                     having_token: SrcToken::NONE,
-                    locking: None,
+                    locking,
                     ctes: Vec::new(),
                     distinct: false,
                     distinct_on: Vec::new(),
                     items: alloc::vec![SelectItem::Wildcard],
                     from: Some(FromClause {
                         primary: TableRef {
-                            qualified: false,
-                            token: crate::ast::SrcToken::NONE,
                             name: "subquery".to_string(),
-                            alias: None,
-                            only: false,
-                            as_of_segment: None,
-                            unnest_expr: None,
-                            unnest_column_aliases: Vec::new(),
-                            with_ordinality: false,
-                            generate_series_args: None,
                             lateral_subquery: Some(Box::new(head)),
-                            jsonb_each_text_arg: None,
-                            table_fn_call: None,
-                            rows_from: None,
-                            json_table: None,
-                            scalar_fn_item: false,
+                            ..Default::default()
                         },
                         joins: Vec::new(),
                     }),
@@ -14913,6 +14899,7 @@ impl Parser {
                 rows_from: None,
                 json_table: None,
                 scalar_fn_item: false,
+                from_target_list: false,
             };
             items = alloc::vec![SelectItem::Wildcard];
             from = Some(FromClause {
@@ -15027,22 +15014,13 @@ impl Parser {
                     found = Some((
                         i,
                         TableRef {
-                            qualified: false,
-                            token: crate::ast::SrcToken::NONE,
                             name: colname.clone(),
                             alias: Some(colname.clone()),
-                            only: false,
-                            as_of_segment: None,
                             unnest_expr: unnest,
                             unnest_column_aliases: alloc::vec![colname.clone()],
-                            with_ordinality: false,
                             generate_series_args: gs,
-                            lateral_subquery: None,
-                            jsonb_each_text_arg: None,
-                            table_fn_call: None,
-                            rows_from: None,
-                            json_table: None,
-                            scalar_fn_item: false,
+                            from_target_list: true,
+                            ..Default::default()
                         },
                         colname,
                     ));
@@ -20577,22 +20555,10 @@ impl Parser {
                 ],
                 from: Some(crate::ast::FromClause {
                     primary: TableRef {
-                        qualified: false,
-                        token: crate::ast::SrcToken::NONE,
                         name: srf_alias.clone(),
                         alias: Some(srf_alias.clone()),
-                        only: false,
-                        as_of_segment: None,
-                        unnest_expr: None,
-                        unnest_column_aliases: Vec::new(),
-                        with_ordinality: false,
-                        generate_series_args: None,
-                        lateral_subquery: None,
                         jsonb_each_text_arg: Some((each_fn, Box::new(arg))),
-                        table_fn_call: None,
-                        rows_from: None,
-                        json_table: None,
-                        scalar_fn_item: false,
+                        ..Default::default()
                     },
                     joins: Vec::new(),
                 }),
@@ -20608,22 +20574,10 @@ impl Parser {
                 window_check_exprs: Vec::new(),
             };
             return Ok(TableRef {
-                qualified: false,
-                token: crate::ast::SrcToken::NONE,
                 name: alias.clone(),
                 alias: Some(alias),
-                only: false,
-                as_of_segment: None,
-                unnest_expr: None,
-                unnest_column_aliases: Vec::new(),
-                with_ordinality: false,
-                generate_series_args: None,
                 lateral_subquery: Some(Box::new(inner_select)),
-                jsonb_each_text_arg: None,
-                table_fn_call: None,
-                rows_from: None,
-                json_table: None,
-                scalar_fn_item: false,
+                ..Default::default()
             });
         }
         // v7.37.43-T4.5 — bare `CROSS JOIN jsonb_each_text(t.col)`
@@ -20666,22 +20620,11 @@ impl Parser {
             let (alias_ident, column_aliases) = self.parse_optional_alias_with_columns()?;
             let name = alias_ident.clone().unwrap_or_else(|| "values".to_string());
             return Ok(TableRef {
-                qualified: false,
-                token: crate::ast::SrcToken::NONE,
                 name,
                 alias: alias_ident,
-                only: false,
-                as_of_segment: None,
-                unnest_expr: None,
                 unnest_column_aliases: column_aliases,
-                with_ordinality: false,
-                generate_series_args: None,
                 lateral_subquery: Some(Box::new(head)),
-                jsonb_each_text_arg: None,
-                table_fn_call: None,
-                rows_from: None,
-                json_table: None,
-                scalar_fn_item: false,
+                ..Default::default()
             });
         }
         // v7.37.17 (17.6 siblings) — plain derived table:
@@ -20736,22 +20679,11 @@ impl Parser {
                 .clone()
                 .unwrap_or_else(|| "subquery".to_string());
             return Ok(TableRef {
-                qualified: false,
-                token: crate::ast::SrcToken::NONE,
                 name,
                 alias: alias_ident,
-                only: false,
-                as_of_segment: None,
-                unnest_expr: None,
                 unnest_column_aliases: column_aliases,
-                with_ordinality: false,
-                generate_series_args: None,
                 lateral_subquery: Some(Box::new(inner)),
-                jsonb_each_text_arg: None,
-                table_fn_call: None,
-                rows_from: None,
-                json_table: None,
-                scalar_fn_item: false,
+                ..Default::default()
             });
         }
         if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("lateral"))
@@ -20781,22 +20713,11 @@ impl Parser {
             let (alias_ident, column_aliases) = self.parse_optional_alias_with_columns()?;
             let name = alias_ident.clone().unwrap_or_else(|| "lateral".to_string());
             return Ok(TableRef {
-                qualified: false,
-                token: crate::ast::SrcToken::NONE,
                 name,
                 alias: alias_ident,
-                only: false,
-                as_of_segment: None,
-                unnest_expr: None,
                 unnest_column_aliases: column_aliases,
-                with_ordinality: false,
-                generate_series_args: None,
                 lateral_subquery: Some(Box::new(inner)),
-                jsonb_each_text_arg: None,
-                table_fn_call: None,
-                rows_from: None,
-                json_table: None,
-                scalar_fn_item: false,
+                ..Default::default()
             });
         }
         // v7.37.43-T4.5 — `jsonb_each_text(<expr>)` set-returning
@@ -20844,6 +20765,7 @@ impl Parser {
                 rows_from: None,
                 json_table: None,
                 scalar_fn_item: false,
+                from_target_list: false,
             });
         }
         // `jsonb_to_recordset(J) AS t(a int, b text)` / `jsonb_to_record`
@@ -20949,6 +20871,7 @@ impl Parser {
                 // regexp_matches returns text[], a base type: `SELECT m FROM
                 // regexp_matches(…) AS m` is the array, not a composite wrapping it.
                 scalar_fn_item: true,
+                from_target_list: false,
             });
         }
         // v7.37.17 (17.6 siblings) — `jsonb_array_elements[_text](<expr>)`
@@ -21052,6 +20975,7 @@ impl Parser {
                 // row type is that scalar: `SELECT j FROM jsonb_array_elements('[1]') j`
                 // is `1`, not `(1)`. WITH ORDINALITY makes it a real two-column item.
                 scalar_fn_item: !with_ordinality,
+                from_target_list: false,
             };
             return Ok(if correlated {
                 Self::wrap_correlated_srf(tref)
@@ -21197,6 +21121,7 @@ impl Parser {
                     rows_from: Some(generic),
                     json_table: None,
                     scalar_fn_item: false,
+                    from_target_list: false,
                 };
                 return Ok(if correlated {
                     Self::wrap_correlated_srf(tref)
@@ -21231,6 +21156,7 @@ impl Parser {
                 rows_from: None,
                 json_table: None,
                 scalar_fn_item: false,
+                from_target_list: false,
             };
             return Ok(if correlated {
                 Self::wrap_correlated_srf(tref)
@@ -21292,6 +21218,7 @@ impl Parser {
                 rows_from: None,
                 json_table: None,
                 scalar_fn_item: false,
+                from_target_list: false,
             };
             return Ok(if correlated {
                 Self::wrap_correlated_srf(tref)
@@ -21428,6 +21355,7 @@ impl Parser {
                 rows_from: None,
                 json_table: None,
                 scalar_fn_item: false,
+                from_target_list: false,
             };
             return Ok(if correlated {
                 Self::wrap_correlated_srf(tref)
@@ -21601,16 +21529,7 @@ impl Parser {
             alias,
             only,
             as_of_segment,
-            unnest_expr: None,
-            unnest_column_aliases: Vec::new(),
-            with_ordinality: false,
-            generate_series_args: None,
-            lateral_subquery: None,
-            jsonb_each_text_arg: None,
-            table_fn_call: None,
-            rows_from: None,
-            json_table: None,
-            scalar_fn_item: false,
+            ..Default::default()
         })
     }
 
@@ -21722,22 +21641,10 @@ impl Parser {
             window_check_exprs: Vec::new(),
         };
         TableRef {
-            qualified: false,
-            token: crate::ast::SrcToken::NONE,
             name,
             alias,
-            only: false,
-            as_of_segment: None,
-            unnest_expr: None,
-            unnest_column_aliases: Vec::new(),
-            with_ordinality: false,
-            generate_series_args: None,
             lateral_subquery: Some(Box::new(inner)),
-            jsonb_each_text_arg: None,
-            table_fn_call: None,
-            rows_from: None,
-            json_table: None,
-            scalar_fn_item: false,
+            ..Default::default()
         }
     }
 
@@ -21937,22 +21844,8 @@ impl Parser {
             items: alloc::vec![SelectItem::Wildcard],
             from: Some(FromClause {
                 primary: TableRef {
-                    qualified: false,
-                    token: crate::ast::SrcToken::NONE,
                     name: tname,
-                    alias: None,
-                    only: false,
-                    as_of_segment: None,
-                    unnest_expr: None,
-                    unnest_column_aliases: Vec::new(),
-                    with_ordinality: false,
-                    generate_series_args: None,
-                    lateral_subquery: None,
-                    jsonb_each_text_arg: None,
-                    table_fn_call: None,
-                    rows_from: None,
-                    json_table: None,
-                    scalar_fn_item: false,
+                    ..Default::default()
                 },
                 joins: Vec::new(),
             }),
@@ -22025,22 +21918,10 @@ impl Parser {
             if let Some(base_expr) = base {
                 let alias = alias_opt.unwrap_or_else(|| fn_name.clone());
                 return Ok(TableRef {
-                    qualified: false,
-                    token: crate::ast::SrcToken::NONE,
                     name: alias.clone(),
                     alias: Some(alias),
-                    only: false,
-                    as_of_segment: None,
-                    unnest_expr: None,
-                    unnest_column_aliases: Vec::new(),
-                    with_ordinality: false,
-                    generate_series_args: None,
-                    lateral_subquery: None,
-                    jsonb_each_text_arg: None,
                     table_fn_call: Some(Box::new((fn_name, alloc::vec![base_expr, arg]))),
-                    rows_from: None,
-                    json_table: None,
-                    scalar_fn_item: false,
+                    ..Default::default()
                 });
             }
             return Err(self.err(alloc::format!(
@@ -22133,6 +22014,7 @@ impl Parser {
                     rows_from: None,
                     json_table: None,
                     scalar_fn_item: false,
+                    from_target_list: false,
                 },
                 joins: Vec::new(),
             })
@@ -22160,22 +22042,10 @@ impl Parser {
             window_check_exprs: Vec::new(),
         };
         Ok(TableRef {
-            qualified: false,
-            token: crate::ast::SrcToken::NONE,
             name: alias.clone(),
             alias: Some(alias),
-            only: false,
-            as_of_segment: None,
-            unnest_expr: None,
-            unnest_column_aliases: Vec::new(),
-            with_ordinality: false,
-            generate_series_args: None,
             lateral_subquery: Some(Box::new(inner)),
-            jsonb_each_text_arg: None,
-            table_fn_call: None,
-            rows_from: None,
-            json_table: None,
-            scalar_fn_item: false,
+            ..Default::default()
         })
     }
 
@@ -22231,22 +22101,12 @@ impl Parser {
         let (alias_ident, unnest_column_aliases) = self.parse_optional_alias_with_columns()?;
         let name = alias_ident.clone().unwrap_or_else(|| fn_name.clone());
         Ok(TableRef {
-            qualified: false,
-            token: crate::ast::SrcToken::NONE,
             name,
             alias: alias_ident,
-            only: false,
-            as_of_segment: None,
-            unnest_expr: None,
             unnest_column_aliases,
             with_ordinality,
-            generate_series_args: None,
-            lateral_subquery: None,
-            jsonb_each_text_arg: None,
             table_fn_call: Some(Box::new((fn_name, args))),
-            rows_from: None,
-            json_table: None,
-            scalar_fn_item: false,
+            ..Default::default()
         })
     }
 
@@ -22325,6 +22185,7 @@ impl Parser {
                 passing,
             })),
             scalar_fn_item: false,
+            from_target_list: false,
         })
     }
 

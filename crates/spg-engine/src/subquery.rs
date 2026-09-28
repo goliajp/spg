@@ -2392,22 +2392,8 @@ impl Engine {
         let join = FromJoin {
             kind: JoinKind::Left,
             table: TableRef {
-                qualified: false,
-                token: spg_sql::ast::SrcToken::NONE,
                 name: cte_name.clone(),
-                alias: None,
-                only: false,
-                as_of_segment: None,
-                unnest_expr: None,
-                unnest_column_aliases: Vec::new(),
-                with_ordinality: false,
-                generate_series_args: None,
-                lateral_subquery: None,
-                jsonb_each_text_arg: None,
-                table_fn_call: None,
-                rows_from: None,
-                json_table: None,
-                scalar_fn_item: false,
+                ..Default::default()
             },
             on: Some(Expr::Binary {
                 lhs: alloc::boxed::Box::new(Expr::Column(ColumnName {
@@ -2681,22 +2667,9 @@ impl Engine {
         let join = FromJoin {
             kind: JoinKind::Left,
             table: TableRef {
-                qualified: false,
-                token: spg_sql::ast::SrcToken::NONE,
                 name: inner_table,
                 alias: Some(fresh.clone()),
-                only: false,
-                as_of_segment: None,
-                unnest_expr: None,
-                unnest_column_aliases: Vec::new(),
-                with_ordinality: false,
-                generate_series_args: None,
-                lateral_subquery: None,
-                jsonb_each_text_arg: None,
-                table_fn_call: None,
-                rows_from: None,
-                json_table: None,
-                scalar_fn_item: false,
+                ..Default::default()
             },
             on: Some(on),
             using_cols: None,
@@ -3365,22 +3338,9 @@ impl Engine {
                 JoinKind::Semi
             },
             table: TableRef {
-                qualified: false,
-                token: spg_sql::ast::SrcToken::NONE,
                 name: inner_table,
                 alias: Some(fresh.clone()),
-                only: false,
-                as_of_segment: None,
-                unnest_expr: None,
-                unnest_column_aliases: Vec::new(),
-                with_ordinality: false,
-                generate_series_args: None,
-                lateral_subquery: None,
-                jsonb_each_text_arg: None,
-                table_fn_call: None,
-                rows_from: None,
-                json_table: None,
-                scalar_fn_item: false,
+                ..Default::default()
             },
             on: Some(on),
             using_cols: None,

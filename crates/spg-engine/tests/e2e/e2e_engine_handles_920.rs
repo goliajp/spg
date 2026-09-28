@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use spg_engine::{Engine, EngineError, QueryResult, TxId};
 
-fn root() -> Engine {
+pub(crate) fn root() -> Engine {
     let mut e = Engine::new();
     e.detach_world();
     e
@@ -22,7 +22,7 @@ fn root() -> Engine {
 /// An autocommit read, as the server runs one: shared, and through the
 /// read-only entry (the statement entry proper counts a finished
 /// autocommit statement against the committed database).
-fn cells(e: &mut Engine, sql: &str) -> String {
+pub(crate) fn cells(e: &mut Engine, sql: &str) -> String {
     let s = e.enter_read();
     match s
         .execute_readonly(sql)
@@ -43,13 +43,13 @@ fn cells(e: &mut Engine, sql: &str) -> String {
     }
 }
 
-fn write(e: &mut Engine, sql: &str) {
+pub(crate) fn write(e: &mut Engine, sql: &str) {
     e.enter_write()
         .execute(sql)
         .unwrap_or_else(|x| panic!("{sql}: {x:?}"));
 }
 
-fn write_in(e: &mut Engine, tx: TxId, sql: &str) -> Result<QueryResult, EngineError> {
+pub(crate) fn write_in(e: &mut Engine, tx: TxId, sql: &str) -> Result<QueryResult, EngineError> {
     e.enter_write().execute_in(sql, tx)
 }
 
@@ -640,9 +640,8 @@ fn locking_clauses_inside_subqueries_take_their_locks() {
     write_in(&mut a, ta, "ROLLBACK").unwrap();
 }
 
-/// What SPG cannot enforce yet is said, not swallowed: a correlated
-/// locking subquery runs unlocked with the notice the top level gives a
-/// join.
+/// What SPG cannot enforce yet is said, not swallowed: a locking subquery
+/// inside another correlated subquery runs unlocked, with a notice.
 #[test]
 fn an_unenforced_locking_subquery_says_so() {
     let mut r = root();
@@ -653,7 +652,8 @@ fn an_unenforced_locking_subquery_says_so() {
     write_in(
         &mut a,
         ta,
-        "SELECT j.id FROM jobs j WHERE j.taken = (SELECT k.taken FROM jobs k WHERE k.id = j.id FOR UPDATE)",
+        "SELECT j.id FROM jobs j WHERE EXISTS (SELECT 1 FROM jobs m WHERE m.id = j.id \
+         AND m.taken = (SELECT k.taken FROM jobs k WHERE k.id = m.id FOR UPDATE))",
     )
     .unwrap();
     let notices: Vec<String> = a.take_notices().iter().map(|n| format!("{n:?}")).collect();

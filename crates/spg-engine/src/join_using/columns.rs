@@ -1,0 +1,78 @@
+//! The column names a FROM item gives a USING / NATURAL join.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_sql::ast::{SelectItem, SelectStatement, TableRef};
+
+use crate::Engine;
+
+impl Engine {
+    /// The qualifier a column reference would use for this table (alias if
+    /// present, else the table name) plus its ordered column-name list
+    /// (`None` for a non-catalog source).
+    pub(super) fn table_qual_and_columns(&self, tref: &TableRef) -> (String, Option<Vec<String>>) {
+        let qual = tref.alias.clone().unwrap_or_else(|| tref.name.clone());
+        // v7.39 (round 778, F31-F1) — a derived table / VALUES source
+        // has a resolvable schema too: the `x(id, v)` alias list wins,
+        // else the inner projection's own output names (PG accepts
+        // USING/NATURAL over these; SPG refused with "requires table
+        // sources with known schemas").
+        if let Some(inner) = tref.lateral_subquery.as_deref() {
+            if !tref.unnest_column_aliases.is_empty() {
+                return (qual, Some(tref.unnest_column_aliases.clone()));
+            }
+            return (qual, self.projected_names(inner));
+        }
+        let is_non_catalog = tref.unnest_expr.is_some()
+            || tref.generate_series_args.is_some()
+            || tref.jsonb_each_text_arg.is_some();
+        if is_non_catalog {
+            return (qual, None);
+        }
+        let cols = self
+            .active_catalog()
+            .get_written(&tref.name, tref.qualified)
+            .map(|t| t.schema().columns.iter().map(|c| c.name.clone()).collect());
+        (qual, cols)
+    }
+
+    /// The output column names of `sel`, a `*` expanded over its FROM.
+    /// `None` when a name is not knowable here.
+    fn projected_names(&self, sel: &SelectStatement) -> Option<Vec<String>> {
+        let mut names: Vec<String> = Vec::with_capacity(sel.items.len());
+        for item in &sel.items {
+            match item {
+                SelectItem::Expr { expr, alias } => names.push(
+                    alias
+                        .clone()
+                        .unwrap_or_else(|| crate::select::default_output_name(expr, false)),
+                ),
+                SelectItem::Wildcard | SelectItem::QualifiedWildcard(_) => {
+                    let from = sel.from.as_ref()?;
+                    // A merge inside changes which columns `*` gives.
+                    if from
+                        .joins
+                        .iter()
+                        .any(|j| j.natural || j.using_cols.is_some())
+                    {
+                        return None;
+                    }
+                    let only = match item {
+                        SelectItem::QualifiedWildcard(q) => Some(q),
+                        _ => None,
+                    };
+                    let refs =
+                        core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table));
+                    for t in refs {
+                        let (q, cols) = self.table_qual_and_columns(t);
+                        if only.is_none_or(|o| o.eq_ignore_ascii_case(&q)) {
+                            names.extend(cols?);
+                        }
+                    }
+                }
+            }
+        }
+        Some(names)
+    }
+}

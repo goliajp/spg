@@ -69,8 +69,17 @@ pub(super) fn copy_sqlstate(msg: &str) -> Option<&'static str> {
     None
 }
 
-/// 9.2.0 — schemas, and who may give or change one.
-pub(super) fn schema_sqlstate(msg: &str) -> Option<&'static str> {
+/// 9.2.0 — schemas and who may give or change one; locking clauses a query
+/// cannot take.
+pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
+    if msg.contains("cannot be applied to the nullable side of an outer join")
+        || (msg.contains("FOR ") && msg.contains(" is not allowed with "))
+    {
+        return Some("0A000");
+    }
+    if msg.contains("clause not found in FROM clause") {
+        return Some("42P01");
+    }
     if (msg.contains("schema \"") && msg.ends_with("does not exist"))
         || msg.contains("no schema has been selected to create in")
     {

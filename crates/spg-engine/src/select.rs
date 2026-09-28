@@ -1777,14 +1777,23 @@ impl Engine {
         // so we don't recurse forever.
         let mut body = stmt.clone();
         body.ctes = Vec::new();
-        let mut temp = Engine::restore(catalog);
+        self.cte_engine(catalog).exec_select_cancel(&body, cancel)
+    }
+
+    /// The engine a CTE body, or the query over the CTEs, runs on: the
+    /// materialised catalog, this statement's clock and salt, and the rows
+    /// a locking pass found held elsewhere — which it ignored, so a CTE's
+    /// `SKIP LOCKED` returned rows another transaction held.
+    fn cte_engine(&self, catalog: crate::Catalog) -> Engine {
+        let mut e = Engine::restore(catalog);
         if let Some(c) = self.clock {
-            temp = temp.with_clock(c);
+            e = e.with_clock(c);
         }
         if let Some(f) = self.salt_fn {
-            temp = temp.with_salt_fn(f);
+            e = e.with_salt_fn(f);
         }
-        temp.exec_select_cancel(&body, cancel)
+        e.lock_skip_rows.clone_from(&self.lock_skip_rows);
+        e
     }
 
     /// v7.37.43-T4.4 — read-only CTE materialiser used by the
@@ -1826,14 +1835,9 @@ impl Engine {
                 }
                 self.materialise_recursive_cte(&synthetic, &catalog, cancel)?
             } else {
-                let mut cte_engine = Engine::restore(catalog.clone());
-                if let Some(c) = self.clock {
-                    cte_engine = cte_engine.with_clock(c);
-                }
-                if let Some(f) = self.salt_fn {
-                    cte_engine = cte_engine.with_salt_fn(f);
-                }
-                let body_result = cte_engine.exec_select_cancel(body_select, cancel)?;
+                let body_result = self
+                    .cte_engine(catalog.clone())
+                    .exec_select_cancel(body_select, cancel)?;
                 let QueryResult::Rows { columns, rows } = body_result else {
                     return Err(EngineError::Unsupported(alloc::format!(
                         "CTE {:?} body did not return rows",
@@ -3273,7 +3277,7 @@ impl Engine {
         if let Some(r) = self.try_index_only_scan(stmt)? {
             return Ok(r);
         }
-        validate_locking_clause(stmt)?;
+        self.validate_locking_clause(stmt)?;
         let result = self.exec_select_cancel_inner(stmt, cancel)?;
         // v7.39 (round 135) — drop the synthetic `__grp_ord_*` ordering columns
         // the parser injects for GROUPING() in ORDER BY on a grouping-set query.
@@ -11338,6 +11342,7 @@ fn rewrite_agg_before_window(stmt: &SelectStatement) -> Option<SelectStatement> 
         rows_from: None,
         json_table: None,
         scalar_fn_item: false,
+        from_target_list: false,
     };
     // Outer window query over the derived rows: aggregates → __aggN column refs.
     let mut outer_items = stmt.items.clone();
@@ -16100,75 +16105,6 @@ fn collect_plain_column_refs(e: &Expr, out: &mut Vec<spg_sql::ast::ColumnName>) 
     }
 }
 
-fn validate_locking_clause(stmt: &SelectStatement) -> Result<(), EngineError> {
-    let Some(lock) = &stmt.locking else {
-        return Ok(());
-    };
-    let verb = lock_clause_verb(lock.strength);
-    let refuse = |what: &str| {
-        Err(EngineError::Unsupported(alloc::format!(
-            "{verb} is not allowed with {what}"
-        )))
-    };
-    if !stmt.unions.is_empty() {
-        return refuse("UNION/INTERSECT/EXCEPT");
-    }
-    if stmt.distinct || !stmt.distinct_on.is_empty() {
-        return refuse("DISTINCT clause");
-    }
-    if stmt.group_by.is_some() || stmt.group_by_all {
-        return refuse("GROUP BY clause");
-    }
-    let has_agg = stmt.items.iter().any(|it| match it {
-        spg_sql::ast::SelectItem::Expr { expr, .. } => crate::aggregate::contains_aggregate(expr),
-        _ => false,
-    });
-    if has_agg {
-        return refuse("aggregate functions");
-    }
-    // `FOR UPDATE OF t` must name a relation that is actually in FROM.
-    for want in &lock.of_tables {
-        if !locking_from_names(stmt)
-            .iter()
-            .any(|n| n.eq_ignore_ascii_case(want))
-        {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "relation \"{want}\" in {verb} clause not found in FROM clause"
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// How PG names the clause in its diagnostics.
-const fn lock_clause_verb(s: spg_sql::ast::LockStrength) -> &'static str {
-    use spg_sql::ast::LockStrength as LS;
-    match s {
-        LS::Update => "FOR UPDATE",
-        LS::NoKeyUpdate => "FOR NO KEY UPDATE",
-        LS::Share => "FOR SHARE",
-        LS::KeyShare => "FOR KEY SHARE",
-    }
-}
-
-/// Every relation name (or alias) the FROM clause exposes.
-fn locking_from_names(stmt: &SelectStatement) -> alloc::vec::Vec<String> {
-    let mut out = alloc::vec::Vec::new();
-    if let Some(f) = &stmt.from {
-        let mut push = |t: &spg_sql::ast::TableRef| {
-            if let Some(a) = &t.alias {
-                out.push(a.clone());
-            }
-            out.push(t.name.clone());
-        };
-        push(&f.primary);
-        for j in &f.joins {
-            push(&j.table);
-        }
-    }
-    out
-}
-
 fn validate_aggregate_placement(stmt: &SelectStatement) -> Result<(), EngineError> {
     use spg_sql::ast::Expr;
     if let Some(w) = &stmt.where_
@@ -17111,7 +17047,7 @@ impl Engine {
     }
 
     /// Does an SRF appear ANYWHERE in this expression (not only as its root)?
-    fn expr_contains_srf(&self, e: &spg_sql::ast::Expr) -> bool {
+    pub(crate) fn expr_contains_srf(&self, e: &spg_sql::ast::Expr) -> bool {
         let mut found = false;
         let mut probe = e.clone();
         crate::expr_analysis::rewrite_nodes_mut(&mut probe, &mut |n| {
@@ -17317,22 +17253,8 @@ fn value_to_json_value(v: &Value<'_>) -> crate::json::JsonValue {
 
 fn bare_table_ref_named(name: &str) -> TableRef {
     TableRef {
-        qualified: false,
-        token: spg_sql::ast::SrcToken::NONE,
         name: name.to_string(),
-        alias: None,
-        only: false,
-        as_of_segment: None,
-        unnest_expr: None,
-        unnest_column_aliases: alloc::vec::Vec::new(),
-        with_ordinality: false,
-        generate_series_args: None,
-        lateral_subquery: None,
-        jsonb_each_text_arg: None,
-        table_fn_call: None,
-        rows_from: None,
-        json_table: None,
-        scalar_fn_item: false,
+        ..Default::default()
     }
 }
 

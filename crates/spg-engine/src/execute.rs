@@ -2515,7 +2515,7 @@ impl Engine {
             Ok(()) => self.dispatch_stmt_inner(stmt, cancel),
             Err(e) => Err(e),
         };
-        self.lock_skip_rows = None;
+        self.lock_skip_rows.clear();
         if result.is_err()
             && let Some(before) = undo
         {
@@ -3454,14 +3454,14 @@ impl Engine {
             // transaction holds excluded.
             Statement::Select(ref sel) if sel.locking.is_some() => {
                 let sel = sel.clone();
-                self.lock_skip_rows = None;
+                self.lock_skip_rows.clear();
                 let pre = self.run_locking_prepass(&sel);
                 if let Err(e) = pre {
-                    self.lock_skip_rows = None;
+                    self.lock_skip_rows.clear();
                     return Err(e);
                 }
                 let out = self.exec_select_cancel(&sel, cancel);
-                self.lock_skip_rows = None;
+                self.lock_skip_rows.clear();
                 out
             }
             Statement::Select(s) => {

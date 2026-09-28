@@ -25,8 +25,8 @@ impl Engine {
     /// returned locked rows through the other two.
     pub(crate) fn row_locked_elsewhere(&self, table_name: &str, idx: usize) -> bool {
         self.lock_skip_rows
-            .as_ref()
-            .is_some_and(|(t, set)| t.eq_ignore_ascii_case(table_name) && set.contains(&idx))
+            .iter()
+            .any(|(t, set)| t.eq_ignore_ascii_case(table_name) && set.contains(&idx))
     }
 
     /// Multi-table SELECT executor (one or more JOIN peers).

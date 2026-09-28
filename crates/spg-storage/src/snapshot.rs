@@ -192,8 +192,8 @@ pub struct Snapshot {
     /// sites missed the real path three times running — `index_access`
     /// alone performs the visibility test in ten places. A row that
     /// someone else holds is, for this statement, exactly as
-    /// unavailable as a row the snapshot cannot see.
-    pub locked_out: Option<(
+    /// unavailable as a row the snapshot cannot see. One entry per relation.
+    pub locked_out: alloc::vec::Vec<(
         crate::row_header::RelId,
         alloc::collections::BTreeSet<usize>,
     )>,
@@ -208,7 +208,7 @@ impl Snapshot {
     #[must_use]
     pub const fn unbounded() -> Self {
         Self {
-            locked_out: None,
+            locked_out: alloc::vec::Vec::new(),
             own_also: InProgressSet::empty(),
             version: u64::MAX,
             in_progress: InProgressSet::empty(),
@@ -224,7 +224,7 @@ impl Snapshot {
     #[must_use]
     pub fn new(version: u64, in_progress: InProgressSet, oldest_active: u64, tx_id: u64) -> Self {
         Self {
-            locked_out: None,
+            locked_out: alloc::vec::Vec::new(),
             own_also: InProgressSet::empty(),
             version,
             in_progress,

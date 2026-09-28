@@ -38,7 +38,7 @@ fn strip_error_class(msg: &str) -> String {
 }
 
 mod topics;
-use topics::{copy_sqlstate, schema_sqlstate, window_sqlstate};
+use topics::{copy_sqlstate, object_sqlstate, window_sqlstate};
 
 pub fn error_to_wire(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     // 9.0.0 — a positioned error is classified by what it wraps; the
@@ -224,7 +224,7 @@ pub fn error_to_wire(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, Stri
             // code from the 42P01 an unknown table gets, and clients that
             // branch on it are asking about the database specifically.
             "3D000"
-        } else if let Some(code) = schema_sqlstate(&msg) {
+        } else if let Some(code) = object_sqlstate(&msg) {
             code
         } else if msg.contains("in a read-only transaction") {
             // v7.39 — PG's 25006 READ_ONLY_SQL_TRANSACTION, taken from

@@ -1645,7 +1645,7 @@ pub struct Engine {
     /// `&self` scan never mutates the lock table. (A `RefCell` there
     /// would cost `Engine: Sync`, which the server's `RwLock<Engine>`
     /// needs — see the RFC's §5.6.)
-    pub(crate) lock_skip_rows: Option<(String, alloc::collections::BTreeSet<usize>)>,
+    pub(crate) lock_skip_rows: alloc::vec::Vec<(String, alloc::collections::BTreeSet<usize>)>,
     /// 9.2.0 — catalogs a write section replaced (a transaction's old
     /// shadow at its commit-time rebase, the committed catalog its COMMIT
     /// installs over), dropped once the section has let the database go.
@@ -2049,7 +2049,7 @@ impl Engine {
             mvcc_inplace: !cfg!(feature = "mvcc-inplace-off"),
             autovacuum: true,
             autovacuum_inline: true,
-            lock_skip_rows: None,
+            lock_skip_rows: alloc::vec::Vec::new(),
             section_garbage: Vec::new(),
             statement_fk_claims: Vec::new(),
             stat_keys: crate::lru_map::LruMap::default(),
@@ -2197,11 +2197,9 @@ impl Engine {
         // snapshot through `is_row_visible`, so this is the one place
         // that cannot be routed around; adding the filter per scan site
         // missed the live path three times.
-        let locked_out = self.lock_skip_rows.as_ref().and_then(|(t, set)| {
-            self.active_catalog()
-                .get(t)
-                .map(|tbl| (tbl.rel_id(), set.clone()))
-        });
+        let cat = self.active_catalog();
+        let rows = |(t, set): &(String, _)| Some((cat.get(t)?.rel_id(), Clone::clone(set)));
+        let locked_out = self.lock_skip_rows.iter().filter_map(rows).collect();
         let mut snap = self.current_snapshot_inner();
         snap.locked_out = locked_out;
         snap
@@ -2571,7 +2569,7 @@ impl Engine {
     /// (see `snapshot()`).
     pub fn restore(catalog: Catalog) -> Self {
         Self {
-            lock_skip_rows: None,
+            lock_skip_rows: alloc::vec::Vec::new(),
             section_garbage: Vec::new(),
             statement_fk_claims: Vec::new(),
             stat_keys: crate::lru_map::LruMap::default(),
@@ -2763,7 +2761,7 @@ impl Engine {
                     None => statistics::Statistics::new(),
                 };
                 Ok(Self {
-                    lock_skip_rows: None,
+                    lock_skip_rows: alloc::vec::Vec::new(),
                     section_garbage: Vec::new(),
                     statement_fk_claims: Vec::new(),
                     stat_keys: crate::lru_map::LruMap::default(),

@@ -33,6 +33,15 @@
 
 extern crate alloc;
 
+mod correlated;
+mod find;
+mod merge;
+mod nested;
+mod relations;
+mod validate;
+
+pub(crate) use find::nested_locking_strength;
+
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
@@ -588,33 +597,26 @@ impl crate::Engine {
         let Some(lock) = &stmt.locking else {
             return Ok(());
         };
-        // Only a plain single-table SELECT carries a row identity all
-        // the way here. PG allows joins and CTEs too; refusing them is
-        // a recorded gap, not a silent one.
+        self.validate_locking_clause(stmt)?;
         let Some(from) = &stmt.from else {
             return Ok(()); // `SELECT 1 FOR UPDATE` — no rows to lock.
         };
-        let derived = from.primary.lateral_subquery.is_some()
-            || from.primary.unnest_expr.is_some()
-            || from.primary.generate_series_args.is_some()
-            || from.primary.table_fn_call.is_some();
-        if !from.joins.is_empty() || derived {
-            // PG locks the base rows of a join or a derived table; SPG
-            // cannot yet name which relation each result row came from,
-            // so no lock is taken here.
-            //
-            // Refusing the query outright would be a capability
-            // regression on SQL PG accepts. Taking no lock SILENTLY is
-            // what this whole epic exists to kill. So the gap is
-            // announced: the client is told, in the channel PG uses for
-            // exactly this kind of "I did something you should know
-            // about", and the statement proceeds.
-            self.notice(alloc::format!(
-                "{} over a join or subquery is accepted but NOT enforced by SPG yet; \
-                 rows are returned unlocked",
-                lock_verb(lock.strength)
-            ));
-            return Ok(());
+        // One plain table is read here directly; anything else — a join, a
+        // derived table, a view, a function, a CTE — goes through the pass
+        // that asks the query which rows it returned.
+        let p = &from.primary;
+        let one_table = from.joins.is_empty()
+            && p.lateral_subquery.is_none()
+            && p.unnest_expr.is_none()
+            && p.generate_series_args.is_none()
+            && p.table_fn_call.is_none()
+            && p.jsonb_each_text_arg.is_none()
+            && p.rows_from.is_none()
+            && p.json_table.is_none()
+            && (p.qualified || !stmt.ctes.iter().any(|c| c.name == p.name))
+            && self.active_catalog().view(&p.name).is_none();
+        if !one_table {
+            return self.lock_result_rows(stmt, lock);
         }
         let tname = from.primary.name.clone();
         // Taken before the catalog borrow below: it may allocate this
@@ -798,7 +800,7 @@ impl crate::Engine {
                 }
             }
         }
-        self.lock_skip_rows = Some((tname, skipped));
+        self.lock_skip_rows.push((tname, skipped));
         Ok(())
     }
 
@@ -852,108 +854,6 @@ impl crate::Engine {
 }
 
 /// How PG spells the clause in diagnostics.
-impl crate::Engine {
-    /// 9.2.0 — the locking clauses inside a statement's subqueries.
-    ///
-    /// They were parsed and ignored without a word: measured, one
-    /// transaction's `SELECT * FROM (SELECT id FROM t WHERE id = 1 FOR
-    /// UPDATE) s` left another's `FOR UPDATE NOWAIT` on the row free to
-    /// take it (PostgreSQL 18: 55P03), and the queue shape `UPDATE jobs …
-    /// WHERE id = (SELECT id … FOR UPDATE SKIP LOCKED)` waited for the
-    /// first worker's row where PostgreSQL skips to the next one.
-    ///
-    /// An uncorrelated subquery in an expression whose own SELECT locks
-    /// is run here, under `&mut self`: the pre-pass locks its rows (and
-    /// notes those another transaction holds), the subquery is evaluated
-    /// with those excluded, and its value replaces it, so the statement
-    /// runs on as before. A lone derived table in FROM gets the pre-pass
-    /// and keeps its skip set for the statement. Whatever is still left —
-    /// a correlated subquery, a derived table beside a join, a CTE, a
-    /// subquery nested in another — is told to the client, as the top
-    /// level already does for a join.
-    pub(crate) fn lock_nested_subqueries(
-        &mut self,
-        stmt: &mut spg_sql::ast::Statement,
-        cancel: crate::CancelToken<'_>,
-    ) -> Result<(), crate::EngineError> {
-        use spg_sql::ast::Statement as S;
-        if crate::section_safety::nested_locking_strength(stmt).is_none() {
-            return Ok(());
-        }
-        let mut on_expr = |e: &mut spg_sql::ast::Expr| -> Result<(), crate::EngineError> {
-            self.lock_expr_subqueries(e, cancel)
-        };
-        match stmt {
-            S::Select(sel) => crate::substitute::walk_select_exprs_mut(sel, &mut on_expr)?,
-            S::Insert(i) => crate::substitute::walk_insert_exprs_mut(i, &mut on_expr)?,
-            S::Update(u) => crate::substitute::walk_update_exprs_mut(u, &mut on_expr)?,
-            S::Delete(d) => crate::substitute::walk_delete_exprs_mut(d, &mut on_expr)?,
-            _ => {}
-        }
-        if let S::Select(sel) = stmt
-            && sel.locking.is_none()
-            && let Some(from) = &sel.from
-            && from.joins.is_empty()
-            && let Some(inner) = from.primary.lateral_subquery.as_deref()
-            && inner.locking.is_some()
-            && !crate::subquery::select_is_correlated(inner)
-        {
-            let inner = inner.clone();
-            self.lock_skip_rows = None;
-            self.run_locking_prepass(&inner)?;
-            // The derived table is the only relation the statement reads;
-            // the skip set stays for its scan and is cleared after the
-            // statement (`execute_stmt_with_cancel`).
-            if let Some(from) = sel.from.as_mut()
-                && let Some(inner) = from.primary.lateral_subquery.as_deref_mut()
-            {
-                inner.locking = None;
-            }
-        }
-        if let Some(strength) = crate::section_safety::nested_locking_strength(stmt) {
-            self.notice(alloc::format!(
-                "{} inside this subquery is accepted but NOT enforced by SPG yet; \
-                 rows are returned unlocked",
-                lock_verb(strength)
-            ));
-        }
-        Ok(())
-    }
-
-    fn lock_expr_subqueries(
-        &mut self,
-        e: &mut spg_sql::ast::Expr,
-        cancel: crate::CancelToken<'_>,
-    ) -> Result<(), crate::EngineError> {
-        use spg_sql::ast::Expr;
-        e.for_each_node_mut::<crate::EngineError>(
-            &mut |node| {
-                let inner = match node {
-                    Expr::ScalarSubquery(s)
-                    | Expr::Exists { subquery: s, .. }
-                    | Expr::InSubquery { subquery: s, .. }
-                    | Expr::RowInSubquery { subquery: s, .. }
-                    | Expr::RowCmpSubquery { subquery: s, .. } => &**s,
-                    _ => return Ok(()),
-                };
-                if inner.locking.is_none() || crate::subquery::select_is_correlated(inner) {
-                    return Ok(());
-                }
-                let inner = inner.clone();
-                self.lock_skip_rows = None;
-                self.run_locking_prepass(&inner)?;
-                let value = self.subquery_replacement(node, cancel);
-                self.lock_skip_rows = None;
-                if let Some(v) = value? {
-                    *node = v;
-                }
-                Ok(())
-            },
-            &mut |_| Ok(()),
-        )
-    }
-}
-
 const fn lock_verb(s: spg_sql::ast::LockStrength) -> &'static str {
     use spg_sql::ast::LockStrength as LS;
     match s {

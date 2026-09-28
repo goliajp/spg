@@ -138,15 +138,9 @@ fn a_query_without_the_clause_is_unaffected() {
 }
 
 #[test]
-fn a_join_is_accepted_but_says_it_did_not_lock() {
-    // v7.39 (round 298) — PG locks the base rows of a join; SPG cannot
-    // yet name which relation each result row came from.
-    //
-    // Three options, each costing something: refuse (a capability
-    // regression on SQL PG accepts), lock nothing silently (the exact
-    // failure this epic exists to remove), or support it (a separate
-    // slice). The choice is to accept, return the rows, and TELL the
-    // client — an announced gap rather than a hidden one.
+fn a_join_locks_without_a_notice() {
+    // PG 18.6 locks the base rows of a join; so does SPG since 9.2.0, and
+    // the notice that used to announce the gap is gone with it.
     let mut e = fixture();
     let r = e
         .execute("SELECT * FROM s1 JOIN s2 USING (id) FOR UPDATE")
@@ -156,11 +150,7 @@ fn a_join_is_accepted_but_says_it_did_not_lock() {
     };
     assert_eq!(rows.len(), 1);
     let notices: Vec<String> = e.take_notices().into_iter().map(|n| n.message).collect();
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(
-        notices[0].contains("NOT enforced") && notices[0].starts_with("FOR UPDATE"),
-        "{notices:?}",
-    );
+    assert!(notices.is_empty(), "{notices:?}");
 }
 
 #[test]

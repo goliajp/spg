@@ -346,22 +346,8 @@ fn wrap_rls_table(tref: &mut TableRef, cat: &Catalog) {
 /// A minimal `TableRef` naming a base table with no alias / modifiers.
 fn bare_table_ref(name: String) -> TableRef {
     TableRef {
-        qualified: false,
-        token: spg_sql::ast::SrcToken::NONE,
         name,
-        alias: None,
-        only: false,
-        as_of_segment: None,
-        unnest_expr: None,
-        unnest_column_aliases: Vec::new(),
-        with_ordinality: false,
-        generate_series_args: None,
-        lateral_subquery: None,
-        jsonb_each_text_arg: None,
-        table_fn_call: None,
-        scalar_fn_item: false,
-        rows_from: None,
-        json_table: None,
+        ..Default::default()
     }
 }
 

@@ -1135,11 +1135,11 @@ impl Table {
         h: &crate::row_header::RowHeader,
         snapshot: &crate::snapshot::Snapshot,
     ) -> bool {
-        // v7.39 (round 297, E3 Phase 1b) — `SKIP LOCKED` rides here so
-        // that every row source honours it; see `Snapshot::locked_out`.
-        if let Some((rel, set)) = &snapshot.locked_out
-            && *rel == self.rel_id
-            && set.contains(&idx)
+        // `SKIP LOCKED` rides here so every row source honours it.
+        if snapshot
+            .locked_out
+            .iter()
+            .any(|(rel, set)| *rel == self.rel_id && set.contains(&idx))
         {
             return false;
         }
