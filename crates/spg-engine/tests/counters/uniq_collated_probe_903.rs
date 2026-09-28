@@ -15,9 +15,9 @@
 //!
 //! The assertions count those passes rather than time them: a timing bound
 //! loose enough for a shared machine would not see a factor this large
-//! reliably, and the passes ARE the defect. Its own target, run by the gate
-//! with `--features perf-counters`, because the counters are process-global
-//! (see `uniq_composite_probe.rs`).
+//! reliably, and the passes ARE the defect. In the `counters` target, run by
+//! the gate with `--features perf-counters`, because the counters are
+//! process-global (see `main.rs`).
 
 use spg_engine::{Engine, QueryResult};
 use std::sync::atomic::Ordering::Relaxed;
@@ -35,6 +35,7 @@ fn count(e: &mut Engine, sql: &str) -> i64 {
 
 #[test]
 fn text_keyed_writes_do_not_pass_over_the_table() {
+    let _one_at_a_time = crate::one_at_a_time();
     let counted = {
         let before = spg_engine::UNIQ_PROBE_CALLS.load(Relaxed);
         let mut probe = Engine::new();
@@ -44,11 +45,7 @@ fn text_keyed_writes_do_not_pass_over_the_table() {
         probe.execute("INSERT INTO c VALUES (1)").unwrap();
         spg_engine::UNIQ_PROBE_CALLS.load(Relaxed) > before
     };
-    if !counted {
-        eprintln!(
-            "9.0.3 counters gate: perf-counters is OFF, nothing asserted \
-             (the gate runner passes --features perf-counters)"
-        );
+    if !crate::counting("9.0.3 counters gate", counted) {
         return;
     }
 

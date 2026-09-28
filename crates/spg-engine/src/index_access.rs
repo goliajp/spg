@@ -342,8 +342,15 @@ pub(crate) fn try_pk_walk_top_n<'a>(
                 // v7.37.5-A2b — compiled path: column positions resolved
                 // at compile time; `eval_compiled` is allocator-free per
                 // row (stack reused).
-                let cond = eval::eval_compiled(cw, row_cow.as_ref(), &ctx, &mut eval_stack).ok()?;
-                if !crate::eval::predicate_is_true(&cond, "WHERE", ctx.mysql_dialect).ok()? {
+                let keep = eval::compiled::eval_compiled_pred(
+                    cw,
+                    row_cow.as_ref(),
+                    &ctx,
+                    &mut eval_stack,
+                    ctx.mysql_dialect,
+                )
+                .ok()?;
+                if !keep {
                     continue;
                 }
             } else if let Some(w) = where_expr {

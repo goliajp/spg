@@ -7409,9 +7409,21 @@ impl Engine {
                 // The seek answered the whole predicate. See
                 // `index_access::Seeked`.
             } else if let Some(cw) = &compiled_where {
-                let cond = eval::eval_compiled(cw, row, &ctx, &mut eval_stack)
-                    .map_err(EngineError::Eval)?;
-                if !crate::eval::predicate_is_true(&cond, "WHERE", ctx.mysql_dialect)? {
+                // 9.2.0 — the predicate entry, which carries the shapes that
+                // answer a bool without building a `Value` (r1021's integer
+                // lane, round 482's column-vs-literal). This loop called the
+                // value entry, so a plain single-table WHERE never reached
+                // them; the r1021 pin read that as "counters off" and
+                // asserted nothing.
+                if !eval::compiled::eval_compiled_pred(
+                    cw,
+                    row,
+                    &ctx,
+                    &mut eval_stack,
+                    ctx.mysql_dialect,
+                )
+                .map_err(EngineError::Eval)?
+                {
                     return Ok(());
                 }
             } else if let Some(where_expr) = &stmt.where_ {

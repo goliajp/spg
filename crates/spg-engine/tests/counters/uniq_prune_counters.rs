@@ -5,8 +5,8 @@
 //! binary the parallel runner let every concurrently running insert test
 //! bump them between this test's two reads, diluting the locators-per-
 //! probe ratio — the I06 flake (one failure in three full runs, 5/5
-//! green alone). A separate integration-test target runs in its own
-//! process, so the ratio is this test's engines and nothing else.
+//! green alone). The `counters` target runs in its own process, one test
+//! at a time, so the ratio is this test's engines and nothing else.
 //!
 //! Second defect the move fixes: since round 718 (which took
 //! `perf-counters` off dogfood_replay so the feature stopped leaking
@@ -44,6 +44,7 @@ fn seeded() -> Engine {
 
 #[test]
 fn round493_a_held_snapshot_stops_the_pruning() {
+    let _one_at_a_time = crate::one_at_a_time();
     use spg_engine::{UNIQ_PROBE_CALLS, UNIQ_PROBE_LOCATORS};
     use std::sync::atomic::Ordering::Relaxed;
 
@@ -59,11 +60,7 @@ fn round493_a_held_snapshot_stops_the_pruning() {
         probe.execute("INSERT INTO c VALUES (1)").unwrap();
         UNIQ_PROBE_CALLS.load(Relaxed) > before
     };
-    if !counted {
-        eprintln!(
-            "round493 counters gate: perf-counters is OFF, nothing asserted \
-             (the gate runner passes --features perf-counters)"
-        );
+    if !crate::counting("round493 counters gate", counted) {
         return;
     }
 

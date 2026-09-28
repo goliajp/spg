@@ -8,14 +8,15 @@
 //! a deterministic collation — every collation SPG has — `=` on text is
 //! byte equality, so the raw probe is exact.
 //!
-//! Counted rather than timed, and its own target because the counters are
-//! process-global (see `uniq_composite_probe.rs`).
+//! Counted rather than timed, in the `counters` target because the
+//! counters are process-global (see `main.rs`).
 
 use spg_engine::Engine;
 use std::sync::atomic::Ordering::Relaxed;
 
 #[test]
 fn a_text_component_does_not_cost_the_composite_seek() {
+    let _one_at_a_time = crate::one_at_a_time();
     let counted = {
         let before = spg_engine::MULTI_EQ_PROBES.load(Relaxed);
         let mut probe = Engine::new();
@@ -28,11 +29,7 @@ fn a_text_component_does_not_cost_the_composite_seek() {
             .unwrap();
         spg_engine::MULTI_EQ_PROBES.load(Relaxed) > before
     };
-    if !counted {
-        eprintln!(
-            "9.0.3 counters gate: perf-counters is OFF, nothing asserted \
-             (the gate runner passes --features perf-counters)"
-        );
+    if !crate::counting("9.0.3 counters gate", counted) {
         return;
     }
 

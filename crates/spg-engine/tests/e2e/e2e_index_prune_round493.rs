@@ -143,7 +143,7 @@ fn round493_rollback_restores_a_churned_key() {
 }
 
 // The safety gate itself — `round493_a_held_snapshot_stops_the_pruning`
-// — lives in its own test target (`tests/uniq_prune_counters.rs`, round
+// — lives in the `counters` target (`tests/counters/uniq_prune_counters.rs`, round
 // 751): it reads the process-global UNIQ_PROBE_* counters, which the
 // parallel runner in this binary let other tests dilute (the I06 flake),
 // and which need `--features perf-counters` to count at all.

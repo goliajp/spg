@@ -40,6 +40,7 @@ fn rows_of(e: &mut Engine, sql: &str) -> Vec<String> {
 
 #[test]
 fn a_rebase_does_not_retire_the_collated_index() {
+    let _one_at_a_time = crate::one_at_a_time();
     let counted = {
         let before = spg_engine::INDEX_REBUILDS.load(Relaxed);
         let mut probe = Engine::new();
@@ -51,11 +52,7 @@ fn a_rebase_does_not_retire_the_collated_index() {
         probe.execute("UPDATE w SET s = 'b' WHERE id = 1").unwrap();
         spg_engine::INDEX_REBUILDS.load(Relaxed) > before
     };
-    if !counted {
-        eprintln!(
-            "9.0.4 counters gate: perf-counters is OFF, nothing asserted \
-             (the gate runner passes --features perf-counters)"
-        );
+    if !crate::counting("9.0.4 counters gate", counted) {
         return;
     }
 

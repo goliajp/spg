@@ -8,9 +8,9 @@
 //! turned out unreachable, which is why "is it even reached" is a counter
 //! here rather than an inference.
 //!
-//! Own test target, for the reason `uniq_prune_counters.rs` became one: the
-//! counters are process-global and a neighbour bumping them between two
-//! reads dilutes the reading. The gate runs it separately with
+//! In the `counters` target, for the reason `main.rs` gives: the counters
+//! are process-global and a neighbour bumping them between two reads
+//! dilutes the reading. The gate runs that target with
 //! `--features perf-counters` (`scripts/gate.sh run_gates`).
 
 use spg_engine::Engine;
@@ -28,6 +28,7 @@ fn seeded() -> Engine {
 
 #[test]
 fn r1021_the_int_lane_fires_and_declines_the_rows_it_must() {
+    let _one_at_a_time = crate::one_at_a_time();
     use spg_engine::eval::compiled::{STEP_VM_INTLANE_FALLBACK, STEP_VM_INTLANE_FIRE};
 
     let counted = {
@@ -36,11 +37,7 @@ fn r1021_the_int_lane_fires_and_declines_the_rows_it_must() {
         probe.execute("SELECT i4 FROM il WHERE i4 % 3 = 0").unwrap();
         STEP_VM_INTLANE_FIRE.load(Relaxed) > before
     };
-    if !counted {
-        eprintln!(
-            "r1021 counters gate: perf-counters is OFF, nothing asserted \
-             (the gate runner passes --features perf-counters)"
-        );
+    if !crate::counting("r1021 counters gate", counted) {
         return;
     }
 
@@ -67,13 +64,14 @@ fn r1021_the_int_lane_fires_and_declines_the_rows_it_must() {
     assert_eq!(fired, 3, "the three non-NULL rows are the lane's");
     assert_eq!(fell, 1, "the NULL row must be handed back, not decided");
 
-    // smallint is not admitted, so the shape never classifies as the lane
-    // at all and no row is either decided or handed back by it.
+    // The shape is classified by structure alone, so a smallint predicate
+    // is the lane's shape; its cells are not the lane's values, and every
+    // row is handed back to the ordinary machine undecided.
     let (fired, fell) = measure(&mut e, "SELECT i4 FROM il WHERE i2 % 3 = 0");
     assert_eq!(
         (fired, fell),
-        (0, 0),
-        "a smallint predicate must not reach the lane"
+        (0, 4),
+        "the lane must decide no smallint row and hand every one back"
     );
 
     // A zero divisor is an error the interpreter raises. The lane must

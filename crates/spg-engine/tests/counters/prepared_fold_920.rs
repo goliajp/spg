@@ -9,8 +9,8 @@
 //! evaluating the predicate on every row (0.28 ms against PostgreSQL's
 //! 0.07 for that statement on 200 issues, growing with the table).
 //!
-//! Counted rather than timed, and its own target because the counters are
-//! process-global (see `composite_eq_probe_903.rs`).
+//! Counted rather than timed, in the `counters` target because the
+//! counters are process-global (see `main.rs`).
 
 use spg_engine::Engine;
 use spg_storage::Value;
@@ -18,6 +18,7 @@ use std::sync::atomic::Ordering::Relaxed;
 
 #[test]
 fn a_parameter_made_constant_reaches_the_composite_seek() {
+    let _one_at_a_time = crate::one_at_a_time();
     let counted = {
         let before = spg_engine::MULTI_EQ_PROBES.load(Relaxed);
         let mut probe = Engine::new();
@@ -30,11 +31,7 @@ fn a_parameter_made_constant_reaches_the_composite_seek() {
             .unwrap();
         spg_engine::MULTI_EQ_PROBES.load(Relaxed) > before
     };
-    if !counted {
-        eprintln!(
-            "9.2.0 counters gate: perf-counters is OFF, nothing asserted \
-             (the gate runner passes --features perf-counters)"
-        );
+    if !crate::counting("9.2.0 counters gate", counted) {
         return;
     }
 

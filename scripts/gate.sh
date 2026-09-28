@@ -256,25 +256,25 @@ run_gates() {
     # It cost a prerelease run: `slo_smoke` read SEL p99 4759 µs against
     # a 2000 µs ceiling while the machine it was sharing went from load
     # 5.8 to 12.3, and reported it as the engine blowing its SLO.
-    # r1018 — the two counter pins, each its own cargo invocation.
+    # r1018 — the counter pins, in their own cargo invocation.
     #
     # They read process-global `UNIQ_PROBE_*` counters, which only exist
     # under `perf-counters`, and that feature must not unify into the
     # workspace build (round 718: it leaked through a shared build graph and
     # made target/release/spg-server 7-13x slower). Separate invocation,
-    # separate build graph. Separate TARGETS too, because the counters are
-    # process-global and two tests in one binary dilute each other's reading
-    # — measured, not assumed (round 751, and again in r1018).
+    # separate build graph. Their own process too, because two tests
+    # reading the counters at the same time dilute each other's reading —
+    # measured, not assumed (round 751, and again in r1018). 9.2.0: one
+    # target, `counters`, whose tests run one at a time, instead of seven
+    # targets that each linked the whole engine.
     #
     # They ran nowhere before this. `scripts/gates.sh` had the round-751
     # step and is a hand-copied testbed script `gate.sh` never calls, whose
     # `cd ~/spg` points at a clone that had been stale for six days. A pin
     # outside the gate that runs is a pin that does not exist.
-    for target in uniq_prune_counters uniq_composite_probe pred_int_lane_counters uniq_collated_probe_903 composite_eq_probe_903 rebase_keeps_index_904 prepared_fold_920; do
-        banner "gates: ${target} (perf-counters, own process)"
-        cargo test --profile release-counters --locked \
-            -p spg-engine --features perf-counters --test "$target"
-    done
+    banner "gates: counters (perf-counters, own process)"
+    cargo test --profile release-counters --locked \
+        -p spg-engine --features perf-counters --test counters
     # r1049 — the sqlx suite, against a server this gate starts itself.
     #
     # It had sat behind $SPG_PG_URL since v7.9 and nothing in the gate

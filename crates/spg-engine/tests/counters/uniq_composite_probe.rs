@@ -1,11 +1,11 @@
-//! r1018 — its own test target, for the reason `uniq_prune_counters.rs`
-//! became one: `UNIQ_PROBE_*` are process-global, so a second test bumping
-//! them between this one's two reads dilutes the ratio into meaninglessness.
-//! Measured while writing this: run beside the round-493 test in one target,
-//! the reading came back 4.5 locators per probe against a true 0, and the
-//! assertion failed for the apparatus rather than the code.
+//! r1018 — `UNIQ_PROBE_*` are process-global, so a second test bumping them
+//! between this one's two reads dilutes the ratio into meaninglessness.
+//! Measured while writing this: run beside the round-493 test in one target
+//! at the same time, the reading came back 4.5 locators per probe against a
+//! true 0, and the assertion failed for the apparatus rather than the code.
+//! The `counters` target runs one test at a time (`main.rs`).
 //!
-//! The gate runner invokes this target separately with `--features
+//! The gate runner invokes that target separately with `--features
 //! perf-counters` (`scripts/gate.sh run_gates`), which is also what keeps the
 //! feature out of the workspace build graph.
 
@@ -28,6 +28,7 @@ use spg_engine::Engine;
 /// counted rather than sampled.
 #[test]
 fn r1018_a_scope_leading_composite_unique_does_not_scan_the_table() {
+    let _one_at_a_time = crate::one_at_a_time();
     use spg_engine::{UNIQ_PROBE_CALLS, UNIQ_PROBE_LOCATORS};
     use std::sync::atomic::Ordering::Relaxed;
 
@@ -40,11 +41,7 @@ fn r1018_a_scope_leading_composite_unique_does_not_scan_the_table() {
         probe.execute("INSERT INTO c2 VALUES (1)").unwrap();
         UNIQ_PROBE_CALLS.load(Relaxed) > before
     };
-    if !counted {
-        eprintln!(
-            "r1018 counters gate: perf-counters is OFF, nothing asserted \
-             (the gate runner passes --features perf-counters)"
-        );
+    if !crate::counting("r1018 counters gate", counted) {
         return;
     }
 
