@@ -2393,6 +2393,11 @@ impl Engine {
         {
             self.hand_over_row_redo()?;
         }
+        // 9.2.0 — the table locks it takes, before it reads or writes
+        // anything (see `table_locks`), and before an in-place transaction
+        // copies the database: a copy taken before a wait would not hold
+        // what the transaction waited for.
+        let strongly_locked = self.take_statement_locks(&stmt)?;
         // 9.2.0 (N4) — what an in-place transaction cannot do in place, it
         // does on a copy from here on.
         if self.own_tx_in_place()
@@ -2400,9 +2405,7 @@ impl Engine {
         {
             self.leave_in_place();
         }
-        // 9.2.0 — the table locks it takes, before it reads or writes
-        // anything (see `table_locks`).
-        self.take_statement_locks(&stmt)?;
+        self.take_locked_tables_as_committed(&strongly_locked);
         // 9.2.0 — the clock, read now, in the transaction this statement
         // runs in (a prepared statement keeps its clock calls; see
         // `prepare`).

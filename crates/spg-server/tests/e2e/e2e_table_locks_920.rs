@@ -19,7 +19,7 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-fn unique_dir() -> PathBuf {
+pub(crate) fn unique_dir() -> PathBuf {
     let nanos = crate::common::unique_nanos();
     let p = common::tmp_base().join(format!("spg-table-locks-920-{nanos}"));
     std::fs::create_dir_all(&p).unwrap();
@@ -37,7 +37,7 @@ fn msg(s: &mut TcpStream) -> (u8, Vec<u8>) {
     (h[0], body)
 }
 
-fn connect(addr: &str) -> TcpStream {
+pub(crate) fn connect(addr: &str) -> TcpStream {
     let mut s = common::connect_to(addr);
     s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
     let mut body = 196_608u32.to_be_bytes().to_vec();
@@ -50,7 +50,7 @@ fn connect(addr: &str) -> TcpStream {
 }
 
 /// Simple query: every row as `a|b|…`, or the error as `CODE message`.
-fn q(s: &mut TcpStream, sql: &str) -> Result<Vec<String>, String> {
+pub(crate) fn q(s: &mut TcpStream, sql: &str) -> Result<Vec<String>, String> {
     let mut b = sql.as_bytes().to_vec();
     b.push(0);
     let mut out = vec![b'Q'];
@@ -95,11 +95,11 @@ fn q(s: &mut TcpStream, sql: &str) -> Result<Vec<String>, String> {
     }
 }
 
-fn ok(s: &mut TcpStream, sql: &str) -> Vec<String> {
+pub(crate) fn ok(s: &mut TcpStream, sql: &str) -> Vec<String> {
     q(s, sql).unwrap_or_else(|e| panic!("{sql}: {e}"))
 }
 
-fn spawn(dir: &Path) -> (std::process::Child, String) {
+pub(crate) fn spawn(dir: &Path) -> (std::process::Child, String) {
     let (child, addrs) = common::ServerBuilder::new()
         .arg_path(&dir.join("d.spgdb"))
         .arg("-")

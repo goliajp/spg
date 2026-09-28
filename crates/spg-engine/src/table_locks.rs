@@ -171,12 +171,16 @@ impl crate::Engine {
     /// 9.2.0 — the table locks `stmt` takes before it runs. A plain
     /// SELECT takes its own where it is executed ([`Self::take_select_locks`])
     /// and `LOCK TABLE` in [`Self::exec_lock_table`].
-    pub(crate) fn take_statement_locks(&self, stmt: &Statement) -> Result<(), EngineError> {
+    /// The tables it took a mode stronger than a write's on come back.
+    pub(crate) fn take_statement_locks(
+        &self,
+        stmt: &Statement,
+    ) -> Result<Vec<String>, EngineError> {
         if matches!(stmt, Statement::Select(_) | Statement::LockTable { .. }) {
-            return Ok(());
+            return Ok(Vec::new());
         }
         if !self.table_locks_needed() && !takes_a_strong_lock(stmt) && !self.statement_waits() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let read_tables = crate::transaction::read_tables_of(stmt);
         let wanted = statement_table_locks(stmt, &read_tables);
@@ -205,7 +209,7 @@ impl crate::Engine {
             .into_iter()
             .map(|t| (Target::Table(t), mode))
             .collect();
-        self.take_table_locks(wanted, WaitPolicy::Wait)
+        self.take_table_locks(wanted, WaitPolicy::Wait).map(|_| ())
     }
 
     /// `LOCK [TABLE] name [, …] [IN mode MODE] [NOWAIT]`.
@@ -247,9 +251,9 @@ impl crate::Engine {
         &self,
         wanted: Vec<(Target, TableLockMode)>,
         policy: WaitPolicy,
-    ) -> Result<(), EngineError> {
+    ) -> Result<Vec<String>, EngineError> {
         if wanted.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let in_tx = self.own_open_tx().is_some();
         // A statement running again after a wait keeps what it takes, as
@@ -262,7 +266,7 @@ impl crate::Engine {
             )
         });
         if !keeps && weak && self.shared.rel_strong.load(Ordering::Acquire) == 0 {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let mut rels: Vec<(RelId, String, TableLockMode)> = Vec::with_capacity(wanted.len());
         {
@@ -285,6 +289,18 @@ impl crate::Engine {
         // do not deadlock on the order alone.
         rels.sort_by_key(|(rel, _, mode)| (rel.0, *mode));
         rels.dedup_by_key(|(rel, _, mode)| (rel.0, *mode));
+        let strong: Vec<String> = rels
+            .iter()
+            .filter(|(_, _, m)| {
+                !matches!(
+                    m,
+                    TableLockMode::AccessShare
+                        | TableLockMode::RowShare
+                        | TableLockMode::RowExclusive
+                )
+            })
+            .map(|(_, key, _)| key.clone())
+            .collect();
         let owner = self.session_id();
         let version = self.lock_version();
         let mut locks = self.shared.locks.lock();
@@ -327,7 +343,35 @@ impl crate::Engine {
         self.shared
             .rel_strong
             .store(locks.strong_relation_locks(), Ordering::Release);
-        outcome
+        outcome.map(|()| strong)
+    }
+
+    /// A transaction working on a copy of the database is about to change
+    /// the structure of tables it holds strong locks on. Each it has not
+    /// written is taken as it is committed now: the copy may predate a
+    /// change another transaction committed to it — the one this statement
+    /// waited for — and changing the old one would put that change out of
+    /// the database at this transaction's commit (measured: a UNIQUE the
+    /// other transaction added vanished, its COMMIT having said COMMIT).
+    pub(crate) fn take_locked_tables_as_committed(&mut self, keys: &[String]) {
+        if keys.is_empty() {
+            return;
+        }
+        let Some(tx) = self.own_open_tx() else {
+            return;
+        };
+        let Some(st) = self.tx_catalogs.get_mut(&tx) else {
+            return;
+        };
+        if st.in_place {
+            return;
+        }
+        for key in keys {
+            if st.catalog.dirty_tables().contains(key) {
+                continue;
+            }
+            st.catalog.adopt_table_from(&self.world.catalog, key);
+        }
     }
 
     /// The writer version a table lock is taken under: the transaction's

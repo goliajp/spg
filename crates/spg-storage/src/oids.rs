@@ -232,6 +232,33 @@ impl Catalog {
         );
     }
 
+    /// Take the table keyed `key` as `from` holds it now, with its OID and
+    /// every OID filed under it. For a transaction's copy of the database,
+    /// when a statement is about to change a table the transaction has not
+    /// written: the copy was taken before others committed changes to it.
+    pub fn adopt_table_from(&mut self, from: &Catalog, key: &str) {
+        let Some(table) = from.table_arc_by_key(key) else {
+            return;
+        };
+        if !self.set_table_arc_by_key(key, table.clone()) {
+            self.install_table(key, (*table).clone());
+        }
+        let Some(table_oid) = from.oid_of(OidClass::Table, key) else {
+            return;
+        };
+        let prefix = alloc::format!("{table_oid}/");
+        let adopted: Vec<((OidClass, String), u32)> = from
+            .oids
+            .iter()
+            .filter(|((c, k), _)| {
+                (*c == OidClass::Table && k == key)
+                    || (PER_TABLE.contains(c) && k.starts_with(&prefix))
+            })
+            .map(|(k, o)| (k.clone(), *o))
+            .collect();
+        self.oids.make_mut().extend(adopted);
+    }
+
     /// Forget every per-table entry of the table numbered `table_oid`.
     pub(crate) fn forget_table_children(&mut self, table_oid: u32) {
         let prefix = alloc::format!("{table_oid}/");
