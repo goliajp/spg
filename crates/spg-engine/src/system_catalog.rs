@@ -13,7 +13,8 @@ pub(crate) use function_oids::{
     function_oid, function_oid_by_signature, function_oid_of_key, user_function_for_oid,
 };
 pub(crate) use relation_oids::{
-    relation_display_for_oid, relation_key_for_oid, relation_name_for_oid, relation_oid,
+    relation_display_for_oid, relation_is_visible, relation_key_for_oid, relation_name_for_oid,
+    relation_oid,
 };
 pub(crate) use triggerdef::trigger_def;
 use user_types::type_len_of_oid;

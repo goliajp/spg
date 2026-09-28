@@ -723,6 +723,7 @@ mod e2e_numeric_unconstrained_cast;
 mod e2e_numeric_underscore_input;
 mod e2e_numeric_underscore_sep;
 mod e2e_numnode_tsquery;
+mod e2e_object_visibility_920;
 mod e2e_oid_comparison_900;
 mod e2e_oid_type_round667;
 mod e2e_on_conflict_cardinality;

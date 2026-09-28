@@ -133,17 +133,7 @@ fn composite_key_on_path(cat: &Catalog, listed: &str) -> Option<String> {
 /// `sa.t`, so a schema diff read two different tables as one.
 pub(crate) fn relation_display_for_oid(cat: &Catalog, oid: i64) -> Option<String> {
     let (key, listed) = relation_entry_for_oid(cat, oid)?;
-    let reached = cat
-        .path_key(&listed)
-        // An INDEX is in no registry the catalog path-resolves, so its
-        // own walk answers: the first schema on the path that holds an
-        // index of this name.
-        .or_else(|| index_key_on_path(cat, &listed))
-        // 9.0.3 — nor is a serial column's own sequence: printed
-        // `public.st_id_seq` where PostgreSQL prints `st_id_seq`.
-        .or_else(|| sequence_key_on_path(cat, &listed))
-        .or_else(|| composite_key_on_path(cat, &listed));
-    if reached.as_deref() == Some(key.as_str()) {
+    if reached_by_bare_name(cat, &key, &listed) {
         return Some(listed);
     }
     // The qualifier is written even when it is `public`: a relation in
@@ -154,6 +144,27 @@ pub(crate) fn relation_display_for_oid(cat: &Catalog, oid: i64) -> Option<String
         "{}.{listed}",
         spg_sql::namespace::schema_of(&key)
     ))
+}
+
+/// `pg_table_is_visible`: whether the relation an oid names is the one
+/// its bare name reaches. `None` when the oid names no relation here.
+pub(crate) fn relation_is_visible(cat: &Catalog, oid: i64) -> Option<bool> {
+    let (key, listed) = relation_entry_for_oid(cat, oid)?;
+    Some(reached_by_bare_name(cat, &key, &listed))
+}
+
+fn reached_by_bare_name(cat: &Catalog, key: &str, listed: &str) -> bool {
+    let reached = cat
+        .path_key(listed)
+        // An INDEX is in no registry the catalog path-resolves, so its
+        // own walk answers: the first schema on the path that holds an
+        // index of this name.
+        .or_else(|| index_key_on_path(cat, listed))
+        // 9.0.3 — nor is a serial column's own sequence: printed
+        // `public.st_id_seq` where PostgreSQL prints `st_id_seq`.
+        .or_else(|| sequence_key_on_path(cat, listed))
+        .or_else(|| composite_key_on_path(cat, listed));
+    reached.as_deref() == Some(key)
 }
 
 pub(crate) fn relation_oid(cat: &Catalog, bare: &str) -> Option<i64> {

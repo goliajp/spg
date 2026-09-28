@@ -11,6 +11,7 @@ use super::*;
 
 mod object_privilege_fns;
 mod user_call;
+mod visibility;
 
 /// Dispatch on lowercased function name. v1.4 implements only a handful of
 /// scalar functions; aggregates land in v1.5 alongside GROUP BY.
@@ -2209,11 +2210,7 @@ fn apply_function_dispatch(
                     // resolved name rendered as text (regconfig et al.).
                     _ => return Ok(Value::Bool(true)),
                 };
-                Ok(if oid_names_something(oid, ctx) {
-                    Value::Bool(true)
-                } else {
-                    Value::Null
-                })
+                Ok(visibility::is_visible(name, oid, ctx).map_or(Value::Null, Value::Bool))
             }
         },
         // pg_get_serial_sequence is already handled above; keep
