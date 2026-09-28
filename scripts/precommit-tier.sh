@@ -22,24 +22,29 @@
 #
 # The witness is `git write-tree`. Locally it hashes the INDEX — which
 # during a pre-commit hook is exactly the tree about to be committed.
-# On the testbed, after `git add -A`, it hashes the synced worktree.
-# Equal object ids mean the two trees are byte-identical, whatever
-# either side's HEAD or history says. Unequal means the testbed would
-# be grading something else, and the tier runs locally instead —
-# which is what happens for a partial commit, correctly, because then
-# the worktree is not what is being committed.
+# What is sent is an export of that index (`git checkout-index`), not
+# the worktree, so a partial commit or an untracked file no longer makes
+# the two trees differ; on the testbed, after `git add -A` over a fresh
+# index, `write-tree` hashes what arrived. Equal object ids mean the
+# testbed grades the bytes being committed.
+#
+# The copy compares content, not size and mtime, and does not carry
+# mtimes: a file that changed arrives with a new one, so cargo rebuilds
+# it; one that did not is left alone, so cargo does not.
+#
+# The files the commit changes are computed here, from the index, and
+# passed as SPG_CHANGED_FILES: a testbed's own HEAD is wherever it was
+# last left and says nothing about this commit.
 #
 # Env:
-#   SPG_TESTBED       host to offload to (default mini.local)
-#   SPG_TESTBED_PATH  repo path there (default ~/workspace/goliajp/spg-ci)
+#   SPG_TESTBED       first host (default mini.local)
+#   SPG_TESTBED_PATH  repo path there (default workspace/goliajp/spg-ci)
+#   SPG_TESTBED2      second host, used while the first is busy or down
+#                     (default root@lx64)
+#   SPG_TESTBED2_PATH repo path there (default /root/work/spg-ci)
 #   SPG_NO_OFFLOAD=1  run locally, no questions
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# shellcheck source=lib/git-excludes.sh
-. scripts/lib/git-excludes.sh
-
-host="${SPG_TESTBED:-mini.local}"
-path="${SPG_TESTBED_PATH:-workspace/goliajp/spg-ci}"
 
 run_local() { exec scripts/suite.sh precommit; }
 
@@ -49,81 +54,66 @@ run_local() { exec scripts/suite.sh precommit; }
 # commit vanished with no output at all. Nothing here needs stdin.
 
 [[ -z "${SPG_NO_OFFLOAD:-}" ]] || run_local
-ssh -n -o BatchMode=yes -o ConnectTimeout=4 "$host" true 2>/dev/null || {
-    echo "precommit: ${host} not reachable — running here"
-    run_local
-}
 
 local_tree=$(git write-tree)
+changed=$(git diff --cached --name-only HEAD)
 
-# v7.40.12 — do not rsync over a tier that is already running there.
-#
-# The offload and the long tiers share one directory on the testbed, and
-# this script's rsync `--delete`s into it. Committing while a `full` run
-# was in flight replaced that run's sources underneath it, and the run
-# then failed to COMPILE against half-swapped crates -- twice, with an
-# error naming an enum variant that was plainly present in the file it
-# was reading. Two forty-minute runs were thrown away chasing code that
-# was never wrong.
-#
-# The offload is an optimisation. When the testbed is busy, grading here
-# is the honest answer, and it is the same answer this script already
-# gives when the tree differs or the ssh fails.
-#
-# The witness is the run lock's own owner pid, checked on the far side:
-# a stale lock directory left by a killed run does not count.
-if ssh -n "$host" "cd ${path} 2>/dev/null || exit 1
-    [ -d target/suite/.running ] || exit 1
-    p=\$(sed -n 's/^pid //p' target/suite/.running/owner 2>/dev/null)
-    [ -n \"\$p\" ] || exit 1
-    kill -0 \"\$p\" 2>/dev/null" 2>/dev/null; then
-    echo "precommit: ${host} is running a tier of its own — running here"
-    run_local
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+git checkout-index -a --prefix="$stage/"
+# Ignored, and read by one check; the tier skips that check without it.
+if [ -d tmp/docs ]; then
+    mkdir -p "$stage/tmp" && cp -R tmp/docs "$stage/tmp/"
 fi
 
-global_excludes=$(global_excludes_rsync_args)
-rsync -a --delete --exclude target --exclude .git ${global_excludes:+"$global_excludes"} \
-    ./ "${host}:${path}/" || {
-    echo "precommit: rsync to ${host} failed — running here"
-    run_local
-}
-mirror_global_excludes "$host" "$path" || {
-    echo "precommit: could not give ${host} this machine's ignore rules — running here"
-    run_local
+# Grade on HOST:PATH, or return 1 when that is not possible there.
+try_testbed() {
+    local host=$1 path=$2
+    ssh -n -o BatchMode=yes -o ConnectTimeout=4 "$host" true 2>/dev/null || {
+        echo "precommit: ${host} not reachable"
+        return 1
+    }
+    # v7.40.12 — never sync over a tier already running there: this
+    # rsync `--delete`s into its directory, and a `full` run once failed
+    # to compile against half-swapped crates. The witness is the run
+    # lock's owner pid, so a stale lock left by a killed run does not
+    # count.
+    if ssh -n "$host" "cd ${path} 2>/dev/null || exit 1
+        [ -d target/suite/.running ] || exit 1
+        p=\$(sed -n 's/^pid //p' target/suite/.running/owner 2>/dev/null)
+        [ -n \"\$p\" ] || exit 1
+        kill -0 \"\$p\" 2>/dev/null" 2>/dev/null; then
+        echo "precommit: ${host} is running a tier of its own"
+        return 1
+    fi
+    ssh -n "$host" "mkdir -p ${path} && cd ${path} && { [ -d .git ] || git init -q; }" || return 1
+    rsync -rlpcz --delete --filter='P /target/' --filter='P /.git/' \
+        "$stage/" "${host}:${path}/" || {
+        echo "precommit: rsync to ${host} failed"
+        return 1
+    }
+    # A fresh index, so the tree is a pure function of what arrived.
+    # `git read-tree --empty` rather than `git rm -r --cached .`, which
+    # refuses entries whose index, worktree and HEAD disagree.
+    local remote_tree
+    remote_tree=$(ssh -n "$host" "cd ${path} && git read-tree --empty && git add -A && git write-tree") || {
+        echo "precommit: could not read ${host}'s tree"
+        return 1
+    }
+    if [[ "$local_tree" != "$remote_tree" ]]; then
+        echo "precommit: ${host}'s tree is ${remote_tree}, this commit is ${local_tree}"
+        return 1
+    fi
+    echo "precommit: on ${host}, tree ${local_tree} — the same bytes this commit carries"
+    ssh -n "$host" "cd ${path} && export PATH=\$HOME/.orbstack/bin:\$PATH \
+        && { [ ! -f \$HOME/.cargo/env ] || . \$HOME/.cargo/env; } \
+        && export SPG_CHANGED_FILES=$(printf '%q' "$changed") \
+        && bash scripts/suite.sh precommit"
+    exit $?
 }
 
-# Rebuild the far index FROM THE WORKTREE, rather than adding on top of
-# whatever its HEAD carries.
-#
-# `git add -A` alone was not enough, and the witness said so on its
-# first two runs. The testbed's `.git` is deliberately not synced — its
-# HEAD sits wherever it was last left — so files that are tracked THERE
-# and excluded from the rsync (anything under a `target/`) stay in its
-# index and land in its tree. The first run differed by 1,036 such
-# paths; that is how the appsql artefacts above were found.
-#
-# Emptying the index first makes the tree a pure function of the synced
-# worktree and the ignore rules, which is the thing being compared. The
-# far clone is a scratch checkout; a mass deletion against its stale
-# HEAD costs nothing and is never committed.
-#
-# `git read-tree --empty` rather than `git rm -r --cached .`: the latter
-# REFUSES entries whose index, worktree and HEAD disagree three ways,
-# which is the normal state of a scratch clone, and it refuses them one
-# at a time. The first version of this line suppressed that failure with
-# `;` and `2>&1 >/dev/null` and left one file behind —
-# `xtests/appsql/differ/Cargo.lock` — which is the same
-# swallowed-partial-failure shape as everything else this release fixed.
-remote_tree=$(ssh -n "$host" "cd ${path} && git read-tree --empty && git add -A && git write-tree") || {
-    echo "precommit: could not read ${host}'s tree — running here"
+try_testbed "${SPG_TESTBED:-mini.local}" "${SPG_TESTBED_PATH:-workspace/goliajp/spg-ci}" ||
+    try_testbed "${SPG_TESTBED2:-root@lx64}" "${SPG_TESTBED2_PATH:-/root/work/spg-ci}" || {
+    echo "precommit: no testbed could grade this commit — running here"
     run_local
 }
-
-if [[ "$local_tree" != "$remote_tree" ]]; then
-    echo "precommit: ${host}'s tree is ${remote_tree}, this commit is ${local_tree}"
-    echo "precommit: it would be grading something else — running here"
-    run_local
-fi
-
-echo "precommit: on ${host}, tree ${local_tree} — the same bytes this commit carries"
-ssh -n "$host" "cd ${path} && export PATH=\$HOME/.orbstack/bin:\$PATH && bash scripts/suite.sh precommit"

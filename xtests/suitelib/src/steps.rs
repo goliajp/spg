@@ -3,6 +3,7 @@
 //! Each returns Ok(summary) on pass, Err(reason) on fail — the ledger
 //! does the timing, this module does the work.
 
+pub use crate::changes::{changed_crates, changed_files};
 use crate::crategraph::CrateGraph;
 use crate::proclib::Roster;
 use std::path::Path;
@@ -32,7 +33,7 @@ fn ensure_bench_pg(root: &Path) -> Result<(), String> {
     sh(root, "scripts/ensure-bench-pg.sh").map(|_| ())
 }
 
-fn sh(root: &Path, cmd: &str) -> Result<String, String> {
+pub(crate) fn sh(root: &Path, cmd: &str) -> Result<String, String> {
     let out = Command::new("sh")
         .arg("-c")
         .arg(cmd)
@@ -49,25 +50,6 @@ fn sh(root: &Path, cmd: &str) -> Result<String, String> {
             String::from_utf8_lossy(&out.stderr)
         ))
     }
-}
-
-/// Workspace crates touched by the uncommitted diff (vs HEAD), mapped
-/// through the crate graph's directory table.
-///
-/// # Errors
-/// git failures only; an empty diff is Ok(empty).
-pub fn changed_crates(root: &Path, graph: &CrateGraph) -> Result<Vec<String>, String> {
-    let diff = sh(root, "git diff --name-only HEAD")?;
-    let mut hits: Vec<String> = Vec::new();
-    for file in diff.lines() {
-        for (name, dir) in &graph.dirs {
-            if file.starts_with(dir.as_str()) && !hits.contains(name) {
-                hits.push(name.clone());
-            }
-        }
-    }
-    hits.sort();
-    Ok(hits)
 }
 
 /// `clippy-changed` — clippy over the crates this commit changed.
@@ -114,27 +96,6 @@ pub fn precommit_selection(root: &Path, graph: &CrateGraph) -> Result<Option<Str
     Ok(Some(SHARED_MEMBERS.to_string()))
 }
 
-/// v7.39.12 — did the diff touch a `tests/` directory?
-///
-/// Which clippy targets a changed crate needs. `--lib --bins` covers
-/// `src/`, including its `#[cfg(test)]` modules; `--tests` adds the
-/// integration targets, and on this workspace those are the expensive
-/// ones — `clippy -p spg-engine --all-targets` is 135 s against 52 s
-/// for `--lib` alone, because spg-engine's e2e target carries 6,898
-/// tests.
-///
-/// So the target set follows what the commit actually touched. A
-/// commit that edits `src/` lints `src/`; one that edits `tests/`
-/// lints those too. Either way `gate.sh lint` and CI's `check` job run
-/// `--workspace --all-targets` before anything ships.
-///
-/// # Errors
-/// git failures only.
-pub fn diff_touches_tests(root: &Path) -> Result<bool, String> {
-    let diff = sh(root, "git diff --name-only HEAD")?;
-    Ok(diff.lines().any(|f| f.contains("/tests/")))
-}
-
 pub fn clippy_changed(root: &Path, graph: &CrateGraph) -> Result<String, String> {
     let changed = changed_crates(root, graph)?;
     if changed.is_empty() {
@@ -175,8 +136,7 @@ pub fn clippy_changed(root: &Path, graph: &CrateGraph) -> Result<String, String>
     // that is a cost moved rather than removed.
     //
     // One string, in two places, so the two tiers share. Whichever runs
-    // first pays; the second is free. `diff_touches_tests` stays for
-    // `unit_changed`'s use of it.
+    // first pays; the second is free.
     sh(
         root,
         // Character for character `gate.sh lint`'s line, including the
@@ -363,7 +323,11 @@ pub fn pins_current(root: &Path) -> Result<String, String> {
     // draft that included those made the step red for work the author
     // had not asked to commit yet. A new pin file is seen the moment it
     // is staged, which is the moment it becomes part of a commit.
-    let diff = sh(root, "git diff --name-only --diff-filter=d HEAD")?;
+    let files: Vec<String> = changed_files(root)?
+        .into_iter()
+        .filter(|f| root.join(f).exists())
+        .collect();
+    let diff = files.join("\n");
 
     let mut touched = 0usize;
     let mut ran_total = 0usize;

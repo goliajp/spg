@@ -330,83 +330,20 @@ fn main() {
             // The time is printed rather than dropped: a total that cannot
             // show what it excluded is a total that overstates.
             if tier == "precommit" {
-                // v7.38.19 — the second line is the one that was missing,
-                // and its absence cost four release commits.
-                //
-                // `--all-targets` does not build a lib's UNIT-test
-                // harness: that is the crate compiled with `--cfg test`,
-                // a different artifact from the lib, the bins, the
-                // integration tests and the benches. So `unit-affected`
-                // was compiling twelve crates before it could run a
-                // single test, inside a hard 480 s budget, and reported
-                // 487 s, 658 s and 723 s on three tries while every step
-                // in it was green. The same command with the harnesses
-                // already built takes 132 s.
-                //
-                // Which is exactly what the note above says prepare is
-                // for: a budget that a compile can blow is measuring the
-                // workspace, not the change.
-                // v7.38.22 — and a THIRD, over the same crate selection
-                // the step will use.
-                //
-                // The two above warm the workspace. `unit-affected` then
-                // runs `cargo test -p A -p B …`, and Cargo resolves
-                // features over the SELECTED members — a subset gets a
-                // different feature set for the shared dependencies, so
-                // none of what was just built could be reused and the
-                // step rebuilt from scratch inside a hard 480 s budget.
-                //
-                // Same step, same band, five runs from the reports:
-                // 2289.9 s, 167.8 s, 1585.8 s, 8.9 s, 505.2 s. That is a
-                // 257x spread, and the short readings are the ones where
-                // a previous run happened to leave the subset warm.
-                // v7.39.12 — prepare builds the SAME selection the step
-                // runs, which is workspace-wide.
-                //
-                // It built `-p A -p B … --lib --bins` over the affected
-                // closure while `unit_changed` (also v7.39.12) moved to
-                // one workspace-wide build. Two selections, so cargo
-                // resolved features twice and rebuilt between them: the
-                // ledger's own total read 871 s where the steps summed
-                // to 593 s, and those 278 s were this prepare building
-                // artefacts the step then could not use.
-                //
-                // One selection, named in one place. `affected_selection`
-                // still decides WHICH harnesses run; it no longer
-                // decides what gets built.
-                // v7.39.12 — the member set the steps use, not a
-                // second one. See `steps::precommit_selection`: cargo
-                // resolves features over the selected members, so a
-                // prepare that names a different set builds artefacts
-                // the step cannot use and rebuilds on the way in.
-                //
-                // The ledger caught the last instance of that without
-                // being asked: its own total read 871 s on a run whose
-                // six steps summed to 593 s, and the ledger starts
-                // before the prepare while the step timer starts after
-                // it.
+                // Prepare builds exactly what the steps then run, over the
+                // SAME member selection (`steps::precommit_selection`):
+                // cargo resolves features over the selected members, so a
+                // prepare over a different set builds artefacts a step
+                // cannot use and the step rebuilds inside its budget. Unit
+                // harnesses (`--cfg test`) are their own artefacts, so they
+                // are named here too; so are `--tests`, so the release's
+                // e2e finds them warm (measured 1,937 s cold, 230 s warm).
                 let subset_args: Vec<String> = suitelib::steps::precommit_selection(root, &graph)
                     .ok()
                     .flatten()
                     .map(|flags| {
                         let mut v = vec!["test".to_string(), "-q".to_string()];
                         v.extend(flags.split_whitespace().map(str::to_string));
-                        // v7.39.12 — `--tests` too, so the release's e2e
-                        // finds them built.
-                        //
-                        // Same members is not enough: the release builds
-                        // the integration test targets and this tier did
-                        // not, so they were cold at release time, every
-                        // time. Measured back to back on the testbed —
-                        // `gate.sh e2e` right after a precommit, then
-                        // again with nothing changed between:
-                        //
-                        //     1,937 s   then   230 s
-                        //
-                        // A commit pays that once and the release pays
-                        // nothing for it, which is the trade this tier
-                        // is for: the commit loop is where waiting is
-                        // cheap.
                         v.extend(
                             ["--lib", "--bins", "--tests", "--locked", "--no-run"]
                                 .map(str::to_string),
@@ -415,34 +352,17 @@ fn main() {
                     })
                     .unwrap_or_default();
                 let subset_ref: Vec<&str> = subset_args.iter().map(String::as_str).collect();
-                // v7.39.11 — prepare builds the one thing the tier
-                // actually runs, and nothing else.
-                //
-                // It used to run three cargo invocations. The first,
-                // `build --workspace --all-targets`, compiles every
-                // integration-test binary in the workspace — the e2e
-                // suites, the perf_gate targets, the xtests — none of
-                // which this tier runs; it was the dominant cost of the
-                // whole hook. The second warmed the WORKSPACE-resolved
-                // unit harnesses, which the step cannot reuse for the
-                // reason written above: Cargo resolves features over the
-                // selected members, so the subset gets different
-                // artifacts. Only the third built what `unit-affected`
-                // then runs.
-                //
-                // Measured on this host, same tier: `unit-affected`
-                // 3136.9 s and `clippy-affected` 387.3 s at band 12, on
-                // a run whose every step passed. A pre-commit hook that
-                // costs fifty minutes is one that gets bypassed, and it
-                // was — 7.39.9 and 7.39.10 were both committed with
-                // `--no-verify`.
-                //
-                // `clippy-affected` builds its own artifacts (clippy
-                // compiles with a different driver and shares nothing
-                // with rustc's), and `slt-smoke` builds its own binary,
-                // so neither lost a warm-up it was using.
+                // Clippy and slt-smoke build their own artefacts and share
+                // nothing with this prepare.
+                // Unformatted source fails `fmt` whatever is built, so a
+                // prepare before it only makes the red arrive minutes late.
+                let formatted = std::process::Command::new("cargo")
+                    .args(["fmt", "--all", "--", "--check"])
+                    .current_dir(root)
+                    .output()
+                    .is_ok_and(|o| o.status.success());
                 let mut prep: Vec<(&[&str], &str)> = Vec::new();
-                if !subset_ref.is_empty() {
+                if !subset_ref.is_empty() && formatted {
                     prep.push((
                         subset_ref.as_slice(),
                         "cargo test <shared members> --no-run --lib --bins --tests",

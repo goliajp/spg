@@ -23,6 +23,7 @@
 //! precommit run's critical path, and its own compile time is part of
 //! the tier budget (audit A13).
 
+pub mod changes;
 pub mod config;
 pub mod crategraph;
 pub mod preflightlib;
