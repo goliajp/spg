@@ -34,6 +34,14 @@ impl Engine {
         cols: &[ColumnSchema],
     ) -> Option<EngineError> {
         let cat = self.active_catalog();
+        // A qualified name no user function answers is judged as the
+        // built-in it reaches, where it reaches one.
+        if spg_sql::namespace::is_qualified(lowered)
+            && cat.functions_on_path(lowered).is_empty()
+            && cat.schema_reaches_builtins(spg_sql::namespace::schema_of(lowered))
+        {
+            return self.unresolved_call(spg_sql::namespace::bare_of(lowered), args, cols);
+        }
         if crate::eval::arity::KNOWN_FUNCTION_NAMES
             .binary_search(&lowered)
             .is_ok()
@@ -45,11 +53,7 @@ impl Engine {
         // a window function, a table function, a type's
         // constructor. Asking the catalog is cheap and asking it
         // here keeps the refusal to names nothing at all answers.
-        if cat
-            .functions()
-            .values()
-            .any(|f| f.name.eq_ignore_ascii_case(lowered))
-        {
+        if !cat.functions_on_path(lowered).is_empty() {
             return None;
         }
         if crate::aggregate::is_aggregate_name(lowered) {
@@ -104,7 +108,11 @@ impl Engine {
             return None;
         }
         Some(EngineError::Eval(EvalError::TypeMismatch {
-            detail: alloc::format!("function {lowered}({}) does not exist", types.join(", ")),
+            detail: alloc::format!(
+                "function {}({}) does not exist",
+                spg_sql::namespace::display_key(lowered),
+                types.join(", ")
+            ),
         }))
     }
 

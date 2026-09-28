@@ -248,9 +248,12 @@ impl Engine {
             )));
         }
         self.require_schema_owner(schema)?;
-        if spg_storage::is_builtin_schema(schema) || !self.relations_in_schema(schema).is_empty() {
+        if spg_storage::is_builtin_schema(schema)
+            || !self.relations_in_schema(schema).is_empty()
+            || !self.functions_in_schema(schema).is_empty()
+        {
             return Err(EngineError::Unsupported(alloc::format!(
-                "ALTER SCHEMA {schema} RENAME TO: renaming a schema that holds relations is not supported"
+                "ALTER SCHEMA {schema} RENAME TO: renaming a schema that holds relations or functions is not supported"
             )));
         }
         let owner = cat.schema_owner(schema).map(String::from);

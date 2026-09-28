@@ -4,6 +4,9 @@
 //! catalog (or Engine state, for roles/settings/users) to a
 //! `(schema, rows)` pair that `materialise_meta_view` installs.
 
+mod triggerdef;
+pub(crate) use triggerdef::trigger_def;
+
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -16730,8 +16733,8 @@ pub(crate) fn synth_pg_proc(
         let nargs = crate::acl::function_arg_count(&def.args_repr);
         rows.push(Row::new(alloc::vec![
             Value::BigInt(user_oid),
-            Value::text(def.name.clone()),
-            Value::BigInt(2200), // pronamespace — public
+            Value::text(alloc::string::String::from(def.bare_name())),
+            Value::BigInt(namespace_oid_for_relname(cat, &def.name)),
             Value::BigInt(roles.owner_oid(def.owner.as_deref())),
             // prolang: 14 = sql, 13647 = plpgsql — `pg_language`'s own oids
             // (measured on 18.6). It said 13, which is `c`, and matched no
@@ -20769,8 +20772,9 @@ pub(crate) fn render_function_def(f: &spg_storage::FunctionDef) -> alloc::string
         alloc::format!(" {}\n", attrs.join(" "))
     };
     alloc::format!(
-        "CREATE OR REPLACE FUNCTION public.{}({args})\n RETURNS {returns}\n LANGUAGE {}\n{attr_line}AS $function${}$function$\n",
-        f.name,
+        "CREATE OR REPLACE FUNCTION {}.{}({args})\n RETURNS {returns}\n LANGUAGE {}\n{attr_line}AS $function${}$function$\n",
+        f.schema(),
+        f.bare_name(),
         f.language,
         f.body,
     )
@@ -20796,56 +20800,6 @@ pub(crate) fn domain_constraint_def(
         crate::catalog_deparse::domain_check_text(&check.expr, d.base_type, qualify.then_some(cat))
             .unwrap_or_else(|| alloc::format!("({})", check.expr));
     Some(alloc::format!("CHECK ({body})"))
-}
-
-/// 8.0.3 — `pg_get_triggerdef`: the CREATE TRIGGER PG prints, measured on
-/// 18.6. Events in PG's fixed order (INSERT, DELETE, UPDATE, TRUNCATE)
-/// whatever order they were written in; the table always schema-qualified;
-/// the function qualified when the search path leaves `public` out; the
-/// WHEN predicate in catalog form, doubly parenthesised.
-pub(crate) fn trigger_def(cat: &Catalog, oid: i64, qualify: bool) -> Option<alloc::string::String> {
-    let index = usize::try_from(oid.checked_sub(OID_TRIGGER_BASE + 1)?).ok()?;
-    let t = cat.triggers().get(index)?;
-    let has = |ev: &str| t.events.iter().any(|e| e.eq_ignore_ascii_case(ev));
-    let mut events: Vec<alloc::string::String> = Vec::new();
-    for ev in ["INSERT", "DELETE", "UPDATE", "TRUNCATE"] {
-        if !has(ev) {
-            continue;
-        }
-        if ev == "UPDATE" && !t.update_columns.is_empty() {
-            events.push(alloc::format!("UPDATE OF {}", t.update_columns.join(", ")));
-        } else {
-            events.push(alloc::string::String::from(ev));
-        }
-    }
-    let level = if t.for_each.eq_ignore_ascii_case("ROW") {
-        "ROW"
-    } else {
-        "STATEMENT"
-    };
-    let when = if t.when_condition.trim().is_empty() {
-        alloc::string::String::new()
-    } else {
-        let cols = cat
-            .get(&t.table)
-            .map(|tb| tb.schema().columns.clone())
-            .unwrap_or_default();
-        let pred = crate::catalog_deparse::predicate_text(
-            &t.when_condition,
-            &cols,
-            qualify.then_some(cat),
-        )
-        .unwrap_or_else(|| t.when_condition.clone());
-        alloc::format!(" WHEN ({pred})")
-    };
-    Some(alloc::format!(
-        "CREATE TRIGGER {} {} {} ON public.{} FOR EACH {level}{when} EXECUTE FUNCTION {}()",
-        t.name,
-        t.timing.to_ascii_uppercase(),
-        events.join(" OR "),
-        t.table,
-        crate::qualify::user_object_name(&t.function, qualify),
-    ))
 }
 
 /// 8.0.3 — a user function's argument list as PG prints it

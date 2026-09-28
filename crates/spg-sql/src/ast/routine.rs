@@ -82,3 +82,13 @@ pub enum RoutineKind {
     Procedure,
     Routine,
 }
+
+/// A called function's name as SQL writes it: a written schema is kept, as
+/// `schema.name`; a bare name as it was.
+pub(crate) fn shown_call_name(name: &str) -> alloc::borrow::Cow<'_, str> {
+    if crate::namespace::is_qualified(name) {
+        alloc::borrow::Cow::Owned(super::quote_ident(name))
+    } else {
+        alloc::borrow::Cow::Borrowed(name)
+    }
+}

@@ -854,10 +854,7 @@ pub(crate) fn describe_expr_type(e: &Expr, schema_cols: &[ColumnSchema]) -> Opti
 /// the select-item loop falls back to a named TEXT column instead of
 /// erasing the whole statement's column list.
 fn user_function_shape(name: &str, cat: Option<&Catalog>) -> Option<ExprShape> {
-    let def = cat?
-        .functions()
-        .values()
-        .find(|f| f.name.eq_ignore_ascii_case(name))?;
+    let def = *cat?.functions_on_path(name).first()?;
     let declared = def.returns.trim();
     let lower = declared.to_ascii_lowercase();
     if lower == "void" || lower.starts_with("setof") || lower.starts_with("table") {
@@ -865,7 +862,7 @@ fn user_function_shape(name: &str, cat: Option<&Catalog>) -> Option<ExprShape> {
     }
     let ty = crate::conversions::type_name_to_data_type(declared)?;
     Some(ExprShape {
-        name: name.to_ascii_lowercase(),
+        name: spg_sql::namespace::bare_of(name).to_ascii_lowercase(),
         ty,
         nullable: true,
     })

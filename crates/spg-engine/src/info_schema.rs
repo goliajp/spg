@@ -6402,7 +6402,7 @@ pub(crate) fn synth_derived_info_schema(
                         let probe = arg_column(&ptype);
                         let mut v = alloc::vec![
                             Value::text(alloc::string::String::from(catalog_name)),
-                            Value::text("public"),
+                            Value::text(alloc::string::String::from(def.schema())),
                             Value::text(specific.clone()),
                             #[allow(clippy::cast_possible_wrap)]
                             Value::Int((j + 1) as i32),
@@ -6446,11 +6446,11 @@ pub(crate) fn synth_derived_info_schema(
                             Value::text(owner.clone()),
                             Value::text(alloc::string::String::from(grantee)),
                             c(),
-                            Value::text("public"),
+                            Value::text(alloc::string::String::from(def.schema())),
                             Value::text(specific.clone()),
                             c(),
-                            Value::text("public"),
-                            Value::text(def.name.clone()),
+                            Value::text(alloc::string::String::from(def.schema())),
+                            Value::text(alloc::string::String::from(def.bare_name())),
                             Value::text("EXECUTE"),
                             Value::text(alloc::string::String::from(grantable)),
                         ])
@@ -6485,7 +6485,7 @@ pub(crate) fn synth_derived_info_schema(
 fn specific_name_of(def: &spg_storage::FunctionDef, i: usize) -> alloc::string::String {
     #[allow(clippy::cast_possible_wrap)]
     let oid = crate::system_catalog::OID_FUNC_BASE + 1 + i as i64;
-    alloc::format!("{}_{oid}", def.name)
+    alloc::format!("{}_{oid}", def.bare_name())
 }
 
 /// A function's declared arguments, as `(name, type, default)`.

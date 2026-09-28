@@ -5,6 +5,8 @@
 //! methods are dispatched from `Engine::execute` (hence pub(crate)) and
 //! drive the catalog / storage schema mutations.
 
+mod drop_schema;
+
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -3392,10 +3394,9 @@ impl Engine {
             .or_else(|| {
                 let names_user_function = stmt.expression.as_ref().is_some_and(|e| {
                     let src = alloc::format!("{e}");
-                    self.active_catalog()
-                        .functions()
-                        .values()
-                        .any(|f| src.contains(&alloc::format!("{}(", f.name)))
+                    self.active_catalog().functions().values().any(|f| {
+                        src.contains(&alloc::format!("{}(", spg_sql::namespace::bare_of(&f.name)))
+                    })
                 });
                 names_user_function
                     .then(|| crate::expr_index::function_scope_all(self.active_catalog()))
@@ -6100,6 +6101,7 @@ impl Engine {
         &mut self,
         s: spg_sql::ast::CreateFunctionStatement,
     ) -> Result<QueryResult, EngineError> {
+        let name = self.routine_create_key(&s.name)?;
         self.check_function_types(&s)?;
         self.check_function_body(&s)?;
         let args_repr = render_function_args(&s.args);
@@ -6115,7 +6117,7 @@ impl Engine {
             spg_sql::ast::FunctionBody::Raw(s) => s.clone(),
         };
         let def = spg_storage::FunctionDef {
-            name: s.name.clone(),
+            name,
             args_repr,
             returns,
             language: s.language.clone(),
@@ -6210,7 +6212,9 @@ impl Engine {
             timing: alloc::string::String::from(timing),
             events,
             for_each: alloc::string::String::from(for_each),
-            function: s.function.clone(),
+            // The function the name reaches now, by its stored name.
+            function: (self.active_catalog().functions_on_path(&s.function).first())
+                .map_or_else(|| s.function.clone(), |f| f.name.clone()),
             update_columns: s.update_columns.clone(),
             // v7.16.1 — every trigger is born enabled. Toggled
             // by ALTER TABLE … { ENABLE | DISABLE } TRIGGER.
@@ -6981,18 +6985,21 @@ impl Engine {
             // answered the way `DROP FUNCTION` answers it: one overload
             // moves, several refuse in PostgreSQL's own sentence.
             K::Function => {
-                let overloads = cat.functions_named(name).len();
-                if overloads == 0 {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "function {name} does not exist"
-                    )));
-                }
-                if overloads > 1 {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "function name \"{name}\" is not unique HINT: Specify the argument list to select the function unambiguously."
-                    )));
-                }
-                cat.rename_function(name, new_name);
+                let shown = spg_sql::namespace::display_key(name);
+                let stored = match cat.functions_on_path(name).as_slice() {
+                    [f] => f.name.clone(),
+                    [] => {
+                        return Err(EngineError::Unsupported(alloc::format!(
+                            "function {shown} does not exist"
+                        )));
+                    }
+                    _ => {
+                        return Err(EngineError::Unsupported(alloc::format!(
+                            "function name \"{shown}\" is not unique HINT: Specify the argument list to select the function unambiguously."
+                        )));
+                    }
+                };
+                cat.rename_function(&stored, new_name);
             }
         }
         // A view or a materialized view is a relation another view can
@@ -7082,15 +7089,19 @@ impl Engine {
                     .set_object_owner(which, name, role);
             }
             K::Function => {
-                let mut found = false;
-                for f in self.active_catalog_mut().functions_named_mut(name) {
-                    f.owner = Some(alloc::string::String::from(role));
-                    found = true;
-                }
-                if !found {
+                let Some(stored) = self
+                    .active_catalog()
+                    .functions_on_path(name)
+                    .first()
+                    .map(|f| f.name.clone())
+                else {
                     return Err(EngineError::Unsupported(alloc::format!(
-                        "function {name}() does not exist"
+                        "function {}() does not exist",
+                        spg_sql::namespace::display_key(name)
                     )));
+                };
+                for f in self.active_catalog_mut().functions_named_mut(&stored) {
+                    f.owner = Some(alloc::string::String::from(role));
                 }
             }
         }
@@ -7397,78 +7408,6 @@ impl Engine {
         })
     }
 
-    /// v7.17.0 Phase 1.6 — `DROP SCHEMA [IF EXISTS] names`.
-    /// Built-in schemas always reject the drop with a clear
-    /// error.
-    pub(crate) fn exec_drop_schema(
-        &mut self,
-        names: &[String],
-        if_exists: bool,
-        cascade: bool,
-    ) -> Result<QueryResult, EngineError> {
-        let mut removed = 0usize;
-        for name in names {
-            // 9.0.0 (C9) — a schema owns relations now, so RESTRICT (the
-            // default) has something to refuse and CASCADE has something
-            // to take. PostgreSQL 18.6's sentences, measured.
-            let owned = self.relations_in_schema(name);
-            if !owned.is_empty() {
-                if !cascade {
-                    // 9.0.2 — PostgreSQL 18.6's own sentence, each dependent
-                    // on its own DETAIL line (measured). The message was a
-                    // Rust string continuation that kept its indentation, so
-                    // it arrived with thirty spaces in the middle and a count
-                    // where PostgreSQL names the objects.
-                    let detail: Vec<String> = self
-                        .cascade_listing(&owned)
-                        .into_iter()
-                        .map(|(kind, obj)| alloc::format!("{kind} {obj} depends on schema {name}"))
-                        .collect();
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "cannot drop schema {name} because other objects depend on it\n\
-                         DETAIL:  {}\n\
-                         HINT:  Use DROP ... CASCADE to drop the dependent objects too.",
-                        detail.join("\n")
-                    )));
-                }
-                // 9.0.2 — PostgreSQL says what CASCADE took, and sentori
-                // measured SPG saying nothing: `DROP SCHEMA sa CASCADE`
-                // over a table and two views answers, on 18.6,
-                //
-                //   NOTICE:  drop cascades to 3 other objects
-                //   DETAIL:  drop cascades to table sa.t
-                //   drop cascades to view sa.v1
-                //   drop cascades to view sa.v3
-                //
-                // A sequence a column OWNS goes with its table silently, as
-                // an index does, so it is not listed.
-                let listed = self.cascade_listing(&owned);
-                self.notice_cascade(&listed);
-                for key in owned {
-                    self.drop_relation_key(&key);
-                }
-            }
-            let was_present = self
-                .active_catalog_mut()
-                .drop_schema(name)
-                .map_err(EngineError::Storage)?;
-            if was_present {
-                removed += 1;
-            } else if !if_exists {
-                return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                    alloc::format!("schema {name:?} does not exist"),
-                )));
-            } else {
-                // v7.39 (read01 round 46) — PG's IF EXISTS skip NOTICE.
-                self.notice(alloc::format!("schema {name:?} does not exist, skipping"));
-            }
-        }
-        Ok(QueryResult::CommandOk {
-            affected: removed,
-            modified_catalog: removed > 0 && self.catalog_change_is_committed(),
-        })
-    }
-
     /// 9.0.0 (C9) — `ALTER TABLE t SET SCHEMA s`: the relation moves.
     /// PostgreSQL 18.6 refuses a schema that does not exist and a move
     /// onto a name the target schema already holds.
@@ -7490,7 +7429,7 @@ impl Engine {
     /// 9.0.2 — the objects a CASCADE names, as `(kind, name)`, in the
     /// order PostgreSQL lists them for the shapes measured: tables, then
     /// views, then the sequences no column owns.
-    fn cascade_listing(&self, keys: &[String]) -> Vec<(&'static str, String)> {
+    pub(crate) fn cascade_listing(&self, keys: &[String]) -> Vec<(&'static str, String)> {
         let cat = self.active_catalog();
         let shown = |k: &str| spg_sql::namespace::display_key(k);
         let mut out = Vec::new();
@@ -7518,7 +7457,7 @@ impl Engine {
 
     /// PostgreSQL's CASCADE notice: one object on one line, more than one
     /// behind a count with the list in DETAIL.
-    fn notice_cascade(&mut self, objects: &[(&'static str, String)]) {
+    pub(crate) fn notice_cascade(&mut self, objects: &[(&'static str, String)]) {
         match objects {
             [] => {}
             [(kind, name)] => self.notice(alloc::format!("drop cascades to {kind} {name}")),

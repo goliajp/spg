@@ -10234,7 +10234,7 @@ impl fmt::Display for Expr {
                 }
             }
             Self::FunctionCall { name, args, .. } => {
-                write!(f, "{name}(")?;
+                write!(f, "{}(", routine::shown_call_name(name))?;
                 for (i, a) in args.iter().enumerate() {
                     if i > 0 {
                         f.write_str(", ")?;

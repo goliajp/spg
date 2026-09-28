@@ -3192,11 +3192,8 @@ fn eval_cast_arm(
                 Some((n, rest)) => (n.trim(), Some(rest.trim_end_matches(')'))),
                 None => (raw, None),
             };
-            let bare = name_part
-                .strip_prefix("public.")
-                .unwrap_or(name_part)
-                .trim_matches('"');
-            let cands = cat.functions_named(bare);
+            let written = spg_sql::namespace::key_from_text(name_part);
+            let cands = cat.functions_on_path(&written);
             if let Some(args_txt) = args_part {
                 // An overload IS distinguishable here — the argument list
                 // is what regprocedure exists to carry.
@@ -3207,12 +3204,13 @@ fn eval_cast_arm(
                     .find(|f| crate::system_catalog::canonical_arg_types(&f.args_repr) == want)
                 {
                     let rendered = alloc::format!(
-                        "{bare}({})",
+                        "{}({})",
+                        spg_sql::namespace::display_key(&f.name),
                         crate::system_catalog::canonical_arg_types(&f.args_repr)
                     );
                     // v7.39 (round 342, V65) — dual shape: the oid for
                     // catalog joins, the rendering for display.
-                    let oid = crate::system_catalog::function_oid_by_signature(cat, bare, &want)
+                    let oid = crate::system_catalog::function_oid_by_signature(cat, &f.name, &want)
                         .unwrap_or(0);
                     return Ok(Value::RegProc(oid, rendered.into()));
                 }
@@ -3220,12 +3218,14 @@ fn eval_cast_arm(
                 match cands.len() {
                     0 => {}
                     1 => {
-                        let oid = crate::system_catalog::function_oid(cat, bare).unwrap_or(0);
-                        return Ok(Value::RegProc(oid, bare.into()));
+                        let shown = spg_sql::namespace::display_key(&cands[0].name);
+                        let oid = crate::system_catalog::function_oid(cat, &cands[0].name);
+                        return Ok(Value::RegProc(oid.unwrap_or(0), shown.into()));
                     }
                     _ => {
+                        let written = spg_sql::namespace::display_key(&written);
                         return Err(EvalError::TypeMismatch {
-                            detail: alloc::format!("more than one function named \"{bare}\""),
+                            detail: alloc::format!("more than one function named \"{written}\""),
                         });
                     }
                 }
@@ -4340,10 +4340,7 @@ fn declared_param_names(fname: &str, ctx: &EvalContext<'_>) -> Option<alloc::vec
         return Some(builtin.iter().map(|s| (*s).to_string()).collect());
     }
     let cat = ctx.catalog?;
-    let def = cat
-        .functions()
-        .values()
-        .find(|f| f.name.eq_ignore_ascii_case(&lower))?;
+    let def = *cat.functions_on_path(&lower).first()?;
     let names = spg_storage::function_arg_names(&def.args_repr);
     if names.iter().all(alloc::string::String::is_empty) {
         return None;

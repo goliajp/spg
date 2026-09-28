@@ -1,0 +1,111 @@
+//! `DROP SCHEMA`.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::{Engine, EngineError, QueryResult};
+
+impl Engine {
+    /// v7.17.0 Phase 1.6 — `DROP SCHEMA [IF EXISTS] names`.
+    /// Built-in schemas always reject the drop with a clear
+    /// error.
+    pub(crate) fn exec_drop_schema(
+        &mut self,
+        names: &[String],
+        if_exists: bool,
+        cascade: bool,
+    ) -> Result<QueryResult, EngineError> {
+        let mut removed = 0usize;
+        for name in names {
+            // 9.0.0 (C9) — a schema owns relations now, so RESTRICT (the
+            // default) has something to refuse and CASCADE has something
+            // to take. PostgreSQL 18.6's sentences, measured.
+            let owned = self.relations_in_schema(name);
+            let functions = self.functions_in_schema(name);
+            if !owned.is_empty() || !functions.is_empty() {
+                if !cascade {
+                    // 9.0.2 — PostgreSQL 18.6's own sentence, each dependent
+                    // on its own DETAIL line (measured). The message was a
+                    // Rust string continuation that kept its indentation, so
+                    // it arrived with thirty spaces in the middle and a count
+                    // where PostgreSQL names the objects.
+                    let detail: Vec<String> = functions
+                        .iter()
+                        .map(|(_, shown)| ("function", shown.clone()))
+                        .chain(self.cascade_listing(&owned))
+                        .map(|(kind, obj)| alloc::format!("{kind} {obj} depends on schema {name}"))
+                        .collect();
+                    return Err(EngineError::Unsupported(alloc::format!(
+                        "cannot drop schema {name} because other objects depend on it\n\
+                         DETAIL:  {}\n\
+                         HINT:  Use DROP ... CASCADE to drop the dependent objects too.",
+                        detail.join("\n")
+                    )));
+                }
+                // 9.0.2 — PostgreSQL says what CASCADE took, and sentori
+                // measured SPG saying nothing: `DROP SCHEMA sa CASCADE`
+                // over a table and two views answers, on 18.6,
+                //
+                //   NOTICE:  drop cascades to 3 other objects
+                //   DETAIL:  drop cascades to table sa.t
+                //   drop cascades to view sa.v1
+                //   drop cascades to view sa.v3
+                //
+                // A sequence a column OWNS goes with its table silently, as
+                // an index does, so it is not listed.
+                let listed: Vec<(&'static str, String)> = functions
+                    .iter()
+                    .map(|(_, shown)| ("function", shown.clone()))
+                    .chain(self.cascade_listing(&owned))
+                    .collect();
+                self.notice_cascade(&listed);
+                for (key, _) in functions {
+                    self.active_catalog_mut().drop_function_by_key(&key);
+                }
+                for key in owned {
+                    self.drop_relation_key(&key);
+                }
+            }
+            let was_present = self
+                .active_catalog_mut()
+                .drop_schema(name)
+                .map_err(EngineError::Storage)?;
+            if was_present {
+                removed += 1;
+            } else if !if_exists {
+                return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
+                    alloc::format!("schema {name:?} does not exist"),
+                )));
+            } else {
+                // v7.39 (read01 round 46) — PG's IF EXISTS skip NOTICE.
+                self.notice(alloc::format!("schema {name:?} does not exist, skipping"));
+            }
+        }
+        Ok(QueryResult::CommandOk {
+            affected: removed,
+            modified_catalog: removed > 0 && self.catalog_change_is_committed(),
+        })
+    }
+
+    /// The functions a schema holds: each one's key, and its name as a
+    /// message shows it (`fs.g(integer)`). Functions come first in the
+    /// listing; PostgreSQL lists by creation, which SPG does not record.
+    pub(crate) fn functions_in_schema(&self, schema: &str) -> Vec<(String, String)> {
+        self.active_catalog()
+            .functions()
+            .iter()
+            .filter(|(_, f)| {
+                spg_sql::namespace::is_qualified(&f.name)
+                    && spg_sql::namespace::schema_of(&f.name) == schema
+            })
+            .map(|(key, f)| {
+                let shown = alloc::format!(
+                    "{}({})",
+                    spg_sql::namespace::display_key(&f.name),
+                    crate::system_catalog::canonical_arg_types(&f.args_repr)
+                );
+                (key.clone(), shown)
+            })
+            .collect()
+    }
+}

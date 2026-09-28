@@ -71,7 +71,9 @@ pub(super) fn copy_sqlstate(msg: &str) -> Option<&'static str> {
 
 /// 9.2.0 — schemas, and who may give or change one.
 pub(super) fn schema_sqlstate(msg: &str) -> Option<&'static str> {
-    if msg.contains("schema \"") && msg.ends_with("does not exist") {
+    if (msg.contains("schema \"") && msg.ends_with("does not exist"))
+        || msg.contains("no schema has been selected to create in")
+    {
         return Some("3F000");
     }
     if msg.contains("schema \"") && msg.ends_with("already exists") {

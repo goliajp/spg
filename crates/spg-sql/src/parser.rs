@@ -1491,16 +1491,7 @@ impl Parser {
                     self.advance();
                     let mut names: Vec<(String, Option<Vec<String>>)> = Vec::new();
                     loop {
-                        let mut parts: Vec<String> = Vec::new();
-                        loop {
-                            parts.push(self.expect_ident_like()?);
-                            if matches!(self.peek(), Token::Dot) {
-                                self.advance();
-                            } else {
-                                break;
-                            }
-                        }
-                        let fname = parts.pop().expect("at least one part");
+                        let fname = self.expect_routine_name()?;
                         // v7.39 (read01 round 62) — the signature picks the
                         // overload, so it is captured.
                         let sig = if matches!(self.peek(), Token::LParen) {
@@ -5643,7 +5634,7 @@ impl Parser {
         &mut self,
         or_replace: bool,
     ) -> Result<Statement, ParseError> {
-        let name = self.expect_ident_like()?;
+        let name = self.expect_routine_name()?;
         // Argument list. v7.12.4 commonly sees the empty `()`
         // (trigger functions); typed args parse and round-trip
         // but the executor only invokes nullary functions.
@@ -7322,7 +7313,7 @@ impl Parser {
                 "expected FUNCTION / PROCEDURE after EXECUTE, got {fn_or_proc:?}"
             )));
         }
-        let function = self.expect_ident_like()?;
+        let function = self.expect_routine_name()?;
         // Optional empty arg list `()`.
         if matches!(self.peek(), Token::LParen) {
             self.advance();
@@ -11425,10 +11416,9 @@ impl Parser {
                 };
                 // 9.0.2 (C9) — a view's name is a relation name; its
                 // schema is kept. A function keeps the older reading.
-                let name = if matches!(
-                    kind,
-                    crate::ast::AlterObjectKind::Function | crate::ast::AlterObjectKind::Schema
-                ) {
+                let name = if matches!(kind, crate::ast::AlterObjectKind::Function) {
+                    self.expect_routine_name()?
+                } else if matches!(kind, crate::ast::AlterObjectKind::Schema) {
                     self.expect_ident_like()?
                 } else {
                     self.expect_relation_name()?
@@ -27437,13 +27427,17 @@ impl Parser {
             // relation called `public` — `missing FROM-clause entry for
             // table "public"` (sentori, 9.0.1).
             let name = self.expect_one_ident()?;
-            // v7.14.0 — schema-qualified function call
-            // `<schema>.<fn>(args)`. PG dumps emit
-            // `pg_catalog.set_config(...)` in the preamble. SPG
-            // is single-namespace: drop the schema prefix and
-            // route the dispatch on the bare function name.
+            // `<schema>.<fn>(args)`. A `pg_catalog.` call is a built-in
+            // (pg_dump's preamble writes `pg_catalog.set_config(...)`);
+            // any other schema is kept, so the call reaches that schema's
+            // function and no other. A MySQL qualifier names a database.
             if matches!(self.peek(), Token::LParen) {
-                return self.finish_ident_atom(name, token);
+                let called = if self.mysql_dialect || first.eq_ignore_ascii_case("pg_catalog") {
+                    name
+                } else {
+                    alloc::format!("{first}{}{name}", crate::namespace::SEP)
+                };
+                return self.finish_ident_atom(called, token);
             }
             // 9.0.2 (C9) — `schema.table.column`. The relation is the
             // MIDDLE part; the first names its schema, which a FROM

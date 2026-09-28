@@ -1,0 +1,158 @@
+//! Which user functions a name reaches.
+//!
+//! A function is keyed the way a relation is: its bare name in `public`,
+//! `schema\0name` in any other schema. A name the client wrote arrives the
+//! way the parser keeps it — `schema\0name` when a schema was written
+//! (`public` included), bare when none was.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_sql::namespace::{bare_of, is_qualified, qualified_key, schema_of};
+
+use crate::{Catalog, FunctionDef};
+
+impl Catalog {
+    /// The schemas an unqualified name is looked up in, in order: the
+    /// search path, or `public` alone for a session that never set one.
+    fn function_path(&self) -> Vec<String> {
+        let path = &self.names().search_path;
+        if path.is_empty() {
+            alloc::vec![String::from("public")]
+        } else {
+            path.clone()
+        }
+    }
+
+    /// The functions a written name reaches: a qualified one only its own
+    /// schema's; a bare one each schema's on the path, where an earlier
+    /// schema's function hides a later one's of the same signature.
+    #[must_use]
+    pub fn functions_on_path(&self, written: &str) -> Vec<&FunctionDef> {
+        if is_qualified(written) {
+            return self.functions_named(&qualified_key(schema_of(written), bare_of(written)));
+        }
+        let mut found: Vec<&FunctionDef> = Vec::new();
+        for schema in self.function_path() {
+            for f in self.functions_named(&qualified_key(&schema, written)) {
+                let hidden = found.iter().any(|seen| {
+                    crate::function_arg_types(&seen.args_repr)
+                        == crate::function_arg_types(&f.args_repr)
+                });
+                if !hidden {
+                    found.push(f);
+                }
+            }
+        }
+        found
+    }
+
+    /// The overload `written(types)` names on the path, or every overload
+    /// `written` reaches when no argument list was given.
+    #[must_use]
+    pub fn routines_on_path(&self, written: &str, types: Option<&[String]>) -> Vec<&FunctionDef> {
+        let all = self.functions_on_path(written);
+        let Some(types) = types else {
+            return all;
+        };
+        let repr = alloc::format!("({})", types.join(", "));
+        all.into_iter()
+            .filter(|f| {
+                crate::function_signature_key(&f.name, &f.args_repr)
+                    == crate::function_signature_key(&f.name, &repr)
+            })
+            .collect()
+    }
+
+    /// Whether a call qualified with `schema` that no user function there
+    /// answers reaches a built-in: only an installed extension's schema —
+    /// pg_dump writes `public.uuid_generate_v4()`. `public.lower('x')` is
+    /// PostgreSQL's "does not exist", `public` holding no `lower`.
+    #[must_use]
+    pub fn schema_reaches_builtins(&self, schema: &str) -> bool {
+        self.extensions()
+            .values()
+            .any(|s| s.eq_ignore_ascii_case(schema))
+    }
+
+    /// 9.0.0 (S1) — rename every overload of a function, keeping each
+    /// one's signature key in step with its new name. Returns how many
+    /// moved; 0 means the name was not there.
+    ///
+    /// `ALTER FUNCTION f() RENAME TO g` was refused outright ("not
+    /// supported"), on the reasoning that the statement names one
+    /// SIGNATURE and SPG carried only a bare name. The registry has been
+    /// keyed by signature since round 62, so the reasoning went stale;
+    /// the caller refuses the ambiguous case the way `DROP FUNCTION`
+    /// does, and this moves what is left.
+    pub fn rename_function(&mut self, name: &str, new_name: &str) -> usize {
+        let keys: Vec<String> = self
+            .functions
+            .iter()
+            .filter(|(_, f)| f.name.eq_ignore_ascii_case(name))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut moved = 0;
+        for k in keys {
+            let Some(mut def) = self.functions.make_mut().remove(&k) else {
+                continue;
+            };
+            // The key is `<name>(<argtypes>)`; only the name part moves,
+            // and the function stays in its schema.
+            let renamed = qualified_key(def.schema(), new_name);
+            let new_key = match k.split_once('(') {
+                Some((_, args)) => alloc::format!("{renamed}({args}"),
+                None => renamed.clone(),
+            };
+            def.name = renamed;
+            self.functions.make_mut().insert(new_key, def);
+            moved += 1;
+        }
+        moved
+    }
+
+    /// Where `CREATE FUNCTION` puts a written name: its own schema, or the
+    /// first schema on the path that exists. `Err` names the schema that
+    /// does not exist, or is empty when the path holds none.
+    pub fn function_create_key(&self, written: &str) -> Result<String, String> {
+        if is_qualified(written) {
+            let schema = schema_of(written);
+            return if self.schema_exists(schema) {
+                Ok(qualified_key(schema, bare_of(written)))
+            } else {
+                Err(String::from(schema))
+            };
+        }
+        self.function_path()
+            .iter()
+            .find(|s| self.schema_exists(s))
+            .map(|s| qualified_key(s, written))
+            .ok_or_else(String::new)
+    }
+}
+
+impl FunctionDef {
+    /// The schema the function belongs to.
+    #[must_use]
+    pub fn schema(&self) -> &str {
+        schema_of(&self.name)
+    }
+
+    /// The function's name without its schema, as `pg_proc.proname` has it.
+    #[must_use]
+    pub fn bare_name(&self) -> &str {
+        bare_of(&self.name)
+    }
+
+    /// The name as a call written with its schema carries it, so the text
+    /// reaches this function whatever the search path says.
+    #[must_use]
+    pub fn written_name(&self) -> String {
+        alloc::format!(
+            "{}{}{}",
+            self.schema(),
+            spg_sql::namespace::SEP,
+            self.bare_name()
+        )
+    }
+}

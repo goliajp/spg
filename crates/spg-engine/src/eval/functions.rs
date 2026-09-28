@@ -10,6 +10,7 @@
 use super::*;
 
 mod object_privilege_fns;
+mod user_call;
 
 /// Dispatch on lowercased function name. v1.4 implements only a handful of
 /// scalar functions; aggregates land in v1.5 alongside GROUP BY.
@@ -16290,11 +16291,12 @@ fn apply_function_dispatch(
             // bare string: a regproc arrives as its own value, so the
             // TEXT form falls through to the oid path and reports PG's
             // `invalid input syntax for type oid`, as PG does.
-            if let Some(Value::RegProc(_, nm)) = args.first() {
-                let bare = nm.split_once('(').map_or(nm.as_ref(), |(n, _)| n.trim());
-                if let Some(def) = cat.functions().values().find(|f| f.name == bare) {
-                    return Ok(Value::text(crate::system_catalog::render_function_def(def)));
-                }
+            // The oid names ONE overload; a name would not.
+            if let Some(Value::RegProc(oid, _)) = args.first() {
+                return Ok(crate::system_catalog::user_function_for_oid(cat, *oid)
+                    .map_or(Value::Null, |def| {
+                        Value::text(crate::system_catalog::render_function_def(def))
+                    }));
             }
             if let Some(Value::Text(nm)) = args.first() {
                 return Err(EvalError::TypeMismatch {
@@ -16304,26 +16306,7 @@ fn apply_function_dispatch(
             let Some(oid) = oid_arg(args.first()) else {
                 return Ok(Value::Null);
             };
-            // Only the oid → name mapping is read here, never an owner.
-            let (_, rows) = crate::system_catalog::synth_pg_proc(
-                cat,
-                &crate::role_directory::RoleDirectory::for_shape_only(),
-            );
-            // Resolve against the synth view's own oid assignment, the
-            // way pg_get_constraintdef does — the forward and reverse
-            // directions then cannot drift apart.
-            let Some(name) = rows
-                .iter()
-                .find(|r| matches!(r.values.first(), Some(Value::BigInt(n)) if *n == oid))
-                .and_then(|r| r.values.get(1))
-                .and_then(|v| match v {
-                    Value::Text(s) => Some(s.to_string()),
-                    _ => None,
-                })
-            else {
-                return Ok(Value::Null);
-            };
-            let Some(def) = cat.functions().values().find(|f| f.name == name) else {
+            let Some(def) = crate::system_catalog::user_function_for_oid(cat, oid) else {
                 return Ok(Value::Null);
             };
             Ok(Value::text(crate::system_catalog::render_function_def(def)))
@@ -16970,19 +16953,20 @@ fn apply_function_dispatch(
             let Some(cat) = ctx.catalog else {
                 return Ok(Value::Bool(true));
             };
-            let def = match sig {
-                Some(types) => {
-                    let key = spg_storage::function_signature_key(
-                        bare,
-                        &alloc::format!("({types})"),
-                    );
-                    cat.function_by_key(&key)
-                }
-                None => {
-                    let all = cat.functions_named(bare);
-                    if all.len() == 1 { Some(all[0]) } else { None }
-                }
+            // `fs.f(int)` names fs's function; a bare name, the path's.
+            let written = match bare.split_once('.') {
+                Some((schema, name)) => spg_sql::namespace::qualified_key(schema, name),
+                None => alloc::string::String::from(bare),
             };
+            let types: Option<Vec<alloc::string::String>> = sig.map(|t| {
+                t.split(',')
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(alloc::string::String::from)
+                    .collect()
+            });
+            let found = cat.routines_on_path(&written, types.as_deref());
+            let def = if let [f] = found.as_slice() { Some(*f) } else { None };
             let Some(def) = def else {
                 return Err(EvalError::TypeMismatch {
                     detail: alloc::format!("function {} does not exist", fname.as_ref()),
@@ -17910,6 +17894,7 @@ fn apply_function_dispatch(
             None | Some(Value::Null) => Ok(Value::Null),
             Some(Value::Text(s)) => {
                 let bare = s.strip_prefix("pg_catalog.").unwrap_or(s.as_ref());
+                let written = spg_sql::namespace::key_from_text(bare);
                 // v7.39 (round 339, V63) — a USER function resolves too.
                 // Only the static pg_proc table was consulted, so
                 // to_regproc named its own functions NULL.
@@ -17917,10 +17902,13 @@ fn apply_function_dispatch(
                 // shape, not a bare string: PG's `pg_typeof(to_regproc(…))`
                 // is `regproc`, so `pg_proc.oid = to_regproc('f')` joins.
                 if let Some(cat) = ctx.catalog
-                    && cat.functions_named(bare).len() == 1
+                    && let [f] = cat.functions_on_path(&written).as_slice()
                 {
-                    let oid = crate::system_catalog::function_oid(cat, bare).unwrap_or(0);
-                    return Ok(Value::RegProc(oid, bare.into()));
+                    let oid = crate::system_catalog::function_oid(cat, &f.name).unwrap_or(0);
+                    return Ok(Value::RegProc(
+                        oid,
+                        spg_sql::namespace::display_key(&f.name).into(),
+                    ));
                 }
                 let hits = crate::system_catalog::PG_PROC_FUNCS
                     .iter()
@@ -17948,19 +17936,20 @@ fn apply_function_dispatch(
             };
             let want =
                 crate::system_catalog::canonical_arg_types(&alloc::format!("({})", rest.trim_end_matches(')')));
-            let bare = nm.trim().strip_prefix("public.").unwrap_or(nm.trim());
+            let written = spg_sql::namespace::key_from_text(nm);
             Ok(cat
-                .functions_named(bare)
+                .functions_on_path(&written)
                 .iter()
                 .find(|f| crate::system_catalog::canonical_arg_types(&f.args_repr) == want)
                 .map_or(Value::Null, |f| {
                     let oid =
-                        crate::system_catalog::function_oid_by_signature(cat, bare, &want)
+                        crate::system_catalog::function_oid_by_signature(cat, &f.name, &want)
                             .unwrap_or(0);
                     Value::RegProc(
                         oid,
                         alloc::format!(
-                            "{bare}({})",
+                            "{}({})",
+                            spg_sql::namespace::display_key(&f.name),
                             crate::system_catalog::canonical_arg_types(&f.args_repr)
                         )
                         .into(),
@@ -19561,45 +19550,9 @@ fn apply_function_dispatch(
                     spg_sql::ast::CastTarget::Named(other.to_string()),
                 );
             }
-            // v7.39 (read01 round 61) — a USER-DEFINED function. `CREATE
-            // FUNCTION` has stored one since v7.12.4, but only TRIGGERS ever
-            // invoked it: calling `f1(1)` from an expression answered "unknown
-            // function". The scalar call surface `ReturnTarget::Expr`'s own doc
-            // comment promised ("reserved for the scalar UDF surface") is here.
-            //
-            // It lives in eval, not the engine, because `EvalContext` already
-            // carries the catalog — so a body that calls another function
-            // recurses through this very path, and a per-row call
-            // (`SELECT f1(a) FROM t`) works with no engine round-trip.
-            if let Some(cat) = ctx.catalog
-                && let Some(def) = resolve_overload(cat, other, args)?
-            {
-                // v7.39 (read01 round 61) — EXECUTE. PG grants it to PUBLIC by
-                // default, so this only ever bites after a REVOKE … FROM PUBLIC.
-                let role = current_role_from_ctx(ctx);
-                let roles = ctx.users.map_or_else(
-                    || {
-                        let mut s = alloc::collections::BTreeSet::new();
-                        s.insert(role.clone());
-                        s
-                    },
-                    |u| u.effective_roles(&role),
-                );
-                let superuser = role.eq_ignore_ascii_case(crate::session::LOGIN_ROLE)
-                    || role.eq_ignore_ascii_case(crate::session::BOOTSTRAP_ROLE)
-                    || ctx
-                        .users
-                        .and_then(|u| u.get(&role))
-                        .is_some_and(|r| r.superuser);
-                if !superuser
-                    && crate::acl::function_privs(def, &roles) & spg_storage::priv_bits::EXECUTE
-                        == 0
-                {
-                    return Err(EvalError::TypeMismatch {
-                        detail: format!("permission denied for function {}", def.name),
-                    });
-                }
-                return call_user_function(def, args, ctx);
+            // A user-defined function; see `user_call`.
+            if let Some(v) = user_call::call(other, args, ctx)? {
+                return Ok(v);
             }
             // v7.39 (round 704) — a WINDOW function called without OVER.
             // These names exist — `pg_proc` lists them all with prokind
@@ -19641,64 +19594,14 @@ fn apply_function_dispatch(
                 })
                 .collect();
             Err(EvalError::TypeMismatch {
-                detail: format!("function {other}({}) does not exist", sig.join(", ")),
+                detail: format!(
+                    "function {}({}) does not exist",
+                    spg_sql::namespace::display_key(other),
+                    sig.join(", ")
+                ),
             })
         }
     }
-}
-
-/// v7.39 (read01 round 62) — pick the OVERLOAD a call means. PG keys a function
-/// by name + argument types; SPG used to key by name alone, so a second
-/// `CREATE FUNCTION f(text)` was an "already exists" error, and — worse — a call
-/// to `f('hi')` silently ran `f(int)` and answered `int:hi`.
-///
-/// The rule: among the overloads of that name with the right arity, an exact
-/// argument-type match wins. If there is exactly one candidate of that arity it
-/// is taken (PG would coerce the arguments to fit, and this is where SPG's
-/// implicit coercion happens too). Otherwise the call names no function that
-/// exists, and says so.
-fn resolve_overload<'c>(
-    cat: &'c spg_storage::Catalog,
-    name: &str,
-    args: &[Value<'_>],
-) -> Result<Option<&'c spg_storage::FunctionDef>, EvalError> {
-    let all = cat.functions_named(name);
-    if all.is_empty() {
-        return Ok(None);
-    }
-    let by_arity: Vec<&spg_storage::FunctionDef> = all
-        .iter()
-        .copied()
-        .filter(|f| spg_storage::function_arg_types(&f.args_repr).len() == args.len())
-        .collect();
-    if by_arity.len() == 1 {
-        return Ok(Some(by_arity[0]));
-    }
-    if !by_arity.is_empty() {
-        // An exact type match decides between same-arity overloads.
-        for f in &by_arity {
-            let declared = spg_storage::function_arg_types(&f.args_repr);
-            let exact = declared.iter().zip(args).all(|(d, v)| {
-                crate::conversions::type_name_to_data_type(d)
-                    .is_some_and(|dt| v.data_type() == Some(dt))
-            });
-            if exact {
-                return Ok(Some(f));
-            }
-        }
-    }
-    // No overload of that name accepts these arguments — PG's wording.
-    let sig: Vec<&str> = args
-        .iter()
-        .map(|v| {
-            v.data_type()
-                .and_then(crate::eval::pg_typeof_name_for_datatype)
-                .unwrap_or("unknown")
-        })
-        .collect();
-    Err(EvalError::TypeMismatch {
-        detail: format!("function {}({}) does not exist", name, sig.join(", ")),
-    })
 }
 
 /// The maximum depth of nested user-function calls. A function that calls

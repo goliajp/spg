@@ -257,9 +257,9 @@ pub(crate) fn function_scope(
             .iter()
             .filter_map(|i| i.expression.as_deref())
             .any(|src| {
-                cat.functions()
-                    .values()
-                    .any(|f| src.contains(&alloc::format!("{}(", f.name)))
+                cat.functions().values().any(|f| {
+                    src.contains(&alloc::format!("{}(", spg_sql::namespace::bare_of(&f.name)))
+                })
             })
     };
     match table {

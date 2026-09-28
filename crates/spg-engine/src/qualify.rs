@@ -305,11 +305,11 @@ pub(crate) fn qualify_expr(e: &mut Expr, cat: &Catalog, ctes: &[String]) -> bool
     let Ok(()) = e.for_each_node_mut::<core::convert::Infallible>(
         &mut |node| {
             match node {
-                Expr::FunctionCall { name, .. }
-                    if !name.contains('.') && !cat.functions_named(name).is_empty() =>
-                {
-                    *name = user_object_name(name, true);
-                    changed.set(true);
+                Expr::FunctionCall { name, .. } if !spg_sql::namespace::is_qualified(name) => {
+                    if let Some(f) = cat.functions_on_path(name).first() {
+                        *name = f.written_name();
+                        changed.set(true);
+                    }
                 }
                 Expr::Cast {
                     target: CastTarget::Named(ty),

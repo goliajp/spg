@@ -40,6 +40,7 @@ impl Engine {
         // of a list or none.
         let mut doomed: Vec<String> = Vec::new();
         for (name, args) in items {
+            let shown = spg_sql::namespace::display_key(name);
             // A bare PROCEDURE name looks for procedures only, and SPG has
             // none; with a signature PostgreSQL says what it found instead.
             let key = if kind == RoutineKind::Procedure && args.is_none() {
@@ -54,7 +55,7 @@ impl Engine {
                         let sig = args.as_deref().unwrap_or_default();
                         let sig: Vec<String> = sig.iter().map(|t| shown_type(t)).collect();
                         return Err(EngineError::Unsupported(alloc::format!(
-                            "{name}({}) is not a procedure",
+                            "{shown}({}) is not a procedure",
                             sig.join(", ")
                         )));
                     }
@@ -67,7 +68,7 @@ impl Engine {
                         .map(|t| pg_signature_type_name(t))
                         .collect();
                     self.notice(alloc::format!(
-                        "{} {name}({}) does not exist, skipping",
+                        "{} {shown}({}) does not exist, skipping",
                         noun(kind),
                         sig.join(",")
                     ));
@@ -77,7 +78,7 @@ impl Engine {
                         Some(types) => {
                             let sig: Vec<String> = types.iter().map(|t| shown_type(t)).collect();
                             alloc::format!(
-                                "{} {name}({}) does not exist",
+                                "{} {shown}({}) does not exist",
                                 match kind {
                                     RoutineKind::Procedure => "procedure",
                                     _ => "function",
@@ -86,7 +87,7 @@ impl Engine {
                             )
                         }
                         None => alloc::format!(
-                            "could not find a {} named \"{name}\"",
+                            "could not find a {} named \"{shown}\"",
                             match kind {
                                 RoutineKind::Procedure => "procedure",
                                 _ => "function",
@@ -112,19 +113,11 @@ impl Engine {
         name: &str,
         args: Option<&[String]>,
     ) -> Result<Option<String>, EngineError> {
-        let cat = self.active_catalog();
-        if let Some(types) = args {
-            let key = spg_storage::function_signature_key(
-                name,
-                &alloc::format!("({})", types.join(", ")),
-            );
-            return Ok(cat.functions().contains_key(&key).then_some(key));
-        }
-        let keys: Vec<&String> = cat
-            .functions()
+        let keys: Vec<String> = self
+            .active_catalog()
+            .routines_on_path(name, args)
             .iter()
-            .filter(|(_, f)| f.name.eq_ignore_ascii_case(name))
-            .map(|(k, _)| k)
+            .map(|f| spg_storage::function_signature_key(&f.name, &f.args_repr))
             .collect();
         match keys.as_slice() {
             [] => Ok(None),
@@ -132,8 +125,23 @@ impl Engine {
             // PG refuses a bare name when it is overloaded: it cannot know
             // which one is meant.
             _ => Err(EngineError::Unsupported(alloc::format!(
-                "function name \"{name}\" is not unique DETAIL: Specify the argument list to select the function unambiguously."
+                "function name \"{}\" is not unique DETAIL: Specify the argument list to select the function unambiguously.",
+                spg_sql::namespace::display_key(name)
             ))),
         }
+    }
+
+    /// The key `CREATE FUNCTION` stores a written name under: the schema
+    /// written, or the first on the search path that exists.
+    pub(crate) fn routine_create_key(&self, written: &str) -> Result<String, EngineError> {
+        self.active_catalog()
+            .function_create_key(written)
+            .map_err(|schema| {
+                EngineError::Unsupported(if schema.is_empty() {
+                    String::from("no schema has been selected to create in")
+                } else {
+                    alloc::format!("schema \"{schema}\" does not exist")
+                })
+            })
     }
 }

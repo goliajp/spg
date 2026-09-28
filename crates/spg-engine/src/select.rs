@@ -3,6 +3,8 @@
 //! modularisation). These `impl Engine` methods are dispatched from the
 //! bare-SELECT entry points and drive the non-trivial SELECT shapes.
 
+mod setof;
+
 use alloc::borrow::Cow;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -5684,7 +5686,7 @@ impl Engine {
             // (`FROM rows_of(2)`). Its body runs through the real executor, like
             // every other function body since round 63.
             other => {
-                if !self.active_catalog().functions_named(other).is_empty() {
+                if !self.active_catalog().functions_on_path(other).is_empty() {
                     return self.exec_setof_user_function(other, args, primary.alias.as_deref());
                 }
                 Err(EngineError::Unsupported(alloc::format!(
@@ -5721,72 +5723,6 @@ impl Engine {
             vals.push(eval::eval_expr(a, &dummy, &arg_ctx).map_err(EngineError::Eval)?);
         }
         self.setof_rows_of(name, &vals, alias)
-    }
-
-    /// v7.39 (read01 round 67) — the set-returning core, on already-evaluated
-    /// arguments. Shared by the FROM position and the target-list expansion, so
-    /// a function cannot behave differently depending on where it is called.
-    pub(crate) fn setof_rows_of(
-        &self,
-        name: &str,
-        arg_values: &[Value<'static>],
-        alias: Option<&str>,
-    ) -> Result<(alloc::vec::Vec<Row<'static>>, alloc::vec::Vec<ColumnSchema>), EngineError> {
-        let cat = self.active_catalog();
-        let overloads = cat.functions_named(name);
-        let def = overloads
-            .iter()
-            .find(|f| spg_storage::function_arg_types(&f.args_repr).len() == arg_values.len())
-            .ok_or_else(|| {
-                EngineError::Unsupported(alloc::format!(
-                    "function {name} does not exist with {} argument(s)",
-                    arg_values.len()
-                ))
-            })?;
-        let declared = def.returns.trim().to_string();
-        let upper = declared.to_ascii_uppercase();
-        if !upper.starts_with("SETOF") && !upper.starts_with("TABLE(") {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "function {name}() does not return a set — it cannot be used in FROM"
-            )));
-        }
-
-        let arg_names_pl = spg_storage::function_arg_names(&def.args_repr);
-        // v7.39 (read01 round 66) — a plpgsql SETOF body builds its rows with
-        // RETURN NEXT / RETURN QUERY; the interpreter collects them.
-        if def.language.eq_ignore_ascii_case("plpgsql") {
-            let out_rows = self
-                .call_plpgsql_setof_fn(def, &arg_names_pl, arg_values)
-                .map_err(EngineError::Eval)?;
-            let cols = setof_column_shape(&declared, name, alias, out_rows.first());
-            let rows = out_rows.into_iter().map(Row::new).collect();
-            return Ok((rows, cols));
-        }
-        let body = def.body.trim().trim_end_matches(';');
-        let stmt = spg_sql::parser::parse_statement(body).map_err(|e| {
-            EngineError::Unsupported(alloc::format!("function {name} body does not parse: {e}"))
-        })?;
-        let spg_sql::ast::Statement::Select(body_select) = stmt else {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "function {name}(): a set-returning body must be a SELECT"
-            )));
-        };
-        let arg_names = spg_storage::function_arg_names(&def.args_repr);
-        let bound = crate::eval::bind_user_fn_args(
-            self.active_catalog(),
-            &body_select,
-            &arg_names,
-            arg_values,
-        )
-        .map_err(EngineError::Eval)?;
-        let out = self.exec_select_cancel(&bound, crate::CancelToken::none())?;
-        let QueryResult::Rows { columns, rows } = out else {
-            return Ok((alloc::vec::Vec::new(), alloc::vec::Vec::new()));
-        };
-        // Name the columns from the DECLARED shape — the same rule the plpgsql
-        // path above uses, so a body's language cannot change the row shape.
-        let cols = setof_column_shape_from(&declared, name, alias, &columns);
-        Ok((rows, cols))
     }
 
     fn exec_select_jsonb_each_text(
@@ -17167,7 +17103,8 @@ impl Engine {
         let spg_sql::ast::Expr::FunctionCall { name, .. } = e else {
             return false;
         };
-        self.active_catalog().functions_named(name).iter().any(|f| {
+        let cat = self.active_catalog();
+        cat.functions_on_path(name).iter().any(|f| {
             let r = f.returns.trim().to_ascii_uppercase();
             r.starts_with("SETOF") || r.starts_with("TABLE(")
         })
@@ -17294,7 +17231,8 @@ impl Engine {
         name: &str,
     ) -> Result<alloc::vec::Vec<alloc::string::String>, EngineError> {
         let cat = self.active_catalog();
-        let overloads = cat.functions_named(name);
+        let overloads = cat.functions_on_path(name);
+        let name = spg_sql::namespace::bare_of(name);
         let def = overloads.first().ok_or_else(|| {
             EngineError::Unsupported(alloc::format!("function {name} does not exist"))
         })?;

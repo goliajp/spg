@@ -3155,7 +3155,7 @@ impl Engine {
                         ]);
                     }
                     let cat = self.active_catalog();
-                    let overloads = cat.functions_named(fn_name);
+                    let overloads = cat.functions_on_path(fn_name);
                     if let Some(def) = overloads.first() {
                         let declared = def.returns.trim();
                         let upper = declared.to_ascii_uppercase();

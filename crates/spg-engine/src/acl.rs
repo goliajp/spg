@@ -359,33 +359,25 @@ impl Engine {
                 // unambiguous (PG's rule).
                 let mut keys: alloc::vec::Vec<alloc::string::String> = alloc::vec::Vec::new();
                 for (n, sig) in names {
-                    let key = match sig {
-                        Some(types) => {
-                            let repr = alloc::format!("({})", types.join(", "));
-                            let k = spg_storage::function_signature_key(n, &repr);
-                            if self.active_catalog().function_by_key(&k).is_none() {
-                                return Err(EngineError::Unsupported(alloc::format!(
-                                    "function {n}({}) does not exist",
-                                    types.join(", ")
-                                )));
-                            }
-                            k
+                    let shown = spg_sql::namespace::display_key(n);
+                    let found = self.active_catalog().routines_on_path(n, sig.as_deref());
+                    let key = match (found.as_slice(), sig) {
+                        ([f], _) => spg_storage::function_signature_key(&f.name, &f.args_repr),
+                        ([], Some(types)) => {
+                            return Err(EngineError::Unsupported(alloc::format!(
+                                "function {shown}({}) does not exist",
+                                types.join(", ")
+                            )));
                         }
-                        None => {
-                            let all = self.active_catalog().functions_named(n);
-                            match all.len() {
-                                0 => {
-                                    return Err(EngineError::Unsupported(alloc::format!(
-                                        "function {n} does not exist"
-                                    )));
-                                }
-                                1 => spg_storage::function_signature_key(n, &all[0].args_repr),
-                                _ => {
-                                    return Err(EngineError::Unsupported(alloc::format!(
-                                        "function name \"{n}\" is not unique"
-                                    )));
-                                }
-                            }
+                        ([], None) => {
+                            return Err(EngineError::Unsupported(alloc::format!(
+                                "function {shown} does not exist"
+                            )));
+                        }
+                        _ => {
+                            return Err(EngineError::Unsupported(alloc::format!(
+                                "function name \"{shown}\" is not unique"
+                            )));
                         }
                     };
                     keys.push(key);
