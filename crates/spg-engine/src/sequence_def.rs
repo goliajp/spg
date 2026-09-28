@@ -221,6 +221,11 @@ impl Engine {
         // v7.38 (read01) — a dropped identity is a plain column: clear the
         // ALWAYS marker too so explicit INSERT values are accepted again.
         table.schema_mut().columns[pos].identity = None;
+        let (table_key, column) = (
+            table.schema().name.clone(),
+            table.schema().columns[pos].name.clone(),
+        );
+        self.active_catalog_mut().forget_serial(&table_key, &column);
         Ok(())
     }
 

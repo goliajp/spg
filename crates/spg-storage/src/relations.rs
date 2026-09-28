@@ -57,6 +57,16 @@ impl Catalog {
         } else {
             self.assign_relation_oid(OidClass::Table, &name);
         }
+        let serials: alloc::vec::Vec<String> = self.tables[idx]
+            .schema
+            .columns
+            .iter()
+            .filter(|c| c.auto_increment)
+            .map(|c| c.name.clone())
+            .collect();
+        for column in serials {
+            self.register_serial(&name, &column);
+        }
         Ok(())
     }
 
@@ -99,6 +109,10 @@ impl Catalog {
         // v7.39 (round 496) — see `dirty_tables`. Recorded under the
         // RESOLVED key, which is what a commit-time merge looks up.
         self.dirty_tables.make_mut().insert(key.clone());
+        if let Some(table_oid) = self.oid_of(OidClass::Table, &key) {
+            let prefix = alloc::format!("{table_oid}/");
+            self.forget_oids_where(OidClass::SerialSequence, |k| k.starts_with(&prefix));
+        }
         self.forget_oid(OidClass::Table, &key);
         // swap_remove invalidates the trailing index → rebuild
         // by_name for affected entries.

@@ -41,6 +41,11 @@ pub enum OidClass {
     Table,
     /// A view, by its key (`pg_class`, relkind `v`).
     View,
+    /// A sequence `CREATE SEQUENCE` made, by its key.
+    Sequence,
+    /// The sequence a serial column implies, by its table's OID and the
+    /// column (see [`Catalog::serial_key`]).
+    SerialSequence,
 }
 
 /// The first number the counter hands out.
@@ -65,6 +70,8 @@ const fn tag(class: OidClass) -> u8 {
         OidClass::Extension => 6,
         OidClass::Table => 7,
         OidClass::View => 8,
+        OidClass::Sequence => 9,
+        OidClass::SerialSequence => 10,
     }
 }
 
@@ -78,6 +85,8 @@ fn class_of(tag: u8) -> Result<OidClass, StorageError> {
         6 => Ok(OidClass::Extension),
         7 => Ok(OidClass::Table),
         8 => Ok(OidClass::View),
+        9 => Ok(OidClass::Sequence),
+        10 => Ok(OidClass::SerialSequence),
         t => Err(StorageError::Corrupt(alloc::format!(
             "unknown OID class {t}"
         ))),
@@ -86,13 +95,13 @@ fn class_of(tag: u8) -> Result<OidClass, StorageError> {
 
 /// `key` with the parent number it embeds moved to the parent's new one,
 /// for the classes whose key carries one (an enum label's is
-/// `type-oid/label`).
+/// `type-oid/label`, a serial column's sequence's `table-oid/column`).
 pub(crate) fn with_parent_renumbered(
     class: OidClass,
     key: String,
     renumbered: &BTreeMap<u32, u32>,
 ) -> String {
-    if class != OidClass::EnumLabel {
+    if !matches!(class, OidClass::EnumLabel | OidClass::SerialSequence) {
         return key;
     }
     let moved = key
@@ -154,6 +163,12 @@ impl Catalog {
         oid
     }
 
+    pub(crate) fn forget_oids_where(&mut self, class: OidClass, doomed: impl Fn(&str) -> bool) {
+        self.oids
+            .make_mut()
+            .retain(|(c, key), _| *c != class || !doomed(key));
+    }
+
     pub(crate) fn forget_oid(&mut self, class: OidClass, key: &str) {
         self.oids.make_mut().remove(&(class, String::from(key)));
     }
@@ -169,7 +184,8 @@ impl Catalog {
     /// types from 54,001 (their `pg_class` rows from 56,001), domains from
     /// 58,001, enum labels from 60,001 (type by type, in label order),
     /// functions from 400,001, schemas and extensions each from 700,000,
-    /// tables from 16,384 in the order they are stored, views from 32,768.
+    /// tables from 16,384 in the order they are stored, views from 32,768,
+    /// sequences from 300,001.
     /// Recovery then replays that binary's WAL on top, so it asks again
     /// once replay is done: see [`Self::renumber_legacy`].
     pub(crate) fn number_legacy(&mut self) {
@@ -225,6 +241,31 @@ impl Catalog {
         let tables: Vec<String> = self.tables.iter().map(|t| t.schema.name.clone()).collect();
         from(&mut oids, OidClass::Table, 16_384, tables.iter());
         from(&mut oids, OidClass::View, 32_768, self.views.keys());
+        // Sequences from 300,001: the ones CREATE SEQUENCE made in key
+        // order, then those serial columns imply, table by table.
+        let explicit = self.sequences.len();
+        from(
+            &mut oids,
+            OidClass::Sequence,
+            300_001,
+            self.sequences.keys(),
+        );
+        let mut serials: Vec<String> = Vec::new();
+        for t in &self.tables {
+            let table = &t.schema.name;
+            let table_oid = oids[&(OidClass::Table, table.clone())];
+            for c in &t.schema.columns {
+                let implied = alloc::format!("{table}_{}_seq", c.name);
+                if c.auto_increment
+                    && c.default_text.is_none()
+                    && !self.sequences.contains_key(&implied)
+                {
+                    serials.push(alloc::format!("{table_oid}/{}", c.name));
+                }
+            }
+        }
+        let after = 300_001 + u32::try_from(explicit).expect("≤ 4G sequences");
+        from(&mut oids, OidClass::SerialSequence, after, serials.iter());
         *self.oids.make_mut() = oids;
         self.next_oid = self.next_oid.max(NEW_OID_FLOOR);
         self.legacy_oids = true;

@@ -1667,6 +1667,8 @@ impl Engine {
                 "column \"{col_name}\" of relation \"{tbl}\" contains null values"
             )));
         };
+        let serial = col_schema.auto_increment;
+        let table_key = table.schema().name.clone();
         // v7.39.9 — MySQL says where the column goes, and means it:
         // measured on 9.7.2, `AFTER a` lands it at ordinal 3 and pushes
         // the old third column to 4. Appending instead would answer a
@@ -1728,6 +1730,10 @@ impl Engine {
             let col = table.schema().columns[pos].clone();
             let seq = self.create_identity_sequence(tbl, &col, None, options)?;
             self.fill_identity_column(tbl, pos, &seq)?;
+        }
+        if serial {
+            self.active_catalog_mut()
+                .register_serial(&table_key, &col_name);
         }
         Ok(())
     }
@@ -2464,9 +2470,13 @@ impl Engine {
             .map(|idx| idx.name.clone())
             .collect();
         table.drop_indices_named(&doomed);
+        let table_key = table.schema().name.clone();
+        let dropped = table.schema().columns[col_pos].name.clone();
         // Drop the column. New helper on Table does the
         // row + schema + index shift atomically.
         table.drop_column(col_pos);
+        self.active_catalog_mut()
+            .forget_serial(&table_key, &dropped);
         Ok(())
     }
 
@@ -2574,6 +2584,12 @@ impl Engine {
             )));
         }
         table.schema_mut().columns[pos].auto_increment = true;
+        let (table_key, column) = (
+            table.schema().name.clone(),
+            table.schema().columns[pos].name.clone(),
+        );
+        self.active_catalog_mut()
+            .register_serial(&table_key, &column);
         Ok(())
     }
 
@@ -3069,6 +3085,8 @@ impl Engine {
         if old.eq_ignore_ascii_case(&new) {
             return Ok(());
         }
+        let table_key = table.schema().name.clone();
+        let old_stored = table.schema().columns[col_pos].name.clone();
         table.rename_column(col_pos, &new);
         // Rewrite per-column runtime_default sources on
         // every column of this table — a DEFAULT expression
@@ -3135,6 +3153,8 @@ impl Engine {
                 }
             }
         }
+        self.active_catalog_mut()
+            .move_serial(&table_key, &old_stored, &new);
         Ok(())
     }
 
@@ -3980,11 +4000,17 @@ impl Engine {
                      column {col_name:?} requires DEFAULT (existing rows would violate NOT NULL)"
                 )));
             };
+            let serial = col_schema.auto_increment;
             let table = self
                 .active_catalog_mut()
                 .get_mut(&table_name)
                 .expect("checked above");
+            let table_key = table.schema().name.clone();
             table.add_column(col_schema, fill_value);
+            if serial {
+                self.active_catalog_mut()
+                    .register_serial(&table_key, &col_name);
+            }
         }
         // Resolve any newly-added inline FKs (column-level
         // REFERENCES forms) and install. Skip FKs whose local

@@ -36,6 +36,7 @@ mod schema_acls;
 mod schemas;
 pub mod segment;
 mod sequence;
+mod sequences;
 mod type_refs;
 pub use oids::{NEW_OID_FLOOR, OidClass, TRANSIENT_OID_FLOOR};
 pub use schema_acls::DefaultAclKey;
@@ -6835,60 +6836,6 @@ impl Catalog {
             return name.into();
         }
         self.resolved_key(name).into_owned()
-    }
-
-    /// v7.17.0 — register a new SEQUENCE. Errors if `name`
-    /// collides with an existing sequence and `if_not_exists`
-    /// is false.
-    pub fn create_sequence(
-        &mut self,
-        def: SequenceDef,
-        if_not_exists: bool,
-    ) -> Result<(), StorageError> {
-        if self.sequences.contains_key(&def.name) {
-            if if_not_exists {
-                return Ok(());
-            }
-            // v7.39 (read01 round 47) — a sequence is a relation to PG (42P07).
-            return Err(StorageError::Corrupt(format!(
-                "relation {:?} already exists",
-                def.name
-            )));
-        }
-        self.mark_nontable_dirty(NonTableKind::Sequence, &def.name);
-        self.sequences.make_mut().insert(def.name.clone(), def);
-        Ok(())
-    }
-
-    /// v7.17.0 — remove a SEQUENCE by name. Returns `true` if a
-    /// sequence was removed, `false` if none matched. Caller
-    /// surfaces IF EXISTS semantics.
-    /// v7.39 (read01 round 49) — `ALTER SEQUENCE old RENAME TO new`.
-    /// Errors when `old` is missing or `new` is taken; the SequenceDef's own
-    /// `name` field is rewritten so it stays self-describing.
-    pub fn rename_sequence(&mut self, old: &str, new: &str) -> Result<(), StorageError> {
-        if !self.sequences.contains_key(old) {
-            return Err(StorageError::Corrupt(format!(
-                "relation {old:?} does not exist"
-            )));
-        }
-        if self.sequences.contains_key(new) {
-            return Err(StorageError::Corrupt(format!(
-                "relation {new:?} already exists"
-            )));
-        }
-        self.mark_nontable_dirty(NonTableKind::Sequence, old);
-        self.mark_nontable_dirty(NonTableKind::Sequence, new);
-        if let Some(mut def) = self.sequences.make_mut().remove(old) {
-            def.name = new.to_string();
-            self.sequences.make_mut().insert(new.to_string(), def);
-        }
-        Ok(())
-    }
-
-    pub fn drop_sequence(&mut self, name: &str) -> bool {
-        self.mark_nontable_dirty(NonTableKind::Sequence, name);
-        self.sequences.make_mut().remove(name).is_some()
     }
 
     /// v7.17.0 — atomic nextval. Increments `last_value` per

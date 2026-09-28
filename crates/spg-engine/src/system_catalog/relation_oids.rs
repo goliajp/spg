@@ -4,6 +4,20 @@
 
 use super::*;
 
+/// The OID of a sequence: one `CREATE SEQUENCE` made by its key, the one
+/// a serial column implies by its table and column.
+pub(crate) fn sequence_oid(cat: &Catalog, key: &str, def: &spg_storage::SequenceDef) -> i64 {
+    let oid = if cat.sequences_all().contains_key(key) {
+        cat.oid_of(spg_storage::OidClass::Sequence, key)
+    } else {
+        def.owned_by
+            .as_ref()
+            .and_then(|(table, column)| cat.serial_key(table, column))
+            .and_then(|k| cat.oid_of(spg_storage::OidClass::SerialSequence, &k))
+    };
+    i64::from(oid.expect("every sequence is given an OID when it comes to exist"))
+}
+
 /// The OID of the table stored under `key`.
 pub(crate) fn table_oid(cat: &Catalog, key: &str) -> i64 {
     i64::from(
@@ -46,13 +60,11 @@ fn relation_entry_for_oid(cat: &Catalog, oid: i64) -> Option<(String, String)> {
             return Some((index_key(&ci), listed));
         }
     }
-    let mut seq_oid = OID_SEQ_BASE;
-    for (key, _) in crate::sequence::catalog_sequences(cat) {
+    for (key, def) in crate::sequence::catalog_sequences(cat) {
         let Some(listed) = cat.listed_name(&key) else {
             continue;
         };
-        seq_oid += 1;
-        if seq_oid == oid {
+        if sequence_oid(cat, &key, &def) == oid {
             let listed = alloc::string::String::from(listed);
             return Some((key, listed));
         }
@@ -254,23 +266,17 @@ fn relation_oid_by(cat: &Catalog, want: &str, by: RelationOidBy) -> Option<i64> 
             return Some(ci.oid);
         }
     }
-    let mut seq_oid = OID_SEQ_BASE;
-    for (key, _) in crate::sequence::catalog_sequences(cat) {
-        // A sequence the caller cannot see (another session's temporary
-        // one) consumes NO slot here, because `relation_name_for_oid`
-        // counts the same way. Increment after the skip or the two stop
-        // agreeing and an oid names a different sequence in each.
+    for (key, def) in crate::sequence::catalog_sequences(cat) {
         let Some(listed) = cat.listed_name(&key) else {
             continue;
         };
-        seq_oid += 1;
         let matched = mine(&key)
             && match by {
                 RelationOidBy::Key => key == want,
                 RelationOidBy::ListedName => listed == want,
             };
         if matched {
-            return Some(seq_oid);
+            return Some(sequence_oid(cat, &key, &def));
         }
     }
     // 9.2.0 — a composite type is a relation too: `'cz'::regclass` is its
