@@ -34,10 +34,8 @@ pub(crate) fn function_oid_by_signature(cat: &Catalog, bare: &str, arg_types: &s
 
 /// The user function behind a `pg_proc` oid.
 pub(crate) fn user_function_for_oid(cat: &Catalog, oid: i64) -> Option<&spg_storage::FunctionDef> {
-    match cat.object_for_oid(u32::try_from(oid).ok()?)? {
-        (spg_storage::OidClass::Function, key) => cat.function_by_key(key),
-        _ => None,
-    }
+    let key = cat.object_for_oid(spg_storage::OidClass::Function, u32::try_from(oid).ok()?)?;
+    cat.function_by_key(key)
 }
 
 impl crate::Engine {

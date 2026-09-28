@@ -32,6 +32,7 @@ pub mod quantize;
 pub mod row_header;
 pub mod row_locator;
 mod schema_acls;
+mod schemas;
 pub mod segment;
 mod sequence;
 mod type_refs;
@@ -6656,30 +6657,6 @@ impl Catalog {
             .remove(&(kind, String::from(name)));
     }
 
-    /// 8.0.3 — the installed extensions, name → schema.
-    #[must_use]
-    pub fn extensions(&self) -> &BTreeMap<String, String> {
-        &self.extensions
-    }
-
-    /// 8.0.3 — record an installed extension; `false` when it already was.
-    pub fn install_extension(&mut self, name: &str, schema: &str) -> bool {
-        if self.extensions.contains_key(name) {
-            return false;
-        }
-        self.mark_nontable_dirty(NonTableKind::Extension, name);
-        self.extensions
-            .make_mut()
-            .insert(String::from(name), String::from(schema));
-        true
-    }
-
-    /// 8.0.3 — remove an installed extension; `false` when it was not.
-    pub fn uninstall_extension(&mut self, name: &str) -> bool {
-        self.mark_nontable_dirty(NonTableKind::Extension, name);
-        self.extensions.make_mut().remove(name).is_some()
-    }
-
     /// v7.12.4 — read-only view of catalogued user-defined
     /// functions. Engine callers go through here to look up the
     /// function body before re-parsing it for invocation.
@@ -7293,40 +7270,6 @@ impl Catalog {
         &self.enum_types
     }
 
-    /// v7.17.0 Phase 1.4 — drop an ENUM type by name. Returns
-    /// true if a type was removed.
-    /// v7.37 D.55 — `ALTER TYPE … ADD VALUE`. Appends `label` to an existing
-    /// enum's ordered label list, or inserts it before/after an existing label.
-    /// `if_not_exists` makes a duplicate a no-op; otherwise a duplicate errors.
-    /// Returns `Ok(true)` if a label was added, `Ok(false)` if it already existed
-    /// (only possible under `if_not_exists`).
-    /// v7.39 (read01 round 49) — `ALTER TYPE t RENAME VALUE 'old' TO 'new'`.
-    /// The parser used to swallow this form as a no-op, so the rename was
-    /// accepted and silently ignored. Renaming in place keeps the label's
-    /// sort position, which is what PG does (enumsortorder is untouched).
-    pub fn rename_enum_value(
-        &mut self,
-        type_name: &str,
-        old: &str,
-        new: &str,
-    ) -> Result<(), StorageError> {
-        let def = self
-            .enum_types
-            .make_mut()
-            .get_mut(type_name)
-            .ok_or_else(|| StorageError::Corrupt(format!("type {type_name:?} does not exist")))?;
-        if def.labels.iter().any(|l| l == new) {
-            return Err(StorageError::Corrupt(format!(
-                "enum label {new:?} already exists"
-            )));
-        }
-        let at = def.labels.iter().position(|l| l == old).ok_or_else(|| {
-            StorageError::Corrupt(format!("{old:?} is not an existing enum label"))
-        })?;
-        def.labels[at] = new.to_string();
-        Ok(())
-    }
-
     /// v7.39 (read01 round 50) — set (or, with `None`, remove) the comment on
     /// an object. `key` is the canonical `"<kind>:<name>"` form.
     pub fn set_comment(&mut self, key: &str, text: Option<&str>) {
@@ -7526,47 +7469,6 @@ impl Catalog {
             .retain(|k, _| *k != exact && !k.starts_with(&col_prefix));
     }
 
-    pub fn add_enum_value(
-        &mut self,
-        type_name: &str,
-        label: &str,
-        if_not_exists: bool,
-        position: Option<(bool, String)>,
-    ) -> Result<bool, StorageError> {
-        self.mark_nontable_dirty(NonTableKind::EnumType, type_name);
-        let def = self
-            .enum_types
-            .make_mut()
-            .get_mut(type_name)
-            .ok_or_else(|| StorageError::Corrupt(format!("type {type_name:?} does not exist")))?;
-        if def.labels.iter().any(|l| l == label) {
-            if if_not_exists {
-                return Ok(false);
-            }
-            // v7.39 (read01 round 49) — PG wording (42710 at the wire).
-            return Err(StorageError::Corrupt(format!(
-                "enum label {label:?} already exists"
-            )));
-        }
-        match position {
-            None => def.labels.push(label.to_string()),
-            Some((is_before, anchor)) => {
-                let at = def
-                    .labels
-                    .iter()
-                    .position(|l| l == &anchor)
-                    .ok_or_else(|| {
-                        StorageError::Corrupt(format!(
-                            "enum label {anchor:?} does not exist in type {type_name:?}"
-                        ))
-                    })?;
-                let idx = if is_before { at } else { at + 1 };
-                def.labels.insert(idx, label.to_string());
-            }
-        }
-        Ok(true)
-    }
-
     /// v7.17.0 Phase 1.5 — read-only handle to DOMAIN catalog.
     pub fn domain_types(&self) -> &BTreeMap<String, DomainDef> {
         &self.domain_types
@@ -7578,66 +7480,6 @@ impl Catalog {
     /// information_schema-style introspection.
     pub fn composite_types(&self) -> &BTreeMap<String, CompositeDef> {
         &self.composite_types
-    }
-
-    /// v7.17.0 Phase 1.6 — read-only handle to the user-created
-    /// schema registry. Built-in schemas (`public`, `pg_catalog`,
-    /// `information_schema`) are NOT included here; use
-    /// [`schema_exists`](Self::schema_exists) for the full
-    /// check.
-    pub fn user_schemas(&self) -> &alloc::collections::BTreeSet<String> {
-        &self.schemas
-    }
-
-    /// v7.17.0 Phase 1.6 — schema-name resolver. Returns true
-    /// for built-in schemas + every user-CREATEd one. Used by
-    /// CREATE SCHEMA collision checks and (future) by
-    /// information_schema.schemata.
-    pub fn schema_exists(&self, name: &str) -> bool {
-        is_builtin_schema(name) || self.schemas.contains(name)
-    }
-
-    /// v7.17.0 Phase 1.6 — register a new schema. Errors if the
-    /// name already exists and `if_not_exists=false`. Built-in
-    /// names cannot be redeclared.
-    pub fn create_schema(&mut self, name: String, if_not_exists: bool) -> Result<(), StorageError> {
-        if is_builtin_schema(&name) {
-            if if_not_exists {
-                return Ok(());
-            }
-            return Err(StorageError::Corrupt(format!(
-                "schema {name:?} is built-in and cannot be redeclared"
-            )));
-        }
-        if self.schemas.contains(&name) {
-            if if_not_exists {
-                return Ok(());
-            }
-            return Err(StorageError::Corrupt(format!(
-                "schema {name:?} already exists"
-            )));
-        }
-        self.schemas.make_mut().insert(name);
-        Ok(())
-    }
-
-    /// v7.17.0 Phase 1.6 — drop a user-created schema. Returns
-    /// true if a schema was removed. Built-in names always
-    /// return false (cannot be dropped). Tables that previously
-    /// used the schema as a prefix keep their bare name and stay
-    /// queryable — this is the "prefix routing, not isolation"
-    /// posture documented in v7.17 Phase 1.6.
-    pub fn drop_schema(&mut self, name: &str) -> Result<bool, StorageError> {
-        if is_builtin_schema(name) {
-            return Err(StorageError::Corrupt(format!(
-                "schema {name:?} is built-in and cannot be dropped"
-            )));
-        }
-        let removed = self.schemas.make_mut().remove(name);
-        if removed {
-            self.forget_schema(name);
-        }
-        Ok(removed)
     }
 
     /// v7.17.0 — ALTER SEQUENCE option merge. Caller-provided

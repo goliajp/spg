@@ -2856,8 +2856,9 @@ fn eval_cast_arm(
             Value::BigInt(n) => n,
             _ => 0,
         };
-        if let Some((spg_storage::OidClass::Type, key)) =
-            u32::try_from(oid).ok().and_then(|o| cat.object_for_oid(o))
+        if let Some(key) = u32::try_from(oid)
+            .ok()
+            .and_then(|o| cat.object_for_oid(spg_storage::OidClass::Type, o))
         {
             return Ok(Value::RegType(
                 oid,

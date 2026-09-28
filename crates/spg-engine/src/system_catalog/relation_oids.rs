@@ -49,7 +49,7 @@ fn relation_entry_for_oid(cat: &Catalog, oid: i64) -> Option<(String, String)> {
     }
     // 9.2.0 — a composite type's own `pg_class` row (relkind `c`).
     if let Ok(oid) = u32::try_from(oid)
-        && let Some((spg_storage::OidClass::CompositeRelation, key)) = cat.object_for_oid(oid)
+        && let Some(key) = cat.object_for_oid(spg_storage::OidClass::CompositeRelation, oid)
     {
         let listed = alloc::string::String::from(cat.listed_name(key)?);
         return Some((alloc::string::String::from(key), listed));

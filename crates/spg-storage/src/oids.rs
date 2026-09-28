@@ -29,6 +29,13 @@ pub enum OidClass {
     CompositeRelation,
     /// A user function (`pg_proc`), by its signature key.
     Function,
+    /// An enum label (`pg_enum`), by its type's OID and the label, so the
+    /// key survives a rename of the type.
+    EnumLabel,
+    /// A schema `CREATE SCHEMA` made (`pg_namespace`), by name.
+    Schema,
+    /// An installed extension (`pg_extension`), by name.
+    Extension,
 }
 
 /// The first number the counter hands out.
@@ -39,6 +46,9 @@ const fn tag(class: OidClass) -> u8 {
         OidClass::Type => 1,
         OidClass::CompositeRelation => 2,
         OidClass::Function => 3,
+        OidClass::EnumLabel => 4,
+        OidClass::Schema => 5,
+        OidClass::Extension => 6,
     }
 }
 
@@ -47,6 +57,9 @@ fn class_of(tag: u8) -> Result<OidClass, StorageError> {
         1 => Ok(OidClass::Type),
         2 => Ok(OidClass::CompositeRelation),
         3 => Ok(OidClass::Function),
+        4 => Ok(OidClass::EnumLabel),
+        5 => Ok(OidClass::Schema),
+        6 => Ok(OidClass::Extension),
         t => Err(StorageError::Corrupt(alloc::format!(
             "unknown OID class {t}"
         ))),
@@ -60,13 +73,24 @@ impl Catalog {
         self.oids.get(&(class, String::from(key))).copied()
     }
 
-    /// The object an OID names.
+    /// The object of `class` an OID names. OIDs are unique within a class;
+    /// a database from before 108 can hold a schema and an extension that
+    /// share one.
     #[must_use]
-    pub fn object_for_oid(&self, oid: u32) -> Option<(OidClass, &str)> {
+    pub fn object_for_oid(&self, class: OidClass, oid: u32) -> Option<&str> {
         self.oids
             .iter()
-            .find(|(_, o)| **o == oid)
-            .map(|((class, key), _)| (*class, key.as_str()))
+            .find(|((c, _), o)| *c == class && **o == oid)
+            .map(|((_, key), _)| key.as_str())
+    }
+
+    /// The registry key of label `label` of enum type `type_key`.
+    #[must_use]
+    pub fn enum_label_key(&self, type_key: &str, label: &str) -> String {
+        let type_oid = self
+            .oid_of(OidClass::Type, type_key)
+            .expect("every enum type is given an OID when created");
+        alloc::format!("{type_oid}/{label}")
     }
 
     pub(crate) fn assign_oid(&mut self, class: OidClass, key: &str) -> u32 {
@@ -87,35 +111,63 @@ impl Catalog {
     }
 
     /// Number the objects of an image from before 108 the way that image's
-    /// binary did: enums from 50,001, composite types from 54,001 (their
-    /// `pg_class` rows from 56,001), domains from 58,001, functions from
-    /// 400,001, each in key order. Recovery then replays that binary's WAL
-    /// on top, so it asks again once replay is done: see
-    /// [`Self::renumber_legacy`].
+    /// binary did, each class in key order: enums from 50,001, composite
+    /// types from 54,001 (their `pg_class` rows from 56,001), domains from
+    /// 58,001, enum labels from 60,001 (type by type, in label order),
+    /// functions from 400,001, schemas and extensions each from 700,000.
+    /// Recovery then replays that binary's WAL on top, so it asks again
+    /// once replay is done: see [`Self::renumber_legacy`].
     pub(crate) fn number_legacy(&mut self) {
-        let mut numbered: Vec<((OidClass, String), u32)> = Vec::new();
-        for (base, keys) in [
-            (50_001, self.enum_types.keys().cloned().collect::<Vec<_>>()),
-            (54_001, self.composite_types.keys().cloned().collect()),
-            (58_001, self.domain_types.keys().cloned().collect()),
-            (400_001, self.functions.keys().cloned().collect()),
-        ] {
-            for (i, key) in keys.into_iter().enumerate() {
-                let i = u32::try_from(i).expect("≤ 4G types");
-                if base == 54_001 {
-                    numbered.push(((OidClass::CompositeRelation, key.clone()), 56_001 + i));
-                }
-                let class = if base == 400_001 {
-                    OidClass::Function
-                } else {
-                    OidClass::Type
-                };
-                numbered.push(((class, key), base + i));
+        fn from<'a>(
+            oids: &mut BTreeMap<(OidClass, String), u32>,
+            class: OidClass,
+            base: u32,
+            keys: impl Iterator<Item = &'a String>,
+        ) {
+            for (oid, key) in (base..).zip(keys) {
+                oids.insert((class, key.clone()), oid);
             }
         }
-        let oids = self.oids.make_mut();
-        oids.clear();
-        oids.extend(numbered);
+        let mut oids = BTreeMap::new();
+        from(&mut oids, OidClass::Type, 50_001, self.enum_types.keys());
+        from(
+            &mut oids,
+            OidClass::Type,
+            54_001,
+            self.composite_types.keys(),
+        );
+        from(
+            &mut oids,
+            OidClass::CompositeRelation,
+            56_001,
+            self.composite_types.keys(),
+        );
+        from(&mut oids, OidClass::Type, 58_001, self.domain_types.keys());
+        let labels: Vec<String> = self
+            .enum_types
+            .iter()
+            .flat_map(|(key, def)| {
+                let type_oid = oids[&(OidClass::Type, key.clone())];
+                def.labels
+                    .iter()
+                    .map(move |l| alloc::format!("{type_oid}/{l}"))
+            })
+            .collect();
+        from(&mut oids, OidClass::EnumLabel, 60_001, labels.iter());
+        from(
+            &mut oids,
+            OidClass::Function,
+            400_001,
+            self.functions.keys(),
+        );
+        from(&mut oids, OidClass::Schema, 700_000, self.schemas.iter());
+        from(
+            &mut oids,
+            OidClass::Extension,
+            700_000,
+            self.extensions.keys(),
+        );
+        *self.oids.make_mut() = oids;
         self.next_oid = self.next_oid.max(NEW_OID_FLOOR);
         self.legacy_oids = true;
     }

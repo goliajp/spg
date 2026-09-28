@@ -3,7 +3,7 @@
 //! every use; dropping it has to ask about them.
 
 use alloc::format;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use crate::{Catalog, CompositeDef, DomainDef, EnumDef, NonTableKind, OidClass, StorageError};
@@ -173,14 +173,23 @@ impl Catalog {
         }
         self.mark_nontable_dirty(NonTableKind::EnumType, &def.name);
         self.assign_oid(OidClass::Type, &def.name);
+        for label in &def.labels {
+            let key = self.enum_label_key(&def.name, label);
+            self.assign_oid(OidClass::EnumLabel, &key);
+        }
         self.enum_types.make_mut().insert(def.name.clone(), def);
         Ok(())
     }
 
     pub fn drop_enum_type(&mut self, name: &str) -> bool {
         self.mark_nontable_dirty(NonTableKind::EnumType, name);
+        let labels = self.enum_types.get(name).map(|def| def.labels.clone());
         let gone = self.enum_types.make_mut().remove(name).is_some();
         if gone {
+            for label in labels.into_iter().flatten() {
+                let key = self.enum_label_key(name, &label);
+                self.forget_oid(OidClass::EnumLabel, &key);
+            }
             self.forget_oid(OidClass::Type, name);
         }
         gone
@@ -248,5 +257,85 @@ impl Catalog {
     pub fn replace_domain_type(&mut self, def: DomainDef) {
         self.mark_nontable_dirty(NonTableKind::DomainType, &def.name);
         self.domain_types.make_mut().insert(def.name.clone(), def);
+    }
+
+    /// v7.37 D.55 — `ALTER TYPE … ADD VALUE`. Appends `label` to an existing
+    /// enum's ordered label list, or inserts it before/after an existing label.
+    /// `if_not_exists` makes a duplicate a no-op; otherwise a duplicate errors.
+    /// Returns `Ok(true)` if a label was added, `Ok(false)` if it already existed
+    /// (only possible under `if_not_exists`).
+    pub fn add_enum_value(
+        &mut self,
+        type_name: &str,
+        label: &str,
+        if_not_exists: bool,
+        position: Option<(bool, String)>,
+    ) -> Result<bool, StorageError> {
+        self.mark_nontable_dirty(NonTableKind::EnumType, type_name);
+        let def = self
+            .enum_types
+            .make_mut()
+            .get_mut(type_name)
+            .ok_or_else(|| StorageError::Corrupt(format!("type {type_name:?} does not exist")))?;
+        if def.labels.iter().any(|l| l == label) {
+            if if_not_exists {
+                return Ok(false);
+            }
+            // v7.39 (read01 round 49) — PG wording (42710 at the wire).
+            return Err(StorageError::Corrupt(format!(
+                "enum label {label:?} already exists"
+            )));
+        }
+        match position {
+            None => def.labels.push(label.to_string()),
+            Some((is_before, anchor)) => {
+                let at = def
+                    .labels
+                    .iter()
+                    .position(|l| l == &anchor)
+                    .ok_or_else(|| {
+                        StorageError::Corrupt(format!(
+                            "enum label {anchor:?} does not exist in type {type_name:?}"
+                        ))
+                    })?;
+                let idx = if is_before { at } else { at + 1 };
+                def.labels.insert(idx, label.to_string());
+            }
+        }
+        let key = self.enum_label_key(type_name, label);
+        self.assign_oid(OidClass::EnumLabel, &key);
+        Ok(true)
+    }
+
+    /// v7.39 (read01 round 49) — `ALTER TYPE t RENAME VALUE 'old' TO 'new'`.
+    /// The parser used to swallow this form as a no-op, so the rename was
+    /// accepted and silently ignored. Renaming in place keeps the label's
+    /// sort position, which is what PG does (enumsortorder is untouched).
+    pub fn rename_enum_value(
+        &mut self,
+        type_name: &str,
+        old: &str,
+        new: &str,
+    ) -> Result<(), StorageError> {
+        let def = self
+            .enum_types
+            .make_mut()
+            .get_mut(type_name)
+            .ok_or_else(|| StorageError::Corrupt(format!("type {type_name:?} does not exist")))?;
+        if def.labels.iter().any(|l| l == new) {
+            return Err(StorageError::Corrupt(format!(
+                "enum label {new:?} already exists"
+            )));
+        }
+        let at = def.labels.iter().position(|l| l == old).ok_or_else(|| {
+            StorageError::Corrupt(format!("{old:?} is not an existing enum label"))
+        })?;
+        def.labels[at] = new.to_string();
+        let (old, new) = (
+            self.enum_label_key(type_name, old),
+            self.enum_label_key(type_name, new),
+        );
+        self.move_oid(OidClass::EnumLabel, &old, &new);
+        Ok(())
     }
 }

@@ -4278,17 +4278,15 @@ pub(crate) fn synth_pg_enum(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'stati
         ColumnSchema::new("enumlabel", DataType::Name, false),
     ];
     let mut rows: Vec<Row<'static>> = Vec::new();
-    // Synthetic OID bands: enum types start at 50_000; per-label
-    // OIDs start at 60_000. Keeps them disjoint from pg_type's
-    // user-space scalar OID band (which lives above 16384 but
-    // below the 50_000 mark we land enum types into).
-    let mut label_oid: i64 = 60_000;
-    let (enum_oids, _, _) = user_type_oids(cat);
-    for ((_name, def), (_, typid)) in cat.enum_types().iter().zip(enum_oids) {
+    for (key, def) in cat.enum_types().iter() {
+        let typid = user_types::type_oid(cat, key);
         for (i, label) in def.labels.iter().enumerate() {
-            label_oid = label_oid.saturating_add(1);
+            let label_key = cat.enum_label_key(key, label);
+            let label_oid = cat
+                .oid_of(spg_storage::OidClass::EnumLabel, &label_key)
+                .expect("every enum label is given an OID when added");
             rows.push(Row::new(alloc::vec![
-                Value::BigInt(label_oid),
+                Value::BigInt(i64::from(label_oid)),
                 Value::BigInt(typid),
                 Value::Real((i + 1) as f32), // enumsortorder
                 Value::text(label.clone()),
@@ -4814,26 +4812,16 @@ pub(crate) fn builtin_type_oid_exists(oid: i64) -> bool {
     .any(|t| pg_type_oid(t) == oid)
 }
 
-/// v7.16.2 + v7.37.24 (24.8) — synthesise `pg_catalog.pg_class`.
-/// Widened to cover the columns dashboards / monitoring tools
-/// query (relkind, reltuples for size estimates, relnatts for
-/// column count, relhasindex flag, relpersistence, relispartition
-/// for partition awareness). PG18's pg_class has ~30 columns;
-/// the subset here is "every column an external tool actually
-/// reads against SPG" — additional columns land as we observe
-/// new tools query them.
 /// v7.39 (round 526) — the schema an oid names, for `::regnamespace`.
 /// The same three `pg_namespace` publishes, so a join on `relnamespace`
 /// and the cast agree.
 #[must_use]
 pub(crate) fn schema_name_for_oid(cat: &Catalog, oid: i64) -> Option<alloc::string::String> {
     // 9.0.0 (C9) — a schema `CREATE SCHEMA` made.
-    if let Some(i) = oid.checked_sub(USER_NS_OID_BASE)
-        && (0..USER_NS_OID_SPAN).contains(&i)
-        && let Ok(i) = usize::try_from(i)
-        && let Some(name) = cat.user_schemas().iter().nth(i)
+    if let Ok(oid) = u32::try_from(oid)
+        && let Some(name) = cat.object_for_oid(spg_storage::OidClass::Schema, oid)
     {
-        return Some(name.clone());
+        return Some(name.into());
     }
     // v7.38.14 — a session's temporary namespace, which PG publishes as
     // `pg_temp_N` and SPG reported as `public`.
@@ -4883,24 +4871,11 @@ pub(crate) fn namespace_oid_for_relname(cat: &Catalog, name: &str) -> i64 {
 
 /// 9.0.0 (C9) — the oid a `CREATE SCHEMA` schema takes, or `None` for
 /// `public` and the built-ins, which have PostgreSQL's own oids.
-///
-/// Positional inside the registry, the way every other oid this catalog
-/// hands out is positional: what a client can rely on is that
-/// `relnamespace` joins `pg_namespace` and that `::regnamespace` names
-/// the same schema, which the two functions here settle between them.
 #[must_use]
 pub(crate) fn user_schema_oid(cat: &Catalog, schema: &str) -> Option<i64> {
-    let i = cat.user_schemas().iter().position(|s| s == schema)?;
-    i64::try_from(i).ok().map(|i| USER_NS_OID_BASE + i)
+    cat.oid_of(spg_storage::OidClass::Schema, schema)
+        .map(i64::from)
 }
-
-/// 9.0.0 (C9) — the oid band a `CREATE SCHEMA` schema is numbered in.
-/// Above every relation oid this catalog hands out (which start at
-/// 16384 and count up with the relations) and below the temp-namespace
-/// band, so the three spaces cannot collide.
-pub(crate) const USER_NS_OID_BASE: i64 = 700_000;
-/// How many schemas the band covers. See [`TEMP_NS_OID_SPAN`].
-pub(crate) const USER_NS_OID_SPAN: i64 = 100_000;
 
 /// v7.39 (round 623, S05b) — pg_class's own columns, hoisted for the same
 /// reason as [`pg_attribute_schema`]: pg_class is one of the relations
@@ -20403,13 +20378,13 @@ pub(crate) fn synth_pg_extension(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
     };
     let mut rows: Vec<Row<'static>> =
         alloc::vec![row(13643, crate::extension::ALWAYS_INSTALLED, 11, false)];
-    for (i, (name, schema)) in cat.extensions().iter().enumerate() {
+    for (name, schema) in cat.extensions().iter() {
         let namespace = match schema.as_str() {
             "pg_catalog" => 11,
             "information_schema" => 13000,
             _ => 2200,
         };
-        rows.push(row(OID_EXTENSION_BASE + i as i64, name, namespace, true));
+        rows.push(row(extension_oid(cat, name), name, namespace, true));
     }
     (schema, rows)
 }
@@ -20421,10 +20396,16 @@ fn extension_oids(cat: &Catalog) -> Vec<(i64, String)> {
     out.extend(
         cat.extensions()
             .keys()
-            .enumerate()
-            .map(|(i, name)| (OID_EXTENSION_BASE + i as i64, name.clone())),
+            .map(|name| (extension_oid(cat, name), name.clone())),
     );
     out
+}
+
+fn extension_oid(cat: &Catalog, name: &str) -> i64 {
+    i64::from(
+        cat.oid_of(spg_storage::OidClass::Extension, name)
+            .expect("every extension is given an OID when installed"),
+    )
 }
 
 /// 8.0.3 — the comment each extension's control file gives it, measured on
@@ -20448,10 +20429,6 @@ const EXTENSION_COMMENTS: &[(&str, &str)] = &[
         "generate universally unique identifiers (UUIDs)",
     ),
 ];
-
-/// 8.0.3 — the oids of installed extensions, a band of their own above
-/// FirstNormalObjectId (16384), so `pg_dump` dumps them.
-const OID_EXTENSION_BASE: i64 = 700_000;
 
 /// v7.39 (round 312, V33) — `pg_get_functiondef`'s output: a complete,
 /// re-runnable CREATE statement.

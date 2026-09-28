@@ -275,3 +275,110 @@ fn two_transactions_creating_functions_get_two_oids() {
         "true"
     );
 }
+
+#[test]
+fn an_enum_label_keeps_its_oid_whatever_happens_around_it() {
+    let r = root();
+    let mut a = r.connect();
+    for sql in [
+        "CREATE TYPE ea AS ENUM ('x')",
+        "CREATE TYPE eb AS ENUM ('m', 'n')",
+    ] {
+        write(&mut a, sql);
+    }
+    let labels = |e: &mut Engine| {
+        cells(
+            e,
+            "SELECT string_agg(enumlabel || '=' || oid, ' ' ORDER BY oid) FROM pg_enum \
+             WHERE enumtypid = (SELECT oid FROM pg_type WHERE typname IN ('eb', 'er'))",
+        )
+    };
+    let before = labels(&mut a);
+    let n = before.split(' ').nth(1).unwrap().replace("n=", "");
+    for sql in [
+        "DROP TYPE ea",
+        "ALTER TYPE eb ADD VALUE 'a' BEFORE 'm'",
+        "CREATE TYPE e0 AS ENUM ('z')",
+    ] {
+        write(&mut a, sql);
+    }
+    let grown = labels(&mut a);
+    assert!(grown.starts_with(&before), "{before} / {grown}");
+    write(&mut a, "ALTER TYPE eb RENAME VALUE 'n' TO 'nn'");
+    write(&mut a, "ALTER TYPE eb RENAME TO er");
+    assert!(
+        labels(&mut a).contains(&format!("nn={n}")),
+        "{}",
+        labels(&mut a)
+    );
+    let catalog =
+        spg_storage::Catalog::deserialize(&a.enter_read().snapshot()).expect("snapshot loads");
+    let mut b = Engine::restore(catalog);
+    assert_eq!(labels(&mut b), labels(&mut a));
+}
+
+#[test]
+fn a_schema_and_an_extension_keep_their_oids() {
+    let r = root();
+    let mut a = r.connect();
+    for sql in [
+        "CREATE SCHEMA sm",
+        "CREATE EXTENSION pgcrypto",
+        "CREATE TABLE sm.t (x int)",
+    ] {
+        write(&mut a, sql);
+    }
+    let seen = |e: &mut Engine| {
+        cells(
+            e,
+            "SELECT (SELECT oid FROM pg_namespace WHERE nspname = 'sm') || ' ' || \
+             (SELECT oid FROM pg_namespace WHERE nspname = 'sm')::regnamespace || ' ' || \
+             (SELECT relnamespace FROM pg_class WHERE relname = 't') || ' ' || \
+             (SELECT oid FROM pg_extension WHERE extname = 'pgcrypto')",
+        )
+    };
+    let before = seen(&mut a);
+    let n: Vec<&str> = before.split(' ').collect();
+    assert_eq!((n[1], n[2]), ("sm", n[0]), "{before}");
+    assert_ne!(n[0], n[3], "a schema and an extension share no OID");
+    for sql in [
+        "CREATE SCHEMA aa",
+        "CREATE EXTENSION citext",
+        "DROP SCHEMA aa",
+        "DROP EXTENSION citext",
+        "CREATE SCHEMA ab",
+    ] {
+        write(&mut a, sql);
+    }
+    assert_eq!(seen(&mut a), before);
+    let catalog =
+        spg_storage::Catalog::deserialize(&a.enter_read().snapshot()).expect("snapshot loads");
+    let mut b = Engine::restore(catalog);
+    assert_eq!(seen(&mut b), before);
+    // Dropped and created again, each is a new object with a new number.
+    let other = |e: &mut Engine| {
+        cells(
+            e,
+            "SELECT (SELECT oid FROM pg_namespace WHERE nspname = 'ab') || ' ' || \
+             (SELECT oid FROM pg_extension WHERE extname = 'citext')",
+        )
+    };
+    write(&mut a, "CREATE EXTENSION citext");
+    let first = other(&mut a);
+    for sql in [
+        "DROP SCHEMA ab",
+        "DROP EXTENSION citext",
+        "CREATE SCHEMA ab",
+        "CREATE EXTENSION citext",
+    ] {
+        write(&mut a, sql);
+    }
+    let again = other(&mut a);
+    let (f, g): (Vec<&str>, Vec<&str>) = (first.split(' ').collect(), again.split(' ').collect());
+    assert!(f[0] != g[0] && f[1] != g[1], "{first} / {again}"); // A number that names nothing renders as the number (PG 18.6).
+    write(&mut a, "DROP SCHEMA ab");
+    assert_eq!(
+        cells(&mut a, &format!("SELECT {}::regnamespace", g[0])),
+        g[0]
+    );
+}
