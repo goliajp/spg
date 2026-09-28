@@ -11,9 +11,11 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt;
 
+mod maintain;
 mod routine;
 mod schema;
 mod sequence;
+pub use maintain::MaintainKind;
 pub use routine::{
     FunctionArg, FunctionArgMode, FunctionArgType, FunctionBody, FunctionReturn, RoutineKind,
 };
@@ -237,20 +239,6 @@ impl fmt::Display for DiscardTarget {
             Self::Temp => "TEMP",
         })
     }
-}
-
-/// v7.39 (round 535) — which maintenance statement, and therefore what
-/// its target names. Measured on PG18: INDEX / TABLE / CLUSTER name a
-/// relation, SCHEMA names a schema, and SYSTEM / DATABASE name neither
-/// in a way SPG can refuse.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum MaintainKind {
-    ReindexRelation,
-    ReindexSchema,
-    /// `REINDEX SYSTEM` / `REINDEX DATABASE`, and a bare `CLUSTER`.
-    Whole,
-    ClusterRelation,
 }
 
 /// v7.39 (round 547) — see [`Statement::SetDbRoleSetting`]. Boxed in the
@@ -826,6 +814,7 @@ pub enum Statement {
     /// the `VACUUM ANALYZE` spelling.
     Vacuum {
         table: Option<String>,
+        full: bool,
         analyze: bool,
     },
     /// `BEGIN` / `START TRANSACTION` — with an optional explicit
@@ -7221,8 +7210,12 @@ impl fmt::Display for Statement {
             Self::Update(s) => s.fmt(f),
             Self::Delete(s) => s.fmt(f),
             Self::Merge(s) => s.fmt(f),
-            Self::Vacuum { table, analyze } => {
-                f.write_str("VACUUM")?;
+            Self::Vacuum {
+                table,
+                full,
+                analyze,
+            } => {
+                f.write_str(if *full { "VACUUM FULL" } else { "VACUUM" })?;
                 if *analyze {
                     f.write_str(" ANALYZE")?;
                 }

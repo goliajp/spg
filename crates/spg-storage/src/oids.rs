@@ -220,11 +220,17 @@ impl Catalog {
     }
 
     /// An object of `table_key` keyed by name (an index, a constraint's
-    /// index) was renamed; it keeps its OID.
+    /// index) was renamed; it keeps its OID and its size estimate.
     pub fn move_table_child_oid(&mut self, class: OidClass, table_key: &str, old: &str, new: &str) {
         let Some(table) = self.oid_of(OidClass::Table, table_key) else {
             return;
         };
+        if let Some(t) = self.get_by_key_mut(table_key) {
+            let sizes = &mut t.estimates_mut().indexes;
+            if let Some(size) = sizes.remove(old) {
+                sizes.insert(new.into(), size);
+            }
+        }
         self.move_oid(
             class,
             &alloc::format!("{table}/{old}"),

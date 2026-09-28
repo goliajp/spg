@@ -1,0 +1,165 @@
+//! VACUUM, REINDEX and CLUSTER statements.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_sql::ast::MaintainKind;
+use spg_storage::StorageError;
+
+use crate::{Engine, EngineError, QueryResult};
+
+impl Engine {
+    /// SPG has neither index bloat to rebuild nor a clustering order to
+    /// impose, so REINDEX and CLUSTER do no work on the data; what they
+    /// owe is PostgreSQL's check of the target (a maintenance script that
+    /// misspells a table must be told) and the measurement a rebuild
+    /// leaves in `pg_class`.
+    pub(crate) fn exec_maintain(
+        &mut self,
+        kind: MaintainKind,
+        concurrently: bool,
+        target: Option<&str>,
+    ) -> Result<QueryResult, EngineError> {
+        if concurrently {
+            self.require_no_transaction_block(match kind {
+                MaintainKind::ClusterRelation => "CLUSTER",
+                _ => "REINDEX CONCURRENTLY",
+            })?;
+        }
+        let rebuilt: Vec<(String, Option<String>)> = match (kind, target) {
+            (MaintainKind::ReindexRelation | MaintainKind::ClusterRelation, Some(t)) => {
+                // an index is a relation too: `REINDEX INDEX ix` names one
+                let index = crate::system_catalog::catalog_indexes(self.active_catalog())
+                    .into_iter()
+                    .find(|ci| ci.name.eq_ignore_ascii_case(t));
+                match index {
+                    Some(ci) => alloc::vec![(ci.table, Some(ci.key_name))],
+                    None => {
+                        let Some(key) = self
+                            .active_catalog()
+                            .get(t)
+                            .map(|t| t.schema().name.clone())
+                        else {
+                            return Err(EngineError::Storage(StorageError::TableNotFound {
+                                name: t.into(),
+                            }));
+                        };
+                        alloc::vec![(key, None)]
+                    }
+                }
+            }
+            (MaintainKind::ReindexSchema, Some(t)) => {
+                if !spg_storage::is_builtin_schema(t) && !self.active_catalog().schema_exists(t) {
+                    return Err(EngineError::Unsupported(alloc::format!(
+                        "schema \"{t}\" does not exist"
+                    )));
+                }
+                let cat = self.active_catalog();
+                cat.table_names()
+                    .into_iter()
+                    .filter(|k| cat.listed_schema(k) == t)
+                    .map(|k| (k, None))
+                    .collect()
+            }
+            // `REINDEX SYSTEM` / `REINDEX DATABASE` / a bare `CLUSTER`
+            // name nothing to check
+            _ => Vec::new(),
+        };
+        let clusters = kind == MaintainKind::ClusterRelation;
+        for (key, index) in &rebuilt {
+            self.measure_rebuilt(key, index.as_deref(), clusters);
+        }
+        Ok(QueryResult::CommandOk {
+            affected: 0,
+            modified_catalog: false,
+        })
+    }
+
+    /// VACUUM does real work under the MVCC gate: tombstoned versions are
+    /// actual bloat.
+    pub(crate) fn exec_vacuum(
+        &mut self,
+        table: Option<&str>,
+        full: bool,
+        analyze: bool,
+    ) -> Result<QueryResult, EngineError> {
+        // PG 18.4, measured: every VACUUM form — bare, with a table, and
+        // VACUUM ANALYZE — is refused inside a transaction block with
+        // 25001, while a plain ANALYZE is allowed. Reclaiming storage
+        // cannot be rolled back, so it must not be able to join a
+        // transaction that can.
+        self.require_no_transaction_block("VACUUM")?;
+        let keys: Vec<String> = match table {
+            Some(t) => {
+                // PG refuses a VACUUM whose relation does not exist
+                let Some(key) = self
+                    .active_catalog()
+                    .get(t)
+                    .map(|t| t.schema().name.clone())
+                else {
+                    return Err(EngineError::Storage(StorageError::TableNotFound {
+                        name: t.into(),
+                    }));
+                };
+                // a partitioned table is vacuumed through its partitions
+                let keys = crate::rel_estimates::partitions_first(self.active_catalog(), key);
+                for key in &keys {
+                    self.vacuum_one_table(key);
+                }
+                keys
+            }
+            None => {
+                let _ = self.vacuum_pass(false);
+                self.active_catalog().table_names()
+            }
+        };
+        if full {
+            for key in &keys {
+                self.measure_rebuilt(key, None, true);
+            }
+        }
+        if analyze {
+            self.exec_analyze(table)?;
+        }
+        Ok(QueryResult::CommandOk {
+            affected: 0,
+            modified_catalog: false,
+        })
+    }
+
+    /// v7.39 (round 169) — explicit per-table vacuum, the manual twin of
+    /// `maybe_autovacuum` without the thresholds (a customer's VACUUM
+    /// means "reclaim now"). Gate-off / unknown table are no-ops.
+    pub(crate) fn vacuum_one_table(&mut self, table_name: &str) {
+        if !self.mvcc_inplace {
+            return;
+        }
+        let oldest_active = self.vacuum_oldest_active();
+        let now_us = self.clock.map(|f| f());
+        if let Some(t) = self.active_catalog_mut().get_by_key_mut(table_name) {
+            let report = t.vacuum(oldest_active, false);
+            crate::rel_estimates::measure_vacuumed(t, report.rows_reclaimed > 0);
+        }
+        // 9.0.5 — this is `VACUUM <table>`, which only an operator
+        // issues: it reached here stamping `last_autovacuum`, so a
+        // manual VACUUM was reported as the daemon's work and
+        // `last_vacuum` was NULL whatever anyone did.
+        self.note_vacuum(table_name, now_us.unwrap_or(0), 0, false);
+    }
+
+    /// `dry_run = true` counts the reclaimable rows without mutating.
+    pub fn vacuum_pass(&mut self, dry_run: bool) -> spg_storage::vacuum::VacuumReport {
+        // Gate-off: physical delete leaves no tombstones. Provable
+        // no-op — do not even walk the tables so the default path is
+        // byte-for-byte unchanged.
+        if !self.mvcc_inplace {
+            return spg_storage::vacuum::VacuumReport::default();
+        }
+        let oldest_active = self.vacuum_oldest_active();
+        let report = self.world.catalog.vacuum_all(oldest_active, dry_run);
+        if !dry_run {
+            crate::rel_estimates::measure_all_vacuumed(&mut self.world.catalog, &report);
+        }
+        report
+    }
+}

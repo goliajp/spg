@@ -116,7 +116,7 @@ impl Engine {
                     name: name.to_string(),
                 }));
             };
-            alloc::vec![key]
+            crate::rel_estimates::partitions_first(self.active_catalog(), key)
         } else {
             // Same reason: a bare ANALYZE must cover the tables this
             // transaction created, not only the committed ones.
@@ -305,6 +305,8 @@ impl Engine {
             };
             affected = affected.saturating_add(t.row_count());
             t.truncate();
+            let key = t.schema().name.clone();
+            self.forget_measurements(&key);
         }
         Ok(QueryResult::CommandOk {
             affected,

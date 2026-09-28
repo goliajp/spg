@@ -246,6 +246,12 @@ impl Engine {
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
         })?;
+        let key = table.schema().name.clone();
+        let rewrites = using.is_some()
+            || crate::rel_estimates::type_change_rewrites(
+                table.schema().columns[col_pos].ty,
+                new_data_type,
+            );
         {
             let sc = &mut table.schema_mut().columns[col_pos];
             sc.ty = new_data_type;
@@ -291,6 +297,10 @@ impl Engine {
                 .clone();
             row_values[col_pos] = v;
             table.update_row(i, row_values)?;
+        }
+        // PostgreSQL writes the table out again and builds its indexes anew
+        if rewrites {
+            self.measure_rebuilt(&key, None, false);
         }
         Ok(())
     }

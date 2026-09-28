@@ -38,6 +38,18 @@ pub(crate) fn user_function_for_oid(cat: &Catalog, oid: i64) -> Option<&spg_stor
     cat.function_by_key(key)
 }
 
+/// Bring a catalog read from an image up to what this binary reports: the
+/// index OIDs an image from before 108 numbered the way its binary did (the
+/// engine is what knows that rule), and the size estimates of indexes an
+/// image kept none for.
+pub(crate) fn complete_loaded_catalog(catalog: &mut spg_storage::Catalog) {
+    if catalog.has_legacy_numbers() {
+        let numbered = number_legacy_indexes(catalog);
+        catalog.set_legacy_numbers(numbered);
+    }
+    crate::rel_estimates::measure_unmeasured_indexes(catalog);
+}
+
 impl crate::Engine {
     /// After recovering a database written before OIDs were kept: number
     /// its objects as the binary that wrote it would now report them.
@@ -64,5 +76,6 @@ impl crate::Engine {
             ],
             &wanted,
         );
+        self.sync_index_estimates();
     }
 }

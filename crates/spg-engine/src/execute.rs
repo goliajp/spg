@@ -3751,98 +3751,16 @@ impl Engine {
                     modified_catalog: self.catalog_change_is_committed(),
                 })
             }
-            // v7.39 (round 535) — REINDEX / CLUSTER. SPG has neither index
-            // bloat to rebuild nor a clustering order to impose, so the
-            // work is a no-op — but PG VALIDATES the target, and both
-            // statements were swallowed at parse time AND intercepted at
-            // the wire, so `REINDEX TABLE typo` answered `REINDEX`. A
-            // maintenance script that misspells a table was told it
-            // succeeded.
             Statement::Maintain {
                 kind,
                 concurrently,
                 target,
-            } => {
-                use spg_sql::ast::MaintainKind;
-                if concurrently {
-                    self.require_no_transaction_block(match kind {
-                        MaintainKind::ClusterRelation => "CLUSTER",
-                        _ => "REINDEX CONCURRENTLY",
-                    })?;
-                }
-                match (kind, target.as_deref()) {
-                    (MaintainKind::ReindexRelation | MaintainKind::ClusterRelation, Some(t)) => {
-                        // An INDEX is a relation too — `REINDEX INDEX ix`
-                        // names one, and looking only at tables refused a
-                        // name that is right there.
-                        let is_index = self
-                            .active_catalog()
-                            .table_names()
-                            .iter()
-                            .filter_map(|n| self.active_catalog().get(n))
-                            .any(|tbl| {
-                                tbl.indices().iter().any(|i| i.name.eq_ignore_ascii_case(t))
-                            });
-                        if !is_index && self.active_catalog().get(t).is_none() {
-                            return Err(EngineError::Storage(
-                                spg_storage::StorageError::TableNotFound { name: t.into() },
-                            ));
-                        }
-                    }
-                    (MaintainKind::ReindexSchema, Some(t)) => {
-                        if !spg_storage::is_builtin_schema(t)
-                            && !self.active_catalog().schema_exists(t)
-                        {
-                            return Err(EngineError::Unsupported(alloc::format!(
-                                "schema \"{t}\" does not exist"
-                            )));
-                        }
-                    }
-                    // `REINDEX SYSTEM` / `REINDEX DATABASE` / a bare
-                    // `CLUSTER` name nothing to check.
-                    _ => {}
-                }
-                Ok(QueryResult::CommandOk {
-                    affected: 0,
-                    modified_catalog: false,
-                })
-            }
-            // v7.39 (round 169) — VACUUM does real work under the MVCC
-            // gate (tombstoned versions are actual bloat); the pre-MVCC
-            // parse-time no-op silently ignored a customer's manual
-            // reclaim. Gate-off stays a provable no-op inside vacuum.
-            Statement::Vacuum { table, analyze } => {
-                // PG 18.4, measured: every VACUUM form — bare, with a
-                // table, and VACUUM ANALYZE — is refused inside a
-                // transaction block with 25001, while a plain ANALYZE is
-                // allowed. Reclaiming storage cannot be rolled back, so
-                // it must not be able to join a transaction that can.
-                self.require_no_transaction_block("VACUUM")?;
-                match &table {
-                    Some(t) => {
-                        // v7.39 (round 535) — PG refuses a VACUUM whose
-                        // relation does not exist; `vacuum_one_table`
-                        // simply found nothing to do and said nothing,
-                        // so a typo'd table reported success.
-                        if self.active_catalog().get(t).is_none() {
-                            return Err(EngineError::Storage(
-                                spg_storage::StorageError::TableNotFound { name: t.clone() },
-                            ));
-                        }
-                        self.vacuum_one_table(t);
-                    }
-                    None => {
-                        let _ = self.vacuum_pass(false);
-                    }
-                }
-                if analyze {
-                    self.exec_analyze(table.as_deref())?;
-                }
-                Ok(QueryResult::CommandOk {
-                    affected: 0,
-                    modified_catalog: false,
-                })
-            }
+            } => self.exec_maintain(kind, concurrently, target.as_deref()),
+            Statement::Vacuum {
+                table,
+                full,
+                analyze,
+            } => self.exec_vacuum(table.as_deref(), full, analyze),
             // v7.37.17 (17.6 sibling) — TRUNCATE [TABLE] <t>[, ...]
             // [RESTART IDENTITY] [CASCADE]. Clears every row from
             // each named table. CASCADE currently accepts the syntax
@@ -4085,7 +4003,15 @@ impl Engine {
             } => self.exec_drop_view(&names, if_exists, cascade),
             Statement::CreateMaterializedView(s) => self.exec_create_materialized_view(s),
             Statement::RefreshMaterializedView { name, with_data } => {
-                self.exec_refresh_materialized_view(&name, with_data)
+                let done = self.exec_refresh_materialized_view(&name, with_data)?;
+                if let Some(key) = self
+                    .active_catalog()
+                    .get(&name)
+                    .map(|t| t.schema().name.clone())
+                {
+                    self.measure_rebuilt(&key, None, false);
+                }
+                Ok(done)
             }
             Statement::DropMaterializedView { names, if_exists } => {
                 self.exec_drop_materialized_view(&names, if_exists)

@@ -141,10 +141,10 @@ fn main() {
                      ORDER BY relkind, relname"
                 }
                 "\\dt" | "describe-tables" => {
-                    "SELECT relname AS name, relnatts AS columns, reltuples AS rows \
-                     FROM pg_catalog.pg_class \
-                     WHERE relkind IN ('r','p') \
-                     ORDER BY relname"
+                    "SELECT c.relname AS name, c.relnatts AS columns, s.n_live_tup AS rows \
+                     FROM pg_catalog.pg_class c \
+                     LEFT JOIN pg_catalog.pg_stat_user_tables s ON s.relid = c.oid \
+                     WHERE c.relkind IN ('r','p') ORDER BY c.relname"
                 }
                 "\\di" | "describe-indexes" => {
                     "SELECT relname AS name, relnatts AS columns \

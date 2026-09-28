@@ -5,13 +5,14 @@
 //! `(schema, rows)` pair that `materialise_meta_view` installs.
 
 mod function_oids;
-mod indexes;
+pub(crate) mod indexes;
 mod relation_oids;
 mod triggerdef;
 pub(crate) mod user_types;
 
 pub(crate) use function_oids::{
-    function_oid, function_oid_by_signature, function_oid_of_key, user_function_for_oid,
+    complete_loaded_catalog, function_oid, function_oid_by_signature, function_oid_of_key,
+    user_function_for_oid,
 };
 pub(crate) use indexes::{CatalogIndex, catalog_indexes, index_identities, number_legacy_indexes};
 pub(crate) use relation_oids::{
@@ -4695,11 +4696,9 @@ pub(crate) fn synth_pg_class(
                 | Some(PartitionRole::Default { .. })
         );
         let relnatts = i16::try_from(schema_ref.columns.len()).unwrap_or(i16::MAX);
-        let reltuples = t.rows().len() as f32;
-        // relpages in PG-page units (8 KiB) off the maintained
-        // hot-tier byte meter — capacity queries multiply
-        // relpages × 8192 to estimate table size.
-        let relpages = i32::try_from(t.hot_bytes().div_ceil(8192)).unwrap_or(i32::MAX);
+        // 9.2.0 — what ANALYZE, VACUUM or an index build last measured,
+        // not the count now: -1 until something has.
+        let size = t.estimates().heap;
         // 9.0.0 — a partitioned parent holds no storage index, and its
         // index DECLARATIONS are what `pg_dump` looks for once this says
         // the relation has any. It read `false`, so the declaration was
@@ -4731,10 +4730,10 @@ pub(crate) fn synth_pg_class(
             Value::BigInt(if relkind == "p" { 0 } else { 2 }),
             Value::BigInt(this_oid), // relfilenode shares oid in SPG (no separate fork)
             Value::BigInt(0),        // reltablespace (0 == default)
-            Value::Int(relpages),    // hot_bytes in 8 KiB PG-page units
-            Value::Real(reltuples),  // reltuples
-            Value::Int(0),           // relallvisible — visibility map lands in 15.17
-            Value::BigInt(0),        // reltoastrelid (SPG no TOAST)
+            Value::Int(size.pages),
+            Value::Real(size.tuples),
+            Value::Int(0),    // relallvisible — visibility map lands in 15.17
+            Value::BigInt(0), // reltoastrelid (SPG no TOAST)
             Value::Bool(has_index),
             Value::Bool(false), // relisshared
             // v7.39 (round 526) — 't' for a TEMPORARY relation. This was
@@ -4908,6 +4907,10 @@ pub(crate) fn synth_pg_class(
         {
             let idx_oid = ci.oid;
             let relnatts = i16::try_from(ci.columns.len()).unwrap_or(i16::MAX);
+            let size = crate::rel_estimates::index_estimate(cat, &ci);
+            let owner = cat
+                .get_by_key(&ci.table)
+                .and_then(|t| t.schema().owner.as_deref());
             rows.push(Row::new(alloc::vec![
                 Value::BigInt(idx_oid),
                 Value::text(ci.name.clone()),
@@ -4919,14 +4922,12 @@ pub(crate) fn synth_pg_class(
                 Value::BigInt(0), // reltype (indexes have none)
                 Value::BigInt(0), // reloftype
                 // An index belongs to its table's owner, as in PG.
-                Value::BigInt(
-                    roles.owner_oid(cat.get(&ci.table).and_then(|t| t.schema().owner.as_deref()),)
-                ),
+                Value::BigInt(roles.owner_oid(owner)),
                 Value::BigInt(ci.am_oid), // relam — the real AM
                 Value::BigInt(idx_oid),
                 Value::BigInt(0),
-                Value::Int(0),
-                Value::Real(0.0), // reltuples
+                Value::Int(size.pages),
+                Value::Real(size.tuples),
                 Value::Int(0),
                 Value::BigInt(0),
                 Value::Bool(false), // relhasindex (an index has none)

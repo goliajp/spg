@@ -43,6 +43,9 @@ pub(crate) struct CatalogIndex {
     /// `Catalog::listed_name` / `listed_schema` for the two halves.
     pub table: alloc::string::String,
     pub name: alloc::string::String,
+    /// The name the OID registry and the size estimates key it under: the
+    /// stored index's own, which a constraint's index shows under another.
+    pub key_name: alloc::string::String,
     /// 0-based column positions on the parent table.
     pub columns: Vec<usize>,
     pub included: Vec<usize>,
@@ -131,6 +134,23 @@ pub(crate) fn index_identities(cat: &spg_storage::Catalog) -> Vec<(OidClass, Str
         let temporary =
             spg_sql::namespace::bare_of(table).starts_with(spg_storage::Catalog::TEMP_NAME_MARKER);
         out.push((class, index_key(cat, table, name), temporary));
+        0
+    });
+    out
+}
+
+/// Each table's index-shaped objects that carry a size estimate, by the
+/// name the registry keys them under — all but partitioned parents'
+/// declarations, which PostgreSQL never measures.
+pub(crate) fn estimated_index_names(
+    cat: &spg_storage::Catalog,
+) -> alloc::collections::BTreeMap<String, Vec<String>> {
+    let mut out: alloc::collections::BTreeMap<String, Vec<String>> =
+        alloc::collections::BTreeMap::new();
+    enumerate_indexes(cat, cat.table_names(), &mut |class, table, name| {
+        if class != OidClass::IndexDecl {
+            out.entry(table.into()).or_default().push(name.into());
+        }
         0
     });
     out
@@ -235,6 +255,7 @@ fn enumerate_indexes(
                 oid,
                 table: key.clone(),
                 name,
+                key_name: idx.name.clone(),
                 columns,
                 included: idx.included_columns.clone(),
                 is_unique: idx.is_unique || uc.is_some(),
@@ -284,6 +305,7 @@ fn enumerate_indexes(
             out.push(CatalogIndex {
                 oid,
                 table: key.clone(),
+                key_name: name.clone(),
                 name,
                 columns: uc.columns.clone(),
                 included: Vec::new(),
@@ -331,6 +353,7 @@ fn enumerate_indexes(
                     oid,
                     table: key.clone(),
                     name: ci.name.clone(),
+                    key_name: ci.name.clone(),
                     part_expressions: alloc::vec![None; positions.len()],
                     part_orders: alloc::vec![
                         spg_storage::KeyOrder::default();

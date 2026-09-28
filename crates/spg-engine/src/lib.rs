@@ -124,6 +124,7 @@ mod limit_expr;
 mod lock_waits;
 pub mod locks;
 mod lru_map;
+mod maintain;
 mod maintenance;
 pub mod memoize;
 mod mysql_vars;
@@ -141,6 +142,7 @@ mod qualify;
 mod qualorder;
 pub mod query_stats;
 mod readonly;
+mod rel_estimates;
 pub mod reorder;
 mod replay;
 mod rls;
@@ -2575,12 +2577,7 @@ impl Engine {
     /// Construct an engine restored from a previously-snapshotted catalog
     /// (see `snapshot()`).
     pub fn restore(mut catalog: Catalog) -> Self {
-        // An image from before 108 numbers its indexes the way its binary
-        // did; the engine is what knows that rule.
-        if catalog.has_legacy_numbers() {
-            let numbered = crate::system_catalog::number_legacy_indexes(&catalog);
-            catalog.set_legacy_numbers(numbered);
-        }
+        crate::system_catalog::complete_loaded_catalog(&mut catalog);
         Self {
             lock_skip_rows: alloc::vec::Vec::new(),
             section_garbage: Vec::new(),
@@ -2773,6 +2770,7 @@ impl Engine {
                     })?,
                     None => statistics::Statistics::new(),
                 };
+                crate::system_catalog::complete_loaded_catalog(&mut catalog);
                 Ok(Self {
                     lock_skip_rows: alloc::vec::Vec::new(),
                     section_garbage: Vec::new(),

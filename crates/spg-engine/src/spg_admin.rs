@@ -1394,7 +1394,7 @@ impl Engine {
             .table_names()
             .into_iter()
             .filter(|name| {
-                self.world.catalog.get(name).is_some_and(|t| {
+                self.world.catalog.get_by_key(name).is_some_and(|t| {
                     let dead = t.dead_rows();
                     let live = (t.row_count() as u64).saturating_sub(dead);
                     dead >= 1000 && dead * 4 >= live
@@ -1408,8 +1408,9 @@ impl Engine {
         let now_us = self.clock.map(|f| f());
         let mut vacuumed = 0;
         for name in candidates {
-            if let Some(t) = self.world.catalog.get_mut(&name) {
-                let _report = t.vacuum(oldest_active, false);
+            if let Some(t) = self.world.catalog.get_by_key_mut(&name) {
+                let report = t.vacuum(oldest_active, false);
+                crate::rel_estimates::measure_vacuumed(t, report.rows_reclaimed > 0);
                 if let Some(us) = now_us {
                     t.stamp_autovacuum(us);
                 }
@@ -1445,25 +1446,6 @@ impl Engine {
     /// live` (absolute floor keeps small tables from thrashing). The
     /// vacuum floor (`vacuum_oldest_active`) is conservative, so rows a
     /// held snapshot can still see survive and re-trigger later.
-    /// v7.39 (round 169) — explicit per-table vacuum, the manual twin of
-    /// `maybe_autovacuum` without the thresholds (a customer's VACUUM
-    /// means "reclaim now"). Gate-off / unknown table are no-ops.
-    pub(crate) fn vacuum_one_table(&mut self, table_name: &str) {
-        if !self.mvcc_inplace {
-            return;
-        }
-        let oldest_active = self.vacuum_oldest_active();
-        let now_us = self.clock.map(|f| f());
-        if let Some(t) = self.active_catalog_mut().get_mut(table_name) {
-            let _report = t.vacuum(oldest_active, false);
-        }
-        // 9.0.5 — this is `VACUUM <table>`, which only an operator
-        // issues: it reached here stamping `last_autovacuum`, so a
-        // manual VACUUM was reported as the daemon's work and
-        // `last_vacuum` was NULL whatever anyone did.
-        self.note_vacuum(table_name, now_us.unwrap_or(0), 0, false);
-    }
-
     pub(crate) fn maybe_autovacuum(&mut self, table_name: &str) {
         // NB: `in_transaction()` (an EXPLICIT tx has a shadow catalog),
         // not `current_tx.is_some()` — the execute path pins an
@@ -1494,7 +1476,8 @@ impl Engine {
         // None on clockless embedded engines leaves the column NULL).
         let now_us = self.clock.map(|f| f());
         if let Some(t) = self.world.catalog.get_mut(table_name) {
-            let _report = t.vacuum(oldest_active, false);
+            let report = t.vacuum(oldest_active, false);
+            crate::rel_estimates::measure_vacuumed(t, report.rows_reclaimed > 0);
             if let Some(us) = now_us {
                 t.stamp_autovacuum(us);
             }
@@ -1502,18 +1485,6 @@ impl Engine {
         }
         self.note_the_base_was_vacuumed(1);
         self.note_vacuum(table_name, now_us.unwrap_or(0), 0, true);
-    }
-
-    /// `dry_run = true` counts the reclaimable rows without mutating.
-    pub fn vacuum_pass(&mut self, dry_run: bool) -> spg_storage::vacuum::VacuumReport {
-        // Gate-off: physical delete leaves no tombstones. Provable
-        // no-op — do not even walk the tables so the default path is
-        // byte-for-byte unchanged.
-        if !self.mvcc_inplace {
-            return spg_storage::vacuum::VacuumReport::default();
-        }
-        let oldest_active = self.vacuum_oldest_active();
-        self.world.catalog.vacuum_all(oldest_active, dry_run)
     }
 
     /// v7.37.15 (Phase D) — the conservative vacuum floor: the smallest

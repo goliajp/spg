@@ -1101,11 +1101,12 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
     // 9.2.0 — schema ACLs and default privileges (FILE_VERSION 106): two
     // `u32` counts of 0. SIXTEENTH.
     const EMPTY_SCHEMA_ACLS_APPENDIX: usize = 8;
-    // 9.2.0 — the OID registry (FILE_VERSION 108), the last thing before
-    // the CRC, so it comes off the end. Not empty: the table has an OID.
+    // 9.2.0 — the OID registry (108) and the size estimates (109) come off
+    // the end, before the CRC. Not empty: the table has both.
     let oids_appendix = {
         let mut buf = Vec::new();
         c.write_oids(&mut buf);
+        c.write_estimates(&mut buf);
         buf.len()
     };
     let tail_v60plus = EMPTY_CONSTRAINT_NAME_APPENDIX
@@ -1132,7 +1133,6 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
     // and before the CRC trailer (v54): byte-for-byte what the pre-slice
     // released code would have written for this catalog.
     v52[FILE_MAGIC.len()] = 52;
-
     let restored = Catalog::deserialize(&v52).expect("v52 image must still load");
     let t = restored.get("t").unwrap();
     assert_eq!(t.rows().len(), 3, "rows survive the v52 load");

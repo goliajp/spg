@@ -113,6 +113,7 @@ impl Engine {
             .get_by_key_mut(table_name)
             .expect("table still present")
             .set_cold_row_count(cold_count);
+        self.measure_analyzed(table_name);
         Ok(())
     }
 }

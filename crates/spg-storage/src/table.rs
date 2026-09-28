@@ -36,6 +36,7 @@ impl Table {
             tx_write_tracks: alloc::vec::Vec::new(),
             tx_write_evicted: 0,
             prune_horizon: 0,
+            estimates: RelEstimates::default(),
         }
     }
 
@@ -129,21 +130,6 @@ impl Table {
     #[must_use]
     pub fn write_stats(&self) -> (u64, u64, u64) {
         (self.stat_tup_ins, self.stat_tup_upd, self.stat_tup_del)
-    }
-
-    /// v7.39 (pg_stat knife C) — maintenance stamps for
-    /// pg_stat_user_tables (`(last_autovacuum_us, last_analyze_us)`).
-    #[must_use]
-    pub fn maintenance_stamps(&self) -> (Option<i64>, Option<i64>) {
-        (self.last_autovacuum_us, self.last_analyze_us)
-    }
-
-    pub fn stamp_autovacuum(&mut self, unix_us: i64) {
-        self.last_autovacuum_us = Some(unix_us);
-    }
-
-    pub fn stamp_analyze(&mut self, unix_us: i64) {
-        self.last_analyze_us = Some(unix_us);
     }
 
     /// v7.39 (pg_stat knife B) — the scan counters (read side of

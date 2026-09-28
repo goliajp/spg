@@ -85,24 +85,31 @@ fn pg_class_relkind_p_for_partition_parent() {
 }
 
 #[test]
-fn pg_class_reltuples_reflects_row_count() {
+fn pg_class_reltuples_is_what_analyze_counted() {
     let mut e = Engine::new();
     e.execute("CREATE TABLE t (id INT)").unwrap();
     for i in 0..10 {
         let sql = format!("INSERT INTO t VALUES ({i})");
         e.execute(&sql).unwrap();
     }
-    let rs = rows(&mut e, "SELECT * FROM pg_catalog.pg_class");
-    let t_row = rs
-        .iter()
-        .find(|r| matches!(&r[1], Value::Text(s) if s.as_ref() == "t"))
-        .expect("missing pg_class row for t");
-    // Position 10 = reltuples. 9.0.0 — `real`, as PostgreSQL 18.6
-    // declares it; it was `double precision` here.
-    match t_row[10] {
-        Value::Real(n) => assert!((n - 10.0).abs() < f32::EPSILON, "reltuples = 10"),
-        ref other => panic!("expected Real, got {other:?}"),
-    }
+    let reltuples = |e: &mut Engine| {
+        let rs = rows(e, "SELECT * FROM pg_catalog.pg_class");
+        let t_row = rs
+            .iter()
+            .find(|r| matches!(&r[1], Value::Text(s) if s.as_ref() == "t"))
+            .expect("missing pg_class row for t")
+            .clone();
+        // Position 10 = reltuples. 9.0.0 — `real`, as PostgreSQL 18.6
+        // declares it; it was `double precision` here.
+        match t_row[10] {
+            Value::Real(n) => n,
+            ref other => panic!("expected Real, got {other:?}"),
+        }
+    };
+    // 9.2.0 — -1 until something measures the table, as in PostgreSQL
+    assert!((reltuples(&mut e) + 1.0).abs() < f32::EPSILON);
+    e.execute("ANALYZE t").unwrap();
+    assert!((reltuples(&mut e) - 10.0).abs() < f32::EPSILON);
 }
 
 #[test]
