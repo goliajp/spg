@@ -106,15 +106,27 @@ impl Engine {
                     .into_iter()
                     .map(|(fname, fty)| (fname, column_type_to_data_type(fty)))
                     .collect::<alloc::vec::Vec<_>>();
-                // v7.39 (round 264) — a field naming another COMPOSITE keeps
-                // that name; the engine resolves the inner record through it.
+                // A field naming a user type keeps its key: a composite is
+                // resolved through it, an enum's labels and a domain's checks
+                // hold for the field, and the type knows it is used here.
                 let cat = self.active_catalog();
                 let field_user_types: alloc::vec::Vec<Option<alloc::string::String>> =
                     field_user_types
                         .into_iter()
                         .map(|n| n.and_then(|n| cat.user_type_key(&n)))
-                        .map(|k| k.filter(|k| cat.composite_types().contains_key(k)))
                         .collect();
+                // A domain field stores its domain's base type.
+                let resolved_fields = resolved_fields
+                    .into_iter()
+                    .zip(&field_user_types)
+                    .map(|((fname, fty), user)| {
+                        let base = user
+                            .as_deref()
+                            .and_then(|k| cat.domain_types().get(k))
+                            .map_or(fty, |d| d.base_type);
+                        (fname, base)
+                    })
+                    .collect();
                 let def = spg_storage::CompositeDef {
                     name: s.name.clone(),
                     fields: resolved_fields,

@@ -3492,6 +3492,10 @@ impl Parser {
                             self.advance();
                             names.push(self.expect_routine_name()?);
                         }
+                        let cascade = matches!(
+                            self.peek(),
+                            Token::Ident(s) if s.eq_ignore_ascii_case("cascade")
+                        );
                         if matches!(
                             self.peek(),
                             Token::Ident(s) if s.eq_ignore_ascii_case("cascade")
@@ -3499,7 +3503,11 @@ impl Parser {
                         ) {
                             self.advance();
                         }
-                        Ok(Statement::DropType { names, if_exists })
+                        Ok(Statement::DropType {
+                            names,
+                            if_exists,
+                            cascade,
+                        })
                     }
                     // v7.17.0 Phase 1.5 — DROP DOMAIN [IF EXISTS]
                     // name [, name…] [CASCADE|RESTRICT].
@@ -3513,6 +3521,10 @@ impl Parser {
                             self.advance();
                             names.push(self.expect_routine_name()?);
                         }
+                        let cascade = matches!(
+                            self.peek(),
+                            Token::Ident(s) if s.eq_ignore_ascii_case("cascade")
+                        );
                         if matches!(
                             self.peek(),
                             Token::Ident(s) if s.eq_ignore_ascii_case("cascade")
@@ -3520,7 +3532,11 @@ impl Parser {
                         ) {
                             self.advance();
                         }
-                        Ok(Statement::DropDomain { names, if_exists })
+                        Ok(Statement::DropDomain {
+                            names,
+                            if_exists,
+                            cascade,
+                        })
                     }
                     // v7.17.0 Phase 1.3 — DROP MATERIALIZED VIEW
                     // [IF EXISTS] name [, name…] [CASCADE|RESTRICT].

@@ -4077,10 +4077,18 @@ impl Engine {
                 if_not_exists,
                 position,
             } => self.exec_add_enum_value(&type_name, &label, if_not_exists, position),
-            Statement::DropType { names, if_exists } => self.exec_drop_type(&names, if_exists),
+            Statement::DropType {
+                names,
+                if_exists,
+                cascade,
+            } => self.exec_drop_type(&names, if_exists, cascade),
             Statement::CreateDomain(s) => self.exec_create_domain(s),
             Statement::AlterDomain { name, action } => self.exec_alter_domain(&name, action),
-            Statement::DropDomain { names, if_exists } => self.exec_drop_domain(&names, if_exists),
+            Statement::DropDomain {
+                names,
+                if_exists,
+                cascade,
+            } => self.exec_drop_domain(&names, if_exists, cascade),
             Statement::CreateSchema(s) => self.exec_create_schema(s),
             Statement::DropSchema {
                 names,

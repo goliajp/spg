@@ -1069,6 +1069,7 @@ mod e2e_tx_settings_920;
 mod e2e_txid;
 mod e2e_type_phrase_owner_round344;
 mod e2e_type_schema_920;
+mod e2e_type_uses_920;
 mod e2e_typed_datetime_literals;
 mod e2e_typmod_array_cast_round777;
 mod e2e_tz_abbreviations;

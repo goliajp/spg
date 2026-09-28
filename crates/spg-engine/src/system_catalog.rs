@@ -2226,11 +2226,7 @@ pub(crate) fn synth_pg_depend(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'sta
         let Some(pos) = t.schema().columns.iter().position(|c| c.name == *column) else {
             continue;
         };
-        // 9.0.1 (C9) — the KEY, not the name a client reads. Two
-        // relations in two schemas share one name, and resolving by
-        // name handed BOTH of them the first one's oid: `pg_class`
-        // published two rows under one oid, which stops `pg_dump`
-        // outright (`query returned 2 rows instead of one`).
+        // By key, as for views above.
         let (Some(seq_oid), Some(table_oid)) =
             (relation_oid(cat, &stored), relation_oid(cat, table))
         else {
@@ -2287,6 +2283,9 @@ pub(crate) fn synth_pg_depend(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'sta
         {
             rows.push(dep_row((1259, child, 0), (1259, parent, 0), "a"));
         }
+    }
+    for (obj, referenced, deptype) in user_types::type_dependencies(cat) {
+        rows.push(dep_row(obj, referenced, deptype));
     }
     (schema, rows)
 }

@@ -6,6 +6,7 @@
 //! drive the catalog / storage schema mutations.
 
 mod drop_schema;
+mod type_drop;
 mod types;
 
 use alloc::string::{String, ToString};
@@ -7141,33 +7142,14 @@ impl Engine {
                 self.replace_domain(name, def)?;
             }
             A::RenameTo(new_name) => {
-                if self.active_catalog().domain_types().contains_key(&new_name) {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "type {new_name:?} already exists"
-                    )));
+                if !self.active_catalog().domain_types().contains_key(name) {
+                    return Err(not_found());
                 }
-                let mut def = self
-                    .active_catalog()
-                    .domain_types()
-                    .get(name)
-                    .ok_or_else(not_found)?
-                    .clone();
-                def.name = new_name.clone();
-                self.active_catalog_mut().drop_domain_type(name);
-                self.active_catalog_mut()
-                    .create_domain_type(def)
-                    .map_err(EngineError::Storage)?;
-                // A rename keeps the owner.
-                let kind = spg_storage::NonTableKind::DomainType;
-                if let Some(owner) = self
-                    .active_catalog()
-                    .object_owner(kind, name)
-                    .map(alloc::string::String::from)
-                {
-                    let cat = self.active_catalog_mut();
-                    cat.clear_object_owner(kind, name);
-                    cat.set_object_owner(kind, &new_name, &owner);
-                }
+                self.exec_alter_object_rename(
+                    spg_sql::ast::AlterObjectKind::Type,
+                    name,
+                    &new_name,
+                )?;
             }
         }
         Ok(QueryResult::CommandOk {
@@ -7274,35 +7256,6 @@ impl Engine {
         })
     }
 
-    /// v7.17.0 Phase 1.5 — `DROP DOMAIN [IF EXISTS] names`.
-    pub(crate) fn exec_drop_domain(
-        &mut self,
-        names: &[String],
-        if_exists: bool,
-    ) -> Result<QueryResult, EngineError> {
-        let mut removed = 0usize;
-        for name in names {
-            let name = &self
-                .active_catalog()
-                .user_type_key(name)
-                .unwrap_or_else(|| name.clone());
-            let was_present = self.active_catalog_mut().drop_domain_type(name);
-            if was_present {
-                self.active_catalog_mut()
-                    .clear_object_owner(spg_storage::NonTableKind::DomainType, name);
-                removed += 1;
-            } else if !if_exists {
-                return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                    alloc::format!("domain {name:?} does not exist"),
-                )));
-            }
-        }
-        Ok(QueryResult::CommandOk {
-            affected: removed,
-            modified_catalog: removed > 0 && self.catalog_change_is_committed(),
-        })
-    }
-
     /// 9.0.0 (C9) — `ALTER TABLE t SET SCHEMA s`: the relation moves.
     /// PostgreSQL 18.6 refuses a schema that does not exist and a move
     /// onto a name the target schema already holds.
@@ -7392,51 +7345,6 @@ impl Engine {
         cat.drop_table(key);
         cat.drop_sequence(key);
         cat.drop_view(key);
-    }
-
-    /// v7.17.0 Phase 1.4 — `DROP TYPE [IF EXISTS] names`. Only
-    /// ENUM types are catalogued today; other types silently
-    /// no-op even outside IF EXISTS to mirror the prior
-    /// "everything's text" lax stance.
-    pub(crate) fn exec_drop_type(
-        &mut self,
-        names: &[String],
-        if_exists: bool,
-    ) -> Result<QueryResult, EngineError> {
-        let mut removed = 0usize;
-        for name in names {
-            let name = &self
-                .active_catalog()
-                .user_type_key(name)
-                .unwrap_or_else(|| name.clone());
-            // v7.37.42-T2 ζ-B — DROP TYPE searches ENUM + COMPOSITE
-            // registries (PG groups CREATE TYPE … AS ENUM and
-            // CREATE TYPE … AS (…) under the same DROP TYPE
-            // command).
-            let cat = self.active_catalog_mut();
-            let was_enum = cat.drop_enum_type(name);
-            let was_composite = cat.drop_composite_type(name);
-            if was_enum {
-                cat.clear_object_owner(spg_storage::NonTableKind::EnumType, name);
-            }
-            if was_composite {
-                cat.clear_object_owner(spg_storage::NonTableKind::CompositeType, name);
-            }
-            if was_enum || was_composite {
-                removed += 1;
-            } else if !if_exists {
-                return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                    alloc::format!("type {name:?} does not exist"),
-                )));
-            } else {
-                // v7.39 (read01 round 46) — PG's IF EXISTS skip NOTICE.
-                self.notice(alloc::format!("type {name:?} does not exist, skipping"));
-            }
-        }
-        Ok(QueryResult::CommandOk {
-            affected: removed,
-            modified_catalog: removed > 0 && self.catalog_change_is_committed(),
-        })
     }
 
     /// v7.17.0 Phase 1.3 — `CREATE MATERIALIZED VIEW` engine path.

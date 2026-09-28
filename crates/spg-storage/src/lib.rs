@@ -33,8 +33,10 @@ pub mod row_locator;
 mod schema_acls;
 pub mod segment;
 mod sequence;
+mod type_refs;
 pub use schema_acls::DefaultAclKey;
 pub use sequence::SequenceDef;
+pub use type_refs::TypeUse;
 pub mod snapshot;
 mod table;
 pub mod trgm;
@@ -7251,52 +7253,6 @@ impl Catalog {
         }
         self.move_object_owner(NonTableKind::MaterializedView, old, new);
         Ok(())
-    }
-
-    /// 9.0.0 — `ALTER TYPE old RENAME TO new`, for whichever of the three
-    /// user type maps holds it. `false` = no such type.
-    ///
-    /// The caller checks first and words both refusals, because `type "x"
-    /// does not exist` is PostgreSQL's sentence for a type and nothing in
-    /// `StorageError` says it. Returning the bool keeps the membership
-    /// test where the rename is rather than growing a second one.
-    pub fn rename_type(&mut self, old: &str, new: &str) -> bool {
-        let kind = if self.enum_types.contains_key(old) {
-            NonTableKind::EnumType
-        } else if self.composite_types.contains_key(old) {
-            NonTableKind::CompositeType
-        } else if self.domain_types.contains_key(old) {
-            NonTableKind::DomainType
-        } else {
-            return false;
-        };
-        self.mark_nontable_dirty(kind, old);
-        self.mark_nontable_dirty(kind, new);
-        match kind {
-            NonTableKind::EnumType => {
-                if let Some(mut def) = self.enum_types.make_mut().remove(old) {
-                    def.name = String::from(new);
-                    self.enum_types.make_mut().insert(String::from(new), def);
-                }
-            }
-            NonTableKind::CompositeType => {
-                if let Some(mut def) = self.composite_types.make_mut().remove(old) {
-                    def.name = String::from(new);
-                    self.composite_types
-                        .make_mut()
-                        .insert(String::from(new), def);
-                }
-            }
-            NonTableKind::DomainType => {
-                if let Some(mut def) = self.domain_types.make_mut().remove(old) {
-                    def.name = String::from(new);
-                    self.domain_types.make_mut().insert(String::from(new), def);
-                }
-            }
-            _ => unreachable!("kind is one of the three set just above"),
-        }
-        self.move_object_owner(kind, old, new);
-        true
     }
 
     /// 9.0.0 — is `name` already a table, a view or a sequence? PG puts

@@ -1806,9 +1806,29 @@ fn coerce_composite_field(
     {
         return apply_composite_cast_in(val, inner, cat);
     }
-    crate::conversions::coerce_value(val, fty, fname, 0).map_err(|e| EvalError::TypeMismatch {
-        detail: alloc::format!("{e}"),
-    })
+    let v = crate::conversions::coerce_value(val, fty, fname, 0).map_err(|e| {
+        EvalError::TypeMismatch {
+            detail: alloc::format!("{e}"),
+        }
+    })?;
+    // A field of an enum or a domain holds what a value of that type may.
+    match (user_ty, cat) {
+        (Some(tn), Some(c)) => {
+            if let Some(en) = c.enum_types().get(tn) {
+                user_types::apply_enum_cast(v, en, tn)
+            } else if let Some(dom) = c.domain_types().get(tn) {
+                user_types::apply_domain_constraints(
+                    v,
+                    dom,
+                    &spg_sql::namespace::display_key(tn),
+                    c,
+                )
+            } else {
+                Ok(v)
+            }
+        }
+        _ => Ok(v),
+    }
 }
 
 fn apply_composite_cast(

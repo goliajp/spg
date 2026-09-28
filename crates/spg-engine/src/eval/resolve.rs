@@ -890,10 +890,15 @@ pub(crate) fn json_to_composite(
         // v7.39 (round 264) — a field that is ITSELF a composite rebuilds
         // recursively; otherwise the inner object stayed raw JSON and
         // `(v).inner.street` errored while `row_to_json` nested a string.
-        let cell = match (
-            found,
-            def.field_user_types.get(i).and_then(Option::as_deref),
-        ) {
+        let nested = def
+            .field_user_types
+            .get(i)
+            .and_then(Option::as_deref)
+            .filter(|tn| {
+                ctx.catalog
+                    .is_some_and(|c| c.composite_types().contains_key(*tn))
+            });
+        let cell = match (found, nested) {
             (None, _) => Value::Null,
             (Some((_, jv)), Some(tn)) => {
                 let inner_text = jv.to_json_text();

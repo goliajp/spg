@@ -1259,6 +1259,7 @@ pub enum Statement {
     DropType {
         names: Vec<String>,
         if_exists: bool,
+        cascade: bool,
     },
     /// v7.17.0 Phase 1.5 — `CREATE DOMAIN name AS base_type
     /// [DEFAULT expr] [NOT NULL | NULL] [CHECK (expr)]*`.
@@ -1284,6 +1285,7 @@ pub enum Statement {
     DropDomain {
         names: Vec<String>,
         if_exists: bool,
+        cascade: bool,
     },
     /// `CREATE SCHEMA`; see [`CreateSchemaStatement`].
     CreateSchema(CreateSchemaStatement),
@@ -7665,7 +7667,11 @@ impl fmt::Display for Statement {
                 }
                 Ok(())
             }
-            Self::DropType { names, if_exists } => {
+            Self::DropType {
+                names,
+                if_exists,
+                cascade,
+            } => {
                 f.write_str("DROP TYPE ")?;
                 if *if_exists {
                     f.write_str("IF EXISTS ")?;
@@ -7676,10 +7682,17 @@ impl fmt::Display for Statement {
                     }
                     write!(f, "{}", quote_ident(n))?;
                 }
+                if *cascade {
+                    f.write_str(" CASCADE")?;
+                }
                 Ok(())
             }
             Self::CreateDomain(d) => d.fmt(f),
-            Self::DropDomain { names, if_exists } => {
+            Self::DropDomain {
+                names,
+                if_exists,
+                cascade,
+            } => {
                 f.write_str("DROP DOMAIN ")?;
                 if *if_exists {
                     f.write_str("IF EXISTS ")?;
@@ -7689,6 +7702,9 @@ impl fmt::Display for Statement {
                         f.write_str(", ")?;
                     }
                     write!(f, "{}", quote_ident(n))?;
+                }
+                if *cascade {
+                    f.write_str(" CASCADE")?;
                 }
                 Ok(())
             }
