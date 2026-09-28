@@ -7134,7 +7134,7 @@ impl Engine {
                 }
             }
             let schema = spg_storage::TableSchema::new(cte.name.clone(), columns);
-            if let Err(e) = self.active_catalog_mut().create_table(schema) {
+            if let Err(e) = self.active_catalog_mut().create_statement_table(schema) {
                 self.drop_cte_temps(&installed);
                 return Err(EngineError::Storage(e));
             }

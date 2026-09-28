@@ -4,36 +4,46 @@
 
 use super::*;
 
+/// The OID of the table stored under `key`.
+pub(crate) fn table_oid(cat: &Catalog, key: &str) -> i64 {
+    i64::from(
+        cat.oid_of(spg_storage::OidClass::Table, key)
+            .expect("every table is given an OID when created"),
+    )
+}
+
+/// The OID of the view stored under `key`.
+pub(crate) fn view_oid(cat: &Catalog, key: &str) -> i64 {
+    i64::from(
+        cat.oid_of(spg_storage::OidClass::View, key)
+            .expect("every view is given an OID when created"),
+    )
+}
+
 /// 9.0.1 (C9) — the STORED KEY an oid names together with the name a
 /// client reads for it. Every oid→name answer comes from this one walk,
 /// so the name a tool is shown and the key the engine looks the
 /// relation up by cannot drift apart.
 fn relation_entry_for_oid(cat: &Catalog, oid: i64) -> Option<(String, String)> {
-    for (pos, tname) in cat.table_names().iter().enumerate() {
-        if OID_TABLE_BASE + pos as i64 == oid {
-            // 9.0.0 (C8) — a relation of ANOTHER database has an oid and
-            // is not this session's to name. The walk stays over the raw
-            // list so a position keeps its oid; the OUTPUT is filtered,
-            // which is what the temp check beside it does.
-            if !cat.in_current_database(tname) {
-                return None;
-            }
-            let listed = cat.listed_name(tname)?;
-            return Some((tname.clone(), alloc::string::String::from(listed)));
+    let registered = u32::try_from(oid).ok().and_then(|o| {
+        [spg_storage::OidClass::Table, spg_storage::OidClass::View]
+            .into_iter()
+            .find_map(|class| cat.object_for_oid(class, o))
+    });
+    if let Some(key) = registered {
+        // 9.0.0 (C8) — a relation of ANOTHER database has an oid and is
+        // not this session's to name, nor is another session's
+        // temporary one.
+        if !cat.in_current_database(key) {
+            return None;
         }
-    }
-    for (pos, vkey) in cat.views_all().keys().enumerate() {
-        let Some(listed) = cat.listed_name(vkey) else {
-            continue;
-        };
-        if OID_VIEW_BASE + pos as i64 == oid {
-            return Some((vkey.clone(), alloc::string::String::from(listed)));
-        }
+        let listed = cat.listed_name(key)?;
+        return Some((String::from(key), String::from(listed)));
     }
     for ci in catalog_indexes(cat) {
         if ci.oid == oid {
             let listed = alloc::string::String::from(cat.listed_name(&ci.name)?);
-            return Some((ci.name, listed));
+            return Some((index_key(&ci), listed));
         }
     }
     let mut seq_oid = OID_SEQ_BASE;
@@ -77,14 +87,14 @@ fn index_key_on_path(cat: &Catalog, listed: &str) -> Option<String> {
     let named = |schema: &str| {
         indexes.iter().find(|ci| {
             cat.listed_name(&ci.name) == Some(listed)
-                && spg_sql::namespace::schema_of(&ci.name) == schema
+                && spg_sql::namespace::schema_of(&ci.table) == schema
         })
     };
     let path = cat.effective_search_path();
     if path.is_empty() {
-        return named(spg_sql::namespace::PUBLIC).map(|ci| ci.name.clone());
+        return named(spg_sql::namespace::PUBLIC).map(index_key);
     }
-    path.iter().find_map(|s| named(s)).map(|ci| ci.name.clone())
+    path.iter().find_map(|s| named(s)).map(index_key)
 }
 
 /// 9.0.3 — the sequence a bare name reaches, serial columns' own
@@ -106,6 +116,17 @@ fn sequence_key_on_path(cat: &Catalog, listed: &str) -> Option<String> {
         return in_schema(spg_sql::namespace::PUBLIC);
     }
     path.iter().find_map(|s| in_schema(s))
+}
+
+/// An index's key: it lives in its table's schema, as on PostgreSQL. Its
+/// stored name carries no schema, so reading the schema off the name put
+/// every index in `public` — `'sx.i'::regclass` found nothing and an index
+/// of `sx` printed unqualified with `sx` off the search path.
+fn index_key(ci: &CatalogIndex) -> String {
+    spg_sql::namespace::qualified_key(
+        spg_sql::namespace::schema_of(&ci.table),
+        spg_sql::namespace::bare_of(&ci.name),
+    )
 }
 
 /// The composite type a bare name reaches, as a relation.
@@ -203,30 +224,30 @@ fn relation_oid_by(cat: &Catalog, want: &str, by: RelationOidBy) -> Option<i64> 
     // through the session's temp namespace, so `tmp` finds the caller's own
     // temporary table at its real catalog position.
     let stored = cat.temp_name_for(want);
-    for (pos, tname) in cat.table_names().iter().enumerate() {
-        let matched = mine(tname)
+    for tname in cat.table_names() {
+        let matched = mine(&tname)
             && match by {
-                RelationOidBy::Key => tname == want || Some(tname) == stored.as_ref(),
-                RelationOidBy::ListedName => cat.listed_name(tname) == Some(want),
+                RelationOidBy::Key => tname == want || Some(&tname) == stored.as_ref(),
+                RelationOidBy::ListedName => cat.listed_name(&tname) == Some(want),
             };
         if matched {
-            return Some(OID_TABLE_BASE + pos as i64);
+            return Some(table_oid(cat, &tname));
         }
     }
-    for (pos, vkey) in cat.views_all().keys().enumerate() {
+    for vkey in cat.views_all().keys() {
         let matched = mine(vkey)
             && match by {
                 RelationOidBy::Key => vkey == want,
                 RelationOidBy::ListedName => cat.listed_name(vkey) == Some(want),
             };
         if matched {
-            return Some(OID_VIEW_BASE + pos as i64);
+            return Some(view_oid(cat, vkey));
         }
     }
     for ci in catalog_indexes(cat) {
         let matched = mine(&ci.name)
             && match by {
-                RelationOidBy::Key => ci.name == want,
+                RelationOidBy::Key => index_key(&ci) == want,
                 RelationOidBy::ListedName => cat.listed_name(&ci.name) == Some(want),
             };
         if matched {

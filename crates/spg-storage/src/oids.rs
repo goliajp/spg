@@ -16,6 +16,7 @@
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::codec::{Cursor, write_str, write_u32};
 use crate::{Catalog, StorageError};
@@ -36,10 +37,23 @@ pub enum OidClass {
     Schema,
     /// An installed extension (`pg_extension`), by name.
     Extension,
+    /// A table, by its key (`pg_class`, relkind `r` / `p` / `m`).
+    Table,
+    /// A view, by its key (`pg_class`, relkind `v`).
+    View,
 }
 
 /// The first number the counter hands out.
 pub const NEW_OID_FLOOR: u32 = 1_000_000;
+
+/// Relations that do not outlive the server — temporary tables and views,
+/// a statement's own working tables — number from here, on a counter of
+/// the process's own. Recovery does not replay their creation the way it
+/// replays DDL, so a number taken from the catalog's counter would move
+/// every number handed out after it.
+pub const TRANSIENT_OID_FLOOR: u32 = 3_000_000_000;
+
+static NEXT_TRANSIENT: AtomicU32 = AtomicU32::new(TRANSIENT_OID_FLOOR);
 
 const fn tag(class: OidClass) -> u8 {
     match class {
@@ -49,6 +63,8 @@ const fn tag(class: OidClass) -> u8 {
         OidClass::EnumLabel => 4,
         OidClass::Schema => 5,
         OidClass::Extension => 6,
+        OidClass::Table => 7,
+        OidClass::View => 8,
     }
 }
 
@@ -60,6 +76,8 @@ fn class_of(tag: u8) -> Result<OidClass, StorageError> {
         4 => Ok(OidClass::EnumLabel),
         5 => Ok(OidClass::Schema),
         6 => Ok(OidClass::Extension),
+        7 => Ok(OidClass::Table),
+        8 => Ok(OidClass::View),
         t => Err(StorageError::Corrupt(alloc::format!(
             "unknown OID class {t}"
         ))),
@@ -120,6 +138,22 @@ impl Catalog {
         oid
     }
 
+    /// A relation's number: from the process's counter for a temporary
+    /// one, the catalog's otherwise.
+    pub(crate) fn assign_relation_oid(&mut self, class: OidClass, key: &str) -> u32 {
+        if spg_sql::namespace::bare_of(key).starts_with(Self::TEMP_NAME_MARKER) {
+            self.assign_transient_oid(class, key)
+        } else {
+            self.assign_oid(class, key)
+        }
+    }
+
+    pub(crate) fn assign_transient_oid(&mut self, class: OidClass, key: &str) -> u32 {
+        let oid = NEXT_TRANSIENT.fetch_add(1, Ordering::Relaxed);
+        self.oids.make_mut().insert((class, String::from(key)), oid);
+        oid
+    }
+
     pub(crate) fn forget_oid(&mut self, class: OidClass, key: &str) {
         self.oids.make_mut().remove(&(class, String::from(key)));
     }
@@ -134,7 +168,8 @@ impl Catalog {
     /// binary did, each class in key order: enums from 50,001, composite
     /// types from 54,001 (their `pg_class` rows from 56,001), domains from
     /// 58,001, enum labels from 60,001 (type by type, in label order),
-    /// functions from 400,001, schemas and extensions each from 700,000.
+    /// functions from 400,001, schemas and extensions each from 700,000,
+    /// tables from 16,384 in the order they are stored, views from 32,768.
     /// Recovery then replays that binary's WAL on top, so it asks again
     /// once replay is done: see [`Self::renumber_legacy`].
     pub(crate) fn number_legacy(&mut self) {
@@ -187,6 +222,9 @@ impl Catalog {
             700_000,
             self.extensions.keys(),
         );
+        let tables: Vec<String> = self.tables.iter().map(|t| t.schema.name.clone()).collect();
+        from(&mut oids, OidClass::Table, 16_384, tables.iter());
+        from(&mut oids, OidClass::View, 32_768, self.views.keys());
         *self.oids.make_mut() = oids;
         self.next_oid = self.next_oid.max(NEW_OID_FLOOR);
         self.legacy_oids = true;
@@ -224,6 +262,16 @@ impl Catalog {
             let class = class_of(cur.read_u8()?)?;
             let key = cur.read_str()?;
             oids.insert((class, key), cur.read_u32()?);
+        }
+        // A temporary relation written into this image keeps its number;
+        // this process's own counter must not hand it out again.
+        if let Some(max) = oids
+            .values()
+            .copied()
+            .filter(|o| *o >= TRANSIENT_OID_FLOOR)
+            .max()
+        {
+            NEXT_TRANSIENT.fetch_max(max + 1, Ordering::Relaxed);
         }
         *self.oids.make_mut() = oids;
         Ok(())

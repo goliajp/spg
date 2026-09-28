@@ -14,7 +14,7 @@ pub(crate) use function_oids::{
 };
 pub(crate) use relation_oids::{
     relation_display_for_oid, relation_is_visible, relation_key_for_oid, relation_name_for_oid,
-    relation_oid,
+    relation_oid, table_oid,
 };
 pub(crate) use triggerdef::trigger_def;
 use user_types::type_len_of_oid;
@@ -1576,22 +1576,6 @@ pub(crate) fn synth_pg_inherits(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'s
         ColumnSchema::new("inhseqno", DataType::Int, false),
         ColumnSchema::new("inhdetachpending", DataType::Bool, false),
     ];
-    // Build name→OID map matching pg_class's 16384+ band.
-    let mut by_name: alloc::collections::BTreeMap<String, i64> =
-        alloc::collections::BTreeMap::new();
-    let mut oid: i64 = 16384;
-    for tname in cat.visible_relation_keys() {
-        // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client
-        // reads and `nsp` the schema column it belongs in, while every
-        // catalog lookup below goes on `key`.
-        let key = tname;
-        let nsp = alloc::string::String::from(cat.listed_schema(&key));
-        let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
-            continue;
-        };
-        by_name.insert(tname.clone(), oid);
-        oid = oid.saturating_add(1);
-    }
     let mut rows: Vec<Row<'static>> = Vec::new();
     for cname in cat.visible_relation_keys() {
         // 9.0.0 (C9) — the loop walks KEYS; `cname` is the name a client
@@ -1607,11 +1591,9 @@ pub(crate) fn synth_pg_inherits(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'s
         // parents, and a parent's POSITION in that list is exactly what
         // inhseqno means. This is the only shape where it is not 1.
         if let Some(PartitionRole::Inherits { parent_names }) = &c.schema().partition_role {
-            let Some(&child_oid) = by_name.get(&key) else {
-                continue;
-            };
+            let child_oid = table_oid(cat, &key);
             for (i, pname) in parent_names.iter().enumerate() {
-                let Some(&parent_oid) = by_name.get(pname) else {
+                let Some(parent_oid) = relation_oid(cat, pname) else {
                     continue;
                 };
                 rows.push(Row::new(alloc::vec![
@@ -1630,10 +1612,8 @@ pub(crate) fn synth_pg_inherits(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'s
             | Some(PartitionRole::Default { parent_name }) => parent_name.clone(),
             _ => continue,
         };
-        let Some(&child_oid) = by_name.get(&key) else {
-            continue;
-        };
-        let Some(&parent_oid) = by_name.get(&parent_name) else {
+        let child_oid = table_oid(cat, &key);
+        let Some(parent_oid) = relation_oid(cat, &parent_name) else {
             continue;
         };
         rows.push(Row::new(alloc::vec![
@@ -2464,18 +2444,17 @@ pub(crate) fn synth_pg_policy(
         ColumnSchema::new("polwithcheck", DataType::PgNodeTree, true),
     ];
     let mut rows: Vec<Row<'static>> = Vec::new();
-    let mut table_oid: i64 = 16384;
     for tname in cat.visible_relation_keys() {
         // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client
         // reads and `nsp` the schema column it belongs in, while every
         // catalog lookup below goes on `key`.
         let key = tname;
+        let table_oid = table_oid(cat, &key);
         let nsp = alloc::string::String::from(cat.listed_schema(&key));
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
             continue;
         };
         let Some(t) = cat.get(&key) else {
-            table_oid = table_oid.saturating_add(1);
             continue;
         };
         for (i, p) in t.schema().policies.iter().enumerate() {
@@ -2514,7 +2493,6 @@ pub(crate) fn synth_pg_policy(
                 p.with_check_expr.clone().map_or(Value::Null, Value::text),
             ]));
         }
-        table_oid = table_oid.saturating_add(1);
     }
     (schema, rows)
 }
@@ -2812,12 +2790,12 @@ pub(crate) fn synth_pg_statistic(
         ColumnSchema::new("stadistinct", DataType::Real, false),
     ];
     let mut rows: Vec<Row<'static>> = Vec::new();
-    let mut starelid: i64 = 16384;
     for name in cat.visible_relation_keys() {
         // 9.0.0 (C9) — the loop walks KEYS; `name` is the name a client
         // reads and `nsp` the schema column it belongs in, while every
         // catalog lookup below goes on `key`.
         let key = name;
+        let starelid = table_oid(cat, &key);
         let nsp = alloc::string::String::from(cat.listed_schema(&key));
         let Some(name) = cat.listed_name(&key).map(alloc::string::String::from) else {
             continue;
@@ -2864,7 +2842,6 @@ pub(crate) fn synth_pg_statistic(
                 Value::Real(distinct as f32), // stadistinct
             ]));
         }
-        starelid = starelid.saturating_add(1);
     }
     (schema, rows)
 }
@@ -3513,7 +3490,6 @@ pub(crate) fn synth_pg_stat_user_indexes(cat: &Catalog) -> (Vec<ColumnSchema>, V
     let mut rows: Vec<Row<'static>> = Vec::new();
     // v7.39.13 — through the one enumeration, so `indexrelid` still
     // means the same object `pg_class.oid` and `pg_index.indexrelid` do.
-    let mut relid: i64 = 16384;
     let mut relid_of: alloc::collections::BTreeMap<alloc::string::String, i64> =
         alloc::collections::BTreeMap::new();
     for tname in cat.visible_relation_keys() {
@@ -3521,6 +3497,7 @@ pub(crate) fn synth_pg_stat_user_indexes(cat: &Catalog) -> (Vec<ColumnSchema>, V
         // reads and `nsp` the schema column it belongs in, while every
         // catalog lookup below goes on `key`.
         let key = tname;
+        let relid = table_oid(cat, &key);
         let nsp = alloc::string::String::from(cat.listed_schema(&key));
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
             continue;
@@ -3529,7 +3506,6 @@ pub(crate) fn synth_pg_stat_user_indexes(cat: &Catalog) -> (Vec<ColumnSchema>, V
             continue;
         }
         relid_of.insert(tname.clone(), relid);
-        relid = relid.saturating_add(1);
     }
     for ci in catalog_indexes(cat) {
         let Some(relid) = relid_of.get(&ci.table).copied() else {
@@ -3627,12 +3603,12 @@ pub(crate) fn synth_pg_stat_user_tables(
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = pg_stat_user_tables_schema();
     let mut rows: Vec<Row<'static>> = Vec::new();
-    let mut relid: i64 = 16384; // PG user-relation OID floor
     for name in cat.visible_relation_keys() {
         // 9.0.0 (C9) — the loop walks KEYS; `name` is the name a client
         // reads and `nsp` the schema column it belongs in, while every
         // catalog lookup below goes on `key`.
         let key = name;
+        let relid = table_oid(cat, &key);
         let nsp = alloc::string::String::from(cat.listed_schema(&key));
         let Some(name) = cat.listed_name(&key).map(alloc::string::String::from) else {
             continue;
@@ -3721,7 +3697,6 @@ pub(crate) fn synth_pg_stat_user_tables(
             ms(m.total_analyze_us),
             ms(m.total_autoanalyze_us),
         ]));
-        relid = relid.saturating_add(1);
     }
     (schema, rows)
 }
@@ -4446,21 +4421,13 @@ pub(crate) fn synth_information_schema_table_constraints(
     (schema, rows)
 }
 
-/// v7.39 (round 338, V64) — the ONE place a relation's oid is decided.
-///
-/// Each kind of relation used to number itself wherever it was
-/// synthesised, and the numbers disagreed: a sequence was 300_001 in
-/// `pg_class` but 32_768 in `pg_sequence`, so PG's canonical
-/// `pg_class JOIN pg_sequence ON oid = seqrelid` returned nothing — and
-/// 32_768 was simultaneously the *view* band, so a view and a sequence
-/// could answer to the same oid. Every synth now reads its band from
-/// here, and so does the `::regclass` cast, which is what makes the
-/// joins between them line up.
-pub(crate) const OID_TABLE_BASE: i64 = 16384;
 /// The oid of the database a session is connected to: the first row of
 /// `pg_database`, which is the connected one.
 pub(crate) const CONNECTED_DATABASE_OID: i64 = 16384;
-pub(crate) const OID_VIEW_BASE: i64 = 32768;
+/// v7.39 (round 338, V64) — the bands the relations the catalog does not
+/// number yet are counted in. Every synth reads its band from here, and so
+/// does the `::regclass` cast, which is what makes the joins between them
+/// line up.
 pub(crate) const OID_INDEX_BASE: i64 = 100_000;
 
 /// v7.39.13 — every object that gets an index OID, enumerated ONCE.
@@ -4968,13 +4935,8 @@ pub(crate) fn synth_pg_class(
             _ => alloc::vec::Vec::new(),
         })
         .collect();
-    // PG starts user-relation OIDs above 16384.
-    // v7.39 (round 437) — walk the RAW list so an OID stays tied to a
-    // table's catalog position, which is exactly what `relation_oid`
-    // replays. Another session's temporary table still consumes its oid;
-    // it is only skipped from the OUTPUT.
-    for (pos, stored) in cat.table_names().into_iter().enumerate() {
-        let this_oid = OID_TABLE_BASE + pos as i64;
+    for stored in cat.table_names() {
+        let this_oid = table_oid(cat, &stored);
         // 9.0.0 (C8) — a relation another database owns is not listed
         // here. It was, and `pg_dump` read `pg_class` to decide what to
         // lock, so a dump of one database answered
@@ -5650,18 +5612,17 @@ fn pg_attribute_schema() -> Vec<ColumnSchema> {
 pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = pg_attribute_schema();
     let mut rows: Vec<Row<'static>> = Vec::new();
-    let mut attrelid: i64 = 16384;
     for tname in cat.visible_relation_keys() {
         // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client
         // reads and `nsp` the schema column it belongs in, while every
         // catalog lookup below goes on `key`.
         let key = tname;
+        let attrelid = table_oid(cat, &key);
         let nsp = alloc::string::String::from(cat.listed_schema(&key));
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
             continue;
         };
         let Some(t) = cat.get(&key) else {
-            attrelid = attrelid.saturating_add(1);
             continue;
         };
         for (i, col) in t.schema().columns.iter().enumerate() {
@@ -5766,7 +5727,6 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
             ]));
         }
         push_system_attributes(&mut rows, attrelid);
-        attrelid = attrelid.saturating_add(1);
     }
     // v7.39 (round 338, V64) — a view's columns. pg_attribute was
     // table-only, so `pg_attribute WHERE attrelid = '<view>'::regclass`
@@ -18622,13 +18582,10 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
         .collect();
     // Build the same name → oid map pg_class uses (start at 16384).
     let names = cat.visible_relation_keys();
-    let mut by_table: alloc::collections::BTreeMap<String, i64> =
-        alloc::collections::BTreeMap::new();
-    let mut next_oid: i64 = 16384;
-    for tname in &names {
-        by_table.insert(tname.clone(), next_oid);
-        next_oid = next_oid.saturating_add(1);
-    }
+    let by_table: alloc::collections::BTreeMap<String, i64> = names
+        .iter()
+        .map(|key| (key.clone(), table_oid(cat, key)))
+        .collect();
     // Constraint OIDs live in their own monotonically-increasing
     // band (PG starts above 65536 for catalog-touch artefacts).
     let mut con_oid: i64 = 65536;
@@ -20830,14 +20787,7 @@ pub(crate) fn pg_rewrite_schema() -> Vec<ColumnSchema> {
 pub(crate) fn synth_pg_rewrite(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = pg_rewrite_schema();
     // `ev_class` has to be the SAME oid pg_class / pg_constraint hand out
-    // for that table, or a join against them silently returns nothing.
-    let mut names: Vec<String> = cat.visible_relation_keys();
-    names.sort();
-    let by_table: alloc::collections::BTreeMap<String, i64> = names
-        .iter()
-        .enumerate()
-        .map(|(i, n)| (n.clone(), 16_384 + i as i64))
-        .collect();
+    // for that relation, or a join against them silently returns nothing.
     let rows: Vec<Row<'static>> = cat
         .rules()
         .iter()
@@ -20854,7 +20804,7 @@ pub(crate) fn synth_pg_rewrite(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'st
             Row::new(alloc::vec![
                 Value::BigInt(RULE_OID_BASE + i as i64),
                 Value::text(r.name.clone()),
-                Value::BigInt(*by_table.get(&r.table).unwrap_or(&0)),
+                Value::BigInt(relation_oid(cat, &r.table).unwrap_or(0)),
                 Value::text(ev_type),
                 Value::text("O"),
                 Value::Bool(r.instead),
@@ -22469,13 +22419,10 @@ pub(crate) fn synth_pg_index_raw(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
     // pg_class.oid (synth_pg_class starts at 16384). Without
     // this, joins between pg_index and pg_class fail.
     let names = cat.visible_relation_keys();
-    let mut table_oid: i64 = 16384;
-    let mut by_table: alloc::collections::BTreeMap<String, i64> =
-        alloc::collections::BTreeMap::new();
-    for tname in &names {
-        by_table.insert(tname.clone(), table_oid);
-        table_oid = table_oid.saturating_add(1);
-    }
+    let by_table: alloc::collections::BTreeMap<String, i64> = names
+        .iter()
+        .map(|key| (key.clone(), table_oid(cat, key)))
+        .collect();
     // v7.39.13 — one enumeration, and nothing guesses which constraint
     // an index backs. See `catalog_indexes`: a storage index reports its
     // own columns and its own uniqueness, and each uniqueness constraint
@@ -23066,7 +23013,9 @@ pub(crate) fn materialise_meta_view(
     }
     let view_oid = relation_oid_for_meta_view(name);
     let schema = TableSchema::new(name.to_string(), columns);
-    catalog.create_table(schema).map_err(EngineError::Storage)?;
+    catalog
+        .create_statement_table(schema)
+        .map_err(EngineError::Storage)?;
     let table = catalog
         .get_mut(name)
         .expect("just-created meta view must exist");

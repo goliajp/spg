@@ -3144,7 +3144,10 @@ fn eval_cast_arm(
             ];
             if !SYSTEM_RELS.contains(&bare.as_str()) {
                 return Err(EvalError::TypeMismatch {
-                    detail: alloc::format!("relation \"{bare}\" does not exist"),
+                    detail: alloc::format!(
+                        "relation \"{}\" does not exist",
+                        spg_sql::namespace::display_key(&bare)
+                    ),
                 });
             }
         }

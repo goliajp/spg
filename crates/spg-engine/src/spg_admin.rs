@@ -875,19 +875,22 @@ impl Engine {
     pub(crate) fn exec_pg_statio_user_tables(&self) -> QueryResult {
         let columns = pg_statio_user_tables_schema();
         let mut rows: Vec<Row<'static>> = Vec::new();
-        let mut relid: i64 = 16384; // PG starts user-relation OIDs above 16384
-        for name in self.world.catalog.table_names() {
-            if is_internal_table_name(&name) {
+        let cat = &self.world.catalog;
+        for key in cat.visible_relation_keys() {
+            let Some(name) = cat.listed_name(&key) else {
+                continue;
+            };
+            if is_internal_table_name(name) {
                 continue;
             }
-            let Some(t) = self.world.catalog.get(&name) else {
+            let Some(t) = cat.get(&key) else {
                 continue;
             };
             let live_rows = t.rows().len() as i64;
             rows.push(Row::new(alloc::vec![
-                Value::BigInt(relid),
-                Value::text::<String>("public".into()),
-                Value::Text(alloc::borrow::Cow::Owned(name)),
+                Value::BigInt(crate::system_catalog::table_oid(cat, &key)),
+                Value::text::<String>(cat.listed_schema(&key).into()),
+                Value::text::<String>(name.into()),
                 Value::BigInt(0),
                 Value::BigInt(live_rows),
                 Value::BigInt(0),
@@ -897,7 +900,6 @@ impl Engine {
                 Value::BigInt(0),
                 Value::BigInt(0),
             ]));
-            relid += 1;
         }
         QueryResult::Rows { columns, rows }
     }
@@ -927,13 +929,9 @@ impl Engine {
         let tables: BTreeMap<u64, (i64, &spg_storage::Table)> = cat
             .table_names()
             .into_iter()
-            .enumerate()
-            .filter_map(|(pos, n)| {
+            .filter_map(|n| {
                 let t = cat.get(&n)?;
-                Some((
-                    t.rel_id().0,
-                    (crate::system_catalog::OID_TABLE_BASE + pos as i64, t),
-                ))
+                Some((t.rel_id().0, (crate::system_catalog::table_oid(cat, &n), t)))
             })
             .collect();
         let oid_of = |rel: spg_storage::row_header::RelId| tables.get(&rel.0).map(|(oid, _)| *oid);

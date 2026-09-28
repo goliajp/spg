@@ -1867,7 +1867,9 @@ impl Engine {
             if catalog.get(&cte.name).is_some() {
                 let _ = catalog.drop_table(&cte.name);
             }
-            catalog.create_table(schema).map_err(EngineError::Storage)?;
+            catalog
+                .create_statement_table(schema)
+                .map_err(EngineError::Storage)?;
             let table = catalog
                 .get_mut(&cte.name)
                 .expect("just-created CTE table must exist");
@@ -1999,7 +2001,9 @@ impl Engine {
                 }
             }
             let schema = TableSchema::new(cte.name.clone(), columns);
-            catalog.create_table(schema).map_err(EngineError::Storage)?;
+            catalog
+                .create_statement_table(schema)
+                .map_err(EngineError::Storage)?;
             let table = catalog
                 .get_mut(&cte.name)
                 .expect("just-created CTE table must exist");
@@ -2241,7 +2245,7 @@ impl Engine {
         let mut iter_catalog = base_catalog.clone();
         let schema = TableSchema::new(cte.name.clone(), columns.clone());
         iter_catalog
-            .create_table(schema)
+            .create_statement_table(schema)
             .map_err(EngineError::Storage)?;
         let mut iter_engine = Engine::restore(iter_catalog);
         if let Some(c) = self.clock {
