@@ -10,6 +10,8 @@ use alloc::vec::Vec;
 
 use crate::{Engine, EngineError, QueryResult, TxId, TxState};
 
+mod place_savepoints;
+
 /// v7.37.17 (Phase E2 — RC rebase) — how a statement interacts with an
 /// open transaction's shadow catalog, decided BEFORE dispatch (the
 /// statement is moved into the executor). Conservative by default:
@@ -823,6 +825,7 @@ impl Engine {
                 row_redo: false,
                 in_place: false,
                 place_savepoints: Vec::new(),
+                sequence_undo: Vec::new(),
                 stamped_world: false,
                 // r196 — the BEGIN-time clone IS the current base.
                 rebased_at_epoch: self.world.commit_epoch,
@@ -1437,6 +1440,7 @@ impl Engine {
         if !st.in_place {
             self.world.catalog.carry_counters_from(&st.catalog);
         }
+        self.undo_sequence_restarts(tx_id, true);
         // v7.37.15 Phase C.2 — mark the writer version ABORTED. Under
         // today's catalog-COW model the shadow catalog never reached
         // self.world.catalog so the tx's rows never hit storage, making this
@@ -1550,44 +1554,13 @@ impl Engine {
         let tx_id = self
             .current_tx
             .ok_or_else(|| EngineError::NoActiveTransaction)?;
-        // 9.2.0 (N4) — in place: take back the savepoint's version and every
-        // one after it, and mark the savepoint again.
-        if self.tx_catalogs.get(&tx_id).is_some_and(|s| s.in_place) {
-            let pos = self
-                .tx_catalogs
-                .get(&tx_id)
-                .and_then(|s| s.place_savepoints.iter().rposition(|(n, _)| n == name))
-                .ok_or_else(|| {
-                    EngineError::Unsupported(alloc::format!("savepoint not found: {name}"))
-                })?;
-            let gone: Vec<u64> = self
-                .tx_catalogs
-                .get_mut(&tx_id)
-                .map(|s| {
-                    s.place_savepoints
-                        .split_off(pos)
-                        .into_iter()
-                        .map(|(_, v)| v)
-                        .collect()
-                })
-                .unwrap_or_default();
-            for &v in &gone {
-                self.undo_version_in_world(v);
-                self.abort_writer_version(v);
-                self.release_tx_locks(v);
-            }
-            let fresh = self.begin_writer_version();
-            if let Some(s) = self.tx_catalogs.get_mut(&tx_id) {
-                s.place_savepoints.push((String::from(name), fresh));
-            }
-            if let Some(g) = self.tx_gucs.get_mut(&tx_id)
-                && let Some(p) = g.savepoints.iter().rposition(|(n, ..)| n == name)
-            {
-                g.savepoints.truncate(p + 1);
-                let (_, settings, kept) = g.savepoints[p].clone();
-                g.kept = kept;
-                self.install_settings(&settings);
-            }
+        // one made while the transaction wrote in place, unless a later one
+        // on its copy has the name
+        let on_copy = self
+            .tx_catalogs
+            .get(&tx_id)
+            .is_some_and(|s| s.savepoints.iter().any(|(n, ..)| n == name));
+        if !on_copy && self.rollback_to_place_savepoint(tx_id, name) {
             return Ok(QueryResult::CommandOk {
                 affected: 0,
                 modified_catalog: false,
@@ -1620,6 +1593,7 @@ impl Engine {
         // after the savepoint; invalidate the epoch gate so the next
         // statement re-folds concurrent commits into it.
         state.rebased_at_epoch = epoch_for_invalidate;
+        self.undo_sequence_restarts(tx_id, false);
         // v7.38 (read01 P3.19) / 9.2.0 — the settings go back to where
         // they stood at the savepoint, `SET` and `SET LOCAL` alike (they
         // roll back with the subtransaction), and the marks nested under
@@ -1645,27 +1619,11 @@ impl Engine {
         let tx_id = self
             .current_tx
             .ok_or_else(|| EngineError::NoActiveTransaction)?;
-        // 9.2.0 (N4) — in place: the savepoint and those nested in it lose
-        // their names; their versions stay the transaction's, and commit
-        // with it.
-        if let Some(st) = self.tx_catalogs.get_mut(&tx_id)
-            && st.in_place
-        {
-            let pos = st
-                .place_savepoints
-                .iter()
-                .rposition(|(n, _)| n == name)
-                .ok_or_else(|| {
-                    EngineError::Unsupported(alloc::format!("savepoint not found: {name}"))
-                })?;
-            for (n, _) in &mut st.place_savepoints[pos..] {
-                n.clear();
-            }
-            if let Some(g) = self.tx_gucs.get_mut(&tx_id)
-                && let Some(p) = g.savepoints.iter().rposition(|(n, ..)| n == name)
-            {
-                g.savepoints.truncate(p);
-            }
+        let on_copy = self
+            .tx_catalogs
+            .get(&tx_id)
+            .is_some_and(|s| s.savepoints.iter().any(|(n, ..)| n == name));
+        if !on_copy && self.release_place_savepoint(tx_id, name) {
             return Ok(QueryResult::CommandOk {
                 affected: 0,
                 modified_catalog: false,
@@ -1685,6 +1643,7 @@ impl Engine {
         // RELEASE keeps the work since the savepoint, just discards the
         // bookmark plus everything nested under it.
         state.savepoints.truncate(pos);
+        self.settle_sequence_restarts(tx_id);
         // v7.38 (read01 P3.19) — RELEASE keeps the changes (they survive
         // to the outer transaction), only the bookmarks go.
         if let Some(g) = self.tx_gucs.get_mut(&tx_id)

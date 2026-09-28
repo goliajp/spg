@@ -10,6 +10,7 @@
 //! path drives `pre_resolve_*`, `dml.rs` drives `resolve_sequence_calls_in_expr`,
 //! and `ddl.rs` drives `ensure_implicit_sequence`.
 
+mod position;
 use alloc::string::{String, ToString};
 
 use spg_sql::ast::{Expr, Statement};
@@ -776,19 +777,6 @@ impl Engine {
             }
             _ => Ok(None),
         }
-    }
-
-    pub(crate) fn ensure_implicit_sequence(&mut self, seq_name: &str) {
-        if self.active_catalog().has_sequence(seq_name) {
-            return;
-        }
-        let Some(def) = implicit_sequences(self.active_catalog())
-            .into_iter()
-            .find(|d| d.name == seq_name)
-        else {
-            return;
-        };
-        let _ = self.active_catalog_mut().create_sequence(def, true);
     }
 
     /// v7.17.0 Phase 1.1 — evaluate a single nextval/currval/

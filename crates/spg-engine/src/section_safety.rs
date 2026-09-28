@@ -122,7 +122,6 @@ impl crate::Engine {
                         && self.row_section_keys_with(f).is_some();
                 }
                 TxStmtClass::Other => return false,
-                _ if matches!(stmt, Statement::RollbackToSavepoint(_)) => return false,
                 _ => {}
             }
         }
@@ -139,10 +138,10 @@ impl crate::Engine {
                     Statement::Begin(_)
                         | Statement::Savepoint(_)
                         | Statement::ReleaseSavepoint(_)
-                        | Statement::RollbackToSavepoint(_)
                         | Statement::SetTransaction { .. }
-                ) || matches!(stmt, Statement::Commit)
-                    && self.commit_runs_next_to_readers();
+                ) || matches!(stmt, Statement::RollbackToSavepoint(_))
+                    && !self.taking_back_writes_the_world()
+                    || matches!(stmt, Statement::Commit) && self.commit_runs_next_to_readers();
             }
             TxStmtClass::Other => return false,
         };

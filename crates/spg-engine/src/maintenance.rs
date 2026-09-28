@@ -218,15 +218,10 @@ impl Engine {
     pub(crate) fn exec_truncate(
         &mut self,
         tables: &[String],
-        _restart_identity: bool,
+        restart_identity: bool,
         only: bool,
         cascade: bool,
     ) -> Result<QueryResult, EngineError> {
-        // RESTART IDENTITY is parsed but not honored yet — the
-        // SequenceDef doesn't expose a restart primitive on the
-        // storage side today. Accepted-and-no-op for pg_dump compat;
-        // real sequence reset lands with the sequence-lifecycle epic.
-        //
         // v7.39 (round 647) — `ONLY` and the descent it turns off.
         // Measured on PG18: a plain TRUNCATE of a parent empties its
         // children too; `TRUNCATE ONLY <inheritance parent>` empties the
@@ -294,6 +289,7 @@ impl Engine {
             }
         }
         let mut affected: usize = 0;
+        let mut emptied = Vec::new();
         for name in &targets {
             let cat = self.active_catalog_mut();
             let Some(t) = cat.get_mut(name) else {
@@ -307,6 +303,10 @@ impl Engine {
             t.truncate();
             let key = t.schema().name.clone();
             self.forget_measurements(&key);
+            emptied.push(key);
+        }
+        if restart_identity {
+            self.restart_owned_sequences(&emptied);
         }
         Ok(QueryResult::CommandOk {
             affected,

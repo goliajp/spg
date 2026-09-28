@@ -906,12 +906,10 @@ struct TxState {
     /// the committed store: an uncommitted role can neither log in nor be
     /// seen elsewhere.
     users: Option<crate::users::UserStore>,
-    /// Per-TX savepoint stack. Each entry pairs the savepoint name with
-    /// a clone of `catalog` (and of the role shadow, which subtransactions
-    /// roll back too) at the moment `SAVEPOINT <name>` fired.
+    /// Per-TX savepoint stack: each name with a clone of `catalog` (and of
+    /// the role shadow, which subtransactions roll back too) as it was.
     /// `ROLLBACK TO <name>` restores from the entry and pops everything
-    /// after it; `RELEASE <name>` discards the entry and everything
-    /// after; COMMIT/ROLLBACK clears the whole stack.
+    /// after it; `RELEASE <name>` discards the entry and everything after.
     savepoints: Vec<(String, Catalog, Option<crate::users::UserStore>)>,
     /// v7.40.12 — the host opened this transaction itself, to wrap a
     /// multi-statement script. PG does not warn when a `BEGIN` lands
@@ -1057,6 +1055,8 @@ struct TxState {
     /// 9.2.0 (N4) — for an in-place transaction, its open savepoints, each
     /// with the writer version its writes carry, innermost last.
     place_savepoints: Vec<(String, u64)>,
+    /// Sequences put back, as `(savepoint depth, key, last, called)` before.
+    sequence_undo: Vec<(usize, String, i64, bool)>,
     /// 9.2.0 (N4) — its versions have stamped rows of the committed tables
     /// (it began in place), so ending it without committing takes them
     /// back there, even after it moved to a copy.

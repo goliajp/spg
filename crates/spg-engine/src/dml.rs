@@ -4820,7 +4820,7 @@ impl Engine {
             }
         }
         for (i, seq_name) in &auto_sequences {
-            if let Some(sd) = self.active_catalog().sequence(seq_name) {
+            if let Some(sd) = &self.live_sequence(seq_name) {
                 // is_called=false (fresh RESTART / setval(_, false))
                 // means the NEXT value is last_value itself.
                 let floor = if sd.is_called {
@@ -5714,12 +5714,7 @@ impl Engine {
                 if let Some(col) = column_meta.get(*i) {
                     let seq_name = column_counter_sequence(self.active_catalog(), &stmt.table, col);
                     if self.active_catalog().has_sequence(&seq_name) {
-                        let _ = self
-                            .active_catalog_mut()
-                            .sequence_set_value(&seq_name, *next, true);
-                        if let Some(def) = self.active_catalog().sequence(&seq_name).cloned() {
-                            crate::stmt_sequences::refresh(&seq_name, def);
-                        }
+                        self.advance_sequence(&seq_name, *next);
                     }
                 }
             }

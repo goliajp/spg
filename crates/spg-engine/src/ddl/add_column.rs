@@ -244,7 +244,7 @@ impl Engine {
             self.ensure_implicit_sequence(&seq);
         }
         let mut floors = alloc::collections::BTreeMap::new();
-        if let Some(def) = self.active_catalog().sequence(&seq).cloned() {
+        if let Some(def) = self.live_sequence(&seq) {
             let floor = if def.is_called {
                 def.last_value + 1
             } else {
@@ -274,12 +274,7 @@ impl Engine {
         if let Some(&last) = cursors.get(&pos)
             && self.active_catalog().has_sequence(&seq)
         {
-            let _ = self
-                .active_catalog_mut()
-                .sequence_set_value(&seq, last, true);
-            if let Some(def) = self.active_catalog().sequence(&seq).cloned() {
-                crate::stmt_sequences::refresh(&seq, def);
-            }
+            self.advance_sequence(&seq, last);
         }
         Ok(out)
     }

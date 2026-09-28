@@ -6364,6 +6364,7 @@ impl Engine {
             owned_by,
         )
         .map_err(EngineError::Storage)?;
+        self.keep_restart(&s.name, s.options.restart.is_some());
         Ok(QueryResult::CommandOk {
             affected: 0,
             modified_catalog: self.catalog_change_is_committed(),
@@ -7951,8 +7952,7 @@ fn is_runtime_default_expr(expr: &Expr) -> bool {
     match expr {
         Expr::FunctionCall { .. } => true,
         Expr::Unary { expr, .. } | Expr::Cast { expr, .. } => is_runtime_default_expr(expr),
-        // 9.2.0 — `now() + interval '1 day'` is computed too; it was taken
-        // for a constant and refused at CREATE TABLE
+        // 9.2.0 — `now() + interval '1 day'` too; it was refused at CREATE
         Expr::Binary { lhs, rhs, .. } => {
             is_runtime_default_expr(lhs) || is_runtime_default_expr(rhs)
         }
