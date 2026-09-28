@@ -75,12 +75,13 @@ fn naming_a_missing_role_is_an_error_not_a_stopped_server() {
         common::unique_nanos()
     ));
     std::fs::create_dir_all(&dir).unwrap();
-    let (mut child, addrs) = common::ServerBuilder::new()
+    let (child, addrs) = common::ServerBuilder::new()
         .arg_path(&dir.join("d.spgdb"))
         .arg("-")
         .arg_path(&dir.join("d.wal"))
         .with_pgwire()
         .spawn();
+    let mut server = common::ChildGuard(child);
     let addr = addrs.pgwire.expect("pgwire");
     let mut s = connect(&addr);
     q(&mut s, "CREATE TABLE t (id int)").unwrap();
@@ -102,8 +103,7 @@ fn naming_a_missing_role_is_an_error_not_a_stopped_server() {
         q(&mut connect(&addr), "SELECT 1").as_deref(),
         Ok("SELECT 1")
     );
-    assert!(child.try_wait().unwrap().is_none(), "the server exited");
-    child.kill().unwrap();
-    child.wait().unwrap();
+    assert!(server.0.try_wait().unwrap().is_none(), "the server exited");
+    drop(server);
     std::fs::remove_dir_all(&dir).ok();
 }

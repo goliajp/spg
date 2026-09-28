@@ -142,7 +142,8 @@ const CHECKS: &[(&str, &str)] = &[
 
 fn neighbours_survive(hold: &str, own: &str) {
     let dir = unique_dir();
-    let (mut child, addr) = spawn(&dir);
+    let (child, addr) = spawn(&dir);
+    let mut server = common::ChildGuard(child);
     let mut s = connect(&addr);
     for sql in [
         "CREATE ROLE cg",
@@ -166,8 +167,8 @@ fn neighbours_survive(hold: &str, own: &str) {
     };
     check(&mut s);
     drop((s, a));
-    child.kill().expect("kill -9");
-    let _ = child.wait();
+    server.0.kill().expect("kill -9");
+    let _ = server.0.wait();
     let (child, addr) = spawn(&dir);
     let _guard = common::ChildGuard(child);
     check(&mut connect(&addr));

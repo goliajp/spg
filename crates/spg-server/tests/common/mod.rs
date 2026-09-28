@@ -42,6 +42,9 @@
     clippy::fn_params_excessive_bools
 )]
 
+mod cleanup;
+pub use cleanup::tmp_base;
+
 use std::io::{BufRead, BufReader, Read};
 use std::net::TcpStream;
 use std::path::Path;
@@ -414,6 +417,7 @@ impl ServerBuilder {
             cmd.env(k, v);
         }
         let mut child = cmd.spawn().expect("spawn spg-server");
+        cleanup::kill_at_exit(&child);
         let stderr = child.stderr.take().expect("piped stderr");
         let addrs = read_listener_addrs(
             &mut child,
@@ -447,7 +451,9 @@ impl ServerBuilder {
         for (k, v) in &self.extra_env {
             cmd.env(k, v);
         }
-        cmd.spawn().expect("spawn spg-server")
+        let child = cmd.spawn().expect("spawn spg-server");
+        cleanup::kill_at_exit(&child);
+        child
     }
 }
 
@@ -674,33 +680,6 @@ pub fn unique_nanos() -> u128 {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     *last = now.max(*last + 1);
     *last
-}
-
-/// v7.38.19 — the base every test scratch directory hangs off.
-///
-/// 161 files across this workspace build a unique path under
-/// `std::env::temp_dir().join("spg-tests")` per run and none of them removes it. On the
-/// machine this was found on, `$TMPDIR` had reached **61,708 entries and
-/// 30 GB** — and it was not only disk. `spg-server` swept that directory
-/// at every start, so one `readdir` took **95 seconds** and every server
-/// an e2e test spawned waited a minute and a half before it could
-/// listen. The failures that produces read exactly like a busy machine:
-/// `EWOULDBLOCK` on a socket read, "server didn't publish native listen
-/// addr within Ns".
-///
-/// The server no longer scans `$TMPDIR` (its run files moved into
-/// `spg-run/`), so what is left is the mess itself. Putting every test's
-/// scratch under one directory does not stop the tests leaking — that
-/// needs 161 edits with a guard type, and the common shape here is a
-/// helper that CREATES the directory and returns a path INSIDE it, so a
-/// drop guard would delete it before the caller could use it. What this
-/// does do is make the mess removable in one `rm -rf`, and keep it out
-/// of a directory the rest of the machine reads.
-#[must_use]
-pub fn tmp_base() -> std::path::PathBuf {
-    let p = std::env::temp_dir().join("spg-tests");
-    let _ = std::fs::create_dir_all(&p);
-    p
 }
 
 /// 9.2.0 — where the WAL's records end in `bytes`: the file runs on in
