@@ -17809,12 +17809,26 @@ fn apply_function_dispatch(
                 "tsquery" => Some(3615),
                 _ => None,
             };
-            let _ = oid;
             // v7.39 (read01 regproc.c) — to_regtype returns a regtype,
             // which renders as the CANONICAL type name (PG); NULL for
-            // unknown names.
-            Ok(crate::conversions::regtype_canonical_name(&name_arg)
-                .map_or(Value::Null, Value::text))
+            // unknown names. A user type is found by the catalog.
+            if let Some(canonical) = crate::conversions::regtype_canonical_name(&name_arg) {
+                return Ok(match oid {
+                    Some(oid) => Value::RegType(oid, canonical.into_boxed_str()),
+                    None => Value::text(canonical),
+                });
+            }
+            let Some(cat) = ctx.catalog else {
+                return Ok(Value::Null);
+            };
+            Ok(cat
+                .user_type_key(&spg_sql::namespace::key_from_text(&name_arg))
+                .map_or(Value::Null, |key| {
+                    Value::RegType(
+                        crate::system_catalog::user_types::type_oid(cat, &key),
+                        spg_sql::namespace::display_key(&key).into(),
+                    )
+                }))
         }
         // to_regnamespace — 'public' and 'pg_catalog' exist.
         // v7.39 (read01 regproc.c) — to_regnamespace returns a

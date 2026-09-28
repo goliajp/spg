@@ -2845,6 +2845,26 @@ fn eval_cast_arm(
     // The cast has no catalog, so it answered `type "mood" does not exist`
     // and `WHERE contypid = 'posint'::regtype` — how a tool reads a domain's
     // constraints — could not be written.
+    // And an oid names one too: `atttypid::regtype` on a column of a user
+    // type answered the number.
+    if matches!(target, CastTarget::RegType)
+        && let Some(cat) = ctx.catalog
+        && let Value::Int(_) | Value::BigInt(_) = v
+    {
+        let oid = match v {
+            Value::Int(n) => i64::from(n),
+            Value::BigInt(n) => n,
+            _ => 0,
+        };
+        if let Some((spg_storage::OidClass::Type, key)) =
+            u32::try_from(oid).ok().and_then(|o| cat.object_for_oid(o))
+        {
+            return Ok(Value::RegType(
+                oid,
+                spg_sql::namespace::display_key(key).into(),
+            ));
+        }
+    }
     if matches!(target, CastTarget::RegType)
         && let (Some(cat), Value::Text(name)) = (ctx.catalog, &v)
     {

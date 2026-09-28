@@ -1068,6 +1068,7 @@ mod e2e_tsvector_strip_delete;
 mod e2e_tx_abort;
 mod e2e_tx_settings_920;
 mod e2e_txid;
+mod e2e_type_oids_920;
 mod e2e_type_phrase_owner_round344;
 mod e2e_type_schema_920;
 mod e2e_type_uses_920;

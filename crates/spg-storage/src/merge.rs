@@ -119,6 +119,7 @@ impl Catalog {
             &start.large_objects,
         );
         merge_set(&mut self.schemas, &base.schemas, &start.schemas);
+        self.merge_oids(base, start);
         merge_map(&mut self.schema_acls, &base.schema_acls, &start.schema_acls);
         merge_map(
             &mut self.default_acls,
@@ -142,5 +143,39 @@ impl Catalog {
             &base.database_acl,
             &start.database_acl,
         );
+    }
+}
+
+impl Catalog {
+    /// The OID registry: three-way like the others, and when both sides
+    /// handed out numbers from the same starting point, this side's are
+    /// renumbered after the other's, in the order they were given — the
+    /// numbers a recovery replaying the two commits in order hands out.
+    fn merge_oids(&mut self, base: &Catalog, start: &Catalog) {
+        let mine_from = start.next_oid;
+        let mine_to = self.next_oid;
+        // What this side handed out, before the other side's entries join.
+        let mut mine: alloc::vec::Vec<((crate::OidClass, alloc::string::String), u32)> = self
+            .oids
+            .iter()
+            .filter(|(k, o)| (mine_from..mine_to).contains(*o) && !start.oids.contains_key(*k))
+            .map(|(k, o)| (k.clone(), *o))
+            .collect();
+        merge_map(&mut self.oids, &base.oids, &start.oids);
+        if mine_to == mine_from {
+            self.next_oid = base.next_oid;
+            return;
+        }
+        if base.next_oid == mine_from {
+            return;
+        }
+        mine.sort_by_key(|(_, o)| *o);
+        let mut next = base.next_oid;
+        let oids = self.oids.make_mut();
+        for (key, _) in mine {
+            oids.insert(key, next);
+            next += 1;
+        }
+        self.next_oid = next;
     }
 }

@@ -1101,6 +1101,9 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
     // 9.2.0 — schema ACLs and default privileges (FILE_VERSION 106): two
     // `u32` counts of 0. SIXTEENTH.
     const EMPTY_SCHEMA_ACLS_APPENDIX: usize = 8;
+    // 9.2.0 — the OID registry (FILE_VERSION 108): the counter and a count
+    // of 0, the last thing before the CRC, so it comes off the end.
+    const EMPTY_OIDS_APPENDIX: usize = 8;
     let tail_v60plus = EMPTY_CONSTRAINT_NAME_APPENDIX
         + EMPTY_COMPOSITE_APPENDIX
         + EMPTY_OWNER_ACL_APPENDIX
@@ -1120,6 +1123,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
     let mut v52 = Vec::with_capacity(v53.len() - appendix.len() - trailing_v53plus - tail_v60plus);
     v52.extend_from_slice(&v53[..start - trailing_v53plus]);
     v52.extend_from_slice(&v53[start + appendix.len() + tail_v60plus..]);
+    v52.truncate(v52.len() - EMPTY_OIDS_APPENDIX);
     // Set the version byte to 52 — the format before the MVCC appendix (v53)
     // and before the CRC trailer (v54): byte-for-byte what the pre-slice
     // released code would have written for this catalog.

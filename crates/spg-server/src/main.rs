@@ -2388,6 +2388,14 @@ fn run(
     // replay is what makes SPG's guard mean the same thing.
     apply_database_collation(&mut engine);
 
+    // A database written before OIDs were kept: its types are numbered as
+    // the binary that wrote it reported them, and a snapshot fixes them.
+    if engine.renumber_legacy_type_oids()
+        && let Some(db) = db_path.as_deref()
+    {
+        persist_recovered(&engine, db, folded_to, &cold_segment_paths);
+    }
+
     // v7.39.4 — and record whatever is now in force, so the next start
     // does not have to ask the environment. Written once; a database
     // that already has the file keeps it.
@@ -4631,25 +4639,40 @@ fn bootstrap_admin_from_env(
     // 9.2.0 — only when the engine pairs with a known point of the WAL;
     // a follower's does not (its primary's open transactions), and it
     // bootstraps the admin again at its next start.
-    if let (Some(p), Some(wal_baseline)) = (db_path, folded_to) {
-        let snapshot = engine.snapshot();
-        if let Err(e) = write_atomic(p, &snapshot) {
-            eprintln!("spg-server: warning — failed to persist bootstrap admin: {e}");
-        } else {
-            // v5.3.1 — sidecar manifest. Best-effort.
-            //
-            // 9.2.0 — this runs after the WAL was replayed, so the
-            // snapshot holds what the WAL does up to where recovery read:
-            // that is the baseline. It was written as 0 (while this
-            // comment said "current WAL length"), and the next start
-            // replayed the whole log on top of rows the snapshot already
-            // had (measured: `1` came back `1 1`). And the segments the
-            // manifest listed are still the database's; an empty
-            // registry dropped them.
-            write_manifest_alongside(p, &snapshot, cold_segment_paths, wal_baseline);
-        }
+    if let Some(p) = db_path {
+        persist_recovered(engine, p, folded_to, cold_segment_paths);
     }
     Ok(())
+}
+
+/// Write the recovered engine as the snapshot, paired with where recovery
+/// stopped reading the WAL. Nothing for a follower, whose engine pairs
+/// with no point of the log it can name (its primary's open transactions).
+fn persist_recovered(
+    engine: &Engine,
+    p: &Path,
+    folded_to: Option<u64>,
+    cold_segment_paths: &BTreeMap<u32, PathBuf>,
+) {
+    let Some(wal_baseline) = folded_to else {
+        return;
+    };
+    let snapshot = engine.snapshot();
+    if let Err(e) = write_atomic(p, &snapshot) {
+        eprintln!("spg-server: warning — failed to persist the recovered catalog: {e}");
+    } else {
+        // v5.3.1 — sidecar manifest. Best-effort.
+        //
+        // 9.2.0 — this runs after the WAL was replayed, so the
+        // snapshot holds what the WAL does up to where recovery read:
+        // that is the baseline. It was written as 0 (while this
+        // comment said "current WAL length"), and the next start
+        // replayed the whole log on top of rows the snapshot already
+        // had (measured: `1` came back `1 1`). And the segments the
+        // manifest listed are still the database's; an empty
+        // registry dropped them.
+        write_manifest_alongside(p, &snapshot, cold_segment_paths, wal_baseline);
+    }
 }
 
 /// v4.33 slow-query log scope. Records the dispatch start `Instant`

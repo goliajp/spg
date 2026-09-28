@@ -7164,10 +7164,9 @@ impl Engine {
         name: &str,
         def: spg_storage::DomainDef,
     ) -> Result<(), EngineError> {
-        self.active_catalog_mut().drop_domain_type(name);
-        self.active_catalog_mut()
-            .create_domain_type(def)
-            .map_err(EngineError::Storage)
+        debug_assert_eq!(def.name, name);
+        self.active_catalog_mut().replace_domain_type(def);
+        Ok(())
     }
 
     /// v7.17.0 Phase 1.5 — `CREATE DOMAIN name AS base [DEFAULT

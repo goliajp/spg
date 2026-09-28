@@ -4,8 +4,13 @@
 //! catalog (or Engine state, for roles/settings/users) to a
 //! `(schema, rows)` pair that `materialise_meta_view` installs.
 
+mod relation_oids;
 mod triggerdef;
-mod user_types;
+pub(crate) mod user_types;
+
+pub(crate) use relation_oids::{
+    relation_display_for_oid, relation_key_for_oid, relation_name_for_oid, relation_oid,
+};
 pub(crate) use triggerdef::trigger_def;
 use user_types::type_len_of_oid;
 pub(crate) use user_types::user_type_oids;
@@ -4839,224 +4844,6 @@ pub(crate) fn builtin_type_oid_exists(oid: i64) -> bool {
     .any(|t| pg_type_oid(t) == oid)
 }
 
-/// 9.0.1 (C9) — the STORED KEY an oid names together with the name a
-/// client reads for it. Every oid→name answer comes from this one walk,
-/// so the name a tool is shown and the key the engine looks the
-/// relation up by cannot drift apart.
-fn relation_entry_for_oid(cat: &Catalog, oid: i64) -> Option<(String, String)> {
-    for (pos, tname) in cat.table_names().iter().enumerate() {
-        if OID_TABLE_BASE + pos as i64 == oid {
-            // 9.0.0 (C8) — a relation of ANOTHER database has an oid and
-            // is not this session's to name. The walk stays over the raw
-            // list so a position keeps its oid; the OUTPUT is filtered,
-            // which is what the temp check beside it does.
-            if !cat.in_current_database(tname) {
-                return None;
-            }
-            let listed = cat.listed_name(tname)?;
-            return Some((tname.clone(), alloc::string::String::from(listed)));
-        }
-    }
-    for (pos, vkey) in cat.views_all().keys().enumerate() {
-        let Some(listed) = cat.listed_name(vkey) else {
-            continue;
-        };
-        if OID_VIEW_BASE + pos as i64 == oid {
-            return Some((vkey.clone(), alloc::string::String::from(listed)));
-        }
-    }
-    for ci in catalog_indexes(cat) {
-        if ci.oid == oid {
-            let listed = alloc::string::String::from(cat.listed_name(&ci.name)?);
-            return Some((ci.name, listed));
-        }
-    }
-    let mut seq_oid = OID_SEQ_BASE;
-    for (key, _) in crate::sequence::catalog_sequences(cat) {
-        let Some(listed) = cat.listed_name(&key) else {
-            continue;
-        };
-        seq_oid += 1;
-        if seq_oid == oid {
-            let listed = alloc::string::String::from(listed);
-            return Some((key, listed));
-        }
-    }
-    None
-}
-
-/// 9.0.2 (C9) — the stored KEY an oid names. A caller that goes on to
-/// LOOK THE RELATION UP wants this, not the readable name: two schemas can
-/// hold one name, and searching again by it finds the first one.
-pub(crate) fn relation_key_for_oid(cat: &Catalog, oid: i64) -> Option<String> {
-    relation_entry_for_oid(cat, oid).map(|(key, _)| key)
-}
-
-pub(crate) fn relation_name_for_oid(cat: &Catalog, oid: i64) -> Option<String> {
-    relation_entry_for_oid(cat, oid).map(|(_, listed)| listed)
-}
-
-/// 9.0.1 (C9) — the index a bare name reaches: the first schema on the
-/// session's search path that holds an index called that. An empty path
-/// means `public` alone, which is where a session that never set one
-/// resolves.
-fn index_key_on_path(cat: &Catalog, listed: &str) -> Option<String> {
-    let indexes = catalog_indexes(cat);
-    let named = |schema: &str| {
-        indexes.iter().find(|ci| {
-            cat.listed_name(&ci.name) == Some(listed)
-                && spg_sql::namespace::schema_of(&ci.name) == schema
-        })
-    };
-    let path = cat.effective_search_path();
-    if path.is_empty() {
-        return named(spg_sql::namespace::PUBLIC).map(|ci| ci.name.clone());
-    }
-    path.iter().find_map(|s| named(s)).map(|ci| ci.name.clone())
-}
-
-/// 9.0.3 — the sequence a bare name reaches, serial columns' own
-/// included: the first schema on the search path that holds one of that
-/// name. An empty path means `public` alone.
-fn sequence_key_on_path(cat: &Catalog, listed: &str) -> Option<String> {
-    let keys: alloc::vec::Vec<String> = crate::sequence::catalog_sequences(cat)
-        .into_iter()
-        .map(|(key, _)| key)
-        .filter(|key| cat.listed_name(key) == Some(listed))
-        .collect();
-    let in_schema = |schema: &str| {
-        keys.iter()
-            .find(|key| spg_sql::namespace::schema_of(key) == schema)
-            .cloned()
-    };
-    let path = cat.effective_search_path();
-    if path.is_empty() {
-        return in_schema(spg_sql::namespace::PUBLIC);
-    }
-    path.iter().find_map(|s| in_schema(s))
-}
-
-/// 9.0.1 (C9) — how PostgreSQL WRITES the relation an oid names: bare
-/// when a client writing that bare name would reach this very relation,
-/// qualified otherwise. Measured on 18.6 — `'q1.only_here'::regclass`
-/// prints `q1.only_here` while `q1` is off the search path and
-/// `only_here` once it is on it, and it stays qualified whenever
-/// another schema on the path shadows the name.
-///
-/// `conrelid::regclass` printed a bare `t` for both `public.t` and
-/// `sa.t`, so a schema diff read two different tables as one.
-pub(crate) fn relation_display_for_oid(cat: &Catalog, oid: i64) -> Option<String> {
-    let (key, listed) = relation_entry_for_oid(cat, oid)?;
-    let reached = cat
-        .path_key(&listed)
-        // An INDEX is in no registry the catalog path-resolves, so its
-        // own walk answers: the first schema on the path that holds an
-        // index of this name.
-        .or_else(|| index_key_on_path(cat, &listed))
-        // 9.0.3 — nor is a serial column's own sequence: printed
-        // `public.st_id_seq` where PostgreSQL prints `st_id_seq`.
-        .or_else(|| sequence_key_on_path(cat, &listed));
-    if reached.as_deref() == Some(key.as_str()) {
-        return Some(listed);
-    }
-    // The qualifier is written even when it is `public`: a relation in
-    // `public` that another schema on the path SHADOWS can only be
-    // named `public.tz`, and PostgreSQL 18.6 writes exactly that
-    // (measured, with `q3` ahead of `public` and a `tz` in each).
-    Some(alloc::format!(
-        "{}.{listed}",
-        spg_sql::namespace::schema_of(&key)
-    ))
-}
-
-pub(crate) fn relation_oid(cat: &Catalog, bare: &str) -> Option<i64> {
-    relation_oid_by(cat, bare, RelationOidBy::Key)
-        .or_else(|| relation_oid_by(cat, bare, RelationOidBy::ListedName))
-}
-
-/// 9.0.1 (C9) — which spelling `relation_oid` is matching on.
-///
-/// Callers hold one of two things. A catalog synth walks a registry and
-/// hands over the STORED KEY (`sa\0s`); a user's `'s'::regclass` hands
-/// over the name a client writes. Matching only the listed name gave a
-/// sequence in a schema no oid at all — `pg_get_sequence_data` then
-/// returned no row for a sequence `pg_class` and `pg_sequence` both
-/// list, and `pg_dump` dereferenced the missing row and SEGFAULTED.
-///
-/// The key pass runs FIRST and completely, so `public.s` and `sa.s`
-/// keep distinct oids: a bare `s` can only fall through to the listed
-/// pass once no key is spelled that way.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RelationOidBy {
-    Key,
-    ListedName,
-}
-
-fn relation_oid_by(cat: &Catalog, want: &str, by: RelationOidBy) -> Option<i64> {
-    // 9.0.1 (C8+C9) — the name pass compares what a client READS, and
-    // a relation of another database reads as its own bare name. The
-    // key pass cannot confuse the two (a foreign key carries its
-    // database), but the name pass would have answered `'c8t'::regclass`
-    // from a database that does not hold it.
-    let mine = |key: &str| by == RelationOidBy::Key || cat.in_current_database(key);
-    // v7.39 (round 437) — the RAW list, because that is the order the synths
-    // assign oids in (a foreign session's temporary table still consumes
-    // its slot, it is only left out of the OUTPUT). The name is matched
-    // through the session's temp namespace, so `tmp` finds the caller's own
-    // temporary table at its real catalog position.
-    let stored = cat.temp_name_for(want);
-    for (pos, tname) in cat.table_names().iter().enumerate() {
-        let matched = mine(tname)
-            && match by {
-                RelationOidBy::Key => tname == want || Some(tname) == stored.as_ref(),
-                RelationOidBy::ListedName => cat.listed_name(tname) == Some(want),
-            };
-        if matched {
-            return Some(OID_TABLE_BASE + pos as i64);
-        }
-    }
-    for (pos, vkey) in cat.views_all().keys().enumerate() {
-        let matched = mine(vkey)
-            && match by {
-                RelationOidBy::Key => vkey == want,
-                RelationOidBy::ListedName => cat.listed_name(vkey) == Some(want),
-            };
-        if matched {
-            return Some(OID_VIEW_BASE + pos as i64);
-        }
-    }
-    for ci in catalog_indexes(cat) {
-        let matched = mine(&ci.name)
-            && match by {
-                RelationOidBy::Key => ci.name == want,
-                RelationOidBy::ListedName => cat.listed_name(&ci.name) == Some(want),
-            };
-        if matched {
-            return Some(ci.oid);
-        }
-    }
-    let mut seq_oid = OID_SEQ_BASE;
-    for (key, _) in crate::sequence::catalog_sequences(cat) {
-        // A sequence the caller cannot see (another session's temporary
-        // one) consumes NO slot here, because `relation_name_for_oid`
-        // counts the same way. Increment after the skip or the two stop
-        // agreeing and an oid names a different sequence in each.
-        let Some(listed) = cat.listed_name(&key) else {
-            continue;
-        };
-        seq_oid += 1;
-        let matched = mine(&key)
-            && match by {
-                RelationOidBy::Key => key == want,
-                RelationOidBy::ListedName => listed == want,
-            };
-        if matched {
-            return Some(seq_oid);
-        }
-    }
-    None
-}
-
 /// v7.16.2 + v7.37.24 (24.8) — synthesise `pg_catalog.pg_class`.
 /// Widened to cover the columns dashboards / monitoring tools
 /// query (relkind, reltuples for size estimates, relnatts for
@@ -5448,18 +5235,18 @@ pub(crate) fn synth_pg_class(
     // a composite as a field-only relation, and pg_dump reads the
     // type's FIELDS from pg_attribute via pg_type.typrelid. Without
     // these rows every composite dumped as `CREATE TYPE x AS ()` and
-    // its column data refused to restore anywhere. Oid band 56_001+,
-    // in composite_types() order (typrelid in synth_pg_type and
-    // attrelid in synth_pg_attribute follow the same sequence).
-    for (ci, (cname, def)) in cat.composite_types().iter().enumerate() {
-        let comp_oid = 56_001 + ci as i64;
+    // its column data refused to restore anywhere. The row's OID is the
+    // one the type's relation was given when created (typrelid in
+    // synth_pg_type and attrelid in synth_pg_attribute read the same).
+    for (cname, def) in cat.composite_types() {
+        let comp_oid = user_types::composite_relation_oid(cat, cname);
         let relnatts = i16::try_from(def.fields.len()).unwrap_or(0);
         rows.push(Row::new(alloc::vec![
             Value::BigInt(comp_oid),
             Value::text(cname.clone()),
             Value::BigInt(namespace_oid_for_relname(cat, cname)),
-            Value::BigInt(54_001 + ci as i64), // reltype — the pg_type row
-            Value::BigInt(0),                  // reloftype
+            Value::BigInt(user_types::type_oid(cat, cname)), // reltype — the pg_type row
+            Value::BigInt(0),                                // reloftype
             Value::BigInt(
                 roles.owner_oid(cat.object_owner(spg_storage::NonTableKind::CompositeType, cname),)
             ),
@@ -6099,10 +5886,10 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
         }
     }
     // 7.38.1 S5.2 — the fields of each COMPOSITE TYPE, keyed to the
-    // relkind-'c' pg_class rows (oid band 56_001+): pg_dump reads
+    // relkind-'c' pg_class rows: pg_dump reads
     // `CREATE TYPE x AS (…)` field lists from here via typrelid.
-    for (ci, (_cname, def)) in cat.composite_types().iter().enumerate() {
-        let comp_oid = 56_001 + ci as i64;
+    for (cname, def) in cat.composite_types() {
+        let comp_oid = user_types::composite_relation_oid(cat, cname);
         for (i, (fname, fty)) in def.fields.iter().enumerate() {
             #[allow(clippy::cast_possible_wrap)]
             let attnum = (i + 1) as i16;
@@ -6553,8 +6340,8 @@ pub(crate) fn pg_type_oid(ty: DataType) -> i64 {
 /// else. Deriving the same OIDs twice by iteration order is how those two
 /// would drift apart again, so both read this.
 ///
-/// The bands are disjoint by construction: enums from 50_001, composites from
-/// 54_001, domains from 58_001, and `pg_enum`'s per-label OIDs from 60_001.
+/// A user type's OID is the one it was given when created (`oids.rs` in
+/// storage); `pg_enum`'s per-label OIDs still count from 60_001.
 /// The OID of a domain's base type, for `pg_type.typbasetype`.
 fn pg_type_oid_for_domain_base(d: &spg_storage::DomainDef) -> Option<i64> {
     let oid = pg_type_oid(d.base_type);
@@ -16344,13 +16131,13 @@ pub(crate) fn synth_pg_type(
         let r = into_public(build_row(oid, &name, 4, "e", "E", 0, 0, "-"), &name);
         rows.push(owned(r, spg_storage::NonTableKind::EnumType, &name));
     }
-    for (ci, (name, oid)) in composite_oids.into_iter().enumerate() {
+    for (name, oid) in composite_oids {
         let r = into_public(build_row(oid, &name, -1, "c", "C", 0, 0, "-"), &name);
         let mut r = owned(r, spg_storage::NonTableKind::CompositeType, &name);
         // 7.38.1 S5.2 — typrelid points at the relkind-'c' pg_class
-        // row (56_001+ band) whose pg_attribute rows carry the fields;
+        // row whose pg_attribute rows carry the fields;
         // pg_dump reads `CREATE TYPE x AS (…)` from exactly that join.
-        r.values[11] = Value::BigInt(56_001 + ci as i64);
+        r.values[11] = Value::BigInt(user_types::composite_relation_oid(cat, &name));
         rows.push(r);
     }
     for (name, oid) in domain_oids {

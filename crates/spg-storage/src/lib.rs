@@ -24,6 +24,7 @@ pub mod keyed_redo;
 mod merge;
 pub mod name_context;
 mod nsw;
+mod oids;
 pub mod persistent;
 pub mod persistent_btree;
 pub mod posting;
@@ -34,6 +35,7 @@ mod schema_acls;
 pub mod segment;
 mod sequence;
 mod type_refs;
+pub use oids::{NEW_OID_FLOOR, OidClass};
 pub use schema_acls::DefaultAclKey;
 pub use sequence::SequenceDef;
 pub use type_refs::TypeUse;
@@ -5941,6 +5943,10 @@ pub struct Catalog {
     /// here, keyed the way the dirty window keys them. Persisted from
     /// FILE_VERSION 100; an older image reads back with none recorded.
     object_owners: CowMeta<BTreeMap<(NonTableKind, String), String>>,
+    /// 9.2.0 — the OIDs objects were given when created; see `oids.rs`.
+    oids: CowMeta<BTreeMap<(OidClass, String), u32>>,
+    next_oid: u32,
+    legacy_oids: bool,
     /// 8.0.3 — the extensions `CREATE EXTENSION` installed, name → the
     /// schema it was installed into. `pg_extension` lists these (and
     /// `plpgsql`, which every database has); it used to list every
@@ -6591,6 +6597,9 @@ impl Catalog {
             schema_acls: CowMeta::inline(BTreeMap::new()),
             default_acls: CowMeta::inline(BTreeMap::new()),
             object_owners: CowMeta::inline(BTreeMap::new()),
+            oids: CowMeta::inline(BTreeMap::new()),
+            next_oid: NEW_OID_FLOOR,
+            legacy_oids: false,
             extensions: CowMeta::inline(BTreeMap::new()),
             index_opclasses: CowMeta::inline(BTreeMap::new()),
         }
@@ -7334,21 +7343,6 @@ impl Catalog {
         &self.enum_types
     }
 
-    /// v7.17.0 Phase 1.4 — install a new ENUM type. Errors if
-    /// `name` collides with an existing enum (no IF NOT EXISTS
-    /// per PG semantics for CREATE TYPE).
-    pub fn create_enum_type(&mut self, def: EnumDef) -> Result<(), StorageError> {
-        if self.enum_types.contains_key(&def.name) {
-            return Err(StorageError::Corrupt(format!(
-                "type {:?} already exists",
-                def.name
-            )));
-        }
-        self.mark_nontable_dirty(NonTableKind::EnumType, &def.name);
-        self.enum_types.make_mut().insert(def.name.clone(), def);
-        Ok(())
-    }
-
     /// v7.17.0 Phase 1.4 — drop an ENUM type by name. Returns
     /// true if a type was removed.
     /// v7.37 D.55 — `ALTER TYPE … ADD VALUE`. Appends `label` to an existing
@@ -7623,34 +7617,9 @@ impl Catalog {
         Ok(true)
     }
 
-    pub fn drop_enum_type(&mut self, name: &str) -> bool {
-        self.mark_nontable_dirty(NonTableKind::EnumType, name);
-        self.enum_types.make_mut().remove(name).is_some()
-    }
-
     /// v7.17.0 Phase 1.5 — read-only handle to DOMAIN catalog.
     pub fn domain_types(&self) -> &BTreeMap<String, DomainDef> {
         &self.domain_types
-    }
-
-    /// v7.17.0 Phase 1.5 — install a DOMAIN. Errors on collision
-    /// with an existing domain.
-    pub fn create_domain_type(&mut self, def: DomainDef) -> Result<(), StorageError> {
-        if self.domain_types.contains_key(&def.name) {
-            return Err(StorageError::Corrupt(format!(
-                "domain {:?} already exists",
-                def.name
-            )));
-        }
-        self.mark_nontable_dirty(NonTableKind::DomainType, &def.name);
-        self.domain_types.make_mut().insert(def.name.clone(), def);
-        Ok(())
-    }
-
-    /// v7.17.0 Phase 1.5 — drop a DOMAIN by name.
-    pub fn drop_domain_type(&mut self, name: &str) -> bool {
-        self.mark_nontable_dirty(NonTableKind::DomainType, name);
-        self.domain_types.make_mut().remove(name).is_some()
     }
 
     /// v7.37.42-T2 ζ-B — read-only handle to user-defined COMPOSITE
@@ -7659,31 +7628,6 @@ impl Catalog {
     /// information_schema-style introspection.
     pub fn composite_types(&self) -> &BTreeMap<String, CompositeDef> {
         &self.composite_types
-    }
-
-    /// v7.37.42-T2 ζ-B — install a new COMPOSITE type. Errors if
-    /// `name` already exists in the composite registry (PG forbids
-    /// IF NOT EXISTS on CREATE TYPE composite; the engine surfaces
-    /// the collision with the existing name).
-    pub fn create_composite_type(&mut self, def: CompositeDef) -> Result<(), StorageError> {
-        if self.composite_types.contains_key(&def.name) {
-            return Err(StorageError::Corrupt(format!(
-                "type {:?} already exists",
-                def.name
-            )));
-        }
-        self.mark_nontable_dirty(NonTableKind::CompositeType, &def.name);
-        self.composite_types
-            .make_mut()
-            .insert(def.name.clone(), def);
-        Ok(())
-    }
-
-    /// v7.37.42-T2 ζ-B — drop a COMPOSITE type by name. Returns
-    /// true if a type was removed.
-    pub fn drop_composite_type(&mut self, name: &str) -> bool {
-        self.mark_nontable_dirty(NonTableKind::CompositeType, name);
-        self.composite_types.make_mut().remove(name).is_some()
     }
 
     /// v7.17.0 Phase 1.6 — read-only handle to the user-created
@@ -10852,8 +10796,9 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// a database whose relations are all in `public` is byte-identical —
 /// but the version has to move so an older binary refuses the image by
 /// its version rather than by misreading a name.
-/// 9.2.0 — v106 adds every schema's ACL and the default privileges.
-const FILE_VERSION: u8 = 107;
+/// 9.2.0 — v106 adds every schema's ACL and the default privileges; v108
+/// the OIDs objects were given when created (`oids.rs`).
+const FILE_VERSION: u8 = 108;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -12474,6 +12419,9 @@ impl Catalog {
         if version >= 106 {
             self.write_schema_acls(&mut out);
         }
+        if version >= 108 {
+            self.write_oids(&mut out);
+        }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
         out
@@ -13084,6 +13032,11 @@ impl Catalog {
         }
         if version >= 106 {
             cat.read_schema_acls(&mut cur)?;
+        }
+        if version >= 108 {
+            cat.read_oids(&mut cur)?;
+        } else {
+            cat.number_legacy_types();
         }
         // v7.38.18 (S2) — and every table read back learns it, because a
         // table decides for itself which of its indexes key under a

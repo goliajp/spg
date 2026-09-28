@@ -9,25 +9,31 @@ pub(crate) fn user_type_oids(
     alloc::vec::Vec<(alloc::string::String, i64)>,
     alloc::vec::Vec<(alloc::string::String, i64)>,
 ) {
-    let enums = cat
-        .enum_types()
-        .keys()
-        .enumerate()
-        .map(|(i, n)| (n.clone(), 50_001 + i as i64))
-        .collect();
-    let composites = cat
-        .composite_types()
-        .keys()
-        .enumerate()
-        .map(|(i, n)| (n.clone(), 54_001 + i as i64))
-        .collect();
-    let domains = cat
-        .domain_types()
-        .keys()
-        .enumerate()
-        .map(|(i, n)| (n.clone(), 58_001 + i as i64))
-        .collect();
+    let with_oid = |keys: alloc::vec::Vec<&alloc::string::String>| {
+        keys.into_iter()
+            .map(|k| (k.clone(), type_oid(cat, k)))
+            .collect::<alloc::vec::Vec<_>>()
+    };
+    let enums = with_oid(cat.enum_types().keys().collect());
+    let composites = with_oid(cat.composite_types().keys().collect());
+    let domains = with_oid(cat.domain_types().keys().collect());
     (enums, composites, domains)
+}
+
+/// A user type's OID, given when it was created.
+pub(crate) fn type_oid(cat: &Catalog, key: &str) -> i64 {
+    i64::from(
+        cat.oid_of(spg_storage::OidClass::Type, key)
+            .expect("every user type is given an OID when created"),
+    )
+}
+
+/// The OID of a composite type's `pg_class` row.
+pub(crate) fn composite_relation_oid(cat: &Catalog, key: &str) -> i64 {
+    i64::from(
+        cat.oid_of(spg_storage::OidClass::CompositeRelation, key)
+            .expect("every composite type is given a relation OID when created"),
+    )
 }
 
 /// 8.0.3 — the length of a catalogued type by oid: a built-in's own, an
@@ -68,8 +74,8 @@ pub(super) fn type_dependencies(
             .map(|(_, o)| *o)
     };
     let mut out = alloc::vec::Vec::new();
-    for (ci, (key, def)) in cat.composite_types().iter().enumerate() {
-        let rel = 56_001 + ci as i64;
+    for (key, def) in cat.composite_types() {
+        let rel = composite_relation_oid(cat, key);
         if let Some(own) = oid_of(key) {
             out.push(((1259, rel, 0), (1247, own, 0), "i"));
         }
@@ -86,4 +92,13 @@ pub(super) fn type_dependencies(
         }
     }
     out
+}
+
+impl crate::Engine {
+    /// After recovering a database written before OIDs were kept: number
+    /// its types as the binary that wrote it would now report them.
+    /// `true` when it did; the caller writes a snapshot so they stay.
+    pub fn renumber_legacy_type_oids(&mut self) -> bool {
+        self.active_catalog_mut().renumber_legacy_types()
+    }
 }

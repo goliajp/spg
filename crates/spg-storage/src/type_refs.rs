@@ -2,10 +2,11 @@
 //! fields and domains built on another domain. Renaming the type follows
 //! every use; dropping it has to ask about them.
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::{Catalog, NonTableKind};
+use crate::{Catalog, CompositeDef, DomainDef, EnumDef, NonTableKind, OidClass, StorageError};
 
 /// A place that names a user-defined type.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +63,8 @@ impl Catalog {
             _ => unreachable!("kind is one of the three set just above"),
         }
         self.move_object_owner(kind, old, new);
+        self.move_oid(OidClass::Type, old, new);
+        self.move_oid(OidClass::CompositeRelation, old, new);
         self.retarget_type_uses(old, new);
         true
     }
@@ -154,5 +157,96 @@ impl Catalog {
             def.fields.remove(at);
             def.field_user_types.remove(at);
         }
+    }
+}
+
+impl Catalog {
+    /// v7.17.0 Phase 1.4 — install a new ENUM type. Errors if
+    /// `name` collides with an existing enum (no IF NOT EXISTS
+    /// per PG semantics for CREATE TYPE).
+    pub fn create_enum_type(&mut self, def: EnumDef) -> Result<(), StorageError> {
+        if self.enum_types.contains_key(&def.name) {
+            return Err(StorageError::Corrupt(format!(
+                "type {:?} already exists",
+                def.name
+            )));
+        }
+        self.mark_nontable_dirty(NonTableKind::EnumType, &def.name);
+        self.assign_oid(OidClass::Type, &def.name);
+        self.enum_types.make_mut().insert(def.name.clone(), def);
+        Ok(())
+    }
+
+    pub fn drop_enum_type(&mut self, name: &str) -> bool {
+        self.mark_nontable_dirty(NonTableKind::EnumType, name);
+        let gone = self.enum_types.make_mut().remove(name).is_some();
+        if gone {
+            self.forget_oid(OidClass::Type, name);
+        }
+        gone
+    }
+
+    /// v7.17.0 Phase 1.5 — install a DOMAIN. Errors on collision
+    /// with an existing domain.
+    pub fn create_domain_type(&mut self, def: DomainDef) -> Result<(), StorageError> {
+        if self.domain_types.contains_key(&def.name) {
+            return Err(StorageError::Corrupt(format!(
+                "domain {:?} already exists",
+                def.name
+            )));
+        }
+        self.mark_nontable_dirty(NonTableKind::DomainType, &def.name);
+        self.assign_oid(OidClass::Type, &def.name);
+        self.domain_types.make_mut().insert(def.name.clone(), def);
+        Ok(())
+    }
+
+    /// v7.17.0 Phase 1.5 — drop a DOMAIN by name.
+    pub fn drop_domain_type(&mut self, name: &str) -> bool {
+        self.mark_nontable_dirty(NonTableKind::DomainType, name);
+        let gone = self.domain_types.make_mut().remove(name).is_some();
+        if gone {
+            self.forget_oid(OidClass::Type, name);
+        }
+        gone
+    }
+
+    /// v7.37.42-T2 ζ-B — install a new COMPOSITE type. Errors if
+    /// `name` already exists in the composite registry (PG forbids
+    /// IF NOT EXISTS on CREATE TYPE composite; the engine surfaces
+    /// the collision with the existing name).
+    pub fn create_composite_type(&mut self, def: CompositeDef) -> Result<(), StorageError> {
+        if self.composite_types.contains_key(&def.name) {
+            return Err(StorageError::Corrupt(format!(
+                "type {:?} already exists",
+                def.name
+            )));
+        }
+        self.mark_nontable_dirty(NonTableKind::CompositeType, &def.name);
+        self.assign_oid(OidClass::Type, &def.name);
+        self.assign_oid(OidClass::CompositeRelation, &def.name);
+        self.composite_types
+            .make_mut()
+            .insert(def.name.clone(), def);
+        Ok(())
+    }
+
+    /// v7.37.42-T2 ζ-B — drop a COMPOSITE type by name. Returns
+    /// true if a type was removed.
+    pub fn drop_composite_type(&mut self, name: &str) -> bool {
+        self.mark_nontable_dirty(NonTableKind::CompositeType, name);
+        let gone = self.composite_types.make_mut().remove(name).is_some();
+        if gone {
+            self.forget_oid(OidClass::Type, name);
+            self.forget_oid(OidClass::CompositeRelation, name);
+        }
+        gone
+    }
+
+    /// A domain's new definition in place of its old one (`ALTER DOMAIN`):
+    /// the same type, so the same OID.
+    pub fn replace_domain_type(&mut self, def: DomainDef) {
+        self.mark_nontable_dirty(NonTableKind::DomainType, &def.name);
+        self.domain_types.make_mut().insert(def.name.clone(), def);
     }
 }

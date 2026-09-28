@@ -3123,6 +3123,7 @@ impl Database {
             }
         }
         stage("wal::replay_filtered", &mut last_stage);
+        let renumbered = engine.renumber_legacy_type_oids();
         // v7.30.1 (mailrs round-24 ask 2) — replay rejects no longer
         // brick the open. Persist the rejected statements beside the
         // WAL chunks for forensics and say so loudly; the boot
@@ -3292,7 +3293,9 @@ impl Database {
         // the pre-fix behaviour. So the only regression is "this
         // optimisation didn't take effect this boot", not "the boot
         // failed".
-        if total_replayed > 0 {
+        // A database written before OIDs were kept keeps the numbers it
+        // was reporting only once they are in a snapshot.
+        if total_replayed > 0 || renumbered {
             stage("pre_replay_checkpoint", &mut last_stage);
             if let Err(e) = db.checkpoint() {
                 eprintln!(

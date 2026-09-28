@@ -1,0 +1,205 @@
+//! Object identifiers that stay put (FILE_VERSION 108+).
+//!
+//! PostgreSQL gives an object its OID when it is created and never changes
+//! it; clients cache them. SPG computed them from each object's position in
+//! the catalog, so creating or dropping one moved the others. An object now
+//! gets its number from a counter when it is created, and keeps it through
+//! renames. The counter lives in the catalog a transaction works on: a
+//! rolled-back transaction takes its numbers with it, so recovery, which
+//! replays committed statements in commit order, hands out the same ones.
+//!
+//! Numbers start at [`NEW_OID_FLOOR`], above every range the classes not
+//! yet held here still compute OIDs in. An image from before 108 has its
+//! objects numbered by the rule it was written under, so an upgrade moves
+//! nothing.
+
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::codec::{Cursor, write_str, write_u32};
+use crate::{Catalog, StorageError};
+
+/// The kinds of object that hold an OID here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum OidClass {
+    /// An enum, a composite type or a domain (`pg_type`), by its key.
+    Type,
+    /// A composite type's `pg_class` row, by the type's key.
+    CompositeRelation,
+}
+
+/// The first number the counter hands out.
+pub const NEW_OID_FLOOR: u32 = 1_000_000;
+
+const fn tag(class: OidClass) -> u8 {
+    match class {
+        OidClass::Type => 1,
+        OidClass::CompositeRelation => 2,
+    }
+}
+
+fn class_of(tag: u8) -> Result<OidClass, StorageError> {
+    match tag {
+        1 => Ok(OidClass::Type),
+        2 => Ok(OidClass::CompositeRelation),
+        t => Err(StorageError::Corrupt(alloc::format!(
+            "unknown OID class {t}"
+        ))),
+    }
+}
+
+impl Catalog {
+    /// The OID of the object of `class` keyed `key`.
+    #[must_use]
+    pub fn oid_of(&self, class: OidClass, key: &str) -> Option<u32> {
+        self.oids.get(&(class, String::from(key))).copied()
+    }
+
+    /// The object an OID names.
+    #[must_use]
+    pub fn object_for_oid(&self, oid: u32) -> Option<(OidClass, &str)> {
+        self.oids
+            .iter()
+            .find(|(_, o)| **o == oid)
+            .map(|((class, key), _)| (*class, key.as_str()))
+    }
+
+    pub(crate) fn assign_oid(&mut self, class: OidClass, key: &str) -> u32 {
+        let oid = self.next_oid.max(NEW_OID_FLOOR);
+        self.next_oid = oid + 1;
+        self.oids.make_mut().insert((class, String::from(key)), oid);
+        oid
+    }
+
+    pub(crate) fn forget_oid(&mut self, class: OidClass, key: &str) {
+        self.oids.make_mut().remove(&(class, String::from(key)));
+    }
+
+    pub(crate) fn move_oid(&mut self, class: OidClass, old: &str, new: &str) {
+        if let Some(oid) = self.oids.make_mut().remove(&(class, String::from(old))) {
+            self.oids.make_mut().insert((class, String::from(new)), oid);
+        }
+    }
+
+    /// Number the types of an image from before 108 the way that image's
+    /// binary did: enums from 50,001, composite types from 54,001 (their
+    /// `pg_class` rows from 56,001), domains from 58,001, each in key order.
+    /// Recovery then replays that binary's WAL on top, so it asks again
+    /// once replay is done: see [`Self::renumber_legacy_types`].
+    pub(crate) fn number_legacy_types(&mut self) {
+        let mut numbered: Vec<((OidClass, String), u32)> = Vec::new();
+        for (base, keys) in [
+            (50_001, self.enum_types.keys().cloned().collect::<Vec<_>>()),
+            (54_001, self.composite_types.keys().cloned().collect()),
+            (58_001, self.domain_types.keys().cloned().collect()),
+        ] {
+            for (i, key) in keys.into_iter().enumerate() {
+                let i = u32::try_from(i).expect("≤ 4G types");
+                if base == 54_001 {
+                    numbered.push(((OidClass::CompositeRelation, key.clone()), 56_001 + i));
+                }
+                numbered.push(((OidClass::Type, key), base + i));
+            }
+        }
+        let oids = self.oids.make_mut();
+        oids.retain(|(class, _), _| !matches!(class, OidClass::Type | OidClass::CompositeRelation));
+        oids.extend(numbered);
+        self.next_oid = self.next_oid.max(NEW_OID_FLOOR);
+        self.legacy_oids = true;
+    }
+
+    /// After recovering an image from before 108 and the WAL its binary
+    /// wrote: number every type as that binary would now report it, so
+    /// the upgrade moves nothing. `true` when it did — the caller then
+    /// writes a snapshot, so the numbers are this image's from here on.
+    pub fn renumber_legacy_types(&mut self) -> bool {
+        if !self.legacy_oids {
+            return false;
+        }
+        self.number_legacy_types();
+        self.legacy_oids = false;
+        true
+    }
+
+    /// Layout: `[u32 next][u32 n]([u8 class][str key][u32 oid] × n)`.
+    pub(crate) fn write_oids(&self, out: &mut Vec<u8>) {
+        write_u32(out, self.next_oid);
+        write_u32(out, u32::try_from(self.oids.len()).expect("≤ 4G objects"));
+        for ((class, key), oid) in self.oids.iter() {
+            out.push(tag(*class));
+            write_str(out, key);
+            write_u32(out, *oid);
+        }
+    }
+
+    pub(crate) fn read_oids(&mut self, cur: &mut Cursor) -> Result<(), StorageError> {
+        self.next_oid = cur.read_u32()?;
+        let n = cur.read_u32()? as usize;
+        let mut oids = BTreeMap::new();
+        for _ in 0..n {
+            let class = class_of(cur.read_u8()?)?;
+            let key = cur.read_str()?;
+            oids.insert((class, key), cur.read_u32()?);
+        }
+        *self.oids.make_mut() = oids;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    use super::{NEW_OID_FLOOR, OidClass};
+    use crate::{Catalog, CompositeDef, EnumDef};
+
+    fn enum_def(name: &str) -> EnumDef {
+        EnumDef {
+            name: String::from(name),
+            labels: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_old_image_keeps_the_numbers_its_binary_gave() {
+        let mut c = Catalog::new();
+        c.create_enum_type(enum_def("eb")).unwrap();
+        c.create_enum_type(enum_def("ea")).unwrap();
+        c.create_composite_type(CompositeDef {
+            name: String::from("cz"),
+            fields: Vec::new(),
+            field_user_types: Vec::new(),
+        })
+        .unwrap();
+        c.number_legacy_types();
+        assert_eq!(c.oid_of(OidClass::Type, "ea"), Some(50_001));
+        assert_eq!(c.oid_of(OidClass::Type, "eb"), Some(50_002));
+        assert_eq!(c.oid_of(OidClass::Type, "cz"), Some(54_001));
+        assert_eq!(c.oid_of(OidClass::CompositeRelation, "cz"), Some(56_001));
+        // Recovery replays that binary's WAL, whose types take counter
+        // numbers; once it is done they are numbered the old way too.
+        c.create_enum_type(enum_def("aa")).unwrap();
+        assert!(c.oid_of(OidClass::Type, "aa").unwrap() >= NEW_OID_FLOOR);
+        assert!(c.renumber_legacy_types());
+        assert_eq!(c.oid_of(OidClass::Type, "aa"), Some(50_001));
+        assert_eq!(c.oid_of(OidClass::Type, "eb"), Some(50_003));
+        assert!(!c.renumber_legacy_types(), "only once");
+    }
+
+    #[test]
+    fn two_commits_from_one_start_get_different_numbers() {
+        let start = Catalog::new();
+        let mut first = start.clone();
+        first.create_enum_type(enum_def("t2")).unwrap();
+        let mut second = start.clone();
+        second.create_enum_type(enum_def("t1")).unwrap();
+        // `first` commits, then `second` merges onto it.
+        second.merge_registries_from(&first, &start);
+        assert_eq!(second.oid_of(OidClass::Type, "t2"), Some(NEW_OID_FLOOR));
+        assert_eq!(second.oid_of(OidClass::Type, "t1"), Some(NEW_OID_FLOOR + 1));
+        second.create_enum_type(enum_def("t3")).unwrap();
+        assert_eq!(second.oid_of(OidClass::Type, "t3"), Some(NEW_OID_FLOOR + 2));
+    }
+}

@@ -49,21 +49,27 @@ fn to_regclass_resolves_views() {
 fn to_regtype_builtin_names() {
     let mut e = Engine::new();
     assert_eq!(
-        first(&mut e, "SELECT to_regtype('integer')"),
-        spg_storage::Value::text("integer")
+        spg_engine::eval::value_to_text(&first(&mut e, "SELECT to_regtype('integer')")),
+        "integer"
     );
     assert_eq!(
-        first(&mut e, "SELECT to_regtype('character varying')"),
-        spg_storage::Value::text("character varying")
+        spg_engine::eval::value_to_text(&first(&mut e, "SELECT to_regtype('character varying')")),
+        "character varying"
     );
     assert_eq!(
-        first(&mut e, "SELECT to_regtype('jsonb')"),
-        spg_storage::Value::text("jsonb")
+        spg_engine::eval::value_to_text(&first(&mut e, "SELECT to_regtype('jsonb')")),
+        "jsonb"
     );
     assert!(matches!(
         first(&mut e, "SELECT to_regtype('no_such_type')"),
         spg_storage::Value::Null
     ));
+    // PostgreSQL 18.6: `pg_typeof(to_regtype('int'))` is regtype, and it
+    // casts back to the type's oid.
+    assert_eq!(
+        spg_engine::eval::value_to_text(&first(&mut e, "SELECT to_regtype('int')::oid")),
+        "23"
+    );
 }
 
 #[test]
