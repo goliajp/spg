@@ -85,7 +85,10 @@ pub(super) fn schema_sqlstate(msg: &str) -> Option<&'static str> {
     if msg.contains("invalid privilege type ") {
         return Some("0LP01");
     }
-    if msg.contains("must be owner of schema") || msg.contains("must be able to SET ROLE") {
+    if msg.contains("must be owner of schema")
+        || msg.contains("must be able to SET ROLE")
+        || msg.contains("permission denied for database")
+    {
         return Some("42501");
     }
     None

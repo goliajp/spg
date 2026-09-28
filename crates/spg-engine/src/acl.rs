@@ -21,6 +21,7 @@
 //!   customer on real PG connected as a superuser.
 
 pub(crate) mod list;
+mod schema_gate;
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -272,6 +273,10 @@ impl Engine {
     /// So: only when no SET ROLE is in effect AND the login identity was
     /// verified. Unverified sessions are superusers anyway (see
     /// `is_superuser`) and never reach this.
+    pub(crate) fn coarse_tier_privs(&self) -> u16 {
+        self.coarse_role_privs(self.session_user())
+    }
+
     fn coarse_role_privs(&self, role: &str) -> u16 {
         use spg_storage::priv_bits;
         if !self.session_is_authenticated()
@@ -289,12 +294,13 @@ impl Engine {
                 priv_bits::SELECT | priv_bits::INSERT | priv_bits::UPDATE | priv_bits::DELETE
             }
             Some(crate::users::Role::ReadOnly) => priv_bits::SELECT,
-            None => 0,
+            Some(crate::users::Role::None) | None => 0,
         }
     }
 
     /// Enforce `wanted` on `table`, PG's message and all.
     pub(crate) fn acl_require(&self, table: &str, wanted: u16) -> Result<(), EngineError> {
+        self.acl_require_usage(table)?;
         if self.acl_holds(table, wanted) {
             Ok(())
         } else {
@@ -862,14 +868,17 @@ impl Engine {
             }
             Statement::AlterTable(a) => self.acl_require_owner(&a.name)?,
             Statement::CreateIndex(c) => self.acl_require_owner(&c.table)?,
-            // v7.39 (read01 round 60) — creating an object in the schema needs
-            // CREATE on it, which PUBLIC does NOT hold (PG 15 revoked it). So a
-            // policy-subject role cannot create a table until it is granted.
+            // v7.39 (read01 round 60) — creating an object in a schema needs
+            // CREATE on it, which PUBLIC does NOT hold on public (PG 15); see
+            // `schema_gate`.
             Statement::CreateTable(_)
             | Statement::CreateSequence(_)
             | Statement::CreateView(_)
             | Statement::CreateMaterializedView(_)
-            | Statement::CreateType(_) => self.acl_require_schema_create()?,
+            | Statement::CreateType(_)
+            | Statement::CreateDomain(_)
+            | Statement::CreateFunction(_)
+            | Statement::CreateSchema(_) => self.acl_require_create(stmt)?,
             _ => {}
         }
         for (t, read) in &reads {
@@ -1041,6 +1050,7 @@ impl Engine {
         read: &ColRead,
         as_role: Option<&str>,
     ) -> Result<(), EngineError> {
+        self.acl_require_usage(table)?;
         if self.acl_holds_as(table, priv_bits::SELECT, as_role) {
             return Ok(());
         }
@@ -1404,23 +1414,6 @@ impl Engine {
             Err(EngineError::Unsupported(alloc::format!(
                 "permission denied for sequence {seq}"
             )))
-        }
-    }
-
-    /// Enforce CREATE on the schema — what CREATE TABLE / CREATE SEQUENCE / …
-    /// need. PUBLIC does NOT hold it by default (PG 15 revoked it), so a
-    /// policy-subject role has to be granted it.
-    pub(crate) fn acl_require_schema_create(&self) -> Result<(), EngineError> {
-        if self.is_superuser() {
-            return Ok(());
-        }
-        let roles = self.world.users.effective_roles(self.current_role());
-        if self.schema_privs(&roles) & priv_bits::CREATE != 0 {
-            Ok(())
-        } else {
-            Err(EngineError::Unsupported(
-                "permission denied for schema public".into(),
-            ))
         }
     }
 

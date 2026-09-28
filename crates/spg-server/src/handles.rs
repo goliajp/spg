@@ -214,3 +214,14 @@ pub(crate) fn local(state: &ServerState) -> Result<EngineUse, Unavailable> {
         installed,
     })
 }
+
+/// 9.2.0 — a native-protocol connection proved to be `user`: the engine
+/// judges it as that account (its grants, row policies and attributes),
+/// not as the superuser it was judged as before.
+pub(crate) fn install_identity(state: &ServerState, pid: u32, user: &str) {
+    if let Ok(mut e) = local(state) {
+        e.set_current_session(pid);
+        e.set_session_user(user);
+        e.set_session_authenticated();
+    }
+}

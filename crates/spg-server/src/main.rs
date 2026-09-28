@@ -3986,6 +3986,7 @@ fn dispatch(
             match verified {
                 Some(r) => {
                     *role = Some(r);
+                    crate::handles::install_identity(state, conn.pid, user);
                     write_frame(stream, &Frame::pong())
                 }
                 None => write_frame(stream, &build_error_response("AUTH: invalid credentials")),
@@ -4108,10 +4109,8 @@ fn handle_query_op(
             return emit_result(stream, result);
         }
     }
-    // v4.1: anything that falls through to the write path
-    // requires a role with write privileges. ReadOnly users
-    // hit this gate; admin / readwrite proceed. CREATE USER
-    // / DROP USER need the stricter Admin role.
+    // Writes need a tier that allows them (not `readonly`; a role with no
+    // tier is judged by its grants in the engine); CREATE / DROP USER, admin.
     let acting = current_role(role);
     if sql_is_user_mgmt(&sql) {
         if !acting.can_manage_users() {

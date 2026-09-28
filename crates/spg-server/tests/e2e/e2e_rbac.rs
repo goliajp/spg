@@ -23,7 +23,7 @@ use spg_wire::{Frame, Op, build_auth, build_auth_user, build_query, encode, pars
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
 const READ_TIMEOUT: Duration = Duration::from_secs(3);
 
-fn unique_tmpdir() -> PathBuf {
+pub(crate) fn unique_tmpdir() -> PathBuf {
     let nanos = crate::common::unique_nanos();
     let p = crate::common::tmp_base().join(format!("spg-e2e-rbac-{nanos}"));
     std::fs::create_dir_all(&p).unwrap();
@@ -33,7 +33,7 @@ fn unique_tmpdir() -> PathBuf {
 /// Spawn an spg-server with an OS-chosen port and return the child +
 /// the actual bind address parsed from stderr. See `e2e_wal_binary`'s
 /// `spawn_server_on_ephemeral_port` for the race-avoidance rationale.
-fn spawn_server(db: &Path, admin_pw: Option<&str>) -> (Child, String) {
+pub(crate) fn spawn_server(db: &Path, admin_pw: Option<&str>) -> (Child, String) {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_spg-server"));
     cmd.arg("127.0.0.1:0")
         .arg(db)
@@ -98,7 +98,7 @@ fn extract_listen_addr(line: &str) -> Option<String> {
     Some(tail[..end].to_string())
 }
 
-struct ChildGuard(Child);
+pub(crate) struct ChildGuard(pub(crate) Child);
 impl Drop for ChildGuard {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -108,7 +108,7 @@ impl Drop for ChildGuard {
 
 /// Connect to the already-bound server address. The listener exists
 /// (stderr confirmed it) but the OS may need a tick to `accept(2)`.
-fn connect_to(addr: &str) -> TcpStream {
+pub(crate) fn connect_to(addr: &str) -> TcpStream {
     let deadline = Instant::now() + STARTUP_TIMEOUT;
     loop {
         match TcpStream::connect(addr) {
@@ -128,7 +128,7 @@ fn connect_to(addr: &str) -> TcpStream {
 /// were silently discarded — the next `read_frame` call would block on
 /// data the server already sent. Reading the fixed header + exact
 /// payload length avoids the over-read entirely.
-fn read_frame(s: &mut TcpStream) -> Frame {
+pub(crate) fn read_frame(s: &mut TcpStream) -> Frame {
     let mut header = [0u8; spg_wire::FRAME_HEADER_LEN];
     s.read_exact(&mut header).expect("read header");
     let payload_len = u32::from_le_bytes([header[0], header[1], header[2], header[3]]) as usize;
@@ -140,7 +140,7 @@ fn read_frame(s: &mut TcpStream) -> Frame {
     Frame { op, payload }
 }
 
-fn send(s: &mut TcpStream, f: &Frame) {
+pub(crate) fn send(s: &mut TcpStream, f: &Frame) {
     let mut buf = Vec::new();
     encode(f, &mut buf).unwrap();
     s.write_all(&buf).unwrap();
@@ -215,7 +215,7 @@ fn legacy_auth_op_rejected_once_user_table_exists() {
     assert!(msg.contains("RBAC"), "expected RBAC hint, got {msg:?}");
 }
 
-fn login_admin(addr: &str, pw: &str) -> TcpStream {
+pub(crate) fn login_admin(addr: &str, pw: &str) -> TcpStream {
     let mut s = TcpStream::connect(addr).unwrap();
     s.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
     send(&mut s, &build_auth_user("admin", pw).unwrap());
@@ -223,7 +223,7 @@ fn login_admin(addr: &str, pw: &str) -> TcpStream {
     s
 }
 
-fn login_user(addr: &str, user: &str, pw: &str) -> TcpStream {
+pub(crate) fn login_user(addr: &str, user: &str, pw: &str) -> TcpStream {
     let mut s = TcpStream::connect(addr).unwrap();
     s.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
     send(&mut s, &build_auth_user(user, pw).unwrap());
@@ -231,7 +231,7 @@ fn login_user(addr: &str, user: &str, pw: &str) -> TcpStream {
     s
 }
 
-fn drain_until_complete(s: &mut TcpStream) -> Vec<Frame> {
+pub(crate) fn drain_until_complete(s: &mut TcpStream) -> Vec<Frame> {
     let mut out = Vec::new();
     loop {
         let f = read_frame(s);

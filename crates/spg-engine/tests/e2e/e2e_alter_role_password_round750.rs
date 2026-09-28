@@ -11,7 +11,7 @@ use spg_engine::{Engine, Role};
 fn round750_password_rotation_takes_effect() {
     let mut e = Engine::new();
     e.execute("CREATE USER u750 WITH PASSWORD 'oldpw'").unwrap();
-    assert_eq!(e.verify_user("u750", "oldpw"), Some(Role::ReadOnly));
+    assert_eq!(e.verify_user("u750", "oldpw"), Some(Role::None));
     // Rotate.
     e.execute("ALTER USER u750 WITH PASSWORD 'newpw'").unwrap();
     assert_eq!(
@@ -19,7 +19,7 @@ fn round750_password_rotation_takes_effect() {
         None,
         "the OLD password must stop working — this was the round-710 hole"
     );
-    assert_eq!(e.verify_user("u750", "newpw"), Some(Role::ReadOnly));
+    assert_eq!(e.verify_user("u750", "newpw"), Some(Role::None));
     // The SCRAM verifier re-derived too (pgwire SASL reads it).
     assert!(
         e.user_scram("u750").is_some(),
@@ -28,7 +28,7 @@ fn round750_password_rotation_takes_effect() {
     // The ALTER ROLE spelling and the no-WITH form work the same.
     e.execute("ALTER ROLE u750 PASSWORD 'thirdpw'").unwrap();
     assert_eq!(e.verify_user("u750", "newpw"), None);
-    assert_eq!(e.verify_user("u750", "thirdpw"), Some(Role::ReadOnly));
+    assert_eq!(e.verify_user("u750", "thirdpw"), Some(Role::None));
 }
 
 #[test]
@@ -56,12 +56,12 @@ fn round750_missing_role_refuses_and_other_attrs_still_no_op() {
         .unwrap();
     assert_eq!(
         e.verify_user("u750", "pw"),
-        Some(Role::ReadOnly),
+        Some(Role::None),
         "a non-password ALTER must not disturb the credential"
     );
     // And PASSWORD mixed among other attributes is still caught.
     e.execute("ALTER USER u750 WITH NOSUPERUSER PASSWORD 'mix' CONNECTION LIMIT 5")
         .unwrap();
-    assert_eq!(e.verify_user("u750", "mix"), Some(Role::ReadOnly));
+    assert_eq!(e.verify_user("u750", "mix"), Some(Role::None));
     assert_eq!(e.verify_user("u750", "pw"), None);
 }

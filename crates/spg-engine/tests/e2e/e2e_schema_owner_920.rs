@@ -272,6 +272,8 @@ fn grants_and_owners_follow_commit_and_rollback() {
 fn only_an_owner_gives_a_schema_away() {
     let mut e = seeded();
     ok(&mut e, "CREATE ROLE alice");
+    // Making a schema at all takes the database's CREATE.
+    ok(&mut e, "GRANT CREATE ON DATABASE spg TO alice");
     ok(&mut e, "CREATE SCHEMA a1 AUTHORIZATION alice");
     ok(&mut e, "CREATE SCHEMA b1 AUTHORIZATION bob");
     ok(&mut e, "SET ROLE alice");

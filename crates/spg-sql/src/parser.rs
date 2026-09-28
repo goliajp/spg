@@ -9210,7 +9210,7 @@ impl Parser {
     }
 
     /// `CREATE USER` body — name + WITH PASSWORD '<pw>' + optional
-    /// ROLE '<role>' (defaults to readonly). All string slots accept
+    /// ROLE '<role>' (none when not written). All string slots accept
     /// either a quoted ident or a quoted string literal.
     /// `CREATE {USER|ROLE} name [WITH] [PASSWORD 'x'] [LOGIN|NOLOGIN]
     /// [INHERIT|NOINHERIT] [SUPERUSER|NOSUPERUSER] [ROLE 'admin']`.
@@ -9391,7 +9391,7 @@ impl Parser {
             }
         }
         if role.is_empty() {
-            role = "readonly".to_string();
+            role = "none".to_string();
         }
         Ok(Statement::CreateUser(crate::ast::CreateUserStatement {
             name,
