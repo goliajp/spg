@@ -2390,7 +2390,7 @@ fn run(
 
     // A database written before OIDs were kept: its types are numbered as
     // the binary that wrote it reported them, and a snapshot fixes them.
-    if engine.renumber_legacy_type_oids()
+    if engine.renumber_legacy_oids()
         && let Some(db) = db_path.as_deref()
     {
         persist_recovered(&engine, db, folded_to, &cold_segment_paths);

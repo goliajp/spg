@@ -6687,30 +6687,6 @@ impl Catalog {
         &self.functions
     }
 
-    /// v7.12.4 — register a new user-defined function. With
-    /// `or_replace = false`, errors if the name is taken. The
-    /// engine validates the body before passing it here.
-    pub fn create_function(
-        &mut self,
-        def: FunctionDef,
-        or_replace: bool,
-    ) -> Result<(), StorageError> {
-        // v7.39 (read01 round 62) — functions are keyed by SIGNATURE, not by
-        // name: `f(int)` and `f(text)` are two functions, as in PG. Keying by
-        // name alone made a second overload an "already exists" error — so a
-        // pg_dump carrying an overload set could not restore — and, worse, a
-        // call to one overload silently ran the other.
-        let key = function_signature_key(&def.name, &def.args_repr);
-        if !or_replace && self.functions.contains_key(&key) {
-            return Err(StorageError::Corrupt(format!(
-                "function {:?} already exists (drop or use CREATE OR REPLACE)",
-                spg_sql::namespace::display_key(&def.name)
-            )));
-        }
-        self.functions.make_mut().insert(key, def);
-        Ok(())
-    }
-
     /// 9.0.0 — every overload of `name`, mutably. `ALTER FUNCTION f(…)
     /// OWNER TO` names ONE signature on PostgreSQL; SPG's parser carries
     /// the bare name, so the owner lands on every overload of it. That is
@@ -6737,32 +6713,6 @@ impl Catalog {
     #[must_use]
     pub fn function_by_key(&self, key: &str) -> Option<&FunctionDef> {
         self.functions.get(key)
-    }
-
-    /// v7.39 (read01 round 62) — drop ONE overload. `true` if it was there.
-    pub fn drop_function_by_key(&mut self, key: &str) -> bool {
-        self.functions.make_mut().remove(key).is_some()
-    }
-
-    /// v7.12.4 — remove a user-defined function by name. Returns
-    /// `true` if a function was removed, `false` if none matched.
-    /// Caller decides whether to surface `if_exists` semantics.
-    /// v7.39 (read01 round 62) — with no signature, PG drops the function only
-    /// when the name is unambiguous. SPG mirrors that: this removes EVERY
-    /// overload of `name`, and the caller (ddl.rs) refuses the ambiguous case
-    /// before getting here.
-    pub fn drop_function(&mut self, name: &str) -> bool {
-        let keys: Vec<String> = self
-            .functions
-            .iter()
-            .filter(|(_, f)| f.name.eq_ignore_ascii_case(name))
-            .map(|(k, _)| k.clone())
-            .collect();
-        let hit = !keys.is_empty();
-        for k in keys {
-            self.functions.make_mut().remove(&k);
-        }
-        hit
     }
 
     /// v7.17.0 — read-only handle to catalogued sequences.
@@ -13036,7 +12986,7 @@ impl Catalog {
         if version >= 108 {
             cat.read_oids(&mut cur)?;
         } else {
-            cat.number_legacy_types();
+            cat.number_legacy();
         }
         // v7.38.18 (S2) — and every table read back learns it, because a
         // table decides for itself which of its indexes key under a

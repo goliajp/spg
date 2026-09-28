@@ -93,12 +93,3 @@ pub(super) fn type_dependencies(
     }
     out
 }
-
-impl crate::Engine {
-    /// After recovering a database written before OIDs were kept: number
-    /// its types as the binary that wrote it would now report them.
-    /// `true` when it did; the caller writes a snapshot so they stay.
-    pub fn renumber_legacy_type_oids(&mut self) -> bool {
-        self.active_catalog_mut().renumber_legacy_types()
-    }
-}

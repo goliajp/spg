@@ -6391,10 +6391,9 @@ pub(crate) fn synth_derived_info_schema(
         // on the same routine.
         "parameters" => cat
             .functions()
-            .values()
-            .enumerate()
-            .flat_map(|(i, def)| {
-                let specific = specific_name_of(def, i);
+            .iter()
+            .flat_map(|(key, def)| {
+                let specific = specific_name_of(cat, key, def);
                 parse_args(&def.args_repr)
                     .into_iter()
                     .enumerate()
@@ -6436,10 +6435,9 @@ pub(crate) fn synth_derived_info_schema(
         "routine_privileges" | "role_routine_grants" => {
             let owner = owner_name(roles);
             cat.functions()
-                .values()
-                .enumerate()
-                .flat_map(|(i, def)| {
-                    let specific = specific_name_of(def, i);
+                .iter()
+                .flat_map(|(key, def)| {
+                    let specific = specific_name_of(cat, key, def);
                     let c = || Value::text(alloc::string::String::from(catalog_name));
                     let row = |grantee: &str, grantable: &str| {
                         Row::new(alloc::vec![
@@ -6482,9 +6480,12 @@ pub(crate) fn synth_derived_info_schema(
 
 /// `information_schema`'s `specific_name`: the routine's name and the
 /// oid `pg_proc` gives it.
-fn specific_name_of(def: &spg_storage::FunctionDef, i: usize) -> alloc::string::String {
-    #[allow(clippy::cast_possible_wrap)]
-    let oid = crate::system_catalog::OID_FUNC_BASE + 1 + i as i64;
+fn specific_name_of(
+    cat: &spg_storage::Catalog,
+    key: &str,
+    def: &spg_storage::FunctionDef,
+) -> alloc::string::String {
+    let oid = crate::system_catalog::function_oid_of_key(cat, key);
     alloc::format!("{}_{oid}", def.bare_name())
 }
 

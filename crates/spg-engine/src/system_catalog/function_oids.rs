@@ -1,0 +1,50 @@
+//! The OIDs `pg_proc` gives user functions, and the renumbering an
+//! upgraded database gets.
+
+use super::*;
+
+/// The OID of the function stored under signature `key`.
+pub(crate) fn function_oid_of_key(cat: &Catalog, key: &str) -> i64 {
+    i64::from(
+        cat.oid_of(spg_storage::OidClass::Function, key)
+            .expect("every function is given an OID when created"),
+    )
+}
+
+/// Resolve a function NAME to the oid `pg_proc` gives it. `None` when no
+/// function has that name, or when the name is overloaded — an overload
+/// needs a signature (`regprocedure`), which is PG's rule too.
+pub(crate) fn function_oid(cat: &Catalog, bare: &str) -> Option<i64> {
+    let mut named = cat.functions().iter().filter(|(_, def)| def.name == bare);
+    let (key, _) = named.next()?;
+    if named.next().is_some() {
+        return None;
+    }
+    Some(function_oid_of_key(cat, key))
+}
+
+/// The oid of one specific overload, matched by its canonical argument
+/// types (`integer,text`).
+pub(crate) fn function_oid_by_signature(cat: &Catalog, bare: &str, arg_types: &str) -> Option<i64> {
+    cat.functions()
+        .iter()
+        .find(|(_, def)| def.name == bare && canonical_arg_types(&def.args_repr) == arg_types)
+        .map(|(key, _)| function_oid_of_key(cat, key))
+}
+
+/// The user function behind a `pg_proc` oid.
+pub(crate) fn user_function_for_oid(cat: &Catalog, oid: i64) -> Option<&spg_storage::FunctionDef> {
+    match cat.object_for_oid(u32::try_from(oid).ok()?)? {
+        (spg_storage::OidClass::Function, key) => cat.function_by_key(key),
+        _ => None,
+    }
+}
+
+impl crate::Engine {
+    /// After recovering a database written before OIDs were kept: number
+    /// its objects as the binary that wrote it would now report them.
+    /// `true` when it did; the caller writes a snapshot so they stay.
+    pub fn renumber_legacy_oids(&mut self) -> bool {
+        self.active_catalog_mut().renumber_legacy()
+    }
+}

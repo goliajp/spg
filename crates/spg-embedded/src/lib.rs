@@ -3123,7 +3123,7 @@ impl Database {
             }
         }
         stage("wal::replay_filtered", &mut last_stage);
-        let renumbered = engine.renumber_legacy_type_oids();
+        let renumbered = engine.renumber_legacy_oids();
         // v7.30.1 (mailrs round-24 ask 2) — replay rejects no longer
         // brick the open. Persist the rejected statements beside the
         // WAL chunks for forensics and say so loudly; the boot

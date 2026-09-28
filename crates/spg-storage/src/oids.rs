@@ -27,6 +27,8 @@ pub enum OidClass {
     Type,
     /// A composite type's `pg_class` row, by the type's key.
     CompositeRelation,
+    /// A user function (`pg_proc`), by its signature key.
+    Function,
 }
 
 /// The first number the counter hands out.
@@ -36,6 +38,7 @@ const fn tag(class: OidClass) -> u8 {
     match class {
         OidClass::Type => 1,
         OidClass::CompositeRelation => 2,
+        OidClass::Function => 3,
     }
 }
 
@@ -43,6 +46,7 @@ fn class_of(tag: u8) -> Result<OidClass, StorageError> {
     match tag {
         1 => Ok(OidClass::Type),
         2 => Ok(OidClass::CompositeRelation),
+        3 => Ok(OidClass::Function),
         t => Err(StorageError::Corrupt(alloc::format!(
             "unknown OID class {t}"
         ))),
@@ -82,42 +86,49 @@ impl Catalog {
         }
     }
 
-    /// Number the types of an image from before 108 the way that image's
+    /// Number the objects of an image from before 108 the way that image's
     /// binary did: enums from 50,001, composite types from 54,001 (their
-    /// `pg_class` rows from 56,001), domains from 58,001, each in key order.
-    /// Recovery then replays that binary's WAL on top, so it asks again
-    /// once replay is done: see [`Self::renumber_legacy_types`].
-    pub(crate) fn number_legacy_types(&mut self) {
+    /// `pg_class` rows from 56,001), domains from 58,001, functions from
+    /// 400,001, each in key order. Recovery then replays that binary's WAL
+    /// on top, so it asks again once replay is done: see
+    /// [`Self::renumber_legacy`].
+    pub(crate) fn number_legacy(&mut self) {
         let mut numbered: Vec<((OidClass, String), u32)> = Vec::new();
         for (base, keys) in [
             (50_001, self.enum_types.keys().cloned().collect::<Vec<_>>()),
             (54_001, self.composite_types.keys().cloned().collect()),
             (58_001, self.domain_types.keys().cloned().collect()),
+            (400_001, self.functions.keys().cloned().collect()),
         ] {
             for (i, key) in keys.into_iter().enumerate() {
                 let i = u32::try_from(i).expect("≤ 4G types");
                 if base == 54_001 {
                     numbered.push(((OidClass::CompositeRelation, key.clone()), 56_001 + i));
                 }
-                numbered.push(((OidClass::Type, key), base + i));
+                let class = if base == 400_001 {
+                    OidClass::Function
+                } else {
+                    OidClass::Type
+                };
+                numbered.push(((class, key), base + i));
             }
         }
         let oids = self.oids.make_mut();
-        oids.retain(|(class, _), _| !matches!(class, OidClass::Type | OidClass::CompositeRelation));
+        oids.clear();
         oids.extend(numbered);
         self.next_oid = self.next_oid.max(NEW_OID_FLOOR);
         self.legacy_oids = true;
     }
 
     /// After recovering an image from before 108 and the WAL its binary
-    /// wrote: number every type as that binary would now report it, so
+    /// wrote: number every object as that binary would now report it, so
     /// the upgrade moves nothing. `true` when it did — the caller then
     /// writes a snapshot, so the numbers are this image's from here on.
-    pub fn renumber_legacy_types(&mut self) -> bool {
+    pub fn renumber_legacy(&mut self) -> bool {
         if !self.legacy_oids {
             return false;
         }
-        self.number_legacy_types();
+        self.number_legacy();
         self.legacy_oids = false;
         true
     }
@@ -173,7 +184,7 @@ mod tests {
             field_user_types: Vec::new(),
         })
         .unwrap();
-        c.number_legacy_types();
+        c.number_legacy();
         assert_eq!(c.oid_of(OidClass::Type, "ea"), Some(50_001));
         assert_eq!(c.oid_of(OidClass::Type, "eb"), Some(50_002));
         assert_eq!(c.oid_of(OidClass::Type, "cz"), Some(54_001));
@@ -182,10 +193,10 @@ mod tests {
         // numbers; once it is done they are numbered the old way too.
         c.create_enum_type(enum_def("aa")).unwrap();
         assert!(c.oid_of(OidClass::Type, "aa").unwrap() >= NEW_OID_FLOOR);
-        assert!(c.renumber_legacy_types());
+        assert!(c.renumber_legacy());
         assert_eq!(c.oid_of(OidClass::Type, "aa"), Some(50_001));
         assert_eq!(c.oid_of(OidClass::Type, "eb"), Some(50_003));
-        assert!(!c.renumber_legacy_types(), "only once");
+        assert!(!c.renumber_legacy(), "only once");
     }
 
     #[test]

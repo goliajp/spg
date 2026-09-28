@@ -4,10 +4,14 @@
 //! catalog (or Engine state, for roles/settings/users) to a
 //! `(schema, rows)` pair that `materialise_meta_view` installs.
 
+mod function_oids;
 mod relation_oids;
 mod triggerdef;
 pub(crate) mod user_types;
 
+pub(crate) use function_oids::{
+    function_oid, function_oid_by_signature, function_oid_of_key, user_function_for_oid,
+};
 pub(crate) use relation_oids::{
     relation_display_for_oid, relation_key_for_oid, relation_name_for_oid, relation_oid,
 };
@@ -4765,44 +4769,10 @@ pub(crate) fn catalog_indexes(cat: &spg_storage::Catalog) -> Vec<CatalogIndex> {
 // band and clear of every real builtin-cast oid.
 pub(crate) const OID_CAST_BASE: i64 = 10_000;
 pub(crate) const OID_SEQ_BASE: i64 = 300_000;
-/// v7.39 (round 342, V65) — user functions, keyed by signature the way
-/// `pg_proc` iterates them.
-pub(crate) const OID_FUNC_BASE: i64 = 400_000;
 /// v7.39 (round 542) — pg_trigger row oids.
 pub(crate) const OID_TRIGGER_BASE: i64 = 600_000;
 /// 8.0.3 — domain constraints' own band (see `synth_pg_constraint`).
 pub(crate) const OID_DOMAIN_CONSTRAINT_BASE: i64 = 800_000;
-
-/// Resolve a function NAME to the oid `pg_proc` gives it. `None` when no
-/// function has that name, or when the name is overloaded — an overload
-/// needs a signature (`regprocedure`), which is PG's rule too.
-pub(crate) fn function_oid(cat: &Catalog, bare: &str) -> Option<i64> {
-    let mut oid = OID_FUNC_BASE;
-    let mut hit = None;
-    for def in cat.functions().values() {
-        oid += 1;
-        if def.name == bare {
-            if hit.is_some() {
-                return None;
-            }
-            hit = Some(oid);
-        }
-    }
-    hit
-}
-
-/// The oid of one specific overload, matched by its canonical argument
-/// types (`integer,text`).
-pub(crate) fn function_oid_by_signature(cat: &Catalog, bare: &str, arg_types: &str) -> Option<i64> {
-    let mut oid = OID_FUNC_BASE;
-    for def in cat.functions().values() {
-        oid += 1;
-        if def.name == bare && canonical_arg_types(&def.args_repr) == arg_types {
-            return Some(oid);
-        }
-    }
-    None
-}
 
 /// Resolve a relation name to the oid every catalog synth uses for it.
 /// The iteration order here IS the assignment order the synths replay.
@@ -16468,12 +16438,11 @@ pub(crate) fn synth_pg_proc(
     // v7.39 (read01 round 61) — and one row per USER-DEFINED function. They were
     // missing entirely, so `SELECT proacl FROM pg_proc WHERE proname = 'f1'` —
     // the canonical way to read a function's privileges — came back empty.
-    let mut user_oid: i64 = OID_FUNC_BASE;
     // v7.39 (read01 round 62) — the map is keyed by SIGNATURE now, so `proname`
     // comes off the definition, not the key: two overloads are two rows sharing
     // one name, exactly as in PG.
-    for def in cat.functions().values() {
-        user_oid += 1;
+    for (key, def) in cat.functions().iter() {
+        let user_oid = function_oid_of_key(cat, key);
         let nargs = crate::acl::function_arg_count(&def.args_repr);
         rows.push(Row::new(alloc::vec![
             Value::BigInt(user_oid),
@@ -20558,13 +20527,6 @@ pub(crate) fn function_result_type(f: &spg_storage::FunctionDef) -> alloc::strin
     canonical_type_word(f.returns.trim())
 }
 
-/// 8.0.3 — the user function behind a `pg_proc` oid, in the numbering
-/// `synth_pg_proc` publishes: `OID_FUNC_BASE + 1` for the first.
-pub(crate) fn user_function_for_oid(cat: &Catalog, oid: i64) -> Option<&spg_storage::FunctionDef> {
-    let index = usize::try_from(oid.checked_sub(OID_FUNC_BASE + 1)?).ok()?;
-    cat.functions().values().nth(index)
-}
-
 /// v7.39 (round 322, V46) — the declared attribute words in PG's print
 /// order. Shared by `pg_get_functiondef`; empty when everything is at its
 /// default.
@@ -21982,9 +21944,9 @@ pub(crate) fn synth_pg_description(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row
         // matches no object, so `pg_dump` dropped every one of them.
         let function_oid = || {
             cat.functions()
-                .values()
-                .position(|f| f.name == relname)
-                .and_then(|i| i32::try_from(OID_FUNC_BASE + 1 + i as i64).ok())
+                .iter()
+                .find(|(_, f)| f.name == relname)
+                .and_then(|(key, _)| i32::try_from(function_oid_of_key(cat, key)).ok())
         };
         let type_oid = || {
             let (e, c, d) = user_type_oids(cat);

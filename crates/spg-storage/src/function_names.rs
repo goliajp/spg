@@ -1,16 +1,18 @@
-//! Which user functions and types a name reaches.
+//! Which user functions and types a name reaches, and the function
+//! registry itself.
 //!
 //! A function is keyed the way a relation is: its bare name in `public`,
 //! `schema\0name` in any other schema. A name the client wrote arrives the
 //! way the parser keeps it — `schema\0name` when a schema was written
 //! (`public` included), bare when none was.
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::namespace::{bare_of, is_qualified, qualified_key, schema_of};
 
-use crate::{Catalog, FunctionDef};
+use crate::{Catalog, FunctionDef, OidClass, StorageError, function_signature_key};
 
 impl Catalog {
     /// The schemas an unqualified function or type name is looked up in,
@@ -106,6 +108,7 @@ impl Catalog {
                 None => renamed.clone(),
             };
             def.name = renamed;
+            self.move_oid(OidClass::Function, &k, &new_key);
             self.functions.make_mut().insert(new_key, def);
             moved += 1;
         }
@@ -183,5 +186,64 @@ impl Catalog {
             .iter()
             .map(|s| qualified_key(s, written))
             .find(|key| self.holds_user_type(key))
+    }
+
+    /// v7.12.4 — register a new user-defined function. With
+    /// `or_replace = false`, errors if the name is taken. The
+    /// engine validates the body before passing it here.
+    pub fn create_function(
+        &mut self,
+        def: FunctionDef,
+        or_replace: bool,
+    ) -> Result<(), StorageError> {
+        // v7.39 (read01 round 62) — functions are keyed by SIGNATURE, not by
+        // name: `f(int)` and `f(text)` are two functions, as in PG. Keying by
+        // name alone made a second overload an "already exists" error — so a
+        // pg_dump carrying an overload set could not restore — and, worse, a
+        // call to one overload silently ran the other.
+        let key = function_signature_key(&def.name, &def.args_repr);
+        if !or_replace && self.functions.contains_key(&key) {
+            return Err(StorageError::Corrupt(format!(
+                "function {:?} already exists (drop or use CREATE OR REPLACE)",
+                spg_sql::namespace::display_key(&def.name)
+            )));
+        }
+        // CREATE OR REPLACE keeps the function's OID, as on PostgreSQL.
+        if self.oid_of(OidClass::Function, &key).is_none() {
+            self.assign_oid(OidClass::Function, &key);
+        }
+        self.functions.make_mut().insert(key, def);
+        Ok(())
+    }
+
+    /// v7.39 (read01 round 62) — drop ONE overload. `true` if it was there.
+    pub fn drop_function_by_key(&mut self, key: &str) -> bool {
+        let gone = self.functions.make_mut().remove(key).is_some();
+        if gone {
+            self.forget_oid(OidClass::Function, key);
+        }
+        gone
+    }
+
+    /// v7.12.4 — remove a user-defined function by name. Returns
+    /// `true` if a function was removed, `false` if none matched.
+    /// Caller decides whether to surface `if_exists` semantics.
+    /// v7.39 (read01 round 62) — with no signature, PG drops the function only
+    /// when the name is unambiguous. SPG mirrors that: this removes EVERY
+    /// overload of `name`, and the caller (ddl.rs) refuses the ambiguous case
+    /// before getting here.
+    pub fn drop_function(&mut self, name: &str) -> bool {
+        let keys: Vec<String> = self
+            .functions
+            .iter()
+            .filter(|(_, f)| f.name.eq_ignore_ascii_case(name))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let hit = !keys.is_empty();
+        for k in keys {
+            self.functions.make_mut().remove(&k);
+            self.forget_oid(OidClass::Function, &k);
+        }
+        hit
     }
 }
