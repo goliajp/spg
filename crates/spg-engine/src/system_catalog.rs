@@ -440,7 +440,9 @@ pub(crate) fn mysql_info_columns(
         if cat.materialized_views().contains_key(&key) {
             continue;
         }
-        let Some(t) = cat.get(&key) else { continue };
+        let Some(t) = cat.get_by_key(&key) else {
+            continue;
+        };
         for (i, col) in t.schema().columns.iter().enumerate() {
             #[allow(clippy::cast_possible_wrap)]
             let ordinal = (i + 1) as i32;
@@ -1586,7 +1588,9 @@ pub(crate) fn synth_pg_inherits(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'s
         let Some(cname) = cat.listed_name(&key).map(alloc::string::String::from) else {
             continue;
         };
-        let Some(c) = cat.get(&key) else { continue };
+        let Some(c) = cat.get_by_key(&key) else {
+            continue;
+        };
         // v7.39 (round 645) — an inheritance child names one or more
         // parents, and a parent's POSITION in that list is exactly what
         // inhseqno means. This is the only shape where it is not 1.
@@ -2258,7 +2262,9 @@ pub(crate) fn synth_pg_depend(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'sta
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
             continue;
         };
-        let Some(t) = cat.get(&key) else { continue };
+        let Some(t) = cat.get_by_key(&key) else {
+            continue;
+        };
         use spg_storage::PartitionRole as R;
         let parent = match t.schema().partition_role.as_ref() {
             Some(
@@ -2376,7 +2382,7 @@ pub(crate) fn synth_pg_attrdef(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'st
         // 8.0.3 — pg_class's oid for the table. A running count over the
         // visible names drifted from it past any other session's
         // temporary table, which pg_class still numbers.
-        let (Some(t), Some(table_oid)) = (cat.get(&key), relation_oid(cat, &key)) else {
+        let (Some(t), Some(table_oid)) = (cat.get_by_key(&key), relation_oid(cat, &key)) else {
             continue;
         };
         for (i, col) in t.schema().columns.iter().enumerate() {
@@ -2454,7 +2460,7 @@ pub(crate) fn synth_pg_policy(
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
             continue;
         };
-        let Some(t) = cat.get(&key) else {
+        let Some(t) = cat.get_by_key(&key) else {
             continue;
         };
         for (i, p) in t.schema().policies.iter().enumerate() {
@@ -2531,7 +2537,9 @@ pub(crate) fn synth_pg_policies(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'s
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
             continue;
         };
-        let Some(t) = cat.get(&key) else { continue };
+        let Some(t) = cat.get_by_key(&key) else {
+            continue;
+        };
         for p in &t.schema().policies {
             let roles = if p.roles.is_empty() {
                 alloc::string::String::from("{public}")
@@ -2733,7 +2741,7 @@ pub(crate) fn synth_pg_stats(
         if crate::is_internal_table_name(&name) {
             continue;
         }
-        let Some(t) = cat.get(&key) else {
+        let Some(t) = cat.get_by_key(&key) else {
             continue;
         };
         let row_count = t.rows().len();
@@ -2803,7 +2811,7 @@ pub(crate) fn synth_pg_statistic(
         if crate::is_internal_table_name(&name) {
             continue;
         }
-        let Some(t) = cat.get(&key) else {
+        let Some(t) = cat.get_by_key(&key) else {
             continue;
         };
         // v7.38.18 — the REAL statistics, and only for columns ANALYZE
@@ -3616,7 +3624,7 @@ pub(crate) fn synth_pg_stat_user_tables(
         if crate::is_internal_table_name(&name) {
             continue;
         }
-        let Some(t) = cat.get(&key) else {
+        let Some(t) = cat.get_by_key(&key) else {
             continue;
         };
         // v7.39 (pg_stat knife A) — real counters: live = visible
@@ -3810,7 +3818,7 @@ pub(crate) fn synth_pg_stat_database(
             let Some(name) = cat.listed_name(&key).map(alloc::string::String::from) else {
                 continue;
             };
-            if let Some(t) = cat.get(&key) {
+            if let Some(t) = cat.get_by_key(&key) {
                 let sc = t.scan_stats();
                 tup_returned = tup_returned
                     .saturating_add(sc.seq_tup_read.load(Ordering::Relaxed))
@@ -4322,7 +4330,9 @@ pub(crate) fn synth_information_schema_table_constraints(
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
             continue;
         };
-        let Some(t) = cat.get(&key) else { continue };
+        let Some(t) = cat.get_by_key(&key) else {
+            continue;
+        };
         // Uniqueness constraints — both PK and UNIQUE forms.
         for uc in t.schema().uniqueness_constraints.iter() {
             let conname = if mysql && uc.is_primary_key {
@@ -4546,7 +4556,9 @@ pub(crate) fn catalog_indexes(cat: &spg_storage::Catalog) -> Vec<CatalogIndex> {
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
             continue;
         };
-        let Some(t) = cat.get(&key) else { continue };
+        let Some(t) = cat.get_by_key(&key) else {
+            continue;
+        };
         let ucs = &t.schema().uniqueness_constraints;
         let col_names: Vec<alloc::string::String> =
             t.schema().columns.iter().map(|c| c.name.clone()).collect();
@@ -4947,7 +4959,9 @@ pub(crate) fn synth_pg_class(
         let Some(tname) = cat.listed_name(&stored).map(alloc::string::String::from) else {
             continue;
         };
-        let Some(t) = cat.get(&stored) else { continue };
+        let Some(t) = cat.get_by_key(&stored) else {
+            continue;
+        };
         // 9.0.0 (C9) — a relation is TEMPORARY when its NAME carries the
         // temp marker, not when its key differs from its name. The key
         // differs for every relation in a schema too, so `sa.s` reported
@@ -5622,7 +5636,7 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
             continue;
         };
-        let Some(t) = cat.get(&key) else {
+        let Some(t) = cat.get_by_key(&key) else {
             continue;
         };
         for (i, col) in t.schema().columns.iter().enumerate() {
@@ -17925,7 +17939,9 @@ pub(crate) fn synth_info_constraint_column_usage(
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
             continue;
         };
-        let Some(t) = cat.get(&key) else { continue };
+        let Some(t) = cat.get_by_key(&key) else {
+            continue;
+        };
         let cols = &t.schema().columns;
         let col_name_at = |pos: usize| -> String {
             cols.get(pos)
@@ -18035,7 +18051,9 @@ pub(crate) fn synth_info_check_constraints(
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
             continue;
         };
-        let Some(t) = cat.get(&key) else { continue };
+        let Some(t) = cat.get_by_key(&key) else {
+            continue;
+        };
         // Same PG-canonical `{table}_{col}_check` naming pg_constraint
         // and pg_get_constraintdef use, so the three agree.
         let check_names = pg_check_connames(t, &tname, &t.schema().checks);
@@ -18160,7 +18178,9 @@ pub(crate) fn synth_info_key_column_usage(
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
             continue;
         };
-        let Some(t) = cat.get(&key) else { continue };
+        let Some(t) = cat.get_by_key(&key) else {
+            continue;
+        };
         let cols = &t.schema().columns;
         let col_name_at = |pos: usize| -> String {
             cols.get(pos)
@@ -18304,7 +18324,9 @@ pub(crate) fn synth_info_referential_constraints(
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
             continue;
         };
-        let Some(t) = cat.get(&key) else { continue };
+        let Some(t) = cat.get_by_key(&key) else {
+            continue;
+        };
         for fk in t.schema().foreign_keys.iter() {
             let conname = fk
                 .name
@@ -18595,7 +18617,9 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
         v
     };
     for tname in &names {
-        let Some(t) = cat.get(tname) else { continue };
+        let Some(t) = cat.get_by_key(tname) else {
+            continue;
+        };
         let conrelid = *by_table.get(tname).unwrap_or(&0);
         // 9.0.1 (C9) — the loop walks KEYS, and a constraint is named
         // after the table's BARE name in the table's OWN schema.
@@ -19974,7 +19998,9 @@ pub(crate) fn synth_pg_partitioned_table(cat: &Catalog) -> (Vec<ColumnSchema>, V
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
             continue;
         };
-        let Some(t) = cat.get(&key) else { continue };
+        let Some(t) = cat.get_by_key(&key) else {
+            continue;
+        };
         let Some(PartitionRole::Parent {
             kind,
             key_column_positions,
@@ -20926,7 +20952,9 @@ pub(crate) fn synth_pg_matviews(
         let Some(name) = cat.listed_name(&stored).map(alloc::string::String::from) else {
             continue;
         };
-        let Some(t) = cat.get(&stored) else { continue };
+        let Some(t) = cat.get_by_key(&stored) else {
+            continue;
+        };
         // 9.0.2 (C9) — by the key; see `synth_pg_class`.
         let Some(body) = cat.materialized_views().get(&stored) else {
             continue;
@@ -21619,7 +21647,9 @@ pub(crate) fn synth_pg_tables(
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
             continue;
         };
-        let Some(t) = cat.get(&key) else { continue };
+        let Some(t) = cat.get_by_key(&key) else {
+            continue;
+        };
         let has_indexes = !t.indices().is_empty() || !t.schema().uniqueness_constraints.is_empty();
         rows.push(Row::new(alloc::vec![
             Value::text(nsp.clone()),
@@ -21669,7 +21699,9 @@ pub(crate) fn synth_info_role_table_grants(
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
             continue;
         };
-        let Some(t) = cat.get(&key) else { continue };
+        let Some(t) = cat.get_by_key(&key) else {
+            continue;
+        };
         let sc = t.schema();
         let owner = sc
             .owner
@@ -21753,7 +21785,9 @@ pub(crate) fn synth_info_column_privileges(
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
             continue;
         };
-        let Some(t) = cat.get(&key) else { continue };
+        let Some(t) = cat.get_by_key(&key) else {
+            continue;
+        };
         // 9.0.0 (N23) — the OWNER's implicit column privileges, which
         // PostgreSQL lists here and this did not: it reported explicit
         // column GRANTs alone, so an un-granted database answered zero

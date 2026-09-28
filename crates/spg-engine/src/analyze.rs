@@ -32,11 +32,14 @@ impl Engine {
         // table's own rows: the sample is positions, not copies, so what
         // is held at once is one column's text forms.
         let computed: Vec<(String, statistics::ColumnStats)> = {
-            let table = self.active_catalog().get(table_name).ok_or_else(|| {
-                EngineError::Storage(StorageError::TableNotFound {
-                    name: table_name.to_string(),
-                })
-            })?;
+            let table = self
+                .active_catalog()
+                .get_by_key(table_name)
+                .ok_or_else(|| {
+                    EngineError::Storage(StorageError::TableNotFound {
+                        name: table_name.to_string(),
+                    })
+                })?;
             let rows = table.rows();
             let row_count = rows.len();
             let stride = row_count.div_ceil(sample_cap).max(1);
@@ -102,12 +105,12 @@ impl Engine {
         let cold_count = {
             let table = self
                 .active_catalog()
-                .get(table_name)
+                .get_by_key(table_name)
                 .expect("table still present");
             table.count_cold_locators()
         };
         self.active_catalog_mut()
-            .get_mut(table_name)
+            .get_by_key_mut(table_name)
             .expect("table still present")
             .set_cold_row_count(cold_count);
         Ok(())

@@ -103,6 +103,14 @@ impl Catalog {
                 None => key,
             }
         };
+        self.drop_table_by_key(&key)
+    }
+
+    /// Drop the table whose catalog key is `key`: no temporary namespace or
+    /// search path applies, so a merge that walks keys removes the table it
+    /// names and not another the session's path reaches first.
+    pub fn drop_table_by_key(&mut self, key: &str) -> bool {
+        let key = String::from(key);
         let Some(idx) = self.by_name.make_mut().remove(&key) else {
             return false;
         };

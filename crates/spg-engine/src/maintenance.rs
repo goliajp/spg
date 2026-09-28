@@ -105,12 +105,18 @@ impl Engine {
             // — while the INSERT in the same string had just succeeded.
             // Seven other statement kinds in that position were already
             // right; `ANALYZE` read the committed catalog alone.
-            if self.active_catalog().get(name).is_none() {
+            // The name is resolved here, once; everything after works on
+            // the table's key, which the bare form walks too.
+            let Some(key) = self
+                .active_catalog()
+                .get(name)
+                .map(|t| t.schema().name.clone())
+            else {
                 return Err(EngineError::Storage(StorageError::TableNotFound {
                     name: name.to_string(),
                 }));
-            }
-            alloc::vec![name.to_string()]
+            };
+            alloc::vec![key]
         } else {
             // Same reason: a bare ANALYZE must cover the tables this
             // transaction created, not only the committed ones.
@@ -126,7 +132,7 @@ impl Engine {
             self.analyze_one_table(table_name)?;
             // v7.39 (pg_stat knife C) — stamp last_analyze.
             if let Some(us) = now_us
-                && let Some(t) = self.active_catalog_mut().get_mut(table_name)
+                && let Some(t) = self.active_catalog_mut().get_by_key_mut(table_name)
             {
                 t.stamp_analyze(us);
             }

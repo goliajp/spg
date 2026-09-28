@@ -183,7 +183,7 @@ fn collated_key(
 /// directories written by those versions are read back through this.
 fn unwrap_bare_column_keys(cat: &mut spg_storage::Catalog) {
     for name in cat.table_names() {
-        let Some(table) = cat.get_mut(&name) else {
+        let Some(table) = cat.get_by_key_mut(&name) else {
             continue;
         };
         let columns: Vec<alloc::string::String> = table

@@ -187,7 +187,7 @@ fn recorded_owners(engine: &Engine) -> BTreeSet<String> {
     let cat = engine.active_catalog();
     let mut out: BTreeSet<String> = BTreeSet::new();
     for name in cat.table_names() {
-        if let Some(owner) = cat.get(&name).and_then(|t| t.schema().owner.clone()) {
+        if let Some(owner) = cat.get_by_key(&name).and_then(|t| t.schema().owner.clone()) {
             out.insert(owner);
         }
     }

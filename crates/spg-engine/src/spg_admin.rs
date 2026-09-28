@@ -130,7 +130,7 @@ impl Engine {
             if is_internal_table_name(&tname) {
                 continue;
             }
-            let Some(t) = self.world.catalog.get(&tname) else {
+            let Some(t) = self.world.catalog.get_by_key(&tname) else {
                 continue;
             };
             let resident: u64 = t.rows().iter().map(|r| approx_row_bytes(r) as u64).sum();
@@ -219,7 +219,7 @@ impl Engine {
             if is_internal_table_name(&tname) {
                 continue;
             }
-            let Some(t) = self.world.catalog.get(&tname) else {
+            let Some(t) = self.world.catalog.get_by_key(&tname) else {
                 continue;
             };
             for idx in t.indices() {
@@ -622,7 +622,7 @@ impl Engine {
         ];
         let mut rows: Vec<Row<'static>> = Vec::new();
         for name in self.world.catalog.table_names() {
-            let Some(t) = self.world.catalog.get(&name) else {
+            let Some(t) = self.world.catalog.get_by_key(&name) else {
                 continue;
             };
             let role = match &t.schema().partition_role {
@@ -883,7 +883,7 @@ impl Engine {
             if is_internal_table_name(name) {
                 continue;
             }
-            let Some(t) = cat.get(&key) else {
+            let Some(t) = cat.get_by_key(&key) else {
                 continue;
             };
             let live_rows = t.rows().len() as i64;
@@ -930,7 +930,7 @@ impl Engine {
             .table_names()
             .into_iter()
             .filter_map(|n| {
-                let t = cat.get(&n)?;
+                let t = cat.get_by_key(&n)?;
                 Some((t.rel_id().0, (crate::system_catalog::table_oid(cat, &n), t)))
             })
             .collect();
@@ -1154,7 +1154,7 @@ impl Engine {
             if is_internal_table_name(&name) {
                 continue;
             }
-            if let Some(table) = self.world.catalog.get(&name) {
+            if let Some(table) = self.world.catalog.get_by_key(&name) {
                 out.push_str(&render_create_table(&name, &table.schema().columns));
                 out.push_str(";\n");
             }
@@ -1259,7 +1259,7 @@ impl Engine {
             if is_internal_table_name(&name) {
                 continue;
             }
-            let Some(table) = self.world.catalog.get(&name) else {
+            let Some(table) = self.world.catalog.get_by_key(&name) else {
                 continue;
             };
             let row_count = table.rows().len() as u64;

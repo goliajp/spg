@@ -73,7 +73,9 @@ pub(crate) fn synth_information_schema_columns(
         if cat.materialized_views().contains_key(&key) {
             continue;
         }
-        let Some(t) = cat.get(&key) else { continue };
+        let Some(t) = cat.get_by_key(&key) else {
+            continue;
+        };
         for (i, col) in t.schema().columns.iter().enumerate() {
             #[allow(clippy::cast_possible_wrap)]
             let ordinal = (i + 1) as i32;

@@ -6168,7 +6168,7 @@ pub(crate) fn synth_derived_info_schema(
         "constraint_table_usage" => cat
             .visible_relation_keys()
             .into_iter()
-            .filter_map(|tname| cat.get(&tname).map(|tb| (tname, tb)))
+            .filter_map(|tname| cat.get_by_key(&tname).map(|tb| (tname, tb)))
             .flat_map(|(tname, tb)| {
                 let mut out: Vec<Row<'static>> = Vec::new();
                 for uc in &tb.schema().uniqueness_constraints {
@@ -6216,7 +6216,7 @@ pub(crate) fn synth_derived_info_schema(
         "element_types" => cat
             .visible_relation_keys()
             .into_iter()
-            .filter_map(|tname| cat.get(&tname).map(|tb| (tname, tb)))
+            .filter_map(|tname| cat.get_by_key(&tname).map(|tb| (tname, tb)))
             .flat_map(|(tname, tb)| {
                 tb.schema()
                     .columns
@@ -6254,7 +6254,7 @@ pub(crate) fn synth_derived_info_schema(
         "column_column_usage" => cat
             .visible_relation_keys()
             .into_iter()
-            .filter_map(|tname| cat.get(&tname).map(|tb| (tname, tb)))
+            .filter_map(|tname| cat.get_by_key(&tname).map(|tb| (tname, tb)))
             .flat_map(|(tname, tb)| {
                 let cols: Vec<alloc::string::String> =
                     tb.schema().columns.iter().map(|c| c.name.clone()).collect();
@@ -6352,7 +6352,9 @@ pub(crate) fn synth_derived_info_schema(
             let mut out: Vec<Row<'static>> = Vec::new();
             let c = || Value::text(alloc::string::String::from(catalog_name));
             for tname in cat.visible_relation_keys() {
-                let Some(tb) = cat.get(&tname) else { continue };
+                let Some(tb) = cat.get_by_key(&tname) else {
+                    continue;
+                };
                 for (i, _) in tb.schema().columns.iter().enumerate() {
                     out.push(Row::new(alloc::vec![
                         c(),

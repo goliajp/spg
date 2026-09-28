@@ -1095,7 +1095,7 @@ fn scan_counter_snapshot(engine: &Engine) -> alloc::collections::BTreeMap<String
     let cat = engine.active_catalog();
     let mut out = alloc::collections::BTreeMap::new();
     for name in cat.table_names() {
-        if let Some(t) = cat.get(&name) {
+        if let Some(t) = cat.get_by_key(&name) {
             let st = t.scan_stats();
             let v =
                 st.seq_tup_read.load(Ordering::Relaxed) + st.idx_tup_fetch.load(Ordering::Relaxed);

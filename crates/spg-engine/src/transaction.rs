@@ -1307,14 +1307,14 @@ impl Engine {
                 let mut merged = state.catalog;
                 for name in self.world.catalog.table_names() {
                     if !dirty.contains(&name)
-                        && let Some(t) = self.world.catalog.get(&name)
+                        && let Some(t) = self.world.catalog.get_by_key(&name)
                     {
                         merged.install_table(&name, t.clone());
                     }
                 }
                 for name in merged.table_names() {
-                    if !dirty.contains(&name) && self.world.catalog.get(&name).is_none() {
-                        merged.drop_table(&name);
+                    if !dirty.contains(&name) && self.world.catalog.get_by_key(&name).is_none() {
+                        merged.drop_table_by_key(&name);
                     }
                 }
                 // The same for everything outside the table map, so a

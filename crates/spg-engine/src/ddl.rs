@@ -55,7 +55,7 @@ fn excl_index_column(schema: &TableSchema, ex: &ExclusionConstraint) -> Option<u
 /// exclusion constraints + rows before the first EXCLUDE enforcement runs.
 pub(crate) fn rebuild_all_excl_indexes(cat: &mut spg_storage::Catalog) {
     for name in cat.table_names() {
-        let Some(table) = cat.get_mut(&name) else {
+        let Some(table) = cat.get_by_key_mut(&name) else {
             continue;
         };
         let cols: Vec<usize> = table
@@ -2812,7 +2812,9 @@ impl Engine {
             if tname.eq_ignore_ascii_case(target) {
                 continue;
             }
-            let Some(t) = cat.get(&tname) else { continue };
+            let Some(t) = cat.get_by_key(&tname) else {
+                continue;
+            };
             for fk in &t.schema().foreign_keys {
                 if fk.parent_table.eq_ignore_ascii_case(target) {
                     out.push((
@@ -3268,7 +3270,7 @@ impl Engine {
             let cat = self.active_catalog();
             let mut found: Option<String> = None;
             for tname in cat.table_names() {
-                if let Some(t) = cat.get(&tname)
+                if let Some(t) = cat.get_by_key(&tname)
                     && t.indices().iter().any(|i| i.name == idx_name)
                 {
                     found = Some(tname);
@@ -7121,7 +7123,7 @@ impl Engine {
                     let cat = self.active_catalog();
                     let mut offender: Option<(alloc::string::String, alloc::string::String)> = None;
                     'outer: for tname in cat.table_names() {
-                        let Some(table) = cat.get(&tname) else {
+                        let Some(table) = cat.get_by_key(&tname) else {
                             continue;
                         };
                         let cols = table.schema().columns.clone();

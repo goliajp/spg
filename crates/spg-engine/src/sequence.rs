@@ -1399,7 +1399,7 @@ pub(crate) fn implicit_sequences(
 ) -> alloc::vec::Vec<spg_storage::SequenceDef> {
     let mut out = alloc::vec::Vec::new();
     for tname in cat.table_names() {
-        let Some(table) = cat.get(&tname) else {
+        let Some(table) = cat.get_by_key(&tname) else {
             continue;
         };
         for (i, col) in table.schema().columns.iter().enumerate() {

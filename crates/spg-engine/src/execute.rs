@@ -898,7 +898,7 @@ impl Engine {
         let catalog = self.active_catalog();
         let mut total = 0;
         for name in catalog.table_names() {
-            if let Some(table) = catalog.get(&name) {
+            if let Some(table) = catalog.get_by_key(&name) {
                 let rows = self.iter_cold_rows_of_table(table);
                 total += rows.len();
             }
