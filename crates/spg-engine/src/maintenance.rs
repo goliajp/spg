@@ -10,8 +10,7 @@ use alloc::vec::Vec;
 use spg_storage::{ColumnSchema, CompactReport, DataType, IndexKind, Row, StorageError, Value};
 
 use crate::{
-    COMPACTION_TARGET_DEFAULT_BYTES, Engine, EngineError, QueryResult, canonical_value_repr,
-    is_internal_table_name, sort_values_for_histogram, statistics,
+    COMPACTION_TARGET_DEFAULT_BYTES, Engine, EngineError, QueryResult, is_internal_table_name,
 };
 
 impl Engine {
@@ -21,10 +20,7 @@ impl Engine {
     /// `null_frac` + `n_distinct`. Replaces the table's prior
     /// stats; resets the modified-row counter.
     ///
-    /// v6.2.0 doesn't sample — it scans the full table. v6.2.x
-    /// can add reservoir sampling at the > 100 K-row mark; not a
-    /// scope blocker for the current commit since rows ≤ 100 K
-    /// analyse in milliseconds.
+    /// A large table is sampled (`crate::analyze`).
     /// v7.39 (round 320, V53) — `DISCARD { ALL | PLANS | SEQUENCES | TEMP }`.
     /// pgbouncer sends `DISCARD ALL` between pooled client sessions so the
     /// next client sees a clean connection. It used to be swallowed as
@@ -196,90 +192,6 @@ impl Engine {
             affected: analysed,
             modified_catalog: true,
         })
-    }
-
-    /// Walk a single table's rows once and (re-)populate per-column
-    /// stats. Drops the existing stats for `table` first so columns
-    /// that have been DROP-ed between ANALYZEs don't leave stale
-    /// rows.
-    fn analyze_one_table(&mut self, table_name: &str) -> Result<(), EngineError> {
-        // v7.38.18 (S10) — take what this pass needs and release the
-        // catalog borrow. `active_catalog()` borrows the whole engine
-        // (it may hand back the transaction's shadow), where the old
-        // `self.world.catalog` borrowed one field, and the statistics store
-        // below is mutated through `self`.
-        let (schema, rows) = {
-            let table = self.active_catalog().get(table_name).ok_or_else(|| {
-                EngineError::Storage(StorageError::TableNotFound {
-                    name: table_name.to_string(),
-                })
-            })?;
-            (table.schema().clone(), table.rows().clone())
-        };
-        let row_count = rows.len();
-        // For each column, collect (sorted) non-NULL textual values
-        // + count NULLs; then ask `statistics::build_histogram` to
-        // produce the 101 bounds and `estimate_n_distinct` the
-        // distinct count.
-        self.world.statistics.clear_table(table_name);
-        for (col_pos, col_schema) in schema.columns.iter().enumerate() {
-            // v6.2.0 skip: vector columns have their own stats
-            // shape (HNSW graph topology). v6.2 deliberation #1.
-            if matches!(col_schema.ty, DataType::Vector { .. }) {
-                continue;
-            }
-            let mut non_null_values: Vec<Value<'static>> = Vec::with_capacity(row_count);
-            let mut nulls: u64 = 0;
-            for row in rows.iter() {
-                match row.values.get(col_pos) {
-                    Some(Value::Null) | None => nulls += 1,
-                    Some(v) => non_null_values.push(v.clone()),
-                }
-            }
-            // Sort by type-aware ordering (Int as int, Text as
-            // lex, etc.) so histogram bounds reflect the column's
-            // natural order — not lexicographic on the string
-            // representation, which would put "9" after "49".
-            non_null_values.sort_by(|a, b| sort_values_for_histogram(a, b));
-            let non_null: Vec<String> = non_null_values.iter().map(canonical_value_repr).collect();
-            let null_frac = if row_count == 0 {
-                0.0
-            } else {
-                #[allow(clippy::cast_precision_loss)]
-                let f = nulls as f32 / row_count as f32;
-                f
-            };
-            let n_distinct = statistics::estimate_n_distinct(&non_null);
-            let histogram_bounds = statistics::build_histogram(&non_null);
-            self.world.statistics.set(
-                table_name.to_string(),
-                col_schema.name.clone(),
-                statistics::ColumnStats {
-                    null_frac,
-                    n_distinct,
-                    histogram_bounds,
-                },
-            );
-        }
-        self.world.statistics.reset_modified(table_name);
-        // v6.7.0 — refresh the per-table cold_rows cache. Walk the
-        // BTree indices and count Cold locators (MAX across
-        // indices); store the result on the table. Surfaced via
-        // `spg_statistic.cold_row_count` (new column) and
-        // `spg_stat_segment.table_name` (new column).
-        let cold_count = {
-            let table = self
-                .active_catalog()
-                .get(table_name)
-                .expect("table still present");
-            table.count_cold_locators()
-        };
-        let table_mut = self
-            .active_catalog_mut()
-            .get_mut(table_name)
-            .expect("table still present");
-        table_mut.set_cold_row_count(cold_count);
-        Ok(())
     }
 
     /// v6.7.3 — `COMPACT COLD SEGMENTS` runtime path. Drives the

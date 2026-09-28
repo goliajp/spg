@@ -191,8 +191,13 @@ fn spawn(label: &str) -> (common::ChildGuard, common::ServerAddrs) {
     let nanos = crate::common::unique_nanos();
     let dir: PathBuf = crate::common::tmp_base().join(format!("spg-e2e-bare-{label}-{nanos}"));
     std::fs::create_dir_all(&dir).unwrap();
+    // The background ANALYZE runs every 100 ms instead of every 30 s, so
+    // it is sure to run while the rows are in flight rather than only on
+    // a machine slow enough to reach the 30th second: whatever it holds is
+    // held by the server the scan is measured on.
     let (raw, addrs) = common::ServerBuilder::new()
         .arg_path(&dir.join("spg.db"))
+        .env("SPG_AUTO_ANALYZE_INTERVAL_MS", "100")
         .with_pgwire()
         .spawn();
     (common::ChildGuard(raw), addrs)

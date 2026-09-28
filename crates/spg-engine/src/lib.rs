@@ -112,6 +112,7 @@ mod world;
 pub fn info_schema_relation_names_for_test() -> alloc::vec::Vec<&'static str> {
     info_schema::info_schema_relation_names().collect()
 }
+mod analyze;
 mod epq;
 mod host;
 mod join;
