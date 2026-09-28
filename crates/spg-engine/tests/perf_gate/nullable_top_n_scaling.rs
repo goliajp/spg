@@ -83,6 +83,7 @@ fn best_ms(e: &Engine) -> f64 {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn a_bounded_order_over_a_nullable_indexed_column_does_not_scale() {
     let _g = perf_lock();
     let small = best_ms(&build(SMALL));

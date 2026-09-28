@@ -20,6 +20,7 @@ const BODY_BYTES: usize = 4 * 1024; // 4 KiB bodies → 8 MiB of raw text
 const K_CEILING: u64 = 4;
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn resident_footprint_is_a_bounded_multiple_of_data() {
     let _g = perf_lock();
     let mut eng = Engine::new();

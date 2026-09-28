@@ -61,6 +61,7 @@ const PROJ: &str = "SELECT m.id, m.subject, m.sender, m.internal_date, mb.user_a
     FROM messages m JOIN mailboxes mb ON m.mailbox_id = mb.id WHERE mb.user_address = 'u@x'";
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn join_projection_stays_on_the_borrow_channel() {
     let _g = perf_lock();
     let mut db = Engine::new();

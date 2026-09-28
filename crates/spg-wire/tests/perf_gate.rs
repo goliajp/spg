@@ -1,4 +1,3 @@
-#![cfg(not(debug_assertions))]
 // Test-gate allow-list — see crates/spg-crypto/tests/perf_gate.rs.
 #![allow(
     clippy::cast_lossless,
@@ -26,6 +25,7 @@ fn measure<F: FnMut()>(iters: u32, mut op: F) -> f64 {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn query_roundtrip_under_budget() {
     let sql = "SELECT id, name FROM users WHERE id = 42";
     let mean_secs = measure(5_000, || {

@@ -749,6 +749,32 @@ mod unit_tier_spawns {
     /// A skip is a claim that nothing is lost. Delete the `cfg` line
     /// from one of those files and the claim silently stops being true,
     /// so this row checks the tree instead of trusting the name.
+    /// Every `#[test]` in `file` (and, for a `main.rs`, in the files
+    /// beside it) is ignored in debug builds, so a debug run executes none.
+    fn every_test_is_release_only(file: &Path) -> bool {
+        let files: Vec<PathBuf> = if file.ends_with("main.rs") {
+            std::fs::read_dir(file.parent().expect("a directory"))
+                .map(|d| d.flatten().map(|e| e.path()).collect())
+                .unwrap_or_default()
+        } else {
+            vec![file.to_path_buf()]
+        };
+        files.iter().all(|f| {
+            let text = std::fs::read_to_string(f).unwrap_or_default();
+            let lines: Vec<&str> = text.lines().map(str::trim).collect();
+            lines.iter().enumerate().all(|(i, l)| {
+                *l != "#[test]"
+                    || lines[i + 1..]
+                        .iter()
+                        .take_while(|n| !n.starts_with("fn ") && !n.starts_with("pub fn "))
+                        .any(|n| {
+                            n.starts_with("#[ignore")
+                                || n.starts_with("#[cfg_attr(debug_assertions, ignore")
+                        })
+            })
+        })
+    }
+
     #[test]
     fn what_the_e2e_leg_skips_is_empty_in_this_profile() {
         let sh = gate_sh();
@@ -783,7 +809,8 @@ mod unit_tier_spawns {
                         };
                         found += 1;
                         assert!(
-                            text.contains("#![cfg(not(debug_assertions))]"),
+                            text.contains("#![cfg(not(debug_assertions))]")
+                                || every_test_is_release_only(&candidate),
                             "{} is skipped by the e2e leg but is NOT gated out of debug \
                              builds, so those tests now run nowhere in that tier",
                             candidate.display()

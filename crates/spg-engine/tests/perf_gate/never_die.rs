@@ -53,6 +53,7 @@ fn seed(eng: &mut Engine) {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn tiny_budget_rejects_fat_queries_without_dying() {
     let _g = perf_lock();
     let mut eng = Engine::new().with_max_query_bytes(BUDGET);

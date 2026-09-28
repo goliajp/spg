@@ -30,6 +30,7 @@ const BODY_BYTES: usize = 2 * 1024; // fat column NOT touched by the agg
 const ALLOC_PER_ROW_BUDGET: usize = 12;
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn ordered_aggregate_reads_sort_key_by_reference() {
     let _g = perf_lock();
     let mut eng = Engine::new();

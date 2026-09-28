@@ -105,6 +105,7 @@ fn time_query(db: &mut Engine, sql: &str, n: usize, label: &str, budget_ms: f64)
 // Shape 1: SELECT-1 — tiny single-row pluck. SPGS baseline is "near-pure
 // wire RT"; SPGE drops both the wire and most of the executor.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn baseline_select_1() {
     let _g = crate::perf_lock();
     let mut db = Engine::new();
@@ -121,6 +122,7 @@ fn baseline_select_1() {
 // Shape 2: SELECT-COUNT-STAR — full scan, single scalar out. No wire
 // encode of any consequence; isolates aggregate plan + table walk.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn baseline_select_count_star() {
     let _g = crate::perf_lock();
     let mut db = Engine::new();
@@ -138,6 +140,7 @@ fn baseline_select_count_star() {
 // row). Same SQL the wire-probe sends as `PROJ`. SPGS pays cell encode +
 // DataRow framing + TCP 2 MB push on top of this; SPGE does not.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn baseline_proj_25k() {
     let _g = crate::perf_lock();
     let mut db = Engine::new();
@@ -158,6 +161,7 @@ fn baseline_proj_25k() {
 // is only 50 rows so wire encode ≈ 0 — SPGS/SPGE diff here isolates pure
 // SQL execution overhead (= wire vs no wire essentially indistinguishable).
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn baseline_inbox_25k() {
     let _g = crate::perf_lock();
     let mut db = Engine::new();
@@ -190,6 +194,7 @@ fn baseline_inbox_25k() {
 // 7.33-era treatment dropped SPGE to ~130 ms (n=1 informal). This is the
 // repeatable measurement.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn baseline_exists_in_60() {
     let _g = crate::perf_lock();
     let mut db = Engine::new();
@@ -211,6 +216,7 @@ fn baseline_exists_in_60() {
 // firing or whether a deeper semi-join plan is missing. PG handles all
 // three identically (hash semi-join under the covers).
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn baseline_exists_filter_three_forms() {
     let _g = crate::perf_lock();
     let mut db = Engine::new();
@@ -247,6 +253,7 @@ fn baseline_exists_filter_three_forms() {
 // InList vs JOIN. If `IN (subquery)` is 50× slower than `IN (lit, …)`
 // of the same expansion, materialize-once is failing.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn baseline_in_subquery_three_forms() {
     let _g = crate::perf_lock();
     let mut db = Engine::new();
@@ -314,6 +321,7 @@ fn baseline_in_subquery_three_forms() {
 // collapse into a LEFT JOIN + IS NULL semi-anti-join (the same
 // `convert_EXISTS_sublink_to_join` rewrite PG does).
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn baseline_not_exists_filter() {
     let _g = crate::perf_lock();
     let mut db = Engine::new();
@@ -559,6 +567,7 @@ fn baseline_mailrs_prod_not_exists_real_schema() {
 // endpoints all add up via spg-sqlx + handler overhead but each
 // sub-query's SPGE p50 is the real ceiling for the wrapped wall-clock.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn baseline_count_messages() {
     let _g = crate::perf_lock();
     let mut db = Engine::new();
@@ -580,6 +589,7 @@ fn baseline_count_messages() {
 // substitute LENGTH(text_body) to match the work shape (still a
 // per-row materialisation + integer accumulator).
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn baseline_user_storage_usage() {
     let _g = crate::perf_lock();
     let mut db = Engine::new();
@@ -602,6 +612,7 @@ fn baseline_user_storage_usage() {
 // purely the JOIN walk; if it's still well above, the bottleneck
 // is per-row PV indirection + Value enum.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn baseline_user_storage_usage_fold_probe() {
     let _g = crate::perf_lock();
     let mut db = Engine::new();
@@ -618,6 +629,7 @@ fn baseline_user_storage_usage_fold_probe() {
 
 // v7.37 — does qualifying the column slow the path?
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn baseline_count_messages_fold_eq_qualified() {
     let _g = crate::perf_lock();
     let mut db = Engine::new();
@@ -633,6 +645,7 @@ fn baseline_count_messages_fold_eq_qualified() {
 
 // v7.37 — does IN-list (size 1) match `=`?
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn baseline_count_messages_fold_in1() {
     let _g = crate::perf_lock();
     let mut db = Engine::new();
@@ -649,6 +662,7 @@ fn baseline_count_messages_fold_in1() {
 // v7.37 — same shape my fold actually produces: 25 mailbox ids
 // in the IN list.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn baseline_count_messages_fold_in25() {
     let _g = crate::perf_lock();
     let mut db = Engine::new();
@@ -665,6 +679,7 @@ fn baseline_count_messages_fold_in25() {
 
 // v7.37 probe — same as count_messages but with the JOIN folded.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn baseline_count_messages_fold_probe() {
     let _g = crate::perf_lock();
     let mut db = Engine::new();
@@ -683,6 +698,7 @@ fn baseline_count_messages_fold_probe() {
 // GROUP BY category + COUNT DISTINCT thread_id + ORDER BY count
 // DESC. Hot on the stats dashboard.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn baseline_list_categories() {
     let _g = crate::perf_lock();
     let mut db = Engine::new();
@@ -710,6 +726,7 @@ fn baseline_list_categories() {
 // a perf-bottleneck shape. PG side this is a textbook indexed
 // thread-id seek + JOIN — 5-15 ms wall-clock.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn baseline_list_thread_messages() {
     let _g = crate::perf_lock();
     let mut db = Engine::new();
@@ -865,6 +882,7 @@ const CONTACTS_TOPN_SQL: &str = "SELECT m.sender FROM messages m \
                                  ORDER BY MAX(m.internal_date) DESC LIMIT 20";
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn baseline_grouped_textkey_topn_100() {
     let _g = crate::perf_lock();
     let mut db = Engine::new();
@@ -879,6 +897,7 @@ fn baseline_grouped_textkey_topn_100() {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn baseline_grouped_textkey_topn_1k() {
     let _g = crate::perf_lock();
     let mut db = Engine::new();
@@ -893,6 +912,7 @@ fn baseline_grouped_textkey_topn_1k() {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn baseline_grouped_textkey_topn_5k() {
     let _g = crate::perf_lock();
     let mut db = Engine::new();
@@ -914,6 +934,7 @@ fn baseline_grouped_textkey_topn_5k() {
 // cache, so wide rows hurt even when the SQL doesn't SELECT the wide
 // column.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn baseline_grouped_textkey_topn_5k_body1k() {
     let _g = crate::perf_lock();
     let mut db = Engine::new();
@@ -928,6 +949,7 @@ fn baseline_grouped_textkey_topn_5k_body1k() {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn baseline_grouped_textkey_topn_5k_body5k() {
     let _g = crate::perf_lock();
     let mut db = Engine::new();
@@ -942,6 +964,7 @@ fn baseline_grouped_textkey_topn_5k_body5k() {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn baseline_get_contacts() {
     let _g = crate::perf_lock();
     let mut db = Engine::new();
@@ -963,6 +986,7 @@ fn baseline_get_contacts() {
 // fixed (snippet subquery JOIN, IN-list of 60 thread ids). Picks 60
 // stable thread ids from the seed deterministically.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn baseline_get_conversations_in_60() {
     let _g = crate::perf_lock();
     let mut db = Engine::new();

@@ -277,12 +277,13 @@ budget_s = 3800
 tier = "full"
 name = "deep-tier"
 impl = "external"
-cmd = "scripts/gate.sh all --full"
-# observed 552 / 624 / 952 (min/med/max) over the ten full-tier runs
-# recorded in target/suite. c81f818b calibrated the prerelease steps and
-# left this tier alone, so 7200 was still a guess -- 7.6x the largest
-# run, which is past the "set five times too high catches nothing" line
-# that commit drew. 952 x 1.5.
+# Only what `--full` adds: `all --full` re-ran lint, unit, the release
+# build, e2e, gates, biz, gates-timing and perf, every one of which
+# `prerelease-all` (and `unit` below) had just run on the same tree —
+# 1,027 to 1,245 s of repetition per nightly run.
+cmd = "scripts/gate.sh deep --full"
+# The whole `all --full` took 552 / 624 / 952 s (min/med/max); this
+# is a part of it, so that bound still holds until it is measured.
 budget_s = 1430
 
 [[step]]

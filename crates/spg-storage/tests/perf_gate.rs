@@ -1,4 +1,3 @@
-#![cfg(not(debug_assertions))]
 // Test-gate allow-list — see crates/spg-crypto/tests/perf_gate.rs.
 #![allow(
     clippy::cast_lossless,
@@ -108,6 +107,7 @@ fn build_catalog(n_rows: i32) -> Catalog {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn catalog_roundtrip_100rows_under_budget() {
     let _perf = perf_lock();
     let cat = build_catalog(100);
@@ -129,6 +129,7 @@ fn catalog_roundtrip_100rows_under_budget() {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn hnsw_search_under_budget() {
     let _perf = perf_lock();
     let mut cat = Catalog::new();
@@ -192,6 +193,7 @@ fn hnsw_search_under_budget() {
 /// v4.38 BVT push 性能门 — 1M `u64` push 操作 ≤ 200 ms。
 /// 实测在 M-series mac release 模式 ~80-120 ms；200 ms 留 ~2× 余量给 CI / Linux host。
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn pv_push_1m_under_200ms() {
     let _perf = perf_lock();
     let start = thread_cpu_now();
@@ -217,6 +219,7 @@ fn pv_push_1m_under_200ms() {
 /// 节点，恢复到 std::BTreeMap::insert 速度。100K insert + 50ms floor = 500 ns/insert avg
 /// (~5 levels × 100 ns/level — 跟 std BTreeMap 持平的目标)。
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn pb_insert_mut_100k_under_50ms() {
     let _perf = perf_lock();
     let mut pb: PersistentBTreeMap<i64, i64> = PersistentBTreeMap::new();
@@ -246,6 +249,7 @@ fn pb_insert_mut_100k_under_50ms() {
 /// （~600 ns/row ≈ 600 ms）仍远超 gate，回归捕获力不变。
 /// 这是 spg-embedded 流式 INSERT 路径恢复 baseline 吞吐的关键。
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn pv_push_mut_1m_under_50ms() {
     let _perf = perf_lock();
     let start = thread_cpu_now();
@@ -267,6 +271,7 @@ fn pv_push_mut_1m_under_50ms() {
 /// v4.38 BVT random `get` 性能门 — 1M 元素的 PV 上随机 `get` 平均 ≤ 100 ns。
 /// 实测 ~30-60 ns；100 ns 同样留 ~2× 余量。100K 次采样平摊掉 Instant 噪声。
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn pv_get_random_under_100ns_avg() {
     let _perf = perf_lock();
     let mut pv: PersistentVec<u64> = PersistentVec::new();
@@ -325,6 +330,7 @@ fn splitmix64(mut x: u64) -> u64 {
 /// worst-case shape (the v5 segment writer feeds Bloom at this
 /// scale).
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn bloom_fp_rate_under_1pct() {
     let _perf = perf_lock();
     const TARGET_FP: f64 = 0.01;
@@ -368,6 +374,7 @@ fn bloom_fp_rate_under_1pct() {
 /// on any modern x86_64 / aarch64. Catches insert-path pessimism
 /// (e.g. accidental quadratic growth, missed inlining of `mix`).
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn bloom_insert_1m_under_100ms() {
     let _perf = perf_lock();
     const N: usize = 1_000_000;
@@ -399,6 +406,7 @@ fn bloom_insert_1m_under_100ms() {
 /// → ~110 pages). Catches encode-path pessimism (e.g. quadratic
 /// offset recomputation, accidental Vec reallocation per row).
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn segment_write_1m_under_2s() {
     let _perf = perf_lock();
     const N: u64 = 1_000_000;
@@ -434,6 +442,7 @@ fn segment_write_1m_under_2s() {
 /// ~100-500 µs. 500 µs ceiling on a warm in-RAM run catches a
 /// regression that would push p99 past disk read latency.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn segment_lookup_p99_under_500us() {
     let _perf = perf_lock();
     const N: u64 = 1_000_000;
@@ -498,6 +507,7 @@ fn random_unit_vec_f32(rng_state: &mut u64, dim: usize) -> Vec<f32> {
 /// server), keeping the quantize step well off the INSERT critical
 /// path even at saturation.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn sq8_quantize_1m_under_500ms() {
     let _perf = perf_lock();
     const N: usize = 1_000_000;
@@ -536,6 +546,7 @@ fn sq8_quantize_1m_under_500ms() {
 /// catches a scalar regression that would otherwise hide under NEON's
 /// shadow.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn sq8_adc_l2_under_200ns_per_pair() {
     let _perf = perf_lock();
     const DIM: usize = 128;
@@ -579,6 +590,7 @@ fn sq8_adc_l2_under_200ns_per_pair() {
 /// kNN scan shape. Same budget as symmetric (one dequant per element
 /// either way, asymmetric saves a tiny multiply per element).
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn sq8_adc_l2_asymmetric_under_200ns_per_pair() {
     let _perf = perf_lock();
     const DIM: usize = 128;
@@ -616,6 +628,7 @@ fn sq8_adc_l2_asymmetric_under_200ns_per_pair() {
 /// every f32 column with a NEON-compatible dim; the gate guards
 /// against an accidental scalar regression in `metric_distance`.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn cosine_dim128_under_50ns() {
     let _perf = perf_lock();
     const DIM: usize = 128;
@@ -661,6 +674,7 @@ fn cosine_dim128_under_50ns() {
 
 /// v6.0.2 f32 inner product via NEON dispatch ≤ 50 ns/pair (dim 128).
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn inner_product_dim128_under_50ns() {
     let _perf = perf_lock();
     const DIM: usize = 128;
@@ -709,6 +723,7 @@ fn inner_product_dim128_under_50ns() {
 /// set to 50 ns — same ceiling as the f32 cosine / IP gates and
 /// still a 4× win over the v6.0.0 scalar 200 ns floor.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn sq8_adc_l2_asymmetric_neon_dim128_under_50ns() {
     let _perf = perf_lock();
     const DIM: usize = 128;
@@ -778,6 +793,7 @@ fn metric_dispatch_ip(a: &[f32], b: &[f32]) -> f32 {
 /// gate, but run as a perf gate so a regression in quantization
 /// quality breaks the release build (not just `cargo test --lib`).
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn sq8_recall_at_10_above_0_95_perf_gate() {
     let _perf = perf_lock();
     const N: usize = 10_000;
@@ -855,6 +871,7 @@ fn sq8_recall_at_10_above_0_95_perf_gate() {
 /// reverted code — the constant cost of shingling diluted the signal to
 /// 3.9x and one run landed under the bound.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn gin_trgm_append_does_not_recopy_the_posting_list() {
     let _perf = perf_lock();
     // Sized so the quadratic term dominates. At 400 rows a batch the
@@ -894,7 +911,7 @@ fn gin_trgm_append_does_not_recopy_the_posting_list() {
             ]))
             .unwrap();
         }
-        cost.push(thread_cpu_now() - start);
+        cost.push(thread_cpu_now().saturating_sub(start));
     }
 
     for (b, c) in cost.iter().enumerate() {

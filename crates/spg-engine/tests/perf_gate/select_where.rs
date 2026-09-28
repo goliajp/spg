@@ -19,6 +19,7 @@ fn fresh_engine() -> Engine {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn execute_select_where_under_budget() {
     let _lock = crate::perf_lock();
     let mut eng = fresh_engine();

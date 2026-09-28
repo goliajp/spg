@@ -49,6 +49,7 @@ const HIT_RUNS: u32 = 200;
 const ROUNDS: usize = 5;
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn prepare_cached_hit_under_1_3_of_cold_path() {
     let _lock = crate::perf_lock();
     let mut eng = build_5_table_engine();

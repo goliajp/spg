@@ -37,7 +37,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 usage() {
-    echo "usage: $0 <lint|unit|release-build|e2e|gates|gates-timing|biz|dogfood|perf|all> [--full]" >&2
+    echo "usage: $0 <lint|unit|release-build|e2e|gates|gates-timing|biz|dogfood|perf|all|deep> [--full]" >&2
     exit 2
 }
 
@@ -472,6 +472,12 @@ case "$CATEGORY" in
     perf)    run_perf ;;
     all)     run_lint; run_unit; ensure_release_build; run_e2e; run_gates
              run_biz; run_dogfood; run_gates_timing; run_perf ;;
+    # What `--full` adds over the prerelease tier, and nothing it has
+    # already run: every permutation, and every dogfood fixture.
+    deep)    ensure_release_build
+             banner "deep: perm-runner"
+             target/release/spg-perm-runner all --full
+             run_dogfood ;;
     *) usage ;;
 esac
 printf '\n══ gate.sh %s%s: PASS (%ss) ══\n' \

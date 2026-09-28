@@ -1,4 +1,3 @@
-#![cfg(not(debug_assertions))]
 // Bench/test-gate code allow-list (cast precision, doc-markdown, etc.)
 // — these files are dev-only, the gate's job is regression catching.
 #![allow(
@@ -33,6 +32,7 @@ fn measure<F: FnMut()>(iters: u32, mut op: F) -> f64 {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn hash_64b_under_budget() {
     let input = [0u8; 64];
     // 5_000 iters keeps the test under 1 s even at the budget ceiling.

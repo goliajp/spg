@@ -2,7 +2,6 @@
 // codegen, so it only compiles in release (the perf_gate
 // convention). Debug `cargo test` sees an empty binary; the
 // real gate is `cargo test --release --test perf_gate`.
-#![cfg(not(debug_assertions))]
 
 //! spg-server perf gate — the former standalone `perf_*` test
 //! binaries merged into ONE release-only target (test-speed A

@@ -84,6 +84,7 @@ const SQL: &str = "SELECT m.id FROM messages m \
                     ORDER BY m.id DESC LIMIT 64";
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn content_worker_not_exists_top_n_under_budget() {
     let _lock = crate::perf_lock();
     let mut eng = build();

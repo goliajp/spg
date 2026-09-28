@@ -1,4 +1,3 @@
-#![cfg(not(debug_assertions))]
 // Test-gate allow-list — see crates/spg-crypto/tests/perf_gate.rs.
 #![allow(
     clippy::cast_lossless,
@@ -17,6 +16,7 @@ use std::time::Instant;
 use spg_audit::AuditLog;
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn append_one_under_budget() {
     // Build a 100-entry log so append's prev-hash lookup is on its
     // typical path (not the initial empty-log fast lane).

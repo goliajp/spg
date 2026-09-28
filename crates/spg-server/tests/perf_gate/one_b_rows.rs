@@ -236,6 +236,7 @@ fn run_pipeline_and_measure_cold_start(rows: i64, db: &Path, wal: &Path) -> Dura
 /// meaningful comparison); just confirms the pipeline produces a
 /// post-restart cold tier where every probed PK resolves.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn pipeline_sanity_50k_rows() {
     let _lock = crate::perf_lock();
     let dir = unique_tmpdir("sanity");

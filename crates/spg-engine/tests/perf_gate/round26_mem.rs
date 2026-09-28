@@ -22,6 +22,7 @@ const LIMIT: usize = 20;
 const PEAK_BUDGET: usize = 64 * 1024 * 1024;
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn backfill_join_peak_is_bounded_by_limit_not_table() {
     let _g = perf_lock();
     let mut eng = Engine::new();

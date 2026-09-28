@@ -273,6 +273,7 @@ fn run_query(eng: &mut Engine, sql: &str, iters: u32) -> f64 {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn mailrs_content_worker_100k_join_under_budget() {
     let _lock = crate::perf_lock();
     let mut eng = build();
@@ -307,6 +308,7 @@ fn mailrs_content_worker_100k_join_under_budget() {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn mailrs_conversations_100k_small_driver_under_budget() {
     let _lock = crate::perf_lock();
     let mut eng = build();
@@ -335,6 +337,7 @@ fn mailrs_conversations_100k_small_driver_under_budget() {
 /// here), and the gate must not regress past mailrs's "annoying"
 /// UX line.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn mailrs_conversations_real_shape_100k_under_budget() {
     let _lock = crate::perf_lock();
     let mut eng = build();
@@ -349,6 +352,7 @@ fn mailrs_conversations_real_shape_100k_under_budget() {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn mailrs_conversations_real_shape_100k_no_analyze_under_budget() {
     let _lock = crate::perf_lock();
     let mut eng = build_no_analyze();
@@ -372,6 +376,7 @@ fn mailrs_conversations_real_shape_100k_no_analyze_under_budget() {
 /// the planner needs a stats-free fallback that respects table
 /// sizes (mailrs prod's actual entry shape).
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn mailrs_content_worker_100k_no_analyze_under_budget() {
     let _lock = crate::perf_lock();
     let mut eng = build_no_analyze();
@@ -389,6 +394,7 @@ fn mailrs_content_worker_100k_no_analyze_under_budget() {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn mailrs_conversations_100k_no_analyze_under_budget() {
     let _lock = crate::perf_lock();
     let mut eng = build_no_analyze();

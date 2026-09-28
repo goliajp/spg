@@ -70,6 +70,7 @@ fn setup_events_partitioned() -> Engine {
 /// regression surfaces here before sentori's self-hosted users see
 /// it. The budget is *not* a sentori SLO — it's a regression alarm.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn single_writer_500wps_2kb_under_budget() {
     let _lock = crate::perf_lock();
     let mut e = setup_events_partitioned();

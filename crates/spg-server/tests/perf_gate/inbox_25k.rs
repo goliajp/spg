@@ -79,6 +79,7 @@ const INBOX: &str = "SELECT m.thread_id, MAX(m.subject), COUNT(DISTINCT m.id), M
     ORDER BY MAX(m.internal_date) DESC LIMIT 50";
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn inbox_query_on_25k_rows_stays_under_budget() {
     let _g = crate::perf_lock();
     let mut db = Engine::new();
@@ -110,6 +111,7 @@ fn inbox_query_on_25k_rows_stays_under_budget() {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn join_limit_on_25k_rows_stays_under_budget() {
     let _g = crate::perf_lock();
     let mut db = Engine::new();
@@ -139,6 +141,7 @@ fn join_limit_on_25k_rows_stays_under_budget() {
 /// SPGE itself is already on the same plateau — the latter would mean
 /// "SPGE > PG18" is just TCP arbitrage, not real internal speed.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn proj_query_on_25k_rows_embed_p50() {
     let _g = crate::perf_lock();
     let mut db = Engine::new();

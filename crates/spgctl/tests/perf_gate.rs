@@ -1,4 +1,3 @@
-#![cfg(not(debug_assertions))]
 // Test-gate allow-list — see crates/spg-crypto/tests/perf_gate.rs.
 #![allow(
     clippy::cast_lossless,
@@ -77,6 +76,7 @@ fn build_seed_catalog() -> Catalog {
 /// belongs in the `#[ignore]`-marked disk benchmark below, not in the
 /// spg codec regression gate.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn backup_codec_under_budget() {
     let bytes = build_seed_catalog().serialize();
     let iters: u32 = 100;

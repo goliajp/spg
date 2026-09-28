@@ -75,6 +75,7 @@ fn five_table_join_sql() -> &'static str {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn five_table_join_speedup_vs_source_order() {
     let _lock = crate::perf_lock();
     let mut eng_with_stats = setup_engine(true);

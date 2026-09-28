@@ -74,7 +74,7 @@ fn wide_users_schema() -> TableSchema {
         // never updated because the gates category, which is the only
         // thing that builds this test, had never run on the branch.
         exclusion_constraints: Vec::new(),
-        acl: Vec::new(),
+        acl: None,
         owner: None,
     }
 }

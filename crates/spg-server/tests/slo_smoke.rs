@@ -1,7 +1,6 @@
 // Timing-sensitive perf/SLO target — meaningless under debug
 // codegen, so it only compiles in release (matches the
 // perf_gate convention).
-#![cfg(not(debug_assertions))]
 #![allow(
     clippy::cast_lossless,
     clippy::cast_possible_truncation,
@@ -40,7 +39,6 @@ use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::Child;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -206,6 +204,7 @@ fn p99(samples_us: &mut [u128]) -> u128 {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn slo_smoke_select_and_insert_p99_under_budget() {
     let _perf = perf_lock();
     let (raw_child, addr) = spawn_in_memory();
@@ -382,6 +381,7 @@ fn spawn_wal_with_env(
 /// real regression in the wrap (e.g. an extra catalog clone, or a
 /// missed batched fsync) would still blow it.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn slo_wal_insert_p99_under_budget() {
     let _perf = perf_lock();
     let dir = unique_tmpdir();
@@ -573,6 +573,7 @@ fn slo_wal_insert_1m_rows_throughput() {
 /// where a writer arrives at the tail of a group right after the
 /// leader released the queue lock.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn slo_wal_insert_multi_client_p99_under_budget() {
     let _perf = perf_lock();
     let dir = unique_tmpdir();
@@ -666,6 +667,7 @@ fn slo_wal_insert_multi_client_p99_under_budget() {
 /// gate read 1.00 on four clients there, because nothing overlapped. A
 /// disk a deployment would run on overlaps them; the delay reproduces that.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn slo_wal_insert_4client_group_commit_coalesces() {
     let _perf = perf_lock();
     let single = commits_per_fsync(1);
@@ -899,6 +901,7 @@ fn run_batched_insert_workload(commit_env: &str, total_rows: usize, batch_rows: 
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a timing gate: release builds only")]
 fn slo_wal_insert_async_commit_smoke_speedup_vs_sync() {
     let _perf = perf_lock();
     // CI gate — host-noise-tolerant ratio test. Run the same

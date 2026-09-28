@@ -1,7 +1,6 @@
 // Timing-sensitive perf/SLO target — meaningless under debug
 // codegen, so it only compiles in release (the perf_gate
 // convention).
-#![cfg(not(debug_assertions))]
 // v7.30.3 — the round26_mem gate's peak-tracking #[global_allocator]
 // shim is intrinsically unsafe (GlobalAlloc), same per-target allow
 // as spg-server's alloc_budget.
