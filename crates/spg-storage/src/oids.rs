@@ -66,6 +66,26 @@ fn class_of(tag: u8) -> Result<OidClass, StorageError> {
     }
 }
 
+/// `key` with the parent number it embeds moved to the parent's new one,
+/// for the classes whose key carries one (an enum label's is
+/// `type-oid/label`).
+pub(crate) fn with_parent_renumbered(
+    class: OidClass,
+    key: String,
+    renumbered: &BTreeMap<u32, u32>,
+) -> String {
+    if class != OidClass::EnumLabel {
+        return key;
+    }
+    let moved = key
+        .split_once('/')
+        .and_then(|(parent, label)| Some((renumbered.get(&parent.parse::<u32>().ok()?)?, label)));
+    match moved {
+        Some((parent, label)) => alloc::format!("{parent}/{label}"),
+        None => key,
+    }
+}
+
 impl Catalog {
     /// The OID of the object of `class` keyed `key`.
     #[must_use]

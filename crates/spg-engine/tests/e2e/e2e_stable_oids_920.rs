@@ -382,3 +382,35 @@ fn a_schema_and_an_extension_keep_their_oids() {
         g[0]
     );
 }
+
+/// A label is keyed by its type's OID. When the second commit's type is
+/// renumbered after the first's, its labels have to follow it, or the
+/// catalog holds labels of a type that has another number now.
+#[test]
+fn a_renumbered_enum_keeps_its_labels() {
+    let r = root();
+    let mut a = r.connect();
+    let mut b = r.connect();
+    let ta = a.alloc_tx_id();
+    let tb = b.alloc_tx_id();
+    write_in(&mut a, ta, "BEGIN").unwrap();
+    write_in(&mut b, tb, "BEGIN").unwrap();
+    // `x` sits at a different position on each side, so the two labels
+    // spelled alike took different numbers.
+    write_in(&mut a, ta, "CREATE TYPE e1 AS ENUM ('w', 'x', 'y')").unwrap();
+    write_in(&mut b, tb, "CREATE TYPE e2 AS ENUM ('x', 'z')").unwrap();
+    write_in(&mut b, tb, "COMMIT").unwrap();
+    write_in(&mut a, ta, "COMMIT").unwrap();
+    assert_eq!(
+        cells(
+            &mut a,
+            "SELECT string_agg(t.typname || '.' || e.enumlabel, ' ' ORDER BY t.typname, e.enumsortorder) \
+             FROM pg_enum e JOIN pg_type t ON t.oid = e.enumtypid"
+        ),
+        "e1.w e1.x e1.y e2.x e2.z"
+    );
+    assert_eq!(
+        cells(&mut a, "SELECT count(DISTINCT oid) FROM pg_enum"),
+        "5"
+    );
+}

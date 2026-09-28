@@ -154,28 +154,44 @@ impl Catalog {
     fn merge_oids(&mut self, base: &Catalog, start: &Catalog) {
         let mine_from = start.next_oid;
         let mine_to = self.next_oid;
-        // What this side handed out, before the other side's entries join.
+        // What this side handed out. It comes out before the three-way
+        // merge and goes back after: when both sides allocated, one number
+        // names a different object on each, and a key that embeds its
+        // parent's number (an enum label's) is then spelled the same way on
+        // both — the merge would keep this side's and lose the other's.
         let mut mine: alloc::vec::Vec<((crate::OidClass, alloc::string::String), u32)> = self
             .oids
             .iter()
             .filter(|(k, o)| (mine_from..mine_to).contains(*o) && !start.oids.contains_key(*k))
             .map(|(k, o)| (k.clone(), *o))
             .collect();
+        if !mine.is_empty() {
+            let oids = self.oids.make_mut();
+            for (key, _) in &mine {
+                oids.remove(key);
+            }
+        }
         merge_map(&mut self.oids, &base.oids, &start.oids);
         if mine_to == mine_from {
             self.next_oid = base.next_oid;
             return;
         }
-        if base.next_oid == mine_from {
-            return;
-        }
-        mine.sort_by_key(|(_, o)| *o);
-        let mut next = base.next_oid;
+        let renumbered: BTreeMap<u32, u32> = if base.next_oid == mine_from {
+            BTreeMap::new()
+        } else {
+            mine.sort_by_key(|(_, o)| *o);
+            mine.iter()
+                .zip(base.next_oid..)
+                .map(|((_, old), new)| (*old, new))
+                .collect()
+        };
         let oids = self.oids.make_mut();
-        for (key, _) in mine {
-            oids.insert(key, next);
-            next += 1;
+        for ((class, key), old) in mine {
+            let key = crate::oids::with_parent_renumbered(class, key, &renumbered);
+            oids.insert((class, key), renumbered.get(&old).copied().unwrap_or(old));
         }
-        self.next_oid = next;
+        if let Some(last) = renumbered.values().max() {
+            self.next_oid = last + 1;
+        }
     }
 }
