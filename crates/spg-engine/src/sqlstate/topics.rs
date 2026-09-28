@@ -77,6 +77,9 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
     {
         return Some("0A000");
     }
+    if msg.contains(" is not a sequence") {
+        return Some("42809");
+    }
     if msg.contains("clause not found in FROM clause") {
         return Some("42P01");
     }

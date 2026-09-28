@@ -14,6 +14,9 @@ pub(super) fn apply(
     args: &[Value<'_>],
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
+    if let Some(answer) = by_oid(name, args, ctx) {
+        return answer;
+    }
     let is_seq = name.eq_ignore_ascii_case("has_sequence_privilege");
     let named_role = args.len() == 3;
     let base = usize::from(named_role);
@@ -72,7 +75,13 @@ pub(super) fn apply(
         let Some(sname) = regclass_name_of(obj_arg) else {
             return Ok(Value::Bool(true));
         };
-        let Some(seq) = cat.sequence(&sname) else {
+        let key = spg_sql::namespace::key_from_text(&sname);
+        let Some(seq) = cat.sequence(&key) else {
+            if cat.get(&key).is_some() {
+                return Err(EvalError::TypeMismatch {
+                    detail: alloc::format!("\"{sname}\" is not a sequence"),
+                });
+            }
             return Err(EvalError::TypeMismatch {
                 detail: alloc::format!("relation \"{sname}\" does not exist"),
             });
@@ -108,4 +117,151 @@ pub(super) fn apply(
         crate::acl::database_privs_of(cat, &roles)
     };
     Ok(Value::Bool(held & bit != 0))
+}
+
+/// A privilege function's object given by OID: the number, when it is one.
+pub(super) fn as_oid(v: &Value<'_>) -> Option<i64> {
+    match v {
+        Value::SmallInt(n) => Some(i64::from(*n)),
+        Value::Int(n) => Some(i64::from(*n)),
+        Value::BigInt(n) => Some(*n),
+        _ => None,
+    }
+}
+
+/// `args` with a relation or schema given by OID replaced by the name the
+/// check reads; `None` when no such object exists — PostgreSQL answers
+/// NULL for an OID that names nothing.
+pub(super) fn named_by_oid(
+    args: &[Value<'_>],
+    at: usize,
+    schema: bool,
+    ctx: &EvalContext<'_>,
+) -> Option<alloc::vec::Vec<Value<'static>>> {
+    let oid = as_oid(args.get(at)?)?;
+    let cat = ctx.catalog?;
+    let name = if schema {
+        crate::system_catalog::schema_name_for_oid(cat, oid).filter(|s| cat.schema_exists(s))?
+    } else {
+        crate::system_catalog::relation_display_for_oid(cat, oid)?
+    };
+    let mut out: alloc::vec::Vec<Value<'static>> =
+        args.iter().map(|v| v.clone().into_owned()).collect();
+    out[at] = Value::text(name);
+    Some(out)
+}
+
+/// Where the object argument of `name` sits in `args`, when it is an OID.
+pub(super) fn oid_object_at(name: &str, args: &[Value<'_>]) -> Option<usize> {
+    let object_args = if name.eq_ignore_ascii_case("has_column_privilege") {
+        3
+    } else {
+        2
+    };
+    // Only a well-formed call: the wrong number of arguments is its own
+    // error, raised where the call is checked.
+    if args.len() != object_args && args.len() != object_args + 1 {
+        return None;
+    }
+    let at = usize::from(args.len() > object_args);
+    as_oid(args.get(at)?).map(|_| at)
+}
+
+/// `has_function_privilege([role,] function, privilege)`: EXECUTE from the
+/// function's ACL; PUBLIC holds it unless revoked.
+pub(super) fn function_privilege(
+    args: &[Value<'_>],
+    ctx: &EvalContext<'_>,
+) -> Result<Value<'static>, EvalError> {
+    let named_role = args.len() == 3;
+    let base = usize::from(named_role);
+    let (Some(fn_arg), Some(priv_arg)) = (args.get(base), args.get(base + 1)) else {
+        return Ok(Value::Bool(true));
+    };
+    if matches!(fn_arg, Value::Null) || matches!(priv_arg, Value::Null) {
+        return Ok(Value::Null);
+    }
+    let Some(cat) = ctx.catalog else {
+        return Ok(Value::Bool(true));
+    };
+    let def = match fn_arg {
+        // By OID: no such function answers NULL, as in PostgreSQL.
+        v if as_oid(v).is_some() => {
+            match as_oid(v).and_then(|o| crate::system_catalog::user_function_for_oid(cat, o)) {
+                Some(def) => def,
+                None => return Ok(Value::Null),
+            }
+        }
+        Value::Text(fname) => {
+            // PG names a function as `f1(int)` — the signature picks
+            // the overload. Without one, the name has to be
+            // unambiguous.
+            let text = fname.as_ref().trim();
+            let (bare, sig) = match text.split_once('(') {
+                Some((n, rest)) => (n.trim(), Some(rest.trim_end_matches(')'))),
+                None => (text, None),
+            };
+            // `fs.f(int)` names fs's function; a bare name, the path's.
+            let written = match bare.split_once('.') {
+                Some((schema, name)) => spg_sql::namespace::qualified_key(schema, name),
+                None => alloc::string::String::from(bare),
+            };
+            let types: Option<Vec<alloc::string::String>> = sig.map(|t| {
+                t.split(',')
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(alloc::string::String::from)
+                    .collect()
+            });
+            let found = cat.routines_on_path(&written, types.as_deref());
+            let [def] = found.as_slice() else {
+                return Err(EvalError::TypeMismatch {
+                    detail: alloc::format!("function {} does not exist", fname.as_ref()),
+                });
+            };
+            *def
+        }
+        _ => return Ok(Value::Bool(true)),
+    };
+    let role = match args.first() {
+        Some(Value::Text(r)) if named_role => alloc::string::String::from(r.as_ref()),
+        _ => current_role_from_ctx(ctx),
+    };
+    let roles = ctx.users.map_or_else(
+        || {
+            let mut s = alloc::collections::BTreeSet::new();
+            s.insert(role.clone());
+            s
+        },
+        |u| u.effective_roles(&role),
+    );
+    let Value::Text(p) = priv_arg else {
+        return Ok(Value::Bool(true));
+    };
+    let Some(bit) = crate::acl::priv_from_word(p.as_ref()) else {
+        return Err(EvalError::TypeMismatch {
+            detail: alloc::format!("unrecognized privilege type: \"{}\"", p.as_ref()),
+        });
+    };
+    Ok(Value::Bool(
+        crate::acl::function_privs(def, &roles) & bit != 0,
+    ))
+}
+
+/// An object given by OID asks about the object that OID names; `None`
+/// when the object argument is not an OID.
+pub(super) fn by_oid(
+    name: &str,
+    args: &[Value<'_>],
+    ctx: &EvalContext<'_>,
+) -> Option<Result<Value<'static>, EvalError>> {
+    if name.eq_ignore_ascii_case("has_database_privilege") {
+        return None;
+    }
+    let at = oid_object_at(name, args)?;
+    let schema = name.eq_ignore_ascii_case("has_schema_privilege");
+    Some(match named_by_oid(args, at, schema, ctx) {
+        Some(named) => super::apply_function_dispatch(name, &named, ctx),
+        None => Ok(Value::Null),
+    })
 }

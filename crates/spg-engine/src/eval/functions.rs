@@ -16604,6 +16604,9 @@ fn apply_function_dispatch(
         // then always grants it. The other members of the family keep the
         // unconditional `true`.
         "has_table_privilege" => {
+            if let Some(answer) = object_privilege_fns::by_oid(name, args, ctx) {
+                return answer;
+            }
             // Forms: (table, priv) | (user, table, priv).
             let (tbl_arg, priv_arg) = match args.len() {
                 2 => (&args[0], &args[1]),
@@ -16617,7 +16620,7 @@ fn apply_function_dispatch(
             }
             if let Some(name) = regclass_name_of(tbl_arg)
                 && let Some(cat) = ctx.catalog
-                && cat.get(&name).is_none()
+                && cat.get(&spg_sql::namespace::key_from_text(&name)).is_none()
             {
                 return Err(EvalError::TypeMismatch {
                     detail: alloc::format!("relation \"{name}\" does not exist"),
@@ -16655,7 +16658,7 @@ fn apply_function_dispatch(
             let (Some(name), Some(cat)) = (regclass_name_of(tbl_arg), ctx.catalog) else {
                 return Ok(Value::Bool(true));
             };
-            let Some(t) = cat.get(&name) else {
+            let Some(t) = cat.get(&spg_sql::namespace::key_from_text(&name)) else {
                 return Ok(Value::Bool(true));
             };
             let Value::Text(p) = priv_arg else {
@@ -16701,6 +16704,9 @@ fn apply_function_dispatch(
         // the same lie the round-57 ACL work went and killed: a role that
         // cannot read the table at all would be told it can read the column.
         "has_column_privilege" | "has_any_column_privilege" => {
+            if let Some(answer) = object_privilege_fns::by_oid(name, args, ctx) {
+                return answer;
+            }
             // Forms: has_column_privilege([user,] table, column, priv)
             //        has_any_column_privilege([user,] table, priv)
             let is_any = name.eq_ignore_ascii_case("has_any_column_privilege");
@@ -16719,7 +16725,7 @@ fn apply_function_dispatch(
             let (Some(tname), Some(cat)) = (regclass_name_of(tbl_arg), ctx.catalog) else {
                 return Ok(Value::Bool(true));
             };
-            let Some(t) = cat.get(&tname) else {
+            let Some(t) = cat.get(&spg_sql::namespace::key_from_text(&tname)) else {
                 // v7.39 (round 663) — a synthesised system catalog is not in
                 // the user catalog, and treating that as "does not exist"
                 // made `has_column_privilege('pg_class'::regclass, 'oid',
@@ -16931,71 +16937,7 @@ fn apply_function_dispatch(
         }
         // v7.39 (read01 round 61) — EXECUTE, for real. The default is `true`
         // because PG grants it to PUBLIC, not because we are guessing.
-        "has_function_privilege" => {
-            let named_role = args.len() == 3;
-            let base = usize::from(named_role);
-            let (Some(fn_arg), Some(priv_arg)) = (args.get(base), args.get(base + 1)) else {
-                return Ok(Value::Bool(true));
-            };
-            if matches!(fn_arg, Value::Null) || matches!(priv_arg, Value::Null) {
-                return Ok(Value::Null);
-            }
-            let Value::Text(fname) = fn_arg else {
-                return Ok(Value::Bool(true));
-            };
-            // PG names a function as `f1(int)` — the signature picks the
-            // overload. Without one, the name has to be unambiguous.
-            let text = fname.as_ref().trim();
-            let (bare, sig) = match text.split_once('(') {
-                Some((n, rest)) => (n.trim(), Some(rest.trim_end_matches(')'))),
-                None => (text, None),
-            };
-            let Some(cat) = ctx.catalog else {
-                return Ok(Value::Bool(true));
-            };
-            // `fs.f(int)` names fs's function; a bare name, the path's.
-            let written = match bare.split_once('.') {
-                Some((schema, name)) => spg_sql::namespace::qualified_key(schema, name),
-                None => alloc::string::String::from(bare),
-            };
-            let types: Option<Vec<alloc::string::String>> = sig.map(|t| {
-                t.split(',')
-                    .map(str::trim)
-                    .filter(|t| !t.is_empty())
-                    .map(alloc::string::String::from)
-                    .collect()
-            });
-            let found = cat.routines_on_path(&written, types.as_deref());
-            let def = if let [f] = found.as_slice() { Some(*f) } else { None };
-            let Some(def) = def else {
-                return Err(EvalError::TypeMismatch {
-                    detail: alloc::format!("function {} does not exist", fname.as_ref()),
-                });
-            };
-            let role = match args.first() {
-                Some(Value::Text(r)) if named_role => alloc::string::String::from(r.as_ref()),
-                _ => current_role_from_ctx(ctx),
-            };
-            let roles = ctx.users.map_or_else(
-                || {
-                    let mut s = alloc::collections::BTreeSet::new();
-                    s.insert(role.clone());
-                    s
-                },
-                |u| u.effective_roles(&role),
-            );
-            let Value::Text(p) = priv_arg else {
-                return Ok(Value::Bool(true));
-            };
-            let Some(bit) = crate::acl::priv_from_word(p.as_ref()) else {
-                return Err(EvalError::TypeMismatch {
-                    detail: alloc::format!("unrecognized privilege type: \"{}\"", p.as_ref()),
-                });
-            };
-            Ok(Value::Bool(
-                crate::acl::function_privs(def, &roles) & bit != 0,
-            ))
-        }
+        "has_function_privilege" => object_privilege_fns::function_privilege(args, ctx),
         "has_language_privilege"
         | "has_tablespace_privilege"
         | "has_type_privilege"
