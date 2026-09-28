@@ -5,6 +5,7 @@
 //! methods are dispatched from `Engine::execute` (hence pub(crate)) and
 //! drive the catalog / storage schema mutations.
 
+mod add_column;
 mod constraint_names;
 mod drop_schema;
 mod type_drop;
@@ -1606,162 +1607,6 @@ impl Engine {
                 "Unknown character set: '{charset}'"
             )))
         }
-    }
-
-    fn alter_add_column(
-        &mut self,
-        tbl: &str,
-        column: ColumnDef,
-        if_not_exists: bool,
-        position: Option<spg_sql::ast::ColumnPosition>,
-    ) -> Result<(), EngineError> {
-        // v7.13.0 — mailrs round-5 G1. Append-only column add
-        // with back-fill of the DEFAULT (or NULL) into every
-        // existing row. Column positions don't shift, so we
-        // skip index rebuild.
-        let clock = self.default_now_micros();
-        let add_mysql = self.sess().speaks_mysql;
-        let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
-            EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
-        })?;
-        if table
-            .schema()
-            .columns
-            .iter()
-            .any(|c| c.name.eq_ignore_ascii_case(&column.name))
-        {
-            if if_not_exists {
-                // v7.39 (read01 round 46) — PG's IF NOT EXISTS skip NOTICE.
-                self.notice(alloc::format!(
-                    "column {:?} of relation {:?} already exists, skipping",
-                    column.name,
-                    tbl
-                ));
-                return Ok(());
-            }
-            // v7.39 (read01 round 45) — PG wording (42701 at the wire).
-            return Err(EngineError::Unsupported(alloc::format!(
-                "column {:?} of relation {:?} already exists",
-                column.name,
-                tbl
-            )));
-        }
-        let col_name = column.name.clone();
-        let nullable = column.nullable;
-        let has_default = column.default.is_some() || column.auto_increment;
-        // v7.38.3 (sentori 2.2) — the inline `CHECK (…)` on an ADD COLUMN.
-        // The parser has always put it on the ColumnDef and this path has
-        // never read it, so `ALTER TABLE t ADD COLUMN env text CHECK (env
-        // IN ('a','b'))` was ACCEPTED and registered nothing: pg_constraint
-        // showed no row and a violating INSERT went in. A constraint that
-        // silently does not exist is worse than one that loudly does not
-        // work. (The separate `ADD CONSTRAINT` form was always enforced —
-        // only the inline-on-ADD-COLUMN spelling vanished.)
-        let inline_check = column.check.clone().map(|e| e.to_string());
-        let identity_options = column
-            .identity
-            .map(|_| column.identity_options.clone().unwrap_or_default());
-        {
-            let mut cols = table.schema().columns.clone();
-            cols.push(ColumnSchema::new(column.name.clone(), DataType::Text, true));
-            for (e, place) in
-                crate::expr_names::stored_exprs_of(core::slice::from_ref(&column), &[])
-            {
-                self.check_expr_names(&e, &cols, place)?;
-            }
-        }
-        let mut col_schema = column_def_to_schema(column, add_mysql)?;
-        self.resolve_declared_type(&mut col_schema)?;
-        let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
-            EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
-        })?;
-        let row_count = table.row_count();
-        // Compute the back-fill value. Literal / runtime DEFAULT
-        // funnels through the same resolver that INSERT uses
-        // (v7.9.21 `resolve_column_default_free`). NULL when
-        // the column is nullable and has no DEFAULT. NOT NULL
-        // without DEFAULT errors when the table has existing
-        // rows — same as PG.
-        let fill_value: Value<'static> = if has_default || col_schema.runtime_default.is_some() {
-            resolve_column_default_free(&col_schema, clock, None)?
-        } else if nullable || row_count == 0 {
-            Value::Null
-        } else {
-            // v7.39 (read01 round 89) — PG's exact wording (23502):
-            // `column "req" of relation "t" contains null values`.
-            return Err(EngineError::Unsupported(alloc::format!(
-                "column \"{col_name}\" of relation \"{tbl}\" contains null values"
-            )));
-        };
-        let serial = col_schema.auto_increment;
-        let table_key = table.schema().name.clone();
-        // v7.39.9 — MySQL says where the column goes, and means it:
-        // measured on 9.7.2, `AFTER a` lands it at ordinal 3 and pushes
-        // the old third column to 4. Appending instead would answer a
-        // different `SELECT *`.
-        match &position {
-            None => table.add_column(col_schema, fill_value),
-            Some(spg_sql::ast::ColumnPosition::First) => {
-                table.add_column_at(0, col_schema, fill_value);
-            }
-            Some(spg_sql::ast::ColumnPosition::After(after)) => {
-                let Some(at) = table
-                    .schema()
-                    .columns
-                    .iter()
-                    .position(|c| c.name.eq_ignore_ascii_case(after))
-                else {
-                    return Err(EngineError::Storage(StorageError::ColumnNotFound {
-                        column: after.clone(),
-                    }));
-                };
-                table.add_column_at(at + 1, col_schema, fill_value);
-            }
-        }
-        // The column exists before the CHECK is validated, because the
-        // predicate is written in terms of it. PG validates against the
-        // rows already there and refuses the whole statement if any fails
-        // — measured: adding `e text CHECK (e IS NOT NULL)` to a table
-        // with a row errors ("is violated by some row"), while the same
-        // column with a DEFAULT that satisfies it succeeds. On refusal the
-        // column has to come back out; nothing else has happened yet.
-        if let Some(src) = inline_check {
-            let pos = table.schema().columns.len() - 1;
-            let name = alloc::format!("{tbl}_{col_name}_check");
-            if let Err(e) =
-                crate::constraints::validate_check_against_existing_rows(table, tbl, &name, &src)
-            {
-                table.drop_column(pos);
-                return Err(e);
-            }
-            table
-                .schema_mut()
-                .checks
-                .push(spg_storage::CheckConstraint {
-                    // Unnamed: `pg_check_connames` synthesises PG's
-                    // `<table>_<column>_check` from the referenced column, the
-                    // same name the CREATE TABLE spelling gets.
-                    name: None,
-                    expr: src,
-                    validated: true,
-                });
-        }
-        if let Some(options) = identity_options {
-            let pos = table
-                .schema()
-                .columns
-                .iter()
-                .position(|c| c.name == col_name)
-                .expect("the column was just added");
-            let col = table.schema().columns[pos].clone();
-            let seq = self.create_identity_sequence(tbl, &col, None, options)?;
-            self.fill_identity_column(tbl, pos, &seq)?;
-        }
-        if serial {
-            self.active_catalog_mut()
-                .register_serial(&table_key, &col_name);
-        }
-        Ok(())
     }
 
     /// v7.39 (round 652) — `ALTER TABLE … VALIDATE CONSTRAINT <name>`.
@@ -8057,9 +7902,9 @@ pub(crate) fn eval_runtime_default_free(
     };
     let now_us = now_us.unwrap_or(0);
     let v = match canonical {
-        "now" | "current_timestamp" | "localtimestamp" => Value::Timestamp(now_us),
-        "current_date" => Value::Date((now_us / 86_400_000_000) as i32),
-        "current_time" | "localtime" => Value::Timestamp(now_us),
+        // an instant, the same in every zone; the local clocks
+        // (`current_date`, `localtimestamp`) are the folder's
+        "now" | "current_timestamp" => Value::Timestamp(now_us),
         // v7.17.0 — UUID generators in DEFAULT clauses. Required
         // for the canonical Django / Rails / Hibernate `id UUID
         // PRIMARY KEY DEFAULT gen_random_uuid()` pattern. Each
@@ -8071,21 +7916,7 @@ pub(crate) fn eval_runtime_default_free(
         // a fast path that skips a parse per row, and this was the whole
         // list SPG accepted — `DEFAULT current_setting('app.tenant')`,
         // `DEFAULT upper(…)`, `DEFAULT 2 * 3` all failed the INSERT.
-        _ => {
-            let expr = spg_sql::parser::parse_expression(rt).map_err(|e| {
-                EngineError::Unsupported(alloc::format!(
-                    "runtime DEFAULT expression {rt:?} does not parse: {e}"
-                ))
-            })?;
-            let no_cols: [ColumnSchema; 0] = [];
-            let mut ctx = eval::EvalContext::new(&no_cols, None);
-            if let Some(sv) = sess {
-                ctx = ctx.with_session(sv);
-            }
-            let row = spg_storage::Row::new(alloc::vec::Vec::new());
-            let v = eval::eval_expr(&expr, &row, &ctx).map_err(|e| EngineError::Eval(e))?;
-            return coerce_value(v, ty, "DEFAULT", 0);
-        }
+        _ => return crate::eval::dml_session::eval_default(rt, ty, sess),
     };
     coerce_value(v, ty, "DEFAULT", 0)
 }
@@ -8119,7 +7950,12 @@ fn is_nextval_call(e: &Expr) -> bool {
 fn is_runtime_default_expr(expr: &Expr) -> bool {
     match expr {
         Expr::FunctionCall { .. } => true,
-        Expr::Unary { expr, .. } => is_runtime_default_expr(expr),
+        Expr::Unary { expr, .. } | Expr::Cast { expr, .. } => is_runtime_default_expr(expr),
+        // 9.2.0 — `now() + interval '1 day'` is computed too; it was taken
+        // for a constant and refused at CREATE TABLE
+        Expr::Binary { lhs, rhs, .. } => {
+            is_runtime_default_expr(lhs) || is_runtime_default_expr(rhs)
+        }
         _ => false,
     }
 }

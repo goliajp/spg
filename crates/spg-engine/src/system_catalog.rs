@@ -4696,8 +4696,7 @@ pub(crate) fn synth_pg_class(
                 | Some(PartitionRole::Default { .. })
         );
         let relnatts = i16::try_from(schema_ref.columns.len()).unwrap_or(i16::MAX);
-        // 9.2.0 — what ANALYZE, VACUUM or an index build last measured,
-        // not the count now: -1 until something has.
+        // 9.2.0 — what ANALYZE, VACUUM or an index build measured; -1 until one has
         let size = t.estimates().heap;
         // 9.0.0 — a partitioned parent holds no storage index, and its
         // index DECLARATIONS are what `pg_dump` looks for once this says

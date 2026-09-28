@@ -16,6 +16,7 @@ extern crate std;
 pub mod bignum;
 pub mod bloom;
 mod codec;
+mod column_fill;
 mod estimates;
 pub mod fts_simple;
 mod function_names;
@@ -10284,8 +10285,7 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// but the version has to move so an older binary refuses the image by
 /// its version rather than by misreading a name.
 /// 9.2.0 — v106 adds every schema's ACL and the default privileges; v108
-/// the OIDs objects were given when created (`oids.rs`); v109 each
-/// relation's size estimate (`estimates.rs`).
+/// the OIDs objects were given when created; v109 each relation's size.
 const FILE_VERSION: u8 = 109;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.

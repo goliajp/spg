@@ -11,6 +11,7 @@
 mod common;
 
 mod e2e_aborted_commit_920;
+mod e2e_add_column_default_920;
 mod e2e_alter_rebuild;
 #[allow(
     clippy::cast_lossless,

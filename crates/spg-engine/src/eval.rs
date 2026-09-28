@@ -24,6 +24,7 @@ use spg_sql::ast::{BinOp, CastTarget, ColumnName, Expr, Literal};
 use spg_storage::{ColumnSchema, Row, Value};
 
 pub(crate) mod arity;
+pub(crate) use dml_session::DmlSession;
 pub(crate) mod binop;
 pub(crate) mod cast;
 pub mod compiled;
@@ -31,6 +32,7 @@ mod user_types;
 pub(crate) use user_types::apply_domain_constraints;
 use user_types::apply_enum_cast;
 mod datetime;
+pub(crate) mod dml_session;
 mod encoding;
 mod encodings;
 mod format;
@@ -718,22 +720,6 @@ impl SessionCoercion {
             order,
         })
     }
-}
-
-/// v7.39 (round 524) — the session facts a DML evaluation context needs,
-/// cloned so the row loop can still borrow the engine mutably.
-///
-/// Every write path built a BARE `EvalContext`, so an expression in an
-/// UPDATE's SET or a DELETE's WHERE was evaluated by an engine that knew
-/// nothing about the connection. One value, built once per statement,
-/// and a grep for `dml_session` finds every path that has it.
-pub(crate) struct DmlSession {
-    pub gucs: alloc::collections::BTreeMap<String, String>,
-    pub users: alloc::sync::Arc<crate::users::UserStore>,
-    pub render_style: RenderStyle,
-    pub tz_offset_fn: Option<crate::TzOffsetFn>,
-    pub tz_localize_fn: Option<crate::TzLocalizeFn>,
-    pub tz_abbrev_fn: Option<crate::TzAbbrevFn>,
 }
 
 /// v7.39 (round 524) — read a TEXT value bound for a temporal column

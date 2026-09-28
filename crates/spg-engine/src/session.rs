@@ -971,19 +971,6 @@ impl Engine {
             .unwrap_or(0)
     }
 
-    /// v7.39 (round 524) — the session, cloned for a write path's
-    /// evaluation context. See [`crate::eval::DmlSession`].
-    pub(crate) fn dml_session(&self) -> crate::eval::DmlSession {
-        crate::eval::DmlSession {
-            gucs: self.sess().session_params.clone(),
-            users: self.world.users.clone(),
-            render_style: self.sess().render_style,
-            tz_offset_fn: self.tz_offset_fn,
-            tz_localize_fn: self.tz_localize_fn,
-            tz_abbrev_fn: self.tz_abbrev_fn,
-        }
-    }
-
     /// v7.39 (round 523) — the session facts an assignment into a
     /// column is read under: the zone a naive timestamp names a
     /// wall-clock reading in, and the order an ambiguous date is read

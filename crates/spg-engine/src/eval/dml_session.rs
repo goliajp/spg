@@ -1,0 +1,83 @@
+//! The session a write path evaluates under, and the DEFAULTs it
+//! computes rather than copies.
+
+use alloc::string::String;
+
+use spg_sql::ast::{SelectItem, Statement};
+use spg_storage::{ColumnSchema, DataType, Value};
+
+use super::RenderStyle;
+use crate::{Engine, EngineError, coerce_value, eval};
+
+/// Evaluate DEFAULT expression `rt` for one row. It is folded as a
+/// statement is, so `now()`, `clock_timestamp()` and the rest of the
+/// clock family answer this statement's readings; they are not functions
+/// the evaluator knows, and a DEFAULT naming one failed every INSERT.
+pub(crate) fn eval_default(
+    rt: &str,
+    ty: DataType,
+    sess: Option<&eval::DmlSession>,
+) -> Result<Value<'static>, EngineError> {
+    let unparsable = |e: &dyn core::fmt::Display| {
+        EngineError::Unsupported(alloc::format!(
+            "runtime DEFAULT expression {rt:?} does not parse: {e}"
+        ))
+    };
+    let mut stmt = spg_sql::parser::parse_statement(&alloc::format!("SELECT {rt}"))
+        .map_err(|e| unparsable(&e))?;
+    if let Some((at, mysql, tz_offset)) = sess.and_then(|s| s.clock) {
+        crate::clock::rewrite_clock_calls_at(&mut stmt, at, mysql, tz_offset);
+    }
+    let Statement::Select(mut select) = stmt else {
+        return Err(unparsable(&"not an expression"));
+    };
+    let Some(SelectItem::Expr { expr, .. }) = select.items.pop() else {
+        return Err(unparsable(&"not an expression"));
+    };
+    let no_cols: [ColumnSchema; 0] = [];
+    let mut ctx = eval::EvalContext::new(&no_cols, None);
+    if let Some(sv) = sess {
+        ctx = ctx.with_session(sv);
+    }
+    let row = spg_storage::Row::new(alloc::vec::Vec::new());
+    let v = eval::eval_expr(&expr, &row, &ctx).map_err(EngineError::Eval)?;
+    coerce_value(v, ty, "DEFAULT", 0)
+}
+
+/// v7.39 (round 524) — the session facts a DML evaluation context needs,
+/// cloned so the row loop can still borrow the engine mutably.
+///
+/// Every write path built a BARE `EvalContext`, so an expression in an
+/// UPDATE's SET or a DELETE's WHERE was evaluated by an engine that knew
+/// nothing about the connection. One value, built once per statement,
+/// and a grep for `dml_session` finds every path that has it.
+pub(crate) struct DmlSession {
+    pub gucs: alloc::collections::BTreeMap<String, String>,
+    pub users: alloc::sync::Arc<crate::users::UserStore>,
+    pub render_style: RenderStyle,
+    pub tz_offset_fn: Option<crate::TzOffsetFn>,
+    pub tz_localize_fn: Option<crate::TzLocalizeFn>,
+    pub tz_abbrev_fn: Option<crate::TzAbbrevFn>,
+    /// The statement's clocks, its dialect and the session zone's offset,
+    /// for a DEFAULT that reads the clock.
+    pub clock: Option<(crate::clock::ClockAt, bool, i64)>,
+}
+
+impl Engine {
+    /// v7.39 (round 524) — the session, cloned for a write path's
+    /// evaluation context. See [`crate::eval::DmlSession`].
+    pub(crate) fn dml_session(&self) -> DmlSession {
+        DmlSession {
+            gucs: self.sess().session_params.clone(),
+            users: self.world.users.clone(),
+            render_style: self.sess().render_style,
+            tz_offset_fn: self.tz_offset_fn,
+            tz_localize_fn: self.tz_localize_fn,
+            tz_abbrev_fn: self.tz_abbrev_fn,
+            clock: self.clock_at().map(|at| {
+                let tz = self.session_tz_offset_at(at.xact);
+                (at, self.sess().speaks_mysql, tz)
+            }),
+        }
+    }
+}
