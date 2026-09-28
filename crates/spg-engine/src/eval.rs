@@ -27,6 +27,9 @@ pub(crate) mod arity;
 pub(crate) mod binop;
 pub(crate) mod cast;
 pub mod compiled;
+mod user_types;
+pub(crate) use user_types::apply_domain_constraints;
+use user_types::apply_enum_cast;
 mod datetime;
 mod encoding;
 mod encodings;
@@ -907,59 +910,6 @@ fn eval_stack_ptr() -> usize {
     core::ptr::addr_of!(probe) as usize
 }
 
-/// v7.38 (read01 P6.40) — enforce a user DOMAIN's NOT NULL + CHECK constraints
-/// on a value being cast to it (`x::domain`). NULL fails a NOT NULL domain;
-/// otherwise every CHECK (which references the pseudo-column `VALUE`) must not
-/// evaluate to false. Returns the value unchanged when all constraints pass.
-pub(crate) fn apply_domain_constraints<'a>(
-    v: Value<'a>,
-    dom: &spg_storage::DomainDef,
-    name: &str,
-    cat: &spg_storage::Catalog,
-) -> Result<Value<'a>, EvalError> {
-    if matches!(v, Value::Null) {
-        // A NOT NULL anywhere in the chain rejects a NULL.
-        let mut cur = Some(dom);
-        while let Some(d) = cur {
-            if !d.nullable {
-                return Err(EvalError::TypeMismatch {
-                    detail: alloc::format!("domain {name} does not allow null values"),
-                });
-            }
-            cur = d
-                .base_domain
-                .as_ref()
-                .and_then(|p| cat.domain_types().get(p.as_str()));
-        }
-        return Ok(v);
-    }
-    // v7.39 (round 259) — walk the domain chain BASE-FIRST (probed: a
-    // value violating both a parent's and the child's constraint reports
-    // the PARENT's). The message names the domain being cast TO, but the
-    // constraint that actually failed — `value for domain pchild violates
-    // check constraint "pbase_check"`.
-    let mut chain: alloc::vec::Vec<&spg_storage::DomainDef> = alloc::vec![dom];
-    let mut cur = dom;
-    while let Some(parent) = cur
-        .base_domain
-        .as_ref()
-        .and_then(|p| cat.domain_types().get(p.as_str()))
-    {
-        // A cycle cannot be created through CREATE DOMAIN (the parent must
-        // already exist), but stop defensively rather than loop forever.
-        if chain.iter().any(|d| core::ptr::eq(*d, parent)) {
-            break;
-        }
-        chain.push(parent);
-        cur = parent;
-    }
-    chain.reverse();
-    for owner in chain {
-        apply_domain_checks_of(&v, owner, name)?;
-    }
-    Ok(v)
-}
-
 /// v7.39 (round 259) — run ONE domain's own CHECK list against `v`. The
 /// error names `target` (the domain the value is being cast to) and
 /// `owner` (whose constraint failed); for a single-level domain they are
@@ -991,7 +941,8 @@ fn apply_domain_checks_of(
         if matches!(r, Value::Bool(false)) {
             return Err(EvalError::TypeMismatch {
                 detail: alloc::format!(
-                    "value for domain {name} violates check constraint \"{owner}\""
+                    "value for domain {} violates check constraint \"{owner}\"",
+                    spg_sql::namespace::display_key(name)
                 ),
             });
         }
@@ -1999,31 +1950,6 @@ fn parse_record_text(s: &str) -> Option<alloc::vec::Vec<Option<alloc::string::St
     Some(out)
 }
 
-fn apply_enum_cast<'a>(
-    v: Value<'a>,
-    en: &spg_storage::EnumDef,
-    name: &str,
-) -> Result<Value<'a>, EvalError> {
-    match &v {
-        Value::Null => Ok(v),
-        Value::Text(s) => {
-            if en.labels.iter().any(|l| l.as_str() == s.as_ref()) {
-                Ok(v)
-            } else {
-                Err(EvalError::TypeMismatch {
-                    detail: alloc::format!("invalid input value for enum {name}: {s:?}"),
-                })
-            }
-        }
-        other => Err(EvalError::TypeMismatch {
-            detail: alloc::format!(
-                "cannot cast {} to enum {name}",
-                crate::conversions::pg_type_name_for_error_opt(other.data_type())
-            ),
-        }),
-    }
-}
-
 /// v7.39 (read01 utils/adt, enum.c) — enum_first / enum_last /
 /// enum_range resolved from the argument's STATIC enum type (an explicit
 /// `::enumtype` cast or a column's `ColumnSchema.user_enum_type`) over the
@@ -2902,15 +2828,18 @@ fn eval_cast_arm(
     if matches!(target, CastTarget::RegType)
         && let (Some(cat), Value::Text(name)) = (ctx.catalog, &v)
     {
-        let bare = name.rsplit('.').next().unwrap_or(name);
+        let key = cat.user_type_key(&spg_sql::namespace::key_from_text(name));
         let (enums, composites, domains) = crate::system_catalog::user_type_oids(cat);
         if let Some((n, oid)) = enums
             .into_iter()
             .chain(composites)
             .chain(domains)
-            .find(|(n, _)| n == bare)
+            .find(|(n, _)| key.as_ref() == Some(n))
         {
-            return Ok(Value::RegType(oid, n.into_boxed_str()));
+            return Ok(Value::RegType(
+                oid,
+                spg_sql::namespace::display_key(&n).into(),
+            ));
         }
     }
     // v7.38 (read01 P6.40) — a cast to a user DOMAIN (`x::posint`)
@@ -2918,9 +2847,12 @@ fn eval_cast_arm(
     // The base-type coercion already happened when `v` was produced
     // (the domain is a constrained alias of its base type); here we
     // only run the constraints.
-    if let CastTarget::Named(name) = target
+    if let CastTarget::Named(written) = target
         && let Some(cat) = ctx.catalog
     {
+        // The type the written name reaches, by its stored key.
+        let key = cat.user_type_key(written);
+        let name = key.as_ref().unwrap_or(written);
         if let Some(dom) = cat.domain_types().get(name.as_str()) {
             return apply_domain_constraints(v, dom, name, cat);
         }

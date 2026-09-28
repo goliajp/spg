@@ -5,7 +5,10 @@
 //! `(schema, rows)` pair that `materialise_meta_view` installs.
 
 mod triggerdef;
+mod user_types;
 pub(crate) use triggerdef::trigger_def;
+use user_types::type_len_of_oid;
+pub(crate) use user_types::user_type_oids;
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -6557,34 +6560,6 @@ pub(crate) fn pg_type_oid(ty: DataType) -> i64 {
 fn pg_type_oid_for_domain_base(d: &spg_storage::DomainDef) -> Option<i64> {
     let oid = pg_type_oid(d.base_type);
     (oid != 0).then_some(oid)
-}
-
-pub(crate) fn user_type_oids(
-    cat: &Catalog,
-) -> (
-    alloc::vec::Vec<(alloc::string::String, i64)>,
-    alloc::vec::Vec<(alloc::string::String, i64)>,
-    alloc::vec::Vec<(alloc::string::String, i64)>,
-) {
-    let enums = cat
-        .enum_types()
-        .keys()
-        .enumerate()
-        .map(|(i, n)| (n.clone(), 50_001 + i as i64))
-        .collect();
-    let composites = cat
-        .composite_types()
-        .keys()
-        .enumerate()
-        .map(|(i, n)| (n.clone(), 54_001 + i as i64))
-        .collect();
-    let domains = cat
-        .domain_types()
-        .keys()
-        .enumerate()
-        .map(|(i, n)| (n.clone(), 58_001 + i as i64))
-        .collect();
-    (enums, composites, domains)
 }
 
 pub(crate) const ARRAY_TYPE_OIDS: &[(i64, &str, i64)] = &[
@@ -16351,10 +16326,14 @@ pub(crate) fn synth_pg_type(
     // because SPG does not give one a backing relation.
     let (enum_oids, composite_oids, domain_oids) = user_type_oids(cat);
     // 7.38.1 S5.1 — build_row stamps pg_catalog (11) for the builtin
-    // types above; USER types live in public (2200) so pg_dump keeps
-    // dumping them (CREATE TYPE / CREATE DOMAIN survive the roundtrip).
-    let into_public = |mut r: Row<'static>| -> Row<'static> {
-        r.values[2] = Value::BigInt(2200);
+    // types above; a USER type lives in its own schema, under its bare
+    // name, so pg_dump keeps dumping it (CREATE TYPE / CREATE DOMAIN
+    // survive the roundtrip).
+    let into_public = |mut r: Row<'static>, key: &str| -> Row<'static> {
+        r.values[1] = Value::text(alloc::string::String::from(spg_sql::namespace::bare_of(
+            key,
+        )));
+        r.values[2] = Value::BigInt(namespace_oid_for_relname(cat, key));
         r
     };
     // 8.0.3 — and belong to whoever created them.
@@ -16363,11 +16342,11 @@ pub(crate) fn synth_pg_type(
         r
     };
     for (name, oid) in enum_oids {
-        let r = into_public(build_row(oid, &name, 4, "e", "E", 0, 0, "-"));
+        let r = into_public(build_row(oid, &name, 4, "e", "E", 0, 0, "-"), &name);
         rows.push(owned(r, spg_storage::NonTableKind::EnumType, &name));
     }
     for (ci, (name, oid)) in composite_oids.into_iter().enumerate() {
-        let r = into_public(build_row(oid, &name, -1, "c", "C", 0, 0, "-"));
+        let r = into_public(build_row(oid, &name, -1, "c", "C", 0, 0, "-"), &name);
         let mut r = owned(r, spg_storage::NonTableKind::CompositeType, &name);
         // 7.38.1 S5.2 — typrelid points at the relkind-'c' pg_class
         // row (56_001+ band) whose pg_attribute rows carry the fields;
@@ -16399,34 +16378,13 @@ pub(crate) fn synth_pg_type(
             *slot = Value::BigInt(base);
         }
         rows.push(owned(
-            into_public(r),
+            into_public(r, &name),
             spg_storage::NonTableKind::DomainType,
             &name,
         ));
     }
 
     (schema, rows)
-}
-
-/// 8.0.3 — the length of a catalogued type by oid: a built-in's own, an
-/// enum's 4, a domain's base type's, and -1 for a composite or anything
-/// variable.
-fn type_len_of_oid(cat: &Catalog, oid: i64) -> i16 {
-    let (enums, _, domains) = user_type_oids(cat);
-    if enums.iter().any(|(_, o)| *o == oid) {
-        return 4;
-    }
-    if let Some((name, _)) = domains.iter().find(|(_, o)| *o == oid) {
-        return cat
-            .domain_types()
-            .get(name)
-            .and_then(pg_type_oid_for_domain_base)
-            .map_or(-1, |base| type_len_of_oid(cat, base));
-    }
-    PG_SCALAR_TYPES
-        .iter()
-        .find(|t| t.0 == oid)
-        .map_or(-1, |t| t.2)
 }
 
 /// 8.0.3 — a catalogued type's collation by oid; a domain collates as its

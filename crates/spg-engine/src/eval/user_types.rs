@@ -1,0 +1,84 @@
+//! A value cast to a user enum or domain.
+
+use super::*;
+
+/// v7.38 (read01 P6.40) — enforce a user DOMAIN's NOT NULL + CHECK constraints
+/// on a value being cast to it (`x::domain`). NULL fails a NOT NULL domain;
+/// otherwise every CHECK (which references the pseudo-column `VALUE`) must not
+/// evaluate to false. Returns the value unchanged when all constraints pass.
+pub(crate) fn apply_domain_constraints<'a>(
+    v: Value<'a>,
+    dom: &spg_storage::DomainDef,
+    name: &str,
+    cat: &spg_storage::Catalog,
+) -> Result<Value<'a>, EvalError> {
+    if matches!(v, Value::Null) {
+        // A NOT NULL anywhere in the chain rejects a NULL.
+        let mut cur = Some(dom);
+        while let Some(d) = cur {
+            if !d.nullable {
+                return Err(EvalError::TypeMismatch {
+                    detail: alloc::format!("domain {name} does not allow null values"),
+                });
+            }
+            cur = d
+                .base_domain
+                .as_ref()
+                .and_then(|p| cat.domain_types().get(p.as_str()));
+        }
+        return Ok(v);
+    }
+    // v7.39 (round 259) — walk the domain chain BASE-FIRST (probed: a
+    // value violating both a parent's and the child's constraint reports
+    // the PARENT's). The message names the domain being cast TO, but the
+    // constraint that actually failed — `value for domain pchild violates
+    // check constraint "pbase_check"`.
+    let mut chain: alloc::vec::Vec<&spg_storage::DomainDef> = alloc::vec![dom];
+    let mut cur = dom;
+    while let Some(parent) = cur
+        .base_domain
+        .as_ref()
+        .and_then(|p| cat.domain_types().get(p.as_str()))
+    {
+        // A cycle cannot be created through CREATE DOMAIN (the parent must
+        // already exist), but stop defensively rather than loop forever.
+        if chain.iter().any(|d| core::ptr::eq(*d, parent)) {
+            break;
+        }
+        chain.push(parent);
+        cur = parent;
+    }
+    chain.reverse();
+    for owner in chain {
+        apply_domain_checks_of(&v, owner, name)?;
+    }
+    Ok(v)
+}
+
+pub(super) fn apply_enum_cast<'a>(
+    v: Value<'a>,
+    en: &spg_storage::EnumDef,
+    name: &str,
+) -> Result<Value<'a>, EvalError> {
+    match &v {
+        Value::Null => Ok(v),
+        Value::Text(s) => {
+            if en.labels.iter().any(|l| l.as_str() == s.as_ref()) {
+                Ok(v)
+            } else {
+                Err(EvalError::TypeMismatch {
+                    detail: alloc::format!(
+                        "invalid input value for enum {}: {s:?}",
+                        spg_sql::namespace::display_key(name)
+                    ),
+                })
+            }
+        }
+        other => Err(EvalError::TypeMismatch {
+            detail: alloc::format!(
+                "cannot cast {} to enum {name}",
+                crate::conversions::pg_type_name_for_error_opt(other.data_type())
+            ),
+        }),
+    }
+}

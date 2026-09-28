@@ -21,7 +21,8 @@ impl Engine {
             // default) has something to refuse and CASCADE has something
             // to take. PostgreSQL 18.6's sentences, measured.
             let owned = self.relations_in_schema(name);
-            let functions = self.functions_in_schema(name);
+            let mut functions = self.functions_in_schema(name);
+            functions.extend(self.types_in_schema(name));
             if !owned.is_empty() || !functions.is_empty() {
                 if !cascade {
                     // 9.0.2 — PostgreSQL 18.6's own sentence, each dependent
@@ -31,7 +32,7 @@ impl Engine {
                     // where PostgreSQL names the objects.
                     let detail: Vec<String> = functions
                         .iter()
-                        .map(|(_, shown)| ("function", shown.clone()))
+                        .map(|(key, shown)| (object_kind(key), shown.clone()))
                         .chain(self.cascade_listing(&owned))
                         .map(|(kind, obj)| alloc::format!("{kind} {obj} depends on schema {name}"))
                         .collect();
@@ -55,12 +56,12 @@ impl Engine {
                 // an index does, so it is not listed.
                 let listed: Vec<(&'static str, String)> = functions
                     .iter()
-                    .map(|(_, shown)| ("function", shown.clone()))
+                    .map(|(key, shown)| (object_kind(key), shown.clone()))
                     .chain(self.cascade_listing(&owned))
                     .collect();
                 self.notice_cascade(&listed);
                 for (key, _) in functions {
-                    self.active_catalog_mut().drop_function_by_key(&key);
+                    self.drop_schema_object(&key);
                 }
                 for key in owned {
                     self.drop_relation_key(&key);
@@ -107,5 +108,54 @@ impl Engine {
                 (key.clone(), shown)
             })
             .collect()
+    }
+
+    /// The user types a schema holds: each one's key (marked, so the two
+    /// kinds cannot be confused), and its name as a message shows it.
+    pub(crate) fn types_in_schema(&self, schema: &str) -> Vec<(String, String)> {
+        let cat = self.active_catalog();
+        cat.enum_types()
+            .keys()
+            .chain(cat.composite_types().keys())
+            .chain(cat.domain_types().keys())
+            .filter(|k| {
+                spg_sql::namespace::is_qualified(k) && spg_sql::namespace::schema_of(k) == schema
+            })
+            .map(|k| {
+                (
+                    alloc::format!("{TYPE_MARK}{k}"),
+                    spg_sql::namespace::display_key(k),
+                )
+            })
+            .collect()
+    }
+
+    fn drop_schema_object(&mut self, key: &str) {
+        use spg_storage::NonTableKind as N;
+        let Some(ty) = key.strip_prefix(TYPE_MARK) else {
+            self.active_catalog_mut().drop_function_by_key(key);
+            return;
+        };
+        let cat = self.active_catalog_mut();
+        for (dropped, kind) in [
+            (cat.drop_enum_type(ty), N::EnumType),
+            (cat.drop_composite_type(ty), N::CompositeType),
+            (cat.drop_domain_type(ty), N::DomainType),
+        ] {
+            if dropped {
+                cat.clear_object_owner(kind, ty);
+            }
+        }
+    }
+}
+
+/// Marks a type's key among the functions' in one listing.
+const TYPE_MARK: &str = "type:";
+
+fn object_kind(key: &str) -> &'static str {
+    if key.starts_with(TYPE_MARK) {
+        "type"
+    } else {
+        "function"
     }
 }

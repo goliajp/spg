@@ -133,7 +133,7 @@ impl Engine {
 
     /// The key `CREATE FUNCTION` stores a written name under: the schema
     /// written, or the first on the search path that exists.
-    pub(crate) fn routine_create_key(&self, written: &str) -> Result<String, EngineError> {
+    pub(crate) fn object_create_key(&self, written: &str) -> Result<String, EngineError> {
         self.active_catalog()
             .function_create_key(written)
             .map_err(|schema| {

@@ -3487,10 +3487,10 @@ impl Parser {
                     {
                         self.advance();
                         let if_exists = self.consume_if_exists();
-                        let mut names = vec![self.expect_ident_like()?];
+                        let mut names = vec![self.expect_routine_name()?];
                         while matches!(self.peek(), Token::Comma) {
                             self.advance();
-                            names.push(self.expect_ident_like()?);
+                            names.push(self.expect_routine_name()?);
                         }
                         if matches!(
                             self.peek(),
@@ -3508,10 +3508,10 @@ impl Parser {
                     {
                         self.advance();
                         let if_exists = self.consume_if_exists();
-                        let mut names = vec![self.expect_ident_like()?];
+                        let mut names = vec![self.expect_routine_name()?];
                         while matches!(self.peek(), Token::Comma) {
                             self.advance();
-                            names.push(self.expect_ident_like()?);
+                            names.push(self.expect_routine_name()?);
                         }
                         if matches!(
                             self.peek(),
@@ -6102,7 +6102,7 @@ impl Parser {
     /// consumed. PG allows the trailing constraints in any
     /// order; we approximate with a small loop.
     fn parse_create_domain_after_keyword(&mut self) -> Result<Statement, ParseError> {
-        let name = self.expect_ident_like()?;
+        let name = self.expect_routine_name()?;
         // Optional `AS`.
         if matches!(self.peek(), Token::As) {
             self.advance();
@@ -6191,7 +6191,7 @@ impl Parser {
     /// ('a', 'b', …)`. The `TYPE` keyword has already been
     /// consumed.
     fn parse_create_type_after_keyword(&mut self) -> Result<Statement, ParseError> {
-        let name = self.expect_ident_like()?;
+        let name = self.expect_routine_name()?;
         // Required `AS`.
         if !matches!(self.peek(), Token::As) {
             return Err(self.err(alloc::format!(
@@ -6561,7 +6561,7 @@ impl Parser {
     /// v7.39 (round 260) — `ALTER DOMAIN name <action>`.
     fn parse_alter_domain_after_keyword(&mut self) -> Result<Statement, ParseError> {
         use crate::ast::AlterDomainAction as A;
-        let name = self.expect_ident_like()?;
+        let name = self.expect_routine_name()?;
         // DROP / SET / ADD lex as reserved keyword tokens, not idents.
         let kw = match self.peek() {
             Token::Ident(s) | Token::QuotedIdent(s) => s.to_ascii_lowercase(),
@@ -11064,7 +11064,7 @@ impl Parser {
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("type") => {
                 // NB: the match arm consumed `TYPE` via self.advance(); the
                 // cursor is now at the type name — do NOT advance again.
-                let type_name = self.expect_ident_like()?;
+                let type_name = self.expect_routine_name()?;
                 let is_add_value = matches!(self.peek(), Token::Ident(a) if a.eq_ignore_ascii_case("add"))
                     && matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(v)) if v.eq_ignore_ascii_case("value"));
                 if is_add_value {
@@ -17972,13 +17972,14 @@ impl Parser {
                 });
             }
         };
-        // v7.22 (mailrs round-13 gap 4) — schema-qualified type names:
-        // pg_dump qualifies extension types (`public.vector(1024)`).
-        // SPG is single-namespace; drop the schema and resolve the
-        // bare type — same treatment table names already get.
+        // v7.22 (mailrs round-13 gap 4) — schema-qualified type names.
+        // A built-in matches on its bare name (pg_dump writes an
+        // extension's `public.vector(1024)`); a user type keeps the schema
+        // written, so `fs.e` names fs's type and no other.
+        let mut type_schema: Option<String> = None;
         while matches!(self.peek(), Token::Dot) {
             self.advance();
-            ty_ident = self.expect_ident_like()?;
+            type_schema = Some(core::mem::replace(&mut ty_ident, self.expect_ident_like()?));
         }
         let mut implied_auto_increment = false;
         let mut implied_not_null = false;
@@ -18558,7 +18559,12 @@ impl Parser {
                 // ColumnTypeName + the original name carried as
                 // `user_type_ref` so CREATE TABLE can look up
                 // user-defined enum / domain types.
-                user_type_ref = Some(ty_ident.clone());
+                user_type_ref = Some(match &type_schema {
+                    Some(s) if !self.mysql_dialect && !s.eq_ignore_ascii_case("pg_catalog") => {
+                        alloc::format!("{s}{}{ty_ident}", crate::namespace::SEP)
+                    }
+                    _ => ty_ident.clone(),
+                });
                 ColumnTypeName::Text
             }
         };
@@ -24286,22 +24292,9 @@ impl Parser {
         Some(alloc::format!("{base}({n})"))
     }
 
-    fn parse_cast_target(&mut self) -> Result<CastTarget, ParseError> {
-        // r1052 — `::pg_catalog.regproc` and friends: pg_dump
-        // schema-qualifies every cast target, and `pg_catalog.X` names
-        // exactly the builtin type X. Consume the qualifier and let
-        // the ordinary target parse decide.
-        // 8.0.3 — and `public.X` names the user type X, which is how every
-        // dump writes a cast to an enum or domain (`'ok'::public.mood`).
-        // It was read as a type named `public`. SPG keeps user types in the
-        // one schema, as it keeps tables, so the qualifier is dropped the
-        // way a table's is.
-        if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("pg_catalog") || s.eq_ignore_ascii_case("public"))
-            && matches!(self.tokens.get(self.pos + 1), Some(Token::Dot))
-        {
-            self.advance();
-            self.advance();
-        }
+    /// A cast target with any schema qualifier already consumed; see
+    /// `parse_cast_target`.
+    fn parse_cast_target_bare(&mut self) -> Result<CastTarget, ParseError> {
         let target = match self.advance() {
             Token::Ident(s) => match s.to_ascii_lowercase().as_str() {
                 "int" | "integer" | "int4" => {

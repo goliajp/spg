@@ -6,9 +6,11 @@
 //! drive the catalog / storage schema mutations.
 
 mod drop_schema;
+mod types;
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use spg_sql::namespace::bare_of;
 
 use spg_sql::ast::{
     ColumnDef, CreateIndexStatement, CreateTableStatement, CreateUserStatement, Expr, IndexMethod,
@@ -6101,7 +6103,7 @@ impl Engine {
         &mut self,
         s: spg_sql::ast::CreateFunctionStatement,
     ) -> Result<QueryResult, EngineError> {
-        let name = self.routine_create_key(&s.name)?;
+        let name = self.object_create_key(&s.name)?;
         self.check_function_types(&s)?;
         self.check_function_body(&s)?;
         let args_repr = render_function_args(&s.args);
@@ -6782,130 +6784,6 @@ impl Engine {
         Ok(())
     }
 
-    /// v7.17.0 Phase 1.4 — `CREATE TYPE name AS ENUM (…)` engine
-    /// path. Registers the enum in the catalog with order-
-    /// preserving labels. PG semantics: CREATE TYPE errors if the
-    /// name is taken (no IF NOT EXISTS).
-    pub(crate) fn exec_create_type(
-        &mut self,
-        s: spg_sql::ast::CreateTypeStatement,
-    ) -> Result<QueryResult, EngineError> {
-        // Name-collision check against tables / sequences / views /
-        // materialized views.
-        let cat = self.active_catalog();
-        if cat.get(&s.name).is_some() {
-            return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                alloc::format!("type {:?} would shadow an existing table", s.name),
-            )));
-        }
-        if cat.has_sequence(&s.name) {
-            return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                alloc::format!("type {:?} would shadow an existing sequence", s.name),
-            )));
-        }
-        if cat.has_view(&s.name) {
-            return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                alloc::format!("type {:?} would shadow an existing view", s.name),
-            )));
-        }
-        // v7.37.42-T2 ζ-B — pre-check collision with the
-        // composite registry too, so creating ENUM with a name
-        // already used by a composite (or vice versa) fails
-        // uniformly regardless of which kind comes first.
-        if cat.composite_types().contains_key(&s.name) {
-            return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                alloc::format!("type {:?} already exists", s.name),
-            )));
-        }
-        if cat.enum_types().contains_key(&s.name) {
-            return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                alloc::format!("type {:?} already exists", s.name),
-            )));
-        }
-        if cat.domain_types().contains_key(&s.name) {
-            return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                alloc::format!("type {:?} already exists", s.name),
-            )));
-        }
-        // v7.37.42-T2 ζ-B — composite types now live in their own
-        // catalog registry (composite_types), parallel to enum_types
-        // / domain_types. ENUM stays in enum_types as before.
-        match s.kind {
-            spg_sql::ast::TypeKind::Enum { labels } => {
-                if labels.is_empty() {
-                    return Err(EngineError::Unsupported(
-                        "CREATE TYPE … AS ENUM requires at least one label".into(),
-                    ));
-                }
-                // Reject duplicate labels per PG.
-                for i in 0..labels.len() {
-                    for j in (i + 1)..labels.len() {
-                        if labels[i] == labels[j] {
-                            return Err(EngineError::Unsupported(alloc::format!(
-                                "CREATE TYPE {:?}: duplicate ENUM label {:?}",
-                                s.name,
-                                labels[i]
-                            )));
-                        }
-                    }
-                }
-                let def = spg_storage::EnumDef {
-                    name: s.name.clone(),
-                    labels,
-                };
-                self.active_catalog_mut()
-                    .create_enum_type(def)
-                    .map_err(EngineError::Storage)?;
-                self.record_creator(spg_storage::NonTableKind::EnumType, &s.name);
-            }
-            spg_sql::ast::TypeKind::Composite {
-                fields,
-                field_user_types,
-            } => {
-                // v7.39 (round 769, F31 tranche 5 #140) — an attribute-less
-                // composite is legal PG (`CREATE TYPE x AS ()`, measured); the
-                // old engine-side guard doubled the parser's former refusal.
-                // Reject duplicate field names per PG.
-                for i in 0..fields.len() {
-                    for j in (i + 1)..fields.len() {
-                        if fields[i].0.eq_ignore_ascii_case(&fields[j].0) {
-                            return Err(EngineError::Unsupported(alloc::format!(
-                                "CREATE TYPE {:?}: duplicate composite field {:?}",
-                                s.name,
-                                fields[i].0
-                            )));
-                        }
-                    }
-                }
-                // Resolve each field's ColumnTypeName → DataType.
-                let resolved_fields = fields
-                    .into_iter()
-                    .map(|(fname, fty)| (fname, column_type_to_data_type(fty)))
-                    .collect::<alloc::vec::Vec<_>>();
-                // v7.39 (round 264) — a field naming another COMPOSITE keeps
-                // that name; the engine resolves the inner record through it.
-                let cat = self.active_catalog();
-                let field_user_types: alloc::vec::Vec<Option<alloc::string::String>> =
-                    field_user_types
-                        .into_iter()
-                        .map(|n| n.filter(|n| cat.composite_types().contains_key(n)))
-                        .collect();
-                let def = spg_storage::CompositeDef {
-                    name: s.name.clone(),
-                    fields: resolved_fields,
-                    field_user_types,
-                };
-                self.active_catalog_mut()
-                    .create_composite_type(def)
-                    .map_err(EngineError::Storage)?;
-                self.record_creator(spg_storage::NonTableKind::CompositeType, &s.name);
-            }
-        }
-        Ok(QueryResult::CommandOk {
-            affected: 0,
-            modified_catalog: self.catalog_change_is_committed(),
-        })
-    }
     /// v7.39 (round 260) — `ALTER DOMAIN`. Every form used to be
     /// swallowed by the parser's pg_dump no-op arm: success reported,
     /// nothing changed. Constraint names and the error wordings are PG's,
@@ -6961,15 +6839,23 @@ impl Engine {
             K::View => cat.rename_view(name, new_name)?,
             K::MaterializedView => cat.rename_materialized_view(name, new_name)?,
             K::Type => {
-                let taken = cat.enum_types().contains_key(new_name)
-                    || cat.composite_types().contains_key(new_name)
-                    || cat.domain_types().contains_key(new_name);
-                if taken {
+                // The type keeps its schema.
+                let key = cat
+                    .user_type_key(name)
+                    .unwrap_or_else(|| String::from(name));
+                let renamed = spg_sql::namespace::qualified_key(
+                    spg_sql::namespace::schema_of(&key),
+                    new_name,
+                );
+                if cat
+                    .user_type_key(&spg_sql::namespace::written_key(&renamed))
+                    .is_some()
+                {
                     return Err(EngineError::Unsupported(alloc::format!(
                         "type \"{new_name}\" already exists"
                     )));
                 }
-                if !cat.rename_type(name, new_name) {
+                if !cat.rename_type(&key, &renamed) {
                     return Err(EngineError::Unsupported(alloc::format!(
                         "type \"{name}\" does not exist"
                     )));
@@ -7074,6 +6960,8 @@ impl Engine {
             }
             K::Type => {
                 let cat = self.active_catalog();
+                let key = cat.user_type_key(name);
+                let name = key.as_deref().unwrap_or(name);
                 let which = if cat.enum_types().contains_key(name) {
                     N::EnumType
                 } else if cat.composite_types().contains_key(name) {
@@ -7114,6 +7002,8 @@ impl Engine {
         action: spg_sql::ast::AlterDomainAction,
     ) -> Result<QueryResult, EngineError> {
         use spg_sql::ast::AlterDomainAction as A;
+        let key = self.active_catalog().user_type_key(name);
+        let name = key.as_deref().unwrap_or(name);
         let not_found = || {
             EngineError::Storage(spg_storage::StorageError::Corrupt(alloc::format!(
                 "type {name:?} does not exist"
@@ -7137,9 +7027,9 @@ impl Engine {
                         let mut i = dom.checks.len();
                         loop {
                             let cand = if i == 0 {
-                                alloc::format!("{name}_check")
+                                alloc::format!("{}_check", bare_of(name))
                             } else {
-                                alloc::format!("{name}_check{i}")
+                                alloc::format!("{}_check{i}", bare_of(name))
                             };
                             if !dom.checks.iter().any(|c| c.name == cand) {
                                 break cand;
@@ -7304,8 +7194,9 @@ impl Engine {
     /// INSERT/UPDATE on bound columns can re-eval the checks.
     pub(crate) fn exec_create_domain(
         &mut self,
-        s: spg_sql::ast::CreateDomainStatement,
+        mut s: spg_sql::ast::CreateDomainStatement,
     ) -> Result<QueryResult, EngineError> {
+        s.name = self.object_create_key(&s.name)?;
         {
             let value = [ColumnSchema::new(
                 "value",
@@ -7358,9 +7249,9 @@ impl Engine {
             .enumerate()
             .map(|(i, e)| spg_storage::DomainCheck {
                 name: if i == 0 {
-                    alloc::format!("{}_check", s.name)
+                    alloc::format!("{}_check", bare_of(&s.name))
                 } else {
-                    alloc::format!("{}_check{i}", s.name)
+                    alloc::format!("{}_check{i}", bare_of(&s.name))
                 },
                 expr: alloc::format!("{e}"),
             })
@@ -7391,6 +7282,10 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         let mut removed = 0usize;
         for name in names {
+            let name = &self
+                .active_catalog()
+                .user_type_key(name)
+                .unwrap_or_else(|| name.clone());
             let was_present = self.active_catalog_mut().drop_domain_type(name);
             if was_present {
                 self.active_catalog_mut()
@@ -7510,6 +7405,10 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         let mut removed = 0usize;
         for name in names {
+            let name = &self
+                .active_catalog()
+                .user_type_key(name)
+                .unwrap_or_else(|| name.clone());
             // v7.37.42-T2 ζ-B — DROP TYPE searches ENUM + COMPOSITE
             // registries (PG groups CREATE TYPE … AS ENUM and
             // CREATE TYPE … AS (…) under the same DROP TYPE
@@ -8576,7 +8475,8 @@ pub(crate) fn enforce_enum_label(
                 } else if let (None, Some(e)) = (&col.inline_enum_variants, &col.user_enum_type) {
                     // PostgreSQL 18.6's sentence (22P02).
                     Err(EngineError::Unsupported(alloc::format!(
-                        "invalid input value for enum {e}: \"{s}\""
+                        "invalid input value for enum {}: \"{s}\"",
+                        spg_sql::namespace::display_key(e)
                     )))
                 } else {
                     Err(EngineError::Unsupported(alloc::format!(

@@ -6063,7 +6063,7 @@ impl fmt::Display for CastTarget {
             Self::Uuid => "uuid",
             Self::Bytea => "bytea",
             // v7.37.5 — `Self::Named` carries its own canonical name.
-            Self::Named(name) => return f.write_str(name),
+            Self::Named(name) => return f.write_str(&routine::shown_call_name(name)),
         })
     }
 }

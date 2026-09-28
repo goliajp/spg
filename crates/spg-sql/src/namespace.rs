@@ -130,6 +130,18 @@ pub fn display_key(key: &str) -> String {
     out
 }
 
+/// A key as a name the client wrote with its schema: `schema\0name`
+/// for `public`'s objects too, whose key is the bare name.
+#[must_use]
+pub fn written_key(key: &str) -> String {
+    let (schema, name) = split_key(key);
+    let mut out = String::with_capacity(schema.len() + 1 + name.len());
+    out.push_str(schema);
+    out.push(SEP);
+    out.push_str(name);
+    out
+}
+
 /// A relation key as SQL a parser reads back to the same relation, the
 /// way the client wrote it: with its schema when one was written (so
 /// `public.t` stays `public`'s table whatever the search path says), bare

@@ -22,6 +22,7 @@ extern crate alloc;
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use spg_sql::namespace::{bare_of, schema_of};
 
 use spg_sql::ast::{CastTarget, CteBody, Expr, Literal, SelectItem, SelectStatement, TableRef};
 use spg_storage::Catalog;
@@ -37,10 +38,11 @@ pub(crate) fn public_hidden(search_path: Option<&str>, session_user: &str) -> bo
     })
 }
 
-/// `name`, qualified with `public.` when `hidden`.
+/// A key as SQL names it: another schema's object always with its schema,
+/// `public`'s with `public.` when `hidden`.
 pub(crate) fn user_object_name(name: &str, hidden: bool) -> String {
-    if hidden {
-        alloc::format!("public.{name}")
+    if hidden || spg_sql::namespace::is_qualified(name) {
+        alloc::format!("{}.{}", schema_of(name), bare_of(name))
     } else {
         String::from(name)
     }
@@ -314,9 +316,11 @@ pub(crate) fn qualify_expr(e: &mut Expr, cat: &Catalog, ctes: &[String]) -> bool
                 Expr::Cast {
                     target: CastTarget::Named(ty),
                     ..
-                } if !ty.contains('.') && is_user_type(cat, ty) => {
-                    *ty = user_object_name(ty, true);
-                    changed.set(true);
+                } if !spg_sql::namespace::is_qualified(ty) => {
+                    if let Some(key) = cat.user_type_key(ty) {
+                        *ty = spg_sql::namespace::written_key(&key);
+                        changed.set(true);
+                    }
                 }
                 Expr::Cast {
                     expr,
@@ -388,12 +392,6 @@ fn is_relation(cat: &Catalog, name: &str) -> bool {
         || crate::sequence::implicit_sequences(cat)
             .iter()
             .any(|d| d.name == name)
-}
-
-pub(crate) fn is_user_type(cat: &Catalog, name: &str) -> bool {
-    cat.enum_types().contains_key(name)
-        || cat.domain_types().contains_key(name)
-        || cat.composite_types().contains_key(name)
 }
 
 /// A call argument as PostgreSQL prints it: a typed string literal is

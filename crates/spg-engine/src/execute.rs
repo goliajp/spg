@@ -2409,6 +2409,7 @@ impl Engine {
         if self.fold_clock_calls(&mut stmt) {
             crate::constfold::fold_statement(&mut stmt);
         }
+        self.bind_type_names(&mut stmt);
         let is_rollback_to_savepoint = matches!(stmt, Statement::RollbackToSavepoint(_));
         // 9.2.0 — MySQL undoes a failed statement and keeps the
         // transaction (measured on 9.7: `BEGIN; INSERT 1; INSERT 1
@@ -4069,30 +4070,13 @@ impl Engine {
                 type_name,
                 old,
                 new,
-            } => {
-                self.active_catalog_mut()
-                    .rename_enum_value(&type_name, &old, &new)
-                    .map_err(EngineError::Storage)?;
-                Ok(QueryResult::CommandOk {
-                    affected: 0,
-                    modified_catalog: self.catalog_change_is_committed(),
-                })
-            }
+            } => self.exec_rename_enum_value(&type_name, &old, &new),
             Statement::AlterTypeAddValue {
                 type_name,
                 label,
                 if_not_exists,
                 position,
-            } => {
-                let added = self
-                    .active_catalog_mut()
-                    .add_enum_value(&type_name, &label, if_not_exists, position)
-                    .map_err(EngineError::Storage)?;
-                Ok(QueryResult::CommandOk {
-                    affected: 0,
-                    modified_catalog: added,
-                })
-            }
+            } => self.exec_add_enum_value(&type_name, &label, if_not_exists, position),
             Statement::DropType { names, if_exists } => self.exec_drop_type(&names, if_exists),
             Statement::CreateDomain(s) => self.exec_create_domain(s),
             Statement::AlterDomain { name, action } => self.exec_alter_domain(&name, action),

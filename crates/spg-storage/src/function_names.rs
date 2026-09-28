@@ -1,4 +1,4 @@
-//! Which user functions a name reaches.
+//! Which user functions and types a name reaches.
 //!
 //! A function is keyed the way a relation is: its bare name in `public`,
 //! `schema\0name` in any other schema. A name the client wrote arrives the
@@ -13,9 +13,10 @@ use spg_sql::namespace::{bare_of, is_qualified, qualified_key, schema_of};
 use crate::{Catalog, FunctionDef};
 
 impl Catalog {
-    /// The schemas an unqualified name is looked up in, in order: the
-    /// search path, or `public` alone for a session that never set one.
-    fn function_path(&self) -> Vec<String> {
+    /// The schemas an unqualified function or type name is looked up in,
+    /// in order: the search path, or `public` alone for a session that
+    /// never set one.
+    pub(crate) fn object_path(&self) -> Vec<String> {
         let path = &self.names().search_path;
         if path.is_empty() {
             alloc::vec![String::from("public")]
@@ -33,7 +34,7 @@ impl Catalog {
             return self.functions_named(&qualified_key(schema_of(written), bare_of(written)));
         }
         let mut found: Vec<&FunctionDef> = Vec::new();
-        for schema in self.function_path() {
+        for schema in self.object_path() {
             for f in self.functions_named(&qualified_key(&schema, written)) {
                 let hidden = found.iter().any(|seen| {
                     crate::function_arg_types(&seen.args_repr)
@@ -111,8 +112,9 @@ impl Catalog {
         moved
     }
 
-    /// Where `CREATE FUNCTION` puts a written name: its own schema, or the
-    /// first schema on the path that exists. `Err` names the schema that
+    /// Where `CREATE FUNCTION`, `CREATE TYPE` or `CREATE DOMAIN` puts a
+    /// written name: its own schema, or the first schema on the path that
+    /// exists. `Err` names the schema that
     /// does not exist, or is empty when the path holds none.
     pub fn function_create_key(&self, written: &str) -> Result<String, String> {
         if is_qualified(written) {
@@ -123,7 +125,7 @@ impl Catalog {
                 Err(String::from(schema))
             };
         }
-        self.function_path()
+        self.object_path()
             .iter()
             .find(|s| self.schema_exists(s))
             .map(|s| qualified_key(s, written))
@@ -154,5 +156,32 @@ impl FunctionDef {
             spg_sql::namespace::SEP,
             self.bare_name()
         )
+    }
+}
+
+// Which user type — enum, composite or domain — a name reaches, keyed the
+// same way.
+impl Catalog {
+    fn holds_user_type(&self, key: &str) -> bool {
+        self.enum_types().contains_key(key)
+            || self.composite_types().contains_key(key)
+            || self.domain_types().contains_key(key)
+    }
+
+    /// The stored key of the user type a written name reaches: a
+    /// qualified name only its own schema's; a bare one the first on the
+    /// search path that holds it (`public` alone for a session that never
+    /// set a path). A stored reference is looked up by its key directly,
+    /// never through here.
+    #[must_use]
+    pub fn user_type_key(&self, written: &str) -> Option<String> {
+        if is_qualified(written) {
+            let key = qualified_key(schema_of(written), bare_of(written));
+            return self.holds_user_type(&key).then_some(key);
+        }
+        self.object_path()
+            .iter()
+            .map(|s| qualified_key(s, written))
+            .find(|key| self.holds_user_type(key))
     }
 }

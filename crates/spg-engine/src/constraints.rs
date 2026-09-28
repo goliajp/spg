@@ -3655,10 +3655,10 @@ pub(crate) fn enforce_check_constraints(
                 })?;
                 if matches!(v, spg_storage::Value::Bool(false)) {
                     // v7.39 (round 220) — PG's exact 23514 domain phrasing
-                    // (constraint auto-name `<domain>_check`), matching the
-                    // cast path's wording.
+                    // (constraint auto-name `<domain>_check`), as a cast says.
                     return Err(EngineError::Unsupported(alloc::format!(
-                        "value for domain {dname} violates check constraint \"{cname}\""
+                        "value for domain {} violates check constraint \"{cname}\"",
+                        spg_sql::namespace::display_key(dname)
                     )));
                 }
             }

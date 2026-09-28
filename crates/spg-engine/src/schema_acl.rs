@@ -251,6 +251,7 @@ impl Engine {
         if spg_storage::is_builtin_schema(schema)
             || !self.relations_in_schema(schema).is_empty()
             || !self.functions_in_schema(schema).is_empty()
+            || !self.types_in_schema(schema).is_empty()
         {
             return Err(EngineError::Unsupported(alloc::format!(
                 "ALTER SCHEMA {schema} RENAME TO: renaming a schema that holds relations or functions is not supported"
