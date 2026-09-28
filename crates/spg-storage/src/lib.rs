@@ -8452,25 +8452,32 @@ impl Catalog {
                 )));
             }
         }
-        for t in self.tables.iter_mut().map(Arc::make_mut) {
-            for i in &mut t.indices {
-                if i.name == old {
-                    i.name = new.to_string();
-                    // 8.0.3 — the operator class follows the index.
-                    if let Some(op) = self.index_opclasses.make_mut().remove(old) {
-                        self.index_opclasses.make_mut().insert(new.to_string(), op);
-                        self.dirty_nontable
-                            .make_mut()
-                            .insert((NonTableKind::IndexOpclass, old.to_string()));
-                        self.dirty_nontable
-                            .make_mut()
-                            .insert((NonTableKind::IndexOpclass, new.to_string()));
-                    }
-                    return Ok(());
-                }
+        let Some(at) = self
+            .tables
+            .iter()
+            .position(|t| t.indices.iter().any(|i| i.name == old))
+        else {
+            return Err(StorageError::IndexNotFound { name: old.into() });
+        };
+        let t = Arc::make_mut(&mut self.tables[at]);
+        let table_key = t.schema.name.clone();
+        for i in &mut t.indices {
+            if i.name == old {
+                i.name = new.to_string();
             }
         }
-        Err(StorageError::IndexNotFound { name: old.into() })
+        // 8.0.3 — the operator class follows the index.
+        if let Some(op) = self.index_opclasses.make_mut().remove(old) {
+            self.index_opclasses.make_mut().insert(new.to_string(), op);
+            self.dirty_nontable
+                .make_mut()
+                .insert((NonTableKind::IndexOpclass, old.to_string()));
+            self.dirty_nontable
+                .make_mut()
+                .insert((NonTableKind::IndexOpclass, new.to_string()));
+        }
+        self.move_table_child_oid(OidClass::Index, &table_key, old, new);
+        Ok(())
     }
 
     /// v7.14.0 — remove a named index across the catalog.

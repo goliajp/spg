@@ -1,5 +1,5 @@
-//! The OIDs `pg_proc` gives user functions, and the renumbering an
-//! upgraded database gets.
+//! The OIDs `pg_proc` gives user functions, the renumbering an upgraded
+//! database gets, and keeping index OIDs in step with the indexes.
 
 use super::*;
 
@@ -43,6 +43,26 @@ impl crate::Engine {
     /// its objects as the binary that wrote it would now report them.
     /// `true` when it did; the caller writes a snapshot so they stay.
     pub fn renumber_legacy_oids(&mut self) -> bool {
-        self.active_catalog_mut().renumber_legacy()
+        if !self.active_catalog_mut().renumber_legacy() {
+            return false;
+        }
+        let numbered = number_legacy_indexes(self.active_catalog());
+        self.active_catalog_mut().set_legacy_numbers(numbered);
+        true
+    }
+
+    /// Give every index-shaped object an OID and forget those gone: run
+    /// after each statement that can add, drop or rename one, since they
+    /// come to exist in many places below the catalog.
+    pub(crate) fn sync_index_oids(&mut self) {
+        let wanted = index_identities(self.active_catalog());
+        self.active_catalog_mut().sync_oids(
+            &[
+                spg_storage::OidClass::Index,
+                spg_storage::OidClass::ConstraintIndex,
+                spg_storage::OidClass::IndexDecl,
+            ],
+            &wanted,
+        );
     }
 }

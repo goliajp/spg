@@ -1533,6 +1533,13 @@ impl Engine {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
         })?;
         if table.rename_index(old, new) {
+            let table_key = table.schema().name.clone();
+            self.active_catalog_mut().move_table_child_oid(
+                spg_storage::OidClass::Index,
+                &table_key,
+                old,
+                new,
+            );
             Ok(())
         } else {
             // MySQL's own sentence, and a DIFFERENT one from the drop
@@ -2715,7 +2722,14 @@ impl Engine {
         }
         for u in &mut sch.uniqueness_constraints {
             if u.name.as_deref() == Some(old) {
-                u.name = Some(new);
+                u.name = Some(new.clone());
+                let table_key = table.schema().name.clone();
+                self.active_catalog_mut().move_table_child_oid(
+                    spg_storage::OidClass::ConstraintIndex,
+                    &table_key,
+                    old,
+                    &new,
+                );
                 return Ok(());
             }
         }

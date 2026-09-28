@@ -118,8 +118,7 @@ impl Catalog {
         // RESOLVED key, which is what a commit-time merge looks up.
         self.dirty_tables.make_mut().insert(key.clone());
         if let Some(table_oid) = self.oid_of(OidClass::Table, &key) {
-            let prefix = alloc::format!("{table_oid}/");
-            self.forget_oids_where(OidClass::SerialSequence, |k| k.starts_with(&prefix));
+            self.forget_table_children(table_oid);
         }
         self.forget_oid(OidClass::Table, &key);
         // swap_remove invalidates the trailing index → rebuild

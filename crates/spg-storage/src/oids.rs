@@ -46,7 +46,23 @@ pub enum OidClass {
     /// The sequence a serial column implies, by its table's OID and the
     /// column (see [`Catalog::serial_key`]).
     SerialSequence,
+    /// A stored index, by its table's OID and its name (`table-oid/name`).
+    Index,
+    /// The index PostgreSQL has for a PRIMARY KEY or UNIQUE constraint that
+    /// SPG enforces without a stored one, by `table-oid/name`.
+    ConstraintIndex,
+    /// A partitioned table's index declaration (`ON ONLY`), by
+    /// `table-oid/name`.
+    IndexDecl,
 }
+
+/// The classes whose key begins with a table's OID.
+const PER_TABLE: [OidClass; 4] = [
+    OidClass::SerialSequence,
+    OidClass::Index,
+    OidClass::ConstraintIndex,
+    OidClass::IndexDecl,
+];
 
 /// The first number the counter hands out.
 pub const NEW_OID_FLOOR: u32 = 1_000_000;
@@ -72,6 +88,9 @@ const fn tag(class: OidClass) -> u8 {
         OidClass::View => 8,
         OidClass::Sequence => 9,
         OidClass::SerialSequence => 10,
+        OidClass::Index => 11,
+        OidClass::ConstraintIndex => 12,
+        OidClass::IndexDecl => 13,
     }
 }
 
@@ -87,6 +106,9 @@ fn class_of(tag: u8) -> Result<OidClass, StorageError> {
         8 => Ok(OidClass::View),
         9 => Ok(OidClass::Sequence),
         10 => Ok(OidClass::SerialSequence),
+        11 => Ok(OidClass::Index),
+        12 => Ok(OidClass::ConstraintIndex),
+        13 => Ok(OidClass::IndexDecl),
         t => Err(StorageError::Corrupt(alloc::format!(
             "unknown OID class {t}"
         ))),
@@ -101,7 +123,7 @@ pub(crate) fn with_parent_renumbered(
     key: String,
     renumbered: &BTreeMap<u32, u32>,
 ) -> String {
-    if !matches!(class, OidClass::EnumLabel | OidClass::SerialSequence) {
+    if class != OidClass::EnumLabel && !PER_TABLE.contains(&class) {
         return key;
     }
     let moved = key
@@ -163,10 +185,59 @@ impl Catalog {
         oid
     }
 
-    pub(crate) fn forget_oids_where(&mut self, class: OidClass, doomed: impl Fn(&str) -> bool) {
+    /// Make the registry's entries of `classes` exactly `wanted`: an entry
+    /// missing takes a number (from the process's range when its flag says
+    /// the object is temporary), one no longer wanted is forgotten.
+    pub fn sync_oids(&mut self, classes: &[OidClass], wanted: &[(OidClass, String, bool)]) {
+        let keep: alloc::collections::BTreeSet<(OidClass, &str)> =
+            wanted.iter().map(|(c, k, _)| (*c, k.as_str())).collect();
         self.oids
             .make_mut()
-            .retain(|(c, key), _| *c != class || !doomed(key));
+            .retain(|(c, k), _| !classes.contains(c) || keep.contains(&(*c, k.as_str())));
+        for (class, key, transient) in wanted {
+            if self.oid_of(*class, key).is_some() {
+                continue;
+            }
+            if *transient {
+                self.assign_transient_oid(*class, key);
+            } else {
+                self.assign_oid(*class, key);
+            }
+        }
+    }
+
+    /// Put the numbers an older image's binary gave into the registry, for
+    /// the classes the engine numbers (see [`Self::renumber_legacy`]).
+    pub fn set_legacy_numbers(&mut self, numbered: Vec<((OidClass, String), u32)>) {
+        self.oids.make_mut().extend(numbered);
+    }
+
+    /// Whether this catalog was read from an image from before 108 and
+    /// not yet renumbered.
+    #[must_use]
+    pub const fn has_legacy_numbers(&self) -> bool {
+        self.legacy_oids
+    }
+
+    /// An object of `table_key` keyed by name (an index, a constraint's
+    /// index) was renamed; it keeps its OID.
+    pub fn move_table_child_oid(&mut self, class: OidClass, table_key: &str, old: &str, new: &str) {
+        let Some(table) = self.oid_of(OidClass::Table, table_key) else {
+            return;
+        };
+        self.move_oid(
+            class,
+            &alloc::format!("{table}/{old}"),
+            &alloc::format!("{table}/{new}"),
+        );
+    }
+
+    /// Forget every per-table entry of the table numbered `table_oid`.
+    pub(crate) fn forget_table_children(&mut self, table_oid: u32) {
+        let prefix = alloc::format!("{table_oid}/");
+        self.oids
+            .make_mut()
+            .retain(|(c, k), _| !PER_TABLE.contains(c) || !k.starts_with(&prefix));
     }
 
     pub(crate) fn forget_oid(&mut self, class: OidClass, key: &str) {

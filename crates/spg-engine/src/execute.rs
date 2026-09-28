@@ -2881,6 +2881,7 @@ impl Engine {
                 {
                     self.freeze_constraint_names(&key);
                 }
+                self.sync_index_oids();
                 Ok(result)
             }
             // v7.39 (round 218) — server-side cursors.
@@ -3348,14 +3349,20 @@ impl Engine {
                 name,
                 if_exists,
                 table,
-            } => self.exec_drop_index(name, if_exists, table),
+            } => {
+                let result = self.exec_drop_index(name, if_exists, table)?;
+                self.sync_index_oids();
+                Ok(result)
+            }
             Statement::CreateIndex(s) => {
                 // PG bars only the CONCURRENTLY form inside a transaction
                 // block (25001); a plain CREATE INDEX there is fine.
                 if s.concurrently {
                     self.require_no_transaction_block("CREATE INDEX CONCURRENTLY")?;
                 }
-                self.exec_create_index(s)
+                let result = self.exec_create_index(s)?;
+                self.sync_index_oids();
+                Ok(result)
             }
             Statement::Insert(mut s) => {
                 self.validate_insert(&s, self.active_catalog())?;
@@ -3696,8 +3703,16 @@ impl Engine {
                 self.exec_explain_analyze_dml(&e, cancel)
             }
             Statement::Explain(e) => self.exec_explain(&e, cancel),
-            Statement::AlterIndex(s) => self.exec_alter_index(s),
-            Statement::AlterTable(s) => self.exec_alter_table(s),
+            Statement::AlterIndex(s) => {
+                let result = self.exec_alter_index(s)?;
+                self.sync_index_oids();
+                Ok(result)
+            }
+            Statement::AlterTable(s) => {
+                let result = self.exec_alter_table(s)?;
+                self.sync_index_oids();
+                Ok(result)
+            }
             Statement::CreatePublication(s) => self.exec_create_publication(s),
             Statement::DropPublication { name, if_exists } => {
                 self.exec_drop_publication(&name, if_exists)

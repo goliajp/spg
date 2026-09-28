@@ -255,3 +255,112 @@ fn every_implied_sequence_has_an_oid() {
     );
     assert_eq!(listed, "true");
 }
+
+#[test]
+fn an_index_keeps_its_oid_whatever_happens_around_it() {
+    let r = root();
+    let mut a = r.connect();
+    for sql in [
+        "CREATE TABLE first (a int PRIMARY KEY)",
+        "CREATE TABLE ix (id int, v int, w int, CONSTRAINT ix_w_key UNIQUE (w))",
+        "CREATE INDEX ix_a ON ix (id)",
+        "CREATE INDEX ix_b ON ix (v)",
+    ] {
+        write(&mut a, sql);
+    }
+    let (b, w) = (oid(&mut a, "ix_b"), oid(&mut a, "ix_w_key"));
+    let a_oid = oid(&mut a, "ix_a");
+    for sql in [
+        "DROP INDEX ix_a",
+        "DROP TABLE first",
+        "CREATE INDEX ix_0 ON ix (w)",
+        "ALTER INDEX ix_b RENAME TO ix_z",
+        "ALTER TABLE ix RENAME CONSTRAINT ix_w_key TO ix_w_uq",
+    ] {
+        write(&mut a, sql);
+    }
+    assert_eq!(
+        (oid(&mut a, "ix_z"), oid(&mut a, "ix_w_uq")),
+        (b.clone(), w)
+    );
+    assert_eq!(
+        cells(
+            &mut a,
+            &format!(
+                "SELECT (SELECT oid FROM pg_class WHERE relname = 'ix_z') || ' ' || \
+                 (SELECT indexrelid FROM pg_index WHERE indexrelid = {b})"
+            )
+        ),
+        format!("{b} {b}")
+    );
+    assert_eq!(cells(&mut a, &format!("SELECT {a_oid}::regclass")), a_oid);
+    let catalog =
+        spg_storage::Catalog::deserialize(&a.enter_read().snapshot()).expect("snapshot loads");
+    let mut c = Engine::restore(catalog);
+    assert_eq!(oid(&mut c, "ix_z"), b);
+}
+
+#[test]
+fn two_transactions_creating_indexes_get_two_oids() {
+    let r = root();
+    let mut a = r.connect();
+    write(&mut a, "CREATE TABLE ci1 (x int)");
+    write(&mut a, "CREATE TABLE ci2 (y int)");
+    let mut b = r.connect();
+    let ta = a.alloc_tx_id();
+    let tb = b.alloc_tx_id();
+    write_in(&mut a, ta, "BEGIN").unwrap();
+    write_in(&mut b, tb, "BEGIN").unwrap();
+    write_in(&mut a, ta, "CREATE INDEX ci_x ON ci1 (x)").unwrap();
+    write_in(&mut b, tb, "CREATE INDEX ci_y ON ci2 (y)").unwrap();
+    write_in(&mut b, tb, "COMMIT").unwrap();
+    write_in(&mut a, ta, "COMMIT").unwrap();
+    let (x, y): (u64, u64) = (
+        oid(&mut a, "ci_x").parse().unwrap(),
+        oid(&mut a, "ci_y").parse().unwrap(),
+    );
+    assert!(y < x, "ci_y={y} ci_x={x}");
+}
+
+/// A constraint SPG enforces without a stored index still has the index row
+/// PostgreSQL gives it; renaming the constraint renames that index, which
+/// keeps its OID.
+#[test]
+fn a_constraints_own_index_keeps_its_oid_through_a_rename() {
+    let r = root();
+    let mut a = r.connect();
+    for sql in [
+        "CREATE TABLE vx (a int, b int)",
+        "ALTER TABLE vx ADD CONSTRAINT vx_ab UNIQUE (a, b)",
+    ] {
+        write(&mut a, sql);
+    }
+    let ab = oid(&mut a, "vx_ab");
+    write(&mut a, "ALTER TABLE vx RENAME CONSTRAINT vx_ab TO vx_ba");
+    assert_eq!(oid(&mut a, "vx_ba"), ab);
+}
+
+/// Tables created in two transactions are renumbered in commit order; the
+/// indexes of the later one follow its table's new number.
+#[test]
+fn indexes_follow_their_table_when_a_commit_renumbers_it() {
+    let r = root();
+    let mut a = r.connect();
+    let mut b = r.connect();
+    let ta = a.alloc_tx_id();
+    let tb = b.alloc_tx_id();
+    write_in(&mut a, ta, "BEGIN").unwrap();
+    write_in(&mut b, tb, "BEGIN").unwrap();
+    write_in(&mut a, ta, "CREATE TABLE k1 (id int PRIMARY KEY, v int)").unwrap();
+    write_in(&mut a, ta, "CREATE INDEX k1_v ON k1 (v)").unwrap();
+    write_in(&mut b, tb, "CREATE TABLE k2 (id int PRIMARY KEY)").unwrap();
+    write_in(&mut b, tb, "COMMIT").unwrap();
+    write_in(&mut a, ta, "COMMIT").unwrap();
+    assert_eq!(
+        cells(
+            &mut a,
+            "SELECT count(DISTINCT oid) FROM pg_class WHERE relname IN ('k1_pkey', 'k1_v', 'k2_pkey')"
+        ),
+        "3"
+    );
+}

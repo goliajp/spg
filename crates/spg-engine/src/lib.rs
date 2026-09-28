@@ -2574,7 +2574,13 @@ impl Engine {
 
     /// Construct an engine restored from a previously-snapshotted catalog
     /// (see `snapshot()`).
-    pub fn restore(catalog: Catalog) -> Self {
+    pub fn restore(mut catalog: Catalog) -> Self {
+        // An image from before 108 numbers its indexes the way its binary
+        // did; the engine is what knows that rule.
+        if catalog.has_legacy_numbers() {
+            let numbered = crate::system_catalog::number_legacy_indexes(&catalog);
+            catalog.set_legacy_numbers(numbered);
+        }
         Self {
             lock_skip_rows: alloc::vec::Vec::new(),
             section_garbage: Vec::new(),
