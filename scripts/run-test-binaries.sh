@@ -21,6 +21,7 @@
 #                                  are not executed
 #        RUN_ENV="K=V K2=V2"      extra environment for each harness
 #        RUN_ARGS="--ignored"     extra arguments for each harness
+#        RUN_JOBS=<n>             harnesses run at once (default 1)
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
@@ -88,37 +89,17 @@ fi
 n=$(grep -c . "$list" || true)
 [ "$n" -gt 0 ] || { echo "$label: the selection produced no test binaries" >&2; exit 1; }
 
-pass=0; fail=0; tests=0; failed_names=""
-selected=0
-while IFS=$'\t' read -r exe pkg name || [ -n "${exe:-}" ]; do
-    [ -x "$exe" ] || continue
-    # RUN_FILTER is a comma-separated list of substrings; a harness runs
-    # when its <package>::<target> label contains any of them.
-    if [ -n "${RUN_FILTER:-}" ]; then
-        keep=0
-        IFS=, read -r -a _wanted <<< "$RUN_FILTER"
-        for w in "${_wanted[@]}"; do
-            case "$name" in *"$w"*) keep=1; break ;; esac
-        done
-        [ "$keep" = 1 ] || continue
-    fi
-    # v7.39.13 — and RUN_SKIP is the other direction, for harnesses this
-    # profile cannot run. `perf_gate` and `slo_smoke` are
-    # `#![cfg(not(debug_assertions))]`: under debug they compile to zero
-    # tests, and `gate.sh gates` runs them in release, which is where
-    # they mean anything. Executing them here cost 222 s of the e2e
-    # step's 1,356 s -- `spg-server::slo_smoke` alone spent 56 s running
-    # nothing, because the first execution of a freshly linked binary is
-    # assessed by the system whatever is inside it.
-    if [ -n "${RUN_SKIP:-}" ]; then
-        drop=0
-        IFS=, read -r -a _unwanted <<< "$RUN_SKIP"
-        for w in "${_unwanted[@]}"; do
-            case "$name" in *"$w"*) drop=1; break ;; esac
-        done
-        [ "$drop" = 0 ] || continue
-    fi
-    selected=$((selected+1))
+# 9.2.0 — RUN_JOBS harnesses at a time (default one). The e2e step is a
+# sum of harnesses whose own test time is minutes apart, run one after
+# another; with several at once the step costs about its slowest harness.
+# Largest binary first, so the longest harness starts at once rather
+# than last.
+results=$(mktemp -d -t spg-testresults.XXXXXX)
+trap 'rm -f "$list" "$times" "$build_err"; rm -rf "$results"' EXIT
+jobs_max="${RUN_JOBS:-1}"
+
+run_one() {
+    local idx=$1 exe=$2 pkg=$3 name=$4 started out rc inner t
     # cargo runs a test binary with the package root as its working
     # directory, and fixtures are opened relative to it.
     started=$(date +%s)
@@ -133,30 +114,79 @@ while IFS=$'\t' read -r exe pkg name || [ -n "${exe:-}" ]; do
     # a few (those harnesses), which is the question the step-level
     # number cannot answer.
     #
-    # v7.39.13 — and prints it as it goes. This file wrote the rows to a
-    # temp file and showed them only in the summary, so a step that ran
-    # 3,911 s printed one banner and then nothing for over an hour:
-    # there was no way to see where it was without waiting for it to
-    # end, and no record afterwards of when each harness started.
-    #
-    # v7.39.13 — and libtest's own figure beside the wall clock. The
-    # two answer different questions: `finished in` is the tests, the
-    # wall clock is the tests plus building the process, loading it,
-    # and whatever it spawns. A step whose sum of test time is minutes
-    # and whose wall clock is an hour is not a slow test suite.
+    # v7.39.13 — and prints it as it goes, so a long step shows where it
+    # is. libtest's own figure goes beside the wall clock: `finished in`
+    # is the tests, the wall clock is the tests plus building the
+    # process, loading it, and whatever it spawns.
     inner=$(printf '%s' "$out" | grep -oE 'finished in [0-9.]+s' | tail -1 | cut -d' ' -f3)
     printf '%6ss wall  %8s in-test  %s\n' \
         "$(( $(date +%s) - started ))" "${inner:-?}" "$name" | tee -a "$times"
     t=$(printf '%s' "$out" | grep -oE '[0-9]+ passed' | head -1 | cut -d' ' -f1)
-    tests=$(( tests + ${t:-0} ))
+    printf '%s\t%s\t%s\n' "$rc" "${t:-0}" "$name" > "$results/$idx.rc"
+    if [ "$rc" != 0 ]; then
+        printf '%s\n' "$out" | tail -40 >&2
+    fi
+}
+
+selected=0
+while IFS=$'\t' read -r exe pkg name || [ -n "${exe:-}" ]; do
+    [ -x "$exe" ] || continue
+    # RUN_FILTER is a comma-separated list of substrings; a harness runs
+    # when its <package>::<target> label contains any of them.
+    if [ -n "${RUN_FILTER:-}" ]; then
+        keep=0
+        IFS=, read -r -a _wanted <<< "$RUN_FILTER"
+        for w in "${_wanted[@]}"; do
+            case "$name" in *"$w"*) keep=1; break ;; esac
+        done
+        [ "$keep" = 1 ] || continue
+    fi
+    # v7.39.13 — and RUN_SKIP is the other direction, for harnesses this
+    # profile cannot run. `perf_gate` and `slo_smoke` compile to zero
+    # tests under debug, and `gate.sh gates` runs them in release, which
+    # is where they mean anything. Executing them here cost 222 s of the
+    # e2e step's 1,356 s -- `spg-server::slo_smoke` alone spent 56 s
+    # running nothing, because the first execution of a freshly linked
+    # binary is assessed by the system whatever is inside it.
+    if [ -n "${RUN_SKIP:-}" ]; then
+        drop=0
+        IFS=, read -r -a _unwanted <<< "$RUN_SKIP"
+        for w in "${_unwanted[@]}"; do
+            case "$name" in *"$w"*) drop=1; break ;; esac
+        done
+        [ "$drop" = 0 ] || continue
+    fi
+    selected=$((selected+1))
+    # Polled: macOS ships bash 3.2, which has no `wait -n`.
+    while [ "$(jobs -rp | wc -l)" -ge "$jobs_max" ]; do
+        sleep 0.2
+    done
+    run_one "$selected" "$exe" "$pkg" "$name" &
+done < <(while IFS=$'\t' read -r exe pkg name; do
+    printf '%s\t%s\t%s\t%s\n' "$(wc -c < "$exe" 2>/dev/null || echo 0)" "$exe" "$pkg" "$name"
+done < "$list" | sort -t$'\t' -k1,1nr | cut -f2-)
+wait
+
+# A harness that left no result did not finish: that is a failure, not a
+# row to leave out of the count.
+finished=$(find "$results" -name '*.rc' | wc -l | tr -d ' ')
+if [ "$finished" -ne "$selected" ]; then
+    echo "$label: $selected harness(es) started, $finished reported a result" >&2
+    exit 1
+fi
+
+pass=0; fail=0; tests=0; failed_names=""
+for f in "$results"/*.rc; do
+    [ -e "$f" ] || continue
+    IFS=$'\t' read -r rc t name < "$f"
+    tests=$(( tests + t ))
     if [ "$rc" = 0 ]; then
         pass=$(( pass + 1 ))
     else
         fail=$(( fail + 1 ))
         failed_names="$failed_names $name"
-        printf '%s\n' "$out" | tail -40 >&2
     fi
-done < "$list"
+done
 
 # v7.40.11 — a filter that matches nothing is an instrument failure, not
 # a clean run. `gate.sh` asked for `RUN_FILTER=spg-sqlx-pgwire`, the

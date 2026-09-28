@@ -53,11 +53,12 @@ for arg in "$@"; do
     esac
 done
 
-# libtest args appended after `--` on full-tier runs.
-#
-TIER_ARGS=()
+# 9.2.0 — what the full tier adds to each harness: every `#[ignore]`d
+# test too. A selection change in d73a07c9 dropped the only three uses of
+# this, and from then on 115 ignored tests ran in no tier at all.
+TIER_ARGS=""
 if [[ "$FULL" == 1 ]]; then
-    TIER_ARGS+=(--include-ignored)
+    TIER_ARGS="--include-ignored"
 fi
 
 # Crates with a release-only perf_gate integration target.
@@ -167,6 +168,11 @@ run_e2e() {
     # Overridable from the environment; a dead server still reds.
     export RUST_TEST_THREADS="${RUST_TEST_THREADS:-6}"
     export SPG_TEST_SPAWN_DEADLINE_SECS="${SPG_TEST_SPAWN_DEADLINE_SECS:-30}"
+    # 9.2.0 — three harnesses at a time. Measured on lx64, same build,
+    # alternating: one at a time 189 s and 147 s, three at a time 98 s
+    # and 95 s, all four 48/48 harnesses and 10,096 tests green (load
+    # 20-42 from other work on the machine throughout).
+    export RUN_JOBS="${RUN_JOBS:-3}"
     # --tests = every test target (the merged e2e binaries, plus
     # in-crate unittests, plus the perf/SLO targets — which compile
     # empty under debug, so this stays a functional sweep).
@@ -189,7 +195,7 @@ run_e2e() {
     # profile they hold zero tests, and `run_gates` runs them in release
     # where they do. Measured: nine such harnesses, 222 s of this step's
     # 1,356 s, 0.00 s of tests between them.
-    RUN_SKIP=perf_gate,slo_smoke scripts/run-test-binaries.sh e2e \
+    RUN_SKIP=perf_gate,slo_smoke RUN_ARGS="$TIER_ARGS" scripts/run-test-binaries.sh e2e \
         --workspace --exclude spg-bench-competitor --tests
 
     # v7.39.5 — and the wire panel a second time, under the collation the
@@ -358,9 +364,10 @@ run_biz() {
 run_gates_timing() {
     banner "gates-timing (latency gates, exclusive)"
     ensure_release_build
-    RUN_FILTER=slo_smoke scripts/run-test-binaries.sh "gates-timing: slo_smoke" \
+    # One harness at a time, whatever the e2e step exported: these time.
+    RUN_JOBS=1 RUN_FILTER=slo_smoke RUN_ARGS="$TIER_ARGS" scripts/run-test-binaries.sh "gates-timing: slo_smoke" \
         --release --workspace --exclude spg-bench-competitor --tests
-    RUN_FILTER=perf_gate scripts/run-test-binaries.sh "gates-timing: perf_gate" \
+    RUN_JOBS=1 RUN_FILTER=perf_gate RUN_ARGS="$TIER_ARGS" scripts/run-test-binaries.sh "gates-timing: perf_gate" \
         --release --workspace --exclude spg-bench-competitor --tests
 }
 

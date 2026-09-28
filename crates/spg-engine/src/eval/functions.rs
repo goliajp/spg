@@ -20890,27 +20890,31 @@ mod arity_table_generator {
         }
     }
 
-    /// Print the known-name table, so it can be checked in.
+    /// Print the known-name table, so it can be checked in (`--nocapture`
+    /// shows it). A generator, not an assertion: it prints and passes, so
+    /// a tier that runs every ignored test does not read it as a failure.
     #[test]
     #[ignore]
     fn print_known_names_table() {
+        extern crate std;
         let rows: alloc::vec::Vec<alloc::string::String> = dispatch_names()
             .into_iter()
             .filter(|n| super::probe_knows_name(n))
             .map(|n| alloc::format!("    \"{n}\","))
             .collect();
-        panic!(
+        std::println!(
             "KNOWN_NAMES_BEGIN\n{}\nKNOWN_NAMES_END rows={}",
             rows.join("\n"),
             rows.len()
         );
     }
 
-    /// Print the table this build derives, so it can be checked in.
-    /// Ignored by default — it is a generator, not an assertion.
+    /// Print the table this build derives, so it can be checked in, the
+    /// same way as [`print_known_names_table`].
     #[test]
     #[ignore]
     fn print_arity_table() {
+        extern crate std;
         let mut rows: alloc::vec::Vec<alloc::string::String> = alloc::vec::Vec::new();
         for name in dispatch_names() {
             let refused: alloc::vec::Vec<usize> = (0..=8)
@@ -20921,9 +20925,7 @@ mod arity_table_generator {
             }
             rows.push(alloc::format!("    (\"{name}\", &{refused:?}),"));
         }
-        // The crate is `no_std`, so the table comes out through the
-        // one channel a test always has: the panic message.
-        panic!(
+        std::println!(
             "ARITY_TABLE_BEGIN\n{}\nARITY_TABLE_END rows={}",
             rows.join("\n"),
             rows.len()
