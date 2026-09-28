@@ -4052,7 +4052,7 @@ impl Parser {
                                     self.advance();
                                 }
                                 _ => {
-                                    table = Some(self.expect_ident_like()?);
+                                    table = Some(self.expect_relation_name()?);
                                     break;
                                 }
                             }
@@ -4299,7 +4299,7 @@ impl Parser {
                 let target = match self.peek() {
                     Token::Eof | Token::Semicolon => None,
                     Token::Ident(_) | Token::QuotedIdent(_) => {
-                        Some(self.expect_ident_like()?)
+                        Some(self.expect_relation_name()?)
                     }
                     other => {
                         return Err(self.err(format!(
