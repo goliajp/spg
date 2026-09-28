@@ -640,8 +640,8 @@ fn locking_clauses_inside_subqueries_take_their_locks() {
     write_in(&mut a, ta, "ROLLBACK").unwrap();
 }
 
-/// What SPG cannot enforce yet is said, not swallowed: a locking subquery
-/// inside another correlated subquery runs unlocked, with a notice.
+/// What SPG cannot enforce yet is said, not swallowed: a derived table
+/// that locks, inside a correlated subquery, runs unlocked with a notice.
 #[test]
 fn an_unenforced_locking_subquery_says_so() {
     let mut r = root();
@@ -652,8 +652,8 @@ fn an_unenforced_locking_subquery_says_so() {
     write_in(
         &mut a,
         ta,
-        "SELECT j.id FROM jobs j WHERE EXISTS (SELECT 1 FROM jobs m WHERE m.id = j.id \
-         AND m.taken = (SELECT k.taken FROM jobs k WHERE k.id = m.id FOR UPDATE))",
+        "SELECT j.id FROM jobs j WHERE EXISTS \
+         (SELECT 1 FROM (SELECT * FROM jobs k FOR UPDATE) d WHERE d.id = j.id)",
     )
     .unwrap();
     let notices: Vec<String> = a.take_notices().iter().map(|n| format!("{n:?}")).collect();

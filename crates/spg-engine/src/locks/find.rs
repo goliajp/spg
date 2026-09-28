@@ -45,7 +45,9 @@ pub(crate) fn nested_locking_strength(stmt: &mut Statement) -> Option<spg_sql::a
 
 /// The first locking clause of `s`, below it, or in a subquery of any of
 /// their expressions, at any depth.
-fn deep_lock(s: &mut spg_sql::ast::SelectStatement) -> Option<spg_sql::ast::LockStrength> {
+pub(super) fn deep_lock(
+    s: &mut spg_sql::ast::SelectStatement,
+) -> Option<spg_sql::ast::LockStrength> {
     if let Some(l) = first_lock(s) {
         return Some(l);
     }

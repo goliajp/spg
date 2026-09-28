@@ -22,9 +22,10 @@ impl crate::Engine {
     /// notes those another transaction holds), the subquery is evaluated
     /// with those excluded, and its value replaces it, so the statement
     /// runs on as before. A derived table or a CTE whose body locks has
-    /// its rows locked here and keeps its skip set for the statement.
-    /// Whatever is still left — a correlated subquery, one nested in
-    /// another subquery's expression — is told to the client.
+    /// its rows locked here and keeps its skip set for the statement, and a
+    /// correlated one is run for the rows its position evaluates it on,
+    /// through however many subqueries enclose it. Whatever is still left
+    /// is told to the client.
     pub(crate) fn lock_nested_subqueries(
         &mut self,
         stmt: &mut spg_sql::ast::Statement,
@@ -34,35 +35,30 @@ impl crate::Engine {
         if super::nested_locking_strength(stmt).is_none() {
             return Ok(());
         }
-        if let S::Select(sel) = stmt {
-            self.validate_locking_clause(sel)?;
-        }
         let mut on_expr = |e: &mut spg_sql::ast::Expr| -> Result<(), crate::EngineError> {
             self.lock_expr_subqueries(e, cancel)
         };
         match stmt {
-            S::Select(sel) => crate::substitute::walk_select_exprs_mut(sel, &mut on_expr)?,
-            S::Insert(i) => crate::substitute::walk_insert_exprs_mut(i, &mut on_expr)?,
-            S::Update(u) => crate::substitute::walk_update_exprs_mut(u, &mut on_expr)?,
-            S::Delete(d) => crate::substitute::walk_delete_exprs_mut(d, &mut on_expr)?,
-            S::Merge(m) => crate::substitute::walk_merge_exprs_mut(m, &mut on_expr)?,
-            _ => {}
-        }
-        match stmt {
-            S::Update(u) => self.lock_correlated_update(u)?,
-            S::Delete(d) => self.lock_correlated_delete(d)?,
-            S::Merge(m) => self.lock_merge(m)?,
+            S::Select(sel) => self.lock_inside_select(sel, cancel)?,
             S::Insert(i) => {
+                crate::substitute::walk_insert_exprs_mut(i, &mut on_expr)?;
                 if let Some(src) = i.select_source.as_deref_mut() {
                     self.lock_correlated(src)?;
                 }
             }
+            S::Update(u) => {
+                crate::substitute::walk_update_exprs_mut(u, &mut on_expr)?;
+                self.lock_correlated_update(u)?;
+            }
+            S::Delete(d) => {
+                crate::substitute::walk_delete_exprs_mut(d, &mut on_expr)?;
+                self.lock_correlated_delete(d)?;
+            }
+            S::Merge(m) => {
+                crate::substitute::walk_merge_exprs_mut(m, &mut on_expr)?;
+                self.lock_merge(m)?;
+            }
             _ => {}
-        }
-        if let S::Select(sel) = stmt {
-            self.lock_correlated(sel)?;
-            self.lock_locking_derived(sel)?;
-            self.lock_cte_bodies(sel)?;
         }
         if let Some(strength) = super::nested_locking_strength(stmt) {
             self.notice(alloc::format!(
@@ -72,6 +68,22 @@ impl crate::Engine {
             ));
         }
         Ok(())
+    }
+
+    /// Every locking clause a SELECT reads under — in its expressions, its
+    /// correlated subqueries, its derived tables and CTEs.
+    fn lock_inside_select(
+        &mut self,
+        sel: &mut SelectStatement,
+        cancel: crate::CancelToken<'_>,
+    ) -> Result<(), EngineError> {
+        self.validate_locking_clause(sel)?;
+        crate::substitute::walk_select_exprs_mut(sel, &mut |e| {
+            self.lock_expr_subqueries(e, cancel)
+        })?;
+        self.lock_correlated(sel)?;
+        self.lock_locking_derived(sel)?;
+        self.lock_cte_bodies(sel)
     }
 
     fn lock_expr_subqueries(
@@ -87,10 +99,18 @@ impl crate::Engine {
                     | Expr::Exists { subquery: s, .. }
                     | Expr::InSubquery { subquery: s, .. }
                     | Expr::RowInSubquery { subquery: s, .. }
-                    | Expr::RowCmpSubquery { subquery: s, .. } => &**s,
+                    | Expr::RowCmpSubquery { subquery: s, .. } => &mut **s,
                     _ => return Ok(()),
                 };
-                if inner.locking.is_none() || crate::subquery::select_is_correlated(inner) {
+                if crate::subquery::select_is_correlated(inner) {
+                    return Ok(());
+                }
+                if inner.locking.is_none() {
+                    // Run once for the statement: what it holds locks as it
+                    // would standing alone.
+                    if super::find::deep_lock(inner).is_some() {
+                        self.lock_inside_select(inner, cancel)?;
+                    }
                     return Ok(());
                 }
                 let inner = inner.clone();

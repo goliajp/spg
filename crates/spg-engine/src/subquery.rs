@@ -4375,21 +4375,16 @@ pub(crate) fn select_is_correlated(s: &SelectStatement) -> bool {
     // alias joins the inner scope like any other name, and the ordinary
     // scan decides — plus the check below, since a derived body that is
     // itself correlated reaches outside its own scope.
-    let mut inner: Vec<&str> = Vec::new();
-    if let Some(a) = &from.primary.alias {
-        inner.push(a.as_str());
-    }
-    if !from.primary.name.is_empty() {
-        inner.push(from.primary.name.as_str());
-    }
-    for j in &from.joins {
-        if let Some(a) = &j.table.alias {
-            inner.push(a.as_str());
-        }
-        if !j.table.name.is_empty() {
-            inner.push(j.table.name.as_str());
-        }
-    }
+    // An alias hides the relation's own name (PostgreSQL: `SELECT t.a
+    // FROM t x` is an invalid reference), so `t.a` there is an outer one.
+    let inner: Vec<&str> = core::iter::once(&from.primary)
+        .chain(from.joins.iter().map(|j| &j.table))
+        .filter_map(|t| {
+            t.alias
+                .as_deref()
+                .or((!t.name.is_empty()).then_some(t.name.as_str()))
+        })
+        .collect();
     // Gather every expression position that evaluates in this
     // statement's own scope (NOT inside nested subquery bodies — the
     // visitor reports those via the subquery callback, which we drop).

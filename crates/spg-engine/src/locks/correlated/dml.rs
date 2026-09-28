@@ -10,7 +10,8 @@ use spg_sql::ast::{
     UpdateStatement,
 };
 
-use super::{select_from, split_where, take_locking_correlated};
+use super::place::{split_where, take_locking_correlated};
+use super::select_from;
 use crate::{Engine, EngineError};
 
 impl Engine {

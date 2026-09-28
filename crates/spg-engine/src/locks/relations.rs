@@ -271,13 +271,12 @@ impl Engine {
 }
 
 /// The row positions a probe column names: one identity, or, from a
-/// correlated subquery, the text of each identity it returned.
+/// correlated subquery, the text of each identity it returned, `;`-joined.
 fn row_positions(v: Option<&Value<'_>>) -> Vec<usize> {
     match v {
         Some(Value::Tid(_, n)) => alloc::vec![*n as usize - 1],
-        Some(Value::TextArray(items)) => items
-            .iter()
-            .flatten()
+        Some(Value::Text(t)) => t
+            .split(';')
             .filter_map(|t| {
                 let (_, n) = t.trim_matches(|c| c == '(' || c == ')').split_once(',')?;
                 n.parse::<usize>().ok()?.checked_sub(1)

@@ -451,3 +451,38 @@ fn a_merge_locks_what_postgresql_locks() {
         }
     }
 }
+
+/// Through however many subqueries enclose it, a correlated locking
+/// subquery runs for the rows each level evaluates it on.
+#[test]
+fn a_locking_subquery_two_levels_down_locks() {
+    for (sql, locked) in [
+        (
+            "SELECT lj.k FROM lj WHERE lj.k = 1 AND EXISTS (SELECT 1 FROM lj m WHERE m.id = lj.id \
+             AND m.k = (SELECT id FROM lk WHERE lk.id = m.k FOR UPDATE))",
+            [true, false, false],
+        ),
+        (
+            "SELECT * FROM lj WHERE lj.k IN (SELECT m.k FROM lj m WHERE EXISTS \
+             (SELECT 1 FROM lk WHERE lk.id = m.k AND lk.id = 2 FOR UPDATE))",
+            [false, true, false],
+        ),
+        (
+            "SELECT lj.k, (SELECT count(*) FROM lj m WHERE m.k = lj.k AND EXISTS \
+             (SELECT 1 FROM lk WHERE lk.id = m.k FOR UPDATE)) FROM lj WHERE lj.k = 2",
+            [false, true, false],
+        ),
+        (
+            "SELECT (SELECT (SELECT id FROM lk WHERE id = 3 FOR UPDATE))",
+            [false, false, true],
+        ),
+    ] {
+        for (n, held) in (1..=3).zip(locked) {
+            let got = contend(
+                sql,
+                &format!("SELECT id FROM lk WHERE id = {n} FOR UPDATE NOWAIT"),
+            );
+            assert_eq!(got == "55P03", held, "row {n}: {sql} -> {got}");
+        }
+    }
+}
