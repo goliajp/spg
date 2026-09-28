@@ -5,6 +5,7 @@
 //! methods are dispatched from `Engine::execute` (hence pub(crate)) and
 //! drive the catalog / storage schema mutations.
 
+mod constraint_names;
 mod drop_schema;
 mod type_drop;
 mod types;
@@ -276,8 +277,26 @@ impl Engine {
         // v7.39 (round 735, S14/B3) — any table-shape change invalidates
         // a dependent materialized view's refresh watermark.
         self.bump_table_change(&table_name);
+        let key = self
+            .active_catalog()
+            .get(&table_name)
+            .map(|t| t.schema().name.clone());
+        let pg = !self.sess().speaks_mysql;
+        if let Some(key) = key.as_deref().filter(|_| pg) {
+            self.freeze_constraint_names(key);
+        }
         for target in s.targets {
             self.exec_alter_table_subaction(&table_name, target)?;
+        }
+        // What the statement added is named now, the way it is named on
+        // PostgreSQL: at creation, not whenever it is next read.
+        if let Some(key) = self
+            .active_catalog()
+            .get(&table_name)
+            .map(|t| t.schema().name.clone())
+            .filter(|_| pg)
+        {
+            self.freeze_constraint_names(&key);
         }
         // v7.39 (round 215) — (re)build range-exclusion indexes after any
         // ALTER: ADD EXCLUDE installs a new one; DROP COLUMN cleared them (it
@@ -2983,35 +3002,7 @@ impl Engine {
         // name for the same object, which a later `ALTER TABLE … DROP
         // CONSTRAINT t_pkey` could not find. The derived names are written
         // down before the table's name changes.
-        if let Some(tbl) = self.active_catalog().get_written(&old, true) {
-            let bare_old = spg_sql::namespace::bare_of(&old).to_string();
-            let uniq: Vec<String> = tbl
-                .schema()
-                .uniqueness_constraints
-                .iter()
-                .map(|uc| crate::system_catalog::pg_unique_conname(tbl, uc, &bare_old))
-                .collect();
-            let fks: Vec<String> = tbl
-                .schema()
-                .foreign_keys
-                .iter()
-                .map(|fk| crate::system_catalog::pg_fk_conname(tbl, fk, &bare_old))
-                .collect();
-            let checks =
-                crate::system_catalog::pg_check_connames(tbl, &bare_old, &tbl.schema().checks);
-            if let Some(tbl) = self.active_catalog_mut().get_written_mut(&old, true) {
-                let sch = tbl.schema_mut();
-                for (uc, n) in sch.uniqueness_constraints.iter_mut().zip(uniq) {
-                    uc.name.get_or_insert(n);
-                }
-                for (fk, n) in sch.foreign_keys.iter_mut().zip(fks) {
-                    fk.name.get_or_insert(n);
-                }
-                for (ck, n) in sch.checks.iter_mut().zip(checks) {
-                    ck.name.get_or_insert(n);
-                }
-            }
-        }
+        self.freeze_constraint_names(&old);
         if self.active_catalog().get_written(&new, true).is_some() {
             return Err(EngineError::Unsupported(alloc::format!(
                 "relation {new:?} already exists"

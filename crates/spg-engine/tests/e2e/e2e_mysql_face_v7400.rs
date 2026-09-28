@@ -124,6 +124,9 @@ fn a_composite_primary_key_is_one_index_named_primary() {
 #[test]
 fn show_create_table_matches_mysqls_own_spelling() {
     let mut e = Engine::new();
+    // A MySQL client's table: its undeclared constraints are named the way
+    // MySQL names them.
+    e.set_mysql_dialect(true);
     e.execute("CREATE TABLE p (a INT NOT NULL, b INT NOT NULL, PRIMARY KEY (a,b))")
         .unwrap();
     e.execute(

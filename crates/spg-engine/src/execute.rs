@@ -2870,7 +2870,19 @@ impl Engine {
                 "prepared transactions are disabled HINT: Set \"max_prepared_transactions\" \
                  to a nonzero value.",
             ))),
-            Statement::CreateTable(s) => self.exec_create_table(s),
+            Statement::CreateTable(s) => {
+                let (name, qualified) = (s.name.clone(), s.name_qualified);
+                let result = self.exec_create_table(s)?;
+                if let Some(key) = self
+                    .active_catalog()
+                    .get_written(&name, qualified)
+                    .map(|t| t.schema().name.clone())
+                    .filter(|_| !self.sess().speaks_mysql)
+                {
+                    self.freeze_constraint_names(&key);
+                }
+                Ok(result)
+            }
             // v7.39 (round 218) — server-side cursors.
             Statement::DeclareCursor {
                 name,
