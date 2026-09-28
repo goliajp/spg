@@ -32,7 +32,10 @@ fn local_spawn(
     b.spawn()
 }
 
-const READ_TIMEOUT: Duration = Duration::from_secs(5);
+// A hang guard, not a latency budget: the whole e2e suite runs these
+// servers side by side, and a debug build on a loaded machine has taken
+// longer than 5 s to send a first row.
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 fn unique_tmpdir(tag: &str) -> PathBuf {
     let nanos = crate::common::unique_nanos();
@@ -99,7 +102,7 @@ fn graceful_shutdown_drains_inflight_and_refuses_new_conns_and_exits_zero() {
         // Generous drain budget; test asserts the child exits well
         // before the budget so we know the drain logic — not the
         // deadline — released the process.
-        &[("SPG_SHUTDOWN_DEADLINE_SEC", "10".to_string())],
+        &[("SPG_SHUTDOWN_DEADLINE_SEC", "60".to_string())],
     );
     let mut c = common::ChildGuard(raw);
     let mut bootstrap = common::connect_to(&addrs.native);
@@ -166,7 +169,7 @@ fn graceful_shutdown_drains_inflight_and_refuses_new_conns_and_exits_zero() {
         // the whole shutdown deadline: a drain still finishing at
         // 101ms failed the test with everything behaving correctly.
         // Poll to the same deadline step 3 uses instead.
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + Duration::from_secs(50);
         loop {
             if c.0.try_wait().ok().flatten().is_some() {
                 break true;
@@ -182,8 +185,8 @@ fn graceful_shutdown_drains_inflight_and_refuses_new_conns_and_exits_zero() {
         "new connection wasn't refused and child still running"
     );
 
-    // 3. Child exits with status 0, well within the 10s budget.
-    let deadline = Instant::now() + Duration::from_secs(8);
+    // 3. Child exits with status 0, well within the 60 s budget.
+    let deadline = Instant::now() + Duration::from_secs(50);
     let status = loop {
         if let Some(s) = c.0.try_wait().expect("try_wait") {
             break s;

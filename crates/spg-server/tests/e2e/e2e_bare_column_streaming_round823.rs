@@ -36,7 +36,9 @@ use std::net::TcpStream;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-const READ_TIMEOUT: Duration = Duration::from_secs(60);
+// A hang guard: the 200,000-row insert in a debug build, beside the rest
+// of the e2e suite on a loaded machine, has taken longer than 60 s.
+const READ_TIMEOUT: Duration = Duration::from_secs(180);
 
 struct PgMessage {
     ty: u8,
