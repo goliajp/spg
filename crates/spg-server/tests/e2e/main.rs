@@ -1,7 +1,6 @@
-//! Every e2e module in one test target: one link, and libtest runs the
-//! modules in parallel in-process. Each spawns its own server on a
-//! kernel-assigned port with scratch dirs named by `common::unique_nanos`
-//! (the clock alone repeats within a microsecond on macOS).
+//! Every e2e module in one test target, run in parallel in-process; each
+//! spawns its own server on a kernel-assigned port, with scratch dirs
+//! named by `common::unique_nanos`.
 
 #[path = "../common/mod.rs"]
 mod common;
@@ -233,6 +232,7 @@ mod e2e_implicit_tx_multi_round803;
 #[allow(unused_mut, unused_variables)]
 mod e2e_index;
 mod e2e_index_only_stream_round564;
+mod e2e_inheritance_scan_920;
 mod e2e_isolation_leak_round553;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_json;

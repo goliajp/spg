@@ -1655,19 +1655,17 @@ impl Engine {
                 // propagates, so a failed statement does not eat rows.
                 return self.exec_partition_key_update(stmt, &key_cols, cancel);
             }
-            let mut children =
-                crate::partition::children_of_parent(self.active_catalog(), &stmt.table);
-            if inherit_fanout {
-                children.push(stmt.table.clone());
-            }
+            let children = crate::partition::fanout_members(
+                self.active_catalog(),
+                &stmt.table,
+                inherit_fanout,
+            );
             let mut total_affected = 0usize;
             let mut ret_columns: Option<Vec<ColumnSchema>> = None;
             let mut ret_rows: Vec<Row<'static>> = Vec::new();
             for child in children {
                 let mut child_stmt = stmt.clone();
-                // The parent's own term carries ONLY, which is what
-                // stops the recursive call re-entering this fan-out.
-                child_stmt.only = child == stmt.table;
+                child_stmt.only = inherit_fanout || child == stmt.table;
                 child_stmt.table = child;
                 match self.exec_update_cancel(&child_stmt, cancel)? {
                     QueryResult::CommandOk { affected, .. } => total_affected += affected,
@@ -3994,19 +3992,17 @@ impl Engine {
         {
             let inherit_fanout =
                 !crate::partition::is_partition_parent(self.active_catalog(), &stmt.table);
-            let mut children =
-                crate::partition::children_of_parent(self.active_catalog(), &stmt.table);
-            if inherit_fanout {
-                // The parent's own rows are a term too — as ONLY, so the
-                // recursive call stops here.
-                children.push(stmt.table.clone());
-            }
+            let children = crate::partition::fanout_members(
+                self.active_catalog(),
+                &stmt.table,
+                inherit_fanout,
+            );
             let mut total_affected = 0usize;
             let mut ret_columns: Option<Vec<ColumnSchema>> = None;
             let mut ret_rows: Vec<Row<'static>> = Vec::new();
             for child in children {
                 let mut child_stmt = stmt.clone();
-                child_stmt.only = child == stmt.table;
+                child_stmt.only = inherit_fanout || child == stmt.table;
                 child_stmt.table = child;
                 match self.exec_delete_cancel(&child_stmt, cancel)? {
                     QueryResult::CommandOk { affected, .. } => total_affected += affected,

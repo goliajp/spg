@@ -43,11 +43,14 @@ fn explain_lists_kept_children_for_list_eq_predicate() {
         .unwrap();
 
     let plan = explain_text(&mut e, "EXPLAIN SELECT * FROM cust WHERE region = 'jp'");
-    // v7.39 (round 224) — PG-shaped plan: a partition parent renders as
-    // Append over the surviving children.
-    assert!(plan.contains("Append"), "missing Append: {plan}");
+    // PG 18.6: the one surviving partition is scanned alone, under the
+    // parent's name — no Append over a single child.
     assert!(
-        plan.contains("Seq Scan on cust_apac"),
+        !plan.contains("Append"),
+        "one child needs no Append: {plan}"
+    );
+    assert!(
+        plan.contains("Seq Scan on cust_apac cust"),
         "expected kept child cust_apac, got: {plan}"
     );
     assert!(

@@ -662,6 +662,7 @@ fn scan_node(
     where_: Option<&Expr>,
     cte_names: &[String],
     index_only: bool,
+    only: bool,
 ) -> PlanNode {
     let alias_sfx = match alias {
         Some(a) if a != name => alloc::format!(" {a}"),
@@ -675,33 +676,46 @@ fn scan_node(
         }
         return n;
     }
-    // A partition parent renders as PG's Append over the surviving
-    // children (the engine's prune pass decides which stay — the same
-    // kept-set the pre-r224 format printed as `kept=[…]`).
-    if crate::partition::is_partition_parent(engine.active_catalog(), name) {
-        let mut app = PlanNode::new(String::from("Append"));
-        let kept = where_
+    // A partitioned table is PG's Append over the partitions that survive
+    // pruning, an inheritance parent over itself and every descendant;
+    // one member left is scanned alone, under the parent's alias.
+    let cat = engine.active_catalog();
+    let members = if crate::partition::is_partition_parent(cat, name) {
+        where_
             .and_then(|_| engine.explain_partition_kept_children_by_where(name, where_))
-            .or_else(|| engine.explain_partition_kept_children_by_where(name, None));
-        if let Some(children) = kept {
-            for c in &children {
-                let mut sc = PlanNode::new(alloc::format!("Seq Scan on {c}"));
-                if let Some(w) = where_ {
-                    sc.attrs.push(alloc::format!("Filter: {}", pg_cond(w)));
-                }
-                app.children.push(sc);
-            }
-        }
-        if app.children.is_empty() {
-            // Every child pruned (or prune unavailable): PG shows a
-            // one-child Append over the parent relation name.
-            let mut sc = PlanNode::new(alloc::format!("Seq Scan on {name}{alias_sfx}"));
+            .or_else(|| engine.explain_partition_kept_children_by_where(name, None))
+    } else if !only && crate::partition::has_inheritance_children(cat, name) {
+        let mut m = alloc::vec![String::from(name)];
+        m.extend(crate::partition::inheritance_descendants(cat, name));
+        Some(m)
+    } else {
+        None
+    };
+    if let Some(members) = members {
+        let label = alias.unwrap_or(name);
+        let scan = |m: &str, a: &str| {
+            let mut sc = PlanNode::new(alloc::format!("Seq Scan on {m} {a}"));
             if let Some(w) = where_ {
                 sc.attrs.push(alloc::format!("Filter: {}", pg_cond(w)));
             }
-            app.children.push(sc);
+            sc
+        };
+        match members.as_slice() {
+            [one] => return scan(one, label),
+            [] => {
+                let mut app = PlanNode::new(String::from("Append"));
+                app.children.push(scan(name, label));
+                return app;
+            }
+            many => {
+                let mut app = PlanNode::new(String::from("Append"));
+                for (i, m) in many.iter().enumerate() {
+                    app.children
+                        .push(scan(m, &alloc::format!("{label}_{}", i + 1)));
+                }
+                return app;
+            }
         }
-        return app;
     }
     // v7.38.14 — ask what the EXECUTOR asks, which is more than one
     // question.
@@ -1472,6 +1486,7 @@ fn build_plan_tree(stmt: &SelectStatement, engine: &Engine) -> PlanNode {
                     }),
                     &cte_names,
                     engine.stmt_takes_index_only_scan(stmt),
+                    from.primary.only,
                 ),
             };
             // Fold joins left-deep: equality ON -> Hash Join (right side
@@ -1498,6 +1513,7 @@ fn build_plan_tree(stmt: &SelectStatement, engine: &Engine) -> PlanNode {
                         None,
                         &cte_names,
                         false,
+                        j.table.only,
                     ),
                 };
                 let (verb, hashable) = match j.kind {
@@ -1854,14 +1870,14 @@ impl Engine {
             }
             spg_sql::ast::Statement::Update(u) => {
                 let mut root = PlanNode::new(alloc::format!("Update on {}", u.table));
-                let child = scan_node(self, &u.table, None, u.where_.as_ref(), &[], false);
+                let child = scan_node(self, &u.table, None, u.where_.as_ref(), &[], false, true);
                 root.cost = child.cost.map(|(cs, ct, _, _)| (cs, ct, 0, 0));
                 root.children.push(child);
                 Some(root)
             }
             spg_sql::ast::Statement::Delete(d) => {
                 let mut root = PlanNode::new(alloc::format!("Delete on {}", d.table));
-                let child = scan_node(self, &d.table, None, d.where_.as_ref(), &[], false);
+                let child = scan_node(self, &d.table, None, d.where_.as_ref(), &[], false, true);
                 root.cost = child.cost.map(|(cs, ct, _, _)| (cs, ct, 0, 0));
                 root.children.push(child);
                 Some(root)
@@ -1994,22 +2010,6 @@ impl Engine {
                 }
             }
         } else if e.analyze {
-            // v6.2.4 — EXPLAIN ANALYZE annotates each operator line
-            // with `(rows=N)` where the row count is computable
-            // without re-executing the full query:
-            //   - Top-level operator (first non-indented line):
-            //     rows = final result.len()
-            //   - "From: <table> [full scan]" lines: rows =
-            //     table.rows().len() (catalog read; no execution)
-            //   - "From: <table> [index seek]": indeterminate —
-            //     the index step would need re-execution; v6.2.5
-            //     adds per-operator wall-clock + hot/cold rows
-            //     instrumentation that makes this concrete.
-            //   - Everything else: marked `(—)` so the surface
-            //     stays well-defined without silently dropping
-            //     stats. v6.2.5 fills in via inline executor
-            //     instrumentation.
-            // Total elapsed lands on a trailing `Total: …` line.
             // v7.39 (round 225) — ANALYZE executes; SPG supports it for
             // SELECT bodies only (a DML ANALYZE would have to really write).
             let Some(sel) = sel else {
@@ -2049,24 +2049,10 @@ impl Engine {
                 .peak_bytes
                 .store(0, core::sync::atomic::Ordering::Relaxed);
             let started = self.clock.map(|f| f());
-            // v7.37 (round 903) — ANALYZE runs the path the QUERY runs.
-            //
-            // This called `exec_select_cancel`, the materialising executor,
-            // while a client's SELECT arrives through
-            // `execute_readonly_select_streaming_prepared`. So the plan
-            // measured one execution and described another. Round 882 made
-            // the divergence visible — a single-table ORDER BY spills over
-            // the wire and does not here, so `Sort Method` said `quicksort`
-            // for a sort that had gone to disk — and rounds 900-902 showed
-            // it is worse than a wrong label: every stage timing read off
-            // ANALYZE was measuring a walk the client does not take.
-            // Scanning 10k rows costs 2.4 ms materialising, and the
-            // streaming walk is not that, so "which stage is slow" could
-            // not be answered from here at all.
-            //
-            // The streaming entry falls back to the materialising one for
-            // whatever it cannot claim, so nothing this used to explain
-            // stops being explained. Rows are counted and dropped, which is
+            // v7.37 (round 903) — ANALYZE runs the path the query runs (the
+            // streaming entry, which falls back to the materialising one for what
+            // it cannot claim); measuring the other walk gave a sort that had gone
+            // to disk `quicksort` and stage timings of a path the client never took.
             // what ANALYZE does with them either way.
             let exec_rows =
                 self.execute_readonly_select_streaming_prepared(sel, cancel, |item| {

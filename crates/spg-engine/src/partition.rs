@@ -16,24 +16,15 @@ use spg_storage::{Catalog, PartitionBound, PartitionRole, Value};
 use crate::EngineError;
 use crate::conversions::literal_expr_to_value;
 
-/// True when `table_name`'s schema carries `PartitionRole::Parent`.
-/// v7.39 (round 645) — is this relation the parent of anything, by
-/// either mechanism?
-///
-/// A declarative partition parent says so in its OWN schema. An
-/// inheritance parent does not: it is an ordinary table, and the only
-/// record of the relationship lives in the children. So this asks the
-/// children, and it is the question the FROM-clause fan-out actually
-/// wants — `is_partition_parent` answers a narrower one.
+/// Is this relation the parent of anything, by either mechanism? An
+/// inheritance parent is an ordinary table; only its children record it.
 pub(crate) fn has_children(catalog: &Catalog, table_name: &str) -> bool {
     is_partition_parent(catalog, table_name) || !children_of_parent(catalog, table_name).is_empty()
 }
 
-/// v7.39 (round 645) — does this relation have INHERITANCE children
-/// specifically? They differ from partitions in three ways that the
-/// engine has to keep apart: the parent holds rows of its own, an
-/// INSERT into it does not route, and dropping it without CASCADE is an
-/// error rather than a cascade.
+/// Does this relation have INHERITANCE children? Unlike a partitioned
+/// table's, the parent holds rows, an INSERT into it does not route, and
+/// dropping it without CASCADE is refused.
 pub(crate) fn has_inheritance_children(catalog: &Catalog, table_name: &str) -> bool {
     children_of_parent(catalog, table_name).iter().any(|c| {
         catalog.get(c).is_some_and(|t| {
@@ -43,6 +34,35 @@ pub(crate) fn has_inheritance_children(catalog: &Catalog, table_name: &str) -> b
             )
         })
     })
+}
+
+/// Every table below an inheritance parent, each once (a table with two
+/// parents in the tree is reached twice), level by level: PG's order.
+pub(crate) fn inheritance_descendants(catalog: &Catalog, parent: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut level = children_of_parent(catalog, parent);
+    while !level.is_empty() {
+        let mut next = Vec::new();
+        for t in level {
+            if !out.contains(&t) {
+                next.extend(children_of_parent(catalog, &t));
+                out.push(t);
+            }
+        }
+        level = next;
+    }
+    out
+}
+
+/// The tables an UPDATE or DELETE on `table` visits: a partitioned
+/// table's partitions, or an inheritance parent then its descendants.
+pub(crate) fn fanout_members(catalog: &Catalog, table: &str, inheritance: bool) -> Vec<String> {
+    if !inheritance {
+        return children_of_parent(catalog, table);
+    }
+    let mut members = alloc::vec![String::from(table)];
+    members.extend(inheritance_descendants(catalog, table));
+    members
 }
 
 pub(crate) fn is_partition_parent(catalog: &Catalog, table_name: &str) -> bool {
@@ -90,14 +110,7 @@ pub(crate) fn children_of_parent(catalog: &Catalog, parent: &str) -> Vec<String>
 }
 
 /// Evaluate a `PARTITION OF … FOR VALUES FROM (expr) TO (expr)`
-/// boundary expression into a [`PartitionBound`].
-///
-/// v7.37.6-B locks the key column to TIMESTAMPTZ — every accepted
-/// bound therefore resolves to either `MinValue` / `MaxValue`(the
-/// PG sentinel keywords, which the parser surfaced as no-arg
-/// `FunctionCall { name: "MINVALUE" / "MAXVALUE" }` markers)or an
-/// `i64` microseconds-since-epoch literal coerced from a TIMESTAMPTZ
-/// (text) literal. Any other shape yields `EngineError::Unsupported`.
+/// boundary: `MINVALUE` / `MAXVALUE`, or a literal of the key's type.
 pub(crate) fn evaluate_partition_bound(expr: Expr) -> Result<PartitionBound, EngineError> {
     if let Expr::FunctionCall { name, args, .. } = &expr
         && args.is_empty()
@@ -136,9 +149,6 @@ pub(crate) fn evaluate_partition_bound(expr: Expr) -> Result<PartitionBound, Eng
     }
 }
 
-/// Range bound order, used by overlap detection and INSERT routing.
-/// `MinValue` is below every TIMESTAMPTZ; `MaxValue` is above every
-/// TIMESTAMPTZ. Two `TimestampTz` micros compare as `i64`.
 /// The i64-comparable payload of an ordered bound, or `None` for the
 /// sentinels / TEXT (handled separately). All integer-family, DATE and
 /// TIMESTAMPTZ bounds share one i64 ordering space; a partition's key
@@ -210,11 +220,6 @@ pub(crate) fn ranges_overlap(
     bound_cmp(a_lo, b_hi) == Ordering::Less && bound_cmp(b_lo, a_hi) == Ordering::Less
 }
 
-/// True when `value` falls inside the half-open `[lower, upper)`
-/// range of a `Range` child. Caller passes the key's i64 micros
-/// (extracted at INSERT time via `Value::Timestamptz`); the result
-/// follows PG's "inclusive-lower / exclusive-upper" rule.
-#[allow(dead_code)] // wired by commit #4 (INSERT routing)
 /// v7.37 D.45 — a routed key (as a [`PartitionBound`] built by
 /// [`value_to_bound`]) falls in `[lower, upper)`: PG's inclusive-lower /
 /// exclusive-upper rule. Works for every ordered bound type (int-family /
@@ -230,24 +235,10 @@ pub(crate) fn value_in_range(
     bound_cmp(key, lower) != Ordering::Less && bound_cmp(key, upper) == Ordering::Less
 }
 
-/// v7.37.16 (16.2) — PG-compatible-ish hash for a typed
-/// [`Value`]. PG uses a per-type `hashfn` (e.g. `hashint4`,
-/// `hashint8`, `hashtext`) that ultimately funnel through
-/// `hash_any_extended` and produce a `uint64`. We don't yet
-/// implement those exact opclass hashes — we use a stable
-/// `fnv1a-64` over a type-tagged byte-canonicalisation of the
-/// `Value` so:
-///   1. the same value always lands in the same bucket within a
-///      single SPG cluster (routing determinism), and
-///   2. dump/restore round-trip stays exact (the bucket choice is
-///      a pure function of catalog state + value, no `getpid()` /
-///      `hash_seed` non-determinism).
-///
-/// We will swap this for PG's per-type `hashfn` family in
-/// v7.37.16.13 when full PG hash compatibility (binary equality
-/// with PG-issued `pg_dump --format=c` HASH partitions) becomes
-/// load-bearing for a customer. For now this is "good enough
-/// HASH routing" + a TODO bookmark.
+/// v7.37.16 (16.2) — a hash for HASH routing: fnv1a-64 over a
+/// type-tagged canonical encoding of the value, so a value lands in the
+/// same bucket every time and dump/restore keeps it there. Not PG's
+/// per-type `hashfn`.
 #[allow(dead_code)] // wired by routing path; tests call via the public route.
 pub(crate) fn pg_compatible_hash(value: &Value<'_>) -> u64 {
     // FNV-1a 64-bit (RFC reference constants — deterministic
