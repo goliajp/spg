@@ -3208,10 +3208,9 @@ pub(crate) fn flush_deferred_begin(
     if state.wal.is_none() || !conn_state.tx_unlogged.swap(false, Relaxed) {
         return Ok(());
     }
-    // 9.2.0 — the BEGIN the transaction actually ran, not a bare one: a
-    // bare `BEGIN` replayed a REPEATABLE READ or read-only transaction as
-    // READ COMMITTED read-write. And tagged with the session, like every
-    // record the connection writes.
+    // 9.2.0 — the BEGIN the transaction actually ran, tagged with the
+    // session: a bare `BEGIN` replayed a REPEATABLE READ or read-only
+    // transaction as READ COMMITTED read-write.
     let Some(text) = engine.begin_statement_text(conn_state.tx_id) else {
         // The transaction is already gone; nothing to open.
         return Ok(());
@@ -3225,9 +3224,9 @@ pub(crate) fn flush_deferred_begin(
         &text,
     )?;
     // 9.2.0 — under the transaction's own start, which is what `now()`
-    // answers inside it: the readings of the statement that happens to be
-    // logged first put `now()` that much later on replay (measured: every
-    // in-transaction `now()` moved by the gap between BEGIN and it).
+    // answers inside it (measured: logged under the first statement's
+    // readings, every in-transaction `now()` moved by the gap to it). The
+    // BEGIN read no wall clock: the readings so far are its statement's.
     let volatiles = spg_engine::statement_volatiles().map(|v| spg_engine::StatementInputs {
         at: engine.xact_start_micros(conn_state.tx_id).unwrap_or(v.at),
         ..v
@@ -3238,6 +3237,7 @@ pub(crate) fn flush_deferred_begin(
         &text,
         engine.in_mysql_dialect(),
         volatiles,
+        &[],
     )?;
     crate::wal_session::mark_logged(state, conn_state);
     conn_state.tx_logged.store(true, Relaxed);

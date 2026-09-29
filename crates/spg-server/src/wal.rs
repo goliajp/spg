@@ -3,6 +3,8 @@
 //! the crate root via `pub(crate) use wal::*` so `crate::append_wal`,
 //! `crate::WAL_V2_SENTINEL`, etc. keep resolving for flusher / replication.
 
+mod inputs;
+pub(crate) use inputs::encode_wal_volatile_inputs;
 use std::env;
 use std::io::Write;
 use std::path::Path;
@@ -115,28 +117,6 @@ pub(crate) const WAL_COMPRESS_ALGO_LZSS: u8 = 0x01;
 /// skip the encoder — LZSS overhead doesn't pay off below ~256 B.
 /// Operator-tunable via `SPG_COMPRESSION_MIN_BYTES` env (v6.6.3).
 pub(crate) const WAL_COMPRESS_MIN_BYTES: usize = 256;
-
-/// 9.0.4 — the record that precedes a statement's own, carrying what
-/// the statement drew from. `None` (no statement running, or no clock
-/// installed) writes nothing: the SQL record then replays as it always
-/// did.
-/// 9.2.0 — 24 bytes: the instant, the random state and the backend's
-/// `uuidv7` floor (`spg_engine::StatementInputs`). Records written before
-/// 9.2.0 carry the first two (16 bytes) and read back with a floor of 0.
-pub(crate) fn encode_wal_volatile_inputs(
-    volatiles: Option<spg_engine::StatementInputs>,
-) -> Vec<u8> {
-    let Some(v) = volatiles else {
-        return Vec::new();
-    };
-    let mut payload = [0u8; 24];
-    payload[..8].copy_from_slice(&v.at.to_le_bytes());
-    payload[8..16].copy_from_slice(&v.random.to_le_bytes());
-    payload[16..].copy_from_slice(&v.uuid_floor.to_le_bytes());
-    // 24 bytes cannot alias the framing sentinels, so this cannot fail.
-    encode_wal_v3_record(WAL_V3_TYPE_VOLATILE_INPUTS, &payload)
-        .expect("a 24-byte payload is always encodable")
-}
 
 pub(crate) fn encode_wal_record(sql: &str) -> std::io::Result<Vec<u8>> {
     let len = u32::try_from(sql.len())
@@ -894,7 +874,10 @@ fn run_autocommit_in(
                 encode_wal_auto_commit_sql_metrics(sql, &state.metrics)?
             };
             let mut framed = prefix;
-            framed.extend_from_slice(&encode_wal_volatile_inputs(volatiles));
+            framed.extend_from_slice(&encode_wal_volatile_inputs(
+                volatiles,
+                &spg_engine::statement_wall_readings(),
+            )?);
             framed.extend_from_slice(&body);
             Ok(framed)
         };
@@ -1183,7 +1166,15 @@ pub(crate) fn write_wal_statement(
     sql: &str,
     mysql: bool,
 ) -> std::io::Result<u64> {
-    write_wal_statement_with(state, prefix, sql, mysql, spg_engine::statement_volatiles())
+    let wall = spg_engine::statement_wall_readings();
+    write_wal_statement_with(
+        state,
+        prefix,
+        sql,
+        mysql,
+        spg_engine::statement_volatiles(),
+        &wall,
+    )
 }
 
 /// [`write_wal_statement`] with the readings `sql` ran under given
@@ -1195,6 +1186,7 @@ pub(crate) fn write_wal_statement_with(
     sql: &str,
     mysql: bool,
     volatiles: Option<spg_engine::StatementInputs>,
+    wall: &[i64],
 ) -> std::io::Result<u64> {
     let Some(wal) = state.wal.as_ref() else {
         return Ok(0);
@@ -1214,7 +1206,7 @@ pub(crate) fn write_wal_statement_with(
     // paths, and both readings live per backend anyway.
     // 9.2.0 — whose statement it is goes first; see `wal_session`.
     let mut entry = prefix.to_vec();
-    entry.extend_from_slice(&encode_wal_volatile_inputs(volatiles));
+    entry.extend_from_slice(&encode_wal_volatile_inputs(volatiles, wall)?);
     if mysql {
         entry.extend_from_slice(&encode_wal_auto_commit_sql_mysql(sql, &state.metrics)?);
     } else {
@@ -1458,24 +1450,7 @@ pub(crate) fn dispatch_v3_record(
 ) -> std::io::Result<bool> {
     match tag {
         WAL_V3_TYPE_VOLATILE_INPUTS => {
-            if payload.len() != 16 && payload.len() != 24 {
-                return Err(std::io::Error::other(format!(
-                    "WAL volatile_inputs at offset {frame_off} has {}-byte payload (expected 16 or 24)",
-                    payload.len()
-                )));
-            }
-            let word = |at: usize| {
-                <[u8; 8]>::try_from(&payload[at..at + 8]).expect("length checked above")
-            };
-            state.volatiles = Some(spg_engine::StatementInputs {
-                at: i64::from_le_bytes(word(0)),
-                random: u64::from_le_bytes(word(8)),
-                uuid_floor: if payload.len() == 24 {
-                    u64::from_le_bytes(word(16))
-                } else {
-                    0
-                },
-            });
+            (state.volatiles, state.wall) = inputs::decode(payload, frame_off)?;
             Ok(false)
         }
         WAL_V3_TYPE_AUTO_COMMIT_SQL | WAL_V3_TYPE_MYSQL_SQL | WAL_V3_TYPE_COMPRESSED_SQL => {

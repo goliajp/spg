@@ -302,10 +302,8 @@ pub(crate) struct ReplayState {
     mode: ApplyMode,
     /// The log names another server's sessions (a follower's primary, a
     /// subscriber's publisher): each gets a session of its own here, from
-    /// [`foreign_session`]. A follower serves its own clients on the same
-    /// engine, numbered from the same counter as the primary's
-    /// connections; used as they are, the primary's session 1 would set,
-    /// and end, the follower's.
+    /// [`foreign_session`]. A follower's own clients number from the same
+    /// counter, so the primary's session 1 would set, and end, the follower's.
     foreign: bool,
     /// The log's session ids and the sessions they got here.
     ///
@@ -318,8 +316,9 @@ pub(crate) struct ReplayState {
     /// Each subscription's view of its publisher's sessions, for the
     /// `SUBSCRIPTION_UNIT` records this log holds.
     subscriptions: BTreeMap<String, ReplayState>,
-    /// What the last volatile-inputs record carried (9.0.4).
+    /// What the last volatile-inputs record carried, and its clock readings.
     pub(crate) volatiles: Option<spg_engine::StatementInputs>,
+    pub(crate) wall: Vec<i64>,
     /// What the last `SESSION` prefix said, waiting for its statement.
     prefix: Option<(u32, bool)>,
     /// Each session's open transaction, in recovery's own slots.
@@ -482,7 +481,7 @@ impl ReplayState {
         let Some((session, true)) = self.prefix.take() else {
             return Err(bad(frame_off, "row changes outside a transaction"));
         };
-        self.volatiles = None;
+        (self.volatiles, self.wall) = (None, Vec::new());
         if self.quarantined.contains(&session) {
             return Ok(());
         }
@@ -557,6 +556,7 @@ impl ReplayState {
         if mysql {
             engine.set_mysql_dialect(true);
         }
+        spg_engine::replay_wall_readings(core::mem::take(&mut self.wall));
         let outcome = match (tx, volatiles) {
             (Some(tx), Some(inputs)) => engine.replay_statement_in(tx, inputs, sql),
             (Some(tx), None) => engine.execute_in(sql, tx),

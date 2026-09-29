@@ -1,20 +1,18 @@
-//! Clock-call rewriting split out of `lib.rs` (lib.rs split 4):
-//! folds the zero-argument clock functions (`NOW()` /
-//! `CURRENT_TIMESTAMP` / `CURRENT_DATE` / `unix_timestamp()`) and their
-//! bare-identifier forms into synthetic `Cast` literals so a single
-//! instant is captured per statement and `apply_function` never needs a
-//! clock dependency. Walks SELECT / INSERT (rows + ON CONFLICT) /
-//! UPDATE / DELETE statement trees, recursing through subqueries, CTEs,
-//! window functions, and CASE branches. `value_to_literal` (runtime
-//! `Value` → AST `Literal`) lives here too — the substitution path in
-//! `substitute.rs` and the view-expansion path in the crate root drive
-//! it. Free functions; the prepare/bind path drives `rewrite_clock_calls`.
+//! Clock-call rewriting: folds the zero-argument clock functions (`NOW()`,
+//! `CURRENT_TIMESTAMP`, `CURRENT_DATE`, `unix_timestamp()`) and their
+//! bare-identifier forms into `Cast` literals, so one instant is captured
+//! per statement and `apply_function` needs no clock. Walks every statement
+//! tree through subqueries, CTEs, window functions and CASE branches.
+//! `value_to_literal` (runtime `Value` → AST `Literal`) lives here too, for
+//! the substitution and view-expansion paths.
 
 use spg_sql::ast::{Expr, Literal, SelectStatement, Statement};
 use spg_storage::Value;
 
 use crate::eval;
 use crate::substitute::walk_select_exprs_mut;
+
+pub(crate) mod wall_readings;
 
 pub(crate) fn value_to_literal(v: Value) -> Literal {
     match v {
@@ -150,7 +148,7 @@ impl WallClock {
     fn read(self) -> i64 {
         match self {
             WallClock::At(v) => v,
-            WallClock::Read(f) => f(),
+            WallClock::Read(f) => wall_readings::read(f),
         }
     }
 }
@@ -1097,6 +1095,7 @@ impl StatementClock {
             // per scan rather than a clock call.
             spg_storage::set_statement_micros(us);
             store_stmt_random(crate::eval::math::random_state());
+            wall_readings::begin();
         }
         Self { prev, prev_random }
     }
@@ -1120,6 +1119,7 @@ impl StatementClock {
             spg_storage::set_statement_micros(micros);
             crate::eval::math::restore_random_state(random);
             store_stmt_random(random);
+            wall_readings::begin();
         }
         Self { prev, prev_random }
     }
