@@ -78,22 +78,18 @@ fn repeatable_read_keeps_its_first_view() {
 }
 
 #[test]
-fn rc_rebase_stands_down_after_ddl() {
+fn rc_sees_commits_after_its_own_ddl() {
     let mut e = boot();
     let tx = e.alloc_tx_id();
     e.execute_in("BEGIN", tx).unwrap();
     assert_eq!(count(&mut e, tx), 1);
-    // DDL inside the tx poisons the rebase — the tx keeps its frozen
-    // view from here on (never risks losing the DDL's shadow effect).
+    // 9.2.0 — DDL moves the transaction onto a copy of the database, and
+    // READ COMMITTED still sees what others commit, as in PostgreSQL.
     e.execute_in("CREATE TABLE side (y INT NOT NULL)", tx)
         .unwrap();
     e.execute_in("INSERT INTO t VALUES (2)", IMPLICIT_TX)
         .unwrap();
-    assert_eq!(
-        count(&mut e, tx),
-        1,
-        "post-DDL the tx is frozen (SI) in both gate modes"
-    );
+    assert_eq!(count(&mut e, tx), 2);
     e.execute_in("ROLLBACK", tx).unwrap();
 }
 

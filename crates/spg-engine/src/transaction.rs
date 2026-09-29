@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 
 use crate::{Engine, EngineError, QueryResult, TxId, TxState};
 
+mod copy_refresh;
 mod place_savepoints;
 mod replay;
 
@@ -401,17 +402,16 @@ impl Engine {
         let Some(state) = self.tx_catalogs.get(&tx_id) else {
             return Ok(());
         };
-        // 7.38.1 S2.1 — the old `stmts_run == 0` early-out assumed a
-        // fresh shadow has nothing to fold; false once the base moved
-        // between BEGIN and the first statement (the row-lock wait
-        // makes that window ROUTINE: the first statement retries after
-        // the holder's COMMIT). The epoch gate below already answers
-        // "did the base move" exactly, and costs nothing when it
-        // did not.
+        // 7.38.1 S2.1 — no `stmts_run == 0` early-out: the base can move
+        // between BEGIN and the first statement (a row-lock wait makes that
+        // routine), and the epoch gate below answers that exactly.
         // 9.2.0 (N4) — an in-place transaction has no copy to rebase: it
         // reads the committed database itself.
-        if state.cached_snapshot.is_some() || state.rebase_poisoned || state.in_place {
+        if state.cached_snapshot.is_some() || state.in_place {
             return Ok(());
+        }
+        if state.rebase_poisoned {
+            return self.refresh_copy();
         }
         // r196 — epoch gate: nothing committed to the base since this
         // tx's last rebase (or its BEGIN), so the rebase — whose

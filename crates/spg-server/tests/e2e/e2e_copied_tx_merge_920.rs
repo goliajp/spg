@@ -80,24 +80,31 @@ fn rows_written_before_the_ddl_are_not_written_twice() {
 }
 
 #[test]
-fn a_key_taken_meanwhile_fails_the_commit() {
+fn a_key_taken_meanwhile_is_refused_where_it_is_inserted() {
     let (mut child, mut a, mut b, _dir) = two_sessions();
     ok(&mut a, "BEGIN");
     ok(&mut a, "CREATE TABLE elsewhere (x int)");
     ok(&mut b, "INSERT INTO t (v) VALUES (7)");
-    // PostgreSQL refuses this INSERT itself (23505): the copy does not
-    // see the row yet, so the refusal comes at COMMIT
-    ok(&mut a, "INSERT INTO t (v) VALUES (7)");
-    let err = q(&mut a, "COMMIT").unwrap_err();
-    assert!(err.starts_with("40001"), "{err}");
+    let err = q(&mut a, "INSERT INTO t (v) VALUES (7)").unwrap_err();
+    assert!(err.starts_with("23505"), "{err}");
+    ok(&mut a, "ROLLBACK");
     assert_eq!(values(&mut a), "1,2,3,7");
-    assert_eq!(
-        one(
-            &mut a,
-            "SELECT count(*) FROM pg_class WHERE relname = 'elsewhere'"
-        ),
-        "0"
-    );
+    child.kill().unwrap();
+}
+
+#[test]
+fn each_statement_sees_what_others_committed() {
+    let (mut child, mut a, mut b, _dir) = two_sessions();
+    ok(&mut a, "BEGIN");
+    ok(&mut a, "CREATE TABLE elsewhere (x int)");
+    ok(&mut a, "INSERT INTO t (v) VALUES (5)");
+    ok(&mut b, "INSERT INTO t (v) VALUES (4)");
+    ok(&mut b, "CREATE TABLE u (y int)");
+    ok(&mut b, "INSERT INTO u VALUES (1)");
+    assert_eq!(values(&mut a), "1,2,3,4,5");
+    assert_eq!(one(&mut a, "SELECT count(*) FROM u"), "1");
+    ok(&mut a, "COMMIT");
+    assert_eq!(values(&mut a), "1,2,3,4,5");
     child.kill().unwrap();
 }
 
@@ -193,5 +200,56 @@ fn a_second_ddl_on_the_table_keeps_the_first() {
         ),
         "1:9,2:9,3:9,4:9,5:9/1"
     );
+    child.kill().unwrap();
+}
+
+#[test]
+fn rows_written_in_place_before_the_ddl_are_kept() {
+    let (mut child, mut a, mut b, _dir) = two_sessions();
+    ok(&mut a, "BEGIN");
+    ok(&mut a, "INSERT INTO t (v) VALUES (5)");
+    ok(&mut a, "DELETE FROM t WHERE v = 1");
+    ok(&mut a, "CREATE TABLE elsewhere (x int)");
+    ok(&mut b, "INSERT INTO t (v) VALUES (4)");
+    ok(&mut a, "COMMIT");
+    assert_eq!(values(&mut a), "2,3,4,5");
+    child.kill().unwrap();
+}
+
+#[test]
+fn a_table_another_transaction_dropped_is_gone() {
+    let (mut child, mut a, mut b, _dir) = two_sessions();
+    ok(&mut a, "CREATE TABLE gone (z int)");
+    ok(&mut a, "BEGIN");
+    ok(&mut a, "CREATE TABLE elsewhere (x int)");
+    ok(&mut b, "DROP TABLE gone");
+    assert!(
+        q(&mut a, "SELECT * FROM gone")
+            .unwrap_err()
+            .starts_with("42P01")
+    );
+    child.kill().unwrap();
+}
+
+#[test]
+fn a_relation_another_transaction_made_has_one_oid_in_every_view() {
+    let (mut child, mut a, mut b, _dir) = two_sessions();
+    ok(&mut a, "BEGIN");
+    ok(&mut a, "CREATE TABLE mine (x int)");
+    ok(&mut b, "CREATE TABLE theirs1 (x int)");
+    ok(&mut a, "SELECT 1");
+    ok(&mut b, "CREATE TABLE theirs2 (x int)");
+    let sql = "SELECT string_agg(relname || '=' || oid, ',' ORDER BY relname) \
+               FROM pg_class WHERE relname IN ('theirs1', 'theirs2')";
+    assert_eq!(one(&mut a, sql), one(&mut b, sql));
+    assert_eq!(
+        one(
+            &mut a,
+            "SELECT count(DISTINCT oid) FROM pg_class WHERE relname IN ('mine', 'theirs1', 'theirs2')"
+        ),
+        "3"
+    );
+    ok(&mut a, "COMMIT");
+    assert_eq!(one(&mut a, sql), one(&mut b, sql));
     child.kill().unwrap();
 }
