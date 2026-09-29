@@ -612,6 +612,8 @@ fn describe_select_items(
                     mysql_declared_timestamp: false,
                     mysql_float_md: None,
                     declared_locally: false,
+                    not_null_declared_locally: false,
+                    not_null_name: None,
                     collation_name: None,
                     user_composite_type: None,
                     acl: alloc::vec::Vec::new(),
@@ -1401,34 +1403,11 @@ pub(crate) fn describe_expr_in(
         }
         // arr[lo:hi] — slice keeps the array type.
         Expr::ArraySlice { target, .. } => describe_expr_in(target, schema_cols, cat),
-        // v7.37.43-T4 — `$N` placeholders in a projection. Pre-T4 this
-        // arm fell through to `_ => None`, which made
-        // `describe_select_items` return an empty Vec, which made
-        // pgwire send `NoData` in response to Describe. But the same
-        // placeholder DID produce a column at Execute time (engine
-        // substitutes the bound value, the column appears in the
-        // result), so pgwire then sent `RowDescription + DataRow`
-        // anyway. The wire stream went `NoData` → `RowDescription` →
-        // `DataRow` — a sequence libpq / sqlx-postgres / pg-jdbc don't
-        // accept (NoData is a terminal answer: no rows ever). sqlx
-        // hit `unexpected message: RowDescription` mid-stream, which
-        // dispatched into its boxed-future error recovery and
-        // stack-overflowed the calling thread.
-        //
-        // The repro is `SELECT $1` (literally any sqlx prepared SELECT
-        // with a parameter) — including the `pg_advisory_lock($1)`
-        // that `sqlx::migrate!()` issues right after `current_database()`.
-        // Pre-T4 every sqlx user crashed on the very first parameterised
-        // prepared SELECT.
-        //
-        // Fix: when describing a `$N` placeholder, return a Text shape
-        // (oid 25 — the SQL text format that pgwire returns on the
-        // text wire path) so Describe yields a RowDescription with one
-        // column. The actual data type comes from the bound value at
-        // Execute time; sqlx tolerates this because the text wire
-        // format makes the per-column type advisory rather than load-
-        // bearing. The column name "?column?" mirrors PG's own
-        // canonical projection-of-an-expression name.
+        // v7.37.43-T4 — a `$N` in the projection describes as a text column
+        // named `?column?`. Describing none sent NoData, then RowDescription and
+        // rows at Execute, which libpq, sqlx and JDBC refuse (sqlx overflowed its
+        // stack on the first parameterised SELECT). The bound value's type
+        // arrives at Execute; on the text format the column type is advisory.
         Expr::Placeholder(_) => Some(ExprShape {
             name: "?column?".to_string(),
             ty: DataType::Text,

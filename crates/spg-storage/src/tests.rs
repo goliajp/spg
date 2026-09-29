@@ -5666,11 +5666,15 @@ fn check_validated_flag_round_trips() {
                 name: Some("c_valid".into()),
                 expr: "a > 0".into(),
                 validated: true,
+                no_inherit: false,
+                declared_locally: false,
             },
             crate::CheckConstraint {
                 name: Some("c_unvalidated".into()),
                 expr: "a < 100".into(),
                 validated: false,
+                no_inherit: false,
+                declared_locally: false,
             },
         ];
     }

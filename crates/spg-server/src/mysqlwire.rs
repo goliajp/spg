@@ -1152,34 +1152,11 @@ fn mysql_error_parts_inner(
         spg_engine::EngineError::Cancelled => {
             (1317, "70100", "Query execution was interrupted".to_string())
         }
-        // v7.39 (round 429) — every OTHER error used to answer 1064 / 42000,
-        // MySQL's SYNTAX ERROR. Clients branch on errno — a duplicate key
-        // (1062) drives upsert fallbacks, "table already exists" (1050)
-        // makes a migration idempotent, "cannot be null" (1048) and "table
-        // doesn't exist" (1146) drive their own paths — so reporting every
-        // one of them as a syntax error sent all of that logic down the
-        // wrong branch.
-        //
-        // The classification itself is NOT duplicated: pgwire already sorts
-        // the engine's errors into PG SQLSTATEs and is tested on it, so the
-        // MySQL errno is derived from that one answer. The two protocols
-        // disagree on spelling, never on which failure it was.
-        // v7.40.0 — the MySQL corpus's first run found PostgreSQL
-        // SENTENCES riding on correct MySQL errnos. The number is what a
-        // driver branches on and it was already right; the words are
-        // what a person reads, and they named another product.
-        //
-        // Measured on MySQL 9.7.2, same statements:
-        //   ERROR 1062 (23000): Duplicate entry '1-x' for key 'dk.PRIMARY'
-        //   ERROR 1062 (23000): Duplicate entry '5' for key 'dk.uq_c'
-        //   ERROR 1050 (42S01): Table 'mc_t' already exists
-        // against SPG 7.39.13's
-        //   duplicate key value violates unique constraint "dk_pkey"
-        //     on table "dk" DETAIL: Key (a, b)=(1, x) already exists.
-        //   relation "mc_t" already exists
-        // v7.40.0 — the engine words this one itself when the session is
-        // MySQL, because only it knows whether the constraint is the
-        // primary key. This arm carries the number and the SQLSTATE.
+        // The MySQL errno is derived from pgwire's SQLSTATE classification, so
+        // the two protocols never disagree on which failure it was; clients
+        // branch on it (1062 upserts, 1050 idempotent migrations). v7.40.0 —
+        // and a duplicate key is worded as MySQL words it, by the engine, which
+        // alone knows whether the constraint is the primary key.
         spg_engine::EngineError::Unsupported(m) if m.starts_with("Duplicate entry '") => {
             (1062, "23000", m.clone())
         }
@@ -2056,6 +2033,8 @@ fn handle_com_stmt_prepare(
                 mysql_declared_timestamp: false,
                 mysql_float_md: None,
                 declared_locally: false,
+                not_null_declared_locally: false,
+                not_null_name: None,
                 collation_name: None,
                 user_composite_type: None,
                 acl: Vec::new(),

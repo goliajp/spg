@@ -17,16 +17,20 @@ use std::net::TcpStream;
 use std::path::Path;
 use std::process::Child;
 
-fn one(s: &mut TcpStream, sql: &str) -> String {
+pub(crate) fn one(s: &mut TcpStream, sql: &str) -> String {
     ok(s, sql).join(",")
 }
 
-fn err(s: &mut TcpStream, sql: &str) -> String {
+pub(crate) fn err(s: &mut TcpStream, sql: &str) -> String {
     q(s, sql).expect_err(sql)
 }
 
 /// Run `check` live, after a kill, and after a checkpoint and a kill.
-fn across_restarts(dir: &Path, mut child: Child, check: impl Fn(&mut TcpStream)) -> Child {
+pub(crate) fn across_restarts(
+    dir: &Path,
+    mut child: Child,
+    check: impl Fn(&mut TcpStream),
+) -> Child {
     let mut s = reconnect(dir);
     check(&mut s);
     for checkpoint in [false, true] {
@@ -45,13 +49,13 @@ fn across_restarts(dir: &Path, mut child: Child, check: impl Fn(&mut TcpStream))
 
 /// A server on `dir`, and a session on it; the address is kept beside
 /// the data for `reconnect`.
-fn start(dir: &Path) -> (Child, TcpStream) {
+pub(crate) fn start(dir: &Path) -> (Child, TcpStream) {
     let (child, addr) = spawn(dir);
     std::fs::write(dir.join("addr"), &addr).unwrap();
     (child, connect(&addr))
 }
 
-fn reconnect(dir: &Path) -> TcpStream {
+pub(crate) fn reconnect(dir: &Path) -> TcpStream {
     connect(&std::fs::read_to_string(dir.join("addr")).unwrap())
 }
 

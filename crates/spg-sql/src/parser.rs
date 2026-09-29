@@ -11970,6 +11970,7 @@ impl Parser {
                         if matches!(self.peek(), Token::RParen) {
                             self.advance();
                         }
+                        let no_inherit = self.parse_no_inherit_suffix();
                         let not_valid = self.parse_not_valid_suffix();
                         return Ok(alloc::vec![
                             crate::ast::AlterTableTarget::AddTableConstraint {
@@ -11977,6 +11978,7 @@ impl Parser {
                                     name: Some(con_name),
                                     expr,
                                     not_valid,
+                                    no_inherit,
                                 },
                                 token: constraint_token,
                             }
@@ -12035,7 +12037,10 @@ impl Parser {
                     _ if self.peek_table_level_check_start() => {
                         let chk = self.parse_table_level_check()?;
                         let not_valid = self.parse_not_valid_suffix();
-                        let crate::ast::TableConstraint::Check { expr, .. } = chk else {
+                        let crate::ast::TableConstraint::Check {
+                            expr, no_inherit, ..
+                        } = chk
+                        else {
                             unreachable!("parse_table_level_check returns Check")
                         };
                         return Ok(alloc::vec![
@@ -12044,6 +12049,7 @@ impl Parser {
                                     name: None,
                                     expr,
                                     not_valid,
+                                    no_inherit,
                                 },
                                 token: constraint_token,
                             }
@@ -12200,6 +12206,7 @@ impl Parser {
                 if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("column")) {
                     self.advance();
                 }
+                let col_token = SrcToken::at(self.pos);
                 let col_name = self.expect_ident_like()?;
                 match self.peek() {
                     Token::Ident(s) if s.eq_ignore_ascii_case("type") => {
@@ -12432,6 +12439,7 @@ impl Parser {
                 };
                 Ok(alloc::vec![crate::ast::AlterTableTarget::AlterColumnType {
                     column: col_name,
+                    column_token: col_token,
                     new_type,
                     user_type,
                     using,
@@ -15854,6 +15862,7 @@ impl Parser {
                         name: None,
                         expr: check_expr,
                         not_valid: false,
+                        no_inherit: col.check_no_inherit,
                     });
                 }
                 columns.push(col);
@@ -16750,6 +16759,17 @@ impl Parser {
     /// commit: `NOT` starts no other suffix here, but reading both
     /// tokens before advancing keeps the caller's error message intact
     /// if someone writes `NOT NULL` by mistake.
+    /// `NO INHERIT` after a CHECK's predicate.
+    fn parse_no_inherit_suffix(&mut self) -> bool {
+        let word = |p: &Self, i: usize, w: &str| matches!(p.tokens.get(p.pos + i), Some(Token::Ident(s)) if s.eq_ignore_ascii_case(w));
+        if !(word(self, 0, "no") && word(self, 1, "inherit")) {
+            return false;
+        }
+        self.advance();
+        self.advance();
+        true
+    }
+
     fn parse_not_valid_suffix(&mut self) -> bool {
         if !matches!(self.peek(), Token::Not) {
             return false;
@@ -16861,12 +16881,14 @@ impl Parser {
             )));
         }
         self.advance();
+        let no_inherit = self.parse_no_inherit_suffix();
         // A CHECK written inside CREATE TABLE cannot be NOT VALID: there
         // are no existing rows for PG to skip, so it rejects the suffix.
         Ok(crate::ast::TableConstraint::Check {
             name: None,
             expr,
             not_valid: false,
+            no_inherit,
         })
     }
 
@@ -18711,6 +18733,7 @@ impl Parser {
         let mut constraint_deferrable = false;
         let mut constraint_initially_deferred = false;
         let mut check: Option<Expr> = None;
+        let mut check_no_inherit = false;
         let mut on_update_runtime: Option<Expr> = None;
         let mut generated_stored_expr: Option<Box<Expr>> = None;
         let mut identity: Option<crate::ast::IdentityKind> = None;
@@ -19097,6 +19120,7 @@ impl Parser {
                     )));
                 }
                 self.advance();
+                check_no_inherit |= self.parse_no_inherit_suffix();
                 check = Some(match check.take() {
                     Some(prev) => Expr::Binary {
                         op: BinOp::And,
@@ -19121,6 +19145,7 @@ impl Parser {
             constraint_deferrable,
             constraint_initially_deferred,
             check,
+            check_no_inherit,
             user_type_ref,
             on_update_runtime,
             collation,
@@ -22552,32 +22577,10 @@ impl Parser {
     fn parse_optional_alias(&mut self) -> Result<Option<String>, ParseError> {
         if matches!(self.peek(), Token::As) {
             self.advance();
-            // v7.39 (round 340, V56) — after AS the next token MUST be an
-            // identifier. This used to return None and "let the caller
-            // surface the error on the next expectation", but when AS is
-            // the LAST token there is no next expectation: `SELECT 1 AS`
-            // parsed clean and silently dropped the alias. PG rejects it.
-            // v7.40.11 — a keyword is a legal alias after AS.
-            //
-            // `expect_ident_like` has known the unreserved class since
-            // v7.17, and this guard never let a keyword token reach it.
-            // So every one of them was a syntax error in alias position
-            // while being accepted as a column name in the same build:
-            //
-            //   CREATE TABLE rk (release int)   accepted
-            //   SELECT release FROM rk          accepted
-            //   SELECT 1 AS release             syntax error
-            //
-            // Reported against 7.40.9 for `release` and `savepoint` —
-            // two statements in a shipped subcommand of the reporter's
-            // could not be parsed — and it is the whole class, `show`
-            // and `index` included.
-            //
-            // Measured on PG 18.6: after AS, EVERY keyword is a legal
-            // label, `limit` and `between` included. This accepts the
-            // ones this parser can name, which is the unreserved class;
-            // a reserved keyword after AS is still refused here and PG
-            // takes it.
+            // After AS the next token must be a label: `SELECT 1 AS` is refused,
+            // and every keyword this parser can name (the unreserved class) is a
+            // legal label, as on PG 18.6 (`SELECT 1 AS release`). A reserved
+            // keyword after AS is still refused here; PG takes it.
             if let Token::Ident(_) | Token::QuotedIdent(_) = self.peek() {
                 return self.expect_ident_like().map(Some);
             }
@@ -24494,33 +24497,11 @@ impl Parser {
                     self.order_key_collation = Some(cname);
                     continue;
                 }
-                // v7.39.2 — the clause becomes a NODE rather than being
-                // refused or absorbed.
-                //
-                // What stood here refused the locale names and SILENTLY
-                // DROPPED the byte-order ones, so `'a' COLLATE "C" < 'B'`
-                // answered `t` where PostgreSQL 18.6 answers `f`: the one
-                // family it let through is the one where dropping it
-                // changes the answer. Absorbing is only correct when the
-                // collation asked for is the one the comparison would use
-                // anyway, and that depends on the DATABASE — which the
-                // parser cannot see. So it rides along and the engine,
-                // which can, decides.
-                //
-                // `collate_derive` already modelled `Explicit(name)` and
-                // had no way to be handed one.
-                // v7.39.2 — a MySQL spelling does not exist on the
-                // PostgreSQL wire, and THIS is where the wire is known.
-                //
-                // The check lived in the evaluator first and asked
-                // `ctx.mysql_dialect`, which the INSERT path builds as a
-                // hard-coded `false` — so `INSERT … VALUES (_utf8mb4'x')`
-                // in a MySQL session was refused for a collation that
-                // does not exist on a wire it was not on. Making that
-                // context truthful would change INSERT-time evaluation
-                // in other ways as a side effect; the parser already
-                // gates the introducer on the same flag and is the
-                // honest place to ask.
+                // v7.39.2 — the clause becomes a node: dropping a byte-order collation
+                // changed answers (`'a' COLLATE "C" < 'B'`), and only the engine knows
+                // the database's collation, so it decides whether the clause matters.
+                // A MySQL collation name does not exist on the PostgreSQL wire; the
+                // parser knows the wire, and the INSERT-time evaluator does not.
                 if !self.mysql_dialect
                     && (lc.ends_with("_ci")
                         || lc.ends_with("_cs")

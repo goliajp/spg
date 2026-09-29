@@ -151,11 +151,13 @@ pub(crate) fn pg_check_connames(
     tname: &str,
     checks: &[spg_storage::CheckConstraint],
 ) -> Vec<String> {
-    let mut seen: alloc::collections::BTreeMap<String, usize> = alloc::collections::BTreeMap::new();
+    // A given name wins; an unnamed CHECK takes `<table>_<col>_check` (or
+    // `<table>_check`), suffixed 1, 2, … past every name already taken,
+    // a given one included.
+    let mut taken: alloc::collections::BTreeSet<String> =
+        checks.iter().filter_map(|c| c.name.clone()).collect();
     let mut out = Vec::with_capacity(checks.len());
     for chk in checks {
-        // v7.39 (read01 round 48) — a user-supplied name wins; only an
-        // unnamed CHECK gets PG's synthesised `<table>_<col>_check` form.
         if let Some(n) = &chk.name {
             out.push(n.clone());
             continue;
@@ -166,13 +168,13 @@ pub(crate) fn pg_check_connames(
         } else {
             alloc::format!("{tname}_check")
         };
-        let count = seen.entry(base.clone()).or_insert(0);
-        out.push(if *count == 0 {
-            base.clone()
-        } else {
-            alloc::format!("{base}{count}")
-        });
-        *count += 1;
+        let (mut name, mut i) = (base.clone(), 0);
+        while taken.contains(&name) {
+            i += 1;
+            name = alloc::format!("{base}{i}");
+        }
+        taken.insert(name.clone());
+        out.push(name);
     }
     out
 }
@@ -18450,6 +18452,7 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
         // omitted, so pg_constraint enumeration missed every CHECK.
         let check_names = pg_check_connames(t, bare, &t.schema().checks);
         for (conname, check_src) in check_names.into_iter().zip(t.schema().checks.iter()) {
+            let inh = crate::ddl::inherited_columns::check_inherit_count(cat, t, &conname, None);
             rows.push(Row::new(alloc::vec![
                 Value::BigInt(next_con_oid()),
                 Value::text(conname),
@@ -18468,13 +18471,12 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
                 Value::BigInt(0),
                 Value::BigInt(0),
                 Value::BigInt(0),
-                char1(" "), // confupdtype
-                char1(" "), // confdeltype
-                char1(" "), // confmatchtype
-                Value::Bool(true),
-                Value::SmallInt(0), // coninhcount
-                // connoinherit: FALSE for CHECK (PG18 differential).
-                Value::Bool(false),
+                char1(" "),                                          // confupdtype
+                char1(" "),                                          // confdeltype
+                char1(" "),                                          // confmatchtype
+                Value::Bool(check_src.declared_locally || inh == 0), // conislocal
+                Value::SmallInt(i16::try_from(inh).expect("≤ 32k parents")),
+                Value::Bool(check_src.no_inherit),
                 Value::Bool(false), /* conperiod */
                 // conkey: a table CHECK constrains no single column
                 // here — empty smallint[]; confkey NULL (non-FK).
@@ -18543,7 +18545,10 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
             if col.nullable && !pk_cols.contains(&i) {
                 continue;
             }
-            let conname = alloc::format!("{bare}_{}_not_null", col.name);
+            // an inherited NOT NULL carries its parent's name
+            let parents = crate::ddl::inherited_columns::not_null_parents(cat, t, &col.name, None);
+            let local = col.not_null_declared_locally || parents.is_empty();
+            let conname = crate::ddl::inherited_columns::not_null_conname(cat, t, col);
             let conkey_display = conkey_vec(&[i]);
             rows.push(Row::new(alloc::vec![
                 Value::BigInt(next_con_oid()),
@@ -18559,11 +18564,11 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
                 Value::BigInt(0),
                 Value::BigInt(0),
                 Value::BigInt(0),
-                char1(" "), // confupdtype
-                char1(" "), // confdeltype
-                char1(" "), // confmatchtype
-                Value::Bool(true),
-                Value::SmallInt(0), // coninhcount
+                char1(" "),         // confupdtype
+                char1(" "),         // confdeltype
+                char1(" "),         // confmatchtype
+                Value::Bool(local), // conislocal
+                Value::SmallInt(i16::try_from(parents.len()).expect("≤ 32k parents")),
                 // connoinherit: FALSE for NOT NULL (PG18 differential:
                 // c=f, n=f, p=t, u=t). Claiming true printed
                 // `NOT NULL NO INHERIT` on every dumped column, which
@@ -21854,30 +21859,11 @@ pub(crate) fn render_indexdef_in(
     };
     let mut positions = alloc::vec![idx.column_position];
     positions.extend(idx.extra_column_positions.iter().copied());
-    // v7.39 (round 537) — the leading key's ordering clause. PG prints
-    // only what is NOT the default, and the nulls default flips with the
-    // direction: LAST for ascending, FIRST for descending (measured
-    // across all eight spellings). It decorates whichever form the key
-    // took — a bare column is stored as an expression here, so applying
-    // it to the column list alone would have been dropped again.
-    // v7.39 (round 538) — an explicit COLLATE on the key is printed.
-    //
-    // Measured: PG shows `(a COLLATE "C")` even on a C-collation
-    // database, because a named collation and the one a column inherits
-    // are different OBJECTS even where they sort identically. It stops
-    // showing it only once the COLUMN itself is declared with that same
-    // collation — and `ColumnSchema` keeps a collation ENUM, not the
-    // name it was declared under, so SPG cannot tell that case apart.
-    // Recorded rather than guessed: the rarer spelling over-prints.
-    // v7.39 (read01 round 83) — an index prints UNIQUE only when it is the one
-    // that ENFORCES a uniqueness constraint, not merely when its columns happen
-    // to match one. PG: `CREATE INDEX idx ON t(a)` over a table that also has
-    // `UNIQUE(a)` is a PLAIN index — the constraint is enforced by its own
-    // auto-created index (`t_a_key` / `t_pkey`), a different relation. SPG
-    // enforces uniqueness through the constraint rather than the index flag, so
-    // the witness is the auto-index NAMING PG uses: `<table>_pkey` for a primary
-    // key, `<table>_<col…>_key` for a UNIQUE. Matching by column set alone (the
-    // old test) mislabelled every user index that shadowed a constrained column.
+    // The leading key's ordering clause, printed only where it is not the
+    // default (NULLS default flips with the direction), and an explicit
+    // COLLATE on the key. UNIQUE only for the index that enforces a
+    // constraint, told by PG's auto-index naming (`<table>_pkey`,
+    // `<table>_<cols>_key`), not by a matching column set.
     let col_name_at = |pos: usize| -> alloc::string::String {
         t.schema()
             .columns

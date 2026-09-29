@@ -1,15 +1,14 @@
 //! Every e2e module in one test target: one link, and libtest runs the
-//! modules in parallel in-process. Each module still spawns its own
-//! spg-server child on a kernel-assigned port (common::ServerBuilder
-//! passes 127.0.0.1:0) and names its scratch dirs by
-//! `common::unique_nanos`, so in-process concurrency is safe (the clock
-//! alone repeats within a microsecond on macOS).
+//! modules in parallel in-process. Each spawns its own server on a
+//! kernel-assigned port with scratch dirs named by `common::unique_nanos`
+//! (the clock alone repeats within a microsecond on macOS).
 
 #[path = "../common/mod.rs"]
 mod common;
 
 mod e2e_aborted_commit_920;
 mod e2e_add_column_default_920;
+mod e2e_alter_hierarchy_920;
 mod e2e_alter_rebuild;
 #[allow(
     clippy::cast_lossless,

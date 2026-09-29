@@ -6,6 +6,7 @@
 //! drive the catalog / storage schema mutations.
 
 mod add_column;
+mod alter_hierarchy;
 mod column_stats;
 mod constraint_names;
 mod drop_column_deps;
@@ -320,9 +321,21 @@ impl Engine {
 
     pub(crate) fn exec_alter_table_subaction(
         &mut self,
-        table_name_outer: &str,
+        tbl: &str,
         target: spg_sql::ast::AlterTableTarget,
         only: bool,
+    ) -> Result<(), EngineError> {
+        let reach = if only { Reach::Only } else { Reach::Children };
+        self.alter_in_hierarchy(tbl, target, reach)
+    }
+
+    /// One subaction on `table_name_outer` alone; `alter_in_hierarchy`
+    /// takes it to the children.
+    pub(super) fn apply_subaction(
+        &mut self,
+        table_name_outer: &str,
+        target: spg_sql::ast::AlterTableTarget,
+        reach: Reach,
     ) -> Result<(), EngineError> {
         use spg_sql::ast::AlterTableTarget as T;
         let tbl = table_name_outer;
@@ -372,6 +385,7 @@ impl Engine {
                 user_type,
                 using,
                 collation,
+                ..
             } => self.alter_column_type(tbl, column, (new_type, user_type), using, collation),
             T::AddTableConstraint { constraint, token } => {
                 self.alter_add_table_constraint(tbl, constraint, token)
@@ -448,10 +462,7 @@ impl Engine {
                 column,
                 if_exists,
                 cascade,
-            } => {
-                let reach = if only { Reach::Only } else { Reach::Children };
-                self.drop_column_from(tbl, column, if_exists, cascade, reach)
-            }
+            } => self.drop_column_from(tbl, column, if_exists, cascade, reach),
             T::SetTriggerEnabled { which, enabled } => {
                 self.alter_set_trigger_enabled(tbl, which, enabled)
             }
@@ -772,7 +783,9 @@ impl Engine {
                     "ALTER COLUMN DROP NOT NULL: column {column:?} not in table {tbl:?}"
                 ))
             })?;
-        table.schema_mut().columns[pos].nullable = true;
+        let col = &mut table.schema_mut().columns[pos];
+        col.nullable = true;
+        col.not_null_name = None;
         Ok(())
     }
 
@@ -1056,30 +1069,10 @@ impl Engine {
                 }
             }
         }
-        // 9.0.0 — the parent's keys and indexes, which an attached child
-        // was given none of. The rows live in the children, so a key on
-        // the parent alone was enforced nowhere, and `CREATE INDEX ON
-        // <parent>` reached a child created with `PARTITION OF` and not
-        // one attached. Measured on PostgreSQL 18.6 attaching a clean
-        // child to a parent with `PRIMARY KEY (id)` and `INDEX (v)`:
-        //
-        // ```text
-        //   pg_indexes ON rc1   PG 18.6                       SPG 8.0.4
-        //     CREATE INDEX rc1_v_idx … btree (v)              (0 rows)
-        //     CREATE UNIQUE INDEX rc1_pkey … btree (id)
-        // ```
-        //
-        // and attaching a child that already holds two rows with the same
-        // key is refused, before anything is installed:
-        //
-        // ```text
-        //   PG 18.6    ERROR: could not create unique index "rc2_pkey"
-        //              DETAIL: Key (id)=(105) is duplicated.
-        //   SPG 8.0.4  ALTER TABLE  -- and the duplicate stays
-        // ```
-        //
-        // The scan reads the child's VISIBLE rows, as the bound check
-        // above does, so a tombstone left by a DELETE does not count.
+        // 9.0.0 — an attached child gets the parent's keys and indexes (PG
+        // builds `rc1_pkey`, `rc1_v_idx`), and one that already holds a
+        // duplicate key is refused before anything is installed. The scan
+        // reads the child's visible rows, as the bound check above does.
         if !parent_uniqueness.is_empty() {
             // The constraints are not on the child yet, so the scan is
             // asked for explicitly rather than read off its schema.
@@ -1192,7 +1185,15 @@ impl Engine {
                 )));
             }
         }
-        // Clear role.
+        // Clear role; the NOT NULL names the partition had from its parent
+        // stay.
+        if let Some(key) = self
+            .active_catalog()
+            .get(&child_name)
+            .map(|c| c.schema().name.clone())
+        {
+            self.freeze_not_null_names(&key, None);
+        }
         let child = self
             .active_catalog_mut()
             .get_mut(&child_name)
@@ -1218,16 +1219,16 @@ impl Engine {
         detach: bool,
     ) -> Result<(), EngineError> {
         use spg_storage::PartitionRole;
-        let Some(parent_columns) = self.active_catalog().get(parent).map(|p| {
-            let cols = &p.schema().columns;
-            cols.iter().map(|c| c.name.clone()).collect::<Vec<_>>()
-        }) else {
+        if self.active_catalog().get(parent).is_none() {
             return Err(EngineError::Storage(
                 spg_storage::StorageError::TableNotFound {
                     name: parent.to_string(),
                 },
             ));
-        };
+        }
+        if !detach {
+            self.refuse_adoption(child, parent)?;
+        }
         let Some(t) = self.active_catalog_mut().get_mut(child) else {
             return Err(EngineError::Storage(
                 spg_storage::StorageError::TableNotFound {
@@ -1273,10 +1274,10 @@ impl Engine {
                 parent_names: names,
             })
         };
-        // a table adopting a parent keeps the columns it declared
+        // a table adopting a parent keeps what it declared as its own
         if !detach {
             let key = t.schema().name.clone();
-            self.declare_columns(&key, &parent_columns, true);
+            self.adopt_parent(&key, parent);
         }
         Ok(())
     }
@@ -2007,7 +2008,10 @@ impl Engine {
                 }
             }
             spg_sql::ast::TableConstraint::Check {
-                expr, not_valid, ..
+                expr,
+                not_valid,
+                no_inherit,
+                ..
             } => {
                 let src = alloc::format!("{expr}");
                 // v7.39 (round 652) — PG scans the rows already in the
@@ -2027,6 +2031,8 @@ impl Engine {
                         name: con_name.clone(),
                         expr: src.clone(),
                         validated: true,
+                        no_inherit: false,
+                        declared_locally: false,
                     });
                     let conname =
                         crate::system_catalog::pg_check_connames(table, tbl, &prospective)
@@ -2043,6 +2049,8 @@ impl Engine {
                         name: con_name.clone(),
                         expr: src,
                         validated: !not_valid,
+                        no_inherit,
+                        declared_locally: false,
                     });
             }
             spg_sql::ast::TableConstraint::Index {
@@ -2917,6 +2925,8 @@ impl Engine {
                 // Renaming a column does not re-scan the rows, so it cannot
                 // turn an unvalidated constraint into a valid one.
                 validated: chk.validated,
+                no_inherit: false,
+                declared_locally: false,
             });
         }
         table.schema_mut().checks = new_checks;
@@ -4295,41 +4305,7 @@ impl Engine {
         self.apply_like_specs(&mut schema, &like_specs, &mut like_indexes)?;
         if !stmt.inherits.is_empty() {
             self.merge_inherited_columns(&mut schema, &stmt.inherits)?;
-            // v7.39 (round 646) — CHECK constraints inherit too. Measured
-            // on PG18: a child of a table with `CHECK (a > 0)` gets its
-            // own `contype = 'c'` row. PRIMARY KEY and UNIQUE do NOT —
-            // the same probe reads 0 for `contype = 'p'` — so only the
-            // checks are copied.
-            //
-            // A constraint the child already declares by the same name is
-            // left alone; PG merges the two rather than carrying both.
-            for parent in &stmt.inherits {
-                let Some(p) = self.active_catalog().get(parent) else {
-                    continue;
-                };
-                // The NAME travels with the constraint. An unnamed CHECK
-                // is auto-named per table, so copying it as-is would give
-                // the child `<child>_a_check` where PG reports the
-                // parent's `<parent>_a_check` — measured in the violation
-                // message, which is where a user meets the name. Resolve
-                // the parent's name once and carry it explicitly.
-                let names = crate::system_catalog::pg_check_connames(p, parent, &p.schema().checks);
-                for (ci, (chk, name)) in p.schema().checks.iter().zip(names).enumerate() {
-                    let dup = schema.checks.iter().any(|c| match (&c.name, &chk.name) {
-                        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-                        _ => c.expr == chk.expr,
-                    });
-                    if !dup {
-                        // A child copies the parent's constraint, validation
-                        // state and all.
-                        schema.checks.push(spg_storage::CheckConstraint {
-                            name: Some(name),
-                            expr: chk.expr.clone(),
-                            validated: chk.validated,
-                        });
-                    }
-                }
-            }
+            self.inherit_checks(&mut schema, &table_name, &stmt.inherits)?;
             schema.partition_role = Some(spg_storage::PartitionRole::Inherits {
                 parent_names: stmt.inherits.clone(),
             });
@@ -5125,16 +5101,20 @@ impl Engine {
                         (*deferrable, *initially_deferred),
                     )
                 }
-                spg_sql::ast::TableConstraint::Check { name, expr, .. } => {
-                    // v7.13.0 — collect CHECK predicate sources;
-                    // they get attached to the schema below.
+                spg_sql::ast::TableConstraint::Check {
+                    name,
+                    expr,
+                    no_inherit,
+                    ..
+                } => {
                     // A CREATE TABLE CHECK has no rows to grandfather; the
-                    // parser refuses NOT VALID there, as PG does, so every
-                    // one of these is validated and none needs a mark.
+                    // parser refuses NOT VALID there, as PG does.
                     check_exprs.push(spg_storage::CheckConstraint {
                         name: name.clone(),
                         expr: alloc::format!("{expr}"),
                         validated: true,
+                        no_inherit: *no_inherit,
+                        declared_locally: false,
                     });
                     continue;
                 }

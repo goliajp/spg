@@ -44,15 +44,10 @@ impl Engine {
         let col_name = column.name.clone();
         let nullable = column.nullable;
         let has_default = column.default.is_some() || column.auto_increment;
-        // v7.38.3 (sentori 2.2) — the inline `CHECK (…)` on an ADD COLUMN.
-        // The parser has always put it on the ColumnDef and this path has
-        // never read it, so `ALTER TABLE t ADD COLUMN env text CHECK (env
-        // IN ('a','b'))` was ACCEPTED and registered nothing: pg_constraint
-        // showed no row and a violating INSERT went in. A constraint that
-        // silently does not exist is worse than one that loudly does not
-        // work. (The separate `ADD CONSTRAINT` form was always enforced —
-        // only the inline-on-ADD-COLUMN spelling vanished.)
+        // v7.38.3 — the inline `CHECK (…)` on an ADD COLUMN, which was
+        // accepted and never registered.
         let inline_check = column.check.clone().map(|e| e.to_string());
+        let inline_no_inherit = column.check_no_inherit;
         let inline_key = inline_key_of(&column);
         let identity_options = column
             .identity
@@ -158,6 +153,8 @@ impl Engine {
                     name: None,
                     expr: src,
                     validated: true,
+                    no_inherit: inline_no_inherit,
+                    declared_locally: false,
                 });
         }
         if let Some(options) = identity_options {

@@ -1919,6 +1919,13 @@ pub struct ColumnSchema {
     /// `attislocal` on an inherited column): a parent's `DROP COLUMN`
     /// leaves it. A column no parent has is the table's own regardless.
     pub declared_locally: bool,
+    /// Likewise for the column's NOT NULL: a parent's `DROP NOT NULL`
+    /// leaves it.
+    pub not_null_declared_locally: bool,
+    /// The NOT NULL constraint's name once it no longer follows from the
+    /// table, the column and its parents (PG keeps a constraint's name
+    /// through a column rename and through `NO INHERIT`).
+    pub not_null_name: Option<String>,
 }
 
 /// v7.17.0 Phase 2.5 — column-level text collation. Drives the
@@ -2507,6 +2514,11 @@ pub struct CheckConstraint {
     /// by the FILE_VERSION 87 appendix; older catalogs deserialise as `true`,
     /// which is what every constraint they could hold actually was.
     pub validated: bool,
+    /// `CHECK (…) NO INHERIT`: the table's alone, never a child's.
+    pub no_inherit: bool,
+    /// Inherited, and declared by the table as well: it outlives the
+    /// parent's (PG `conislocal` on an inherited constraint).
+    pub declared_locally: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -9743,6 +9755,8 @@ impl ColumnSchema {
             mysql_declared_timestamp: false,
             mysql_float_md: None,
             declared_locally: false,
+            not_null_declared_locally: false,
+            not_null_name: None,
         }
     }
 
@@ -9830,52 +9844,10 @@ impl TableSchema {
     }
 }
 
-// =========================================================================
-// Persistent binary format for the catalog.
-//
-// Layout (little-endian throughout):
-//
-//   [magic "SPGDB001" 8 bytes][version u8]
-//   [table_count u32]
-//   for each table:
-//       [name_len u16][name bytes]
-//       [col_count u16]
-//       for each col:
-//           [name_len u16][name bytes]
-//           [type_tag u8 + optional payload]
-//               1=Int 2=BigInt 3=Float 4=Text 5=Bool
-//               6=Vector(u32 dim)
-//               7=SmallInt
-//               8=Varchar(u32 max)
-//               9=Char(u32 size)
-//               10=Numeric(u8 precision, u8 scale)
-//               11=Date
-//               12=Timestamp
-//           [nullable u8]   0/1
-//           [default_tag u8] 0=none 1=value (followed by [value_tag u8] + bytes)
-//       [row_count u32]
-//       for each row, for each col, one [value_tag u8] + value bytes:
-//           tag 0 (Null)     → no body
-//           tag 1 (Int)      → i32 LE
-//           tag 2 (BigInt)   → i64 LE
-//           tag 3 (Float)    → f64 LE
-//           tag 4 (Text)     → u16 LE len + UTF-8 bytes
-//           tag 5 (Bool)     → u8 0/1
-//           tag 6 (Vector)   → u32 LE dim + dim×f32 LE
-//           tag 7 (SmallInt) → i16 LE
-//           tag 8 (Numeric)  → i128 LE (16 bytes) + u8 scale
-//           tag 9 (Date)     → i32 LE (days since Unix epoch)
-//           tag 10 (Timestamp) → i64 LE (microseconds since Unix epoch)
-//
-// Bumped to version 3 when NUMERIC was added; to version 4 when
-// AUTO_INCREMENT (per-column flag) + NSW index `kind` byte landed;
-// to version 5 when DATE / TIMESTAMP were added; to version 6 when
-// NSW graph topology started travelling on disk (v2.7); to version 7
-// when the NSW topology became multi-layer HNSW (v2.13); to version 8
-// when row encoding switched to schema-driven dense layout (v3.0.2 —
-// per-row NULL bitmap + per-column fixed-width body, no per-cell type
-// tag).
-// =========================================================================
+// Persistent binary format for the catalog: `SPGDB001`, the version byte,
+// the tables, then catalog-wide sections each read only from the version
+// that introduced it (see `FILE_VERSION`), and from v54 a CRC32C trailer.
+// Little-endian throughout.
 
 const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// Current catalog snapshot format version emitted by [`Catalog::serialize`].
@@ -10172,7 +10144,7 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// 9.2.0 — v106 adds every schema's ACL and the default privileges; v108
 /// the OIDs objects were given when created; v109 each relation's size;
 /// v110 comments by the object they are on; v111 keys functions by
-/// their PostgreSQL signature; v112 the inherited columns a table declares.
+/// their PostgreSQL signature; v112 what a table declares beyond what it inherits.
 const FILE_VERSION: u8 = 112;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.

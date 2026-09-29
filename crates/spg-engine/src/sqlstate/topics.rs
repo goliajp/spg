@@ -87,7 +87,28 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
     {
         return Some("42P16");
     }
-    if msg.contains("\" has a type conflict") {
+    // a child changing on its own what it has from a parent, or ONLY
+    // where the children must change too
+    const HIERARCHY: [&str; 6] = [
+        "must be added to child tables too",
+        "must be renamed in child tables too",
+        "must be changed in child tables too",
+        "cannot rename inherited column",
+        "cannot alter inherited column",
+        "cannot drop inherited constraint",
+    ];
+    if HIERARCHY.iter().any(|m| msg.contains(m)) {
+        return Some("42P16");
+    }
+    // a table that cannot take a parent as it stands
+    const ADOPTION: [&str; 5] = [
+        "child table is missing column",
+        "child table is missing constraint",
+        "\" has different type for column \"",
+        "\" has different definition for check constraint",
+        "must be marked NOT NULL",
+    ];
+    if msg.contains("\" has a type conflict") || ADOPTION.iter().any(|m| msg.contains(m)) {
         return Some("42804");
     }
     // `trigger "tr" for table "t" does not exist`: the object, not its table

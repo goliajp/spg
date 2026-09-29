@@ -67,6 +67,8 @@ pub(crate) fn deserialize_table(
             mysql_declared_timestamp: false,
             mysql_float_md: None,
             declared_locally: false,
+            not_null_declared_locally: false,
+            not_null_name: None,
         });
     }
     let n_cols = cols.len();
@@ -226,6 +228,8 @@ pub(crate) fn deserialize_table(
                 // NOT VALID ones. Before v87 the surface did not parse, so
                 // everything a v86 catalog holds was validated on the way in.
                 validated: true,
+                no_inherit: false,
+                declared_locally: false,
             });
         }
         t.schema_mut().checks = checks;
@@ -2854,22 +2858,10 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
         (Value::BigIntArray2D(rows), DataType::BigIntArray2D) => write_bigint_2d_body(out, rows),
         (Value::TextArray2D(rows), DataType::TextArray2D) => write_text_2d_body(out, rows),
         (Value::BoolArray2D(rows), DataType::BoolArray2D) => write_bool_2d_body(out, rows),
-        // v7.38.7 — a TEXT body is the right shape for every
-        // string-carried type, and writing it is strictly better than
-        // dying here.
-        //
-        // This arm used to be `unreachable!()`, on the reasoning that
-        // `Table::insert` validates the pair first. It does — under a
-        // LOOSER rule than this match encodes, and the gap killed the
-        // CHECKPOINT THREAD on sentori's real data: writes kept being
-        // acknowledged while nothing reached disk, which is the worst
-        // way for a durability path to fail. Found by pointing the
-        // dogfood replay at their dump; it took seconds.
-        //
-        // A string value in a string-shaped column writes as a string.
-        // Anything else is a genuine internal inconsistency and still
-        // panics, because silently writing a wrong body would trade a
-        // loud failure for a corrupt one.
+        // v7.38.7 — a string value in a string-shaped column writes as a string.
+        // `Table::insert` validates under a looser rule than this match, and the
+        // `unreachable!()` that stood here killed the checkpoint thread while
+        // writes were still acknowledged. Anything else still panics.
         (Value::Text(s), DataType::Json | DataType::Jsonb) => write_str(out, s),
         (other, ty) => unreachable!(
             "schema-driven encode received mismatched value/type pair: \

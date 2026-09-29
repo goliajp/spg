@@ -33,14 +33,85 @@ pub(crate) fn parents_of(t: &Table) -> Vec<&str> {
     }
 }
 
-/// How many of `t`'s parents other than `except` have a column `name`.
-pub(crate) fn inherit_count(cat: &Catalog, t: &Table, name: &str, except: Option<&str>) -> usize {
+/// `t`'s parents other than `except` for which `has` holds.
+fn parents_where<'c>(
+    cat: &'c Catalog,
+    t: &Table,
+    except: Option<&str>,
+    has: impl Fn(&Table) -> bool,
+) -> impl Iterator<Item = &'c Table> {
     parents_of(t)
         .into_iter()
         .filter_map(|p| cat.get(p))
-        .filter(|p| except.is_none_or(|e| p.schema().name != e))
-        .filter(|p| p.schema().columns.iter().any(|c| c.name == name))
-        .count()
+        .filter(move |p| except.is_none_or(|e| p.schema().name != e) && has(p))
+        .collect::<Vec<_>>()
+        .into_iter()
+}
+
+/// How many of `t`'s parents other than `except` have a column `name`.
+pub(crate) fn inherit_count(cat: &Catalog, t: &Table, name: &str, except: Option<&str>) -> usize {
+    parents_where(cat, t, except, |p| {
+        p.schema().columns.iter().any(|c| c.name == name)
+    })
+    .count()
+}
+
+/// The parents other than `except` that hold column `name` NOT NULL.
+pub(crate) fn not_null_parents<'c>(
+    cat: &'c Catalog,
+    t: &Table,
+    name: &str,
+    except: Option<&str>,
+) -> Vec<&'c Table> {
+    parents_where(cat, t, except, |p| {
+        p.schema()
+            .columns
+            .iter()
+            .any(|c| c.name == name && !c.nullable)
+    })
+    .collect()
+}
+
+/// The name of `col`'s NOT NULL on `t`: the one it was given, else its
+/// parent's when it has it from a parent alone, else `<table>_<col>_not_null`.
+pub(crate) fn not_null_conname(cat: &Catalog, t: &Table, col: &ColumnSchema) -> String {
+    if let Some(n) = &col.not_null_name {
+        return n.clone();
+    }
+    if !col.not_null_declared_locally {
+        for p in not_null_parents(cat, t, &col.name, None) {
+            if let Some(pc) = p.schema().columns.iter().find(|c| c.name == col.name) {
+                return not_null_conname(cat, p, pc);
+            }
+        }
+    }
+    let bare = spg_sql::namespace::bare_of(&t.schema().name);
+    alloc::format!("{bare}_{}_not_null", col.name)
+}
+
+/// A table's CHECK constraints under the names PostgreSQL reports.
+pub(crate) fn named_checks(t: &Table) -> Vec<(String, &spg_storage::CheckConstraint)> {
+    let bare = spg_sql::namespace::bare_of(&t.schema().name);
+    let checks = &t.schema().checks;
+    crate::system_catalog::pg_check_connames(t, bare, checks)
+        .into_iter()
+        .zip(checks)
+        .collect()
+}
+
+/// How many parents other than `except` pass down a CHECK named `name`.
+pub(crate) fn check_inherit_count(
+    cat: &Catalog,
+    t: &Table,
+    name: &str,
+    except: Option<&str>,
+) -> usize {
+    parents_where(cat, t, except, |p| {
+        named_checks(p)
+            .iter()
+            .any(|(n, c)| n == name && !c.no_inherit)
+    })
+    .count()
 }
 
 /// Whether `t` has `col` of its own, with or without a parent's.
@@ -96,6 +167,8 @@ impl Engine {
                 }
                 merged.push(ColumnSchema {
                     declared_locally: false,
+                    not_null_declared_locally: false,
+                    not_null_name: None,
                     ..col
                 });
             }
@@ -116,9 +189,177 @@ impl Engine {
                 return Err(type_conflict("column", &col.name, merged[at].ty, col.ty));
             }
             merged[at].declared_locally = true;
+            if !col.nullable {
+                merged[at].nullable = false;
+                merged[at].not_null_declared_locally = true;
+            }
         }
         schema.columns = merged;
         Ok(())
+    }
+
+    /// `CREATE TABLE … INHERITS (…)`: each parent's CHECK constraints,
+    /// under the parent's name, except those it keeps (`NO INHERIT`). One
+    /// the child declares under the same name is merged when the predicate
+    /// is the same and refused when it is not.
+    pub(super) fn inherit_checks(
+        &mut self,
+        schema: &mut TableSchema,
+        child: &str,
+        parents: &[String],
+    ) -> Result<(), EngineError> {
+        let own = schema.checks.len();
+        for parent in parents {
+            let Some(p) = self.active_catalog().get(parent) else {
+                continue;
+            };
+            let passed: Vec<(String, spg_storage::CheckConstraint)> = named_checks(p)
+                .into_iter()
+                .filter(|(_, c)| !c.no_inherit)
+                .map(|(n, c)| (n, c.clone()))
+                .collect();
+            for (name, chk) in passed {
+                let at = schema
+                    .checks
+                    .iter()
+                    .position(|c| c.name.as_deref() == Some(name.as_str()));
+                match at {
+                    Some(i) if schema.checks[i].expr != chk.expr => {
+                        return Err(EngineError::Unsupported(alloc::format!(
+                            "constraint \"{name}\" for relation \"{}\" already exists",
+                            spg_sql::namespace::bare_of(child)
+                        )));
+                    }
+                    Some(i) if i < own => {
+                        self.notice(alloc::format!(
+                            "merging constraint \"{name}\" with inherited definition"
+                        ));
+                        schema.checks[i].declared_locally = true;
+                    }
+                    Some(_) => {}
+                    None => schema.checks.push(spg_storage::CheckConstraint {
+                        name: Some(name),
+                        no_inherit: false,
+                        declared_locally: false,
+                        ..chk
+                    }),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `ALTER TABLE child INHERIT parent`: PostgreSQL's refusals for a
+    /// child that lacks what the parent would pass down.
+    pub(super) fn refuse_adoption(&self, child: &str, parent: &str) -> Result<(), EngineError> {
+        let cat = self.active_catalog();
+        let (Some(c), Some(p)) = (cat.get(child), cat.get(parent)) else {
+            return Ok(());
+        };
+        let bare = spg_sql::namespace::bare_of(&c.schema().name);
+        let mismatch = |msg: String| Err(EngineError::Unsupported(msg));
+        for pc in &p.schema().columns {
+            let Some(cc) = c.schema().columns.iter().find(|cc| cc.name == pc.name) else {
+                return mismatch(alloc::format!(
+                    "child table is missing column \"{}\"",
+                    pc.name
+                ));
+            };
+            if cc.ty != pc.ty {
+                return mismatch(alloc::format!(
+                    "child table \"{bare}\" has different type for column \"{}\"",
+                    pc.name
+                ));
+            }
+            if !pc.nullable && cc.nullable {
+                return mismatch(alloc::format!(
+                    "column \"{}\" in child table \"{bare}\" must be marked NOT NULL",
+                    pc.name
+                ));
+            }
+        }
+        let own = named_checks(c);
+        for (name, pchk) in named_checks(p).into_iter().filter(|(_, k)| !k.no_inherit) {
+            match own.iter().find(|(n, _)| *n == name) {
+                None => {
+                    return mismatch(alloc::format!(
+                        "child table is missing constraint \"{name}\""
+                    ));
+                }
+                Some((_, k)) if k.expr != pchk.expr => {
+                    return mismatch(alloc::format!(
+                        "child table \"{bare}\" has different definition for check constraint \"{name}\""
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// After `INHERIT`: the child's columns, NOT NULLs and CHECKs that the
+    /// parent also has stay the child's own.
+    pub(super) fn adopt_parent(&mut self, child: &str, parent: &str) {
+        let Some(p) = self.active_catalog().get(parent) else {
+            return;
+        };
+        let columns: Vec<(String, bool)> = p
+            .schema()
+            .columns
+            .iter()
+            .map(|c| (c.name.clone(), !c.nullable))
+            .collect();
+        let checks: Vec<String> = named_checks(p)
+            .into_iter()
+            .filter(|(_, k)| !k.no_inherit)
+            .map(|(n, _)| n)
+            .collect();
+        let Some(t) = self.active_catalog_mut().get_by_key_mut(child) else {
+            return;
+        };
+        let names = crate::system_catalog::pg_check_connames(
+            t,
+            spg_sql::namespace::bare_of(child),
+            &t.schema().checks,
+        );
+        let schema = t.schema_mut();
+        for c in &mut schema.columns {
+            if let Some((_, nn)) = columns.iter().find(|(n, _)| *n == c.name) {
+                c.declared_locally = true;
+                c.not_null_declared_locally |= *nn;
+            }
+        }
+        for (k, n) in schema.checks.iter_mut().zip(names) {
+            if checks.contains(&n) {
+                k.declared_locally = true;
+            }
+        }
+    }
+
+    /// Keep the names of `table`'s NOT NULL constraints (on `column`, or on
+    /// every column) as they are now, before what they follow from changes.
+    pub(crate) fn freeze_not_null_names(&mut self, table: &str, column: Option<&str>) {
+        let cat = self.active_catalog();
+        let Some(t) = cat.get_by_key(table) else {
+            return;
+        };
+        let names: Vec<Option<String>> = t
+            .schema()
+            .columns
+            .iter()
+            .map(|c| {
+                let wanted = column.is_none_or(|w| c.name.eq_ignore_ascii_case(w));
+                (wanted && !c.nullable).then(|| not_null_conname(cat, t, c))
+            })
+            .collect();
+        let Some(t) = self.active_catalog_mut().get_by_key_mut(table) else {
+            return;
+        };
+        for (c, n) in t.schema_mut().columns.iter_mut().zip(names) {
+            if let Some(n) = n {
+                c.not_null_name.get_or_insert(n);
+            }
+        }
     }
 
     /// Mark `columns` of `table` as declared by it (`ALTER TABLE ONLY`

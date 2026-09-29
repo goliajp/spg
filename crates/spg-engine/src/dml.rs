@@ -6677,6 +6677,15 @@ impl Engine {
                      NULL, but the partition key is NOT NULL"
                 )));
             }
+            // PG's wording, which the row-movement differential reads
+            let no_partition = || {
+                EngineError::Unsupported(alloc::format!(
+                    "no partition of relation {parent_name:?} found for row DETAIL: Partition \
+                     key of the failing row contains ({}) = ({}).",
+                    parent_columns[key_position].name,
+                    crate::eval::value_to_text(&key_value)
+                ))
+            };
             let target = match parent_kind {
                 spg_storage::PartitionKind::Range => {
                     // v7.37 D.45 — route by the key's actual type (int-family /
@@ -6693,13 +6702,7 @@ impl Engine {
                         .find(|(_, lo, hi)| crate::partition::value_in_range(&key_bound, lo, hi))
                         .map(|(name, _, _)| name.clone())
                         .or_else(|| default_child.clone())
-                        .ok_or_else(|| {
-                            EngineError::Unsupported(alloc::format!(
-                                // v7.39 (round 621) — PG's exact wording, which the row-movement
-                                // differential reads.
-                                "no partition of relation {parent_name:?} found for row"
-                            ))
-                        })?
+                        .ok_or_else(|| no_partition())?
                 }
                 // v7.37.16 (16.1) — LIST routing: pick the first
                 // child whose values contains the key.
@@ -6708,13 +6711,7 @@ impl Engine {
                     .find(|(_, values)| values.iter().any(|b| b.equals_value(&key_value)))
                     .map(|(name, _)| name.clone())
                     .or_else(|| default_child.clone())
-                    .ok_or_else(|| {
-                        EngineError::Unsupported(alloc::format!(
-                            // v7.39 (round 621) — PG's exact wording, which the row-movement
-                            // differential reads.
-                            "no partition of relation {parent_name:?} found for row"
-                        ))
-                    })?,
+                    .ok_or_else(|| no_partition())?,
                 // v7.37.16 (16.2) — HASH routing: hash(key) mod
                 // modulus picks the child. All HASH siblings under
                 // a parent share a single modulus (DDL gate).
@@ -6725,13 +6722,7 @@ impl Engine {
                         .find(|(_, m, r)| h.rem_euclid(u64::from(*m)) == u64::from(*r))
                         .map(|(name, _, _)| name.clone())
                         .or_else(|| default_child.clone())
-                        .ok_or_else(|| {
-                            EngineError::Unsupported(alloc::format!(
-                                // v7.39 (round 621) — PG's exact wording, which the row-movement
-                                // differential reads.
-                                "no partition of relation {parent_name:?} found for row"
-                            ))
-                        })?
+                        .ok_or_else(|| no_partition())?
                 }
             };
             if per_row {

@@ -15,6 +15,7 @@ use crate::Engine;
 impl Engine {
     /// Write each undeclared constraint's current name into it.
     pub(crate) fn freeze_constraint_names(&mut self, key: &str) {
+        self.freeze_not_null_names(key, None);
         if let Some(tbl) = self.active_catalog().get_written(key, true) {
             let bare_old = spg_sql::namespace::bare_of(key).to_string();
             let uniq: Vec<String> = tbl

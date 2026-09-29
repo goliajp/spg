@@ -1744,6 +1744,8 @@ pub enum AlterTableTarget {
     /// against the new column type.
     AlterColumnType {
         column: String,
+        /// Where the column is named; a refusal points there.
+        column_token: SrcToken,
         new_type: ColumnTypeName,
         /// The name of a type the parser does not know (an enum, a domain,
         /// a composite type, or none); `new_type` is then a placeholder.
@@ -3042,6 +3044,8 @@ pub enum TableConstraint {
         name: Option<String>,
         expr: Expr,
         not_valid: bool,
+        /// `NO INHERIT`: the table's alone, never its children's.
+        no_inherit: bool,
     },
     /// v7.39 (round 210) — `EXCLUDE [USING <method>] (<col> WITH <op>
     /// [, …])`: no two rows may satisfy `(r.c1 op1 s.c1) AND …` for
@@ -3166,6 +3170,8 @@ pub struct ColumnDef {
     /// CHECK constraints. Multiple inline CHECKs on the same
     /// column are concatenated with AND at the table level.
     pub check: Option<Expr>,
+    /// A column `CHECK` written `NO INHERIT`.
+    pub check_no_inherit: bool,
     /// v7.17.0 Phase 1.4 — user-defined type reference. When the
     /// parser sees an unknown column-type ident (anything not in
     /// the built-in `parse_column_type_name` table), it sets
@@ -4291,17 +4297,10 @@ impl Statement {
             // ask, so the test is what it does, not what it is called.
             Self::CompactColdSegments => Some("COMPACT COLD SEGMENTS"),
 
-            // ---- allowed -----------------------------------------------
-            // Reads, transaction control, session state, cursors, and the
-            // maintenance statements PG itself permits. `REINDEX` really is
-            // allowed in a read-only transaction (measured), which is why
-            // `Maintain` is here.
-            //
-            // `Prepare`, `Execute`, `Call` and `DoBlock` are allowed at
-            // this level for the reason PG allows them: the write inside
-            // is refused when it runs, by this same check. Measured:
-            // `PREPARE p AS INSERT …` succeeds; `DO $$ … INSERT … $$`
-            // fails with `cannot execute INSERT`.
+            // Allowed: reads, transaction control, session state, cursors
+            // and the maintenance PG permits (REINDEX, measured). PREPARE,
+            // EXECUTE, CALL and DO pass here; the write inside is refused
+            // when it runs, as on PG.
             Self::Explain { .. }
             | Self::CopyTo { .. }
             | Self::CopyToFile { .. }
@@ -8613,6 +8612,7 @@ fn fmt_alter_target(f: &mut fmt::Formatter<'_>, t: &AlterTableTarget) -> fmt::Re
             user_type,
             using,
             collation,
+            ..
         } => {
             match user_type {
                 Some(t) => write!(
@@ -8852,11 +8852,15 @@ impl fmt::Display for TableConstraint {
                 name,
                 expr,
                 not_valid,
+                no_inherit,
             } => {
                 if let Some(n) = name {
                     write!(f, "CONSTRAINT {} ", quote_ident(n))?;
                 }
                 write!(f, "CHECK ({expr})")?;
+                if *no_inherit {
+                    write!(f, " NO INHERIT")?;
+                }
                 if *not_valid {
                     write!(f, " NOT VALID")?;
                 }
@@ -10717,18 +10721,9 @@ fn write_copy_source(
 }
 
 pub(crate) fn quote_ident(s: &str) -> String {
-    // 9.0.0 (C9) — a relation's name is a KEY: `public` keeps the bare
-    // name and any other schema travels with it, separated by a byte no
-    // identifier may contain. Rendering the key itself put that byte
-    // into stored SQL — a view's body IS this `Display`, so
-    // `CREATE VIEW sa.v AS SELECT id FROM sa.t` stored
-    // `SELECT id FROM "sa\0t"`, which re-parsed as `invalid byte
-    // sequence for encoding "UTF8": 0x00` and showed in
-    // `pg_views.definition` as `SELECT id FROM "sa`.
-    //
-    // It is handled HERE rather than at the two hundred call sites
-    // because the test is exact: the separator cannot occur in a name
-    // the lexer will produce, so nothing else can take this branch.
+    // A relation KEY carries its schema behind a byte no identifier can
+    // hold; stored SQL (a view's body is this Display) must spell it
+    // `schema.name`. Handled here: the separator cannot come from the lexer.
     if crate::namespace::is_qualified(s) {
         let (schema, name) = crate::namespace::split_key(s);
         return alloc::format!("{}.{}", quote_ident(schema), quote_ident(name));
