@@ -1,6 +1,5 @@
 //! Every e2e module in one test target, run in parallel in-process; each
-//! spawns its own server on a kernel-assigned port, with scratch dirs
-//! named by `common::unique_nanos`.
+//! spawns its own server on a kernel-assigned port (`common::unique_nanos`).
 
 #[path = "../common/mod.rs"]
 mod common;
@@ -39,6 +38,7 @@ mod e2e_array_type_oids_v7400;
 )]
 mod e2e_async_commit;
 #[allow(unused_mut, unused_variables)]
+mod e2e_attnum_920;
 mod e2e_audit;
 #[allow(
     clippy::cast_lossless,

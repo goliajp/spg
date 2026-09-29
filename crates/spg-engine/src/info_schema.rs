@@ -6224,7 +6224,7 @@ pub(crate) fn synth_derived_info_schema(
                     .enumerate()
                     .filter_map(|(i, c)| {
                         let elem = crate::conversions::array_element_type(c.ty)?;
-                        let attnum = i + 1;
+                        let attnum = tb.schema().attnum_of(i);
                         let probe = ColumnSchema::new("v", elem, true);
                         let mut v = alloc::vec![
                             cat_name(),

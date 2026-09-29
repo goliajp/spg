@@ -65,20 +65,18 @@ pub(crate) fn synth_information_schema_columns(
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
             continue;
         };
-        // v7.39 (round 536) — a MATERIALIZED VIEW is not in this view.
-        // PG omits them from information_schema entirely (they are not in
-        // the SQL standard), and `information_schema.tables` here already
-        // did — so SPG listed a relation that had columns and no table
-        // row, disagreeing with PG and with itself.
+        // A materialized view is not in information_schema (not SQL
+        // standard), here as in `information_schema.tables`.
         if cat.materialized_views().contains_key(&key) {
             continue;
         }
         let Some(t) = cat.get_by_key(&key) else {
             continue;
         };
+        let attnums = t.schema().attnums();
         for (i, col) in t.schema().columns.iter().enumerate() {
-            #[allow(clippy::cast_possible_wrap)]
-            let ordinal = (i + 1) as i32;
+            // PG's ordinal_position is the column number, gaps and all
+            let ordinal = i32::from(attnums[i]);
             // 9.0.0 (C9) — in the relation's own schema. `info_column_row`
             // says `public`, which was every relation before a schema
             // could hold one.

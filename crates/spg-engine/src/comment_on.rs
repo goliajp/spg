@@ -140,13 +140,9 @@ pub(crate) fn description_row(cat: &Catalog, target: &CommentTarget) -> Option<(
         CommentTarget::Object { class, oid } => Some((*oid, *class, 0)),
         CommentTarget::Column { table, column } => {
             let key = cat.object_for_oid(OidClass::Table, *table)?;
-            let at = cat
-                .get_by_key(key)?
-                .schema()
-                .columns
-                .iter()
-                .position(|c| c.name == *column)?;
-            Some((*table, PG_CLASS, i32::try_from(at + 1).ok()?))
+            let schema = cat.get_by_key(key)?.schema();
+            let at = schema.columns.iter().position(|c| c.name == *column)?;
+            Some((*table, PG_CLASS, i32::from(schema.attnum_of(at))))
         }
         CommentTarget::Database { .. } => None,
     }

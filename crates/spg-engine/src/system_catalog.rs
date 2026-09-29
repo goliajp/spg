@@ -4,6 +4,7 @@
 //! catalog (or Engine state, for roles/settings/users) to a
 //! `(schema, rows)` pair that `materialise_meta_view` installs.
 
+mod dropped_attributes;
 mod function_oids;
 pub(crate) mod indexes;
 mod relation_oids;
@@ -100,6 +101,22 @@ pub(crate) fn pg_fk_conname(
 /// single-quoted string literals) matched against the table's column
 /// names — enough to reproduce PG's CHECK auto-naming without a full
 /// re-parse.
+/// A CHECK's `conkey`: the numbers of the columns its predicate reads, in
+/// the order it first reads them, as PostgreSQL lists them.
+fn check_conkey(t: &spg_storage::Table, attnums: &[i16], check: &str) -> Value<'static> {
+    let cols = &t.schema().columns;
+    let mut nums: Vec<i16> = Vec::new();
+    for name in referenced_columns(t, check) {
+        let Some(p) = cols.iter().position(|c| c.name == name) else {
+            continue;
+        };
+        if !nums.contains(&attnums[p]) {
+            nums.push(attnums[p]);
+        }
+    }
+    Value::SmallIntArray(nums.into_iter().map(Some).collect())
+}
+
 fn referenced_columns(t: &spg_storage::Table, check: &str) -> Vec<String> {
     let bytes = check.as_bytes();
     let mut found: Vec<String> = Vec::new();
@@ -2231,7 +2248,7 @@ pub(crate) fn synth_pg_depend(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'sta
         else {
             continue;
         };
-        let attnum = i32::try_from(pos + 1).unwrap_or(i32::MAX);
+        let attnum = i32::from(t.schema().attnum_of(pos));
         // An identity column's sequence is INTERNAL to it ('i'); a
         // serial's is merely AUTO ('a'), which is what lets a serial's
         // sequence be dropped on its own.
@@ -2417,8 +2434,7 @@ pub(crate) fn synth_pg_attrdef(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'st
                 }
                 None => continue,
             };
-            #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
-            let adnum = (i + 1) as i16;
+            let adnum = t.schema().attnum_of(i);
             // Synthetic row OID: table OID × 1000 + column position. Distinct
             // per default, in a band that won't collide with table OIDs.
             let row_oid = attrdef_oid(table_oid, i32::from(adnum));
@@ -2839,7 +2855,7 @@ pub(crate) fn synth_pg_statistic(
             let Some(cs) = stats.get(&sk, &col.name) else {
                 continue;
             };
-            let attnum = (i + 1) as i16;
+            let attnum = t.schema().attnum_of(i);
             let row_count = t.live_row_count() as usize;
             let distinct = if row_count > 0 && cs.n_distinct as usize == row_count {
                 -1.0
@@ -4697,7 +4713,7 @@ pub(crate) fn synth_pg_class(
                 | Some(PartitionRole::Hash { .. })
                 | Some(PartitionRole::Default { .. })
         );
-        let relnatts = i16::try_from(schema_ref.columns.len()).unwrap_or(i16::MAX);
+        let relnatts = schema_ref.natts();
         // 9.2.0 — what ANALYZE, VACUUM or an index build measured; -1 until one has
         let size = t.estimates().heap;
         // 9.0.0 — a partitioned parent holds no storage index, and its
@@ -5259,7 +5275,7 @@ fn push_system_attributes(rows: &mut Vec<Row<'static>>, attrelid: i64) {
             Value::BigInt(attrelid),
             Value::text((*name).to_string()),
             Value::BigInt(*typid),
-            Value::SmallInt(0), // attstattarget
+            Value::Null, // attstattarget
             Value::SmallInt(*attlen),
             Value::SmallInt(*attnum),
             Value::SmallInt(0), // attndims — smallint, as PG declares it
@@ -5293,7 +5309,7 @@ fn pg_attribute_schema() -> Vec<ColumnSchema> {
         ColumnSchema::new("attrelid", DataType::Oid, false),
         ColumnSchema::new("attname", DataType::Name, false),
         ColumnSchema::new("atttypid", DataType::Oid, false),
-        ColumnSchema::new("attstattarget", DataType::SmallInt, false),
+        ColumnSchema::new("attstattarget", DataType::SmallInt, true),
         ColumnSchema::new("attlen", DataType::SmallInt, false),
         ColumnSchema::new("attnum", DataType::SmallInt, false),
         // v7.39.11 — PG declares this `smallint`.
@@ -5342,9 +5358,9 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
         let Some(t) = cat.get_by_key(&key) else {
             continue;
         };
+        let attnums = t.schema().attnums();
         for (i, col) in t.schema().columns.iter().enumerate() {
-            #[allow(clippy::cast_possible_wrap)]
-            let attnum = (i + 1) as i16;
+            let attnum = attnums[i];
             // PG: typlen — fixed-width width in bytes; -1 for var-length.
             // 8.0.3 — the length of the column's catalogued TYPE, a user
             // type's included: an enum column stored as text read
@@ -5391,7 +5407,7 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
                 Value::BigInt(attrelid),
                 Value::text(col.name.clone()),
                 Value::BigInt(attr_type_oid(cat, col)),
-                Value::SmallInt(-1), // attstattarget — -1 = use system default
+                Value::Null, // attstattarget: PG 18 leaves it unset
                 Value::SmallInt(typlen),
                 Value::SmallInt(attnum),
                 Value::SmallInt(attndims),
@@ -5435,6 +5451,9 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
                 Value::Null,        // attmissingval
             ]));
         }
+        for d in &t.schema().dropped_columns {
+            rows.push(dropped_attributes::dropped_attribute_row(attrelid, d));
+        }
         push_system_attributes(&mut rows, attrelid);
     }
     // v7.39 (round 338, V64) — a view's columns. pg_attribute was
@@ -5465,7 +5484,7 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
                 Value::BigInt(view_oid),
                 Value::text(col.name.clone()),
                 Value::BigInt(attr_type_oid(cat, col)),
-                Value::SmallInt(-1), // attstattarget
+                Value::Null, // attstattarget
                 Value::SmallInt(typlen),
                 Value::SmallInt(attnum),
                 Value::SmallInt(0), // attndims — smallint, as PG declares it
@@ -5529,7 +5548,7 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
                 Value::BigInt(comp_oid),
                 Value::text(fname.clone()),
                 Value::BigInt(type_oid),
-                Value::SmallInt(-1), // attstattarget
+                Value::Null, // attstattarget
                 Value::SmallInt(typlen),
                 Value::SmallInt(attnum),
                 Value::SmallInt(0), // attndims — smallint, as PG declares it
@@ -5581,7 +5600,7 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
                 Value::BigInt(*oid),
                 Value::text(col.name.clone()),
                 Value::BigInt(attr_type_oid(cat, col)),
-                Value::SmallInt(-1), // attstattarget
+                Value::Null, // attstattarget
                 Value::SmallInt(typlen),
                 Value::SmallInt(attnum),
                 Value::SmallInt(0), // attndims — smallint, as PG declares it
@@ -16732,26 +16751,10 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (89, "version", "f", 0, 25),
     (900086, "xmlforest", "f", 0, 142),
     (3050, "xpath_exists", "f", 2, 16),
-    // v7.39 (round 653) — F20. `pg_proc` listed 338 function names while the
-    // engine answered 709: SPG was under-reporting its own surface by more
-    // than half, so every client that introspects pg_proc — psql's \df, ORMs
-    // probing for a function before using it, migration tools — was told SPG
-    // lacks functions it implements.
-    //
-    // The 235 names below were established by MEASUREMENT, not by reading the
-    // dispatch table: each candidate was called with zero arguments and the
-    // engine's own reply separates "does not exist" from "takes N args", so
-    // the list is what the running binary really answers, and the arity comes
-    // out of the same reply. Each row then takes PG18's real
-    // (oid, prokind, pronargs, prorettype) for that name and arity.
-    //
-    // What is deliberately NOT here, for the same reason the pg_operator
-    // synthesis lists only real operators: 149 further names the engine
-    // answers that PG18 does not have — the MySQL-dialect family
-    // (`date_format`, `ucase`, `year`, …), the extension families
-    // (pgcrypto's `crypt`/`armor`, fuzzystrmatch's `levenshtein`, amcheck's
-    // `verify_heapam`), and SPG's own internals (`__array_assign`,
-    // `spg_injection_*`). Listing those in pg_proc would claim PG has them.
+    // v7.39 (round 653) — the functions the engine was measured to answer
+    // (called with no arguments: "does not exist" vs "takes N args"), each
+    // with PG18's (oid, prokind, pronargs, prorettype). Names PG18 lacks
+    // (MySQL, extensions, SPG internals) are not listed.
     // `interval` was dropped too: it parses as a cast keyword, not a function.
     (13298, "_pg_char_max_length", "f", 2, 23),
     (13299, "_pg_char_octet_length", "f", 2, 23),
@@ -17096,26 +17099,9 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (320, "width_bucket", "f", 4, 23),
     (2895, "xmlcomment", "f", 1, 142),
     (3813, "xmltext", "f", 1, 142),
-    // v7.39 (round 654) — F20's second layer: the OVERLOADS. Round 653 fixed
-    // which function NAMES are listed; 81 of those names still carried fewer
-    // rows than PG18 (213 rows short, `max`/`min` at 3 against 24).
-    //
-    // The design question had to be settled before any row went in, because
-    // SPG's `max` is ONE generic implementation, not 24 typed ones — so is
-    // listing 24 rows a description of "how many real overloads exist" (in
-    // which case it is fiction) or of "which calls succeed" (in which case
-    // it is true)? Measured: `max` really does answer for smallint, bigint,
-    // real, numeric, money, interval, date, time, timestamp, timestamptz,
-    // text, char, bytea and inet, and `sum`/`avg`/`abs`/`mod` likewise. The
-    // catalog describes what a client may call, so the rows are true.
-    //
-    // Each row below was earned the same way: a call was CONSTRUCTED for
-    // that exact signature from PG18's `pg_get_function_arguments`, sent to
-    // the engine, and kept only if the engine answered. Roughly twenty of
-    // PG's overloads were refused — `timezone(interval, …)`, three-argument
-    // `lag`/`lead`, three-argument `date_add`/`date_subtract` — and those
-    // are NOT listed: they are capability gaps, recorded as such, not
-    // catalog gaps to paper over.
+    // v7.39 (round 654) — the overloads: one row per signature the engine
+    // was measured to answer (a call built from PG18's
+    // `pg_get_function_arguments`); PG overloads it refuses are not listed.
     (1394, "abs", "f", 1, 700),
     (1395, "abs", "f", 1, 701),
     (1398, "abs", "f", 1, 21),
@@ -18090,27 +18076,9 @@ pub(crate) fn synth_info_statistics(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Ro
         ColumnSchema::new("sub_part", DataType::Int, true),
         ColumnSchema::new("index_type", DataType::Text, false),
     ];
-    // v7.40.0 — built from [`catalog_indexes`], the same table the
-    // PostgreSQL surface reads.
-    //
-    // It used to walk `t.indices()` directly, and so answered three
-    // different wrong things about the same table at once. Measured
-    // against MySQL 9.7.2, `PRIMARY KEY (a, b)`:
-    //
-    // ```text
-    //                       MySQL 9.7.2          SPG 7.39.13
-    //   index_name          PRIMARY (both rows)  mc_i_a_pkey_0_0
-    //                                            mc_i_b_pkey_0_1
-    //   seq_in_index        1, 2                 1, 1
-    //   non_unique          0                    1
-    // ```
-    //
-    // A composite key reached the reader as two unrelated
-    // single-column indexes, each claiming not to be unique — the
-    // v7.39.10 defect (`SHOW INDEX` said the primary key was not
-    // unique) and the v7.39.12 one (composite keys missing on 20 of 27
-    // tables), both still open here because this surface had its own
-    // copy of the walk. One table now.
+    // v7.40.0 — built from [`catalog_indexes`], the table the PostgreSQL
+    // surface reads; walking `t.indices()` showed a composite primary key as
+    // two non-unique single-column indexes.
     let mut rows: Vec<Row<'static>> = Vec::new();
     for idx in catalog_indexes(cat) {
         let Some(t) = cat.get(&idx.table) else {
@@ -18338,8 +18306,9 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
         // were `{1,2}` text): pg_dump's not-null pass joins on
         // `co.conkey = array[a.attnum]`, and text never equals an
         // integer array. The rendered form is unchanged (`{1,2}`).
+        let attnums = t.schema().attnums();
         let conkey_vec = |positions: &[usize]| -> Value<'static> {
-            Value::SmallIntArray(positions.iter().map(|p| Some(*p as i16 + 1)).collect())
+            Value::SmallIntArray(positions.iter().map(|p| attnums.get(*p).copied()).collect())
         };
         // Uniqueness constraints.
         for (ui, uc) in t.schema().uniqueness_constraints.iter().enumerate() {
@@ -18406,7 +18375,16 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
                 .unwrap_or_else(|| pg_fk_conname(t, fk, bare));
             let confrelid = by_table.get(&fk.parent_table).copied().unwrap_or(0);
             let conkey = conkey_vec(&fk.local_columns);
-            let confkey = conkey_vec(&fk.parent_columns);
+            let parent_attnums = cat
+                .get(&fk.parent_table)
+                .map(|p| p.schema().attnums())
+                .unwrap_or_default();
+            let confkey = Value::SmallIntArray(
+                fk.parent_columns
+                    .iter()
+                    .map(|p| parent_attnums.get(*p).copied())
+                    .collect(),
+            );
             // confupdtype / confdeltype: 'a' no action, 'r' restrict,
             // 'c' cascade, 'n' set null, 'd' set default. SPG's
             // ForeignKey action enum already mirrors this.
@@ -18478,9 +18456,8 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
                 Value::SmallInt(i16::try_from(inh).expect("≤ 32k parents")),
                 Value::Bool(check_src.no_inherit),
                 Value::Bool(false), /* conperiod */
-                // conkey: a table CHECK constrains no single column
-                // here — empty smallint[]; confkey NULL (non-FK).
-                Value::SmallIntArray(alloc::vec::Vec::new()),
+                // conkey: the columns the predicate reads, by number
+                check_conkey(t, &attnums, &check_src.expr),
                 Value::Null,
                 Value::Null,                         /* conpfeqop */
                 Value::Null,                         /* conppeqop */
@@ -19717,7 +19694,7 @@ pub(crate) fn synth_pg_partitioned_table(cat: &Catalog) -> (Vec<ColumnSchema>, V
         };
         let attrs = key_column_positions
             .iter()
-            .map(|p| alloc::format!("{}", p + 1))
+            .map(|p| alloc::format!("{}", t.schema().attnum_of(*p)))
             .collect::<Vec<_>>()
             .join(" ");
         let zeros = key_column_positions
@@ -22109,6 +22086,11 @@ pub(crate) fn synth_pg_index_raw(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
             // columns, which `indnatts` counts and `indnkeyatts` does not.
             let n_key = ci.columns.len();
             let n_attrs_total = n_key + ci.included.len();
+            let attnums = cat
+                .get_by_key(&ci.table)
+                .map(|t| t.schema().attnums())
+                .unwrap_or_default();
+            let attnum = |p: &usize| attnums.get(*p).copied().unwrap_or(0);
             let indkey: Vec<i16> = ci
                 .columns
                 .iter()
@@ -22117,14 +22099,10 @@ pub(crate) fn synth_pg_index_raw(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
                     if ci.part_expressions.get(i).is_some_and(Option::is_some) {
                         0
                     } else {
-                        i16::try_from(p + 1).unwrap_or(0)
+                        attnum(p)
                     }
                 })
-                .chain(
-                    ci.included
-                        .iter()
-                        .map(|p| i16::try_from(p + 1).unwrap_or(0)),
-                )
+                .chain(ci.included.iter().map(attnum))
                 .collect();
             // 9.0.0 — 100 (`default`) for a part whose type collates, 0
             // otherwise; one entry per KEY part.

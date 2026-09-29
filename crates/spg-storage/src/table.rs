@@ -3487,26 +3487,22 @@ impl Table {
 
     /// v7.13.3 — drop the column at `col_pos`. Removes the entry
     /// from the schema, the value from every row, any index that
-    /// references the column (pure drop, not shift), and shifts
-    /// every remaining index/UC/FK column position that pointed
-    /// past `col_pos` down by one. Used by `ALTER TABLE t DROP
-    /// COLUMN <c>` (mailrs round-7 S8). FK dependents on this
-    /// column must already have been removed by the caller (CASCADE
-    /// path); the helper assumes only same-column index removal is
-    /// needed.
+    /// references the column, and shifts every later position down.
+    /// Foreign keys of other tables reading this one are the caller's.
     pub fn drop_column(&mut self, col_pos: usize) {
         debug_assert!(col_pos < self.schema.columns.len());
-        // v7.39 (round 215) — dropping a column shifts every later column's
-        // position, which would leave a range-exclusion index pointing at the
-        // wrong column. Drop the indexes rather than risk a silent-wrong
-        // probe; enforce falls back to the correct O(n) scan until they are
-        // rebuilt (`ensure_excl_range_index` from the constraint's updated
-        // column position).
+        // Range-exclusion indexes are rebuilt from the constraints' shifted
+        // positions (`ensure_excl_range_index`); enforce scans until then.
         self.excl_indexes.clear();
-        // Strip the column from the schema.
-        alloc::sync::Arc::make_mut(&mut self.schema)
-            .columns
-            .remove(col_pos);
+        // The column goes; its number stays taken (`attnums`).
+        let schema = alloc::sync::Arc::make_mut(&mut self.schema);
+        let attnum = u16::try_from(schema.attnum_of(col_pos)).expect("positive");
+        let gone = schema.columns.remove(col_pos);
+        schema.dropped_columns.push(crate::DroppedColumn {
+            attnum,
+            ty: gone.ty,
+            collation_name: gone.collation_name,
+        });
         // Rewrite every row to omit the cell at col_pos.
         let mut new_rows: PersistentVec<Row> = PersistentVec::new();
         for row in self.rows.iter() {

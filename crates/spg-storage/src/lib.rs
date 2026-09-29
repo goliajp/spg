@@ -13,6 +13,7 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+mod attnums;
 pub mod bignum;
 pub mod bloom;
 mod codec;
@@ -43,6 +44,7 @@ mod sequence;
 mod sequences;
 pub mod signature;
 mod type_refs;
+pub use attnums::DroppedColumn;
 pub use comments::{CommentTarget, PG_CLASS, PG_NAMESPACE, PG_PROC, PG_TYPE};
 pub use estimates::{RelEstimates, RelSize};
 pub use oids::{NEW_OID_FLOOR, OidClass, TRANSIENT_OID_FLOOR};
@@ -2328,6 +2330,9 @@ pub struct TableSchema {
     /// default out; from then on the list is all there is, and an empty one
     /// (everything revoked) is `{}`, not NULL.
     pub acl: Option<Vec<AclItem>>,
+    /// The columns `DROP COLUMN` removed, which keep their numbers
+    /// (`attnums`).
+    pub dropped_columns: Vec<DroppedColumn>,
 }
 
 /// v7.39 (read01 round 57) — one PG `aclitem`: what `grantee` may do to a
@@ -7850,29 +7855,11 @@ impl Catalog {
     /// is a corrupt/misaligned log and surfaces as an error rather than a
     /// silent skip.
     pub fn apply_redo(&mut self, changes: &[RowChange]) -> Result<(), StorageError> {
-        // v7.37.5 (mailrs crash-recovery Ask 3) — true batched replay.
-        // Pre-v7.37.5 each `RowChange::Delete` record ran a fresh
-        // O(N) PersistentVec rebuild + O(N × indices × log N)
-        // `rebuild_indices()` — 5000 records × 100k rows × 13 indices
-        // ≈ 27 min on the mailrs prod-shape WAL.
-        //
-        // The strategy: group consecutive changes by table, and for
-        // each run, compose all the row-level mutations through a
-        // single "live" tracking vector + a per-table operation log,
-        // then apply rows + indices ONCE at the end. The result:
-        //  - DELETE blow-up: O(records × rows × indices × log rows)
-        //    → O(rows × indices × log rows) — one rebuild per run.
-        //  - Row-position semantics preserved: positions in a later
-        //    `Delete` / `Update` record reference the layout produced
-        //    by every earlier change; we walk the live-vector
-        //    forward as each change is processed so positions
-        //    translate correctly to the ORIGINAL row index space.
-        //
-        // For correctness, even with this batching `apply_redo`
-        // remains in-order: a single per-table run only batches
-        // a contiguous slice of changes targeting that table; a
-        // mid-run change targeting a DIFFERENT table forces a
-        // flush of the current run.
+        // v7.37.5 — batched replay: consecutive changes to one table are
+        // composed through a live position vector and applied once, rows and
+        // indexes, instead of rebuilding per DELETE record (27 min on a
+        // 5000-record WAL). Positions in a later record refer to the layout the
+        // earlier ones produced; a change to another table flushes the run.
         let mut runs: alloc::vec::Vec<(String, alloc::vec::Vec<&RowChange>)> =
             alloc::vec::Vec::new();
         for change in changes {
@@ -9840,6 +9827,7 @@ impl TableSchema {
             force_row_security: false,
             owner: None,
             acl: None,
+            dropped_columns: Vec::new(),
         }
     }
 }
