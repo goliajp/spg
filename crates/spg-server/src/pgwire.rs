@@ -39,6 +39,7 @@
 
 mod missing;
 mod position;
+mod tags;
 use missing::parse_error_position;
 
 use std::cell::RefCell;
@@ -3744,19 +3745,18 @@ fn command_tag_with_execute_verb(sql: &str, affected: usize, execute_verb: Optio
                 Ok(stmt @ spg_sql::ast::Statement::CreateMaterializedView(_)) => {
                     command_tag_for_ast(&stmt, affected)
                 }
-                _ => command_tag_ddl_object(sql, "CREATE"),
+                _ => tags::ddl_object(sql, "CREATE"),
             }
         }
-        first @ ("CREATE" | "ALTER" | "DROP") => command_tag_ddl_object(sql, first),
+        first @ ("CREATE" | "ALTER" | "DROP") => tags::ddl_object(sql, first),
         "TRUNCATE" => "TRUNCATE TABLE".to_string(),
         "REFRESH" => "REFRESH MATERIALIZED VIEW".to_string(),
+        "REASSIGN" => "REASSIGN OWNED".to_string(),
+        "SECURITY" => "SECURITY LABEL".to_string(),
         other => other.to_string(),
     }
 }
 
-/// PG's DDL tags are "<VERB> <OBJECT>"; scan past the modifiers to the
-/// object keyword. Split out of `command_tag` so the CTAS arm above can
-/// fall back to it.
 /// Whole-word `INTO`, for the `SELECT … INTO` write classification
 /// above. A substring test would take `SELECT x FROM points_into` for a
 /// write.
@@ -3773,57 +3773,6 @@ fn contains_word_into(b: &[u8]) -> bool {
             && b[i + 3].eq_ignore_ascii_case(&b'o')
             && word(i)
     })
-}
-
-fn command_tag_ddl_object(sql: &str, first: &str) -> String {
-    {
-        let object = sql.trim_start().split_ascii_whitespace().skip(1).find(|w| {
-            !w.eq_ignore_ascii_case("unique")
-                    && !w.eq_ignore_ascii_case("or")
-                    && !w.eq_ignore_ascii_case("replace")
-                    && !w.eq_ignore_ascii_case("temp")
-                    && !w.eq_ignore_ascii_case("temporary")
-                    && !w.eq_ignore_ascii_case("unlogged")
-                    && !w.eq_ignore_ascii_case("global")
-                    && !w.eq_ignore_ascii_case("local")
-                    && !w.eq_ignore_ascii_case("recursive")
-                    && !w.eq_ignore_ascii_case("concurrently")
-                    // CREATE CONSTRAINT TRIGGER tags as CREATE TRIGGER.
-                    && !w.eq_ignore_ascii_case("constraint")
-        });
-        const OBJECTS: &[&str] = &[
-            "TABLE",
-            "INDEX",
-            "VIEW",
-            "SEQUENCE",
-            "SCHEMA",
-            "TYPE",
-            "EXTENSION",
-            "DOMAIN",
-            "TRIGGER",
-            "FUNCTION",
-            "PROCEDURE",
-            "ROUTINE",
-            "DATABASE",
-            "PUBLICATION",
-            "SUBSCRIPTION",
-            "POLICY",
-            "ROLE",
-        ];
-        match object {
-            Some(w) if w.eq_ignore_ascii_case("user") || w.eq_ignore_ascii_case("group") => {
-                format!("{first} ROLE")
-            }
-            Some(w) if w.eq_ignore_ascii_case("materialized") && first != "CREATE" => {
-                format!("{first} MATERIALIZED VIEW")
-            }
-            Some(w) => match OBJECTS.iter().find(|o| w.eq_ignore_ascii_case(o)) {
-                Some(o) => format!("{first} {o}"),
-                None => first.to_string(),
-            },
-            None => first.to_string(),
-        }
-    }
 }
 
 /// Canned answers for client startup probes + the v4.6 pg_catalog
