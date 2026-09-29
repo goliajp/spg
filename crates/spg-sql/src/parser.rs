@@ -1182,6 +1182,7 @@ impl Parser {
                 | "sequence"
                 | "schema"
                 | "type"
+                | "domain"
                 | "database"
                 | "function"
         ) {
@@ -1224,7 +1225,15 @@ impl Parser {
         // under `public`'s object of the same name.
         let relation_kind = matches!(
             kind.as_str(),
-            "table" | "view" | "sequence" | "index" | "column" | "materialized" | "foreign"
+            "table"
+                | "view"
+                | "sequence"
+                | "index"
+                | "column"
+                | "materialized"
+                | "foreign"
+                | "type"
+                | "domain"
         );
         let schema = (relation_kind && !self.mysql_dialect && parts.len() > want)
             .then(|| parts[parts.len() - want - 1].clone());
@@ -1519,15 +1528,28 @@ impl Parser {
                         },
                     ));
                 }
+                if matches!(lc.as_str(), "type" | "domain") {
+                    self.advance();
+                    let mut names = alloc::vec![self.expect_relation_name()?];
+                    while matches!(self.peek(), Token::Comma) {
+                        self.advance();
+                        names.push(self.expect_relation_name()?);
+                    }
+                    self.consume_until_statement_boundary();
+                    let domain = lc == "domain";
+                    return Ok(finish_grant(
+                        grant,
+                        GrantStatement {
+                            privileges,
+                            object: GrantObject::Types { domain, names },
+                            grantees: Vec::new(),
+                            grant_option,
+                        },
+                    ));
+                }
                 if matches!(
                     lc.as_str(),
-                    "type"
-                        | "domain"
-                        | "language"
-                        | "tablespace"
-                        | "large"
-                        | "foreign"
-                        | "parameter"
+                    "language" | "tablespace" | "large" | "foreign" | "parameter"
                 ) {
                     self.consume_until_statement_boundary();
                     return Ok(finish_grant(
@@ -3345,7 +3367,7 @@ impl Parser {
                             )));
                         }
                         self.advance();
-                        let table = self.expect_ident_like()?;
+                        let table = self.expect_relation_name()?;
                         Ok(Statement::DropTrigger {
                             name,
                             table,
@@ -3365,7 +3387,7 @@ impl Parser {
                             )));
                         }
                         self.advance();
-                        let table = self.expect_ident_like()?;
+                        let table = self.expect_relation_name()?;
                         // Optional CASCADE / RESTRICT — accepted, no effect.
                         self.consume_until_statement_boundary();
                         Ok(Statement::DropRule {
@@ -7203,7 +7225,7 @@ impl Parser {
             )));
         };
         self.advance();
-        let table = self.expect_ident_like()?;
+        let table = self.expect_relation_name()?;
         // v7.39 (read01 round 82) — a CONSTRAINT TRIGGER may carry `FROM
         // reftable` and `[NOT] DEFERRABLE [INITIALLY {DEFERRED|IMMEDIATE}]`
         // between the table and FOR EACH ROW. Accept and skip them: SPG fires
@@ -10991,19 +11013,11 @@ impl Parser {
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("index") => {}
             // v6.7.2 — ALTER TABLE t SET hot_tier_bytes = X
             // v7.14.0 — ALTER TABLE ONLY t … strip the `ONLY`.
-            Token::Table => {
-                if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("only")) {
-                    self.advance();
-                }
-                return self.parse_alter_table_after_keyword();
-            }
+            Token::Table => return self.parse_alter_table_after_keyword(),
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("policy") => {
                 return self.parse_alter_policy_after_keyword();
             }
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("table") => {
-                if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("only")) {
-                    self.advance();
-                }
                 return self.parse_alter_table_after_keyword();
             }
             // v7.17.0 — ALTER SEQUENCE name <options>. Moved out
@@ -11556,6 +11570,10 @@ impl Parser {
     /// v7.13.2 — mailrs round-6 S1: accepts comma-separated
     /// subactions. Single-subaction shape stays a 1-element vec.
     fn parse_alter_table_after_keyword(&mut self) -> Result<Statement, ParseError> {
+        let if_exists = self.parse_if_exists();
+        if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("only")) {
+            self.advance();
+        }
         let table_name = self.expect_relation_name()?;
         let mut targets: Vec<crate::ast::AlterTableTarget> = Vec::new();
         loop {
@@ -11572,6 +11590,7 @@ impl Parser {
         }
         Ok(Statement::AlterTable(crate::ast::AlterTableStatement {
             name: table_name,
+            if_exists,
             targets,
         }))
     }

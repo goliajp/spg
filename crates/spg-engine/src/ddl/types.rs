@@ -38,17 +38,17 @@ impl Engine {
         // uniformly regardless of which kind comes first.
         if cat.composite_types().contains_key(&s.name) {
             return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                alloc::format!("type {:?} already exists", bare_of(&s.name)),
+                alloc::format!("type \"{}\" already exists", bare_of(&s.name)),
             )));
         }
         if cat.enum_types().contains_key(&s.name) {
             return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                alloc::format!("type {:?} already exists", bare_of(&s.name)),
+                alloc::format!("type \"{}\" already exists", bare_of(&s.name)),
             )));
         }
         if cat.domain_types().contains_key(&s.name) {
             return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                alloc::format!("type {:?} already exists", bare_of(&s.name)),
+                alloc::format!("type \"{}\" already exists", bare_of(&s.name)),
             )));
         }
         // v7.37.42-T2 ζ-B — composite types now live in their own
@@ -110,11 +110,15 @@ impl Engine {
                 // resolved through it, an enum's labels and a domain's checks
                 // hold for the field, and the type knows it is used here.
                 let cat = self.active_catalog();
-                let field_user_types: alloc::vec::Vec<Option<alloc::string::String>> =
-                    field_user_types
-                        .into_iter()
-                        .map(|n| n.and_then(|n| cat.user_type_key(&n)))
-                        .collect();
+                let field_user_types = field_user_types
+                    .into_iter()
+                    .map(|n| match n {
+                        Some(n) => cat.user_type_key(&n).map(Some).ok_or_else(|| {
+                            EngineError::Unsupported(alloc::format!("type \"{n}\" does not exist"))
+                        }),
+                        None => Ok(None),
+                    })
+                    .collect::<Result<alloc::vec::Vec<_>, _>>()?;
                 // A domain field stores its domain's base type.
                 let resolved_fields = resolved_fields
                     .into_iter()

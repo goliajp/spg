@@ -21,7 +21,7 @@ impl Catalog {
             }
             // v7.39 (read01 round 47) — a sequence is a relation to PG (42P07).
             return Err(StorageError::Corrupt(format!(
-                "relation {:?} already exists",
+                "relation \"{}\" already exists",
                 def.name
             )));
         }
@@ -37,12 +37,12 @@ impl Catalog {
     pub fn rename_sequence(&mut self, old: &str, new: &str) -> Result<(), StorageError> {
         if !self.sequences.contains_key(old) {
             return Err(StorageError::Corrupt(format!(
-                "relation {old:?} does not exist"
+                "relation \"{old}\" does not exist"
             )));
         }
         if self.sequences.contains_key(new) {
             return Err(StorageError::Corrupt(format!(
-                "relation {new:?} already exists"
+                "relation \"{new}\" already exists"
             )));
         }
         self.mark_nontable_dirty(NonTableKind::Sequence, old);

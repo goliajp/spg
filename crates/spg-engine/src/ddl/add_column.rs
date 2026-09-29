@@ -28,7 +28,7 @@ impl Engine {
             if if_not_exists {
                 // v7.39 (read01 round 46) — PG's IF NOT EXISTS skip NOTICE.
                 self.notice(alloc::format!(
-                    "column {:?} of relation {:?} already exists, skipping",
+                    "column \"{}\" of relation \"{}\" already exists, skipping",
                     column.name,
                     tbl
                 ));
@@ -36,7 +36,7 @@ impl Engine {
             }
             // v7.39 (read01 round 45) — PG wording (42701 at the wire).
             return Err(EngineError::Unsupported(alloc::format!(
-                "column {:?} of relation {:?} already exists",
+                "column \"{}\" of relation \"{}\" already exists",
                 column.name,
                 tbl
             )));

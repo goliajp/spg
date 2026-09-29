@@ -42,7 +42,7 @@ impl Catalog {
                 return Ok(());
             }
             return Err(StorageError::Corrupt(format!(
-                "schema {name:?} already exists"
+                "schema \"{name}\" already exists"
             )));
         }
         self.assign_oid(OidClass::Schema, &name);

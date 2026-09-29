@@ -957,6 +957,9 @@ impl Engine {
         if let GrantObject::Functions(_) | GrantObject::AllTablesInSchema = &g.object {
             return self.exec_grant_functions_or_all_tables(g, grantees, grant);
         }
+        if let GrantObject::Types { domain, names } = &g.object {
+            self.check_types_exist(names, *domain)?;
+        }
         let GrantObject::Tables(tables) = &g.object else {
             return Ok(crate::QueryResult::CommandOk {
                 affected: 0,

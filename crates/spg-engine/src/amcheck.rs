@@ -42,7 +42,7 @@ use spg_storage::Catalog;
 pub fn check_heap_invariants(catalog: &Catalog, table_name: &str) -> Result<(), String> {
     let table = catalog
         .get(table_name)
-        .ok_or_else(|| format!("table {table_name:?} does not exist"))?;
+        .ok_or_else(|| format!("table \"{table_name}\" does not exist"))?;
     let row_len = table.rows().len();
     let header_len = table.headers().len();
     if row_len != header_len {
@@ -74,7 +74,7 @@ pub fn check_heap_invariants(catalog: &Catalog, table_name: &str) -> Result<(), 
 pub fn check_btree_indices(catalog: &Catalog, table_name: &str) -> Result<(), String> {
     let table = catalog
         .get(table_name)
-        .ok_or_else(|| format!("table {table_name:?} does not exist"))?;
+        .ok_or_else(|| format!("table \"{table_name}\" does not exist"))?;
     let n_cols = table.schema().columns.len();
     for idx in table.indices() {
         if idx.name.is_empty() {

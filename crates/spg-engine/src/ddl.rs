@@ -271,11 +271,15 @@ impl Engine {
         &mut self,
         s: spg_sql::ast::AlterTableStatement,
     ) -> Result<QueryResult, EngineError> {
-        // v7.13.2 — mailrs round-6 S1: apply each subaction in order.
-        // On first error the statement aborts; subactions already
-        // applied stay (no transactional rollback in v7.13 — wrap in
-        // BEGIN/COMMIT if atomicity matters).
         let table_name = s.name.clone();
+        let cat = self.active_catalog();
+        if s.if_exists
+            && cat.get(&table_name).is_none()
+            && !cat.has_view(&table_name)
+            && !cat.has_sequence(&table_name)
+        {
+            return Ok(self.alter_target_missing(&table_name));
+        }
         // v7.39 (round 735, S14/B3) — any table-shape change invalidates
         // a dependent materialized view's refresh watermark.
         self.bump_table_change(&table_name);
@@ -652,7 +656,7 @@ impl Engine {
             .position(|c| c.name.eq_ignore_ascii_case(&column))
             .ok_or_else(|| {
                 EngineError::Unsupported(alloc::format!(
-                    "column {column:?} of relation {tbl:?} does not exist"
+                    "column \"{column}\" of relation \"{tbl}\" does not exist"
                 ))
             })?;
         // v7.39.9 — the source text follows the default, which it did
@@ -728,7 +732,7 @@ impl Engine {
             .position(|c| c.name.eq_ignore_ascii_case(&column))
             .ok_or_else(|| {
                 EngineError::Unsupported(alloc::format!(
-                    "column {column:?} of relation {tbl:?} does not exist"
+                    "column \"{column}\" of relation \"{tbl}\" does not exist"
                 ))
             })?;
         for (_, row) in table.scan_visible(&snap) {
@@ -1303,7 +1307,7 @@ impl Engine {
         {
             // v7.39 (read01 round 47) — PG wording (42710).
             return Err(EngineError::Unsupported(alloc::format!(
-                "constraint {name:?} for relation {tbl:?} already exists"
+                "constraint \"{name}\" for relation \"{tbl}\" already exists"
             )));
         }
         table.schema_mut().foreign_keys.push(storage_fk);
@@ -1419,7 +1423,7 @@ impl Engine {
         // inconsistency: DROP CONSTRAINT says "of relation" while ADD
         // CONSTRAINT says "for relation" — both are matched verbatim.
         Err(EngineError::Unsupported(alloc::format!(
-            "constraint {name:?} of relation {tbl:?} does not exist"
+            "constraint \"{name}\" of relation \"{tbl}\" does not exist"
         )))
     }
 
@@ -1685,7 +1689,7 @@ impl Engine {
             && constraint_name_taken(table, n)
         {
             return Err(EngineError::Unsupported(alloc::format!(
-                "constraint {n:?} for relation {tbl:?} already exists"
+                "constraint \"{n}\" for relation \"{tbl}\" already exists"
             )));
         }
         // v7.39 (read01 round 45) — a table may have at most one PRIMARY
@@ -1758,7 +1762,7 @@ impl Engine {
                     .ok_or_else(|| EngineError::At {
                         token: at,
                         inner: alloc::boxed::Box::new(EngineError::Unsupported(alloc::format!(
-                            "index {idx_name:?} does not exist"
+                            "index \"{idx_name}\" does not exist"
                         ))),
                     })?;
                 if !idx.is_unique {
@@ -2240,14 +2244,14 @@ impl Engine {
                 if if_exists {
                     // v7.39 (read01 round 46) — PG's IF EXISTS skip NOTICE.
                     self.notice(alloc::format!(
-                        "column {column:?} of relation {:?} does not exist, skipping",
+                        "column \"{column}\" of relation \"{}\" does not exist, skipping",
                         tbl
                     ));
                     return Ok(());
                 }
                 // v7.39 (read01 round 45) — PG wording (42703 at the wire).
                 return Err(EngineError::Unsupported(alloc::format!(
-                    "column {column:?} of relation {:?} does not exist",
+                    "column \"{column}\" of relation \"{}\" does not exist",
                     tbl
                 )));
             }
@@ -2488,17 +2492,17 @@ impl Engine {
             // was refused for every view, and a dump carrying one stopped.
             "table" | "view" => {
                 if cat.get(name).is_none() && !(kind == "view" && cat.has_view(name)) {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "relation {name:?} does not exist"
-                    )));
+                    return Err(EngineError::Storage(StorageError::TableNotFound {
+                        name: name.into(),
+                    }));
                 }
             }
             "column" => {
                 let (tbl, col) = name.split_once('.').ok_or_else(|| {
-                    EngineError::Unsupported(alloc::format!("column {name:?} does not exist"))
+                    EngineError::Unsupported(alloc::format!("column \"{name}\" does not exist"))
                 })?;
                 let t = cat.get(tbl).ok_or_else(|| {
-                    EngineError::Unsupported(alloc::format!("relation {tbl:?} does not exist"))
+                    EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
                 })?;
                 if !t
                     .schema()
@@ -2507,7 +2511,8 @@ impl Engine {
                     .any(|c| c.name.eq_ignore_ascii_case(col))
                 {
                     return Err(EngineError::Unsupported(alloc::format!(
-                        "column {col:?} of relation {tbl:?} does not exist"
+                        "column \"{col}\" of relation \"{}\" does not exist",
+                        spg_sql::namespace::display_key(tbl)
                     )));
                 }
             }
@@ -2516,20 +2521,22 @@ impl Engine {
                 // `system_catalog::index_for_key`.
                 if crate::system_catalog::index_for_key(cat, name).is_none() {
                     return Err(EngineError::Unsupported(alloc::format!(
-                        "relation {:?} does not exist",
+                        "relation \"{}\" does not exist",
                         spg_sql::namespace::display_key(name)
                     )));
                 }
             }
             "sequence" => {
                 if !cat.has_sequence(name) {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "relation {name:?} does not exist"
-                    )));
+                    return Err(EngineError::Storage(StorageError::TableNotFound {
+                        name: name.into(),
+                    }));
                 }
             }
-            // schema / type / database / function: accepted and stored without
-            // a catalogue lookup (SPG's registries for these are partial).
+            "type" | "domain" => {
+                self.check_types_exist(&[name.into()], kind == "domain")?;
+            }
+            // schema / database / function: stored without a lookup
             _ => {}
         }
         let key = alloc::format!("{kind}:{name}");
@@ -2551,12 +2558,12 @@ impl Engine {
         })?;
         if !constraint_name_taken(table, old) {
             return Err(EngineError::Unsupported(alloc::format!(
-                "constraint {old:?} for table {tbl:?} does not exist"
+                "constraint \"{old}\" for table \"{tbl}\" does not exist"
             )));
         }
         if constraint_name_taken(table, &new) {
             return Err(EngineError::Unsupported(alloc::format!(
-                "constraint {new:?} for relation {tbl:?} already exists"
+                "constraint \"{new}\" for relation \"{tbl}\" already exists"
             )));
         }
         let sch = table.schema_mut();
@@ -2867,7 +2874,7 @@ impl Engine {
         self.freeze_constraint_names(&old);
         if self.active_catalog().get_written(&new, true).is_some() {
             return Err(EngineError::Unsupported(alloc::format!(
-                "relation {new:?} already exists"
+                "relation \"{new}\" already exists"
             )));
         }
         self.active_catalog_mut()
@@ -2916,7 +2923,7 @@ impl Engine {
                 // v7.39 (read01 round 47) — PG wording (42703). PG omits
                 // the "of relation" qualifier on RENAME COLUMN (unlike the
                 // ALTER COLUMN family below) — match it exactly.
-                EngineError::Unsupported(alloc::format!("column {old:?} does not exist"))
+                EngineError::Unsupported(alloc::format!("column \"{old}\" does not exist"))
             })?;
         // Reject same-name (case-insensitive) collision.
         if table
@@ -2928,7 +2935,7 @@ impl Engine {
         {
             // v7.39 (read01 round 47) — PG wording (42701).
             return Err(EngineError::Unsupported(alloc::format!(
-                "column {new:?} of relation {:?} already exists",
+                "column \"{new}\" of relation \"{}\" already exists",
                 tbl
             )));
         }
@@ -3039,7 +3046,7 @@ impl Engine {
                     String::from(spg_sql::namespace::bare_of(&idx_name)),
                     Some(ci.table),
                 ),
-                None => (spg_sql::namespace::display_key(&idx_name), None),
+                None => (idx_name, None),
             }
         } else {
             (idx_name, None)
@@ -3059,18 +3066,18 @@ impl Engine {
                     modified_catalog: self.catalog_change_is_committed(),
                 }),
                 Err(StorageError::IndexNotFound { .. }) if if_exists => {
-                    Ok(QueryResult::CommandOk {
-                        affected: 0,
-                        modified_catalog: false,
-                    })
+                    Ok(self.alter_target_missing(&idx_name))
                 }
                 // v7.39 (round 700) — PG18 answers `relation "x" does not
                 // exist` here, not `index "x" …`. An index IS a relation
                 // there, and the wire classifier reads the relation wording
                 // for 42P01; SPG's own spelling missed both.
-                Err(StorageError::IndexNotFound { .. }) => Err(EngineError::Unsupported(
-                    alloc::format!("relation \"{idx_name}\" does not exist"),
-                )),
+                Err(StorageError::IndexNotFound { .. }) => {
+                    Err(EngineError::Unsupported(alloc::format!(
+                        "relation \"{}\" does not exist",
+                        spg_sql::namespace::display_key(&idx_name)
+                    )))
+                }
                 Err(e) => Err(EngineError::Storage(e)),
             };
         }
@@ -3290,7 +3297,7 @@ impl Engine {
             // v7.39 (read01 round 46) — PG's IF NOT EXISTS skip NOTICE
             // (an index is a relation, so PG says "relation").
             self.notice(alloc::format!(
-                "relation {:?} already exists, skipping",
+                "relation \"{}\" already exists, skipping",
                 stmt.name
             ));
             return Ok(QueryResult::CommandOk {
@@ -3333,7 +3340,7 @@ impl Engine {
             && !crate::opclass::exists_for_access_method(op, stmt.method_name.as_deref())
         {
             return Err(EngineError::Unsupported(alloc::format!(
-                "operator class {op:?} does not exist for access method {:?}",
+                "operator class \"{op}\" does not exist for access method \"{}\"",
                 stmt.method_name.as_deref().unwrap_or("btree")
             )));
         }
@@ -4063,15 +4070,7 @@ impl Engine {
                 self.active_catalog_mut().drop_comments_for("table", &name);
             }
             if !dropped {
-                if !if_exists {
-                    // v7.39 (read01 round 45) — PG wording (42P01 at the wire);
-                    // PG says "table", not "relation", for DROP TABLE.
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "table {name:?} does not exist"
-                    )));
-                }
-                // v7.39 (read01 round 46) — PG's IF EXISTS skip NOTICE.
-                self.notice(alloc::format!("table {name:?} does not exist, skipping"));
+                self.drop_target_missing("table", &name, if_exists)?;
             }
         }
         Ok(QueryResult::CommandOk {
@@ -4096,6 +4095,7 @@ impl Engine {
         // 9.0.2 (C9) — `DROP INDEX sa.ix`: an index lives in its table's
         // schema, so the written schema picks the TABLE, and the index is
         // dropped there under its own bare name.
+        let key = name.clone();
         let (name, table) = if table.is_none() && spg_sql::namespace::is_qualified(&name) {
             match crate::system_catalog::index_for_key(self.active_catalog(), &name) {
                 Some(ci) => (
@@ -4120,11 +4120,7 @@ impl Engine {
             self.active_catalog_mut().drop_named_index(&name)
         };
         if !dropped {
-            if !if_exists {
-                return Err(EngineError::Storage(StorageError::IndexNotFound { name }));
-            }
-            // v7.39 (read01 round 46) — PG's IF EXISTS skip NOTICE.
-            self.notice(alloc::format!("index {name:?} does not exist, skipping"));
+            self.drop_target_missing("index", &key, if_exists)?;
         }
         Ok(QueryResult::CommandOk {
             affected: 0,
@@ -4284,7 +4280,7 @@ impl Engine {
         if stmt.if_not_exists && self.active_catalog().get(&stmt.name).is_some() {
             // v7.39 (read01 round 46) — PG's IF NOT EXISTS skip NOTICE.
             self.notice(alloc::format!(
-                "relation {:?} already exists, skipping",
+                "relation \"{}\" already exists, skipping",
                 stmt.name
             ));
             // v7.16.2 — PG-strict silent no-op (mailrs round-10
@@ -5698,7 +5694,7 @@ impl Engine {
         })?;
         if table.schema().policies.iter().any(|p| p.name == s.name) {
             return Err(EngineError::Unsupported(alloc::format!(
-                "policy {:?} for table {:?} already exists",
+                "policy \"{}\" for table \"{}\" already exists",
                 s.name,
                 s.table
             )));
@@ -5735,7 +5731,7 @@ impl Engine {
             && table.schema().policies.iter().any(|p| &p.name == new)
         {
             return Err(EngineError::Unsupported(alloc::format!(
-                "policy {new:?} for table {:?} already exists",
+                "policy \"{new}\" for table \"{}\" already exists",
                 s.table
             )));
         }
@@ -5746,7 +5742,7 @@ impl Engine {
             .find(|p| p.name == s.name)
             .ok_or_else(|| {
                 EngineError::Unsupported(alloc::format!(
-                    "policy {:?} for table {:?} does not exist",
+                    "policy \"{}\" for table \"{}\" does not exist",
                     s.name,
                     s.table
                 ))
@@ -5775,28 +5771,16 @@ impl Engine {
         &mut self,
         s: spg_sql::ast::DropPolicyStatement,
     ) -> Result<QueryResult, EngineError> {
-        let table = match self.active_catalog_mut().get_mut(&s.table) {
-            Some(t) => t,
-            None if s.if_exists => {
-                return Ok(QueryResult::CommandOk {
-                    affected: 0,
-                    modified_catalog: self.catalog_change_is_committed(),
-                });
-            }
-            None => {
-                return Err(EngineError::Storage(StorageError::TableNotFound {
-                    name: s.table.clone(),
-                }));
-            }
-        };
-        let before = table.schema().policies.len();
-        table.schema_mut().policies.retain(|p| p.name != s.name);
-        if table.schema().policies.len() == before && !s.if_exists {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "policy {:?} for table {:?} does not exist",
-                s.name,
-                s.table
-            )));
+        let dropped = self
+            .active_catalog_mut()
+            .get_mut(&s.table)
+            .is_some_and(|table| {
+                let before = table.schema().policies.len();
+                table.schema_mut().policies.retain(|p| p.name != s.name);
+                table.schema().policies.len() < before
+            });
+        if !dropped {
+            return self.dependent_missing("policy", &s.name, &s.table, s.if_exists);
         }
         Ok(QueryResult::CommandOk {
             affected: 0,
@@ -5901,7 +5885,7 @@ impl Engine {
             if !self.role_exists(name) {
                 // v7.39 (read01 round 58) — PG's IF EXISTS skip NOTICE.
                 if if_exists {
-                    self.notice(alloc::format!("role {name:?} does not exist, skipping"));
+                    self.notice(alloc::format!("role \"{name}\" does not exist, skipping"));
                     continue;
                 }
                 return Err(EngineError::Unsupported(alloc::format!(
@@ -6058,6 +6042,9 @@ impl Engine {
             spg_sql::ast::TriggerForEach::Row => "ROW",
             spg_sql::ast::TriggerForEach::Statement => "STATEMENT",
         };
+        // the table or view the name reaches, not the name as written
+        let mut s = s;
+        s.table = self.trigger_target(&s.table)?;
         // v7.39 (round 137) — INSTEAD OF triggers may only target views; BEFORE /
         // AFTER row triggers may only target base tables. PG's exact wording.
         let target_is_view = self.active_catalog().has_view(&s.table);
@@ -6122,38 +6109,10 @@ impl Engine {
         table: &str,
         if_exists: bool,
     ) -> Result<QueryResult, EngineError> {
-        let removed = self.active_catalog_mut().drop_trigger(name, table);
-        if !removed && !if_exists {
-            // v7.39 (round 700) — two fixes in one line, and they are the
-            // same fix round 698 made for sequences.
-            //
-            // `StorageError::Corrupt` prefixes its Display with `corrupt
-            // on-disk format: `, so a misspelt trigger name reported a
-            // CORRUPTION to the client. And the wording was SPG's own
-            // (`on "t"`); PG18 says `for table "t"`, which is what the
-            // wire's classifier and any tool matching on it expect.
-            //
-            // Round 698 said its sweep found nothing else. It swept the
-            // sequence / view / type shapes and not the trigger one — the
-            // sweep was narrower than the sentence claimed.
-            return Err(EngineError::Unsupported(alloc::format!(
-                "trigger \"{name}\" for table \"{table}\" does not exist"
-            )));
-        }
-        // v7.39 (round 282) — PG raises a NOTICE when IF EXISTS skips, and
-        // it distinguishes the two ways a DROP TRIGGER can find nothing:
-        // the RELATION is missing (so the trigger could not be looked up
-        // at all), or the relation is there and the trigger is not.
-        if !removed && if_exists {
-            if self.active_catalog().get(table).is_none() {
-                self.notice(alloc::format!(
-                    "relation \"{table}\" does not exist, skipping"
-                ));
-            } else {
-                self.notice(alloc::format!(
-                    "trigger \"{name}\" for relation \"{table}\" does not exist, skipping"
-                ));
-            }
+        let key = self.trigger_target(table).unwrap_or_else(|_| table.into());
+        let removed = self.active_catalog_mut().drop_trigger(name, &key);
+        if !removed {
+            return self.dependent_missing("trigger", name, table, if_exists);
         }
         Ok(QueryResult::CommandOk {
             affected: usize::from(removed),
@@ -6226,21 +6185,8 @@ impl Engine {
         if_exists: bool,
     ) -> Result<QueryResult, EngineError> {
         let removed = self.active_catalog_mut().drop_rule(name, table);
-        if !removed && !if_exists {
-            // v7.39 (round 708) — PG's order and words, both measured: the
-            // RELATION resolves first (`relation "t" does not exist`), and
-            // only then the rule, spelled `for relation`, not `on`. The old
-            // message also rode `StorageError::Corrupt`, whose Display put
-            // `corrupt on-disk format:` in front of a typo — the same
-            // wrapper rounds 698 and 700 kept meeting.
-            if self.active_catalog().get(table).is_none() {
-                return Err(EngineError::Unsupported(alloc::format!(
-                    "relation \"{table}\" does not exist"
-                )));
-            }
-            return Err(EngineError::Unsupported(alloc::format!(
-                "rule \"{name}\" for relation \"{table}\" does not exist"
-            )));
+        if !removed {
+            return self.dependent_missing("rule", name, table, if_exists);
         }
         Ok(QueryResult::CommandOk {
             affected: usize::from(removed),
@@ -6289,7 +6235,7 @@ impl Engine {
         // detect it here before handing over.
         if s.if_not_exists && self.active_catalog().has_sequence(&s.name) {
             self.notice(alloc::format!(
-                "relation {:?} already exists, skipping",
+                "relation \"{}\" already exists, skipping",
                 s.name
             ));
         }
@@ -6328,10 +6274,7 @@ impl Engine {
         let cat = self.active_catalog_mut();
         if !cat.has_sequence(&s.name) {
             if s.if_exists {
-                return Ok(QueryResult::CommandOk {
-                    affected: 0,
-                    modified_catalog: false,
-                });
+                return Ok(self.alter_target_missing(&s.name));
             }
             // PG 18.6 looks the name up as a relation first
             return Err(EngineError::Storage(
@@ -6886,7 +6829,7 @@ impl Engine {
         let name = key.as_deref().unwrap_or(name);
         let not_found = || {
             EngineError::Storage(spg_storage::StorageError::Corrupt(alloc::format!(
-                "type {name:?} does not exist"
+                "type \"{name}\" does not exist"
             )))
         };
         if !self.active_catalog().domain_types().contains_key(name) {
@@ -7070,7 +7013,7 @@ impl Engine {
         let cat = self.active_catalog();
         if cat.domain_types().contains_key(&s.name) {
             return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                alloc::format!("domain {:?} already exists", s.name),
+                alloc::format!("domain \"{}\" already exists", s.name),
             )));
         }
         if cat.get(&s.name).is_some()
@@ -7096,7 +7039,7 @@ impl Engine {
                 base_domain = Some(parent.clone());
             } else if !cat.enum_types().contains_key(parent) {
                 return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                    alloc::format!("type {parent:?} does not exist"),
+                    alloc::format!("type \"{parent}\" does not exist"),
                 )));
             }
         }
@@ -7265,7 +7208,7 @@ impl Engine {
                 });
             }
             return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                alloc::format!("materialized view {:?} already exists", s.name),
+                alloc::format!("materialized view \"{}\" already exists", s.name),
             )));
         }
         if cat.has_view(&s.name) {
@@ -7734,16 +7677,8 @@ impl Engine {
                 self.world.matview_refresh_watermark.remove(name);
                 self.world.matview_row_map.remove(name);
                 removed += 1;
-            } else if !if_exists {
-                return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                    alloc::format!("materialized view {name:?} does not exist"),
-                )));
             } else {
-                // 8.0.3 — PG's IF EXISTS skip NOTICE, the one member of the
-                // DROP family still silent (sentori §5.2).
-                self.notice(alloc::format!(
-                    "materialized view {name:?} does not exist, skipping"
-                ));
+                self.drop_target_missing("materialized view", name, if_exists)?;
             }
         }
         Ok(QueryResult::CommandOk {
@@ -7780,15 +7715,7 @@ impl Engine {
                 self.refresh_temp_prefix();
             }
             if !was_present {
-                if !if_exists {
-                    // v7.39 (read01 round 89) — PG's 42P01 wording, without the
-                    // "corrupt on-disk format:" prefix a Storage::Corrupt adds.
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "view \"{name}\" does not exist"
-                    )));
-                }
-                // v7.39 (read01 round 46) — PG's IF EXISTS skip NOTICE.
-                self.notice(alloc::format!("view {name:?} does not exist, skipping"));
+                self.drop_target_missing("view", name, if_exists)?;
             }
             if was_present {
                 removed += 1;
@@ -7815,13 +7742,7 @@ impl Engine {
                 self.refresh_temp_prefix();
             }
             if !was_present {
-                if !if_exists {
-                    return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                        alloc::format!("sequence {name:?} does not exist"),
-                    )));
-                }
-                // v7.39 (read01 round 46) — PG's IF EXISTS skip NOTICE.
-                self.notice(alloc::format!("sequence {name:?} does not exist, skipping"));
+                self.drop_target_missing("sequence", name, if_exists)?;
             }
             if was_present {
                 removed += 1;

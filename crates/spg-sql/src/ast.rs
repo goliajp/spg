@@ -1646,11 +1646,8 @@ pub enum AlterIndexTarget {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AlterTableStatement {
     pub name: String,
-    /// v7.13.2 — mailrs round-6 S1. One or more subactions
-    /// separated by commas in the source SQL. PG-semantic apply
-    /// is sequential; engine bails on first error (no
-    /// transactional rollback of completed subactions in v7.13).
-    /// Single-subaction shape stays a 1-element vec.
+    pub if_exists: bool,
+    /// The comma-separated subactions, applied in order.
     pub targets: Vec<AlterTableTarget>,
 }
 /// v7.39.9 — the `FIRST` / `AFTER c` trailer, written back the way it
@@ -6709,8 +6706,9 @@ pub enum GrantObject {
     /// v7.39 (read01 round 61) — `ON ALL TABLES IN SCHEMA public`: expands to
     /// every table at GRANT time, exactly like PG.
     AllTablesInSchema,
-    /// `ON TYPE / LANGUAGE / …`. Carries the object-class word for the no-op
-    /// message.
+    /// `ON {TYPE | DOMAIN} a, b`: checked to exist, otherwise a no-op.
+    Types { domain: bool, names: Vec<String> },
+    /// `ON LANGUAGE / …`: the object-class word, for the no-op message.
     Other(String),
 }
 
@@ -6768,6 +6766,11 @@ impl GrantStatement {
                 alloc::format!("FUNCTION {}", names.join(", "))
             }
             GrantObject::AllTablesInSchema => "ALL TABLES IN SCHEMA public".into(),
+            GrantObject::Types { domain, names } => {
+                let names: Vec<String> = names.iter().map(|n| quote_ident(n)).collect();
+                let class = if *domain { "DOMAIN" } else { "TYPE" };
+                alloc::format!("{class} {}", names.join(", "))
+            }
             GrantObject::Other(k) => k.clone(),
         };
         let who: Vec<String> = self.grantees.iter().map(ToString::to_string).collect();
@@ -7420,7 +7423,8 @@ impl fmt::Display for Statement {
                 }
             }
             Self::AlterTable(a) => {
-                write!(f, "ALTER TABLE {} ", quote_ident(&a.name))?;
+                let if_exists = if a.if_exists { "IF EXISTS " } else { "" };
+                write!(f, "ALTER TABLE {if_exists}{} ", quote_ident(&a.name))?;
                 for (i, t) in a.targets.iter().enumerate() {
                     if i > 0 {
                         f.write_str(", ")?;

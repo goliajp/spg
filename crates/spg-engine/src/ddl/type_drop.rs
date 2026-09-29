@@ -20,13 +20,19 @@ impl Engine {
                 .active_catalog()
                 .user_type_key(name)
                 .unwrap_or_else(|| name.clone());
-            if !self.active_catalog().domain_types().contains_key(&key) {
-                if if_exists {
-                    continue;
+            let cat = self.active_catalog();
+            if !cat.domain_types().contains_key(&key) {
+                let other_type = cat.user_type_key(name).is_some()
+                    || crate::conversions::regtype_name_to_oid(&name.to_ascii_lowercase())
+                        .is_some();
+                if other_type {
+                    return Err(EngineError::Unsupported(alloc::format!(
+                        "\"{}\" is not a domain",
+                        spg_sql::namespace::display_key(name)
+                    )));
                 }
-                return Err(EngineError::Storage(StorageError::Corrupt(alloc::format!(
-                    "domain {key:?} does not exist"
-                ))));
+                self.type_target_missing(&key, if_exists)?;
+                continue;
             }
             self.settle_type_uses(&key, cascade)?;
             self.drop_user_type(&key);
@@ -53,14 +59,12 @@ impl Engine {
                 .user_type_key(name)
                 .unwrap_or_else(|| name.clone());
             let cat = self.active_catalog();
-            if !cat.enum_types().contains_key(&key) && !cat.composite_types().contains_key(&key) {
-                if if_exists {
-                    self.notice(alloc::format!("type {key:?} does not exist, skipping"));
-                    continue;
-                }
-                return Err(EngineError::Storage(StorageError::Corrupt(alloc::format!(
-                    "type {key:?} does not exist"
-                ))));
+            if !cat.enum_types().contains_key(&key)
+                && !cat.composite_types().contains_key(&key)
+                && !cat.domain_types().contains_key(&key)
+            {
+                self.type_target_missing(&key, if_exists)?;
+                continue;
             }
             self.settle_type_uses(&key, cascade)?;
             self.drop_user_type(&key);

@@ -77,8 +77,16 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
     {
         return Some("0A000");
     }
-    if msg.contains(" is not a sequence") {
+    if msg.contains(" is not a sequence") || msg.ends_with(" is not a domain") {
         return Some("42809");
+    }
+    // `trigger "tr" for table "t" does not exist`: the object, not its table
+    let bare = super::strip_error_class(msg);
+    let on_table = ["trigger \"", "rule \"", "policy \""]
+        .iter()
+        .any(|k| bare.starts_with(k));
+    if on_table && msg.contains("\" for ") && msg.ends_with("\" does not exist") {
+        return Some("42704");
     }
     if msg.contains("clause not found in FROM clause") {
         return Some("42P01");

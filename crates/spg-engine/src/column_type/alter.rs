@@ -139,7 +139,7 @@ impl Engine {
             .position(|c| c.name.eq_ignore_ascii_case(&column))
             .ok_or_else(|| {
                 EngineError::Unsupported(alloc::format!(
-                    "column {column:?} of relation {:?} does not exist",
+                    "column \"{column}\" of relation \"{}\" does not exist",
                     tbl
                 ))
             })?;

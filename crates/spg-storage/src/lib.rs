@@ -7393,7 +7393,7 @@ impl Catalog {
             .position(|t| t.name == def.name && t.table == def.table);
         match (dup, or_replace) {
             (Some(_), false) => Err(StorageError::Corrupt(format!(
-                "trigger {:?} already exists on table {:?}",
+                "trigger \"{}\" already exists on table \"{}\"",
                 def.name, def.table
             ))),
             (Some(i), true) => {
@@ -7535,7 +7535,7 @@ impl Catalog {
             .position(|r| r.name == def.name && r.table == def.table);
         match (dup, or_replace) {
             (Some(_), false) => Err(StorageError::Corrupt(format!(
-                "rule {:?} for relation {:?} already exists",
+                "rule \"{}\" for relation \"{}\" already exists",
                 def.name, def.table
             ))),
             (Some(i), true) => {
@@ -8390,7 +8390,7 @@ impl Catalog {
         for t in &self.tables {
             if t.indices.iter().any(|i| i.name == new) {
                 return Err(StorageError::Corrupt(format!(
-                    "rename_index: target name {new:?} already exists"
+                    "rename_index: target name \"{new}\" already exists"
                 )));
             }
         }

@@ -75,11 +75,11 @@ impl Engine {
                 removed += 1;
             } else if !if_exists {
                 return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                    alloc::format!("schema {name:?} does not exist"),
+                    alloc::format!("schema \"{name}\" does not exist"),
                 )));
             } else {
                 // v7.39 (read01 round 46) — PG's IF EXISTS skip NOTICE.
-                self.notice(alloc::format!("schema {name:?} does not exist, skipping"));
+                self.notice(alloc::format!("schema \"{name}\" does not exist, skipping"));
             }
         }
         Ok(QueryResult::CommandOk {

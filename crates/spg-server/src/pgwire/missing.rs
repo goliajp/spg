@@ -56,7 +56,8 @@ pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> 
         return used.then_some(found);
     }
     if msg.starts_with("schema ") {
-        return (first == "create").then_some(found);
+        return (first == "create" && created_table_at(&tokens, &offsets) == Some(found - 1))
+            .then_some(found);
     }
     // a utility statement's own target has none; a query inside it does
     // (`CREATE VIEW v AS SELECT`, `COPY (SELECT`), not a privilege's name
@@ -67,6 +68,26 @@ pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> 
         })
         .and_then(|i| offsets.get(i).copied());
     query_starts.is_some_and(|at| found >= at).then_some(found)
+}
+
+/// Where the name of the table `CREATE [TEMP | UNLOGGED] TABLE name (…)`
+/// makes starts, as a byte offset: the only schema lookup PostgreSQL
+/// draws a caret for (not `AS SELECT`, not a `REFERENCES` target).
+fn created_table_at(tokens: &[Token], offsets: &[usize]) -> Option<usize> {
+    let table = tokens
+        .iter()
+        .take(4)
+        .position(|t| matches!(t, Token::Table))?;
+    let word = |i: usize, w: &str| matches!(tokens.get(i), Some(Token::Ident(s)) if s.eq_ignore_ascii_case(w));
+    let ctas = (1..tokens.len()).any(|i| {
+        matches!(tokens[i - 1], Token::As)
+            && (matches!(tokens[i], Token::Select | Token::Values) || word(i, "with"))
+    });
+    let mut name = table + 1;
+    if word(name, "if") {
+        name += 3;
+    }
+    (!ctas).then(|| offsets.get(name).copied()).flatten()
 }
 
 /// `COPY (<query>) TO STDOUT` runs its query on its own, but the caret

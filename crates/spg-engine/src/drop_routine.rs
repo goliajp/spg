@@ -61,6 +61,15 @@ impl Engine {
                     }
                     doomed.push(key);
                 }
+                // PostgreSQL resolves the signature's types first
+                None if self.unknown_arg_type(args.as_deref()).is_some() => {
+                    let t = self.unknown_arg_type(args.as_deref()).unwrap_or_default();
+                    let msg = alloc::format!("type \"{t}\" does not exist");
+                    if !if_exists {
+                        return Err(EngineError::Unsupported(msg));
+                    }
+                    self.notice(alloc::format!("{msg}, skipping"));
+                }
                 None if if_exists => {
                     let sig: Vec<String> = args
                         .iter()
@@ -105,6 +114,20 @@ impl Engine {
             affected: n,
             modified_catalog: n > 0,
         })
+    }
+
+    /// The first type in a signature that names no type at all.
+    fn unknown_arg_type(&self, args: Option<&[String]>) -> Option<String> {
+        let cat = self.active_catalog();
+        args?
+            .iter()
+            .find(|t| {
+                let base = t.trim().to_ascii_lowercase();
+                crate::conversions::type_name_to_data_type(&base).is_none()
+                    && crate::conversions::regtype_name_to_oid(&base).is_none()
+                    && cat.user_type_key(t.trim()).is_none()
+            })
+            .cloned()
     }
 
     /// The catalog key of the one routine `name(args)` names, or `None`.

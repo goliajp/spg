@@ -297,18 +297,18 @@ pub fn fire_row_trigger(
         "tg_name".into(),
         Value::text::<alloc::string::String>(tg.name.into()),
     );
-    locals.insert(
-        "tg_table_name".into(),
-        Value::text::<alloc::string::String>(table_name.into()),
-    );
-    locals.insert(
-        "tg_table_schema".into(),
-        Value::text::<alloc::string::String>("public".into()),
-    );
-    locals.insert(
-        "tg_relname".into(),
-        Value::text::<alloc::string::String>(table_name.into()),
-    );
+    let bare = spg_sql::namespace::bare_of(table_name);
+    let schema = spg_sql::namespace::schema_of(table_name);
+    for (name, value) in [
+        ("tg_table_name", bare),
+        ("tg_relname", bare),
+        ("tg_table_schema", schema),
+    ] {
+        locals.insert(
+            name.into(),
+            Value::text::<alloc::string::String>(value.into()),
+        );
+    }
     locals.insert("tg_nargs".into(), Value::Int(0));
     init_locals_from_declarations(
         &block.declarations,

@@ -4330,11 +4330,9 @@ fn handle_parse(
     // and re-encoding the protocol body.
     // v7.40.11 — and PG's parse analysis, which runs here: a statement
     // naming a relation or a column that does not exist is refused at
-    // Parse there, not at Execute. Describing it instead answered a
-    // shape — for `SELECT nosuchcol FROM pg_class`, an invented column
-    // with a type — and a client that only ever Describes was never
-    // corrected.
+    // Parse there, not at Execute.
     let (inferred_oids, columns) = eng.describe_prepared_checked(&ast).map_err(|e| {
+        let e = eng.as_written(e, &sql);
         *error_position = parse_error_position(&e, &sql);
         engine_error_to_wire(&e)
     })?;

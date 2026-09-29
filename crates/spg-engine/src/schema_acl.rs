@@ -106,7 +106,7 @@ impl Engine {
         let name = name.unwrap_or_else(|| owner.clone());
         if self.active_catalog().schema_exists(&name) {
             if if_not_exists {
-                self.notice(alloc::format!("schema {name:?} already exists, skipping"));
+                self.notice(alloc::format!("schema \"{name}\" already exists, skipping"));
             }
         } else {
             self.active_catalog_mut()

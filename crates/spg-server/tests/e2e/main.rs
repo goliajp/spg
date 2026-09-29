@@ -260,6 +260,7 @@ mod e2e_logical_tx_920;
 mod e2e_manifest;
 mod e2e_materialised_cancel_round824;
 mod e2e_midstream_error_round791;
+mod e2e_missing_names_920;
 mod e2e_missing_position_920;
 mod e2e_mysql_statement_rollback_920;
 mod e2e_mysql_variable_surfaces_v7411;

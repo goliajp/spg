@@ -130,6 +130,16 @@ pub fn display_key(key: &str) -> String {
     out
 }
 
+/// A message with relation keys in it, each shown with the dot it was
+/// written with.
+#[must_use]
+pub fn shown_keys(msg: String) -> String {
+    if msg.contains(SEP) {
+        return msg.replace(SEP, ".");
+    }
+    msg
+}
+
 /// A key as a name the client wrote with its schema: `schema\0name`
 /// for `public`'s objects too, whose key is the bare name.
 #[must_use]

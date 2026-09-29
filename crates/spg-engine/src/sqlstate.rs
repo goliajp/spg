@@ -40,13 +40,17 @@ fn strip_error_class(msg: &str) -> String {
 mod topics;
 use topics::{copy_sqlstate, object_sqlstate, window_sqlstate};
 
+/// A relation key in the message shows as its name was written.
 pub fn error_to_wire(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
-    // 9.0.0 — a positioned error is classified by what it wraps; the
-    // position rides its own wire field.
+    let (code, msg) = classify(e);
+    (code, spg_sql::namespace::shown_keys(msg))
+}
+
+fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
+    // a positioned error is classified by what it wraps
     if let EngineError::At { inner, .. } = e {
-        return error_to_wire(inner);
+        return classify(inner);
     }
-    // 8.0.3 — a PL/pgSQL error already knows its code.
     if let EngineError::Raised { sqlstate, message } = e {
         return (sqlstate.clone(), message.clone());
     }
@@ -490,16 +494,8 @@ pub fn error_to_wire(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, Stri
             || msg.contains("relation \"")
             // v7.39 (read01 round 89) — a missing view is PG's 42P01 too.
             || msg.contains("view \"")
-            // v7.39 (round 698) — and a missing SEQUENCE, which PG also
-            // answers 42P01 for (`sequence "s" does not exist`).
-            //
-            // Leaving it out cost more than the code: an unclassified error
-            // stays 42000, and the 42000 branch below is the one that does
-            // NOT strip SPG's internal prefixes. The sequence not-found
-            // rides `StorageError::Corrupt`, whose Display prefixes
-            // `corrupt on-disk format: ` — so `DROP SEQUENCE nosuch`
-            // reported a CORRUPTION to the client. An operator reading that
-            // goes looking for a damaged file.
+            // a missing sequence is 42P01 too; left unclassified, 42000
+            // kept the `corrupt on-disk format: ` prefix
             || msg.contains("sequence \""))
             && msg.contains("does not exist")
         {

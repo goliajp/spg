@@ -734,7 +734,7 @@ impl Engine {
     pub(crate) fn notice(&mut self, text: alloc::string::String) {
         self.sess_mut().pending_notices.push(crate::Notice {
             severity: crate::NoticeSeverity::Notice,
-            message: text,
+            message: spg_sql::namespace::shown_keys(text),
         });
     }
 

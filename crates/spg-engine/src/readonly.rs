@@ -456,12 +456,11 @@ impl Engine {
         // `Engine::begin_statement`.
         let _stmt_clock = self.begin_statement();
         let mut stmt = parser::parse_statement_with(sql, self.sql_dialect())?;
-        // r1043 — the SAME pre-pass `prepare` runs. This path had its own
-        // copy of the list, one pass short of it, and every autocommit
-        // SELECT over the wire comes through here: a plan `EXPLAIN`
-        // described was not the plan this ran.
+        // the same pre-pass `prepare` runs: every autocommit SELECT over
+        // the wire comes through here
         self.preprocess(&mut stmt);
         self.execute_readonly_stmt_with_cancel(stmt, cancel)
+            .map_err(|e| self.as_written(e, sql))
     }
 
     /// v7.18 — readonly dispatch on a pre-parsed `Statement`.

@@ -167,7 +167,7 @@ impl Catalog {
     pub fn create_enum_type(&mut self, def: EnumDef) -> Result<(), StorageError> {
         if self.enum_types.contains_key(&def.name) {
             return Err(StorageError::Corrupt(format!(
-                "type {:?} already exists",
+                "type \"{}\" already exists",
                 def.name
             )));
         }
@@ -200,7 +200,7 @@ impl Catalog {
     pub fn create_domain_type(&mut self, def: DomainDef) -> Result<(), StorageError> {
         if self.domain_types.contains_key(&def.name) {
             return Err(StorageError::Corrupt(format!(
-                "domain {:?} already exists",
+                "domain \"{}\" already exists",
                 def.name
             )));
         }
@@ -227,7 +227,7 @@ impl Catalog {
     pub fn create_composite_type(&mut self, def: CompositeDef) -> Result<(), StorageError> {
         if self.composite_types.contains_key(&def.name) {
             return Err(StorageError::Corrupt(format!(
-                "type {:?} already exists",
+                "type \"{}\" already exists",
                 def.name
             )));
         }
@@ -276,14 +276,14 @@ impl Catalog {
             .enum_types
             .make_mut()
             .get_mut(type_name)
-            .ok_or_else(|| StorageError::Corrupt(format!("type {type_name:?} does not exist")))?;
+            .ok_or_else(|| StorageError::Corrupt(format!("type \"{type_name}\" does not exist")))?;
         if def.labels.iter().any(|l| l == label) {
             if if_not_exists {
                 return Ok(false);
             }
             // v7.39 (read01 round 49) — PG wording (42710 at the wire).
             return Err(StorageError::Corrupt(format!(
-                "enum label {label:?} already exists"
+                "enum label \"{label}\" already exists"
             )));
         }
         match position {
@@ -295,7 +295,7 @@ impl Catalog {
                     .position(|l| l == &anchor)
                     .ok_or_else(|| {
                         StorageError::Corrupt(format!(
-                            "enum label {anchor:?} does not exist in type {type_name:?}"
+                            "enum label \"{anchor}\" does not exist in type \"{type_name}\""
                         ))
                     })?;
                 let idx = if is_before { at } else { at + 1 };
@@ -321,10 +321,10 @@ impl Catalog {
             .enum_types
             .make_mut()
             .get_mut(type_name)
-            .ok_or_else(|| StorageError::Corrupt(format!("type {type_name:?} does not exist")))?;
+            .ok_or_else(|| StorageError::Corrupt(format!("type \"{type_name}\" does not exist")))?;
         if def.labels.iter().any(|l| l == new) {
             return Err(StorageError::Corrupt(format!(
-                "enum label {new:?} already exists"
+                "enum label \"{new}\" already exists"
             )));
         }
         let at = def.labels.iter().position(|l| l == old).ok_or_else(|| {

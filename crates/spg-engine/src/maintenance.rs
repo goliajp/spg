@@ -293,11 +293,9 @@ impl Engine {
         for name in &targets {
             let cat = self.active_catalog_mut();
             let Some(t) = cat.get_mut(name) else {
-                // v7.39 (read01 round 50) — PG says "relation" for TRUNCATE
-                // (only DROP TABLE says "table"). 42P01 at the wire.
-                return Err(EngineError::Storage(StorageError::Corrupt(alloc::format!(
-                    "relation {name:?} does not exist"
-                ))));
+                return Err(EngineError::Storage(StorageError::TableNotFound {
+                    name: name.clone(),
+                }));
             };
             affected = affected.saturating_add(t.row_count());
             t.truncate();

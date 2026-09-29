@@ -127,6 +127,7 @@ mod lru_map;
 mod maintain;
 mod maintenance;
 pub mod memoize;
+mod missing_names;
 mod mysql_vars;
 mod notify;
 mod numeric;

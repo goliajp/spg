@@ -25,9 +25,9 @@ use std::time::Duration;
 
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
-struct PgMessage {
-    ty: u8,
-    body: Vec<u8>,
+pub(crate) struct PgMessage {
+    pub(crate) ty: u8,
+    pub(crate) body: Vec<u8>,
 }
 
 fn read_message(s: &mut TcpStream) -> PgMessage {
@@ -78,7 +78,7 @@ pub(crate) fn open(addr: &str) -> TcpStream {
     s
 }
 
-fn field(body: &[u8], code: u8) -> Option<String> {
+pub(crate) fn field(body: &[u8], code: u8) -> Option<String> {
     let mut p = 0;
     while p < body.len() && body[p] != 0 {
         let c = body[p];
@@ -95,7 +95,7 @@ fn field(body: &[u8], code: u8) -> Option<String> {
     None
 }
 
-fn query(s: &mut TcpStream, sql: &str) -> Vec<PgMessage> {
+pub(crate) fn query(s: &mut TcpStream, sql: &str) -> Vec<PgMessage> {
     let mut body = Vec::new();
     body.extend_from_slice(sql.as_bytes());
     body.push(0);

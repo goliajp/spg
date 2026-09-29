@@ -473,7 +473,7 @@ impl crate::Engine {
         for tc in tables {
             let t = self.active_catalog().get_by_key(&tc.table).ok_or_else(|| {
                 EngineError::Unsupported(alloc::format!(
-                    "relation {:?} does not exist on the subscriber",
+                    "relation \"{}\" does not exist on the subscriber",
                     spg_sql::namespace::display_key(&tc.table)
                 ))
             })?;
@@ -481,7 +481,7 @@ impl crate::Engine {
             let local = |name: &str| {
                 cols.iter().find(|c| c.name == name).ok_or_else(|| {
                     EngineError::Unsupported(alloc::format!(
-                        "column {name:?} of {:?} does not exist on the subscriber",
+                        "column \"{name}\" of \"{}\" does not exist on the subscriber",
                         spg_sql::namespace::display_key(&tc.table)
                     ))
                 })
@@ -601,7 +601,7 @@ impl crate::Engine {
             let (plan, columns) = {
                 let t = self.active_catalog().get_by_key(&tc.table).ok_or_else(|| {
                     EngineError::Unsupported(alloc::format!(
-                        "row redo: table {:?} does not exist",
+                        "row redo: table \"{}\" does not exist",
                         tc.table
                     ))
                 })?;
@@ -659,7 +659,7 @@ impl crate::Engine {
                     .get_by_key_mut(&tc.table)
                     .ok_or_else(|| {
                         EngineError::Unsupported(alloc::format!(
-                            "row redo: table {:?} does not exist",
+                            "row redo: table \"{}\" does not exist",
                             tc.table
                         ))
                     })?;

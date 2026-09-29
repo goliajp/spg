@@ -150,7 +150,7 @@ impl Catalog {
         }
         if self.by_name.contains_key(new) {
             return Err(StorageError::Corrupt(format!(
-                "rename_table: target name {new:?} already exists"
+                "rename_table: target name \"{new}\" already exists"
             )));
         }
         let idx = self
@@ -198,7 +198,7 @@ impl Catalog {
             }
             // v7.39 (read01 round 47) — a view is a relation to PG (42P07).
             return Err(StorageError::Corrupt(format!(
-                "relation {:?} already exists",
+                "relation \"{}\" already exists",
                 def.name
             )));
         }

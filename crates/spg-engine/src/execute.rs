@@ -389,10 +389,10 @@ impl Engine {
         self.statement_insert_id
             .store(0, core::sync::atomic::Ordering::Relaxed);
         let result = self.execute_inner_catching(sql, cancel);
+        let result = result.map_err(|e| self.as_written(e, sql));
         // v7.39 (round 426) — MySQL's ROW_COUNT() reads what the LAST
-        // statement did. Measured on MariaDB 11: a DML statement leaves the
-        // number of rows it changed (0 when it matched none), a
-        // row-returning statement leaves -1, and DDL leaves 0. One place,
+        // statement did (MariaDB 11: rows a DML statement changed, -1 for
+        // a row-returning one, 0 for DDL). One place,
         // because every statement funnels through here — and it must be
         // AFTER the dispatch, so ROW_COUNT()'s own SELECT is what sets -1
         // for the call after it (as MariaDB does).
@@ -2394,9 +2394,9 @@ impl Engine {
             self.hand_over_row_redo()?;
         }
         // 9.2.0 — the table locks it takes, before it reads or writes
-        // anything (see `table_locks`), and before an in-place transaction
-        // copies the database: a copy taken before a wait would not hold
-        // what the transaction waited for.
+        // anything and before an in-place transaction copies the database
+        // (a copy taken before a wait would not hold what it waited for).
+        self.check_target_schemas(&stmt)?;
         let strongly_locked = self.take_statement_locks(&stmt)?;
         // 9.2.0 (N4) — what an in-place transaction cannot do in place, it
         // does on a copy from here on.

@@ -204,7 +204,7 @@ impl Catalog {
         let key = function_signature_key(&def.name, &def.args_repr);
         if !or_replace && self.functions.contains_key(&key) {
             return Err(StorageError::Corrupt(format!(
-                "function {:?} already exists (drop or use CREATE OR REPLACE)",
+                "function \"{}\" already exists (drop or use CREATE OR REPLACE)",
                 spg_sql::namespace::display_key(&def.name)
             )));
         }
