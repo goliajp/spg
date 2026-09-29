@@ -17,6 +17,7 @@ pub mod bignum;
 pub mod bloom;
 mod codec;
 mod column_fill;
+mod comments;
 mod estimates;
 pub mod fts_simple;
 mod function_names;
@@ -40,6 +41,7 @@ pub mod segment;
 mod sequence;
 mod sequences;
 mod type_refs;
+pub use comments::{CommentTarget, PG_CLASS, PG_NAMESPACE, PG_PROC, PG_TYPE};
 pub use estimates::{RelEstimates, RelSize};
 pub use oids::{NEW_OID_FLOOR, OidClass, TRANSIENT_OID_FLOOR};
 pub use schema_acls::DefaultAclKey;
@@ -5802,14 +5804,11 @@ pub struct Catalog {
     /// Persisted in catalog FILE_VERSION 30+; older catalogs
     /// deserialise with an empty map.
     domain_types: CowMeta<BTreeMap<String, DomainDef>>,
-    /// v7.39 (read01 round 50) — `COMMENT ON <kind> <obj> IS '…'` store.
-    /// Keyed by a canonical `"<kind>:<name>"` string (`"table:t"`,
-    /// `"column:t.c"`, `"index:i"`, `"view:v"`, …) so a new commentable
-    /// object kind needs no schema change. `COMMENT … IS NULL` removes the
-    /// entry. Persisted in catalog FILE_VERSION 61+; older catalogs
-    /// deserialise with an empty map. Read back by obj_description /
-    /// col_description and the pg_description view.
-    comments: CowMeta<BTreeMap<String, String>>,
+    /// `COMMENT ON` texts, by the object they are on (see `comments`).
+    comments: CowMeta<BTreeMap<comments::CommentTarget, String>>,
+    /// An image from before 110 held comments by `"<kind>:<name>"`; they
+    /// wait here for the engine to re-key them.
+    legacy_comments: Vec<(String, String)>,
     /// v7.39 (round 547) — PG's `pg_db_role_setting`: the GUC defaults
     /// `ALTER ROLE … SET` / `ALTER DATABASE … SET` record, applied when
     /// a session starts.
@@ -6533,6 +6532,7 @@ impl Catalog {
             enum_types: CowMeta::inline(BTreeMap::new()),
             domain_types: CowMeta::inline(BTreeMap::new()),
             comments: CowMeta::inline(BTreeMap::new()),
+            legacy_comments: Vec::new(),
             db_role_settings: CowMeta::inline(BTreeMap::new()),
             replication_slots: CowMeta::inline(BTreeMap::new()),
             db_collation: None,
@@ -7080,27 +7080,6 @@ impl Catalog {
         &self.enum_types
     }
 
-    /// v7.39 (read01 round 50) — set (or, with `None`, remove) the comment on
-    /// an object. `key` is the canonical `"<kind>:<name>"` form.
-    pub fn set_comment(&mut self, key: &str, text: Option<&str>) {
-        match text {
-            Some(t) => {
-                self.comments
-                    .make_mut()
-                    .insert(key.to_string(), t.to_string());
-            }
-            None => {
-                self.comments.make_mut().remove(key);
-            }
-        }
-    }
-
-    /// v7.39 (read01 round 50) — the comment on an object, if any.
-    #[must_use]
-    pub fn comment(&self, key: &str) -> Option<&str> {
-        self.comments.get(key).map(String::as_str)
-    }
-
     /// v7.39 (round 547) — record a GUC default for a scope. An empty
     /// database or role name is PG's oid 0 ("all"). `None` value
     /// removes just that parameter, as PG's RESET does.
@@ -7258,25 +7237,6 @@ impl Catalog {
     #[must_use]
     pub fn db_role_settings(&self) -> &BTreeMap<(String, String), BTreeMap<String, String>> {
         &self.db_role_settings
-    }
-
-    /// v7.39 (read01 round 50) — every `(key, text)` pair, for the
-    /// pg_description view.
-    #[must_use]
-    pub fn comments(&self) -> &BTreeMap<String, String> {
-        &self.comments
-    }
-
-    /// v7.39 (read01 round 50) — drop every comment whose key names `obj`
-    /// (the object itself and, for a table, its columns). Called when the
-    /// object is dropped so a later object of the same name doesn't inherit
-    /// a stale comment.
-    pub fn drop_comments_for(&mut self, kind: &str, name: &str) {
-        let exact = alloc::format!("{kind}:{name}");
-        let col_prefix = alloc::format!("column:{name}.");
-        self.comments
-            .make_mut()
-            .retain(|k, _| *k != exact && !k.starts_with(&col_prefix));
     }
 
     /// v7.17.0 Phase 1.5 — read-only handle to DOMAIN catalog.
@@ -10285,8 +10245,9 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// but the version has to move so an older binary refuses the image by
 /// its version rather than by misreading a name.
 /// 9.2.0 — v106 adds every schema's ACL and the default privileges; v108
-/// the OIDs objects were given when created; v109 each relation's size.
-const FILE_VERSION: u8 = 109;
+/// the OIDs objects were given when created; v109 each relation's size;
+/// v110 comments by the object they are on.
+const FILE_VERSION: u8 = 110;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -11650,14 +11611,8 @@ impl Catalog {
         // v7.39 (read01 round 50) — COMMENT store (FILE_VERSION 61+).
         // Catalog-wide, written last (before the CRC trailer) so every older
         // reader stops before it. Layout: [u32 count] then [str key][str text].
-        write_u32(
-            &mut out,
-            u32::try_from(self.comments.len()).expect("≤ 4G comments"),
-        );
-        for (k, v) in self.comments.iter() {
-            write_str(&mut out, k);
-            write_str_long(&mut out, v);
-        }
+        // held by name before 110; by the object since, in the appendix
+        write_u32(&mut out, 0);
         // v7.39 (read01 round 60) — non-table ACLs (FILE_VERSION 66+), catalog-
         // wide and written last so a v65 reader stops before them. The sequence
         // block itself sits mid-image and cannot grow without breaking older
@@ -11912,6 +11867,9 @@ impl Catalog {
         }
         if version >= 109 {
             self.write_estimates(&mut out);
+        }
+        if version >= 110 {
+            self.write_comments(&mut out);
         }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
@@ -12288,7 +12246,7 @@ impl Catalog {
             for _ in 0..comment_count {
                 let key = cur.read_str()?;
                 let text = cur.read_str_long()?;
-                cat.comments.make_mut().insert(key, text);
+                cat.legacy_comments.push((key, text));
             }
         }
         // v7.39 (read01 round 60) — non-table ACLs (FILE_VERSION 66+).
@@ -12533,6 +12491,9 @@ impl Catalog {
             cat.read_estimates(&mut cur)?;
         } else {
             cat.measure_legacy_estimates();
+        }
+        if version >= 110 {
+            cat.read_comments(&mut cur)?;
         }
         // v7.38.18 (S2) — and every table read back learns it, because a
         // table decides for itself which of its indexes key under a

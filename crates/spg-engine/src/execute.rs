@@ -392,10 +392,8 @@ impl Engine {
         let result = result.map_err(|e| self.as_written(e, sql));
         // v7.39 (round 426) — MySQL's ROW_COUNT() reads what the LAST
         // statement did (MariaDB 11: rows a DML statement changed, -1 for
-        // a row-returning one, 0 for DDL). One place,
-        // because every statement funnels through here — and it must be
-        // AFTER the dispatch, so ROW_COUNT()'s own SELECT is what sets -1
-        // for the call after it (as MariaDB does).
+        // a row-returning one, 0 for DDL), after the dispatch, so
+        // ROW_COUNT()'s own SELECT sets -1 for the call after it.
         //
         // A failed statement leaves the previous value alone: MariaDB keeps
         // the last successful statement's count through an error.
@@ -4020,8 +4018,9 @@ impl Engine {
             Statement::CommentOn {
                 kind,
                 name,
+                args,
                 comment,
-            } => self.exec_comment_on(&kind, &name, comment.as_deref()),
+            } => self.exec_comment_on(&kind, &name, args.as_deref(), comment.as_deref()),
             Statement::AlterTypeRenameValue {
                 type_name,
                 old,

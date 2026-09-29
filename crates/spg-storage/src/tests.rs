@@ -1101,12 +1101,13 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
     // 9.2.0 — schema ACLs and default privileges (FILE_VERSION 106): two
     // `u32` counts of 0. SIXTEENTH.
     const EMPTY_SCHEMA_ACLS_APPENDIX: usize = 8;
-    // 9.2.0 — the OID registry (108) and the size estimates (109) come off
-    // the end, before the CRC. Not empty: the table has both.
+    // 9.2.0 — the OID registry (108), the size estimates (109) and the
+    // comments (110) come off the end, before the CRC.
     let oids_appendix = {
         let mut buf = Vec::new();
         c.write_oids(&mut buf);
         c.write_estimates(&mut buf);
+        c.write_comments(&mut buf);
         buf.len()
     };
     let tail_v60plus = EMPTY_CONSTRAINT_NAME_APPENDIX

@@ -1185,11 +1185,15 @@ impl Parser {
                 | "domain"
                 | "database"
                 | "function"
+                | "materialized"
         ) {
             self.consume_until_statement_boundary();
             return Ok(Statement::Empty);
         }
         self.advance(); // the kind keyword
+        if kind == "materialized" {
+            self.expect_keyword_ident("view")?;
+        }
         // The object name. ⚠️ `expect_ident_like` strips a leading
         // `<schema>.` qualifier and returns only the trailing ident (SPG is
         // single-schema), which would turn `COMMENT ON COLUMN t.c` into just
@@ -1234,6 +1238,7 @@ impl Parser {
                 | "foreign"
                 | "type"
                 | "domain"
+                | "function"
         );
         let schema = (relation_kind && !self.mysql_dialect && parts.len() > want)
             .then(|| parts[parts.len() - want - 1].clone());
@@ -1244,36 +1249,12 @@ impl Parser {
             parts[0] = crate::namespace::qualified_key(&schema, &parts[0]);
         }
         let name = parts.join(".");
-        // v7.39 (round 710) — `COMMENT ON FUNCTION f(int, text) IS …`.
-        // pg_dump writes the SIGNATURE, and the paren list was a syntax
-        // error here — a dump carrying one function comment failed to
-        // restore. The list is consumed (the comment store keys by name;
-        // overload-precise comments are the function-predicate follow-up).
-        if matches!(self.peek(), Token::LParen)
-            && matches!(
-                kind.as_str(),
-                "function" | "procedure" | "aggregate" | "routine"
-            )
-        {
-            let mut depth = 0usize;
-            loop {
-                match self.advance() {
-                    Token::LParen => depth += 1,
-                    Token::RParen => {
-                        depth -= 1;
-                        if depth == 0 {
-                            break;
-                        }
-                    }
-                    Token::Eof => {
-                        return Err(self.err(alloc::string::String::from(
-                            "unterminated argument list in COMMENT ON",
-                        )));
-                    }
-                    _ => {}
-                }
-            }
-        }
+        // `COMMENT ON FUNCTION f(int, text)`: the signature picks the overload
+        let args = if matches!(self.peek(), Token::LParen) && kind == "function" {
+            Some(self.parse_function_signature_types()?)
+        } else {
+            None
+        };
         // `IS`
         if !matches!(self.peek(), Token::Is) {
             self.expect_keyword_ident("is")?;
@@ -1290,6 +1271,7 @@ impl Parser {
         Ok(Statement::CommentOn {
             kind,
             name,
+            args,
             comment,
         })
     }

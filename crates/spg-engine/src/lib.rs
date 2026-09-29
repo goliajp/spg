@@ -113,6 +113,7 @@ pub fn info_schema_relation_names_for_test() -> alloc::vec::Vec<&'static str> {
     info_schema::info_schema_relation_names().collect()
 }
 mod analyze;
+mod comment_on;
 mod epq;
 mod host;
 mod join;
@@ -2855,9 +2856,7 @@ impl Engine {
             EnvelopeParse::Bare => {
                 let mut catalog = Catalog::deserialize(buf).map_err(EngineError::Storage)?;
                 crate::ddl::rebuild_all_excl_indexes(&mut catalog);
-                // v7.38.16 — and refill the expression indexes, whose keys
-                // the format cannot carry: what is on disk under one was
-                // written by a version that stored the wrong values there.
+                // v7.38.16 — and refill the expression indexes (as above)
                 crate::expr_index::rebuild_all(&mut catalog);
                 Ok(Self::restore(catalog))
             }

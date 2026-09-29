@@ -1,12 +1,9 @@
 //! Object identifiers that stay put (FILE_VERSION 108+).
 //!
-//! PostgreSQL gives an object its OID when it is created and never changes
-//! it; clients cache them. SPG computed them from each object's position in
-//! the catalog, so creating or dropping one moved the others. An object now
-//! gets its number from a counter when it is created, and keeps it through
-//! renames. The counter lives in the catalog a transaction works on: a
-//! rolled-back transaction takes its numbers with it, so recovery, which
-//! replays committed statements in commit order, hands out the same ones.
+//! PostgreSQL gives an object its OID at creation and never changes it;
+//! clients cache them. An object gets its number from a counter in the
+//! catalog a transaction works on (a rollback takes its numbers with it,
+//! so recovery, replaying commits in order, hands out the same ones).
 //!
 //! Numbers start at [`NEW_OID_FLOOR`], above every range the classes not
 //! yet held here still compute OIDs in. An image from before 108 has its
@@ -194,6 +191,7 @@ impl Catalog {
         self.oids
             .make_mut()
             .retain(|(c, k), _| !classes.contains(c) || keep.contains(&(*c, k.as_str())));
+        self.prune_comments();
         for (class, key, transient) in wanted {
             if self.oid_of(*class, key).is_some() {
                 continue;
@@ -271,10 +269,12 @@ impl Catalog {
         self.oids
             .make_mut()
             .retain(|(c, k), _| !PER_TABLE.contains(c) || !k.starts_with(&prefix));
+        self.prune_comments();
     }
 
     pub(crate) fn forget_oid(&mut self, class: OidClass, key: &str) {
         self.oids.make_mut().remove(&(class, String::from(key)));
+        self.prune_comments();
     }
 
     pub(crate) fn move_oid(&mut self, class: OidClass, old: &str, new: &str) {

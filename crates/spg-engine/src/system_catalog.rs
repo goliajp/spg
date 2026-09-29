@@ -21566,68 +21566,14 @@ pub(crate) fn index_for_key(cat: &Catalog, key: &str) -> Option<CatalogIndex> {
 pub(crate) fn synth_pg_description(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let cols = pg_description_schema();
     let mut rows: Vec<Row<'static>> = Vec::new();
-    for (key, text) in cat.comments() {
-        let Some((kind, name)) = key.split_once(':') else {
+    for (target, text) in cat.comments() {
+        let Some((objoid, classoid, subid)) = crate::comment_on::description_row(cat, target)
+        else {
             continue;
         };
-        let (relname, subid) = if kind == "column" {
-            match name.split_once('.') {
-                Some((t, c)) => {
-                    let sub = cat
-                        .get(t)
-                        .and_then(|tb| {
-                            tb.schema()
-                                .columns
-                                .iter()
-                                .position(|sc| sc.name.eq_ignore_ascii_case(c))
-                        })
-                        .map_or(0, |p| i32::try_from(p + 1).unwrap_or(0));
-                    (t, sub)
-                }
-                None => continue,
-            }
-        } else {
-            (name, 0)
-        };
-        let is_relation = matches!(kind, "table" | "view" | "index" | "sequence" | "column");
-        let objoid = if kind == "index" {
-            index_for_key(cat, relname)
-                .and_then(|ci| i32::try_from(ci.oid).ok())
-                .unwrap_or(0)
-        } else if is_relation {
-            crate::eval::regclass_name_to_oid(cat, relname)
-                .and_then(|o| i32::try_from(o).ok())
-                .unwrap_or(0)
-        } else {
-            0
-        };
-        // 8.0.3 — a function's comment belongs to its pg_proc row (1255)
-        // and a type's to its pg_type row (1247). Both read (0, 0), which
-        // matches no object, so `pg_dump` dropped every one of them.
-        let function_oid = || {
-            cat.functions()
-                .iter()
-                .find(|(_, f)| f.name == relname)
-                .and_then(|(key, _)| i32::try_from(function_oid_of_key(cat, key)).ok())
-        };
-        let type_oid = || {
-            let (e, c, d) = user_type_oids(cat);
-            e.into_iter()
-                .chain(c)
-                .chain(d)
-                .find(|(n, _)| n == relname)
-                .and_then(|(_, o)| i32::try_from(o).ok())
-        };
-        let (objoid, classoid) = match (kind, builtin_schema_oid(relname)) {
-            ("schema", Some(nsp)) => (nsp, 2615),
-            ("function", _) => (function_oid().unwrap_or(0), 1255),
-            ("type", _) => (type_oid().unwrap_or(0), 1247),
-            _ if is_relation => (objoid, 1259),
-            _ => (objoid, 0),
-        };
         rows.push(Row::new(alloc::vec![
-            Value::Int(objoid),
-            Value::Int(classoid),
+            Value::Int(i32::try_from(objoid).unwrap_or(0)),
+            Value::Int(i32::try_from(classoid).unwrap_or(0)),
             Value::Int(subid),
             Value::text(text.clone()),
         ]));
@@ -21648,14 +21594,15 @@ pub(crate) fn synth_pg_description(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row
     // with (measured on 18.6), unless a COMMENT ON SCHEMA replaced one.
     // Without them `pg_dump` saw `public` as having had its comment
     // removed and wrote `COMMENT ON SCHEMA public IS ''` into every dump.
-    for (nsp, name, text) in [
-        (11, "pg_catalog", "system catalog schema"),
-        (2200, "public", "standard public schema"),
+    for (nsp, text) in [
+        (11_i32, "system catalog schema"),
+        (2200, "standard public schema"),
     ] {
-        if !cat
-            .comments()
-            .contains_key(&alloc::format!("schema:{name}"))
-        {
+        let own = spg_storage::CommentTarget::Object {
+            class: spg_storage::PG_NAMESPACE,
+            oid: nsp.unsigned_abs(),
+        };
+        if !cat.comments().contains_key(&own) {
             rows.push(Row::new(alloc::vec![
                 Value::Int(nsp),
                 Value::Int(2615),
@@ -21668,7 +21615,7 @@ pub(crate) fn synth_pg_description(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row
 }
 
 /// The oids of the schemas every SPG database has.
-fn builtin_schema_oid(name: &str) -> Option<i32> {
+pub(crate) fn builtin_schema_oid(name: &str) -> Option<i32> {
     match name {
         "pg_catalog" => Some(11),
         "public" => Some(2200),

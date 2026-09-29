@@ -462,10 +462,15 @@ fn round710_the_tail_batch() {
         "ALTER INDEX ix710 SET (fillfactor = 90)",
         "ALTER INDEX ix710 RESET (fillfactor)",
         "COMMENT ON FUNCTION f710() IS 'x'",
-        "COMMENT ON FUNCTION f710(int, text) IS 'x'",
     ] {
         ok(&mut e, sql);
     }
+    // 9.2.0 — the signature picks the function, and one it does not name is
+    // refused (PostgreSQL 18.6's words)
+    assert!(
+        err_of(&mut e, "COMMENT ON FUNCTION f710(int, text) IS 'x'")
+            .contains("function f710(integer, text) does not exist")
+    );
 }
 
 /// v7.39 (round 711) — F08's storing half (S05d step 1). Round 621 taught

@@ -23,7 +23,7 @@ fn noun(kind: RoutineKind) -> &'static str {
 }
 
 /// A type as an error message names it (`int` → `integer`).
-fn shown_type(raw: &str) -> String {
+pub(crate) fn shown_type(raw: &str) -> String {
     crate::conversions::type_name_to_data_type(raw)
         .and_then(crate::eval::pg_typeof_name_for_datatype)
         .map_or_else(|| String::from(raw.trim()), String::from)
@@ -131,7 +131,7 @@ impl Engine {
     }
 
     /// The catalog key of the one routine `name(args)` names, or `None`.
-    fn routine_key(
+    pub(crate) fn routine_key(
         &self,
         name: &str,
         args: Option<&[String]>,

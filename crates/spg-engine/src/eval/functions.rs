@@ -17510,9 +17510,8 @@ fn apply_function_dispatch(
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("obj_description"), types: arg_type_list(args) });
             };
             // 8.0.3 — an object that is not a relation, named by oid and
-            // catalog (`obj_description(2200, 'pg_namespace')`), answers from
-            // `pg_description`, where schema, function, type and extension
-            // comments live. Only relations were looked up, by name.
+            // catalog (`obj_description(2200, 'pg_namespace')`), answers
+            // from `pg_description`.
             if let (Some(oid), Some(Value::Text(class))) = (oid_arg(Some(first)), args.get(1))
                 && !class.eq_ignore_ascii_case("pg_class")
                 && let Some(classoid) = crate::eval::regclass_name_to_oid(cat, class)
@@ -17525,11 +17524,7 @@ fn apply_function_dispatch(
                 return Ok(found.map_or(Value::Null, |r| r.values[3].clone()));
             }
             // 9.0.2 (C9) — a relation's comment is read by its OID, from
-            // `pg_description`, which already maps each stored comment to
-            // the relation it names. Probing the comment store by the NAME
-            // a regclass carries found nothing for a relation in a schema
-            // (the store is keyed by the relation's key, and the name is
-            // `sw.t`) — `obj_description('sw.t'::regclass)` was NULL.
+            // `pg_description`.
             let Some(oid) = relation_oid_of_arg(cat, first) else {
                 return Ok(Value::Null);
             };
@@ -20624,6 +20619,8 @@ fn oid_arg(v: Option<&Value>) -> Option<i64> {
         Value::Int(n) => Some(i64::from(*n)),
         Value::BigInt(n) => Some(*n),
         Value::SmallInt(n) => Some(i64::from(*n)),
+        // `'mood'::regtype` and its kin are OIDs too
+        Value::RegClass(n, _) | Value::RegProc(n, _) | Value::RegType(n, _) => Some(*n),
         _ => None,
     }
 }

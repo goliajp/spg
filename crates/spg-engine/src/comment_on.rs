@@ -1,0 +1,220 @@
+//! `COMMENT ON`: the object a comment is on, found once, when it is made.
+//!
+//! The object must exist (PostgreSQL errors otherwise); `IS NULL` removes
+//! the comment. What is stored is the object's identity, not its name
+//! (see `spg_storage::comments`), so a rename keeps the comment and a new
+//! object under an old name does not inherit one.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_storage::{
+    Catalog, CommentTarget, OidClass, PG_CLASS, PG_NAMESPACE, PG_PROC, PG_TYPE, StorageError,
+};
+
+use crate::{Engine, EngineError, QueryResult};
+
+fn relation_missing(name: &str) -> EngineError {
+    EngineError::Storage(StorageError::TableNotFound { name: name.into() })
+}
+
+/// The `pg_class` OID of relation `name` (a key or a written name).
+fn relation_oid(cat: &Catalog, name: &str) -> Option<u32> {
+    crate::eval::regclass_name_to_oid(cat, name).and_then(|o| u32::try_from(o).ok())
+}
+
+/// A type's `pg_type` OID: one made here, or a built-in one.
+fn type_oid(cat: &Catalog, name: &str) -> Option<u32> {
+    cat.user_type_key(name)
+        .and_then(|k| cat.oid_of(OidClass::Type, &k))
+        .or_else(|| {
+            crate::conversions::regtype_name_to_oid(&name.to_ascii_lowercase())
+                .and_then(|o| u32::try_from(o).ok())
+        })
+}
+
+fn schema_oid(cat: &Catalog, name: &str) -> Option<u32> {
+    crate::system_catalog::builtin_schema_oid(name)
+        .and_then(|o| u32::try_from(o).ok())
+        .or_else(|| cat.oid_of(OidClass::Schema, name))
+}
+
+impl Engine {
+    pub(crate) fn exec_comment_on(
+        &mut self,
+        kind: &str,
+        name: &str,
+        args: Option<&[String]>,
+        comment: Option<&str>,
+    ) -> Result<QueryResult, EngineError> {
+        if let Some(target) = self.comment_target(kind, name, args)? {
+            self.active_catalog_mut().set_comment(target, comment);
+        }
+        Ok(QueryResult::CommandOk {
+            affected: 0,
+            modified_catalog: self.catalog_change_is_committed(),
+        })
+    }
+
+    /// What `COMMENT ON <kind> <name>` is on; `None` for a kind SPG does
+    /// not hold comments for.
+    fn comment_target(
+        &self,
+        kind: &str,
+        name: &str,
+        args: Option<&[String]>,
+    ) -> Result<Option<CommentTarget>, EngineError> {
+        let cat = self.active_catalog();
+        let object = |class, oid| Some(CommentTarget::Object { class, oid });
+        Ok(match kind {
+            "table" | "view" | "materialized" | "sequence" => {
+                // 8.0.3 — a view is not in the table list
+                let there = match kind {
+                    "view" => cat.has_view(name),
+                    "sequence" => cat.has_sequence(name),
+                    _ => cat.get(name).is_some(),
+                };
+                let oid = there.then(|| relation_oid(cat, name)).flatten();
+                object(PG_CLASS, oid.ok_or_else(|| relation_missing(name))?)
+            }
+            // 9.0.2 (C9) — by the index's own schema
+            "index" => {
+                let oid = crate::system_catalog::index_for_key(cat, name)
+                    .and_then(|ci| u32::try_from(ci.oid).ok());
+                object(PG_CLASS, oid.ok_or_else(|| relation_missing(name))?)
+            }
+            "column" => {
+                let (tbl, col) = name.rsplit_once('.').ok_or_else(|| {
+                    EngineError::Unsupported(alloc::format!("column \"{name}\" does not exist"))
+                })?;
+                let t = cat.get(tbl).ok_or_else(|| relation_missing(tbl))?;
+                let column = t
+                    .schema()
+                    .columns
+                    .iter()
+                    .find(|c| c.name.eq_ignore_ascii_case(col))
+                    .ok_or_else(|| {
+                        EngineError::Unsupported(alloc::format!(
+                            "column \"{col}\" of relation \"{}\" does not exist",
+                            spg_sql::namespace::display_key(tbl)
+                        ))
+                    })?;
+                let table = relation_oid(cat, tbl).ok_or_else(|| relation_missing(tbl))?;
+                Some(CommentTarget::Column {
+                    table,
+                    column: column.name.clone(),
+                })
+            }
+            "type" | "domain" => {
+                self.check_types_exist(&[name.into()], kind == "domain")?;
+                let oid = type_oid(cat, name).ok_or_else(|| {
+                    EngineError::Unsupported(alloc::format!("type \"{name}\" does not exist"))
+                })?;
+                object(PG_TYPE, oid)
+            }
+            "function" => {
+                let key = self.routine_key(name, args)?.ok_or_else(|| {
+                    let shown = spg_sql::namespace::display_key(name);
+                    EngineError::Unsupported(match args {
+                        Some(types) => {
+                            let sig: Vec<String> = types
+                                .iter()
+                                .map(|t| crate::drop_routine::shown_type(t))
+                                .collect();
+                            alloc::format!("function {shown}({}) does not exist", sig.join(", "))
+                        }
+                        None => alloc::format!("could not find a function named \"{shown}\""),
+                    })
+                })?;
+                let oid = crate::system_catalog::function_oid_of_key(cat, &key);
+                object(PG_PROC, u32::try_from(oid).unwrap_or(0))
+            }
+            "schema" => {
+                let oid =
+                    schema_oid(cat, name).ok_or_else(|| crate::schema_acl::schema_missing(name))?;
+                object(PG_NAMESPACE, oid)
+            }
+            // one database under every name it answers to; held by name
+            "database" => Some(CommentTarget::Database {
+                name: String::from(name),
+            }),
+            _ => None,
+        })
+    }
+}
+
+/// Where a comment's `pg_description` row points: `(objoid, classoid,
+/// objsubid)`; a database's is in `pg_shdescription`.
+pub(crate) fn description_row(cat: &Catalog, target: &CommentTarget) -> Option<(u32, u32, i32)> {
+    match target {
+        // a dropped object's comments went with its OID (`prune_comments`)
+        CommentTarget::Object { class, oid } => Some((*oid, *class, 0)),
+        CommentTarget::Column { table, column } => {
+            let key = cat.object_for_oid(OidClass::Table, *table)?;
+            let at = cat
+                .get_by_key(key)?
+                .schema()
+                .columns
+                .iter()
+                .position(|c| c.name == *column)?;
+            Some((*table, PG_CLASS, i32::try_from(at + 1).ok()?))
+        }
+        CommentTarget::Database { .. } => None,
+    }
+}
+
+/// Re-key the comments an image from before FILE_VERSION 110 held by
+/// `"<kind>:<name>"`, once its objects have their numbers: every such
+/// image a release wrote is from before 108, and is renumbered after
+/// recovery. One that names nothing still there goes: it could not be
+/// read back either.
+pub(crate) fn adopt_legacy(cat: &mut Catalog) {
+    for (key, text) in cat.take_legacy_comments() {
+        let Some((kind, name)) = key.split_once(':') else {
+            continue;
+        };
+        let target = match kind {
+            "table" | "view" | "sequence" => {
+                relation_oid(cat, name).map(|oid| CommentTarget::Object {
+                    class: PG_CLASS,
+                    oid,
+                })
+            }
+            "index" => crate::system_catalog::index_for_key(cat, name)
+                .and_then(|ci| u32::try_from(ci.oid).ok())
+                .map(|oid| CommentTarget::Object {
+                    class: PG_CLASS,
+                    oid,
+                }),
+            "column" => name.rsplit_once('.').and_then(|(t, c)| {
+                let table = relation_oid(cat, t)?;
+                Some(CommentTarget::Column {
+                    table,
+                    column: String::from(c),
+                })
+            }),
+            "type" | "domain" => type_oid(cat, name).map(|oid| CommentTarget::Object {
+                class: PG_TYPE,
+                oid,
+            }),
+            // held by name then, so an overloaded name is ambiguous
+            "function" => crate::system_catalog::function_oid(cat, name)
+                .and_then(|o| u32::try_from(o).ok())
+                .map(|oid| CommentTarget::Object {
+                    class: PG_PROC,
+                    oid,
+                }),
+            "schema" => schema_oid(cat, name).map(|oid| CommentTarget::Object {
+                class: PG_NAMESPACE,
+                oid,
+            }),
+            "database" => Some(CommentTarget::Database {
+                name: String::from(name),
+            }),
+            _ => None,
+        };
+        if let Some(target) = target {
+            cat.set_comment(target, Some(&text));
+        }
+    }
+}
