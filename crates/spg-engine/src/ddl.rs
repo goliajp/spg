@@ -6,6 +6,7 @@
 //! drive the catalog / storage schema mutations.
 
 mod add_column;
+mod column_stats;
 mod constraint_names;
 mod drop_schema;
 mod type_drop;
@@ -439,7 +440,7 @@ impl Engine {
                 column,
                 if_exists,
                 cascade,
-            } => self.alter_drop_column(tbl, column, if_exists, cascade),
+            } => self.drop_column_and_its_stats(tbl, column, if_exists, cascade),
             T::SetTriggerEnabled { which, enabled } => {
                 self.alter_set_trigger_enabled(tbl, which, enabled)
             }
@@ -447,7 +448,7 @@ impl Engine {
                 self.alter_set_column_auto_increment(tbl, column, seq_name)
             }
             T::RenameTable { new } => self.alter_rename_table(tbl, new),
-            T::RenameColumn { old, new } => self.alter_rename_column(tbl, old, new),
+            T::RenameColumn { old, new } => self.rename_column_and_its_stats(tbl, old, new),
             T::RenameConstraint { old, new } => self.alter_rename_constraint(tbl, &old, new),
             T::AttachPartition { child, bounds } => self.alter_attach_partition(tbl, child, bounds),
             T::DetachPartition {
@@ -7922,11 +7923,6 @@ pub(crate) fn eval_runtime_default_free(
     coerce_value(v, ty, "DEFAULT", 0)
 }
 
-/// v7.9.21 — true when a DEFAULT expression needs INSERT-time
-/// evaluation rather than being cacheable as a literal Value.
-/// FunctionCall is the immediate case (`now()`,
-/// `current_timestamp`). Literal expressions and simple sign-
-/// flipped numerics still take the static-cache path.
 /// v7.39 (RLS) — translate the parser's `PolicyCmd` to the storage one.
 fn policy_cmd_to_storage(c: spg_sql::ast::PolicyCmd) -> spg_storage::PolicyCmd {
     use spg_sql::ast::PolicyCmd as A;

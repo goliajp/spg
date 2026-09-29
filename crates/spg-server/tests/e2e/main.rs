@@ -553,6 +553,7 @@ mod e2e_ssi_write_skew_round832;
 mod e2e_stat_query_sees_prepared_910;
 mod e2e_statement_clock_900;
 mod e2e_statement_timeout;
+mod e2e_statistics_920;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_subqueries;
 #[allow(unused_mut, unused_variables, clippy::uninlined_format_args)]

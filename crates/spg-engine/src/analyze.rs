@@ -40,7 +40,21 @@ impl Engine {
                         name: table_name.to_string(),
                     })
                 })?;
-            let rows = table.rows();
+            // only rows no committed deletion has removed, as PostgreSQL
+            // samples: deleted rows went into the histograms
+            let headers = table.headers();
+            let live: Vec<&spg_storage::Row<'static>> = table
+                .rows()
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| {
+                    headers
+                        .get(*i)
+                        .is_some_and(|h| h.xmax == spg_storage::row_header::XMAX_ALIVE)
+                })
+                .map(|(_, r)| r)
+                .collect();
+            let rows = &live;
             let row_count = rows.len();
             let stride = row_count.div_ceil(sample_cap).max(1);
             let sampled = row_count.div_ceil(stride);
@@ -92,13 +106,14 @@ impl Engine {
             }
             out
         };
-        self.world.statistics.clear_table(table_name);
+        let Some(key) = statistics::stat_key(self.active_catalog(), table_name) else {
+            return Ok(());
+        };
+        self.world.statistics.clear_table(&key);
         for (column, stats) in computed {
-            self.world
-                .statistics
-                .set(table_name.to_string(), column, stats);
+            self.world.statistics.set(key.clone(), column, stats);
         }
-        self.world.statistics.reset_modified(table_name);
+        self.world.statistics.reset_modified(&key);
         // v6.7.0 — refresh the per-table cold_rows cache (the MAX count of
         // cold locators across the BTree indices), surfaced through
         // `spg_statistic.cold_row_count`.
@@ -115,6 +130,31 @@ impl Engine {
             .set_cold_row_count(cold_count);
         self.measure_analyzed(table_name);
         Ok(())
+    }
+}
+
+impl Engine {
+    /// The statistics key of the table a statement names.
+    pub(crate) fn stats_key_named(&self, name: &str) -> Option<String> {
+        let cat = self.active_catalog();
+        let key = cat.get(name)?.schema().name.clone();
+        statistics::stat_key(cat, &key)
+    }
+
+    /// A write changed `n` rows of table `name`, toward its next automatic
+    /// ANALYZE.
+    pub(crate) fn count_modified_rows(&mut self, name: &str, n: u64) {
+        if let Some(key) = self.stats_key_named(name) {
+            self.world.statistics.record_modifications(&key, n);
+        }
+    }
+
+    /// What the last ANALYZE of table `table` found for `column`.
+    #[must_use]
+    pub fn column_statistics(&self, table: &str, column: &str) -> Option<&statistics::ColumnStats> {
+        self.world
+            .statistics
+            .get(&self.stats_key_named(table)?, column)
     }
 }
 

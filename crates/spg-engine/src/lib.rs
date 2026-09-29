@@ -2746,9 +2746,8 @@ impl Engine {
                 let mut catalog =
                     Catalog::deserialize(catalog_bytes).map_err(EngineError::Storage)?;
                 crate::ddl::rebuild_all_excl_indexes(&mut catalog);
-                // v7.38.16 — and refill the expression indexes, whose keys
-                // the format cannot carry: what is on disk under one was
-                // written by a version that stored the wrong values there.
+                // v7.38.16 — and refill the expression indexes: the format cannot
+                // carry their keys, and what is on disk came from wrong values.
                 crate::expr_index::rebuild_all(&mut catalog);
                 let users = users::deserialize_users(user_bytes)
                     .map_err(|e| EngineError::Unsupported(alloc::format!("users restore: {e}")))?;
@@ -2764,13 +2763,14 @@ impl Engine {
                     })?,
                     None => subscriptions::Subscriptions::new(),
                 };
-                let statistics = match stats_bytes {
+                let mut statistics = match stats_bytes {
                     Some(b) => statistics::Statistics::deserialize(b).map_err(|e| {
                         EngineError::Unsupported(alloc::format!("statistics restore: {e:?}"))
                     })?,
                     None => statistics::Statistics::new(),
                 };
                 crate::system_catalog::complete_loaded_catalog(&mut catalog);
+                statistics.file_by_oid(&catalog);
                 Ok(Self {
                     lock_skip_rows: alloc::vec::Vec::new(),
                     section_garbage: Vec::new(),

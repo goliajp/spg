@@ -2703,11 +2703,9 @@ pub(crate) fn synth_pg_statistic_ext(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<R
 /// whether `ANALYZE` did anything.
 ///
 /// PostgreSQL 18.4's column list, in its order. The bounds and
-/// most-common arrays are NULL until SPG carries them here — the
-/// three columns that answer the usual question (`attname`,
-/// `null_frac`, `n_distinct`) are real, and a NULL says "not
-/// modelled" rather than "zero", which is the difference between
-/// admitting a gap and reporting a wrong number.
+/// most-common arrays are NULL until SPG carries them here — the three
+/// columns that answer the usual question (`attname`, `null_frac`,
+/// `n_distinct`) are real, and a NULL says "not modelled", not "zero".
 pub(crate) fn synth_pg_stats(
     cat: &Catalog,
     stats: &crate::statistics::Statistics,
@@ -2747,10 +2745,11 @@ pub(crate) fn synth_pg_stats(
         let Some(t) = cat.get_by_key(&key) else {
             continue;
         };
-        let row_count = t.rows().len();
+        let row_count = t.live_row_count() as usize;
+        let sk = crate::statistics::stat_key(cat, &key).expect("a table has an OID");
         #[allow(clippy::cast_precision_loss)]
         for col in &t.schema().columns {
-            let Some(cs) = stats.get(&key, &col.name) else {
+            let Some(cs) = stats.get(&sk, &col.name) else {
                 continue;
             };
             let distinct = if row_count > 0 && cs.n_distinct as usize == row_count {
@@ -2817,6 +2816,7 @@ pub(crate) fn synth_pg_statistic(
         let Some(t) = cat.get_by_key(&key) else {
             continue;
         };
+        let sk = crate::statistics::stat_key(cat, &key).expect("a table has an OID");
         // v7.38.18 — the REAL statistics, and only for columns ANALYZE
         // has actually visited.
         //
@@ -2834,11 +2834,11 @@ pub(crate) fn synth_pg_statistic(
         // the ratio to the row count, and -1 means every value differs.
         #[allow(clippy::cast_possible_wrap, clippy::cast_precision_loss)]
         for (i, col) in t.schema().columns.iter().enumerate() {
-            let Some(cs) = stats.get(&key, &col.name) else {
+            let Some(cs) = stats.get(&sk, &col.name) else {
                 continue;
             };
             let attnum = (i + 1) as i16;
-            let row_count = t.rows().len();
+            let row_count = t.live_row_count() as usize;
             let distinct = if row_count > 0 && cs.n_distinct as usize == row_count {
                 -1.0
             } else {

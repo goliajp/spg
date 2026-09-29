@@ -59,20 +59,19 @@ impl Engine {
             .world
             .statistics
             .iter()
-            .map(|((t, c), s)| {
-                let cold = self
-                    .world
-                    .catalog
-                    .get(t)
-                    .map_or(0, |table| table.cold_row_count());
-                Row::new(alloc::vec![
-                    Value::text(t.clone()),
+            .filter_map(|((k, c), s)| {
+                // a table dropped since it was analyzed is not listed
+                let cat = &self.world.catalog;
+                let t = crate::statistics::table_of(cat, k)?;
+                let cold = cat.get_by_key(t).map_or(0, |table| table.cold_row_count());
+                Some(Row::new(alloc::vec![
+                    Value::text(alloc::string::String::from(t)),
                     Value::text(c.clone()),
                     Value::Float(f64::from(s.null_frac)),
                     Value::BigInt(i64::try_from(s.n_distinct).unwrap_or(i64::MAX)),
                     Value::text(render_histogram_bounds(&s.histogram_bounds)),
                     Value::BigInt(i64::try_from(cold).unwrap_or(i64::MAX)),
-                ])
+                ]))
             })
             .collect();
         QueryResult::Rows { columns, rows }
@@ -1263,7 +1262,8 @@ impl Engine {
                 continue;
             };
             let row_count = table.rows().len() as u64;
-            let modified = self.world.statistics.modified_since_last_analyze(&name);
+            let modified = crate::statistics::stat_key(&self.world.catalog, &name)
+                .map_or(0, |k| self.world.statistics.modified_since_last_analyze(&k));
             // `(n + 9) / 10` is `ceil(n / 10)` for non-negative `n`, computed
             // in integer arithmetic so spg-engine stays no_std (no libm).
             let threshold = ANALYZE_THRESHOLD_BASE.saturating_add(row_count.saturating_add(9) / 10);

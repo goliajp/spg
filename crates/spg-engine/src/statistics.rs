@@ -28,6 +28,9 @@ use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+mod keys;
+pub use keys::{stat_key, table_of};
+
 /// Per-column statistics computed by ANALYZE. See module docs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ColumnStats {
@@ -62,13 +65,9 @@ pub struct Statistics {
     /// that table. v6.2.1 auto-analyze fires when this fraction
     /// crosses 10 % of the live row count.
     modified_since: BTreeMap<String, u64>,
-    /// v6.3.1 — monotonic version bumped on every successful
-    /// ANALYZE. The plan cache snapshots this at prepare time;
-    /// cache lookup compares and evicts on mismatch.
-    ///
-    /// In-memory only. Does NOT ride the envelope (plan cache is
-    /// in-memory only too, so version starts at 0 on every Engine
-    /// boot).
+    /// v6.3.1 — bumped by every successful ANALYZE; the plan cache
+    /// evicts a plan prepared under another. In memory only, as the plan
+    /// cache is: it starts at 0 on every boot.
     version: u64,
 }
 

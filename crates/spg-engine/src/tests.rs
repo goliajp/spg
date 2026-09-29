@@ -1285,8 +1285,7 @@ fn analyze_populates_histogram_bounds() {
             .unwrap();
     }
     e.execute("ANALYZE t").unwrap();
-    let stats = e.statistics();
-    let id_stats = stats.get("t", "id").unwrap();
+    let id_stats = e.column_statistics("t", "id").unwrap();
     assert!(id_stats.histogram_bounds.len() >= 2);
     assert_eq!(id_stats.histogram_bounds.first().unwrap(), "0");
     assert_eq!(id_stats.histogram_bounds.last().unwrap(), "49");
@@ -1303,14 +1302,14 @@ fn reanalyze_overwrites_prior_stats() {
             .unwrap();
     }
     e.execute("ANALYZE t").unwrap();
-    let n1 = e.statistics().get("t", "id").unwrap().n_distinct;
+    let n1 = e.column_statistics("t", "id").unwrap().n_distinct;
     assert_eq!(n1, 10);
     for i in 10..30 {
         e.execute(&alloc::format!("INSERT INTO t VALUES ({i})"))
             .unwrap();
     }
     e.execute("ANALYZE t").unwrap();
-    let n2 = e.statistics().get("t", "id").unwrap().n_distinct;
+    let n2 = e.column_statistics("t", "id").unwrap().n_distinct;
     assert_eq!(n2, 30);
 }
 
@@ -1342,8 +1341,8 @@ fn bare_analyze_covers_all_user_tables() {
         }
         other => panic!("expected CommandOk, got {other:?}"),
     }
-    assert!(e.statistics().get("t1", "id").is_some());
-    assert!(e.statistics().get("t2", "name").is_some());
+    assert!(e.column_statistics("t1", "id").is_some());
+    assert!(e.column_statistics("t2", "name").is_some());
 }
 
 #[test]
@@ -1384,8 +1383,8 @@ fn analyze_skips_vector_columns() {
         .unwrap();
     e.execute("INSERT INTO t VALUES (1, [1, 2, 3])").unwrap();
     e.execute("ANALYZE t").unwrap();
-    assert!(e.statistics().get("t", "id").is_some());
-    assert!(e.statistics().get("t", "v").is_none());
+    assert!(e.column_statistics("t", "id").is_some());
+    assert!(e.column_statistics("t", "v").is_none());
 }
 
 #[test]
@@ -1399,7 +1398,7 @@ fn statistics_persist_across_envelope_v5_round_trip() {
     e.execute("ANALYZE").unwrap();
     let snap = e.snapshot();
     let e2 = Engine::restore_envelope(&snap).unwrap();
-    let s = e2.statistics().get("t", "id").unwrap();
+    let s = e2.column_statistics("t", "id").unwrap();
     assert_eq!(s.n_distinct, 20);
 }
 

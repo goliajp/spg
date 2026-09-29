@@ -407,12 +407,12 @@ fn column_n_distinct(
     else {
         return 0;
     };
-    if let Some(s) = stats.get(&table_name, &col.1) {
+    let t = catalog.get(&table_name);
+    let key = t.and_then(|t| crate::statistics::stat_key(catalog, &t.schema().name));
+    if let Some(s) = key.and_then(|k| stats.get(&k, &col.1)) {
         return s.n_distinct.max(1);
     }
-    catalog
-        .get(&table_name)
-        .map_or(1, |t| (t.rows().len() as u64).max(1))
+    t.map_or(1, |t| (t.rows().len() as u64).max(1))
 }
 
 fn best_order_brute(n: usize, sizes: &[u64], edges: &[Edge]) -> Vec<usize> {
