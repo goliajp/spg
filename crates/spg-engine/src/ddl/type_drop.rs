@@ -125,7 +125,7 @@ impl Engine {
         for (u, _) in uses {
             match u {
                 TypeUse::Column { table, column } => {
-                    self.alter_drop_column(&table, column, false, true)?;
+                    self.drop_column_from(&table, column, true, true, super::Reach::FromParent)?;
                 }
                 TypeUse::Field { composite, field } => {
                     self.active_catalog_mut()

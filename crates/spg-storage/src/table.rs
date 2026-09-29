@@ -3518,59 +3518,46 @@ impl Table {
         }
         self.invalidate_expr_indices();
         self.rows = new_rows;
-        // Drop indices on the column outright; shift the rest.
-        // v7.38.1 (L12) — an index whose EXTRA columns name the dropped
-        // one goes too (PG drops dependent indexes with the column).
-        // Before this, `extra_column_positions` was neither dropped nor
-        // shifted, so a composite UNIQUE's enforcement silently read
-        // the wrong columns after any earlier column was dropped.
+        let shift = |c: &mut usize| {
+            if *c > col_pos {
+                *c -= 1;
+            }
+        };
+        // An index, uniqueness constraint or exclusion constraint that
+        // names the column goes with it (PG drops dependents with the
+        // column); everything else, including the positions a partitioned
+        // table's key reads, follows its columns down. The positions a
+        // foreign key reads in its parent move with the parent
+        // (`Catalog::shift_fk_parent_columns`).
         self.indices.retain(|idx| {
             idx.column_position != col_pos && !idx.extra_column_positions.contains(&col_pos)
         });
         for idx in &mut self.indices {
-            if idx.column_position > col_pos {
-                idx.column_position -= 1;
-            }
-            // Same shift for any included-columns reference.
-            for inc in &mut idx.included_columns {
-                if *inc > col_pos {
-                    *inc -= 1;
-                }
-            }
-            for extra in &mut idx.extra_column_positions {
-                if *extra > col_pos {
-                    *extra -= 1;
-                }
-            }
+            shift(&mut idx.column_position);
+            idx.included_columns.iter_mut().for_each(shift);
+            idx.extra_column_positions.iter_mut().for_each(shift);
         }
-        // Shift uniqueness-constraint column positions (and drop
-        // entries that lose all columns, though that shouldn't
-        // happen in practice — caller has already CASCADE-removed
-        // FKs and there's no general CASCADE for UCs).
-        let mut surviving_ucs: Vec<UniquenessConstraint> = Vec::new();
-        for mut uc in core::mem::take(
-            &mut alloc::sync::Arc::make_mut(&mut self.schema).uniqueness_constraints,
-        ) {
+        let schema = alloc::sync::Arc::make_mut(&mut self.schema);
+        schema.uniqueness_constraints.retain_mut(|uc| {
             uc.columns.retain(|&c| c != col_pos);
-            if uc.columns.is_empty() {
-                continue;
-            }
-            for c in &mut uc.columns {
-                if *c > col_pos {
-                    *c -= 1;
-                }
-            }
-            surviving_ucs.push(uc);
+            uc.columns.iter_mut().for_each(shift);
+            !uc.columns.is_empty()
+        });
+        for fk in &mut schema.foreign_keys {
+            fk.local_columns.iter_mut().for_each(shift);
         }
-        alloc::sync::Arc::make_mut(&mut self.schema).uniqueness_constraints = surviving_ucs;
-        // Shift FK local_columns (parent-pointing column positions
-        // are off-table and untouched).
-        for fk in &mut alloc::sync::Arc::make_mut(&mut self.schema).foreign_keys {
-            for c in &mut fk.local_columns {
-                if *c > col_pos {
-                    *c -= 1;
-                }
-            }
+        schema
+            .exclusion_constraints
+            .retain(|ex| ex.elements.iter().all(|(p, _)| *p != col_pos));
+        for ex in &mut schema.exclusion_constraints {
+            ex.elements.iter_mut().for_each(|(p, _)| shift(p));
+        }
+        if let Some(crate::PartitionRole::Parent {
+            key_column_positions,
+            ..
+        }) = &mut schema.partition_role
+        {
+            key_column_positions.iter_mut().for_each(shift);
         }
         // Rebuild remaining indices' payload — the column-position
         // shift means existing IndexKey entries are still keyed by

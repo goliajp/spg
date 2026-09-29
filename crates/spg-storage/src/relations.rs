@@ -261,4 +261,34 @@ impl Catalog {
         }
         gone
     }
+
+    /// Column `col_pos` of `parent` is gone: every foreign key that reads
+    /// `parent`, its own included, reads the later columns one position
+    /// lower. A key that read the column itself was dropped first.
+    pub fn shift_fk_parent_columns(&mut self, parent: &str, col_pos: usize) {
+        let referencing: alloc::vec::Vec<String> = self
+            .iter_tables()
+            .filter(|t| {
+                t.schema()
+                    .foreign_keys
+                    .iter()
+                    .any(|fk| fk.parent_table == parent)
+            })
+            .map(|t| t.schema().name.clone())
+            .collect();
+        for key in referencing {
+            let Some(t) = self.get_by_key_mut(&key) else {
+                continue;
+            };
+            for fk in &mut t.schema_mut().foreign_keys {
+                if fk.parent_table == parent {
+                    for c in &mut fk.parent_columns {
+                        if *c > col_pos {
+                            *c -= 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

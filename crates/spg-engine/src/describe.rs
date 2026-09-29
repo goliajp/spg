@@ -590,7 +590,6 @@ fn describe_select_items(
                 // sitting next to the unknown one disappeared with it, and
                 // a driver that sizes rows from Describe got nothing while
                 // psql looked healthy.
-                //
                 // The type is the part we genuinely may not know. The NAME
                 // is derivable from the item alone, and TEXT is a safe
                 // answer for a type on the text wire format (the same
@@ -612,6 +611,7 @@ fn describe_select_items(
                     // compiler ask.
                     mysql_declared_timestamp: false,
                     mysql_float_md: None,
+                    declared_locally: false,
                     collation_name: None,
                     user_composite_type: None,
                     acl: alloc::vec::Vec::new(),

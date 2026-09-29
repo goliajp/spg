@@ -80,6 +80,16 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
     if msg.contains(" is not a sequence") || msg.ends_with(" is not a domain") {
         return Some("42809");
     }
+    // a table's structure refuses the drop: invalid table definition
+    if msg.contains("because it is part of the partition key of relation")
+        || msg.contains("cannot drop inherited column")
+        || msg.contains("cannot drop column from only the partitioned table")
+    {
+        return Some("42P16");
+    }
+    if msg.contains("\" has a type conflict") {
+        return Some("42804");
+    }
     // `trigger "tr" for table "t" does not exist`: the object, not its table
     let bare = super::strip_error_class(msg);
     let on_table = ["trigger \"", "rule \"", "policy \""]

@@ -37,8 +37,7 @@ pub(crate) fn deserialize_table(
             }
         };
         let auto_increment = cur.read_u8()? != 0;
-        // Note: deserialiser sets runtime_default = None for
-        // older catalogs (≤ v14). v15+ reads it from the
+        // runtime_default is None for ≤ v14; v15+ reads it from the
         // per-column appendix below.
         cols.push(ColumnSchema {
             name: c_name,
@@ -67,6 +66,7 @@ pub(crate) fn deserialize_table(
             mysql_fsp: None,
             mysql_declared_timestamp: false,
             mysql_float_md: None,
+            declared_locally: false,
         });
     }
     let n_cols = cols.len();

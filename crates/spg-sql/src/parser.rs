@@ -11462,14 +11462,11 @@ impl Parser {
         }))
     }
 
-    /// v6.7.2 — `ALTER TABLE <name> SET hot_tier_bytes = <n>`. The
-    /// only `SET` form currently supported; future v6.7.x can add
-    /// more SET subjects without changing the dispatch shape.
-    /// v7.13.2 — mailrs round-6 S1: accepts comma-separated
-    /// subactions. Single-subaction shape stays a 1-element vec.
+    /// `ALTER TABLE [IF EXISTS] [ONLY] <name> <subaction>[, …]`.
     fn parse_alter_table_after_keyword(&mut self) -> Result<Statement, ParseError> {
         let if_exists = self.parse_if_exists();
-        if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("only")) {
+        let only = matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("only"));
+        if only {
             self.advance();
         }
         let table_name = self.expect_relation_name()?;
@@ -11489,6 +11486,7 @@ impl Parser {
         Ok(Statement::AlterTable(crate::ast::AlterTableStatement {
             name: table_name,
             if_exists,
+            only,
             targets,
         }))
     }

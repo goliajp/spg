@@ -2030,9 +2030,8 @@ fn handle_com_stmt_prepare(
     };
     prepared.by_id.insert(id, entry);
 
-    // ---- COM_STMT_PREPARE_OK packet ----
-    // status(1) + stmt_id(4) + num_columns(2) + num_params(2)
-    // + reserved(1) + warning_count(2)
+    // COM_STMT_PREPARE_OK: status(1) + stmt_id(4) + num_columns(2) +
+    // num_params(2) + reserved(1) + warning_count(2)
     let mut payload = Vec::with_capacity(12);
     payload.push(0x00);
     payload.extend_from_slice(&id.to_le_bytes());
@@ -2056,6 +2055,7 @@ fn handle_com_stmt_prepare(
                 // declared spelling.
                 mysql_declared_timestamp: false,
                 mysql_float_md: None,
+                declared_locally: false,
                 collation_name: None,
                 user_composite_type: None,
                 acl: Vec::new(),

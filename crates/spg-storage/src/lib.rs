@@ -18,6 +18,7 @@ pub mod bloom;
 mod codec;
 mod column_fill;
 mod comments;
+mod declared_columns;
 mod estimates;
 pub mod fts_simple;
 mod function_names;
@@ -1902,37 +1903,22 @@ pub struct ColumnSchema {
     /// Persisted in the FILE_VERSION 82+ sparse appendix; older catalogs
     /// deserialise as None.
     pub mysql_fsp: Option<u8>,
-    /// v7.39.2 — this column was DECLARED `TIMESTAMP` in a MySQL
-    /// session.
-    ///
-    /// MySQL and MariaDB both keep `timestamp` and `datetime` apart in
-    /// `SHOW CREATE TABLE`, `SHOW COLUMNS` and `information_schema`
-    /// (measured on 9.7.2 and 12.3.3); SPG stores both as
-    /// `DataType::Timestamp` and so reported `datetime` for both. A
-    /// client dumping and reloading had the column's declared type
-    /// SILENTLY CHANGED — and MySQL's TIMESTAMP is not DATETIME: it has
-    /// a different range and converts to and from UTC.
-    ///
-    /// What this records is the SPELLING, which is the half a dump
-    /// round-trips. The storage and the semantics are unchanged, and
-    /// that gap is written down rather than papered over.
-    ///
-    /// Persisted in the FILE_VERSION 93+ sparse appendix; older
-    /// catalogs deserialise as `false`.
+    /// v7.39.2 — this column was DECLARED `TIMESTAMP` in a MySQL session.
+    /// MySQL keeps `timestamp` and `datetime` apart in `SHOW CREATE TABLE`,
+    /// `SHOW COLUMNS` and `information_schema`; SPG stores both as
+    /// `DataType::Timestamp`. This records the spelling, which is the half
+    /// a dump round-trips; storage and semantics are unchanged. Persisted
+    /// in the FILE_VERSION 93+ sparse appendix; older catalogs read `false`.
     pub mysql_declared_timestamp: bool,
     /// v7.39.3 — a MySQL `FLOAT(m,d)` / `DOUBLE(m,d)`'s declared pair.
-    ///
-    /// The digits are NOT a display hint, which is what SPG's comment
-    /// claimed and 7.39.2 recorded as a residual: MySQL 9.7.2 ROUNDS on
-    /// write (3.14159265358979 into either stores 3.14) and refuses a
-    /// value wider than `m` with errno 1264. SPG accepted the syntax and
-    /// kept the full double, so a column declared for money held more
-    /// precision than the schema said and every reader saw a different
-    /// number from MySQL's.
-    ///
-    /// Persisted in the FILE_VERSION 94+ sparse appendix; older catalogs
-    /// deserialise as None, which is "no declared pair".
+    /// Not a display hint: MySQL rounds on write (3.14159265358979 stores
+    /// 3.14) and refuses a value wider than `m` with errno 1264. Persisted
+    /// in the FILE_VERSION 94+ sparse appendix; older catalogs read None.
     pub mysql_float_md: Option<(u8, u8)>,
+    /// The table declares this column as well as inheriting it (PG's
+    /// `attislocal` on an inherited column): a parent's `DROP COLUMN`
+    /// leaves it. A column no parent has is the table's own regardless.
+    pub declared_locally: bool,
 }
 
 /// v7.17.0 Phase 2.5 — column-level text collation. Drives the
@@ -9756,6 +9742,7 @@ impl ColumnSchema {
             mysql_fsp: None,
             mysql_declared_timestamp: false,
             mysql_float_md: None,
+            declared_locally: false,
         }
     }
 
@@ -10185,8 +10172,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// 9.2.0 — v106 adds every schema's ACL and the default privileges; v108
 /// the OIDs objects were given when created; v109 each relation's size;
 /// v110 comments by the object they are on; v111 keys functions by
-/// their PostgreSQL signature.
-const FILE_VERSION: u8 = 111;
+/// their PostgreSQL signature; v112 the inherited columns a table declares.
+const FILE_VERSION: u8 = 112;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -11810,6 +11797,9 @@ impl Catalog {
         if version >= 110 {
             self.write_comments(&mut out);
         }
+        if version >= 112 {
+            self.write_declared_columns(&mut out);
+        }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
         out
@@ -12436,6 +12426,9 @@ impl Catalog {
         }
         if version >= 110 {
             cat.read_comments(&mut cur)?;
+        }
+        if version >= 112 {
+            cat.read_declared_columns(&mut cur)?;
         }
         // v7.38.18 (S2) — and every table read back learns it, because a
         // table decides for itself which of its indexes key under a

@@ -677,7 +677,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             // DETAIL and its HINT byte for byte and left the code on the
             // catch-all 42000 — so a migration tool that branches on
             // 2BP01 to run the CASCADE form saw an unclassified error.
-            || msg.contains("because other objects depend on it")
+            || msg.contains("because other objects depend on")
             || msg.contains("because it is required by the database system")
         {
             "2BP01"
@@ -740,14 +740,9 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         } else {
             "42000"
         };
-    // v7.39 (read01 round 79) — PG's ErrorResponse carries the message ALONE.
-    // SPG's `Display for EngineError` prefixes the internal error class
-    // ("eval: type mismatch: …", "unsupported: …", "parse: …"), which is useful
-    // in a Rust backtrace and is noise — and a visible non-PG-ism — on the wire:
-    // every error a client saw was prefixed with SPG's own vocabulary. Strip the
-    // class here, at the boundary, so the Rust-facing Display keeps it. The
-    // SQLSTATE classification above matched on the full string, so it is
-    // unaffected.
+    // PG sends a bare message; EngineError's Display prefixes its class
+    // ("eval: …", "unsupported: …"). Strip it at the wire boundary; the
+    // SQLSTATE above was classified on the full string.
     let msg = strip_error_class(&msg);
     (alloc::borrow::Cow::Borrowed(code), msg)
 }
@@ -761,7 +756,11 @@ pub fn split_detail_and_hint(msg: &str) -> (&str, Option<&str>, Option<&str>) {
         Some((m, h)) => (m, Some(h)),
         None => (msg, None),
     };
-    match msg.split_once(" DETAIL: ") {
+    // written either inline or on a line of its own, as psql prints it
+    match msg
+        .split_once("\nDETAIL:  ")
+        .or_else(|| msg.split_once(" DETAIL: "))
+    {
         Some((m, d)) => (m, Some(d), hint),
         None => (msg, None, hint),
     }

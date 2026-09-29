@@ -1628,13 +1628,13 @@ pub enum AlterIndexTarget {
     AttachPartition { child_index: String },
 }
 
-/// v6.7.2 — `ALTER TABLE t SET <setting> = <value>`. v6.7.2 ships
-/// the single `hot_tier_bytes` setting; later v6.7.x sub-versions
-/// can add more SET subjects without changing the dispatch shape.
+/// `ALTER TABLE [IF EXISTS] [ONLY] t <subaction>[, …]`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AlterTableStatement {
     pub name: String,
     pub if_exists: bool,
+    /// `ALTER TABLE ONLY t`: the change stops at `t`, not its children.
+    pub only: bool,
     /// The comma-separated subactions, applied in order.
     pub targets: Vec<AlterTableTarget>,
 }
@@ -1664,13 +1664,7 @@ pub enum ColumnPosition {
 #[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::large_enum_variant)]
 pub enum AlterTableTarget {
-    /// v7.39 (round 647) — `ALTER TABLE c INHERIT p` / `NO INHERIT p`.
-    ///
-    /// Both were accepted-and-ignored since v7.37.18, on the reasoning
-    /// that SPG has no PG-style inheritance. Round 645 gave it one, and
-    /// the reasoning went stale: `NO INHERIT` reported success while the
-    /// child stayed attached, which is the worst kind of answer — the
-    /// statement says it worked and the catalog disagrees.
+    /// `ALTER TABLE c INHERIT p` / `NO INHERIT p`.
     Inherit { parent: String, detach: bool },
     /// Per-table hot-tier byte budget override. The freezer
     /// reads this before falling back to `SPG_HOT_TIER_BYTES`.
@@ -7422,7 +7416,8 @@ impl fmt::Display for Statement {
             }
             Self::AlterTable(a) => {
                 let if_exists = if a.if_exists { "IF EXISTS " } else { "" };
-                write!(f, "ALTER TABLE {if_exists}{} ", quote_ident(&a.name))?;
+                let only = if a.only { "ONLY " } else { "" };
+                write!(f, "ALTER TABLE {if_exists}{only}{} ", quote_ident(&a.name))?;
                 for (i, t) in a.targets.iter().enumerate() {
                     if i > 0 {
                         f.write_str(", ")?;

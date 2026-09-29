@@ -1,7 +1,5 @@
-//! v7.20 test-speed A — the 90 standalone e2e_* spg-server test
-//! binaries merged into ONE integration-test target. One link
-//! instead of 90, and the libtest runner parallelises across all
-//! modules in-process. Each module still spawns its own
+//! Every e2e module in one test target: one link, and libtest runs the
+//! modules in parallel in-process. Each module still spawns its own
 //! spg-server child on a kernel-assigned port (common::ServerBuilder
 //! passes 127.0.0.1:0) and names its scratch dirs by
 //! `common::unique_nanos`, so in-process concurrency is safe (the clock
@@ -167,6 +165,7 @@ mod e2e_derived_sort_work_mem_v7411;
 )]
 mod e2e_disk_watermark;
 mod e2e_dml_kill_restart_matrix_round179;
+mod e2e_drop_column_920;
 mod e2e_empty_target_list_round341;
 #[allow(
     clippy::cast_lossless,

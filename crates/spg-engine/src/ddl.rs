@@ -8,7 +8,9 @@
 mod add_column;
 mod column_stats;
 mod constraint_names;
+mod drop_column_deps;
 mod drop_schema;
+pub(crate) mod inherited_columns;
 mod type_drop;
 mod types;
 
@@ -77,6 +79,7 @@ use crate::{
     column_type_to_data_type, enforce_fk_inserts, eval, infer_column_types, literal_expr_to_value,
     resolve_foreign_key, rewrite_column_in_source, users,
 };
+use drop_column_deps::Reach;
 
 /// v7.39 (round 475) — the column a `to_tsvector(…)` index key reads.
 ///
@@ -292,7 +295,7 @@ impl Engine {
             self.freeze_constraint_names(key);
         }
         for target in s.targets {
-            self.exec_alter_table_subaction(&table_name, target)?;
+            self.exec_alter_table_subaction(&table_name, target, s.only)?;
         }
         // What the statement added is named now, the way it is named on
         // PostgreSQL: at creation, not whenever it is next read.
@@ -319,6 +322,7 @@ impl Engine {
         &mut self,
         table_name_outer: &str,
         target: spg_sql::ast::AlterTableTarget,
+        only: bool,
     ) -> Result<(), EngineError> {
         use spg_sql::ast::AlterTableTarget as T;
         let tbl = table_name_outer;
@@ -444,7 +448,10 @@ impl Engine {
                 column,
                 if_exists,
                 cascade,
-            } => self.drop_column_and_its_stats(tbl, column, if_exists, cascade),
+            } => {
+                let reach = if only { Reach::Only } else { Reach::Children };
+                self.drop_column_from(tbl, column, if_exists, cascade, reach)
+            }
             T::SetTriggerEnabled { which, enabled } => {
                 self.alter_set_trigger_enabled(tbl, which, enabled)
             }
@@ -1109,6 +1116,9 @@ impl Engine {
             .get_mut(&child_name)
             .expect("child existed above");
         child.schema_mut().partition_role = Some(role);
+        // a partition declares no column of its own
+        let cols = &mut child.schema_mut().columns;
+        cols.iter_mut().for_each(|c| c.declared_locally = false);
         child.schema_mut().uniqueness_constraints = parent_uniqueness
             .into_iter()
             .map(|mut uc| {
@@ -1208,13 +1218,16 @@ impl Engine {
         detach: bool,
     ) -> Result<(), EngineError> {
         use spg_storage::PartitionRole;
-        if self.active_catalog().get(parent).is_none() {
+        let Some(parent_columns) = self.active_catalog().get(parent).map(|p| {
+            let cols = &p.schema().columns;
+            cols.iter().map(|c| c.name.clone()).collect::<Vec<_>>()
+        }) else {
             return Err(EngineError::Storage(
                 spg_storage::StorageError::TableNotFound {
                     name: parent.to_string(),
                 },
             ));
-        }
+        };
         let Some(t) = self.active_catalog_mut().get_mut(child) else {
             return Err(EngineError::Storage(
                 spg_storage::StorageError::TableNotFound {
@@ -1260,6 +1273,11 @@ impl Engine {
                 parent_names: names,
             })
         };
+        // a table adopting a parent keeps the columns it declared
+        if !detach {
+            let key = t.schema().name.clone();
+            self.declare_columns(&key, &parent_columns, true);
+        }
         Ok(())
     }
 
@@ -4275,61 +4293,8 @@ impl Engine {
         // was written.
         let mut like_indexes: Vec<CreateIndexStatement> = Vec::new();
         self.apply_like_specs(&mut schema, &like_specs, &mut like_indexes)?;
-        // v7.39 (round 645) — `INHERITS (p1, p2)`. Each parent's columns
-        // land BEFORE the child's own, in the order the parents were
-        // written, which is the order PG uses and the order
-        // `pg_inherits.inhseqno` numbers them in.
-        //
-        // NOT NULL, DEFAULT and CHECK come with a column; PRIMARY KEY
-        // and UNIQUE do not — measured on PG18, a child of a table with
-        // a primary key has no `contype = 'p'` row of its own.
-        //
-        // A name the child also declares is not duplicated: PG merges
-        // the two, keeping one column, and requires the types to agree.
         if !stmt.inherits.is_empty() {
-            let mut merged: Vec<spg_storage::ColumnSchema> = Vec::new();
-            for parent in &stmt.inherits {
-                let Some(p) = self.active_catalog().get(parent) else {
-                    return Err(EngineError::Storage(
-                        spg_storage::StorageError::TableNotFound {
-                            name: parent.clone(),
-                        },
-                    ));
-                };
-                for col in &p.schema().columns {
-                    if merged
-                        .iter()
-                        .any(|c| c.name.eq_ignore_ascii_case(&col.name))
-                    {
-                        continue;
-                    }
-                    if let Some(own) = schema
-                        .columns
-                        .iter()
-                        .find(|c| c.name.eq_ignore_ascii_case(&col.name))
-                        && own.ty != col.ty
-                    {
-                        return Err(EngineError::Unsupported(alloc::format!(
-                            "column \"{}\" inherited from \"{parent}\" has type {}                              but the child declares {}",
-                            col.name,
-                            crate::conversions::pg_type_name_for_error(col.ty),
-                            crate::conversions::pg_type_name_for_error(own.ty)
-                        )));
-                    }
-                    merged.push(col.clone());
-                }
-            }
-            // The child's own columns follow, minus any the parents
-            // already supplied.
-            for col in &schema.columns {
-                if !merged
-                    .iter()
-                    .any(|c| c.name.eq_ignore_ascii_case(&col.name))
-                {
-                    merged.push(col.clone());
-                }
-            }
-            schema.columns = merged;
+            self.merge_inherited_columns(&mut schema, &stmt.inherits)?;
             // v7.39 (round 646) — CHECK constraints inherit too. Measured
             // on PG18: a child of a table with `CHECK (a > 0)` gets its
             // own `contype = 'c'` row. PRIMARY KEY and UNIQUE do NOT —
