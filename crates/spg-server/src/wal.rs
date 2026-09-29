@@ -655,7 +655,7 @@ pub(crate) fn write_wal_group(
         .wal_run_started
         .load(std::sync::atomic::Ordering::Relaxed);
     if starts_run {
-        batched.extend_from_slice(&crate::wal_session::encode_run_start()?);
+        batched.extend_from_slice(&crate::numbering::run_prefix(&f)?);
     }
     for e in entries {
         batched.extend_from_slice(e);
@@ -1245,7 +1245,7 @@ fn append_wal_entry(
         .wal_run_started
         .load(std::sync::atomic::Ordering::Relaxed);
     if starts_run {
-        let mut with_start = crate::wal_session::encode_run_start()?;
+        let mut with_start = crate::numbering::run_prefix(&f)?;
         with_start.extend_from_slice(&entry);
         entry = with_start;
     }
@@ -1486,7 +1486,9 @@ pub(crate) fn dispatch_v3_record(
         }
         // 9.2.0 — where the file sits in the LSN space (see `wal_file`),
         // and which table a write writes (for the logical decoder).
-        crate::wal_file::WAL_V3_TYPE_ORIGIN | crate::wal_session::WAL_V3_TYPE_TARGET => Ok(false),
+        crate::wal_file::WAL_V3_TYPE_ORIGIN
+        | crate::wal_session::WAL_V3_TYPE_TARGET
+        | crate::numbering::WAL_V3_TYPE_NUMBERING => Ok(false),
         other => {
             if state.dispatch(other, payload, frame_off, engine)? {
                 return Ok(false);

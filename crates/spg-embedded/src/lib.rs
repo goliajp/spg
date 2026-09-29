@@ -235,20 +235,18 @@ const WAL_V4_EXTRA_HEADER: usize = 16;
 /// dispatch skips it (same as the v3 durability marker).
 const WAL_V4_TYPE_CHECKPOINT_MARKER: u8 = 0x11;
 
-/// v7.21 (mailrs embed round-12 polish) — one COMMITted explicit
-/// transaction, flushed atomically at COMMIT time. Payload = the
-/// transaction's bind-final mutation statements joined with `";\n"`;
-/// replay re-splits via [`split_statements`] and applies in order.
-/// Same 16-byte (commit_lsn, commit_unix_us) prefix as the v4
-/// auto-commit record. The record is CRC-framed like every other
-/// record, so replay applies the whole transaction or — torn tail —
-/// none of it; a transaction can never half-resurrect.
-///
-/// Why it exists: in-transaction mutations only touch the engine's
-/// shadow catalog (`modified_catalog: false`), so the per-statement
-/// auto-commit append never fired and a COMMIT followed by a crash
-/// (no graceful Drop checkpoint) lost the transaction.
+/// v7.21 — one COMMITted explicit transaction, flushed atomically at
+/// COMMIT: its mutation statements joined with `";\n"` (replay re-splits
+/// them via [`split_statements`]), behind the v4 (commit_lsn,
+/// commit_unix_us) prefix. CRC-framed, so a torn tail replays none of it.
+/// Without it a COMMIT followed by a crash lost the transaction.
 const WAL_V4_TYPE_TX_COMMIT_SQL: u8 = 0x12;
+
+/// 9.2.0 — a file in the WAL directory of a database this release or a
+/// later one started, whose objects are numbered from the OID counter.
+/// A database that never wrote a snapshot has only its log, and without
+/// the mark its log was an older release's: upgrading moved every OID.
+const NUMBERED_MARK: &str = "numbering";
 
 /// v7.34 (crash-recovery P0 #2) — row-level physical redo record. Same v4
 /// envelope (lsn + ts + payload + CRC) but the payload is `encode_redo_log`
@@ -2885,12 +2883,8 @@ impl Database {
     /// WAL — operators that need a sync barrier at a specific
     /// point use `checkpoint()` explicitly.
     pub fn open_path(db_path: impl AsRef<Path>) -> Result<Self, EngineError> {
-        // v7.37.7 A.1 — per-stage timing gated on env var SPG_OPEN_PATH_TIMING.
-        // v7.37.5 ack reported `open_path 27min→646ms` after the WAL-replay
-        // fix, but fresh-tarball benchmarks showed ~250 s — strong evidence
-        // the ack number was on a warm OS page cache. These prints surface
-        // where the time actually goes per Database::open_path call. Zero
-        // cost when env unset (one syscall + branch per stage).
+        // v7.37.7 A.1 — per-stage timing when SPG_OPEN_PATH_TIMING is set
+        // (a warm page cache once hid a 250 s open); free otherwise.
         let timing = std::env::var_os("SPG_OPEN_PATH_TIMING").is_some();
         let timing_start = std::time::Instant::now();
         let mut last_stage = timing_start;
@@ -2956,7 +2950,8 @@ impl Database {
         let lock_registry_guard = LockRegistryGuard::try_acquire(&lock_path)?;
         acquire_path_lock(&lock_path)?;
         stage("locks", &mut last_stage);
-        let mut engine = if db_path.exists() {
+        let had_snapshot = db_path.exists();
+        let mut engine = if had_snapshot {
             let bytes = std::fs::read(&db_path).map_err(io_err)?;
             stage("fs::read_catalog", &mut last_stage);
             let engine = Engine::restore_envelope(&bytes).map_err(|e| {
@@ -3066,8 +3061,9 @@ impl Database {
                 std::fs::write(&migrated, &legacy_bytes).map_err(io_err)?;
             }
         } else if !wal_dir.exists() {
-            // Case 3: fresh database.
+            // Case 3: fresh database, numbered from the OID counter.
             std::fs::create_dir_all(&wal_dir).map_err(io_err)?;
+            std::fs::write(wal_dir.join(NUMBERED_MARK), b"").map_err(io_err)?;
         }
         // Cases 1 + 2 share replay logic now that wal_dir is
         // guaranteed to exist (and may be empty for case 3).
@@ -3123,7 +3119,10 @@ impl Database {
             }
         }
         stage("wal::replay_filtered", &mut last_stage);
-        let renumbered = engine.renumber_legacy_oids();
+        // a log with no snapshot that a release before 9.2.0 started is
+        // numbered by that release's rule, as its snapshot would be
+        let numbered = had_snapshot || wal_dir.join(NUMBERED_MARK).exists();
+        let renumbered = engine.renumber_legacy_oids_if(numbered);
         // v7.30.1 (mailrs round-24 ask 2) — replay rejects no longer
         // brick the open. Persist the rejected statements beside the
         // WAL chunks for forensics and say so loudly; the boot

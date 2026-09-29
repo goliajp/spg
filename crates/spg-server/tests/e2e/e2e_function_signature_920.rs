@@ -202,3 +202,30 @@ fn functions_an_older_release_made_keep_their_numbers() {
         child.kill().unwrap();
     }
 }
+
+/// A database 9.1.0 never checkpointed is only its log. Its functions
+/// keep the numbers 9.1.0 gave them; the log is replayed as the
+/// statements say, so the privilege lands on `f(int[])` this time, and
+/// the log holds no role, so recovery's is the grantor.
+#[test]
+fn functions_an_older_release_logged_keep_their_numbers() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../xtests/upgrade-fixtures/functions/910-wal");
+    let dir = unique_dir();
+    copy_dir(&fixture, &dir);
+    let (mut child, addr) = spawn(&dir);
+    let mut s = connect(&addr);
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT string_agg(concat_ws(':', p.oid, p.proname || '(' || \
+             pg_get_function_identity_arguments(p.oid) || ')', p.proacl::text, \
+             obj_description(p.oid, 'pg_proc')), ' ; ' ORDER BY p.oid) \
+             FROM pg_proc p WHERE p.proname IN ('f', 'v', 'n')"
+        ),
+        "400001:f(double precision):c-ffloat ; 400002:f(integer) ; \
+         400003:f(int[]):{admin=X/admin,r1=X/admin} ; 400004:n(bigint) ; \
+         400005:n(integer) ; 400006:v(character varying):c-v"
+    );
+    child.kill().unwrap();
+}

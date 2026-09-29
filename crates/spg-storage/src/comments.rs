@@ -145,9 +145,18 @@ impl Catalog {
     /// `renumber_legacy`): move each comment from an object's number in
     /// `before` to its number now.
     pub fn renumber_comments(&mut self, before: &BTreeMap<(OidClass, String), u32>) {
+        // an index's key carries its table's number, which moved too
+        let parents: BTreeMap<u32, u32> = before
+            .iter()
+            .filter(|((class, _), _)| matches!(class, OidClass::Table | OidClass::Type))
+            .filter_map(|((class, key), old)| Some((*old, self.oid_of(*class, key)?)))
+            .collect();
         let now: BTreeMap<u32, u32> = before
             .iter()
-            .filter_map(|((class, key), old)| Some((*old, self.oid_of(*class, key)?)))
+            .filter_map(|((class, key), old)| {
+                let key = crate::oids::with_parent_renumbered(*class, key.clone(), &parents);
+                Some((*old, self.oid_of(*class, &key)?))
+            })
             .collect();
         let moved = |oid: &u32| now.get(oid).copied().unwrap_or(*oid);
         let comments = core::mem::take(self.comments.make_mut());

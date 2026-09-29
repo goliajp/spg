@@ -27,6 +27,7 @@ mod flusher;
 mod freezer;
 mod handles;
 mod manifest;
+mod numbering;
 mod observability;
 mod prefetch;
 mod pubsub;
@@ -2217,6 +2218,8 @@ fn run(
     // populate it before ServerState is built. After `run` finishes
     // setup it gets moved into `ServerState::cold_segment_paths`.
     let mut cold_segment_paths: BTreeMap<u32, PathBuf> = BTreeMap::new();
+    let numbered = db_path.as_deref().is_some_and(Path::exists)
+        || numbering::log_is_numbered(wal_path.as_deref())?;
     let (base_engine, manifest_wal_baseline) =
         restore_engine(db_path.as_deref(), &mut cold_segment_paths)?;
     // r1058 — the server host reads the test-mode GUC snapshot too.
@@ -2369,28 +2372,17 @@ fn run(
 
     // v7.38.19 — AFTER replay, and the ordering is the whole guard.
     //
-    // `set_db_collation` refuses to change a collation once the
-    // database has tables, because every index key was built under the
-    // old one. That guard is only as good as what the catalog holds
-    // when it runs, and this used to run before the WAL was replayed.
-    //
-    // A server killed without checkpointing -- which is every crash and
-    // every plain `kill` -- starts from an EMPTY catalog and rebuilds
-    // itself from the WAL. Measured: a database created under `C`
-    // holding `apple, Bob, Zebra`, restarted from the same directory
-    // with `SPG_LC_COLLATE=en_US.utf8`, came back declaring
-    // `en_US.utf8` and answering `apple, Bob, Zebra` where it had
-    // answered `Bob, Zebra, apple`. Every text sort in the database
-    // silently changed answer because an environment variable did.
-    //
-    // PostgreSQL cannot do this: `initdb` writes the collation into the
-    // cluster and a later `LANG` does not touch it. Running after
-    // replay is what makes SPG's guard mean the same thing.
+    // `set_db_collation` refuses to change a collation once the database
+    // has tables. Run before replay, a server killed without checkpointing
+    // started from an empty catalog, and an `SPG_LC_COLLATE` set at restart
+    // silently changed every text sort (measured: `Bob, Zebra, apple` came
+    // back as `apple, Bob, Zebra`). PostgreSQL's `initdb` writes the
+    // collation into the cluster; running after replay means the same.
     apply_database_collation(&mut engine);
 
     // A database written before OIDs were kept: its types are numbered as
     // the binary that wrote it reported them, and a snapshot fixes them.
-    if engine.renumber_legacy_oids()
+    if engine.renumber_legacy_oids_if(numbered)
         && let Some(db) = db_path.as_deref()
     {
         persist_recovered(&engine, db, folded_to, &cold_segment_paths);

@@ -55,13 +55,24 @@ impl crate::Engine {
     /// its objects as the binary that wrote it would now report them.
     /// `true` when it did; the caller writes a snapshot so they stay.
     pub fn renumber_legacy_oids(&mut self) -> bool {
+        self.renumber_legacy_oids_if(true)
+    }
+
+    /// The same, for a catalog a host recovered from a log alone:
+    /// `numbered` says whether that log was started by a release that
+    /// numbers from the counter; one an older release wrote is numbered by
+    /// its rule.
+    pub fn renumber_legacy_oids_if(&mut self, numbered: bool) -> bool {
+        if !numbered {
+            self.active_catalog_mut().mark_legacy_numbered();
+        }
         let before = self.active_catalog().oid_numbers();
         if !self.active_catalog_mut().renumber_legacy() {
             return false;
         }
-        let numbered = number_legacy_indexes(self.active_catalog());
+        let indexes = number_legacy_indexes(self.active_catalog());
         let cat = self.active_catalog_mut();
-        cat.set_legacy_numbers(numbered);
+        cat.set_legacy_numbers(indexes);
         // comments recovery made on the old numbers, then the image's own
         cat.renumber_comments(&before);
         crate::comment_on::adopt_legacy(cat);

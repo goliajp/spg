@@ -210,6 +210,12 @@ impl Catalog {
         self.oids.make_mut().extend(numbered);
     }
 
+    /// Recovery rebuilt this catalog from the log alone, and an older
+    /// release wrote that log: number it by that release's rule.
+    pub fn mark_legacy_numbered(&mut self) {
+        self.legacy_oids = true;
+    }
+
     /// Whether this catalog was read from an image from before 108 and
     /// not yet renumbered.
     #[must_use]

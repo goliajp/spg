@@ -132,6 +132,15 @@ fn comments_an_older_release_made_are_read_back() {
         let (mut child, addr) = spawn(&dir);
         let mut s = connect(&addr);
         assert_eq!(one(&mut s, q), "c-t|c-ta|c-v|c-ti|c-mood|c-f|7", "{case}");
+        // numbered as that release reported them, log alone or not
+        assert_eq!(
+            one(
+                &mut s,
+                "SELECT 't'::regclass::oid || ',' || 'mood'::regtype::oid"
+            ),
+            "16384,50001",
+            "{case}"
+        );
         // and they stay with their objects from here on
         ok(&mut s, "ALTER TABLE t RENAME TO u");
         ok(&mut s, "CREATE TABLE t (a int)");
