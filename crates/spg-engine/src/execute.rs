@@ -2984,10 +2984,8 @@ impl Engine {
                     modified_catalog: false,
                 })
             }
-            // v7.39 (round 750) — `ALTER ROLE … PASSWORD` really rotates
-            // the credential now (it was a recorded no-op — ledgered as a
-            // security defect in round 710: `ALTER USER x PASSWORD 'new'`
-            // answered ALTER ROLE and the OLD password kept working).
+            // v7.39 (round 750) — `ALTER ROLE … PASSWORD` rotates the
+            // credential (it answered ALTER ROLE and kept the old one).
             Statement::AlterRolePassword { name, password } => {
                 if !self.role_exists(name.as_str()) {
                     return Err(EngineError::Unsupported(alloc::format!(
@@ -3002,26 +3000,28 @@ impl Engine {
                     modified_catalog: self.catalog_change_is_committed(),
                 })
             }
-            // 9.0.0 — `ALTER {SEQUENCE|VIEW|MATERIALIZED VIEW|TYPE|
-            // DOMAIN|FUNCTION} … OWNER TO <role>`. `ALTER TABLE` recorded
-            // the owner and these five did not, so a dump re-created them
-            // owned by whoever ran the restore.
-            Statement::AlterObjectOwner { kind, name, role } => {
+            // 9.0.0 — `ALTER {SEQUENCE|VIEW|…|FUNCTION} … OWNER TO <role>`
+            Statement::AlterObjectOwner {
+                kind,
+                name,
+                args,
+                role,
+            } => {
                 let role = self.role_named_by(&role);
-                self.exec_alter_object_owner(kind, &name, &role)?;
+                self.exec_alter_object_owner(kind, &name, args.as_deref(), &role)?;
                 Ok(QueryResult::CommandOk {
                     affected: 0,
                     modified_catalog: self.catalog_change_is_committed(),
                 })
             }
-            // 9.0.0 — `ALTER {VIEW|MATERIALIZED VIEW|TYPE} … RENAME TO`,
-            // which reported success and kept the old name.
+            // 9.0.0 — `ALTER {VIEW|MATERIALIZED VIEW|TYPE|FUNCTION} … RENAME TO`
             Statement::AlterObjectRename {
                 kind,
                 name,
+                args,
                 new_name,
             } => {
-                self.exec_alter_object_rename(kind, &name, &new_name)?;
+                self.exec_alter_object_rename(kind, &name, args.as_deref(), &new_name)?;
                 Ok(QueryResult::CommandOk {
                     affected: 0,
                     modified_catalog: self.catalog_change_is_committed(),

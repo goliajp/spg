@@ -6,7 +6,6 @@
 //! object under an old name does not inherit one.
 
 use alloc::string::String;
-use alloc::vec::Vec;
 
 use spg_storage::{
     Catalog, CommentTarget, OidClass, PG_CLASS, PG_NAMESPACE, PG_PROC, PG_TYPE, StorageError,
@@ -113,19 +112,9 @@ impl Engine {
                 object(PG_TYPE, oid)
             }
             "function" => {
-                let key = self.routine_key(name, args)?.ok_or_else(|| {
-                    let shown = spg_sql::namespace::display_key(name);
-                    EngineError::Unsupported(match args {
-                        Some(types) => {
-                            let sig: Vec<String> = types
-                                .iter()
-                                .map(|t| crate::drop_routine::shown_type(t))
-                                .collect();
-                            alloc::format!("function {shown}({}) does not exist", sig.join(", "))
-                        }
-                        None => alloc::format!("could not find a function named \"{shown}\""),
-                    })
-                })?;
+                let key = self
+                    .routine_key(name, args)?
+                    .ok_or_else(|| crate::drop_routine::function_missing(name, args))?;
                 let oid = crate::system_catalog::function_oid_of_key(cat, &key);
                 object(PG_PROC, u32::try_from(oid).unwrap_or(0))
             }
@@ -197,9 +186,13 @@ pub(crate) fn adopt_legacy(cat: &mut Catalog) {
                 class: PG_TYPE,
                 oid,
             }),
-            // held by name then, so an overloaded name is ambiguous
-            "function" => crate::system_catalog::function_oid(cat, name)
-                .and_then(|o| u32::try_from(o).ok())
+            // held by name then, and shown on the first function of that
+            // name in the order those binaries kept them
+            "function" => cat
+                .functions_in_v110_order()
+                .into_iter()
+                .find(|k| cat.functions().get(k).is_some_and(|f| f.name == name))
+                .and_then(|k| cat.oid_of(OidClass::Function, &k))
                 .map(|oid| CommentTarget::Object {
                     class: PG_PROC,
                     oid,

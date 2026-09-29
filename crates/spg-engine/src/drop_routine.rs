@@ -29,6 +29,20 @@ pub(crate) fn shown_type(raw: &str) -> String {
         .map_or_else(|| String::from(raw.trim()), String::from)
 }
 
+/// PostgreSQL's words for a function a statement names that is not there:
+/// with a signature, the signature in canonical type names; without one,
+/// the name.
+pub(crate) fn function_missing(name: &str, args: Option<&[String]>) -> EngineError {
+    let shown = spg_sql::namespace::display_key(name);
+    EngineError::Unsupported(match args {
+        Some(types) => {
+            let sig: Vec<String> = types.iter().map(|t| shown_type(t)).collect();
+            alloc::format!("function {shown}({}) does not exist", sig.join(", "))
+        }
+        None => alloc::format!("could not find a function named \"{shown}\""),
+    })
+}
+
 impl Engine {
     pub(crate) fn exec_drop_function(
         &mut self,
@@ -46,7 +60,16 @@ impl Engine {
             let key = if kind == RoutineKind::Procedure && args.is_none() {
                 None
             } else {
-                self.routine_key(name, args.as_deref())?
+                match self.routine_key(name, args.as_deref()) {
+                    // a schema or a type the signature names is missing
+                    Err(EngineError::Unsupported(msg))
+                        if if_exists && msg.ends_with("does not exist") =>
+                    {
+                        self.notice(alloc::format!("{msg}, skipping"));
+                        continue;
+                    }
+                    other => other?,
+                }
             };
             match key {
                 Some(key) => {
@@ -60,15 +83,6 @@ impl Engine {
                         )));
                     }
                     doomed.push(key);
-                }
-                // PostgreSQL resolves the signature's types first
-                None if self.unknown_arg_type(args.as_deref()).is_some() => {
-                    let t = self.unknown_arg_type(args.as_deref()).unwrap_or_default();
-                    let msg = alloc::format!("type \"{t}\" does not exist");
-                    if !if_exists {
-                        return Err(EngineError::Unsupported(msg));
-                    }
-                    self.notice(alloc::format!("{msg}, skipping"));
                 }
                 None if if_exists => {
                     let sig: Vec<String> = args
@@ -116,16 +130,51 @@ impl Engine {
         })
     }
 
-    /// The first type in a signature that names no type at all.
+    /// A signature's types the way a function's key holds them: a type
+    /// made here by the key it reaches (on the search path when written
+    /// bare), a built-in one as written, array dimensions kept. A schema
+    /// that does not exist is refused.
+    pub(crate) fn signature_types(&self, types: &[String]) -> Result<Vec<String>, EngineError> {
+        types.iter().map(|t| self.signature_type(t)).collect()
+    }
+
+    pub(crate) fn signature_type(&self, written: &str) -> Result<String, EngineError> {
+        let t = written.trim();
+        let base = t.trim_end_matches("[]").trim_end();
+        let dims = &t[base.len()..];
+        let cat = self.active_catalog();
+        let key = match base.split_once('.') {
+            Some((schema, name)) => {
+                if schema.eq_ignore_ascii_case("pg_catalog") {
+                    return Ok(alloc::format!("{name}{dims}"));
+                }
+                if !spg_storage::is_builtin_schema(schema) && !cat.schema_exists(schema) {
+                    return Err(crate::schema_acl::schema_missing(schema));
+                }
+                cat.user_type_key(&spg_sql::namespace::qualified_key(schema, name))
+            }
+            None => cat.user_type_key(base),
+        };
+        Ok(match key {
+            Some(k) => alloc::format!("{}{dims}", spg_sql::namespace::display_key(&k)),
+            None => String::from(t),
+        })
+    }
+
+    /// The first type in a signature that names no type at all, as
+    /// written (`notype[]`).
     fn unknown_arg_type(&self, args: Option<&[String]>) -> Option<String> {
         let cat = self.active_catalog();
         args?
             .iter()
             .find(|t| {
-                let base = t.trim().to_ascii_lowercase();
-                crate::conversions::type_name_to_data_type(&base).is_none()
-                    && crate::conversions::regtype_name_to_oid(&base).is_none()
-                    && cat.user_type_key(t.trim()).is_none()
+                let base = t.trim().trim_end_matches("[]").trim_end();
+                let made = cat.user_type_key(base).is_some()
+                    || base.split_once('.').is_some_and(|(s, n)| {
+                        cat.user_type_key(&spg_sql::namespace::qualified_key(s, n))
+                            .is_some()
+                    });
+                !made && (base.contains('.') || self.unknown_type_name(base).is_some())
             })
             .cloned()
     }
@@ -136,14 +185,28 @@ impl Engine {
         name: &str,
         args: Option<&[String]>,
     ) -> Result<Option<String>, EngineError> {
+        if let Some((schema, _)) = name.split_once(spg_sql::namespace::SEP)
+            && !spg_storage::is_builtin_schema(schema)
+            && !self.active_catalog().schema_exists(schema)
+        {
+            return Err(crate::schema_acl::schema_missing(schema));
+        }
+        let written = args;
+        let args = args.map(|a| self.signature_types(a)).transpose()?;
         let keys: Vec<String> = self
             .active_catalog()
-            .routines_on_path(name, args)
+            .routines_on_path(name, args.as_deref())
             .iter()
             .map(|f| spg_storage::function_signature_key(&f.name, &f.args_repr))
             .collect();
         match keys.as_slice() {
-            [] => Ok(None),
+            // PostgreSQL resolves the signature's types first
+            [] => match self.unknown_arg_type(written) {
+                Some(t) => Err(EngineError::Unsupported(alloc::format!(
+                    "type \"{t}\" does not exist"
+                ))),
+                None => Ok(None),
+            },
             [k] => Ok(Some((*k).clone())),
             // PG refuses a bare name when it is overloaded: it cannot know
             // which one is meant.

@@ -38,9 +38,10 @@ impl Catalog {
         let mut found: Vec<&FunctionDef> = Vec::new();
         for schema in self.object_path() {
             for f in self.functions_named(&qualified_key(&schema, written)) {
+                // the same function by identity, not by what a call accepts
                 let hidden = found.iter().any(|seen| {
-                    crate::function_arg_types(&seen.args_repr)
-                        == crate::function_arg_types(&f.args_repr)
+                    crate::signature::identity_types(&seen.args_repr)
+                        == crate::signature::identity_types(&f.args_repr)
                 });
                 if !hidden {
                     found.push(f);
@@ -78,41 +79,18 @@ impl Catalog {
             .any(|s| s.eq_ignore_ascii_case(schema))
     }
 
-    /// 9.0.0 (S1) — rename every overload of a function, keeping each
-    /// one's signature key in step with its new name. Returns how many
-    /// moved; 0 means the name was not there.
-    ///
-    /// `ALTER FUNCTION f() RENAME TO g` was refused outright ("not
-    /// supported"), on the reasoning that the statement names one
-    /// SIGNATURE and SPG carried only a bare name. The registry has been
-    /// keyed by signature since round 62, so the reasoning went stale;
-    /// the caller refuses the ambiguous case the way `DROP FUNCTION`
-    /// does, and this moves what is left.
-    pub fn rename_function(&mut self, name: &str, new_name: &str) -> usize {
-        let keys: Vec<String> = self
-            .functions
-            .iter()
-            .filter(|(_, f)| f.name.eq_ignore_ascii_case(name))
-            .map(|(k, _)| k.clone())
-            .collect();
-        let mut moved = 0;
-        for k in keys {
-            let Some(mut def) = self.functions.make_mut().remove(&k) else {
-                continue;
-            };
-            // The key is `<name>(<argtypes>)`; only the name part moves,
-            // and the function stays in its schema.
-            let renamed = qualified_key(def.schema(), new_name);
-            let new_key = match k.split_once('(') {
-                Some((_, args)) => alloc::format!("{renamed}({args}"),
-                None => renamed.clone(),
-            };
-            def.name = renamed;
-            self.move_oid(OidClass::Function, &k, &new_key);
-            self.functions.make_mut().insert(new_key, def);
-            moved += 1;
-        }
-        moved
+    /// Rename the one function keyed `key`: `ALTER FUNCTION f(int) RENAME`
+    /// names one overload. It keeps its schema and its argument types.
+    /// `false` when no function has that key.
+    pub fn rename_function(&mut self, key: &str, new_name: &str) -> bool {
+        let Some(mut def) = self.functions.make_mut().remove(key) else {
+            return false;
+        };
+        def.name = qualified_key(def.schema(), new_name);
+        let new_key = function_signature_key(&def.name, &def.args_repr);
+        self.move_oid(OidClass::Function, key, &new_key);
+        self.functions.make_mut().insert(new_key, def);
+        true
     }
 
     /// Where `CREATE FUNCTION`, `CREATE TYPE` or `CREATE DOMAIN` puts a

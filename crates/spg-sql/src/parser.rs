@@ -22,10 +22,10 @@ use crate::ast::{
     CreateFunctionStatement, CreateIndexStatement, CreatePublicationStatement,
     CreateSubscriptionStatement, CreateTableStatement, CreateTriggerStatement, DiscardTarget, Expr,
     ExtractField, FkAction, ForeignKeyConstraint, FrameBound, FrameExclusion, FrameKind,
-    FromClause, FromJoin, FunctionArg, FunctionArgMode, FunctionArgType, FunctionAttrs,
-    FunctionBody, FunctionParallel, FunctionReturn, FunctionVolatility, GrantObject, GrantPriv,
-    GrantStatement, IndexMethod, InsertStatement, IsolationLevel, JoinKind, Literal, MysqlIntWidth,
-    NullTreatment, OrderBy, Overriding, PlPgSqlBlock, PlPgSqlDeclare, PlPgSqlStmt, PlPgSqlStmtKind,
+    FromClause, FromJoin, FunctionArg, FunctionArgType, FunctionAttrs, FunctionBody,
+    FunctionParallel, FunctionReturn, FunctionVolatility, GrantObject, GrantPriv, GrantStatement,
+    IndexMethod, InsertStatement, IsolationLevel, JoinKind, Literal, MysqlIntWidth, NullTreatment,
+    OrderBy, Overriding, PlPgSqlBlock, PlPgSqlDeclare, PlPgSqlStmt, PlPgSqlStmtKind,
     PublicationScope, RaiseLevel, RangeKindAst, ReturnTarget, SelectItem, SelectStatement,
     SrcToken, Statement, TableRef, TriggerEvent, TriggerForEach, TriggerTiming, UnOp, UnionKind,
     VecEncoding, WindowFrame,
@@ -826,6 +826,7 @@ mod routine;
 mod schema;
 mod script;
 mod sequence_options;
+mod signature;
 mod vacuum;
 pub use script::parse_statements;
 
@@ -1581,62 +1582,6 @@ impl Parser {
                 grant_option,
             },
         ))
-    }
-
-    /// v7.39 (read01 round 62) — the argument TYPES in a function signature:
-    /// `(int, text)` or `(x int, y text)` (PG accepts either). Returns the type
-    /// words; the caller normalises them into a signature key.
-    fn parse_function_signature_types(&mut self) -> Result<Vec<String>, ParseError> {
-        self.advance(); // (
-        let mut types: Vec<String> = Vec::new();
-        if matches!(self.peek(), Token::RParen) {
-            self.advance();
-            return Ok(types);
-        }
-        loop {
-            // Collect the words of one argument up to a comma / close paren.
-            let mut words: Vec<String> = Vec::new();
-            loop {
-                match self.peek() {
-                    Token::Comma | Token::RParen | Token::Eof => break,
-                    _ => {}
-                }
-                let tok = self.advance();
-                match tok {
-                    Token::Ident(w) | Token::QuotedIdent(w) => words.push(w),
-                    other => {
-                        if let Some(w) = unreserved_keyword_text(&other) {
-                            words.push(w);
-                        }
-                    }
-                }
-            }
-            // `name TYPE` or a bare `TYPE`. Several of PG's type names are
-            // themselves several words (`double precision`, `character
-            // varying`, `timestamp with time zone`), so "two words means the
-            // first is a parameter name" reads the type off `f(double
-            // precision)` as `precision`. v7.39 (round 282): recognise the
-            // multi-word spellings first — a leading word that STARTS one of
-            // them is part of the type, not a name.
-            let joined = words.join(" ");
-            let ty = if words.len() >= 2 && is_multiword_type_phrase(&joined) {
-                joined
-            } else if words.len() >= 2 {
-                words[1..].join(" ")
-            } else {
-                words.first().cloned().unwrap_or_default()
-            };
-            types.push(ty);
-            if matches!(self.peek(), Token::Comma) {
-                self.advance();
-            } else {
-                break;
-            }
-        }
-        if matches!(self.peek(), Token::RParen) {
-            self.advance();
-        }
-        Ok(types)
     }
 
     /// v7.39 (read01 round 59) — `( col, col, … )` after a privilege word.
@@ -5603,20 +5548,30 @@ impl Parser {
         }
         self.advance();
         let args = self.parse_function_arg_list()?;
-        // RETURNS clause.
-        let tok = self.peek();
-        let (Token::Ident(s) | Token::QuotedIdent(s)) = tok else {
-            return Err(self.err(alloc::format!(
-                "expected RETURNS after function arg list, got {tok:?}"
-            )));
+        let outs: Vec<&FunctionArg> = args
+            .iter()
+            .filter(|a| !matches!(a.mode, crate::ast::FunctionArgMode::In))
+            .collect();
+        let returns = if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("returns"))
+        {
+            self.advance();
+            self.parse_function_return()?
+        } else {
+            // with OUT arguments RETURNS may go: one gives its type, more a record
+            match outs.as_slice() {
+                [] => {
+                    let got = self.peek().clone();
+                    return Err(self.err(alloc::format!(
+                        "expected RETURNS after function arg list, got {got:?}"
+                    )));
+                }
+                [one] => match &one.ty {
+                    FunctionArgType::Typed(t) => FunctionReturn::Type(*t),
+                    FunctionArgType::Raw(r) => FunctionReturn::Other(r.clone()),
+                },
+                _ => FunctionReturn::Other(String::from("record")),
+            }
         };
-        if !s.eq_ignore_ascii_case("returns") {
-            return Err(self.err(alloc::format!(
-                "expected RETURNS after function arg list, got {s:?}"
-            )));
-        }
-        self.advance();
-        let returns = self.parse_function_return()?;
         // Optional LANGUAGE clause (PG also accepts after AS — we'll
         // re-check after the body too).
         let mut language: Option<String> = self.parse_optional_language()?;
@@ -5875,65 +5830,10 @@ impl Parser {
             return Ok(args);
         }
         loop {
-            // Optional `IN` / `OUT` / `INOUT` mode keyword. IN is
-            // a reserved token; OUT / INOUT are bare idents.
-            let mode = if matches!(self.peek(), Token::In) {
-                self.advance();
-                FunctionArgMode::In
-            } else if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("out"))
-            {
-                self.advance();
-                FunctionArgMode::Out
-            } else if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("inout"))
-            {
-                self.advance();
-                FunctionArgMode::InOut
-            } else {
-                FunctionArgMode::In
-            };
-            // Optional name. The next token is either a name
-            // (followed by a type ident) or the type itself.
-            // Disambiguate by peeking ahead: if the token after
-            // the next ident is also an ident, we treat the
-            // first as the name.
-            // v7.39 (round 315, V19) — take EVERY ident-like word up to
-            // the comma or paren, then decide. Reading at most two of
-            // them could not spell `x double precision` at all, and
-            // silently mis-read the bare `double precision` as a
-            // parameter named "double" — which is what made the same
-            // signature key two different ways.
-            let (name, ty_token) = {
-                let mut words: Vec<String> = alloc::vec![self.expect_ident_like()?];
-                while matches!(self.peek(), Token::Ident(_) | Token::QuotedIdent(_)) {
-                    words.push(self.expect_ident_like()?);
-                }
-                // v7.39 (round 344) — a length / precision modifier on the
-                // type: `f(character varying(9))`, `f(numeric(10,2))`. PG
-                // accepts it and DROPS it — `pg_get_function_arguments`
-                // reports plain `character varying` / `numeric`, measured on
-                // 18.4 — but SPG raised `syntax error at or near "("`,
-                // because the modifier's parens were never consumed.
-                self.skip_type_modifier();
-                // r1049 — `f(v bigint[])`. The array suffix parsed in
-                // the column position, the cast position and (r1038)
-                // the RETURNS position, but not here: the fifth
-                // member of the same family, reported by sentori as
-                // presumably the same code. It is now.
-                let array_suffix = self.consume_array_suffix();
-                let whole = words.join(" ");
-                let (name, mut ty_token) = if words.len() >= 2 && !is_multiword_type_phrase(&whole)
-                {
-                    (Some(words[0].clone()), words[1..].join(" "))
-                } else {
-                    (None, whole)
-                };
-                ty_token.push_str(&array_suffix);
-                (name, ty_token)
-            };
-            // Type — try to map to ColumnTypeName, else Raw.
-            let ty = match map_type_ident_to_column_type_name(&ty_token) {
+            let signature::SignatureArg { mode, name, ty } = self.parse_signature_arg()?;
+            let ty = match map_type_ident_to_column_type_name(&ty) {
                 Some(t) => FunctionArgType::Typed(t),
-                None => FunctionArgType::Raw(ty_token),
+                None => FunctionArgType::Raw(ty),
             };
             args.push(FunctionArg { mode, name, ty });
             match self.peek() {
@@ -6539,6 +6439,7 @@ impl Parser {
             return Ok(Statement::AlterObjectOwner {
                 kind: crate::ast::AlterObjectKind::Type,
                 name,
+                args: None,
                 role,
             });
         }
@@ -6808,6 +6709,7 @@ impl Parser {
             return Ok(Statement::AlterObjectOwner {
                 kind: crate::ast::AlterObjectKind::Sequence,
                 name,
+                args: None,
                 role,
             });
         }
@@ -11087,6 +10989,7 @@ impl Parser {
                     return Ok(Statement::AlterObjectRename {
                         kind: crate::ast::AlterObjectKind::Type,
                         name: type_name,
+                        args: None,
                         new_name,
                     });
                 }
@@ -11098,6 +11001,7 @@ impl Parser {
                     return Ok(Statement::AlterObjectOwner {
                         kind: crate::ast::AlterObjectKind::Type,
                         name: type_name,
+                        args: None,
                         role,
                     });
                 }
@@ -11372,9 +11276,15 @@ impl Parser {
                 } else {
                     self.expect_relation_name()?
                 };
-                if matches!(self.peek(), Token::LParen) {
+                // a function's signature picks the overload
+                let args = if !matches!(self.peek(), Token::LParen) {
+                    None
+                } else if matches!(kind, crate::ast::AlterObjectKind::Function) {
+                    Some(self.parse_function_signature_types()?)
+                } else {
                     self.skip_balanced_parens();
-                }
+                    None
+                };
                 if matches!(self.peek(), Token::Ident(k) | Token::QuotedIdent(k)
                     if k.eq_ignore_ascii_case("rename"))
                 {
@@ -11382,11 +11292,17 @@ impl Parser {
                     return Ok(Statement::AlterObjectRename {
                         kind,
                         name,
+                        args,
                         new_name,
                     });
                 }
                 let role = self.parse_owner_to_role()?;
-                return Ok(Statement::AlterObjectOwner { kind, name, role });
+                return Ok(Statement::AlterObjectOwner {
+                    kind,
+                    name,
+                    args,
+                    role,
+                });
             }
             Token::Ident(s) | Token::QuotedIdent(s)
                 if matches!(

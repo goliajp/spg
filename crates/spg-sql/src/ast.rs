@@ -528,23 +528,19 @@ pub enum Statement {
         name: String,
         password: Option<String>,
     },
-    /// 9.0.0 — `ALTER {SEQUENCE|VIEW|MATERIALIZED VIEW|TYPE|DOMAIN|
-    /// FUNCTION} <name> … OWNER TO <role>`. `ALTER TABLE … OWNER TO`
-    /// recorded the new owner; the other five validated the role name
-    /// and then did nothing, so a dump re-created them all under the
-    /// restoring role.
+    /// `ALTER {SEQUENCE|VIEW|MATERIALIZED VIEW|TYPE|DOMAIN|FUNCTION}
+    /// <name>[(args)] OWNER TO <role>`; `args` is a function's signature.
     AlterObjectOwner {
         kind: AlterObjectKind,
         name: String,
+        args: Option<Vec<String>>,
         role: RoleSpec,
     },
-    /// 9.0.0 — `ALTER {VIEW|MATERIALIZED VIEW|TYPE} <name> RENAME TO
-    /// <new>`. The sequence form worked; these three reported success
-    /// and kept the old name, so the renamed object was nowhere and the
-    /// old one was still there.
+    /// `ALTER {…} <name>[(args)] RENAME TO <new>`.
     AlterObjectRename {
         kind: AlterObjectKind,
         name: String,
+        args: Option<Vec<String>>,
         new_name: String,
     },
     /// 9.2.0 — `LOCK [TABLE] [ONLY] name [, …] [IN mode MODE] [NOWAIT]`.
@@ -1215,13 +1211,6 @@ pub enum Statement {
     /// (composite / range / domain) extend the inner `kind`
     /// enum.
     CreateType(CreateTypeStatement),
-    /// v7.37 D.55 — `ALTER TYPE name ADD VALUE [IF NOT EXISTS] 'label'
-    /// [{BEFORE | AFTER} 'existing']`. Extends an enum's label list so
-    /// enum evolution stops being a silent no-op. `position` is
-    /// `Some((is_before, anchor))`.
-    /// v7.39 (read01 round 49) — `ALTER TYPE t RENAME VALUE 'old' TO 'new'`.
-    /// Used to be swallowed by the ALTER TYPE no-op tail, so the rename was
-    /// accepted and silently ignored.
     /// `COMMENT ON <kind> <name>[(args)] IS { 'text' | NULL }`. `kind` is
     /// lowercase; a column's `name` is `table.column`; `None` removes.
     CommentOn {
@@ -6823,6 +6812,7 @@ impl fmt::Display for Statement {
             Self::AlterObjectRename {
                 kind,
                 name,
+                args,
                 new_name,
             } => {
                 let what = match kind {
@@ -6833,14 +6823,21 @@ impl fmt::Display for Statement {
                     AlterObjectKind::Function => "FUNCTION",
                     AlterObjectKind::Schema => "SCHEMA",
                 };
+                let sig = args.as_ref().map(|a| alloc::format!("({})", a.join(", ")));
                 write!(
                     f,
-                    "ALTER {what} {} RENAME TO {}",
+                    "ALTER {what} {}{} RENAME TO {}",
                     quote_ident(name),
+                    sig.unwrap_or_default(),
                     quote_ident(new_name)
                 )
             }
-            Self::AlterObjectOwner { kind, name, role } => {
+            Self::AlterObjectOwner {
+                kind,
+                name,
+                args,
+                role,
+            } => {
                 let what = match kind {
                     AlterObjectKind::Sequence => "SEQUENCE",
                     AlterObjectKind::View => "VIEW",
@@ -6849,7 +6846,9 @@ impl fmt::Display for Statement {
                     AlterObjectKind::Function => "FUNCTION",
                     AlterObjectKind::Schema => "SCHEMA",
                 };
-                write!(f, "ALTER {what} {} OWNER TO {role}", quote_ident(name))
+                let sig = args.as_ref().map(|a| alloc::format!("({})", a.join(", ")));
+                let sig = sig.unwrap_or_default();
+                write!(f, "ALTER {what} {}{sig} OWNER TO {role}", quote_ident(name))
             }
             Self::AlterRolePassword { name, password } => {
                 write!(f, "ALTER ROLE {}", quote_ident(name))?;

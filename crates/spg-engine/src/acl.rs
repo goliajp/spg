@@ -365,27 +365,9 @@ impl Engine {
                 // unambiguous (PG's rule).
                 let mut keys: alloc::vec::Vec<alloc::string::String> = alloc::vec::Vec::new();
                 for (n, sig) in names {
-                    let shown = spg_sql::namespace::display_key(n);
-                    let found = self.active_catalog().routines_on_path(n, sig.as_deref());
-                    let key = match (found.as_slice(), sig) {
-                        ([f], _) => spg_storage::function_signature_key(&f.name, &f.args_repr),
-                        ([], Some(types)) => {
-                            return Err(EngineError::Unsupported(alloc::format!(
-                                "function {shown}({}) does not exist",
-                                types.join(", ")
-                            )));
-                        }
-                        ([], None) => {
-                            return Err(EngineError::Unsupported(alloc::format!(
-                                "function {shown} does not exist"
-                            )));
-                        }
-                        _ => {
-                            return Err(EngineError::Unsupported(alloc::format!(
-                                "function name \"{shown}\" is not unique"
-                            )));
-                        }
-                    };
+                    let key = self
+                        .routine_key(n, sig.as_deref())?
+                        .ok_or_else(|| crate::drop_routine::function_missing(n, sig.as_deref()))?;
                     keys.push(key);
                 }
                 let change = crate::acl::list::Change {

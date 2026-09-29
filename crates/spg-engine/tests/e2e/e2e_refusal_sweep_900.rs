@@ -134,7 +134,7 @@ fn s1_alter_function_rename_moves_it() {
     run(&mut e, "ALTER FUNCTION s1f() RENAME TO s1f2");
     assert_eq!(vals(&mut e, "SELECT s1f2()"), vec!["1"]);
     assert!(e.execute("SELECT s1f()").is_err(), "the old name is gone");
-    // Two overloads, and the statement cannot say which.
+    // Two overloads: a signature picks one (9.2.0), a bare name cannot.
     run(
         &mut e,
         "CREATE FUNCTION s1h(int) RETURNS int LANGUAGE sql AS 'SELECT 1'",
@@ -144,9 +144,12 @@ fn s1_alter_function_rename_moves_it() {
         "CREATE FUNCTION s1h(text) RETURNS int LANGUAGE sql AS 'SELECT 2'",
     );
     let err = e
-        .execute("ALTER FUNCTION s1h(int) RENAME TO s1h2")
+        .execute("ALTER FUNCTION s1h RENAME TO s1h2")
         .expect_err("ambiguous");
     assert!(format!("{err}").contains("is not unique"), "{err}");
+    run(&mut e, "ALTER FUNCTION s1h(int) RENAME TO s1h2");
+    assert_eq!(vals(&mut e, "SELECT s1h2(1)"), vec!["1"]);
+    assert_eq!(vals(&mut e, "SELECT s1h('x')"), vec!["2"]);
 }
 
 /// 9.0.0 — COPY may fill a `GENERATED ALWAYS AS IDENTITY` column and

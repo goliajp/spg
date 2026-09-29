@@ -89,7 +89,10 @@ pub(super) fn resolve_overload<'c>(
     let by_arity: Vec<&spg_storage::FunctionDef> = all
         .iter()
         .copied()
-        .filter(|f| spg_storage::function_arg_types(&f.args_repr).len() == args.len())
+        .filter(|f| {
+            let input = spg_storage::signature::input_args(&f.args_repr);
+            spg_storage::function_arg_types(&input).len() == args.len()
+        })
         .collect();
     if by_arity.len() == 1 {
         return Ok(Some(by_arity[0]));
@@ -97,7 +100,8 @@ pub(super) fn resolve_overload<'c>(
     if !by_arity.is_empty() {
         // An exact type match decides between same-arity overloads.
         for f in &by_arity {
-            let declared = spg_storage::function_arg_types(&f.args_repr);
+            let declared =
+                spg_storage::function_arg_types(&spg_storage::signature::input_args(&f.args_repr));
             let exact = declared.iter().zip(args).all(|(d, v)| {
                 crate::conversions::type_name_to_data_type(d)
                     .is_some_and(|dt| v.data_type() == Some(dt))

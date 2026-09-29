@@ -40,6 +40,7 @@ mod schemas;
 pub mod segment;
 mod sequence;
 mod sequences;
+pub mod signature;
 mod type_refs;
 pub use comments::{CommentTarget, PG_CLASS, PG_NAMESPACE, PG_PROC, PG_TYPE};
 pub use estimates::{RelEstimates, RelSize};
@@ -5968,29 +5969,6 @@ pub const FN_PARALLEL_UNSAFE: u8 = b'u';
 pub const FN_PARALLEL_RESTRICTED: u8 = b'r';
 pub const FN_PARALLEL_SAFE: u8 = b's';
 
-/// v7.39 (round 315, V19) — which catalogued function does a persisted
-/// ACL key refer to?
-///
-/// The key was computed by whichever formula was current when the image
-/// was written, and the multi-word fix changed that formula for bare
-/// types like `double precision`. A miss therefore does NOT mean "no
-/// such function": an older image's key would land nowhere and its owner
-/// and grants would be dropped in silence. Exact match first, then the
-/// pre-fix formula.
-#[must_use]
-pub fn resolve_stored_function_key(
-    functions: &BTreeMap<String, FunctionDef>,
-    stored: &str,
-) -> Option<String> {
-    if functions.contains_key(stored) {
-        return Some(stored.to_string());
-    }
-    functions
-        .values()
-        .find(|f| function_signature_key_legacy(&f.name, &f.args_repr) == stored)
-        .map(|f| function_signature_key(&f.name, &f.args_repr))
-}
-
 /// v7.39 (round 344, V49) — re-exported from [`spg_sql`], which owns the
 /// SQL type spellings. This crate carried a byte-identical copy because
 /// the two were siblings that did not depend on each other; spg-sql is a
@@ -5998,50 +5976,10 @@ pub fn resolve_stored_function_key(
 /// order already puts it first. One list, one place to keep it right.
 pub use spg_sql::parser::is_multiword_type_phrase;
 
-/// v7.39 (round 315, V19) — the signature key as computed BEFORE the
-/// multi-word fix, used only to recognise what an older image wrote.
-///
-/// The function catalogue recomputes its keys from the stored name and
-/// argument text on load, so it needs no migration. The ACL block does
-/// not: it persists the computed key as a string and matches on it. A
-/// key that changed shape would simply fail to match, and the owner and
-/// grants would be dropped without a word — so the loader falls back to
-/// this when the stored key finds nothing.
-#[must_use]
-pub fn function_signature_key_legacy(name: &str, args_repr: &str) -> String {
-    let inner = args_repr
-        .trim()
-        .trim_start_matches('(')
-        .trim_end_matches(')');
-    let types: Vec<String> = if inner.trim().is_empty() {
-        Vec::new()
-    } else {
-        inner
-            .split(',')
-            .map(|part| {
-                let mut words: Vec<&str> = part.split_whitespace().collect();
-                if !words.is_empty()
-                    && (words[0].eq_ignore_ascii_case("OUT")
-                        || words[0].eq_ignore_ascii_case("INOUT"))
-                {
-                    words.remove(0);
-                }
-                let ty = if words.len() >= 2 {
-                    words[1..].join(" ")
-                } else {
-                    words.first().map_or(String::new(), |w| (*w).to_string())
-                };
-                normalize_type_name(&ty)
-            })
-            .collect()
-    };
-    format!("{}({})", name.to_ascii_lowercase(), types.join(","))
-}
-
-pub fn function_signature_key(name: &str, args_repr: &str) -> String {
-    let types = function_arg_types(args_repr);
-    format!("{}({})", name.to_ascii_lowercase(), types.join(","))
-}
+pub use signature::{
+    function_signature_key, function_signature_key_legacy, function_signature_key_v110,
+    resolve_stored_function_key,
+};
 
 /// The declared argument TYPES of a function, out of its `args_repr`
 /// (`"(x INT, y DOUBLE PRECISION)"` → `["int", "float"]`). An entry may be a
@@ -10246,8 +10184,9 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// its version rather than by misreading a name.
 /// 9.2.0 — v106 adds every schema's ACL and the default privileges; v108
 /// the OIDs objects were given when created; v109 each relation's size;
-/// v110 comments by the object they are on.
-const FILE_VERSION: u8 = 110;
+/// v110 comments by the object they are on; v111 keys functions by
+/// their PostgreSQL signature.
+const FILE_VERSION: u8 = 111;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -12484,6 +12423,9 @@ impl Catalog {
         }
         if version >= 108 {
             cat.read_oids(&mut cur)?;
+            if version < 111 {
+                cat.rekey_function_oids();
+            }
         } else {
             cat.number_legacy();
         }

@@ -19612,7 +19612,7 @@ fn call_user_function<'v>(
             ),
         });
     }
-    let names = user_fn_arg_names(&def.args_repr);
+    let names = user_fn_arg_names(&spg_storage::signature::input_args(&def.args_repr));
     if names.len() != args.len() {
         // PG reports an arity mismatch as "no such function with THIS
         // signature", naming the types it was called with.

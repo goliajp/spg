@@ -5892,6 +5892,14 @@ impl Engine {
         let name = self.object_create_key(&s.name)?;
         self.check_function_types(&s)?;
         self.check_function_body(&s)?;
+        // a type made here is held by the key it reaches now, so the
+        // signature names it wherever the search path later points
+        let mut s = s;
+        for a in &mut s.args {
+            if let spg_sql::ast::FunctionArgType::Raw(t) = &a.ty {
+                a.ty = spg_sql::ast::FunctionArgType::Raw(self.signature_type(t)?);
+            }
+        }
         let args_repr = render_function_args(&s.args);
         let returns = match &s.returns {
             spg_sql::ast::FunctionReturn::Trigger => alloc::string::String::from("TRIGGER"),
@@ -6549,6 +6557,7 @@ impl Engine {
         &mut self,
         kind: spg_sql::ast::AlterObjectKind,
         name: &str,
+        args: Option<&[String]>,
         new_name: &str,
     ) -> Result<(), EngineError> {
         use spg_sql::ast::AlterObjectKind as K;
@@ -6610,29 +6619,13 @@ impl Engine {
             }
             K::Sequence => cat.rename_sequence(name, new_name)?,
             K::Schema => return self.rename_schema(name, new_name),
-            // 9.0.0 (S1) — `ALTER FUNCTION f(…) RENAME TO g`. It was
-            // refused outright, on the reasoning that the statement
-            // names one SIGNATURE which SPG's bare-name carrier cannot
-            // express. The registry has been keyed by signature since
-            // round 62, so what was left was the ambiguity, and that is
-            // answered the way `DROP FUNCTION` answers it: one overload
-            // moves, several refuse in PostgreSQL's own sentence.
+            // 9.0.0 (S1) — `ALTER FUNCTION f(…) RENAME TO g`: the signature
+            // picks the overload; a bare name must be unambiguous
             K::Function => {
-                let shown = spg_sql::namespace::display_key(name);
-                let stored = match cat.functions_on_path(name).as_slice() {
-                    [f] => f.name.clone(),
-                    [] => {
-                        return Err(EngineError::Unsupported(alloc::format!(
-                            "function {shown} does not exist"
-                        )));
-                    }
-                    _ => {
-                        return Err(EngineError::Unsupported(alloc::format!(
-                            "function name \"{shown}\" is not unique HINT: Specify the argument list to select the function unambiguously."
-                        )));
-                    }
-                };
-                cat.rename_function(&stored, new_name);
+                let key = self
+                    .routine_key(name, args)?
+                    .ok_or_else(|| crate::drop_routine::function_missing(name, args))?;
+                self.active_catalog_mut().rename_function(&key, new_name);
             }
         }
         // A view or a materialized view is a relation another view can
@@ -6654,6 +6647,7 @@ impl Engine {
         &mut self,
         kind: spg_sql::ast::AlterObjectKind,
         name: &str,
+        args: Option<&[String]>,
         role: &str,
     ) -> Result<(), EngineError> {
         use spg_sql::ast::AlterObjectKind as K;
@@ -6723,19 +6717,12 @@ impl Engine {
                 self.active_catalog_mut()
                     .set_object_owner(which, name, role);
             }
+            // the overload the signature names, or the one the name does
             K::Function => {
-                let Some(stored) = self
-                    .active_catalog()
-                    .functions_on_path(name)
-                    .first()
-                    .map(|f| f.name.clone())
-                else {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "function {}() does not exist",
-                        spg_sql::namespace::display_key(name)
-                    )));
-                };
-                for f in self.active_catalog_mut().functions_named_mut(&stored) {
+                let key = self
+                    .routine_key(name, args)?
+                    .ok_or_else(|| crate::drop_routine::function_missing(name, args))?;
+                if let Some(f) = self.active_catalog_mut().function_mut(&key) {
                     f.owner = Some(alloc::string::String::from(role));
                 }
             }
@@ -6894,6 +6881,7 @@ impl Engine {
                 self.exec_alter_object_rename(
                     spg_sql::ast::AlterObjectKind::Type,
                     name,
+                    None,
                     &new_name,
                 )?;
             }

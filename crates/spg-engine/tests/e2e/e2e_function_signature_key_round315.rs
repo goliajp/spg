@@ -19,7 +19,8 @@
 
 use spg_engine::{Engine, QueryResult};
 use spg_storage::{
-    FunctionDef, function_signature_key, function_signature_key_legacy, resolve_stored_function_key,
+    FunctionDef, function_signature_key, function_signature_key_legacy,
+    function_signature_key_v110, resolve_stored_function_key,
 };
 
 /// Every multi-word bare type PG accepts, each paired with its named
@@ -63,8 +64,9 @@ fn a_bare_multiword_type_keys_like_its_named_spelling() {
 /// The single-word cases were never broken and must stay put.
 #[test]
 fn ordinary_types_are_unaffected() {
-    assert_eq!(function_signature_key("f", "(int)"), "f(int)");
-    assert_eq!(function_signature_key("f", "(x int)"), "f(int)");
+    // 9.2.0 — by PostgreSQL's name for the type
+    assert_eq!(function_signature_key("f", "(int)"), "f(int4)");
+    assert_eq!(function_signature_key("f", "(x int)"), "f(int4)");
     assert_eq!(function_signature_key("f", "()"), "f()");
     assert_eq!(
         function_signature_key("f", "(int, text)"),
@@ -102,11 +104,11 @@ fn the_legacy_formula_reproduces_the_old_keys() {
     // match exactly and never reach the fallback.
     assert_eq!(
         function_signature_key_legacy("f", "(x double precision)"),
-        function_signature_key("f", "(x double precision)")
+        function_signature_key_v110("f", "(x double precision)")
     );
     assert_eq!(
         function_signature_key_legacy("i", "(int)"),
-        function_signature_key("i", "(int)")
+        function_signature_key_v110("i", "(int)")
     );
 }
 

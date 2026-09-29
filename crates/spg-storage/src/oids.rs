@@ -333,7 +333,7 @@ impl Catalog {
             &mut oids,
             OidClass::Function,
             400_001,
-            self.functions.keys(),
+            self.functions_in_v110_order().iter(),
         );
         from(&mut oids, OidClass::Schema, 700_000, self.schemas.iter());
         from(

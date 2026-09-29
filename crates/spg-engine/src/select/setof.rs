@@ -18,7 +18,11 @@ impl Engine {
         let name = spg_sql::namespace::bare_of(name);
         let def = overloads
             .iter()
-            .find(|f| spg_storage::function_arg_types(&f.args_repr).len() == arg_values.len())
+            .find(|f| {
+                spg_storage::function_arg_types(&spg_storage::signature::input_args(&f.args_repr))
+                    .len()
+                    == arg_values.len()
+            })
             .ok_or_else(|| {
                 EngineError::Unsupported(alloc::format!(
                     "function {name} does not exist with {} argument(s)",
@@ -33,7 +37,8 @@ impl Engine {
             )));
         }
 
-        let arg_names_pl = spg_storage::function_arg_names(&def.args_repr);
+        let arg_names_pl =
+            spg_storage::function_arg_names(&spg_storage::signature::input_args(&def.args_repr));
         // v7.39 (read01 round 66) — a plpgsql SETOF body builds its rows with
         // RETURN NEXT / RETURN QUERY; the interpreter collects them.
         if def.language.eq_ignore_ascii_case("plpgsql") {
@@ -53,7 +58,8 @@ impl Engine {
                 "function {name}(): a set-returning body must be a SELECT"
             )));
         };
-        let arg_names = spg_storage::function_arg_names(&def.args_repr);
+        let arg_names =
+            spg_storage::function_arg_names(&spg_storage::signature::input_args(&def.args_repr));
         let bound = crate::eval::bind_user_fn_args(
             self.active_catalog(),
             &body_select,

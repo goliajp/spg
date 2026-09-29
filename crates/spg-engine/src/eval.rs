@@ -4285,10 +4285,9 @@ fn expand_variadic_args(
     Ok(out)
 }
 
-/// The declared parameter names of `fname`, or `None` when it takes none.
-/// Builtins whose parameters PG names live in the table; everything else asks
-/// the catalog, where a user function's `args_repr` has carried its parameter
-/// names since the day CREATE FUNCTION stored them.
+/// The declared parameter names of `fname`, or `None` when it takes none:
+/// the builtins PG names from the table, a user function from its catalog
+/// entry's input arguments.
 fn declared_param_names(fname: &str, ctx: &EvalContext<'_>) -> Option<alloc::vec::Vec<String>> {
     let lower = fname.to_ascii_lowercase();
     let builtin: &[&str] = match lower.as_str() {
@@ -4303,7 +4302,8 @@ fn declared_param_names(fname: &str, ctx: &EvalContext<'_>) -> Option<alloc::vec
     }
     let cat = ctx.catalog?;
     let def = *cat.functions_on_path(&lower).first()?;
-    let names = spg_storage::function_arg_names(&def.args_repr);
+    let names =
+        spg_storage::function_arg_names(&spg_storage::signature::input_args(&def.args_repr));
     if names.iter().all(alloc::string::String::is_empty) {
         return None;
     }
