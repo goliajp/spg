@@ -330,7 +330,6 @@ pub(crate) fn value_cmp(a: &Value, b: &Value) -> core::cmp::Ordering {
     // v7.38 (read01, T6.P3) — a NUMERIC special orders by the total order
     // -Inf < finite < +Inf < NaN (NaN == NaN), ahead of the finite arms which
     // would read a special's canonical 0 as the number 0.
-    //
     // v7.37.16 — FLOAT specials ride the same rank. The float arms below used
     // `partial_cmp().unwrap_or(Equal)`, so a float NaN compared Equal to EVERY
     // number: ORDER BY interleaved NaNs mid-stream and DISTINCT swallowed
@@ -586,16 +585,13 @@ pub(crate) fn value_cmp(a: &Value, b: &Value) -> core::cmp::Ordering {
         // v7.39 (round 673) — the rest of what `aggregate`'s `value_cmp`
         // carries and this one did not. Every one of these fell to the
         // canonical-text fallback, which sorts by how a value PRINTS:
-        //
         //   ORDER BY inet   10.0.0.10, 10.0.0.100, 10.0.0.9   (PG: .9, .10, .100)
         //   ORDER BY money  $10.00, $100.00, $9.00            (PG: 9, 10, 100)
         //   ORDER BY bytea  64, 0a, 09                        (PG: 09, 0a, 64)
         //   ORDER BY uuid   0000000a, 00000064, 00000009      (PG: 09, 0a, 64)
-        //
         // Round 672 measured these as "fine" and was wrong: its probe used
         // 2/5/9, single digits that sort identically by text and by value.
         // 9/10/100 is what tells them apart.
-        //
         // The comment forty lines below already recorded this exact failure
         // for NUMERIC — "the old `_ => debug-string` fallback sorted
         // 12.50 < 5.25 < 99.99, corrupting ORDER BY numeric_col". That fix
@@ -659,11 +655,15 @@ pub(crate) fn value_cmp(a: &Value, b: &Value) -> core::cmp::Ordering {
         // it; see the note in `eval::binop`'s comparator for what a
         // per-type arm cost.
         (
-            Value::RegProc(x, _) | Value::RegType(x, _),
-            Value::RegProc(y, _) | Value::RegType(y, _),
+            Value::RegProc(x, _) | Value::RegType(x, _) | Value::Reg(_, x, _),
+            Value::RegProc(y, _) | Value::RegType(y, _) | Value::Reg(_, y, _),
         ) => x.cmp(y),
-        (Value::RegProc(x, _) | Value::RegType(x, _), Value::BigInt(y)) => x.cmp(y),
-        (Value::BigInt(x), Value::RegProc(y, _) | Value::RegType(y, _)) => x.cmp(y),
+        (Value::RegProc(x, _) | Value::RegType(x, _) | Value::Reg(_, x, _), Value::BigInt(y)) => {
+            x.cmp(y)
+        }
+        (Value::BigInt(x), Value::RegProc(y, _) | Value::RegType(y, _) | Value::Reg(_, y, _)) => {
+            x.cmp(y)
+        }
         // v7.39 (read01 orderedsetaggs.c, found via interval percentile) —
         // INTERVAL had no arm and fell to the debug-string fallback, which
         // ordered by the decimal rendering of `micros` (so 4h < 1h < 2h) —

@@ -251,7 +251,6 @@ fn relation_columns(
     // there). Only the types were missing here, so any statement with
     // one of these in FROM described NOTHING — sentori's project
     // context-keys page, one step past where their suite stands.
-    //
     // The element type is the array expression's type with one level
     // peeled; anything this build cannot name that way is TEXT, which
     // is what the SRFs in question actually return.
@@ -304,28 +303,23 @@ fn relation_columns(
         return Some(cols);
     }
     // v7.40.9 — `generate_series(...)` in FROM, the other slot.
-    //
     // The v7.38.3 note above fixed set-returning functions in FROM and
     // covered `unnest_expr` only. The parser lowers `generate_series`
     // onto its OWN field, so any statement with one in FROM still
     // described nothing — and a Describe that answers no columns while
     // Execute sends rows is a protocol error, not a wrong answer:
-    //
     //   SELECT count(*) FROM generate_series(1,5) g
     //     simple query      5
     //     extended protocol server sent data ("D" message) without
     //                       prior row description ("T" message)
-    //
     // Measured on the published images: 7.39.0, 7.40.7 and 7.40.8 all
     // do this, with or without bound parameters, so every driver that
     // prepares statements breaks on the shape. Found by running a
     // customer's own repro through a real Bind after shipping 7.40.8.
-    //
     // The same pair of slots that `substitute::walk_table_ref_exprs_mut`
     // had to learn about on the same day. One field added to `TableRef`
     // and two places that had to hear about it; both had heard about
     // only one.
-    //
     // BIGINT and this naming order because that is what the EXECUTOR
     // projects (`join.rs`, the same three-step fallback). A Describe
     // that disagrees with the row stream is the failure this is fixing,
@@ -349,24 +343,20 @@ fn relation_columns(
         return Some(cols);
     }
     // v7.40.10 — the remaining FROM-item slots, on evidence.
-    //
     // `TableRef` carries seven slots that produce rows and this
     // function knew two of them: `unnest_expr` (v7.38.3) and
     // `generate_series_args` (v7.40.9). Measured on the published
     // 7.40.9 image through the extended protocol, with LITERAL
     // arguments so no parameter is involved:
-    //
     // ```text
     //   jsonb_each_text('{"a":1}'::jsonb)   D message without prior T
     //   ROWS FROM (generate_series(1,3))    D message without prior T
     //   json_table('[1,2]'::jsonb, …)       D message without prior T
     // ```
-    //
     // A Describe that answers no columns while Execute sends rows is a
     // protocol error, not a wrong answer: every driver that prepares
     // statements fails on the shape. Same failure `generate_series` had
     // until 7.40.9, at the four slots that fix did not reach.
-    //
     // Column NAMES and COUNT are what a driver breaks on and they are
     // exact here. Types follow what the executor produces for the
     // functions it knows; `srf_column_type` is the one place that
@@ -555,13 +545,11 @@ fn describe_select_items(
                         let cols = describe_select_columns(inner, cat, typing, &[], 0);
                         // v7.38.7 — two different Nones live here, and the
                         // fallback below must only catch one of them.
-                        //
                         // MORE than one column means the STATEMENT is
                         // invalid — PG refuses `SELECT (SELECT a, b …)`
                         // outright — so describing it as a column would be
                         // inventing an answer for something that cannot
                         // run. That keeps the honest NoData (r1053).
-                        //
                         // ZERO columns means the inner is merely
                         // undescribable, which is the ordinary unknown the
                         // fallback exists for.
@@ -578,7 +566,6 @@ fn describe_select_items(
                 };
                 // v7.38.7 — an item we cannot TYPE still contributes a
                 // COLUMN.
-                //
                 // This `else` used to `return Vec::new()`, which reported
                 // the WHOLE statement as having no columns because one
                 // item was unknown. Nine defects have now come in against
@@ -963,19 +950,16 @@ pub(crate) fn describe_expr_in(
 ) -> Option<ExprShape> {
     match e {
         // 8.0.2 — a scalar subquery, wherever it appears.
-        //
         // `describe_select_items` has typed one since r1053, and that is
         // the path Describe takes. `build_projection` — the EXECUTION
         // path, which is what the simple query protocol's
         // RowDescription comes from — calls this function instead, and
         // it had no arm, so the column fell back to text. Measured with
         // a raw protocol client, one row, `occurred_at timestamptz`:
-        //
         //   SELECT (SELECT max(occurred_at) FROM ev) FROM iss i
         //     extended protocol  oid=1184  '2026-01-01 00:00:00+00'
         //     simple protocol    oid=25    '2026-01-01 00:00:00'
         //     PG 18.6, both      oid=1184  '2026-01-01 00:00:00+00'
-        //
         // Two protocols, one query, two answers — and the value follows
         // the type, so the naive rendering was a WRONG ANSWER on the
         // road every psycopg connection without parameters takes.
@@ -1083,6 +1067,13 @@ pub(crate) fn describe_expr_in(
                 CastTarget::Named(name) if name.eq_ignore_ascii_case("regtype") => {
                     DataType::RegType
                 }
+                CastTarget::Named(name)
+                    if spg_storage::RegKind::from_type_name(name.trim_matches('"')).is_some() =>
+                {
+                    DataType::Reg(spg_storage::RegKind::from_type_name(
+                        name.trim_matches('"'),
+                    )?)
+                }
                 CastTarget::Named(name) => crate::conversions::type_name_to_data_type(name)?,
             };
             Some(ExprShape {
@@ -1106,7 +1097,6 @@ pub(crate) fn describe_expr_in(
         // arm that consumed them (Binary, Case) never asked what they
         // were; that is why `(a IS NOT NULL AND b IS NOT NULL)` worked
         // and `a IS NOT NULL` did not.
-        //
         // sentori hit three of these; the rest were the same hole and
         // are closed with them rather than left for the next report.
         Expr::IsNull { .. }
@@ -1556,6 +1546,16 @@ fn function_return_shape(
         | "date_format" => (DataType::Text, true),
         // 9.0.0 — `pg_typeof` is `regtype` on PG 18.6.
         "pg_typeof" => (DataType::RegType, true),
+        // the to_reg* family answers the type it names, NULL when nothing
+        "to_regclass" => (DataType::RegClass, true),
+        "to_regtype" => (DataType::RegType, true),
+        "to_regproc" => (DataType::RegProc, true),
+        "to_regprocedure" => (DataType::Reg(spg_storage::RegKind::Procedure), true),
+        "to_regoper" => (DataType::Reg(spg_storage::RegKind::Oper), true),
+        "to_regoperator" => (DataType::Reg(spg_storage::RegKind::Operator), true),
+        "to_regnamespace" => (DataType::Reg(spg_storage::RegKind::Namespace), true),
+        "to_regrole" => (DataType::Reg(spg_storage::RegKind::Role), true),
+        "to_regcollation" => (DataType::Reg(spg_storage::RegKind::Collation), true),
         // 8.0.3 — PG's identifier type, measured on 18.6; the value is text
         // and `name` encodes as text, so the OID is the only change.
         "current_database" | "current_schema" | "current_user" | "session_user" | "user" => {

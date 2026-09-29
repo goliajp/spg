@@ -1025,7 +1025,6 @@ pub(crate) fn run(
             // answered PostgreSQL's one sentence and 1055 to all of
             // them, so a driver branching on the number could not tell
             // the two faults apart.
-            //
             // The HAVING case is not this error there at all: measured,
             // `HAVING b > 1` over a query grouped by `a` answers 1054
             // `Unknown column 'b' in 'having clause'`, because a grouped
@@ -1080,7 +1079,6 @@ pub(crate) fn run(
     // treats it as an aggregate (first-seen value per group). Only under the
     // dialect and only when there is an explicit GROUP BY; PG keeps the
     // strict "must appear in GROUP BY / be aggregated" rule.
-    //
     // v7.39 (round 620) — the same rewrite serves PG's functional dependency.
     // Letting the ungrouped column PAST the check above is not enough: the
     // grouped row carries only the keys and the aggregates, so `s` still has
@@ -1210,7 +1208,6 @@ pub(crate) fn run(
                 // COLLATE \"C\")` answered the database's order where
                 // PostgreSQL 18.6 answers byte order — the clause was
                 // captured one layer down and dropped here.
-                //
                 // It comes first because it is EXPLICIT, and PG's
                 // derivation has an explicit collation beat the column's.
                 if let Some(written) = o.collation.as_deref() {
@@ -1306,7 +1303,6 @@ pub(crate) fn run(
     // allocations before discarding 99.75 % at the sort truncation
     // step. HAVING still runs inline on every group because it
     // filters BEFORE the LIMIT; we only skip the SELECT-list eval.
-    //
     // v7.37 (round 998) — and so a HAVING no longer stands the deferral
     // down. It used to, which cost the mailrs Track A query 11.9 ms of
     // 83. Neither clause is expensive alone: HAVING costs 5.0 ms without
@@ -8124,7 +8120,11 @@ pub(crate) fn encode_join_key_refs(vals: &[&Value], out: &mut String, modes: &[J
         // integer types (`1::oid = 1::regclass` is `t` there, measured);
         // `xid` / `tid` / `cid` it does NOT, and they keep their own
         // lanes.
-        if let Value::RegClass(oid, _) | Value::RegType(oid, _) | Value::RegProc(oid, _) = v {
+        if let Value::RegClass(oid, _)
+        | Value::RegType(oid, _)
+        | Value::Reg(_, oid, _)
+        | Value::RegProc(oid, _) = v
+        {
             push_canonical_key(out, &Value::BigInt(*oid));
             continue;
         }

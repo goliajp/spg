@@ -15237,72 +15237,48 @@ fn apply_function_dispatch(
         "get_current_ts_config" => {
             Ok(Value::text::<String>("english".into()))
         }
-        // ts_lexize(dict, token) — run one token through a dictionary.
-        // v7.39 (read01 round 43): the 'english_stem' snowball dict
-        // lowercases, drops english stopwords (→ empty array {}), and
-        // Porter-stems the rest; the 'simple' dict only lowercases.
-        // Both return a 1-element array for a surviving lexeme and the
-        // empty array for a stopword / empty token (PG never returns
-        // NULL from snowball/simple — those always recognise the token).
+        // ts_lexize(dict, token) — one token through a dictionary: the
+        // simple one only lowercases; a snowball one drops its language's
+        // stopwords (the empty array) and stems the rest. A name SPG has
+        // no dictionary for is PG's 42704, never the simple answer.
         "ts_lexize" => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("ts_lexize"), types: arg_type_list(args) });
             }
-            match (&args[0], &args[1]) {
-                (Value::Null, _) | (_, Value::Null) => Ok(Value::Null),
-                (Value::Text(dict), Value::Text(token)) => {
-                    // v7.39 (round 650) — resolve the DICTIONARY by name
-                    // instead of sniffing for a substring.
-                    //
-                    // `dict.contains("english")` meant every name SPG does
-                    // not have behaved like `simple`: `ts_lexize(
-                    // 'french_stem', 'renards')` answered `{renards}` where
-                    // PG stems it to `{renard}`, and `ts_lexize(
-                    // 'nosuchdict', 'x')` answered `{x}` where PG raises
-                    // 42704. A silent wrong answer for every dictionary in
-                    // PG's catalog that SPG has not implemented.
-                    //
-                    // The accepted set is measured, not assumed: PG takes
-                    // `simple` and `english_stem`, case-insensitively and
-                    // with an optional `pg_catalog.` qualifier, and
-                    // REFUSES `english` — that is a configuration name, not
-                    // a dictionary. SPG has exactly these two.
-                    let key = dict
-                        .trim()
-                        .trim_start_matches("pg_catalog.")
-                        .to_ascii_lowercase();
-                    let is_english = match key.as_str() {
-                        "english_stem" => true,
-                        "simple" => false,
-                        _ => {
-                            return Err(EvalError::TypeMismatch {
-                                detail: alloc::format!(
-                                    "text search dictionary \"{dict}\" does not exist"
-                                ),
-                            });
-                        }
-                    };
-                    let lower = token.to_lowercase();
-                    if is_english {
-                        if lower.is_empty() || crate::fts::is_english_stopword(&lower) {
-                            return Ok(Value::TextArray(alloc::vec::Vec::new()));
-                        }
-                        let stem = crate::fts::porter_stem(&lower);
-                        if stem.is_empty() {
-                            Ok(Value::TextArray(alloc::vec::Vec::new()))
-                        } else {
-                            Ok(Value::TextArray(alloc::vec![Some(stem)]))
-                        }
-                    } else if lower.is_empty() {
-                        Ok(Value::TextArray(alloc::vec::Vec::new()))
-                    } else {
-                        Ok(Value::TextArray(alloc::vec![Some(lower)]))
-                    }
+            let dict: &str = match &args[0] {
+                Value::Text(d) => d,
+                Value::Reg(spg_storage::RegKind::Dictionary, _, d) => d,
+                Value::Null => return Ok(Value::Null),
+                _ => return Err(EvalError::TypeMismatch { detail: "ts_lexize() takes 2 TEXT args".into() }),
+            };
+            let token = match &args[1] {
+                Value::Text(t) => t.to_lowercase(),
+                Value::Null => return Ok(Value::Null),
+                _ => return Err(EvalError::TypeMismatch { detail: "ts_lexize() takes 2 TEXT args".into() }),
+            };
+            use crate::fts::TsConfig;
+            let config = match dict.trim().trim_start_matches("pg_catalog.").to_ascii_lowercase().as_str() {
+                "simple" => TsConfig::Simple,
+                "english_stem" => TsConfig::English,
+                "french_stem" => TsConfig::French,
+                "german_stem" => TsConfig::German,
+                "spanish_stem" => TsConfig::Spanish,
+                _ => {
+                    return Err(EvalError::TypeMismatch {
+                        detail: alloc::format!("text search dictionary \"{dict}\" does not exist"),
+                    });
                 }
-                _ => Err(EvalError::TypeMismatch {
-                    detail: "ts_lexize() takes 2 TEXT args".into(),
-                }),
-            }
+            };
+            let lexeme = if token.is_empty() || config.is_stopword(&token) {
+                String::new()
+            } else {
+                config.stem(&token)
+            };
+            Ok(Value::TextArray(if lexeme.is_empty() {
+                alloc::vec::Vec::new()
+            } else {
+                alloc::vec![Some(lexeme)]
+            }))
         }
         "tsquery_phrase" => {
             if args.len() != 2 && args.len() != 3 {
@@ -17523,6 +17499,19 @@ fn apply_function_dispatch(
                 });
                 return Ok(found.map_or(Value::Null, |r| r.values[3].clone()));
             }
+            // One argument: the object with that oid in any catalog, as
+            // PG's deprecated form reads it.
+            if args.len() == 1
+                && !matches!(first, Value::Text(_))
+                && let Some(oid) = oid_arg(Some(first))
+            {
+                let (_, rows) = crate::system_catalog::synth_pg_description(cat);
+                let found = rows.iter().find(|r| {
+                    matches!((&r.values[0], &r.values[2]),
+                        (Value::Int(o), Value::Int(0)) if i64::from(*o) == oid)
+                });
+                return Ok(found.map_or(Value::Null, |r| r.values[3].clone()));
+            }
             // 9.0.2 (C9) — a relation's comment is read by its OID, from
             // `pg_description`.
             let Some(oid) = relation_oid_of_arg(cat, first) else {
@@ -17825,16 +17814,6 @@ fn apply_function_dispatch(
         // to_regnamespace — 'public' and 'pg_catalog' exist.
         // v7.39 (read01 regproc.c) — to_regnamespace returns a
         // regnamespace, rendering as the schema NAME.
-        "to_regnamespace" => match args.first() {
-            None | Some(Value::Null) => Ok(Value::Null),
-            Some(Value::Text(s)) => match s.as_ref() {
-                "public" | "pg_catalog" | "information_schema" => {
-                    Ok(Value::text(s.as_ref().to_string()))
-                }
-                _ => Ok(Value::Null),
-            },
-            Some(_) => Ok(Value::Null),
-        },
         // v7.39 (read01 regproc.c) — to_regproc resolves against the
         // static pg_proc table; ambiguous / unknown names are NULL
         // (unlike the ::regproc cast, which errors).
@@ -17858,53 +17837,37 @@ fn apply_function_dispatch(
                         spg_sql::namespace::display_key(&f.name).into(),
                     ));
                 }
-                let hits = crate::system_catalog::PG_PROC_FUNCS
+                let mut hits = crate::system_catalog::PG_PROC_FUNCS
                     .iter()
-                    .filter(|(_, n, ..)| *n == bare)
-                    .count();
-                if hits == 1 {
-                    Ok(Value::text(bare.to_string()))
-                } else {
-                    Ok(Value::Null)
-                }
+                    .filter(|(_, n, ..)| *n == bare);
+                Ok(match (hits.next(), hits.next()) {
+                    (Some((oid, ..)), None) => Value::RegProc(*oid, bare.into()),
+                    _ => Value::Null,
+                })
             }
             Some(_) => Ok(Value::Null),
         },
-        // Operator/role resolvers — the oid spaces queue with
-        // system_catalog v7.40 widening.
-        // v7.39 (round 339, V63) — to_regprocedure resolves a user
-        // function by its signature; it answered NULL for every input.
-        "to_regprocedure" => {
-            let (Some(cat), Some(Value::Text(s))) = (ctx.catalog, args.first()) else {
-                return Ok(Value::Null);
+        // The rest of the family: the cast's own resolution, NULL where
+        // the cast would raise.
+        "to_regnamespace" | "to_regrole" | "to_regprocedure" | "to_regoper" | "to_regoperator" => {
+            let kind = match name {
+                "to_regnamespace" => spg_storage::RegKind::Namespace,
+                "to_regrole" => spg_storage::RegKind::Role,
+                "to_regprocedure" => spg_storage::RegKind::Procedure,
+                "to_regoper" => spg_storage::RegKind::Oper,
+                _ => spg_storage::RegKind::Operator,
             };
-            let raw = s.trim();
-            let Some((nm, rest)) = raw.split_once('(') else {
-                return Ok(Value::Null);
+            let scope = crate::eval::reg_types::RegScope {
+                cat: ctx.catalog,
+                engine: ctx.engine,
             };
-            let want =
-                crate::system_catalog::canonical_arg_types(&alloc::format!("({})", rest.trim_end_matches(')')));
-            let written = spg_sql::namespace::key_from_text(nm);
-            Ok(cat
-                .functions_on_path(&written)
-                .iter()
-                .find(|f| crate::system_catalog::canonical_arg_types(&f.args_repr) == want)
-                .map_or(Value::Null, |f| {
-                    let oid =
-                        crate::system_catalog::function_oid_by_signature(cat, &f.name, &want)
-                            .unwrap_or(0);
-                    Value::RegProc(
-                        oid,
-                        alloc::format!(
-                            "{}({})",
-                            spg_sql::namespace::display_key(&f.name),
-                            crate::system_catalog::canonical_arg_types(&f.args_repr)
-                        )
-                        .into(),
-                    )
-                }))
+            Ok(match args.first() {
+                Some(Value::Text(s)) => {
+                    crate::eval::reg_types::from_text(scope, kind, s).unwrap_or(Value::Null)
+                }
+                _ => Value::Null,
+            })
         }
-        "to_regoper" | "to_regoperator" | "to_regrole" => Ok(Value::Null),
         // pg_client_encoding — SPG always speaks UTF8.
         "pg_client_encoding" => Ok(Value::text::<String>("UTF8".into())),
         // pg_is_in_recovery / pg_is_wal_replay_paused — replication /
@@ -20620,7 +20583,10 @@ fn oid_arg(v: Option<&Value>) -> Option<i64> {
         Value::BigInt(n) => Some(*n),
         Value::SmallInt(n) => Some(i64::from(*n)),
         // `'mood'::regtype` and its kin are OIDs too
-        Value::RegClass(n, _) | Value::RegProc(n, _) | Value::RegType(n, _) => Some(*n),
+        Value::RegClass(n, _)
+        | Value::RegProc(n, _)
+        | Value::RegType(n, _)
+        | Value::Reg(_, n, _) => Some(*n),
         _ => None,
     }
 }

@@ -262,7 +262,6 @@ impl Engine {
         // v7.39 (round 976) — rows this walk OWNS. A derived FROM item and
         // a JOIN both produce rows that exist nowhere else, so they land
         // here; a plain stored table does not, and borrows instead.
-        //
         // It used to clone every row out of the table, on the reasoning
         // that "the clone is cheap relative to the window computation that
         // follows". Measured on 400k rows, `row_number() OVER ()` cost
@@ -387,7 +386,6 @@ impl Engine {
                     // cost 13.312 ms) and of row width (13.312 narrow vs
                     // 13.327 wide), which is what a full table walk looks
                     // like and what a result-shaped cost does not.
-                    //
                     // The seek only NARROWS — `passes` still applies the
                     // whole WHERE — so no answer can change. Positions
                     // arrive visibility-filtered by the same predicate the
@@ -547,7 +545,6 @@ impl Engine {
             // v7.39 (round 979) — the same idea for a single bound INT
             // window ORDER BY: sort on the i64 instead of on a heap vector
             // per row.
-            //
             // Measured at 400k rows (round 978, ablation, answer checked
             // byte-for-byte against the general path on a key column that
             // is a permutation): `row_number() OVER (ORDER BY k)` went
@@ -558,7 +555,6 @@ impl Engine {
             // 132.0 ms on a three-integer table and 132.5 with a 200-byte
             // column added, and a per-row COPY does scale with width
             // (round 976 measured that at +36 ns/row/200 bytes).
-            //
             // Gated to ROW_NUMBER, which is the one function that reads
             // neither key vector — it numbers the order it is handed.
             // `rank` and `dense_rank` compare adjacent entries' order keys
@@ -12275,7 +12271,10 @@ pub(crate) fn value_to_order_key(v: &Value) -> Result<OrderKey, EngineError> {
         // raised "ORDER BY of this value type is not supported" — or,
         // while an oid cast to regclass was answering plain text, sorted
         // by the NAME without saying so.
-        Value::RegClass(oid, _) | Value::RegProc(oid, _) | Value::RegType(oid, _) => {
+        Value::RegClass(oid, _)
+        | Value::RegProc(oid, _)
+        | Value::RegType(oid, _)
+        | Value::Reg(_, oid, _) => {
             return Ok(OrderKey::Int(i128::from(*oid)));
         }
         // v7.5.0 — Value is #[non_exhaustive]; future variants need
@@ -15991,6 +15990,7 @@ fn oid_comparison_mismatch(
                 | spg_storage::DataType::RegClass
                 | spg_storage::DataType::RegType
                 | spg_storage::DataType::RegProc
+                | spg_storage::DataType::Reg(_)
         )
     };
     match e {

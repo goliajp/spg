@@ -1336,6 +1336,10 @@ pub(crate) fn write_data_type(out: &mut Vec<u8>, t: DataType) {
         DataType::AclItemArray => out.push(91),
         DataType::Char1Array => out.push(92),
         DataType::RegTypeArray => out.push(93),
+        DataType::Reg(kind) => {
+            out.push(94);
+            out.push(kind.tag());
+        }
         DataType::Xid8 => out.push(74),
         DataType::Oid => out.push(75),
         // v7.39 (round 694) — tag 76, `oid[]`. Its BODY is a BigIntArray's,
@@ -1552,6 +1556,13 @@ impl Cursor<'_> {
             90 => Ok(DataType::AnyArray),
             91 => Ok(DataType::AclItemArray),
             92 => Ok(DataType::Char1Array),
+            93 => Ok(DataType::RegTypeArray),
+            94 => {
+                let tag = self.read_u8()?;
+                crate::RegKind::from_tag(tag)
+                    .map(DataType::Reg)
+                    .ok_or_else(|| StorageError::Corrupt(format!("reg kind tag {tag}")))
+            }
             74 => Ok(DataType::Xid8),
             75 => Ok(DataType::Oid),
             76 => Ok(DataType::OidArray),
@@ -2067,6 +2078,7 @@ fn value_body_encoded_len(v: &Value<'_>, _ty: DataType) -> usize {
         Value::RegClass(..)
         | Value::RegProc(..)
         | Value::RegType(..)
+        | Value::Reg(..)
         | Value::Tid(..)
         | Value::Cid(_) => 0,
         Value::Null => 0,
@@ -2111,29 +2123,13 @@ pub fn encode_row_body_dense_into(row: &Row<'_>, schema: &TableSchema, out: &mut
     encode_row_body_dense_masked_into(row, schema, &[], out);
 }
 
-/// v7.37 (round 995) — [`encode_row_body_dense_into`] that does not STORE
-/// the columns the caller will not read.
-///
-/// The pruning that existed before this was on the decode side only, so a
-/// sort of `SELECT id FROM t ORDER BY k` still carried every row's whole
-/// payload through the sort and out to the spill file. Measured against
-/// PG18 on 400k rows: SPG wrote 215 bytes per row where PG wrote 18.1, and
-/// the endpoint lost. Removing the wide column from the TABLE (changing no
-/// code) moved SPG's spill to 13 bytes per row and the loss disappeared,
-/// which is what identified the stored payload rather than the spill
-/// machinery as the cost.
-///
-/// The mechanism is the NULL bitmap this encoding already has: a column
-/// marked null contributes ZERO body bytes, and the decoder hands back
-/// `Value::Null` for it without advancing. So "drop this column" is
-/// exactly "write it as null" — the arity, and therefore every positional
-/// access downstream, is untouched, and no decoder change is needed.
-///
-/// `needed[i]` false means column `i` is stored as null; `&[]` stores
-/// everything. A wrong mask is a SILENT wrong answer (the column reads
-/// NULL), which is why the only caller takes its mask from
-/// `sort_record_columns_needed`, which answers empty for anything it
-/// cannot prove, and holds the SAME mask for the decode.
+/// v7.37 (round 995) — [`encode_row_body_dense_into`] that stores the
+/// columns the caller will not read as null (zero body bytes; the decoder
+/// hands back `Value::Null`), so a sort of `SELECT id … ORDER BY k` no longer
+/// carries every row's payload to the spill file (215 -> 13 bytes a row on
+/// 400k rows). `&[]` stores everything. A wrong mask is a silent wrong
+/// answer, so the only caller takes it from `sort_record_columns_needed`,
+/// which answers empty for anything it cannot prove, and decodes with it.
 pub fn encode_row_body_dense_masked_into(
     row: &Row<'_>,
     schema: &TableSchema,
@@ -2166,24 +2162,11 @@ pub fn encode_row_body_dense_masked_into(
     }
 }
 
-/// Inverse of [`encode_row_body_dense`]. Reads one row's body from
-/// `bytes` and returns it plus the number of bytes consumed (so a
-/// caller decoding a back-to-back stream of rows can advance its
-/// cursor). Returns `StorageError::Corrupt` on truncation, bad
-/// UTF-8, or unknown cell tags.
-/// v7.37 (round 923) — [`decode_row_body_dense`] that does not build the
-/// columns the caller will not read.
-///
-/// Priced ADDITIVELY, which is why it is trusted: three extra full decodes
-/// per row cost 6.50 ms at 10k rows, three extra PRUNED ones 3.43 ms, so
-/// skipping one 200-byte text halves a decode (2.17 -> 1.14 ms). Three
-/// earlier REMOVAL ablations put the whole decode at 4.3-4.6 ms and were
-/// all inflated, because removing it took downstream work along.
-///
-/// `needed[i]` false means the caller drops column `i`; a `Value::Null`
-/// placeholder keeps the arity so positional access still lands. Only
-/// length-prefixed cells are skipped; fixed-width ones are read normally.
-/// `&[]` is the unpruned decode.
+/// v7.37 (round 923) — a dense-row decode that does not build the columns
+/// the caller will not read: `needed[i]` false leaves a `Value::Null`
+/// placeholder so positional access still lands; only length-prefixed
+/// cells are skipped. `&[]` is the unpruned decode. Priced additively:
+/// skipping one 200-byte text halves a decode (2.17 -> 1.14 ms at 10k rows).
 pub fn decode_row_body_dense_pruned(
     bytes: &[u8],
     schema: &TableSchema,
@@ -2946,6 +2929,7 @@ pub(crate) fn write_value(out: &mut Vec<u8>, v: &Value<'_>) {
         Value::RegClass(..)
         | Value::RegProc(..)
         | Value::RegType(..)
+        | Value::Reg(..)
         | Value::Tid(..)
         | Value::Xid(_)
         | Value::Cid(_) => out.push(0),
@@ -4085,6 +4069,14 @@ impl<'a> Cursor<'a> {
                     DataType::RegType => Value::RegType(oid, name),
                     _ => Value::RegProc(oid, name),
                 })
+            }
+            DataType::Reg(kind) => {
+                let oid = self.read_i64()?;
+                Ok(Value::Reg(
+                    kind,
+                    oid,
+                    alloc::format!("{oid}").into_boxed_str(),
+                ))
             }
             DataType::Float => Ok(Value::Float(self.read_f64()?)),
             DataType::Real => Ok(Value::Real(self.read_f32()?)),

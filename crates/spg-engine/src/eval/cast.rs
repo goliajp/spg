@@ -86,163 +86,56 @@ pub(crate) const OPAQUE_TYPES: &[&str] = &[
     "gtsvector",
 ];
 
-fn cast_reg_misc(kind: &str, s: &str) -> Result<Value<'static>, EvalError> {
-    let bare = s
-        .strip_prefix("pg_catalog.")
-        .unwrap_or(s)
-        .trim()
-        .to_string();
-    match kind {
-        "regconfig" => {
-            const CONFIGS: &[&str] = &[
-                "simple",
-                "arabic",
-                "armenian",
-                "basque",
-                "catalan",
-                "danish",
-                "dutch",
-                "english",
-                "finnish",
-                "french",
-                "german",
-                "greek",
-                "hindi",
-                "hungarian",
-                "indonesian",
-                "irish",
-                "italian",
-                "lithuanian",
-                "nepali",
-                "norwegian",
-                "portuguese",
-                "romanian",
-                "russian",
-                "serbian",
-                "spanish",
-                "swedish",
-                "tamil",
-                "turkish",
-                "yiddish",
-            ];
-            if CONFIGS.contains(&bare.as_str()) {
-                Ok(Value::text(bare))
-            } else {
-                Err(EvalError::TypeMismatch {
-                    detail: alloc::format!("text search configuration \"{s}\" does not exist"),
-                })
-            }
-        }
-        // v7.39 (round 513) — `regcollation`. PG lowercases an UNQUOTED
-        // identifier before it looks, which is why `'C'::regcollation` is
-        // "collation \"c\" for encoding \"UTF8\" does not exist" there while
-        // `'\"C\"'::regcollation` resolves — measured, and the reason the
-        // quoted form is the one anybody writes. The rendering keeps the
-        // quotes PG puts back on a name that needs them.
-        "regcollation" => {
-            let quoted = bare.starts_with('"') && bare.ends_with('"') && bare.len() >= 2;
-            let name = if quoted {
-                bare[1..bare.len() - 1].to_string()
-            } else {
-                bare.to_ascii_lowercase()
-            };
-            const COLLATIONS: &[&str] = &["C", "POSIX", "default", "ucs_basic"];
-            match COLLATIONS.iter().find(|c| **c == name) {
-                // PG re-quotes anything that is not a plain lowercase word.
-                Some(c) => Ok(Value::text(
-                    if c.chars().all(|ch| ch.is_ascii_lowercase() || ch == '_') && *c != "default" {
-                        (*c).to_string()
-                    } else {
-                        alloc::format!("\"{c}\"")
-                    },
-                )),
-                None => Err(EvalError::TypeMismatch {
-                    detail: alloc::format!(
-                        "collation \"{name}\" for encoding \"UTF8\" does not exist"
-                    ),
-                }),
-            }
-        }
-        "regdictionary" => {
-            if bare == "simple" || bare.ends_with("_stem") {
-                Ok(Value::text(bare))
-            } else {
-                Err(EvalError::TypeMismatch {
-                    detail: alloc::format!("text search dictionary \"{s}\" does not exist"),
-                })
-            }
-        }
-        "regproc" => {
-            let hits = crate::system_catalog::PG_PROC_FUNCS
-                .iter()
-                .filter(|(_, n, ..)| *n == bare)
-                .count();
-            match hits {
-                0 => Err(EvalError::TypeMismatch {
-                    detail: alloc::format!("function \"{s}\" does not exist"),
-                }),
-                1 => Ok(Value::text(bare)),
-                _ => Err(EvalError::TypeMismatch {
-                    detail: alloc::format!("more than one function named \"{bare}\""),
-                }),
-            }
-        }
-        "regprocedure" => {
-            // `name(argtype, ...)` — resolve the name, canonicalize each
-            // argument type, and re-render.
-            let Some((fname, rest)) = bare.split_once('(') else {
-                return Err(EvalError::TypeMismatch {
-                    detail: alloc::format!("expected a left parenthesis in \"{s}\""),
-                });
-            };
-            let Some(args_txt) = rest.strip_suffix(')') else {
-                return Err(EvalError::TypeMismatch {
-                    detail: alloc::format!("expected a right parenthesis in \"{s}\""),
-                });
-            };
-            let fname = fname.trim().to_ascii_lowercase();
-            let args: Vec<String> = if args_txt.trim().is_empty() {
-                Vec::new()
-            } else {
-                args_txt
-                    .split(',')
-                    .map(|a| {
-                        crate::conversions::regtype_canonical_name(a.trim()).ok_or_else(|| {
-                            EvalError::TypeMismatch {
-                                detail: alloc::format!("type \"{}\" does not exist", a.trim()),
-                            }
-                        })
-                    })
-                    .collect::<Result<_, _>>()?
-            };
-            let nargs = args.len() as i32;
-            let known = crate::system_catalog::PG_PROC_FUNCS
-                .iter()
-                .any(|(_, n, _, na, _)| *n == fname && *na == nargs);
-            if !known {
-                return Err(EvalError::TypeMismatch {
-                    detail: alloc::format!("function \"{s}\" does not exist"),
-                });
-            }
-            Ok(Value::text(alloc::format!("{fname}({})", args.join(","))))
-        }
-        // regoper / regoperator: SPG has no operator catalog; every core
-        // operator symbol is multiply overloaded in PG, so a known symbol
-        // reports PG's ambiguity and anything else does not exist.
-        _ => {
-            let sym: String = bare.chars().filter(|c| !c.is_whitespace()).collect();
-            let core_op = !sym.is_empty() && sym.chars().all(|c| "+-*/<>=~!@#%^&|`?".contains(c));
-            if core_op {
-                Err(EvalError::TypeMismatch {
-                    detail: alloc::format!("more than one operator named {sym}"),
-                })
-            } else {
-                Err(EvalError::TypeMismatch {
-                    detail: alloc::format!("operator does not exist: {s}"),
-                })
-            }
-        }
+/// Oid 0 as a regclass or regtype: `-`.
+fn zero_reg(target: &CastTarget) -> Value<'static> {
+    if matches!(target, CastTarget::RegType) {
+        Value::RegType(0, "-".into())
+    } else {
+        Value::RegClass(0, "-".into())
     }
+}
+
+/// `'…'::regproc` without a catalog: a built-in function by name, or an
+/// oid written as digits; `-` is oid 0.
+fn cast_regproc(s: &str) -> Result<Value<'static>, EvalError> {
+    let t = s.trim();
+    if t == "-" {
+        return Ok(Value::RegProc(0, "-".into()));
+    }
+    if let Ok(oid) = t.parse::<i64>() {
+        return Ok(regproc_of_oid(oid));
+    }
+    let bare = t.strip_prefix("pg_catalog.").unwrap_or(t);
+    let hits: Vec<i64> = crate::system_catalog::PG_PROC_FUNCS
+        .iter()
+        .filter(|(_, n, ..)| *n == bare)
+        .map(|(oid, ..)| *oid)
+        .collect();
+    match hits.as_slice() {
+        [oid] => Ok(Value::RegProc(*oid, bare.into())),
+        [] => Err(EvalError::TypeMismatch {
+            detail: alloc::format!("function \"{t}\" does not exist"),
+        }),
+        _ => Err(EvalError::TypeMismatch {
+            detail: alloc::format!("more than one function named \"{bare}\""),
+        }),
+    }
+}
+
+/// A regproc for an oid: the built-in's name (qualified when it is
+/// overloaded, so it would not come back to this one), `-` for 0, else
+/// the number.
+fn regproc_of_oid(oid: i64) -> Value<'static> {
+    let funcs = crate::system_catalog::PG_PROC_FUNCS;
+    let name = match funcs.iter().find(|(o, ..)| *o == oid) {
+        _ if oid == 0 => String::from("-"),
+        None => oid.to_string(),
+        Some((_, n, ..)) if funcs.iter().filter(|f| f.1 == *n).count() > 1 => {
+            alloc::format!("pg_catalog.{n}")
+        }
+        Some((_, n, ..)) => String::from(*n),
+    };
+    Value::RegProc(oid, name.into())
 }
 
 /// v7.39 (round 355, M13) — `BINARY expr` / `CAST(expr AS BINARY[(n)])`.
@@ -529,9 +422,10 @@ pub fn cast_value_ref_in(
             // (unlike the padded wire display).
             Value::BpChar(s) => s.trim_end_matches(' ').to_string(),
             // v7.39 (read01 ruleutils.c) — regclass::text is the name.
-            Value::RegClass(_, name) | Value::RegProc(_, name) | Value::RegType(_, name) => {
-                name.to_string()
-            }
+            Value::RegClass(_, name)
+            | Value::RegProc(_, name)
+            | Value::RegType(_, name)
+            | Value::Reg(_, _, name) => name.to_string(),
             _ => value_to_text(&v),
         })),
         // v7.39 (round 254) — the integer targets refuse a NUMERIC special
@@ -547,10 +441,13 @@ pub fn cast_value_ref_in(
         CastTarget::BigInt | CastTarget::Int
             if matches!(
                 v,
-                Value::RegClass(..) | Value::RegProc(..) | Value::RegType(..)
+                Value::RegClass(..) | Value::RegProc(..) | Value::RegType(..) | Value::Reg(..)
             ) =>
         {
-            let (Value::RegClass(oid, _) | Value::RegProc(oid, _) | Value::RegType(oid, _)) = v
+            let (Value::RegClass(oid, _)
+            | Value::RegProc(oid, _)
+            | Value::RegType(oid, _)
+            | Value::Reg(_, oid, _)) = v
             else {
                 unreachable!("guarded above")
             };
@@ -713,6 +610,10 @@ pub fn cast_value_ref_in(
                 // the search_path; SPG is single-schema so
                 // dropping is always safe.
                 let bare = s.rsplit('.').next().unwrap_or(&s).to_string();
+                // `-` is oid 0, as for every reg type
+                if bare.trim() == "-" {
+                    return Ok(zero_reg(target));
+                }
                 // 9.0.0 — PostgreSQL's `regclassin` / `regtypein` read an
                 // all-digit string as the OID itself, and the object need
                 // not exist: `'999999'::regclass` is `999999` on 18.6.
@@ -779,7 +680,9 @@ pub fn cast_value_ref_in(
                     Value::BigInt(n) => n,
                     _ => unreachable!(),
                 };
-                if matches!(target, CastTarget::RegType)
+                if n == 0 {
+                    Ok(zero_reg(target))
+                } else if matches!(target, CastTarget::RegType)
                     && let Some(name) = crate::conversions::regtype_oid_to_name_owned(n)
                 {
                     Ok(Value::RegType(n, name.into_boxed_str()))
@@ -1115,6 +1018,15 @@ pub fn cast_value_ref_in(
             // v7.39 (round 607) — matched against the static list rather than
             // through an owned lowercase copy. The copy was built for every
             // row and thrown away on every row that is not one of these.
+            if let Some(kind) = spg_storage::RegKind::from_type_name(name) {
+                let scope = super::reg_types::RegScope {
+                    cat: None,
+                    engine: None,
+                };
+                if let Some(r) = super::reg_types::cast(scope, kind, &v) {
+                    return r;
+                }
+            }
             if let Some(lower_name) = REG_MISC_TYPES
                 .iter()
                 .copied()
@@ -1129,9 +1041,9 @@ pub fn cast_value_ref_in(
                     // number itself: `1::INT::REGPROC` is `1`, and
                     // `1247::OID::REGPROC` is `1247`. SPG refused the whole
                     // integer family with "accepts TEXT".
-                    Value::SmallInt(n) => return Ok(Value::text(n.to_string())),
-                    Value::Int(n) => return Ok(Value::text(n.to_string())),
-                    Value::BigInt(n) => return Ok(Value::text(n.to_string())),
+                    Value::SmallInt(n) => return Ok(regproc_of_oid(i64::from(*n))),
+                    Value::Int(n) => return Ok(regproc_of_oid(i64::from(*n))),
+                    Value::BigInt(n) => return Ok(regproc_of_oid(*n)),
                     // 9.0.0 — a reg value cast to its OWN type is itself.
                     // PostgreSQL 18.6: `'int4in'::regproc::regproc` is
                     // `int4in`. Once the catalog's `regproc` columns stopped
@@ -1149,9 +1061,10 @@ pub fn cast_value_ref_in(
                     }
                     // A reg value cast to a DIFFERENT reg type goes through
                     // its name, as PostgreSQL does.
-                    Value::RegProc(_, n) | Value::RegClass(_, n) | Value::RegType(_, n) => {
-                        n.to_string()
-                    }
+                    Value::RegProc(_, n)
+                    | Value::RegClass(_, n)
+                    | Value::RegType(_, n)
+                    | Value::Reg(_, _, n) => n.to_string(),
                     other => {
                         return Err(EvalError::TypeMismatch {
                             detail: alloc::format!(
@@ -1161,7 +1074,7 @@ pub fn cast_value_ref_in(
                         });
                     }
                 };
-                return cast_reg_misc(lower_name, &s);
+                return cast_regproc(&s);
             }
             // v7.39 (round 514) — the remaining catalog-shaped types. Each
             // validates its own text form and keeps it, which is what PG's

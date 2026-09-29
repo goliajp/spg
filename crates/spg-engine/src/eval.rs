@@ -39,6 +39,7 @@ mod format;
 pub(crate) mod functions;
 mod inet;
 pub(crate) mod math;
+pub(crate) mod reg_types;
 mod regexp;
 mod resolve;
 mod sequence_fns;
@@ -2792,6 +2793,18 @@ fn eval_cast_arm(
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
     let v = eval_expr(expr, row, ctx)?;
+    // The reg* types beyond regclass / regtype / regproc (`reg_types`).
+    if let CastTarget::Named(written) = target
+        && let Some(kind) = spg_storage::RegKind::from_type_name(written.trim_matches('"'))
+    {
+        let scope = reg_types::RegScope {
+            cat: ctx.catalog,
+            engine: ctx.engine,
+        };
+        if let Some(r) = reg_types::cast(scope, kind, &v) {
+            return r;
+        }
+    }
     // v7.39 (round 473) — `<oid>::regclass` names the relation.
     //
     // The cast itself has no catalog, so it answered the bare number:
@@ -2810,7 +2823,14 @@ fn eval_cast_arm(
             _ => None,
         };
         if let Some(oid) = oid
-            && let Some(name) = crate::system_catalog::relation_display_for_oid(cat, oid)
+            && let Some(name) =
+                crate::system_catalog::relation_display_for_oid(cat, oid).or_else(|| {
+                    // a system catalog's own relation, by its fixed oid
+                    crate::system_catalog::CATALOG_RELATIONS
+                        .iter()
+                        .find(|(_, o, ..)| *o == oid)
+                        .map(|(n, ..)| alloc::string::String::from(*n))
+                })
         {
             // 9.0.0 — keep the OID. This answered the NAME as plain text,
             // so an oid cast to regclass rendered right and was wrong for
@@ -2916,90 +2936,6 @@ fn eval_cast_arm(
                 })
             };
         }
-        // v7.39 (round 513) — `regnamespace` and `regrole` resolve against
-        // things that live outside the type table: schemas on the catalog,
-        // roles on the engine. They belong here for the same reason the
-        // relation check above does — this is the arm that can see them.
-        // v7.39 (round 526) — the NUMERIC direction, which is the one a
-        // catalog join uses: `relnamespace::regnamespace` names the
-        // schema a relation lives in, and it errored with "unsupported
-        // cast target" while `'public'::regnamespace` worked. Round 513
-        // added the name direction only, so the half that reads a
-        // catalog was the half missing.
-        if (name.eq_ignore_ascii_case("regnamespace") || name.eq_ignore_ascii_case("regrole"))
-            && let Some(oid) = match &v {
-                Value::Int(n) => Some(i64::from(*n)),
-                Value::BigInt(n) => Some(*n),
-                _ => None,
-            }
-        {
-            let named = if name.eq_ignore_ascii_case("regnamespace") {
-                ctx.engine.and_then(|e| {
-                    crate::system_catalog::schema_name_for_oid(e.active_catalog(), oid)
-                })
-            } else {
-                ctx.engine.and_then(|e| e.role_name_for_oid(oid))
-            };
-            // PG prints the bare number for an oid that names nothing,
-            // exactly as `regclass` does.
-            return Ok(Value::text(
-                named.unwrap_or_else(|| alloc::format!("{oid}")),
-            ));
-        }
-        if name.eq_ignore_ascii_case("regnamespace")
-            && let Value::Text(t) = &v
-        {
-            let want = t.trim().trim_matches('"');
-            // 7.38.1 S5.1 — the name direction answers the DUAL
-            // (oid, name) value for the schemas with a published oid:
-            // regnamespace IS an oid in PG, and pg_dump compares it
-            // against numeric namespace columns (`opcnamespace =
-            // 'pg_catalog'::regnamespace`) — while the wire render
-            // stays the NAME, as PG's does (the round-513 contract).
-            // The RegClass dual carries exactly that pair. A user
-            // schema without a published oid keeps plain text.
-            return if spg_storage::is_builtin_schema(want) || cat.schema_exists(want) {
-                Ok(match want {
-                    "pg_catalog" => Value::RegClass(11, "pg_catalog".into()),
-                    "public" => Value::RegClass(2200, "public".into()),
-                    "information_schema" => Value::RegClass(13000, "information_schema".into()),
-                    _ => Value::text(want.to_string()),
-                })
-            } else {
-                Err(EvalError::TypeMismatch {
-                    detail: alloc::format!("schema \"{want}\" does not exist"),
-                })
-            };
-        }
-        if name.eq_ignore_ascii_case("regrole")
-            && let Value::Text(t) = &v
-        {
-            let want = t.trim().trim_matches('"').to_string();
-            // PG ships predefined roles that exist whether or not anybody
-            // created them; SPG carries the rest on the engine.
-            const PREDEFINED: &[&str] = &[
-                "pg_read_all_data",
-                "pg_write_all_data",
-                "pg_monitor",
-                "pg_read_all_settings",
-                "pg_read_all_stats",
-                "pg_stat_scan_tables",
-                "pg_signal_backend",
-                "pg_checkpoint",
-                "pg_maintain",
-                "pg_use_reserved_connections",
-                "pg_create_subscription",
-            ];
-            let known = PREDEFINED.iter().any(|r| r.eq_ignore_ascii_case(&want))
-                || ctx.engine.is_some_and(|e| e.role_exists(&want));
-            return if known {
-                Ok(Value::text(want))
-            } else {
-                Err(EvalError::TypeMismatch {
-                    detail: alloc::format!("role \"{want}\" does not exist"),
-                })
-            };
-        }
         // v7.39 (round 509) — the cast target is checked even when the
         // operand is NULL. `cast_value_in` short-circuits a NULL before it
         // looks at the target, so `NULL::nosuchtype` silently answered NULL
@@ -3059,6 +2995,11 @@ fn eval_cast_arm(
             && let Some(name) = crate::system_catalog::relation_name_for_oid(cat, oid)
         {
             return Ok(Value::RegClass(oid, name.into()));
+        }
+        if let Value::Text(s) = &v
+            && s.trim() == "-"
+        {
+            return Ok(Value::RegClass(0, "-".into()));
         }
         if let (Value::Text(s), Some(cat)) = (&v, ctx.catalog) {
             // 9.0.0 (C9) — `'sa.t'::regclass` names the relation in `sa`.
@@ -3659,7 +3600,9 @@ fn eval_array_arm(
             // `oid = ANY(…)` compared bigint against text and was
             // refused — while the identical `oid = 'pg_class'::regclass`
             // worked. Same defect the IN-list gate had, one layer down.
-            Value::RegClass(..) | Value::RegProc(..) | Value::RegType(..) => has_bigint = true,
+            Value::RegClass(..) | Value::RegProc(..) | Value::RegType(..) | Value::Reg(..) => {
+                has_bigint = true
+            }
             _ => has_text = true,
         }
     }
@@ -3748,9 +3691,10 @@ fn eval_array_arm(
                 // the arm below panics rather than errors. Round 652 added
                 // the reg family to the classifier and this materialiser
                 // took a wire-visible panic until it learned them too.
-                Value::RegClass(oid, _) | Value::RegProc(oid, _) | Value::RegType(oid, _) => {
-                    Some(oid)
-                }
+                Value::RegClass(oid, _)
+                | Value::RegProc(oid, _)
+                | Value::RegType(oid, _)
+                | Value::Reg(_, oid, _) => Some(oid),
                 _ => unreachable!(),
             })
             .collect();

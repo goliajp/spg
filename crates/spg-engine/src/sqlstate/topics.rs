@@ -97,6 +97,14 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
         "cannot alter inherited column",
         "cannot drop inherited constraint",
     ];
+    // reg* input: a malformed signature, and a collation that is not there
+    if msg.ends_with("expected a left parenthesis") || msg.ends_with("expected a right parenthesis")
+    {
+        return Some("22P02");
+    }
+    if msg.contains("\" for encoding \"UTF8\" does not exist") {
+        return Some("42704");
+    }
     if HIERARCHY.iter().any(|m| msg.contains(m)) {
         return Some("42P16");
     }

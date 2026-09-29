@@ -104,6 +104,7 @@ const fn data_type_to_wire(t: DataType) -> WireType {
         DataType::RegClass
         | DataType::RegType
         | DataType::RegProc
+        | DataType::Reg(_)
         | DataType::PgNodeTree
         | DataType::AnyArray
         | DataType::AclItemArray
@@ -310,13 +311,7 @@ fn value_to_wire(v: &Value) -> WireValue {
         } => WireValue::Text(spg_engine::eval::format_interval_kinded(
             *months, *days, *micros, *kind,
         )),
-        // v7.10.4 — BYTEA goes on the wire as PG hex text
-        // (`\x` + lowercase hex). RowDescription advertises OID 17
-        // (`pg_type_oid` covers that), and PG text-mode clients
-        // expect this exact format. Binary-mode (sqlx/pgx Bind)
-        // path lands when the wire layer grows BYTEA binary
-        // codec — for now binary fetches surface as the hex text
-        // and clients decode normally.
+        // BYTEA travels as PG hex text (`\x` + lowercase hex), OID 17.
         Value::Bytes(b) => WireValue::Text(spg_engine::eval::format_bytea_hex(b)),
         // v7.10.9 — TEXT[] goes on the wire as PG external array
         // form (`{a,b,NULL}`). RowDescription advertises OID 1009.
@@ -381,9 +376,10 @@ fn value_to_wire(v: &Value) -> WireValue {
         Value::Macaddr(m) => WireValue::Text(spg_engine::format_macaddr(m)),
         Value::Macaddr8(m) => WireValue::Text(spg_engine::format_macaddr8(m)),
         Value::PgLsn(l) => WireValue::Text(spg_engine::format_pg_lsn(*l)),
-        Value::RegClass(_, name) | Value::RegProc(_, name) | Value::RegType(_, name) => {
-            WireValue::Text(name.to_string())
-        }
+        Value::RegClass(_, name)
+        | Value::RegProc(_, name)
+        | Value::RegType(_, name)
+        | Value::Reg(_, _, name) => WireValue::Text(name.to_string()),
         Value::BitString { nbits, bytes } => {
             WireValue::Text(spg_engine::format_bit_string(*nbits, bytes))
         }

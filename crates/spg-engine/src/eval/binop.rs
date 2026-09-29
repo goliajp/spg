@@ -2255,24 +2255,10 @@ pub(crate) fn add_interval_to_micros(
         .ok_or_else(|| EvalError::TypeMismatch {
             detail: "timestamp out of range".into(),
         })?;
-    // v7.39 (read01 timestamp.c) — PG's lower bound (4714-11-24 BC,
-    // Unix-epoch microseconds); arithmetic below it errors like PG.
-    //
-    // v7.38.19 — this said the delta was at the LOWER end, "~30 years
-    // before PG's 2000-based ceiling", and re-measuring it found the
-    // opposite. `'4714-11-24 BC'::timestamp` is accepted by both, byte
-    // for byte. It is the UPPER bound that differs, and by far more than
-    // thirty years: PG accepts `'294276-12-31 23:59:59'::timestamp` and
-    // SPG answers `date/time field value out of range`. Recorded delta
-    // RD-3; the sentence it replaces had been wrong since it was
-    // written, which is what a claim nobody re-measures becomes.
-    // v7.38.19 — the upper bound was bisected and its cause found, so
-    // nobody has to do it again: SPG accepts to year 294247,
-    // PostgreSQL to 294276, and `i64::MAX` microseconds from 1970 lands
-    // in year 294247.02. SPG counts from 1970 and PostgreSQL from 2000,
-    // so PostgreSQL's identical 64-bit counter reaches thirty years
-    // further. The delta IS the epoch difference — not a bound to raise.
-    // RD-3 in docs/RECORDED_DELTAS.md, where the condition is `do not`.
+    // v7.39 (read01 timestamp.c) — PG's lower bound (4714-11-24 BC, Unix-epoch
+    // microseconds); arithmetic below it errors like PG. The upper bound
+    // differs by the epochs (SPG counts from 1970, PG from 2000: year 294247
+    // against 294276), recorded delta RD-3.
     const TS_MIN: i64 = -210_866_803_200_000_000;
     if out < TS_MIN {
         return Err(EvalError::TypeMismatch {
@@ -6110,37 +6096,15 @@ pub(super) fn compare(
         (Value::Xid(_), _) | (_, Value::Xid(_)) => return xid_compare(op, l, r),
         _ => {}
     }
-    // v7.39 (round 641) — a transaction id has EQUALITY and nothing else.
-    // Measured on PG18: `xid = xid`, `xid <> xid`, `xid = integer` and
-    // `xid <> integer` all answer; `xid < xid`, `<=`, `>`, `>=` and
-    // `xid < integer` are all "operator does not exist". The reason is
-    // that the counter wraps, so `<` between two ids does not mean what
-    // it reads like — PG declines rather than answer wrongly, and SPG
-    // answered all four.
-    //
-    // The pair is asymmetric, and deliberately: PG has `xideqint4` but
-    // no commutator, so `1 = '1'::xid` is an error there too. Matching
-    // that is not pedantry — a query that relies on the reversed
-    // spelling works here and breaks on the database SPG stands in for.
-    //
-    // Placed AFTER the same-variant fast path above, which cannot match
-    // an Xid, so an integer comparison never pays for this.
-    // PG implicitly casts an unknown-type string literal to the other
-    // operand's type (`i = '5'`, `1 = '1'`, `2 < '10'`). When one side is Text
-    // and the other is a typed scalar, coerce the Text to that type first.
-    // Text-vs-Text stays a string comparison, and Bool has its own arm, so
-    // both are left alone.
-    //
-    // v7.39 (round 704) — an UNKNOWN numeric-family literal that won't parse
-    // raises the type's input-function error in PG (`invalid input syntax
-    // for type integer: "abc"`); an explicit `::text` operand raises the
-    // OPERATOR error (`1 IS DISTINCT FROM 'a'::text`, measured). This
-    // function sees two Values and cannot tell those apart — the first cut
-    // of round 704 propagated the input error from HERE and broke the
-    // typed-text shapes (the r238 pin and corpus 19 both caught it). The
-    // distinction lives where the Expr is visible: the eval Binary arm
-    // rewrites the fall-through error for an unknown string literal, and
-    // the predicate compiler bails that shape to the tree evaluator.
+    // v7.39 (round 641) — a transaction id has equality and nothing else (it
+    // wraps, so `<` would mislead): `xid = xid` and `xid = integer` answer,
+    // every ordering is "operator does not exist", and `integer = xid` is
+    // refused too, as PG has no commutator. After the same-variant fast path,
+    // so an integer comparison never pays for this.
+    // An unknown-type string literal takes the other operand's type (`i =
+    // '5'`); Text-vs-Text and Bool are left alone. Whether a literal that
+    // won't parse raises the input error or the operator error depends on the
+    // Expr, which the eval Binary arm sees and this function does not (round 704).
     let needs_text_coerce = |other: &Value<'_>| -> Option<DataType> {
         match other.data_type() {
             // Text-vs-Text is a string comparison; an untyped operand can't
@@ -6488,28 +6452,58 @@ pub(super) fn compare(
         // fifth face of it, and the first where the cost came from arm
         // COUNT rather than from a statement or a branch.
         (
-            Value::RegClass(a, _) | Value::RegProc(a, _) | Value::RegType(a, _),
-            Value::RegClass(b, _) | Value::RegProc(b, _) | Value::RegType(b, _),
+            Value::RegClass(a, _)
+            | Value::RegProc(a, _)
+            | Value::RegType(a, _)
+            | Value::Reg(_, a, _),
+            Value::RegClass(b, _)
+            | Value::RegProc(b, _)
+            | Value::RegType(b, _)
+            | Value::Reg(_, b, _),
         ) => a.cmp(b),
-        (Value::RegClass(a, _) | Value::RegProc(a, _) | Value::RegType(a, _), Value::BigInt(b)) => {
-            a.cmp(b)
-        }
-        (Value::BigInt(a), Value::RegClass(b, _) | Value::RegProc(b, _) | Value::RegType(b, _)) => {
-            a.cmp(b)
-        }
-        (Value::RegClass(a, _) | Value::RegProc(a, _) | Value::RegType(a, _), Value::Int(b)) => {
-            a.cmp(&i64::from(*b))
-        }
-        (Value::Int(a), Value::RegClass(b, _) | Value::RegProc(b, _) | Value::RegType(b, _)) => {
-            i64::from(*a).cmp(b)
-        }
+        (
+            Value::RegClass(a, _)
+            | Value::RegProc(a, _)
+            | Value::RegType(a, _)
+            | Value::Reg(_, a, _),
+            Value::BigInt(b),
+        ) => a.cmp(b),
+        (
+            Value::BigInt(a),
+            Value::RegClass(b, _)
+            | Value::RegProc(b, _)
+            | Value::RegType(b, _)
+            | Value::Reg(_, b, _),
+        ) => a.cmp(b),
+        (
+            Value::RegClass(a, _)
+            | Value::RegProc(a, _)
+            | Value::RegType(a, _)
+            | Value::Reg(_, a, _),
+            Value::Int(b),
+        ) => a.cmp(&i64::from(*b)),
+        (
+            Value::Int(a),
+            Value::RegClass(b, _)
+            | Value::RegProc(b, _)
+            | Value::RegType(b, _)
+            | Value::Reg(_, b, _),
+        ) => i64::from(*a).cmp(b),
         // Text form compares by name (the pre-dual-shape contract).
-        (Value::RegClass(_, a) | Value::RegProc(_, a) | Value::RegType(_, a), Value::Text(b)) => {
-            a.as_ref().cmp(b.as_ref())
-        }
-        (Value::Text(a), Value::RegClass(_, b) | Value::RegProc(_, b) | Value::RegType(_, b)) => {
-            a.as_ref().cmp(b.as_ref())
-        }
+        (
+            Value::RegClass(_, a)
+            | Value::RegProc(_, a)
+            | Value::RegType(_, a)
+            | Value::Reg(_, _, a),
+            Value::Text(b),
+        ) => a.as_ref().cmp(b.as_ref()),
+        (
+            Value::Text(a),
+            Value::RegClass(_, b)
+            | Value::RegProc(_, b)
+            | Value::RegType(_, b)
+            | Value::Reg(_, _, b),
+        ) => a.as_ref().cmp(b.as_ref()),
         // v7.37.17 — same-type array `=` / `<>` / `<` / `<=` / `>` /
         // `>=` for the remaining Ord-element array variants. PG's
         // `array_cmp` total order = element-wise (`cmp_array`); uuid is

@@ -18,9 +18,8 @@
 //! Logging:
 //! - `SPG_LOG_FORMAT=json` → every server event goes out as a
 //!   single-line JSON object on stderr instead of human-readable
-//!   text. Suitable for loki / cloudwatch / datadog ingestion.
-//! - default (env unset or any other value) → existing
-//!   `eprintln!`-style text. Backwards-compatible.
+//!   text, for loki / cloudwatch / datadog ingestion.
+//! - otherwise → `eprintln!`-style text.
 //!
 //! HTTP listener:
 //! - Opt-in via `SPG_HTTP_ADDR=host:port`. When set, a tiny
@@ -599,6 +598,7 @@ fn approx_row_bytes(schema: &TableSchema) -> u64 {
                 | DataType::RegClass
                 | DataType::RegType
                 | DataType::RegProc
+                | DataType::Reg(_)
                 | DataType::PgNodeTree
                 | DataType::AnyArray
                 | DataType::AclItemArray

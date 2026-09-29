@@ -108,7 +108,6 @@ pub fn spawn_listener(
     // `spg-follower`); the ones that actually serve clients were the
     // anonymous ones, which is exactly backwards for anyone reading a
     // profile, a crash log or `ps -M`.
-    //
     // It cost a round: profiling a DELETE, the only way to find the serving
     // thread was "first block in the sample that mentions an engine frame",
     // which is a guess, and the attribution it produced turned out to be
@@ -122,7 +121,6 @@ pub fn spawn_listener(
                 };
                 // 9.0.4 — `max_connections` and the idle timeout reach
                 // THIS listener too.
-                //
                 // Both were claimed and set on the native accept loop
                 // only, and every PostgreSQL client arrives here: a
                 // server told to cap connections at five took nine, and
@@ -130,7 +128,6 @@ pub fn spawn_listener(
                 // answered it after six. An operator's cap on a
                 // connection pool is what keeps the process from running
                 // out of memory.
-                //
                 // The slot is claimed HERE — before a thread exists — and
                 // the refusal is delivered after the startup message, the
                 // point PostgreSQL delivers it; a client that has not
@@ -407,7 +404,6 @@ fn handle_pg_simple_query(
     // pool keepalives don't need to show up in `spg_stat_activity` —
     // an integer ping has no diagnostic value to surface there.
     // Saves ~2-3 µs / query at the floor.
-    //
     // v7.40.12 — ONLY outside a transaction block. A pool keepalive is
     // sent in autocommit, which is the whole population this fast path
     // exists for; inside a block `SELECT 1` is a query like any other,
@@ -483,7 +479,6 @@ fn handle_pg_simple_query(
     // so the slice form is drop-in.
     let sql: &str = sql_str.trim_end_matches(';').trim();
     // v7.39.2 — what the ENGINE is given keeps its terminator.
-    //
     // PostgreSQL names the token it stopped at: `SELECT 1 +;` is
     // `syntax error at or near ";"` there and `SELECT 1 +` (no
     // semicolon) is `syntax error at end of input`. SPG's parser already
@@ -8212,6 +8207,7 @@ fn encode_binary_cell(out: &mut Vec<u8>, v: &Value, ty: DataType) -> Result<(), 
                     | DataType::RegClass
                     | DataType::RegType
                     | DataType::RegProc
+                    | DataType::Reg(_)
             ) =>
         {
             put(&(*n as u32).to_be_bytes());
@@ -8235,7 +8231,10 @@ fn encode_binary_cell(out: &mut Vec<u8>, v: &Value, ty: DataType) -> Result<(), 
             put(&b);
         }
         Value::Xid(x) | Value::Cid(x) => put(&x.to_be_bytes()),
-        Value::RegClass(oid, _) | Value::RegType(oid, _) | Value::RegProc(oid, _) => {
+        Value::RegClass(oid, _)
+        | Value::RegType(oid, _)
+        | Value::Reg(_, oid, _)
+        | Value::RegProc(oid, _) => {
             put(&(*oid as u32).to_be_bytes());
         }
         Value::Real(x) => put(&x.to_be_bytes()),
@@ -8909,6 +8908,7 @@ const fn pg_type_oid(ty: DataType) -> u32 {
         DataType::RegClass => 2205,
         DataType::RegType => 2206,
         DataType::RegProc => 24,
+        DataType::Reg(kind) => kind.type_oid(),
         // 9.0.0 — the four the catalogs announce; see `DataType`.
         DataType::PgNodeTree => 194,
         DataType::AnyArray => 2277,

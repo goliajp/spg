@@ -71,7 +71,6 @@ impl Engine {
                 // MySQL prints the declared default, and `DEFAULT NULL`
                 // for a nullable column that has none; a NOT NULL column
                 // without one gets nothing.
-                //
                 // v7.39.2 — and a TEXT or BLOB column gets nothing
                 // either, whether or not it is nullable: those types
                 // cannot carry a literal default, so MySQL 9.7.2 writes
@@ -1076,6 +1075,7 @@ fn render_data_type(ty: DataType) -> String {
         DataType::RegClass => "REGCLASS".into(),
         DataType::RegType => "REGTYPE".into(),
         DataType::RegProc => "REGPROC".into(),
+        DataType::Reg(kind) => kind.type_name().to_ascii_uppercase(),
         DataType::PgNodeTree => "PG_NODE_TREE".into(),
         DataType::AnyArray => "ANYARRAY".into(),
         DataType::AclItemArray => "ACLITEM[]".into(),

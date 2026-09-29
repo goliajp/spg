@@ -57,7 +57,7 @@ fn send_startup(s: &mut TcpStream, user: &str) {
     s.write_all(&out).unwrap();
 }
 
-fn handshake(addr: &str) -> TcpStream {
+pub(crate) fn handshake(addr: &str) -> TcpStream {
     let mut s = common::connect_to(addr);
     s.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
     send_startup(&mut s, "anyone");
@@ -72,7 +72,7 @@ fn handshake(addr: &str) -> TcpStream {
 
 /// Run a simple query and return the type OID of each column in the
 /// `RowDescription`, or an empty vec when the server sent none.
-fn column_type_oids(s: &mut TcpStream, sql: &str) -> Vec<u32> {
+pub(crate) fn column_type_oids(s: &mut TcpStream, sql: &str) -> Vec<u32> {
     let mut q = Vec::new();
     q.push(b'Q');
     let mut body = sql.as_bytes().to_vec();

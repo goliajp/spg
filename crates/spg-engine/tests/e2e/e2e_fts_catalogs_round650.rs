@@ -16,7 +16,7 @@
 //! (`supported: simple, english`).
 //!
 //! Four of the five text-search catalogs are published with what SPG
-//! actually has: two configurations, two dictionaries, one parser, two
+//! actually has: five configurations, five dictionaries, one parser, two
 //! templates. PG ships thirty of the first two; listing thirty would
 //! claim support the engine does not have, which is the lesson round 639
 //! paid for on `pg_type`. `EMPTY_PG_CATALOGS`'s own comment had already
@@ -89,7 +89,7 @@ fn round650_an_unimplemented_dictionary_is_refused_not_echoed() {
     let mut e = Engine::new();
     // Each of these used to come back as the lowercased input, because
     // the dictionary was chosen by `name.contains("english")`.
-    for dict in ["french_stem", "german_stem", "russian_stem", "nosuchdict"] {
+    for dict in ["russian_stem", "danish_stem", "nosuchdict"] {
         let err = e
             .execute(&format!("SELECT ts_lexize('{dict}', 'renards')"))
             .unwrap_err();
@@ -102,21 +102,29 @@ fn round650_an_unimplemented_dictionary_is_refused_not_echoed() {
 }
 
 #[test]
-fn round650_the_refusal_uses_pgs_words() {
+fn a_snowball_dictionary_spg_has_stems_as_pg_does() {
     let mut e = Engine::new();
-    let err = e
-        .execute("SELECT ts_lexize('french_stem', 'renards')")
-        .expect_err("SPG has no french stemmer; echoing the input is the bug");
-    assert!(
-        err.to_string()
-            .contains("text search dictionary \"french_stem\" does not exist"),
-        "unexpected message: {err}"
+    // PG 18.6: `{renard}`, `{hund}`, `{corr}`
+    assert_eq!(
+        one(&mut e, "SELECT ts_lexize('french_stem', 'renards')"),
+        "{renard}"
     );
-    // `english` is a CONFIGURATION, and PG refuses it here too.
+    assert_eq!(
+        one(&mut e, "SELECT ts_lexize('german_stem', 'Hunde')"),
+        "{hund}"
+    );
+    assert_eq!(
+        one(&mut e, "SELECT ts_lexize('spanish_stem', 'corriendo')"),
+        "{corr}"
+    );
     let err = e
         .execute("SELECT ts_lexize('english', 'running')")
-        .expect_err("english is a config, not a dictionary");
-    assert!(err.to_string().contains("does not exist"), "{err}");
+        .expect_err("english is a configuration");
+    assert!(
+        err.to_string()
+            .contains("text search dictionary \"english\" does not exist"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -124,11 +132,17 @@ fn round650_the_text_search_catalogs_list_what_spg_has() {
     let mut e = Engine::new();
     assert_eq!(
         rows(&mut e, "SELECT cfgname FROM pg_ts_config ORDER BY cfgname"),
-        vec!["english", "simple"]
+        vec!["english", "french", "german", "simple", "spanish"]
     );
     assert_eq!(
         rows(&mut e, "SELECT dictname FROM pg_ts_dict ORDER BY dictname"),
-        vec!["english_stem", "simple"]
+        vec![
+            "english_stem",
+            "french_stem",
+            "german_stem",
+            "simple",
+            "spanish_stem"
+        ]
     );
     assert_eq!(
         rows(&mut e, "SELECT prsname FROM pg_ts_parser"),
@@ -145,7 +159,13 @@ fn round650_the_text_search_catalogs_list_what_spg_has() {
     // on them lands where it expects.
     assert_eq!(
         rows(&mut e, "SELECT oid, cfgname FROM pg_ts_config ORDER BY oid"),
-        vec!["3748|simple", "13248|english"]
+        vec![
+            "3748|simple",
+            "13184|english",
+            "13190|french",
+            "13192|german",
+            "13220|spanish"
+        ]
     );
     // …and every dictionary's template resolves.
     assert_eq!(
@@ -206,8 +226,8 @@ fn round651_the_token_type_model_arrived() {
     let mut e = Engine::new();
     assert_eq!(
         one(&mut e, "SELECT count(*) FROM pg_ts_config_map"),
-        "38",
-        "nineteen mapped types per configuration, two configurations"
+        "95",
+        "nineteen mapped types per configuration, five configurations"
     );
     assert_eq!(
         one(&mut e, "SELECT count(*) FROM ts_token_type('default')"),

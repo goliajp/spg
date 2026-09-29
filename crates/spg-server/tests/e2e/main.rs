@@ -1,5 +1,4 @@
-//! Every e2e module in one test target, run in parallel in-process; each
-//! spawns its own server on a kernel-assigned port (`common::unique_nanos`).
+//! Every e2e module in one test target; each spawns its own server.
 
 #[path = "../common/mod.rs"]
 mod common;
@@ -488,6 +487,7 @@ mod e2e_rbac;
 mod e2e_read_section_errors_920;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_recursive_cte;
+mod e2e_reg_types_920;
 mod e2e_rel_estimates_920;
 #[allow(clippy::uninlined_format_args, unsafe_code)]
 mod e2e_replay_only;

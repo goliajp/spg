@@ -387,7 +387,7 @@ fn parse_fts_args(
             Some(name_str) => crate::fts::TsConfig::from_name(name_str).ok_or_else(|| {
                 EvalError::TypeMismatch {
                     detail: format!(
-                        "text search config not implemented: {name_str:?} (supported: simple, english)"
+                        "text search config not implemented: {name_str:?} (supported: simple, english, french, german, spanish)"
                     ),
                 }
             })?,
@@ -397,10 +397,16 @@ fn parse_fts_args(
             None => crate::fts::TsConfig::English,
         },
         Some(Value::Null) => return Ok((crate::fts::TsConfig::Simple, None)),
+        // a regconfig renders as the configuration's name
+        Some(Value::Reg(spg_storage::RegKind::Config, _, name_str)) => {
+            crate::fts::TsConfig::from_name(name_str).ok_or_else(|| EvalError::TypeMismatch {
+                detail: format!("text search configuration \"{name_str}\" does not exist"),
+            })?
+        }
         Some(Value::Text(name_str)) => crate::fts::TsConfig::from_name(name_str).ok_or_else(|| {
             EvalError::TypeMismatch {
                 detail: format!(
-                    "text search config not implemented: {name_str:?} (supported: simple, english)"
+                    "text search config not implemented: {name_str:?} (supported: simple, english, french, german, spanish)"
                 ),
             }
         })?,
@@ -971,16 +977,21 @@ pub(super) fn fts_ts_headline(
             Some(name_str) => crate::fts::TsConfig::from_name(name_str).ok_or_else(|| {
                 EvalError::TypeMismatch {
                     detail: format!(
-                        "text search config not implemented: {name_str:?} (supported: simple, english)"
+                        "text search config not implemented: {name_str:?} (supported: simple, english, french, german, spanish)"
                     ),
                 }
             })?,
             None => crate::fts::TsConfig::English,
         },
+        Some(Value::Reg(spg_storage::RegKind::Config, _, name_str)) => {
+            crate::fts::TsConfig::from_name(name_str).ok_or_else(|| EvalError::TypeMismatch {
+                detail: format!("text search configuration \"{name_str}\" does not exist"),
+            })?
+        }
         Some(Value::Text(name_str)) => {
             crate::fts::TsConfig::from_name(name_str).ok_or_else(|| EvalError::TypeMismatch {
                 detail: format!(
-                    "text search config not implemented: {name_str:?} (supported: simple, english)"
+                    "text search config not implemented: {name_str:?} (supported: simple, english, french, german, spanish)"
                 ),
             })?
         }
@@ -1228,28 +1239,13 @@ pub(super) fn fts_ts_headline(
         return Ok(Value::text(render(0, min_words.max(1).min(n))));
     }
     if max_fragments > 0 {
-        // v7.39 (FTS mark_hl_fragments 研读轮) — PG's MaxFragments
-        // selector, clean-room from the studied behaviour of
-        // wparser_def.c's mark_hl_fragments/hlCover/get_next_fragment
-        // (read01 dir-tsearch note + PG18 source study):
-        //   1. hlCover walks minimal windows that contain every
-        //      top-level AND branch of the query (an OR branch matches
-        //      at any of its terms' positions).
-        //   2. Each cover splits into fragments of at most MaxWords
-        //      whose both ends are query words.
-        //   3. Greedy pick: most interesting words, ties to fewer
-        //      words, MaxFragments times; each pick stretches — left
-        //      by at most (MaxWords - len) / 2, right with the whole
-        //      remainder — never crossing an already-chosen fragment,
-        //      then shrinks both ends off BAD endpoints (a short word
-        //      of <= ShortWord chars or an all-digit word, unless it
-        //      is itself a query word). Overlapping candidates are
-        //      excluded, chosen fragments render in document order.
-        //   4. No cover at all -> the first MinWords words (the only
-        //      place MinWords matters in fragment mode).
-        // SPG's token stream has no SPACE/TAG tokens (separators ride
-        // on the preceding word), so PG's NONWORDTOKEN skips collapse
-        // away and every token counts as one word.
+        // v7.39 — PG's MaxFragments selection (behaviour of wparser_def.c's
+        // mark_hl_fragments): covers holding every top-level AND branch split
+        // into fragments of at most MaxWords ending on query words; greedy picks
+        // (most query words, then fewest words) stretched without crossing a
+        // chosen fragment and trimmed off short or all-digit ends; no cover
+        // gives the first MinWords words. SPG's tokens carry their separators,
+        // so every token counts as one word.
         let interesting: Vec<bool> = tokens.iter().map(|t| t.is_match).collect();
         let is_bad_endpoint = |i: usize| -> bool {
             if interesting[i] {

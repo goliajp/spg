@@ -2332,7 +2332,6 @@ pub(crate) fn parse_time_str(s: &str) -> Option<i64> {
     // BOTH engines do this: `'2020-01-02 03:04:05'::time` is `03:04:05`
     // on PostgreSQL 18.6 and `TIME('2020-01-02 03:04:05')` is the same
     // on MySQL 9.7.2. SPG refused it as invalid input syntax.
-    //
     // The date half is only dropped when what precedes the space really
     // is a date: `10:30 x` stays a refusal.
     if let Some((head, tail)) = s.split_once(' ') {
@@ -2544,7 +2543,6 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
         "macaddr8" => DataType::Macaddr8,
         "pg_lsn" => DataType::PgLsn,
         // v7.39 (read01 varbit.c) — the B'...' literal's internal target.
-        //
         // 9.0.0 — and it is the FIXED-width type. PostgreSQL 18.6 types
         // `B'101'` as `"bit"`, and this said `bit varying`, so `\gdesc`
         // and `pg_typeof` both named the wrong one of the two types the
@@ -2629,7 +2627,6 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
         // CastTarget variants, so they never reached the postfix `[]`
         // handling); `oid[]` and `name[]` parsed and then met `type
         // "oid_array" does not exist`.
-        //
         // They land on TextArray rather than a variant apiece for the
         // reason the scalars do NOT: a reg* value renders as a NAME, and
         // TextArray already carries and renders names. `oid_array` is the
@@ -3270,12 +3267,10 @@ pub(crate) fn mysql_fit_warning(
         // v7.39 — the NOUN is the column's type, and MySQL is not
         // consistent about its case. Measured on 9.7.2, one string into
         // each:
-        //
         //     BIGINT   Incorrect integer value: 'abc' …
         //     DECIMAL  Incorrect decimal value: 'abc' …
         //     FLOAT    Incorrect FLOAT value: 'abc' …
         //     DOUBLE   Incorrect DOUBLE value: 'abc' …
-        //
         // Two lower-case, two upper-case. A drop-in copies that rather
         // than tidying it.
         let noun = match schema.ty {
@@ -3364,18 +3359,14 @@ pub(crate) fn mysql_ignore_fit(v: Value<'static>, schema: &ColumnSchema) -> Valu
         return Value::BigInt(leading_numeric_prefix(s));
     }
     // v7.39 — a DECIMAL that will not fit clamps to the column's bound.
-    //
     // Not a message fix: SPG REFUSED this even in a non-strict session,
     // where MySQL stores the bound and warns. Measured on 9.7.2 with
     // `sql_mode=''` and `DECIMAL(3,1)`:
-    //
     //     9999  ->  99.9      -9999  ->  -99.9      1.26  ->  1.3
-    //
     // The last is ordinary rounding to the declared scale and happens in
     // strict mode too; only the first two are the overflow. A bulk load
     // into a non-strict session stopped here on a row MySQL would have
     // taken.
-    //
     // With the value bent, the STRICT path gets its answer from the same
     // classifier as every other type — `Out of range value for column 'd'
     // at row 1`, errno 1264 — instead of PostgreSQL's `numeric field
@@ -3402,7 +3393,6 @@ pub(crate) fn mysql_ignore_fit(v: Value<'static>, schema: &ColumnSchema) -> Valu
         // declared scale is ordinary coercion and happens in strict mode
         // too: `DECIMAL(3,1) <- 1.26` stores `1.3` on both engines and in
         // both modes.
-        //
         // The first cut returned the restated value unconditionally, and
         // the classifier — which decides "did not fit" by comparing before
         // with after — read that rounding as an overflow. Strict sessions
@@ -4124,7 +4114,6 @@ fn coerce_untyped_value(
     match (&v, expected) {
         // A regclass IS an oid — it coerces to any integer width, and to text
         // through its relation name.
-        //
         // v7.39 (round 667) — `DataType::Oid` is listed with BigInt here and
         // is not optional. Giving the `oid` name its own DataType turned
         // `'text'::regtype::oid` from a coercion into a column of type
@@ -4133,15 +4122,24 @@ fn coerce_untyped_value(
         // together; the other two are the bigint materialiser below and the
         // classifier that decides a value is reg-shaped.
         (
-            Value::RegClass(oid, _) | Value::RegProc(oid, _) | Value::RegType(oid, _),
+            Value::RegClass(oid, _)
+            | Value::RegProc(oid, _)
+            | Value::RegType(oid, _)
+            | Value::Reg(_, oid, _),
             DataType::BigInt | DataType::Oid,
         ) => Ok(Value::BigInt(*oid)),
         (
-            Value::RegClass(oid, _) | Value::RegProc(oid, _) | Value::RegType(oid, _),
+            Value::RegClass(oid, _)
+            | Value::RegProc(oid, _)
+            | Value::RegType(oid, _)
+            | Value::Reg(_, oid, _),
             DataType::Int,
         ) => Ok(Value::Int(i32::try_from(*oid).unwrap_or(i32::MAX))),
         (
-            Value::RegClass(_, name) | Value::RegProc(_, name) | Value::RegType(_, name),
+            Value::RegClass(_, name)
+            | Value::RegProc(_, name)
+            | Value::RegType(_, name)
+            | Value::Reg(_, _, name),
             DataType::Text,
         ) => Ok(Value::text(alloc::string::String::from(name.as_ref()))),
         // v7.39 (read01 round 55) — SPG stores a composite-typed column as
@@ -4540,7 +4538,10 @@ pub(crate) fn coerce_to_oid(v: &Value<'_>) -> Result<Option<Value<'static>>, Eva
         // declared type and take another road; once the reg family got
         // `DataType::RegType` and friends, this is the road, and it
         // answered `cannot cast regtype to USER-DEFINED`.
-        Value::RegClass(oid, _) | Value::RegProc(oid, _) | Value::RegType(oid, _) => *oid,
+        Value::RegClass(oid, _)
+        | Value::RegProc(oid, _)
+        | Value::RegType(oid, _)
+        | Value::Reg(_, oid, _) => *oid,
         Value::Text(t) => match t.trim().parse::<i64>() {
             Ok(n) => n,
             Err(_) => {
@@ -4706,7 +4707,6 @@ pub(crate) fn coerce_value(
     // v7.38.8 — text reaching a json/jsonb column is validated here, the
     // way PG validates at its own input boundary, and reports what PG
     // reports when it will not parse.
-    //
     // It was not validated at all, and the comment where the coercion
     // used to live said so outright: "no structural validation — the
     // responsibility for valid JSON lies with the producer". The jsonb
@@ -4717,12 +4717,10 @@ pub(crate) fn coerce_value(
     // that row raised instead — including, in v7.38.7, one on the
     // checkpoint thread, which is the worst place for it: writes keep
     // being acknowledged while nothing reaches disk.
-    //
     // Handled ahead of the match so the message names the real problem.
     // Reported through the generic path it read `expected Jsonb, actual
     // Text`, which describes a coercion that is ordinarily fine and
     // says nothing about the document being malformed.
-    //
     // This boundary is also what the accessors now rest on: with it
     // enforced, a `Value::Json` is valid by construction, and `->>`
     // stops parsing the whole document once per row to find that out.
@@ -4832,7 +4830,6 @@ pub(crate) fn coerce_value(
                 // `123456789::real::numeric` is `123457000`. SPG answered
                 // `12345.678`, `1.2345679`, `123456790` — more digits than a
                 // float4 carries, presented as if it did.
-                //
                 // Found while adding `to_char(real, …)`: PG routes that
                 // through numeric, not float8, so the missing overload was the
                 // symptom and this cast was the cause.
@@ -5094,7 +5091,6 @@ pub(crate) fn coerce_value(
         (Value::BigInt(n), DataType::Bool) => Some(Value::Bool(n != 0)),
         // v7.38.8 — text reaching a json/jsonb column is validated, the
         // way PG validates at its own input boundary.
-        //
         // It was not, and the comment here said so: "no structural
         // validation — the responsibility for valid JSON lies with the
         // producer". The jsonb arm went further and swallowed the parse
@@ -6827,7 +6823,11 @@ pub(crate) fn types_unify(a: DataType, b: DataType) -> bool {
     fn oidish(t: DataType) -> bool {
         matches!(
             t,
-            DataType::Oid | DataType::RegClass | DataType::RegType | DataType::RegProc
+            DataType::Oid
+                | DataType::RegClass
+                | DataType::RegType
+                | DataType::RegProc
+                | DataType::Reg(_)
         )
     }
     fn integral(t: DataType) -> bool {

@@ -788,7 +788,6 @@ pub(super) fn pg_typeof_name(v: &Value) -> &'static str {
             // `'{}'::json` returns "json"; the jsonb case is
             // covered when an explicit ::jsonb cast lands as
             // Value::Json too — see below override at call site).
-            //
             // The eval-arm above for pg_typeof handles the
             // disambiguation via Expr-shape probing.
             "json"
@@ -842,6 +841,7 @@ pub(super) fn pg_typeof_name(v: &Value) -> &'static str {
         // v7.39 (round 648) — `pg_typeof('text'::regtype)` said `text`
         // while the value was a plain Text; PG says `regtype`.
         Value::RegType(..) => "regtype",
+        Value::Reg(kind, ..) => kind.type_name(),
         Value::RegProc(_, name) => {
             if name.contains('(') {
                 "regprocedure"

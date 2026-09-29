@@ -7,6 +7,7 @@
 mod dropped_attributes;
 mod function_oids;
 pub(crate) mod indexes;
+pub(crate) mod proc_argtypes;
 mod relation_oids;
 mod triggerdef;
 pub(crate) mod user_types;
@@ -300,6 +301,7 @@ pub(crate) fn pg_data_type_text(ty: DataType) -> alloc::string::String {
         DataType::RegClass => "regclass",
         DataType::RegType => "regtype",
         DataType::RegProc => "regproc",
+        DataType::Reg(kind) => kind.type_name(),
         DataType::PgNodeTree => "pg_node_tree",
         DataType::AnyArray => "anyarray",
         DataType::AclItemArray => "aclitem[]",
@@ -1078,7 +1080,6 @@ pub(crate) fn synth_information_schema_schemata(
     // MySQL 9.7.2 answers `utf8mb4` and `utf8mb4_0900_ai_ci`. SPG
     // presented PG's shape to both, so a MySQL client asking either got
     // NULL or `column does not exist`.
-    //
     // Appended in the MySQL dialect only, which is how `column_type`
     // joins `information_schema.columns`: the view's shape stays PG's on
     // a PG session.
@@ -1456,18 +1457,18 @@ pub(crate) fn synth_pg_ts_config_map(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<
     ];
     let mut rows = Vec::new();
     // (config oid, is-english) — PG's own oids, as round 650 published.
-    for (cfg_oid, english) in [(3748i64, false), (13248i64, true)] {
+    for (cfg_oid, _, stem_oid, ..) in TS_CONFIGS {
         for t in TYPES {
-            let Some(dict) = t.dictionary(english) else {
+            let Some(dict) = t.dictionary(*stem_oid != SIMPLE_DICT) else {
                 continue;
             };
             rows.push(Row::new(alloc::vec![
-                Value::BigInt(cfg_oid),
+                Value::BigInt(*cfg_oid),
                 Value::Int(*t as i32),
                 Value::Int(1),
                 Value::BigInt(match dict {
-                    TsDict::Simple => 3765,
-                    TsDict::EnglishStem => 13247,
+                    TsDict::Simple => SIMPLE_DICT,
+                    TsDict::EnglishStem => *stem_oid,
                 }),
             ]));
         }
@@ -1476,6 +1477,43 @@ pub(crate) fn synth_pg_ts_config_map(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<
 }
 
 /// three of them are one piece of work.
+/// The text search configurations SPG performs (`fts::TsConfig`), each
+/// with its dictionary: `(config oid, name, dict oid, dict name, init)`,
+/// PostgreSQL 18.6's oids.
+const TS_CONFIGS: &[(i64, &str, i64, &str, Option<&str>)] = &[
+    (3748, "simple", SIMPLE_DICT, "simple", None),
+    (
+        13184,
+        "english",
+        13183,
+        "english_stem",
+        Some("language = 'english', stopwords = 'english'"),
+    ),
+    (
+        13190,
+        "french",
+        13189,
+        "french_stem",
+        Some("language = 'french', stopwords = 'french'"),
+    ),
+    (
+        13192,
+        "german",
+        13191,
+        "german_stem",
+        Some("language = 'german', stopwords = 'german'"),
+    ),
+    (
+        13220,
+        "spanish",
+        13219,
+        "spanish_stem",
+        Some("language = 'spanish', stopwords = 'spanish'"),
+    ),
+];
+const SIMPLE_DICT: i64 = 3765;
+const SNOWBALL_TEMPLATE: i64 = 13170;
+
 pub(crate) fn synth_pg_ts_config(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = alloc::vec![
         ColumnSchema::new("oid", DataType::Oid, false),
@@ -1484,22 +1522,18 @@ pub(crate) fn synth_pg_ts_config(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
         ColumnSchema::new("cfgowner", DataType::Oid, false),
         ColumnSchema::new("cfgparser", DataType::Oid, false),
     ];
-    let rows = alloc::vec![
-        Row::new(alloc::vec![
-            Value::BigInt(3748),
-            Value::text("simple"),
-            Value::BigInt(11),
-            Value::BigInt(10),
-            Value::BigInt(3722),
-        ]),
-        Row::new(alloc::vec![
-            Value::BigInt(13248),
-            Value::text("english"),
-            Value::BigInt(11),
-            Value::BigInt(10),
-            Value::BigInt(3722),
-        ]),
-    ];
+    let rows = TS_CONFIGS
+        .iter()
+        .map(|(oid, name, ..)| {
+            Row::new(alloc::vec![
+                Value::BigInt(*oid),
+                Value::text(*name),
+                Value::BigInt(11),
+                Value::BigInt(10),
+                Value::BigInt(3722),
+            ])
+        })
+        .collect();
     (schema, rows)
 }
 
@@ -1512,24 +1546,23 @@ pub(crate) fn synth_pg_ts_dict(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'s
         ColumnSchema::new("dicttemplate", DataType::Oid, false),
         ColumnSchema::new("dictinitoption", DataType::Text, true),
     ];
-    let rows = alloc::vec![
-        Row::new(alloc::vec![
-            Value::BigInt(3765),
-            Value::text("simple"),
-            Value::BigInt(11),
-            Value::BigInt(10),
-            Value::BigInt(3727),
-            Value::Null,
-        ]),
-        Row::new(alloc::vec![
-            Value::BigInt(13247),
-            Value::text("english_stem"),
-            Value::BigInt(11),
-            Value::BigInt(10),
-            Value::BigInt(13234),
-            Value::text("language = 'english', stopwords = 'english'"),
-        ]),
-    ];
+    let rows = TS_CONFIGS
+        .iter()
+        .map(|(_, _, oid, name, init)| {
+            let (template, init) = match init {
+                Some(o) => (SNOWBALL_TEMPLATE, Value::text(*o)),
+                None => (3727, Value::Null),
+            };
+            Row::new(alloc::vec![
+                Value::BigInt(*oid),
+                Value::text(*name),
+                Value::BigInt(11),
+                Value::BigInt(10),
+                Value::BigInt(template),
+                init,
+            ])
+        })
+        .collect();
     (schema, rows)
 }
 
@@ -1581,7 +1614,7 @@ pub(crate) fn synth_pg_ts_template(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Ro
             Value::RegProc(0, "-".into()), // tmpllexize
         ]),
         Row::new(alloc::vec![
-            Value::BigInt(13234),
+            Value::BigInt(SNOWBALL_TEMPLATE),
             Value::text("snowball"),
             Value::BigInt(11),
             Value::RegProc(0, "-".into()), // tmplinit
@@ -1659,7 +1692,6 @@ pub(crate) fn synth_pg_inherits(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'s
     // the rows, `pg_dump` wrote the partitions' indexes alone, so a
     // restore lost the declaration and a partition created afterwards
     // inherited nothing.
-    //
     // The pairing is by COLUMNS, not by name: a child's index is named
     // after the child, and the columns are what the template gave it.
     let all = catalog_indexes(cat);
@@ -2837,7 +2869,6 @@ pub(crate) fn synth_pg_statistic(
         let sk = crate::statistics::stat_key(cat, &key).expect("a table has an OID");
         // v7.38.18 — the REAL statistics, and only for columns ANALYZE
         // has actually visited.
-        //
         // This emitted one all-zero row per column of every table,
         // analysed or not. A test could therefore assert a row count
         // from it and pass without ANALYZE having run — and one did:
@@ -2845,7 +2876,6 @@ pub(crate) fn synth_pg_statistic(
         // analysed is two rows of statistics", above a comment reading
         // "'It returned OK' is not evidence that it did anything". It
         // was counting the stub.
-        //
         // PostgreSQL has no row here for an un-analysed column, and
         // neither do we now. `stadistinct` follows PG's sign
         // convention: a positive number is a count, a negative one is
@@ -3144,11 +3174,9 @@ pub(crate) fn synth_pg_collation(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
     ];
     // v7.38.18 (G1) — every collation PG 18.4 publishes that this build
     // can actually perform.
-    //
     // Three rows stood here, and a column declared `COLLATE
     // "en_US.utf8"` therefore worked while the catalogue said the
     // collation did not exist — the same disagreement `pg_settings` had.
-    //
     // The candidate list is PG's; the filter is ours. A name this build
     // cannot perform is NOT emitted, because a row here is a promise
     // that `COLLATE <name>` will be honoured, and `collate::is_supported`
@@ -3959,7 +3987,6 @@ pub(crate) fn pg_subscription_schema() -> Vec<ColumnSchema> {
         ColumnSchema::new("substream", DataType::Bool, false),
         // 8.0.2 — the eight PostgreSQL 18.6 also has, because pg_dump
         // asks for seven of them BY NAME.
-        //
         // It asks only when it believes the connected role is a
         // superuser, and it learns that from the `is_superuser`
         // ParameterStatus — one of the ten this release added to the
@@ -3967,7 +3994,6 @@ pub(crate) fn pg_subscription_schema() -> Vec<ColumnSchema> {
         // never issued this query began issuing it, and
         // `column s.subsynccommit does not exist` took `pg_dump` to
         // exit 1 against a server it had dumped a release earlier.
-        //
         // Nothing here is a subscription feature: this catalog is a
         // stub with a row per `CREATE SUBSCRIPTION` and the defaults
         // below are PostgreSQL's own for a freshly created one. What
@@ -4136,7 +4162,6 @@ pub(crate) fn synth_pg_replication_slots(cat: &Catalog) -> (Vec<ColumnSchema>, V
     // v7.39 (round 550) — the slots the catalog actually holds. This
     // was pinned empty, and the create/drop functions answered NULL, so
     // a replication setup script ran clean and made nothing.
-    //
     // `wal_status` reads `unreserved` — PG's own word for a slot that
     // no longer holds WAL back, which is the truth here: SPG keeps the
     // record, not the reservation.
@@ -4385,7 +4410,6 @@ pub(crate) fn synth_information_schema_table_constraints(
         // this version; sentori found the pair against 7.39.10, where a
         // schema-diff tool comparing the two sides saw a constraint on
         // ours that does not exist on PostgreSQL's.
-        //
         // An index that BACKS a constraint still gets its row from the
         // uniqueness-constraint loop above, which is where the
         // constraint lives.
@@ -4524,7 +4548,6 @@ pub(crate) fn schema_name_for_oid(cat: &Catalog, oid: i64) -> Option<alloc::stri
     }
     // v7.38.14 — a session's temporary namespace, which PG publishes as
     // `pg_temp_N` and SPG reported as `public`.
-    //
     // The objects themselves have been session-scoped since round 469 --
     // they carry a per-session name prefix, and another connection cannot
     // see or use them -- so the LIFETIME was never the defect the ledger
@@ -4532,10 +4555,19 @@ pub(crate) fn schema_name_for_oid(cat: &Catalog, oid: i64) -> Option<alloc::stri
     // migration tool reading `pg_class`/`pg_namespace` saw a temporary
     // object sitting in `public` and had no way to tell it apart from a
     // permanent one.
+    // (only while that session has a temporary relation: an oid in the
+    // band that names none is just a number, as on PG)
     if let Some(sid) = oid.checked_sub(TEMP_NS_OID_BASE)
         && (0..TEMP_NS_OID_SPAN).contains(&sid)
     {
-        return Some(alloc::format!("pg_temp_{sid}"));
+        let keys = cat
+            .iter_tables()
+            .map(|t| t.schema().name.as_str())
+            .chain(cat.views_all().keys().map(String::as_str));
+        let held = keys
+            .map(|k| spg_sql::namespace::split_key(k).1)
+            .any(|bare| crate::Engine::temp_session_of(bare).is_some_and(|s| i64::from(s) == sid));
+        return held.then(|| alloc::format!("pg_temp_{sid}"));
     }
     let name = match oid {
         11 => "pg_catalog",
@@ -4624,7 +4656,6 @@ pub(crate) fn synth_pg_class(
     use spg_storage::PartitionRole;
     let schema = pg_class_schema();
     // v7.39 (round 541) — the six PG18 columns pg_class did not publish.
-    //
     // `pg_dump`'s main relation query selects relfrozenxid, relminmxid
     // and reloptions by name and stopped on the first one missing. The
     // six are spliced in ONCE, at PG's own positions, rather than
@@ -5029,12 +5060,10 @@ pub(crate) fn synth_pg_class(
         ]));
     }
     // v7.39 (round 623, S05b) — the catalogs themselves.
-    //
     // `SELECT count(*) FROM pg_class WHERE relname = 'pg_class'` answered 0.
     // SPG's catalogs were invisible to the catalogs, so a tool asking what
     // relations exist saw the user's tables and nothing that would let it
     // ask about the catalogs it was about to query.
-    //
     // `relnamespace` is pg_catalog's oid, which is what keeps them OUT of
     // everything that lists user relations: every such query filters on the
     // namespace (pg_dump, psql \dt, and SPG's own pg_tables all do), and a
@@ -5370,7 +5399,6 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
             let typlen: i16 = type_len_of_oid(cat, atttypid);
             // attndims — number of array dimensions. Most array
             // types are 1-D in SPG; jagged / 2-D arrays report 2.
-            //
             // v7.39.11 — `smallint`, which is what PostgreSQL declares
             // it. Reported by sentori against 7.39.10, where it was
             // `integer`: a client that binds the column by its declared
@@ -5579,11 +5607,9 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
         }
     }
     // v7.39 (round 623, S05b) — the catalogs' OWN columns.
-    //
     // This loop walked the user's relations only, so `pg_attribute` could
     // not answer what columns `pg_class` has — the question a tool asks
     // BEFORE it queries pg_class. PG has 2584 such rows; SPG had none.
-    //
     // The types are what the relation actually publishes, read off the
     // synth's schema, so a column added to a catalog shows up here without
     // anyone remembering to. `attnotnull` follows the schema's own
@@ -5766,7 +5792,6 @@ const PG_SCALAR_TYPES: &[(i64, &str, i16, &str, &str, i64, i64)] = &[
     // 235 missing pg_proc rows made an existing pin go red: 19 of them
     // named a return type `pg_type` did not carry, so the catalog join
     // dropped them. The pin was right to refuse.
-    //
     // Every one of these is a type the engine really produces —
     // measured, not assumed: `point(1,2)` -> `(1,2)`,
     // `'pg_class'::regclass` -> `pg_class`, `acldefault('r',10)` ->
@@ -5867,6 +5892,7 @@ pub(crate) fn pg_type_oid(ty: DataType) -> i64 {
         DataType::RegClass => 2205,
         DataType::RegType => 2206,
         DataType::RegProc => 24,
+        DataType::Reg(kind) => i64::from(kind.type_oid()),
         DataType::PgNodeTree => 194,
         DataType::AnyArray => 2277,
         DataType::AclItemArray => 1034,
@@ -5936,7 +5962,6 @@ pub(crate) fn pg_type_oid(ty: DataType) -> i64 {
         DataType::TextArray2D => 1009,
         // v7.38.7 — the network / money / time-of-day family, which this
         // table never had.
-        //
         // `_ => 0` is not a harmless default here: this function is where
         // `pg_attribute.atttypid` comes from, so an `inet` column has been
         // reporting type OID 0 to anything that reflects on the schema,
@@ -5944,7 +5969,6 @@ pub(crate) fn pg_type_oid(ty: DataType) -> i64 {
         // as a scalar subquery over a uuid refusing to materialise —
         // sentori has 27 tables whose primary key is one — because that
         // path asks this function what type it is holding.
-        //
         // Every OID below is PG's own, and each has a matching entry in
         // `regtype_oid_to_name`, so the round trip closes.
         DataType::Money => 790,
@@ -6059,6 +6083,11 @@ pub(crate) const ARRAY_TYPE_OIDS: &[(i64, &str, i64)] = &[
 /// comparison — 82 rows — out of the first cut of this table.
 ///
 /// `(oid, name, kind, canmerge, canhash, left, right, result, com, negate, code, rest, join)`
+/// The built-in operators, `(oid, name, left, right)`; 0 for a missing side.
+pub(crate) fn builtin_operators() -> impl Iterator<Item = (i64, &'static str, i64, i64)> {
+    PG_OPERATORS.iter().map(|o| (o.0, o.1, o.5, o.6))
+}
+
 const PG_OPERATORS: &[(
     i64,
     &str,
@@ -15114,13 +15143,11 @@ pub(crate) fn synth_pg_operator(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'s
     ];
     // 9.0.0 (N22) — PostgreSQL 18.6's own rows, for every operator SPG
     // EVALUATES.
-    //
     // This was GENERATED: same-type comparisons over one type list,
     // same-type arithmetic over another, oids counting up from 70,000
     // and `oprcode` the literal `-`. It listed 330 rows where PG has
     // 799, and none of its oids, commutators or negators were the ones
     // a client resolves — so `oprcom` / `oprnegate` joined to nothing.
-    //
     // Which rows to carry was MEASURED, not guessed: each of PG's 799
     // was probed over the wire as `null::L <op> null::R`, and the 689
     // SPG answers are in `PG_OPERATORS`. A shape the probe cannot spell
@@ -15740,7 +15767,6 @@ pub(crate) fn synth_pg_type(
     // `pg_enum JOIN pg_type` came back empty and `WHERE typtype = 'e'` found
     // nothing — for a type that casts, compares and reports itself correctly
     // everywhere else. Composites and domains were absent for the same reason.
-    //
     // `typbasetype` carries the domain's base OID, which is what tells a
     // client the domain is over an integer; a composite's `typrelid` stays 0
     // because SPG does not give one a backing relation.
@@ -16049,15 +16075,13 @@ pub(crate) fn synth_pg_proc(
             "a" | "w" => 1000.0,
             _ => 0.0,
         };
-        // proargtypes — PG's `oidvector`; we don't have the per-arg
-        // type list in the table, so synthesise N placeholder zeros.
-        // ORMs that need the real list will fall back to the
-        // pg_proc.dat columns of pg_proc-loaded extensions.
-        //
-        // v7.39.11 — a real `oidvector`, so `unnest(proargtypes)` and
-        // `= ANY (proargtypes)` reach it; see `pg_index`'s vectors.
+        // proargtypes — PG 18.6's own list for a built-in; SPG's own
+        // functions (pg_spg) have none measured and keep N zeros.
         let arg_count = if nargs < 0 { 0 } else { nargs };
-        let argtypes: Vec<u32> = alloc::vec![0; usize::try_from(arg_count).unwrap_or(0)];
+        let argtypes: Vec<u32> = proc_argtypes::proc_argtypes(oid).map_or_else(
+            || alloc::vec![0; usize::try_from(arg_count).unwrap_or(0)],
+            <[u32]>::to_vec,
+        );
         rows.push(Row::new(alloc::vec![
             Value::BigInt(oid),
             Value::text::<String>(name.into()),
@@ -16382,7 +16406,6 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     // did not list. It had 90 rows against PG's 3415, so a tool asking
     // "does this function exist" was told no for almost everything the
     // engine can do.
-    //
     // Every row is measured, not declared. The dispatcher's names were
     // probed against the engine (rounds 636/637), the arity read out of its
     // own "takes N arg" errors, and the return type from
@@ -16391,7 +16414,6 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     // are here; the rest are stubs whose result is an untyped NULL, and
     // listing them with a made-up type would be inventing the thing this
     // catalog exists to report.
-    //
     // `pronargs` comes from PG where PG has the function — that is the
     // signature the implementation targets, and SPG's stubs accept any
     // arity, so its own arity probe is not evidence of the intended one.
@@ -16681,7 +16703,6 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (1706, "sign", "f", 1, 23),
     // 9.0.0 — pg_trgm returns `real` (700), measured on 18.6. It said
     // float8.
-    //
     // The pg_trgm family is numbered from 901000 because the 900000
     // band it was written into was already full: `show_trgm` and
     // `xmlforest` were BOTH 900086, and `word_similarity` and `isnull`
@@ -18355,7 +18376,6 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
         // v7.39.11 — a bare `CREATE UNIQUE INDEX` is an INDEX, and
         // PostgreSQL creates no constraint for it. This loop used to
         // synthesise one.
-        //
         // Reported by sentori against 7.39.10: a schema-diff tool
         // comparing the two sides sees a constraint on ours that does
         // not exist on PostgreSQL's — in their own dump that was
@@ -18363,7 +18383,6 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
         // constraint. Measured: `CREATE UNIQUE INDEX m6_ab ON m6 (a,b)`
         // gives PostgreSQL no `pg_constraint` row and gave us one with
         // `contype = 'u'`.
-        //
         // An index that BACKS a constraint still gets its row from the
         // uniqueness-constraint loop above, which is where the
         // constraint actually lives.
@@ -18568,7 +18587,6 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
     // and no relation (measured on 18.6). There were none, and `pg_dump`
     // reads a domain's constraints from exactly these rows: every domain
     // dumped without its CHECK, and restored accepting what it had refused.
-    //
     // Numbered in a band of their own. Following on from the table
     // constraints made their oids depend on how many tables the catalog
     // holds, and `pg_get_constraintdef` runs against a catalog that also
@@ -18674,13 +18692,11 @@ pub(crate) fn synth_pg_database(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
     // five, so `SELECT datfrozenxid FROM pg_database` — what a monitoring
     // query asks to watch wraparound — failed outright with "column does
     // not exist".
-    //
     // It also named the database `postgres` while `current_database()`
     // answers `spg`, so a client joining the two found no row at all.
     let schema = pg_database_schema();
     // v7.38.19 — every name this server answers to, not only the one the
     // asking session connected with.
-    //
     // SPG serves one database and accepts any name for it, so a
     // `CREATE DATABASE dd` succeeds and `dd` connects — and this table
     // listed exactly one row, whichever name the current session used.
@@ -18688,7 +18704,6 @@ pub(crate) fn synth_pg_database(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
     // was absent from the catalogue. `psql \l`, a migration tool asking
     // "does this database exist", and a backup script that enumerates
     // all read this table. Reported by sentori against 7.38.18.
-    //
     // The names are aliases onto one database, so every row carries the
     // same collation and the same frozen xid. That is the honest
     // rendering of what SPG is; showing one row was not.
@@ -18787,11 +18802,9 @@ pub(crate) fn synth_pg_roles(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<'st
     // bootstrap superuser is oid 10 and PostgreSQL's predefined roles carry
     // their own oids; `postgres` is listed only when it IS the bootstrap
     // role, as in PostgreSQL started with another POSTGRES_USER.
-    //
     // v7.39 (read01 round 58) — the three attributes are REAL. They used to
     // be hard-coded (`false, true, true`) because SPG had no role attributes;
     // a `CREATE ROLE devs NOLOGIN` would still have reported rolcanlogin=true.
-    //
     // v7.39 (round 696) — and the SESSION's own identity is listed: a
     // pg-wire client authenticates as some user, `current_user` reports
     // that name, and `pg_roles` has to list it for `'bench'::regrole` and
@@ -19754,7 +19767,6 @@ pub(crate) fn synth_pg_cast() -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     ];
     // v7.39 (round 635, F18) — the casts SPG performs, with PG's context
     // and method for each.
-    //
     // The table was not written from PG's source: it is PG's registered
     // casts restricted to the 33 base types SPG has, and rounds 633 and 634
     // then PROBED every one of them against the engine, closing the 23 it
@@ -19762,7 +19774,6 @@ pub(crate) fn synth_pg_cast() -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     // measured to perform, which is why the catalog can be published at all
     // — an earlier cut was held back rather than claim conversions the
     // engine refuses.
-    //
     // `castsource` / `casttarget` are PG's own type oids, which is what
     // SPG's pg_type already reports, so a join against it resolves.
     // `castfunc` is 0 throughout: PG names an implementation function per
@@ -19989,15 +20000,12 @@ pub(crate) const INSTALLED_EXTENSIONS: &[(&str, &str)] = &[
 /// round-12) answer truthfully about capability presence.
 pub(crate) fn synth_pg_extension(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     // v7.39 (round 539) — PG18's full eight columns, in its order.
-    //
     // Four were missing and `extnamespace` was the schema's NAME where
     // PG has its OID, which is what `pg_dump` joins on — so its very
     // first catalog query failed and no dump ran at all:
-    //
     //   SELECT x.tableoid, x.oid, x.extname, n.nspname, x.extrelocatable,
     //          x.extversion, x.extconfig, x.extcondition
     //   FROM pg_extension x JOIN pg_namespace n ON n.oid = x.extnamespace
-    //
     // Values measured on PG18 for an installed extension: owner 10,
     // namespace 11 (pg_catalog), not relocatable, and NULL for both
     // array columns.
@@ -20726,10 +20734,8 @@ pub(crate) fn canonical_gucs() -> &'static [(
         // `SHOW synchronous_commit` nor `pg_settings` admitted it existed:
         // a client that set it and read it back was told the parameter is
         // not recognised.
-        //
         // Metadata copied from PG18: `on | Write-Ahead Log / Settings |
         // enum | user`.
-        //
         // Nothing else was added. SPG lists thirty parameters because it
         // implements thirty; PG18's other 368 are knobs SPG does not read,
         // and reporting one would tell a tuning tool that turning it does
@@ -21189,7 +21195,6 @@ pub(crate) fn synth_pg_settings(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
     // this list stopped at the ones SPG reads, so `pg_settings` held 31
     // rows against PG's 398 and a client that enumerated settings saw a
     // server that looked unconfigured.
-    //
     // The row is not a new claim. `SHOW archive_command` already
     // answered `''` and `SET archive_command = 'x'` already answered
     // "cannot be changed now" — only `pg_settings` said the parameter
@@ -21197,7 +21202,6 @@ pub(crate) fn synth_pg_settings(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
     // disagreed. `source` is what separates the two groups: a parameter
     // SPG reads and a session has set reads `session`, everything else
     // reads `default`, exactly as in PG.
-    //
     // Metadata (context, boot value, vartype, category, unit) comes from
     // a live PG 18.4; `canonical_gucs` above wins wherever the two
     // overlap, because SPG's own value for `work_mem` is the true one.
@@ -22073,7 +22077,6 @@ pub(crate) fn synth_pg_index_raw(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
             // PG's `indkey` int2vector — column positions, 1-based.
             // SPG stores positions 0-based; add 1 to align with PG's
             // attnum.
-            //
             // v7.39.11 — a real `int2vector`, not the text that prints
             // the same. Reported by sentori against 7.39.10: through
             // that version these four were `text`, so `a.attnum = ANY
@@ -22593,7 +22596,6 @@ fn relation_oid_for_meta_view(name: &str) -> i64 {
     // The oids PG assigns its catalogs; anything else — an
     // information_schema view, a pg_stat_* view — has no fixed oid and
     // reports 0, which is what a relation with no entry reports.
-    //
     // 8.0.3 — every one of them. The list named eight, so `tableoid` read 0
     // on `pg_attrdef`, `pg_depend`, `pg_extension` and the rest, and
     // `pg_dump`, which identifies each catalog object by
@@ -22628,7 +22630,6 @@ pub(crate) fn materialise_meta_view(
     apply_information_schema_domains(name, &mut columns);
     // v7.39 (round 540) — every catalog relation carries the system
     // columns, as PG's do.
-    //
     // Round 512 materialised them for a user table on the bare-select
     // scan, which is not where a catalog is read from: a synthesized
     // view becomes a real relation here, and the join path builds its
@@ -22636,7 +22637,6 @@ pub(crate) fn materialise_meta_view(
     // pg_extension x` answered and the same reference through a JOIN
     // said the column does not exist — which is where `pg_dump` stopped,
     // its extension query being exactly that shape.
-    //
     // Appending them once, here, is what makes them resolve wherever the
     // relation is read. `*` skips the trailing six by POSITION (round
     // 512's rule, so a genuine `xmin` column is not lost), and that skip

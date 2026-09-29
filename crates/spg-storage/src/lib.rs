@@ -34,6 +34,7 @@ pub mod persistent;
 pub mod persistent_btree;
 pub mod posting;
 pub mod quantize;
+mod reg_kind;
 mod relations;
 pub mod row_header;
 pub mod row_locator;
@@ -48,6 +49,7 @@ pub use attnums::DroppedColumn;
 pub use comments::{CommentTarget, PG_CLASS, PG_NAMESPACE, PG_PROC, PG_TYPE};
 pub use estimates::{RelEstimates, RelSize};
 pub use oids::{NEW_OID_FLOOR, OidClass, TRANSIENT_OID_FLOOR};
+pub use reg_kind::RegKind;
 pub use schema_acls::DefaultAclKey;
 pub use sequence::SequenceDef;
 pub use type_refs::TypeUse;
@@ -265,6 +267,8 @@ pub enum DataType {
     RegClass,
     RegType,
     RegProc,
+    /// The other reg* types (`RegKind`), result types as the three above.
+    Reg(RegKind),
     /// 9.0.0 — four more types the catalogs announce and SPG had no name
     /// for, so every one of their columns said `text`. All four are
     /// RESULT types here: their cells are the text rendering PostgreSQL
@@ -612,6 +616,7 @@ impl fmt::Display for DataType {
             Self::RegClass => f.write_str("REGCLASS"),
             Self::RegType => f.write_str("REGTYPE"),
             Self::RegProc => f.write_str("REGPROC"),
+            Self::Reg(kind) => f.write_str(kind.type_name()),
             Self::PgNodeTree => f.write_str("PG_NODE_TREE"),
             Self::AnyArray => f.write_str("ANYARRAY"),
             Self::AclItemArray => f.write_str("ACLITEM[]"),
@@ -1102,6 +1107,8 @@ pub enum Value<'arena> {
     ///
     /// Eval-only (no column storage).
     RegType(i64, alloc::boxed::Box<str>),
+    /// The other reg* types: the oid and the name it renders as.
+    Reg(RegKind, i64, alloc::boxed::Box<str>),
     /// v7.39 (round 512) — PG `xid` and `cid`, the transaction and command
     /// ids the `xmin` / `xmax` / `cmin` / `cmax` system columns carry.
     ///
@@ -1390,7 +1397,6 @@ impl<'arena> Value<'arena> {
             Self::Composite(_) => None,
             // v7.39 (round 640) — `xid` became a column type, so its value
             // has a DataType to answer with.
-            //
             // 9.0.0 — and so do the other five. They answered `None`, which
             // is what made every one of them describe as `text` on the wire
             // and refuse a binary result. They remain RESULT types — SPG's
@@ -1403,6 +1409,7 @@ impl<'arena> Value<'arena> {
             Self::RegClass(..) => Some(DataType::RegClass),
             Self::RegType(..) => Some(DataType::RegType),
             Self::RegProc(..) => Some(DataType::RegProc),
+            Self::Reg(kind, ..) => Some(DataType::Reg(*kind)),
             Self::Null => None,
         }
     }
@@ -1489,6 +1496,7 @@ impl<'arena> Value<'arena> {
             Value::Xid(x) => Value::Xid(x),
             Value::Cid(c) => Value::Cid(c),
             Value::RegProc(oid, name) => Value::RegProc(oid, name),
+            Value::Reg(kind, oid, name) => Value::Reg(kind, oid, name),
             Value::RegType(oid, name) => Value::RegType(oid, name),
             Value::Point(p) => Value::Point(p),
             Value::Lseg(a, b) => Value::Lseg(a, b),
@@ -3314,7 +3322,8 @@ impl IndexKey {
             | Value::Cid(_)
             | Value::RegClass(..)
             | Value::RegProc(..)
-            | Value::RegType(..) => None,
+            | Value::RegType(..)
+            | Value::Reg(..) => None,
             // Interval isn't index-eligible (and can't reach this path
             // through column storage anyway). Float / Real stay out
             // because `f64` is only `PartialOrd`.
@@ -3892,6 +3901,7 @@ pub(crate) fn multi_component_type_ok(ty: DataType) -> bool {
         | DataType::RegClass
         | DataType::RegType
         | DataType::RegProc
+        | DataType::Reg(_)
         | DataType::PgNodeTree
         | DataType::AnyArray
         | DataType::AclItemArray
@@ -6837,7 +6847,6 @@ impl Catalog {
         // The same order [`Self::resolve_index`] walks, and the same
         // database scoping — the answer IS what that resolver would
         // reach, so a key it agrees with needs no qualifier written.
-        //
         // The session's temporary namespace comes first, as it does in
         // every resolver: `mytmp` reaches the caller's own temporary
         // table, whose stored key is the mangled one.
@@ -7481,7 +7490,6 @@ impl Catalog {
         }
         // 9.0.0 (C9) — a name that already carries its schema names ONE
         // relation; nothing else may answer for it. `sa.t` is not `t`.
-        //
         // 9.0.0 (C8) — and the lookup happens inside the session's
         // database: a relation another database owns is not reachable
         // from here, which is what `CREATE DATABASE` means.
@@ -7517,7 +7525,6 @@ impl Catalog {
         }
         // v7.39.2 — a MySQL session finds the relation under any
         // spelling of its name.
-        //
         // The lexer folds an unquoted identifier and leaves a backticked
         // one alone, so `CREATE TABLE MyTable` stored `mytable` while
         // ``SELECT 1 FROM `MyTable` `` looked for `MyTable` and found
@@ -7525,13 +7532,11 @@ impl Catalog {
         // `mysqldump` backticks every identifier, so a dump restored
         // here and an application that writes the name unquoted were
         // looking at different relations.
-        //
         // This is MySQL's `lower_case_table_names = 1` — names compare
         // without case — which is what SPG has always half-done, and
         // what it now reports. Exact match first, so a catalog that
         // already holds two names differing only in case keeps
         // answering the way it did.
-        //
         // PostgreSQL sessions never set this: `"MyTable"` and `mytable`
         // are two relations there, and the flag is off.
         if names.case_insensitive_names {
@@ -8800,13 +8805,11 @@ impl Catalog {
         let t_mut = self.get_mut(table_name).expect("still present");
         t_mut.register_cold_locators(index_name, new_cold)?;
         // r944 — a freeze has to say that it froze something.
-        //
         // `has_cold_rows_fast()` reads the cached count, and neither
         // freeze path touched it, so afterwards it answered "no cold
         // rows" while cold rows existed. That predicate gates four join
         // paths, and a gate that wrongly declines the cold-aware path
         // drops the frozen rows from the answer.
-        //
         // Marking it stale rather than adding to it: stale reads as
         // true, which is the safe direction, and this function cannot
         // know the exact total (rows may already have been cold). ANALYZE
@@ -9260,13 +9263,11 @@ impl Catalog {
         let t_mut = self.get_mut(table_name).expect("still present");
         t_mut.register_cold_locators(index_name, new_cold)?;
         // r944 — a freeze has to say that it froze something.
-        //
         // `has_cold_rows_fast()` reads the cached count, and neither
         // freeze path touched it, so afterwards it answered "no cold
         // rows" while cold rows existed. That predicate gates four join
         // paths, and a gate that wrongly declines the cold-aware path
         // drops the frozen rows from the answer.
-        //
         // Marking it stale rather than adding to it: stale reads as
         // true, which is the safe direction, and this function cannot
         // know the exact total (rows may already have been cold). ANALYZE
@@ -11231,7 +11232,6 @@ impl Catalog {
             // 88+). Sparse: only the columns that were written with an
             // explicit `COLLATE` appear, so a table that declares none pays
             // two bytes. Layout: `[u16 count]([u16 col_idx][str]) × count`.
-            //
             // Without this the declaration survives CREATE TABLE and dies
             // at the next restart — measured: a column declared
             // `COLLATE "C"` reported attcollation 950 in the session that

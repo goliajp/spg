@@ -99,6 +99,32 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                         v,
                     );
                 }
+                // A reg* literal that names no single object: the caret is
+                // under the literal (`'abs'::regproc`, `'+'::regoper`).
+                let reg_name = msg
+                    .strip_prefix("more than one function named ")
+                    .or_else(|| msg.strip_prefix("more than one operator named "))
+                    .or_else(|| msg.strip_prefix("operator does not exist: "))
+                    .map(|n| n.trim_matches('"'));
+                if let Some(pos) = reg_name.and_then(|n| {
+                    spg_sql::parser::string_literal_position(sql, spg_sql::lexer::Dialect::PG, n)
+                }) {
+                    return Some(pos);
+                }
+                // A malformed reg* literal: the caret is under the literal.
+                let bare = crate::strip_internal_error_prefixes(&msg);
+                let malformed = bare.ends_with("expected a left parenthesis")
+                    || bare.ends_with("expected a right parenthesis")
+                    || (bare.starts_with("type \"") && bare.ends_with("does not exist"));
+                if malformed && let Some(pos) = reg_cast_literal_position(sql) {
+                    let quoted = msg.split('"').nth(1).unwrap_or("");
+                    let named = spg_sql::parser::identifier_position(
+                        sql,
+                        spg_sql::lexer::Dialect::PG,
+                        quoted,
+                    );
+                    return named.or(Some(pos));
+                }
                 // 9.0.0 — `function f(...) does not exist` and
                 // `function f(...) is not unique` point at the NAME, which
                 // the message carries unquoted. Measured: `SELECT upper(1)`
@@ -131,4 +157,21 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
         },
     };
     spg_sql::parser::syntax_error_position(sql, spg_sql::lexer::Dialect::PG, token)
+}
+
+/// The 1-based position of the first string literal cast to a reg* type
+/// (`'…'::regoperator`).
+fn reg_cast_literal_position(sql: &str) -> Option<usize> {
+    use spg_sql::lexer::Token;
+    let (tokens, offsets) =
+        spg_sql::lexer::tokenize_with_offsets(sql, spg_sql::lexer::Dialect::PG).ok()?;
+    let i = tokens.windows(3).position(|w| {
+        matches!(
+            w,
+            [Token::String(_), Token::DoubleColon, Token::Ident(t)] if t.starts_with("reg")
+        )
+    })?;
+    let off = *offsets.get(i)?;
+    sql.is_char_boundary(off)
+        .then(|| sql[..off].chars().count() + 1)
 }

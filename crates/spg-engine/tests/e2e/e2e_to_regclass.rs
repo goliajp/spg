@@ -77,11 +77,11 @@ fn to_regnamespace_known_schemas() {
     let mut e = Engine::new();
     assert_eq!(
         first(&mut e, "SELECT to_regnamespace('public')"),
-        spg_storage::Value::text("public")
+        spg_storage::Value::Reg(spg_storage::RegKind::Namespace, 2200, "public".into())
     );
     assert_eq!(
         first(&mut e, "SELECT to_regnamespace('pg_catalog')"),
-        spg_storage::Value::text("pg_catalog")
+        spg_storage::Value::Reg(spg_storage::RegKind::Namespace, 11, "pg_catalog".into())
     );
     assert!(matches!(
         first(&mut e, "SELECT to_regnamespace('nope')"),
