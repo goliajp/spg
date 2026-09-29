@@ -346,34 +346,6 @@ impl crate::Engine {
         outcome.map(|()| strong)
     }
 
-    /// A transaction working on a copy of the database is about to change
-    /// the structure of tables it holds strong locks on. Each it has not
-    /// written is taken as it is committed now: the copy may predate a
-    /// change another transaction committed to it — the one this statement
-    /// waited for — and changing the old one would put that change out of
-    /// the database at this transaction's commit (measured: a UNIQUE the
-    /// other transaction added vanished, its COMMIT having said COMMIT).
-    pub(crate) fn take_locked_tables_as_committed(&mut self, keys: &[String]) {
-        if keys.is_empty() {
-            return;
-        }
-        let Some(tx) = self.own_open_tx() else {
-            return;
-        };
-        let Some(st) = self.tx_catalogs.get_mut(&tx) else {
-            return;
-        };
-        if st.in_place {
-            return;
-        }
-        for key in keys {
-            if st.catalog.dirty_tables().contains(key) {
-                continue;
-            }
-            st.catalog.adopt_table_from(&self.world.catalog, key);
-        }
-    }
-
     /// The writer version a table lock is taken under: the transaction's
     /// (or its savepoint's), or this statement's — a statement that has
     /// none yet gets a fresh one, which only names it in the wait-for

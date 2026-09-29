@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 use crate::{Engine, EngineError, QueryResult, TxId, TxState};
 
 mod place_savepoints;
+mod replay;
 
 /// v7.37.17 (Phase E2 — RC rebase) — how a statement interacts with an
 /// open transaction's shadow catalog, decided BEFORE dispatch (the
@@ -446,155 +447,11 @@ impl Engine {
         }
         let mut fresh = self.world.catalog.clone();
         for (tname, ws) in &mut wsets {
-            let Some(new_t) = fresh.get_mut(tname) else {
+            if !self.replay_tx_writes(&mut fresh, tname, ws, pairs.get(tname.as_str()), v)? {
                 // Concurrently dropped — a rebase would lose this tx's
                 // writes; keep the frozen shadow for this statement.
                 return Ok(());
-            };
-            // v7.37.17 (Phase E4 fix) — RC conflict semantics with
-            // UPDATE atomicity: a tombstone whose target was already
-            // updated/deleted by a concurrently-committed tx is
-            // SKIPPED, and if it was the old half of one of this tx's
-            // UPDATEs, the paired new-version insert is dropped too —
-            // otherwise the row duplicates. (First-committer-wins
-            // approximation of PG's EvalPlanQual re-check: the tx's
-            // UPDATE ends up matching zero rows. Recorded delta RD-4: PG
-            // re-applies the update to the winner's new version.)
-            // A tombstone target absent from the fresh base is NOT a
-            // conflict when this same tx inserted it (insert-then-delete
-            // in one tx): the replay inserts it first and tombstones it
-            // right after, which is exactly PG's "never visible".
-            let own_inserted: alloc::collections::BTreeSet<spg_storage::row_header::RowId> =
-                ws.inserted.iter().map(|(rid, _)| *rid).collect();
-            // 9.0.4 — filter BEFORE the probe, not after. A tombstone
-            // naming a row this tx inserted cannot be in the fresh base,
-            // so the probe was guaranteed to miss it and pay the exact
-            // search for an answer this filter then threw away.
-            let foreign: Vec<(spg_storage::row_header::RowId, u32)> = ws
-                .tombstoned
-                .iter()
-                .filter(|(rid, _)| !own_inserted.contains(rid))
-                .copied()
-                .collect();
-            let conflicted: Vec<spg_storage::row_header::RowId> =
-                new_t.tombstone_conflicts(&foreign, v);
-            if !conflicted.is_empty() {
-                ws.tombstoned.retain(|(rid, _)| !conflicted.contains(rid));
-                if let Some(tp) = pairs.get(tname.as_str()) {
-                    let dropped_new: Vec<spg_storage::row_header::RowId> = tp
-                        .iter()
-                        .filter(|(old, _)| conflicted.contains(old))
-                        .map(|(_, new)| *new)
-                        .collect();
-                    ws.inserted.retain(|(rid, _)| !dropped_new.contains(rid));
-                }
             }
-            // v7.37.17 (E4 r3) — TWO-PHASE replay. Tombstones land
-            // first so the tx's UPDATE old-versions are dead in
-            // `fresh` BEFORE the unique check (the enforcement
-            // helpers skip tombstoned rows) — otherwise an UPDATE's
-            // new version false-conflicts with its own old version.
-            // Own insert-then-delete tombstones ride in phase 2's
-            // writeset instead (their targets don't exist yet).
-            let (own_cycle, plain_tombs): (Vec<_>, Vec<_>) = ws
-                .tombstoned
-                .iter()
-                .copied()
-                .partition(|(rid, _)| own_inserted.contains(rid));
-            let phase1 = spg_storage::TxWriteSet {
-                inserted: Vec::new(),
-                tombstoned: plain_tombs,
-            };
-            let leftover = new_t.replay_tx_writeset(&phase1, v);
-            debug_assert!(
-                leftover.is_empty(),
-                "conflicts were pre-filtered; tombstone replay must be clean"
-            );
-            let _ = new_t;
-            // Unique pre-check for the inserts, against the base with
-            // this tx's tombstones applied. A concurrently-taken key
-            // fails the statement/COMMIT with 40001.
-            {
-                // v7.39 (read01 round 85) — an insert this tx later tombstoned
-                // (INSERT then UPDATE / DELETE of the same row in one tx —
-                // `own_cycle`) is a phantom that never becomes visible, so it
-                // must NOT enter the uniqueness pre-check. Otherwise `INSERT (6);
-                // UPDATE … WHERE id=6` staged BOTH the original {6,60} and the
-                // update's new {6,99} as inserts, and the check saw two rows with
-                // key 6 and failed the NEXT statement with a spurious duplicate
-                // key — losing the row.
-                let own_cycle_set: alloc::collections::BTreeSet<spg_storage::row_header::RowId> =
-                    own_cycle.iter().map(|(rid, _)| *rid).collect();
-                let inserted_rows: Vec<Vec<spg_storage::Value<'static>>> = ws
-                    .inserted
-                    .iter()
-                    .filter(|(rid, _)| !own_cycle_set.contains(rid))
-                    .map(|(_, r)| r.values.clone())
-                    .collect();
-                if !inserted_rows.is_empty()
-                    && let Some(t_ro) = fresh.get(tname.as_str())
-                {
-                    let ucs = t_ro.schema().uniqueness_constraints.clone();
-                    if let Err(e) = crate::constraints::enforce_uniqueness_inserts(
-                        &fresh,
-                        tname,
-                        &ucs,
-                        &inserted_rows,
-                        self.sess().speaks_mysql,
-                        &self.check_snapshot(),
-                    ) {
-                        return Err(EngineError::SerializationFailure(alloc::format!("{e}")));
-                    }
-                    if let Err(e) = crate::constraints::enforce_unique_index_inserts(
-                        &fresh,
-                        tname,
-                        &inserted_rows,
-                        self.sess().speaks_mysql,
-                        &self.check_snapshot(),
-                    ) {
-                        return Err(EngineError::SerializationFailure(alloc::format!("{e}")));
-                    }
-                    // v7.39 (round 210) — EXCLUDE constraints re-validate at
-                    // commit against the fresh snapshot, same as uniqueness.
-                    let excls = t_ro.schema().exclusion_constraints.clone();
-                    if let Err(e) = crate::constraints::enforce_exclusion_inserts(
-                        &fresh,
-                        tname,
-                        &excls,
-                        &inserted_rows,
-                        &self.check_snapshot(),
-                    ) {
-                        return Err(EngineError::SerializationFailure(alloc::format!("{e}")));
-                    }
-                }
-            }
-            // 9.0.4 — the replayed rows carry their index keys.
-            //
-            // Without them every expression index and every
-            // locale-collated index of the relation drops out of service
-            // on the first replayed row, and the next statement rebuilds
-            // it from every row. See `Table::replay_tx_writeset_keyed`.
-            let key_functions = crate::expr_index::function_scope(&fresh, Some(tname.as_str()));
-            let Some(new_t) = fresh.get_mut(tname) else {
-                return Ok(());
-            };
-            let phase2 = spg_storage::TxWriteSet {
-                inserted: core::mem::take(&mut ws.inserted),
-                tombstoned: own_cycle,
-            };
-            let keys = match crate::expr_index::ExprKeyPlan::for_table(new_t)? {
-                Some(plan) => {
-                    let cols = new_t.schema().columns.clone();
-                    let mut out = Vec::with_capacity(phase2.inserted.len());
-                    for (_, row) in &phase2.inserted {
-                        out.push(plan.row_keys(&cols, &row.values, key_functions.as_ref())?);
-                    }
-                    Some(out)
-                }
-                None => None,
-            };
-            let leftover = new_t.replay_tx_writeset_keyed(&phase2, v, keys.as_deref());
-            debug_assert!(leftover.is_empty(), "insert replay must be clean");
         }
         let mut replaced = None;
         if let Some(st) = self.tx_catalogs.get_mut(&tx_id) {
@@ -826,6 +683,7 @@ impl Engine {
                 in_place: false,
                 place_savepoints: Vec::new(),
                 sequence_undo: Vec::new(),
+                exclusive_tables: alloc::collections::BTreeSet::new(),
                 stamped_world: false,
                 // r196 — the BEGIN-time clone IS the current base.
                 rebased_at_epoch: self.world.commit_epoch,
@@ -850,7 +708,10 @@ impl Engine {
         // v7.37.17 (E4 r3) — a unique-key collision surfacing here
         // fails the COMMIT with 40001, rolling the tx back (PG: a
         // failed COMMIT ends the transaction).
-        if let Err(e) = self.maybe_rc_rebase() {
+        if let Err(e) = self
+            .maybe_rc_rebase()
+            .and_then(|()| self.fold_committed_rows_into_copy(None))
+        {
             let tx_id = self
                 .current_tx
                 .ok_or_else(|| EngineError::NoActiveTransaction)?;

@@ -216,6 +216,6 @@ fn a_transaction_on_a_copy_numbers_after_what_others_took() {
     ok(&mut b, "INSERT INTO a (v) VALUES (4)");
     ok(&mut a, "INSERT INTO a (v) VALUES (5)");
     ok(&mut a, "COMMIT");
-    assert_eq!(one(&mut a, "SELECT id FROM a WHERE v = 5"), "5");
+    assert_eq!(ids(&mut a, "a"), "1,2,3,4,5");
     child.kill().unwrap();
 }

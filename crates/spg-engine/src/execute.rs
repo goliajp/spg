@@ -2405,7 +2405,7 @@ impl Engine {
         {
             self.leave_in_place();
         }
-        self.take_locked_tables_as_committed(&strongly_locked);
+        self.take_locked_tables_as_committed(&strongly_locked)?;
         // 9.2.0 — the clock, read now, in the transaction this statement
         // runs in (a prepared statement keeps its clock calls; see
         // `prepare`).

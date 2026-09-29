@@ -1057,9 +1057,10 @@ struct TxState {
     place_savepoints: Vec<(String, u64)>,
     /// Sequences put back, as `(savepoint depth, key, last, called)` before.
     sequence_undo: Vec<(usize, String, i64, bool)>,
-    /// 9.2.0 (N4) — its versions have stamped rows of the committed tables
-    /// (it began in place), so ending it without committing takes them
-    /// back there, even after it moved to a copy.
+    /// Tables it locked beyond writing rows: COMMIT installs them as its copy has them.
+    exclusive_tables: alloc::collections::BTreeSet<String>,
+    /// 9.2.0 (N4) — its versions stamped rows of the committed tables (it
+    /// began in place): ending it uncommitted takes them back, even from a copy.
     stamped_world: bool,
     /// 9.2.0 — for each table and the columns of a deferred foreign key,
     /// the keys this transaction's rows took there: rows it inserted, and
@@ -1067,9 +1068,8 @@ struct TxState {
     /// and only those, as PostgreSQL does.
     deferred_fk_keys:
         alloc::collections::BTreeMap<(String, Vec<usize>), alloc::collections::BTreeSet<String>>,
-    /// 9.2.0 — tables a statement wrote while one of their PK/UNIQUE
-    /// constraints was deferred: COMMIT checks those. `touched_tables`
-    /// leaves MERGE out, so a MERGE's duplicate committed.
+    /// 9.2.0 — tables a statement wrote while a PK/UNIQUE constraint of theirs
+    /// was deferred: COMMIT checks those (`touched_tables` leaves MERGE out).
     deferred_uc_tables: alloc::collections::BTreeSet<String>,
 }
 
