@@ -63,7 +63,7 @@ fn read_until_ready(s: &mut TcpStream) -> Vec<PgMessage> {
     }
 }
 
-fn open(addr: &str) -> TcpStream {
+pub(crate) fn open(addr: &str) -> TcpStream {
     let mut s = TcpStream::connect(addr).unwrap();
     s.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
     let mut body = Vec::new();
@@ -103,7 +103,7 @@ fn query(s: &mut TcpStream, sql: &str) -> Vec<PgMessage> {
     read_until_ready(s)
 }
 
-fn run(s: &mut TcpStream, sql: &str) {
+pub(crate) fn run(s: &mut TcpStream, sql: &str) {
     let msgs = query(s, sql);
     if let Some(e) = msgs.iter().find(|m| m.ty == b'E') {
         panic!("{sql}: {}", String::from_utf8_lossy(&e.body));
@@ -111,7 +111,7 @@ fn run(s: &mut TcpStream, sql: &str) {
 }
 
 /// `(SQLSTATE, message, position)` of the error `sql` is refused with.
-fn refused(s: &mut TcpStream, sql: &str) -> (String, String, Option<String>) {
+pub(crate) fn refused(s: &mut TcpStream, sql: &str) -> (String, String, Option<String>) {
     let msgs = query(s, sql);
     let e = msgs
         .iter()
@@ -127,7 +127,7 @@ fn refused(s: &mut TcpStream, sql: &str) -> (String, String, Option<String>) {
 /// The 1-based position of `needle` in `sql` — how the expectations
 /// below are written, so a re-worded statement cannot silently drift
 /// away from the token it means.
-fn at(sql: &str, needle: &str) -> String {
+pub(crate) fn at(sql: &str, needle: &str) -> String {
     (sql.find(needle).expect("needle in the statement") + 1).to_string()
 }
 

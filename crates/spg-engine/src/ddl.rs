@@ -4184,9 +4184,7 @@ impl Engine {
         if self.active_catalog().schema_exists(schema) {
             return Ok(());
         }
-        Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-            alloc::format!("schema \"{schema}\" does not exist"),
-        )))
+        Err(crate::schema_acl::schema_missing(schema))
     }
 
     pub(crate) fn exec_create_table(
@@ -6335,9 +6333,10 @@ impl Engine {
                     modified_catalog: false,
                 });
             }
-            return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                alloc::format!("sequence {:?} does not exist", s.name),
-            )));
+            // PG 18.6 looks the name up as a relation first
+            return Err(EngineError::Storage(
+                spg_storage::StorageError::TableNotFound { name: s.name },
+            ));
         }
         let min_value = match s.options.min_value {
             None => None,
@@ -7140,9 +7139,7 @@ impl Engine {
     /// onto a name the target schema already holds.
     fn alter_set_schema(&mut self, tbl: &str, target: &str) -> Result<(), EngineError> {
         if !self.active_catalog().schema_exists(target) {
-            return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                alloc::format!("schema \"{target}\" does not exist"),
-            )));
+            return Err(crate::schema_acl::schema_missing(target));
         }
         let bare = spg_sql::namespace::bare_of(tbl);
         let moved = spg_sql::namespace::qualified_key(target, bare);

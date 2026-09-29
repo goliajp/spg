@@ -1,0 +1,80 @@
+//! Where PostgreSQL draws its caret for something that does not exist.
+//!
+//! It draws one where a query refers to the thing — a table in a FROM
+//! list, a column, a name in a string (`nextval('s')`, `'t'::regclass`) —
+//! and none where a utility statement names what it acts on: `TRUNCATE
+//! t`, `DROP TABLE t`, `ALTER TABLE t`, `CREATE INDEX ON t (c)`, `VACUUM
+//! t` (measured on 18.6). A type is pointed at where a column, a cast or
+//! an argument uses it, and a schema where something is created in it.
+
+use spg_engine::EngineError;
+use spg_sql::lexer::{self, Dialect, Token};
+use spg_sql::parser::{identifier_position, string_literal_position};
+
+pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> {
+    let found = super::position::raw_error_position(e, sql);
+    let wire = super::engine_error_to_wire(e).1;
+    let msg = crate::strip_internal_error_prefixes(&wire);
+    // a token the engine carried is where it was raised; only a name read
+    // back out of the message can land on the wrong statement part
+    let carried = matches!(e, EngineError::Parse(_)) || e.error_token().is_some();
+    if carried || !msg.contains("does not exist") {
+        return found;
+    }
+    let found = found.or_else(|| {
+        // quoted, or bare as in `type notype does not exist`
+        let name = msg
+            .split('"')
+            .nth(1)
+            .or_else(|| msg.split_whitespace().nth(1))?;
+        identifier_position(sql, Dialect::PG, name)
+            .or_else(|| string_literal_position(sql, Dialect::PG, name))
+            .or_else(|| identifier_position(sql, Dialect::PG, name.split_once('.')?.0))
+    })?;
+    let (tokens, offsets) = lexer::tokenize_with_offsets(sql, Dialect::PG).ok()?;
+    let word = |t: &Token| match t {
+        Token::Ident(s) => s.to_ascii_lowercase(),
+        other => format!("{other:?}").to_ascii_lowercase(),
+    };
+    let mut words = tokens
+        .iter()
+        .filter(|t| !matches!(t, Token::LParen))
+        .map(word);
+    let first = words.next().unwrap_or_default();
+    let second = words.next().unwrap_or_default();
+    let query = [
+        "select", "insert", "update", "delete", "with", "values", "table", "explain", "merge",
+    ];
+    if query.contains(&first.as_str()) {
+        return Some(found);
+    }
+    // a column's or an argument's type, not a type acted on, nor a
+    // composite type's attribute
+    if msg.starts_with("type ") {
+        let used =
+            (first == "create" && second != "type") || (first == "alter" && second == "table");
+        return used.then_some(found);
+    }
+    if msg.starts_with("schema ") {
+        return (first == "create").then_some(found);
+    }
+    // a utility statement's own target has none; a query inside it does
+    // (`CREATE VIEW v AS SELECT`, `COPY (SELECT`), not a privilege's name
+    let query_starts = (1..tokens.len())
+        .find(|&i| {
+            matches!(tokens[i], Token::Select)
+                && matches!(&tokens[i - 1], Token::As | Token::LParen)
+        })
+        .and_then(|i| offsets.get(i).copied());
+    query_starts.is_some_and(|at| found >= at).then_some(found)
+}
+
+/// `COPY (<query>) TO STDOUT` runs its query on its own, but the caret
+/// belongs in the statement the client sent.
+pub(crate) fn position_in_copy(e: &EngineError, source: &super::CopyToSource<'_>) -> Option<usize> {
+    let super::CopyToSource::Query(query, whole) = source else {
+        return None;
+    };
+    let before = whole[..whole.find(query)?].chars().count();
+    parse_error_position(e, query).map(|p| p + before)
+}

@@ -37,6 +37,10 @@
 //! docker-compose intra-network deployments (matches our
 //! out-of-scope decision to never ship TLS).
 
+mod missing;
+mod position;
+use missing::parse_error_position;
+
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -666,7 +670,7 @@ fn handle_pg_simple_query(
                     stream,
                     state,
                     role,
-                    &CopyToSource::Query(&query),
+                    &CopyToSource::Query(&query, sql),
                     &options,
                     tx_state,
                     conn_state.tx_id,
@@ -5866,135 +5870,6 @@ fn engine_error_to_wire_conn(
     engine_error_to_wire(e)
 }
 
-/// 9.0.0 (N17) — PostgreSQL's 1-based character position for an error
-/// raised while parsing a PL/pgSQL body.
-///
-/// `body_token` indexes the dollar-quoted token in `sql`; `body_off` is
-/// a byte offset inside the body's TEXT, which starts after the opening
-/// `$…$` tag.
-fn plpgsql_body_position(sql: &str, body_token: usize, body_off: usize) -> Option<usize> {
-    let (_, offsets) =
-        spg_sql::lexer::tokenize_with_offsets(sql, spg_sql::lexer::Dialect::PG).ok()?;
-    let tag_start = *offsets.get(body_token)?;
-    let rest = sql.get(tag_start..)?;
-    if !rest.starts_with('$') {
-        return None;
-    }
-    // `$$` or `$tag$`: the text begins after the second `$`.
-    let tag_len = rest.get(1..)?.find('$')? + 2;
-    let byte = tag_start + tag_len + body_off;
-    if byte > sql.len() || !sql.is_char_boundary(byte) {
-        return None;
-    }
-    Some(sql[..byte].chars().count() + 1)
-}
-
-fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> {
-    // An error that states its own code (RAISE, a setting's check) carries
-    // no position in PostgreSQL.
-    if let EngineError::Raised { .. } = e {
-        return None;
-    }
-    // 9.0.0 (N17) — an error from inside a PL/pgSQL body. `token_pos` is
-    // the body TOKEN in this statement and `body_pos` the byte offset
-    // inside the body, so the caret lands where PostgreSQL's does:
-    // measured on 18.6, `DO $$ … END LOOP zz; END $$` draws
-    // `LINE 4:   END LOOP zz;` under the `zz`.
-    if let EngineError::Parse(pe) = e
-        && let Some(body_off) = pe.body_pos
-    {
-        return plpgsql_body_position(sql, pe.token_pos, body_off as usize);
-    }
-    // 9.0.0 — a name the engine could not resolve carries the token of the
-    // reference that named it, so it gets a `Position` too. PostgreSQL
-    // reports one for every such error and psql draws its caret there;
-    // sentori's §3.27 is that SPG reported none.
-    let token = match e {
-        EngineError::Parse(pe) => pe.token_pos,
-        other => match other.error_token() {
-            Some(t) => t,
-            // A relation the engine could not find: the error is raised
-            // from a hundred places, none of which holds the statement, so
-            // the name is read back out of the message and located in the
-            // text (`relation_name_position`).
-            None => {
-                if let EngineError::Storage(spg_storage::StorageError::TableNotFound { name }) =
-                    other
-                {
-                    return spg_sql::parser::relation_name_position(
-                        sql,
-                        spg_sql::lexer::Dialect::PG,
-                        name,
-                    );
-                }
-                // Anything else that NAMES what it could not resolve:
-                // `column reference "id" is ambiguous`, `missing
-                // FROM-clause entry for table "x"`, `column "t.c" must
-                // appear in the GROUP BY clause`. The engine raises these
-                // from places that do not hold the reference, so the name
-                // is read out of the message and located in the text. A
-                // qualified name points at its qualifier, which is where
-                // PostgreSQL's caret sits too (measured on 18.6).
-                //
-                // 9.0.0 — an ALLOW-LIST, not every message with a quoted
-                // word in it. Locating any quoted identifier drew a caret
-                // PostgreSQL does not draw: measured on 18.6,
-                // `cannot insert a non-DEFAULT value into column "id"` and
-                // `column "a" of relation "t" is not an identity column`
-                // carry no position at all, and SPG pointed at the column
-                // in both. A deny-list would give every message added
-                // later a caret by default; this way a new message has to
-                // ask for one.
-                let (_, msg) = engine_error_to_wire(other);
-                // 9.0.0 — `invalid input syntax for type T: "v"` points at
-                // the LITERAL, not at the call: measured on PG 18.6,
-                // `SELECT abs('x')` and `SELECT 1 + 'x'` both draw their
-                // caret under `'x'`.
-                if let Some(v) = msg
-                    .strip_prefix("invalid input syntax for type ")
-                    .or_else(|| msg.strip_prefix("invalid input value for enum "))
-                    .and_then(|rest| rest.split('"').nth(1))
-                {
-                    return spg_sql::parser::string_literal_position(
-                        sql,
-                        spg_sql::lexer::Dialect::PG,
-                        v,
-                    );
-                }
-                // 9.0.0 — `function f(...) does not exist` and
-                // `function f(...) is not unique` point at the NAME, which
-                // the message carries unquoted. Measured: `SELECT upper(1)`
-                // and `SELECT unnest('x')` both draw their caret under the
-                // function name.
-                if let Some(rest) = msg.strip_prefix("function ")
-                    && (msg.contains("does not exist") || msg.contains("is not unique"))
-                    && let Some((fname, _)) = rest.split_once('(')
-                {
-                    return spg_sql::parser::identifier_position(
-                        sql,
-                        spg_sql::lexer::Dialect::PG,
-                        fname.trim(),
-                    );
-                }
-                let positioned = msg.contains("does not exist")
-                    || msg.contains("is ambiguous")
-                    || msg.contains("missing FROM-clause entry")
-                    || msg.contains("must appear in the GROUP BY clause");
-                if !positioned {
-                    return None;
-                }
-                let quoted = msg.split('"').nth(1)?;
-                return spg_sql::parser::identifier_position(
-                    sql,
-                    spg_sql::lexer::Dialect::PG,
-                    quoted,
-                );
-            }
-        },
-    };
-    spg_sql::parser::syntax_error_position(sql, spg_sql::lexer::Dialect::PG, token)
-}
-
 /// The SQLSTATE and message for an engine error. The classification
 /// lives in `spg_engine::sqlstate` since 8.0.3 so PL/pgSQL exception
 /// handlers and the wire answer from one table.
@@ -7246,8 +7121,8 @@ enum CopyToSource<'a> {
         qualified: bool,
         columns: Option<&'a [String]>,
     },
-    /// `COPY (<query>) TO STDOUT`.
-    Query(&'a str),
+    /// `COPY (<query>) TO STDOUT`, and the whole statement.
+    Query(&'a str, &'a str),
 }
 
 /// COPY TO STDOUT — the rows come from a SELECT run under the session's
@@ -7279,7 +7154,7 @@ fn handle_copy_to_stdout(
                 return Ok(());
             }
         },
-        CopyToSource::Query(_) => None,
+        CopyToSource::Query(..) => None,
     };
     // 9.0.0 (C9) / 9.0.3 — the SELECT names the relation the way the COPY
     // did, so `public.t` stays public's table and `"MixedCase"` its case.
@@ -7293,7 +7168,7 @@ fn handle_copy_to_stdout(
                 .join(", "),
             spg_sql::namespace::written_sql(&t.table, t.qualified)
         ),
-        (None, CopyToSource::Query(q)) => (*q).to_string(),
+        (None, CopyToSource::Query(q, _)) => (*q).to_string(),
         (None, CopyToSource::Table { .. }) => {
             unreachable!("a table source resolved its target above")
         }
@@ -7319,7 +7194,9 @@ fn handle_copy_to_stdout(
             return Ok(());
         }
         Err(e) => {
-            send_engine_error(stream, &e)?;
+            let (code, msg) = engine_error_to_wire(&e);
+            let at = missing::position_in_copy(&e, source);
+            send_error_pos(stream, &code, &msg, at)?;
             return Ok(());
         }
         // v7.5.0 — QueryResult is #[non_exhaustive].
