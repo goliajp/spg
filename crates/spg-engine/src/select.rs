@@ -1063,8 +1063,6 @@ impl Engine {
                     let (schema, rows) = synth_pg_attribute(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.17.0 Phase 3.P0-50 — pg_catalog.pg_type for
-                // sqlx / SQLAlchemy / Diesel / pgAdmin lookups.
                 "__spg_pg_type" => {
                     let (schema, rows) = synth_pg_type(
                         self.active_catalog(),
@@ -1072,14 +1070,10 @@ impl Engine {
                     );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.39 (round 621) — pg_catalog.pg_operator, which did not
-                // exist at all.
                 "__spg_pg_operator" => {
                     let (schema, rows) = synth_pg_operator(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.17.0 Phase 3.P0-51 — pg_catalog.pg_proc for
-                // function-name introspection (ORM / pgAdmin).
                 "__spg_pg_proc" => {
                     let (schema, rows) = synth_pg_proc(
                         self.active_catalog(),
@@ -1087,18 +1081,10 @@ impl Engine {
                     );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.24 (round-16 D) — pg_catalog.pg_trigger. The
-                // round-16 "why doesn't prod fire the trigger"
-                // question was unanswerable because triggers had NO
-                // introspection surface; tgname/tgenabled plus the
-                // pragmatic relname/timing/events/function columns
-                // make "is it registered and enabled" a one-liner.
                 "__spg_pg_trigger" => {
                     let (schema, rows) = synth_pg_trigger(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.17.0 Phase 3.P0-52 — pg_catalog.pg_namespace
-                // (schema list for admin tools' tree views).
                 "__spg_pg_namespace" | "__spg_pg_init_privs" => {
                     let (schema, rows) = crate::schema_acl::pg_namespace::synth(self, view);
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
@@ -1119,9 +1105,7 @@ impl Engine {
                         crate::system_catalog::synth_pg_enum(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.37.21 (21.13) — pg_catalog.pg_replication_slots
-                // (shape-stable empty until 21.12 persists slot state).
-                // v7.39 (round 277) — session-scoped prepared statements.
+                // session-scoped prepared statements
                 "__spg_pg_prepared_statements" => {
                     let (schema, rows) = crate::system_catalog::synth_pg_prepared_statements(
                         &self.sess().prepared_statements,
@@ -1309,6 +1293,12 @@ impl Engine {
                 "__spg_pg_ts_config_map" => {
                     let (schema, rows) =
                         crate::system_catalog::synth_pg_ts_config_map(self.active_catalog());
+                    materialise_meta_view(&mut catalog, view, schema, rows)?;
+                }
+                "__spg_pg_conversion" => {
+                    let roles = crate::role_directory::RoleDirectory::of(self);
+                    let (schema, rows) =
+                        crate::system_catalog::synth_pg_conversion(self.active_catalog(), &roles);
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 "__spg_pg_ts_config" => {

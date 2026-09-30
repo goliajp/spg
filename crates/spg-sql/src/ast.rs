@@ -13,6 +13,7 @@ use core::fmt;
 
 mod comment;
 mod maintain;
+mod objects;
 mod routine;
 mod schema;
 mod sequence;
@@ -289,6 +290,8 @@ pub enum AlterObjectKind {
     Function,
     /// 9.2.0
     Schema,
+    /// An encoding conversion.
+    Conversion,
 }
 
 /// 9.2.0 — a table-level lock mode, as `LOCK TABLE … IN <mode> MODE`
@@ -372,58 +375,34 @@ pub enum ValidateOnlyKind {
     /// `SECURITY LABEL …` — PG refuses unconditionally, because no label
     /// provider is loaded. SPG has none either.
     SecurityLabel,
-    /// v7.39 (round 697) — `CREATE EXTENSION <e>`: the extension must be
-    /// AVAILABLE (PG: `extension "x" is not available`).
-    ///
-    /// 8.0.3 — and it is installed. `names` is `[e]` or `[e, schema]` for
-    /// `SCHEMA <s>`, preceded by an EMPTY name for `IF NOT EXISTS`. An empty
-    /// name marks the flag because no identifier can be empty (PG refuses a
-    /// zero-length delimited identifier) and this enum cannot grow a field
-    /// or a variant without a breaking change.
+    /// `CREATE EXTENSION <e>`: the extension must be available, and it is
+    /// installed. `names` is `[e]` or `[e, schema]`, preceded by an empty
+    /// name for `IF NOT EXISTS` (no identifier can be empty).
     ExtensionAvailable,
-    /// v7.39 (round 708) — `ALTER TYPE <t> <any no-op form>`: the TYPE must
-    /// exist (PG: `type "x" does not exist`); the action itself stays a
-    /// no-op (PG genuinely renames; that residual is recorded).
+    /// `ALTER TYPE <t> <a no-op form>`: the type must exist.
     TypeName,
-    /// v7.39 (round 708) — `ALTER AGGREGATE name(args) …`: names[0] is the
-    /// aggregate, the rest its argument type names (`*` = the `(*)` form).
-    /// Existence only; the action no-ops (PG really renames built-ins —
-    /// measured — and SPG does not model that).
+    /// `ALTER AGGREGATE name(args) …`: names[0] is the aggregate, the rest
+    /// its argument type names (`*` = the `(*)` form); existence only.
     AggregateName,
-    /// v7.39 (round 708) — `DROP CONVERSION <c>`: SPG ships no conversions,
-    /// so every name answers PG's `conversion "x" does not exist`.
-    ConversionName,
-    /// v7.39 (round 708) — `DROP LANGUAGE <l>`: an unknown language does
-    /// not exist; a shipped one is required (PG's two wordings, measured).
+    /// `DROP LANGUAGE <l>`: unknown, or required by the system.
     LanguageName,
-    /// v7.39 (round 709) — a collation name: performable or PG's
-    /// `collation "x" for encoding "UTF8" does not exist`.
+    /// A collation name, which must exist.
     CollationName,
     /// v7.39 (round 709) — a text search configuration name.
     TsConfigName,
-    /// v7.39 (round 709) — an event trigger name. SPG has none, so the
-    /// not-found answer is total.
+    /// An event trigger name; there are none.
     EventTriggerName,
-    /// v7.39 (round 709) — a tablespace name. SPG has none beyond PG's two
-    /// built-ins, whose drop PG refuses with `permission denied` (measured).
+    /// A tablespace name; only the two built-in ones exist.
     TablespaceName,
-    /// v7.39 (round 709) — a large-object oid (names[0], decimal). The
-    /// registry is real (round 287), so the check is a lookup.
+    /// A large-object oid (names[0], decimal).
     LargeObjectOid,
-    /// v7.39 (round 706) — `CREATE SERVER` / `CREATE FOREIGN TABLE` /
-    /// `CREATE FOREIGN DATA WRAPPER`. SPG has no foreign-data
-    /// infrastructure at all, so PG's refusals (`foreign-data wrapper "x"
-    /// does not exist`, `server "x" does not exist`) cannot be copied —
-    /// PG can refuse because the missing piece is installable there.
-    /// Accepted with a WARNING, the extension resolution (round 697):
-    /// refusing turns a dump that restores today into one that needs
-    /// editing, and silent acceptance was the actual defect.
+    /// `CREATE SERVER` / `CREATE FOREIGN TABLE` / `CREATE FOREIGN DATA
+    /// WRAPPER`: there is no foreign-data infrastructure, so these are
+    /// accepted with a WARNING rather than refused, which would stop a dump
+    /// that restores today.
     ForeignInfra,
-    /// v7.39 (round 697) — `DROP EXTENSION <e>`: it must be installed
-    /// (PG: `extension "x" does not exist`).
-    ///
-    /// 8.0.3 — `names` is preceded by an EMPTY name for `IF EXISTS`; see
-    /// [`ValidateOnlyKind::ExtensionAvailable`] for why.
+    /// `DROP EXTENSION <e>`: it must be installed. `names` is preceded by
+    /// an empty name for `IF EXISTS`, as for `ExtensionAvailable`.
     ExtensionInstalled,
     /// v7.40.12 — `SET SESSION AUTHORIZATION <r>`. APPENDED, not
     /// inserted: putting it beside `RoleName` where it belongs read
@@ -542,6 +521,28 @@ pub enum Statement {
         name: String,
         args: Option<Vec<String>>,
         new_name: String,
+    },
+    /// `ALTER {…} <name>[(args)] SET SCHEMA <schema>`.
+    AlterObjectSetSchema {
+        kind: AlterObjectKind,
+        name: String,
+        args: Option<Vec<String>>,
+        schema: String,
+    },
+    /// `DROP {…} [IF EXISTS] <name>[, …] [CASCADE | RESTRICT]`.
+    DropObjects {
+        kind: AlterObjectKind,
+        names: Vec<String>,
+        if_exists: bool,
+        cascade: bool,
+    },
+    /// `CREATE [DEFAULT] CONVERSION <name> FOR '<src>' TO '<dst>' FROM <fn>`.
+    CreateConversion {
+        name: String,
+        is_default: bool,
+        source: String,
+        destination: String,
+        function: String,
     },
     /// 9.2.0 — `LOCK [TABLE] [ONLY] name [, …] [IN mode MODE] [NOWAIT]`.
     LockTable {
@@ -4247,16 +4248,22 @@ impl Statement {
             Self::CreateDomain { .. } => Some("CREATE DOMAIN"),
             Self::AlterDomain { .. } => Some("ALTER DOMAIN"),
             // 9.0.0 — ALTER <object> OWNER TO writes the catalog.
-            Self::AlterObjectRename { kind, .. } | Self::AlterObjectOwner { kind, .. } => {
-                Some(match kind {
-                    AlterObjectKind::Sequence => "ALTER SEQUENCE",
-                    AlterObjectKind::View => "ALTER VIEW",
-                    AlterObjectKind::MaterializedView => "ALTER MATERIALIZED VIEW",
-                    AlterObjectKind::Type => "ALTER TYPE",
-                    AlterObjectKind::Function => "ALTER FUNCTION",
-                    AlterObjectKind::Schema => "ALTER SCHEMA",
-                })
-            }
+            Self::AlterObjectRename { kind, .. }
+            | Self::AlterObjectOwner { kind, .. }
+            | Self::AlterObjectSetSchema { kind, .. } => Some(match kind {
+                AlterObjectKind::Sequence => "ALTER SEQUENCE",
+                AlterObjectKind::View => "ALTER VIEW",
+                AlterObjectKind::MaterializedView => "ALTER MATERIALIZED VIEW",
+                AlterObjectKind::Type => "ALTER TYPE",
+                AlterObjectKind::Function => "ALTER FUNCTION",
+                AlterObjectKind::Schema => "ALTER SCHEMA",
+                AlterObjectKind::Conversion => "ALTER CONVERSION",
+            }),
+            Self::DropObjects { kind, .. } => Some(match kind {
+                AlterObjectKind::Conversion => "DROP CONVERSION",
+                _ => "DROP",
+            }),
+            Self::CreateConversion { .. } => Some("CREATE CONVERSION"),
             Self::DropDomain { .. } => Some("DROP DOMAIN"),
             Self::CreateSchema(_) => Some("CREATE SCHEMA"),
             Self::DropSchema { .. } => Some("DROP SCHEMA"),
@@ -6492,7 +6499,11 @@ impl Statement {
             // a read-only session refuses them there.
             Statement::ValidateOnly { .. } => false,
             Statement::LockTable { .. } => true,
-            Statement::AlterObjectOwner { .. } | Statement::AlterObjectRename { .. } => false,
+            Statement::AlterObjectOwner { .. }
+            | Statement::AlterObjectRename { .. }
+            | Statement::AlterObjectSetSchema { .. }
+            | Statement::DropObjects { .. }
+            | Statement::CreateConversion { .. } => false,
             // v7.39 (round 750) — a credential rotation persists.
             Statement::AlterRolePassword { .. } => true,
             Statement::DropAggregate { .. } => false,
@@ -6808,14 +6819,7 @@ impl fmt::Display for Statement {
                 args,
                 new_name,
             } => {
-                let what = match kind {
-                    AlterObjectKind::Sequence => "SEQUENCE",
-                    AlterObjectKind::View => "VIEW",
-                    AlterObjectKind::MaterializedView => "MATERIALIZED VIEW",
-                    AlterObjectKind::Type => "TYPE",
-                    AlterObjectKind::Function => "FUNCTION",
-                    AlterObjectKind::Schema => "SCHEMA",
-                };
+                let what = kind.keyword();
                 let sig = args.as_ref().map(|a| alloc::format!("({})", a.join(", ")));
                 write!(
                     f,
@@ -6831,18 +6835,14 @@ impl fmt::Display for Statement {
                 args,
                 role,
             } => {
-                let what = match kind {
-                    AlterObjectKind::Sequence => "SEQUENCE",
-                    AlterObjectKind::View => "VIEW",
-                    AlterObjectKind::MaterializedView => "MATERIALIZED VIEW",
-                    AlterObjectKind::Type => "TYPE",
-                    AlterObjectKind::Function => "FUNCTION",
-                    AlterObjectKind::Schema => "SCHEMA",
-                };
+                let what = kind.keyword();
                 let sig = args.as_ref().map(|a| alloc::format!("({})", a.join(", ")));
                 let sig = sig.unwrap_or_default();
                 write!(f, "ALTER {what} {}{sig} OWNER TO {role}", quote_ident(name))
             }
+            Self::AlterObjectSetSchema { .. }
+            | Self::DropObjects { .. }
+            | Self::CreateConversion { .. } => objects::fmt(self, f),
             Self::AlterRolePassword { name, password } => {
                 write!(f, "ALTER ROLE {}", quote_ident(name))?;
                 match password {
@@ -6903,9 +6903,6 @@ impl fmt::Display for Statement {
                 ValidateOnlyKind::TypeName => write!(f, "ALTER TYPE {}", names.join(", ")),
                 ValidateOnlyKind::AggregateName => {
                     write!(f, "ALTER AGGREGATE {}", names.join(", "))
-                }
-                ValidateOnlyKind::ConversionName => {
-                    write!(f, "DROP CONVERSION {}", names.join(", "))
                 }
                 ValidateOnlyKind::LanguageName => {
                     write!(f, "DROP LANGUAGE {}", names.join(", "))

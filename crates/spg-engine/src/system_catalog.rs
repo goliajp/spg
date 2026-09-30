@@ -4,9 +4,11 @@
 //! catalog (or Engine state, for roles/settings/users) to a
 //! `(schema, rows)` pair that `materialise_meta_view` installs.
 
+mod conversions;
 mod dropped_attributes;
 mod function_oids;
 pub(crate) mod indexes;
+mod pg_conversion;
 pub(crate) mod proc_argtypes;
 mod relation_oids;
 mod triggerdef;
@@ -17,6 +19,10 @@ pub(crate) use function_oids::{
     user_function_for_oid,
 };
 pub(crate) use indexes::{CatalogIndex, catalog_indexes, index_identities, number_legacy_indexes};
+pub(crate) use pg_conversion::{
+    builtin_argtypes, builtin_conversion, builtin_procs, conversion_is_visible, conversion_proc,
+    synth_pg_conversion,
+};
 pub(crate) use relation_oids::{
     relation_display_for_oid, relation_is_visible, relation_key_for_oid, relation_name_for_oid,
     relation_oid, table_oid,
@@ -31,6 +37,7 @@ use alloc::vec::Vec;
 use spg_sql::ast::{Expr, SelectItem, SelectStatement};
 use spg_storage::{Catalog, ColumnSchema, DataType, Row, TableSchema, Value};
 
+use crate::role_directory::RoleDirectory;
 use crate::{Engine, EngineError};
 
 /// PG's auto-generated name for a uniqueness constraint: `{table}_pkey`
@@ -16184,6 +16191,7 @@ pub(crate) fn synth_pg_proc(
             crate::acl::list::render(def.acl.as_deref()).map_or(Value::Null, Value::text),
         ]));
     }
+    rows.extend(pg_conversion::proc_rows());
     (schema, rows)
 }
 
@@ -18969,9 +18977,7 @@ pub(crate) fn synth_pg_auth_members(engine: &Engine) -> (Vec<ColumnSchema>, Vec<
 ///
 /// Column names and types are PG18 readings.
 const EMPTY_PG_CATALOGS: &[(&str, &[(&str, DataType)])] = &[
-    // v7.39 (round 546) — two more PG catalogs SPG is genuinely empty
-    // of: it has no ALTER DEFAULT PRIVILEGES and one encoding, so there
-    // are no conversions between any.
+    // v7.39 (round 546) — SPG has no ALTER DEFAULT PRIVILEGES
     (
         "pg_default_acl",
         &[
@@ -18980,19 +18986,6 @@ const EMPTY_PG_CATALOGS: &[(&str, &[(&str, DataType)])] = &[
             ("defaclnamespace", DataType::BigInt),
             ("defaclobjtype", DataType::Text),
             ("defaclacl", DataType::TextArray),
-        ],
-    ),
-    (
-        "pg_conversion",
-        &[
-            ("oid", DataType::BigInt),
-            ("conname", DataType::Text),
-            ("connamespace", DataType::BigInt),
-            ("conowner", DataType::BigInt),
-            ("conforencoding", DataType::Int),
-            ("contoencoding", DataType::Int),
-            ("conproc", DataType::BigInt),
-            ("condefault", DataType::Bool),
         ],
     ),
     (
@@ -21545,7 +21538,8 @@ pub(crate) fn index_for_key(cat: &Catalog, key: &str) -> Option<CatalogIndex> {
 pub(crate) fn synth_pg_description(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let cols = pg_description_schema();
     let mut rows: Vec<Row<'static>> = Vec::new();
-    for (target, text) in cat.comments() {
+    // an empty one only hides a built-in object's
+    for (target, text) in cat.comments().iter().filter(|(_, t)| !t.is_empty()) {
         let Some((objoid, classoid, subid)) = crate::comment_on::description_row(cat, target)
         else {
             continue;
@@ -21557,6 +21551,7 @@ pub(crate) fn synth_pg_description(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row
             Value::text(text.clone()),
         ]));
     }
+    rows.extend(pg_conversion::description_rows(cat));
     // 8.0.3 — an extension's comment, which PG takes from its control file
     // and `pg_dump` writes back (`COMMENT ON EXTENSION`).
     for (oid, name) in extension_oids(cat) {
@@ -22483,6 +22478,7 @@ pub(crate) fn catalog_relation_columns(name: &str, cat: &Catalog) -> Option<Vec<
             c
         }
         "pg_collation" => synth_pg_collation(cat).0,
+        "pg_conversion" => synth_pg_conversion(cat, &RoleDirectory::for_shape_only()).0,
         "pg_constraint" => synth_pg_constraint(cat).0,
         "pg_depend" => synth_pg_depend(cat).0,
         "pg_enum" => synth_pg_enum(cat).0,

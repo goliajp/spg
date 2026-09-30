@@ -8,9 +8,11 @@
 use alloc::string::String;
 
 use spg_storage::{
-    Catalog, CommentTarget, OidClass, PG_CLASS, PG_NAMESPACE, PG_PROC, PG_TYPE, StorageError,
+    Catalog, CommentTarget, OidClass, PG_CLASS, PG_CONVERSION, PG_NAMESPACE, PG_PROC, PG_TYPE,
+    StorageError,
 };
 
+use crate::ddl::conversions::Found;
 use crate::{Engine, EngineError, QueryResult};
 
 fn relation_missing(name: &str) -> EngineError {
@@ -46,7 +48,14 @@ impl Engine {
         args: Option<&[String]>,
         comment: Option<&str>,
     ) -> Result<QueryResult, EngineError> {
-        if let Some(target) = self.comment_target(kind, name, args)? {
+        // an empty comment reads as none; removing a built-in object's own
+        // leaves an empty one to hide it
+        if let Some((target, builtin)) = self.comment_target(kind, name, args)? {
+            let comment = if builtin {
+                comment.or(Some(""))
+            } else {
+                comment
+            };
             self.active_catalog_mut().set_comment(target, comment);
         }
         Ok(QueryResult::CommandOk {
@@ -55,9 +64,31 @@ impl Engine {
         })
     }
 
-    /// What `COMMENT ON <kind> <name>` is on; `None` for a kind SPG does
-    /// not hold comments for.
+    /// What `COMMENT ON <kind> <name>` is on, and whether that is a
+    /// built-in object with a comment of its own; `None` for a kind SPG
+    /// does not hold comments for.
     fn comment_target(
+        &self,
+        kind: &str,
+        name: &str,
+        args: Option<&[String]>,
+    ) -> Result<Option<(CommentTarget, bool)>, EngineError> {
+        if kind == "conversion" {
+            let cat = self.active_catalog();
+            let (oid, builtin) = match self.conversion_named(name)? {
+                Found::User(key) => (cat.oid_of(OidClass::Conversion, &key).unwrap_or(0), false),
+                Found::Builtin(oid, _) => (u32::try_from(oid).unwrap_or(0), true),
+            };
+            let class = PG_CONVERSION;
+            return Ok(Some((CommentTarget::Object { class, oid }, builtin)));
+        }
+        let builtin = kind == "schema" && matches!(name, "public" | "pg_catalog");
+        Ok(self
+            .object_comment_target(kind, name, args)?
+            .map(|t| (t, builtin)))
+    }
+
+    fn object_comment_target(
         &self,
         kind: &str,
         name: &str,

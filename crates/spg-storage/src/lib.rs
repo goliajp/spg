@@ -19,6 +19,7 @@ pub mod bloom;
 mod codec;
 mod column_fill;
 mod comments;
+mod conversions;
 mod declared_columns;
 mod estimates;
 pub mod fts_simple;
@@ -46,7 +47,8 @@ mod sequences;
 pub mod signature;
 mod type_refs;
 pub use attnums::DroppedColumn;
-pub use comments::{CommentTarget, PG_CLASS, PG_NAMESPACE, PG_PROC, PG_TYPE};
+pub use comments::{CommentTarget, PG_CLASS, PG_CONVERSION, PG_NAMESPACE, PG_PROC, PG_TYPE};
+pub use conversions::ConversionDef;
 pub use estimates::{RelEstimates, RelSize};
 pub use oids::{NEW_OID_FLOOR, OidClass, TRANSIENT_OID_FLOOR};
 pub use reg_kind::RegKind;
@@ -5760,17 +5762,11 @@ pub struct Catalog {
     /// a manifest that no longer lists it, and the file becomes
     /// an orphan eligible for offline cleanup).
     cold_segments: Vec<Option<Arc<OwnedSegment>>>,
-    /// v7.12.4 — user-defined functions (PL/pgSQL + SQL).
-    /// Keyed by function name (PG overloading is out of scope).
-    /// Bodies are stored as the raw source text the parser saw
-    /// between `$$ ... $$`; the engine re-parses on each
-    /// invocation. This keeps `spg-storage` free of `spg-sql`
-    /// dependency — same pattern as partial-index predicates.
+    /// User functions by signature key. A body is its source text, parsed
+    /// again on each call.
     functions: CowMeta<BTreeMap<String, FunctionDef>>,
-    /// v7.12.4 — triggers in insertion order. PG18-measured (round
-    /// 753): PG fires same-event triggers in NAME order (a_trig
-    /// before z_trig regardless of creation order); SPG fires in
-    /// insertion order — a real divergence, ledgered as F31-B2.
+    /// Triggers, in creation order; PostgreSQL fires same-event ones in
+    /// name order.
     triggers: CowMeta<Vec<TriggerDef>>,
     /// v7.39 (round 139) — query-rewrite RULEs, flat like triggers.
     rules: CowMeta<Vec<RuleDef>>,
@@ -5778,11 +5774,10 @@ pub struct Catalog {
     /// pg_dump restores them and reflection reports them; the planner
     /// does not consult them yet.
     statistics_ext: CowMeta<Vec<StatisticsExtDef>>,
-    /// v7.39 (round 287) — server-side large objects, keyed by OID.
-    /// PG stores them as 2 KB pages in `pg_largeobject`; the page split
-    /// is a storage detail of ITS heap, so SPG holds the whole byte
-    /// string and renders the pages on read. What must match is the
-    /// observable surface: the OIDs, the bytes, and the page rows.
+    /// Encoding conversions `CREATE CONVERSION` made, by key.
+    conversions: CowMeta<BTreeMap<String, ConversionDef>>,
+    /// Server-side large objects by OID, each one byte string;
+    /// `pg_largeobject`'s 2 KB pages are rendered on read.
     large_objects: CowMeta<alloc::collections::BTreeMap<u32, Vec<u8>>>,
     /// v7.17.0 — catalogued SEQUENCE objects (Phase 1.1). Each
     /// `nextval(name)` reaches in here, atomically increments
@@ -6475,6 +6470,7 @@ impl Catalog {
             triggers: CowMeta::inline(Vec::new()),
             rules: CowMeta::inline(Vec::new()),
             statistics_ext: CowMeta::inline(Vec::new()),
+            conversions: CowMeta::inline(BTreeMap::new()),
             large_objects: CowMeta::inline(alloc::collections::BTreeMap::new()),
             sequences: CowMeta::inline(BTreeMap::new()),
             database_acl: CowMeta::inline(None),
@@ -11759,6 +11755,7 @@ impl Catalog {
         }
         if version >= 112 {
             self.write_declared_columns(&mut out);
+            self.write_conversions(&mut out);
         }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
@@ -12389,6 +12386,7 @@ impl Catalog {
         }
         if version >= 112 {
             cat.read_declared_columns(&mut cur)?;
+            cat.read_conversions(&mut cur)?;
         }
         // v7.38.18 (S2) — and every table read back learns it, because a
         // table decides for itself which of its indexes key under a

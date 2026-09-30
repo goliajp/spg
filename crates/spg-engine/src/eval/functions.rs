@@ -1156,46 +1156,6 @@ fn type_modifier_of(spec: &str) -> Value<'static> {
     }
 }
 
-/// v7.39 (round 518) — PG's encoding table, the subset SPG can name. The
-/// numbers are PG's own `pg_enc` ordinals.
-const PG_ENCODINGS: &[(i32, &str)] = &[
-    (0, "SQL_ASCII"),
-    (1, "EUC_JP"),
-    (2, "EUC_CN"),
-    (3, "EUC_KR"),
-    (4, "EUC_TW"),
-    (5, "EUC_JIS_2004"),
-    (6, "UTF8"),
-    (7, "MULE_INTERNAL"),
-    (8, "LATIN1"),
-    (9, "LATIN2"),
-    (10, "LATIN3"),
-    (11, "LATIN4"),
-    (12, "LATIN5"),
-    (13, "LATIN6"),
-    (14, "LATIN7"),
-    (15, "LATIN8"),
-    (16, "LATIN9"),
-    (17, "LATIN10"),
-    (18, "WIN1256"),
-    (19, "WIN1258"),
-    (20, "WIN866"),
-    (21, "WIN874"),
-    (22, "KOI8R"),
-    (23, "WIN1251"),
-    (24, "WIN1252"),
-    (25, "ISO_8859_5"),
-    (26, "ISO_8859_6"),
-    (27, "ISO_8859_7"),
-    (28, "ISO_8859_8"),
-    (29, "WIN1250"),
-    (30, "WIN1253"),
-    (31, "WIN1254"),
-    (32, "WIN1255"),
-    (33, "WIN1257"),
-    (34, "KOI8U"),
-];
-
 /// v7.39 (round 518) — does this oid name anything SPG carries? The
 /// visibility probes need it: PG looks the object up before answering, and
 /// answers NULL when there is nothing to look at.
@@ -1205,7 +1165,7 @@ fn oid_names_something(oid: i64, ctx: &EvalContext<'_>) -> bool {
     }
     // Built-in type / function / collation oids live below the user band.
     if oid < 16_384 {
-        return crate::system_catalog::PG_PROC_FUNCS.iter().any(|(o, ..)| *o == oid)
+        return crate::system_catalog::builtin_procs().any(|(o, _)| o == oid)
             || (100..=1000).contains(&oid)
             // The built-in TYPE oids: PG assigns them all below 10000, and
             // `pg_type_oid` is the mapping SPG already keeps.
@@ -4148,10 +4108,11 @@ fn apply_function_dispatch(
         // call. PG answers NULL for an oid that names nothing, true when the
         // object is on the search path.
         //
-        // SPG has a `pg_collation`, so that one is a lookup. It has no
-        // `pg_opfamily`, `pg_conversion` or statistics objects at all — so
-        // NO oid names one, and NULL is not a stand-in there, it is the
-        // answer PG gives for exactly that case.
+        // SPG has no `pg_opfamily` or statistics objects at all — so NO oid
+        // names one, and NULL is not a stand-in there, it is PG's answer.
+        "pg_conversion_is_visible" if args.len() == 1 => Ok(oid_arg(args.first())
+            .and_then(|oid| crate::system_catalog::conversion_is_visible(ctx.catalog?, oid))
+            .map_or(Value::Null, Value::Bool)),
         "pg_collation_is_visible" if args.len() == 1 => match &args[0] {
             Value::Null => Ok(Value::Null),
             v => {
@@ -4164,9 +4125,7 @@ fn apply_function_dispatch(
                 Ok(if known { Value::Bool(true) } else { Value::Null })
             }
         },
-        "pg_opfamily_is_visible"
-        | "pg_conversion_is_visible"
-        | "pg_statistics_obj_is_visible"
+        "pg_opfamily_is_visible" | "pg_statistics_obj_is_visible"
             if args.len() == 1 =>
         {
             Ok(Value::Null)
@@ -16548,24 +16507,15 @@ fn apply_function_dispatch(
                     Value::BigInt(n) => *n,
                     _ => return Ok(Value::Null),
                 };
-                Ok(PG_ENCODINGS
-                    .iter()
-                    .find(|(id, _)| i64::from(*id) == n)
-                    .map_or(Value::text(String::new()), |(_, name)| {
-                        Value::text((*name).to_string())
-                    }))
+                let name = crate::encodings::encoding_name(n).unwrap_or_default();
+                Ok(Value::text(name.to_string()))
             }
         },
         "pg_char_to_encoding" => match args.first() {
             Some(Value::Null) | None => Ok(Value::Null),
             Some(v) => {
                 let name = crate::eval::value_to_text(v);
-                Ok(Value::Int(
-                    PG_ENCODINGS
-                        .iter()
-                        .find(|(_, n)| n.eq_ignore_ascii_case(&name))
-                        .map_or(-1, |(id, _)| *id),
-                ))
+                Ok(Value::Int(crate::encodings::encoding_id(&name).unwrap_or(-1)))
             }
         },
         // has_table_privilege / has_column_privilege / has_schema_privilege:
@@ -17837,11 +17787,9 @@ fn apply_function_dispatch(
                         spg_sql::namespace::display_key(&f.name).into(),
                     ));
                 }
-                let mut hits = crate::system_catalog::PG_PROC_FUNCS
-                    .iter()
-                    .filter(|(_, n, ..)| *n == bare);
+                let mut hits = crate::system_catalog::builtin_procs().filter(|(_, n)| *n == bare);
                 Ok(match (hits.next(), hits.next()) {
-                    (Some((oid, ..)), None) => Value::RegProc(*oid, bare.into()),
+                    (Some((oid, _)), None) => Value::RegProc(oid, bare.into()),
                     _ => Value::Null,
                 })
             }

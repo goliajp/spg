@@ -822,6 +822,7 @@ pub fn syntax_error_position(
     Some(input[..byte_off].chars().count() + 1)
 }
 
+mod conversion;
 mod routine;
 mod schema;
 mod script;
@@ -1187,6 +1188,7 @@ impl Parser {
                 | "database"
                 | "function"
                 | "materialized"
+                | "conversion"
         ) {
             self.consume_until_statement_boundary();
             return Ok(Statement::Empty);
@@ -1240,6 +1242,7 @@ impl Parser {
                 | "type"
                 | "domain"
                 | "function"
+                | "conversion"
         );
         let schema = (relation_kind && !self.mysql_dialect && parts.len() > want)
             .then(|| parts[parts.len() - want - 1].clone());
@@ -3671,20 +3674,17 @@ impl Parser {
                             names,
                         })
                     }
-                    // v7.39 (round 708) — DROP CONVERSION / DROP LANGUAGE
-                    // leave the noise list; see the ValidateOnly kinds.
                     Token::Ident(s) | Token::QuotedIdent(s)
-                        if s.eq_ignore_ascii_case("conversion")
-                            || s.eq_ignore_ascii_case("language")
-                            // `DROP PROCEDURAL LANGUAGE` puts the modifier
-                            // FIRST — the first draft looked for it after.
+                        if s.eq_ignore_ascii_case("conversion") =>
+                    {
+                        self.parse_drop_conversion()
+                    }
+                    // `DROP [PROCEDURAL] LANGUAGE`: see the ValidateOnly kinds
+                    Token::Ident(s) | Token::QuotedIdent(s)
+                        if s.eq_ignore_ascii_case("language")
                             || s.eq_ignore_ascii_case("procedural") =>
                     {
-                        let kind = if s.eq_ignore_ascii_case("conversion") {
-                            crate::ast::ValidateOnlyKind::ConversionName
-                        } else {
-                            crate::ast::ValidateOnlyKind::LanguageName
-                        };
+                        let kind = crate::ast::ValidateOnlyKind::LanguageName;
                         self.advance();
                         if matches!(self.peek(), Token::Ident(k) if k.eq_ignore_ascii_case("language"))
                         {
@@ -5081,6 +5081,10 @@ impl Parser {
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("statistics") => {
                 self.parse_create_statistics_after_create()
             }
+            Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("conversion") => {
+                self.parse_create_conversion()
+            }
+            Token::Default => self.parse_create_conversion(),
             // v7.9.29 — `CREATE UNIQUE INDEX … [WHERE pred]`.
             // The `UNIQUE` modifier turns a partial index into a
             // partial-uniqueness invariant (only rows matching the
@@ -5329,16 +5333,7 @@ impl Parser {
                 self.consume_mysql_routine_body();
                 Ok(Statement::Empty)
             }
-            // v7.14.0 — pg_dump / mysqldump emit
-            // `CREATE SCHEMA / VIEW / MATERIALIZED VIEW /
-            // TYPE / DOMAIN / DATABASE / ROLE / POLICY / OPERATOR`.
-            // SPG is single-schema / single-database; these have
-            // no behavioural effect, so consume + return Empty.
-            // v7.17.0 NOTE: SEQUENCE / VIEW / MATERIALIZED VIEW /
-            // TYPE / DOMAIN / SCHEMA were here pre-v7.17; all
-            // moved up to real parser branches. DATABASE / ROLE /
-            // POLICY / OPERATOR stay no-op forever
-            // (single-database, hardcoded roles).
+            // CREATE forms a dump may carry that have no effect here
             Token::Ident(s) | Token::QuotedIdent(s)
                 if matches!(
                     s.to_ascii_lowercase().as_str(),
@@ -5349,20 +5344,8 @@ impl Parser {
                         | "aggregate"
                         | "language"
                         | "collation"
-                        | "conversion"
-                        // v7.17.0 Phase 8 (audit N6) — rarely-
-                        // emitted pg_dump shapes that should
-                        // load through without a parser error.
-                        // SPG has no planner statistics catalog,
-                        // no event-trigger hooks, no foreign-
-                        // data-wrapper infrastructure; consume
-                        // + return Empty.
                         | "statistics"
                         | "event"
-                        // v7.37.17 (17.6 siblings) — additional CREATE
-                        // targets pg_dump / operator install scripts
-                        // may emit that SPG has no matching machinery
-                        // for. Consume + Empty-return.
                         | "text"
                         | "tablespace"
                         | "access"
@@ -11238,6 +11221,9 @@ impl Parser {
                     names,
                 });
             }
+            Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("conversion") => {
+                return self.parse_alter_conversion();
+            }
             // 9.0.0 — `ALTER {VIEW|MATERIALIZED VIEW|FUNCTION} <name>
             // … OWNER TO <role>`. These three fell into the
             // consume-to-boundary tail below, which reported success and
@@ -11326,7 +11312,6 @@ impl Parser {
                         | "tablespace"
                         | "language"
                         | "operator"
-                        | "conversion"
                         | "statistics"
                         | "server"
                         | "foreign"

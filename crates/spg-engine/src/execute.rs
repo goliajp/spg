@@ -3032,6 +3032,9 @@ impl Engine {
                 mode,
                 nowait,
             } => self.exec_lock_table(&names, mode, nowait),
+            ref s @ (Statement::AlterObjectSetSchema { .. }
+            | Statement::DropObjects { .. }
+            | Statement::CreateConversion { .. }) => self.exec_conversion_statement(s),
             Statement::ValidateOnly { kind, names } => {
                 use spg_sql::ast::ValidateOnlyKind as K;
                 match kind {
@@ -3120,15 +3123,6 @@ impl Engine {
                             return Err(EngineError::Unsupported(alloc::format!(
                                 "aggregate {name}({}) does not exist",
                                 canon.join(", ")
-                            )));
-                        }
-                    }
-                    // v7.39 (round 708) — SPG ships no conversions at all,
-                    // so PG's not-found answer is total here.
-                    K::ConversionName => {
-                        if let Some(n) = names.first() {
-                            return Err(EngineError::Unsupported(alloc::format!(
-                                "conversion \"{n}\" does not exist"
                             )));
                         }
                     }

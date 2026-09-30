@@ -23,10 +23,9 @@ macro_rules! bump_counter {
     }};
 }
 
-/// Whether this build counts: `bump_counter!` is a no-op without the
-/// `perf-counters` feature. A test that reads the counters asks this
-/// rather than inferring it from a probe, because a probe that stops
-/// reaching the path it names looks exactly like the feature being off.
+/// Whether this build counts (`perf-counters`). A test that reads the
+/// counters asks this rather than a probe, which looks the same as the
+/// feature being off once it stops reaching its path.
 pub const PERF_COUNTERS: bool = cfg!(feature = "perf-counters");
 
 #[cfg(feature = "perf-counters")]
@@ -67,6 +66,7 @@ mod distinct;
 mod dml;
 mod drop_routine;
 mod dump;
+mod encodings;
 mod envelope;
 pub mod eval;
 mod execute;

@@ -211,12 +211,11 @@ fn procedure_oid(scope: RegScope, t: &str) -> Result<i64, EvalError> {
         }
     }
     let bare = ident(unqualified(name));
-    crate::system_catalog::PG_PROC_FUNCS
-        .iter()
-        .filter(|(_, n, ..)| *n == bare)
-        .map(|(oid, ..)| *oid)
+    crate::system_catalog::builtin_procs()
+        .filter(|(_, n)| *n == bare)
+        .map(|(oid, _)| oid)
         .find(|oid| {
-            crate::system_catalog::proc_argtypes::proc_argtypes(*oid).is_some_and(|a| {
+            crate::system_catalog::builtin_argtypes(*oid).is_some_and(|a| {
                 a.len() == want.len() && a.iter().zip(&want).all(|(x, y)| i64::from(*x) == *y)
             })
         })
@@ -273,10 +272,8 @@ fn name_of(scope: RegScope, kind: RegKind, oid: i64) -> Option<String> {
                     crate::system_catalog::canonical_arg_types(&f.args_repr)
                 ));
             }
-            let (_, name, ..) = crate::system_catalog::PG_PROC_FUNCS
-                .iter()
-                .find(|(o, ..)| *o == oid)?;
-            let args = crate::system_catalog::proc_argtypes::proc_argtypes(oid)?;
+            let (_, name) = crate::system_catalog::builtin_procs().find(|(o, _)| *o == oid)?;
+            let args = crate::system_catalog::builtin_argtypes(oid)?;
             let args: Vec<String> = args.iter().map(|a| type_name(i64::from(*a))).collect();
             Some(alloc::format!("{name}({})", args.join(",")))
         }

@@ -100,11 +100,14 @@ fn pg_proc_provolatile_i_for_pure_scalars() {
 fn pg_proc_prolang_is_12_for_internal_builtins() {
     let mut e = Engine::new();
     let rs = rows(&mut e, "SELECT * FROM pg_catalog.pg_proc");
-    // Position 4 = prolang. All SPG-built-in functions report
-    // language OID 12 (internal C function in PG).
+    // Position 4 = prolang: 12 (internal) for every built-in but the
+    // encoding conversion functions, which PG 18.6 lists as C (13) in a
+    // library of their own (probin, position 26).
     for row in &rs {
+        let c_library = matches!(&row[26], Value::Text(s) if s.starts_with("$libdir/"));
         assert!(
-            matches!(row[4], Value::BigInt(12)),
+            matches!(row[4], Value::BigInt(12))
+                || (c_library && matches!(row[4], Value::BigInt(13))),
             "prolang for {:?} should be 12",
             row[1]
         );

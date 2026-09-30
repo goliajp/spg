@@ -301,11 +301,16 @@ fn round546_role_views_agree_and_mask() {
     );
 }
 
-/// Three that exist and are empty, because SPG has none of the thing.
+/// Two that exist and are empty, because SPG has none of the thing; and
+/// `pg_conversion`, which lists PostgreSQL 18.6's 128 built-in ones.
 #[test]
 fn round546_three_more_empty_catalogs() {
     let mut e = engine();
-    for name in ["pg_default_acl", "pg_conversion", "pg_db_role_setting"] {
+    assert_eq!(
+        rows(&mut e, "SELECT count(*) FROM pg_conversion"),
+        vec!["128"]
+    );
+    for name in ["pg_default_acl", "pg_db_role_setting"] {
         assert_eq!(
             rows(&mut e, &format!("SELECT count(*) FROM {name}")),
             vec!["0"],

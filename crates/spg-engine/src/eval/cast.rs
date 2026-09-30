@@ -106,10 +106,9 @@ fn cast_regproc(s: &str) -> Result<Value<'static>, EvalError> {
         return Ok(regproc_of_oid(oid));
     }
     let bare = t.strip_prefix("pg_catalog.").unwrap_or(t);
-    let hits: Vec<i64> = crate::system_catalog::PG_PROC_FUNCS
-        .iter()
-        .filter(|(_, n, ..)| *n == bare)
-        .map(|(oid, ..)| *oid)
+    let hits: Vec<i64> = crate::system_catalog::builtin_procs()
+        .filter(|(_, n)| *n == bare)
+        .map(|(oid, _)| oid)
         .collect();
     match hits.as_slice() {
         [oid] => Ok(Value::RegProc(*oid, bare.into())),
@@ -126,14 +125,14 @@ fn cast_regproc(s: &str) -> Result<Value<'static>, EvalError> {
 /// overloaded, so it would not come back to this one), `-` for 0, else
 /// the number.
 fn regproc_of_oid(oid: i64) -> Value<'static> {
-    let funcs = crate::system_catalog::PG_PROC_FUNCS;
-    let name = match funcs.iter().find(|(o, ..)| *o == oid) {
+    let funcs = crate::system_catalog::builtin_procs;
+    let name = match funcs().find(|(o, _)| *o == oid) {
         _ if oid == 0 => String::from("-"),
         None => oid.to_string(),
-        Some((_, n, ..)) if funcs.iter().filter(|f| f.1 == *n).count() > 1 => {
+        Some((_, n)) if funcs().filter(|f| f.1 == n).count() > 1 => {
             alloc::format!("pg_catalog.{n}")
         }
-        Some((_, n, ..)) => String::from(*n),
+        Some((_, n)) => String::from(n),
     };
     Value::RegProc(oid, name.into())
 }

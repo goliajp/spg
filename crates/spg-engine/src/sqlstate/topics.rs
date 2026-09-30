@@ -127,6 +127,28 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
     if on_table && msg.contains("\" for ") && msg.ends_with("\" does not exist") {
         return Some("42704");
     }
+    // encoding conversions, and the encodings they name
+    if bare.starts_with("conversion \"") || bare.starts_with("default conversion for ") {
+        if msg.contains(" already exists") {
+            return Some("42710");
+        }
+        if msg.ends_with("\" does not exist") {
+            return Some("42704");
+        }
+    }
+    if (bare.starts_with("source encoding \"") || bare.starts_with("destination encoding \""))
+        && msg.ends_with("\" does not exist")
+    {
+        return Some("42704");
+    }
+    if bare.starts_with("encoding conversion to or from ") {
+        return Some("42P17");
+    }
+    if bare.starts_with("expected source encoding ")
+        || bare.starts_with("expected destination encoding ")
+    {
+        return Some("XX000");
+    }
     if msg.contains("clause not found in FROM clause") {
         return Some("42P01");
     }

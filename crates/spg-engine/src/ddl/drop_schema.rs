@@ -23,6 +23,7 @@ impl Engine {
             let owned = self.relations_in_schema(name);
             let mut functions = self.functions_in_schema(name);
             functions.extend(self.types_in_schema(name));
+            functions.extend(self.conversions_in_schema(name));
             if !owned.is_empty() || !functions.is_empty() {
                 if !cascade {
                     // 9.0.2 — PostgreSQL 18.6's own sentence, each dependent
@@ -132,6 +133,10 @@ impl Engine {
 
     fn drop_schema_object(&mut self, key: &str) {
         use spg_storage::NonTableKind as N;
+        if let Some(conversion) = key.strip_prefix(CONVERSION_MARK) {
+            self.active_catalog_mut().drop_conversion(conversion);
+            return;
+        }
         let Some(ty) = key.strip_prefix(TYPE_MARK) else {
             self.active_catalog_mut().drop_function_by_key(key);
             return;
@@ -149,12 +154,16 @@ impl Engine {
     }
 }
 
-/// Marks a type's key among the functions' in one listing.
+/// Marks a type's and a conversion's key among the functions' in one
+/// listing.
 const TYPE_MARK: &str = "type:";
+pub(super) const CONVERSION_MARK: &str = "conversion:";
 
 fn object_kind(key: &str) -> &'static str {
     if key.starts_with(TYPE_MARK) {
         "type"
+    } else if key.starts_with(CONVERSION_MARK) {
+        "conversion"
     } else {
         "function"
     }

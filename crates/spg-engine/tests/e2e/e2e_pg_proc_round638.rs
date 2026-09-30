@@ -62,7 +62,9 @@ fn round638_pg_proc_lists_what_the_engine_has() {
     // answer and is what this engine — which has created none — now says.
     // 9.0.0 (S1) — 1108 to 1110: the three-argument `lag` and `lead`,
     // which the engine answers and the catalog had left out.
-    assert_eq!(vals(&mut e, "SELECT count(*) FROM pg_proc"), vec!["1110"]);
+    // 9.2.0 — 1110 to 1194: the 84 functions the built-in encoding
+    // conversions name.
+    assert_eq!(vals(&mut e, "SELECT count(*) FROM pg_proc"), vec!["1194"]);
     assert_eq!(
         vals(&mut e, "SELECT count(DISTINCT proname) FROM pg_proc"),
         // 9.0.0 — 574 to 807: the 233 I/O and access-method-handler
@@ -71,7 +73,8 @@ fn round638_pg_proc_lists_what_the_engine_has() {
         // nothing to point at.
         // 9.0.0 — then 807 to 800, the seven extension names this engine
         // no longer claims without the extension.
-        vec!["800"]
+        // 9.2.0 — 800 to 884, the conversion functions.
+        vec!["884"]
     );
     // Signatures byte for byte with PG18's for the same names.
     assert_eq!(
@@ -104,7 +107,7 @@ fn round638_no_row_is_orphaned_by_the_join() {
             &mut e,
             "SELECT count(*) FROM pg_proc p JOIN pg_type t ON t.oid = p.prorettype"
         ),
-        vec!["1110"],
+        vec!["1194"],
         "as many as pg_proc has — nothing points at a type pg_type omits"
     );
 }

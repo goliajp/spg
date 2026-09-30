@@ -9,6 +9,7 @@ mod add_column;
 mod alter_hierarchy;
 mod column_stats;
 mod constraint_names;
+pub(crate) mod conversions;
 mod drop_column_deps;
 mod drop_schema;
 pub(crate) mod inherited_columns;
@@ -6484,10 +6485,6 @@ impl Engine {
         Ok(())
     }
 
-    /// v7.39 (round 260) — `ALTER DOMAIN`. Every form used to be
-    /// swallowed by the parser's pg_dump no-op arm: success reported,
-    /// nothing changed. Constraint names and the error wordings are PG's,
-    /// probed live.
     /// 9.0.0 — `ALTER {VIEW|MATERIALIZED VIEW|TYPE} <name> RENAME TO
     /// <new>`. The SEQUENCE form already worked; these three reported
     /// success and kept the old name, so a migration that renamed one
@@ -6537,6 +6534,7 @@ impl Engine {
         let (name, new_name) = (name.as_str(), new_name_owned.as_str());
         let cat = self.active_catalog_mut();
         match kind {
+            K::Conversion => return self.rename_conversion(name, new_name),
             K::View => cat.rename_view(name, new_name)?,
             K::MaterializedView => cat.rename_materialized_view(name, new_name)?,
             K::Type => {
@@ -6609,6 +6607,7 @@ impl Engine {
         };
         match kind {
             K::Schema => return self.alter_schema_owner(name, role),
+            K::Conversion => return self.set_conversion_owner(name, role),
             K::Sequence => {
                 let def = self
                     .active_catalog_mut()
@@ -6675,6 +6674,7 @@ impl Engine {
         Ok(())
     }
 
+    /// `ALTER DOMAIN`, with PostgreSQL's constraint names and wordings.
     pub(crate) fn exec_alter_domain(
         &mut self,
         name: &str,

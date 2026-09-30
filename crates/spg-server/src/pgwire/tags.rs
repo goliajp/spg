@@ -85,6 +85,9 @@ pub(super) fn ddl_object(sql: &str, verb: &str) -> String {
                 .zip(&words)
                 .all(|(p, w)| w.eq_ignore_ascii_case(p))
     };
+    if starts("DEFAULT CONVERSION") {
+        return format!("{verb} CONVERSION");
+    }
     if let Some(p) = PHRASES.iter().find(|p| starts(p)) {
         return format!("{verb} {p}");
     }
@@ -117,6 +120,11 @@ mod tests {
                 "CREATE RULE",
             ),
             ("DROP RULE r ON t", "DROP", "DROP RULE"),
+            (
+                "CREATE DEFAULT CONVERSION c FOR 'LATIN1' TO 'UTF8' FROM iso8859_1_to_utf8",
+                "CREATE",
+                "CREATE CONVERSION",
+            ),
             (
                 "CREATE AGGREGATE ag (int) (SFUNC = int4pl, STYPE = int)",
                 "CREATE",

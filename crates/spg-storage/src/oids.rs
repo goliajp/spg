@@ -27,8 +27,7 @@ pub enum OidClass {
     CompositeRelation,
     /// A user function (`pg_proc`), by its signature key.
     Function,
-    /// An enum label (`pg_enum`), by its type's OID and the label, so the
-    /// key survives a rename of the type.
+    /// An enum label (`pg_enum`), by its type's OID and the label.
     EnumLabel,
     /// A schema `CREATE SCHEMA` made (`pg_namespace`), by name.
     Schema,
@@ -40,17 +39,16 @@ pub enum OidClass {
     View,
     /// A sequence `CREATE SEQUENCE` made, by its key.
     Sequence,
-    /// The sequence a serial column implies, by its table's OID and the
-    /// column (see [`Catalog::serial_key`]).
+    /// A serial column's sequence, by [`Catalog::serial_key`].
     SerialSequence,
     /// A stored index, by its table's OID and its name (`table-oid/name`).
     Index,
-    /// The index PostgreSQL has for a PRIMARY KEY or UNIQUE constraint that
-    /// SPG enforces without a stored one, by `table-oid/name`.
+    /// A key constraint's index where none is stored, by `table-oid/name`.
     ConstraintIndex,
-    /// A partitioned table's index declaration (`ON ONLY`), by
-    /// `table-oid/name`.
+    /// A partitioned table's `ON ONLY` index, by `table-oid/name`.
     IndexDecl,
+    /// An encoding conversion (`pg_conversion`), by its key.
+    Conversion,
 }
 
 /// The classes whose key begins with a table's OID.
@@ -88,6 +86,7 @@ const fn tag(class: OidClass) -> u8 {
         OidClass::Index => 11,
         OidClass::ConstraintIndex => 12,
         OidClass::IndexDecl => 13,
+        OidClass::Conversion => 14,
     }
 }
 
@@ -106,6 +105,7 @@ fn class_of(tag: u8) -> Result<OidClass, StorageError> {
         11 => Ok(OidClass::Index),
         12 => Ok(OidClass::ConstraintIndex),
         13 => Ok(OidClass::IndexDecl),
+        14 => Ok(OidClass::Conversion),
         t => Err(StorageError::Corrupt(alloc::format!(
             "unknown OID class {t}"
         ))),

@@ -1102,13 +1102,15 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
     // `u32` counts of 0. SIXTEENTH.
     const EMPTY_SCHEMA_ACLS_APPENDIX: usize = 8;
     // 9.2.0 — the OID registry (108), the size estimates (109), the
-    // comments (110) and the declared columns (112) come off the end.
+    // comments (110), the declared columns and the conversions (112) come
+    // off the end.
     let oids_appendix = {
         let mut buf = Vec::new();
         c.write_oids(&mut buf);
         c.write_estimates(&mut buf);
         c.write_comments(&mut buf);
         c.write_declared_columns(&mut buf);
+        c.write_conversions(&mut buf);
         buf.len()
     };
     let tail_v60plus = EMPTY_CONSTRAINT_NAME_APPENDIX

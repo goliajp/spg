@@ -18,57 +18,49 @@ use crate::numeric::{
     parse_numeric_text,
 };
 
-/// v7.10.4 — decode a BYTEA literal. Accepts:
-///   * `\xDEADBEEF` (case-insensitive hex; whitespace stripped)
-///   * `Hello\000world` (backslash escape form; `\\` for literal backslash)
-///   * Anything else → raw UTF-8 bytes of the input (PG accepts this too).
-/// v7.39 (round 325, V57) — errors are PG's own, verbatim:
-/// `invalid hexadecimal digit: "Z"` (naming the offending character) and
-/// `invalid hexadecimal data: odd number of digits`. They used to be SPG
-/// phrasings wrapped in `cannot parse "…" as BYTEA: `.
-/// PostgreSQL's pseudo-types, canonically spelled.
-///
-/// v7.38.19 — `SELECT typname FROM pg_type WHERE typtype = 'p'` on
-/// PostgreSQL 18.4, minus `any` and `_record`. `any` is a reserved word,
-/// so PG answers a syntax error rather than a type error and matching
-/// its list here would replace one with the other; `_record` is the
-/// array spelling and is not written by hand.
-///
-/// A pseudo-type has no storage. PG refuses a column declared with one,
-/// and it refuses it as an INVALID TABLE DEFINITION (42P16) rather than
-/// an undefined type (42704) -- the name exists, it just cannot hold a
-/// value. SPG answered `type "cstring" does not exist`, which is the
-/// wrong class and the wrong claim.
+/// PostgreSQL's pseudo-types, canonically spelled; `any` is a reserved
+/// word, so only its quoted spelling names it. A column cannot have one:
+/// PG refuses that as an invalid table definition (42P16), not as an
+/// undefined type.
 pub(crate) fn pseudo_type(name: &str) -> Option<&'static str> {
-    const NAMES: &[&str] = &[
-        "anyarray",
-        "anycompatible",
-        "anycompatiblearray",
-        "anycompatiblemultirange",
-        "anycompatiblenonarray",
-        "anycompatiblerange",
-        "anyelement",
-        "anyenum",
-        "anymultirange",
-        "anynonarray",
-        "anyrange",
-        "cstring",
-        "event_trigger",
-        "fdw_handler",
-        "index_am_handler",
-        "internal",
-        "language_handler",
-        "pg_ddl_command",
-        "record",
-        "table_am_handler",
-        "trigger",
-        "tsm_handler",
-        "unknown",
-        "void",
-    ];
-    NAMES.iter().find(|n| n.eq_ignore_ascii_case(name)).copied()
+    PSEUDO_TYPES
+        .iter()
+        .find(|(_, n)| n.eq_ignore_ascii_case(name))
+        .map(|(_, n)| *n)
 }
 
+/// PostgreSQL 18.6's pseudo-types by oid.
+const PSEUDO_TYPES: &[(i64, &str)] = &[
+    (2276, "\"any\""),
+    (2277, "anyarray"),
+    (5077, "anycompatible"),
+    (5078, "anycompatiblearray"),
+    (4538, "anycompatiblemultirange"),
+    (5079, "anycompatiblenonarray"),
+    (5080, "anycompatiblerange"),
+    (2283, "anyelement"),
+    (3500, "anyenum"),
+    (4537, "anymultirange"),
+    (2776, "anynonarray"),
+    (3831, "anyrange"),
+    (2275, "cstring"),
+    (3838, "event_trigger"),
+    (3115, "fdw_handler"),
+    (325, "index_am_handler"),
+    (2281, "internal"),
+    (2280, "language_handler"),
+    (32, "pg_ddl_command"),
+    (2249, "record"),
+    (269, "table_am_handler"),
+    (2279, "trigger"),
+    (3310, "tsm_handler"),
+    (705, "unknown"),
+    (2278, "void"),
+];
+
+/// A BYTEA literal: `\x` hex, the escape form, or raw bytes. Errors are
+/// PostgreSQL's (`invalid hexadecimal digit: "Z"`, `invalid hexadecimal
+/// data: odd number of digits`).
 pub(crate) fn decode_bytea_literal(s: &str) -> Result<alloc::vec::Vec<u8>, alloc::string::String> {
     let s = s.trim();
     if let Some(hex) = s.strip_prefix("\\x").or_else(|| s.strip_prefix("\\X")) {
@@ -1200,9 +1192,7 @@ fn parse_hhmm_offset_secs(off: &str) -> Option<i32> {
 /// resolve half of regtype input. Mirrors the scalar map format_type
 /// renders; extend both together.
 pub(crate) fn regtype_name_to_oid(name: &str) -> Option<i64> {
-    // v7.39 (round 621) — `integer[]` resolves to its array OID. Without this
-    // `'integer[]'::regtype` was refused as `invalid input syntax for type
-    // oid`, the mirror of the OID-to-name gap above.
+    // `integer[]` is its array type's OID
     if let Some(base) = name.trim().strip_suffix("[]") {
         return array_oid_for_element(regtype_name_to_oid(base)?);
     }
@@ -1249,7 +1239,12 @@ pub(crate) fn regtype_name_to_oid(name: &str) -> Option<i64> {
         "xid8" => 5069,
         "tid" => 27,
         "cid" => 29,
-        _ => return None,
+        other => {
+            return PSEUDO_TYPES
+                .iter()
+                .find(|(_, n)| *n == other)
+                .map(|(o, _)| *o);
+        }
     })
 }
 
@@ -3907,7 +3902,12 @@ pub(crate) fn regtype_oid_to_name(oid: i64) -> Option<&'static str> {
         4536 => "int8multirange",
         4537 => "anymultirange",
         5078 => "anycompatiblearray",
-        _ => return None,
+        other => {
+            return PSEUDO_TYPES
+                .iter()
+                .find(|(o, _)| *o == other)
+                .map(|(_, n)| *n);
+        }
     })
 }
 
