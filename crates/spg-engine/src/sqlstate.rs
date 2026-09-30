@@ -402,10 +402,9 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         } else if msg.contains("Cannot create a primary key or unique constraint using such an index") {
             "42809"
         } else if msg.contains("multiple primary keys for table")
-            // v7.38.19 — a column declared with a pseudo-type is the same
-            // class: the table definition is invalid, not the type
-            // undefined.
+            // a pseudo-typed column, a temporary relation in a named schema
             || msg.contains("has pseudo-type")
+            || msg.contains("cannot create temporary relation in non-temporary schema")
         {
             "42P16"
         // A GENERATED ALWAYS identity/column explicit-value insert is PG's

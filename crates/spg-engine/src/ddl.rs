@@ -18,6 +18,7 @@ mod drop_schema;
 pub(crate) mod inherited_columns;
 mod owner_checks;
 mod set_schema;
+mod temp_names;
 mod ts_config_deps;
 mod ts_config_names;
 pub(crate) mod ts_configs;
@@ -4216,15 +4217,13 @@ impl Engine {
                 }));
             }
         }
-        // v7.39 (round 436) — a TEMPORARY table is created under the calling
-        // session's namespace prefix and remembered there, so it shadows a
-        // permanent table of the same name, stays invisible to other
-        // sessions, and goes away with the session. Everything downstream
-        // (the whole DDL body, and every later statement) then works on an
-        // ordinary table: name resolution happens at the ONE place a name
-        // becomes an index, `Catalog::resolve_index`.
+        // a TEMPORARY table is created under the session's namespace prefix,
+        // so it shadows a permanent namesake, stays invisible to other
+        // sessions and goes with the session; downstream it is an ordinary
+        // table, resolved where every name becomes an index
+        // (`Catalog::resolve_index`)
         if stmt.temporary {
-            let logical = stmt.name.clone();
+            let logical = self.temp_logical(&stmt.name, stmt.name_qualified)?;
             let mangled = self.session_temp_name(&logical);
             let mut inner = stmt;
             inner.temporary = false;
@@ -6080,7 +6079,7 @@ impl Engine {
         // pg_class and could call nextval() on it. Measured against PG18,
         // where a second session sees nothing and errors on use.
         if s.temporary {
-            let logical = s.name.clone();
+            let logical = self.temp_logical(&s.name, s.name_qualified)?;
             let mut inner = s;
             inner.temporary = false;
             inner.name = self.session_temp_name(&logical);
@@ -6209,7 +6208,7 @@ impl Engine {
         // keyword parsed and was dropped, so the view was permanent and
         // every other connection could select from it.
         if s.temporary {
-            let logical = s.name.clone();
+            let logical = self.temp_logical(&s.name, s.name_qualified)?;
             let mut inner = s;
             inner.temporary = false;
             inner.name = self.session_temp_name(&logical);
@@ -7025,7 +7024,7 @@ impl Engine {
         // treatment as the column-list form: build it under the session's
         // namespace prefix and remember it there.
         if s.temporary && s.as_plain_table {
-            let logical = s.name.clone();
+            let logical = self.temp_logical(&s.name, s.name_qualified)?;
             let mut inner = s;
             inner.temporary = false;
             inner.name = self.session_temp_name(&logical);

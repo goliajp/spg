@@ -470,7 +470,6 @@ mod e2e_prevent_in_transaction_round794;
 #[allow(unused_mut, unused_variables, clippy::uninlined_format_args)]
 mod e2e_publication_ddl;
 mod e2e_query;
-#[allow(unused_mut, unused_variables)]
 mod e2e_query_budget;
 mod e2e_query_cancel;
 #[allow(clippy::uninlined_format_args)]
@@ -561,6 +560,7 @@ mod e2e_table_locks_920;
     clippy::empty_line_after_doc_comments
 )]
 mod e2e_table_metrics;
+mod e2e_temp_on_path_920;
 mod e2e_tempstore_round786;
 mod e2e_timeouts;
 mod e2e_ts_configs_920;
