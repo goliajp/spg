@@ -6625,16 +6625,11 @@ impl Parser {
 
     fn parse_alter_sequence_after_keyword(&mut self) -> Result<Statement, ParseError> {
         let if_exists = self.parse_if_exists();
-        // 9.0.2 (C9) — a RELATION name: the schema is part of it.
-        // `expect_ident_like` strips it, so `pg_dump`'s `ALTER SEQUENCE
-        // sa.s_id_seq OWNED BY sa.s.id` looked for `s_id_seq` on the path
-        // and a dump of a serial in `sa` did not restore into SPG
-        // (sentori's schema-dump-probe, 9.0.2 candidate).
+        // a relation name, so a written schema is kept (pg_dump's `sa.s_id_seq`)
         let name = self.expect_relation_name()?;
-        // 8.0.3 — `OWNER TO <role>`, which every `pg_dump` of a table with a
-        // serial column writes. It was a syntax error, so such a dump did
-        // not restore. The role must exist; the owner itself is not
-        // recorded, as for the other `ALTER … OWNER TO` forms SPG accepts.
+        if let Some(stmt) = self.parse_set_schema(crate::ast::AlterObjectKind::Sequence, &name)? {
+            return Ok(stmt);
+        }
         if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("owner")) {
             let role = self.parse_owner_to_role()?;
             return Ok(Statement::AlterObjectOwner {
@@ -10936,10 +10931,11 @@ impl Parser {
                         role,
                     });
                 }
-                // Other ALTER TYPE forms — the ACTION stays a no-op
-                // (pg_dump tail), but v7.39 (round 708) the NAME is
-                // validated: `ALTER TYPE nosuch RENAME TO x` reported
-                // success for a type that does not exist.
+                let kind = crate::ast::AlterObjectKind::Type;
+                if let Some(stmt) = self.parse_set_schema(kind, &type_name)? {
+                    return Ok(stmt);
+                }
+                // other ALTER TYPE forms stay no-ops, but the name must exist
                 self.consume_until_statement_boundary();
                 return Ok(Statement::ValidateOnly {
                     kind: crate::ast::ValidateOnlyKind::TypeName,

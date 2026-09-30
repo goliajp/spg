@@ -35,7 +35,6 @@ mod e2e_array_type_oids_v7400;
     unused_variables
 )]
 mod e2e_async_commit;
-#[allow(unused_mut, unused_variables)]
 mod e2e_attnum_920;
 mod e2e_audit;
 #[allow(
@@ -513,6 +512,7 @@ mod e2e_sequence_restart_920;
 mod e2e_session_per_thread_920;
 mod e2e_session_sync_commit_round172;
 mod e2e_set_limit_over_the_wire_900;
+mod e2e_set_schema_920;
 mod e2e_setop_orderby_wire_round233;
 mod e2e_show_isolation_round118;
 mod e2e_shutdown_tells_904;

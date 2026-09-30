@@ -93,6 +93,23 @@ impl Catalog {
         true
     }
 
+    /// Move the function keyed `key` into `schema`, keeping its name, its
+    /// argument types and its OID; the new key, or `None` when that key is
+    /// taken or no function has `key`.
+    pub fn move_function(&mut self, key: &str, schema: &str) -> Option<String> {
+        let def = self.functions.get(key)?;
+        let name = qualified_key(schema, bare_of(&def.name));
+        let new_key = function_signature_key(&name, &def.args_repr);
+        if self.functions.contains_key(&new_key) {
+            return None;
+        }
+        let mut def = self.functions.make_mut().remove(key)?;
+        def.name = name;
+        self.move_oid(OidClass::Function, key, &new_key);
+        self.functions.make_mut().insert(new_key.clone(), def);
+        Some(new_key)
+    }
+
     /// Where `CREATE FUNCTION`, `CREATE TYPE` or `CREATE DOMAIN` puts a
     /// written name: its own schema, or the first schema on the path that
     /// exists. `Err` names the schema that

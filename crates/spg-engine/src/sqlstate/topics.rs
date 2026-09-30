@@ -26,7 +26,9 @@ pub(super) fn window_sqlstate(msg: &str) -> Option<&'static str> {
     }
     // v7.39 (round 230) — PG implements neither modifier for a windowed
     // call and reports the gap as 0A000 FEATURE_NOT_SUPPORTED.
-    if msg.contains("is not implemented for window functions") {
+    if msg.contains("is not implemented for window functions")
+        || msg.contains("cannot move an owned sequence into another schema")
+    {
         return Some("0A000");
     }
     None

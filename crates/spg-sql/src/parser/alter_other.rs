@@ -2,6 +2,8 @@
 //! not perform. The object must still exist and only its owner may run the
 //! statement, as on PostgreSQL, so the name is kept and the rest skipped.
 
+use alloc::string::String;
+
 use super::{ParseError, Parser};
 use crate::ast::{AlterObjectKind, Statement};
 use crate::lexer::Token;
@@ -36,6 +38,9 @@ impl Parser {
         } else {
             None
         };
+        if let Some(schema) = self.set_schema_target()? {
+            return Ok(Some(set_schema(kind, name, args, schema)));
+        }
         self.consume_until_statement_boundary();
         Ok(Some(Statement::AlterObjectOther {
             kind,
@@ -43,5 +48,41 @@ impl Parser {
             args,
             if_exists,
         }))
+    }
+
+    /// `SET SCHEMA <schema>` next: the move of `name` there.
+    pub(super) fn parse_set_schema(
+        &mut self,
+        kind: AlterObjectKind,
+        name: &str,
+    ) -> Result<Option<Statement>, ParseError> {
+        let target = self.set_schema_target()?;
+        Ok(target.map(|schema| set_schema(kind, String::from(name), None, schema)))
+    }
+
+    /// `SET SCHEMA <schema>` next (not `SET <option>`): the schema.
+    fn set_schema_target(&mut self) -> Result<Option<String>, ParseError> {
+        let schema_next = matches!(self.tokens.get(self.pos + 1),
+            Some(Token::Ident(s)) if s.eq_ignore_ascii_case("schema"));
+        if !(self.peek_keyword_ident("set") && schema_next) {
+            return Ok(None);
+        }
+        self.advance();
+        self.advance();
+        self.expect_ident_like().map(Some)
+    }
+}
+
+fn set_schema(
+    kind: AlterObjectKind,
+    name: String,
+    args: Option<alloc::vec::Vec<String>>,
+    schema: String,
+) -> Statement {
+    Statement::AlterObjectSetSchema {
+        kind,
+        name,
+        args,
+        schema,
     }
 }

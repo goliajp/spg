@@ -909,36 +909,13 @@ impl Engine {
         &mut self.sess_mut().plan_cache
     }
 
-    /// v6.3.3 — Describe a prepared `Statement` without executing.
-    /// Returns `(parameter_oids, output_columns)`. Empty
-    /// `output_columns` means the statement has no row-producing shape
-    /// we could resolve here — the pgwire layer maps that to `NoData`.
+    /// Describe a prepared `Statement` without executing it: `(parameter_oids,
+    /// output_columns)`, where no columns means no row shape (`NoData`).
     ///
-    /// v7.39 (round 462) — a SELECT over a system catalog view resolves
-    /// against the same materialised catalog execution builds, so the
-    /// two paths cannot disagree about what a system view looks like.
-    /// v7.40.11 — Describe, but refusing a statement that cannot run.
-    ///
-    /// `describe_prepared` answers a SHAPE and has no way to say "this
-    /// statement is not valid", so it answered one for statements
-    /// PostgreSQL refuses at Parse:
-    ///
-    /// ```text
-    ///                                  PG 18.6                     SPG
-    ///   SELECT * FROM no_such_table    relation … does not exist    no columns
-    ///   SELECT nosuchcol FROM pg_class column … does not exist      nosuchcol|text
-    /// ```
-    ///
-    /// The second is the worse one: it invents a column and gives it a
-    /// type. A driver that prepares such a statement is told it
-    /// succeeded and fails at Execute, one round trip later, and a tool
-    /// that only ever Describes — a schema browser, a query builder —
-    /// is told a lie it never gets corrected on.
-    ///
-    /// The checks are the ones the read path already runs before it
-    /// executes anything; this is the same pair, one step earlier, so
-    /// Describe and Execute cannot disagree about whether a statement
-    /// is valid.
+    /// A statement PostgreSQL refuses at Parse (an unknown relation or
+    /// column) is refused here too, by the same checks the read path runs
+    /// before executing, so Describe and Execute cannot disagree; otherwise
+    /// a driver or schema browser is handed an invented column.
     ///
     /// # Errors
     /// Whatever the validation says: an unknown relation, an unknown
@@ -3030,6 +3007,17 @@ impl Engine {
                 kind: spg_sql::ast::AlterObjectKind::TsConfig,
                 ..
             }) => self.exec_ts_config_statement(s),
+            Statement::AlterObjectSetSchema {
+                kind:
+                    kind @ (spg_sql::ast::AlterObjectKind::View
+                    | spg_sql::ast::AlterObjectKind::MaterializedView
+                    | spg_sql::ast::AlterObjectKind::Sequence
+                    | spg_sql::ast::AlterObjectKind::Type
+                    | spg_sql::ast::AlterObjectKind::Function),
+                name,
+                args,
+                schema,
+            } => self.exec_move_object(kind, &name, args.as_deref(), &schema),
             ref s @ (Statement::AlterObjectSetSchema { .. }
             | Statement::DropObjects { .. }
             | Statement::CreateConversion { .. }) => self.exec_conversion_statement(s),
