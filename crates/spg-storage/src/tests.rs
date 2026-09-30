@@ -1083,9 +1083,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
     // v7.39 (round 711) — the PK/UNIQUE timing appendix (FILE_VERSION 89+):
     // a `u16` count of 0 — this fixture's table declares no PK or UNIQUE.
     const EMPTY_UNIQUE_TIMING_APPENDIX: usize = 2;
-    // v7.39.2 — the declared-TIMESTAMP appendix (FILE_VERSION 93+): a
-    // `u16` count of 0 when no column was written `TIMESTAMP` in a MySQL
-    // session. TWELFTH.
+    // v7.39.2 — the declared-TIMESTAMP appendix (93+): a u16 0. TWELFTH.
     const EMPTY_MYSQL_DECLARED_TS_APPENDIX: usize = 2;
     // v7.39.3 — the FLOAT/DOUBLE (m,d) appendix (94+): a u16 0. THIRTEENTH.
     const EMPTY_MYSQL_FLOAT_MD_APPENDIX: usize = 2;
@@ -1110,6 +1108,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
         c.write_collations(&mut buf);
         c.write_ts_configs(&mut buf);
         c.write_aggregates(&mut buf);
+        c.write_hidden_builtins(&mut buf);
         buf.len()
     };
     let tail_v60plus = EMPTY_CONSTRAINT_NAME_APPENDIX

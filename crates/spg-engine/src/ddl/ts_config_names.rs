@@ -111,8 +111,14 @@ impl Engine {
     fn statement_ts_config_names(&self) -> crate::fts::names::Names {
         let cat = self.active_catalog();
         let mut names = crate::fts::names::Names::default();
-        if cat.ts_configs().next().is_none() {
-            return names;
+        let builtins = [(TsConfig::SIMPLE_OID, "simple")]
+            .into_iter()
+            .chain(TsConfig::BUILTIN.iter().map(|(o, n, _)| (*o, *n)));
+        for (oid, name) in builtins {
+            let oid = u32::try_from(oid).unwrap_or(0);
+            if cat.builtin_hidden(spg_storage::OidClass::TsConfig, oid) {
+                names.hidden.push(name);
+            }
         }
         for def in cat.ts_configs() {
             let (schema, bare) = split_key(&def.key);
@@ -122,7 +128,8 @@ impl Engine {
             };
             names.qualified.push((schema.into(), bare.into(), map));
         }
-        for schema in self.search_path_or_public() {
+        let path = self.search_path_or_public();
+        for schema in core::iter::once("pg_catalog").chain(path.iter().map(String::as_str)) {
             for (s, bare, map) in &names.qualified {
                 if *s == schema && !names.visible.iter().any(|(b, _)| b == bare) {
                     names.visible.push((bare.clone(), Arc::clone(map)));

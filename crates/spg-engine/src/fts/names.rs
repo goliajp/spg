@@ -13,12 +13,14 @@ use super::config::{TsMap, split_name};
 #[cfg(feature = "std")]
 extern crate std;
 
-/// Each configuration by `(schema, name)`, and the bare names the search
-/// path shows (a built-in one of the same name comes first).
+/// Each configuration by `(schema, name)`, the bare names `pg_catalog`
+/// and then the search path show (a built-in one of the same name comes
+/// first), and the built-in ones a superuser took over or dropped.
 #[derive(Default)]
 pub(crate) struct Names {
     pub qualified: Vec<(String, String, Arc<TsMap>)>,
     pub visible: Vec<(String, Arc<TsMap>)>,
+    pub hidden: Vec<&'static str>,
 }
 
 #[cfg(feature = "std")]
@@ -39,7 +41,7 @@ pub(crate) fn install(_names: Names) {}
 pub fn resolve(name: &str) -> Option<TsConfig> {
     let (schema, bare) = split_name(name)?;
     if schema.as_deref().is_none_or(|s| s == "pg_catalog")
-        && let Some(builtin) = TsConfig::builtin(&bare)
+        && let Some(builtin) = TsConfig::builtin(&bare).filter(|_| !hidden(&bare))
     {
         return Some(builtin);
     }
@@ -63,6 +65,16 @@ fn user(schema: Option<&str>, bare: &str) -> Option<Arc<TsMap>> {
                 .map(|e| Arc::clone(&e.1)),
         }
     })
+}
+
+#[cfg(feature = "std")]
+fn hidden(bare: &str) -> bool {
+    NAMES.with(|n| n.borrow().hidden.contains(&bare))
+}
+
+#[cfg(not(feature = "std"))]
+fn hidden(_bare: &str) -> bool {
+    false
 }
 
 #[cfg(not(feature = "std"))]

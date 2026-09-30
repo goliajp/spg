@@ -14,6 +14,7 @@ use spg_sql::namespace::{SEP, bare_of, qualified_key, split_key};
 use spg_storage::{OidClass, TsConfigDef};
 
 use super::conversions::{shown, written};
+use super::ts_config_builtins::{FIRST_UNPINNED_OID, builtin, catalog_key, stored_map};
 use crate::fts::{TokenType, TsConfig, TsDict, TsMap};
 use crate::{Engine, EngineError, QueryResult};
 
@@ -45,26 +46,6 @@ pub(crate) fn performed(def: &TsConfigDef) -> TsConfig {
         Some((TokenType::from_id(*ty)?, dicts))
     });
     TsConfig::Mapped(Arc::new(TsMap::new(entries)))
-}
-
-/// A configuration's mapping as stored: its dictionaries by name.
-fn stored_map(config: &TsConfig) -> Map {
-    TokenType::ALL
-        .into_iter()
-        .map(|ty| (ty as i32, config.chain(ty)))
-        .filter(|(_, chain)| !chain.is_empty())
-        .map(|(ty, chain)| (ty, chain.iter().map(|d| String::from(d.name())).collect()))
-        .collect()
-}
-
-fn builtin(bare: &str) -> Option<(i64, &'static str)> {
-    if bare == "simple" {
-        return Some((TsConfig::SIMPLE_OID, "simple"));
-    }
-    TsConfig::BUILTIN
-        .iter()
-        .find(|(_, n, _)| *n == bare)
-        .map(|(oid, n, _)| (*oid, *n))
 }
 
 fn token_types(types: &[String]) -> Result<Vec<i32>, EngineError> {
@@ -129,10 +110,15 @@ impl Engine {
     pub(crate) fn find_ts_config(&self, name: &str) -> Result<Option<Found>, String> {
         let cat = self.active_catalog();
         let (schema, bare) = written(name);
-        if schema.is_none_or(|s| s == "pg_catalog")
-            && let Some((oid, name)) = builtin(bare)
-        {
-            return Ok(Some(Found::Builtin(oid, name)));
+        // `pg_catalog` first: its built-ins, then those a superuser changed
+        if schema.is_none_or(|s| s == "pg_catalog") {
+            if let Some((oid, name)) = builtin(cat, bare) {
+                return Ok(Some(Found::Builtin(oid, name)));
+            }
+            let key = catalog_key(bare);
+            if cat.ts_config(&key).is_some() || schema.is_some() {
+                return Ok(cat.ts_config(&key).is_some().then_some(Found::User(key)));
+            }
         }
         if let Some(schema) = schema {
             if !cat.schema_exists(schema) {
@@ -154,16 +140,6 @@ impl Engine {
         self.find_ts_config(name)
             .map_err(refused)?
             .ok_or_else(|| refused(missing(name)))
-    }
-
-    /// A configuration `ALTER` may change: one made here.
-    fn user_ts_config(&self, name: &str) -> Result<String, EngineError> {
-        match self.ts_config_named(name)? {
-            Found::User(key) => Ok(key),
-            Found::Builtin(_, name) => Err(refused(format!(
-                "built-in text search configuration {name} cannot be altered"
-            ))),
-        }
     }
 
     fn exec_create_ts_config(
@@ -300,15 +276,25 @@ impl Engine {
         let mut keys: Vec<String> = Vec::new();
         for name in names {
             let missing = match self.find_ts_config(name) {
-                Ok(Some(Found::User(key))) => {
+                Ok(Some(found)) => {
+                    let oid = match &found {
+                        Found::User(key) => self.ts_config_oid(key),
+                        Found::Builtin(oid, _) => *oid,
+                    };
+                    if oid < FIRST_UNPINNED_OID {
+                        let shown = match &found {
+                            Found::User(key) => self.ts_config_shown(key),
+                            Found::Builtin(_, n) => String::from(*n),
+                        };
+                        return Err(refused(format!(
+                            "cannot drop text search configuration {shown} because it is \
+                             required by the database system"
+                        )));
+                    }
+                    // a built-in one is taken over first, and stays hidden
+                    let key = self.user_ts_config(name)?;
                     keys.push(key);
                     continue;
-                }
-                Ok(Some(Found::Builtin(_, name))) => {
-                    return Err(refused(format!(
-                        "cannot drop text search configuration {name} because it is required by \
-                         the database system"
-                    )));
                 }
                 Ok(None) => missing(name),
                 Err(schema_missing) => schema_missing,

@@ -77,7 +77,7 @@ const fn tag(class: OidClass) -> u8 {
     class as u8
 }
 
-fn class_of(tag: u8) -> Result<OidClass, StorageError> {
+pub(crate) fn class_of(tag: u8) -> Result<OidClass, StorageError> {
     match tag {
         1 => Ok(OidClass::Type),
         2 => Ok(OidClass::CompositeRelation),

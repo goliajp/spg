@@ -17,6 +17,7 @@ mod aggregates;
 mod attnums;
 pub mod bignum;
 pub mod bloom;
+mod builtins;
 mod codec;
 mod collations;
 mod column_fill;
@@ -5750,17 +5751,13 @@ pub struct Catalog {
     /// index, as serialized in `RowLocator::Cold`) keeps its meaning,
     /// and the file is left for the next CHECKPOINT's manifest to orphan.
     cold_segments: Vec<Option<Arc<OwnedSegment>>>,
-    /// User functions by signature key. A body is its source text, parsed
-    /// again on each call.
+    /// User functions by signature key; a body is parsed again on each call.
     functions: CowMeta<BTreeMap<String, FunctionDef>>,
-    /// Triggers, in creation order; PostgreSQL fires same-event ones in
-    /// name order.
+    /// Triggers, in creation order (same-event ones fire in name order).
     triggers: CowMeta<Vec<TriggerDef>>,
     /// v7.39 (round 139) — query-rewrite RULEs, flat like triggers.
     rules: CowMeta<Vec<RuleDef>>,
-    /// v7.39 (round 280) — extended-statistics objects. Recorded so a
-    /// pg_dump restores them and reflection reports them; the planner
-    /// does not consult them yet.
+    /// Extended statistics, for a dump and reflection; the planner ignores them.
     statistics_ext: CowMeta<Vec<StatisticsExtDef>>,
     /// Encoding conversions, collations, text search configurations and
     /// aggregates `CREATE` made, by key.
@@ -5768,8 +5765,8 @@ pub struct Catalog {
     collations: CowMeta<BTreeMap<String, CollationDef>>,
     ts_configs: CowMeta<BTreeMap<String, TsConfigDef>>,
     aggregates: CowMeta<BTreeMap<String, AggregateDef>>,
-    /// Server-side large objects by OID, each one byte string;
-    /// `pg_largeobject`'s 2 KB pages are rendered on read.
+    hidden_builtins: CowMeta<alloc::collections::BTreeSet<(OidClass, u32)>>,
+    /// Large objects by OID, each one byte string (`pg_largeobject` pages on read).
     large_objects: CowMeta<alloc::collections::BTreeMap<u32, Vec<u8>>>,
     /// Sequences `CREATE SEQUENCE` made; `nextval` advances them here
     /// (FILE_VERSION 26+).
@@ -6455,6 +6452,7 @@ impl Catalog {
             collations: CowMeta::inline(BTreeMap::new()),
             ts_configs: CowMeta::inline(BTreeMap::new()),
             aggregates: CowMeta::inline(BTreeMap::new()),
+            hidden_builtins: CowMeta::inline(alloc::collections::BTreeSet::new()),
             large_objects: CowMeta::inline(alloc::collections::BTreeMap::new()),
             sequences: CowMeta::inline(BTreeMap::new()),
             database_acl: CowMeta::inline(None),
@@ -11744,6 +11742,7 @@ impl Catalog {
             self.write_collations(&mut out);
             self.write_ts_configs(&mut out);
             self.write_aggregates(&mut out);
+            self.write_hidden_builtins(&mut out);
         }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
@@ -12378,6 +12377,7 @@ impl Catalog {
             cat.read_collations(&mut cur)?;
             cat.read_ts_configs(&mut cur)?;
             cat.read_aggregates(&mut cur)?;
+            cat.read_hidden_builtins(&mut cur)?;
         }
         // v7.38.18 (S2) — and every table read back learns it, because a
         // table decides for itself which of its indexes key under a

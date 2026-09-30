@@ -21,16 +21,15 @@ const DEFAULT_PARSER: i64 = 3722;
 
 /// Every configuration: `(oid, name, namespace oid, owner oid, config)`.
 fn configs(cat: &Catalog, roles: &RoleDirectory) -> Vec<(i64, String, i64, i64, TsConfig)> {
-    let mut out = alloc::vec![(
-        TsConfig::SIMPLE_OID,
-        String::from("simple"),
-        11,
-        10,
-        TsConfig::Simple
-    )];
-    for (oid, name, _) in TsConfig::BUILTIN {
-        let config = TsConfig::builtin(name).expect("a built-in name");
-        out.push((oid, String::from(name), 11, 10, config));
+    let mut out = Vec::new();
+    let builtins = [(TsConfig::SIMPLE_OID, "simple")]
+        .into_iter()
+        .chain(TsConfig::BUILTIN.iter().map(|(o, n, _)| (*o, *n)));
+    for (oid, name) in builtins {
+        if !cat.builtin_hidden(OidClass::TsConfig, u32::try_from(oid).unwrap_or(0)) {
+            let config = TsConfig::builtin(name).expect("a built-in name");
+            out.push((oid, String::from(name), 11, 10, config));
+        }
     }
     for def in cat.ts_configs() {
         out.push((

@@ -14,10 +14,7 @@ use spg_storage::{TsLexeme, TsQueryAst, Value};
 
 use super::{EvalContext, EvalError};
 
-/// v7.12.2 — `ts_rank([weights,] vec, query [, norm])`. v7.12.2
-/// supports the canonical `(vec, query)` two-arg form mailrs uses;
-/// optional weight-array / normalisation arguments error with an
-/// "unsupported" message rather than silently changing semantics.
+/// `ts_rank([weights,] vec, query [, norm])`; see `parse_rank_args`.
 pub(super) fn fts_ts_rank(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
     // v7.39 (round 510) — strict, as PG's is. `parse_rank_args` sorts the
     // optional weight array and norm flag out by their VALUE shape, so an
@@ -428,8 +425,10 @@ pub(crate) fn ts_config_of(
 
 /// The session's `default_text_search_config`; PG's initdb sets `english`.
 pub(crate) fn default_ts_config(ctx: &EvalContext<'_>) -> Result<crate::fts::TsConfig, EvalError> {
-    ctx.default_text_search_config
-        .map_or(Ok(crate::fts::TsConfig::English), ts_config_named)
+    ts_config_named(
+        ctx.default_text_search_config
+            .unwrap_or("pg_catalog.english"),
+    )
 }
 
 pub(crate) fn ts_config_named(name: &str) -> Result<crate::fts::TsConfig, EvalError> {

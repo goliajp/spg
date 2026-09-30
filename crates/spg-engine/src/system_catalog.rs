@@ -4381,16 +4381,16 @@ pub(crate) const TEMP_NS_OID_SPAN: i64 = 100_000;
 /// temporary one when the name carries a temp prefix, `public` otherwise.
 #[must_use]
 pub(crate) fn namespace_oid_for_relname(cat: &Catalog, name: &str) -> i64 {
-    // 9.0.0 (C9) — a relation key carries the schema it belongs to.
     let (schema, bare) = spg_sql::namespace::split_key(name);
     if let Some(sid) = crate::Engine::temp_session_of(bare) {
         return TEMP_NS_OID_BASE + i64::from(sid);
     }
-    user_schema_oid(cat, schema).unwrap_or(2200)
+    user_schema_oid(cat, schema)
+        .or_else(|| builtin_schema_oid(schema).map(i64::from))
+        .unwrap_or(2200)
 }
 
-/// 9.0.0 (C9) — the oid a `CREATE SCHEMA` schema takes, or `None` for
-/// `public` and the built-ins, which have PostgreSQL's own oids.
+/// A `CREATE SCHEMA` schema's oid; `None` for `public` and the built-ins.
 #[must_use]
 pub(crate) fn user_schema_oid(cat: &Catalog, schema: &str) -> Option<i64> {
     cat.oid_of(spg_storage::OidClass::Schema, schema)

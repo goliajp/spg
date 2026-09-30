@@ -581,13 +581,8 @@ mod e2e_table_locks_920;
 )]
 mod e2e_table_metrics;
 mod e2e_tempstore_round786;
-#[allow(
-    clippy::doc_markdown,
-    clippy::uninlined_format_args,
-    unused_mut,
-    unused_variables
-)]
 mod e2e_timeouts;
+mod e2e_ts_builtins_920;
 mod e2e_ts_configs_920;
 #[allow(unused_mut, unused_variables)]
 mod e2e_two_tier_server;

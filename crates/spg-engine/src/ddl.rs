@@ -13,6 +13,7 @@ pub(crate) mod conversions;
 mod drop_column_deps;
 mod drop_schema;
 pub(crate) mod inherited_columns;
+mod ts_config_builtins;
 mod ts_config_deps;
 mod ts_config_names;
 pub(crate) mod ts_configs;
@@ -32,11 +33,9 @@ use spg_storage::{
     StorageError, TableSchema, Value, VecEncoding,
 };
 
-/// v7.39 (round 215) — the column an EXCLUDE constraint's range-overlap index
-/// should key on: the `&&` element sitting on an integer-keyable range column
-/// (int4/int8/date/ts/tstz range — the kinds `range_excl_index_key` reduces to
-/// an `i128`). `None` when no element qualifies (numrange, or a non-`&&`
-/// operator only), in which case the constraint keeps the O(n) enforcement.
+/// The column an EXCLUDE constraint's range-overlap index keys on: the `&&`
+/// element on an integer-keyable range column (the kinds `range_excl_index_key`
+/// reduces to an `i128`). `None` (numrange, or no `&&`) keeps O(n) enforcement.
 fn excl_index_column(schema: &TableSchema, ex: &ExclusionConstraint) -> Option<usize> {
     for (pos, op) in &ex.elements {
         if op == "&&"
