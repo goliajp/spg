@@ -265,6 +265,19 @@ fn a_subquery_answers_a_reg_value_as_itself() {
         ),
         "1"
     );
+    // stored in a text column as the name it reads as, whichever road the
+    // value takes there
+    let row = "'pg_class'::regclass, 's1'::regnamespace, 'now'::regproc";
+    for sql in [
+        String::from("CREATE TABLE rv (c text, n text, p text)"),
+        String::from("CREATE TABLE rs (c text, n text, p text)"),
+        format!("INSERT INTO rv VALUES ({row})"),
+        format!("INSERT INTO rs SELECT {row}"),
+    ] {
+        ok(&mut s, &sql);
+    }
+    assert_eq!(one(&mut s, "SELECT * FROM rv"), "pg_class|s1|now");
+    assert_eq!(one(&mut s, "SELECT * FROM rs"), "pg_class|s1|now");
     child.kill().unwrap();
     child.wait().unwrap();
 }

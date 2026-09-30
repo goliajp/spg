@@ -3123,40 +3123,6 @@ fn column_int_bounds(schema: &ColumnSchema) -> Option<(i128, i128)> {
     })
 }
 
-/// v7.39 (round 434) — bend a value so a MySQL `INSERT IGNORE` can store it.
-///
-/// MySQL's IGNORE does two things. Round 406 implemented the first: skip a
-/// row that violates a unique key. This is the second: per-VALUE errors are
-/// downgraded to coercions, so a bulk load never stops. Measured on
-/// MariaDB 11 —
-///   * a NULL into a NOT NULL column becomes the type's default (0 / '')
-///   * an out-of-range integer clamps to the declared type's bound
-///     (99999999999999 into INT → 2147483647)
-///   * a non-numeric string into an integer column takes its leading numeric
-///     prefix, or 0 when there is none ('12abc' → 12, 'abc' → 0)
-///   * an over-long string truncates to the declared length
-///
-/// Anything this does not recognise is returned unchanged, so the ordinary
-/// coercion path still raises its ordinary error. That is deliberate: where
-/// SPG cannot represent MySQL's answer (a `'0000-00-00'` zero date, an ENUM's
-/// empty error-member) the statement fails loudly rather than silently
-/// storing a value MySQL would not have stored.
-/// v7.38.18 (C12) — what MySQL would have said about a value that
-/// [`mysql_ignore_fit`] bent, or `None` if it did not bend it.
-///
-/// Derived from the before/after pair rather than reported out of the
-/// conversion, which stays a pure function of value and column.
-///
-/// Every code and every wording is from a MySQL 9.7.2 run, not from
-/// documentation — an application switching on an errno has to see the
-/// errno it would have seen:
-///
-/// ```text
-/// INSERT INTO w VALUES (1,'toolong')     1265 Data truncated for column 's' at row 1
-/// INSERT INTO w VALUES ('abc','ok')      1366 Incorrect integer value: 'abc' for column 'i' at row 1
-/// INSERT INTO w VALUES (99999999999,..)  1264 Out of range value for column 'i' at row 1
-/// INSERT INTO w (s) VALUES ('ok')        1364 Field 'i' doesn't have a default value
-/// ```
 /// v7.39 — what MySQL calls a value that does not fit, in the STRICT
 /// case where it refuses rather than bends.
 ///
@@ -3216,6 +3182,9 @@ pub(crate) fn mysql_fit_error(
     })
 }
 
+/// What MySQL 9.7.2 says about a value [`mysql_ignore_fit`] bent (`None`
+/// when it did not): 1265 truncated, 1366 incorrect integer value, 1264 out
+/// of range, 1364 no default, with MySQL's own wording.
 pub(crate) fn mysql_fit_warning(
     before: &Value<'_>,
     after: &Value<'_>,
@@ -3319,6 +3288,12 @@ fn restate_scaled(scaled: i128, from: u16, to: u16) -> i128 {
     }
 }
 
+/// Bend a value so a MySQL `INSERT IGNORE` can store it, as MariaDB 11 does:
+/// NULL into NOT NULL becomes the type's default, an out-of-range integer
+/// clamps, a non-numeric string takes its numeric prefix (or 0), an
+/// over-long string truncates. Anything else is returned unchanged, so the
+/// ordinary coercion still raises its error rather than storing a value
+/// MySQL would not have stored.
 pub(crate) fn mysql_ignore_fit(v: Value<'static>, schema: &ColumnSchema) -> Value<'static> {
     if v.is_null() {
         if schema.nullable {
@@ -5325,6 +5300,14 @@ pub(crate) fn coerce_value(
         },
         // Range → Text canonical form (`[a,b)`, `'empty'`, etc).
         (v @ Value::Range { .. }, DataType::Text) => Some(Value::text(format_range_str(&v))),
+        // a reg* value is stored as the name it reads as (PG's I/O cast)
+        (
+            Value::RegClass(_, n)
+            | Value::RegType(_, n)
+            | Value::RegProc(_, n)
+            | Value::Reg(_, _, n),
+            DataType::Text,
+        ) => Some(Value::text(n.to_string())),
         // v7.37.5 ζ-A — Text → network / bit / xml / "char" / money[].
         (Value::Text(s), DataType::Inet) => match parse_inet_text(&s) {
             Some((family, bits, addr)) => Some(Value::Inet { family, bits, addr }),
