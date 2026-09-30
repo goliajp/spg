@@ -10,7 +10,7 @@
 //! path drives `pre_resolve_*`, `dml.rs` drives `resolve_sequence_calls_in_expr`,
 //! and `ddl.rs` drives `ensure_implicit_sequence`.
 
-mod position;
+pub(crate) mod position;
 use alloc::string::{String, ToString};
 
 use spg_sql::ast::{Expr, Statement};
@@ -820,14 +820,14 @@ impl Engine {
             // sequence in a schema is REACHED rather than folded away:
             // stripping only a leading `public.` left `nextval('sa.s')`
             // answering `relation "sa.s" does not exist`.
-            Expr::Literal(spg_sql::ast::Literal::String(s)) => spg_sql::namespace::key_from_text(s),
+            Expr::Literal(spg_sql::ast::Literal::String(s)) => self.sequence_written(s),
             // v7.17 dump-compat — pg_dump also emits
             // `nextval('public.posts_id_seq'::regclass)`
             // where the cast wraps the literal. Peel the cast
             // and continue.
             Expr::Cast { expr, .. } => {
                 if let Expr::Literal(spg_sql::ast::Literal::String(s)) = expr.as_ref() {
-                    spg_sql::namespace::key_from_text(s)
+                    self.sequence_written(s)
                 } else {
                     return Err(EngineError::Unsupported(alloc::format!(
                         "{op}() first argument must be a literal sequence name"

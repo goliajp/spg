@@ -47,6 +47,7 @@ mod schemas;
 pub mod segment;
 mod sequence;
 mod sequences;
+mod shadowing;
 pub mod signature;
 mod ts_configs;
 mod type_refs;
@@ -6677,12 +6678,6 @@ impl Catalog {
         if let Some(def) = self.sequences.get(name) {
             return Some(def);
         }
-        // 9.0.0 (C9) — and along the search path, the way a table and a
-        // view are resolved. `pg_get_sequence_data(oid)` resolves the
-        // oid to the name a client reads and then asks here, so a
-        // sequence in a schema answered NO row — and `pg_dump` joins
-        // `pg_sequence` against that function, finds a sequence in
-        // `pg_class` with no data row, and SEGFAULTS.
         self.sequences.get(self.resolved_key(name).as_ref())
     }
 
@@ -6706,6 +6701,15 @@ impl Catalog {
         if self.sequences.contains_key(name) {
             return name.into();
         }
+        self.resolved_key(name).into_owned()
+    }
+
+    /// The key of the sequence a bare name a client wrote reaches: the
+    /// first schema on the search path holding the name (`public`'s key is
+    /// the bare name, so looking that up first would let it win over a
+    /// schema ahead of it).
+    #[must_use]
+    pub fn sequence_key_on_path(&self, name: &str) -> String {
         self.resolved_key(name).into_owned()
     }
 
@@ -6801,16 +6805,18 @@ impl Catalog {
         {
             return Some(def);
         }
-        if let Some(def) = self.views.get(name) {
-            return Some(def);
-        }
-        // 9.0.0 (C9) — and along the search path, the way a table is
-        // resolved. A view in a schema is keyed by its key, so a caller
-        // holding the bare name — `pg_get_viewdef`, which resolves an
-        // oid to the name a client reads — found nothing and answered
-        // an EMPTY definition, which `pg_dump` reports as
-        // `definition of view "v" appears to be empty (length zero)`.
+        // a key as it is, a bare name along the search path
         self.views.get(self.resolved_key(name).as_ref())
+    }
+
+    /// [`Self::view`] for a name as a client wrote it: a written schema is
+    /// final (`public.v` is `public`'s even behind another schema's `v`).
+    #[must_use]
+    pub fn view_written(&self, name: &str, written_qualified: bool) -> Option<&ViewDef> {
+        if written_qualified {
+            return self.views.get(self.in_this_database(name).as_ref());
+        }
+        self.view(name)
     }
 
     /// 9.0.1 (C9) — the key the SEARCH PATH alone resolves `name` to,
@@ -6864,33 +6870,16 @@ impl Catalog {
         if spg_sql::namespace::is_qualified(name) {
             return alloc::borrow::Cow::Borrowed(name);
         }
-        // NOTE — `resolved_key` answers a key in the SESSION's own
-        // keyspace, so the database prefix `path_key` applies is taken
-        // back off here; its callers add it themselves.
         let names = self.names();
         for schema in &names.search_path {
             let key = spg_sql::namespace::qualified_key(schema, name);
-            if self.holds_key(self.in_this_database(&key).as_ref()) {
+            let key = self.in_this_database(&key).into_owned();
+            if self.holds_key(&key) {
                 return alloc::borrow::Cow::Owned(key);
             }
         }
-        // 9.0.0 — and, failing the path, the ONE schema that holds it.
-        // An oid resolved to a bare name arrives with no path context;
-        // PostgreSQL's own `pg_get_viewdef(oid)` answers whatever that
-        // oid names, whichever schema it is in.
-        let mut found: Option<String> = None;
-        for key in self.views.keys().chain(self.sequences.keys()) {
-            if spg_sql::namespace::bare_of(key) == name {
-                if found.is_some() {
-                    return alloc::borrow::Cow::Borrowed(name);
-                }
-                found = Some(key.clone());
-            }
-        }
-        found.map_or(
-            alloc::borrow::Cow::Borrowed(name),
-            alloc::borrow::Cow::Owned,
-        )
+        // an unset path resolves in `public`, whose key is the bare name
+        self.in_this_database(name)
     }
 
     /// Does a view of this logical name exist for this session?
@@ -7484,17 +7473,21 @@ impl Catalog {
             // either way, and a single UPDATE resolves its table several
             // times — the allocations were a visible slice of a one-row
             // write's profile.
-            if spg_sql::namespace::qualifier_is_implicit(schema) {
-                let key = Self::in_database(db, name);
-                if let Some(idx) = self.by_name.get(key.as_ref()) {
-                    return Some(*idx);
-                }
-                continue;
-            }
-            let qualified = spg_sql::namespace::qualified_key(schema, name);
-            let key = Self::in_database(db, &qualified);
+            // the implicit schema's key is the bare name, looked up without
+            // allocating: a one-row write resolves its table several times
+            let qualified;
+            let key = if spg_sql::namespace::qualifier_is_implicit(schema) {
+                Self::in_database(db, name)
+            } else {
+                qualified = spg_sql::namespace::qualified_key(schema, name);
+                Self::in_database(db, &qualified)
+            };
             if let Some(idx) = self.by_name.get(key.as_ref()) {
                 return Some(*idx);
+            }
+            // the first schema holding the name decides, whatever the kind
+            if self.views.contains_key(key.as_ref()) || self.sequences.contains_key(key.as_ref()) {
+                return None;
             }
         }
         let key = Self::in_database(db, name);
@@ -8371,7 +8364,8 @@ impl Catalog {
     /// 9.0.0 (C8) — the key `key` takes inside the session's database.
     /// For the datadir's own database that is the key itself, which is
     /// why nothing existing is re-keyed.
-    fn in_this_database<'a>(&self, key: &'a str) -> alloc::borrow::Cow<'a, str> {
+    #[must_use]
+    pub fn in_this_database<'a>(&self, key: &'a str) -> alloc::borrow::Cow<'a, str> {
         Self::in_database(self.names().database.as_deref(), key)
     }
 

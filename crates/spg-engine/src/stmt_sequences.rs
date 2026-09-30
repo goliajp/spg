@@ -1,17 +1,10 @@
-//! `nextval` and `currval` evaluated row by row.
+//! `nextval` and `currval` evaluated row by row, where each call stands,
+//! as on PostgreSQL 18.6 (a once-per-statement fold gave every row of
+//! `SELECT nextval('s') FROM generate_series(1, 3)` the same value).
 //!
-//! They were folded to a constant before the statement ran, once per
-//! statement, so `SELECT nextval('s') FROM generate_series(1, 3)` answered
-//! 1, 1, 1 and `UPDATE t SET id = nextval('s')` gave every row the same
-//! id; inside `INSERT … SELECT` and a CTE they were not folded at all and
-//! the statement failed. PostgreSQL 18.6 evaluates each call where it
-//! stands.
-//!
-//! The engine still checks each named sequence before the statement runs
-//! (the privilege, a read-only transaction, the sequence existing) and
-//! puts a copy of it here, for the thread running the statement, then rewrites the
-//! call to a draw from that copy. The value dispatch, which has no engine
-//! to reach, steps the copy; when the statement ends the engine moves the
+//! The engine checks each named sequence before the statement runs and
+//! puts a copy here for the thread running it, then rewrites the call to a
+//! draw from that copy; when the statement ends the engine moves the
 //! sequences to where the copies stopped.
 
 use alloc::collections::BTreeMap;
@@ -211,7 +204,11 @@ enum Op {
     Last,
 }
 
-fn mark_expr(e: &mut Expr, found: &RefCell<Vec<(Op, String)>>) -> Result<(), crate::EngineError> {
+fn mark_expr(
+    e: &mut Expr,
+    found: &RefCell<Vec<(Op, String)>>,
+    cat: &spg_storage::Catalog,
+) -> Result<(), crate::EngineError> {
     e.for_each_node_mut(
         &mut |node| {
             if let Expr::FunctionCall { name, args, .. } = node {
@@ -231,7 +228,7 @@ fn mark_expr(e: &mut Expr, found: &RefCell<Vec<(Op, String)>>) -> Result<(), cra
                     return Ok(());
                 };
                 if let Some(text) = literal_name(&args[0]) {
-                    let key = spg_sql::namespace::key_from_text(&text);
+                    let key = crate::sequence::position::sequence_written_in(cat, &text);
                     *name = String::from(match op {
                         Op::Next => NEXTVAL_DRAW,
                         Op::Curr => CURRVAL_DRAW,
@@ -244,7 +241,7 @@ fn mark_expr(e: &mut Expr, found: &RefCell<Vec<(Op, String)>>) -> Result<(), cra
             Ok(())
         },
         &mut |sub| {
-            crate::substitute::walk_select_exprs_mut(sub, &mut |inner| mark_expr(inner, found))
+            crate::substitute::walk_select_exprs_mut(sub, &mut |inner| mark_expr(inner, found, cat))
         },
     )
 }
@@ -273,7 +270,8 @@ impl crate::Engine {
             name_draw_columns(s);
         }
         let found = RefCell::new(Vec::new());
-        let mut on_expr = |e: &mut Expr| mark_expr(e, &found);
+        let cat = self.active_catalog();
+        let mut on_expr = |e: &mut Expr| mark_expr(e, &found, cat);
         match stmt {
             Statement::Select(s) => w::walk_select_exprs_mut(s, &mut on_expr)?,
             Statement::Insert(i) => {

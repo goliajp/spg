@@ -19,7 +19,10 @@ impl Catalog {
     /// process's own counter, not the catalog's: the statement is not
     /// replayed as SQL on recovery, so a number taken from the catalog
     /// would move every number handed out after it.
-    pub fn create_statement_table(&mut self, schema: TableSchema) -> Result<(), StorageError> {
+    ///
+    /// Keyed inside the session's database, where the name resolves.
+    pub fn create_statement_table(&mut self, mut schema: TableSchema) -> Result<(), StorageError> {
+        schema.name = self.in_this_database(&schema.name).into_owned();
         self.create_table_in(schema, true)
     }
 

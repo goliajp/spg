@@ -200,94 +200,60 @@ fn reached_by_bare_name(cat: &Catalog, key: &str, listed: &str) -> bool {
     reached.as_deref() == Some(key)
 }
 
-pub(crate) fn relation_oid(cat: &Catalog, bare: &str) -> Option<i64> {
-    relation_oid_by(cat, bare, RelationOidBy::Key)
-        .or_else(|| relation_oid_by(cat, bare, RelationOidBy::ListedName))
+/// The oid of the relation stored under `key`.
+pub(crate) fn relation_oid(cat: &Catalog, key: &str) -> Option<i64> {
+    relation_oid_by_key(cat, key)
 }
 
-/// 9.0.1 (C9) — which spelling `relation_oid` is matching on.
-///
-/// Callers hold one of two things. A catalog synth walks a registry and
-/// hands over the STORED KEY (`sa\0s`); a user's `'s'::regclass` hands
-/// over the name a client writes. Matching only the listed name gave a
-/// sequence in a schema no oid at all — `pg_get_sequence_data` then
-/// returned no row for a sequence `pg_class` and `pg_sequence` both
-/// list, and `pg_dump` dereferenced the missing row and SEGFAULTED.
-///
-/// The key pass runs FIRST and completely, so `public.s` and `sa.s`
-/// keep distinct oids: a bare `s` can only fall through to the listed
-/// pass once no key is spelled that way.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RelationOidBy {
-    Key,
-    ListedName,
+/// The oid of the relation a bare name a client wrote reaches: the
+/// session's temporary one, else the first schema on the search path
+/// holding the name, whatever its kind. A relation in a schema off the
+/// path is not reached (`relation "w" does not exist` on PostgreSQL).
+pub(crate) fn relation_oid_on_path(cat: &Catalog, name: &str) -> Option<i64> {
+    if let Some(mangled) = cat.temp_name_for(name)
+        && let Some(oid) = relation_oid_by_key(cat, &mangled)
+    {
+        return Some(oid);
+    }
+    let path = cat.effective_search_path();
+    let public = [String::from(spg_sql::namespace::PUBLIC)];
+    let path = if path.is_empty() {
+        &public[..]
+    } else {
+        &path[..]
+    };
+    path.iter().find_map(|s| {
+        let key = spg_sql::namespace::qualified_key(s, name);
+        relation_oid_by_key(cat, &cat.in_this_database(&key))
+    })
 }
 
-fn relation_oid_by(cat: &Catalog, want: &str, by: RelationOidBy) -> Option<i64> {
-    // 9.0.1 (C8+C9) — the name pass compares what a client READS, and
-    // a relation of another database reads as its own bare name. The
-    // key pass cannot confuse the two (a foreign key carries its
-    // database), but the name pass would have answered `'c8t'::regclass`
-    // from a database that does not hold it.
-    let mine = |key: &str| by == RelationOidBy::Key || cat.in_current_database(key);
-    // v7.39 (round 437) — the RAW list, because that is the order the synths
-    // assign oids in (a foreign session's temporary table still consumes
-    // its slot, it is only left out of the OUTPUT). The name is matched
-    // through the session's temp namespace, so `tmp` finds the caller's own
-    // temporary table at its real catalog position.
+fn relation_oid_by_key(cat: &Catalog, want: &str) -> Option<i64> {
     let stored = cat.temp_name_for(want);
     for tname in cat.table_names() {
-        let matched = mine(&tname)
-            && match by {
-                RelationOidBy::Key => tname == want || Some(&tname) == stored.as_ref(),
-                RelationOidBy::ListedName => cat.listed_name(&tname) == Some(want),
-            };
-        if matched {
+        if tname == want || Some(&tname) == stored.as_ref() {
             return Some(table_oid(cat, &tname));
         }
     }
     for vkey in cat.views_all().keys() {
-        let matched = mine(vkey)
-            && match by {
-                RelationOidBy::Key => vkey == want,
-                RelationOidBy::ListedName => cat.listed_name(vkey) == Some(want),
-            };
-        if matched {
+        if vkey == want {
             return Some(view_oid(cat, vkey));
         }
     }
     for ci in catalog_indexes(cat) {
-        let matched = mine(&ci.name)
-            && match by {
-                RelationOidBy::Key => index_key(&ci) == want,
-                RelationOidBy::ListedName => cat.listed_name(&ci.name) == Some(want),
-            };
-        if matched {
+        if index_key(&ci) == want {
             return Some(ci.oid);
         }
     }
     for (key, def) in crate::sequence::catalog_sequences(cat) {
-        let Some(listed) = cat.listed_name(&key) else {
-            continue;
-        };
-        let matched = mine(&key)
-            && match by {
-                RelationOidBy::Key => key == want,
-                RelationOidBy::ListedName => listed == want,
-            };
-        if matched {
+        if key == want && cat.listed_name(&key).is_some() {
             return Some(sequence_oid(cat, &key, &def));
         }
     }
     // 9.2.0 — a composite type is a relation too: `'cz'::regclass` is its
     // `pg_class` row on PostgreSQL 18.6, where SPG answered `relation "cz"
     // does not exist`.
-    let key = match by {
-        RelationOidBy::Key => cat
-            .composite_types()
-            .contains_key(want)
-            .then(|| String::from(want)),
-        RelationOidBy::ListedName => composite_key_on_path(cat, want),
-    }?;
-    Some(super::user_types::composite_relation_oid(cat, &key))
+    cat.composite_types()
+        .contains_key(want)
+        .then(|| super::user_types::composite_relation_oid(cat, want))
 }

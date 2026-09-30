@@ -37,7 +37,7 @@ pub(crate) use pg_ts_config::{
 };
 pub(crate) use relation_oids::{
     relation_display_for_oid, relation_is_visible, relation_key_for_oid, relation_name_for_oid,
-    relation_oid, table_oid,
+    relation_oid, relation_oid_on_path, table_oid,
 };
 pub(crate) use triggerdef::trigger_def;
 use user_types::type_len_of_oid;
@@ -22405,13 +22405,13 @@ pub(crate) fn materialise_meta_view(
 pub(crate) fn collect_view_refs(
     tref: &spg_sql::ast::TableRef,
     cat: &spg_storage::Catalog,
-    into: &mut Vec<String>,
+    into: &mut Vec<(String, bool)>,
 ) {
-    if cat.has_view(&tref.name)
+    if cat.view_written(&tref.name, tref.qualified).is_some()
         && cat.get_written(&tref.name, tref.qualified).is_none()
-        && !into.iter().any(|n| n == &tref.name)
+        && !into.iter().any(|(n, _)| n == &tref.name)
     {
-        into.push(tref.name.clone());
+        into.push((tref.name.clone(), tref.qualified));
     }
 }
 

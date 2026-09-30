@@ -45,7 +45,6 @@ mod e2e_audit;
     clippy::uninlined_format_args
 )]
 mod e2e_audit_verify;
-#[allow(unused_mut, unused_variables)]
 mod e2e_auth;
 #[allow(unused_mut, unused_variables, clippy::uninlined_format_args)]
 mod e2e_auto_analyze;
@@ -328,6 +327,7 @@ mod e2e_not_null_detail_round117;
 mod e2e_notify_wire_round222;
 mod e2e_nowal_returning_round182;
 mod e2e_observability;
+mod e2e_off_path_names_920;
 mod e2e_oid_comparison_900;
 mod e2e_oid_numbering_920;
 mod e2e_operator_functions_920;

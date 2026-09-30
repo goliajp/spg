@@ -142,6 +142,35 @@ fn pg_class_lists_only_this_databases_relations() {
     // relation of its own.
     let mut other = open(addr, "c8a");
     assert_eq!(scalar(&mut other, "CREATE TABLE c8t(id int)"), "");
+    // a bare name resolves inside this database for every relation kind
+    for sql in [
+        "CREATE VIEW c8v AS SELECT 1 AS a",
+        "CREATE SEQUENCE c8s",
+        "CREATE SCHEMA cs",
+        "CREATE VIEW cs.v8 AS SELECT 8 AS a",
+        "CREATE VIEW v9 AS SELECT 9 AS a",
+    ] {
+        assert_eq!(scalar(&mut other, sql), "");
+    }
+    assert_eq!(
+        scalar(
+            &mut other,
+            "SELECT 'c8v'::regclass::oid = (SELECT oid FROM pg_class WHERE relname = 'c8v') \
+             AND nextval('c8s') = 1"
+        ),
+        "t"
+    );
+    assert_eq!(scalar(&mut other, "SELECT v9.a FROM v9"), "9");
+    assert_eq!(scalar(&mut other, "SET search_path TO cs"), "");
+    assert_eq!(scalar(&mut other, "SELECT * FROM v8"), "8");
+    assert_eq!(
+        scalar(
+            &mut other,
+            "SELECT 'v8'::regclass::oid = 'cs.v8'::regclass::oid \
+             AND 'v8'::regclass::oid = (SELECT oid FROM pg_class WHERE relname = 'v8')"
+        ),
+        "t"
+    );
     assert_eq!(
         scalar(
             &mut other,

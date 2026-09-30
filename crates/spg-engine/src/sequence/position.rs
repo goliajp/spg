@@ -146,6 +146,10 @@ impl Engine {
         }
     }
 
+    pub(crate) fn sequence_written(&self, text: &str) -> alloc::string::String {
+        sequence_written_in(self.active_catalog(), text)
+    }
+
     pub(crate) fn ensure_implicit_sequence(&mut self, seq_name: &str) {
         if self.active_catalog().has_sequence(seq_name) {
             return;
@@ -158,4 +162,15 @@ impl Engine {
         };
         let _ = self.active_catalog_mut().create_sequence(def, true);
     }
+}
+
+/// The key of the sequence `nextval('…')` names: a written schema is final
+/// (`public.q` is `public`'s even behind another schema's `q`), a bare name
+/// goes along the search path.
+pub(crate) fn sequence_written_in(cat: &spg_storage::Catalog, text: &str) -> alloc::string::String {
+    let key = spg_sql::namespace::key_from_text(text);
+    if text.contains('.') {
+        return key;
+    }
+    cat.sequence_key_on_path(&key)
 }

@@ -1807,9 +1807,7 @@ impl Engine {
                     search: None,
                     cycle: None,
                 };
-                if catalog.get(&cte.name).is_some() {
-                    let _ = catalog.drop_table(&cte.name);
-                }
+                catalog.clear_name_for_statement(&cte.name);
                 self.materialise_recursive_cte(&synthetic, &catalog, cancel)?
             } else {
                 let body_result = self
@@ -1841,9 +1839,7 @@ impl Engine {
             let schema = TableSchema::new(cte.name.clone(), columns);
             // v7.39 (round 156) — the body ran against the untouched clone;
             // from here on the CTE name resolves to the temp (PG scoping).
-            if catalog.get(&cte.name).is_some() {
-                let _ = catalog.drop_table(&cte.name);
-            }
+            catalog.clear_name_for_statement(&cte.name);
             catalog
                 .create_statement_table(schema)
                 .map_err(EngineError::Storage)?;
@@ -13880,7 +13876,7 @@ impl Engine {
         stmt: &SelectStatement,
     ) -> Result<Option<SelectStatement>, EngineError> {
         let cat = self.active_catalog();
-        let mut referenced: Vec<String> = Vec::new();
+        let mut referenced: Vec<(String, bool)> = Vec::new();
         if let Some(from) = &stmt.from {
             collect_view_refs(&from.primary, cat, &mut referenced);
             for j in &from.joins {
@@ -13889,13 +13885,13 @@ impl Engine {
         }
         // Don't expand a view name that's already shadowed by a
         // CTE on the same SELECT — the CTE wins per PG.
-        referenced.retain(|n| !stmt.ctes.iter().any(|c| c.name == *n));
+        referenced.retain(|(n, _)| !stmt.ctes.iter().any(|c| c.name == *n));
         if referenced.is_empty() {
             return Ok(None);
         }
         let mut new_ctes: Vec<spg_sql::ast::Cte> = Vec::with_capacity(referenced.len());
-        for name in &referenced {
-            let view = cat.view(name).ok_or_else(|| {
+        for (name, qualified) in &referenced {
+            let view = cat.view_written(name, *qualified).ok_or_else(|| {
                 EngineError::Storage(spg_storage::StorageError::Corrupt(alloc::format!(
                     "view {name:?} disappeared mid-expansion"
                 )))

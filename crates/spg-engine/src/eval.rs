@@ -1735,7 +1735,7 @@ pub(crate) fn regclass_oid_for(
     written_qualified: bool,
 ) -> Option<i64> {
     if written_qualified {
-        return crate::system_catalog::relation_oid(cat, key);
+        return crate::system_catalog::relation_oid(cat, &cat.in_this_database(key));
     }
     regclass_name_to_oid(cat, key)
 }
@@ -1756,7 +1756,7 @@ pub(crate) fn regclass_name_to_oid(cat: &spg_storage::Catalog, bare: &str) -> Op
     // v7.39 (round 338, V64) — and the bands live in ONE allocator now,
     // shared with the catalog synths, so `pg_class.oid = 'x'::regclass`
     // holds for every kind rather than only for tables.
-    if let Some(oid) = crate::system_catalog::relation_oid(cat, bare) {
+    if let Some(oid) = crate::system_catalog::relation_oid_on_path(cat, bare) {
         return Some(oid);
     }
     // 9.0.0 (N19) — the ONE list. Thirteen of these names were spelled
