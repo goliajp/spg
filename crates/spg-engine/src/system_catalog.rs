@@ -12,6 +12,7 @@ mod pg_aggregate;
 mod pg_conversion;
 mod pg_ts_config;
 pub(crate) mod proc_argtypes;
+pub(crate) mod proc_strict;
 mod relation_oids;
 mod triggerdef;
 mod user_collations;
@@ -15788,9 +15789,8 @@ pub(crate) fn synth_pg_proc(
     //   (now/random/current_timestamp = 'v'; date_trunc = 'i'; etc.)
     // - proparallel: 's' safe (default for pure functions),
     //   'r' restricted, 'u' unsafe
-    // - proisstrict: most builtins are strict (NULL-on-NULL)
-    // - prosrc: PG's internal entry-point name; SPG uses the
-    //   function name itself as the body excerpt
+    // - proisstrict: PostgreSQL 18.6's own, by oid (`proc_strict`)
+    // - prosrc: PG's internal entry point; SPG writes the function name
     let volatile_names: &[&str] = &[
         "now",
         "random",
@@ -15848,17 +15848,17 @@ pub(crate) fn synth_pg_proc(
                 None if SPG_ONLY_PROCS.contains(&name) => 13500,
                 None => 11,
             }),
-            Value::BigInt(10),             // proowner
-            Value::BigInt(12),             // prolang = internal
-            Value::Real(1.0),              // procost
-            Value::Real(prorows as f32),   // prorows
-            Value::BigInt(0),              // provariadic
-            Value::RegProc(0, "-".into()), // prosupport
-            char1(kind),                   // prokind
-            Value::Bool(false),            // prosecdef
-            Value::Bool(false),            // proleakproof
-            Value::Bool(true),             // proisstrict
-            Value::Bool(kind == "w"),      // proretset — window funcs return per-row sets
+            Value::BigInt(10),                                // proowner
+            Value::BigInt(12),                                // prolang = internal
+            Value::Real(1.0),                                 // procost
+            Value::Real(prorows as f32),                      // prorows
+            Value::BigInt(0),                                 // provariadic
+            Value::RegProc(0, "-".into()),                    // prosupport
+            char1(kind),                                      // prokind
+            Value::Bool(false),                               // prosecdef
+            Value::Bool(false),                               // proleakproof
+            Value::Bool(proc_strict::builtin_is_strict(oid)), // proisstrict
+            Value::Bool(kind == "w"), // proretset — window funcs return per-row sets
             char1(provolatile),
             char1("s"), // proparallel = safe
             Value::SmallInt(i16::try_from(nargs.max(0)).unwrap_or(i16::MAX)),

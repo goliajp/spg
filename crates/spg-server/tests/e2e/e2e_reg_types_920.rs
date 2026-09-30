@@ -268,3 +268,23 @@ fn a_subquery_answers_a_reg_value_as_itself() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+/// `pg_proc.proisstrict` is PostgreSQL's own: `array_append`, `concat`,
+/// `format`, the aggregates and the window functions are not strict. SPG
+/// answered true for every built-in function.
+#[test]
+fn built_in_functions_say_whether_they_are_strict() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT string_agg(proname || ':' || proisstrict, ' ' ORDER BY oid) FROM pg_proc \
+             WHERE oid IN (378, 1317, 870, 3058, 3059, 3539, 2108, 3100, 1344, 384, 395, 2058)"
+        ),
+        "array_append:false array_to_string:false array_to_string:true lower:true length:true \
+         sqrt:true age:true sum:false concat:false concat_ws:false row_number:false format:false"
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
