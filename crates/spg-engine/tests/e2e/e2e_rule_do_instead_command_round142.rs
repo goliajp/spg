@@ -135,13 +135,22 @@ fn outer_returning_rejected_on_all_three() {
 #[test]
 fn rule_cycle_errors_not_stack_overflow() {
     // A DO INSTEAD command targeting a table whose rule points back must error
-    // via the recursion cap, not blow the stack.
-    let mut e = Engine::new();
-    e.execute("CREATE TABLE a(id int)").unwrap();
-    e.execute("CREATE TABLE b(id int)").unwrap();
-    e.execute("CREATE RULE rab AS ON INSERT TO a DO INSTEAD INSERT INTO b VALUES (NEW.id)")
+    // via the recursion cap, not blow the stack. Debug frames on aarch64 pass
+    // a test thread's 2 MiB before the cap, so the engine gets a stack of its
+    // own; a release server on a 2 MiB worker reaches the cap either way.
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+            let mut e = Engine::new();
+            e.execute("CREATE TABLE a(id int)").unwrap();
+            e.execute("CREATE TABLE b(id int)").unwrap();
+            e.execute("CREATE RULE rab AS ON INSERT TO a DO INSTEAD INSERT INTO b VALUES (NEW.id)")
+                .unwrap();
+            e.execute("CREATE RULE rba AS ON INSERT TO b DO INSTEAD INSERT INTO a VALUES (NEW.id)")
+                .unwrap();
+            assert!(e.execute("INSERT INTO a VALUES (1)").is_err());
+        })
+        .unwrap()
+        .join()
         .unwrap();
-    e.execute("CREATE RULE rba AS ON INSERT TO b DO INSTEAD INSERT INTO a VALUES (NEW.id)")
-        .unwrap();
-    assert!(e.execute("INSERT INTO a VALUES (1)").is_err());
 }
