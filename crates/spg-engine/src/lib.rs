@@ -4,11 +4,8 @@
 
 extern crate alloc;
 
-// v7.37.9 T3 — `bump_counter!(C)` / `bump_counter!(C, N)` macros for the
-// Step VM + aggregate hot-path diagnostic counters. Gated on the
-// `perf-counters` feature so release builds pay zero cost; the
-// `xtests/dogfood_replay/spg-counter-dump` binary turns the feature on
-// to attribute Class A / B / C cascade cost.
+// `bump_counter!(C[, N])`: hot-path diagnostic counters, compiled only with
+// the `perf-counters` feature (`xtests/dogfood_replay/spg-counter-dump`).
 #[cfg(not(feature = "perf-counters"))]
 #[macro_export]
 macro_rules! bump_counter {
@@ -150,6 +147,7 @@ mod rls;
 mod role_admin;
 mod role_directory;
 mod row_redo;
+mod rule_recursion;
 mod rules;
 pub mod scalarsq_streaming;
 mod select;

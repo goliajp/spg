@@ -170,7 +170,9 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
     {
         return Some("42704");
     }
-    if bare.starts_with("encoding conversion to or from ") {
+    if bare.starts_with("encoding conversion to or from ")
+        || bare.starts_with("infinite recursion detected in rules")
+    {
         return Some("42P17");
     }
     if bare.starts_with("expected source encoding ")

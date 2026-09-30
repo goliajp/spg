@@ -15289,11 +15289,8 @@ impl crate::Engine {
     ///   DELETE FROM dr WHERE nosuchcol = 1        column "nosuchcol" does not exist
     /// ```
     ///
-    /// The last row is not a Describe defect at all: SPG ran that DELETE
-    /// and reported success. A predicate naming a column the table does
-    /// not have matches nothing, so the statement deleted nothing and
-    /// said so in the shape of a normal answer — the WHERE clause of a
-    /// DELETE was the one clause nothing checked.
+    /// The last row was worse than a Describe defect: SPG ran that DELETE,
+    /// matched nothing on the missing column, and reported success.
     ///
     /// Called from the execute path as well as from Describe, so the
     /// wording cannot depend on which protocol carried the statement.
@@ -15321,6 +15318,7 @@ impl crate::Engine {
         {
             {
                 self.require_relation(cat, &ins.table)?;
+                self.check_rule_recursion(&ins.table, "INSERT")?;
                 let mut scope = self.check_dml_ctes(&ins.ctes, cat)?;
                 if let Some(sel) = &ins.select_source {
                     self.check_select_relations(sel, cat, &mut scope)?;
@@ -15346,6 +15344,7 @@ impl crate::Engine {
         {
             {
                 self.require_relation(cat, &upd.table)?;
+                self.check_rule_recursion(&upd.table, "UPDATE")?;
                 self.check_dml_ctes(&upd.ctes, cat)?;
                 self.require_target_columns(
                     cat,
@@ -15381,6 +15380,7 @@ impl crate::Engine {
         {
             {
                 self.require_relation(cat, &del.table)?;
+                self.check_rule_recursion(&del.table, "DELETE")?;
                 self.check_dml_ctes(&del.ctes, cat)?;
                 // `DELETE … USING` is lowered at parse into an EXISTS
                 // subquery inside the WHERE, and the reference walk does

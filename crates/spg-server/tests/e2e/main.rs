@@ -498,16 +498,6 @@ mod e2e_replay_only;
 mod e2e_replication;
 #[allow(unused_mut, unused_variables, clippy::uninlined_format_args)]
 mod e2e_replication_filter;
-#[allow(
-    clippy::cast_lossless,
-    clippy::cast_possible_truncation,
-    clippy::doc_markdown,
-    clippy::manual_assert,
-    clippy::uninlined_format_args,
-    clippy::unreadable_literal,
-    unused_mut,
-    unused_variables
-)]
 mod e2e_restore_drill;
 mod e2e_returning_command_tag_round131;
 mod e2e_rls_authenticated_round830;
@@ -515,6 +505,7 @@ mod e2e_role_tx_round828;
 mod e2e_roles_without_tier_920;
 mod e2e_row_locks_round297;
 mod e2e_row_redo_920;
+mod e2e_rule_recursion_920;
 mod e2e_schema_catalog_surfaces_901;
 #[allow(clippy::uninlined_format_args)]
 mod e2e_segment_forward;
