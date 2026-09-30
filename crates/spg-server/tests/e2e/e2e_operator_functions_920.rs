@@ -1,12 +1,14 @@
-//! 9.2.0 — the function behind a built-in binary operator is callable.
+//! 9.2.0 — the function behind a built-in binary operator is callable, and
+//! an aggregate may fold with a built-in function.
 //!
 //! PostgreSQL lets any operator's function be called by name: `int4pl(1, 2)`
 //! is `1 + 2`. SPG listed the names in `pg_operator.oprcode` and answered
-//! `function int4pl(integer, integer) does not exist`. Expected values are
-//! PostgreSQL 18.6's for the same statements.
+//! `function int4pl(integer, integer) does not exist`, so `CREATE AGGREGATE
+//! … (SFUNC = int4pl, …)` failed too. Expected values are PostgreSQL 18.6's
+//! for the same statements.
 
-use crate::e2e_drop_column_920::{err, one, start};
-use crate::e2e_table_locks_920::unique_dir;
+use crate::e2e_drop_column_920::{across_restarts, err, one, start};
+use crate::e2e_table_locks_920::{ok, unique_dir};
 
 #[test]
 fn an_operators_function_is_called_by_name() {
@@ -70,6 +72,68 @@ fn an_operators_function_is_called_by_name() {
     ] {
         assert_eq!(err(&mut s, sql), want, "{sql}");
     }
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
+fn an_aggregate_folds_with_a_built_in_function() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    for sql in [
+        "CREATE AGGREGATE a1(int) (SFUNC = int4pl, STYPE = int)",
+        "CREATE AGGREGATE a2(int) (SFUNC = int4pl, STYPE = int, INITCOND = '0')",
+        "CREATE AGGREGATE a3(bigint) (SFUNC = int8pl, STYPE = bigint)",
+        "CREATE AGGREGATE a5(text) (SFUNC = textcat, STYPE = text)",
+        "CREATE AGGREGATE a6(int) (SFUNC = array_append, STYPE = int[], INITCOND = '{}')",
+        "CREATE AGGREGATE a8(float8) (SFUNC = float8pl, STYPE = float8, FINALFUNC = sqrt)",
+        "CREATE TABLE ag (i int, b bigint, t text, f float8)",
+        "INSERT INTO ag VALUES (1, 10, 'x', 4), (NULL, NULL, NULL, NULL), (2, 20, 'y', 5)",
+    ] {
+        ok(&mut s, sql);
+    }
+    assert_eq!(
+        err(
+            &mut s,
+            "CREATE AGGREGATE a7(int) (SFUNC = int4pl, STYPE = bigint)"
+        ),
+        "42883 function int4pl(bigint, integer) does not exist"
+    );
+    // a built-in function is in `pg_catalog`, nowhere else
+    assert_eq!(
+        err(
+            &mut s,
+            "CREATE AGGREGATE a9(int) (SFUNC = public.int4pl, STYPE = int)"
+        ),
+        "42883 function public.int4pl(integer, integer) does not exist"
+    );
+    ok(
+        &mut s,
+        "CREATE AGGREGATE a9(int) (SFUNC = pg_catalog.int4pl, STYPE = int)",
+    );
+    ok(&mut s, "DROP AGGREGATE a9(int)");
+    let mut child = across_restarts(&dir, child, |s| {
+        for (sql, want) in [
+            // a strict function skips a NULL input; `array_append` is not strict
+            (
+                "SELECT a1(i), a2(i), a3(b), a5(t), a6(i), a8(f) FROM ag",
+                "3|3|30|xy|{1,NULL,2}|3",
+            ),
+            ("SELECT a1(i) IS NULL, a2(i) FROM ag WHERE false", "t|0"),
+            (
+                "SELECT string_agg(aggfnoid::regprocedure || ':' || aggtransfn || ':' || \
+                 aggfinalfn || ':' || aggtranstype::regtype || ':' || coalesce(agginitval, '-'), \
+                 ' ' ORDER BY aggfnoid::regprocedure::text) FROM pg_aggregate \
+                 WHERE aggfnoid::text LIKE 'a_'",
+                "a1(integer):int4pl:-:integer:- a2(integer):int4pl:-:integer:0 \
+                 a3(bigint):int8pl:-:bigint:- a5(text):textcat:-:text:- \
+                 a6(integer):array_append:-:integer[]:{} \
+                 a8(double precision):float8pl:pg_catalog.sqrt:double precision:-",
+            ),
+        ] {
+            assert_eq!(one(s, sql), want, "{sql}");
+        }
+    });
     child.kill().unwrap();
     child.wait().unwrap();
 }

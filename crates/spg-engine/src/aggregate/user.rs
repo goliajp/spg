@@ -96,10 +96,7 @@ pub(crate) fn resolve(cat: &Catalog, name: &str, nargs: usize) -> Result<Arc<Use
             ))
         })?;
     let function = |key: &str| {
-        cat.functions()
-            .get(key)
-            .cloned()
-            .ok_or_else(|| missing(alloc::format!("function {key} does not exist")))
+        support(cat, key).ok_or_else(|| missing(alloc::format!("function {key} does not exist")))
     };
     Ok(Arc::new(UserAgg {
         sfunc: function(&def.sfunc)?,
@@ -227,4 +224,94 @@ pub(crate) fn fold<'r>(
         call.resize(agg.nargs + 1, Value::Null);
     }
     crate::eval::functions::call_user_function(finalfunc, &call, ctx)
+}
+
+/// The function an aggregate files under `key`: a user function, or the
+/// stand-in for a built-in one (`pg_catalog.name(types)`).
+pub(crate) fn support(cat: &Catalog, key: &str) -> Option<FunctionDef> {
+    if let Some(f) = cat.functions().get(key) {
+        return Some(f.clone());
+    }
+    let (name, args) = key.strip_suffix(')')?.split_once('(')?;
+    let (schema, bare) = name.split_once(spg_sql::namespace::SEP)?;
+    let types: Vec<&str> = args.split(',').filter(|t| !t.is_empty()).collect();
+    (schema == "pg_catalog").then(|| builtin_support(bare, &types))?
+}
+
+/// [`builtin_support`] for a name as `CREATE AGGREGATE` wrote it: bare, or
+/// in `pg_catalog`.
+pub(crate) fn written_builtin_support(name: &str, types: &[String]) -> Option<FunctionDef> {
+    let types: Vec<&str> = types.iter().map(String::as_str).collect();
+    match name.rsplit_once([spg_sql::namespace::SEP, '.']) {
+        Some((schema, bare)) if schema.ends_with("pg_catalog") => builtin_support(bare, &types),
+        Some(_) => None,
+        None => builtin_support(name, &types),
+    }
+}
+
+/// The stand-in for built-in function `bare(types)` when PostgreSQL has it
+/// and SPG performs it: the function behind a binary operator, or a listed
+/// one. A polymorphic argument takes any type of its shape, and a
+/// polymorphic result is the first argument's of that shape.
+pub(crate) fn builtin_support(bare: &str, types: &[&str]) -> Option<FunctionDef> {
+    // `any`, `anyelement`, `anycompatible`; `anyarray`, `anycompatiblearray`
+    let element = |oid: i64| matches!(oid, 2276 | 2283 | 5077);
+    let array = |oid: i64| matches!(oid, 2277 | 5078);
+    let oid_of = |t: &str| crate::conversions::regtype_name_to_oid(&t.to_ascii_lowercase());
+    let accepts = |declared: i64, actual: &str| {
+        (array(declared) && actual.ends_with("[]"))
+            || element(declared)
+            || oid_of(actual) == Some(declared)
+    };
+    let result = |oid: i64| {
+        let shaped = |t: &&&str| t.ends_with("[]") == array(oid);
+        if array(oid) || element(oid) {
+            types.iter().find(shaped).map(|t| String::from(*t))
+        } else {
+            crate::conversions::regtype_oid_to_name(oid).map(String::from)
+        }
+    };
+    // a listed function says whether it is strict; an operator's is
+    let operator = || {
+        crate::system_catalog::operator_functions(bare)
+            .find(|(_, l, r, _)| matches!(types, [a, b] if accepts(*l, a) && accepts(*r, b)))
+            .map(|(_, _, _, res)| (res, true))
+    };
+    let listed = || {
+        let callable = crate::eval::arity::KNOWN_FUNCTION_NAMES
+            .binary_search(&bare)
+            .is_ok();
+        crate::system_catalog::PG_PROC_FUNCS
+            .iter()
+            .filter(|(_, n, kind, ..)| callable && *n == bare && *kind == "f")
+            .find(|(oid, ..)| {
+                crate::system_catalog::proc_argtypes::proc_argtypes(*oid).is_some_and(|d| {
+                    d.len() == types.len()
+                        && d.iter().zip(types).all(|(d, t)| accepts(i64::from(*d), t))
+                })
+            })
+            .map(|(oid, _, _, _, ret)| {
+                (
+                    *ret,
+                    crate::system_catalog::proc_strict::builtin_is_strict(*oid),
+                )
+            })
+    };
+    let (returns, strict) = listed().or_else(operator)?;
+    Some(FunctionDef {
+        name: alloc::format!("pg_catalog{}{bare}", spg_sql::namespace::SEP),
+        args_repr: alloc::format!("({})", types.join(", ")),
+        returns: result(returns)?,
+        language: String::from("internal"),
+        body: String::new(),
+        owner: None,
+        acl: None,
+        volatility: spg_storage::FN_IMMUTABLE,
+        strict,
+        security_definer: false,
+        leakproof: false,
+        parallel: spg_storage::FN_PARALLEL_SAFE,
+        cost: None,
+        rows: None,
+    })
 }

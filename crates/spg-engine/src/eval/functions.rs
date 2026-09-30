@@ -749,7 +749,7 @@ fn probe_arg(fill: usize, i: usize) -> Value<'static> {
     }
 }
 
-pub(super) fn apply_function(
+pub(crate) fn apply_function(
     name: &str,
     args: &[Value<'_>],
     ctx: &EvalContext<'_>,
@@ -19409,10 +19409,8 @@ fn apply_function_dispatch(
                     detail: format!("window function {other} requires an OVER clause"),
                 });
             }
-            // v7.39 (round 254) — PG names the call SIGNATURE, not just the
-            // function: `function nosuchfn(integer) does not exist` (42883).
-            // An argument whose type SPG cannot name (an untyped literal)
-            // reports PG's `unknown`, the same placeholder PG uses.
+            // PG names the call's signature (42883); an untyped literal is
+            // `unknown` there
             let sig: alloc::vec::Vec<alloc::string::String> = args
                 .iter()
                 .map(|a| {
@@ -19472,15 +19470,17 @@ fn user_fn_arg_names(args_repr: &str) -> Vec<String> {
         .collect()
 }
 
-/// Call a user-defined function: its arguments bound by name (the columns of a
-/// one-row table) and by position (`$n`), the body evaluated — an expression
-/// here, a query or a plpgsql program on the engine — and the result coerced
-/// to the declared return type.
+/// Call a user-defined function: arguments bound by name and by position
+/// (`$n`), the body evaluated, the result coerced to the declared return type.
 pub(crate) fn call_user_function<'v>(
     def: &spg_storage::FunctionDef,
     args: &[Value<'v>],
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
+    // the stand-in for a built-in function (an aggregate's support function)
+    if def.language == "internal" {
+        return apply_function(spg_sql::namespace::bare_of(&def.name), args, ctx);
+    }
     if ctx.fn_depth >= MAX_FN_DEPTH {
         return Err(EvalError::TypeMismatch {
             detail: format!(

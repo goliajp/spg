@@ -11,7 +11,7 @@ pub(super) fn call(name: &str, args: &[Value<'_>]) -> Result<Option<Value<'stati
     let [l, r] = args else {
         return Ok(None);
     };
-    let candidates: Vec<(&str, i64, i64)> =
+    let candidates: Vec<(&str, i64, i64, i64)> =
         crate::system_catalog::operator_functions(name).collect();
     // by the type's name: not every type has an oid `pg_type_oid` knows
     let oid = |v: &Value<'_>| {
@@ -20,8 +20,9 @@ pub(super) fn call(name: &str, args: &[Value<'_>]) -> Result<Option<Value<'stati
     };
     // one function behind several operators is behind them over the same
     // types, so the first the arguments reach is the one
-    let fits = |(_, lt, rt): &&(&str, i64, i64)| implicit(oid(l), *lt) && implicit(oid(r), *rt);
-    let Some(&(symbol, lt, rt)) = candidates.iter().find(fits) else {
+    let fits =
+        |(_, lt, rt, _): &&(&str, i64, i64, i64)| implicit(oid(l), *lt) && implicit(oid(r), *rt);
+    let Some(&(symbol, lt, rt, _)) = candidates.iter().find(fits) else {
         return Ok(None);
     };
     let Ok(Expr::Binary { op, .. }) = spg_sql::parser::parse_expression(&format!("$1 {symbol} $2"))

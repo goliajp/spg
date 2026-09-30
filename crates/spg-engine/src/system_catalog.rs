@@ -5838,14 +5838,14 @@ pub(crate) fn builtin_operators() -> impl Iterator<Item = (i64, &'static str, i6
     PG_OPERATORS.iter().map(|o| (o.0, o.1, o.5, o.6))
 }
 
-/// The binary operators function `code` is behind: symbol, left and right type.
+/// The binary operators behind function `code`: symbol, left, right, result.
 pub(crate) fn operator_functions(
     code: &str,
-) -> impl Iterator<Item = (&'static str, i64, i64)> + '_ {
+) -> impl Iterator<Item = (&'static str, i64, i64, i64)> + '_ {
     PG_OPERATORS
         .iter()
         .filter(move |o| o.2 == "b" && o.10 == code)
-        .map(|o| (o.1, o.5, o.6))
+        .map(|o| (o.1, o.5, o.6, o.7))
 }
 
 const PG_OPERATORS: &[(

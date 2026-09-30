@@ -1,6 +1,5 @@
-//! `CREATE`, `DROP` and `ALTER AGGREGATE`. An aggregate folds its input
-//! through its `SFUNC` and final function, found once by signature and kept
-//! by key; `aggregate::user` runs them.
+//! `CREATE`, `DROP` and `ALTER AGGREGATE`. An aggregate folds through its `SFUNC`
+//! and final function, found by signature and kept by key (`aggregate::user`).
 
 use alloc::format;
 use alloc::string::String;
@@ -178,6 +177,7 @@ impl Engine {
             .into_iter()
             .find(|f| identity_types(&f.args_repr) == want)
             .cloned()
+            .or_else(|| crate::aggregate::user::written_builtin_support(name, &want))
             .ok_or_else(|| {
                 let sig: Vec<String> = types.iter().map(|t| shown_type(t)).collect();
                 refused(format!(

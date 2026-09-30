@@ -40,8 +40,25 @@ fn regproc(cat: &Catalog, key: Option<&str>, hidden: bool) -> Value<'static> {
             let shown = crate::qualify::user_object_name(&f.name, hidden);
             Value::RegProc(oid_of(cat, k), shown.into())
         }
-        None => Value::RegProc(0, "-".into()),
+        None => builtin_regproc(cat, key),
     }
+}
+
+/// A built-in support function as `regproc` shows it: qualified when
+/// PostgreSQL has more than one function of that name.
+fn builtin_regproc(cat: &Catalog, key: Option<&str>) -> Value<'static> {
+    let Some(f) = key.and_then(|k| crate::aggregate::user::support(cat, k)) else {
+        return Value::RegProc(0, "-".into());
+    };
+    let bare = spg_sql::namespace::bare_of(&f.name);
+    let mut named = super::PG_PROC_FUNCS.iter().filter(|(_, n, ..)| *n == bare);
+    let oid = named.next().map_or(0, |p| p.0);
+    let shown = if named.next().is_some() {
+        alloc::format!("pg_catalog.{bare}")
+    } else {
+        String::from(bare)
+    };
+    Value::RegProc(oid, shown.into())
 }
 
 /// A support function an attribute names, by name.
@@ -116,11 +133,9 @@ pub(crate) fn aggregate_arguments(def: &AggregateDef) -> String {
 
 /// `pg_get_function_result` of an aggregate.
 pub(crate) fn aggregate_result(cat: &Catalog, def: &AggregateDef) -> String {
-    let returns = cat
-        .functions()
-        .get(def.finalfunc.as_deref().unwrap_or(""))
-        .map_or(def.stype.as_str(), |f| f.returns.as_str());
-    crate::drop_routine::shown_type(returns)
+    let finalfunc = def.finalfunc.as_deref();
+    let returns = finalfunc.and_then(|k| crate::aggregate::user::support(cat, k));
+    crate::drop_routine::shown_type(returns.as_ref().map_or(&def.stype, |f| &f.returns))
 }
 
 /// One `pg_proc` row per user aggregate, in `synth_pg_proc`'s columns.
