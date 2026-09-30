@@ -63,6 +63,7 @@ mod e2e_backup;
 mod e2e_backup_open_tx_920;
 mod e2e_bare_column_streaming_round823;
 mod e2e_boot_and_startup_settings_v7411;
+mod e2e_builtin_objects_920;
 mod e2e_canned_audit_round320;
 #[allow(unused_mut, unused_variables, clippy::uninlined_format_args)]
 mod e2e_cascade;
@@ -582,7 +583,6 @@ mod e2e_table_locks_920;
 mod e2e_table_metrics;
 mod e2e_tempstore_round786;
 mod e2e_timeouts;
-mod e2e_ts_builtins_920;
 mod e2e_ts_configs_920;
 #[allow(unused_mut, unused_variables)]
 mod e2e_two_tier_server;

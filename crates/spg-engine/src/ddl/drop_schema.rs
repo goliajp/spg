@@ -27,6 +27,9 @@ impl Engine {
             functions.extend(self.collations_in_schema(name));
             functions.extend(self.ts_configs_in_schema(name));
             functions.extend(self.aggregates_in_schema(name));
+            if let Some(pinned) = self.pinned_among(&functions) {
+                return Err(pinned);
+            }
             // a column elsewhere that declares one of its collations
             let collated: Vec<(
                 Vec<(String, String)>,

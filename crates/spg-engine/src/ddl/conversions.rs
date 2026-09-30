@@ -12,7 +12,7 @@ use spg_sql::ast::{AlterObjectKind, Statement};
 use spg_sql::namespace::{SEP, bare_of, display_key, qualified_key, schema_of, split_key};
 use spg_storage::ConversionDef;
 
-use crate::encodings::{encoding_id, encoding_name};
+use super::builtin_objects::FIRST_UNPINNED_OID;
 use crate::{Engine, EngineError, QueryResult};
 
 fn refused(msg: String) -> EngineError {
@@ -78,6 +78,9 @@ impl Engine {
 
     /// The key conversion `bare` has in `schema`.
     fn conversion_key_in(&self, schema: &str, bare: &str) -> String {
+        if schema == "pg_catalog" {
+            return super::builtin_objects::catalog_key(bare);
+        }
         self.creation_key(&qualified_key(schema, bare), true)
     }
 
@@ -87,12 +90,14 @@ impl Engine {
     fn find_conversion(&self, name: &str) -> Result<Option<Found>, String> {
         let cat = self.active_catalog();
         let (schema, bare) = written(name);
-        let builtin =
-            || crate::system_catalog::builtin_conversion(bare).map(|(o, n)| Found::Builtin(o, n));
-        if schema.is_none_or(|s| s == "pg_catalog")
-            && let Some(found) = builtin()
-        {
-            return Ok(Some(found));
+        if schema.is_none_or(|s| s == "pg_catalog") {
+            if let Some(c) = crate::system_catalog::builtin_conversion(cat, bare) {
+                return Ok(Some(Found::Builtin(c.0, c.1)));
+            }
+            let key = self.conversion_key_in("pg_catalog", bare);
+            if cat.conversion(&key).is_some() {
+                return Ok(Some(Found::User(key)));
+            }
         }
         if let Some(schema) = schema {
             if !cat.schema_exists(schema) {
@@ -121,16 +126,6 @@ impl Engine {
             .ok_or_else(|| refused(format!("conversion \"{}\" does not exist", shown(name))))
     }
 
-    /// A conversion `ALTER` may change: one made here.
-    fn user_conversion(&self, name: &str) -> Result<String, EngineError> {
-        match self.conversion_named(name)? {
-            Found::User(key) => Ok(key),
-            Found::Builtin(_, name) => Err(refused(format!(
-                "built-in conversion {name} cannot be altered"
-            ))),
-        }
-    }
-
     fn exec_create_conversion(
         &mut self,
         name: &str,
@@ -138,34 +133,13 @@ impl Engine {
         (source, destination): (&str, &str),
         function: &str,
     ) -> Result<QueryResult, EngineError> {
-        let encoding = |which: &str, e: &str| {
-            encoding_id(e)
-                .ok_or_else(|| refused(format!("{which} encoding \"{e}\" does not exist")))
-        };
-        let (src, dst) = (
-            encoding("source", source)?,
-            encoding("destination", destination)?,
-        );
-        if src == 0 || dst == 0 {
-            return Err(refused(String::from(
-                "encoding conversion to or from \"SQL_ASCII\" is not supported",
-            )));
-        }
         let (fn_schema, fn_bare) = written(function);
-        let (_, from, to) = conversion_proc(fn_schema, fn_bare).ok_or_else(|| {
-            refused(format!(
-                "function {}(integer, integer, cstring, internal, integer, boolean) does not exist",
-                shown(function)
-            ))
-        })?;
-        let (src_name, dst_name) = (canonical(src), canonical(dst));
-        for (which, expected, got) in [("source", from, src_name), ("destination", to, dst_name)] {
-            if expected != got {
-                return Err(refused(format!(
-                    "expected {which} encoding \"{expected}\", but got \"{got}\""
-                )));
-            }
-        }
+        let (src_name, dst_name) = crate::system_catalog::check_conversion(
+            (fn_schema, fn_bare, &shown(function)),
+            source,
+            destination,
+        )
+        .map_err(refused)?;
         let key = match written(name) {
             (Some(schema), bare) => {
                 if !self.active_catalog().schema_exists(schema) {
@@ -176,7 +150,9 @@ impl Engine {
             (None, bare) => self.creation_key(bare, false),
         };
         let cat = self.active_catalog();
-        if cat.conversion(&key).is_some() {
+        let builtin = split_key(&key).0 == "pg_catalog"
+            && crate::system_catalog::builtin_conversion(cat, bare_of(&key)).is_some();
+        if builtin || cat.conversion(&key).is_some() {
             return Err(refused(format!(
                 "conversion \"{}\" already exists",
                 bare_of(&key)
@@ -215,6 +191,13 @@ impl Engine {
         for name in names {
             let missing = match self.find_conversion(name) {
                 Ok(Some(Found::User(key))) => {
+                    if self.conversion_oid(&key) < FIRST_UNPINNED_OID {
+                        return Err(refused(format!(
+                            "cannot drop conversion {} because it is required by the database \
+                             system",
+                            self.conversion_shown(&key)
+                        )));
+                    }
                     keys.push(key);
                     continue;
                 }
@@ -271,7 +254,9 @@ impl Engine {
         bare: &str,
         schema: &str,
     ) -> Result<(), EngineError> {
-        if !self.active_catalog_mut().rekey_conversion(key, new_key) {
+        let taken = schema == "pg_catalog"
+            && crate::system_catalog::builtin_conversion(self.active_catalog(), bare).is_some();
+        if taken || !self.active_catalog_mut().rekey_conversion(key, new_key) {
             return Err(refused(format!(
                 "conversion \"{bare}\" already exists in schema \"{schema}\""
             )));
@@ -303,22 +288,24 @@ impl Engine {
             .collect()
     }
 
+    fn conversion_oid(&self, key: &str) -> i64 {
+        self.active_catalog()
+            .oid_of(spg_storage::OidClass::Conversion, key)
+            .map_or(0, i64::from)
+    }
+
+    /// A conversion as PostgreSQL names it: bare when its name finds it.
+    fn conversion_shown(&self, key: &str) -> String {
+        match self.find_conversion(bare_of(key)) {
+            Ok(Some(Found::User(k))) if k == key => String::from(bare_of(key)),
+            _ => display_key(key),
+        }
+    }
+
     fn conversion_done(&self) -> QueryResult {
         QueryResult::CommandOk {
             affected: 0,
             modified_catalog: self.catalog_change_is_committed(),
         }
     }
-}
-
-fn canonical(id: i32) -> &'static str {
-    encoding_name(i64::from(id)).expect("an id encoding_id gave")
-}
-
-/// A built-in conversion function by name; they are all in `pg_catalog`.
-fn conversion_proc(schema: Option<&str>, bare: &str) -> Option<(i64, &'static str, &'static str)> {
-    if schema.is_some_and(|s| s != "pg_catalog") {
-        return None;
-    }
-    crate::system_catalog::conversion_proc(bare)
 }

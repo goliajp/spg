@@ -13,8 +13,8 @@ use spg_sql::ast::{AlterObjectKind, Statement, TsMapping};
 use spg_sql::namespace::{SEP, bare_of, qualified_key, split_key};
 use spg_storage::{OidClass, TsConfigDef};
 
+use super::builtin_objects::{FIRST_UNPINNED_OID, builtin, catalog_key, stored_map};
 use super::conversions::{shown, written};
-use super::ts_config_builtins::{FIRST_UNPINNED_OID, builtin, catalog_key, stored_map};
 use crate::fts::{TokenType, TsConfig, TsDict, TsMap};
 use crate::{Engine, EngineError, QueryResult};
 

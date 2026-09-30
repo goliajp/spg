@@ -175,6 +175,7 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
     }
     if bare.starts_with("expected source encoding ")
         || bare.starts_with("expected destination encoding ")
+        || bare.starts_with("unexpected encoding ID ")
     {
         return Some("XX000");
     }

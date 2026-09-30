@@ -2,13 +2,14 @@
 //! ones `CREATE CONVERSION` made; and the functions behind the built-in
 //! ones, which `pg_proc` and the `reg*` types know by name.
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_storage::{Catalog, ColumnSchema, DataType, OidClass, Row, Value};
 
-use super::conversions::{BUILTIN_CONVERSIONS, CONVERSION_PROCS};
-use crate::encodings::encoding_id;
+use super::conversions::{BUILTIN_CONVERSIONS, Builtin, CONVERSION_PROCS};
+use crate::encodings::{encoding_id, encoding_name};
 use crate::role_directory::RoleDirectory;
 
 /// What every conversion function takes.
@@ -33,39 +34,117 @@ pub(crate) fn builtin_argtypes(oid: i64) -> Option<&'static [u32]> {
     })
 }
 
-/// The built-in conversion function `name`: its oid and the encodings it
-/// converts from and to.
-pub(crate) fn conversion_proc(name: &str) -> Option<(i64, &'static str, &'static str)> {
+/// The built-in conversion function `name`'s oid.
+pub(crate) fn conversion_proc(name: &str) -> Option<i64> {
     BUILTIN_CONVERSIONS
         .iter()
         .find(|c| c.5 == name)
-        .map(|c| (c.4, c.2, c.3))
+        .map(|c| c.4)
 }
 
-/// A built-in conversion by name: its oid and name.
-pub(crate) fn builtin_conversion(name: &str) -> Option<(i64, &'static str)> {
+/// The encodings `CREATE CONVERSION` names, by their canonical names, once
+/// they exist and the built-in `function` (always in `pg_catalog`) converts
+/// between them; else PostgreSQL's words for why not. A function serving a
+/// family of encodings fixes only one side, and names the family.
+pub(crate) fn check_conversion(
+    (schema, function, shown): (Option<&str>, &str, &str),
+    source: &str,
+    destination: &str,
+) -> Result<(&'static str, &'static str), String> {
+    let encoding = |which: &str, e: &str| {
+        encoding_id(e).ok_or_else(|| format!("{which} encoding \"{e}\" does not exist"))
+    };
+    let (src, dst) = (
+        encoding("source", source)?,
+        encoding("destination", destination)?,
+    );
+    if src == 0 || dst == 0 {
+        return Err(String::from(
+            "encoding conversion to or from \"SQL_ASCII\" is not supported",
+        ));
+    }
+    let pairs: Vec<(&str, &str)> = BUILTIN_CONVERSIONS
+        .iter()
+        .filter(|c| c.5 == function && schema.is_none_or(|s| s == "pg_catalog"))
+        .map(|c| (c.2, c.3))
+        .collect();
+    let Some(&(from, to)) = pairs.first() else {
+        return Err(format!(
+            "function {shown}(integer, integer, cstring, internal, integer, boolean) does not exist"
+        ));
+    };
+    let name = |id: i32| encoding_name(i64::from(id)).expect("an id encoding_id gave");
+    let got = (name(src), name(dst));
+    let fixed = [
+        (
+            "source",
+            pairs.iter().all(|p| p.0 == from).then_some(from),
+            got.0,
+        ),
+        (
+            "destination",
+            pairs.iter().all(|p| p.1 == to).then_some(to),
+            got.1,
+        ),
+    ];
+    for (which, expected, got) in fixed {
+        if let Some(expected) = expected.filter(|e| *e != got) {
+            return Err(format!(
+                "expected {which} encoding \"{expected}\", but got \"{got}\""
+            ));
+        }
+    }
+    if !pairs.contains(&got) {
+        let id = if fixed[0].1.is_some() { dst } else { src };
+        let family = if function.contains("iso8859") {
+            "ISO 8859"
+        } else {
+            "WIN"
+        };
+        return Err(format!(
+            "unexpected encoding ID {id} for {family} character sets"
+        ));
+    }
+    Ok(got)
+}
+
+/// A built-in conversion by name, unless a superuser took it over.
+pub(crate) fn builtin_conversion(cat: &Catalog, name: &str) -> Option<&'static Builtin> {
     BUILTIN_CONVERSIONS
         .iter()
-        .find(|c| c.1 == name)
-        .map(|c| (c.0, c.1))
+        .find(|c| c.1 == name && !hidden(cat, c.0))
+}
+
+fn hidden(cat: &Catalog, oid: i64) -> bool {
+    cat.builtin_hidden(
+        OidClass::Conversion,
+        u32::try_from(oid).expect("a built-in oid"),
+    )
 }
 
 /// Whether conversion `oid` is the one its bare name finds on the search
 /// path; `None` when no conversion has that oid.
 pub(crate) fn conversion_is_visible(cat: &Catalog, oid: i64) -> Option<bool> {
-    if BUILTIN_CONVERSIONS.iter().any(|c| c.0 == oid) {
+    if BUILTIN_CONVERSIONS
+        .iter()
+        .any(|c| c.0 == oid && !hidden(cat, oid))
+    {
         return Some(true);
     }
     let def = cat
         .conversions()
         .find(|c| cat.oid_of(OidClass::Conversion, &c.key).map(i64::from) == Some(oid))?;
     let bare = spg_sql::namespace::bare_of(&def.key);
-    if builtin_conversion(bare).is_some() {
+    if builtin_conversion(cat, bare).is_some() {
         return Some(false);
     }
     let mut path = cat.effective_search_path();
     if path.is_empty() {
         path.push(String::from(spg_sql::namespace::PUBLIC));
+    }
+    // `pg_catalog` is searched first unless the path places it
+    if !path.iter().any(|s| s == "pg_catalog") {
+        path.insert(0, String::from("pg_catalog"));
     }
     let first = path.iter().find(|s| {
         cat.conversions()
@@ -170,6 +249,7 @@ pub(crate) fn synth_pg_conversion(
     ];
     let mut rows: Vec<Row<'static>> = BUILTIN_CONVERSIONS
         .iter()
+        .filter(|c| !hidden(cat, c.0))
         .map(|&(oid, name, from, to, proc_oid, proc, is_default, _)| {
             row(
                 oid,
@@ -185,7 +265,7 @@ pub(crate) fn synth_pg_conversion(
         let oid = cat
             .oid_of(OidClass::Conversion, &def.key)
             .map_or(0, i64::from);
-        let proc_oid = conversion_proc(&def.function).map_or(0, |(o, ..)| o);
+        let proc_oid = conversion_proc(&def.function).unwrap_or(0);
         rows.push(row(
             oid,
             spg_sql::namespace::bare_of(&def.key).into(),

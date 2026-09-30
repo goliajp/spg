@@ -2,7 +2,7 @@
 //! The built-in encoding conversions and the functions that perform
 //! them, as PostgreSQL 18.6 lists them.
 
-type Builtin = (
+pub(crate) type Builtin = (
     i64,
     &'static str,
     &'static str,

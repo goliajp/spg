@@ -27,7 +27,7 @@ pub(crate) use pg_aggregate::{
     synth_pg_aggregate,
 };
 pub(crate) use pg_conversion::{
-    builtin_argtypes, builtin_conversion, builtin_procs, conversion_is_visible, conversion_proc,
+    builtin_argtypes, builtin_conversion, builtin_procs, check_conversion, conversion_is_visible,
     synth_pg_conversion,
 };
 pub(crate) use pg_ts_config::{
