@@ -6644,9 +6644,8 @@ impl crate::Engine {
                 ),
             });
         }
-        // Bind the arguments — the same helper the set-returning path uses, so
-        // both resolve an argument identically (a COLUMN of the body's own FROM
-        // shadows a same-named argument, as in PG).
+        // bound as the set-returning path binds them: a column of the body's
+        // own FROM shadows a same-named argument, as in PG
         let owned: alloc::vec::Vec<Value<'static>> =
             args.values.iter().map(|v| v.clone().into_owned()).collect();
         let bound =
@@ -6656,10 +6655,7 @@ impl crate::Engine {
                 }
             })?;
 
-        // v7.39 (round 334, V55) — a SECURITY DEFINER body is authorised as
-        // the function's OWNER. Measured on PG 18.4: a definer function
-        // owned by `owner55` counts rows of a table `caller55` cannot read,
-        // while the SECURITY INVOKER sibling is refused.
+        // a SECURITY DEFINER body is authorised as the function's owner
         let as_role = def.security_definer.then(|| def.owner.as_deref()).flatten();
         let out = self
             .exec_select_cancel_as(&bound, crate::CancelToken::none(), as_role)
@@ -6719,6 +6715,11 @@ pub(crate) fn bind_user_fn_args(
         binds.insert(name.to_ascii_lowercase(), lit);
     }
     substitute_arg_refs_in_select(&mut bound, &binds);
+    crate::substitute::substitute_select(&mut bound, args).map_err(|e| {
+        EvalError::TypeMismatch {
+            detail: alloc::format!("{e}"),
+        }
+    })?;
     Ok(bound)
 }
 
@@ -6870,17 +6871,6 @@ impl crate::Engine {
             spg_sql::parse_function_body(def.body.trim()).map_err(|e| EvalError::TypeMismatch {
                 detail: alloc::format!("function {:?} body does not parse: {e}", def.name),
             })?;
-        let mut locals: alloc::collections::BTreeMap<alloc::string::String, Value<'static>> =
-            alloc::collections::BTreeMap::new();
-        for (i, n) in arg_names.iter().enumerate() {
-            if n.is_empty() {
-                continue;
-            }
-            locals.insert(
-                n.to_ascii_lowercase(),
-                args.values.get(i).cloned().unwrap_or(Value::Null),
-            );
-        }
         let dts = self
             .session_param("default_text_search_config")
             .map(alloc::string::String::from);
@@ -6889,6 +6879,7 @@ impl crate::Engine {
             Value<'static>,
             crate::triggers::TriggerError,
         > {
+            let stmt = &with_positional(def, stmt, &args.values)?;
             let spg_sql::ast::Statement::Select(s) = stmt else {
                 return Err(crate::triggers::TriggerError::EvalFailed {
                     function: def.name.clone(),
@@ -6921,6 +6912,7 @@ impl crate::Engine {
             ),
             crate::triggers::TriggerError,
         > {
+            let stmt = &with_positional(def, stmt, &args.values)?;
             let spg_sql::ast::Statement::Select(s) = stmt else {
                 return Err(crate::triggers::TriggerError::EvalFailed {
                     function: def.name.clone(),
@@ -6949,7 +6941,7 @@ impl crate::Engine {
         let out = crate::triggers::call_plpgsql_scalar(
             &def.name,
             &block,
-            locals,
+            (arg_names, &args.values),
             dts.as_deref(),
             Some(&select_into),
             Some(&for_query),
@@ -6988,11 +6980,8 @@ impl crate::Engine {
 }
 
 impl crate::Engine {
-    /// v7.39 (read01 round 66) — run a `RETURNS SETOF` plpgsql function and
-    /// collect the rows `RETURN NEXT` / `RETURN QUERY` appended. Same
-    /// interpreter, same read-path resolvers as the scalar call — the only
-    /// difference is that a SINK is provided, which is what makes those two
-    /// statements legal.
+    /// Run a `RETURNS SETOF` plpgsql function: as the scalar call, with a
+    /// sink for the rows `RETURN NEXT` / `RETURN QUERY` append.
     pub(crate) fn call_plpgsql_setof_fn(
         &self,
         def: &spg_storage::FunctionDef,
@@ -7003,23 +6992,13 @@ impl crate::Engine {
             spg_sql::parse_function_body(def.body.trim()).map_err(|e| EvalError::TypeMismatch {
                 detail: alloc::format!("function {:?} body does not parse: {e}", def.name),
             })?;
-        let mut locals: alloc::collections::BTreeMap<alloc::string::String, Value<'static>> =
-            alloc::collections::BTreeMap::new();
-        for (i, n) in arg_names.iter().enumerate() {
-            if n.is_empty() {
-                continue;
-            }
-            locals.insert(
-                n.to_ascii_lowercase(),
-                args.get(i).cloned().unwrap_or(Value::Null),
-            );
-        }
         let dts = self
             .session_param("default_text_search_config")
             .map(alloc::string::String::from);
         let run_select = |stmt: &spg_sql::ast::Statement,
                           what: &str|
          -> Result<crate::QueryResult, crate::triggers::TriggerError> {
+            let stmt = &with_positional(def, stmt, args)?;
             let spg_sql::ast::Statement::Select(s) = stmt else {
                 return Err(crate::triggers::TriggerError::EvalFailed {
                     function: def.name.clone(),
@@ -7069,7 +7048,7 @@ impl crate::Engine {
         crate::triggers::call_plpgsql_scalar(
             &def.name,
             &block,
-            locals,
+            (arg_names, args),
             dts.as_deref(),
             Some(&select_into),
             Some(&for_query),
@@ -7082,6 +7061,25 @@ impl crate::Engine {
         })?;
         Ok(sink.into_inner())
     }
+}
+
+/// `stmt` from a plpgsql body with `$n` read as the function's n-th
+/// argument.
+fn with_positional(
+    def: &spg_storage::FunctionDef,
+    stmt: &spg_sql::ast::Statement,
+    args: &[Value<'static>],
+) -> Result<spg_sql::ast::Statement, crate::triggers::TriggerError> {
+    let mut bound = stmt.clone();
+    crate::substitute::substitute_placeholders(&mut bound, args).map_err(|e| {
+        crate::triggers::TriggerError::EvalFailed {
+            function: def.name.clone(),
+            cause: EvalError::TypeMismatch {
+                detail: alloc::format!("{e}"),
+            },
+        }
+    })?;
+    Ok(bound)
 }
 
 /// v7.39 (round 236) — resolve an ARRAY constructor's element types the way

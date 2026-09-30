@@ -19474,14 +19474,10 @@ fn user_fn_arg_names(args_repr: &str) -> Vec<String> {
         .collect()
 }
 
-/// Call a user-defined function: bind the arguments as if they were the columns
-/// of a one-row table, evaluate the body against them, and coerce the result to
-/// the declared return type.
-///
-/// `LANGUAGE sql` bodies are a single expression (`SELECT x + 1`); `plpgsql`
-/// bodies are a block whose only statement is `RETURN <expr>`. Anything richer
-/// (a body with its own FROM, a multi-statement plpgsql block) is an honest
-/// error naming what is unsupported — never a silently wrong answer.
+/// Call a user-defined function: its arguments bound by name (the columns of a
+/// one-row table) and by position (`$n`), the body evaluated — an expression
+/// here, a query or a plpgsql program on the engine — and the result coerced
+/// to the declared return type.
 fn call_user_function<'v>(
     def: &spg_storage::FunctionDef,
     args: &[Value<'v>],
@@ -19521,6 +19517,8 @@ fn call_user_function<'v>(
     // The arguments become the columns of a synthetic one-row table, so the
     // body's `x` resolves through the ordinary column path.
     let owned: Vec<Value<'static>> = args.iter().map(|v| v.clone().into_owned()).collect();
+    // `$1`, `$2` in the body are the arguments by position
+    let positional = owned.clone();
     let columns: Vec<spg_storage::ColumnSchema> = names
         .iter()
         .zip(&owned)
@@ -19570,7 +19568,7 @@ fn call_user_function<'v>(
     let body_expr = user_fn_body_expr(def)?;
 
     let mut child = EvalContext::new(&columns, None);
-    child.params = ctx.params;
+    child.params = &positional;
     child.catalog = ctx.catalog;
     // v7.39 (round 334, V55) — inside a SECURITY DEFINER body PG reports
     // the function's OWNER as `current_user` (session_user stays the

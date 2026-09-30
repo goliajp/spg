@@ -1,10 +1,7 @@
-//! v7.20 test-speed A (part 2) — the 161 standalone spg-engine
-//! integration-test binaries merged into ONE target: one link
-//! instead of 161 (each link cost ~10 s — the dominant share of
-//! the serial workspace gate), and libtest parallelises all
-//! modules in-process. Pure in-memory engine tests: no servers,
-//! no file locks, no env mutation — fully concurrency-safe.
-//! perf_* targets stay standalone (timing-sensitive).
+//! The spg-engine integration tests in one target: one link instead of one
+//! per file, and libtest runs the modules in parallel. They are in-memory
+//! engine tests (no servers, file locks or env changes), so that is safe;
+//! perf_* targets stay standalone, being timing-sensitive.
 
 mod e2e;
 mod e2e_abs_neg_types_round107;
@@ -830,6 +827,7 @@ mod e2e_plpgsql_type_ref;
 mod e2e_plpgsql_while;
 mod e2e_polroles_oids_900;
 mod e2e_positional_order_round80;
+mod e2e_positional_params_920;
 mod e2e_prefix_walk_nullable_v7411;
 mod e2e_prepare_execute_pg_dump_compat;
 mod e2e_prepare_param_deduction_v7384;

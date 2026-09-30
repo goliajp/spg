@@ -2089,23 +2089,18 @@ fn do_block<'a>(
     Ok(deferred.into_iter().map(|d| d.stmt).collect())
 }
 
-/// v7.39 (read01 round 64) — run a plpgsql body as a SCALAR function: the same
-/// interpreter the DO block and the triggers use, with no NEW / OLD, the
-/// arguments pre-bound as locals, and `RETURN <expr>` actually EVALUATED (the
-/// trigger path discards it — `resolve_return`'s own comment said "the scalar
-/// UDF surface in a later release handles RETURN <expr> properly").
-///
-/// `Ok(None)` means the body fell out of the bottom without returning, which PG
-/// reports as an error for a non-void function; the caller phrases it.
-///
-/// A body that WRITES (an embedded INSERT / UPDATE / DELETE) cannot run here:
-/// the call arrives through expression evaluation, which holds the engine
-/// immutably. Those `deferred` statements are refused rather than dropped —
-/// silently discarding a write would be the worst possible answer.
+/// Run a plpgsql body as a scalar function: the interpreter the DO block and
+/// triggers use, with no NEW / OLD, the arguments bound, and `RETURN <expr>`
+/// evaluated. `Ok(None)` is a body that fell out of the bottom, an error for
+/// a non-void function; the caller phrases it. A body that writes cannot run
+/// here (expression evaluation holds the engine immutably): its writes are
+/// refused, never dropped.
 pub fn call_plpgsql_scalar<'a>(
     function: &str,
     block: &spg_sql::ast::PlPgSqlBlock,
-    args: BTreeMap<String, Value<'static>>,
+    // each argument's name (empty when it has none) and value; `$n` is the
+    // n-th value
+    (arg_names, args): (&[String], &'a [Value<'static>]),
     default_text_search_config: Option<&'a str>,
     select_into_resolver: Option<&'a SelectIntoResolver<'a>>,
     for_query_resolver: Option<&'a ForQueryResolver<'a>>,
@@ -2117,7 +2112,12 @@ pub fn call_plpgsql_scalar<'a>(
     notice_sink: Option<&'a NoticeSink>,
 ) -> Result<Option<Value<'static>>, TriggerError> {
     check_exception_conditions(function, block)?;
-    let mut locals: BTreeMap<String, Value<'static>> = args;
+    let mut locals: BTreeMap<String, Value<'static>> = arg_names
+        .iter()
+        .zip(args)
+        .filter(|(n, _)| !n.is_empty())
+        .map(|(n, v)| (n.to_ascii_lowercase(), v.clone()))
+        .collect();
     let empty_cols: &[ColumnSchema] = &[];
     // The DECLARE block runs AFTER the arguments are bound, so an initialiser
     // may reference them (`DECLARE y int := x * 2;`).
@@ -2128,7 +2128,7 @@ pub fn call_plpgsql_scalar<'a>(
         None,
         empty_cols,
         "",
-        &[],
+        args,
         default_text_search_config,
         function,
         select_into_resolver,
@@ -2137,7 +2137,7 @@ pub fn call_plpgsql_scalar<'a>(
         function,
         table_name: "",
         columns: empty_cols,
-        params: &[],
+        params: args,
         default_text_search_config,
         is_after: false,
         select_into_resolver,
@@ -2209,7 +2209,7 @@ pub fn call_plpgsql_scalar<'a>(
                 &locals,
                 empty_cols,
                 "",
-                &[],
+                args,
                 default_text_search_config,
                 ctx.select_into_resolver,
             )
