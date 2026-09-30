@@ -256,11 +256,10 @@ pub(crate) fn value_to_literal_expr_typed(
             });
         }
         Value::Bool(b) => Literal::Bool(b),
-        // v7.39 (read01 round 54) — the oid-shaped catalog scalars. A subquery
-        // like `WHERE indrelid IN (SELECT 't'::regclass)` used to die on
-        // "subquery result type None not yet materialisable"; a regclass IS an
-        // oid, so it materialises back as the integer the outer comparison wants.
-        Value::RegClass(oid, _) | Value::RegProc(oid, _) => Literal::Integer(oid),
+        // an oid that reads as a name comes back as the oid cast to its type
+        ref reg @ (Value::RegClass(oid, _) | Value::RegProc(oid, _) | Value::Reg(_, oid, _)) => {
+            return Ok(reg_cast(oid, reg.data_type()));
+        }
         // 9.0.0 — `"char"` materialises as the cast of its text form,
         // which is what `charin` reads back (byte 0 is the empty string,
         // a high byte the `\ooo` escape). A scalar subquery over a
@@ -275,11 +274,7 @@ pub(crate) fn value_to_literal_expr_typed(
                 target: spg_sql::ast::CastTarget::Named(alloc::string::String::from("char1")),
             });
         }
-        // v7.39 (round 511) — a tid materialises as the cast of its text
-        // form, which is the only input syntax it has. Without this the
-        // idiom `ctid` exists for — `DELETE … WHERE ctid NOT IN (SELECT
-        // min(ctid) … GROUP BY key)` — died on "subquery result type None
-        // not yet materialisable".
+        // a tid comes back as the cast of its text form, its only input syntax
         Value::Tid(b, o) => {
             return Ok(Expr::Cast {
                 expr: alloc::boxed::Box::new(Expr::Literal(Literal::String(alloc::format!(
@@ -362,24 +357,10 @@ pub(crate) fn value_to_literal_expr_typed(
                 array_elements(&other).expect("checked by the guard"),
             ));
         }
-        // v7.38.7 — the general case, instead of one more whitelist entry.
-        //
-        // Every arm above names a type someone hit and reported. The list
-        // grew one incident at a time and a UUID was still missing, which
-        // is how a scalar subquery over sentori's tables — where every one
-        // of 27 primary keys is a uuid — died on "not yet materialisable".
-        //
-        // A type that has a TEXT INPUT SYNTAX needs no bespoke arm: its
-        // own rendering, cast back to itself, reconstructs it exactly.
-        // That is what the `tid` arm above discovered and this
-        // generalises, so uuid, inet, macaddr, the date/time family, money
-        // and everything else shaped that way work without being
-        // enumerated.
-        //
-        // The refusal stays for values with no such round trip — a vector,
-        // a range, anything whose text form is not accepted back — because
-        // materialising those wrongly would be a silent wrong answer where
-        // this is a loud one.
+        // The general case: a type with a text input syntax comes back as its
+        // own rendering cast to itself (uuid, inet, the date/time family, …).
+        // A value with no such round trip — a vector, a range — is refused:
+        // materialising it wrongly would be a silent wrong answer.
         other => {
             let Some(ty) = other.data_type() else {
                 return Err(EngineError::Unsupported(alloc::format!(
@@ -441,6 +422,22 @@ pub(crate) fn value_to_literal_expr_typed(
 /// `array_element_at` gives a `timestamptz[]`'s elements as
 /// `Value::Timestamp` — the same value a `timestamp[]` has — and only the
 /// declared type says which one it is.
+/// A reg* value as its oid cast back to its type `ty`, so the outer query
+/// reads the same name; a bare integer answered `1259` for `(SELECT
+/// 'pg_class'::regclass)`.
+fn reg_cast(oid: i64, ty: Option<spg_storage::DataType>) -> Expr {
+    use spg_sql::ast::CastTarget;
+    // `regclass` has a target of its own, the one that looks its name up
+    let target = match ty {
+        Some(spg_storage::DataType::RegClass) => CastTarget::RegClass,
+        _ => CastTarget::Named(crate::conversions::pg_type_name_for_error_opt(ty)),
+    };
+    Expr::Cast {
+        expr: alloc::boxed::Box::new(Expr::Literal(Literal::Integer(oid))),
+        target,
+    }
+}
+
 fn array_elements(v: &Value) -> Option<alloc::vec::Vec<Expr>> {
     let items = crate::eval::values::array_elements(v)?;
     let elem_ty = v.data_type().and_then(crate::describe::array_element_type);
@@ -557,16 +554,11 @@ pub(crate) fn value_to_literal_expr_permissive(v: Value) -> Result<Expr, EngineE
             });
         }
         Value::Bool(b) => Literal::Bool(b),
-        // v7.39 (read01 round 54) — the oid-shaped catalog scalars. A subquery
-        // like `WHERE indrelid IN (SELECT 't'::regclass)` used to die on
-        // "subquery result type None not yet materialisable"; a regclass IS an
-        // oid, so it materialises back as the integer the outer comparison wants.
-        Value::RegClass(oid, _) | Value::RegProc(oid, _) => Literal::Integer(oid),
-        // v7.39 (round 511) — a tid materialises as the cast of its text
-        // form, which is the only input syntax it has. Without this the
-        // idiom `ctid` exists for — `DELETE … WHERE ctid NOT IN (SELECT
-        // min(ctid) … GROUP BY key)` — died on "subquery result type None
-        // not yet materialisable".
+        // an oid that reads as a name comes back as the oid cast to its type
+        ref reg @ (Value::RegClass(oid, _) | Value::RegProc(oid, _) | Value::Reg(_, oid, _)) => {
+            return Ok(reg_cast(oid, reg.data_type()));
+        }
+        // a tid comes back as the cast of its text form, its only input syntax
         Value::Tid(b, o) => {
             return Ok(Expr::Cast {
                 expr: alloc::boxed::Box::new(Expr::Literal(Literal::String(alloc::format!(

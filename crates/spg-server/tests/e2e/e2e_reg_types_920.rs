@@ -229,3 +229,42 @@ fn reg_values_describe_as_their_types_and_errors_point_at_the_literal() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+/// A scalar subquery answers a reg* value as the value itself: its name
+/// and its type, as the same expression answers outside a subquery. It
+/// answered `regclass` as the bare oid (`1259`, typed `integer`) and
+/// refused `regrole`, `regnamespace` and `regprocedure` outright.
+#[test]
+fn a_subquery_answers_a_reg_value_as_itself() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    ok(&mut s, "CREATE SCHEMA s1");
+    ok(&mut s, "CREATE ROLE rr");
+    for (ty, literal) in [
+        ("regclass", "pg_class"),
+        ("regproc", "now"),
+        ("regprocedure", "lower(text)"),
+        ("regtype", "int4"),
+        ("regrole", "rr"),
+        ("regnamespace", "s1"),
+        ("regconfig", "english"),
+    ] {
+        let expr = format!("'{literal}'::{ty}");
+        let direct = one(&mut s, &format!("SELECT {expr}, pg_typeof({expr})"));
+        let sub = one(
+            &mut s,
+            &format!("SELECT (SELECT {expr}), pg_typeof((SELECT {expr}))"),
+        );
+        assert_eq!(sub, direct, "{ty}");
+        assert!(direct.ends_with(&format!("|{ty}")), "{ty}: {direct}");
+    }
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT count(*) FROM pg_class WHERE oid IN (SELECT 'pg_class'::regclass)"
+        ),
+        "1"
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
