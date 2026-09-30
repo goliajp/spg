@@ -1,0 +1,115 @@
+//! What depends on a collation: the columns that declare it, and the
+//! views reading those.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_sql::namespace::{display_key, schema_of};
+use spg_storage::OidClass;
+
+use super::collations::refused;
+use crate::{Engine, EngineError};
+
+impl Engine {
+    /// Refuse to drop a collation a column declares, or with CASCADE drop
+    /// those columns.
+    pub(super) fn drop_collation_dependents(
+        &mut self,
+        key: &str,
+        cascade: bool,
+    ) -> Result<(), EngineError> {
+        let columns = self.collation_columns(key);
+        if columns.is_empty() {
+            return Ok(());
+        }
+        let shown = self.collation_shown(key);
+        let (detail, listed) = self.column_dependents(&columns, &format!("collation {shown}"));
+        if !cascade {
+            return Err(refused(format!(
+                "cannot drop collation {shown} because other objects depend on it\nDETAIL:  \
+                 {}\nHINT:  Use DROP ... CASCADE to drop the dependent objects too.",
+                detail.join("\n")
+            )));
+        }
+        self.notice_cascade(&listed);
+        self.drop_columns(columns)
+    }
+
+    /// For each `(table, column)` depending on `on`, and each view reading
+    /// that column: the DETAIL lines a refusal gives, and what a CASCADE
+    /// takes.
+    pub(crate) fn column_dependents(
+        &self,
+        columns: &[(String, String)],
+        on: &str,
+    ) -> (Vec<String>, Vec<(&'static str, String)>) {
+        let (mut detail, mut listed) = (Vec::new(), Vec::new());
+        for (table, column) in columns {
+            let col = format!("{column} of table {}", display_key(table));
+            detail.push(format!("column {col} depends on {on}"));
+            listed.push(("column", col.clone()));
+            for (kind, view) in self.views_reading(table, column) {
+                let view = display_key(&view);
+                detail.push(format!("{kind} {view} depends on column {col}"));
+                listed.push((kind, view));
+            }
+        }
+        (detail, listed)
+    }
+
+    /// The columns that declare the collation `key`, as `(table, column)`.
+    pub(crate) fn collation_columns(&self, key: &str) -> Vec<(String, String)> {
+        let Some(oid) = self.collation_oid(key) else {
+            return Vec::new();
+        };
+        self.active_catalog()
+            .iter_tables()
+            .flat_map(|t| {
+                let s = t.schema();
+                s.columns
+                    .iter()
+                    .filter(|c| c.collation_oid == Some(oid))
+                    .map(|c| (s.name.clone(), c.name.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    pub(crate) fn drop_columns(
+        &mut self,
+        columns: Vec<(String, String)>,
+    ) -> Result<(), EngineError> {
+        for (table, column) in columns {
+            self.drop_views_reading(&table, &column, false)?;
+            self.exec_alter_table(spg_sql::ast::AlterTableStatement {
+                name: table,
+                if_exists: false,
+                only: false,
+                targets: alloc::vec![spg_sql::ast::AlterTableTarget::DropColumn {
+                    column,
+                    if_exists: false,
+                    cascade: true,
+                }],
+            })?;
+        }
+        Ok(())
+    }
+
+    /// The collations in `schema`, marked for `DROP SCHEMA`'s listing.
+    pub(crate) fn collations_in_schema(&self, schema: &str) -> Vec<(String, String)> {
+        let cat = self.active_catalog();
+        let mut keys: Vec<&str> = cat
+            .collations()
+            .filter(|c| spg_sql::namespace::is_qualified(&c.key) && schema_of(&c.key) == schema)
+            .map(|c| c.key.as_str())
+            .collect();
+        keys.sort_by_key(|k| cat.oid_of(OidClass::Collation, k));
+        keys.into_iter()
+            .map(|k| {
+                let mark = super::drop_schema::COLLATION_MARK;
+                (format!("{mark}{k}"), display_key(k))
+            })
+            .collect()
+    }
+}

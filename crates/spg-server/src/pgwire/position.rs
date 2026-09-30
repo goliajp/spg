@@ -143,16 +143,21 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                 let positioned = msg.contains("does not exist")
                     || msg.contains("is ambiguous")
                     || msg.contains("missing FROM-clause entry")
-                    || msg.contains("must appear in the GROUP BY clause");
+                    || msg.contains("must appear in the GROUP BY clause")
+                    || bare.starts_with("collation attribute \"");
                 if !positioned {
                     return None;
                 }
                 let quoted = msg.split('"').nth(1)?;
-                return spg_sql::parser::identifier_position(
-                    sql,
-                    spg_sql::lexer::Dialect::PG,
-                    quoted,
-                );
+                let at =
+                    spg_sql::parser::identifier_position(sql, spg_sql::lexer::Dialect::PG, quoted)?;
+                // a name a COLLATE clause gives is pointed at the COLLATE
+                let before: String = sql.chars().take(at - 1).collect();
+                let lead = before.trim_end().to_ascii_lowercase();
+                if lead.ends_with("collate") {
+                    return Some(lead.len() - "collate".len() + 1);
+                }
+                return Some(at);
             }
         },
     };

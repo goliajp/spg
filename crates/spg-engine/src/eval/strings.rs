@@ -499,7 +499,7 @@ fn ident_needs_quotes(s: &str) -> bool {
 /// PG `quote_ident` / `quote_identifier`: return `s` unchanged when
 /// it is a safe unquoted identifier, otherwise wrap it in double
 /// quotes with embedded `"` doubled.
-pub(super) fn pg_quote_ident(s: &str) -> String {
+pub(crate) fn pg_quote_ident(s: &str) -> String {
     if !ident_needs_quotes(s) {
         return s.to_string();
     }

@@ -1,9 +1,8 @@
-//! Input and output of the reg* types in [`RegKind`]: from a name (or an
-//! oid written as digits) to the oid it names, and from an oid to the name
-//! it renders as. `-` is oid 0 and 0 renders as `-`; an oid that names
-//! nothing renders as its number. Built-in objects resolve without a
-//! catalog; schemas, roles and user functions need one.
+//! Input and output of the reg* types in [`RegKind`]: a name (or an oid in
+//! digits) to its oid, an oid to its name. `-` is oid 0, rendered `-`; an
+//! oid naming nothing renders as its number.
 
+use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -89,7 +88,10 @@ fn catalog_rows(scope: RegScope, kind: RegKind) -> Vec<(i64, String)> {
     let rows = match kind {
         RegKind::Config => crate::system_catalog::synth_pg_ts_config(cat).1,
         RegKind::Dictionary => crate::system_catalog::synth_pg_ts_dict(cat).1,
-        _ => crate::system_catalog::synth_pg_collation(cat).1,
+        _ => {
+            let roles = crate::role_directory::RoleDirectory::for_shape_only();
+            crate::system_catalog::synth_pg_collation(cat, &roles).1
+        }
     };
     named_rows(&rows)
 }
@@ -131,29 +133,22 @@ pub(crate) fn from_text(
                 .and_then(|e| crate::role_directory::RoleDirectory::of(e).oid_of(&name))
                 .ok_or_else(|| fail(alloc::format!("role \"{name}\" does not exist")))?
         }
+        RegKind::Collation if let Some(engine) = scope.engine => {
+            engine.regcollation_oid(t, ident).map_err(fail)?
+        }
         RegKind::Config | RegKind::Dictionary | RegKind::Collation => {
             let name = ident(unqualified(t));
             let hit = catalog_rows(scope, kind)
                 .into_iter()
                 .find(|(_, n)| *n == name);
-            match (hit, kind) {
-                (Some((oid, _)), _) => oid,
-                (None, RegKind::Config) => {
-                    return Err(fail(alloc::format!(
-                        "text search configuration \"{t}\" does not exist"
-                    )));
-                }
-                (None, RegKind::Dictionary) => {
-                    return Err(fail(alloc::format!(
-                        "text search dictionary \"{t}\" does not exist"
-                    )));
-                }
-                (None, _) => {
-                    return Err(fail(alloc::format!(
-                        "collation \"{name}\" for encoding \"UTF8\" does not exist"
-                    )));
-                }
-            }
+            let Some((oid, _)) = hit else {
+                return Err(fail(match kind {
+                    RegKind::Config => format!("text search configuration \"{t}\" does not exist"),
+                    RegKind::Dictionary => format!("text search dictionary \"{t}\" does not exist"),
+                    _ => format!("collation \"{name}\" for encoding \"UTF8\" does not exist"),
+                }));
+            };
+            oid
         }
         RegKind::Oper => {
             let sym: String = t.chars().filter(|c| !c.is_whitespace()).collect();
@@ -243,6 +238,7 @@ fn name_of(scope: RegScope, kind: RegKind, oid: i64) -> Option<String> {
             Some(pg_quote_ident(&name))
         }
         RegKind::Role => Some(pg_quote_ident(&scope.engine?.role_name_for_oid(oid)?)),
+        RegKind::Collation if let Some(e) = scope.engine => e.regcollation_name(oid),
         RegKind::Config | RegKind::Dictionary | RegKind::Collation => catalog_rows(scope, kind)
             .into_iter()
             .find(|(o, _)| *o == oid)

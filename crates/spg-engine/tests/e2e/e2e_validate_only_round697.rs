@@ -1,14 +1,10 @@
 //! Round 697 — the F31 sweep's second batch: three more statements that
 //! named something and never looked.
 //!
-//! Ten `_no_op` statements measured against PG18. Four already agreed
-//! (CLUSTER, REINDEX TABLE, VACUUM, ANALYZE all refuse a missing relation,
-//! as does DROP TYPE). Of the rest:
+//! Ten `_no_op` statements measured against PG18; CLUSTER, REINDEX TABLE,
+//! VACUUM, ANALYZE and DROP TYPE already refused a missing name. Of the rest:
 //!
-//!   * `SET SESSION AUTHORIZATION <role>` took any name. Its comment said
-//!     "SPG has no role system so this is a strict no-op" — true when it was
-//!     written, and roles became real in round 58. The comment outlived the
-//!     fact, and with it the reason the check was absent. It still switches
+//!   * `SET SESSION AUTHORIZATION <role>` took any name. It still switches
 //!     no authorization; it refuses a role that does not exist.
 //!
 //!   * `CREATE EXTENSION <e>` reported success for any name, and
@@ -382,9 +378,13 @@ fn round709_the_second_batch_validates_its_names() {
         let err = err_of(&mut e, sql);
         assert!(err.contains(want), "{sql}\n  got: {err}\n  want: {want}");
     }
-    // The legitimate forms: a performable collation, a shipped ts config,
-    // a real large object, and every IF EXISTS spelling.
-    ok(&mut e, "ALTER COLLATION \"en_US\" RENAME TO whatever");
+    // A built-in collation is refused rather than renamed in name only.
+    assert!(
+        err_of(&mut e, "ALTER COLLATION \"en_US\" RENAME TO whatever")
+            .contains("built-in collation \"en_US\" cannot be altered")
+    );
+    // The legitimate forms: a shipped ts config, a real large object, and
+    // every IF EXISTS spelling.
     ok(
         &mut e,
         "ALTER TEXT SEARCH CONFIGURATION english OWNER TO postgres",

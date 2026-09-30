@@ -12,6 +12,7 @@ mod pg_conversion;
 pub(crate) mod proc_argtypes;
 mod relation_oids;
 mod triggerdef;
+mod user_collations;
 pub(crate) mod user_types;
 
 pub(crate) use function_oids::{
@@ -3161,7 +3162,10 @@ pub(crate) fn synth_pg_am(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static
 /// listing that container's 880 would claim SPG has exactly
 /// those. Naming what this build can perform needs a source for
 /// the candidate names, which is its own piece of work.
-pub(crate) fn synth_pg_collation(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
+pub(crate) fn synth_pg_collation(
+    cat: &Catalog,
+    roles: &RoleDirectory,
+) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = alloc::vec![
         ColumnSchema::new("oid", DataType::Oid, false),
         ColumnSchema::new("collname", DataType::Name, false),
@@ -3188,7 +3192,7 @@ pub(crate) fn synth_pg_collation(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
     // cannot perform is NOT emitted, because a row here is a promise
     // that `COLLATE <name>` will be honoured, and `collate::is_supported`
     // is the only thing that can keep it.
-    let rows: Vec<Row<'static>> = crate::collation_catalog::PG_COLLATIONS
+    let mut rows: Vec<Row<'static>> = crate::collation_catalog::PG_COLLATIONS
         .iter()
         .filter(|(_, name, provider, ..)| {
             // `default` names whatever the database was created with and
@@ -3217,6 +3221,7 @@ pub(crate) fn synth_pg_collation(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
             },
         )
         .collect();
+    rows.extend(user_collations::rows(cat, roles));
     (schema, rows)
 }
 
@@ -5154,20 +5159,10 @@ const PG_CLASS_RELISPARTITION: usize = 26;
 /// (default 100, C 950, POSIX 951), so this connects a catalog that was
 /// already right to the columns that were reporting nothing.
 ///
-/// A column with an explicit `COLLATE` still reports the type default here.
-/// Round 676 measured why, correcting what rounds 670-675 asserted: the
-/// parser does capture the clause, into `ColumnDef::collation`, but that is
-/// a two-variant MySQL enum (`Binary` / `CaseInsensitive`) and
-/// `from_collation_name` folds every name without a `_ci` suffix into
-/// `Binary`. `COLLATE "C"`, `"POSIX"` and `"en_US"` all arrive identical.
-/// Carrying the name needs a `ColumnSchema` field and a FILE_VERSION
-/// appendix — the next step in `docs/COLLATION_RFC.md` §5.
+/// An explicit `COLLATE` answers with the collation it names, by the oid
+/// `pg_collation` publishes for it; a name with no row there falls back to
+/// the type's collation rather than an invented oid.
 fn pg_attr_collation_named(ty: DataType, declared: Option<&str>) -> i64 {
-    // v7.39 (round 676) — an explicit `COLLATE` now answers with the
-    // collation it names, using the oids `pg_collation` already publishes.
-    // A name SPG cannot perform falls back to the type's collation rather
-    // than inventing an oid: F36 records that accepting-and-ignoring is the
-    // gap, and reporting a made-up oid would deepen it instead.
     if let Some(name) = declared {
         let n = name.trim();
         if n.eq_ignore_ascii_case("C") {
@@ -5178,6 +5173,9 @@ fn pg_attr_collation_named(ty: DataType, declared: Option<&str>) -> i64 {
         }
         if n.eq_ignore_ascii_case("default") {
             return 100;
+        }
+        if let Some(row) = crate::ddl::collations::builtin(n) {
+            return i64::from(row.0);
         }
     }
     pg_attr_collation(ty)
@@ -5471,9 +5469,10 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
                 // made `pg_dump` write `COLLATE pg_catalog."default"` on it,
                 // which PostgreSQL refuses (`collations are not supported
                 // by type`).
-                Value::BigInt(match col.collation_name.as_deref() {
-                    Some(declared) => pg_attr_collation_named(col.ty, Some(declared)),
-                    None => type_collation_of_oid(cat, atttypid),
+                Value::BigInt(match (col.collation_oid, col.collation_name.as_deref()) {
+                    (Some(oid), _) => i64::from(oid),
+                    (None, Some(declared)) => pg_attr_collation_named(col.ty, Some(declared)),
+                    (None, None) => type_collation_of_oid(cat, atttypid),
                 }), // attcollation
                 crate::acl::render_acl_list(&col.acl).map_or(Value::Null, Value::text),
                 // v7.39 (round 543) — PG18's tail, measured on a plain
@@ -22477,7 +22476,7 @@ pub(crate) fn catalog_relation_columns(name: &str, cat: &Catalog) -> Option<Vec<
             splice_pg_class_v18_schema(&mut c);
             c
         }
-        "pg_collation" => synth_pg_collation(cat).0,
+        "pg_collation" => synth_pg_collation(cat, &RoleDirectory::for_shape_only()).0,
         "pg_conversion" => synth_pg_conversion(cat, &RoleDirectory::for_shape_only()).0,
         "pg_constraint" => synth_pg_constraint(cat).0,
         "pg_depend" => synth_pg_depend(cat).0,

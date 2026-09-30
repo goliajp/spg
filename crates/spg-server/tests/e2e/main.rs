@@ -119,6 +119,7 @@ mod e2e_checkpoint_streams_920;
 mod e2e_checkpoint_wire_v7411;
 mod e2e_clock_replay_920;
 mod e2e_collation_survives_restart;
+mod e2e_collations_920;
 mod e2e_comments_920;
 mod e2e_commit_disk_920;
 #[allow(unsafe_code)]

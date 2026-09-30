@@ -2672,15 +2672,8 @@ impl Engine {
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
         cancel.check()?;
-        // v7.39 — a read-only transaction refuses writes. SPG enforced
-        // nothing: `BEGIN READ ONLY; INSERT …` answered `INSERT 0 1` and
-        // committed, and `default_transaction_read_only = on` changed
-        // nothing either, though both GUCs were in the inventory and both
-        // read back the value they were given. Applications open
-        // read-only transactions as a SAFETY measure — a reporting
-        // connection, a read-only leg in a pool, a "this path must not
-        // write" discipline — so accepting the writes is the worst
-        // available answer.
+        crate::collate::names::install(self.statement_collation_names());
+        // A read-only transaction refuses writes.
         //
         // Here because this is the one point the simple-query and the
         // prepared paths both pass through (see the note above on the
@@ -3032,6 +3025,16 @@ impl Engine {
                 mode,
                 nowait,
             } => self.exec_lock_table(&names, mode, nowait),
+            ref s @ (Statement::CreateCollation { .. }
+            | Statement::RefreshCollationVersion(_)
+            | Statement::DropObjects {
+                kind: spg_sql::ast::AlterObjectKind::Collation,
+                ..
+            }
+            | Statement::AlterObjectSetSchema {
+                kind: spg_sql::ast::AlterObjectKind::Collation,
+                ..
+            }) => self.exec_collation_statement(s),
             ref s @ (Statement::AlterObjectSetSchema { .. }
             | Statement::DropObjects { .. }
             | Statement::CreateConversion { .. }) => self.exec_conversion_statement(s),
@@ -3148,15 +3151,6 @@ impl Engine {
                     }
                     // v7.39 (round 709) — batch-2 name checks, each wording
                     // a PG18 measurement.
-                    K::CollationName => {
-                        for n in &names {
-                            if !crate::collate::is_supported(n) {
-                                return Err(EngineError::Unsupported(alloc::format!(
-                                    "collation \"{n}\" for encoding \"UTF8\" does not exist"
-                                )));
-                            }
-                        }
-                    }
                     K::TsConfigName => {
                         for n in &names {
                             // One list with the pg_ts_config synth: SPG

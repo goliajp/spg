@@ -24,6 +24,22 @@ impl Engine {
             let mut functions = self.functions_in_schema(name);
             functions.extend(self.types_in_schema(name));
             functions.extend(self.conversions_in_schema(name));
+            functions.extend(self.collations_in_schema(name));
+            // a column elsewhere that declares one of its collations
+            let collated: Vec<(
+                Vec<(String, String)>,
+                Vec<String>,
+                Vec<(&'static str, String)>,
+            )> = functions
+                .iter()
+                .filter_map(|(k, _)| k.strip_prefix(COLLATION_MARK))
+                .map(|k| {
+                    let columns = self.collation_columns(k);
+                    let on = alloc::format!("collation {}", self.collation_shown(k));
+                    let (detail, listed) = self.column_dependents(&columns, &on);
+                    (columns, detail, listed)
+                })
+                .collect();
             if !owned.is_empty() || !functions.is_empty() {
                 if !cascade {
                     // 9.0.2 — PostgreSQL 18.6's own sentence, each dependent
@@ -36,6 +52,11 @@ impl Engine {
                         .map(|(key, shown)| (object_kind(key), shown.clone()))
                         .chain(self.cascade_listing(&owned))
                         .map(|(kind, obj)| alloc::format!("{kind} {obj} depends on schema {name}"))
+                        .chain(
+                            collated
+                                .iter()
+                                .flat_map(|(_, detail, _)| detail.iter().cloned()),
+                        )
                         .collect();
                     return Err(EngineError::Unsupported(alloc::format!(
                         "cannot drop schema {name} because other objects depend on it\n\
@@ -59,8 +80,16 @@ impl Engine {
                     .iter()
                     .map(|(key, shown)| (object_kind(key), shown.clone()))
                     .chain(self.cascade_listing(&owned))
+                    .chain(
+                        collated
+                            .iter()
+                            .flat_map(|(_, _, listed)| listed.iter().cloned()),
+                    )
                     .collect();
                 self.notice_cascade(&listed);
+                for (columns, _, _) in collated {
+                    self.drop_columns(columns)?;
+                }
                 for (key, _) in functions {
                     self.drop_schema_object(&key);
                 }
@@ -137,6 +166,10 @@ impl Engine {
             self.active_catalog_mut().drop_conversion(conversion);
             return;
         }
+        if let Some(collation) = key.strip_prefix(COLLATION_MARK) {
+            self.active_catalog_mut().drop_collation(collation);
+            return;
+        }
         let Some(ty) = key.strip_prefix(TYPE_MARK) else {
             self.active_catalog_mut().drop_function_by_key(key);
             return;
@@ -158,12 +191,15 @@ impl Engine {
 /// listing.
 const TYPE_MARK: &str = "type:";
 pub(super) const CONVERSION_MARK: &str = "conversion:";
+pub(super) const COLLATION_MARK: &str = "collation:";
 
 fn object_kind(key: &str) -> &'static str {
     if key.starts_with(TYPE_MARK) {
         "type"
     } else if key.starts_with(CONVERSION_MARK) {
         "conversion"
+    } else if key.starts_with(COLLATION_MARK) {
+        "collation"
     } else {
         "function"
     }

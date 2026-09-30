@@ -1139,9 +1139,8 @@ pub(crate) fn run(
     validate_agg_arities(stmt, &agg_specs, schema_cols)?;
     validate_within_group(&agg_specs, schema_cols, stmt.group_by.as_deref())?;
 
-    // v7.38.18 (S2) — the database's collation, for the columns that
-    // declare none. `None` when it is byte order, which is every
-    // database written before this existed.
+    // the database's collation, for the columns that declare none; `None`
+    // when it is byte order
     let db_collation: Option<&str> = catalog
         .map(spg_storage::Catalog::db_collation)
         .filter(|d| !crate::collate::is_byte_wise(d));
@@ -4724,6 +4723,7 @@ fn project_groups(
                 {
                     col.collation = sc.collation;
                     col.collation_name.clone_from(&sc.collation_name);
+                    col.collation_oid = sc.collation_oid;
                 }
                 Ok(col)
             }

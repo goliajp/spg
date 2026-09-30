@@ -31,6 +31,7 @@ pub mod compiled;
 mod user_types;
 pub(crate) use user_types::apply_domain_constraints;
 use user_types::apply_enum_cast;
+mod collations;
 mod datetime;
 pub(crate) mod dml_session;
 mod encoding;
@@ -43,7 +44,7 @@ pub(crate) mod reg_types;
 mod regexp;
 mod resolve;
 mod sequence_fns;
-mod strings;
+pub(crate) mod strings;
 pub(crate) mod textsearch;
 pub(crate) mod values;
 
@@ -3793,15 +3794,9 @@ fn pg_typeof_as_regtype(
     })
 }
 
-/// 9.0.0 — `pg_typeof` is answered in a dozen places inside
-/// [`eval_function_call_inner`]; the oid is attached once, here.
-///
-/// Deliberately NOT a second arm on `eval_expr`'s match: adding one
-/// widened that frame enough that `SELECT 1 = 1 AND …` eighty deep hit
-/// the 768 KiB eval guard in a debug build, which
-/// `e2e_stack_depth_guard` caught. This wrapper's frame is only entered
-/// for a function call, and the guard's own pathological case is
-/// operators.
+/// What a call answers, finished where the argument EXPRESSIONS matter:
+/// `pg_typeof`'s oid and `pg_collation_for`'s collation. Not an arm on
+/// `eval_expr`, whose debug frame the stack-depth guard measures.
 fn eval_function_call_arm(
     name: &str,
     args: &[Expr],
@@ -3814,6 +3809,11 @@ fn eval_function_call_arm(
     };
     if name.eq_ignore_ascii_case("pg_typeof") {
         return pg_typeof_as_regtype(v, ctx);
+    }
+    if name.eq_ignore_ascii_case("pg_collation_for")
+        && let (Value::Text(_), [arg]) = (&v, args)
+    {
+        return Ok(collations::collation_for(arg, ctx));
     }
     Ok(v)
 }
@@ -5763,9 +5763,7 @@ pub fn eval_expr(
             // INSERT path builds one with `mysql_dialect: false`). Here
             // it is only "does SPG have a collation by this name".
             if !crate::collate::is_known(collation) {
-                return Err(EvalError::TypeMismatch {
-                    detail: crate::collate::unknown_collation_text(collation, ctx.mysql_dialect),
-                });
+                return Err(collations::unknown_collation(collation, ctx));
             }
             eval_expr(expr, row, ctx)
         }

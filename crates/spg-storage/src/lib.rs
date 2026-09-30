@@ -17,6 +17,7 @@ mod attnums;
 pub mod bignum;
 pub mod bloom;
 mod codec;
+mod collations;
 mod column_fill;
 mod comments;
 mod conversions;
@@ -47,7 +48,10 @@ mod sequences;
 pub mod signature;
 mod type_refs;
 pub use attnums::DroppedColumn;
-pub use comments::{CommentTarget, PG_CLASS, PG_CONVERSION, PG_NAMESPACE, PG_PROC, PG_TYPE};
+pub use collations::CollationDef;
+pub use comments::{
+    CommentTarget, PG_CLASS, PG_COLLATION, PG_CONVERSION, PG_NAMESPACE, PG_PROC, PG_TYPE,
+};
 pub use conversions::ConversionDef;
 pub use estimates::{RelEstimates, RelSize};
 pub use oids::{NEW_OID_FLOOR, OidClass, TRANSIENT_OID_FLOOR};
@@ -1760,6 +1764,8 @@ pub struct ColumnSchema {
     /// takes its type's collation. Persisted through the v88 appendix,
     /// which costs two bytes for a table that declares none.
     pub collation_name: Option<String>,
+    /// The user collation (`CREATE COLLATION`) `collation_name` performs.
+    pub collation_oid: Option<u32>,
     pub auto_increment: bool,
     /// v7.17.0 Phase 1.4 — when the column is bound to a user-
     /// defined ENUM type (the parser saw an unknown type ident
@@ -1777,31 +1783,16 @@ pub struct ColumnSchema {
     /// + NOT NULL against the cell value. Persisted in catalog
     /// FILE_VERSION 30+; older catalogs deserialise with None.
     pub user_domain_type: Option<String>,
-    /// v7.39 (read01 round 56) — when the column is bound to a user-defined
-    /// COMPOSITE type. `ty` stays `DataType::Jsonb` (the on-disk form), but the
-    /// engine REHYDRATES the stored JSON into a `Value::Composite` on read, so
-    /// field access `(p).x`, `= ROW(…)`, ordering and the canonical `(2,b)`
-    /// text form all work — they were already implemented on Value::Composite;
-    /// what was missing was that the column never recorded WHICH composite type
-    /// it holds (this field's doc comment existed for two releases, the field
-    /// itself did not). Persisted in the composite-column appendix
-    /// (FILE_VERSION 63+); older catalogs deserialise with None.
+    /// The user-defined composite type the column holds. `ty` stays `Jsonb`
+    /// (the on-disk form) and a read rehydrates a `Value::Composite`.
     pub user_composite_type: Option<String>,
     /// v7.39 (read01 round 59) — column-level privileges (PG
     /// `pg_attribute.attacl`). `GRANT SELECT (pub) ON t TO dan` lands here and
     /// does NOT touch the table's `relacl`. Empty = no column grant, which is
     /// every column until one is made.
     pub acl: Vec<AclItem>,
-    /// v7.17.0 Phase 2.1 — MySQL `ON UPDATE CURRENT_TIMESTAMP`
-    /// column attribute. When `Some(expr_src)`, an UPDATE that
-    /// does NOT bind this column overrides the new value with
-    /// the engine-evaluated expression (always `now()` in
-    /// v7.17.0). Stored as Display-form source so storage
-    /// stays free of spg-sql; the engine re-parses at UPDATE
-    /// time. Persisted in catalog FILE_VERSION 32+; older
-    /// catalogs deserialise with None — preserves the existing
-    /// "silent ignore" behaviour for snapshots written before
-    /// the upgrade.
+    /// MySQL `ON UPDATE CURRENT_TIMESTAMP`: an UPDATE that does not set the
+    /// column sets it to this expression (its source text).
     pub on_update_runtime: Option<String>,
     /// v7.17.0 Phase 2.5 — text collation. Pre-2.5 SPG accepted
     /// `COLLATE <name>` clauses but discarded the name, so a
@@ -5774,8 +5765,9 @@ pub struct Catalog {
     /// pg_dump restores them and reflection reports them; the planner
     /// does not consult them yet.
     statistics_ext: CowMeta<Vec<StatisticsExtDef>>,
-    /// Encoding conversions `CREATE CONVERSION` made, by key.
+    /// Encoding conversions and collations `CREATE` made, by key.
     conversions: CowMeta<BTreeMap<String, ConversionDef>>,
+    collations: CowMeta<BTreeMap<String, CollationDef>>,
     /// Server-side large objects by OID, each one byte string;
     /// `pg_largeobject`'s 2 KB pages are rendered on read.
     large_objects: CowMeta<alloc::collections::BTreeMap<u32, Vec<u8>>>,
@@ -6471,6 +6463,7 @@ impl Catalog {
             rules: CowMeta::inline(Vec::new()),
             statistics_ext: CowMeta::inline(Vec::new()),
             conversions: CowMeta::inline(BTreeMap::new()),
+            collations: CowMeta::inline(BTreeMap::new()),
             large_objects: CowMeta::inline(alloc::collections::BTreeMap::new()),
             sequences: CowMeta::inline(BTreeMap::new()),
             database_acl: CowMeta::inline(None),
@@ -9717,6 +9710,7 @@ impl ColumnSchema {
             ty,
             nullable,
             collation_name: None,
+            collation_oid: None,
             default: None,
             runtime_default: None,
             auto_increment: false,
@@ -11756,6 +11750,7 @@ impl Catalog {
         if version >= 112 {
             self.write_declared_columns(&mut out);
             self.write_conversions(&mut out);
+            self.write_collations(&mut out);
         }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
@@ -12387,6 +12382,7 @@ impl Catalog {
         if version >= 112 {
             cat.read_declared_columns(&mut cur)?;
             cat.read_conversions(&mut cur)?;
+            cat.read_collations(&mut cur)?;
         }
         // v7.38.18 (S2) — and every table read back learns it, because a
         // table decides for itself which of its indexes key under a

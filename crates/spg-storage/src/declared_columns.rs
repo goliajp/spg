@@ -4,7 +4,9 @@
 //! Sparse: only a table with something to say is written, as its key,
 //! then `(position, flags)` for each such column and each such CHECK.
 //! Column flags: 1 the column is declared as well as inherited, 2 its NOT
-//! NULL is, 4 its NOT NULL has a kept name (written after the flags). CHECK flags: 1 `NO INHERIT`, 2 declared as well as inherited.
+//! NULL is, 4 its NOT NULL has a kept name, 8 it has a user collation's
+//! OID (each written after the flags, in that order). CHECK flags: 1 `NO
+//! INHERIT`, 2 declared as well as inherited.
 //! Then the columns `DROP COLUMN` removed: `(attnum, type, collation)`.
 //! An older catalog has none of either: a child declared nothing its
 //! parents have, and every column number was its position.
@@ -18,6 +20,7 @@ fn column_flags(c: &ColumnSchema) -> u8 {
     u8::from(c.declared_locally)
         | (u8::from(c.not_null_declared_locally) << 1)
         | (u8::from(c.not_null_name.is_some()) << 2)
+        | (u8::from(c.collation_oid.is_some()) << 3)
 }
 
 fn check_flags(c: &CheckConstraint) -> u8 {
@@ -70,8 +73,12 @@ impl Catalog {
             for (i, f) in &cols {
                 write_u16(out, *i);
                 out.push(*f);
-                if let Some(name) = &columns[usize::from(*i)].not_null_name {
+                let c = &columns[usize::from(*i)];
+                if let Some(name) = &c.not_null_name {
                     write_str(out, name);
+                }
+                if let Some(oid) = c.collation_oid {
+                    write_u32(out, oid);
                 }
             }
             write_flagged(out, &checks);
@@ -102,7 +109,12 @@ impl Catalog {
                 } else {
                     None
                 };
-                cols.push((i, f, name));
+                let collation = if f & 8 != 0 {
+                    Some(cur.read_u32()?)
+                } else {
+                    None
+                };
+                cols.push((i, f, name, collation));
             }
             let checks = read_flagged(cur)?;
             let mut dropped = Vec::new();
@@ -129,7 +141,7 @@ impl Catalog {
             };
             let schema = t.schema_mut();
             schema.dropped_columns = dropped;
-            for (i, f, name) in cols {
+            for (i, f, name, collation) in cols {
                 let c = schema
                     .columns
                     .get_mut(i)
@@ -137,6 +149,7 @@ impl Catalog {
                 c.declared_locally = f & 1 != 0;
                 c.not_null_declared_locally = f & 2 != 0;
                 c.not_null_name = name;
+                c.collation_oid = collation;
             }
             for (i, f) in checks {
                 let c = schema

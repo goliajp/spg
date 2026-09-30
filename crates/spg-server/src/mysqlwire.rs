@@ -2028,14 +2028,14 @@ fn handle_com_stmt_prepare(
             // wire-correct. EXECUTE then dispatches on the
             // type byte the client sent.
             let placeholder = ColumnSchema {
-                // v7.39.2 — a prepared-statement placeholder has no
-                // declared spelling.
+                // a prepared-statement placeholder declares nothing
                 mysql_declared_timestamp: false,
                 mysql_float_md: None,
                 declared_locally: false,
                 not_null_declared_locally: false,
                 not_null_name: None,
                 collation_name: None,
+                collation_oid: None,
                 user_composite_type: None,
                 acl: Vec::new(),
                 name: "?".to_string(),

@@ -1,17 +1,9 @@
-//! Locale collation — the comparison primitive, on its own.
-//!
-//! v7.39 (round 678) — F36 step three, and deliberately only the piece that
-//! can stand alone. Nothing in the engine calls this yet: `value_cmp` takes
-//! two values and no column, and the collation is a property of the COLUMN,
-//! so making `ORDER BY name` honour a declaration means carrying it to 47
-//! comparison sites. That threading is its own round. This is the part that
-//! can be built and tested without it.
-//!
-//! Route chosen in `docs/COLLATION_RFC.md` by measurement: libc `strcoll`
-//! was rejected because it orders by the locales installed on the host — an
-//! `ORDER BY` whose answer depends on which machine the database runs on —
-//! and because the three core crates are `#![no_std]`. ICU4X compiles under
-//! no_std and reproduced every probe taken off PG18.
+//! Locale collation: comparing, and building sort keys, under a named
+//! collation. Performed by ICU4X, which compiles without `std` and orders
+//! as PostgreSQL's ICU and glibc locales do; `C`, `POSIX` and MySQL's
+//! byte-order collations compare bytes.
+
+pub(crate) mod names;
 
 use alloc::string::String;
 use core::cmp::Ordering;
@@ -27,7 +19,8 @@ use core::cmp::Ordering;
 /// `C` and `POSIX` are answered here rather than handed to ICU, because
 /// they are byte order by definition and SPG performs them already.
 pub(crate) fn compare(collation: &str, a: &str, b: &str) -> Option<Ordering> {
-    let name = collation.trim();
+    let performed = crate::collate::names::performed(collation);
+    let name = performed.trim();
     // v7.39 (round 680) — the encoding suffix rides along on these too:
     // PG18 publishes `C.utf8` beside `C`, and a survey of all 880 of its
     // collation names found it among only three this build could not
@@ -91,7 +84,8 @@ pub(crate) fn compare(collation: &str, a: &str, b: &str) -> Option<Ordering> {
 /// `None` for a collation this build cannot perform, which callers read
 /// as "do not build a collated key" rather than as "these are equal".
 pub(crate) fn sort_key(collation: &str, s: &str) -> Option<alloc::vec::Vec<u8>> {
-    let name = collation.trim();
+    let performed = crate::collate::names::performed(collation);
+    let name = performed.trim();
     let base = name.split(['.', '@']).next().unwrap_or(name);
     if base.eq_ignore_ascii_case("C")
         || base.eq_ignore_ascii_case("POSIX")
@@ -163,6 +157,7 @@ impl Collated {
     /// `None` when this build cannot perform the name, which leaves the
     /// caller on byte order — the same answer [`compare`] gives.
     pub(crate) fn resolve(name: &str) -> Option<Self> {
+        let name = &*crate::collate::names::performed(name);
         if is_byte_wise(name) {
             return Some(Self {
                 collator: None,
@@ -181,6 +176,7 @@ impl Collated {
 
     /// [`Self::resolve`], built once per name for the whole process.
     pub(crate) fn shared(name: &str) -> Option<alloc::sync::Arc<Self>> {
+        let name = &*crate::collate::names::performed(name);
         let mut resolved = RESOLVED.lock();
         if let Some((_, c)) = resolved.iter().find(|(n, _)| n == name) {
             return c.clone();
@@ -472,7 +468,8 @@ pub(crate) fn pads_space(collation: Option<&str>) -> bool {
     let Some(name) = collation else {
         return false;
     };
-    let n = name.trim();
+    let performed = crate::collate::names::performed(name);
+    let n = performed.trim();
     if n.eq_ignore_ascii_case("binary") {
         return false;
     }
@@ -499,6 +496,7 @@ pub(crate) fn pads_space(collation: Option<&str>) -> bool {
 /// two literals comparing case-insensitively: a silent wrong answer to
 /// a session that had asked, in its first packet, for the opposite.
 pub(crate) fn folds_case(collation: &str) -> bool {
+    let collation = &*crate::collate::names::performed(collation);
     if is_byte_wise(collation) {
         return false;
     }
@@ -511,29 +509,21 @@ pub(crate) fn folds_case(collation: &str) -> bool {
 pub(crate) fn is_byte_wise(collation: &str) -> bool {
     // v7.38.18 (S0) — one owner, and it is storage, because storage has
     // to ask the same question about an index's column.
-    spg_storage::collation_is_byte_wise(collation)
+    spg_storage::collation_is_byte_wise(&crate::collate::names::performed(collation))
 }
 
-/// v7.38.18 (G2) — is there a collation by this name at all?
-///
-/// PostgreSQL validates against its catalogue and answers `collation
-/// "x" for encoding "UTF8" does not exist` for a name that is not in
-/// it. SPG could not: it handed the name to ICU, which falls back to
-/// the root collation for any well-formed language tag, so `zz_ZZ` and
-/// `kl_KL.no_such` were accepted as collations and silently ordered by
-/// root. The catalogue in `collation_catalog` is what makes the
-/// distinction possible.
-///
-/// The set is SPG's, not PostgreSQL's, and that is deliberate. MySQL's
-/// names (`utf8mb4_0900_ai_ci` and family) are not in PostgreSQL's
-/// catalogue and PG 18.4 rejects them — but SPG HAS those collations,
-/// on the same database, reachable through the MySQL wire. Refusing
-/// them to a PostgreSQL session would mean one database where a column
-/// can be declared through one wire and not the other, which is a
-/// divergence of its own. So the question is "does SPG have a collation
-/// by this name", and the answer is a superset of PostgreSQL's — never
-/// a wrong answer, only a name PG would not have accepted.
+/// Is there a collation by this name at all — one `CREATE COLLATION` made,
+/// or one SPG has? A well-formed language tag ICU would fall back to root
+/// for is not one. The set is a superset of PostgreSQL's: MySQL's names are
+/// in it, since a column declared through that wire must be declarable
+/// through this one.
 pub(crate) fn is_known(name: &str) -> bool {
+    is_builtin(&crate::collate::names::performed(name))
+}
+
+/// Whether a collation of this name is one SPG has without a `CREATE
+/// COLLATION`.
+pub(crate) fn is_builtin(name: &str) -> bool {
     let n = name.trim();
     // The ENCODING SUFFIX is spelled differently by different systems
     // and is not part of the collation's identity. macOS exports
@@ -640,6 +630,7 @@ pub(crate) fn unknown_collation_text(name: &str, mysql: bool) -> alloc::string::
     if mysql {
         alloc::format!("Unknown collation: '{name}'")
     } else {
+        let name = name.replace(spg_sql::namespace::SEP, ".");
         alloc::format!("collation \"{name}\" for encoding \"UTF8\" does not exist")
     }
 }

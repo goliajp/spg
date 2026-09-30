@@ -1,0 +1,58 @@
+//! The collation an expression has, as `pg_collation_for` names it, and
+//! what a `COLLATE` naming nothing is told.
+
+use spg_sql::ast::Expr;
+use spg_storage::Value;
+
+use super::{EvalContext, EvalError, find_column_pos, strings};
+
+/// `pg_collation_for(e)`: the collation `e` derives, as a `regcollation`
+/// names it; `default` when it derives none, and NULL for an untyped
+/// literal, which has no collation at all.
+#[inline(never)]
+pub(super) fn collation_for(arg: &Expr, ctx: &EvalContext<'_>) -> Value<'static> {
+    let shown = |written: &str| match ctx.engine.map(|e| e.collation_named(written)) {
+        Some(Ok(crate::ddl::collations::Found::User(key))) => {
+            ctx.engine.expect("found").collation_shown(&key)
+        }
+        _ => strings::pg_quote_ident(
+            written
+                .rsplit(spg_sql::namespace::SEP)
+                .next()
+                .unwrap_or(written),
+        ),
+    };
+    let resolve = |c: &spg_sql::ast::ColumnName| -> Option<alloc::string::String> {
+        let col = ctx.columns.get(find_column_pos(c, ctx)?)?;
+        let user = col.collation_oid.and_then(|oid| {
+            let engine = ctx.engine?;
+            let key = engine
+                .active_catalog()
+                .object_for_oid(spg_storage::OidClass::Collation, oid)?;
+            Some(engine.collation_shown(key))
+        });
+        user.or_else(|| crate::collate::column_implicit_collation(col).map(|n| shown(&n)))
+    };
+    let derived = crate::collate_derive::derive(arg, &resolve);
+    match (&derived, arg) {
+        (crate::collate_derive::Derived::Explicit(n), _) => Value::text(shown(n)),
+        (crate::collate_derive::Derived::Implicit(n), _) => Value::text(n.clone()),
+        (_, Expr::Literal(spg_sql::ast::Literal::String(_))) => Value::Null,
+        _ => Value::text(alloc::string::String::from("\"default\"")),
+    }
+}
+
+/// A `COLLATE` naming nothing: its schema when that is what is missing.
+#[inline(never)]
+pub(super) fn unknown_collation(collation: &str, ctx: &EvalContext<'_>) -> EvalError {
+    let schema = collation
+        .split_once(spg_sql::namespace::SEP)
+        .map(|(s, _)| s);
+    let detail = match (schema, ctx.catalog) {
+        (Some(s), Some(cat)) if !cat.schema_exists(s) => {
+            alloc::format!("schema \"{s}\" does not exist")
+        }
+        _ => crate::collate::unknown_collation_text(collation, ctx.mysql_dialect),
+    };
+    EvalError::TypeMismatch { detail }
+}

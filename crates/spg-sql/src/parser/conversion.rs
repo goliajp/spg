@@ -8,9 +8,9 @@ use crate::ast::{AlterObjectKind, Statement};
 use crate::lexer::Token;
 
 impl Parser {
-    /// A conversion's name; a written schema is kept even when it is
+    /// A schema object's name; a written schema is kept even when it is
     /// `public`, which a relation key would drop.
-    fn conversion_name(&mut self) -> Result<String, ParseError> {
+    pub(super) fn object_name(&mut self) -> Result<String, ParseError> {
         let first = self.expect_one_ident()?;
         if !matches!(self.peek(), Token::Dot) {
             return Ok(first);
@@ -35,7 +35,7 @@ impl Parser {
             self.advance();
         }
         self.expect_keyword_ident("conversion")?;
-        let name = self.conversion_name()?;
+        let name = self.object_name()?;
         self.expect_token(&Token::For, "FOR")?;
         let source = self.expect_string_literal()?;
         self.expect_token(&Token::To, "TO")?;
@@ -54,7 +54,7 @@ impl Parser {
     /// After `ALTER CONVERSION`.
     pub(super) fn parse_alter_conversion(&mut self) -> Result<Statement, ParseError> {
         let kind = AlterObjectKind::Conversion;
-        let name = self.conversion_name()?;
+        let name = self.object_name()?;
         if self.peek_keyword_ident("rename") {
             let new_name = self.parse_rename_to_name()?;
             return Ok(Statement::AlterObjectRename {
@@ -90,7 +90,7 @@ impl Parser {
         let if_exists = self.consume_if_exists();
         let mut names = Vec::new();
         loop {
-            names.push(self.conversion_name()?);
+            names.push(self.object_name()?);
             if !matches!(self.peek(), Token::Comma) {
                 break;
             }

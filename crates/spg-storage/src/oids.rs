@@ -1,14 +1,10 @@
 //! Object identifiers that stay put (FILE_VERSION 108+).
 //!
-//! PostgreSQL gives an object its OID at creation and never changes it;
-//! clients cache them. An object gets its number from a counter in the
-//! catalog a transaction works on (a rollback takes its numbers with it,
-//! so recovery, replaying commits in order, hands out the same ones).
-//!
-//! Numbers start at [`NEW_OID_FLOOR`], above every range the classes not
-//! yet held here still compute OIDs in. An image from before 108 has its
-//! objects numbered by the rule it was written under, so an upgrade moves
-//! nothing.
+//! An object gets its OID at creation from a counter in the catalog its
+//! transaction works on, and keeps it (a rollback takes its numbers back,
+//! so recovery hands out the same ones). Numbers start at
+//! [`NEW_OID_FLOOR`]; an image from before 108 keeps the numbers it was
+//! written with.
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -49,6 +45,8 @@ pub enum OidClass {
     IndexDecl,
     /// An encoding conversion (`pg_conversion`), by its key.
     Conversion,
+    /// A collation (`pg_collation`), by its key.
+    Collation,
 }
 
 /// The classes whose key begins with a table's OID.
@@ -87,6 +85,7 @@ const fn tag(class: OidClass) -> u8 {
         OidClass::ConstraintIndex => 12,
         OidClass::IndexDecl => 13,
         OidClass::Conversion => 14,
+        OidClass::Collation => 15,
     }
 }
 
@@ -106,6 +105,7 @@ fn class_of(tag: u8) -> Result<OidClass, StorageError> {
         12 => Ok(OidClass::ConstraintIndex),
         13 => Ok(OidClass::IndexDecl),
         14 => Ok(OidClass::Conversion),
+        15 => Ok(OidClass::Collation),
         t => Err(StorageError::Corrupt(alloc::format!(
             "unknown OID class {t}"
         ))),

@@ -8,10 +8,11 @@
 use alloc::string::String;
 
 use spg_storage::{
-    Catalog, CommentTarget, OidClass, PG_CLASS, PG_CONVERSION, PG_NAMESPACE, PG_PROC, PG_TYPE,
-    StorageError,
+    Catalog, CommentTarget, OidClass, PG_CLASS, PG_COLLATION, PG_CONVERSION, PG_NAMESPACE, PG_PROC,
+    PG_TYPE, StorageError,
 };
 
+use crate::ddl::collations::Found as CollationFound;
 use crate::ddl::conversions::Found;
 use crate::{Engine, EngineError, QueryResult};
 
@@ -81,6 +82,14 @@ impl Engine {
             };
             let class = PG_CONVERSION;
             return Ok(Some((CommentTarget::Object { class, oid }, builtin)));
+        }
+        if kind == "collation" {
+            let oid = match self.collation_named(name)? {
+                CollationFound::User(key) => self.collation_oid(&key).unwrap_or(0),
+                CollationFound::Builtin(oid, _) => oid,
+            };
+            let class = PG_COLLATION;
+            return Ok(Some((CommentTarget::Object { class, oid }, false)));
         }
         let builtin = kind == "schema" && matches!(name, "public" | "pg_catalog");
         Ok(self

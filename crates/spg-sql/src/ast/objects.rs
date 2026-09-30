@@ -1,5 +1,6 @@
 //! Statements on the catalog objects that have no table of their own:
-//! moving one to another schema, dropping several, creating a conversion.
+//! moving one to another schema, dropping several, creating a conversion
+//! or a collation.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -19,6 +20,7 @@ impl AlterObjectKind {
             Self::Function => "FUNCTION",
             Self::Schema => "SCHEMA",
             Self::Conversion => "CONVERSION",
+            Self::Collation => "COLLATION",
         }
     }
 }
@@ -67,6 +69,26 @@ pub(crate) fn fmt(stmt: &Statement, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             destination.replace('\'', "''"),
             quote_ident(function)
         ),
+        Statement::CreateCollation {
+            name,
+            if_not_exists,
+            options,
+            from,
+        } => {
+            let exists = if *if_not_exists { "IF NOT EXISTS " } else { "" };
+            write!(f, "CREATE COLLATION {exists}{}", quote_ident(name))?;
+            if let Some(from) = from {
+                return write!(f, " FROM {}", quote_ident(from));
+            }
+            let options: Vec<String> = options
+                .iter()
+                .map(|(k, v)| alloc::format!("{k} = '{}'", v.replace('\'', "''")))
+                .collect();
+            write!(f, " ({})", options.join(", "))
+        }
+        Statement::RefreshCollationVersion(name) => {
+            write!(f, "ALTER COLLATION {} REFRESH VERSION", quote_ident(name))
+        }
         _ => unreachable!("not an object statement"),
     }
 }

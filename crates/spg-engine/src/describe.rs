@@ -591,17 +591,15 @@ fn describe_select_items(
                 });
                 let name = alias.clone().unwrap_or(desc.name);
                 out.push(ColumnSchema {
-                    // v7.39.2 — a view column is not a declared column,
-                    // so it carries no MySQL spelling. Listed rather
-                    // than defaulted: this rebuild has dropped a new
-                    // field before, and a struct literal makes the
-                    // compiler ask.
+                    // a view column declares nothing; every field listed
+                    // so a new one makes the compiler ask
                     mysql_declared_timestamp: false,
                     mysql_float_md: None,
                     declared_locally: false,
                     not_null_declared_locally: false,
                     not_null_name: None,
                     collation_name: None,
+                    collation_oid: None,
                     user_composite_type: None,
                     acl: alloc::vec::Vec::new(),
                     name,

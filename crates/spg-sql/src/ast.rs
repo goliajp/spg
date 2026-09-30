@@ -292,6 +292,7 @@ pub enum AlterObjectKind {
     Schema,
     /// An encoding conversion.
     Conversion,
+    Collation,
 }
 
 /// 9.2.0 — a table-level lock mode, as `LOCK TABLE … IN <mode> MODE`
@@ -386,8 +387,6 @@ pub enum ValidateOnlyKind {
     AggregateName,
     /// `DROP LANGUAGE <l>`: unknown, or required by the system.
     LanguageName,
-    /// A collation name, which must exist.
-    CollationName,
     /// v7.39 (round 709) — a text search configuration name.
     TsConfigName,
     /// An event trigger name; there are none.
@@ -469,31 +468,9 @@ pub enum Statement {
         /// with the rest of the statement.
         name: Option<String>,
     },
-    /// v7.39 (round 696) — statements SPG performs nothing for, but whose
-    /// OPERAND PG validates before performing nothing either.
-    ///
-    /// All four used to be consumed whole by `is_dump_noise_statement`,
-    /// which meant `LOCK TABLE nosuch` and `DROP OWNED BY nosuchrole` were
-    /// ACCEPTED where PG18 errors. Accepting a statement that names
-    /// something that does not exist is the F29 shape: the caller is told
-    /// their intent was understood when the object it referred to is not
-    /// there.
-    ///
-    /// They share one variant because they share one rule — resolve the
-    /// name, refuse if absent, otherwise no-op — and four variants would be
-    /// four places for that rule to drift.
-    /// v7.39 (round 707) — `DROP AGGREGATE [IF EXISTS] name(argtypes)[, …]`.
-    /// Consumed whole by the dump-noise list before, so `DROP AGGREGATE
-    /// nosuch(int)` reported success. PG validates every named aggregate's
-    /// EXISTENCE first (measured: a list with one unknown fails on the
-    /// unknown even when an earlier entry exists), renders the signature
-    /// with canonical type names (`int` → `integer`), and refuses to drop a
-    /// built-in (`cannot drop function sum(integer) because it is required
-    /// by the database system`). Every SPG aggregate is a built-in, so the
-    /// outcome is one of those two errors — or the IF EXISTS no-op.
-    ///
-    /// `args` holds the argument type names as written; `None` is the
-    /// `(*)` spelling.
+    /// `DROP AGGREGATE [IF EXISTS] name(argtypes)[, …]`: every named one
+    /// must exist, and a built-in cannot be dropped. `args` holds the
+    /// argument type names as written; `None` is the `(*)` spelling.
     DropAggregate {
         if_exists: bool,
         items: Vec<(String, Option<Vec<String>>)>,
@@ -536,6 +513,16 @@ pub enum Statement {
         if_exists: bool,
         cascade: bool,
     },
+    /// `CREATE COLLATION [IF NOT EXISTS] <name> ({option = value}, …)` or
+    /// `… FROM <collation>`; options keep their written order, keys folded.
+    CreateCollation {
+        name: String,
+        if_not_exists: bool,
+        options: Vec<(String, String)>,
+        from: Option<String>,
+    },
+    /// `ALTER COLLATION <name> REFRESH VERSION`.
+    RefreshCollationVersion(String),
     /// `CREATE [DEFAULT] CONVERSION <name> FOR '<src>' TO '<dst>' FROM <fn>`.
     CreateConversion {
         name: String,
@@ -550,6 +537,8 @@ pub enum Statement {
         mode: TableLockMode,
         nowait: bool,
     },
+    /// A statement SPG performs nothing for whose operand PostgreSQL still
+    /// checks: the name must resolve, or the statement is refused.
     ValidateOnly {
         kind: ValidateOnlyKind,
         /// The names the statement referred to. Empty means the form names
@@ -4258,12 +4247,16 @@ impl Statement {
                 AlterObjectKind::Function => "ALTER FUNCTION",
                 AlterObjectKind::Schema => "ALTER SCHEMA",
                 AlterObjectKind::Conversion => "ALTER CONVERSION",
+                AlterObjectKind::Collation => "ALTER COLLATION",
             }),
             Self::DropObjects { kind, .. } => Some(match kind {
                 AlterObjectKind::Conversion => "DROP CONVERSION",
+                AlterObjectKind::Collation => "DROP COLLATION",
                 _ => "DROP",
             }),
             Self::CreateConversion { .. } => Some("CREATE CONVERSION"),
+            Self::CreateCollation { .. } => Some("CREATE COLLATION"),
+            Self::RefreshCollationVersion(_) => Some("ALTER COLLATION"),
             Self::DropDomain { .. } => Some("DROP DOMAIN"),
             Self::CreateSchema(_) => Some("CREATE SCHEMA"),
             Self::DropSchema { .. } => Some("DROP SCHEMA"),
@@ -6503,7 +6496,9 @@ impl Statement {
             | Statement::AlterObjectRename { .. }
             | Statement::AlterObjectSetSchema { .. }
             | Statement::DropObjects { .. }
-            | Statement::CreateConversion { .. } => false,
+            | Statement::CreateConversion { .. }
+            | Statement::CreateCollation { .. }
+            | Statement::RefreshCollationVersion(_) => false,
             // v7.39 (round 750) — a credential rotation persists.
             Statement::AlterRolePassword { .. } => true,
             Statement::DropAggregate { .. } => false,
@@ -6842,7 +6837,9 @@ impl fmt::Display for Statement {
             }
             Self::AlterObjectSetSchema { .. }
             | Self::DropObjects { .. }
-            | Self::CreateConversion { .. } => objects::fmt(self, f),
+            | Self::CreateConversion { .. }
+            | Self::CreateCollation { .. }
+            | Self::RefreshCollationVersion(_) => objects::fmt(self, f),
             Self::AlterRolePassword { name, password } => {
                 write!(f, "ALTER ROLE {}", quote_ident(name))?;
                 match password {
@@ -6885,9 +6882,6 @@ impl fmt::Display for Statement {
                     }
                 }
                 ValidateOnlyKind::ForeignInfra => f.write_str("CREATE SERVER"),
-                ValidateOnlyKind::CollationName => {
-                    write!(f, "DROP COLLATION {}", names.join(", "))
-                }
                 ValidateOnlyKind::TsConfigName => {
                     write!(f, "DROP TEXT SEARCH CONFIGURATION {}", names.join(", "))
                 }
@@ -9384,7 +9378,10 @@ impl fmt::Display for SelectStatement {
                 if i > 0 {
                     f.write_str(", ")?;
                 }
-                write!(f, "{}", o.expr)?;
+                match &o.collation {
+                    Some(c) => write!(f, "({} COLLATE {})", o.expr, quote_ident(c))?,
+                    None => write!(f, "{}", o.expr)?,
+                }
                 if o.desc {
                     f.write_str(" DESC")?;
                 }
@@ -10130,7 +10127,7 @@ impl fmt::Display for Expr {
             // Round-trips with the name quoted, which is how PG spells a
             // collation everywhere: `"en_US.utf8"`, `"C"`.
             Self::Collate { expr, collation } => {
-                write!(f, "{expr} COLLATE {}", quote_ident(collation))
+                write!(f, "({expr} COLLATE {})", quote_ident(collation))
             }
             // v7.39 (round 311) — an AND / OR chain that nests to the
             // LEFT is one chain, and renders flat: `(a) AND (b) AND (c)`,

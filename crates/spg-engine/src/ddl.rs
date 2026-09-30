@@ -7,6 +7,9 @@
 
 mod add_column;
 mod alter_hierarchy;
+mod collation_deps;
+mod collation_options;
+pub(crate) mod collations;
 mod column_stats;
 mod constraint_names;
 pub(crate) mod conversions;
@@ -3802,7 +3805,8 @@ impl Engine {
             let col_name = col_def.name.clone();
             let nullable = col_def.nullable;
             let has_default = col_def.default.is_some() || col_def.auto_increment;
-            let col_schema = column_def_to_schema(col_def, self.sess().speaks_mysql)?;
+            let mut col_schema = column_def_to_schema(col_def, self.sess().speaks_mysql)?;
+            self.bind_column_collation(&mut col_schema);
             let fill_value: Value<'static> = if has_default || col_schema.runtime_default.is_some()
             {
                 resolve_column_default_free(&col_schema, clock, None)?
@@ -4912,7 +4916,7 @@ impl Engine {
         // and registers a UniquenessConstraint on the schema for
         // INSERT-time enforcement of the full tuple. mailrs G1/G6.
         let mysql = self.sess().speaks_mysql;
-        let cols = columns
+        let mut cols = columns
             .into_iter()
             .map(|c| column_def_to_schema(c, mysql))
             .collect::<Result<Vec<_>, _>>()?;
@@ -4929,17 +4933,16 @@ impl Engine {
         // the gap stops being silent.
         //
         // SPG performs C and POSIX, so those warn about nothing.
-        for c in &cols {
-            let Some(name) = c.collation_name.as_deref() else {
+        for c in &mut cols {
+            let Some(written) = c.collation_name.clone() else {
                 continue;
             };
-            // v7.38.22 — the type has to be able to carry one.
-            //
-            // PostgreSQL 18.4 refuses `CREATE TABLE t (c INT COLLATE
-            // "en_US.utf8")` with 42804; SPG took the declaration and
-            // stored it, which is the same "taken and ignored" shape F36
-            // was opened for, one level up — and it then travels into
-            // every comparison the column takes part in.
+            (c.collation_name, c.collation_oid) = {
+                let (name, oid) = self.bound_collation(&written);
+                (Some(name), oid)
+            };
+            let name = c.collation_name.as_deref().unwrap_or_default();
+            // the type has to be able to carry one (42804 otherwise)
             if !crate::collate::is_collatable(&c.ty) {
                 return Err(crate::collate::not_collatable_error(
                     crate::eval::pg_typeof_name_for_datatype(c.ty).unwrap_or("unknown"),
@@ -4952,18 +4955,6 @@ impl Engine {
             {
                 continue;
             }
-            // v7.39 (round 692) — the message says what is true TODAY.
-            // Rounds 683–692 made ORDER BY, DISTINCT, GROUP BY, joins,
-            // min/max and window ordering follow a declared collation, so
-            // the old wording ("orders this column by bytes") had become
-            // the wrong warning — and a wrong warning is worse than none,
-            // because a customer reads it and plans around it.
-            //
-            // What is still true is the range comparison: `BETWEEN`, `<`,
-            // `>` go through `binop::compare`, which takes two values and
-            // no column. That one is not wiring; it needs collation
-            // derivation at a comparison, and `compare` is the dominant
-            // cost of a scan, so it needs a bench with it.
             if !crate::collate::is_known(name) {
                 // v7.38.18 (G2) — see the ALTER site: PG 18.4 refuses a
                 // name that is not in its catalogue, and so does this.
@@ -6533,6 +6524,7 @@ impl Engine {
         let cat = self.active_catalog_mut();
         match kind {
             K::Conversion => return self.rename_conversion(name, new_name),
+            K::Collation => return self.rename_collation(name, new_name),
             K::View => cat.rename_view(name, new_name)?,
             K::MaterializedView => cat.rename_materialized_view(name, new_name)?,
             K::Type => {
@@ -6606,6 +6598,7 @@ impl Engine {
         match kind {
             K::Schema => return self.alter_schema_owner(name, role),
             K::Conversion => return self.set_conversion_owner(name, role),
+            K::Collation => return self.set_collation_owner(name, role),
             K::Sequence => {
                 let def = self
                     .active_catalog_mut()

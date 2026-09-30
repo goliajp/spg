@@ -309,9 +309,21 @@ pub(crate) fn pg_viewdef_render_in(
             .order_by
             .iter()
             .map(|o| {
-                let mut t = viewdef_expr_text(&o.expr);
+                let mut t = viewdef_expr_text(&match &o.collation {
+                    Some(c) => spg_sql::ast::Expr::Collate {
+                        expr: alloc::boxed::Box::new(o.expr.clone()),
+                        collation: c.clone(),
+                    },
+                    None => o.expr.clone(),
+                });
                 if o.desc {
                     t.push_str(" DESC");
+                }
+                // only the order that is not the direction's default
+                match o.nulls_first {
+                    Some(true) if !o.desc => t.push_str(" NULLS FIRST"),
+                    Some(false) if o.desc => t.push_str(" NULLS LAST"),
+                    _ => {}
                 }
                 t
             })
@@ -4113,18 +4125,15 @@ fn apply_function_dispatch(
         "pg_conversion_is_visible" if args.len() == 1 => Ok(oid_arg(args.first())
             .and_then(|oid| crate::system_catalog::conversion_is_visible(ctx.catalog?, oid))
             .map_or(Value::Null, Value::Bool)),
-        "pg_collation_is_visible" if args.len() == 1 => match &args[0] {
-            Value::Null => Ok(Value::Null),
-            v => {
-                let oid = match v {
-                    Value::Int(n) => i64::from(*n),
-                    Value::BigInt(n) => *n,
-                    _ => return Ok(Value::Null),
-                };
-                let known = ctx.catalog.is_some_and(|_| (100..=1000).contains(&oid));
-                Ok(if known { Value::Bool(true) } else { Value::Null })
-            }
-        },
+        "pg_collation_is_visible" if args.len() == 1 => Ok(oid_arg(args.first())
+            .and_then(|oid| u32::try_from(oid).ok())
+            .and_then(|oid| {
+                if crate::collation_catalog::PG_COLLATIONS.iter().any(|r| r.0 == oid) {
+                    return Some(true);
+                }
+                ctx.engine?.collation_is_visible(oid)
+            })
+            .map_or(Value::Null, Value::Bool)),
         "pg_opfamily_is_visible" | "pg_statistics_obj_is_visible"
             if args.len() == 1 =>
         {
@@ -4197,17 +4206,6 @@ fn apply_function_dispatch(
                 ),
             }
         }
-        // v7.39 (round 516) — `to_regcollation` is the regcollation cast
-        // that answers NULL instead of raising when the name resolves to
-        // nothing, like the rest of the `to_reg*` family.
-        "to_regcollation" if args.len() == 1 => match &args[0] {
-            Value::Null => Ok(Value::Null),
-            v => Ok(crate::eval::cast::cast_value(
-                v.clone().into_owned(),
-                spg_sql::ast::CastTarget::Named(alloc::string::String::from("regcollation")),
-            )
-            .unwrap_or(Value::Null)),
-        },
         // v7.39 (round 516) — is every code point in the string ASSIGNED in
         // Unicode? Rust's `char` cannot hold a surrogate or a value past
         // U+10FFFF, so what is left to reject is the noncharacter and
@@ -17797,8 +17795,10 @@ fn apply_function_dispatch(
         },
         // The rest of the family: the cast's own resolution, NULL where
         // the cast would raise.
-        "to_regnamespace" | "to_regrole" | "to_regprocedure" | "to_regoper" | "to_regoperator" => {
+        "to_regnamespace" | "to_regrole" | "to_regprocedure" | "to_regoper" | "to_regoperator"
+        | "to_regcollation" => {
             let kind = match name {
+                "to_regcollation" => spg_storage::RegKind::Collation,
                 "to_regnamespace" => spg_storage::RegKind::Namespace,
                 "to_regrole" => spg_storage::RegKind::Role,
                 "to_regprocedure" => spg_storage::RegKind::Procedure,

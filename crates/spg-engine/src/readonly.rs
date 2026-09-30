@@ -1,14 +1,8 @@
-//! Read-only / snapshot execution, split out of `lib.rs` (lib.rs split
-//! 18). Two entry families share one module: the live read path
-//! (`execute_readonly` / `_with_cancel`, taken by the server under an
-//! `RwLock::read()` so SELECTs run in parallel) and the snapshot path
-//! (`execute_readonly_on_snapshot` / the prepared + describe variants /
-//! `is_readonly_sql` / `prepare_on_snapshot`), which run against a
-//! `CatalogSnapshot` without borrowing the engine. Both reject DDL/DML
-//! with `WriteRequired` and route SELECT / SHOW / EXPLAIN to the same
-//! domain handlers as the write path. Whole `impl Engine` methods; the
-//! public surface is unchanged, and `enforce_row_limit` stays in the
-//! crate root (shared with `execute.rs`, reached via self).
+//! Read-only execution: the live read path (`execute_readonly`, taken by
+//! the server under a read lock so SELECTs run in parallel) and the
+//! snapshot path (against a `CatalogSnapshot`, borrowing no engine). Both
+//! refuse DDL/DML with `WriteRequired` and route SELECT / SHOW / EXPLAIN
+//! to the write path's handlers.
 
 use alloc::vec::Vec;
 
@@ -254,6 +248,7 @@ impl Engine {
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
         cancel.check()?;
+        crate::collate::names::install(self.statement_collation_names());
         // 9.0.0 — one clock reading for this statement; see
         // `Engine::begin_statement`.
         let _stmt_clock = self.begin_statement();
@@ -292,6 +287,7 @@ impl Engine {
         ) -> Result<(), EngineError>,
     {
         cancel.check()?;
+        crate::collate::names::install(self.statement_collation_names());
         // 9.0.0 — one clock reading for this statement; see
         // `Engine::begin_statement`.
         let _stmt_clock = self.begin_statement();
@@ -350,6 +346,7 @@ impl Engine {
         F: FnMut(crate::StreamItem<'_>) -> Result<(), EngineError>,
     {
         cancel.check()?;
+        crate::collate::names::install(self.statement_collation_names());
         // 9.0.0 — one clock reading for this statement; see
         // `Engine::begin_statement`.
         let _stmt_clock = self.begin_statement();
@@ -395,6 +392,7 @@ impl Engine {
         F: FnMut(crate::StreamItem<'_>) -> Result<(), EngineError>,
     {
         cancel.check()?;
+        crate::collate::names::install(self.statement_collation_names());
         // 9.0.0 — one clock reading for this statement; see
         // `Engine::begin_statement`.
         let _stmt_clock = self.begin_statement();
@@ -482,6 +480,7 @@ impl Engine {
         // around the ACL: the server dispatches read-only statements down this
         // path, not through `execute`.
         self.acl_check_statement(&stmt)?;
+        crate::collate::names::install(self.statement_collation_names());
         let result = match stmt {
             Statement::Select(s) => self.exec_select_cancel(&s, cancel),
             Statement::ShowTables => Ok(self.exec_show_tables()),

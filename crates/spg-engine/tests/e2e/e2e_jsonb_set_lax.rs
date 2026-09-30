@@ -119,8 +119,14 @@ fn jsonb_to_tsvector_filters() {
 #[test]
 fn pg_collation_for_text_default() {
     let mut e = Engine::new();
+    // PG 18.6: an untyped literal has no collation; a text value has
+    // the default one
+    assert!(matches!(
+        first(&mut e, "SELECT pg_collation_for('abc')"),
+        spg_storage::Value::Null
+    ));
     assert_eq!(
-        text_or_json(&first(&mut e, "SELECT pg_collation_for('abc')")),
+        text_or_json(&first(&mut e, "SELECT pg_collation_for('abc'::text)")),
         "\"default\""
     );
     // Non-collatable type errors like PG.

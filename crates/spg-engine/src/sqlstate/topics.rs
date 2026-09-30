@@ -127,6 +127,35 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
     if on_table && msg.contains("\" for ") && msg.ends_with("\" does not exist") {
         return Some("42704");
     }
+    // collations
+    const COLLATION_42P17: [&str; 4] = [
+        "parameter \"lc_collate\" must be specified",
+        "parameter \"lc_ctype\" must be specified",
+        "parameter \"locale\" must be specified",
+        "unrecognized collation provider: ",
+    ];
+    if COLLATION_42P17.iter().any(|m| bare.starts_with(m))
+        || bare == "collation \"default\" cannot be copied"
+    {
+        return Some("42P17");
+    }
+    if bare.starts_with("collation \"") && msg.contains(" already exists") {
+        return Some("42710");
+    }
+    if bare.starts_with("collation attribute \"")
+        || bare.starts_with("conflicting or redundant options")
+    {
+        return Some("42601");
+    }
+    if bare.starts_with("could not create locale \"") || bare.starts_with("invalid locale name ") {
+        return Some("22023");
+    }
+    if bare.starts_with("nondeterministic collations not supported") {
+        return Some("0A000");
+    }
+    if bare.starts_with("collation \"") && msg.contains("has no actual version") {
+        return Some("XX000");
+    }
     // encoding conversions, and the encodings they name
     if bare.starts_with("conversion \"") || bare.starts_with("default conversion for ") {
         if msg.contains(" already exists") {

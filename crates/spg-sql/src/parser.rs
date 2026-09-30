@@ -822,6 +822,7 @@ pub fn syntax_error_position(
     Some(input[..byte_off].chars().count() + 1)
 }
 
+mod collation;
 mod conversion;
 mod routine;
 mod schema;
@@ -1189,6 +1190,7 @@ impl Parser {
                 | "function"
                 | "materialized"
                 | "conversion"
+                | "collation"
         ) {
             self.consume_until_statement_boundary();
             return Ok(Statement::Empty);
@@ -1243,6 +1245,7 @@ impl Parser {
                 | "domain"
                 | "function"
                 | "conversion"
+                | "collation"
         );
         let schema = (relation_kind && !self.mysql_dialect && parts.len() > want)
             .then(|| parts[parts.len() - want - 1].clone());
@@ -3638,14 +3641,14 @@ impl Parser {
                         })
                     }
                     Token::Ident(s) | Token::QuotedIdent(s)
-                        if s.eq_ignore_ascii_case("collation")
-                            || s.eq_ignore_ascii_case("tablespace") =>
+                        if s.eq_ignore_ascii_case("collation") =>
                     {
-                        let kind = if s.eq_ignore_ascii_case("collation") {
-                            crate::ast::ValidateOnlyKind::CollationName
-                        } else {
-                            crate::ast::ValidateOnlyKind::TablespaceName
-                        };
+                        self.parse_drop_collation()
+                    }
+                    Token::Ident(s) | Token::QuotedIdent(s)
+                        if s.eq_ignore_ascii_case("tablespace") =>
+                    {
+                        let kind = crate::ast::ValidateOnlyKind::TablespaceName;
                         self.advance();
                         let if_exists = self.consume_if_exists();
                         let names = self.take_comma_separated_names();
@@ -5084,6 +5087,9 @@ impl Parser {
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("conversion") => {
                 self.parse_create_conversion()
             }
+            Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("collation") => {
+                self.parse_create_collation()
+            }
             Token::Default => self.parse_create_conversion(),
             // v7.9.29 — `CREATE UNIQUE INDEX … [WHERE pred]`.
             // The `UNIQUE` modifier turns a partial index into a
@@ -5343,7 +5349,6 @@ impl Parser {
                         | "cast"
                         | "aggregate"
                         | "language"
-                        | "collation"
                         | "statistics"
                         | "event"
                         | "text"
@@ -11121,19 +11126,11 @@ impl Parser {
                     names: alloc::vec![name],
                 });
             }
-            // v7.39 (round 709) — ALTER COLLATION / TEXT SEARCH
-            // CONFIGURATION / EVENT TRIGGER / LARGE OBJECT leave the no-op
-            // list far enough to validate the NAME; the actions still no-op.
-            // (TEXT SEARCH DICTIONARY / PARSER / TEMPLATE stay noise: SPG
-            // models none of them and their dumps are rare.)
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("collation") => {
-                let name = self.expect_ident_or_string()?;
-                self.consume_until_statement_boundary();
-                return Ok(Statement::ValidateOnly {
-                    kind: crate::ast::ValidateOnlyKind::CollationName,
-                    names: alloc::vec![name],
-                });
+                return self.parse_alter_collation();
             }
+            // ALTER TEXT SEARCH CONFIGURATION / EVENT TRIGGER / LARGE OBJECT
+            // validate the name; the actions still no-op.
             Token::Ident(s) | Token::QuotedIdent(s)
                 if s.eq_ignore_ascii_case("text")
                     && matches!(self.peek(), Token::Ident(k) if k.eq_ignore_ascii_case("search"))
@@ -18499,7 +18496,11 @@ impl Parser {
                     if matches!(self.peek(), Token::Dot) {
                         self.advance();
                         let tail = read_collation_atom(self).unwrap_or_default();
-                        alloc::format!("{head}.{tail}")
+                        if head.eq_ignore_ascii_case("pg_catalog") {
+                            tail
+                        } else {
+                            alloc::format!("{head}{}{tail}", crate::namespace::SEP)
+                        }
                     } else {
                         head
                     }
@@ -24398,19 +24399,9 @@ impl Parser {
                 // left the SCHEMA as the name, so the clause was refused
                 // as an unsupported locale collation and no dump ran.
                 if matches!(self.peek(), Token::Dot) {
-                    // v7.39.2 — the qualifier is DROPPED (SPG is single
-                    // schema) but it is checked first. PostgreSQL 18.6
-                    // answers `schema "nosuch_schema" does not exist` for
-                    // one it has never heard of, and dropping it unread
-                    // meant `COLLATE nosuch_schema."C"` succeeded here —
-                    // a name that names nothing, accepted.
-                    let schema = cname.to_ascii_lowercase();
-                    if !matches!(
-                        schema.as_str(),
-                        "pg_catalog" | "public" | "information_schema"
-                    ) {
-                        return Err(self.err(alloc::format!("schema \"{cname}\" does not exist")));
-                    }
+                    // `pg_catalog.` names a built-in and is dropped; any
+                    // other schema stays, for the engine to resolve
+                    let schema = cname.clone();
                     self.advance();
                     cname = match self.advance() {
                         Token::Ident(s) | Token::QuotedIdent(s) | Token::String(s) => s,
@@ -24424,6 +24415,9 @@ impl Parser {
                             )));
                         }
                     };
+                    if !schema.eq_ignore_ascii_case("pg_catalog") {
+                        cname = alloc::format!("{schema}{}{cname}", crate::namespace::SEP);
+                    }
                 }
                 let lc = cname.to_ascii_lowercase();
                 // v7.39 (round 371, M4 P4b) — a per-expression MySQL

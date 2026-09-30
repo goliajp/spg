@@ -1,22 +1,8 @@
-//! 8.0.3 — the names a deparse writes, schema-qualified when the session's
-//! search_path would not find them bare.
-//!
-//! PostgreSQL's deparse functions (`pg_get_viewdef`, `format_type`,
-//! `pg_get_constraintdef`, `pg_get_expr`, …) write an object's name bare
-//! when its schema is on the search path and qualified when it is not.
-//! Measured on 18.6 with a view over a join, a user function and a
-//! composite cast: under the default path `FROM rich1 r`, `f1(…)`,
-//! `::addr`; under `search_path = ''` `FROM public.rich1 r`,
-//! `public.f1(…)`, `::public.addr`.
-//!
-//! `pg_dump` sets the path to `''` before it reads a single definition,
-//! and its output restores under that same empty path. SPG wrote every
-//! name bare, so a restore into PostgreSQL stopped on the first view,
-//! foreign key or serial default it met: `relation "rich1_id_seq" does
-//! not exist`. sentori's §4.4.
-//!
-//! SPG has one schema holding user objects, `public`, so the question is
-//! only ever whether `public` is on the path.
+//! The names a deparse writes (`pg_get_viewdef`, `format_type`,
+//! `pg_get_constraintdef`, `pg_get_expr`, …): bare when the session's
+//! search_path finds the object by that name, qualified when it does not.
+//! `pg_dump` reads every definition under `search_path = ''` and restores
+//! it under the same, so there every user object is qualified.
 
 extern crate alloc;
 
@@ -26,6 +12,8 @@ use spg_sql::namespace::{bare_of, schema_of};
 
 use spg_sql::ast::{CastTarget, CteBody, Expr, Literal, SelectItem, SelectStatement, TableRef};
 use spg_storage::Catalog;
+
+use crate::ddl::collations::written_collation;
 
 /// Whether a bare name of a user object would NOT resolve under
 /// `search_path`: no entry names `public`, directly or as the session
@@ -81,6 +69,12 @@ pub(crate) fn qualify_select(s: &mut SelectStatement, cat: &Catalog, outer_ctes:
         .chain(s.order_by.iter_mut().map(|o| &mut o.expr))
     {
         qualify_expr(e, cat, &ctes);
+    }
+    for o in &mut s.order_by {
+        o.collation = o
+            .collation
+            .take()
+            .map(|c| written_collation(cat, &c).unwrap_or(c));
     }
     for (_, peer) in &mut s.unions {
         qualify_select(peer, cat, &ctes);
@@ -310,6 +304,12 @@ pub(crate) fn qualify_expr(e: &mut Expr, cat: &Catalog, ctes: &[String]) -> bool
                 Expr::FunctionCall { name, .. } if !spg_sql::namespace::is_qualified(name) => {
                     if let Some(f) = cat.functions_on_path(name).first() {
                         *name = f.written_name();
+                        changed.set(true);
+                    }
+                }
+                Expr::Collate { collation, .. } => {
+                    if let Some(w) = written_collation(cat, collation) {
+                        *collation = w;
                         changed.set(true);
                     }
                 }

@@ -1,0 +1,51 @@
+//! The names a statement may write for a collation `CREATE COLLATION`
+//! made, and the name each one is performed as.
+//!
+//! A column resolves its collation once, when it is declared, and keeps
+//! the performed name. A name in an expression — a query's, or one a
+//! view, index or CHECK keeps as text — is read when the expression runs,
+//! so the statement running it sets this table for its thread (a sort's
+//! helper threads compare keys built on this one). Every name-taking entry
+//! of `collate` reads it first. Empty, and free, when there are none.
+
+use alloc::borrow::Cow;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+#[cfg(feature = "std")]
+extern crate std;
+
+/// `(name as written, performed as)`.
+pub(crate) type Names = Vec<(String, String)>;
+
+#[cfg(feature = "std")]
+std::thread_local! {
+    static NAMES: core::cell::RefCell<Names> = const { core::cell::RefCell::new(Vec::new()) };
+}
+
+/// Make `names` the ones this thread's statement can write.
+#[cfg(feature = "std")]
+pub(crate) fn install(names: Names) {
+    NAMES.with(|n| *n.borrow_mut() = names);
+}
+
+#[cfg(not(feature = "std"))]
+pub(crate) fn install(_names: Names) {}
+
+/// What `name` is performed as.
+#[cfg(feature = "std")]
+pub(crate) fn performed(name: &str) -> Cow<'_, str> {
+    NAMES.with(|n| {
+        let n = n.borrow();
+        let trimmed = name.trim().trim_matches('"');
+        match n.iter().find(|(written, _)| written == trimmed) {
+            Some((_, spec)) => Cow::Owned(spec.clone()),
+            None => Cow::Borrowed(name),
+        }
+    })
+}
+
+#[cfg(not(feature = "std"))]
+pub(crate) fn performed(name: &str) -> Cow<'_, str> {
+    Cow::Borrowed(name)
+}

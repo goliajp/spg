@@ -108,12 +108,7 @@ impl Engine {
                 self.sess().speaks_mysql,
             ));
         }
-        // v7.38.18 — the warning that used to stand here said range
-        // comparisons "still compare by bytes". That stopped being true
-        // in this version: a declared collation reaches `<`, `BETWEEN`
-        // and the index keys, verified against PG 18.4. A warning that
-        // is false is worse than none, so only the unperformable case
-        // keeps one.
+        // warn only for a collation this build cannot perform
         if let Some((_, name)) = &collation
             && !crate::collate::is_supported(name)
         {
@@ -124,6 +119,7 @@ impl Engine {
             ));
         }
         let mysql_dialect = self.sess().speaks_mysql;
+        let bound = collation.as_ref().map(|(_, n)| self.bound_collation(n));
         // v7.39 — under in-place MVCC the row store carries tombstoned
         // versions; their dead values must not join the rewrite (an
         // INT corpse under a TEXT conversion would abort the whole
@@ -268,8 +264,9 @@ impl Engine {
         {
             let sc = &mut table.schema_mut().columns[col_pos];
             match &collation {
-                Some((cenum, name)) => {
-                    sc.collation_name = Some(name.clone());
+                Some((cenum, _)) => {
+                    let (name, oid) = bound.clone().unwrap_or_default();
+                    (sc.collation_name, sc.collation_oid) = (Some(name), oid);
                     sc.collation = match cenum {
                         spg_sql::ast::Collation::Binary => spg_storage::Collation::Binary,
                         spg_sql::ast::Collation::CaseInsensitive => {
@@ -278,7 +275,7 @@ impl Engine {
                     };
                 }
                 None => {
-                    sc.collation_name = None;
+                    (sc.collation_name, sc.collation_oid) = (None, None);
                     sc.collation = if mysql_dialect && is_collatable {
                         spg_storage::Collation::CaseInsensitive
                     } else {

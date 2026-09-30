@@ -44,8 +44,7 @@ impl Engine {
         let col_name = column.name.clone();
         let nullable = column.nullable;
         let has_default = column.default.is_some() || column.auto_increment;
-        // v7.38.3 — the inline `CHECK (…)` on an ADD COLUMN, which was
-        // accepted and never registered.
+        // the inline `CHECK (…)` on an ADD COLUMN
         let inline_check = column.check.clone().map(|e| e.to_string());
         let inline_no_inherit = column.check_no_inherit;
         let inline_key = inline_key_of(&column);
@@ -63,6 +62,7 @@ impl Engine {
         }
         let mut col_schema = column_def_to_schema(column, add_mysql)?;
         self.resolve_declared_type(&mut col_schema)?;
+        self.bind_column_collation(&mut col_schema);
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
         })?;
