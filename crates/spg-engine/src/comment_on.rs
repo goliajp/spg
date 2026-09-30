@@ -50,6 +50,7 @@ impl Engine {
         args: Option<&[String]>,
         comment: Option<&str>,
     ) -> Result<QueryResult, EngineError> {
+        self.require_comment_owner(kind, name, args)?;
         // an empty comment reads as none; removing a built-in object's own
         // leaves an empty one to hide it
         if let Some((target, builtin)) = self.comment_target(kind, name, args)? {

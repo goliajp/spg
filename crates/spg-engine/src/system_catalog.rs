@@ -46,7 +46,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use spg_sql::ast::{Expr, SelectItem, SelectStatement};
-use spg_storage::{Catalog, ColumnSchema, DataType, Row, TableSchema, Value};
+use spg_storage::{Catalog, ColumnSchema, DataType, Row, SequenceDef, TableSchema, Value};
 
 use crate::role_directory::RoleDirectory;
 use crate::{Engine, EngineError};
@@ -20355,10 +20355,8 @@ pub(crate) fn synth_pg_views(
     (schema, rows)
 }
 
-/// 8.0.3 — a sequence's owner. One made for a serial column records none
-/// and belongs to its table's owner, which is who ran the CREATE TABLE that
-/// made it.
-fn sequence_owner<'a>(cat: &'a Catalog, def: &'a spg_storage::SequenceDef) -> Option<&'a str> {
+/// A sequence's owner; a serial column's records none and is its table's.
+pub(crate) fn sequence_owner<'a>(cat: &'a Catalog, def: &'a SequenceDef) -> Option<&'a str> {
     def.owner.as_deref().or_else(|| {
         def.owned_by
             .as_ref()

@@ -1,8 +1,6 @@
-//! `CREATE [DEFAULT] CONVERSION`, `DROP CONVERSION` and the `ALTER
-//! CONVERSION` forms. A conversion lives in a schema; its function must be
-//! one of PostgreSQL's built-in conversion functions (a user cannot write
-//! one: they are C functions), and must convert between the two encodings
-//! the statement names.
+//! `CREATE [DEFAULT] CONVERSION`, `DROP CONVERSION` and the `ALTER CONVERSION`
+//! forms. A conversion lives in a schema; its function is one of PostgreSQL's
+//! built-in ones (C functions) converting between the named encodings.
 
 use alloc::format;
 use alloc::string::String;
@@ -13,6 +11,7 @@ use spg_sql::namespace::{SEP, bare_of, display_key, qualified_key, schema_of, sp
 use spg_storage::ConversionDef;
 
 use super::builtin_objects::FIRST_UNPINNED_OID;
+use super::owner_checks::{Owned, written as shown};
 use crate::{Engine, EngineError, QueryResult};
 
 fn refused(msg: String) -> EngineError {
@@ -38,10 +37,6 @@ pub(crate) enum Found {
     User(String),
     /// One of PostgreSQL's, by oid and name.
     Builtin(i64, &'static str),
-}
-
-pub(super) fn shown(name: &str) -> String {
-    name.replace(SEP, ".")
 }
 
 impl Engine {
@@ -191,6 +186,7 @@ impl Engine {
         for name in names {
             let missing = match self.find_conversion(name) {
                 Ok(Some(Found::User(key))) => {
+                    self.require_written_owner(Owned::Conversion, Some(&key), name)?;
                     if self.conversion_oid(&key) < FIRST_UNPINNED_OID {
                         return Err(refused(format!(
                             "cannot drop conversion {} because it is required by the database \
@@ -201,9 +197,10 @@ impl Engine {
                     keys.push(key);
                     continue;
                 }
-                Ok(Some(Found::Builtin(_, name))) => {
+                Ok(Some(Found::Builtin(_, bare))) => {
+                    self.require_written_owner(Owned::Conversion, None, name)?;
                     return Err(refused(format!(
-                        "cannot drop conversion {name} because it is required by the database system"
+                        "cannot drop conversion {bare} because it is required by the database system"
                     )));
                 }
                 Ok(None) => format!("conversion \"{}\" does not exist", shown(name)),

@@ -195,7 +195,7 @@ impl Engine {
         self.acts_as_owner(owner)
     }
 
-    fn require_schema_owner(&self, schema: &str) -> Result<(), EngineError> {
+    pub(crate) fn require_schema_owner(&self, schema: &str) -> Result<(), EngineError> {
         if self.owns_schema(schema) {
             return Ok(());
         }

@@ -1,9 +1,6 @@
-//! `CREATE AGGREGATE`, `DROP AGGREGATE` and the `ALTER AGGREGATE` forms.
-//!
-//! An aggregate made here folds its input through user functions: the
-//! state transition function (`SFUNC`) and, when there is one, the final
-//! function. Both are found once, by signature, and kept by key; see
-//! `aggregate::user` for how a call runs them.
+//! `CREATE`, `DROP` and `ALTER AGGREGATE`. An aggregate folds its input
+//! through its `SFUNC` and final function, found once by signature and kept
+//! by key; `aggregate::user` runs them.
 
 use alloc::format;
 use alloc::string::String;
@@ -13,40 +10,14 @@ use spg_sql::namespace::{bare_of, display_key, qualified_key, schema_of};
 use spg_storage::signature::identity_types;
 use spg_storage::{AggregateDef, FunctionDef, function_signature_key};
 
+use super::aggregate_attrs::KNOWN;
+use super::owner_checks::Owned;
 use crate::drop_routine::shown_type;
 use crate::{Engine, EngineError, QueryResult};
 
 fn refused(msg: String) -> EngineError {
     EngineError::Unsupported(msg)
 }
-
-/// The attributes `CREATE AGGREGATE` knows; any other is warned about and
-/// ignored, as PostgreSQL does.
-const KNOWN: [&str; 23] = [
-    "sfunc",
-    "sfunc1",
-    "stype",
-    "stype1",
-    "initcond",
-    "initcond1",
-    "finalfunc",
-    "finalfunc_extra",
-    "finalfunc_modify",
-    "combinefunc",
-    "serialfunc",
-    "deserialfunc",
-    "msfunc",
-    "minvfunc",
-    "mstype",
-    "msspace",
-    "mfinalfunc",
-    "mfinalfunc_extra",
-    "mfinalfunc_modify",
-    "minitcond",
-    "sortop",
-    "parallel",
-    "sspace",
-];
 
 /// Argument types as a signature shows them: `integer, text`, or `*`.
 pub(crate) fn shown_args(types: &[String]) -> String {
@@ -232,11 +203,16 @@ impl Engine {
             .map(AggregateDef::key))
     }
 
-    /// The aggregate `name(types)` names, or PostgreSQL's error for it. A
-    /// built-in one is refused rather than changed in name only.
+    /// The aggregate `name(types)` names, if the current role owns it.
     fn aggregate_named(&self, name: &str, types: &[String]) -> Result<String, EngineError> {
-        self.aggregate_key(name, types)?.ok_or_else(|| {
-            if crate::aggregate::is_builtin_aggregate_name(bare_of(name)) {
+        let key = self.aggregate_key(name, types)?;
+        let builtin = crate::aggregate::is_builtin_aggregate_name(bare_of(name));
+        if key.is_some() || builtin {
+            let what = || format!("function {}", bare_of(name));
+            self.require_key_owner(Owned::Aggregate, key.as_deref(), what)?;
+        }
+        key.ok_or_else(|| {
+            if builtin {
                 return refused(format!(
                     "built-in aggregate {}({}) cannot be altered",
                     bare_of(name),
@@ -262,10 +238,12 @@ impl Engine {
         let mut builtin = None;
         for (name, types) in items {
             if let Some(key) = self.aggregate_key(name, types)? {
+                self.require_written_owner(Owned::Aggregate, Some(&key), name)?;
                 keys.push(key);
                 continue;
             }
             if crate::aggregate::is_builtin_aggregate_name(bare_of(name)) {
+                self.require_written_owner(Owned::Aggregate, None, name)?;
                 builtin.get_or_insert((name, types));
                 continue;
             }

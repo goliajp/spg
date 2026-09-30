@@ -1,10 +1,6 @@
-//! `CREATE COLLATION`, `DROP COLLATION` and the `ALTER COLLATION` forms.
-//!
-//! A collation made here is performed as one SPG already has — a libc
-//! locale, an ICU language tag or a builtin collation — named by its
-//! `performed_as`. A column resolves it when declared and keeps that name
-//! with the collation's OID; a name in an expression is resolved by
-//! `collation_names` when the expression runs.
+//! `CREATE`, `DROP` and `ALTER COLLATION`. A collation made here is performed
+//! as one SPG has (libc locale, ICU tag or builtin), its `performed_as`; a
+//! column keeps that name and the OID, an expression resolves it when run.
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -113,7 +109,7 @@ impl Engine {
                 Ok(self.collation_done())
             }
             Statement::RefreshCollationVersion(name) => {
-                self.collation_named(name)?;
+                self.require_collation_owner(&self.collation_named(name)?, Some(name))?;
                 self.notice(String::from("version has not changed"));
                 Ok(self.collation_done())
             }
@@ -133,9 +129,8 @@ impl Engine {
         path
     }
 
-    /// The collation `name` names: `pg_catalog`'s first, then in its
-    /// written schema or the first on the search path holding one. `Err`
-    /// names a written schema that does not exist.
+    /// The collation `name` names: `pg_catalog`'s first, then its written
+    /// schema or the search path. `Err` names a missing written schema.
     fn find_collation(&self, name: &str) -> Result<Option<Found>, String> {
         let cat = self.active_catalog();
         let (schema, bare) = written(name);
@@ -168,7 +163,9 @@ impl Engine {
 
     /// A collation `ALTER` may change: one made here.
     fn user_collation(&self, name: &str) -> Result<String, EngineError> {
-        match self.collation_named(name)? {
+        let found = self.collation_named(name)?;
+        self.require_collation_owner(&found, None)?;
+        match found {
             Found::User(key) => Ok(key),
             Found::Builtin(_, name) => Err(refused(format!(
                 "built-in collation {} cannot be altered",
@@ -289,7 +286,11 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         let mut keys = Vec::new();
         for name in names {
-            let missing = match self.find_collation(name) {
+            let found = self.find_collation(name);
+            if let Ok(Some(found)) = &found {
+                self.require_collation_owner(found, Some(name))?;
+            }
+            let missing = match found {
                 Ok(Some(Found::User(key))) => {
                     keys.push(key);
                     continue;
@@ -376,8 +377,7 @@ impl Engine {
         Ok(())
     }
 
-    /// How a message names the collation `key`: bare when that name finds
-    /// it, else with its schema.
+    /// How a message names collation `key`: bare when that finds it.
     pub(crate) fn collation_shown(&self, key: &str) -> String {
         let (schema, bare) = split_key(key);
         let quote = crate::eval::strings::pg_quote_ident;

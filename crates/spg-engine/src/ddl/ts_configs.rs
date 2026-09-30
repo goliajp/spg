@@ -1,8 +1,6 @@
-//! `CREATE`, `ALTER` and `DROP TEXT SEARCH CONFIGURATION`.
-//!
-//! A configuration made here maps token types to the dictionaries SPG
-//! performs; `to_tsvector` and the rest read it by name when they run,
-//! through `fts::names`, which the statement sets for its thread.
+//! `CREATE`, `ALTER` and `DROP TEXT SEARCH CONFIGURATION`. A configuration
+//! maps token types to the dictionaries SPG performs; `to_tsvector` and the
+//! rest read it by name through `fts::names`, set per statement.
 
 use alloc::format;
 use alloc::string::String;
@@ -14,7 +12,8 @@ use spg_sql::namespace::{SEP, bare_of, qualified_key, split_key};
 use spg_storage::{OidClass, TsConfigDef};
 
 use super::builtin_objects::{FIRST_UNPINNED_OID, builtin, catalog_key, stored_map};
-use super::conversions::{shown, written};
+use super::conversions::written;
+use super::owner_checks::{Owned, written as shown};
 use crate::fts::{TokenType, TsConfig, TsDict, TsMap};
 use crate::{Engine, EngineError, QueryResult};
 
@@ -210,7 +209,7 @@ impl Engine {
     }
 
     fn alter_ts_mapping(&mut self, name: &str, action: &TsMapping) -> Result<(), EngineError> {
-        let key = self.user_ts_config(name)?;
+        let key = self.user_ts_config(name, true)?;
         let cat = self.active_catalog();
         let mut map = cat.ts_config(&key).expect("found").map.clone();
         let oid = cat.oid_of(OidClass::TsConfig, &key).unwrap_or(0);
@@ -277,10 +276,11 @@ impl Engine {
         for name in names {
             let missing = match self.find_ts_config(name) {
                 Ok(Some(found)) => {
-                    let oid = match &found {
-                        Found::User(key) => self.ts_config_oid(key),
-                        Found::Builtin(oid, _) => *oid,
+                    let (key, oid) = match &found {
+                        Found::User(key) => (Some(key.as_str()), self.ts_config_oid(key)),
+                        Found::Builtin(oid, _) => (None, *oid),
                     };
+                    self.require_written_owner(Owned::TsConfig, key, name)?;
                     if oid < FIRST_UNPINNED_OID {
                         let shown = match &found {
                             Found::User(key) => self.ts_config_shown(key),
@@ -292,7 +292,7 @@ impl Engine {
                         )));
                     }
                     // a built-in one is taken over first, and stays hidden
-                    let key = self.user_ts_config(name)?;
+                    let key = self.user_ts_config(name, true)?;
                     keys.push(key);
                     continue;
                 }
@@ -318,7 +318,7 @@ impl Engine {
         name: &str,
         new_name: &str,
     ) -> Result<(), EngineError> {
-        let key = self.user_ts_config(name)?;
+        let key = self.user_ts_config(name, false)?;
         let schema = split_key(&key).0;
         let new_key = match key.rfind(SEP) {
             Some(i) => format!("{}{new_name}", &key[..=i]),
@@ -328,7 +328,7 @@ impl Engine {
     }
 
     fn set_ts_config_schema(&mut self, name: &str, schema: &str) -> Result<(), EngineError> {
-        let key = self.user_ts_config(name)?;
+        let key = self.user_ts_config(name, false)?;
         if !self.active_catalog().schema_exists(schema) {
             return Err(crate::schema_acl::schema_missing(schema));
         }
@@ -360,7 +360,7 @@ impl Engine {
         name: &str,
         role: &str,
     ) -> Result<(), EngineError> {
-        let key = self.user_ts_config(name)?;
+        let key = self.user_ts_config(name, false)?;
         self.active_catalog_mut().set_ts_config_owner(&key, role);
         Ok(())
     }

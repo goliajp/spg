@@ -27,6 +27,7 @@ impl Engine {
         new: &str,
     ) -> Result<QueryResult, EngineError> {
         let key = self.type_key(written);
+        self.require_type_owner(&key, written)?;
         self.active_catalog_mut()
             .rename_enum_value(&key, old, new)
             .map_err(EngineError::Storage)?;
@@ -45,6 +46,7 @@ impl Engine {
         position: Option<(bool, alloc::string::String)>,
     ) -> Result<QueryResult, EngineError> {
         let key = self.type_key(written);
+        self.require_type_owner(&key, written)?;
         let added = self
             .active_catalog_mut()
             .add_enum_value(&key, label, if_not_exists, position)

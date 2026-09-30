@@ -84,6 +84,7 @@ impl Engine {
                             sig.join(", ")
                         )));
                     }
+                    self.require_function_owner(&key, || alloc::format!("function {shown}"))?;
                     doomed.push(key);
                 }
                 None if if_exists => {

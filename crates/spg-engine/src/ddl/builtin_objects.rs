@@ -9,6 +9,7 @@ use spg_sql::namespace::SEP;
 use spg_storage::{ConversionDef, OidClass, TsConfigDef};
 
 use super::conversions::Found as ConversionFound;
+use super::owner_checks::{Owned, written};
 use super::ts_configs::Found;
 use crate::fts::{TokenType, TsConfig};
 use crate::{Engine, EngineError};
@@ -51,10 +52,28 @@ pub(super) fn catalog_key(bare: &str) -> String {
 pub(super) const FIRST_UNPINNED_OID: i64 = 12_000;
 
 impl Engine {
-    /// The configuration `ALTER` changes: a built-in one is first taken
-    /// over, under its own OID, as one made here.
-    pub(super) fn user_ts_config(&mut self, name: &str) -> Result<String, EngineError> {
-        match self.ts_config_named(name)? {
+    /// The configuration `ALTER` changes, once the current role may act as
+    /// its owner (named `as_written`, or bare): a built-in one is first
+    /// taken over, under its own OID, as one made here.
+    pub(super) fn user_ts_config(
+        &mut self,
+        name: &str,
+        as_written: bool,
+    ) -> Result<String, EngineError> {
+        let found = self.ts_config_named(name)?;
+        let (key, bare) = match &found {
+            Found::User(key) => (Some(key.as_str()), spg_sql::namespace::bare_of(key)),
+            Found::Builtin(_, n) => (None, *n),
+        };
+        let shown = if as_written {
+            written(name)
+        } else {
+            String::from(bare)
+        };
+        self.require_key_owner(Owned::TsConfig, key, || {
+            format!("text search configuration {shown}")
+        })?;
+        match found {
             Found::User(key) => Ok(key),
             Found::Builtin(oid, name) => {
                 let key = catalog_key(name);
@@ -76,10 +95,17 @@ impl Engine {
         }
     }
 
-    /// The conversion `ALTER` changes: a built-in one is first taken over,
-    /// under its own OID, as one made here.
+    /// The conversion `ALTER` changes, once the current role may act as its
+    /// owner: a built-in one is first taken over, under its own OID, as one
+    /// made here.
     pub(super) fn user_conversion(&mut self, name: &str) -> Result<String, EngineError> {
-        match self.conversion_named(name)? {
+        let found = self.conversion_named(name)?;
+        let (key, bare) = match &found {
+            ConversionFound::User(key) => (Some(key.as_str()), spg_sql::namespace::bare_of(key)),
+            ConversionFound::Builtin(_, n) => (None, *n),
+        };
+        self.require_key_owner(Owned::Conversion, key, || format!("conversion {bare}"))?;
+        match found {
             ConversionFound::User(key) => Ok(key),
             ConversionFound::Builtin(oid, name) => {
                 let c = crate::system_catalog::builtin_conversion(self.active_catalog(), name)

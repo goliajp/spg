@@ -11,11 +11,13 @@
 //! it holds WITH GRANT OPTION, in its own.
 
 use alloc::collections::BTreeSet;
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_storage::{AclItem, priv_bits};
 
+use crate::role_directory::RoleDirectory;
 use crate::{Engine, EngineError};
 
 /// What an object of one kind starts with.
@@ -193,6 +195,24 @@ impl Engine {
                 .effective_roles(self.current_role())
                 .iter()
                 .any(|r| r.eq_ignore_ascii_case(owner))
+    }
+
+    /// PostgreSQL's refusal unless the current role may act as `owner`
+    /// (`None`: the bootstrap superuser); `what` names the object as the
+    /// message does (`function f`, `type s.t`).
+    pub(crate) fn require_owner(
+        &self,
+        owner: Option<&str>,
+        what: impl FnOnce() -> String,
+    ) -> Result<(), EngineError> {
+        let owner = String::from(RoleDirectory::of(self).owner_name(owner));
+        if self.acts_as_owner(&owner) {
+            return Ok(());
+        }
+        Err(EngineError::Unsupported(format!(
+            "must be owner of {}",
+            what()
+        )))
     }
 
     /// What a GRANT or REVOKE by the current role may touch on `target`,

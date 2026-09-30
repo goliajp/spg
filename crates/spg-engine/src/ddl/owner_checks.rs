@@ -1,0 +1,226 @@
+//! Who may change an object: a role that may act as its owner (the owner,
+//! a member of the owner role, or a superuser), as on PostgreSQL. Each
+//! check names the object as PostgreSQL's message for that statement does.
+
+use alloc::format;
+use alloc::string::String;
+
+use spg_sql::ast::AlterObjectKind;
+use spg_sql::namespace::bare_of;
+use spg_storage::NonTableKind;
+
+use crate::{Engine, EngineError};
+
+/// A catalog object whose owner its definition records, by key.
+#[derive(Clone, Copy)]
+pub(crate) enum Owned {
+    Conversion,
+    Collation,
+    TsConfig,
+    Aggregate,
+}
+
+/// A name as written, with its schema when one was.
+pub(crate) fn written(name: &str) -> String {
+    name.replace(spg_sql::namespace::SEP, ".")
+}
+
+/// The owner an enum, composite or domain type filed under `key` records.
+pub(crate) fn type_owner<'a>(cat: &'a spg_storage::Catalog, key: &str) -> Option<&'a str> {
+    [
+        NonTableKind::EnumType,
+        NonTableKind::CompositeType,
+        NonTableKind::DomainType,
+    ]
+    .into_iter()
+    .find_map(|k| cat.object_owner(k, key))
+}
+
+impl Engine {
+    /// `ALTER <kind> … RENAME TO` / `OWNER TO` on a relation, a type or a
+    /// function. A missing object is left to the statement's own error;
+    /// the kinds that resolve their names elsewhere check there.
+    pub(super) fn require_alter_owner(
+        &self,
+        kind: AlterObjectKind,
+        name: &str,
+        args: Option<&[String]>,
+    ) -> Result<(), EngineError> {
+        use AlterObjectKind as K;
+        use NonTableKind as N;
+        let cat = self.active_catalog();
+        let (owner, what) = match kind {
+            K::View => {
+                let Some(v) = cat.view(name) else {
+                    return Ok(());
+                };
+                let owner = cat.object_owner(N::View, &v.name);
+                (owner, format!("view {}", bare_of(&v.name)))
+            }
+            K::MaterializedView => {
+                let Some(t) = cat
+                    .get(name)
+                    .filter(|_| cat.materialized_views().contains_key(name))
+                else {
+                    return Ok(());
+                };
+                let owner = t.schema().owner.as_deref();
+                (owner, format!("materialized view {}", bare_of(name)))
+            }
+            K::Sequence => {
+                let key = cat.path_key(name).unwrap_or_else(|| String::from(name));
+                let Some(def) = cat.sequences_all().get(&key) else {
+                    return Ok(());
+                };
+                let owner = crate::system_catalog::sequence_owner(cat, def);
+                (owner, format!("sequence {}", bare_of(&key)))
+            }
+            K::Type => {
+                let Some(key) = cat.user_type_key(name) else {
+                    return Ok(());
+                };
+                (type_owner(cat, &key), format!("type {}", written(name)))
+            }
+            K::Function => {
+                let Ok(Some(key)) = self.routine_key(name, args) else {
+                    return Ok(());
+                };
+                return self.require_function_owner(&key, || format!("function {}", bare_of(name)));
+            }
+            _ => return Ok(()),
+        };
+        self.require_owner(owner, || what)
+    }
+
+    /// Refuse unless the current role may act as the owner of the object
+    /// filed under `key`; no key is a built-in one, the bootstrap
+    /// superuser's.
+    pub(crate) fn require_key_owner(
+        &self,
+        owned: Owned,
+        key: Option<&str>,
+        what: impl FnOnce() -> String,
+    ) -> Result<(), EngineError> {
+        let cat = self.active_catalog();
+        let owner = key.and_then(|key| match owned {
+            Owned::Conversion => cat.conversion(key).and_then(|d| d.owner.as_deref()),
+            Owned::Collation => cat.collation(key).and_then(|d| d.owner.as_deref()),
+            Owned::TsConfig => cat.ts_config(key).and_then(|d| d.owner.as_deref()),
+            Owned::Aggregate => cat.aggregate(key).and_then(|d| d.owner.as_deref()),
+        });
+        self.require_owner(owner, what)
+    }
+
+    /// [`Self::require_key_owner`], naming the object as the statement
+    /// wrote it, as `DROP` and `COMMENT ON` do.
+    pub(crate) fn require_written_owner(
+        &self,
+        owned: Owned,
+        key: Option<&str>,
+        name: &str,
+    ) -> Result<(), EngineError> {
+        let word = match owned {
+            Owned::Conversion => "conversion",
+            Owned::Collation => "collation",
+            Owned::TsConfig => "text search configuration",
+            Owned::Aggregate => "aggregate",
+        };
+        self.require_key_owner(owned, key, || format!("{word} {}", written(name)))
+    }
+
+    /// The collation `found` names, checked as `ALTER` names it (bare) or,
+    /// given the statement's `written` name, as `DROP` does.
+    pub(super) fn require_collation_owner(
+        &self,
+        found: &super::collations::Found,
+        written: Option<&str>,
+    ) -> Result<(), EngineError> {
+        use super::collations::Found;
+        let (key, bare) = match found {
+            Found::User(key) => (Some(key.as_str()), bare_of(key)),
+            Found::Builtin(_, n) => (None, *n),
+        };
+        match written {
+            Some(name) => self.require_written_owner(Owned::Collation, key, name),
+            None => self.require_key_owner(Owned::Collation, key, || format!("collation {bare}")),
+        }
+    }
+
+    /// The function filed under `key`, named `what`.
+    pub(crate) fn require_function_owner(
+        &self,
+        key: &str,
+        what: impl FnOnce() -> String,
+    ) -> Result<(), EngineError> {
+        let cat = self.active_catalog();
+        let owner = cat.functions().get(key).and_then(|f| f.owner.as_deref());
+        self.require_owner(owner, what)
+    }
+
+    /// `COMMENT ON <kind> <name>` on a catalog object, a type, a function
+    /// or a schema, each named as written. A missing object is left to the
+    /// statement's own error; relations are checked where they resolve.
+    pub(crate) fn require_comment_owner(
+        &self,
+        kind: &str,
+        name: &str,
+        args: Option<&[String]>,
+    ) -> Result<(), EngineError> {
+        use super::{conversions, ts_configs};
+        let cat = self.active_catalog();
+        match kind {
+            "conversion" => match self.conversion_named(name) {
+                Ok(conversions::Found::User(k)) => {
+                    self.require_written_owner(Owned::Conversion, Some(&k), name)
+                }
+                Ok(conversions::Found::Builtin(..)) => {
+                    self.require_written_owner(Owned::Conversion, None, name)
+                }
+                Err(_) => Ok(()),
+            },
+            "collation" => match self.collation_named(name) {
+                Ok(found) => self.require_collation_owner(&found, Some(name)),
+                Err(_) => Ok(()),
+            },
+            "text search configuration" => match self.ts_config_named(name) {
+                Ok(ts_configs::Found::User(k)) => {
+                    self.require_written_owner(Owned::TsConfig, Some(&k), name)
+                }
+                Ok(ts_configs::Found::Builtin(..)) => {
+                    self.require_written_owner(Owned::TsConfig, None, name)
+                }
+                Err(_) => Ok(()),
+            },
+            "aggregate" => match self.aggregate_key(name, args.unwrap_or_default()) {
+                Ok(Some(k)) => self.require_written_owner(Owned::Aggregate, Some(&k), name),
+                _ => Ok(()),
+            },
+            "function" => match self.routine_key(name, args) {
+                Ok(Some(k)) => {
+                    self.require_function_owner(&k, || format!("function {}", written(name)))
+                }
+                _ => Ok(()),
+            },
+            "type" | "domain" => match cat.user_type_key(name) {
+                Some(key) => self.require_type_owner(&key, name),
+                None => Ok(()),
+            },
+            "schema" if cat.schema_exists(name) => self.require_schema_owner(name),
+            _ => Ok(()),
+        }
+    }
+
+    /// The type filed under `key`, named as the statement wrote it; no type
+    /// there is left to the statement's own error.
+    pub(crate) fn require_type_owner(&self, key: &str, name: &str) -> Result<(), EngineError> {
+        let cat = self.active_catalog();
+        let exists = cat.enum_types().contains_key(key)
+            || cat.composite_types().contains_key(key)
+            || cat.domain_types().contains_key(key);
+        if !exists {
+            return Ok(());
+        }
+        let owner = type_owner(cat, key);
+        self.require_owner(owner, || format!("type {}", written(name)))
+    }
+}

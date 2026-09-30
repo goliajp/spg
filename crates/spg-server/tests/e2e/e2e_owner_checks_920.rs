@@ -1,0 +1,238 @@
+//! 9.2.0 — only a role that may act as an object's owner changes it.
+//!
+//! PostgreSQL lets a superuser, the owner or a member of the owner role
+//! alter, drop or comment on a type, function, aggregate, conversion,
+//! collation, text search configuration or schema; anyone else gets
+//! `42501 must be owner of …`, the object named as that statement names
+//! it. SPG let any role do all of it. Expected values are PostgreSQL
+//! 18.6's for the same statements.
+
+use crate::e2e_collations_920::start_locale;
+use crate::e2e_drop_column_920::{err, one};
+use crate::e2e_table_locks_920::{connect, ok, unique_dir};
+
+const SETUP: &[&str] = &[
+    "CREATE ROLE ow_a",
+    "CREATE ROLE ow_b",
+    "CREATE ROLE ow_m",
+    "GRANT ow_a TO ow_m",
+    "CREATE SCHEMA ows AUTHORIZATION ow_a",
+    "GRANT CREATE, USAGE ON SCHEMA public TO ow_a, ow_b, ow_m",
+    "GRANT USAGE ON SCHEMA ows TO ow_b, ow_m",
+    "SET ROLE ow_a",
+    "CREATE TYPE ows.e AS ENUM ('a')",
+    "CREATE TYPE ows.c AS (x int)",
+    "CREATE DOMAIN ows.d AS int",
+    "CREATE FUNCTION ows.f(int) RETURNS int LANGUAGE sql AS 'SELECT 1'",
+    "CREATE FUNCTION ows.sf(int, int) RETURNS int LANGUAGE sql AS 'SELECT $1 + $2'",
+    "CREATE AGGREGATE ows.ag(int) (SFUNC = ows.sf, STYPE = int)",
+    "CREATE CONVERSION ows.cv FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1",
+    "CREATE COLLATION ows.co (provider = icu, locale = 'und')",
+    "CREATE COLLATION co (provider = icu, locale = 'und')",
+    "CREATE TEXT SEARCH CONFIGURATION ows.ts (COPY = simple)",
+    "CREATE FUNCTION f1(int) RETURNS int LANGUAGE sql AS 'SELECT 1'",
+    "CREATE VIEW ows.v AS SELECT 1 AS a",
+    "CREATE MATERIALIZED VIEW ows.mv AS SELECT 1 AS a",
+    "CREATE SEQUENCE ows.s",
+    "RESET ROLE",
+];
+
+#[test]
+fn a_role_that_does_not_own_an_object_cannot_change_it() {
+    let dir = unique_dir();
+    let (mut child, addr) = start_locale(&dir);
+    let mut s = connect(&addr);
+    for sql in SETUP {
+        ok(&mut s, sql);
+    }
+    ok(&mut s, "SET ROLE ow_b");
+    for (sql, what) in [
+        ("ALTER TYPE ows.e RENAME TO e2", "type ows.e"),
+        ("ALTER TYPE ows.e OWNER TO ow_b", "type ows.e"),
+        ("ALTER TYPE ows.e ADD VALUE 'b'", "type ows.e"),
+        ("ALTER TYPE ows.e RENAME VALUE 'a' TO 'z'", "type ows.e"),
+        ("ALTER DOMAIN ows.d SET NOT NULL", "type ows.d"),
+        ("ALTER DOMAIN ows.d OWNER TO ow_b", "type ows.d"),
+        ("ALTER FUNCTION ows.f(int) RENAME TO f2", "function f"),
+        ("ALTER FUNCTION ows.f(int) OWNER TO ow_b", "function f"),
+        ("ALTER AGGREGATE ows.ag(int) RENAME TO ag2", "function ag"),
+        ("ALTER AGGREGATE ows.ag(int) OWNER TO ow_b", "function ag"),
+        ("ALTER CONVERSION ows.cv RENAME TO cv2", "conversion cv"),
+        ("ALTER CONVERSION ows.cv OWNER TO ow_b", "conversion cv"),
+        ("ALTER COLLATION ows.co OWNER TO ow_b", "collation co"),
+        ("ALTER COLLATION co REFRESH VERSION", "collation co"),
+        (
+            "ALTER TEXT SEARCH CONFIGURATION ows.ts OWNER TO ow_b",
+            "text search configuration ts",
+        ),
+        (
+            "ALTER TEXT SEARCH CONFIGURATION ows.ts DROP MAPPING FOR asciiword",
+            "text search configuration ows.ts",
+        ),
+        ("COMMENT ON TYPE ows.c IS 'x'", "type ows.c"),
+        ("COMMENT ON DOMAIN ows.d IS 'x'", "type ows.d"),
+        ("COMMENT ON FUNCTION ows.f(int) IS 'x'", "function ows.f"),
+        (
+            "COMMENT ON AGGREGATE ows.ag(int) IS 'x'",
+            "aggregate ows.ag",
+        ),
+        ("COMMENT ON CONVERSION ows.cv IS 'x'", "conversion ows.cv"),
+        ("COMMENT ON COLLATION ows.co IS 'x'", "collation ows.co"),
+        (
+            "COMMENT ON TEXT SEARCH CONFIGURATION ows.ts IS 'x'",
+            "text search configuration ows.ts",
+        ),
+        ("COMMENT ON SCHEMA ows IS 'x'", "schema ows"),
+        ("COMMENT ON SCHEMA public IS 'x'", "schema public"),
+        ("DROP TYPE ows.c", "type ows.c"),
+        ("DROP DOMAIN ows.d", "type ows.d"),
+        ("DROP FUNCTION ows.f(int)", "function ows.f"),
+        ("DROP FUNCTION f1(int), nope(int)", "function f1"),
+        ("DROP AGGREGATE ows.ag(int)", "aggregate ows.ag"),
+        ("DROP CONVERSION ows.cv", "conversion ows.cv"),
+        ("DROP COLLATION ows.co", "collation ows.co"),
+        (
+            "DROP TEXT SEARCH CONFIGURATION ows.ts",
+            "text search configuration ows.ts",
+        ),
+        ("DROP SCHEMA ows", "schema ows"),
+        ("DROP SCHEMA ows CASCADE", "schema ows"),
+        ("ALTER VIEW ows.v RENAME TO v2", "view v"),
+        ("ALTER VIEW ows.v OWNER TO ow_b", "view v"),
+        (
+            "ALTER MATERIALIZED VIEW ows.mv RENAME TO mv2",
+            "materialized view mv",
+        ),
+        ("ALTER SEQUENCE ows.s OWNER TO ow_b", "sequence s"),
+    ] {
+        assert_eq!(
+            err(&mut s, sql),
+            format!("42501 must be owner of {what}"),
+            "{sql}"
+        );
+    }
+    assert_eq!(
+        err(&mut s, "DROP FUNCTION nope(int), f1(int)"),
+        "42883 function nope(integer) does not exist"
+    );
+    // what is not there is not refused for want of an owner
+    ok(&mut s, "DROP TYPE IF EXISTS nope");
+    let missing = err(&mut s, "ALTER TYPE nope ADD VALUE 'x'");
+    ok(&mut s, "RESET ROLE");
+    assert_eq!(err(&mut s, "ALTER TYPE nope ADD VALUE 'x'"), missing);
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT (SELECT count(*) FROM pg_type WHERE typnamespace = 'ows'::regnamespace \
+             AND typname IN ('e', 'c', 'd')), \
+             (SELECT count(*) FROM pg_proc WHERE proname IN ('f', 'ag', 'f1')), \
+             (SELECT count(*) FROM pg_conversion WHERE conname = 'cv'), \
+             (SELECT count(*) FROM pg_collation WHERE collname = 'co'), \
+             (SELECT count(*) FROM pg_ts_config WHERE cfgname = 'ts'), \
+             (SELECT count(*) FROM pg_description WHERE description = 'x')"
+        ),
+        "3|3|1|2|1|0"
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
+fn a_member_of_the_owner_role_acts_as_the_owner() {
+    let dir = unique_dir();
+    let (mut child, addr) = start_locale(&dir);
+    let mut s = connect(&addr);
+    for sql in SETUP {
+        ok(&mut s, sql);
+    }
+    ok(&mut s, "SET ROLE ow_m");
+    for sql in [
+        "ALTER FUNCTION ows.f(int) RENAME TO f2",
+        "ALTER CONVERSION ows.cv RENAME TO cv2",
+        "COMMENT ON TYPE ows.c IS 'by member'",
+        "DROP COLLATION ows.co",
+        "ALTER TYPE ows.e OWNER TO ow_m",
+        "ALTER TYPE ows.e OWNER TO ow_a",
+    ] {
+        ok(&mut s, sql);
+    }
+    ok(&mut s, "RESET ROLE");
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT (SELECT count(*) FROM pg_proc WHERE proname = 'f2'), \
+             (SELECT count(*) FROM pg_conversion WHERE conname = 'cv2'), \
+             obj_description('ows.c'::regtype, 'pg_type'), \
+             (SELECT count(*) FROM pg_collation WHERE collname = 'co'), \
+             (SELECT typowner::regrole::text FROM pg_type WHERE oid = 'ows.e'::regtype)"
+        ),
+        "1|1|by member|1|ow_a"
+    );
+    // a superuser is every object's owner
+    ok(&mut s, "DROP SCHEMA ows CASCADE");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
+fn only_a_superuser_changes_a_built_in_object() {
+    let dir = unique_dir();
+    let (mut child, addr) = start_locale(&dir);
+    let mut s = connect(&addr);
+    for sql in ["CREATE ROLE ow_b", "SET ROLE ow_b"] {
+        ok(&mut s, sql);
+    }
+    for (sql, what) in [
+        (
+            "ALTER CONVERSION utf8_to_iso_8859_1 RENAME TO x",
+            "conversion utf8_to_iso_8859_1",
+        ),
+        (
+            "ALTER CONVERSION utf8_to_iso_8859_1 OWNER TO ow_b",
+            "conversion utf8_to_iso_8859_1",
+        ),
+        (
+            "DROP CONVERSION pg_catalog.utf8_to_iso_8859_1",
+            "conversion pg_catalog.utf8_to_iso_8859_1",
+        ),
+        (
+            "COMMENT ON CONVERSION utf8_to_iso_8859_1 IS 'x'",
+            "conversion utf8_to_iso_8859_1",
+        ),
+        (
+            "ALTER TEXT SEARCH CONFIGURATION english RENAME TO x",
+            "text search configuration english",
+        ),
+        (
+            "ALTER TEXT SEARCH CONFIGURATION english ALTER MAPPING FOR asciiword WITH simple",
+            "text search configuration english",
+        ),
+        (
+            "DROP TEXT SEARCH CONFIGURATION simple",
+            "text search configuration simple",
+        ),
+        ("ALTER COLLATION \"C\" RENAME TO c2", "collation C"),
+        ("DROP COLLATION \"C\"", "collation C"),
+        ("COMMENT ON COLLATION \"C\" IS 'x'", "collation C"),
+        ("ALTER AGGREGATE sum(int) RENAME TO s2", "function sum"),
+        ("DROP AGGREGATE sum(int)", "aggregate sum"),
+    ] {
+        assert_eq!(
+            err(&mut s, sql),
+            format!("42501 must be owner of {what}"),
+            "{sql}"
+        );
+    }
+    ok(&mut s, "RESET ROLE");
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT (SELECT count(*) FROM pg_conversion WHERE conname = 'utf8_to_iso_8859_1'), \
+             (SELECT count(*) FROM pg_ts_config WHERE cfgname = 'english'), \
+             to_tsvector('english', 'running')"
+        ),
+        "1|1|'run':1"
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

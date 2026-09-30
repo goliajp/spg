@@ -653,8 +653,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             || msg.contains("permission denied for sequence")
             || msg.contains("permission denied for schema")
             || msg.contains("permission denied for function")
-            || msg.contains("must be owner of table")
-            || msg.contains("must be owner of database")
+            || msg.contains("must be owner of ")
             || msg.contains("permission denied to ")
         {
             "42501"

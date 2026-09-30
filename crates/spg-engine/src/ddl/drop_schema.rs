@@ -17,9 +17,11 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         let mut removed = 0usize;
         for name in names {
-            // 9.0.0 (C9) — a schema owns relations now, so RESTRICT (the
-            // default) has something to refuse and CASCADE has something
-            // to take. PostgreSQL 18.6's sentences, measured.
+            if self.active_catalog().schema_exists(name) {
+                self.require_schema_owner(name)?;
+            }
+            // RESTRICT (the default) refuses what the schema holds, CASCADE
+            // takes it; PostgreSQL 18.6's sentences, measured
             let owned = self.relations_in_schema(name);
             let mut functions = self.functions_in_schema(name);
             functions.extend(self.types_in_schema(name));

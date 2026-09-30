@@ -334,16 +334,10 @@ mod e2e_native_sessions_920;
 mod e2e_not_null_detail_round117;
 mod e2e_notify_wire_round222;
 mod e2e_nowal_returning_round182;
-#[allow(
-    clippy::doc_markdown,
-    clippy::cast_possible_truncation,
-    clippy::uninlined_format_args,
-    unused_mut,
-    unused_variables
-)]
 mod e2e_observability;
 mod e2e_oid_comparison_900;
 mod e2e_oid_numbering_920;
+mod e2e_owner_checks_920;
 mod e2e_panel_collation_v7395;
 mod e2e_parallel_freezer;
 mod e2e_parse_analysis_wire_v7411;

@@ -1,6 +1,7 @@
 //! DDL execution: CREATE / DROP / ALTER of schema objects.
 
 mod add_column;
+mod aggregate_attrs;
 mod aggregate_deps;
 pub(crate) mod aggregates;
 mod alter_hierarchy;
@@ -14,6 +15,7 @@ pub(crate) mod conversions;
 mod drop_column_deps;
 mod drop_schema;
 pub(crate) mod inherited_columns;
+mod owner_checks;
 mod ts_config_deps;
 mod ts_config_names;
 pub(crate) mod ts_configs;
@@ -6483,8 +6485,8 @@ impl Engine {
         new_name: &str,
     ) -> Result<(), EngineError> {
         use spg_sql::ast::AlterObjectKind as K;
-        // 9.0.2 (C9) — a relation keeps its schema through a rename: the
-        // new key is the stored key with its last part replaced.
+        self.require_alter_owner(kind, name, args)?;
+        // a relation keeps its schema: the stored key's last part changes
         let relation_key = |cat: &spg_storage::Catalog| -> Option<String> {
             match kind {
                 K::View => cat.view(name).map(|v| v.name.clone()),
@@ -6562,13 +6564,9 @@ impl Engine {
         Ok(())
     }
 
-    /// 9.0.0 — `ALTER {SEQUENCE|VIEW|MATERIALIZED VIEW|TYPE|DOMAIN|
-    /// FUNCTION} <name> … OWNER TO <role>`.
-    ///
-    /// Measured on PostgreSQL 18.6: the role must exist (`role "x" does
-    /// not exist`), and so must the object — `relation "x" does not
-    /// exist` for a view or a sequence, `type "x" does not exist`,
-    /// `function x() does not exist`.
+    /// `ALTER {SEQUENCE|VIEW|MATERIALIZED VIEW|TYPE|DOMAIN|FUNCTION} <name>
+    /// … OWNER TO <role>`. As on PostgreSQL 18.6 the role must exist, then
+    /// the object (`relation "x"`, `type "x"`, `function x()` does not exist).
     pub(crate) fn exec_alter_object_owner(
         &mut self,
         kind: spg_sql::ast::AlterObjectKind,
@@ -6583,6 +6581,7 @@ impl Engine {
                 "role \"{role}\" does not exist"
             )));
         }
+        self.require_alter_owner(kind, name, args)?;
         let missing_relation = || {
             EngineError::Storage(spg_storage::StorageError::TableNotFound {
                 name: alloc::string::String::from(name),
@@ -6668,7 +6667,7 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         use spg_sql::ast::AlterDomainAction as A;
         let key = self.active_catalog().user_type_key(name);
-        let name = key.as_deref().unwrap_or(name);
+        let (written, name) = (name, key.as_deref().unwrap_or(name));
         let not_found = || {
             EngineError::Storage(spg_storage::StorageError::Corrupt(alloc::format!(
                 "type \"{name}\" does not exist"
@@ -6677,6 +6676,7 @@ impl Engine {
         if !self.active_catalog().domain_types().contains_key(name) {
             return Err(not_found());
         }
+        self.require_type_owner(name, written)?;
         match action {
             A::AddConstraint { name: cname, check } => {
                 let dom = self

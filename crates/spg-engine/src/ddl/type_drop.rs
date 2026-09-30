@@ -34,6 +34,7 @@ impl Engine {
                 self.type_target_missing(&key, if_exists)?;
                 continue;
             }
+            self.require_type_owner(&key, name)?;
             self.settle_type_uses(&key, cascade)?;
             self.drop_user_type(&key);
             removed += 1;
@@ -66,6 +67,7 @@ impl Engine {
                 self.type_target_missing(&key, if_exists)?;
                 continue;
             }
+            self.require_type_owner(&key, name)?;
             self.settle_type_uses(&key, cascade)?;
             self.drop_user_type(&key);
             removed += 1;
