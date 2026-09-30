@@ -1230,11 +1230,10 @@ pub(crate) fn regtype_name_to_oid(name: &str) -> Option<i64> {
         "pg_lsn" => 3220,
         "regtype" => 2206,
         "regclass" => 2205,
+        "regconfig" => 3734,
         "regproc" => 24,
-        // v7.39 (round 640) — `'xid'::regtype` answered `type "xid" does
-        // not exist` while `NULL::xid` resolved, because the two go
-        // through different tables. Same three row-header types
-        // `pg_attribute` names.
+        // the row-header types `pg_attribute` names; `NULL::xid` resolved
+        // through another table, so `'xid'::regtype` must too
         "xid" => 28,
         "xid8" => 5069,
         "tid" => 27,
@@ -3883,6 +3882,7 @@ pub(crate) fn regtype_oid_to_name(oid: i64) -> Option<&'static str> {
         1034 => "aclitem[]",
         2205 => "regclass",
         2206 => "regtype",
+        3734 => "regconfig",
         2249 => "record",
         2277 => "anyarray",
         2278 => "void",

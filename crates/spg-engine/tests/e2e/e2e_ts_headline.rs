@@ -287,15 +287,15 @@ fn option_validation_matches_pg() {
     assert_eq!(
         ok(
             &mut e,
-            "SELECT ts_headline('a b c', 'a'::tsquery, 'StartSel=\"[\", StopSel=\"]\"')"
+            "SELECT ts_headline('a b c', 'b'::tsquery, 'StartSel=\"[\", StopSel=\"]\"')"
         ),
-        "[a] b c"
+        "a [b] c"
     );
     assert_eq!(
         ok(
             &mut e,
-            "SELECT ts_headline('a b c', 'a'::tsquery, 'HighlightAll=zzz')"
+            "SELECT ts_headline('a b c', 'b'::tsquery, 'HighlightAll=zzz')"
         ),
-        "<b>a</b> b c"
+        "a <b>b</b> c"
     );
 }

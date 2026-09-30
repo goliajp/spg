@@ -327,13 +327,10 @@ fn round708_the_alter_and_drop_batch_validates_its_names() {
         .unwrap();
 }
 
-/// v7.39 (round 709) — the S05g ④ second batch: twelve probes, nine now
-/// byte-identical with PG18. The three that stay different are judgements,
-/// not gaps: DROP SERVER / DROP FOREIGN TABLE join the foreign-data
-/// warning family (a dump's CREATE→DROP sequence must stay consistent with
-/// round 706's accepted CREATE), and the two CREATEs that reference a
-/// FUNCTION (event trigger, access method) wait on a function-existence
-/// predicate — recorded, not half-done.
+/// v7.39 (round 709) — the second batch of name checks, as on PG18. DROP
+/// SERVER / DROP FOREIGN TABLE warn like the CREATEs a dump pairs them
+/// with; the CREATEs that reference a FUNCTION (event trigger, access
+/// method) wait on a function-existence predicate.
 #[test]
 fn round709_the_second_batch_validates_its_names() {
     let mut e = Engine::new();
@@ -343,7 +340,7 @@ fn round709_the_second_batch_validates_its_names() {
             "collation \"nosuch709\" for encoding \"UTF8\" does not exist",
         ),
         (
-            "ALTER TEXT SEARCH CONFIGURATION nosuch709 OWNER TO bench",
+            "ALTER TEXT SEARCH CONFIGURATION nosuch709 OWNER TO postgres",
             "text search configuration \"nosuch709\" does not exist",
         ),
         (
@@ -383,12 +380,13 @@ fn round709_the_second_batch_validates_its_names() {
         err_of(&mut e, "ALTER COLLATION \"en_US\" RENAME TO whatever")
             .contains("built-in collation \"en_US\" cannot be altered")
     );
-    // The legitimate forms: a shipped ts config, a real large object, and
-    // every IF EXISTS spelling.
-    ok(
-        &mut e,
-        "ALTER TEXT SEARCH CONFIGURATION english OWNER TO postgres",
-    );
+    // The legitimate forms: a ts config made here, a large object, IF EXISTS.
+    for sql in [
+        "CREATE TEXT SEARCH CONFIGURATION myc (COPY = english)",
+        "ALTER TEXT SEARCH CONFIGURATION myc OWNER TO postgres",
+    ] {
+        ok(&mut e, sql);
+    }
     let lo = match e.execute("SELECT lo_create(4242)").unwrap() {
         QueryResult::Rows { rows, .. } => spg_engine::eval::value_to_text(&rows[0].values[0]),
         other => panic!("{other:?}"),

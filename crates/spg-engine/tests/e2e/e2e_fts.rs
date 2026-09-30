@@ -87,10 +87,8 @@ fn to_tsvector_null_text_is_null() {
 
 #[test]
 fn to_tsvector_rejects_unsupported_config() {
-    // v7.38.18 — `spanish` used to be the example of an unsupported
-    // config. It is implemented now, from Snowball's published
-    // algorithm and verified word-for-word against PG 18.4 over 1,847
-    // words, so the example moved to one that really is not there.
+    // `spanish` is performed now (Snowball's algorithm, checked against
+    // PG over 1,847 words); these are not.
     let mut e = eng();
     for cfg in ["portuguese", "russian", "no_such_config"] {
         let err = e
@@ -98,7 +96,7 @@ fn to_tsvector_rejects_unsupported_config() {
             .unwrap_err();
         let msg = format!("{err:?}");
         assert!(
-            msg.contains("not implemented") && msg.contains(cfg),
+            msg.contains(&format!("configuration \\\"{cfg}\\\" does not exist")),
             "expected unsupported-config error for {cfg}, got: {msg}"
         );
     }
@@ -296,7 +294,7 @@ fn set_default_text_search_config_recognised() {
     ok(&mut e, "SET default_text_search_config = 'english'");
     assert_eq!(
         e.session_param("default_text_search_config"),
-        Some("english")
+        Some("pg_catalog.english")
     );
 }
 

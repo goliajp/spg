@@ -14236,33 +14236,9 @@ fn apply_function_dispatch(
             // Resolve the text-search config (arg 0 in the 3-arg form,
             // else the session default; unknown → error like the tsquery
             // builders).
-            let config = if args.len() == 3 {
-                match &args[0] {
-                    Value::Null => return Ok(Value::Null),
-                    Value::Text(c) => {
-                        crate::fts::TsConfig::from_name(c).ok_or_else(|| EvalError::TypeMismatch {
-                            detail: alloc::format!(
-                                "text search config not implemented: {c:?} (supported: simple, english)"
-                            ),
-                        })?
-                    }
-                    other => {
-                        return Err(EvalError::TypeMismatch {
-                            detail: alloc::format!(
-                                "{name}() config arg must be text, got {}",
-                                crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                            ),
-                        });
-                    }
-                }
-            } else {
-                // v7.39 (read01 round 44) — unset default resolves to
-                // english, matching PG's initdb default.
-                match ctx.default_text_search_config {
-                    Some(n) => crate::fts::TsConfig::from_name(n)
-                        .unwrap_or(crate::fts::TsConfig::English),
-                    None => crate::fts::TsConfig::English,
-                }
+            let config_arg = (args.len() == 3).then(|| &args[0]);
+            let Some(config) = super::textsearch::ts_config_of(name, config_arg, ctx)? else {
+                return Ok(Value::Null);
             };
             // PG runs each selected scalar through to_tsvector separately
             // and concatenates with a one-position gap between values, so a
@@ -14272,7 +14248,7 @@ fn apply_function_dispatch(
                 alloc::vec::Vec::new();
             let mut base: u16 = 0;
             for seg in &segments {
-                let lexs = crate::fts::to_tsvector(config, seg);
+                let lexs = crate::fts::to_tsvector(&config, seg);
                 let mut seg_max: u16 = 0;
                 for lex in &lexs {
                     for p in &lex.positions {
@@ -15189,10 +15165,14 @@ fn apply_function_dispatch(
                 }),
             }
         }
-        // get_current_ts_config() — the default_text_search_config
-        // GUC. SPG's FTS pipeline is the PG 'english' simple path.
         "get_current_ts_config" => {
-            Ok(Value::text::<String>("english".into()))
+            let scope = crate::eval::reg_types::RegScope {
+                cat: ctx.catalog,
+                engine: ctx.engine,
+            };
+            let name = ctx.default_text_search_config.unwrap_or("pg_catalog.english");
+            let kind = spg_storage::RegKind::Config;
+            crate::eval::reg_types::from_text(scope, kind, name)
         }
         // ts_lexize(dict, token) — one token through a dictionary: the
         // simple one only lowercases; a snowball one drops its language's
@@ -15213,23 +15193,15 @@ fn apply_function_dispatch(
                 Value::Null => return Ok(Value::Null),
                 _ => return Err(EvalError::TypeMismatch { detail: "ts_lexize() takes 2 TEXT args".into() }),
             };
-            use crate::fts::TsConfig;
-            let config = match dict.trim().trim_start_matches("pg_catalog.").to_ascii_lowercase().as_str() {
-                "simple" => TsConfig::Simple,
-                "english_stem" => TsConfig::English,
-                "french_stem" => TsConfig::French,
-                "german_stem" => TsConfig::German,
-                "spanish_stem" => TsConfig::Spanish,
-                _ => {
-                    return Err(EvalError::TypeMismatch {
-                        detail: alloc::format!("text search dictionary \"{dict}\" does not exist"),
-                    });
-                }
+            let Some(dict) = crate::fts::TsDict::from_name(dict) else {
+                return Err(EvalError::TypeMismatch {
+                    detail: alloc::format!("text search dictionary \"{dict}\" does not exist"),
+                });
             };
-            let lexeme = if token.is_empty() || config.is_stopword(&token) {
+            let lexeme = if token.is_empty() {
                 String::new()
             } else {
-                config.stem(&token)
+                dict.lexize(&token).unwrap_or_default()
             };
             Ok(Value::TextArray(if lexeme.is_empty() {
                 alloc::vec::Vec::new()

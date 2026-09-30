@@ -2672,7 +2672,7 @@ impl Engine {
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
         cancel.check()?;
-        crate::collate::names::install(self.statement_collation_names());
+        self.install_statement_names();
         // A read-only transaction refuses writes.
         //
         // Here because this is the one point the simple-query and the
@@ -3035,6 +3035,16 @@ impl Engine {
                 kind: spg_sql::ast::AlterObjectKind::Collation,
                 ..
             }) => self.exec_collation_statement(s),
+            ref s @ (Statement::CreateTsConfig { .. }
+            | Statement::AlterTsMapping { .. }
+            | Statement::DropObjects {
+                kind: spg_sql::ast::AlterObjectKind::TsConfig,
+                ..
+            }
+            | Statement::AlterObjectSetSchema {
+                kind: spg_sql::ast::AlterObjectKind::TsConfig,
+                ..
+            }) => self.exec_ts_config_statement(s),
             ref s @ (Statement::AlterObjectSetSchema { .. }
             | Statement::DropObjects { .. }
             | Statement::CreateConversion { .. }) => self.exec_conversion_statement(s),
@@ -3147,21 +3157,6 @@ impl Engine {
                                 ),
                                 _ => alloc::format!("language \"{n}\" does not exist"),
                             }));
-                        }
-                    }
-                    // v7.39 (round 709) — batch-2 name checks, each wording
-                    // a PG18 measurement.
-                    K::TsConfigName => {
-                        for n in &names {
-                            // One list with the pg_ts_config synth: SPG
-                            // ships `simple` and `english`.
-                            if !n.eq_ignore_ascii_case("simple")
-                                && !n.eq_ignore_ascii_case("english")
-                            {
-                                return Err(EngineError::Unsupported(alloc::format!(
-                                    "text search configuration \"{n}\" does not exist"
-                                )));
-                            }
                         }
                     }
                     K::EventTriggerName => {
@@ -3769,10 +3764,7 @@ impl Engine {
             }
             // v6.7.3 — COMPACT COLD SEGMENTS.
             Statement::CompactColdSegments => self.exec_compact_cold_segments(),
-            // v7.12.1 — SET / RESET session parameter. Engine
-            // tracks the value in `session_params`; FTS dispatcher
-            // reads `default_text_search_config`. Everything else
-            // is a recorded no-op (PG dump compat).
+            // SET / RESET: kept in `session_params`, read by what uses it.
             Statement::SetParameter { name, value, local } => {
                 // v7.39 (round 501) — a name PG18 does not know, or one a
                 // session cannot change, is an error there and was
@@ -3888,12 +3880,18 @@ impl Engine {
                         });
                     }
                 }
-                // v7.38 (read01 P3.19) — `SET LOCAL` scopes the change to
-                // the current transaction: record the prior value in the
-                // undo log so COMMIT / ROLLBACK (and ROLLBACK TO) restore
-                // it. Outside a transaction block it has no lasting effect
-                // (PG scopes it to the implicit single-statement txn), so
-                // it is dropped rather than persisted to the session.
+                // stored as the configuration's qualified name, as on PG
+                let config = match &value {
+                    spg_sql::ast::SetValue::String(s) | spg_sql::ast::SetValue::Ident(s)
+                        if name.eq_ignore_ascii_case("default_text_search_config") =>
+                    {
+                        Some(self.canonical_ts_config(s)?)
+                    }
+                    _ => None,
+                };
+                let value = config.map_or(value, spg_sql::ast::SetValue::String);
+                // `SET LOCAL` lasts until the transaction ends (outside a
+                // block, until the statement does): the undo log restores it.
                 if local {
                     self.set_local_param(name, value);
                 } else {

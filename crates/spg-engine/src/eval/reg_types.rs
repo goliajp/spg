@@ -86,7 +86,10 @@ fn catalog_rows(scope: RegScope, kind: RegKind) -> Vec<(i64, String)> {
     let empty = Catalog::new();
     let cat = scope.cat.unwrap_or(&empty);
     let rows = match kind {
-        RegKind::Config => crate::system_catalog::synth_pg_ts_config(cat).1,
+        RegKind::Config => {
+            let roles = crate::role_directory::RoleDirectory::for_shape_only();
+            crate::system_catalog::synth_pg_ts_config(cat, &roles).1
+        }
         RegKind::Dictionary => crate::system_catalog::synth_pg_ts_dict(cat).1,
         _ => {
             let roles = crate::role_directory::RoleDirectory::for_shape_only();
@@ -135,6 +138,9 @@ pub(crate) fn from_text(
         }
         RegKind::Collation if let Some(engine) = scope.engine => {
             engine.regcollation_oid(t, ident).map_err(fail)?
+        }
+        RegKind::Config if let Some(engine) = scope.engine => {
+            engine.regconfig_oid(t).map_err(fail)?
         }
         RegKind::Config | RegKind::Dictionary | RegKind::Collation => {
             let name = ident(unqualified(t));
@@ -239,6 +245,7 @@ fn name_of(scope: RegScope, kind: RegKind, oid: i64) -> Option<String> {
         }
         RegKind::Role => Some(pg_quote_ident(&scope.engine?.role_name_for_oid(oid)?)),
         RegKind::Collation if let Some(e) = scope.engine => e.regcollation_name(oid),
+        RegKind::Config if let Some(e) = scope.engine => e.regconfig_name(oid),
         RegKind::Config | RegKind::Dictionary | RegKind::Collation => catalog_rows(scope, kind)
             .into_iter()
             .find(|(o, _)| *o == oid)

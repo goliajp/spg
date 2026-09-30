@@ -20,13 +20,6 @@ fn text_array(v: &spg_storage::Value<'_>) -> Vec<Option<String>> {
     }
 }
 
-fn text(v: &spg_storage::Value<'_>) -> String {
-    match v {
-        spg_storage::Value::Text(s) => s.to_string(),
-        other => panic!("expected Text, got {other:?}"),
-    }
-}
-
 #[test]
 fn tsvector_to_array_extracts_sorted_lexemes() {
     let mut e = Engine::new();
@@ -69,8 +62,9 @@ fn array_to_tsvector_rejects_nulls() {
 #[test]
 fn get_current_ts_config_returns_english() {
     let mut e = Engine::new();
+    // a regconfig, as on PG
     assert_eq!(
-        text(&first(&mut e, "SELECT get_current_ts_config()")),
+        spg_engine::eval::value_to_text(&first(&mut e, "SELECT get_current_ts_config()")),
         "english"
     );
 }

@@ -18,6 +18,7 @@ mod routine;
 mod schema;
 mod sequence;
 pub use maintain::MaintainKind;
+pub use objects::TsMapping;
 pub use routine::{
     FunctionArg, FunctionArgMode, FunctionArgType, FunctionBody, FunctionReturn, RoutineKind,
 };
@@ -290,9 +291,9 @@ pub enum AlterObjectKind {
     Function,
     /// 9.2.0
     Schema,
-    /// An encoding conversion.
     Conversion,
     Collation,
+    TsConfig,
 }
 
 /// 9.2.0 — a table-level lock mode, as `LOCK TABLE … IN <mode> MODE`
@@ -387,8 +388,6 @@ pub enum ValidateOnlyKind {
     AggregateName,
     /// `DROP LANGUAGE <l>`: unknown, or required by the system.
     LanguageName,
-    /// v7.39 (round 709) — a text search configuration name.
-    TsConfigName,
     /// An event trigger name; there are none.
     EventTriggerName,
     /// A tablespace name; only the two built-in ones exist.
@@ -523,6 +522,17 @@ pub enum Statement {
     },
     /// `ALTER COLLATION <name> REFRESH VERSION`.
     RefreshCollationVersion(String),
+    /// `CREATE TEXT SEARCH CONFIGURATION <name> ({option = value}, …)`;
+    /// options keep their written order, keys folded.
+    CreateTsConfig {
+        name: String,
+        options: Vec<(String, String)>,
+    },
+    /// `ALTER TEXT SEARCH CONFIGURATION <name> {ADD|ALTER|DROP} MAPPING …`.
+    AlterTsMapping {
+        name: String,
+        action: TsMapping,
+    },
     /// `CREATE [DEFAULT] CONVERSION <name> FOR '<src>' TO '<dst>' FROM <fn>`.
     CreateConversion {
         name: String,
@@ -4239,24 +4249,13 @@ impl Statement {
             // 9.0.0 — ALTER <object> OWNER TO writes the catalog.
             Self::AlterObjectRename { kind, .. }
             | Self::AlterObjectOwner { kind, .. }
-            | Self::AlterObjectSetSchema { kind, .. } => Some(match kind {
-                AlterObjectKind::Sequence => "ALTER SEQUENCE",
-                AlterObjectKind::View => "ALTER VIEW",
-                AlterObjectKind::MaterializedView => "ALTER MATERIALIZED VIEW",
-                AlterObjectKind::Type => "ALTER TYPE",
-                AlterObjectKind::Function => "ALTER FUNCTION",
-                AlterObjectKind::Schema => "ALTER SCHEMA",
-                AlterObjectKind::Conversion => "ALTER CONVERSION",
-                AlterObjectKind::Collation => "ALTER COLLATION",
-            }),
-            Self::DropObjects { kind, .. } => Some(match kind {
-                AlterObjectKind::Conversion => "DROP CONVERSION",
-                AlterObjectKind::Collation => "DROP COLLATION",
-                _ => "DROP",
-            }),
+            | Self::AlterObjectSetSchema { kind, .. } => Some(kind.alter_tag()),
+            Self::DropObjects { kind, .. } => Some(kind.drop_tag()),
             Self::CreateConversion { .. } => Some("CREATE CONVERSION"),
             Self::CreateCollation { .. } => Some("CREATE COLLATION"),
             Self::RefreshCollationVersion(_) => Some("ALTER COLLATION"),
+            Self::CreateTsConfig { .. } => Some("CREATE TEXT SEARCH CONFIGURATION"),
+            Self::AlterTsMapping { .. } => Some("ALTER TEXT SEARCH CONFIGURATION"),
             Self::DropDomain { .. } => Some("DROP DOMAIN"),
             Self::CreateSchema(_) => Some("CREATE SCHEMA"),
             Self::DropSchema { .. } => Some("DROP SCHEMA"),
@@ -6498,7 +6497,9 @@ impl Statement {
             | Statement::DropObjects { .. }
             | Statement::CreateConversion { .. }
             | Statement::CreateCollation { .. }
-            | Statement::RefreshCollationVersion(_) => false,
+            | Statement::RefreshCollationVersion(_)
+            | Statement::CreateTsConfig { .. }
+            | Statement::AlterTsMapping { .. } => false,
             // v7.39 (round 750) — a credential rotation persists.
             Statement::AlterRolePassword { .. } => true,
             Statement::DropAggregate { .. } => false,
@@ -6839,7 +6840,9 @@ impl fmt::Display for Statement {
             | Self::DropObjects { .. }
             | Self::CreateConversion { .. }
             | Self::CreateCollation { .. }
-            | Self::RefreshCollationVersion(_) => objects::fmt(self, f),
+            | Self::RefreshCollationVersion(_)
+            | Self::CreateTsConfig { .. }
+            | Self::AlterTsMapping { .. } => objects::fmt(self, f),
             Self::AlterRolePassword { name, password } => {
                 write!(f, "ALTER ROLE {}", quote_ident(name))?;
                 match password {
@@ -6882,9 +6885,6 @@ impl fmt::Display for Statement {
                     }
                 }
                 ValidateOnlyKind::ForeignInfra => f.write_str("CREATE SERVER"),
-                ValidateOnlyKind::TsConfigName => {
-                    write!(f, "DROP TEXT SEARCH CONFIGURATION {}", names.join(", "))
-                }
                 ValidateOnlyKind::EventTriggerName => {
                     write!(f, "DROP EVENT TRIGGER {}", names.join(", "))
                 }

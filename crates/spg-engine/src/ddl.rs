@@ -1,9 +1,4 @@
-//! DDL execution — every CREATE / DROP / ALTER for schema objects:
-//! tables and indexes, plus users, functions, triggers, sequences,
-//! views, types, domains, schemas, and materialized views. Lifted out
-//! of `lib.rs` (v7.32 engine modularisation). These `impl Engine`
-//! methods are dispatched from `Engine::execute` (hence pub(crate)) and
-//! drive the catalog / storage schema mutations.
+//! DDL execution: CREATE / DROP / ALTER of schema objects.
 
 mod add_column;
 mod alter_hierarchy;
@@ -16,6 +11,9 @@ pub(crate) mod conversions;
 mod drop_column_deps;
 mod drop_schema;
 pub(crate) mod inherited_columns;
+mod ts_config_deps;
+mod ts_config_names;
+pub(crate) mod ts_configs;
 mod type_drop;
 mod types;
 
@@ -6525,6 +6523,7 @@ impl Engine {
         match kind {
             K::Conversion => return self.rename_conversion(name, new_name),
             K::Collation => return self.rename_collation(name, new_name),
+            K::TsConfig => return self.rename_ts_config(name, new_name),
             K::View => cat.rename_view(name, new_name)?,
             K::MaterializedView => cat.rename_materialized_view(name, new_name)?,
             K::Type => {
@@ -6599,6 +6598,7 @@ impl Engine {
             K::Schema => return self.alter_schema_owner(name, role),
             K::Conversion => return self.set_conversion_owner(name, role),
             K::Collation => return self.set_collation_owner(name, role),
+            K::TsConfig => return self.set_ts_config_owner(name, role),
             K::Sequence => {
                 let def = self
                     .active_catalog_mut()

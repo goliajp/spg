@@ -248,7 +248,7 @@ impl Engine {
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
         cancel.check()?;
-        crate::collate::names::install(self.statement_collation_names());
+        self.install_statement_names();
         // 9.0.0 — one clock reading for this statement; see
         // `Engine::begin_statement`.
         let _stmt_clock = self.begin_statement();
@@ -287,7 +287,7 @@ impl Engine {
         ) -> Result<(), EngineError>,
     {
         cancel.check()?;
-        crate::collate::names::install(self.statement_collation_names());
+        self.install_statement_names();
         // 9.0.0 — one clock reading for this statement; see
         // `Engine::begin_statement`.
         let _stmt_clock = self.begin_statement();
@@ -346,7 +346,7 @@ impl Engine {
         F: FnMut(crate::StreamItem<'_>) -> Result<(), EngineError>,
     {
         cancel.check()?;
-        crate::collate::names::install(self.statement_collation_names());
+        self.install_statement_names();
         // 9.0.0 — one clock reading for this statement; see
         // `Engine::begin_statement`.
         let _stmt_clock = self.begin_statement();
@@ -392,7 +392,7 @@ impl Engine {
         F: FnMut(crate::StreamItem<'_>) -> Result<(), EngineError>,
     {
         cancel.check()?;
-        crate::collate::names::install(self.statement_collation_names());
+        self.install_statement_names();
         // 9.0.0 — one clock reading for this statement; see
         // `Engine::begin_statement`.
         let _stmt_clock = self.begin_statement();
@@ -480,7 +480,7 @@ impl Engine {
         // around the ACL: the server dispatches read-only statements down this
         // path, not through `execute`.
         self.acl_check_statement(&stmt)?;
-        crate::collate::names::install(self.statement_collation_names());
+        self.install_statement_names();
         let result = match stmt {
             Statement::Select(s) => self.exec_select_cancel(&s, cancel),
             Statement::ShowTables => Ok(self.exec_show_tables()),

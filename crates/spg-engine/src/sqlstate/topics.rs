@@ -178,6 +178,26 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
     {
         return Some("XX000");
     }
+    // text search configurations
+    if bare.starts_with("text search configuration \"") && msg.contains(" already exists") {
+        return Some("42710");
+    }
+    if bare.starts_with("text search configuration parameter \"")
+        || bare == "cannot specify both PARSER and COPY options"
+    {
+        return Some("42601");
+    }
+    if bare == "text search parser is required" {
+        return Some("42P17");
+    }
+    if bare.starts_with("token type \"") && msg.ends_with("\" does not exist") {
+        return Some("22023");
+    }
+    if (bare.starts_with("mapping for token type \"") || bare.starts_with("text search parser \""))
+        && msg.contains("\" does not exist")
+    {
+        return Some("42704");
+    }
     if msg.contains("clause not found in FROM clause") {
         return Some("42P01");
     }

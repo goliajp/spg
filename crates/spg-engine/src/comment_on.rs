@@ -9,11 +9,12 @@ use alloc::string::String;
 
 use spg_storage::{
     Catalog, CommentTarget, OidClass, PG_CLASS, PG_COLLATION, PG_CONVERSION, PG_NAMESPACE, PG_PROC,
-    PG_TYPE, StorageError,
+    PG_TS_CONFIG, PG_TYPE, StorageError,
 };
 
 use crate::ddl::collations::Found as CollationFound;
 use crate::ddl::conversions::Found;
+use crate::ddl::ts_configs::Found as TsConfigFound;
 use crate::{Engine, EngineError, QueryResult};
 
 fn relation_missing(name: &str) -> EngineError {
@@ -89,6 +90,14 @@ impl Engine {
                 CollationFound::Builtin(oid, _) => oid,
             };
             let class = PG_COLLATION;
+            return Ok(Some((CommentTarget::Object { class, oid }, false)));
+        }
+        if kind == "text search configuration" {
+            let oid = match self.ts_config_named(name)? {
+                TsConfigFound::User(key) => self.ts_config_oid(&key),
+                TsConfigFound::Builtin(oid, _) => oid,
+            };
+            let (class, oid) = (PG_TS_CONFIG, u32::try_from(oid).unwrap_or(0));
             return Ok(Some((CommentTarget::Object { class, oid }, false)));
         }
         let builtin = kind == "schema" && matches!(name, "public" | "pg_catalog");

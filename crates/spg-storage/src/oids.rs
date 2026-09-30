@@ -14,11 +14,13 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use crate::codec::{Cursor, write_str, write_u32};
 use crate::{Catalog, StorageError};
 
-/// The kinds of object that hold an OID here.
+/// The kinds of object that hold an OID here. The discriminant is the
+/// class's tag in a serialized registry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
 pub enum OidClass {
     /// An enum, a composite type or a domain (`pg_type`), by its key.
-    Type,
+    Type = 1,
     /// A composite type's `pg_class` row, by the type's key.
     CompositeRelation,
     /// A user function (`pg_proc`), by its signature key.
@@ -47,6 +49,8 @@ pub enum OidClass {
     Conversion,
     /// A collation (`pg_collation`), by its key.
     Collation,
+    /// A text search configuration (`pg_ts_config`), by its key.
+    TsConfig,
 }
 
 /// The classes whose key begins with a table's OID.
@@ -70,23 +74,7 @@ pub const TRANSIENT_OID_FLOOR: u32 = 3_000_000_000;
 static NEXT_TRANSIENT: AtomicU32 = AtomicU32::new(TRANSIENT_OID_FLOOR);
 
 const fn tag(class: OidClass) -> u8 {
-    match class {
-        OidClass::Type => 1,
-        OidClass::CompositeRelation => 2,
-        OidClass::Function => 3,
-        OidClass::EnumLabel => 4,
-        OidClass::Schema => 5,
-        OidClass::Extension => 6,
-        OidClass::Table => 7,
-        OidClass::View => 8,
-        OidClass::Sequence => 9,
-        OidClass::SerialSequence => 10,
-        OidClass::Index => 11,
-        OidClass::ConstraintIndex => 12,
-        OidClass::IndexDecl => 13,
-        OidClass::Conversion => 14,
-        OidClass::Collation => 15,
-    }
+    class as u8
 }
 
 fn class_of(tag: u8) -> Result<OidClass, StorageError> {
@@ -106,6 +94,7 @@ fn class_of(tag: u8) -> Result<OidClass, StorageError> {
         13 => Ok(OidClass::IndexDecl),
         14 => Ok(OidClass::Conversion),
         15 => Ok(OidClass::Collation),
+        16 => Ok(OidClass::TsConfig),
         t => Err(StorageError::Corrupt(alloc::format!(
             "unknown OID class {t}"
         ))),

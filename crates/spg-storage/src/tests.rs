@@ -1085,8 +1085,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
     const EMPTY_UNIQUE_TIMING_APPENDIX: usize = 2;
     // v7.39.2 — the declared-TIMESTAMP appendix (FILE_VERSION 93+): a
     // `u16` count of 0 when no column was written `TIMESTAMP` in a MySQL
-    // session. TWELFTH trailing appendix this test has caught, and it
-    // caught this one within the hour of it being written.
+    // session. TWELFTH.
     const EMPTY_MYSQL_DECLARED_TS_APPENDIX: usize = 2;
     // v7.39.3 — the FLOAT/DOUBLE (m,d) appendix (FILE_VERSION 94+): a
     // `u16` count of 0 when no column declares the pair. THIRTEENTH.
@@ -1101,8 +1100,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
     // 9.2.0 — schema ACLs and default privileges (FILE_VERSION 106): two
     // `u32` counts of 0. SIXTEENTH.
     const EMPTY_SCHEMA_ACLS_APPENDIX: usize = 8;
-    // 9.2.0 — the OID registry (108), the size estimates (109), the
-    // comments (110), declared columns, conversions, collations (112) come off.
+    // 9.2.0 — the appendices of 108, 109, 110 and 112 come off.
     let oids_appendix = {
         let mut buf = Vec::new();
         c.write_oids(&mut buf);
@@ -1111,6 +1109,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
         c.write_declared_columns(&mut buf);
         c.write_conversions(&mut buf);
         c.write_collations(&mut buf);
+        c.write_ts_configs(&mut buf);
         buf.len()
     };
     let tail_v60plus = EMPTY_CONSTRAINT_NAME_APPENDIX

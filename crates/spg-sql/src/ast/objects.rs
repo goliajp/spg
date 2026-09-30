@@ -1,6 +1,6 @@
 //! Statements on the catalog objects that have no table of their own:
-//! moving one to another schema, dropping several, creating a conversion
-//! or a collation.
+//! moving one to another schema, dropping several, creating a conversion,
+//! a collation or a text search configuration.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -21,8 +21,56 @@ impl AlterObjectKind {
             Self::Schema => "SCHEMA",
             Self::Conversion => "CONVERSION",
             Self::Collation => "COLLATION",
+            Self::TsConfig => "TEXT SEARCH CONFIGURATION",
         }
     }
+
+    /// The command tag of `ALTER <kind> …`.
+    #[must_use]
+    pub fn alter_tag(self) -> &'static str {
+        match self {
+            Self::Sequence => "ALTER SEQUENCE",
+            Self::View => "ALTER VIEW",
+            Self::MaterializedView => "ALTER MATERIALIZED VIEW",
+            Self::Type => "ALTER TYPE",
+            Self::Function => "ALTER FUNCTION",
+            Self::Schema => "ALTER SCHEMA",
+            Self::Conversion => "ALTER CONVERSION",
+            Self::Collation => "ALTER COLLATION",
+            Self::TsConfig => "ALTER TEXT SEARCH CONFIGURATION",
+        }
+    }
+
+    /// The command tag of `DROP <kind> …`.
+    #[must_use]
+    pub fn drop_tag(self) -> &'static str {
+        match self {
+            Self::Conversion => "DROP CONVERSION",
+            Self::Collation => "DROP COLLATION",
+            Self::TsConfig => "DROP TEXT SEARCH CONFIGURATION",
+            _ => "DROP",
+        }
+    }
+}
+
+/// What `ALTER TEXT SEARCH CONFIGURATION` does to its mapping.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TsMapping {
+    /// `ADD MAPPING FOR types WITH dicts` (`add`), or `ALTER MAPPING FOR
+    /// types WITH dicts`.
+    Set {
+        add: bool,
+        types: Vec<String>,
+        dicts: Vec<String>,
+    },
+    /// `ALTER MAPPING [FOR types] REPLACE old WITH new`.
+    Replace {
+        types: Option<Vec<String>>,
+        old: String,
+        new: String,
+    },
+    /// `DROP MAPPING [IF EXISTS] FOR types`.
+    Drop { if_exists: bool, types: Vec<String> },
 }
 
 pub(crate) fn fmt(stmt: &Statement, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -88,6 +136,44 @@ pub(crate) fn fmt(stmt: &Statement, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         }
         Statement::RefreshCollationVersion(name) => {
             write!(f, "ALTER COLLATION {} REFRESH VERSION", quote_ident(name))
+        }
+        Statement::CreateTsConfig { name, options } => {
+            let options: Vec<String> = options
+                .iter()
+                .map(|(k, v)| alloc::format!("{k} = {}", quote_ident(v)))
+                .collect();
+            let name = quote_ident(name);
+            write!(
+                f,
+                "CREATE TEXT SEARCH CONFIGURATION {name} ({})",
+                options.join(", ")
+            )
+        }
+        Statement::AlterTsMapping { name, action } => {
+            let list = |v: &[String]| {
+                v.iter()
+                    .map(|n| quote_ident(n))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            write!(f, "ALTER TEXT SEARCH CONFIGURATION {} ", quote_ident(name))?;
+            match action {
+                TsMapping::Set { add, types, dicts } => {
+                    let verb = if *add { "ADD" } else { "ALTER" };
+                    write!(f, "{verb} MAPPING FOR {} WITH {}", list(types), list(dicts))
+                }
+                TsMapping::Replace { types, old, new } => {
+                    f.write_str("ALTER MAPPING ")?;
+                    if let Some(types) = types {
+                        write!(f, "FOR {} ", list(types))?;
+                    }
+                    write!(f, "REPLACE {} WITH {}", quote_ident(old), quote_ident(new))
+                }
+                TsMapping::Drop { if_exists, types } => {
+                    let exists = if *if_exists { "IF EXISTS " } else { "" };
+                    write!(f, "DROP MAPPING {exists}FOR {}", list(types))
+                }
+            }
         }
         _ => unreachable!("not an object statement"),
     }

@@ -75,7 +75,11 @@ fn alter_text_search_event_large_no_op() {
     let mut e = Engine::new();
     ddl(
         &mut e,
-        "ALTER TEXT SEARCH CONFIGURATION english OWNER TO postgres",
+        "CREATE TEXT SEARCH CONFIGURATION myc (COPY = english)",
+    );
+    ddl(
+        &mut e,
+        "ALTER TEXT SEARCH CONFIGURATION myc OWNER TO postgres",
     );
     // v7.39 (round 709) — both name checks are real now: an event trigger
     // never exists here, and a large object exists once created. The old

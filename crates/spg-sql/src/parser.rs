@@ -829,6 +829,7 @@ mod schema;
 mod script;
 mod sequence_options;
 mod signature;
+mod ts_config;
 mod vacuum;
 pub use script::parse_statements;
 
@@ -1164,7 +1165,7 @@ impl Parser {
             return Ok(Statement::Empty);
         }
         self.advance(); // ON
-        let kind = match self.peek() {
+        let mut kind = match self.peek() {
             Token::Ident(s) | Token::QuotedIdent(s) => s.to_ascii_lowercase(),
             Token::Table => "table".into(),
             // 8.0.3 — INDEX is a keyword token, not an identifier, so
@@ -1191,13 +1192,18 @@ impl Parser {
                 | "materialized"
                 | "conversion"
                 | "collation"
-        ) {
+        ) && !self.at_ts_configuration()
+        {
             self.consume_until_statement_boundary();
             return Ok(Statement::Empty);
         }
         self.advance(); // the kind keyword
         if kind == "materialized" {
             self.expect_keyword_ident("view")?;
+        } else if kind == "text" {
+            self.advance();
+            self.advance();
+            kind = String::from("text search configuration");
         }
         // The object name. ⚠️ `expect_ident_like` strips a leading
         // `<schema>.` qualifier and returns only the trailing ident (SPG is
@@ -1246,6 +1252,7 @@ impl Parser {
                 | "function"
                 | "conversion"
                 | "collation"
+                | "text search configuration"
         );
         let schema = (relation_kind && !self.mysql_dialect && parts.len() > want)
             .then(|| parts[parts.len() - want - 1].clone());
@@ -3580,31 +3587,7 @@ impl Parser {
                     // to the existing DropTable path when the token
                     // is Materialized-View-shaped (elsewhere in
                     // this parser).
-                    Token::Ident(s) | Token::QuotedIdent(s)
-                        if s.eq_ignore_ascii_case("text")
-                            // The DROP dispatch matches on PEEK — `text` is
-                            // not yet consumed, so SEARCH/CONFIGURATION sit
-                            // at pos+1/pos+2 (the round-695 trap's mirror).
-                            && matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(k)) if k.eq_ignore_ascii_case("search"))
-                            && matches!(self.tokens.get(self.pos + 2), Some(Token::Ident(k)) if k.eq_ignore_ascii_case("configuration")) =>
-                    {
-                        // v7.39 (round 709) — DROP TEXT SEARCH CONFIGURATION
-                        // validates the name; DICTIONARY / PARSER / TEMPLATE
-                        // stay in the noise arm below.
-                        self.advance(); // TEXT
-                        self.advance(); // SEARCH
-                        self.advance(); // CONFIGURATION
-                        let if_exists = self.consume_if_exists();
-                        let names = self.take_comma_separated_names();
-                        self.consume_until_statement_boundary();
-                        if if_exists {
-                            return Ok(Statement::Empty);
-                        }
-                        Ok(Statement::ValidateOnly {
-                            kind: crate::ast::ValidateOnlyKind::TsConfigName,
-                            names,
-                        })
-                    }
+                    Token::Ident(_) if self.at_ts_configuration() => self.parse_drop_ts_config(),
                     Token::Ident(s) | Token::QuotedIdent(s)
                         if matches!(
                             s.to_ascii_lowercase().as_str(),
@@ -5090,6 +5073,7 @@ impl Parser {
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("collation") => {
                 self.parse_create_collation()
             }
+            Token::Ident(_) if self.at_ts_configuration() => self.parse_create_ts_config(),
             Token::Default => self.parse_create_conversion(),
             // v7.9.29 — `CREATE UNIQUE INDEX … [WHERE pred]`.
             // The `UNIQUE` modifier turns a partial index into a
@@ -11129,22 +11113,11 @@ impl Parser {
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("collation") => {
                 return self.parse_alter_collation();
             }
-            // ALTER TEXT SEARCH CONFIGURATION / EVENT TRIGGER / LARGE OBJECT
-            // validate the name; the actions still no-op.
-            Token::Ident(s) | Token::QuotedIdent(s)
-                if s.eq_ignore_ascii_case("text")
-                    && matches!(self.peek(), Token::Ident(k) if k.eq_ignore_ascii_case("search"))
-                    && matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(k)) if k.eq_ignore_ascii_case("configuration")) =>
-            {
-                self.advance(); // SEARCH
-                self.advance(); // CONFIGURATION
-                let name = self.expect_ident_like()?;
-                self.consume_until_statement_boundary();
-                return Ok(Statement::ValidateOnly {
-                    kind: crate::ast::ValidateOnlyKind::TsConfigName,
-                    names: alloc::vec![name],
-                });
+            Token::Ident(s) if s == "text" && self.search_configuration_at(0) => {
+                return self.parse_alter_ts_config();
             }
+            // EVENT TRIGGER / LARGE OBJECT validate the name; the actions
+            // still no-op.
             Token::Ident(s) | Token::QuotedIdent(s)
                 if s.eq_ignore_ascii_case("event")
                     && matches!(self.peek(), Token::Ident(k) if k.eq_ignore_ascii_case("trigger")) =>

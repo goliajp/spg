@@ -1,0 +1,381 @@
+//! `CREATE`, `ALTER` and `DROP TEXT SEARCH CONFIGURATION`.
+//!
+//! A configuration made here maps token types to the dictionaries SPG
+//! performs; `to_tsvector` and the rest read it by name when they run,
+//! through `fts::names`, which the statement sets for its thread.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+
+use spg_sql::ast::{AlterObjectKind, Statement, TsMapping};
+use spg_sql::namespace::{SEP, bare_of, qualified_key, split_key};
+use spg_storage::{OidClass, TsConfigDef};
+
+use super::conversions::{shown, written};
+use crate::fts::{TokenType, TsConfig, TsDict, TsMap};
+use crate::{Engine, EngineError, QueryResult};
+
+fn refused(msg: String) -> EngineError {
+    EngineError::Unsupported(msg)
+}
+
+fn missing(name: &str) -> String {
+    format!(
+        "text search configuration \"{}\" does not exist",
+        shown(name)
+    )
+}
+
+/// A configuration a name resolves to.
+pub(crate) enum Found {
+    /// One `CREATE TEXT SEARCH CONFIGURATION` made, by key.
+    User(String),
+    /// One of PostgreSQL's that SPG performs, by oid and name.
+    Builtin(i64, &'static str),
+}
+
+type Map = Vec<(i32, Vec<String>)>;
+
+/// What `def` performs.
+pub(crate) fn performed(def: &TsConfigDef) -> TsConfig {
+    let entries = def.map.iter().filter_map(|(ty, dicts)| {
+        let dicts = dicts.iter().filter_map(|d| TsDict::from_name(d)).collect();
+        Some((TokenType::from_id(*ty)?, dicts))
+    });
+    TsConfig::Mapped(Arc::new(TsMap::new(entries)))
+}
+
+/// A configuration's mapping as stored: its dictionaries by name.
+fn stored_map(config: &TsConfig) -> Map {
+    TokenType::ALL
+        .into_iter()
+        .map(|ty| (ty as i32, config.chain(ty)))
+        .filter(|(_, chain)| !chain.is_empty())
+        .map(|(ty, chain)| (ty, chain.iter().map(|d| String::from(d.name())).collect()))
+        .collect()
+}
+
+fn builtin(bare: &str) -> Option<(i64, &'static str)> {
+    if bare == "simple" {
+        return Some((TsConfig::SIMPLE_OID, "simple"));
+    }
+    TsConfig::BUILTIN
+        .iter()
+        .find(|(_, n, _)| *n == bare)
+        .map(|(oid, n, _)| (*oid, *n))
+}
+
+fn token_types(types: &[String]) -> Result<Vec<i32>, EngineError> {
+    types
+        .iter()
+        .map(|t| {
+            TokenType::from_alias(t)
+                .map(|ty| ty as i32)
+                .ok_or_else(|| refused(format!("token type \"{t}\" does not exist")))
+        })
+        .collect()
+}
+
+fn dictionary(name: &str) -> Result<String, EngineError> {
+    TsDict::from_name(&shown(name))
+        .map(|d| String::from(d.name()))
+        .ok_or_else(|| {
+            refused(format!(
+                "text search dictionary \"{}\" does not exist",
+                shown(name)
+            ))
+        })
+}
+
+impl Engine {
+    pub(crate) fn exec_ts_config_statement(
+        &mut self,
+        stmt: &Statement,
+    ) -> Result<QueryResult, EngineError> {
+        match stmt {
+            Statement::CreateTsConfig { name, options } => {
+                self.exec_create_ts_config(name, options)?
+            }
+            Statement::AlterTsMapping { name, action } => self.alter_ts_mapping(name, action)?,
+            Statement::DropObjects {
+                names,
+                if_exists,
+                cascade,
+                ..
+            } => self.exec_drop_ts_configs(names, *if_exists, *cascade)?,
+            Statement::AlterObjectSetSchema {
+                kind: AlterObjectKind::TsConfig,
+                name,
+                schema,
+                ..
+            } => self.set_ts_config_schema(name, schema)?,
+            other => return Err(refused(format!("cannot perform {other}"))),
+        }
+        Ok(QueryResult::CommandOk {
+            affected: 0,
+            modified_catalog: self.catalog_change_is_committed(),
+        })
+    }
+
+    fn ts_config_key_in(&self, schema: &str, bare: &str) -> String {
+        self.creation_key(&qualified_key(schema, bare), true)
+    }
+
+    /// The configuration `name` names: `pg_catalog`'s first, then in its
+    /// written schema or the first on the search path holding one. `Err`
+    /// names a written schema that does not exist.
+    pub(crate) fn find_ts_config(&self, name: &str) -> Result<Option<Found>, String> {
+        let cat = self.active_catalog();
+        let (schema, bare) = written(name);
+        if schema.is_none_or(|s| s == "pg_catalog")
+            && let Some((oid, name)) = builtin(bare)
+        {
+            return Ok(Some(Found::Builtin(oid, name)));
+        }
+        if let Some(schema) = schema {
+            if !cat.schema_exists(schema) {
+                return Err(format!("schema \"{schema}\" does not exist"));
+            }
+            let key = self.ts_config_key_in(schema, bare);
+            return Ok(cat.ts_config(&key).is_some().then_some(Found::User(key)));
+        }
+        Ok(self
+            .search_path_or_public()
+            .iter()
+            .filter(|s| cat.schema_exists(s))
+            .map(|s| self.ts_config_key_in(s, bare))
+            .find(|k| cat.ts_config(k).is_some())
+            .map(Found::User))
+    }
+
+    pub(crate) fn ts_config_named(&self, name: &str) -> Result<Found, EngineError> {
+        self.find_ts_config(name)
+            .map_err(refused)?
+            .ok_or_else(|| refused(missing(name)))
+    }
+
+    /// A configuration `ALTER` may change: one made here.
+    fn user_ts_config(&self, name: &str) -> Result<String, EngineError> {
+        match self.ts_config_named(name)? {
+            Found::User(key) => Ok(key),
+            Found::Builtin(_, name) => Err(refused(format!(
+                "built-in text search configuration {name} cannot be altered"
+            ))),
+        }
+    }
+
+    fn exec_create_ts_config(
+        &mut self,
+        name: &str,
+        options: &[(String, String)],
+    ) -> Result<(), EngineError> {
+        let key = match written(name) {
+            (Some(schema), bare) => {
+                if !self.active_catalog().schema_exists(schema) {
+                    return Err(crate::schema_acl::schema_missing(schema));
+                }
+                self.ts_config_key_in(schema, bare)
+            }
+            (None, bare) => self.creation_key(bare, false),
+        };
+        let (mut parser, mut copy) = (None, None);
+        for (option, value) in options {
+            match option.as_str() {
+                "parser" => parser = Some(value),
+                "copy" => copy = Some(value),
+                other => {
+                    return Err(refused(format!(
+                        "text search configuration parameter \"{other}\" not recognized"
+                    )));
+                }
+            }
+        }
+        let map = match (parser, copy) {
+            (Some(_), Some(_)) => {
+                return Err(refused(String::from(
+                    "cannot specify both PARSER and COPY options",
+                )));
+            }
+            (None, None) => return Err(refused(String::from("text search parser is required"))),
+            (Some(p), None) => {
+                if !matches!(written(p), (None | Some("pg_catalog"), "default")) {
+                    return Err(refused(format!(
+                        "text search parser \"{}\" does not exist",
+                        shown(p)
+                    )));
+                }
+                Vec::new()
+            }
+            (None, Some(from)) => match self.ts_config_named(from)? {
+                Found::User(k) => self
+                    .active_catalog()
+                    .ts_config(&k)
+                    .expect("found")
+                    .map
+                    .clone(),
+                Found::Builtin(_, n) => stored_map(&TsConfig::builtin(n).expect("built in")),
+            },
+        };
+        let cat = self.active_catalog();
+        if cat.ts_config(&key).is_some() {
+            let namespace = crate::system_catalog::namespace_oid_for_relname(cat, &key);
+            return Err(refused(format!(
+                "duplicate key value violates unique constraint \"pg_ts_config_cfgname_index\"\n\
+                 DETAIL:  Key (cfgname, cfgnamespace)=({}, {namespace}) already exists.",
+                bare_of(&key)
+            )));
+        }
+        let owner = Some(String::from(self.current_role()));
+        self.active_catalog_mut()
+            .create_ts_config(TsConfigDef { key, map, owner });
+        Ok(())
+    }
+
+    fn alter_ts_mapping(&mut self, name: &str, action: &TsMapping) -> Result<(), EngineError> {
+        let key = self.user_ts_config(name)?;
+        let cat = self.active_catalog();
+        let mut map = cat.ts_config(&key).expect("found").map.clone();
+        let oid = cat.oid_of(OidClass::TsConfig, &key).unwrap_or(0);
+        match action {
+            TsMapping::Set { add, types, dicts } => {
+                let types = token_types(types)?;
+                let dicts: Vec<String> = dicts
+                    .iter()
+                    .map(|d| dictionary(d))
+                    .collect::<Result<_, _>>()?;
+                for ty in types {
+                    match map.binary_search_by_key(&ty, |e| e.0) {
+                        Ok(_) if *add => {
+                            return Err(refused(format!(
+                                "duplicate key value violates unique constraint \
+                                 \"pg_ts_config_map_index\"\nDETAIL:  Key (mapcfg, \
+                                 maptokentype, mapseqno)=({oid}, {ty}, 1) already exists."
+                            )));
+                        }
+                        Ok(i) => map[i].1.clone_from(&dicts),
+                        Err(i) => map.insert(i, (ty, dicts.clone())),
+                    }
+                }
+            }
+            TsMapping::Replace { types, old, new } => {
+                let types = types.as_deref().map(token_types).transpose()?;
+                let (old, new) = (dictionary(old)?, dictionary(new)?);
+                for (ty, chain) in &mut map {
+                    if types.as_ref().is_none_or(|t| t.contains(ty)) {
+                        for d in chain.iter_mut().filter(|d| **d == old) {
+                            d.clone_from(&new);
+                        }
+                    }
+                }
+            }
+            TsMapping::Drop { if_exists, types } => {
+                for (ty, alias) in token_types(types)?.into_iter().zip(types) {
+                    match map.binary_search_by_key(&ty, |e| e.0) {
+                        Ok(i) => {
+                            map.remove(i);
+                        }
+                        Err(_) => {
+                            let msg = format!("mapping for token type \"{alias}\" does not exist");
+                            if !*if_exists {
+                                return Err(refused(msg));
+                            }
+                            self.notice(format!("{msg}, skipping"));
+                        }
+                    }
+                }
+            }
+        }
+        self.active_catalog_mut().set_ts_config_map(&key, map);
+        Ok(())
+    }
+
+    fn exec_drop_ts_configs(
+        &mut self,
+        names: &[String],
+        if_exists: bool,
+        cascade: bool,
+    ) -> Result<(), EngineError> {
+        let mut keys: Vec<String> = Vec::new();
+        for name in names {
+            let missing = match self.find_ts_config(name) {
+                Ok(Some(Found::User(key))) => {
+                    keys.push(key);
+                    continue;
+                }
+                Ok(Some(Found::Builtin(_, name))) => {
+                    return Err(refused(format!(
+                        "cannot drop text search configuration {name} because it is required by \
+                         the database system"
+                    )));
+                }
+                Ok(None) => missing(name),
+                Err(schema_missing) => schema_missing,
+            };
+            if !if_exists {
+                return Err(refused(missing));
+            }
+            self.notice(format!("{missing}, skipping"));
+        }
+        for key in &keys {
+            self.drop_ts_config_dependents(key, cascade)?;
+        }
+        for key in &keys {
+            self.active_catalog_mut().drop_ts_config(key);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn rename_ts_config(
+        &mut self,
+        name: &str,
+        new_name: &str,
+    ) -> Result<(), EngineError> {
+        let key = self.user_ts_config(name)?;
+        let schema = split_key(&key).0;
+        let new_key = match key.rfind(SEP) {
+            Some(i) => format!("{}{new_name}", &key[..=i]),
+            None => String::from(new_name),
+        };
+        self.move_ts_config(&key, &new_key, new_name, schema)
+    }
+
+    fn set_ts_config_schema(&mut self, name: &str, schema: &str) -> Result<(), EngineError> {
+        let key = self.user_ts_config(name)?;
+        if !self.active_catalog().schema_exists(schema) {
+            return Err(crate::schema_acl::schema_missing(schema));
+        }
+        let bare = bare_of(&key);
+        let new_key = self.ts_config_key_in(schema, bare);
+        if new_key == key {
+            return Ok(());
+        }
+        self.move_ts_config(&key, &new_key, bare, schema)
+    }
+
+    fn move_ts_config(
+        &mut self,
+        key: &str,
+        new_key: &str,
+        bare: &str,
+        schema: &str,
+    ) -> Result<(), EngineError> {
+        if !self.active_catalog_mut().rekey_ts_config(key, new_key) {
+            return Err(refused(format!(
+                "text search configuration \"{bare}\" already exists in schema \"{schema}\""
+            )));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn set_ts_config_owner(
+        &mut self,
+        name: &str,
+        role: &str,
+    ) -> Result<(), EngineError> {
+        let key = self.user_ts_config(name)?;
+        self.active_catalog_mut().set_ts_config_owner(&key, role);
+        Ok(())
+    }
+}

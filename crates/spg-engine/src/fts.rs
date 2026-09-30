@@ -1,18 +1,8 @@
-//! v7.12.1 — full-text search lexer / stemmer.
+//! Full-text search: the default parser's tokens, the dictionaries, and
+//! the `to_tsvector` / `*to_tsquery` builders over a configuration.
 //!
-//! Powers `to_tsvector`, `plainto_tsquery`, `to_tsquery`, and
-//! friends. Two configs are supported in v7.12:
-//!   - `simple` — lowercase + tokenise; no stopwords, no stemming.
-//!   - `english` — lowercase + tokenise + drop PG-standard
-//!     english stopwords + Porter v1 stem.
-//!
-//! Other configs (`spanish`, `german`, `russian`, …) error with
-//! `EvalError::TypeMismatch` carrying the unsupported-config name
-//! so callers see the same shape as `::regtype` rejection.
-//!
-//! Porter stemmer implementation follows the original 1980
-//! Algorithm; corner-case behaviour matches Snowball english v1
-//! (the variant PG also uses).
+//! The Porter stemmer follows the original 1980 algorithm; its corner
+//! cases match Snowball english v1, the variant PostgreSQL uses.
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -21,128 +11,21 @@ use spg_storage::{TsLexeme, TsQueryAst};
 
 use crate::eval::EvalError;
 
-/// v7.12.1 — supported tokeniser configs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum TsConfig {
-    /// `simple` / `pg_catalog.simple` — lowercase + split, no
-    /// stopword drop, no stem.
-    Simple,
-    /// `english` / `pg_catalog.english` — lowercase + split +
-    /// stopword drop + Porter v1 stem.
-    English,
-    /// v7.38.18 — `spanish`: lowercase + split + Snowball's 313-word
-    /// Spanish stopword list + the Snowball Spanish stem.
-    Spanish,
-    /// v7.38.18 — `french`: Snowball's 155-word French stopword list +
-    /// the Snowball French stem.
-    French,
-    /// v7.38.18 — `german`: Snowball's 231-word German stopword list +
-    /// the Snowball German stem.
-    German,
-}
+mod config;
+pub(crate) mod names;
 
-impl TsConfig {
-    /// v7.38.18 — does this configuration stem at all?
-    ///
-    /// The four places that decide stopwords and stemming used to ask
-    /// `config.stems()`, a two-valued question.
-    /// Adding a language to an enum those read as a boolean would have
-    /// made it tokenise without dropping a stopword and without
-    /// stemming — silently, since every token still comes out.
-    pub const fn stems(self) -> bool {
-        !matches!(self, Self::Simple)
-    }
-
-    /// This configuration's stopword list, or `None` when it has none.
-    pub fn stopwords(self) -> Option<&'static [&'static str]> {
-        match self {
-            Self::Simple => None,
-            Self::English => None, // its own list, see `is_english_stopword`
-            Self::Spanish => Some(crate::fts_stop::ES_STOP),
-            Self::French => Some(crate::fts_stop::FR_STOP),
-            Self::German => Some(crate::fts_stop::DE_STOP),
-        }
-    }
-
-    /// Is `w` a stopword under this configuration?
-    pub fn is_stopword(self, w: &str) -> bool {
-        match self {
-            Self::Simple => false,
-            Self::English => is_english_stopword(w),
-            Self::Spanish => crate::fts_stop::is_stop(crate::fts_stop::ES_STOP, w),
-            Self::French => crate::fts_stop::is_stop(crate::fts_stop::FR_STOP, w),
-            Self::German => crate::fts_stop::is_stop(crate::fts_stop::DE_STOP, w),
-        }
-    }
-
-    /// The stem `w` reduces to under this configuration.
-    pub fn stem(self, w: &str) -> String {
-        match self {
-            Self::Simple => String::from(w),
-            Self::English => porter_stem(w),
-            Self::Spanish => crate::fts_es::stem_es(w),
-            Self::French => crate::fts_fr::stem_fr(w),
-            Self::German => crate::fts_de::stem_de(w),
-        }
-    }
-
-    /// Resolve a PG text-search config name. The PG-qualified
-    /// form `pg_catalog.<name>` is accepted too. Returns `None`
-    /// for any other name so the caller can produce a clear
-    /// "config not implemented" error listing what is supported.
-    pub fn from_name(name: &str) -> Option<Self> {
-        let bare = name.strip_prefix("pg_catalog.").unwrap_or(name);
-        match bare.to_ascii_lowercase().as_str() {
-            "simple" => Some(Self::Simple),
-            "english" => Some(Self::English),
-            // v7.38.18 — Snowball's other three, each implemented from
-            // the published algorithm and verified word-for-word
-            // against PG 18.4. See `fts_es` / `fts_fr` / `fts_de`.
-            "spanish" => Some(Self::Spanish),
-            "french" => Some(Self::French),
-            "german" => Some(Self::German),
-            _ => None,
-        }
-    }
-}
+pub(crate) use config::split_name;
+pub use config::{Lang, TsConfig, TsDict, TsMap};
+pub use names::resolve;
 
 /// v7.12.1 — tokenise + (optionally) stem `text` into a sorted +
 /// deduped lexeme set with merged positions. Each token's
 /// position is 1-based and clamped at 16383 (PG18-measured, round
 /// 753: a 20k-word document's positions top out at 16383 — the
 /// `MAXENTRYPOS - 1` clamp — while every lexeme is still recorded).
-pub fn to_tsvector(config: TsConfig, text: &str) -> Vec<TsLexeme> {
+pub fn to_tsvector(config: &TsConfig, text: &str) -> Vec<TsLexeme> {
     let mut out: Vec<TsLexeme> = Vec::new();
-    let mut position: u16 = 0;
-    // v7.39 (round 651) — the TOKEN's type picks the dictionary, which
-    // is what `pg_ts_config_map` records. Two things fall out that the
-    // config alone could not give: a tag or an entity maps to nothing
-    // and so never reaches the index, and a number under the `english`
-    // configuration goes to `simple` rather than through the stemmer.
-    let english = config.stems();
-    for token in tokenize_typed(text) {
-        let Some(dict) = token.ty.dictionary(english) else {
-            continue;
-        };
-        let folded = token.text.to_lowercase();
-        let lex = match dict {
-            TsDict::Simple => folded,
-            TsDict::EnglishStem => {
-                if config.is_stopword(&folded) {
-                    // PG drops stopwords from the vector but
-                    // still increments position so phrase
-                    // distances stay meaningful.
-                    position = position.saturating_add(1).min(16383);
-                    continue;
-                }
-                config.stem(&folded)
-            }
-        };
-        if lex.is_empty() {
-            continue;
-        }
-        position = position.saturating_add(1).min(16383);
+    for (lex, position) in collect_lexemes_positioned(config, text) {
         match out.binary_search_by(|l| l.word.as_str().cmp(lex.as_str())) {
             Ok(idx) => {
                 if !out[idx].positions.contains(&position) {
@@ -164,12 +47,9 @@ pub fn to_tsvector(config: TsConfig, text: &str) -> Vec<TsLexeme> {
     out
 }
 
-/// v7.12.1 — `plainto_tsquery(config, text)`: tokenise + stem,
-/// fold the surviving lexemes into an AND tree. Returns
-/// `EvalError::TypeMismatch` only for an unsupported config — an
-/// all-stopwords input becomes an empty `Term("")` so the caller
-/// can detect it.
-pub fn plainto_tsquery(config: TsConfig, text: &str) -> TsQueryAst {
+/// `plainto_tsquery(config, text)`: the lexemes ANDed together; an
+/// all-stopwords input becomes an empty `Term("")`.
+pub fn plainto_tsquery(config: &TsConfig, text: &str) -> TsQueryAst {
     let lexs = collect_lexemes(config, text);
     fold_and(&lexs)
 }
@@ -179,7 +59,7 @@ pub fn plainto_tsquery(config: TsConfig, text: &str) -> TsQueryAst {
 /// distance is the position gap between surviving lexemes. Dropped
 /// stopwords still advance the position counter (as in `to_tsvector`),
 /// so `'cats and dogs'` yields `'cat' <2> 'dog'`, matching PG.
-pub fn phraseto_tsquery(config: TsConfig, text: &str) -> TsQueryAst {
+pub fn phraseto_tsquery(config: &TsConfig, text: &str) -> TsQueryAst {
     let lexs = collect_lexemes_positioned(config, text);
     fold_phrase_positioned(&lexs)
 }
@@ -194,7 +74,7 @@ pub fn phraseto_tsquery(config: TsConfig, text: &str) -> TsQueryAst {
 /// SPG agrees); bare operator words become terms (`or or and -` →
 /// `'or' | 'and'` in PG, SPG answers `'and'` — the leading or-term
 /// is dropped; ledgered as F31-B7).
-pub fn websearch_to_tsquery(config: TsConfig, text: &str) -> TsQueryAst {
+pub fn websearch_to_tsquery(config: &TsConfig, text: &str) -> TsQueryAst {
     let mut tokens = web_tokens(text);
     // Apply config to each plain term + each phrase part.
     for t in &mut tokens {
@@ -285,114 +165,61 @@ pub fn websearch_to_tsquery(config: TsConfig, text: &str) -> TsQueryAst {
 /// over already-stemmed terms. Reuses the v7.12.0 external-form
 /// parser, then walks each leaf through `porter_stem` (when the
 /// config is `english`). Returns `TypeMismatch` on malformed input.
-pub fn to_tsquery(config: TsConfig, text: &str) -> Result<TsQueryAst, EvalError> {
-    let mut ast = crate::eval::decode_tsquery_external(text)?;
-    stem_tsquery_in_place(&mut ast, config);
-    // v7.39 (round 245) — the english config drops stopwords from a QUERY
-    // too, collapsing the tree around them: PG's
-    // `to_tsquery('english','!(a & b)')` is `!'b'` because `a` is a
-    // stopword. SPG kept the stopword term, so the query demanded a
-    // lexeme no vector ever contains. A tree that is ALL stopwords is
-    // left as parsed (PG returns an empty tsquery there — an empty-tree
-    // representation SPG doesn't have; recorded residual).
-    if config.stems()
-        && let Some(pruned) = prune_stopword_terms(&ast)
-    {
-        ast = pruned;
-    }
-    Ok(ast)
+pub fn to_tsquery(config: &TsConfig, text: &str) -> Result<TsQueryAst, EvalError> {
+    let ast = crate::eval::decode_tsquery_external(text)?;
+    // A stopword leaves the query and the tree closes around it: PG's
+    // `to_tsquery('english','!(a & b)')` is `!'b'`. A tree that is ALL
+    // stopwords is kept, each term as its dictionary would stem it (PG
+    // answers an empty tsquery, which SPG cannot represent).
+    let lexize = |w: &str| config.lexize_word(&w.to_lowercase());
+    Ok(map_terms(&ast, &lexize).unwrap_or_else(|| {
+        map_terms(&ast, &|w: &str| {
+            let lower = w.to_lowercase();
+            let dict = config.dictionary(TokenType::AsciiWord);
+            Some(dict.map_or_else(|| lower.clone(), |d| d.stem(&lower)))
+        })
+        .expect("every term kept")
+    }))
 }
 
-fn prune_stopword_terms(ast: &TsQueryAst) -> Option<TsQueryAst> {
+/// `ast` with each term's word replaced by `f`'s, and the terms `f` drops
+/// taken out; `None` when none is left.
+fn map_terms(ast: &TsQueryAst, f: &impl Fn(&str) -> Option<String>) -> Option<TsQueryAst> {
+    use alloc::boxed::Box;
+    let pair = |a: &TsQueryAst,
+                b: &TsQueryAst,
+                join: &dyn Fn(Box<TsQueryAst>, Box<TsQueryAst>) -> TsQueryAst| {
+        match (map_terms(a, f), map_terms(b, f)) {
+            (Some(x), Some(y)) => Some(join(Box::new(x), Box::new(y))),
+            (Some(x), None) | (None, Some(x)) => Some(x),
+            (None, None) => None,
+        }
+    };
     match ast {
-        TsQueryAst::Term { word, .. } => {
-            if is_english_stopword(word) {
-                None
-            } else {
-                Some(ast.clone())
-            }
-        }
-        TsQueryAst::And(a, b) => match (prune_stopword_terms(a), prune_stopword_terms(b)) {
-            (Some(x), Some(y)) => Some(TsQueryAst::And(
-                alloc::boxed::Box::new(x),
-                alloc::boxed::Box::new(y),
-            )),
-            (Some(x), None) | (None, Some(x)) => Some(x),
-            (None, None) => None,
-        },
-        TsQueryAst::Or(a, b) => match (prune_stopword_terms(a), prune_stopword_terms(b)) {
-            (Some(x), Some(y)) => Some(TsQueryAst::Or(
-                alloc::boxed::Box::new(x),
-                alloc::boxed::Box::new(y),
-            )),
-            (Some(x), None) | (None, Some(x)) => Some(x),
-            (None, None) => None,
-        },
-        TsQueryAst::Not(x) => {
-            prune_stopword_terms(x).map(|p| TsQueryAst::Not(alloc::boxed::Box::new(p)))
-        }
+        TsQueryAst::Term { word, weight_mask } => f(word).map(|word| TsQueryAst::Term {
+            word,
+            weight_mask: *weight_mask,
+        }),
+        TsQueryAst::And(a, b) => pair(a, b, &TsQueryAst::And),
+        TsQueryAst::Or(a, b) => pair(a, b, &TsQueryAst::Or),
+        TsQueryAst::Not(x) => map_terms(x, f).map(|p| TsQueryAst::Not(Box::new(p))),
         TsQueryAst::Phrase {
             left,
             right,
             distance,
-        } => match (prune_stopword_terms(left), prune_stopword_terms(right)) {
-            (Some(x), Some(y)) => Some(TsQueryAst::Phrase {
-                left: alloc::boxed::Box::new(x),
-                right: alloc::boxed::Box::new(y),
-                distance: *distance,
-            }),
-            (Some(x), None) | (None, Some(x)) => Some(x),
-            (None, None) => None,
-        },
+        } => pair(left, right, &|left, right| TsQueryAst::Phrase {
+            left,
+            right,
+            distance: *distance,
+        }),
     }
 }
 
-fn stem_tsquery_in_place(ast: &mut TsQueryAst, config: TsConfig) {
-    match ast {
-        TsQueryAst::Term { word, .. } => {
-            let lower = word.to_lowercase();
-            *word = match config {
-                TsConfig::Simple => lower,
-                TsConfig::English => porter_stem(&lower),
-                TsConfig::Spanish => crate::fts_es::stem_es(&lower),
-                TsConfig::French => crate::fts_fr::stem_fr(&lower),
-                TsConfig::German => crate::fts_de::stem_de(&lower),
-            };
-        }
-        TsQueryAst::And(a, b) | TsQueryAst::Or(a, b) => {
-            stem_tsquery_in_place(a, config);
-            stem_tsquery_in_place(b, config);
-        }
-        TsQueryAst::Not(x) => stem_tsquery_in_place(x, config),
-        TsQueryAst::Phrase { left, right, .. } => {
-            stem_tsquery_in_place(left, config);
-            stem_tsquery_in_place(right, config);
-        }
-    }
-}
-
-fn collect_lexemes(config: TsConfig, text: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let english = config.stems();
-    for token in tokenize_typed(text) {
-        let Some(dict) = token.ty.dictionary(english) else {
-            continue;
-        };
-        let folded = token.text.to_lowercase();
-        match dict {
-            TsDict::Simple => out.push(folded),
-            TsDict::EnglishStem => {
-                if config.is_stopword(&folded) {
-                    continue;
-                }
-                let stemmed = config.stem(&folded);
-                if !stemmed.is_empty() {
-                    out.push(stemmed);
-                }
-            }
-        }
-    }
-    out
+fn collect_lexemes(config: &TsConfig, text: &str) -> Vec<String> {
+    collect_lexemes_positioned(config, text)
+        .into_iter()
+        .map(|(lex, _)| lex)
+        .collect()
 }
 
 fn split_words(s: &str) -> Vec<String> {
@@ -444,34 +271,27 @@ fn fold_phrase(lexs: &[String]) -> TsQueryAst {
     })
 }
 
-/// v7.39 (read01 round 43) — tokenise + stem while tracking each
-/// surviving lexeme's tsvector position. Dropped stopwords advance the
-/// counter without emitting a lexeme, mirroring `to_tsvector`, so the
-/// gap between consecutive survivors is PG's phrase distance.
-fn collect_lexemes_positioned(config: TsConfig, text: &str) -> Vec<(String, u16)> {
+/// Each lexeme `text` yields, with its tsvector position; the gap between
+/// two is PG's phrase distance.
+fn collect_lexemes_positioned(config: &TsConfig, text: &str) -> Vec<(String, u16)> {
     let mut out: Vec<(String, u16)> = Vec::new();
     let mut position: u16 = 0;
-    let english = config.stems();
+    // The TOKEN's type picks the dictionary, as `pg_ts_config_map` records:
+    // a tag maps to nothing and never reaches the index, and a number
+    // under `english` goes to `simple` rather than through the stemmer.
     for token in tokenize_typed(text) {
-        let Some(dict) = token.ty.dictionary(english) else {
+        let Some(dict) = config.dictionary(token.ty) else {
             continue;
         };
-        let folded = token.text.to_lowercase();
-        let lex = match dict {
-            TsDict::Simple => folded,
-            TsDict::EnglishStem => {
-                if config.is_stopword(&folded) {
-                    position = position.saturating_add(1).min(16383);
-                    continue;
-                }
-                config.stem(&folded)
-            }
-        };
-        if lex.is_empty() {
+        // a stopword yields no lexeme but takes its position
+        let lex = dict.lexize(&token.text.to_lowercase());
+        if lex.as_ref().is_some_and(String::is_empty) {
             continue;
         }
         position = position.saturating_add(1).min(16383);
-        out.push((lex, position));
+        if let Some(lex) = lex {
+            out.push((lex, position));
+        }
     }
     out
 }
@@ -989,39 +809,62 @@ impl TokenType {
         }
     }
 
-    /// Which dictionary a configuration sends this token to, or `None`
-    /// when the configuration maps it to nothing and the token produces
-    /// no lexeme at all. Read off PG18's `pg_ts_config_map`: the same
-    /// nineteen types are mapped by both `simple` and `english`, and
-    /// the four that are not are blank, tag, protocol and entity.
-    pub const fn dictionary(self, english: bool) -> Option<TsDict> {
-        match self {
-            Self::Blank | Self::Tag | Self::Protocol | Self::Entity => None,
-            // The stemmer only ever sees words; everything with digits,
-            // punctuation or structure goes to `simple` even under the
-            // english configuration — measured, and the reason
-            // `to_tsvector('english', '42')` is `42` and not a stem.
-            Self::AsciiWord
-            | Self::Word
-            | Self::HwordPart
-            | Self::HwordAsciiPart
-            | Self::AsciiHword
-            | Self::Hword
-                if english =>
-            {
-                Some(TsDict::EnglishStem)
-            }
+    /// The dictionary a built-in configuration sends this token to — its
+    /// language's stemmer when `stem`, else `simple` — or `None` when it
+    /// maps the type to nothing. Read off PG18's `pg_ts_config_map`: every
+    /// built-in configuration maps the same nineteen types, and the stemmer
+    /// only ever sees words; everything with digits, punctuation or
+    /// structure goes to `simple` (`to_tsvector('english', '42')` is `42`).
+    pub const fn builtin_dictionary(self, stem: Option<Lang>) -> Option<TsDict> {
+        match (self, stem) {
+            (Self::Blank | Self::Tag | Self::Protocol | Self::Entity, _) => None,
+            (
+                Self::AsciiWord
+                | Self::Word
+                | Self::HwordPart
+                | Self::HwordAsciiPart
+                | Self::AsciiHword
+                | Self::Hword,
+                Some(lang),
+            ) => Some(TsDict::Stem(lang)),
             _ => Some(TsDict::Simple),
         }
     }
-}
 
-/// The two dictionaries SPG has (round 650).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum TsDict {
-    Simple,
-    EnglishStem,
+    /// Every type, in id order.
+    pub const ALL: [Self; 23] = [
+        Self::AsciiWord,
+        Self::Word,
+        Self::NumWord,
+        Self::Email,
+        Self::Url,
+        Self::Host,
+        Self::SFloat,
+        Self::Version,
+        Self::HwordNumPart,
+        Self::HwordPart,
+        Self::HwordAsciiPart,
+        Self::Blank,
+        Self::Tag,
+        Self::Protocol,
+        Self::NumHword,
+        Self::AsciiHword,
+        Self::Hword,
+        Self::UrlPath,
+        Self::File,
+        Self::Float,
+        Self::Int,
+        Self::Uint,
+        Self::Entity,
+    ];
+
+    pub fn from_id(id: i32) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| *t as i32 == id)
+    }
+
+    pub fn from_alias(alias: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.alias() == alias)
+    }
 }
 
 /// v7.39 (round 651) — a typed token, PG-shaped.
@@ -1035,7 +878,7 @@ pub struct Token {
 pub fn tokenize(text: &str) -> Vec<String> {
     tokenize_typed(text)
         .into_iter()
-        .filter(|t| t.ty.dictionary(false).is_some())
+        .filter(|t| t.ty.builtin_dictionary(None).is_some())
         .map(|t| t.text)
         .collect()
 }
@@ -1799,7 +1642,7 @@ mod tests {
     #[test]
     fn english_drops_stopwords_and_stems() {
         let v = to_tsvector(
-            TsConfig::English,
+            &TsConfig::English,
             "The quick brown foxes are jumping over the lazy dogs",
         );
         let words: Vec<&str> = v.iter().map(|l| l.word.as_str()).collect();
@@ -1815,7 +1658,7 @@ mod tests {
 
     #[test]
     fn simple_preserves_words() {
-        let v = to_tsvector(TsConfig::Simple, "The Quick brown Foxes");
+        let v = to_tsvector(&TsConfig::Simple, "The Quick brown Foxes");
         let words: Vec<&str> = v.iter().map(|l| l.word.as_str()).collect();
         // Sorted ascending.
         assert_eq!(words, alloc::vec!["brown", "foxes", "quick", "the"]);
@@ -1823,7 +1666,7 @@ mod tests {
 
     #[test]
     fn plainto_tsquery_drops_stopwords() {
-        let q = plainto_tsquery(TsConfig::English, "the quick brown fox");
+        let q = plainto_tsquery(&TsConfig::English, "the quick brown fox");
         // Expect (quick & brown) & fox after stopword drop.
         let s = crate::eval::format_tsquery(&q);
         assert_eq!(s, "'quick' & 'brown' & 'fox'");
@@ -1831,7 +1674,7 @@ mod tests {
 
     #[test]
     fn to_tsquery_stems_terms() {
-        let q = to_tsquery(TsConfig::English, "running & jumps").unwrap();
+        let q = to_tsquery(&TsConfig::English, "running & jumps").unwrap();
         let s = crate::eval::format_tsquery(&q);
         assert_eq!(s, "'run' & 'jump'");
     }

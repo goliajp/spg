@@ -1295,8 +1295,9 @@ impl Engine {
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 "__spg_pg_ts_config" => {
+                    let roles = crate::role_directory::RoleDirectory::of(self);
                     let (schema, rows) =
-                        crate::system_catalog::synth_pg_ts_config(self.active_catalog());
+                        crate::system_catalog::synth_pg_ts_config(self.active_catalog(), &roles);
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 "__spg_pg_ts_dict" => {
@@ -5540,7 +5541,6 @@ impl Engine {
             // and the same map the indexer uses, so it cannot describe a
             // pipeline other than the one that runs.
             "ts_debug" => {
-                use crate::fts::{TokenType, TsDict};
                 let cols = alloc::vec![
                     ColumnSchema::new("alias".to_string(), DataType::Text, false),
                     ColumnSchema::new("description".to_string(), DataType::Text, false),
@@ -5551,65 +5551,53 @@ impl Engine {
                 ];
                 // PG's one-arg form uses the session configuration; the
                 // two-arg form names one.
-                let (cfg_name, text) = match (&arg0, args.get(1)) {
-                    (Some(Value::Text(c)), Some(t)) => {
+                let (config, text) = match (&arg0, args.get(1)) {
+                    (Some(c), Some(t)) => {
                         let v = eval::eval_expr(t, &dummy_row, &ctx).map_err(EngineError::Eval)?;
-                        (c.to_string(), crate::eval::value_to_text(&v))
+                        let config =
+                            crate::eval::textsearch::ts_config_of("ts_debug", Some(c), &ctx);
+                        (
+                            config.map_err(EngineError::Eval)?,
+                            crate::eval::value_to_text(&v),
+                        )
                     }
-                    (Some(v), None) => (
-                        alloc::string::String::from("english"),
-                        crate::eval::value_to_text(v),
-                    ),
+                    (Some(v), None) => {
+                        let config = crate::eval::textsearch::default_ts_config(&ctx);
+                        (
+                            Some(config.map_err(EngineError::Eval)?),
+                            crate::eval::value_to_text(v),
+                        )
+                    }
                     _ => return Ok((alloc::vec::Vec::new(), cols)),
                 };
-                let english = match cfg_name
-                    .trim()
-                    .trim_start_matches("pg_catalog.")
-                    .to_ascii_lowercase()
-                    .as_str()
-                {
-                    "english" => true,
-                    "simple" => false,
-                    other => {
-                        return Err(EngineError::Unsupported(alloc::format!(
-                            "text search configuration \"{other}\" does not exist"
-                        )));
-                    }
+                let Some(config) = config else {
+                    return Ok((alloc::vec::Vec::new(), cols));
                 };
                 let rows = crate::fts::tokenize_typed(&text)
                     .into_iter()
                     .map(|tok| {
-                        let dict = tok.ty.dictionary(english);
-                        let dname = dict.map(|d| match d {
-                            TsDict::Simple => "simple",
-                            TsDict::EnglishStem => "english_stem",
-                        });
-                        let folded = tok.text.to_lowercase();
-                        let lexemes = dict.map(|d| match d {
-                            TsDict::Simple => alloc::vec![Some(folded.clone())],
-                            TsDict::EnglishStem => {
-                                if crate::fts::is_english_stopword(&folded) {
-                                    alloc::vec::Vec::new()
-                                } else {
-                                    alloc::vec![Some(crate::fts::porter_stem(&folded))]
-                                }
-                            }
+                        let chain = config.chain(tok.ty);
+                        let dict = chain.first().copied();
+                        let names: alloc::vec::Vec<_> = chain
+                            .iter()
+                            .map(|d| Some(alloc::string::String::from(d.name())))
+                            .collect();
+                        let lexemes = dict.map(|d| {
+                            d.lexize(&tok.text.to_lowercase())
+                                .map(Some)
+                                .into_iter()
+                                .collect()
                         });
                         Row::new(alloc::vec![
                             Value::text(tok.ty.alias()),
                             Value::text(tok.ty.description()),
                             Value::text(tok.text),
-                            Value::TextArray(
-                                dname
-                                    .map(|n| alloc::vec![Some(alloc::string::String::from(n))])
-                                    .unwrap_or_default(),
-                            ),
-                            dname.map_or(Value::Null, Value::text),
+                            Value::TextArray(names),
+                            dict.map_or(Value::Null, |d| Value::text(d.name())),
                             lexemes.map_or(Value::Null, Value::TextArray),
                         ])
                     })
                     .collect();
-                let _ = TokenType::AsciiWord;
                 Ok((rows, cols))
             }
             // v7.39 (round 651) — `ts_token_type('default')`, the list the

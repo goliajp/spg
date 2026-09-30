@@ -9,6 +9,7 @@ mod dropped_attributes;
 mod function_oids;
 pub(crate) mod indexes;
 mod pg_conversion;
+mod pg_ts_config;
 pub(crate) mod proc_argtypes;
 mod relation_oids;
 mod triggerdef;
@@ -23,6 +24,10 @@ pub(crate) use indexes::{CatalogIndex, catalog_indexes, index_identities, number
 pub(crate) use pg_conversion::{
     builtin_argtypes, builtin_conversion, builtin_procs, conversion_is_visible, conversion_proc,
     synth_pg_conversion,
+};
+pub(crate) use pg_ts_config::{
+    synth_pg_ts_config, synth_pg_ts_config_map, synth_pg_ts_dict, synth_pg_ts_parser,
+    synth_pg_ts_template,
 };
 pub(crate) use relation_oids::{
     relation_display_for_oid, relation_is_visible, relation_key_for_oid, relation_name_for_oid,
@@ -1399,239 +1404,6 @@ pub(crate) fn synth_pg_stat_progress_analyze(
 /// SPG declarative partitioning (v7.37.6-B + v7.37.16) is the only
 /// inheritance source. `CREATE TABLE … INHERITS` is a parse error, not
 /// an accept-and-no-op — this comment said otherwise until round 642
-/// v7.39 (round 650) — the text-search catalogs SPG can fill honestly.
-///
-/// `EMPTY_PG_CATALOGS`'s own comment says the `pg_ts_*` family "would
-/// NOT be empty — SPG has full-text search. Stubbing those empty would
-/// be a lie, so they are recorded as work rather than filled in here."
-/// This is that work.
-///
-/// What SPG actually has is two configurations and two dictionaries —
-/// its own error says so: `text search config not implemented: "french"
-/// (supported: simple, english)`. PG ships thirty of each; listing
-/// thirty here would claim support the engine does not have, the lesson
-/// round 639 paid for on `pg_type`. Oids, column names and the
-/// `dictinitoption` text are PG18 readings for exactly these rows.
-///
-/// `pg_ts_config_map` is NOT here, and not in the empty list either: it
-/// maps token types to dictionaries, and SPG has no token-type model —
-/// the same gap that leaves `ts_token_type` and `ts_debug` unbuilt.
-/// Publishing it empty would be the lie the comment warns about; the
-/// v7.39 (round 651) — `pg_ts_config_map`, now that there is a
-/// token-type model to map FROM.
-///
-/// Round 650 left this out on purpose: it maps token types to
-/// dictionaries and SPG had no token types, so publishing it — empty or
-/// full — would have been a claim rather than a fact. The typed
-/// tokenizer this round makes it a fact, and the rows are generated
-/// from the same `TokenType::dictionary` the indexer calls, so the
-/// catalog cannot drift from what the engine does.
-///
-/// PG maps nineteen of its twenty-three types per configuration; the
-/// four it leaves out — blank, tag, protocol, entity — are exactly the
-/// ones that produce no lexeme, which is why `<b>x</b>` indexes as `x`.
-pub(crate) fn synth_pg_ts_config_map(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    use crate::fts::{TokenType, TsDict};
-    let schema = alloc::vec![
-        ColumnSchema::new("mapcfg", DataType::Oid, false),
-        ColumnSchema::new("maptokentype", DataType::Int, false),
-        ColumnSchema::new("mapseqno", DataType::Int, false),
-        ColumnSchema::new("mapdict", DataType::Oid, false),
-    ];
-    const TYPES: &[TokenType] = &[
-        TokenType::AsciiWord,
-        TokenType::Word,
-        TokenType::NumWord,
-        TokenType::Email,
-        TokenType::Url,
-        TokenType::Host,
-        TokenType::SFloat,
-        TokenType::Version,
-        TokenType::HwordNumPart,
-        TokenType::HwordPart,
-        TokenType::HwordAsciiPart,
-        TokenType::Blank,
-        TokenType::Tag,
-        TokenType::Protocol,
-        TokenType::NumHword,
-        TokenType::AsciiHword,
-        TokenType::Hword,
-        TokenType::UrlPath,
-        TokenType::File,
-        TokenType::Float,
-        TokenType::Int,
-        TokenType::Uint,
-        TokenType::Entity,
-    ];
-    let mut rows = Vec::new();
-    // (config oid, is-english) — PG's own oids, as round 650 published.
-    for (cfg_oid, _, stem_oid, ..) in TS_CONFIGS {
-        for t in TYPES {
-            let Some(dict) = t.dictionary(*stem_oid != SIMPLE_DICT) else {
-                continue;
-            };
-            rows.push(Row::new(alloc::vec![
-                Value::BigInt(*cfg_oid),
-                Value::Int(*t as i32),
-                Value::Int(1),
-                Value::BigInt(match dict {
-                    TsDict::Simple => SIMPLE_DICT,
-                    TsDict::EnglishStem => *stem_oid,
-                }),
-            ]));
-        }
-    }
-    (schema, rows)
-}
-
-/// three of them are one piece of work.
-/// The text search configurations SPG performs (`fts::TsConfig`), each
-/// with its dictionary: `(config oid, name, dict oid, dict name, init)`,
-/// PostgreSQL 18.6's oids.
-const TS_CONFIGS: &[(i64, &str, i64, &str, Option<&str>)] = &[
-    (3748, "simple", SIMPLE_DICT, "simple", None),
-    (
-        13184,
-        "english",
-        13183,
-        "english_stem",
-        Some("language = 'english', stopwords = 'english'"),
-    ),
-    (
-        13190,
-        "french",
-        13189,
-        "french_stem",
-        Some("language = 'french', stopwords = 'french'"),
-    ),
-    (
-        13192,
-        "german",
-        13191,
-        "german_stem",
-        Some("language = 'german', stopwords = 'german'"),
-    ),
-    (
-        13220,
-        "spanish",
-        13219,
-        "spanish_stem",
-        Some("language = 'spanish', stopwords = 'spanish'"),
-    ),
-];
-const SIMPLE_DICT: i64 = 3765;
-const SNOWBALL_TEMPLATE: i64 = 13170;
-
-pub(crate) fn synth_pg_ts_config(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    let schema = alloc::vec![
-        ColumnSchema::new("oid", DataType::Oid, false),
-        ColumnSchema::new("cfgname", DataType::Name, false),
-        ColumnSchema::new("cfgnamespace", DataType::Oid, false),
-        ColumnSchema::new("cfgowner", DataType::Oid, false),
-        ColumnSchema::new("cfgparser", DataType::Oid, false),
-    ];
-    let rows = TS_CONFIGS
-        .iter()
-        .map(|(oid, name, ..)| {
-            Row::new(alloc::vec![
-                Value::BigInt(*oid),
-                Value::text(*name),
-                Value::BigInt(11),
-                Value::BigInt(10),
-                Value::BigInt(3722),
-            ])
-        })
-        .collect();
-    (schema, rows)
-}
-
-pub(crate) fn synth_pg_ts_dict(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    let schema = alloc::vec![
-        ColumnSchema::new("oid", DataType::Oid, false),
-        ColumnSchema::new("dictname", DataType::Name, false),
-        ColumnSchema::new("dictnamespace", DataType::Oid, false),
-        ColumnSchema::new("dictowner", DataType::Oid, false),
-        ColumnSchema::new("dicttemplate", DataType::Oid, false),
-        ColumnSchema::new("dictinitoption", DataType::Text, true),
-    ];
-    let rows = TS_CONFIGS
-        .iter()
-        .map(|(_, _, oid, name, init)| {
-            let (template, init) = match init {
-                Some(o) => (SNOWBALL_TEMPLATE, Value::text(*o)),
-                None => (3727, Value::Null),
-            };
-            Row::new(alloc::vec![
-                Value::BigInt(*oid),
-                Value::text(*name),
-                Value::BigInt(11),
-                Value::BigInt(10),
-                Value::BigInt(template),
-                init,
-            ])
-        })
-        .collect();
-    (schema, rows)
-}
-
-pub(crate) fn synth_pg_ts_parser(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    let schema = alloc::vec![
-        ColumnSchema::new("oid", DataType::Oid, false),
-        ColumnSchema::new("prsname", DataType::Name, false),
-        ColumnSchema::new("prsnamespace", DataType::Oid, false),
-        ColumnSchema::new("prsstart", DataType::RegProc, false),
-        ColumnSchema::new("prstoken", DataType::RegProc, false),
-        ColumnSchema::new("prsend", DataType::RegProc, false),
-        ColumnSchema::new("prsheadline", DataType::RegProc, false),
-        ColumnSchema::new("prslextype", DataType::RegProc, false),
-    ];
-    // One parser, as PG has. The five function oids are 0 for the same
-    // reason `pg_type`'s I/O oids are: SPG's parser is built into the
-    // engine and is not a catalogued function, so naming one would
-    // leave `pg_ts_parser JOIN pg_proc` dangling.
-    let rows = alloc::vec![Row::new(alloc::vec![
-        Value::BigInt(3722),
-        Value::text("default"),
-        Value::BigInt(11),
-        Value::RegProc(0, "-".into()), // prsstart
-        Value::RegProc(0, "-".into()), // prstoken
-        Value::RegProc(0, "-".into()), // prsend
-        Value::RegProc(0, "-".into()), // prsheadline
-        Value::RegProc(0, "-".into()), // prslextype
-    ])];
-    (schema, rows)
-}
-
-pub(crate) fn synth_pg_ts_template(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    let schema = alloc::vec![
-        ColumnSchema::new("oid", DataType::Oid, false),
-        ColumnSchema::new("tmplname", DataType::Name, false),
-        ColumnSchema::new("tmplnamespace", DataType::Oid, false),
-        ColumnSchema::new("tmplinit", DataType::RegProc, false),
-        ColumnSchema::new("tmpllexize", DataType::RegProc, false),
-    ];
-    // The two templates the two dictionaries point at. PG also ships
-    // synonym, ispell and thesaurus; SPG implements none of them, and
-    // `pg_ts_dict.dicttemplate` would have nothing to reference.
-    let rows = alloc::vec![
-        Row::new(alloc::vec![
-            Value::BigInt(3727),
-            Value::text("simple"),
-            Value::BigInt(11),
-            Value::RegProc(0, "-".into()), // tmplinit
-            Value::RegProc(0, "-".into()), // tmpllexize
-        ]),
-        Row::new(alloc::vec![
-            Value::BigInt(SNOWBALL_TEMPLATE),
-            Value::text("snowball"),
-            Value::BigInt(11),
-            Value::RegProc(0, "-".into()), // tmplinit
-            Value::RegProc(0, "-".into()), // tmpllexize
-        ]),
-    ];
-    (schema, rows)
-}
-
 /// measured it.
 pub(crate) fn synth_pg_inherits(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     use spg_storage::PartitionRole;
@@ -5816,6 +5588,7 @@ const PG_SCALAR_TYPES: &[(i64, &str, i16, &str, &str, i64, i64)] = &[
     (1033, "aclitem", 16, "b", "U", 0, 1034),
     (1034, "_aclitem", -1, "b", "A", 1033, 0),
     (2205, "regclass", 4, "b", "N", 0, 0),
+    (3734, "regconfig", 4, "b", "N", 0, 0),
     (2278, "void", 4, "p", "P", 0, 0),
     (2279, "trigger", 4, "p", "P", 0, 0),
     (3220, "pg_lsn", 8, "b", "U", 0, 0),
@@ -16454,7 +16227,7 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (900007, "found_rows", "f", 0, 20),
     (900008, "from_unixtime", "f", 1, 1114),
     (900009, "gen_uuid_v7", "f", 0, 2950),
-    (3759, "get_current_ts_config", "f", 0, 25),
+    (3759, "get_current_ts_config", "f", 0, 3734),
     (1039, "getdatabaseencoding", "f", 0, 25),
     (3789, "gin_clean_pending_list", "f", 1, 20),
     (3724, "gin_cmp_tslexeme", "f", 2, 23),
@@ -22484,7 +22257,7 @@ pub(crate) fn catalog_relation_columns(name: &str, cat: &Catalog) -> Option<Vec<
         "pg_extension" => synth_pg_extension(cat).0,
         "pg_index" => synth_pg_index_raw(cat).0,
         "pg_inherits" => synth_pg_inherits(cat).0,
-        "pg_ts_config" => synth_pg_ts_config(cat).0,
+        "pg_ts_config" => synth_pg_ts_config(cat, &RoleDirectory::for_shape_only()).0,
         "pg_ts_config_map" => synth_pg_ts_config_map(cat).0,
         "pg_ts_dict" => synth_pg_ts_dict(cat).0,
         "pg_ts_parser" => synth_pg_ts_parser(cat).0,

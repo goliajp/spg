@@ -1554,8 +1554,8 @@ fn function_return_shape(
         "to_regnamespace" => (DataType::Reg(spg_storage::RegKind::Namespace), true),
         "to_regrole" => (DataType::Reg(spg_storage::RegKind::Role), true),
         "to_regcollation" => (DataType::Reg(spg_storage::RegKind::Collation), true),
-        // 8.0.3 — PG's identifier type, measured on 18.6; the value is text
-        // and `name` encodes as text, so the OID is the only change.
+        "get_current_ts_config" => (DataType::Reg(spg_storage::RegKind::Config), false),
+        // PG's identifier type; `name` encodes as text, only the OID differs
         "current_database" | "current_schema" | "current_user" | "session_user" | "user" => {
             (DataType::Name, false)
         }
@@ -2172,7 +2172,7 @@ fn walk_statement(stmt: &Statement, f: &mut impl FnMut(&Expr)) {
     }
 }
 
-fn walk_select(s: &SelectStatement, f: &mut impl FnMut(&Expr)) {
+pub(crate) fn walk_select(s: &SelectStatement, f: &mut impl FnMut(&Expr)) {
     for item in &s.items {
         if let SelectItem::Expr { expr, .. } = item {
             walk_expr(expr, f);
@@ -2194,7 +2194,7 @@ fn walk_select(s: &SelectStatement, f: &mut impl FnMut(&Expr)) {
     }
 }
 
-fn walk_expr(e: &Expr, f: &mut impl FnMut(&Expr)) {
+pub(crate) fn walk_expr(e: &Expr, f: &mut impl FnMut(&Expr)) {
     f(e);
     match e {
         Expr::Collate { expr, .. } | Expr::NamedArg { expr, .. } => walk_expr(expr, f),

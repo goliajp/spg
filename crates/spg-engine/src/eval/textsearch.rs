@@ -233,7 +233,7 @@ pub(super) fn fts_to_tsvector(
     let (config, text) = parse_fts_args("to_tsvector", args, ctx)?;
     match text {
         None => Ok(Value::Null),
-        Some(t) => Ok(Value::TsVector(crate::fts::to_tsvector(config, &t))),
+        Some(t) => Ok(Value::TsVector(crate::fts::to_tsvector(&config, &t))),
     }
 }
 
@@ -321,7 +321,7 @@ pub(super) fn fts_plainto_tsquery(
     let (config, text) = parse_fts_args("plainto_tsquery", args, ctx)?;
     match text {
         None => Ok(Value::Null),
-        Some(t) => Ok(Value::TsQuery(crate::fts::plainto_tsquery(config, &t))),
+        Some(t) => Ok(Value::TsQuery(crate::fts::plainto_tsquery(&config, &t))),
     }
 }
 
@@ -332,7 +332,7 @@ pub(super) fn fts_phraseto_tsquery(
     let (config, text) = parse_fts_args("phraseto_tsquery", args, ctx)?;
     match text {
         None => Ok(Value::Null),
-        Some(t) => Ok(Value::TsQuery(crate::fts::phraseto_tsquery(config, &t))),
+        Some(t) => Ok(Value::TsQuery(crate::fts::phraseto_tsquery(&config, &t))),
     }
 }
 
@@ -343,7 +343,9 @@ pub(super) fn fts_websearch_to_tsquery(
     let (config, text) = parse_fts_args("websearch_to_tsquery", args, ctx)?;
     match text {
         None => Ok(Value::Null),
-        Some(t) => Ok(Value::TsQuery(crate::fts::websearch_to_tsquery(config, &t))),
+        Some(t) => Ok(Value::TsQuery(crate::fts::websearch_to_tsquery(
+            &config, &t,
+        ))),
     }
 }
 
@@ -354,7 +356,7 @@ pub(super) fn fts_to_tsquery(
     let (config, text) = parse_fts_args("to_tsquery", args, ctx)?;
     match text {
         None => Ok(Value::Null),
-        Some(t) => Ok(Value::TsQuery(crate::fts::to_tsquery(config, &t)?)),
+        Some(t) => Ok(Value::TsQuery(crate::fts::to_tsquery(&config, &t)?)),
     }
 }
 
@@ -382,42 +384,8 @@ fn parse_fts_args(
             });
         }
     };
-    let config = match config_arg {
-        None => match ctx.default_text_search_config {
-            Some(name_str) => crate::fts::TsConfig::from_name(name_str).ok_or_else(|| {
-                EvalError::TypeMismatch {
-                    detail: format!(
-                        "text search config not implemented: {name_str:?} (supported: simple, english, french, german, spanish)"
-                    ),
-                }
-            })?,
-            // v7.39 (read01 round 44) — PG's initdb default is 'english',
-            // not 'simple': bare to_tsvector / to_tsquery stem + drop
-            // stopwords out of the box.
-            None => crate::fts::TsConfig::English,
-        },
-        Some(Value::Null) => return Ok((crate::fts::TsConfig::Simple, None)),
-        // a regconfig renders as the configuration's name
-        Some(Value::Reg(spg_storage::RegKind::Config, _, name_str)) => {
-            crate::fts::TsConfig::from_name(name_str).ok_or_else(|| EvalError::TypeMismatch {
-                detail: format!("text search configuration \"{name_str}\" does not exist"),
-            })?
-        }
-        Some(Value::Text(name_str)) => crate::fts::TsConfig::from_name(name_str).ok_or_else(|| {
-            EvalError::TypeMismatch {
-                detail: format!(
-                    "text search config not implemented: {name_str:?} (supported: simple, english, french, german, spanish)"
-                ),
-            }
-        })?,
-        Some(other) => {
-            return Err(EvalError::TypeMismatch {
-                detail: format!(
-                    "{name}() config arg must be text, got {}",
-                    crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                ),
-            });
-        }
+    let Some(config) = ts_config_of(name, config_arg, ctx)? else {
+        return Ok((crate::fts::TsConfig::Simple, None));
     };
     let text = match text_arg {
         Value::Null => None,
@@ -432,6 +400,42 @@ fn parse_fts_args(
         }
     };
     Ok((config, text))
+}
+
+/// The configuration a text search function's `config` argument names,
+/// or the session's default when it has none; `None` for a NULL one.
+pub(crate) fn ts_config_of(
+    name: &str,
+    arg: Option<&Value<'_>>,
+    ctx: &EvalContext<'_>,
+) -> Result<Option<crate::fts::TsConfig>, EvalError> {
+    let named = match arg {
+        None => return default_ts_config(ctx).map(Some),
+        Some(Value::Null) => return Ok(None),
+        Some(Value::Text(n)) => n.as_ref(),
+        Some(Value::Reg(spg_storage::RegKind::Config, _, n)) => n.as_ref(),
+        Some(other) => {
+            return Err(EvalError::TypeMismatch {
+                detail: format!(
+                    "{name}() config arg must be text, got {}",
+                    crate::conversions::pg_type_name_for_error_opt(other.data_type())
+                ),
+            });
+        }
+    };
+    ts_config_named(named).map(Some)
+}
+
+/// The session's `default_text_search_config`; PG's initdb sets `english`.
+pub(crate) fn default_ts_config(ctx: &EvalContext<'_>) -> Result<crate::fts::TsConfig, EvalError> {
+    ctx.default_text_search_config
+        .map_or(Ok(crate::fts::TsConfig::English), ts_config_named)
+}
+
+pub(crate) fn ts_config_named(name: &str) -> Result<crate::fts::TsConfig, EvalError> {
+    crate::fts::resolve(name).ok_or_else(|| EvalError::TypeMismatch {
+        detail: format!("text search configuration \"{name}\" does not exist"),
+    })
 }
 
 /// v7.12.0 — render a `tsvector` in PG's external form:
@@ -972,37 +976,8 @@ pub(super) fn fts_ts_headline(
     if matches!(doc_arg, Value::Null) || matches!(query_arg, Value::Null) {
         return Ok(Value::Null);
     }
-    let config = match config_arg {
-        None => match ctx.default_text_search_config {
-            Some(name_str) => crate::fts::TsConfig::from_name(name_str).ok_or_else(|| {
-                EvalError::TypeMismatch {
-                    detail: format!(
-                        "text search config not implemented: {name_str:?} (supported: simple, english, french, german, spanish)"
-                    ),
-                }
-            })?,
-            None => crate::fts::TsConfig::English,
-        },
-        Some(Value::Reg(spg_storage::RegKind::Config, _, name_str)) => {
-            crate::fts::TsConfig::from_name(name_str).ok_or_else(|| EvalError::TypeMismatch {
-                detail: format!("text search configuration \"{name_str}\" does not exist"),
-            })?
-        }
-        Some(Value::Text(name_str)) => {
-            crate::fts::TsConfig::from_name(name_str).ok_or_else(|| EvalError::TypeMismatch {
-                detail: format!(
-                    "text search config not implemented: {name_str:?} (supported: simple, english, french, german, spanish)"
-                ),
-            })?
-        }
-        Some(other) => {
-            return Err(EvalError::TypeMismatch {
-                detail: format!(
-                    "ts_headline() config must be text, got {}",
-                    crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                ),
-            });
-        }
+    let Some(config) = ts_config_of("ts_headline", config_arg, ctx)? else {
+        return Ok(Value::Null);
     };
     let doc = match doc_arg {
         Value::Text(s) => s.as_ref(),
@@ -1019,7 +994,7 @@ pub(super) fn fts_ts_headline(
         Value::TsQuery(q) => q.clone(),
         // An unquoted string literal reaches us as Text — PG resolves
         // the unknown literal through the tsquery input parser.
-        Value::Text(s) => crate::fts::to_tsquery(config, s)?,
+        Value::Text(s) => crate::fts::to_tsquery(&config, s)?,
         other => {
             return Err(EvalError::TypeMismatch {
                 detail: format!(
@@ -1170,13 +1145,7 @@ pub(super) fn fts_ts_headline(
             return;
         }
         let lowered: String = word.chars().flat_map(|c| c.to_lowercase()).collect();
-        let lex = match config {
-            crate::fts::TsConfig::Simple => lowered,
-            crate::fts::TsConfig::English => crate::fts::porter_stem(&lowered),
-            crate::fts::TsConfig::Spanish => crate::fts_es::stem_es(&lowered),
-            crate::fts::TsConfig::French => crate::fts_fr::stem_fr(&lowered),
-            crate::fts::TsConfig::German => crate::fts_de::stem_de(&lowered),
-        };
+        let lex = config.lexize_word(&lowered).unwrap_or_default();
         let is_match = terms.iter().any(|t| *t == lex);
         tokens.push(HlToken {
             word: core::mem::take(word),
@@ -1508,18 +1477,12 @@ pub(super) fn fts_ts_rewrite(
     if args.iter().any(|a| matches!(a, Value::Null)) {
         return Ok(Value::Null);
     }
-    let config = match ctx.default_text_search_config {
-        Some(name_str) => {
-            crate::fts::TsConfig::from_name(name_str).unwrap_or(crate::fts::TsConfig::English)
-        }
-        None => crate::fts::TsConfig::English,
-    };
     let as_query = |v: &Value<'_>, which: &str| -> Result<spg_storage::TsQueryAst, EvalError> {
         match v {
             Value::TsQuery(q) => Ok(q.clone()),
-            // Unknown string literals resolve through the tsquery
-            // input parser, as in PG.
-            Value::Text(s) => crate::fts::to_tsquery(config, s),
+            // text is read by tsquery's input function, as in PG: no
+            // configuration, no stemming
+            Value::Text(s) => crate::eval::decode_tsquery_external(s),
             other => Err(EvalError::TypeMismatch {
                 detail: format!(
                     "ts_rewrite() {which} must be tsquery, got {}",
@@ -1585,16 +1548,10 @@ pub(super) fn fts_tsquery_bool(
     if args.iter().any(|a| matches!(a, Value::Null)) {
         return Ok(Value::Null);
     }
-    let config = match ctx.default_text_search_config {
-        Some(name_str) => {
-            crate::fts::TsConfig::from_name(name_str).unwrap_or(crate::fts::TsConfig::English)
-        }
-        None => crate::fts::TsConfig::English,
-    };
     let as_query = |v: &Value<'_>| -> Result<spg_storage::TsQueryAst, EvalError> {
         match v {
             Value::TsQuery(q) => Ok(q.clone()),
-            Value::Text(s) => crate::fts::to_tsquery(config, s),
+            Value::Text(s) => crate::eval::decode_tsquery_external(s),
             other => Err(EvalError::TypeMismatch {
                 detail: format!(
                     "tsquery_{op}() arguments must be tsquery, got {}",

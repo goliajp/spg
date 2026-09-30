@@ -22,6 +22,7 @@ pub const PG_PROC: u32 = 1255;
 pub const PG_NAMESPACE: u32 = 2615;
 pub const PG_CONVERSION: u32 = 2607;
 pub const PG_COLLATION: u32 = 3456;
+pub const PG_TS_CONFIG: u32 = 3602;
 
 /// OIDs below this are built in: not numbered here, never dropped.
 const FIRST_NUMBERED: u32 = 16_384;
@@ -56,6 +57,7 @@ const fn registry_classes(class: u32) -> &'static [OidClass] {
         PG_NAMESPACE => &[OidClass::Schema],
         PG_CONVERSION => &[OidClass::Conversion],
         PG_COLLATION => &[OidClass::Collation],
+        PG_TS_CONFIG => &[OidClass::TsConfig],
         _ => &[],
     }
 }

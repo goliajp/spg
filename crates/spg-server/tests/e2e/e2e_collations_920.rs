@@ -15,7 +15,7 @@ use std::path::Path;
 use std::process::Child;
 
 /// A server on a locale database, with its address kept beside the data.
-fn start_locale(dir: &Path) -> (Child, String) {
+pub(crate) fn start_locale(dir: &Path) -> (Child, String) {
     let (child, addrs) = common::ServerBuilder::new()
         .arg_path(&dir.join("d.spgdb"))
         .arg("-")
@@ -29,7 +29,7 @@ fn start_locale(dir: &Path) -> (Child, String) {
 }
 
 /// `(M, D)` of each NOTICE a statement that succeeds raises.
-fn notices(s: &mut TcpStream, sql: &str) -> Vec<(String, String)> {
+pub(crate) fn notices(s: &mut TcpStream, sql: &str) -> Vec<(String, String)> {
     let msgs = query(s, sql);
     if let Some(e) = msgs.iter().find(|m| m.ty == b'E') {
         panic!("{sql}: {}", String::from_utf8_lossy(&e.body));

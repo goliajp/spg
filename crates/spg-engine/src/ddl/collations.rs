@@ -125,7 +125,7 @@ impl Engine {
         self.creation_key(&qualified_key(schema, bare), true)
     }
 
-    fn search_path_or_public(&self) -> Vec<String> {
+    pub(super) fn search_path_or_public(&self) -> Vec<String> {
         let mut path = self.active_catalog().effective_search_path();
         if path.is_empty() {
             path.push(String::from(spg_sql::namespace::PUBLIC));

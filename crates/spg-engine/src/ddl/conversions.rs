@@ -20,7 +20,7 @@ fn refused(msg: String) -> EngineError {
 }
 
 /// A name as the client wrote it: its schema when one was written.
-fn written(name: &str) -> (Option<&str>, &str) {
+pub(super) fn written(name: &str) -> (Option<&str>, &str) {
     match name.rsplit_once(SEP) {
         Some((schema, bare)) => (Some(schema_of_written(schema)), bare),
         None => (None, name),
@@ -40,7 +40,7 @@ pub(crate) enum Found {
     Builtin(i64, &'static str),
 }
 
-fn shown(name: &str) -> String {
+pub(super) fn shown(name: &str) -> String {
     name.replace(SEP, ".")
 }
 

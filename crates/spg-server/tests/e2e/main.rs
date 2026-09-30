@@ -2,7 +2,6 @@
 
 #[path = "../common/mod.rs"]
 mod common;
-
 mod e2e_aborted_commit_920;
 mod e2e_add_column_default_920;
 mod e2e_alter_hierarchy_920;
@@ -589,6 +588,7 @@ mod e2e_tempstore_round786;
     unused_variables
 )]
 mod e2e_timeouts;
+mod e2e_ts_configs_920;
 #[allow(unused_mut, unused_variables)]
 mod e2e_two_tier_server;
 #[allow(unused_mut, unused_variables)]

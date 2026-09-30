@@ -73,7 +73,7 @@ fn drop_language_collation_conversion_no_op() {
 #[test]
 fn drop_text_search_foreign_server_no_op() {
     let mut e = Engine::new();
-    ddl(&mut e, "DROP TEXT SEARCH CONFIGURATION IF EXISTS english");
+    ddl(&mut e, "DROP TEXT SEARCH CONFIGURATION IF EXISTS nosuch");
     ddl(&mut e, "DROP FOREIGN TABLE IF EXISTS foreign_t");
     ddl(&mut e, "DROP FOREIGN DATA WRAPPER pgfdw CASCADE");
     ddl(&mut e, "DROP SERVER myserver");

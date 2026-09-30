@@ -46,11 +46,13 @@ pub mod segment;
 mod sequence;
 mod sequences;
 pub mod signature;
+mod ts_configs;
 mod type_refs;
 pub use attnums::DroppedColumn;
 pub use collations::CollationDef;
 pub use comments::{
-    CommentTarget, PG_CLASS, PG_COLLATION, PG_CONVERSION, PG_NAMESPACE, PG_PROC, PG_TYPE,
+    CommentTarget, PG_CLASS, PG_COLLATION, PG_CONVERSION, PG_NAMESPACE, PG_PROC, PG_TS_CONFIG,
+    PG_TYPE,
 };
 pub use conversions::ConversionDef;
 pub use estimates::{RelEstimates, RelSize};
@@ -58,6 +60,7 @@ pub use oids::{NEW_OID_FLOOR, OidClass, TRANSIENT_OID_FLOOR};
 pub use reg_kind::RegKind;
 pub use schema_acls::DefaultAclKey;
 pub use sequence::SequenceDef;
+pub use ts_configs::TsConfigDef;
 pub use type_refs::TypeUse;
 pub mod snapshot;
 mod table;
@@ -5739,19 +5742,11 @@ pub struct Catalog {
     /// indexes this `Vec`. Cleared on `Catalog::new` / fresh
     /// `deserialize`.
     ///
-    /// `Arc` wrap keeps `Catalog::clone` at O(N segments) bumps
-    /// (rather than O(total segment bytes) memcpy) so the v4.42
-    /// group-commit pre-image rollback invariant — clone is
-    /// effectively free — survives the cold-tier addition.
-    ///
-    /// v6.7.3 — slots became `Option<…>` so cold-segment compaction
-    /// can tombstone merged sources without breaking the
-    /// `segment_id = index_into_vec` contract that on-disk
-    /// `RowLocator::Cold { segment_id }` already serialized.
-    /// `None` slot = the segment was retired by compaction; the
-    /// physical file may still be on disk (next CHECKPOINT writes
-    /// a manifest that no longer lists it, and the file becomes
-    /// an orphan eligible for offline cleanup).
+    /// `Arc` keeps `Catalog::clone` at one bump per segment, so the
+    /// group-commit pre-image rollback stays free. A `None` slot is a
+    /// segment compaction retired: the slot stays so `segment_id` (the
+    /// index, as serialized in `RowLocator::Cold`) keeps its meaning,
+    /// and the file is left for the next CHECKPOINT's manifest to orphan.
     cold_segments: Vec<Option<Arc<OwnedSegment>>>,
     /// User functions by signature key. A body is its source text, parsed
     /// again on each call.
@@ -5765,17 +5760,16 @@ pub struct Catalog {
     /// pg_dump restores them and reflection reports them; the planner
     /// does not consult them yet.
     statistics_ext: CowMeta<Vec<StatisticsExtDef>>,
-    /// Encoding conversions and collations `CREATE` made, by key.
+    /// Encoding conversions, collations and text search configurations
+    /// `CREATE` made, by key.
     conversions: CowMeta<BTreeMap<String, ConversionDef>>,
     collations: CowMeta<BTreeMap<String, CollationDef>>,
+    ts_configs: CowMeta<BTreeMap<String, TsConfigDef>>,
     /// Server-side large objects by OID, each one byte string;
     /// `pg_largeobject`'s 2 KB pages are rendered on read.
     large_objects: CowMeta<alloc::collections::BTreeMap<u32, Vec<u8>>>,
-    /// v7.17.0 — catalogued SEQUENCE objects (Phase 1.1). Each
-    /// `nextval(name)` reaches in here, atomically increments
-    /// `last_value` / flips `is_called`, returns the new value.
-    /// Persisted in catalog FILE_VERSION 26+; older catalogs
-    /// deserialise with an empty map.
+    /// Sequences `CREATE SEQUENCE` made; `nextval` advances them here
+    /// (FILE_VERSION 26+).
     sequences: CowMeta<BTreeMap<String, SequenceDef>>,
     /// v7.39 (read01 round 60) — the database's ACL. EMPTY = PG's default:
     /// PUBLIC holds CONNECT + TEMPORARY, the owner holds all three.
@@ -6464,6 +6458,7 @@ impl Catalog {
             statistics_ext: CowMeta::inline(Vec::new()),
             conversions: CowMeta::inline(BTreeMap::new()),
             collations: CowMeta::inline(BTreeMap::new()),
+            ts_configs: CowMeta::inline(BTreeMap::new()),
             large_objects: CowMeta::inline(alloc::collections::BTreeMap::new()),
             sequences: CowMeta::inline(BTreeMap::new()),
             database_acl: CowMeta::inline(None),
@@ -11751,6 +11746,7 @@ impl Catalog {
             self.write_declared_columns(&mut out);
             self.write_conversions(&mut out);
             self.write_collations(&mut out);
+            self.write_ts_configs(&mut out);
         }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
@@ -12383,6 +12379,7 @@ impl Catalog {
             cat.read_declared_columns(&mut cur)?;
             cat.read_conversions(&mut cur)?;
             cat.read_collations(&mut cur)?;
+            cat.read_ts_configs(&mut cur)?;
         }
         // v7.38.18 (S2) — and every table read back learns it, because a
         // table decides for itself which of its indexes key under a
