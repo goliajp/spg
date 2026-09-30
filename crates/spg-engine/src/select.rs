@@ -1168,7 +1168,6 @@ impl Engine {
                         crate::system_catalog::synth_pg_stat_user_indexes(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.37.22 (22.16) — pg_catalog.pg_stat_bgwriter.
                 "__spg_pg_stat_bgwriter" => {
                     let (schema, rows) =
                         crate::system_catalog::synth_pg_stat_bgwriter(self.active_catalog());
@@ -1199,19 +1198,16 @@ impl Engine {
                     );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.37.22 (22.17) — pg_catalog.pg_stat_archiver.
                 "__spg_pg_stat_archiver" => {
                     let (schema, rows) =
                         crate::system_catalog::synth_pg_stat_archiver(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.37.21 (21.13-d) — pg_catalog.pg_stat_replication.
                 "__spg_pg_stat_replication" => {
                     let (schema, rows) =
                         crate::system_catalog::synth_pg_stat_replication(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.37.24 (24.13) — pg_catalog.pg_am.
                 "__spg_pg_am" => {
                     let (schema, rows) = crate::system_catalog::synth_pg_am(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
@@ -1222,7 +1218,6 @@ impl Engine {
                         crate::system_catalog::synth_pg_stat_io(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.37.22 (22.19) — pg_catalog.pg_stat_user_functions.
                 "__spg_pg_stat_user_functions" => {
                     let (schema, rows) =
                         crate::system_catalog::synth_pg_stat_user_functions(self.active_catalog());
@@ -1239,7 +1234,6 @@ impl Engine {
                         crate::system_catalog::synth_pg_largeobject_metadata(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.37.23 (23.7-a) — pg_catalog.pg_statistic_ext.
                 "__spg_pg_statistic_ext" => {
                     let (schema, rows) =
                         crate::system_catalog::synth_pg_statistic_ext(self.active_catalog());
@@ -1253,7 +1247,6 @@ impl Engine {
                     );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.37.24 (24.15) — pg_catalog.pg_statistic.
                 "__spg_pg_statistic" => {
                     let (schema, rows) = crate::system_catalog::synth_pg_statistic(
                         self.active_catalog(),
@@ -15599,6 +15592,13 @@ impl crate::Engine {
             || cat.sequence(name).is_some()
             || cat.materialized_views().contains_key(name)
             || is_meta_view_name(name)
+            || name.strip_prefix("__spg_").is_some_and(|bare| {
+                bare.starts_with("info_")
+                    || bare.starts_with("mysql_")
+                    || crate::system_catalog::CATALOG_RELATIONS
+                        .iter()
+                        .any(|r| r.0 == bare)
+            })
     }
 
     pub(crate) fn validate_clause_columns(

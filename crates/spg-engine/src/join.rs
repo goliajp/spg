@@ -1556,7 +1556,7 @@ impl Engine {
         };
         let where_equi = where_equi_candidates(from, where_);
         let mut pipe = JoinPipeline::new(primary_source, primary_mask, primary_width, working);
-        for peer in &mut joined {
+        for (pidx, peer) in joined.iter_mut().enumerate() {
             if pipe.rows() > MAX_JOIN_INTERMEDIATE_ROWS {
                 return Err(EngineError::Unsupported(alloc::format!(
                     "join intermediate result exceeds {MAX_JOIN_INTERMEDIATE_ROWS} rows ({} so far) - add join predicates",
@@ -1604,11 +1604,8 @@ impl Engine {
                     }
                 }
             }
-            // v7.33 — a deferred peer's pushed WHERE conjuncts ride as extra
-            // residual so the INL / hash stages drop non-matching (left,
-            // right) pairs in place (the eager path used to pre-filter the
-            // whole peer). Taken out of `peer` so the &mut hash call below
-            // doesn't alias the residual borrow.
+            // a deferred peer's pushed WHERE conjuncts ride as residual in
+            // the INL and hash stages (taken out of `peer` for the borrow)
             let extra_preds = core::mem::take(&mut peer.where_preds);
             let residual: Vec<&Expr> = residual.into_iter().chain(extra_preds.iter()).collect();
             // v7.39 (round 725) — SEMI stays out of the INL walker (its
@@ -1628,16 +1625,7 @@ impl Engine {
             {
                 continue;
             }
-            // v7.39 (round 606) — a COMPUTED key on its own is still a key.
-            // Round 590 taught the hash stage to take `eq_exprs`, but the
-            // gate here only ever asked about `eq_pairs`, so the machinery
-            // was reachable only when a plain `col = col` conjunct sat
-            // beside it. `ON a.id = b.id + 1` alone — the ordinary
-            // previous-row / offset-by-one join, and the anti-join
-            // `LEFT JOIN … ON a.id = b.id + 1 WHERE b.id IS NULL` — fell
-            // through to the nested loop and crossed the whole peer against
-            // every left row: quadratic, 701 ms at 2k rows and past 20
-            // SECONDS at 20k where PG holds 0.4-2.7 ms.
+            // a computed key alone (`ON a.id = b.id + 1`) is a hash key too
             if (!eq_pairs.is_empty() || !eq_exprs.is_empty() || !eq_probe_exprs.is_empty())
                 && peer.lateral.is_none()
             {
@@ -1656,6 +1644,18 @@ impl Engine {
                     cancel,
                 )?;
                 continue;
+            }
+            // a deferred peer the nested loop scans whole: its pushed
+            // conjuncts are out of the residual WHERE, so they apply here
+            if peer.eager_rows.is_none() && peer.lateral.is_none() && !extra_preds.is_empty() {
+                let preds: Vec<&Expr> = extra_preds.iter().collect();
+                let table = &from.joins[pidx].table;
+                let (mut rows, _) = self.materialise_table_ref_filtered(table, &preds)?;
+                if let Some(needed) = needed {
+                    Self::null_out_unreferenced(&mut rows, &peer.cols, &peer.alias, needed);
+                }
+                budget.charge(approx_rows_bytes(&rows))?;
+                peer.eager_rows = Some(rows);
             }
             self.join_stage_nested(
                 &mut pipe,
