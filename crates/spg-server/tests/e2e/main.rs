@@ -242,7 +242,6 @@ mod e2e_json;
 mod e2e_json_path;
 mod e2e_json_timestamptz_wire_v7409;
 mod e2e_ledger_red_l3_v7381;
-#[allow(unused_mut, unused_variables)]
 mod e2e_limits;
 mod e2e_logical_tx_920;
 #[allow(
@@ -576,6 +575,7 @@ mod e2e_user_aggregates_920;
 mod e2e_utility_wire_shape_v7411;
 mod e2e_values_session_zone_920;
 mod e2e_vector;
+mod e2e_view_star_920;
 mod e2e_volatile_replay_920;
 #[allow(
     clippy::cast_lossless,

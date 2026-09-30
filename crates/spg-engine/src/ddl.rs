@@ -24,6 +24,7 @@ mod ts_config_names;
 pub(crate) mod ts_configs;
 mod type_drop;
 mod types;
+mod view_columns;
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -6322,7 +6323,6 @@ impl Engine {
         if !body.ctes.is_empty() || !body.unions.is_empty() {
             return Ok(());
         }
-        let cat = self.active_catalog();
         // Each relation as it is named in the FROM, with the columns the
         // catalog gives it. A relation this cannot resolve leaves every
         // `*` alone.
@@ -6336,19 +6336,10 @@ impl Engine {
             {
                 return Ok(());
             }
-            let Some(table) = cat.get(&r.name) else {
+            let Some(columns) = self.relation_column_names(&r.name, r.qualified) else {
                 return Ok(());
             };
-            let label = r.alias.clone().unwrap_or_else(|| r.name.clone());
-            rels.push((
-                label,
-                table
-                    .schema()
-                    .columns
-                    .iter()
-                    .map(|c| c.name.clone())
-                    .collect(),
-            ));
+            rels.push((r.alias.clone().unwrap_or_else(|| r.name.clone()), columns));
         }
         if rels.is_empty()
             || !body
@@ -6385,7 +6376,10 @@ impl Engine {
                         continue;
                     };
                     for c in cols {
-                        out.push(wildcard_column_item(Some(label.clone()), c.clone()));
+                        out.push(wildcard_column_item(
+                            qualify.then(|| label.clone()),
+                            c.clone(),
+                        ));
                     }
                 }
                 other => out.push(other),
