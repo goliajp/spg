@@ -40,6 +40,13 @@ fn an_operators_function_is_called_by_name() {
             "SELECT int48pl(1, 2::bigint), pg_typeof(int48pl(1, 2::bigint))",
             "3|bigint",
         ),
+        // a prefix operator's function takes the operand
+        ("SELECT int4um(5), int4abs(-5)", "-5|5"),
+        (
+            "SELECT int4not(5) = ~ 5, numeric_uminus(1.5) = - 1.5, float8abs(-2.5) = @ -2.5, \
+             int4um(NULL) IS NULL",
+            "t|t|t|t",
+        ),
         // one function behind two operators (`&&` and `?#`)
         (
             "SELECT box_overlap('((0,0),(1,1))'::box, '((0,0),(2,2))'::box), \
@@ -61,6 +68,10 @@ fn an_operators_function_is_called_by_name() {
         (
             "SELECT int4pl(1, 2, 3)",
             "42883 function int4pl(integer, integer, integer) does not exist",
+        ),
+        (
+            "SELECT int4um(5::bigint)",
+            "42883 function int4um(bigint) does not exist",
         ),
         // a prefix operator's function takes one argument
         (

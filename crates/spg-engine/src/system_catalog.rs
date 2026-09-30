@@ -1517,41 +1517,10 @@ pub(crate) fn synth_pg_inherits(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'s
     (schema, rows)
 }
 
-/// v7.37.24 (24.17) — synthesise `pg_catalog.pg_depend`. PG's
-/// dependency-graph table that pg_dump walks to figure out
-/// drop order (drop dependent objects before their parents).
-/// SPG doesn't track per-object dependencies explicitly (the
-/// DROP-time enforcement is per-kind: FK → check parent table
-/// exists; INDEX → table exists; etc.), so the view ships
-/// empty with the PG-canonical column shape. pg_dump's
-/// dependency-walking query returns no rows → drop in declared
-/// order → still correct for SPG's hard-coded enforcement
-/// graph.
-///
-/// PG-canonical columns:
-///   * classid (BigInt) — pg_class OID for the dependent's catalog
-///   * objid (BigInt) — dependent OID
-///   * objsubid (Int) — column position for column-level deps
-///   * refclassid (BigInt) — pg_class OID for the referenced's catalog
-///   * refobjid (BigInt) — referenced OID
-///   * refobjsubid (Int)
-///   * deptype (Text) — single char: 'n' normal / 'a' auto /
-///     'i' internal / 'e' extension / 'p' pin
-/// 7.38.1 S5.1 (pg_dump wall #1) — `pg_catalog.pg_opclass`. pg_dump's
-/// first catalog sweep reads every operator class up front
-/// (`SELECT tableoid, oid, opcmethod, opcname, opcnamespace, opcowner
-/// FROM pg_opclass`) to build its opclass cache. Rows come from
-/// SPG's clean-room opclass inventory (opclass.rs, behaviour-aligned
-/// against PG18.4 per access method); oids are synthetic and stable
-/// (20000 + position — `pg_index.indclass` currently reports 0s, so
-/// nothing joins against these yet), `opcmethod` is the real PG am
-/// oid via the pg_am mapping, namespace is pg_catalog (11), owner 10.
-/// 9.0.0 — PostgreSQL 18.6's own oid for every operator class, read
-/// off the live catalog. The rows carried `20000 + position` before,
-/// which joined to nothing: a client resolving `pg_index.indclass`
-/// against `pg_opclass` found no row, and `indclass` itself was all
-/// zeros. A class SPG has and PostgreSQL does not — the pg_trgm and
-/// pgvector ones — keeps a synthetic oid.
+/// `pg_catalog.pg_opclass`, which pg_dump reads up front: PostgreSQL 18.6's
+/// own oid for every operator class, read off the live catalog, so
+/// `pg_index.indclass` joins; a class SPG has and PostgreSQL does not
+/// (pg_trgm, pgvector) keeps a synthetic oid.
 ///
 /// `(access method, class name, oid)`, sorted.
 const PG_OPCLASS_OIDS: &[(&str, &str, i64)] = &[
@@ -5836,6 +5805,16 @@ pub(crate) const ARRAY_TYPE_OIDS: &[(i64, &str, i64)] = &[
 /// The built-in operators, `(oid, name, left, right)`; 0 for a missing side.
 pub(crate) fn builtin_operators() -> impl Iterator<Item = (i64, &'static str, i64, i64)> {
     PG_OPERATORS.iter().map(|o| (o.0, o.1, o.5, o.6))
+}
+
+/// The prefix operators behind function `code`: symbol and operand type.
+pub(crate) fn prefix_operator_functions(
+    code: &str,
+) -> impl Iterator<Item = (&'static str, i64)> + '_ {
+    let behind = PG_OPERATORS
+        .iter()
+        .filter(move |o| o.2 == "l" && o.10 == code);
+    behind.map(|o| (o.1, o.6))
 }
 
 /// The binary operators behind function `code`: symbol, left, right, result.
