@@ -294,6 +294,7 @@ pub enum AlterObjectKind {
     Conversion,
     Collation,
     TsConfig,
+    Aggregate,
 }
 
 /// 9.2.0 — a table-level lock mode, as `LOCK TABLE … IN <mode> MODE`
@@ -383,9 +384,6 @@ pub enum ValidateOnlyKind {
     ExtensionAvailable,
     /// `ALTER TYPE <t> <a no-op form>`: the type must exist.
     TypeName,
-    /// `ALTER AGGREGATE name(args) …`: names[0] is the aggregate, the rest
-    /// its argument type names (`*` = the `(*)` form); existence only.
-    AggregateName,
     /// `DROP LANGUAGE <l>`: unknown, or required by the system.
     LanguageName,
     /// An event trigger name; there are none.
@@ -467,12 +465,23 @@ pub enum Statement {
         /// with the rest of the statement.
         name: Option<String>,
     },
-    /// `DROP AGGREGATE [IF EXISTS] name(argtypes)[, …]`: every named one
-    /// must exist, and a built-in cannot be dropped. `args` holds the
-    /// argument type names as written; `None` is the `(*)` spelling.
+    /// `DROP AGGREGATE [IF EXISTS] name(argtypes)[, …] [CASCADE]`; `(*)`
+    /// is no argument types.
     DropAggregate {
         if_exists: bool,
-        items: Vec<(String, Option<Vec<String>>)>,
+        items: Vec<(String, Vec<String>)>,
+        cascade: bool,
+    },
+    /// `CREATE [OR REPLACE] AGGREGATE name(args) (attr = value, …)`, or the
+    /// old `name (BASETYPE = t, …)`. `args` is `None` for `*`; `order_by`
+    /// holds an ordered-set aggregate's aggregated arguments. Attribute
+    /// keys are folded; a flag has no value.
+    CreateAggregate {
+        name: String,
+        or_replace: bool,
+        args: Option<Vec<String>>,
+        order_by: Option<Vec<String>>,
+        options: Vec<(String, Option<String>)>,
     },
     /// v7.39 (round 750) — `ALTER ROLE|USER <name> … PASSWORD 'x' |
     /// PASSWORD NULL`. The one attribute of the no-op family with a
@@ -1140,6 +1149,8 @@ pub enum Statement {
         /// argument list, which PG accepts only when the name is unambiguous.
         items: Vec<(String, Option<Vec<String>>)>,
         if_exists: bool,
+        /// With CASCADE, the aggregates built on it go too.
+        cascade: bool,
     },
     /// v7.17.0 — `CREATE [TEMPORARY] SEQUENCE [IF NOT EXISTS] name
     /// [AS data_type]
@@ -4273,6 +4284,7 @@ impl Statement {
             Self::CreateStatistics { .. } => Some("CREATE STATISTICS"),
             Self::DropStatistics { .. } => Some("DROP STATISTICS"),
             Self::DropAggregate { .. } => Some("DROP AGGREGATE"),
+            Self::CreateAggregate { .. } => Some("CREATE AGGREGATE"),
             Self::CommentOn { .. } => Some("COMMENT"),
             Self::DropDatabase { .. } => Some("DROP DATABASE"),
             Self::CreatePublication { .. } => Some("CREATE PUBLICATION"),
@@ -6502,7 +6514,7 @@ impl Statement {
             | Statement::AlterTsMapping { .. } => false,
             // v7.39 (round 750) — a credential rotation persists.
             Statement::AlterRolePassword { .. } => true,
-            Statement::DropAggregate { .. } => false,
+            Statement::DropAggregate { .. } | Statement::CreateAggregate { .. } => false,
             // v7.39 (round 547) — records a GUC default in the catalog.
             Statement::SetDbRoleSetting(_) => false,
             // v7.39 (round 535) — REINDEX / CLUSTER rebuild nothing here,
@@ -6790,25 +6802,6 @@ impl fmt::Display for Statement {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Empty => Ok(()),
-            // v7.39 (round 695) — deparsed the way PG writes it.
-            // v7.39 (round 696) — never deparsed into a dump (nothing is
-            // stored), so the shortest faithful spelling of what it was.
-            Self::DropAggregate { if_exists, items } => {
-                f.write_str("DROP AGGREGATE ")?;
-                if *if_exists {
-                    f.write_str("IF EXISTS ")?;
-                }
-                for (i, (name, args)) in items.iter().enumerate() {
-                    if i > 0 {
-                        f.write_str(", ")?;
-                    }
-                    match args {
-                        Some(a) => write!(f, "{name}({})", a.join(", "))?,
-                        None => write!(f, "{name}(*)")?,
-                    }
-                }
-                Ok(())
-            }
             Self::AlterObjectRename {
                 kind,
                 name,
@@ -6842,7 +6835,9 @@ impl fmt::Display for Statement {
             | Self::CreateCollation { .. }
             | Self::RefreshCollationVersion(_)
             | Self::CreateTsConfig { .. }
-            | Self::AlterTsMapping { .. } => objects::fmt(self, f),
+            | Self::AlterTsMapping { .. }
+            | Self::DropAggregate { .. }
+            | Self::CreateAggregate { .. } => objects::fmt(self, f),
             Self::AlterRolePassword { name, password } => {
                 write!(f, "ALTER ROLE {}", quote_ident(name))?;
                 match password {
@@ -6895,9 +6890,6 @@ impl fmt::Display for Statement {
                     write!(f, "ALTER LARGE OBJECT {}", names.join(", "))
                 }
                 ValidateOnlyKind::TypeName => write!(f, "ALTER TYPE {}", names.join(", ")),
-                ValidateOnlyKind::AggregateName => {
-                    write!(f, "ALTER AGGREGATE {}", names.join(", "))
-                }
                 ValidateOnlyKind::LanguageName => {
                     write!(f, "DROP LANGUAGE {}", names.join(", "))
                 }
@@ -7527,6 +7519,7 @@ impl fmt::Display for Statement {
                 kind,
                 items,
                 if_exists,
+                cascade,
             } => {
                 f.write_str(match kind {
                     RoutineKind::Function => "DROP FUNCTION ",
@@ -7544,6 +7537,9 @@ impl fmt::Display for Statement {
                     if let Some(a) = args {
                         write!(f, "({})", a.join(", "))?;
                     }
+                }
+                if *cascade {
+                    f.write_str(" CASCADE")?;
                 }
                 Ok(())
             }
@@ -9823,24 +9819,15 @@ pub fn figure_column_name(expr: &Expr) -> Option<String> {
     name
 }
 
-/// The name a function reports, which is not always the name SPG parsed it
-/// under: `count(*)` is held as `count_star` so the star arity survives the
-/// AST, and that internal spelling must not reach a client. PG18 reports
-/// `count`.
-/// v7.39.13 — public, because Describe was naming the same call from a
-/// second map that did not have this entry.
-///
-/// `count(*)` is held as `count_star` so the star arity survives the
-/// AST. The projection mapped it back and the extended protocol's
-/// Describe did not, so `SELECT count(*) OVER ()` answered `count` in
-/// the row stream and `count_star` to `\gdesc` — an ORM-visible column
-/// name, and two answers to one question. Reported by sentori against
-/// 7.39.12.
+/// The name a function call reports as its column: `count(*)`, held as
+/// `count_star` so the star arity survives the AST, reports `count`, and a
+/// call written with its schema reports the bare name. The projection and
+/// Describe both ask here, so a column has one name.
 #[must_use]
 pub fn canonical_function_name(name: &str) -> String {
     match name {
         "count_star" => "count".to_string(),
-        other => other.to_ascii_lowercase(),
+        other => crate::namespace::bare_of(other).to_ascii_lowercase(),
     }
 }
 

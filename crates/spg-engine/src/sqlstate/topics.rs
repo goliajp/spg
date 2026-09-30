@@ -178,6 +178,29 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
     {
         return Some("XX000");
     }
+    // aggregates and the functions they are made of
+    if bare.starts_with("aggregate stype must be specified")
+        || bare.starts_with("aggregate sfunc must be specified")
+        || bare.starts_with("must not omit initial value when transition function is strict")
+    {
+        return Some("42P13");
+    }
+    if bare.starts_with("return type of transition function ") {
+        return Some("42804");
+    }
+    if bare.starts_with("cannot change routine kind") || msg.contains("\" is an aggregate function")
+    {
+        return Some("42809");
+    }
+    if bare.starts_with("function ")
+        && (msg.contains(" already exists with same argument types")
+            || msg.contains(") already exists in schema \""))
+    {
+        return Some("42723");
+    }
+    if bare.starts_with("aggregate ") && msg.contains(" does not exist") {
+        return Some("42883");
+    }
     // text search configurations
     if bare.starts_with("text search configuration \"") && msg.contains(" already exists") {
         return Some("42710");

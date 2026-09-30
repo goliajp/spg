@@ -15174,10 +15174,8 @@ fn apply_function_dispatch(
             let kind = spg_storage::RegKind::Config;
             crate::eval::reg_types::from_text(scope, kind, name)
         }
-        // ts_lexize(dict, token) — one token through a dictionary: the
-        // simple one only lowercases; a snowball one drops its language's
-        // stopwords (the empty array) and stems the rest. A name SPG has
-        // no dictionary for is PG's 42704, never the simple answer.
+        // ts_lexize(dict, token): a stopword is the empty array; a
+        // dictionary SPG lacks is PG's 42704, never the simple answer
         "ts_lexize" => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("ts_lexize"), types: arg_type_list(args) });
@@ -16180,21 +16178,15 @@ fn apply_function_dispatch(
             }
             _ => Ok(Value::Null),
         },
-        // v7.39 (round 312, V33) — the function and rule deparses. Both
-        // were stubs answering NULL; PG returns a complete, re-runnable
-        // statement, which is what reflection tooling and pg_dump read.
+        // the function and rule deparses: re-runnable statements, as PG gives
         "pg_get_functiondef" => {
             let Some(cat) = ctx.catalog else {
                 return Ok(Value::Null);
             };
-            // v7.39 (round 339, V63) — `pg_get_functiondef('f'::regproc)`
-            // is the spelling PG's docs use.
-            // v7.39 (round 342, V65) — and it is now told apart from a
-            // bare string: a regproc arrives as its own value, so the
-            // TEXT form falls through to the oid path and reports PG's
-            // `invalid input syntax for type oid`, as PG does.
-            // The oid names ONE overload; a name would not.
-            if let Some(Value::RegProc(oid, _)) = args.first() {
+            // a regproc names one overload; text is refused as an oid, as on PG
+            if let Some(Value::RegProc(oid, _)) = args.first()
+                && crate::system_catalog::aggregate_for_oid(cat, *oid).is_none()
+            {
                 return Ok(crate::system_catalog::user_function_for_oid(cat, *oid)
                     .map_or(Value::Null, |def| {
                         Value::text(crate::system_catalog::render_function_def(def))
@@ -16208,22 +16200,27 @@ fn apply_function_dispatch(
             let Some(oid) = oid_arg(args.first()) else {
                 return Ok(Value::Null);
             };
+            if let Some(a) = crate::system_catalog::aggregate_for_oid(cat, oid) {
+                let name = spg_sql::namespace::bare_of(&a.name);
+                return Err(EvalError::TypeMismatch {
+                    detail: alloc::format!("\"{name}\" is an aggregate function"),
+                });
+            }
             let Some(def) = crate::system_catalog::user_function_for_oid(cat, oid) else {
                 return Ok(Value::Null);
             };
             Ok(Value::text(crate::system_catalog::render_function_def(def)))
         }
-        // 8.0.3 — the three pieces `pg_dump` builds a CREATE FUNCTION
-        // from, and the SQL-standard body it reads beside them. None
-        // existed, so `pg_dump` stopped on the first user function in a
-        // database: `function pg_get_function_arguments(bigint) does not
-        // exist`. Spelled as `pg_get_functiondef` spells the same parts.
-        // PG 18.6 keeps an OUT argument in the identity list (measured);
-        // SPG's function surface has no argument defaults to drop.
+        // the pieces `pg_dump` builds a CREATE FUNCTION / AGGREGATE from, as
+        // `pg_get_functiondef` spells them (an OUT argument stays in the
+        // identity list, as on PG 18.6)
         "pg_get_function_arguments" | "pg_get_function_identity_arguments" => {
             let (Some(cat), Some(oid)) = (ctx.catalog, oid_arg(args.first())) else {
                 return Ok(Value::Null);
             };
+            if let Some(a) = crate::system_catalog::aggregate_for_oid(cat, oid) {
+                return Ok(Value::text(crate::system_catalog::aggregate_arguments(a)));
+            }
             Ok(crate::system_catalog::user_function_for_oid(cat, oid).map_or(Value::Null, |f| {
                 Value::text(crate::system_catalog::function_argument_list(f))
             }))
@@ -16232,6 +16229,9 @@ fn apply_function_dispatch(
             let (Some(cat), Some(oid)) = (ctx.catalog, oid_arg(args.first())) else {
                 return Ok(Value::Null);
             };
+            if let Some(a) = crate::system_catalog::aggregate_for_oid(cat, oid) {
+                return Ok(Value::text(crate::system_catalog::aggregate_result(cat, a)));
+            }
             Ok(crate::system_catalog::user_function_for_oid(cat, oid).map_or(Value::Null, |f| {
                 Value::text(crate::system_catalog::function_result_type(f))
             }))
@@ -19478,7 +19478,7 @@ fn user_fn_arg_names(args_repr: &str) -> Vec<String> {
 /// one-row table) and by position (`$n`), the body evaluated — an expression
 /// here, a query or a plpgsql program on the engine — and the result coerced
 /// to the declared return type.
-fn call_user_function<'v>(
+pub(crate) fn call_user_function<'v>(
     def: &spg_storage::FunctionDef,
     args: &[Value<'v>],
     ctx: &EvalContext<'_>,

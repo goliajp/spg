@@ -2930,51 +2930,34 @@ impl Engine {
             // accepting a name that does not exist. SPG still performs
             // nothing for any of them; what changed is that it no longer
             // says "understood" about an object that is not there.
-            // v7.39 (round 707) — see Statement::DropAggregate. Existence
-            // first across the whole list (PG's order, measured), canonical
-            // type names in the signature, and every SPG aggregate is a
-            // built-in, so a name that exists is undroppable.
-            Statement::DropAggregate { if_exists, items } => {
-                let render = |name: &str, args: &Option<Vec<String>>| -> alloc::string::String {
-                    match args {
-                        None => alloc::format!("{name}(*)"),
-                        Some(a) => {
-                            let canon: Vec<alloc::string::String> = a
-                                .iter()
-                                .map(|t| {
-                                    crate::conversions::type_name_to_data_type(t).map_or_else(
-                                        || t.clone(),
-                                        crate::conversions::pg_type_name_for_error,
-                                    )
-                                })
-                                .collect();
-                            alloc::format!("{name}({})", canon.join(", "))
-                        }
-                    }
-                };
-                for (name, args) in &items {
-                    if !crate::aggregate::is_aggregate_name(name.as_str()) {
-                        if if_exists {
-                            continue;
-                        }
-                        return Err(EngineError::Unsupported(alloc::format!(
-                            "aggregate {} does not exist",
-                            render(name, args)
-                        )));
-                    }
-                }
-                if let Some((name, args)) = items
-                    .iter()
-                    .find(|(n, _)| crate::aggregate::is_aggregate_name(n.as_str()))
-                {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "cannot drop function {} because it is required by the database system",
-                        render(name, args)
-                    )));
-                }
+            Statement::DropAggregate {
+                if_exists,
+                items,
+                cascade,
+            } => self.exec_drop_aggregates(&items, if_exists, cascade),
+            Statement::CreateAggregate {
+                ref name,
+                or_replace,
+                ref args,
+                ref order_by,
+                ref options,
+            } => self.exec_create_aggregate(
+                name,
+                or_replace,
+                args.as_deref(),
+                order_by.as_deref(),
+                options,
+            ),
+            Statement::AlterObjectSetSchema {
+                kind: spg_sql::ast::AlterObjectKind::Aggregate,
+                ref name,
+                ref args,
+                ref schema,
+            } => {
+                self.set_aggregate_schema(name, args.as_deref().unwrap_or_default(), schema)?;
                 Ok(QueryResult::CommandOk {
                     affected: 0,
-                    modified_catalog: false,
+                    modified_catalog: self.catalog_change_is_committed(),
                 })
             }
             // v7.39 (round 750) — `ALTER ROLE … PASSWORD` rotates the
@@ -3107,36 +3090,6 @@ impl Engine {
                                     "type \"{n}\" does not exist"
                                 )));
                             }
-                        }
-                    }
-                    // v7.39 (round 708) — names[0] = aggregate, rest = arg
-                    // type names; existence by name (round 707's residual on
-                    // overloads applies here too).
-                    K::AggregateName => {
-                        let Some(name) = names.first() else {
-                            return Ok(QueryResult::CommandOk {
-                                affected: 0,
-                                modified_catalog: false,
-                            });
-                        };
-                        if !crate::aggregate::is_aggregate_name(name.as_str()) {
-                            let canon: Vec<alloc::string::String> = names[1..]
-                                .iter()
-                                .map(|t| {
-                                    if t == "*" {
-                                        alloc::string::String::from("*")
-                                    } else {
-                                        crate::conversions::type_name_to_data_type(t).map_or_else(
-                                            || t.clone(),
-                                            crate::conversions::pg_type_name_for_error,
-                                        )
-                                    }
-                                })
-                                .collect();
-                            return Err(EngineError::Unsupported(alloc::format!(
-                                "aggregate {name}({}) does not exist",
-                                canon.join(", ")
-                            )));
                         }
                     }
                     // v7.39 (round 708) — the shipped languages are
@@ -3972,7 +3925,8 @@ impl Engine {
                 kind,
                 items,
                 if_exists,
-            } => self.exec_drop_function(kind, &items, if_exists),
+                cascade,
+            } => self.exec_drop_function(kind, &items, if_exists, cascade),
             Statement::CreateSequence(s) => self.exec_create_sequence(s),
             Statement::AlterSequence(s) => self.exec_alter_sequence(s),
             Statement::DropSequence { names, if_exists } => {

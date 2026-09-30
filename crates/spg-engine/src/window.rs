@@ -27,20 +27,12 @@ pub(crate) fn select_has_window(stmt: &SelectStatement) -> bool {
             return true;
         }
     }
-    // v7.39 (round 592) — a window function can appear in ORDER BY without
-    // being selected: `SELECT id FROM t ORDER BY row_number() OVER (…)` is a
-    // query PG answers. Only the select list was consulted, so the statement
-    // took the ordinary path and the call reached row eval, where it produced
-    // the internal "engine rewrite bug" message — the same leak round 229
-    // closed for WHERE and HAVING, from the other direction.
+    // a window function may appear in ORDER BY without being selected
     stmt.order_by.iter().any(|o| expr_has_window(&o.expr))
 }
 
-/// v7.39 (round 229) — PG forbids window functions in WHERE and HAVING:
-/// both are evaluated before the window pass, so a window call there has
-/// no defined value. SPG used to let one through to row eval, where it hit
-/// an internal "engine rewrite bug" message; this reports PG's wording
-/// (42P20) at the front of execution instead.
+/// PG forbids window functions in WHERE and HAVING (both run before the
+/// window pass); its words, before execution starts.
 pub(crate) fn reject_window_in_row_clauses(stmt: &SelectStatement) -> Result<(), EngineError> {
     if stmt.where_.as_ref().is_some_and(expr_has_window) {
         return Err(EngineError::Unsupported(
@@ -293,9 +285,7 @@ fn bound_arg(
 pub(crate) fn compute_window_partition(
     name: &str,
     args: &[Expr],
-    // v7.39 (round 593) — the cell `args[0]` reads when it is a plain
-    // column, resolved once by the caller instead of by name for every row
-    // of every partition.
+    // the cell `args[0]` reads when it is a plain column, resolved once
     arg_bound: Option<usize>,
     ordered: bool,
     frame: Option<&WindowFrame>,
@@ -307,10 +297,7 @@ pub(crate) fn compute_window_partition(
     out_vals: &mut [Value],
 ) -> Result<(), EngineError> {
     let ignore_nulls = matches!(null_treatment, spg_sql::ast::NullTreatment::Ignore);
-    // v7.37 D.40 — `agg(...) FILTER (WHERE cond) OVER (...)`: pre-evaluate the
-    // predicate per peer row (in slice order). A false/NULL predicate drops that
-    // row from the aggregate — the frame bounds are unchanged, only which rows
-    // inside the frame contribute. `None` = no FILTER (all pass).
+    // FILTER per row: a failing row stays in the frame but contributes nothing
     let filter_pass: Vec<bool> = match filter {
         None => alloc::vec![true; slice.len()],
         Some(pred) => slice
@@ -831,14 +818,7 @@ pub(crate) fn compute_window_partition(
             }
             Ok(())
         }
-        // v7.39 (round 230) — every *aggregate* is usable as a window
-        // function in PG, not just the handful with a bespoke arm above.
-        // Rather than grow that list one accumulator at a time, drive the
-        // aggregate module's own state machine over each row's frame:
-        // string_agg / array_agg / bool_and / bool_or / stddev / variance /
-        // bit_and / json_agg / range_agg and the rest all arrive for free,
-        // with the same NULL handling and result typing they have in a
-        // GROUP BY.
+        // every other aggregate, a user one included, over each row's frame
         other if crate::aggregate::is_aggregate_name(other) => generic_aggregate_window(
             other,
             args,
@@ -858,11 +838,8 @@ pub(crate) fn compute_window_partition(
     }
 }
 
-/// v7.39 (round 230) — an arbitrary aggregate evaluated over each row's
-/// window frame. Mirrors the bespoke sum/avg/min/max path's frame walk
-/// (bounds, EXCLUDE, FILTER) but accumulates through `aggregate`'s own
-/// `AggState`, so the value and its type are whatever the same aggregate
-/// would produce over that row set in a GROUP BY.
+/// An aggregate over each row's window frame (bounds, EXCLUDE, FILTER), through
+/// the aggregate module's own state, so it answers as it would in a GROUP BY.
 #[allow(clippy::too_many_arguments)]
 fn generic_aggregate_window(
     name: &str,
@@ -896,6 +873,19 @@ fn generic_aggregate_window(
     };
     let name = crate::aggregate::canonical_agg_name(name);
     let kind = crate::aggregate::classify_agg_name(name);
+    // a user aggregate folds each frame's argument tuples
+    let user = match (kind, ctx.catalog) {
+        (crate::aggregate::AggKind::User, Some(cat)) => {
+            let cols = (0..args.len())
+                .map(eval_arg)
+                .collect::<Result<Vec<_>, _>>()?;
+            Some((
+                crate::aggregate::user::resolve(cat, name, args.len())?,
+                cols,
+            ))
+        }
+        _ => None,
+    };
     let eff = effective_frame(frame, ordered)?;
     let exclude = frame_exclusion(frame)?;
     for i in 0..slice.len() {
@@ -906,6 +896,16 @@ fn generic_aggregate_window(
             } else {
                 (0, 0)
             };
+        if let Some((agg, cols)) = &user {
+            let rows: Vec<Vec<Value<'static>>> = (lo..=hi)
+                .filter(|&j| lo <= hi && !frame_row_excluded(exclude, j, i, peer_start, peer_end))
+                .filter(|&j| filter_pass[j])
+                .map(|j| cols.iter().map(|c| c[j].clone()).collect())
+                .collect();
+            let v = crate::aggregate::user::fold(agg, rows.iter().map(Vec::as_slice), ctx)?;
+            out_vals[slice[i].2] = v;
+            continue;
+        }
         let mut st = crate::aggregate::AggState::default();
         if lo <= hi {
             for j in lo..=hi {
@@ -931,10 +931,7 @@ fn generic_aggregate_window(
         }
         let (_, _, idx) = &slice[i];
         let v = crate::aggregate::finalize(name, &st, ctx.mysql_dialect);
-        // v7.39 (round 327, V44) — keep the zone identity here too. A
-        // timestamptz rides as `Value::Timestamp` at runtime, so the array
-        // `array_agg(x) OVER (…)` builds is a TimestampArray; the
-        // ARGUMENT's static type is what says otherwise.
+        // a timestamptz rides as a timestamp; the argument's type says so
         let v = match (
             v,
             args.first()

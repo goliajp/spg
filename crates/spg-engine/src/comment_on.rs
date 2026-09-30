@@ -92,6 +92,27 @@ impl Engine {
             let class = PG_COLLATION;
             return Ok(Some((CommentTarget::Object { class, oid }, false)));
         }
+        if kind == "aggregate" {
+            let types = args.unwrap_or_default();
+            let key = self.aggregate_key(name, types)?.ok_or_else(|| {
+                EngineError::Unsupported(alloc::format!(
+                    "aggregate {}({}) does not exist",
+                    spg_sql::namespace::display_key(name),
+                    crate::ddl::aggregates::shown_args(types)
+                ))
+            })?;
+            let oid = self
+                .active_catalog()
+                .oid_of(OidClass::Function, &key)
+                .unwrap_or(0);
+            return Ok(Some((
+                CommentTarget::Object {
+                    class: PG_PROC,
+                    oid,
+                },
+                false,
+            )));
+        }
         if kind == "text search configuration" {
             let oid = match self.ts_config_named(name)? {
                 TsConfigFound::User(key) => self.ts_config_oid(&key),

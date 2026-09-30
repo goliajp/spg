@@ -1,6 +1,8 @@
 //! DDL execution: CREATE / DROP / ALTER of schema objects.
 
 mod add_column;
+mod aggregate_deps;
+pub(crate) mod aggregates;
 mod alter_hierarchy;
 mod collation_deps;
 mod collation_options;
@@ -6472,16 +6474,8 @@ impl Engine {
         Ok(())
     }
 
-    /// 9.0.0 — `ALTER {VIEW|MATERIALIZED VIEW|TYPE} <name> RENAME TO
-    /// <new>`. The SEQUENCE form already worked; these three reported
-    /// success and kept the old name, so a migration that renamed one
-    /// left the old object in place and the new name nowhere.
-    ///
-    /// NOT closed here and measured: a rename does not follow into the
-    /// views that reference the renamed object by name — the same gap
-    /// `ALTER TABLE … RENAME TO` has had all along, because a view body
-    /// is stored as text here and as a resolved parse tree on
-    /// PostgreSQL.
+    /// `ALTER <object> <name> RENAME TO <new>`. A view that names the object
+    /// is not followed (a view body is text here, a parse tree on PG).
     pub(crate) fn exec_alter_object_rename(
         &mut self,
         kind: spg_sql::ast::AlterObjectKind,
@@ -6524,6 +6518,7 @@ impl Engine {
             K::Conversion => return self.rename_conversion(name, new_name),
             K::Collation => return self.rename_collation(name, new_name),
             K::TsConfig => return self.rename_ts_config(name, new_name),
+            K::Aggregate => return self.rename_aggregate(name, args.unwrap_or_default(), new_name),
             K::View => cat.rename_view(name, new_name)?,
             K::MaterializedView => cat.rename_materialized_view(name, new_name)?,
             K::Type => {
@@ -6599,6 +6594,7 @@ impl Engine {
             K::Conversion => return self.set_conversion_owner(name, role),
             K::Collation => return self.set_collation_owner(name, role),
             K::TsConfig => return self.set_ts_config_owner(name, role),
+            K::Aggregate => return self.set_aggregate_owner(name, args.unwrap_or_default(), role),
             K::Sequence => {
                 let def = self
                     .active_catalog_mut()

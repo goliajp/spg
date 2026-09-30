@@ -88,8 +88,14 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                 // the LITERAL, not at the call: measured on PG 18.6,
                 // `SELECT abs('x')` and `SELECT 1 + 'x'` both draw their
                 // caret under `'x'`.
+                // an INITCOND is an attribute, not an expression: no caret
+                let initcond = sql
+                    .split_whitespace()
+                    .take(4)
+                    .any(|w| w.eq_ignore_ascii_case("aggregate"));
                 if let Some(v) = msg
                     .strip_prefix("invalid input syntax for type ")
+                    .filter(|_| !initcond)
                     .or_else(|| msg.strip_prefix("invalid input value for enum "))
                     .and_then(|rest| rest.split('"').nth(1))
                 {

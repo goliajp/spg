@@ -1148,8 +1148,6 @@ impl Engine {
                     );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.37.22 (22.14) — pg_catalog.pg_stat_user_tables
-                // (per-table churn counters; live_tup = row count).
                 "__spg_pg_stat_user_tables" => {
                     // r192 — DML counters come from the engine-side
                     // non-transactional map, not the (tx-shadowed)
@@ -1161,8 +1159,6 @@ impl Engine {
                     );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.37.22 (22.15) — pg_catalog.pg_stat_user_indexes
-                // (per-index usage counters; flag unused indexes).
                 "__spg_pg_stat_user_indexes" => {
                     let (schema, rows) =
                         crate::system_catalog::synth_pg_stat_user_indexes(self.active_catalog());
@@ -1212,7 +1208,6 @@ impl Engine {
                     let (schema, rows) = crate::system_catalog::synth_pg_am(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.37.22 (22.18) — pg_catalog.pg_stat_io (PG 16+).
                 "__spg_pg_stat_io" => {
                     let (schema, rows) =
                         crate::system_catalog::synth_pg_stat_io(self.active_catalog());
@@ -1254,35 +1249,28 @@ impl Engine {
                     );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.37.22 (22.20) — pg_catalog.pg_stat_progress_vacuum.
                 "__spg_pg_stat_progress_vacuum" => {
                     let (schema, rows) =
                         crate::system_catalog::synth_pg_stat_progress_vacuum(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.37.22 (22.21) — pg_catalog.pg_stat_progress_create_index.
                 "__spg_pg_stat_progress_create_index" => {
                     let (schema, rows) = crate::system_catalog::synth_pg_stat_progress_create_index(
                         self.active_catalog(),
                     );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.37.22 (22.22) — pg_catalog.pg_stat_progress_analyze.
                 "__spg_pg_stat_progress_analyze" => {
                     let (schema, rows) = crate::system_catalog::synth_pg_stat_progress_analyze(
                         self.active_catalog(),
                     );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.37.24 (24.16) — pg_catalog.pg_inherits
-                // (partition parent → child OID mapping).
                 "__spg_pg_inherits" => {
                     let (schema, rows) =
                         crate::system_catalog::synth_pg_inherits(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.39 (round 650) — the text-search catalogs, filled
-                // with what SPG actually has rather than PG's thirty.
                 "__spg_pg_ts_config_map" => {
                     let (schema, rows) =
                         crate::system_catalog::synth_pg_ts_config_map(self.active_catalog());
@@ -1298,6 +1286,15 @@ impl Engine {
                     let roles = crate::role_directory::RoleDirectory::of(self);
                     let (schema, rows) =
                         crate::system_catalog::synth_pg_ts_config(self.active_catalog(), &roles);
+                    materialise_meta_view(&mut catalog, view, schema, rows)?;
+                }
+                "__spg_pg_aggregate" => {
+                    let hidden = crate::qualify::public_hidden(
+                        self.session_param("search_path"),
+                        self.session_user(),
+                    );
+                    let (schema, rows) =
+                        crate::system_catalog::synth_pg_aggregate(self.active_catalog(), hidden);
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 "__spg_pg_ts_dict" => {

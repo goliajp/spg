@@ -26,6 +26,7 @@ impl Engine {
             functions.extend(self.conversions_in_schema(name));
             functions.extend(self.collations_in_schema(name));
             functions.extend(self.ts_configs_in_schema(name));
+            functions.extend(self.aggregates_in_schema(name));
             // a column elsewhere that declares one of its collations
             let collated: Vec<(
                 Vec<(String, String)>,
@@ -171,6 +172,10 @@ impl Engine {
             self.active_catalog_mut().drop_collation(collation);
             return;
         }
+        if let Some(aggregate) = key.strip_prefix(AGGREGATE_MARK) {
+            self.active_catalog_mut().drop_aggregate(aggregate);
+            return;
+        }
         if let Some(config) = key.strip_prefix(TS_CONFIG_MARK) {
             self.active_catalog_mut().drop_ts_config(config);
             return;
@@ -198,6 +203,7 @@ const TYPE_MARK: &str = "type:";
 pub(super) const CONVERSION_MARK: &str = "conversion:";
 pub(super) const COLLATION_MARK: &str = "collation:";
 pub(super) const TS_CONFIG_MARK: &str = "text search configuration:";
+pub(super) const AGGREGATE_MARK: &str = "aggregate:";
 
 fn object_kind(key: &str) -> &'static str {
     if key.starts_with(TYPE_MARK) {
@@ -206,6 +212,8 @@ fn object_kind(key: &str) -> &'static str {
         "conversion"
     } else if key.starts_with(COLLATION_MARK) {
         "collation"
+    } else if key.starts_with(AGGREGATE_MARK) {
+        "function"
     } else if key.starts_with(TS_CONFIG_MARK) {
         "text search configuration"
     } else {

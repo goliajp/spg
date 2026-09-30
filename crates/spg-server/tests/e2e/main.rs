@@ -597,6 +597,7 @@ mod e2e_tx_single_fsync_round177;
 mod e2e_unknown_column_empty_v7392;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_update_delete;
+mod e2e_user_aggregates_920;
 mod e2e_utility_wire_shape_v7411;
 mod e2e_values_session_zone_920;
 mod e2e_vector;
@@ -669,8 +670,7 @@ mod e2e_statement_atomicity_903;
 mod e2e_text_key_writes_903;
 mod e2e_volatile_inputs_survive_restart_904;
 
-/// Scratch directories are named by `common::unique_nanos`: calls that
-/// land in the same clock tick must still get different names.
+/// Scratch directories named by `common::unique_nanos` differ within a tick.
 #[test]
 fn scratch_names_never_repeat_within_a_clock_tick() {
     let names: Vec<u128> = (0..10_000).map(|_| common::unique_nanos()).collect();

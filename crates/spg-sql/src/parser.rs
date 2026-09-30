@@ -822,6 +822,7 @@ pub fn syntax_error_position(
     Some(input[..byte_off].chars().count() + 1)
 }
 
+mod aggregate;
 mod collation;
 mod conversion;
 mod routine;
@@ -1192,6 +1193,7 @@ impl Parser {
                 | "materialized"
                 | "conversion"
                 | "collation"
+                | "aggregate"
         ) && !self.at_ts_configuration()
         {
             self.consume_until_statement_boundary();
@@ -1253,6 +1255,7 @@ impl Parser {
                 | "conversion"
                 | "collation"
                 | "text search configuration"
+                | "aggregate"
         );
         let schema = (relation_kind && !self.mysql_dialect && parts.len() > want)
             .then(|| parts[parts.len() - want - 1].clone());
@@ -1266,6 +1269,10 @@ impl Parser {
         // `COMMENT ON FUNCTION f(int, text)`: the signature picks the overload
         let args = if matches!(self.peek(), Token::LParen) && kind == "function" {
             Some(self.parse_function_signature_types()?)
+        } else if matches!(self.peek(), Token::LParen) && kind == "aggregate" {
+            self.advance();
+            let (args, order_by) = self.aggregate_signature()?;
+            Some([args.unwrap_or_default(), order_by.unwrap_or_default()].concat())
         } else {
             None
         };
@@ -3684,62 +3691,10 @@ impl Parser {
                         }
                         Ok(Statement::ValidateOnly { kind, names })
                     }
-                    // v7.39 (round 707) — `DROP AGGREGATE [IF EXISTS]
-                    // name(argtypes)[, …]`. Parsed for real so the engine
-                    // can answer as PG does; see Statement::DropAggregate.
                     Token::Ident(s) | Token::QuotedIdent(s)
                         if s.eq_ignore_ascii_case("aggregate") =>
                     {
-                        self.advance();
-                        let if_exists = self.consume_if_exists();
-                        let mut items: Vec<(String, Option<Vec<String>>)> = Vec::new();
-                        loop {
-                            let name = self.expect_ident_like()?;
-                            if !matches!(self.peek(), Token::LParen) {
-                                return Err(self.err(alloc::format!(
-                                    "expected argument list after DROP AGGREGATE {name}"
-                                )));
-                            }
-                            self.advance();
-                            let mut args: Vec<String> = Vec::new();
-                            let mut star = false;
-                            loop {
-                                match self.peek().clone() {
-                                    Token::RParen => {
-                                        self.advance();
-                                        break;
-                                    }
-                                    Token::Star => {
-                                        self.advance();
-                                        star = true;
-                                    }
-                                    Token::Comma => {
-                                        self.advance();
-                                    }
-                                    _ => {
-                                        // A type name may be multi-token
-                                        // (`double precision`); glue idents
-                                        // until , or ).
-                                        let mut t = self.expect_ident_like()?;
-                                        while let Token::Ident(nx) = self.peek() {
-                                            let nx = nx.clone();
-                                            self.advance();
-                                            t.push(' ');
-                                            t.push_str(&nx);
-                                        }
-                                        args.push(t);
-                                    }
-                                }
-                            }
-                            items.push((name, if star { None } else { Some(args) }));
-                            if matches!(self.peek(), Token::Comma) {
-                                self.advance();
-                            } else {
-                                break;
-                            }
-                        }
-                        self.consume_until_statement_boundary();
-                        Ok(Statement::DropAggregate { if_exists, items })
+                        self.parse_drop_aggregate()
                     }
                     // v7.39 (round 697) — `DROP EXTENSION [IF EXISTS] <e>
                     // [, …] [CASCADE|RESTRICT]`. PG refuses one that is not
@@ -5074,6 +5029,7 @@ impl Parser {
                 self.parse_create_collation()
             }
             Token::Ident(_) if self.at_ts_configuration() => self.parse_create_ts_config(),
+            Token::Ident(s) if s == "aggregate" => self.parse_create_aggregate(false),
             Token::Default => self.parse_create_conversion(),
             // v7.9.29 — `CREATE UNIQUE INDEX … [WHERE pred]`.
             // The `UNIQUE` modifier turns a partial index into a
@@ -5406,6 +5362,8 @@ impl Parser {
         if s.eq_ignore_ascii_case("function") {
             self.advance();
             self.parse_create_function_after_keyword(or_replace)
+        } else if s.eq_ignore_ascii_case("aggregate") {
+            self.parse_create_aggregate(or_replace)
         } else if s.eq_ignore_ascii_case("trigger") {
             self.advance();
             self.parse_create_trigger_after_keyword(or_replace)
@@ -11149,47 +11107,8 @@ impl Parser {
                     names: alloc::vec![oid],
                 });
             }
-            // v7.39 (round 708) — `ALTER AGGREGATE name(args) …`. Same
-            // argument-list parse as DROP AGGREGATE (round 707); the
-            // action no-ops, the existence check is real.
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("aggregate") => {
-                // Same round-695 trap as above: AGGREGATE is already
-                // consumed; the cursor is at the name.
-                let name = self.expect_ident_like()?;
-                let mut names = alloc::vec![name];
-                if matches!(self.peek(), Token::LParen) {
-                    self.advance();
-                    loop {
-                        match self.peek().clone() {
-                            Token::RParen => {
-                                self.advance();
-                                break;
-                            }
-                            Token::Star => {
-                                self.advance();
-                                names.push(String::from("*"));
-                            }
-                            Token::Comma => {
-                                self.advance();
-                            }
-                            _ => {
-                                let mut t = self.expect_ident_like()?;
-                                while let Token::Ident(nx) = self.peek() {
-                                    let nx = nx.clone();
-                                    self.advance();
-                                    t.push(' ');
-                                    t.push_str(&nx);
-                                }
-                                names.push(t);
-                            }
-                        }
-                    }
-                }
-                self.consume_until_statement_boundary();
-                return Ok(Statement::ValidateOnly {
-                    kind: crate::ast::ValidateOnlyKind::AggregateName,
-                    names,
-                });
+                return self.parse_alter_aggregate();
             }
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("conversion") => {
                 return self.parse_alter_conversion();
@@ -27122,11 +27041,14 @@ impl Parser {
         }
         if matches!(self.peek(), Token::LParen) {
             self.advance();
-            // `COUNT(*)` — special-cased here because `*` isn't a normal
-            // expression token. Lower-case match on `first` since the lexer
-            // folds identifiers.
-            if first.eq_ignore_ascii_case("count") && matches!(self.peek(), Token::Star) {
+            // `f(*)`: an aggregate of no arguments (`count(*)` is `count_star`)
+            if matches!(self.peek(), Token::Star) {
                 self.advance();
+                let star_name: String = if first.eq_ignore_ascii_case("count") {
+                    String::from("count_star")
+                } else {
+                    first.clone()
+                };
                 if !matches!(self.peek(), Token::RParen) {
                     return Err(self.err(format!(
                         "expected ')' after COUNT(*), got {:?}",
@@ -27144,7 +27066,7 @@ impl Parser {
                     self.advance();
                     let (partition_by, order_by, frame) = self.parse_over_clause()?;
                     return Ok(Expr::WindowFunction {
-                        name: "count_star".into(),
+                        name: star_name.clone(),
                         args: Vec::new(),
                         partition_by,
                         order_by,
@@ -27157,7 +27079,7 @@ impl Parser {
                     return Ok(Expr::AggregateOrdered {
                         call: Box::new(Expr::FunctionCall {
                             syntax: CallSyntax::Written,
-                            name: "count_star".into(),
+                            name: star_name.clone(),
                             args: Vec::new(),
                         }),
                         order_by: Vec::new(),
@@ -27167,7 +27089,7 @@ impl Parser {
                 }
                 return Ok(Expr::FunctionCall {
                     syntax: CallSyntax::Written,
-                    name: "count_star".into(),
+                    name: star_name.clone(),
                     args: Vec::new(),
                 });
             }

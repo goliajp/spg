@@ -51,18 +51,12 @@ impl Parser {
             }
             self.advance();
         }
-        // v7.39 (round 621) — the `CASCADE` / `RESTRICT`
-        // trailer, which `DROP TABLE` and `DROP INDEX` have
-        // accepted since v7.14 and this one refused outright.
-        // pg_dump writes it, so refusing was a parse error in
-        // the middle of a restore. SPG drops the function
-        // either way — it tracks no dependents to cascade to —
-        // which is the same reading the other two give it.
-        self.consume_drop_behaviour();
+        let cascade = self.consume_cascade_or_restrict();
         Ok(Statement::DropFunction {
             kind,
             items,
             if_exists,
+            cascade,
         })
     }
 }

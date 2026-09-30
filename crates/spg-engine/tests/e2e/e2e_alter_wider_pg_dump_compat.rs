@@ -45,9 +45,17 @@ fn alter_tablespace_collation_no_op() {
 #[test]
 fn alter_aggregate_language_operator_no_op() {
     let mut e = Engine::new();
-    // v7.39 (round 708) — the AGGREGATE must exist (PG refuses an unknown
-    // one with the canonical signature); a real one still no-ops through.
-    ddl(&mut e, "ALTER AGGREGATE sum(int) RENAME TO my_sum");
+    // the AGGREGATE must exist (PG refuses an unknown one with the
+    // canonical signature)
+    ddl(
+        &mut e,
+        "CREATE FUNCTION add2(int, int) RETURNS int LANGUAGE sql AS 'SELECT $1 + $2'",
+    );
+    ddl(
+        &mut e,
+        "CREATE AGGREGATE mysum(int) (SFUNC = add2, STYPE = int)",
+    );
+    ddl(&mut e, "ALTER AGGREGATE mysum(int) RENAME TO my_sum");
     let err = e
         .execute("ALTER AGGREGATE myavg(int) RENAME TO my_avg")
         .expect_err("PG18 refuses an unknown aggregate");

@@ -42,7 +42,7 @@ fn read_message(s: &mut TcpStream) -> PgMessage {
     PgMessage { ty, body }
 }
 
-fn send_msg(s: &mut TcpStream, ty: u8, body: &[u8]) {
+pub(crate) fn send_msg(s: &mut TcpStream, ty: u8, body: &[u8]) {
     let total = u32::try_from(body.len() + 4).unwrap();
     let mut out = Vec::new();
     out.push(ty);
@@ -51,7 +51,7 @@ fn send_msg(s: &mut TcpStream, ty: u8, body: &[u8]) {
     s.write_all(&out).unwrap();
 }
 
-fn read_until_ready(s: &mut TcpStream) -> Vec<PgMessage> {
+pub(crate) fn read_until_ready(s: &mut TcpStream) -> Vec<PgMessage> {
     let mut out = Vec::new();
     loop {
         let m = read_message(s);

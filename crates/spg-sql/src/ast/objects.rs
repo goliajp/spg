@@ -22,6 +22,7 @@ impl AlterObjectKind {
             Self::Conversion => "CONVERSION",
             Self::Collation => "COLLATION",
             Self::TsConfig => "TEXT SEARCH CONFIGURATION",
+            Self::Aggregate => "AGGREGATE",
         }
     }
 
@@ -38,6 +39,7 @@ impl AlterObjectKind {
             Self::Conversion => "ALTER CONVERSION",
             Self::Collation => "ALTER COLLATION",
             Self::TsConfig => "ALTER TEXT SEARCH CONFIGURATION",
+            Self::Aggregate => "ALTER AGGREGATE",
         }
     }
 
@@ -71,6 +73,15 @@ pub enum TsMapping {
     },
     /// `DROP MAPPING [IF EXISTS] FOR types`.
     Drop { if_exists: bool, types: Vec<String> },
+}
+
+/// Argument types as a signature writes them; none is `*`.
+fn signature(args: &[String]) -> String {
+    if args.is_empty() {
+        String::from("*")
+    } else {
+        args.join(", ")
+    }
 }
 
 pub(crate) fn fmt(stmt: &Statement, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -174,6 +185,47 @@ pub(crate) fn fmt(stmt: &Statement, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                     write!(f, "DROP MAPPING {exists}FOR {}", list(types))
                 }
             }
+        }
+        Statement::DropAggregate {
+            if_exists,
+            items,
+            cascade,
+        } => {
+            let exists = if *if_exists { "IF EXISTS " } else { "" };
+            let items: Vec<String> = items
+                .iter()
+                .map(|(n, a)| alloc::format!("{}({})", quote_ident(n), signature(a)))
+                .collect();
+            let cascade = if *cascade { " CASCADE" } else { "" };
+            write!(f, "DROP AGGREGATE {exists}{}{cascade}", items.join(", "))
+        }
+        Statement::CreateAggregate {
+            name,
+            or_replace,
+            args,
+            order_by,
+            options,
+        } => {
+            let replace = if *or_replace { "OR REPLACE " } else { "" };
+            let mut sig = args
+                .as_deref()
+                .map_or_else(|| String::from("*"), |a| a.join(", "));
+            if let Some(o) = order_by {
+                sig = alloc::format!("{sig} ORDER BY {}", o.join(", "));
+            }
+            let options: Vec<String> = options
+                .iter()
+                .map(|(k, v)| match v {
+                    Some(v) => alloc::format!("{k} = '{}'", v.replace('\'', "''")),
+                    None => k.clone(),
+                })
+                .collect();
+            let name = quote_ident(name);
+            write!(
+                f,
+                "CREATE {replace}AGGREGATE {name}({sig}) ({})",
+                options.join(", ")
+            )
         }
         _ => unreachable!("not an object statement"),
     }

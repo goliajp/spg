@@ -13,6 +13,7 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+mod aggregates;
 mod attnums;
 pub mod bignum;
 pub mod bloom;
@@ -48,6 +49,7 @@ mod sequences;
 pub mod signature;
 mod ts_configs;
 mod type_refs;
+pub use aggregates::AggregateDef;
 pub use attnums::DroppedColumn;
 pub use collations::CollationDef;
 pub use comments::{
@@ -5760,11 +5762,12 @@ pub struct Catalog {
     /// pg_dump restores them and reflection reports them; the planner
     /// does not consult them yet.
     statistics_ext: CowMeta<Vec<StatisticsExtDef>>,
-    /// Encoding conversions, collations and text search configurations
-    /// `CREATE` made, by key.
+    /// Encoding conversions, collations, text search configurations and
+    /// aggregates `CREATE` made, by key.
     conversions: CowMeta<BTreeMap<String, ConversionDef>>,
     collations: CowMeta<BTreeMap<String, CollationDef>>,
     ts_configs: CowMeta<BTreeMap<String, TsConfigDef>>,
+    aggregates: CowMeta<BTreeMap<String, AggregateDef>>,
     /// Server-side large objects by OID, each one byte string;
     /// `pg_largeobject`'s 2 KB pages are rendered on read.
     large_objects: CowMeta<alloc::collections::BTreeMap<u32, Vec<u8>>>,
@@ -5774,18 +5777,10 @@ pub struct Catalog {
     /// v7.39 (read01 round 60) — the database's ACL. EMPTY = PG's default:
     /// PUBLIC holds CONNECT + TEMPORARY, the owner holds all three.
     database_acl: CowMeta<Option<Vec<AclItem>>>,
-    /// v7.17.0 — catalogued VIEW objects (Phase 1.2). Each
-    /// `SELECT FROM v` at engine exec-time looks up `v` here and
-    /// prepends the view body as a synthetic CTE. Persisted in
-    /// catalog FILE_VERSION 27+; older catalogs deserialise with
-    /// an empty map.
+    /// Views; a query reading one runs its body as a CTE (FILE_VERSION 27+).
     views: CowMeta<BTreeMap<String, ViewDef>>,
-    /// v7.17.0 — catalogued MATERIALIZED VIEW source registry
-    /// (Phase 1.3). Maps name → SELECT source. The materialised
-    /// rows themselves live as a regular `Table` with the same
-    /// name; REFRESH re-parses + re-executes the source against
-    /// the table. Persisted in catalog FILE_VERSION 28+;
-    /// older catalogs deserialise with an empty map.
+    /// Materialized views' SELECT sources; the rows are a table of the same
+    /// name, which REFRESH re-fills (FILE_VERSION 28+).
     materialized_views: CowMeta<BTreeMap<String, String>>,
     /// v7.17.0 — catalogued user-defined ENUM types (Phase 1.4).
     /// Maps name → label list. Columns reference these by name
@@ -6459,6 +6454,7 @@ impl Catalog {
             conversions: CowMeta::inline(BTreeMap::new()),
             collations: CowMeta::inline(BTreeMap::new()),
             ts_configs: CowMeta::inline(BTreeMap::new()),
+            aggregates: CowMeta::inline(BTreeMap::new()),
             large_objects: CowMeta::inline(alloc::collections::BTreeMap::new()),
             sequences: CowMeta::inline(BTreeMap::new()),
             database_acl: CowMeta::inline(None),
@@ -11747,6 +11743,7 @@ impl Catalog {
             self.write_conversions(&mut out);
             self.write_collations(&mut out);
             self.write_ts_configs(&mut out);
+            self.write_aggregates(&mut out);
         }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
@@ -12380,6 +12377,7 @@ impl Catalog {
             cat.read_conversions(&mut cur)?;
             cat.read_collations(&mut cur)?;
             cat.read_ts_configs(&mut cur)?;
+            cat.read_aggregates(&mut cur)?;
         }
         // v7.38.18 (S2) — and every table read back learns it, because a
         // table decides for itself which of its indexes key under a

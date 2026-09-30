@@ -1087,8 +1087,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
     // `u16` count of 0 when no column was written `TIMESTAMP` in a MySQL
     // session. TWELFTH.
     const EMPTY_MYSQL_DECLARED_TS_APPENDIX: usize = 2;
-    // v7.39.3 — the FLOAT/DOUBLE (m,d) appendix (FILE_VERSION 94+): a
-    // `u16` count of 0 when no column declares the pair. THIRTEENTH.
+    // v7.39.3 — the FLOAT/DOUBLE (m,d) appendix (94+): a u16 0. THIRTEENTH.
     const EMPTY_MYSQL_FLOAT_MD_APPENDIX: usize = 2;
     // 8.0.3 — the identity-ALWAYS appendix (FILE_VERSION 100): a `u16`
     // count of 0 when no column is GENERATED ALWAYS. FOURTEENTH.
@@ -1110,6 +1109,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
         c.write_conversions(&mut buf);
         c.write_collations(&mut buf);
         c.write_ts_configs(&mut buf);
+        c.write_aggregates(&mut buf);
         buf.len()
     };
     let tail_v60plus = EMPTY_CONSTRAINT_NAME_APPENDIX

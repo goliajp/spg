@@ -1,6 +1,5 @@
-//! Input and output of the reg* types in [`RegKind`]: a name (or an oid in
-//! digits) to its oid, an oid to its name. `-` is oid 0, rendered `-`; an
-//! oid naming nothing renders as its number.
+//! Input and output of the reg* types in [`RegKind`]: a name (or an oid in digits) to its
+//! oid and back. `-` is oid 0, rendered `-`; an oid naming nothing renders as its number.
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -210,6 +209,11 @@ fn procedure_oid(scope: RegScope, t: &str) -> Result<i64, EvalError> {
             return crate::system_catalog::function_oid_by_signature(cat, &f.name, &sig)
                 .ok_or_else(missing);
         }
+        if let Some(Value::RegProc(oid, _)) =
+            crate::system_catalog::aggregate_regproc(cat, &written, Some(&sig))
+        {
+            return Ok(oid);
+        }
     }
     let bare = ident(unqualified(name));
     crate::system_catalog::builtin_procs()
@@ -265,15 +269,11 @@ fn name_of(scope: RegScope, kind: RegKind, oid: i64) -> Option<String> {
             .find(|(o, ..)| *o == oid)
             .map(|(_, n, l, r)| alloc::format!("{n}({},{})", type_name(l), type_name(r))),
         RegKind::Procedure => {
-            if let Some(f) = scope
+            if let Some(n) = scope
                 .cat
-                .and_then(|c| crate::system_catalog::user_function_for_oid(c, oid))
+                .and_then(|c| crate::system_catalog::routine_signature(c, oid))
             {
-                return Some(alloc::format!(
-                    "{}({})",
-                    spg_sql::namespace::display_key(&f.name),
-                    crate::system_catalog::canonical_arg_types(&f.args_repr)
-                ));
+                return Some(n);
             }
             let (_, name) = crate::system_catalog::builtin_procs().find(|(o, _)| *o == oid)?;
             let args = crate::system_catalog::builtin_argtypes(oid)?;

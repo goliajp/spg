@@ -158,9 +158,9 @@ fn round623_pg_attribute_describes_the_catalogs() {
              WHERE n.nspname = 'pg_catalog') q"
         ),
         // v7.39 (round 650) — 22 to 26 with the four text-search
-        // catalogs. This number is SUPPOSED to move when a catalog is
-        // added: that is what makes it catch one that was published
-        // without being self-described. Registering a catalog takes four
+        // catalogs (9.2.0: 111 with pg_aggregate). It is SUPPOSED to move
+        // when a catalog is added: that is what makes it catch one that
+        // was published without being self-described. Registering a catalog takes four
         // separate lists, and this pin is the one that notices when the
         // `pg_attribute` half was missed.
         // 7.38.1 S5.1/S5.2 — 27 to 32: pg_opclass, pg_opfamily,
@@ -189,7 +189,7 @@ fn round623_pg_attribute_describes_the_catalogs() {
         // PostgreSQL 18.6 answers 268 to the same query: SPG publishes
         // a subset of the catalogs and always has, and what this pin
         // holds is that every one it DOES publish is self-described.
-        vec!["110"]
+        vec!["111"]
     );
 }
 

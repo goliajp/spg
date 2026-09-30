@@ -33,6 +33,8 @@ use spg_storage::{ColumnSchema, DataType, Row, Value};
 use crate::eval::{self, EvalContext, EvalError};
 use crate::join::AggRows;
 
+pub(crate) mod user;
+
 impl crate::Engine {
     /// v7.39 (round 763, F31-C1) — expand a `*` / `alias.*` SELECT item
     /// into explicit column refs when the statement takes the aggregate
@@ -281,63 +283,35 @@ pub fn contains_aggregate(e: &Expr) -> bool {
     }
 }
 
+/// Whether `name` names an aggregate: a built-in one, or one `CREATE
+/// AGGREGATE` made that this statement can reach.
 pub fn is_aggregate_name(name: &str) -> bool {
+    is_builtin_aggregate_name(name) || user::is_user_aggregate(&name.to_ascii_lowercase())
+}
+
+/// The built-in aggregates, `every` (standard SQL's `bool_and`) and the
+/// MySQL / SQL:2016 spellings included.
+pub fn is_builtin_aggregate_name(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
-        "count"
-            | "count_star"
-            | "sum"
-            | "min"
-            | "max"
-            | "avg"
-            // v7.17.0 — variadic / collection aggregates. ORM
-            // reports (Hibernate / Rails / Django) emit these in
-            // GROUP BY rollups; pre-7.17 SPG hit "unknown
-            // aggregate".
-            | "string_agg"
-            | "array_agg"
-            // PG 16+ — any_value: an arbitrary non-NULL value from
-            // the group (SPG: the first seen, deterministic for
-            // ordered input).
-            | "any_value"
-            // PG 14+ — range_agg: collect ranges into a multirange
-            // (insertion order, no coalescing — matches the
-            // multirange constructor contract).
-            | "range_agg"
-            // PG 14+ — range_intersect_agg: intersection fold.
-            | "range_intersect_agg"
-            // MySQL group_concat (string_agg with ',' default) +
-            // SQL/XML xmlagg (separator-less concatenation).
-            | "group_concat"
-            | "xmlagg"
-            // v7.17.0 — boolean aggregates. `every` is SQL-standard
-            // alias for `bool_and`.
-            | "bool_and"
-            | "bool_or"
-            | "every"
-            // v7.32 (round-29) — statistical aggregates (every BI /
-            // dashboard emits these in rollups).
+        "count" | "count_star" | "sum" | "min" | "max" | "avg"
+            | "string_agg" | "array_agg" | "any_value" | "range_agg" | "range_intersect_agg"
+            | "group_concat" | "xmlagg"
+            | "bool_and" | "bool_or" | "every"
             | "std" | "stddev" | "stddev_samp" | "stddev_pop"
             | "variance" | "var_samp" | "var_pop"
-            // v7.32 (round-29) — bitwise aggregates.
             | "bit_and" | "bit_or" | "bit_xor"
-            // v7.32 (round-29) — ordered-set aggregates (used with
-            // `WITHIN GROUP (ORDER BY …)`).
+            // ordered-set and hypothetical-set (`WITHIN GROUP`)
             | "percentile_cont" | "percentile_disc" | "mode"
-            // v7.32 (round-29) — hypothetical-set aggregates (also
-            // `WITHIN GROUP`): the rank the direct args WOULD have.
             | "rank" | "dense_rank" | "percent_rank" | "cume_dist"
-            // v7.32 (round-29) — two-argument regression family.
             | "covar_pop" | "covar_samp" | "corr"
             | "regr_count" | "regr_avgx" | "regr_avgy" | "regr_slope"
             | "regr_intercept" | "regr_r2" | "regr_sxx" | "regr_syy" | "regr_sxy"
-            // v7.32 (round-29) — JSON aggregates.
             | "json_agg" | "jsonb_agg" | "json_object_agg" | "jsonb_object_agg"
             | "json_agg_strict" | "jsonb_agg_strict"
             | "json_object_agg_strict" | "jsonb_object_agg_strict"
             | "json_object_agg_unique" | "jsonb_object_agg_unique"
             | "json_object_agg_unique_strict" | "jsonb_object_agg_unique_strict"
-            // SQL:2016 standard spellings (PG 16+ accepts both).
             | "json_arrayagg" | "json_objectagg"
     )
 }
@@ -449,6 +423,8 @@ pub(crate) enum AggKind {
     Regression,
     JsonAgg,
     JsonObjectAgg,
+    /// One `CREATE AGGREGATE` made; see `user`.
+    User,
 }
 
 /// v7.37.4 (R34) — name → kind, called once per spec at build time.
@@ -505,6 +481,7 @@ pub(crate) fn classify_agg_name(name: &str) -> AggKind {
         | "jsonb_object_agg_unique_strict" => AggKind::JsonObjectAgg,
         n if is_within_group_name(n) => AggKind::WithinGroup,
         n if is_regression_name(n) => AggKind::Regression,
+        n if user::is_user_aggregate(n) => AggKind::User,
         other => panic!("classify_agg_name: unknown aggregate {other}"),
     }
 }
@@ -522,40 +499,18 @@ pub(crate) struct AggState {
     /// The shared sum/avg running state (see `NumAcc`).
     num: NumAcc,
     extreme: Option<Value<'static>>,
-    /// v7.17.0 — running collection for string_agg / array_agg.
-    /// Each entry is one row's contribution (NULL preserved as
-    /// `Value::Null`; string_agg's finalize step drops them, but
-    /// array_agg keeps them). Pushing in insertion order matches
-    /// PG behaviour when no `ORDER BY` is given inside the
-    /// aggregate call.
+    /// The collection aggregates' items, one per row in input order (a NULL
+    /// kept: string_agg drops it at finalize, array_agg keeps it).
     items: Vec<Value<'static>>,
-    /// v7.39 (round 762, F31-C2) — per-item separator, parallel to
-    /// `items`. PG evaluates string_agg's separator PER ROW: element
-    /// i is prefixed by ITS row's separator (`string_agg(v,
-    /// '<'||v||'>')` over a,b,c answers `a<b>b<c>c`; a NULL separator
-    /// renders empty; a skipped-NULL value row's separator is never
-    /// used). Populated only on the general path when the call has a
-    /// second argument; the fused lane is literal-separator only and
-    /// keeps the single `separator` snapshot below.
+    /// string_agg's separator per item, parallel to `items`: PG prefixes
+    /// element i with ITS row's separator (a NULL one renders empty). Only
+    /// the general path fills it; the fused lane keeps `separator`.
     item_seps: Vec<Option<alloc::vec::Vec<u8>>>,
-    /// v7.25 (round-17) — per-group dedupe set for DISTINCT
-    /// aggregates (encoded values; NULLs never reach it because
-    /// the caller's skip runs after the per-aggregate NULL rules).
-    /// v7.37.4 measured `hashbrown::HashSet` as worse at this
-    /// shape — the per-(group × distinct-spec) hash table alloc
-    /// overhead beats the lookup-speed gain when each set is
-    /// small. Sticking with `BTreeSet`; the dispatch-side enum
-    /// fix in `update_state` is the R34 win.
+    /// The DISTINCT set per group, of encoded values (NULLs never reach
+    /// it). A `BTreeSet`: a hash set per group cost more than it saved.
     seen: BTreeSet<String>,
-    /// v7.37.x (docker-fair DISTA attack) — fast-path BigInt seen
-    /// set. The hot DISTINCT path used `encode_key_refs_into` to
-    /// turn `Value::BigInt(n)` into a string key like `"I<n>|"` then
-    /// inserted that into the String BTreeSet — ~100 ns of pure alloc
-    /// + format churn per row × 25 k rows × 1 BigInt DISTINCT spec
-    /// (the DISTA `COUNT(DISTINCT m.id)` shape) ≈ 2.5 ms of waste.
-    /// Direct `BTreeSet<i64>` skips encode entirely; lookups stay
-    /// O(log small) on the per-group set. Lazy-allocated — only the
-    /// BigInt-DISTINCT path constructs it.
+    /// The DISTINCT set for bigint values, skipping the string encoding;
+    /// made only by the bigint DISTINCT path.
     seen_int: Option<BTreeSet<i64>>,
     /// v7.24 (round-16 A) — per-item ORDER BY key tuples, parallel
     /// to `items` (pushed under the same skip/keep conditions).
@@ -643,6 +598,8 @@ pub(crate) struct AggState {
     /// strictly before the current best (ties keep the earliest row, =
     /// the stable-sort `[1]`). No items/item_keys array is built.
     first_best: Option<(Vec<Value<'static>>, Value<'static>)>,
+    /// A user aggregate's inputs, one argument tuple per row.
+    user_rows: Vec<Vec<Value<'static>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -708,18 +665,14 @@ struct AggSpec {
     /// ordered collection aggregates (`array_agg(x ORDER BY enum_col)`).
     /// Parallel to `order_by`; all-None when no key is enum-typed.
     order_enum_labels: Vec<Option<Vec<String>>>,
-    /// v7.38.18 — per-ORDER-BY-key declared collation, for the ordered
-    /// collection aggregates. Parallel to `order_by`, resolved the same
-    /// way and for the same reason as `order_enum_labels` beside it.
-    ///
-    /// `min`/`max` have read the argument's collation since round 690
-    /// (`arg_collation`), and so does the statement's own ORDER BY, but
-    /// the sort INSIDE an aggregate did not: on a column declared
-    /// `COLLATE "en_US.utf8"`, `SELECT x FROM t ORDER BY x` answered
-    /// `apple, client, DateStyle, Zebra` while `string_agg(x, ' ' ORDER
-    /// BY x)` over the same column answered `DateStyle Zebra apple
-    /// client`. Two orderings of one column in one query.
+    /// Per-ORDER-BY-key declared collation, parallel to `order_by`: the
+    /// sort inside an aggregate orders a column as the statement's own
+    /// ORDER BY does.
     order_collations: Vec<Option<alloc::string::String>>,
+    /// A user aggregate's arguments, all of them, and what it resolved to
+    /// (in `run`, which has the catalog).
+    user_args: Vec<Expr>,
+    user: Option<alloc::sync::Arc<user::UserAgg>>,
 }
 
 /// Output of running the aggregate path. Schema describes one row per
@@ -1131,12 +1084,14 @@ pub(crate) fn run(
     if let Some(h) = &stmt.having {
         collect_aggregates(h, &mut agg_specs);
     }
-    // v7.17.0 — arity validation. The collector tolerates an
-    // arbitrary positional-arg count; here we enforce the
-    // per-aggregate contract so a malformed call (e.g.
-    // `array_agg()` or `string_agg(x)`) surfaces as a SQL error
-    // rather than silently coercing to a degenerate aggregate.
+    // each built-in aggregate's argument count; a user one resolves by it
     validate_agg_arities(stmt, &agg_specs, schema_cols)?;
+    for spec in agg_specs.iter_mut().filter(|s| s.kind == AggKind::User) {
+        let cat = catalog.ok_or_else(|| EvalError::TypeMismatch {
+            detail: alloc::format!("aggregate {} needs the catalog", spec.name),
+        })?;
+        spec.user = Some(user::resolve(cat, &spec.name, spec.user_args.len())?);
+    }
     validate_within_group(&agg_specs, schema_cols, stmt.group_by.as_deref())?;
 
     // the database's collation, for the columns that declare none; `None`
@@ -2684,6 +2639,7 @@ fn accumulate_groups(
             || (s.arg.is_some() && arg_pos[i].is_none() && arg_compiled[i].is_none())
             || (s.arg2.is_some() && arg2_literal_val[i].is_none())
             || order_pos[i].iter().any(Option::is_none)
+            || s.user.is_some()
     });
     let ci_positions: Vec<usize> = group_exprs
         .iter()
@@ -3345,6 +3301,11 @@ fn accumulate_groups(
                 {
                     continue;
                 }
+                if spec.user.is_some() {
+                    let r = mat.as_deref().expect("needs_mat for a user aggregate");
+                    user::feed(spec, &mut entry.1[i], r, &ctx, &eval_arg)?;
+                    continue;
+                }
                 let arg_owned: Value;
                 let arg_ref: &Value = match (&arg_pos[i], arg_slot[i], &spec.arg) {
                     (Some(p), _, _) => {
@@ -3814,6 +3775,11 @@ fn accumulate_groups(
                 {
                     continue;
                 }
+                if spec.user.is_some() {
+                    let r = mat.as_deref().expect("needs_mat for a user aggregate");
+                    user::feed(spec, &mut entry.1[i], r, &ctx, &eval_arg)?;
+                    continue;
+                }
                 let arg_owned: Value;
                 let arg_ref: &Value = match (&arg_pos[i], arg_slot[i], &spec.arg) {
                     (Some(p), _, _) => {
@@ -4148,6 +4114,10 @@ fn accumulate_groups(
             {
                 continue;
             }
+            if spec.user.is_some() {
+                user::feed(spec, &mut entry.1[i], row, &ctx, &eval_arg)?;
+                continue;
+            }
             let arg_val = match &spec.arg {
                 None => Value::Bool(true), // count_star: sentinel non-null
                 Some(e) => eval_arg(e, row, &ctx)?,
@@ -4475,6 +4445,10 @@ fn finalize_synth_rows(
                         .as_ref()
                         .map_or(Value::Null, |(_, v)| v.clone()),
                 );
+                continue;
+            }
+            if let Some(u) = &agg_specs[i].user {
+                values.push(user::finish(u, &agg_specs[i], st, &ctx)?);
                 continue;
             }
             // v7.24 (round-16 A) — order the collected items per the
@@ -5385,6 +5359,15 @@ fn spend_stddev_i128(st: &mut AggState) {
     );
 }
 
+/// Every argument of a call to a user aggregate; none for a built-in.
+fn user_args(name: &str, args: &[Expr]) -> Vec<Expr> {
+    if is_builtin_aggregate_name(name) {
+        Vec::new()
+    } else {
+        args.to_vec()
+    }
+}
+
 fn collect_aggregates(e: &Expr, out: &mut Vec<AggSpec>) {
     match e {
         Expr::Collate { expr, .. } | Expr::NamedArg { expr, .. } => collect_aggregates(expr, out),
@@ -5438,6 +5421,8 @@ fn collect_aggregates(e: &Expr, out: &mut Vec<AggSpec>) {
                         direct_arg,
                         direct_args_extra,
                         first_ordered: false,
+                        user_args: user_args(&canonical, args),
+                        user: None,
                     };
                     if !out.iter().any(|s| {
                         s.name == spec.name
@@ -5449,6 +5434,7 @@ fn collect_aggregates(e: &Expr, out: &mut Vec<AggSpec>) {
                             && s.direct_arg == spec.direct_arg
                             && s.direct_args_extra == spec.direct_args_extra
                             && s.first_ordered == spec.first_ordered
+                            && s.user_args == spec.user_args
                     }) {
                         out.push(spec);
                     }
@@ -5490,6 +5476,7 @@ fn collect_aggregates(e: &Expr, out: &mut Vec<AggSpec>) {
                     arg_collation: None,
                     order_enum_labels: Vec::new(),
                     order_collations: Vec::new(),
+                    user_args: user_args(&canonical, args),
                     name: canonical,
                     arg: arg.clone(),
                     arg2: arg2.clone(),
@@ -5499,6 +5486,7 @@ fn collect_aggregates(e: &Expr, out: &mut Vec<AggSpec>) {
                     direct_arg: None,
                     direct_args_extra: Vec::new(),
                     first_ordered: false,
+                    user: None,
                 };
                 if !out.iter().any(|s| {
                     s.name == spec.name
@@ -5508,6 +5496,7 @@ fn collect_aggregates(e: &Expr, out: &mut Vec<AggSpec>) {
                         && s.order_by == spec.order_by
                         && s.filter.is_none()
                         && !s.first_ordered
+                        && s.user_args == spec.user_args
                 }) {
                     out.push(spec);
                 }
@@ -5580,6 +5569,8 @@ fn collect_aggregates(e: &Expr, out: &mut Vec<AggSpec>) {
                     direct_arg: None,
                     direct_args_extra: Vec::new(),
                     first_ordered: true,
+                    user_args: Vec::new(),
+                    user: None,
                 };
                 if !out.iter().any(|s| {
                     s.name == spec.name
@@ -6073,6 +6064,8 @@ pub(crate) fn update_state(
             st.aux_items.push(val);
             st.num.count += 1;
         }
+        // fed by `user::feed`, which needs the whole row
+        AggKind::User => {}
     }
     Ok(())
 }
@@ -6911,6 +6904,9 @@ fn finalize_ordered_set(
 }
 
 fn infer_agg_type(spec: &AggSpec, schema_cols: &[ColumnSchema]) -> DataType {
+    if let Some(u) = &spec.user {
+        return u.result_type();
+    }
     // v7.26 (round-20 C) — the argument's statically-derived shape
     // types MIN/MAX/SUM/array_agg properly; RowDescription used to
     // report TEXT for these, breaking every sqlx typed decode.
@@ -7453,6 +7449,7 @@ fn rewrite_expr(e: &Expr, group_exprs: &[Expr], aggs: &[AggSpec]) -> Expr {
                     && spec.order_by == *order_by
                     && spec.filter == filter_owned
                     && spec.direct_arg == direct_arg
+                    && (spec.user_args.is_empty() || spec.user_args == *args)
                 {
                     return Expr::Column(spg_sql::ast::ColumnName {
                         token: spg_sql::ast::SrcToken::NONE,
@@ -7505,6 +7502,7 @@ fn rewrite_expr(e: &Expr, group_exprs: &[Expr], aggs: &[AggSpec]) -> Expr {
                     // `filter` already, and so do the two ordered-aggregate
                     // arms below — this was the one site of four that did not.
                     && spec.filter.is_none()
+                    && (spec.user_args.is_empty() || spec.user_args == *args)
                 {
                     return Expr::Column(spg_sql::ast::ColumnName {
                         token: spg_sql::ast::SrcToken::NONE,

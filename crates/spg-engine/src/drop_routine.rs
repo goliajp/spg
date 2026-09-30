@@ -49,12 +49,14 @@ impl Engine {
         kind: RoutineKind,
         items: &[(String, Option<Vec<String>>)],
         if_exists: bool,
+        cascade: bool,
     ) -> Result<QueryResult, EngineError> {
         // Every name is found before any is dropped: PostgreSQL drops all
         // of a list or none.
         let mut doomed: Vec<String> = Vec::new();
         for (name, args) in items {
             let shown = spg_sql::namespace::display_key(name);
+            self.refuse_aggregate_as_function(name, args.as_deref())?;
             // A bare PROCEDURE name looks for procedures only, and SPG has
             // none; with a signature PostgreSQL says what it found instead.
             let key = if kind == RoutineKind::Procedure && args.is_none() {
@@ -119,6 +121,9 @@ impl Engine {
                     }));
                 }
             }
+        }
+        for key in &doomed {
+            self.drop_aggregates_using(key, cascade)?;
         }
         let n = doomed.len();
         for key in doomed {

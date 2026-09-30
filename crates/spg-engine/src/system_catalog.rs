@@ -8,6 +8,7 @@ mod conversions;
 mod dropped_attributes;
 mod function_oids;
 pub(crate) mod indexes;
+mod pg_aggregate;
 mod pg_conversion;
 mod pg_ts_config;
 pub(crate) mod proc_argtypes;
@@ -21,6 +22,10 @@ pub(crate) use function_oids::{
     user_function_for_oid,
 };
 pub(crate) use indexes::{CatalogIndex, catalog_indexes, index_identities, number_legacy_indexes};
+pub(crate) use pg_aggregate::{
+    aggregate_arguments, aggregate_for_oid, aggregate_regproc, aggregate_result, routine_signature,
+    synth_pg_aggregate,
+};
 pub(crate) use pg_conversion::{
     builtin_argtypes, builtin_conversion, builtin_procs, conversion_is_visible, conversion_proc,
     synth_pg_conversion,
@@ -15753,12 +15758,7 @@ pub(crate) fn synth_pg_proc(
     cat: &Catalog,
     roles: &crate::role_directory::RoleDirectory,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    // v7.37.24 (24.6) — widened from 6 to 20 PG-canonical columns
-    // covering the function metadata that ORMs (Diesel, sea-orm)
-    // and pgAdmin's function browser query: prolang for language
-    // dispatch, prosrc as the body excerpt, proretset for SETOF,
-    // proisstrict for NULL-handling, provolatile / proparallel /
-    // procost for planner annotations.
+    // PG's columns, as ORMs and pgAdmin's function browser read them
     let schema = alloc::vec![
         ColumnSchema::new("oid", DataType::Oid, false),
         ColumnSchema::new("proname", DataType::Name, false),
@@ -15902,12 +15902,7 @@ pub(crate) fn synth_pg_proc(
             Value::Null,                        // proacl — a builtin's is never set
         ]));
     }
-    // v7.39 (read01 round 61) — and one row per USER-DEFINED function. They were
-    // missing entirely, so `SELECT proacl FROM pg_proc WHERE proname = 'f1'` —
-    // the canonical way to read a function's privileges — came back empty.
-    // v7.39 (read01 round 62) — the map is keyed by SIGNATURE now, so `proname`
-    // comes off the definition, not the key: two overloads are two rows sharing
-    // one name, exactly as in PG.
+    // one row per user function (two overloads: two rows sharing a name)
     for (key, def) in cat.functions().iter() {
         let user_oid = function_oid_of_key(cat, key);
         let nargs = crate::acl::function_arg_count(&def.args_repr);
@@ -15964,6 +15959,7 @@ pub(crate) fn synth_pg_proc(
         ]));
     }
     rows.extend(pg_conversion::proc_rows());
+    rows.extend(pg_aggregate::proc_rows(cat, roles));
     (schema, rows)
 }
 
@@ -22258,6 +22254,7 @@ pub(crate) fn catalog_relation_columns(name: &str, cat: &Catalog) -> Option<Vec<
         "pg_index" => synth_pg_index_raw(cat).0,
         "pg_inherits" => synth_pg_inherits(cat).0,
         "pg_ts_config" => synth_pg_ts_config(cat, &RoleDirectory::for_shape_only()).0,
+        "pg_aggregate" => synth_pg_aggregate(cat, false).0,
         "pg_ts_config_map" => synth_pg_ts_config_map(cat).0,
         "pg_ts_dict" => synth_pg_ts_dict(cat).0,
         "pg_ts_parser" => synth_pg_ts_parser(cat).0,

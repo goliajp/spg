@@ -31,6 +31,7 @@
 /// are `false` here and still get a `pg_class` row, which is the half
 /// that was missing.
 pub const CATALOG_RELATIONS: &[(&str, i64, &str, bool)] = &[
+    ("pg_aggregate", 2600, "r", true),
     ("pg_am", 2601, "r", true),
     ("pg_amop", 2602, "r", true),
     ("pg_amproc", 2603, "r", true),

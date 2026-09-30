@@ -3080,13 +3080,8 @@ fn eval_cast_arm(
             }
         }
     }
-    // v7.39 (round 339, V63) — `::regproc` / `::regprocedure` resolve
-    // against the USER function catalog too. Name resolution ran against
-    // the static pg_proc table alone, so `'my_fn'::regproc` — the form
-    // every catalog query and pg_dump uses to name a function — raised
-    // `function "my_fn" does not exist` for a function that plainly did.
-    // The cast layer has no catalog handle; this is the same interception
-    // point the `::regclass` block above uses.
+    // `::regproc` / `::regprocedure` of a user function or aggregate: the
+    // cast layer has no catalog, so it is resolved here, as `::regclass` is
     if let (CastTarget::Named(tname), Some(cat), Value::Text(s)) = (target, ctx.catalog, &v) {
         let lower = tname.to_ascii_lowercase();
         if matches!(lower.as_str(), "regproc" | "regprocedure") {
@@ -3133,6 +3128,9 @@ fn eval_cast_arm(
                         });
                     }
                 }
+            }
+            if let Some(v) = crate::system_catalog::aggregate_regproc(cat, &written, args_part) {
+                return Ok(v);
             }
         }
     }

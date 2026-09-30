@@ -833,16 +833,16 @@ pub(crate) fn describe_expr_type(e: &Expr, schema_cols: &[ColumnSchema]) -> Opti
     }
 }
 
-/// v7.38.7 (sentori 3.1) — the declared return type of a user-defined
-/// function, as a shape.
-///
-/// `None` when there is no catalog here, no such function, or a return
-/// type this build cannot map — and `None` is survivable now, because
-/// the select-item loop falls back to a named TEXT column instead of
-/// erasing the whole statement's column list.
+/// The declared return type of a user aggregate or function, as a shape;
+/// `None` without a catalog, for no such routine, or for a type this build
+/// cannot map (the select-item loop then names a TEXT column).
 fn user_function_shape(name: &str, cat: Option<&Catalog>) -> Option<ExprShape> {
-    let def = *cat?.functions_on_path(name).first()?;
-    let declared = def.returns.trim();
+    let cat = cat?;
+    let declared = match cat.aggregates_on_path(name).first() {
+        Some(a) => crate::system_catalog::aggregate_result(cat, a),
+        None => cat.functions_on_path(name).first()?.returns.clone(),
+    };
+    let declared = declared.trim();
     let lower = declared.to_ascii_lowercase();
     if lower == "void" || lower.starts_with("setof") || lower.starts_with("table") {
         return None;
