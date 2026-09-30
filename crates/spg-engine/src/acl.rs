@@ -21,6 +21,7 @@
 //!   customer on real PG connected as a superuser.
 
 pub(crate) mod list;
+mod relation_owner;
 mod schema_gate;
 
 use alloc::string::{String, ToString};
@@ -310,24 +311,19 @@ impl Engine {
         }
     }
 
-    /// Enforce ownership — what ALTER / DROP / the GRANT itself require.
+    /// Enforce ownership — what ALTER / DROP / the GRANT itself require:
+    /// the owner, a member of the owner role, or a superuser.
     pub(crate) fn acl_require_owner(&self, table: &str) -> Result<(), EngineError> {
-        if self.is_superuser() {
-            return Ok(());
-        }
         let Some(t) = self.active_catalog().get(table) else {
             return Ok(());
         };
-        if self
-            .table_owner(t.schema())
-            .eq_ignore_ascii_case(self.current_role())
-        {
-            Ok(())
-        } else {
-            Err(EngineError::Unsupported(alloc::format!(
-                "must be owner of table {table}"
-            )))
+        if self.acts_as_owner(self.table_owner(t.schema())) {
+            return Ok(());
         }
+        Err(EngineError::Unsupported(alloc::format!(
+            "must be owner of table {}",
+            spg_sql::namespace::bare_of(table)
+        )))
     }
 
     /// v7.39 (read01 round 61) — `GRANT … ON FUNCTION`, and the
@@ -861,7 +857,7 @@ impl Engine {
             | Statement::CreateDomain(_)
             | Statement::CreateFunction(_)
             | Statement::CreateSchema(_) => self.acl_require_create(stmt)?,
-            _ => {}
+            _ => self.acl_require_relation_owner(stmt)?,
         }
         for (t, read) in &reads {
             self.acl_require_read(t, read)?;

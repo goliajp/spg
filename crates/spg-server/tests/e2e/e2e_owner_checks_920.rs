@@ -236,3 +236,71 @@ fn only_a_superuser_changes_a_built_in_object() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+#[test]
+fn a_role_that_does_not_own_a_relation_cannot_change_it() {
+    let dir = unique_dir();
+    let (mut child, addr) = start_locale(&dir);
+    let mut s = connect(&addr);
+    for sql in SETUP.iter().copied().chain([
+        "SET ROLE ow_a",
+        "CREATE TABLE ows.t (x int)",
+        "CREATE INDEX i ON ows.t (x)",
+        "CREATE FUNCTION ows.tf() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'",
+        "CREATE TRIGGER trg BEFORE INSERT ON ows.t FOR EACH ROW EXECUTE FUNCTION ows.tf()",
+        "CREATE POLICY pol ON ows.t USING (true)",
+        "CREATE RULE r AS ON INSERT TO ows.t DO ALSO NOTHING",
+        "SET ROLE ow_b",
+    ]) {
+        ok(&mut s, sql);
+    }
+    for (sql, what) in [
+        ("ALTER TABLE ows.t RENAME TO t2", "table t"),
+        ("ALTER TABLE ows.t OWNER TO ow_b", "table t"),
+        ("ALTER TABLE ows.t SET SCHEMA public", "table t"),
+        ("ALTER SEQUENCE ows.s RESTART", "sequence s"),
+        ("ALTER SEQUENCE ows.s RENAME TO s2", "sequence s"),
+        ("ALTER INDEX ows.i RENAME TO i2", "index i"),
+        ("ALTER INDEX ows.i SET (fillfactor = 50)", "index i"),
+        ("ALTER POLICY pol ON ows.t RENAME TO pol2", "table t"),
+        ("ALTER POLICY pol ON ows.t USING (false)", "table t"),
+        ("COMMENT ON TABLE ows.t IS 'x'", "table t"),
+        ("COMMENT ON VIEW ows.v IS 'x'", "view v"),
+        ("COMMENT ON SEQUENCE ows.s IS 'x'", "sequence s"),
+        ("COMMENT ON INDEX ows.i IS 'x'", "index i"),
+        ("COMMENT ON COLUMN ows.t.x IS 'x'", "relation t"),
+        ("DROP TABLE ows.t", "table t"),
+        ("DROP VIEW ows.v", "view v"),
+        ("DROP VIEW IF EXISTS ows.v", "view v"),
+        ("DROP MATERIALIZED VIEW ows.mv", "materialized view mv"),
+        ("DROP SEQUENCE ows.s", "sequence s"),
+        ("DROP INDEX ows.i", "index i"),
+        ("DROP TRIGGER trg ON ows.t", "relation t"),
+        ("DROP POLICY pol ON ows.t", "relation t"),
+        ("DROP RULE r ON ows.t", "relation t"),
+    ] {
+        assert_eq!(
+            err(&mut s, sql),
+            format!("42501 must be owner of {what}"),
+            "{sql}"
+        );
+    }
+    // a list stops at a name that finds nothing, before the next is checked
+    let missing = err(&mut s, "DROP VIEW nope, ows.v");
+    ok(&mut s, "SET ROLE ow_m");
+    ok(&mut s, "ALTER VIEW ows.v RENAME TO v3");
+    ok(&mut s, "DROP POLICY pol ON ows.t");
+    ok(&mut s, "ALTER TABLE ows.t ADD COLUMN y int");
+    ok(&mut s, "RESET ROLE");
+    assert_eq!(err(&mut s, "DROP VIEW nope, ows.v3"), missing);
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT string_agg(relname, ' ' ORDER BY relname) FROM pg_class \
+             WHERE relnamespace = 'ows'::regnamespace AND relkind <> 'c'"
+        ),
+        "i mv s t v3"
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
