@@ -10,6 +10,7 @@
 use super::*;
 
 mod object_privilege_fns;
+mod operator_call;
 mod user_call;
 mod visibility;
 
@@ -19381,18 +19382,15 @@ fn apply_function_dispatch(
                     spg_sql::ast::CastTarget::Named(other.to_string()),
                 );
             }
-            // A user-defined function; see `user_call`.
+            // A user-defined function, then a built-in operator's function.
             if let Some(v) = user_call::call(other, args, ctx)? {
                 return Ok(v);
             }
-            // v7.39 (round 704) — a WINDOW function called without OVER.
-            // These names exist — `pg_proc` lists them all with prokind
-            // `w` — so answering `function lag(integer) does not exist`
-            // sent the caller to check spelling and extensions for a
-            // function SPG has. PG's sentence names the actual mistake.
-            // The set is the `"w"` rows of `system_catalog`'s pg_proc
-            // seed, spelled here because this crate half is no_std-shaped
-            // and the list is closed (PG's own is, too).
+            if let Some(v) = operator_call::call(other, args)? {
+                return Ok(v);
+            }
+            // a window function (prokind `w` in pg_proc) called without OVER
+            // gets PG's sentence, not `function lag(integer) does not exist`
             if matches!(
                 other,
                 "row_number"

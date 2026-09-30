@@ -59,6 +59,14 @@ impl Engine {
         if crate::aggregate::is_aggregate_name(lowered) {
             return None;
         }
+        // the function behind a built-in binary operator (`int4pl`)
+        if args.len() == 2
+            && crate::system_catalog::operator_functions(lowered)
+                .next()
+                .is_some()
+        {
+            return None;
+        }
         // An EXTENSION's function exists only once the extension
         // is installed, which is exactly what PostgreSQL says too.
         // The table is derived on an engine with none installed, so

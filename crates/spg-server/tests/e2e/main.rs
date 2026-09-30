@@ -322,12 +322,6 @@ mod e2e_mysqlwire_query;
 mod e2e_mysqlwire_returning_durability_round181;
 mod e2e_mysqlwire_server_defaults_v7411;
 mod e2e_mysqlwire_ssl;
-#[allow(
-    clippy::cast_lossless,
-    clippy::cast_possible_truncation,
-    clippy::doc_markdown,
-    clippy::uninlined_format_args
-)]
 mod e2e_mysqlwire_stmt;
 mod e2e_native_sections_920;
 mod e2e_native_sessions_920;
@@ -337,6 +331,7 @@ mod e2e_nowal_returning_round182;
 mod e2e_observability;
 mod e2e_oid_comparison_900;
 mod e2e_oid_numbering_920;
+mod e2e_operator_functions_920;
 mod e2e_owner_checks_920;
 mod e2e_panel_collation_v7395;
 mod e2e_parallel_freezer;

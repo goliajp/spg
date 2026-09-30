@@ -5824,52 +5824,27 @@ pub(crate) const ARRAY_TYPE_OIDS: &[(i64, &str, i64)] = &[
     (3645, "_tsquery", 3615),
 ];
 
-/// v7.39 (round 621) — synthesise `pg_catalog.pg_operator`.
-///
-/// The relation did not exist, so `SELECT … FROM pg_operator` answered
-/// `relation "pg_operator" does not exist` — the answer PG gives for a name it
-/// has never heard of, for one of its own catalogs. psql's `\do` reads it, and
-/// so does anything asking "what does `=` mean between these two types".
-///
-/// 9.0.0 (N22) — PostgreSQL 18.6's own rows, for every operator SPG
-/// EVALUATES.
-///
-/// Rounds 621 and 639 GENERATED the table: same-type comparisons over
-/// one type list, same-type arithmetic over another, oids counting up
-/// from 70,000, `oprcode` and the selectivity estimators the literal
-/// `-`. It listed 330 rows where PG has 799, and none of its oids,
-/// commutators or negators were the ones a client resolves — so
-/// `oprcom` and `oprnegate` joined to nothing, and `oprcode` named no
-/// function. The rows here are PG's, so all three resolve.
-///
-/// Which rows to carry was MEASURED, not chosen. Each of PG's 799
-/// operators was probed over the wire with NON-NULL operands of its
-/// own declared types; the 690 SPG answers are here. The first cut
-/// probed with NULLs and came out at 689 different rows, because SPG
-/// returns NULL for a NULL operand before it checks the types, so
-/// `'a'::bytea ~~ 'b'::bytea` — which answers `LIKE requires text
-/// operands` — read as supported. A probe's answer is evidence, not a
-/// verdict.
-///
-/// PostgreSQL itself is the control leg. Twelve probes failed THERE
-/// too: two were written wrong, and ten name operators PG carries in
-/// the catalog but cannot apply to any literal this probe can spell
-/// (`aclinsert` answers "no longer supported"; `record_image_eq` and
-/// its five siblings need a named composite; `@@` over `jsonpath`
-/// wants a predicate). Those are excluded rather than counted as an
-/// SPG gap.
-///
-/// The polymorphic operand types have no literal of their own, so the
-/// probe spells each with a concrete one — `anyarray` as `int4[]`,
-/// `anyrange` as `int4range`, `anyenum` as a two-label enum created for
-/// the run. Leaving them unspelled is what kept `&&` over arrays, the
-/// whole range and multirange family, record comparison and enum
-/// comparison — 82 rows — out of the first cut of this table.
+/// `pg_catalog.pg_operator`'s rows are PostgreSQL 18.6's own, for the 690 of
+/// its 799 operators SPG evaluates: each was probed over the wire with
+/// non-NULL operands of its declared types (a polymorphic one spelled with a
+/// concrete type — `int4[]`, `int4range`, a two-label enum), PostgreSQL itself
+/// as the control leg. Oids, commutators, negators and `oprcode` are PG's, so
+/// all three resolve.
 ///
 /// `(oid, name, kind, canmerge, canhash, left, right, result, com, negate, code, rest, join)`
 /// The built-in operators, `(oid, name, left, right)`; 0 for a missing side.
 pub(crate) fn builtin_operators() -> impl Iterator<Item = (i64, &'static str, i64, i64)> {
     PG_OPERATORS.iter().map(|o| (o.0, o.1, o.5, o.6))
+}
+
+/// The binary operators function `code` is behind: symbol, left and right type.
+pub(crate) fn operator_functions(
+    code: &str,
+) -> impl Iterator<Item = (&'static str, i64, i64)> + '_ {
+    PG_OPERATORS
+        .iter()
+        .filter(move |o| o.2 == "b" && o.10 == code)
+        .map(|o| (o.1, o.5, o.6))
 }
 
 const PG_OPERATORS: &[(
