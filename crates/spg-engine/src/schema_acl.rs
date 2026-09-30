@@ -205,7 +205,7 @@ impl Engine {
     }
 
     /// Giving an object to `role` takes being able to become it.
-    fn require_can_set_role(&self, role: &str) -> Result<(), EngineError> {
+    pub(crate) fn require_can_set_role(&self, role: &str) -> Result<(), EngineError> {
         let me = self.current_role();
         if self.is_superuser()
             || role.eq_ignore_ascii_case(me)

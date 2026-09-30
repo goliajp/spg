@@ -343,3 +343,143 @@ fn a_role_that_does_not_own_a_relation_cannot_change_it() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+/// What a rename, a move and a new owner ask besides ownership: CREATE on
+/// the schema the object moves to (checked first), CREATE on the schema a
+/// renamed object is in (not for a type), and a new owner the current role
+/// can become who holds CREATE there.
+#[test]
+fn a_rename_a_move_and_a_new_owner_need_the_schema_too() {
+    let dir = unique_dir();
+    let (mut child, addr) = start_locale(&dir);
+    let mut s = connect(&addr);
+    for sql in [
+        "CREATE ROLE ow_a",
+        "CREATE ROLE ow_b",
+        "CREATE ROLE ow_c",
+        "GRANT ow_c TO ow_a",
+        "CREATE SCHEMA ows AUTHORIZATION ow_a",
+        "CREATE SCHEMA owx",
+        "GRANT USAGE ON SCHEMA owx TO ow_a, ow_b, ow_c",
+        "GRANT USAGE ON SCHEMA ows TO ow_b, ow_c",
+        "SET ROLE ow_a",
+        "CREATE TABLE ows.t (x int)",
+        "CREATE VIEW ows.v AS SELECT 1 AS a",
+        "CREATE SEQUENCE ows.s",
+        "CREATE TYPE ows.e AS ENUM ('a')",
+        "CREATE FUNCTION ows.f(int) RETURNS int LANGUAGE sql AS 'SELECT 1'",
+        "CREATE FUNCTION ows.sf(int, int) RETURNS int LANGUAGE sql AS 'SELECT $1 + $2'",
+        "CREATE AGGREGATE ows.ag(int) (SFUNC = ows.sf, STYPE = int)",
+        "CREATE CONVERSION ows.cv FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1",
+        "CREATE COLLATION ows.co (provider = icu, locale = 'und')",
+        "CREATE TEXT SEARCH CONFIGURATION ows.ts (COPY = simple)",
+    ] {
+        ok(&mut s, sql);
+    }
+    let refused = |s: &mut std::net::TcpStream, cases: &[(&str, &str)]| {
+        for (sql, want) in cases {
+            assert_eq!(err(s, sql), format!("42501 {want}"), "{sql}");
+        }
+    };
+    let owx = "permission denied for schema owx";
+    let ows = "permission denied for schema ows";
+    refused(
+        &mut s,
+        &[
+            ("ALTER TABLE ows.t SET SCHEMA owx", owx),
+            ("ALTER AGGREGATE ows.ag(int) SET SCHEMA owx", owx),
+            ("ALTER CONVERSION ows.cv SET SCHEMA owx", owx),
+            ("ALTER COLLATION ows.co SET SCHEMA owx", owx),
+            ("ALTER TEXT SEARCH CONFIGURATION ows.ts SET SCHEMA owx", owx),
+            (
+                "ALTER TABLE ows.t OWNER TO ow_b",
+                "must be able to SET ROLE \"ow_b\"",
+            ),
+            (
+                "ALTER TYPE ows.e OWNER TO ow_b",
+                "must be able to SET ROLE \"ow_b\"",
+            ),
+            (
+                "ALTER FUNCTION ows.f(int) OWNER TO ow_b",
+                "must be able to SET ROLE \"ow_b\"",
+            ),
+            (
+                "ALTER CONVERSION ows.cv OWNER TO ow_b",
+                "must be able to SET ROLE \"ow_b\"",
+            ),
+            ("ALTER TABLE ows.t OWNER TO ow_c", ows),
+            ("ALTER VIEW ows.v OWNER TO ow_c", ows),
+            ("ALTER SEQUENCE ows.s OWNER TO ow_c", ows),
+            ("ALTER TYPE ows.e OWNER TO ow_c", ows),
+            ("ALTER FUNCTION ows.f(int) OWNER TO ow_c", ows),
+            ("ALTER AGGREGATE ows.ag(int) OWNER TO ow_c", ows),
+            ("ALTER CONVERSION ows.cv OWNER TO ow_c", ows),
+            ("ALTER COLLATION ows.co OWNER TO ow_c", ows),
+            ("ALTER TEXT SEARCH CONFIGURATION ows.ts OWNER TO ow_c", ows),
+        ],
+    );
+    ok(&mut s, "RESET ROLE");
+    ok(&mut s, "REVOKE CREATE ON SCHEMA ows FROM ow_a");
+    ok(&mut s, "SET ROLE ow_a");
+    refused(
+        &mut s,
+        &[
+            ("ALTER TABLE ows.t RENAME TO t2", ows),
+            ("ALTER VIEW ows.v RENAME TO v2", ows),
+            ("ALTER SEQUENCE ows.s RENAME TO s2", ows),
+            ("ALTER FUNCTION ows.f(int) RENAME TO f2", ows),
+            ("ALTER AGGREGATE ows.ag(int) RENAME TO ag2", ows),
+            ("ALTER CONVERSION ows.cv RENAME TO cv2", ows),
+            ("ALTER COLLATION ows.co RENAME TO co2", ows),
+            ("ALTER TEXT SEARCH CONFIGURATION ows.ts RENAME TO ts2", ows),
+        ],
+    );
+    for sql in [
+        "ALTER TYPE ows.e RENAME TO e2",
+        "ALTER TYPE ows.e2 RENAME TO e",
+        "ALTER TABLE ows.t RENAME COLUMN x TO y",
+        "ALTER TABLE ows.t ADD COLUMN z int",
+        "SET ROLE ow_b",
+    ] {
+        ok(&mut s, sql);
+    }
+    refused(
+        &mut s,
+        &[
+            (
+                "ALTER TYPE ows.e OWNER TO ow_c",
+                "must be owner of type ows.e",
+            ),
+            (
+                "ALTER CONVERSION ows.cv RENAME TO cv3",
+                "must be owner of conversion cv",
+            ),
+            (
+                "ALTER TABLE ows.t OWNER TO ow_c",
+                "must be owner of table t",
+            ),
+        ],
+    );
+    for sql in [
+        "RESET ROLE",
+        "GRANT CREATE ON SCHEMA ows TO ow_a, ow_c",
+        "SET ROLE ow_a",
+        "ALTER TABLE ows.t OWNER TO ow_c",
+        "ALTER CONVERSION ows.cv OWNER TO ow_c",
+        "ALTER FUNCTION ows.f(int) OWNER TO ow_c",
+        "RESET ROLE",
+    ] {
+        ok(&mut s, sql);
+    }
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT (SELECT conowner::regrole::text FROM pg_conversion WHERE conname = 'cv'), \
+             (SELECT relowner::regrole::text FROM pg_class WHERE relname = 't' \
+             AND relnamespace = 'ows'::regnamespace)"
+        ),
+        "ow_c|ow_c"
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

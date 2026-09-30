@@ -6,7 +6,7 @@ use alloc::format;
 use alloc::string::String;
 
 use spg_sql::ast::AlterObjectKind;
-use spg_sql::namespace::bare_of;
+use spg_sql::namespace::{bare_of, schema_of};
 use spg_storage::NonTableKind;
 
 use crate::{Engine, EngineError};
@@ -37,59 +37,137 @@ pub(crate) fn type_owner<'a>(cat: &'a spg_storage::Catalog, key: &str) -> Option
 }
 
 impl Engine {
-    /// `ALTER <kind> … RENAME TO` / `OWNER TO` on a relation, a type or a
-    /// function. A missing object is left to the statement's own error;
-    /// the kinds that resolve their names elsewhere check there.
-    pub(super) fn require_alter_owner(
+    /// `ALTER <kind> … RENAME TO` / `OWNER TO` / `SET SCHEMA`: refuse unless
+    /// the current role may act as the object's owner, named as those
+    /// statements name it; `Ok(Some(schema))` is the schema the object is
+    /// in. A missing object is left to the statement's own error.
+    pub(crate) fn require_alter_owner(
         &self,
         kind: AlterObjectKind,
         name: &str,
         args: Option<&[String]>,
-    ) -> Result<(), EngineError> {
+    ) -> Result<Option<String>, EngineError> {
         use AlterObjectKind as K;
         use NonTableKind as N;
         let cat = self.active_catalog();
-        let (owner, what) = match kind {
+        let catalog = || String::from("pg_catalog");
+        let (owner, what, schema) = match kind {
             K::View => {
                 let Some(v) = cat.view(name) else {
-                    return Ok(());
+                    return Ok(None);
                 };
                 let owner = cat.object_owner(N::View, &v.name);
-                (owner, format!("view {}", bare_of(&v.name)))
+                (
+                    owner,
+                    format!("view {}", bare_of(&v.name)),
+                    String::from(schema_of(&v.name)),
+                )
             }
             K::MaterializedView => {
                 let Some(t) = cat
                     .get(name)
                     .filter(|_| cat.materialized_views().contains_key(name))
                 else {
-                    return Ok(());
+                    return Ok(None);
                 };
                 let owner = t.schema().owner.as_deref();
-                (owner, format!("materialized view {}", bare_of(name)))
+                (
+                    owner,
+                    format!("materialized view {}", bare_of(name)),
+                    String::from(schema_of(name)),
+                )
             }
             K::Sequence => {
                 let key = cat.path_key(name).unwrap_or_else(|| String::from(name));
                 let Some(def) = cat.sequences_all().get(&key) else {
-                    return Ok(());
+                    return Ok(None);
                 };
                 let owner = crate::system_catalog::sequence_owner(cat, def);
-                (owner, format!("sequence {}", bare_of(&key)))
+                (
+                    owner,
+                    format!("sequence {}", bare_of(&key)),
+                    String::from(schema_of(&key)),
+                )
             }
             K::Type => {
                 let Some(key) = cat.user_type_key(name) else {
-                    return Ok(());
+                    return Ok(None);
                 };
-                (type_owner(cat, &key), format!("type {}", written(name)))
+                (
+                    type_owner(cat, &key),
+                    format!("type {}", written(name)),
+                    String::from(schema_of(&key)),
+                )
             }
             K::Function => {
                 let Ok(Some(key)) = self.routine_key(name, args) else {
-                    return Ok(());
+                    return Ok(None);
                 };
-                return self.require_function_owner(&key, || format!("function {}", bare_of(name)));
+                let Some(f) = cat.functions().get(&key) else {
+                    return Ok(None);
+                };
+                let what = format!("function {}", bare_of(name));
+                (f.owner.as_deref(), what, String::from(schema_of(&f.name)))
             }
-            _ => return Ok(()),
+            K::Aggregate => {
+                let types = args.unwrap_or_default();
+                let found = self.aggregate_key(name, types).ok().flatten();
+                let what = format!("function {}", bare_of(name));
+                match found.as_deref().and_then(|k| cat.aggregate(k)) {
+                    Some(a) => (a.owner.as_deref(), what, String::from(schema_of(&a.name))),
+                    None if crate::aggregate::is_builtin_aggregate_name(bare_of(name)) => {
+                        return self.require_owner(None, || what).map(|()| Some(catalog()));
+                    }
+                    None => return Ok(None),
+                }
+            }
+            K::Conversion => match self.conversion_named(name) {
+                Ok(super::conversions::Found::User(k)) => {
+                    let owner = cat.conversion(&k).and_then(|d| d.owner.as_deref());
+                    (
+                        owner,
+                        format!("conversion {}", bare_of(&k)),
+                        String::from(schema_of(&k)),
+                    )
+                }
+                Ok(super::conversions::Found::Builtin(_, n)) => {
+                    return self
+                        .require_owner(None, || format!("conversion {n}"))
+                        .map(|()| Some(catalog()));
+                }
+                Err(_) => return Ok(None),
+            },
+            K::Collation => match self.collation_named(name) {
+                Ok(super::collations::Found::User(k)) => {
+                    let owner = cat.collation(&k).and_then(|d| d.owner.as_deref());
+                    (
+                        owner,
+                        format!("collation {}", bare_of(&k)),
+                        String::from(schema_of(&k)),
+                    )
+                }
+                Ok(super::collations::Found::Builtin(_, n)) => {
+                    return self
+                        .require_owner(None, || format!("collation {n}"))
+                        .map(|()| Some(catalog()));
+                }
+                Err(_) => return Ok(None),
+            },
+            K::TsConfig => match self.ts_config_named(name) {
+                Ok(super::ts_configs::Found::User(k)) => {
+                    let owner = cat.ts_config(&k).and_then(|d| d.owner.as_deref());
+                    let what = format!("text search configuration {}", bare_of(&k));
+                    (owner, what, String::from(schema_of(&k)))
+                }
+                Ok(super::ts_configs::Found::Builtin(_, n)) => {
+                    let what = format!("text search configuration {n}");
+                    return self.require_owner(None, || what).map(|()| Some(catalog()));
+                }
+                Err(_) => return Ok(None),
+            },
+            K::Schema => return Ok(None),
         };
-        self.require_owner(owner, || what)
+        self.require_owner(owner, || what).map(|()| Some(schema))
     }
 
     /// Refuse unless the current role may act as the owner of the object

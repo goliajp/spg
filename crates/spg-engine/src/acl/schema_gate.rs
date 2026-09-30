@@ -49,6 +49,31 @@ impl Engine {
         self.acl_require_schema(schema, priv_bits::CREATE)
     }
 
+    /// CREATE on `schema` for `role` (the current one when `None`), as
+    /// renaming an object there, moving one there or giving one to `role`
+    /// needs it.
+    pub(crate) fn require_schema_create_for(
+        &self,
+        schema: &str,
+        role: Option<&str>,
+    ) -> Result<(), EngineError> {
+        if self.is_superuser() || (schema != "public" && !self.acts_on_grants_alone()) {
+            return Ok(());
+        }
+        let roles = self
+            .effective_users()
+            .effective_roles(role.unwrap_or(self.current_role()));
+        if crate::schema_acl::schema_privs_of(self.active_catalog(), schema, &roles)
+            & priv_bits::CREATE
+            != 0
+        {
+            return Ok(());
+        }
+        Err(EngineError::Unsupported(alloc::format!(
+            "permission denied for schema {schema}"
+        )))
+    }
+
     /// USAGE on the schema a relation key is in.
     pub(crate) fn acl_require_usage(&self, key: &str) -> Result<(), EngineError> {
         if !self.acts_on_grants_alone() {

@@ -782,10 +782,8 @@ impl Engine {
                 let targets: alloc::vec::Vec<String> =
                     u.assignments.iter().map(|(t, _)| t.clone()).collect();
                 self.acl_require_write_columns(&u.table, &targets, priv_bits::UPDATE)?;
-                // PG only demands SELECT once the statement READS a value:
-                // `UPDATE t SET v='x'` needs UPDATE alone, but any WHERE — or
-                // an assignment whose right-hand side reads a column — also
-                // needs SELECT, and then only on the columns it reads.
+                // SELECT only once the statement reads a value (a WHERE, a
+                // right-hand side), and only on the columns it reads, as on PG
                 let mut sub = SelectStatement::default();
                 sub.from = Some(spg_sql::ast::FromClause {
                     primary: bare_table_ref(u.table.clone()),
@@ -844,11 +842,12 @@ impl Engine {
                     self.acl_require_owner(n)?;
                 }
             }
-            Statement::AlterTable(a) => self.acl_require_owner(&a.name)?,
+            Statement::AlterTable(a) => {
+                self.acl_require_owner(&a.name)?;
+                self.acl_require_alter_table_privileges(a)?;
+            }
             Statement::CreateIndex(c) => self.acl_require_owner(&c.table)?,
-            // v7.39 (read01 round 60) — creating an object in a schema needs
-            // CREATE on it, which PUBLIC does NOT hold on public (PG 15); see
-            // `schema_gate`.
+            // CREATE on the schema, which PUBLIC lacks on public (PG 15)
             Statement::CreateTable(_)
             | Statement::CreateSequence(_)
             | Statement::CreateView(_)

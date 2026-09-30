@@ -47,7 +47,21 @@ impl Engine {
                 name, table: None, ..
             } => self.require_found(self.index_found(name)),
             Statement::AlterIndex(a) => self.require_found(self.index_found(&a.name)),
-            Statement::AlterSequence(a) => self.require_found(self.sequence_found(&a.name)),
+            Statement::AlterSequence(a) => {
+                self.require_found(self.sequence_found(&a.name))?;
+                // a rename also needs CREATE where the sequence is
+                match self
+                    .sequence_found(&a.name)
+                    .filter(|_| a.rename_to.is_some())
+                {
+                    Some(_) => {
+                        let cat = self.active_catalog();
+                        let key = cat.path_key(&a.name).unwrap_or_else(|| a.name.clone());
+                        self.require_schema_create_for(spg_sql::namespace::schema_of(&key), None)
+                    }
+                    None => Ok(()),
+                }
+            }
             Statement::DropTrigger { table, .. } | Statement::DropRule { table, .. } => {
                 self.require_found(self.table_found("relation", table))
             }
@@ -64,7 +78,7 @@ impl Engine {
                     .and_then(|(table, _)| self.table_found("relation", table)),
                 _ => None,
             }),
-            _ => Ok(()),
+            _ => self.acl_require_alter_privileges(stmt),
         }
     }
 

@@ -5,6 +5,7 @@ mod aggregate_attrs;
 mod aggregate_deps;
 pub(crate) mod aggregates;
 mod alter_hierarchy;
+mod alter_privileges;
 mod builtin_objects;
 mod collation_deps;
 mod collation_options;
@@ -6564,9 +6565,8 @@ impl Engine {
         Ok(())
     }
 
-    /// `ALTER {SEQUENCE|VIEW|MATERIALIZED VIEW|TYPE|DOMAIN|FUNCTION} <name>
-    /// … OWNER TO <role>`. As on PostgreSQL 18.6 the role must exist, then
-    /// the object (`relation "x"`, `type "x"`, `function x()` does not exist).
+    /// `ALTER {SEQUENCE|VIEW|…|FUNCTION} <name> … OWNER TO <role>`: the role
+    /// must exist, then the object, as on PostgreSQL 18.6.
     pub(crate) fn exec_alter_object_owner(
         &mut self,
         kind: spg_sql::ast::AlterObjectKind,
