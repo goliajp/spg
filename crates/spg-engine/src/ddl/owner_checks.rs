@@ -223,4 +223,44 @@ impl Engine {
         let owner = type_owner(cat, key);
         self.require_owner(owner, || format!("type {}", written(name)))
     }
+
+    /// `ALTER {VIEW|MATERIALIZED VIEW|FUNCTION} … <a form SPG does not
+    /// perform>`: nothing changes, but the object must exist and the
+    /// current role must be able to act as its owner.
+    pub(crate) fn exec_alter_object_other(
+        &self,
+        kind: AlterObjectKind,
+        name: &str,
+        args: Option<&[String]>,
+        if_exists: bool,
+    ) -> Result<crate::QueryResult, EngineError> {
+        let done = crate::QueryResult::CommandOk {
+            affected: 0,
+            modified_catalog: false,
+        };
+        if let AlterObjectKind::Function = kind {
+            let key = self
+                .routine_key(name, args)?
+                .ok_or_else(|| crate::drop_routine::function_missing(name, args))?;
+            self.require_function_owner(&key, || format!("function {}", written(name)))?;
+            return Ok(done);
+        }
+        let cat = self.active_catalog();
+        let exists = match kind {
+            AlterObjectKind::View => cat.view(name).is_some(),
+            _ => cat.materialized_views().contains_key(name),
+        };
+        if !exists {
+            if if_exists {
+                return Ok(done);
+            }
+            return Err(EngineError::Storage(
+                spg_storage::StorageError::TableNotFound {
+                    name: String::from(name),
+                },
+            ));
+        }
+        self.require_alter_owner(kind, name, None)?;
+        Ok(done)
+    }
 }

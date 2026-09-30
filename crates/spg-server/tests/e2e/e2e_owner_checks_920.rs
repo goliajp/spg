@@ -104,6 +104,10 @@ fn a_role_that_does_not_own_an_object_cannot_change_it() {
             "materialized view mv",
         ),
         ("ALTER SEQUENCE ows.s OWNER TO ow_b", "sequence s"),
+        ("ALTER FUNCTION ows.f(int) STABLE", "function ows.f"),
+        ("ALTER FUNCTION f1(int) STABLE", "function f1"),
+        ("ALTER VIEW ows.v ALTER COLUMN a SET DEFAULT 1", "view v"),
+        ("ALTER TYPE ows.e SET SCHEMA public", "type ows.e"),
     ] {
         assert_eq!(
             err(&mut s, sql),
@@ -118,8 +122,16 @@ fn a_role_that_does_not_own_an_object_cannot_change_it() {
     // what is not there is not refused for want of an owner
     ok(&mut s, "DROP TYPE IF EXISTS nope");
     let missing = err(&mut s, "ALTER TYPE nope ADD VALUE 'x'");
+    let no_function = err(&mut s, "ALTER FUNCTION nope(int) STABLE");
     ok(&mut s, "RESET ROLE");
     assert_eq!(err(&mut s, "ALTER TYPE nope ADD VALUE 'x'"), missing);
+    assert_eq!(err(&mut s, "ALTER FUNCTION nope(int) STABLE"), no_function);
+    // a form SPG does not perform still changes nothing for its owner
+    ok(&mut s, "ALTER FUNCTION ows.f(int) STABLE");
+    ok(
+        &mut s,
+        "ALTER VIEW IF EXISTS nope ALTER COLUMN a SET DEFAULT 1",
+    );
     assert_eq!(
         one(
             &mut s,
@@ -147,6 +159,8 @@ fn a_member_of_the_owner_role_acts_as_the_owner() {
     }
     ok(&mut s, "SET ROLE ow_m");
     for sql in [
+        "ALTER FUNCTION ows.f(int) STABLE",
+        "ALTER VIEW ows.v ALTER COLUMN a SET DEFAULT 1",
         "ALTER FUNCTION ows.f(int) RENAME TO f2",
         "ALTER CONVERSION ows.cv RENAME TO cv2",
         "COMMENT ON TYPE ows.c IS 'by member'",

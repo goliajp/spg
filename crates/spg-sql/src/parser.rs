@@ -823,6 +823,7 @@ pub fn syntax_error_position(
 }
 
 mod aggregate;
+mod alter_other;
 mod collation;
 mod conversion;
 mod routine;
@@ -11113,12 +11114,8 @@ impl Parser {
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("conversion") => {
                 return self.parse_alter_conversion();
             }
-            // 9.0.0 — `ALTER {VIEW|MATERIALIZED VIEW|FUNCTION} <name>
-            // … OWNER TO <role>`. These three fell into the
-            // consume-to-boundary tail below, which reported success and
-            // recorded nothing, so a dump restored them owned by whoever
-            // ran the restore. Every other form of all three still falls
-            // through to that tail.
+            // `ALTER {VIEW|MATERIALIZED VIEW|FUNCTION|SCHEMA} <name> … OWNER TO
+            // / RENAME TO`; their other forms are `parse_alter_other`'s.
             Token::Ident(s) | Token::QuotedIdent(s)
                 if matches!(
                     s.to_ascii_lowercase().as_str(),
@@ -11192,12 +11189,7 @@ impl Parser {
                         | "materialized"
                         | "publication"
                         | "subscription"
-                        // v7.37.17 (17.6 siblings) — additional ALTER
-                        // targets pg_dump / pg_dumpall / operator DB
-                        // migration scripts commonly emit. SPG has
-                        // no matching machinery for any of these; the
-                        // parser accepts + Empty-returns so pg_dump
-                        // tail statements don't stall.
+                        // targets dump scripts emit that SPG has no machinery for
                         | "tablespace"
                         | "language"
                         | "operator"
@@ -11209,6 +11201,12 @@ impl Parser {
                         | "text"
                 ) =>
             {
+                let word = s.to_ascii_lowercase();
+                if matches!(word.as_str(), "view" | "function" | "materialized")
+                    && let Some(stmt) = self.parse_alter_other(&word)?
+                {
+                    return Ok(stmt);
+                }
                 self.consume_until_statement_boundary();
                 return Ok(Statement::Empty);
             }

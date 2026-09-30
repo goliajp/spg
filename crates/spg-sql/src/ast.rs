@@ -400,19 +400,9 @@ pub enum ValidateOnlyKind {
     /// `DROP EXTENSION <e>`: it must be installed. `names` is preceded by
     /// an empty name for `IF EXISTS`, as for `ExtensionAvailable`.
     ExtensionInstalled,
-    /// v7.40.12 — `SET SESSION AUTHORIZATION <r>`. APPENDED, not
-    /// inserted: putting it beside `RoleName` where it belongs read
-    /// better and shifted thirteen discriminants, which
-    /// `cargo-semver-checks` calls out as its own breaking change
-    /// (`enum_no_repr_variant_discriminant_changed`) for anyone casting
-    /// the enum. Reading order is not worth a break nobody asked for.
-    ///
-    /// It used to share `RoleName` with the three role statements, and one question separates
-    /// them: PG does NOT count this statement as a query, so a later
-    /// `SET TRANSACTION ISOLATION LEVEL` still succeeds, while after
-    /// `DROP OWNED BY`, `REASSIGN OWNED BY` or `ALTER ROLE` it is
-    /// refused with 25001. All four measured on PG 18.6. The role check
-    /// is identical; the snapshot answer is not.
+    /// `SET SESSION AUTHORIZATION <r>` (appended: inserting it shifts every
+    /// later discriminant). Unlike `RoleName`'s statements it is not a query,
+    /// so a later `SET TRANSACTION ISOLATION LEVEL` still succeeds (PG 18.6).
     SessionAuthorization,
 }
 
@@ -513,6 +503,14 @@ pub enum Statement {
         name: String,
         args: Option<Vec<String>>,
         schema: String,
+    },
+    /// `ALTER {VIEW|MATERIALIZED VIEW|FUNCTION} [IF EXISTS] <name>[(args)] …`
+    /// in a form SPG does not perform: the object and its owner are checked.
+    AlterObjectOther {
+        kind: AlterObjectKind,
+        name: String,
+        args: Option<Vec<String>>,
+        if_exists: bool,
     },
     /// `DROP {…} [IF EXISTS] <name>[, …] [CASCADE | RESTRICT]`.
     DropObjects {
@@ -4260,6 +4258,7 @@ impl Statement {
             // 9.0.0 — ALTER <object> OWNER TO writes the catalog.
             Self::AlterObjectRename { kind, .. }
             | Self::AlterObjectOwner { kind, .. }
+            | Self::AlterObjectOther { kind, .. }
             | Self::AlterObjectSetSchema { kind, .. } => Some(kind.alter_tag()),
             Self::DropObjects { kind, .. } => Some(kind.drop_tag()),
             Self::CreateConversion { .. } => Some("CREATE CONVERSION"),
@@ -6390,28 +6389,6 @@ pub enum UnOp {
 // --- Display impls (round-trip-safe) --------------------------------------
 
 impl Statement {
-    /// v7.18 — classify whether the statement is read-only at
-    /// engine level. Used by `spg-sqlx`'s `SpgConnection` to
-    /// route SELECT-shaped traffic through the fan-out
-    /// `AsyncReadHandle` (no writer-lock contention) while
-    /// keeping DML / DDL / TX-control on the single-writer path.
-    ///
-    /// The classification matches what
-    /// `Engine::execute_readonly_with_cancel` accepts: anything
-    /// that does NOT mutate catalog, statistics, session state,
-    /// or transaction state. WaitForWalPosition is included
-    /// (engine returns `Unsupported`, but the classification is
-    /// semantically read-only — no mutation). Empty is excluded
-    /// out of an abundance of caution — the no-op routes
-    /// through the writer so any future side effect lands
-    /// uniformly.
-    ///
-    /// **Not connection-state aware**. `SET LOCAL` / `RESET`
-    /// affect session parameters and must run on the writer
-    /// engine that owns the session state; they classify as
-    /// writer-path here. Same for `BEGIN` / `COMMIT` /
-    /// `ROLLBACK` / `SAVEPOINT` — transaction control is
-    /// always writer-path.
     /// v7.39 (round 435) — does this statement implicitly COMMIT an open
     /// transaction under MySQL?
     ///
@@ -6482,6 +6459,10 @@ impl Statement {
         }
     }
 
+    /// Whether the statement is read-only at engine level, as
+    /// `Engine::execute_readonly_with_cancel` accepts it: nothing it does
+    /// mutates catalog, statistics, session or transaction state. `SET`,
+    /// transaction control and `Empty` take the writer path.
     #[must_use]
     pub fn is_readonly(&self) -> bool {
         match self {
@@ -6505,6 +6486,7 @@ impl Statement {
             Statement::LockTable { .. } => true,
             Statement::AlterObjectOwner { .. }
             | Statement::AlterObjectRename { .. }
+            | Statement::AlterObjectOther { .. }
             | Statement::AlterObjectSetSchema { .. }
             | Statement::DropObjects { .. }
             | Statement::CreateConversion { .. }
@@ -6817,6 +6799,17 @@ impl fmt::Display for Statement {
                     sig.unwrap_or_default(),
                     quote_ident(new_name)
                 )
+            }
+            Self::AlterObjectOther {
+                kind,
+                name,
+                args,
+                if_exists,
+            } => {
+                let sig = args.as_ref().map(|a| alloc::format!("({})", a.join(", ")));
+                let flag = if *if_exists { "IF EXISTS " } else { "" };
+                let (what, name) = (kind.keyword(), quote_ident(name));
+                write!(f, "ALTER {what} {flag}{name}{}", sig.unwrap_or_default())
             }
             Self::AlterObjectOwner {
                 kind,

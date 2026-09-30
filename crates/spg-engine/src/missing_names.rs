@@ -1,11 +1,9 @@
 //! What a statement says when a name it acts on is not there.
 //!
-//! PostgreSQL 18.6, measured: a utility statement looks its relation's
-//! schema up first, so a missing schema is what it reports (`ALTER TABLE
-//! nosch.t …` → `schema "nosch" does not exist`), while a query does not
-//! (`SELECT * FROM nosch.t` → `relation "nosch.t" does not exist`). A DROP
-//! that finds nothing names the object bare (`DROP TABLE s1.t` → `table
-//! "t" does not exist`), and its IF EXISTS skips with the same words.
+//! PostgreSQL 18.6, measured: a utility statement reports a missing schema
+//! (`ALTER TABLE nosch.t …` → `schema "nosch" does not exist`), a query the
+//! relation (`relation "nosch.t" does not exist`). A DROP that finds nothing
+//! names it bare (`table "t" does not exist`); IF EXISTS skips in the same words.
 
 use alloc::format;
 use alloc::string::String;
@@ -83,6 +81,7 @@ fn utility_targets(stmt: &Statement) -> Vec<&str> {
             one(&a.name)
         }
         Statement::AlterObjectRename { kind, name, .. }
+        | Statement::AlterObjectOther { kind, name, .. }
         | Statement::AlterObjectOwner { kind, name, .. }
             if matches!(
                 kind,

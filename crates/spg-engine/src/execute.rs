@@ -2990,7 +2990,12 @@ impl Engine {
                     modified_catalog: self.catalog_change_is_committed(),
                 })
             }
-            // 9.0.0 — `ALTER {VIEW|MATERIALIZED VIEW|TYPE|FUNCTION} … RENAME TO`
+            Statement::AlterObjectOther {
+                kind,
+                name,
+                args,
+                if_exists,
+            } => self.exec_alter_object_other(kind, &name, args.as_deref(), if_exists),
             Statement::AlterObjectRename {
                 kind,
                 name,
@@ -3090,6 +3095,7 @@ impl Engine {
                                     "type \"{n}\" does not exist"
                                 )));
                             }
+                            self.require_type_owner(n, n)?;
                         }
                     }
                     // v7.39 (round 708) — the shipped languages are
@@ -4437,14 +4443,6 @@ impl Engine {
 }
 
 impl Engine {
-    /// PG's `PreventInTransactionBlock`: statements whose effect no
-    /// rollback can undo are refused inside an explicit transaction with
-    /// 25001, naming themselves in the message.
-    ///
-    /// The witness is THIS connection's slot, not the global
-    /// `in_transaction()`: the engine is shared, so a global check would
-    /// refuse an autocommit VACUUM merely because a different connection
-    /// had a transaction open. Same predicate `DISCARD ALL` already uses.
     /// Whether a catalog change this statement made is already committed,
     /// i.e. THIS connection is not inside an explicit transaction block.
     ///
