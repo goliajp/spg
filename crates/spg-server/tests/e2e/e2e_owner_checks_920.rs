@@ -7,7 +7,7 @@
 //! it. SPG let any role do all of it. Expected values are PostgreSQL
 //! 18.6's for the same statements.
 
-use crate::e2e_collations_920::start_locale;
+use crate::e2e_collations_920::{notices, start_locale};
 use crate::e2e_drop_column_920::{err, one};
 use crate::e2e_table_locks_920::{connect, ok, unique_dir};
 
@@ -107,6 +107,10 @@ fn a_role_that_does_not_own_an_object_cannot_change_it() {
         ("ALTER FUNCTION ows.f(int) STABLE", "function ows.f"),
         ("ALTER FUNCTION f1(int) STABLE", "function f1"),
         ("ALTER VIEW ows.v ALTER COLUMN a SET DEFAULT 1", "view v"),
+        (
+            "ALTER MATERIALIZED VIEW ows.mv SET (fillfactor = 50)",
+            "materialized view mv",
+        ),
         ("ALTER TYPE ows.e SET SCHEMA public", "type ows.e"),
     ] {
         assert_eq!(
@@ -128,9 +132,30 @@ fn a_role_that_does_not_own_an_object_cannot_change_it() {
     assert_eq!(err(&mut s, "ALTER FUNCTION nope(int) STABLE"), no_function);
     // a form SPG does not perform still changes nothing for its owner
     ok(&mut s, "ALTER FUNCTION ows.f(int) STABLE");
-    ok(
-        &mut s,
-        "ALTER VIEW IF EXISTS nope ALTER COLUMN a SET DEFAULT 1",
+    assert_eq!(
+        notices(
+            &mut s,
+            "ALTER VIEW IF EXISTS nope ALTER COLUMN a SET DEFAULT 1"
+        ),
+        [(
+            String::from("relation \"nope\" does not exist, skipping"),
+            String::new()
+        )]
+    );
+    for sql in [
+        "ALTER VIEW nosch.v ALTER COLUMN a SET DEFAULT 1",
+        "ALTER FUNCTION nosch.f(int) STABLE",
+        "ALTER MATERIALIZED VIEW nosch.mv SET (fillfactor = 50)",
+    ] {
+        assert_eq!(
+            err(&mut s, sql),
+            "3F000 schema \"nosch\" does not exist",
+            "{sql}"
+        );
+    }
+    assert_eq!(
+        err(&mut s, "ALTER MATERIALIZED VIEW nope SET (fillfactor = 50)"),
+        "42P01 relation \"nope\" does not exist"
     );
     assert_eq!(
         one(

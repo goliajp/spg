@@ -228,7 +228,7 @@ impl Engine {
     /// perform>`: nothing changes, but the object must exist and the
     /// current role must be able to act as its owner.
     pub(crate) fn exec_alter_object_other(
-        &self,
+        &mut self,
         kind: AlterObjectKind,
         name: &str,
         args: Option<&[String]>,
@@ -252,6 +252,10 @@ impl Engine {
         };
         if !exists {
             if if_exists {
+                self.notice(format!(
+                    "relation \"{}\" does not exist, skipping",
+                    written(name)
+                ));
                 return Ok(done);
             }
             return Err(EngineError::Storage(
