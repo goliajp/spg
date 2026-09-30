@@ -180,6 +180,49 @@ impl Engine {
     }
 
     /// Drop the named foreign keys, with PostgreSQL's CASCADE notice.
+    /// Drop the views that read `column` of `tbl`, saying so when
+    /// `notify`, as a CASCADE does.
+    pub(crate) fn drop_views_reading(
+        &mut self,
+        tbl: &str,
+        column: &str,
+        notify: bool,
+    ) -> Result<(), EngineError> {
+        let readers = self.views_reading(tbl, column);
+        if notify {
+            let listed: Vec<(&'static str, String)> = readers
+                .iter()
+                .map(|(kind, v)| (*kind, spg_sql::namespace::display_key(v)))
+                .collect();
+            self.notice_cascade(&listed);
+        }
+        for (kind, view) in readers {
+            let names = [view];
+            if kind == "materialized view" {
+                self.exec_drop_materialized_view(&names, true)?;
+            } else {
+                self.exec_drop_view(&names, true, true)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The views and materialized views that read `column` of `tbl`, as
+    /// `(kind, key)`, oldest first.
+    pub(crate) fn views_reading(&self, tbl: &str, column: &str) -> Vec<(&'static str, String)> {
+        let cat = self.active_catalog();
+        let mut readers: Vec<(&'static str, String)> = self
+            .views_reading_column(tbl, column)
+            .into_iter()
+            .map(|v| {
+                let matview = cat.materialized_views().contains_key(&v);
+                (if matview { "materialized view" } else { "view" }, v)
+            })
+            .collect();
+        readers.sort_by_key(|(_, v)| crate::eval::regclass_name_to_oid(cat, v));
+        readers
+    }
+
     fn drop_foreign_keys(&mut self, doomed: &[(String, String)]) {
         let mut shown = Vec::new();
         for (table, constraint) in doomed {

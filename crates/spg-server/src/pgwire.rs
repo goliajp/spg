@@ -7812,22 +7812,13 @@ fn send_queued_notifications(
     Ok(())
 }
 
-/// v7.39 (read01 round 46) — NoticeResponse ('N'). Same field encoding as
-/// ErrorResponse but severity NOTICE and SQLSTATE 00000
-/// (successful_completion), which is what PG sends for the `IF EXISTS` /
-/// `IF NOT EXISTS` "…, skipping" notices. `V` carries the non-localized
-/// severity PG has emitted since 9.6; libpq/psql print `NOTICE:  <msg>`.
+/// NoticeResponse ('N'): an ErrorResponse's fields with the engine's
+/// severity and SQLSTATE 00000, as PG sends a notice or a warning.
 fn send_notice(
     stream: &mut dyn Write,
     severity: spg_engine::NoticeSeverity,
     msg: &str,
 ) -> std::io::Result<()> {
-    // v7.39 (round 318, V41) — the severity comes from the engine now.
-    // It used to be hardcoded NOTICE, so a PG WARNING arrived as a
-    // NOTICE and the drivers that surface warnings but drop notices
-    // silently swallowed it. SQLSTATE stays `00000` for both: PG's
-    // warnings on this channel carry successful_completion, and the
-    // command did succeed.
     let mut body = Vec::new();
     body.push(b'S');
     body.extend_from_slice(severity.as_pg_str().as_bytes());
@@ -7838,9 +7829,15 @@ fn send_notice(
     body.push(b'C');
     body.extend_from_slice(b"00000");
     body.push(0);
-    body.push(b'M');
-    body.extend_from_slice(msg.as_bytes());
-    body.push(0);
+    // a DETAIL / HINT goes in its own field, as on an error
+    let (main, detail, hint) = spg_engine::sqlstate::split_detail_and_hint(msg);
+    for (code, text) in [(b'M', Some(main)), (b'D', detail), (b'H', hint)] {
+        if let Some(text) = text {
+            body.push(code);
+            body.extend_from_slice(text.as_bytes());
+            body.push(0);
+        }
+    }
     body.push(0);
     stream.write_all(b"N")?;
     stream.write_all(

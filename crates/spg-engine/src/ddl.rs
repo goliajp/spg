@@ -2225,12 +2225,8 @@ impl Engine {
         if_exists: bool,
         cascade: bool,
     ) -> Result<(), EngineError> {
-        // v7.13.3 — mailrs round-7 S8. Remove the column +
-        // every row's value at that position; drop any index
-        // on the column. RESTRICT (default) rejects when an
-        // FK on this table or partial-index predicate
-        // references the column; CASCADE removes those
-        // dependents first.
+        // RESTRICT (the default) refuses what depends on the column;
+        // CASCADE removes it first.
         // 9.0.0 (D8) — a view that READS this column, refused the way
         // PostgreSQL refuses it. Before the borrow below, because the
         // check reads the whole catalog.
@@ -2256,6 +2252,8 @@ impl Engine {
                      dependent objects too."
                 )));
             }
+        } else {
+            self.drop_views_reading(tbl, &column, true)?;
         }
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
