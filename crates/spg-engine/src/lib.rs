@@ -1,7 +1,5 @@
-//! SPG execution engine — v0.3 wires the SQL front-end to the in-memory
-//! storage layer. Implements `CREATE TABLE`, single-row `INSERT VALUES`, and
-//! `SELECT * FROM <table>` (no WHERE yet — that lands in v0.4 alongside
-//! expression evaluation against rows).
+//! SPG execution engine: runs the statements the SQL front-end parses
+//! against the storage layer.
 #![no_std]
 
 extern crate alloc;
@@ -139,6 +137,7 @@ mod partition;
 pub(crate) mod partition_walks;
 pub mod plan_cache;
 mod plpgsql;
+mod prepared_params;
 pub mod publications;
 mod qualify;
 mod qualorder;

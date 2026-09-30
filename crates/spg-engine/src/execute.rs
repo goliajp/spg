@@ -1925,24 +1925,21 @@ impl Engine {
             )));
         };
         let mut body = entry.body.clone();
-        // 9.0.0 — the body was stored as parsed: `PREPARE` keeps the
-        // statement, it does not run it. So it had reached none of the
-        // pre-passes, and the clock fold is one of them:
-        //
-        //   PREPARE p AS SELECT now();
-        //   EXECUTE p;                  ERROR: function now() does not exist
-        //
-        // PostgreSQL 18.6 answers with the clock of the EXECUTE, and a
-        // second EXECUTE reads a later instant — so the fold belongs
-        // here, at each execution, not once at PREPARE.
+        let declared = entry.param_types.clone();
+        // the body was stored as parsed, before the pre-passes; the clock
+        // fold among them reads the instant of each EXECUTE, as on PG 18.6
         self.preprocess(&mut body);
         let empty: alloc::vec::Vec<spg_storage::ColumnSchema> = alloc::vec::Vec::new();
         let ctx = self.ev_ctx(&empty, None);
         let blank = spg_storage::Row::new(alloc::vec::Vec::new());
         let mut params: alloc::vec::Vec<spg_storage::Value<'static>> =
             alloc::vec::Vec::with_capacity(args.len());
-        for a in args {
-            params.push(crate::eval::eval_expr(a, &blank, &ctx).map_err(EngineError::Eval)?);
+        for (i, a) in args.iter().enumerate() {
+            let v = crate::eval::eval_expr(a, &blank, &ctx).map_err(EngineError::Eval)?;
+            params.push(match declared.get(i) {
+                Some(ty) => self.as_declared(v, ty)?,
+                None => v,
+            });
         }
         self.execute_prepared_with_cancel(body, &params, cancel)
     }

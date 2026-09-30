@@ -301,3 +301,34 @@ fn built_in_functions_say_whether_they_are_strict() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+/// An `EXECUTE` argument takes the type its `PREPARE` declared, without the
+/// type's modifier. SPG ignored the declaration: `$1` stayed text.
+#[test]
+fn an_execute_argument_takes_the_declared_type() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for sql in [
+        "PREPARE p1(regclass) AS SELECT $1, pg_typeof($1)",
+        "PREPARE p2(int) AS SELECT $1 + 1, pg_typeof($1)",
+        "PREPARE p3(numeric(5,1)) AS SELECT $1",
+        "PREPARE p4(int) AS SELECT $1",
+        "PREPARE p5(varchar(3)) AS SELECT $1, length($1)",
+    ] {
+        ok(&mut s, sql);
+    }
+    for (sql, want) in [
+        ("EXECUTE p1('pg_class')", "pg_class|regclass"),
+        ("EXECUTE p2('5')", "6|integer"),
+        ("EXECUTE p3(2.25)", "2.25"),
+        ("EXECUTE p5('abcdef')", "abcdef|6"),
+    ] {
+        assert_eq!(one(&mut s, sql), want, "{sql}");
+    }
+    assert_eq!(
+        err(&mut s, "EXECUTE p4('x')"),
+        "22P02 invalid input syntax for type integer: \"x\""
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
