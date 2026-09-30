@@ -235,6 +235,7 @@ mod e2e_index;
 mod e2e_index_only_stream_round564;
 mod e2e_inheritance_scan_920;
 mod e2e_isolation_leak_round553;
+mod e2e_join_collation_920;
 mod e2e_join_filters_920;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_json;

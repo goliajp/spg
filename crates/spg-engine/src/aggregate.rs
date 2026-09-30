@@ -1145,27 +1145,15 @@ pub(crate) fn run(
     let db_collation: Option<&str> = catalog
         .map(spg_storage::Catalog::db_collation)
         .filter(|d| !crate::collate::is_byte_wise(d));
-    // v7.39 (round 690) — resolve the argument's declared collation for
-    // `min`/`max`. This rides beside `enum_labels` in `AggSpec` but NOT
-    // inside its resolver loop: that loop only runs when the catalog holds
-    // at least one enum type, and a collation has nothing to do with enums.
+    // the collation `min`/`max` compare their argument by
     for spec in &mut agg_specs {
         if matches!(spec.kind, AggKind::Min | AggKind::Max)
             && let Some(arg) = &spec.arg
         {
-            // 9.0.1 — DERIVED, the way an ORDER BY key's collation has
-            // been since round 692. The comment that stood here said an
-            // expression argument "has none (derivation is unbuilt)",
-            // and by then it was built: only a BARE COLUMN took a
-            // collation, so `min(x || '')` compared by BYTES while
-            // `min(x)` over the same column compared under the
-            // database's. On `en_US.utf8`, PostgreSQL 18.6 answers `tj`
-            // to both and SPG answered `t_pkey` to the first.
+            // derived, as an ORDER BY key's is: `min(x || '')` compares
+            // under `x`'s collation too
             let derived = crate::collate_derive::derive(arg, &|c| {
-                schema_cols
-                    .iter()
-                    .find(|sc| sc.name.eq_ignore_ascii_case(&c.name))
-                    .and_then(crate::collate::column_implicit_collation)
+                schema_col(schema_cols, c).and_then(crate::collate::column_implicit_collation)
             });
             // …and a `name` COLUMN takes no database collation: its
             // type's own is `C`. A cast to `name` does NOT suppress it
@@ -1173,9 +1161,7 @@ pub(crate) fn run(
             // carries it through a cast, so `min(x::name)` over a text
             // column answers the locale's order (measured).
             let arg_is_c = match arg {
-                Expr::Column(c) => schema_cols
-                    .iter()
-                    .find(|sc| sc.name.eq_ignore_ascii_case(&c.name))
+                Expr::Column(c) => schema_col(schema_cols, c)
                     .is_some_and(|sc| crate::collate::type_collates_as_c(&sc.ty)),
                 _ => false,
             };
@@ -1190,10 +1176,7 @@ pub(crate) fn run(
         }
     }
 
-    // v7.38.18 — the same fact for each ORDER BY key of an ordered
-    // collection aggregate. Outside the enum resolver below for the
-    // reason the loop above is: that one only runs when the catalog
-    // holds an enum type, and a collation has nothing to do with enums.
+    // and each ORDER BY key of an ordered collection aggregate its keys by
     for spec in &mut agg_specs {
         if spec.order_by.is_empty() {
             continue;
@@ -1202,14 +1185,8 @@ pub(crate) fn run(
             .order_by
             .iter()
             .map(|o| {
-                // v7.39.2 — the key's OWN `COLLATE`, which the parser has
-                // been putting on `OrderBy::collation` all along and this
-                // never read. Measured: `string_agg(x, ',' ORDER BY x
-                // COLLATE \"C\")` answered the database's order where
-                // PostgreSQL 18.6 answers byte order — the clause was
-                // captured one layer down and dropped here.
-                // It comes first because it is EXPLICIT, and PG's
-                // derivation has an explicit collation beat the column's.
+                // the key's own COLLATE first: an explicit collation beats
+                // the column's
                 if let Some(written) = o.collation.as_deref() {
                     return crate::collate::is_supported(written)
                         .then(|| alloc::string::String::from(written));
@@ -1220,9 +1197,7 @@ pub(crate) fn run(
                 let Expr::Column(c) = &o.expr else {
                     return None;
                 };
-                schema_cols
-                    .iter()
-                    .find(|sc| sc.name.eq_ignore_ascii_case(&c.name))
+                schema_col(schema_cols, c)
                     .and_then(crate::collate::column_implicit_collation)
                     .or_else(|| db_collation.map(alloc::string::String::from))
                     .filter(|n| crate::collate::is_supported(n))
@@ -4745,9 +4720,7 @@ fn project_groups(
                 let mut col =
                     ColumnSchema::new(name, agg_or_group_type(&rewritten, synth_schema), true);
                 if let Expr::Column(c) = &rewritten
-                    && let Some(sc) = synth_schema
-                        .iter()
-                        .find(|sc| sc.name.eq_ignore_ascii_case(&c.name))
+                    && let Some(sc) = schema_col(synth_schema, c)
                 {
                     col.collation = sc.collation;
                     col.collation_name.clone_from(&sc.collation_name);
@@ -8383,6 +8356,29 @@ pub static AGG_PER_ROW_EVAL_FALLBACK: core::sync::atomic::AtomicU64 =
     core::sync::atomic::AtomicU64::new(0);
 pub static AGG_PER_ROW_COUNT_STAR_SENTINEL: core::sync::atomic::AtomicU64 =
     core::sync::atomic::AtomicU64::new(0);
+
+/// The column `c` names in a schema whose names may be qualified (`t.x`,
+/// as a join's are): exactly, else the one `….x` when there is one.
+fn schema_col<'a>(
+    cols: &'a [spg_storage::ColumnSchema],
+    c: &spg_sql::ast::ColumnName,
+) -> Option<&'a spg_storage::ColumnSchema> {
+    let named = |n: &str| cols.iter().find(|sc| sc.name.eq_ignore_ascii_case(n));
+    let qualified = c
+        .qualifier
+        .as_ref()
+        .and_then(|q| named(&alloc::format!("{q}.{}", c.name)));
+    qualified.or_else(|| named(&c.name)).or_else(|| {
+        let suffix = alloc::format!(".{}", c.name.to_ascii_lowercase());
+        let mut hits = cols
+            .iter()
+            .filter(|sc| sc.name.to_ascii_lowercase().ends_with(&suffix));
+        match (hits.next(), hits.next()) {
+            (Some(sc), None) => Some(sc),
+            _ => None,
+        }
+    })
+}
 
 #[cfg(test)]
 mod value_cmp_mixed_numeric_tests {
