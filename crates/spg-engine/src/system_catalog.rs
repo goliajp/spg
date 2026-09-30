@@ -5714,17 +5714,17 @@ pub(crate) fn pg_type_oid(ty: DataType) -> i64 {
         DataType::IntArray2D => 1007,
         DataType::BigIntArray2D => 1016,
         DataType::TextArray2D => 1009,
-        // v7.38.7 — the network / money / time-of-day family, which this
-        // table never had.
-        // `_ => 0` is not a harmless default here: this function is where
-        // `pg_attribute.atttypid` comes from, so an `inet` column has been
-        // reporting type OID 0 to anything that reflects on the schema,
-        // and `format_type` has no way back from 0 to a name. It surfaced
-        // as a scalar subquery over a uuid refusing to materialise —
-        // sentori has 27 tables whose primary key is one — because that
-        // path asks this function what type it is holding.
-        // Every OID below is PG's own, and each has a matching entry in
+        // the network / money / time-of-day family, which this table lacked
+        // `_ => 0` is not harmless: `pg_attribute.atttypid` and `pg_typeof`
+        // come from here. Every OID is PG's own, with a matching entry in
         // `regtype_oid_to_name`, so the round trip closes.
+        DataType::Point => 600,
+        DataType::Lseg => 601,
+        DataType::Path => 602,
+        DataType::PgBox => 603,
+        DataType::Polygon => 604,
+        DataType::Line => 628,
+        DataType::Circle => 718,
         DataType::Money => 790,
         DataType::Macaddr => 829,
         DataType::Macaddr8 => 774,

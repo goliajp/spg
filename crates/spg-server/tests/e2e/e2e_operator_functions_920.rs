@@ -47,6 +47,13 @@ fn an_operators_function_is_called_by_name() {
              int4um(NULL) IS NULL",
             "t|t|t|t",
         ),
+        // a geometric type is named by its oid too
+        (
+            "SELECT pg_typeof('((0,0),(1,1))'::box)::oid, pg_typeof('(1,2)'::point)::oid, \
+             pg_typeof('<(0,0),1>'::circle)::oid, 'box'::regtype::oid, \
+             pg_typeof(pg_typeof('((0,0),(1,1))'::box))",
+            "603|600|718|603|regtype",
+        ),
         // one function behind two operators (`&&` and `?#`)
         (
             "SELECT box_overlap('((0,0),(1,1))'::box, '((0,0),(2,2))'::box), \
@@ -77,6 +84,11 @@ fn an_operators_function_is_called_by_name() {
         (
             "SELECT int4um(NULL, 5)",
             "42883 function int4um(unknown, integer) does not exist",
+        ),
+        // an alias is not a type name
+        (
+            "SELECT 'serial'::regtype",
+            "42704 type \"serial\" does not exist",
         ),
         ("SELECT int4pl(2147483647, 1)", "22003 integer out of range"),
         ("SELECT int4div(1, 0)", "22012 division by zero"),

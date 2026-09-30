@@ -1238,11 +1238,16 @@ pub(crate) fn regtype_name_to_oid(name: &str) -> Option<i64> {
         "xid8" => 5069,
         "tid" => 27,
         "cid" => 29,
+        // a pseudo-type, else a type SPG holds under this very name (box)
         other => {
-            return PSEUDO_TYPES
-                .iter()
-                .find(|(_, n)| *n == other)
-                .map(|(o, _)| *o);
+            let pseudo = PSEUDO_TYPES.iter().find(|(_, n)| *n == other);
+            let held = || {
+                Some(crate::system_catalog::pg_type_oid(type_name_to_data_type(
+                    other,
+                )?))
+            };
+            let named = |o: &i64| regtype_oid_to_name(*o) == Some(other);
+            return pseudo.map(|(o, _)| *o).or_else(|| held().filter(named));
         }
     })
 }
@@ -2995,20 +3000,6 @@ pub(crate) fn int_value_for(n: i64) -> Value<'static> {
     }
 }
 
-/// Widen / narrow `v` to fit `expected`. Numerics permit safe widening
-/// (`Int → BigInt`, `Int/BigInt → Float`) and best-effort narrowing
-/// (`BigInt → Int` succeeds only when the value fits in `i32`). Everything
-/// else returns `TypeMismatch` carrying the column name for caller diagnostics.
-/// `NULL` is always permitted; the nullability check happens later in storage.
-/// v7.17.0 Phase 4.4 / v7.39 round 387 (type-fidelity epic P2) — enforce
-/// the integer range a column's storage `DataType` is too wide to hold.
-/// Two cases: an UNSIGNED column rejects negatives (Phase 4.4), and a
-/// TINYINT / MEDIUMINT column (whose storage is the wider SmallInt / Int)
-/// rejects values outside its real bounds — `INSERT 128 INTO TINYINT` was
-/// stored silently where MariaDB strict raises ERROR 1264. Called after
-/// `coerce_value` at each INSERT / UPDATE site. NULL / non-integer cells
-/// pass through. SPG always presents STRICT_TRANS_TABLES, so out of range
-/// is an error (the non-strict clamp is a later stage).
 /// v7.39 (round 424, type-fidelity epic) — apply a MySQL temporal column's
 /// declared fractional-seconds precision to a value on its way in. MariaDB
 /// TRUNCATES toward zero to the declared digits — `DATETIME(1)` stores
@@ -3501,6 +3492,9 @@ fn int_value_for_column(n: i128) -> Value<'static> {
     }
 }
 
+/// Enforce the integer range a column's storage type is too wide to hold:
+/// an UNSIGNED column refuses negatives, a TINYINT / MEDIUMINT its real
+/// bounds (strict mode, as SPG always presents). NULL passes.
 pub(crate) fn check_unsigned_range(
     v: &Value,
     schema: &ColumnSchema,
@@ -4593,6 +4587,9 @@ fn char1_from_int(n: i64) -> Result<u8, EngineError> {
     })
 }
 
+/// Widen or narrow `v` to fit `expected`: numbers widen safely and narrow
+/// only when the value fits; anything else is a `TypeMismatch` naming the
+/// column. NULL passes (storage checks nullability).
 pub(crate) fn coerce_value(
     v: Value<'static>,
     expected: DataType,
