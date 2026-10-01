@@ -50,6 +50,22 @@ impl Catalog {
         Ok(())
     }
 
+    /// An empty schema under a new name, keeping its oid, owner and grants.
+    pub fn rename_schema(&mut self, old: &str, new: &str) -> Result<(), StorageError> {
+        if !self.schemas.make_mut().remove(old) {
+            return Err(StorageError::Corrupt(format!(
+                "schema \"{old}\" does not exist"
+            )));
+        }
+        self.schemas.make_mut().insert(String::from(new));
+        self.move_oid(OidClass::Schema, old, new);
+        if let Some(acl) = self.schema_acls.make_mut().remove(old) {
+            self.schema_acls.make_mut().insert(String::from(new), acl);
+        }
+        self.move_object_owner(NonTableKind::Schema, old, new);
+        Ok(())
+    }
+
     /// v7.17.0 Phase 1.6 — drop a user-created schema. Returns
     /// true if a schema was removed. Built-in names always
     /// return false (cannot be dropped). Tables that previously

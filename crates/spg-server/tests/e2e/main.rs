@@ -489,7 +489,6 @@ mod e2e_replay_only;
     clippy::empty_line_after_doc_comments
 )]
 mod e2e_replication;
-#[allow(unused_mut, unused_variables, clippy::uninlined_format_args)]
 mod e2e_replication_filter;
 mod e2e_restore_drill;
 mod e2e_returning_command_tag_round131;
@@ -505,6 +504,7 @@ mod e2e_row_types_920;
 mod e2e_rule_recursion_920;
 mod e2e_schema_catalog_surfaces_901;
 #[allow(clippy::uninlined_format_args)]
+mod e2e_schema_rename_920;
 mod e2e_segment_forward;
 mod e2e_sequence_restart_920;
 mod e2e_session_per_thread_920;

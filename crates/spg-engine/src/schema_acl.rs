@@ -257,16 +257,8 @@ impl Engine {
                 "ALTER SCHEMA {schema} RENAME TO: renaming a schema that holds relations or functions is not supported"
             )));
         }
-        let owner = cat.schema_owner(schema).map(String::from);
-        let acl = cat.schema_acl_of(schema).map(<[AclItem]>::to_vec);
-        let cat = self.active_catalog_mut();
-        cat.drop_schema(schema).map_err(EngineError::Storage)?;
-        cat.create_schema(String::from(to), false)
-            .map_err(EngineError::Storage)?;
-        if let Some(o) = owner {
-            cat.set_object_owner(NonTableKind::Schema, to, &o);
-        }
-        cat.set_schema_acl(to, acl);
-        Ok(())
+        self.active_catalog_mut()
+            .rename_schema(schema, to)
+            .map_err(EngineError::Storage)
     }
 }
