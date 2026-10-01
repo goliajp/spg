@@ -172,9 +172,11 @@ impl crate::Engine {
     /// they have, or `LockDeadlock` when waiting would close a cycle and
     /// this transaction is the one to give way.
     pub(crate) fn waiting_for(&mut self, holders: &[u64]) -> EngineError {
-        let Some(v) = self.waiter_identity() else {
-            return EngineError::LockWouldBlock;
-        };
+        // a statement that has written nothing yet still waits under an
+        // identity, or its wait is invisible to `pg_locks` and to the
+        // deadlock check, and it holds no lock on its table meanwhile
+        let version = self.writer_version_for_current_stmt();
+        let v = self.lock_identity(version);
         self.note_wait(holders, None, v);
         match self.shared.locks.lock().wait_on_versions(v, holders) {
             LockOutcome::Deadlock { victim } if victim == v => EngineError::LockDeadlock,

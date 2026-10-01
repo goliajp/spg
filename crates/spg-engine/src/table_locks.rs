@@ -1,31 +1,22 @@
-//! 9.2.0 — table-level locks.
+//! 9.2.0 — table-level locks, as PostgreSQL takes them.
 //!
-//! SPG had none: `LOCK TABLE` only checked that its tables existed, and DDL
-//! ran as soon as it had the database to itself. With transactions writing
-//! the committed tables in place, a DDL statement could run between another
-//! transaction's writes and its COMMIT, and the log then held the COMMIT's
-//! rows after the DDL that changed their table: measured, `ALTER COLUMN …
-//! TYPE bigint` beside an open transaction that went on to commit lost that
-//! transaction at the next recovery (its rows were `int`, the column no
-//! longer was, and replay refused them). PostgreSQL makes the DDL wait for
-//! the transaction; so does this.
+//! Without them DDL ran as soon as it had the database to itself, so it
+//! could fall between another transaction's writes and its COMMIT, and the
+//! log held the COMMIT's rows after the DDL that changed their table
+//! (measured: `ALTER COLUMN … TYPE bigint` beside an open transaction lost
+//! that transaction at the next recovery). PostgreSQL makes the DDL wait.
 //!
-//! Each statement takes PostgreSQL's mode on each table it names — a read
-//! `AccessShare`, a locking read `RowShare`, a write `RowExclusive`, and
-//! DDL the mode PostgreSQL's command takes — held to the end of its
-//! transaction (a statement outside one: to its end). A request that
-//! cannot be granted is `LockWouldBlock`, the same wait a row lock takes,
-//! in the same wait-for graph ([`crate::locks::LockTable`]).
+//! Each statement takes PostgreSQL's mode on each table it names (a read
+//! `AccessShare`, a locking read `RowShare`, a write `RowExclusive`, DDL
+//! its command's mode), held to the end of its transaction or, outside
+//! one, of itself. A request that cannot be granted is `LockWouldBlock`,
+//! in the same wait-for graph as row locks ([`crate::locks::LockTable`]).
 //!
-//! Outside a transaction a statement keeps no table lock: statements that
-//! take a conflicting one — DDL and `LOCK TABLE` — run alone, so none can
-//! run beside it. It only waits while one is held or waited for, and
-//! while no strong mode (one that blocks a write) is held or waited for
-//! anywhere a read or a write does not even look: none is granted while
-//! such a statement runs, and one that starts afterwards sees the count.
-//! Inside a transaction every lock is recorded to the transaction's end,
-//! because a DDL statement must find the transactions that read or wrote
-//! its table since.
+//! Outside a transaction a statement that conflicts with nothing held
+//! keeps nothing (DDL and `LOCK TABLE` run alone) until it comes to wait,
+//! when it takes what it asked for and keeps it to its end. Inside one
+//! every lock is recorded to the transaction's end, because a DDL
+//! statement must find the transactions that read or wrote its table.
 
 extern crate alloc;
 
@@ -41,7 +32,8 @@ use crate::locks::{LockOutcome, WaitPolicy};
 
 /// What a statement locks: a table by name, or the table an index of this
 /// name belongs to.
-enum Target {
+#[derive(Clone, Debug)]
+pub(crate) enum Target {
     Table(String),
     TableOfIndex(String),
 }
@@ -116,16 +108,12 @@ fn statement_table_locks(stmt: &Statement, read_tables: &[String]) -> Vec<(Targe
     out
 }
 
-/// 9.2.0 — the modes PostgreSQL 18 takes for each subaction of an
-/// `ALTER TABLE`, measured: most take `AccessExclusive`; `VALIDATE
-/// CONSTRAINT` and `CLUSTER ON` take `ShareUpdateExclusive`, which lets
-/// reads and writes go on; `ADD FOREIGN KEY` takes `ShareRowExclusive` on
-/// the table AND on the table it references. That last one was missing,
-/// and it was not only a matter of waiting: while one transaction added a
-/// foreign key, another could delete the row it references and commit
-/// first, leaving the constraint in place over a row that breaks it.
-/// A subaction accepted without effect leaves no target, and keeps
-/// `AccessExclusive`.
+/// The modes PostgreSQL 18 takes for each `ALTER TABLE` subaction
+/// (measured): mostly `AccessExclusive`; `VALIDATE CONSTRAINT` and `CLUSTER
+/// ON` `ShareUpdateExclusive`; `ADD FOREIGN KEY` `ShareRowExclusive` on the
+/// table and on the one it references, without which a referenced row could
+/// be deleted and committed under a constraint being added. A subaction
+/// accepted without effect keeps `AccessExclusive`.
 fn alter_table_locks(
     out: &mut Vec<(Target, TableLockMode)>,
     a: &spg_sql::ast::AlterTableStatement,
@@ -168,10 +156,8 @@ const fn takes_a_strong_lock(stmt: &Statement) -> bool {
 }
 
 impl crate::Engine {
-    /// 9.2.0 — the table locks `stmt` takes before it runs. A plain
-    /// SELECT takes its own where it is executed ([`Self::take_select_locks`])
-    /// and `LOCK TABLE` in [`Self::exec_lock_table`].
-    /// The tables it took a mode stronger than a write's on come back.
+    /// The table locks `stmt` takes before it runs (a SELECT and `LOCK
+    /// TABLE` take theirs where they run); the tables it took strongly.
     pub(crate) fn take_statement_locks(
         &self,
         stmt: &Statement,
@@ -180,6 +166,12 @@ impl crate::Engine {
             return Ok(Vec::new());
         }
         if !self.table_locks_needed() && !takes_a_strong_lock(stmt) && !self.statement_waits() {
+            if let crate::TxStmtClass::Dml(written) = crate::classify_stmt_for_tx(stmt) {
+                let wants = written
+                    .into_iter()
+                    .map(|t| (Target::Table(t), TableLockMode::RowExclusive));
+                self.stmt_table_wants.lock().extend(wants);
+            }
             return Ok(Vec::new());
         }
         let read_tables = crate::transaction::read_tables_of(stmt);
@@ -247,6 +239,32 @@ impl crate::Engine {
         })
     }
 
+    /// Each target as the table it names (relation, key, mode), in one
+    /// order for every statement so two that lock the same tables do not
+    /// deadlock on the order alone. A name that is not a table (a view, a
+    /// typo) is left for the statement to answer for.
+    pub(crate) fn resolve_table_targets(
+        &self,
+        wanted: Vec<(Target, TableLockMode)>,
+    ) -> Vec<(RelId, String, TableLockMode)> {
+        let cat = self.active_catalog();
+        let mut rels: Vec<(RelId, String, TableLockMode)> = Vec::with_capacity(wanted.len());
+        for (target, mode) in wanted {
+            let table = match &target {
+                Target::Table(n) => cat.get(n),
+                Target::TableOfIndex(ix) => cat
+                    .iter_tables()
+                    .find(|t| t.indices().iter().any(|i| i.name == *ix)),
+            };
+            if let Some(t) = table {
+                rels.push((t.rel_id(), t.schema().name.clone(), mode));
+            }
+        }
+        rels.sort_by_key(|(rel, _, mode)| (rel.0, *mode));
+        rels.dedup_by_key(|(rel, _, mode)| (rel.0, *mode));
+        rels
+    }
+
     fn take_table_locks(
         &self,
         wanted: Vec<(Target, TableLockMode)>,
@@ -268,27 +286,12 @@ impl crate::Engine {
         if !keeps && weak && self.shared.rel_strong.load(Ordering::Acquire) == 0 {
             return Ok(Vec::new());
         }
-        let mut rels: Vec<(RelId, String, TableLockMode)> = Vec::with_capacity(wanted.len());
-        {
-            let cat = self.active_catalog();
-            for (target, mode) in wanted {
-                let table = match &target {
-                    Target::Table(n) => cat.get(n),
-                    Target::TableOfIndex(ix) => cat
-                        .iter_tables()
-                        .find(|t| t.indices().iter().any(|i| i.name == *ix)),
-                };
-                // A name that is not a table (a view, a typo): the statement
-                // answers for it as it always did.
-                if let Some(t) = table {
-                    rels.push((t.rel_id(), t.schema().name.clone(), mode));
-                }
-            }
+        // outside a transaction what it takes now goes when it ends; it is
+        // taken again, and kept, if the statement comes to wait
+        if !keeps {
+            self.stmt_table_wants.lock().extend(wanted.iter().cloned());
         }
-        // One order for every statement, so two that lock the same tables
-        // do not deadlock on the order alone.
-        rels.sort_by_key(|(rel, _, mode)| (rel.0, *mode));
-        rels.dedup_by_key(|(rel, _, mode)| (rel.0, *mode));
+        let rels = self.resolve_table_targets(wanted);
         let strong: Vec<String> = rels
             .iter()
             .filter(|(_, _, m)| {
@@ -330,10 +333,8 @@ impl crate::Engine {
                 }
             }
         }
-        // Outside a transaction a lock is not kept: nothing that takes a
-        // conflicting one can run beside this statement (it runs alone),
-        // so what the request was for is the wait. A request still
-        // waiting keeps its place.
+        // outside a transaction the request was for the wait: nothing
+        // conflicting runs beside it; one still waiting keeps its place
         if outcome.is_ok() && !keeps {
             locks.release_relations_of(owner);
         }
@@ -347,9 +348,7 @@ impl crate::Engine {
     }
 
     /// The writer version a table lock is taken under: the transaction's
-    /// (or its savepoint's), or this statement's — a statement that has
-    /// none yet gets a fresh one, which only names it in the wait-for
-    /// graph; its locks are released with its session's.
+    /// (or its savepoint's), or this statement's, fresh if it has none.
     fn lock_version(&self) -> u64 {
         if let Some(tx) = self.current_tx
             && let Some(&v) = self.tx_writer_versions.get(&tx)

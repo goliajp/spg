@@ -2211,11 +2211,11 @@ impl Engine {
             core::mem::take(&mut self.row_redo_requested) && self.autocommit_logs_rows(&mut stmt);
         crate::stmt_sequences::clear();
         let result = self.execute_stmt_with_cancel(stmt, cancel);
+        self.stmt_table_wants.lock().clear();
         self.finish_draws();
-        // 9.2.0 — the rows a first run matched, the note that it waits and
-        // what it holds meanwhile are kept only while the statement waits
-        // to run again; asked here, where the statement ends, not where a
-        // trigger's or a function's statement inside it does.
+        // what a first run matched, its wait note and what it holds meanwhile
+        // last only while it waits to run again; asked here, where the
+        // statement ends, not where a trigger's statement inside it does
         if !matches!(result, Err(EngineError::LockWouldBlock)) {
             self.clear_epq();
             self.end_waiting_statement();

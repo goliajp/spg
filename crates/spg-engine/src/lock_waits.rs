@@ -118,6 +118,23 @@ impl crate::Engine {
     ) {
         let session = self.session_id();
         let in_tx = self.own_open_tx().is_some();
+        // Outside a transaction, the table it waits in is locked first, for
+        // the rest of the statement (its next try takes the others): once
+        // it is seen waiting, a DDL on that table must queue behind it
+        if !in_tx {
+            let wants = core::mem::take(&mut *self.stmt_table_wants.lock());
+            let rels = self.resolve_table_targets(wants);
+            let mut locks = self.shared.locks.lock();
+            for (rel, _, mode) in rels {
+                let _ = locks.acquire_relation(rel, mode, session, node, WaitPolicy::Wait);
+            }
+            if let Some((rel, _, _)) = row {
+                let _ = locks.acquire_relation(rel, table_mode, session, node, WaitPolicy::Wait);
+            }
+            self.shared
+                .rel_strong
+                .store(locks.strong_relation_locks(), Ordering::Release);
+        }
         let now = self.clock.map(|c| c());
         {
             let mut waits = self.shared.waits.lock();
@@ -138,15 +155,6 @@ impl crate::Engine {
             }
             w.own = own.filter(|_| !in_tx).map(|_| w.node);
             self.shared.waits_len.store(waits.len(), Ordering::Release);
-        }
-        // Outside a transaction, the table it waits in is locked now, for
-        // the rest of the statement (its next try takes the others).
-        if !in_tx && let Some((rel, _, _)) = row {
-            let mut locks = self.shared.locks.lock();
-            let _ = locks.acquire_relation(rel, table_mode, session, node, WaitPolicy::Wait);
-            self.shared
-                .rel_strong
-                .store(locks.strong_relation_locks(), Ordering::Release);
         }
     }
 

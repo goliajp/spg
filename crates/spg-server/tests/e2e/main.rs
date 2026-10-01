@@ -241,6 +241,7 @@ mod e2e_json;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_json_path;
 mod e2e_json_timestamptz_wire_v7409;
+mod e2e_key_wait_holds_table_920;
 mod e2e_ledger_red_l3_v7381;
 mod e2e_limits;
 mod e2e_logical_tx_920;
@@ -473,7 +474,6 @@ mod e2e_query_budget;
 mod e2e_query_cancel;
 #[allow(clippy::uninlined_format_args)]
 mod e2e_query_ns_budget;
-#[allow(unused_mut, unused_variables)]
 mod e2e_rbac;
 mod e2e_read_section_errors_920;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]

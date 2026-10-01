@@ -1646,13 +1646,8 @@ pub struct Engine {
     /// / `exec_rollback` can call
     /// [`Self::commit_writer_version`] on the right entry. Empty
     /// when no explicit transactions are open.
-    /// v7.39 (round 295, E3 Phase 1b) — rows a `SKIP LOCKED` pass found
-    /// held by another transaction. Set by the locking pre-pass and
-    /// consulted by the base scan, which is READ-only here: the locks
-    /// themselves were taken under `&mut self` in the pre-pass, so the
-    /// `&self` scan never mutates the lock table. (A `RefCell` there
-    /// would cost `Engine: Sync`, which the server's `RwLock<Engine>`
-    /// needs — see the RFC's §5.6.)
+    /// Rows a `SKIP LOCKED` pass found held by another transaction: set by
+    /// the locking pre-pass (under `&mut self`), read by the `&self` scan.
     pub(crate) lock_skip_rows: alloc::vec::Vec<(String, alloc::collections::BTreeSet<usize>)>,
     /// 9.2.0 — catalogs a write section replaced (a transaction's old
     /// shadow at its commit-time rebase, the committed catalog its COMMIT
@@ -1668,9 +1663,11 @@ pub struct Engine {
     /// on every execution, inside the lock every connection records
     /// under: 3% of sentori's ingest transaction.
     pub(crate) stat_keys: crate::lru_map::LruMap<alloc::sync::Arc<str>>,
-    /// 9.2.0 — this statement is waiting for a table lock: it keeps its
-    /// place in the queue for its next try ([`crate::table_locks`]).
+    /// 9.2.0 — waiting for a table lock, keeping its place for its next try.
     pub(crate) rel_lock_waiting: core::sync::atomic::AtomicBool,
+    /// 9.2.0 — table locks asked for outside a transaction and not held.
+    pub(crate) stmt_table_wants:
+        crate::sync::Lock<Vec<(crate::table_locks::Target, spg_sql::ast::TableLockMode)>>,
     /// 9.2.0 — the rows this statement's first run matched, kept while it
     /// waits and runs again ([`crate::epq`]).
     pub(crate) epq: hashbrown::HashMap<crate::epq::EpqOwner, crate::epq::EpqRows>,
@@ -2062,6 +2059,7 @@ impl Engine {
             statement_fk_claims: Vec::new(),
             stat_keys: crate::lru_map::LruMap::default(),
             rel_lock_waiting: core::sync::atomic::AtomicBool::new(false),
+            stmt_table_wants: crate::sync::Lock::new(Vec::new()),
             epq: hashbrown::HashMap::new(),
             observed: None,
             ran_as_rollback: false,
@@ -2583,6 +2581,7 @@ impl Engine {
             statement_fk_claims: Vec::new(),
             stat_keys: crate::lru_map::LruMap::default(),
             rel_lock_waiting: core::sync::atomic::AtomicBool::new(false),
+            stmt_table_wants: crate::sync::Lock::new(Vec::new()),
             epq: hashbrown::HashMap::new(),
             observed: None,
             ran_as_rollback: false,
@@ -2776,6 +2775,7 @@ impl Engine {
                     statement_fk_claims: Vec::new(),
                     stat_keys: crate::lru_map::LruMap::default(),
                     rel_lock_waiting: core::sync::atomic::AtomicBool::new(false),
+                    stmt_table_wants: crate::sync::Lock::new(Vec::new()),
                     epq: hashbrown::HashMap::new(),
                     observed: None,
                     ran_as_rollback: false,
