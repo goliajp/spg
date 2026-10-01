@@ -6236,19 +6236,17 @@ impl Engine {
         if s.or_replace && self.active_catalog().has_view(&s.name) {
             self.check_view_replace_columns(&s)?;
         }
-        // v7.39 (round 700) — the BODY has to resolve. PG analyses a view
-        // definition at CREATE time, so `CREATE VIEW v AS SELECT * FROM
-        // nosuch` is `relation "nosuch" does not exist`. SPG stored it and
-        // reported success, leaving a view that appears in `pg_views`, that
-        // every SELECT against fails, and that a dump then carries forward
-        // — a broken object made by a statement that said it worked.
-        //
-        // The probe is `view_output_columns`, which the OR REPLACE path
-        // already runs: a `LIMIT 0` execution of the same body. It resolves
-        // relations and columns without producing rows, so the check costs
-        // one empty plan and cannot disagree with what the view will do,
-        // because it IS what the view will do.
-        self.view_output_columns(&s.body, &s.columns)?;
+        // the body is analysed at CREATE, as PostgreSQL does: a `LIMIT 0`
+        // run of the same body refuses a relation or column that is not
+        // there, and its output names must be distinct (`column "a"
+        // specified more than once`, also after a USING join's merge)
+        let probed = self.view_output_columns(&s.body, &s.columns)?;
+        let mysql = self.sess().speaks_mysql;
+        if let Some(dup) = first_duplicate(probed.iter().map(|(n, _)| n.as_str()), mysql) {
+            return Err(EngineError::Unsupported(duplicate_column_message(
+                &dup, mysql,
+            )));
+        }
         // Render the SELECT body to canonical form so the catalog
         // round-trips a deterministic source (no whitespace /
         // comment surprises in the on-disk snapshot).
@@ -6352,17 +6350,16 @@ impl Engine {
         // One relation: PostgreSQL writes the columns bare, alias or no
         // alias. More than one: it qualifies.
         let qualify = rels.len() > 1;
+        let star = view_columns::star_columns(&rels, &from.joins);
         let mut out: alloc::vec::Vec<SelectItem> = alloc::vec::Vec::new();
         for item in core::mem::take(&mut body.items) {
             match item {
                 SelectItem::Wildcard => {
-                    for (label, cols) in &rels {
-                        for c in cols {
-                            out.push(wildcard_column_item(
-                                qualify.then(|| label.clone()),
-                                c.clone(),
-                            ));
-                        }
+                    for (q, c) in &star {
+                        out.push(wildcard_column_item(
+                            q.clone().filter(|_| qualify),
+                            c.clone(),
+                        ));
                     }
                 }
                 SelectItem::QualifiedWildcard(qualifier) => {

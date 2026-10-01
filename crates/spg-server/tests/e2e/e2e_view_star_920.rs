@@ -5,7 +5,7 @@
 //! the outer view grew a column whenever the inner one did. Expected
 //! values are PostgreSQL 18.6's for the same statements.
 
-use crate::e2e_drop_column_920::{one, start};
+use crate::e2e_drop_column_920::{err, one, start};
 use crate::e2e_table_locks_920::{ok, unique_dir};
 
 #[test]
@@ -84,6 +84,57 @@ fn a_view_read_in_a_query_keeps_its_identity() {
     let union = "SELECT string_agg(a::text, ',' ORDER BY a) \
                  FROM (SELECT id a FROM v UNION SELECT x FROM v) u";
     assert_eq!(one(&mut s, union), "1,2,10,20");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// A view's columns are distinct, and `*` over a USING or NATURAL join
+/// lists the shared column once, first. SPG built `id, x, id, x` for
+/// `SELECT * FROM t t1 JOIN t t2 USING (id)`.
+#[test]
+fn a_view_lists_each_column_once() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for sql in [
+        "CREATE TABLE t (id int, x int)",
+        "CREATE TABLE u (id int, y int)",
+        "CREATE VIEW vu AS SELECT * FROM t JOIN u USING (id)",
+        "CREATE VIEW vn AS SELECT * FROM t NATURAL JOIN u",
+        "CREATE VIEW vl AS SELECT * FROM t LEFT JOIN u USING (id)",
+        "CREATE VIEW vf AS SELECT * FROM t FULL JOIN u USING (id)",
+        "CREATE VIEW vr AS SELECT * FROM t RIGHT JOIN u USING (id)",
+    ] {
+        ok(&mut s, sql);
+    }
+    for (sql, dup) in [
+        ("CREATE VIEW vd AS SELECT 1 AS a, 2 AS a", "a"),
+        (
+            "CREATE VIEW vk AS SELECT * FROM t t1 JOIN t t2 USING (id)",
+            "x",
+        ),
+        (
+            "CREATE VIEW vs AS SELECT t.*, u.* FROM t JOIN u USING (id)",
+            "id",
+        ),
+        ("CREATE VIEW vc2 (a, a) AS SELECT 1, 2", "a"),
+    ] {
+        let want = format!("42701 column \"{dup}\" specified more than once");
+        assert_eq!(err(&mut s, sql), want, "{sql}");
+    }
+    for v in ["vu", "vn", "vl", "vf"] {
+        let sql = format!(
+            "SELECT string_agg(column_name, ',' ORDER BY ordinal_position) \
+             FROM information_schema.columns WHERE table_name = '{v}'"
+        );
+        assert_eq!(one(&mut s, &sql), "id,x,y", "{v}");
+    }
+    let def = |v: &str| format!("SELECT pg_get_viewdef('{v}')");
+    let vu = " SELECT t.id,\n    t.x,\n    u.y\n   FROM (t\n     JOIN u USING (id));";
+    let vf = " SELECT id,\n    t.x,\n    u.y\n   FROM (t\n     FULL JOIN u USING (id));";
+    assert_eq!(one(&mut s, &def("vu")), vu);
+    assert_eq!(one(&mut s, &def("vf")), vf);
+    let vr = " SELECT u.id,\n    t.x,\n    u.y\n   FROM (t\n     RIGHT JOIN u USING (id));";
+    assert_eq!(one(&mut s, &def("vr")), vr);
     child.kill().unwrap();
     child.wait().unwrap();
 }
