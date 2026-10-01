@@ -88,7 +88,7 @@ fn empty_group_is_null() {
         )
         .unwrap();
     match r {
-        QueryResult::Rows { rows, .. } => assert!(rows.is_empty()),
+        QueryResult::Rows { rows, .. } => assert_eq!(rows.len(), 0),
         other => panic!("{other:?}"),
     }
 }

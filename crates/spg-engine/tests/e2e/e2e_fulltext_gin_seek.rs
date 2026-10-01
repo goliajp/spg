@@ -111,7 +111,7 @@ fn match_against_with_no_matching_term_returns_empty() {
         e.execute("SELECT id FROM articles WHERE MATCH(title, body) AGAINST ('nonexistent')")
             .unwrap(),
     );
-    assert!(r.is_empty());
+    assert_eq!(r.len(), 0);
 }
 
 #[test]

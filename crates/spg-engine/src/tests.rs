@@ -567,7 +567,7 @@ fn select_star_on_empty_table_returns_zero_rows() {
     e.execute("CREATE TABLE foo (a INT)").unwrap();
     let r = e.execute("SELECT * FROM foo").unwrap();
     match r {
-        QueryResult::Rows { rows, .. } => assert!(rows.is_empty()),
+        QueryResult::Rows { rows, .. } => assert_eq!(rows.len(), 0),
         QueryResult::CommandOk { .. } => panic!("expected Rows"),
     }
 }
@@ -1036,7 +1036,7 @@ fn show_publications_empty_returns_zero_rows() {
     let QueryResult::Rows { rows, columns } = r else {
         panic!()
     };
-    assert!(rows.is_empty());
+    assert_eq!(rows.len(), 0);
     assert_eq!(columns.len(), 3);
     assert_eq!(columns[0].name, "name");
     assert_eq!(columns[1].name, "scope");
@@ -1471,7 +1471,7 @@ fn auto_analyze_threshold_resets_after_analyze() {
         e.execute(&alloc::format!("INSERT INTO t VALUES ({i})"))
             .unwrap();
     }
-    assert!(!e.tables_needing_analyze().is_empty());
+    assert_ne!(e.tables_needing_analyze().len(), 0);
     e.execute("ANALYZE").unwrap();
     assert!(
         e.tables_needing_analyze().is_empty(),

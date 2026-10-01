@@ -217,12 +217,13 @@ fn skip_locked_covers_every_row_source() {
         vec!["4"],
     );
     // index seek onto the locked row — empty, not the row
-    assert!(
+    assert_eq!(
         query_all(
             &mut b,
             "SELECT id FROM lk WHERE id = 1 FOR UPDATE SKIP LOCKED"
         )
-        .is_empty(),
+        .len(),
+        0
     );
     // …and onto a free one
     assert_eq!(

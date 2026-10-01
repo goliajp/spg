@@ -172,22 +172,22 @@ mod tests {
     #[test]
     fn children_share_a_key_and_a_remover_waits_for_them() {
         let mut c = FkClaims::default();
-        assert!(c.share(10, alloc::vec![k("1")]).is_empty());
-        assert!(c.share(11, alloc::vec![k("1")]).is_empty());
+        assert_eq!(c.share(10, alloc::vec![k("1")]).len(), 0);
+        assert_eq!(c.share(11, alloc::vec![k("1")]).len(), 0);
         assert_eq!(c.exclusive(20, alloc::vec![k("1")]), alloc::vec![10, 11]);
         c.release(10);
         c.release(11);
-        assert!(c.exclusive(20, alloc::vec![k("1")]).is_empty());
+        assert_eq!(c.exclusive(20, alloc::vec![k("1")]).len(), 0);
         assert_eq!(c.share(12, alloc::vec![k("1")]), alloc::vec![20]);
         assert!(c.share(12, alloc::vec![k("2")]).is_empty(), "another key");
         c.release(20);
-        assert!(c.share(12, alloc::vec![k("1")]).is_empty());
+        assert_eq!(c.share(12, alloc::vec![k("1")]).len(), 0);
     }
 
     #[test]
     fn a_writer_does_not_wait_for_itself() {
         let mut c = FkClaims::default();
-        assert!(c.share(10, alloc::vec![k("1")]).is_empty());
-        assert!(c.exclusive(10, alloc::vec![k("1")]).is_empty());
+        assert_eq!(c.share(10, alloc::vec![k("1")]).len(), 0);
+        assert_eq!(c.exclusive(10, alloc::vec![k("1")]).len(), 0);
     }
 }

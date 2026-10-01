@@ -31,7 +31,7 @@ fn pg_indexes_lists_user_index_by_table() {
         )
         .unwrap(),
     );
-    assert!(!r.is_empty());
+    assert_ne!(r.len(), 0);
     let names: Vec<_> = r
         .iter()
         .map(|row| match &row[0] {
@@ -76,6 +76,6 @@ fn pg_index_raw_flags_unique() {
         )
         .unwrap(),
     );
-    assert!(!r.is_empty());
+    assert_ne!(r.len(), 0);
     assert_eq!(r[0][0], Value::Bool(true));
 }

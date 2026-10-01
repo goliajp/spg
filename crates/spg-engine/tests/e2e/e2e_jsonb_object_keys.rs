@@ -34,7 +34,10 @@ fn jsonb_object_keys_returns_keys_in_order() {
 #[test]
 fn jsonb_object_keys_empty_object_no_rows() {
     let mut e = Engine::new();
-    assert!(key_rows(&mut e, "SELECT jsonb_object_keys('{}'::jsonb)").is_empty());
+    assert_eq!(
+        key_rows(&mut e, "SELECT jsonb_object_keys('{}'::jsonb)").len(),
+        0
+    );
 }
 
 #[test]
@@ -51,7 +54,10 @@ fn jsonb_object_keys_errors_on_non_object() {
 fn jsonb_object_keys_null_returns_no_rows() {
     // A NULL argument yields zero rows (PG), not one NULL row.
     let mut e = Engine::new();
-    assert!(key_rows(&mut e, "SELECT jsonb_object_keys(NULL::jsonb)").is_empty());
+    assert_eq!(
+        key_rows(&mut e, "SELECT jsonb_object_keys(NULL::jsonb)").len(),
+        0
+    );
 }
 
 #[test]

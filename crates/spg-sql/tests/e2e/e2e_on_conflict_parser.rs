@@ -28,7 +28,7 @@ fn do_nothing_with_composite_target() {
 fn do_nothing_without_target() {
     // mailrs idiom — let the engine pick the conflict index.
     let oc = parse_insert_on_conflict("INSERT INTO t VALUES (1) ON CONFLICT DO NOTHING");
-    assert!(oc.target.is_empty());
+    assert_eq!(oc.target.len(), 0);
     assert!(matches!(oc.action, OnConflictAction::Nothing));
 }
 

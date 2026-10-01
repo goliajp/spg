@@ -684,9 +684,9 @@ mod tests {
     fn half_vector_empty() {
         let h = HalfVector::from_f32_slice(&[]);
         assert_eq!(h.dim(), 0);
-        assert!(h.bytes.is_empty());
+        assert_eq!(h.bytes.len(), 0);
         let back = h.to_f32_vec();
-        assert!(back.is_empty());
+        assert_eq!(back.len(), 0);
     }
 
     // ------------------------------------------------------------------

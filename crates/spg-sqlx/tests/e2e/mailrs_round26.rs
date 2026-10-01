@@ -99,5 +99,5 @@ async fn backfill_caught_up_returns_empty() {
         .fetch_all(&pool)
         .await
         .unwrap();
-    assert!(rows.is_empty());
+    assert_eq!(rows.len(), 0);
 }

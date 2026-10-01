@@ -53,7 +53,7 @@ fn err(e: &mut Engine, sql: &str) -> String {
 fn mysql_where_reads_a_number_as_a_truth_value() {
     let mut e = fixture(true);
     assert_eq!(col(&mut e, "SELECT b FROM w1 WHERE 1").len(), 4);
-    assert!(col(&mut e, "SELECT b FROM w1 WHERE 0").is_empty());
+    assert_eq!(col(&mut e, "SELECT b FROM w1 WHERE 0").len(), 0);
     // A column: non-zero passes, zero and NULL do not.
     assert_eq!(
         col(&mut e, "SELECT b FROM w1 WHERE a"),

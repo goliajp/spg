@@ -111,7 +111,10 @@ fn round580_small_inputs_never_trim() {
     );
     let mut e = Engine::new();
     e.execute("CREATE TABLE z580 (id INT)").unwrap();
-    assert!(vals(&mut e, "SELECT id FROM z580 ORDER BY id DESC LIMIT 5").is_empty());
+    assert_eq!(
+        vals(&mut e, "SELECT id FROM z580 ORDER BY id DESC LIMIT 5").len(),
+        0
+    );
 }
 
 /// Ties, multiple keys and OFFSET all cross the floor the same way.

@@ -28,7 +28,7 @@ fn pg_statistic_ext_returns_empty_with_pg_columns() {
             "pg_statistic_ext missing {must}: {names:?}"
         );
     }
-    assert!(rows.is_empty());
+    assert_eq!(rows.len(), 0);
 }
 
 #[test]
@@ -101,5 +101,5 @@ fn pg_statistic_empty_when_no_user_tables() {
     let QueryResult::Rows { rows, .. } = r else {
         panic!("Rows");
     };
-    assert!(rows.is_empty());
+    assert_eq!(rows.len(), 0);
 }

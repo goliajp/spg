@@ -397,7 +397,7 @@ fn a_drop_follows_what_an_aggregate_depends_on() {
             ),
         )]
     );
-    assert!(notices(&mut s, "DROP SCHEMA s1").is_empty());
+    assert_eq!(notices(&mut s, "DROP SCHEMA s1").len(), 0);
     let mut s = connect(&addr);
     assert_eq!(
         one(

@@ -47,7 +47,7 @@ fn check_constraints_empty_without_checks() {
     let mut e = Engine::new();
     e.execute("CREATE TABLE nc (v INT)").unwrap();
     let got = rows(&mut e, "SELECT * FROM information_schema.check_constraints");
-    assert!(got.is_empty());
+    assert_eq!(got.len(), 0);
 }
 
 #[test]

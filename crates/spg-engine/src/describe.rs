@@ -2414,7 +2414,7 @@ mod tests {
         let stmt = parse("INSERT INTO t VALUES (1)");
         let (params, cols) = describe_prepared(&stmt, &Catalog::new());
         assert_eq!(params, Vec::<u32>::new());
-        assert!(cols.is_empty());
+        assert_eq!(cols.len(), 0);
     }
 
     fn eng_catalog(eng: &Engine) -> &Catalog {

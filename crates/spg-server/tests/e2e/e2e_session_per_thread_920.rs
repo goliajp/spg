@@ -329,8 +329,8 @@ fn a_notification_reaches_only_its_listeners_and_names_its_sender() {
     let (mut listener, _) = pg_connect_pid(&addr);
     let (mut bystander, _) = pg_connect_pid(&addr);
     let (mut sender, sender_pid) = pg_connect_pid(&addr);
-    assert!(notifications_with(&mut listener, "LISTEN a").is_empty());
-    assert!(notifications_with(&mut bystander, "SELECT 2").is_empty());
+    assert_eq!(notifications_with(&mut listener, "LISTEN a").len(), 0);
+    assert_eq!(notifications_with(&mut bystander, "SELECT 2").len(), 0);
     let own = notifications_with(&mut sender, "NOTIFY a, 'x'");
     assert!(own.is_empty(), "the sender does not listen on a: {own:?}");
     assert_eq!(

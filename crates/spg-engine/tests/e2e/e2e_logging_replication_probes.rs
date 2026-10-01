@@ -17,7 +17,7 @@ fn first(e: &mut Engine, sql: &str) -> spg_storage::Value<'static> {
 fn pg_current_logfile_returns_empty_text() {
     let mut e = Engine::new();
     match first(&mut e, "SELECT pg_current_logfile()") {
-        spg_storage::Value::Text(s) => assert!(s.as_ref().is_empty()),
+        spg_storage::Value::Text(s) => assert_eq!(s.as_ref().len(), 0),
         other => panic!("got {other:?}"),
     }
 }

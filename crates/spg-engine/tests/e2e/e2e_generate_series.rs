@@ -64,7 +64,7 @@ fn integer_empty_range() {
     let mut e = Engine::new();
     // start > stop with positive step → empty result.
     let r = rows(e.execute("SELECT * FROM generate_series(10, 5)").unwrap());
-    assert!(r.is_empty());
+    assert_eq!(r.len(), 0);
 }
 
 #[test]

@@ -168,7 +168,7 @@ fn limit_zero_yields_schema_and_no_rows() {
     ) {
         QueryResult::Rows { columns, rows } => {
             assert_eq!(columns.len(), 2);
-            assert!(rows.is_empty());
+            assert_eq!(rows.len(), 0);
         }
         other => panic!("expected Rows, got {other:?}"),
     }

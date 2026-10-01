@@ -2081,7 +2081,7 @@ fn recycle_stack(mut v: Vec<Value<'_>>) -> Vec<Value<'static>> {
         crate::bump_counter!(STEP_VM_STACK_LEFTOVER_HEAP, heap as u64);
     }
     v.clear();
-    debug_assert!(v.is_empty());
+    debug_assert_eq!(v.len(), 0);
     // SAFETY: `v` is empty (cleared above) — there are no `Value<'_>`s
     // whose lifetime could be unsoundly extended; `Vec<Value<'a>>` and
     // `Vec<Value<'static>>` are the same type constructor differing only

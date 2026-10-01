@@ -42,7 +42,7 @@ fn create_index_without_include_has_empty_vec() {
         .iter()
         .find(|i| i.name == "by_id")
         .expect("index by_id");
-    assert!(idx.included_columns.is_empty());
+    assert_eq!(idx.included_columns.len(), 0);
 }
 
 #[test]
@@ -111,7 +111,7 @@ fn legacy_v11_snapshot_loads_with_empty_included() {
         .iter()
         .find(|i| i.name == "by_id")
         .unwrap();
-    assert!(idx.included_columns.is_empty());
+    assert_eq!(idx.included_columns.len(), 0);
 }
 
 #[test]

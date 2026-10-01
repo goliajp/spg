@@ -15,7 +15,7 @@ fn parse_create_table(sql: &str) -> Vec<ForeignKeyConstraint> {
 #[test]
 fn no_fk_means_empty_vec() {
     let fks = parse_create_table("CREATE TABLE u (id INT NOT NULL, name TEXT)");
-    assert!(fks.is_empty());
+    assert_eq!(fks.len(), 0);
 }
 
 #[test]

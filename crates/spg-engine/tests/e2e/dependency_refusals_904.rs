@@ -53,7 +53,7 @@ fn a_table_a_foreign_key_points_at_cannot_be_dropped() {
         "the DETAIL names the constraint and the table: {said:?}"
     );
     // It is still there, and still enforcing.
-    assert!(!err_of(&mut e, "INSERT INTO m VALUES (2, 9)").is_empty());
+    assert_ne!(err_of(&mut e, "INSERT INTO m VALUES (2, 9)").len(), 0);
 }
 
 #[test]
@@ -77,7 +77,7 @@ fn both_sides_named_in_one_statement_go_together() {
     let mut e = with_fk();
     e.execute("DROP TABLE mp, m")
         .expect("both sides in one statement");
-    assert!(!err_of(&mut e, "SELECT 1 FROM m").is_empty());
+    assert_ne!(err_of(&mut e, "SELECT 1 FROM m").len(), 0);
 }
 
 #[test]

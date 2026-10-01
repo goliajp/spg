@@ -232,7 +232,7 @@ fn select_star_from_spg_statistic_on_empty_engine() {
     let mut s = common::connect_to(&addrs.native);
     s.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
     let rows = select_rows(&mut s, "SELECT * FROM spg_statistic");
-    assert!(rows.is_empty());
+    assert_eq!(rows.len(), 0);
 }
 
 #[test]

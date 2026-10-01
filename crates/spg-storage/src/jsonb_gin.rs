@@ -345,6 +345,6 @@ mod tests {
     #[test]
     fn malformed_text_returns_empty() {
         let toks = extract_tokens("{ this is not json");
-        assert!(toks.is_empty());
+        assert_eq!(toks.len(), 0);
     }
 }

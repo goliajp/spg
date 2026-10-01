@@ -31,7 +31,7 @@ fn pg_stat_progress_vacuum_returns_empty_with_pg_columns() {
             "pg_stat_progress_vacuum missing {must}: {names:?}"
         );
     }
-    assert!(rows.is_empty());
+    assert_eq!(rows.len(), 0);
 }
 
 #[test]
@@ -67,7 +67,7 @@ fn pg_stat_progress_create_index_returns_empty_with_pg_columns() {
             "pg_stat_progress_create_index missing {must}: {names:?}"
         );
     }
-    assert!(rows.is_empty());
+    assert_eq!(rows.len(), 0);
 }
 
 #[test]
@@ -99,5 +99,5 @@ fn pg_stat_progress_analyze_returns_empty_with_pg_columns() {
             "pg_stat_progress_analyze missing {must}: {names:?}"
         );
     }
-    assert!(rows.is_empty());
+    assert_eq!(rows.len(), 0);
 }

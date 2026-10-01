@@ -2572,7 +2572,7 @@ mod tests {
             .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("wal"))
             .collect();
         chunks.sort();
-        assert!(!chunks.is_empty());
+        assert_ne!(chunks.len(), 0);
         let cs_path = {
             let mut p = chunks[0].clone();
             let mut name = p.file_name().unwrap().to_os_string();

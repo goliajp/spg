@@ -91,7 +91,7 @@ fn round462_a_relation_cycle_does_not_hang_describe() {
     let mut e = seeded();
     let stmt = e.prepare("SELECT id FROM does_not_exist").unwrap();
     let (_, described) = e.describe_prepared(&stmt);
-    assert!(described.is_empty());
+    assert_eq!(described.len(), 0);
 }
 
 #[test]

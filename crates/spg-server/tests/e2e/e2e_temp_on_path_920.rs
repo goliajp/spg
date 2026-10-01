@@ -34,7 +34,7 @@ fn a_temporary_relation_is_made_under_any_search_path() {
     ] {
         assert_eq!(one(&mut s, sql), want, "{sql}");
     }
-    assert!(ok(&mut s, "SELECT * FROM s3.tt").is_empty());
+    assert_eq!(ok(&mut s, "SELECT * FROM s3.tt").len(), 0);
     for sql in [
         "CREATE TEMP TABLE s3.x (a int)",
         "CREATE TEMP TABLE public.y (a int)",

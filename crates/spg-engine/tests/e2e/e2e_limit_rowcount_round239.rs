@@ -38,14 +38,14 @@ fn err(e: &mut Engine, sql: &str) -> String {
 fn fromless_select_honours_limit_and_offset() {
     let mut e = Engine::new();
     // Both used to be ignored outright on this path.
-    assert!(rows(&mut e, "SELECT 1 LIMIT 0").is_empty());
-    assert!(rows(&mut e, "SELECT 1 OFFSET 1").is_empty());
+    assert_eq!(rows(&mut e, "SELECT 1 LIMIT 0").len(), 0);
+    assert_eq!(rows(&mut e, "SELECT 1 OFFSET 1").len(), 0);
     assert_eq!(rows(&mut e, "SELECT 1 LIMIT 5"), ["1"]);
     assert_eq!(rows(&mut e, "SELECT 1 OFFSET 0"), ["1"]);
     // The table paths that already worked must keep working.
     e.execute("CREATE TABLE lt (a int)").unwrap();
     e.execute("INSERT INTO lt VALUES (1),(2),(3)").unwrap();
-    assert!(rows(&mut e, "SELECT a FROM lt LIMIT 0").is_empty());
+    assert_eq!(rows(&mut e, "SELECT a FROM lt LIMIT 0").len(), 0);
     assert_eq!(
         rows(&mut e, "SELECT a FROM lt ORDER BY a LIMIT 2"),
         ["1", "2"]

@@ -61,5 +61,5 @@ fn pg_stat_replication_returns_empty_with_pg_columns() {
             "pg_stat_replication missing {must}: {names:?}"
         );
     }
-    assert!(rows.is_empty());
+    assert_eq!(rows.len(), 0);
 }

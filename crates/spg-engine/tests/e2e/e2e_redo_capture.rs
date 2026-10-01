@@ -81,7 +81,7 @@ fn redo_capture_off_by_default() {
     // path for in-memory use).
     let mut e = with_ddl();
     e.execute("INSERT INTO t VALUES (1, 'a')").unwrap();
-    assert!(e.take_redo().is_empty());
+    assert_eq!(e.take_redo().len(), 0);
 }
 
 #[test]

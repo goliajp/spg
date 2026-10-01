@@ -341,7 +341,10 @@ fn a_drop_takes_what_reads_the_configuration_and_says_so() {
         cascade(&mut s, "DROP TEXT SEARCH CONFIGURATION s1.hid CASCADE"),
         ["drop cascades to view v"]
     );
-    assert!(notices(&mut s, "DROP TEXT SEARCH CONFIGURATION c3, c3").is_empty());
+    assert_eq!(
+        notices(&mut s, "DROP TEXT SEARCH CONFIGURATION c3, c3").len(),
+        0
+    );
     let msgs = query(&mut s, "DROP SCHEMA s1");
     let e = msgs.iter().find(|m| m.ty == b'E').expect("refused");
     assert_eq!(

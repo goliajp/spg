@@ -27,7 +27,7 @@ fn show_index_alias_works() {
         .unwrap();
     e.execute("CREATE INDEX idx_t_n ON t (name)").unwrap();
     let r = rows(e.execute("SHOW INDEX FROM t").unwrap());
-    assert!(!r.is_empty());
+    assert_ne!(r.len(), 0);
 }
 
 #[test]
@@ -37,7 +37,7 @@ fn show_keys_alias_works() {
         .unwrap();
     e.execute("CREATE INDEX idx_t_n ON t (name)").unwrap();
     let r = rows(e.execute("SHOW KEYS FROM t").unwrap());
-    assert!(!r.is_empty());
+    assert_ne!(r.len(), 0);
 }
 
 #[test]

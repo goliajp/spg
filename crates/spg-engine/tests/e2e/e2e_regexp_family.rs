@@ -63,7 +63,7 @@ fn matches_no_match_empty() {
     // No match → zero rows (PG), not one row of an empty array.
     let mut e = Engine::new();
     let r = rows(e.execute(r"SELECT regexp_matches('hello', '\d+')").unwrap());
-    assert!(r.is_empty());
+    assert_eq!(r.len(), 0);
 }
 
 #[test]
@@ -71,7 +71,7 @@ fn matches_null_propagates() {
     // A NULL argument yields zero rows (PG), not one NULL row.
     let mut e = Engine::new();
     let r = rows(e.execute(r"SELECT regexp_matches(NULL, '\d+')").unwrap());
-    assert!(r.is_empty());
+    assert_eq!(r.len(), 0);
 }
 
 #[test]

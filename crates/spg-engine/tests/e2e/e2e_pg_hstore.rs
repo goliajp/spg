@@ -110,7 +110,7 @@ fn insert_empty_hstore() {
     let Value::Hstore(pairs) = &rows[0][0] else {
         panic!()
     };
-    assert!(pairs.is_empty());
+    assert_eq!(pairs.len(), 0);
 }
 
 #[test]

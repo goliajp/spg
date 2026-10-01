@@ -195,5 +195,5 @@ fn empty_array_literal() {
     ok(&mut eng, "INSERT INTO t VALUES (ARRAY[]::TEXT[])");
     let v = select_value(&mut eng, "SELECT a FROM t");
     let Value::TextArray(items) = v else { panic!() };
-    assert!(items.is_empty());
+    assert_eq!(items.len(), 0);
 }

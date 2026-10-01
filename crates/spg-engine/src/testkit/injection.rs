@@ -585,10 +585,10 @@ mod tests {
     #[test]
     fn registered_points_catalog_nonempty() {
         // Smoke check: someone is registering points.
-        assert!(!REGISTERED_POINTS.is_empty());
+        assert_ne!(REGISTERED_POINTS.len(), 0);
         // No empty / whitespace names.
         for &p in REGISTERED_POINTS {
-            assert!(!p.is_empty());
+            assert_ne!(p.len(), 0);
             assert!(
                 !p.chars().any(char::is_whitespace),
                 "point name has whitespace: {p}"

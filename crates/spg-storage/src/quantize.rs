@@ -609,7 +609,7 @@ mod tests {
         assert_eq!(q.dim(), 0);
         assert_eq!(q.min, 0.0);
         assert_eq!(q.max, 0.0);
-        assert!(dequantize(&q).is_empty());
+        assert_eq!(dequantize(&q).len(), 0);
     }
 
     #[test]

@@ -30,22 +30,24 @@ fn cell_strings(e: &mut Engine, sql: &str) -> Vec<String> {
 #[test]
 fn not_in_with_null_in_list_is_empty() {
     let mut e = Engine::new();
-    assert!(
+    assert_eq!(
         cell_strings(
             &mut e,
             "SELECT x FROM (VALUES (1),(2),(3)) v(x) \
          WHERE x NOT IN (SELECT y FROM (VALUES (2),(NULL::int)) w(y))"
         )
-        .is_empty()
+        .len(),
+        0
     );
     // Longer list, same 3VL rule.
-    assert!(
+    assert_eq!(
         cell_strings(
             &mut e,
             "SELECT x FROM (VALUES (1),(2),(3),(4),(5),(6),(7),(8)) v(x) \
          WHERE x NOT IN (SELECT y FROM (VALUES (1),(3),(5),(7),(NULL::int)) w(y))"
         )
-        .is_empty()
+        .len(),
+        0
     );
 }
 

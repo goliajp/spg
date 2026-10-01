@@ -124,7 +124,7 @@ fn stacked_for_clauses() {
         )
         .unwrap(),
     );
-    assert!(!r.is_empty());
+    assert_ne!(r.len(), 0);
 }
 
 #[test]

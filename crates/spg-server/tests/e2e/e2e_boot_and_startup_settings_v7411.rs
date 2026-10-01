@@ -350,7 +350,7 @@ fn a_setting_that_cannot_be_applied_refuses_the_connection() {
     // And the server is still serving: one refused connection does not
     // take the listener with it.
     let mut ok = pg_connect_with(addr, &[]);
-    assert!(!show(&mut ok, "work_mem").is_empty());
+    assert_ne!(show(&mut ok, "work_mem").len(), 0);
 }
 
 /// Connect and read the ErrorResponse the server answers the startup

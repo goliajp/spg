@@ -80,7 +80,7 @@ fn non_aggregate_constant_select_unaffected() {
     );
     // A non-aggregate `SELECT … WHERE false` still returns zero rows.
     match e.execute("SELECT 1 WHERE false").unwrap() {
-        QueryResult::Rows { rows, .. } => assert!(rows.is_empty()),
+        QueryResult::Rows { rows, .. } => assert_eq!(rows.len(), 0),
         other => panic!("{other:?}"),
     }
 }

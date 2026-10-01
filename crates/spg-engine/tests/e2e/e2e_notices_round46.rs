@@ -44,18 +44,24 @@ fn drop_if_exists_notices() {
 #[test]
 fn create_if_not_exists_notices() {
     let mut e = Engine::new();
-    assert!(notices_of(&mut e, "CREATE TABLE nt1(a int, b text)").is_empty());
+    assert_eq!(
+        notices_of(&mut e, "CREATE TABLE nt1(a int, b text)").len(),
+        0
+    );
     // An index / sequence is a relation, so PG says "relation".
     assert_eq!(
         notices_of(&mut e, "CREATE TABLE IF NOT EXISTS nt1(a int)"),
         vec!["relation \"nt1\" already exists, skipping"]
     );
-    assert!(notices_of(&mut e, "CREATE INDEX nt1_idx ON nt1(a)").is_empty());
+    assert_eq!(
+        notices_of(&mut e, "CREATE INDEX nt1_idx ON nt1(a)").len(),
+        0
+    );
     assert_eq!(
         notices_of(&mut e, "CREATE INDEX IF NOT EXISTS nt1_idx ON nt1(a)"),
         vec!["relation \"nt1_idx\" already exists, skipping"]
     );
-    assert!(notices_of(&mut e, "CREATE SEQUENCE nt_seq").is_empty());
+    assert_eq!(notices_of(&mut e, "CREATE SEQUENCE nt_seq").len(), 0);
     assert_eq!(
         notices_of(&mut e, "CREATE SEQUENCE IF NOT EXISTS nt_seq"),
         vec!["relation \"nt_seq\" already exists, skipping"]
@@ -82,5 +88,5 @@ fn notices_are_per_statement() {
     e.execute("DROP TABLE IF EXISTS gone").unwrap();
     // A following statement that raises none must not inherit the last
     // statement's notice — the buffer clears on every execute.
-    assert!(notices_of(&mut e, "CREATE TABLE nt3(a int)").is_empty());
+    assert_eq!(notices_of(&mut e, "CREATE TABLE nt3(a int)").len(), 0);
 }

@@ -77,5 +77,8 @@ fn r1053_undescribable_inner_stays_nodata() {
     let e = engine();
     // Two columns inside a scalar subquery is invalid at EXECUTION
     // time; describe must not invent a single-column answer for it.
-    assert!(describe(&e, "SELECT (SELECT id, status FROM ps LIMIT 1)").is_empty());
+    assert_eq!(
+        describe(&e, "SELECT (SELECT id, status FROM ps LIMIT 1)").len(),
+        0
+    );
 }

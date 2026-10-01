@@ -135,5 +135,5 @@ fn self_ref_cascade_subtree_after_bulk_insert() {
         _ => panic!("rows"),
     };
     let _: Vec<&Value> = rows.iter().map(|r| &r.values[0]).collect();
-    assert!(rows.is_empty());
+    assert_eq!(rows.len(), 0);
 }

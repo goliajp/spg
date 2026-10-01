@@ -47,5 +47,5 @@ fn sequences_view_lists_declared_bounds() {
 fn sequences_view_empty_without_sequences() {
     let mut e = Engine::new();
     let got = rows(&mut e, "SELECT * FROM information_schema.sequences");
-    assert!(got.is_empty());
+    assert_eq!(got.len(), 0);
 }

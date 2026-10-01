@@ -30612,7 +30612,7 @@ mod tests {
             .expect_err("must error on empty list");
         // No specific message asserted — the call falls through to
         // expect_ident_like which yields "expected identifier, got …".
-        assert!(!err.message.is_empty());
+        assert_ne!(err.message.len(), 0);
     }
 
     #[test]
@@ -30704,7 +30704,7 @@ mod tests {
         // Bare `WAIT FOR WAL POSITION -1` thus surfaces as a
         // parse error one way or another.
         let err = parse_statement("WAIT FOR WAL POSITION -1").unwrap_err();
-        assert!(!err.message.is_empty());
+        assert_ne!(err.message.len(), 0);
     }
 
     #[test]
@@ -30734,7 +30734,7 @@ mod tests {
     #[test]
     fn parser_rejects_analyze_with_garbage_token() {
         let err = parse_statement("ANALYZE 42").expect_err("must error");
-        assert!(!err.message.is_empty());
+        assert_ne!(err.message.len(), 0);
     }
 
     #[test]
@@ -30823,7 +30823,7 @@ mod tests {
         };
         assert_eq!(f.name, "noop");
         assert!(!f.or_replace);
-        assert!(f.args.is_empty());
+        assert_eq!(f.args.len(), 0);
         assert!(matches!(f.returns, FunctionReturn::Trigger));
         assert_eq!(f.language, "plpgsql");
         let FunctionBody::PlPgSql { block, .. } = f.body else {

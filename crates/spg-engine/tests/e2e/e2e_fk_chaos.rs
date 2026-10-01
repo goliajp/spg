@@ -100,7 +100,7 @@ fn alter_add_against_violating_data_leaves_catalog_clean() {
     // Verify the catalog has no FK on `o`.
     let bytes = eng.snapshot();
     let cat = spg_storage::Catalog::deserialize(&bytes).unwrap();
-    assert!(cat.get("o").unwrap().schema().foreign_keys.is_empty());
+    assert_eq!(cat.get("o").unwrap().schema().foreign_keys.len(), 0);
     // And: future operations are unaffected — the violation
     // doesn't get "stuck" as a constraint.
     eng.execute("INSERT INTO o VALUES (11, 99)").unwrap();

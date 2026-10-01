@@ -29,6 +29,6 @@ fn mysql_db_lists_canonical_grants() {
         e.execute("SELECT user, db FROM mysql.db WHERE db = 'postgres'")
             .unwrap(),
     );
-    assert!(!r.is_empty());
+    assert_ne!(r.len(), 0);
     assert_eq!(r[0][1], Value::text("postgres"));
 }

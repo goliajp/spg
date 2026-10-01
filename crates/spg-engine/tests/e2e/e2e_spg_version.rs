@@ -39,7 +39,7 @@ fn spg_edition_returns_embedded() {
 fn spg_build_time_returns_text() {
     let mut e = Engine::new();
     let v = text(&first(&mut e, "SELECT spg_build_time()"));
-    assert!(!v.is_empty());
+    assert_ne!(v.len(), 0);
 }
 
 #[test]

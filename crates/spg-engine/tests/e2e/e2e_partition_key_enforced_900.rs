@@ -161,5 +161,5 @@ fn attaching_a_child_that_already_holds_a_duplicate_is_refused() {
     );
     // And the refusal changed nothing: rc2 is still standalone.
     assert_eq!(count(&mut e, "SELECT count(*) FROM rc2"), 2);
-    assert!(index_names(&mut e, "rc2").is_empty());
+    assert_eq!(index_names(&mut e, "rc2").len(), 0);
 }

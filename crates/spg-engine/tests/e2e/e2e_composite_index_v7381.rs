@@ -90,15 +90,19 @@ fn pin_v7381_composite_pk_answers_match_a_seq_scan() {
         ),
         vec![vec![String::from("p111")]]
     );
-    assert!(rows(&mut e, "SELECT pad FROM c WHERE w = 1 AND d = 1 AND id = 1").is_empty());
+    assert_eq!(
+        rows(&mut e, "SELECT pad FROM c WHERE w = 1 AND d = 1 AND id = 1").len(),
+        0
+    );
     e.execute("DELETE FROM c WHERE w = 1 AND d = 1 AND id = 99")
         .unwrap();
-    assert!(
+    assert_eq!(
         rows(
             &mut e,
             "SELECT pad FROM c WHERE w = 1 AND d = 1 AND id = 99"
         )
-        .is_empty()
+        .len(),
+        0
     );
 }
 
@@ -146,11 +150,12 @@ fn pin_v7381_composite_index_with_text_component() {
         got,
         vec![vec![String::from("alice")], vec![String::from("bob")]]
     );
-    assert!(
+    assert_eq!(
         rows(
             &mut e,
             "SELECT first FROM cust WHERE w = 2 AND d = 1 AND last = 'barbar'"
         )
-        .is_empty()
+        .len(),
+        0
     );
 }

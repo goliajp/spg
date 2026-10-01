@@ -101,7 +101,7 @@ fn limit_placeholder_value_zero_returns_empty() {
         "INSERT INTO t VALUES (1)",
     ]);
     let rows = fetch_with_params(&mut eng, "SELECT id FROM t LIMIT $1", &[Value::Int(0)]);
-    assert!(rows.is_empty());
+    assert_eq!(rows.len(), 0);
 }
 
 // v7.17.0 Phase 5.1 — extended LIMIT shapes (NULL / ALL / FETCH FIRST).

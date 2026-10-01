@@ -3444,7 +3444,7 @@ mod tests {
         let parsed = parse_handshake_response_41(&payload).unwrap();
         assert_eq!(parsed.client_capabilities, caps);
         assert_eq!(parsed.username, "root");
-        assert!(parsed.auth_response.is_empty());
+        assert_eq!(parsed.auth_response.len(), 0);
         assert_eq!(
             parsed.auth_plugin_name.as_deref(),
             Some("mysql_native_password")

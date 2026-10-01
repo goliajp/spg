@@ -112,7 +112,7 @@ fn round696_the_session_identity_is_a_role() {
         QueryResult::Rows { rows, .. } => spg_engine::eval::value_to_text(&rows[0].values[0]),
         other => panic!("{other:?}"),
     };
-    assert!(!me.is_empty());
+    assert_ne!(me.len(), 0);
     ok(&mut e, &format!("SET ROLE {me}"));
     ok(&mut e, "SET ROLE NONE");
     ok(&mut e, &format!("DROP OWNED BY {me}"));

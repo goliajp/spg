@@ -32,8 +32,14 @@ fn round757_do_block_raises_reach_the_notice_queue() {
         [(NoticeSeverity::Info, "i".to_string())]
     );
     // LOG / DEBUG are server-log levels; nothing reaches the client.
-    assert!(drained(&mut e, "DO $$ BEGIN RAISE LOG 'l'; END $$").is_empty());
-    assert!(drained(&mut e, "DO $$ BEGIN RAISE DEBUG 'd'; END $$").is_empty());
+    assert_eq!(
+        drained(&mut e, "DO $$ BEGIN RAISE LOG 'l'; END $$").len(),
+        0
+    );
+    assert_eq!(
+        drained(&mut e, "DO $$ BEGIN RAISE DEBUG 'd'; END $$").len(),
+        0
+    );
 }
 
 #[test]

@@ -55,7 +55,7 @@ fn interval_literal_in_expression_position() {
     );
     // Cutoff is 2024-03-01 minus 60 days = ~2024-01-01 00:00 (or
     // slightly later) — only the 2024-06-01 row passes.
-    assert!(!r.is_empty());
+    assert_ne!(r.len(), 0);
 }
 
 #[test]

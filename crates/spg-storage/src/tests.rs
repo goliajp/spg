@@ -162,7 +162,7 @@ fn redo_capture_replays_to_identical_state() {
     );
 
     // take_redo drains + stops capturing.
-    assert!(c1.get_mut("t").unwrap().take_redo().is_empty());
+    assert_eq!(c1.get_mut("t").unwrap().take_redo().len(), 0);
 }
 
 /// v7.34 (crash-recovery P0 #2) — the catalog-level redo orchestration
@@ -208,7 +208,7 @@ fn catalog_drain_redo_replays_multi_table() {
     // Nothing new was captured, so a second drain is empty. (9.1.0 — a
     // drain no longer switches capture off; a statement that captures
     // nothing does that itself, via `disable_redo_all`.)
-    assert!(c1.drain_redo().is_empty());
+    assert_eq!(c1.drain_redo().len(), 0);
 }
 
 /// 9.1.0 — a catalog clone shares its tables, and a write copies only
@@ -1515,7 +1515,7 @@ fn rls_policies_round_trip() {
     assert_eq!(s.policies[0].name, "p_sel");
     assert_eq!(s.policies[0].cmd, crate::PolicyCmd::Select);
     assert!(s.policies[0].permissive);
-    assert!(s.policies[0].roles.is_empty());
+    assert_eq!(s.policies[0].roles.len(), 0);
     assert_eq!(s.policies[0].using_expr.as_deref(), Some("(id > 5)"));
     assert_eq!(s.policies[0].with_check_expr, None);
     assert_eq!(s.policies[1].name, "p_upd");
@@ -3848,7 +3848,7 @@ fn freeze_oldest_to_cold_moves_rows_and_keeps_lookups_working() {
     assert_eq!(report.frozen_rows, 6);
     assert_eq!(report.segment_id, 0);
     assert!(report.bytes_freed > 0);
-    assert!(!report.segment_bytes.is_empty());
+    assert_ne!(report.segment_bytes.len(), 0);
 
     let t = cat.get("users").unwrap();
     assert_eq!(t.row_count(), 4, "4 hot rows remain (10 - 6 frozen)");
@@ -4816,7 +4816,7 @@ fn compact_merges_small_segments_storage_unit() {
     let merged_id = report.merged_segment_id.expect("merge happened");
     assert_eq!(report.merged_rows, 6);
     assert_eq!(report.deleted_rows_pruned, 0);
-    assert!(!report.merged_segment_bytes.is_empty());
+    assert_ne!(report.merged_segment_bytes.len(), 0);
 
     // Active count drops back to 1; slot count grew to 3
     // (2 sources tombstoned + 1 merged appended).
@@ -4906,7 +4906,7 @@ fn compact_is_noop_below_two_candidates() {
         .compact_cold_segments("users", "by_id", 1 << 30)
         .expect("noop ok");
     assert!(report.merged_segment_id.is_none());
-    assert!(report.sources.is_empty());
+    assert_eq!(report.sources.len(), 0);
 
     // 1 cold segment — still a no-op (need ≥2 to merge).
     cat.freeze_oldest_to_cold("users", "by_id", 4).unwrap();
@@ -5485,7 +5485,7 @@ mod tx_writeset {
         assert_eq!(fresh.rowids().get(2).copied(), Some(rid3));
         fresh.delete_rows_no_index(&[0]);
         let conflicts = fresh.replay_tx_writeset(&ws, 55);
-        assert!(conflicts.is_empty());
+        assert_eq!(conflicts.len(), 0);
         let pos3 = (0..fresh.rowids().len())
             .find(|&i| fresh.rowids().get(i) == Some(&rid3))
             .expect("row 3 present");
@@ -5514,7 +5514,7 @@ mod tx_writeset {
         for x in [7, 8, 9] {
             fresh.insert(row(x)).unwrap();
         }
-        assert!(fresh.replay_tx_writeset(&ws_ins, 61).is_empty());
+        assert_eq!(fresh.replay_tx_writeset(&ws_ins, 61).len(), 0);
         let tail = fresh.rowids().len() - 1;
         assert_eq!(fresh.rowids().get(tail).copied(), Some(rid3));
         assert!(
@@ -5534,7 +5534,7 @@ mod tx_writeset {
                 .is_empty(),
             "an out-of-order RowId read as missing"
         );
-        assert!(fresh.replay_tx_writeset(&ws_del, 62).is_empty());
+        assert_eq!(fresh.replay_tx_writeset(&ws_del, 62).len(), 0);
         assert_eq!(fresh.headers().get(tail).unwrap().xmax, 62);
     }
 
@@ -5562,7 +5562,7 @@ mod tx_writeset {
             inserted: alloc::vec::Vec::new(),
             tombstoned: alloc::vec![(RowId(1), u32::MAX)],
         };
-        assert!(fresh2.replay_tx_writeset(&ws1, 88).is_empty());
+        assert_eq!(fresh2.replay_tx_writeset(&ws1, 88).len(), 0);
     }
 }
 
@@ -6706,7 +6706,7 @@ fn interleaved_versions_extract_their_own_writes() {
     assert_eq!(ws10.inserted.len(), 2);
     assert_eq!(ws10.tombstoned.len(), 1);
     assert_eq!(ws11.inserted.len(), 1);
-    assert!(ws11.tombstoned.is_empty());
+    assert_eq!(ws11.tombstoned.len(), 0);
 }
 
 /// 9.2.0 — a version whose track was evicted is still answered, by the

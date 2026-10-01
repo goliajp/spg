@@ -141,7 +141,7 @@ fn empty_2d_array() {
     let Value::IntArray2D(rows2d) = &rows[0][0] else {
         panic!()
     };
-    assert!(rows2d.is_empty());
+    assert_eq!(rows2d.len(), 0);
 }
 
 #[test]

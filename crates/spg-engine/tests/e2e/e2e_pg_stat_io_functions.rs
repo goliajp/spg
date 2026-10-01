@@ -62,5 +62,5 @@ fn pg_stat_user_functions_returns_empty_with_pg_columns() {
             "pg_stat_user_functions missing {must}: {names:?}"
         );
     }
-    assert!(rows.is_empty());
+    assert_eq!(rows.len(), 0);
 }

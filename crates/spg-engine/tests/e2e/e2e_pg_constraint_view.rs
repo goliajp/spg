@@ -25,7 +25,7 @@ fn pg_constraint_lists_primary_key() {
         )
         .unwrap(),
     );
-    assert!(!r.is_empty());
+    assert_ne!(r.len(), 0);
     assert_eq!(r[0][0], Value::Char1(b'p'));
     // 7.38.1 S5.1 — conkey is a REAL smallint[] now (still renders
     // `{1}`); the value compares as the array.
@@ -49,7 +49,7 @@ fn pg_constraint_lists_foreign_key() {
         )
         .unwrap(),
     );
-    assert!(!r.is_empty());
+    assert_ne!(r.len(), 0);
     assert_eq!(r[0][0], Value::Char1(b'f'));
     // conrelid + confrelid are now BigInt OIDs that match
     // pg_class.oid for the respective tables.
@@ -86,7 +86,7 @@ fn pg_constraint_lists_composite_unique() {
         )
         .unwrap(),
     );
-    assert!(!r.is_empty());
+    assert_ne!(r.len(), 0);
     assert_eq!(r[0][0], Value::Char1(b'u'));
     // Two columns: PG array literal `{1,2}`.
     assert_eq!(r[0][1], Value::SmallIntArray(vec![Some(1), Some(2)]));
@@ -140,7 +140,7 @@ fn pg_constraint_fk_action_chars_match_pg() {
         )
         .unwrap(),
     );
-    assert!(!r.is_empty());
+    assert_ne!(r.len(), 0);
     // ON UPDATE SET NULL → 'n'; ON DELETE CASCADE → 'c'.
     assert_eq!(r[0][0], Value::Char1(b'n'));
     assert_eq!(r[0][1], Value::Char1(b'c'));

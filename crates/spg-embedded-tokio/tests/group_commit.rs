@@ -216,7 +216,7 @@ async fn wal_lsns_stay_monotonic_under_concurrency() {
         .filter(|r| r.type_byte == 0x10)
         .filter_map(|r| r.commit_lsn)
         .collect();
-    assert!(!lsns.is_empty());
+    assert_ne!(lsns.len(), 0);
     for w in lsns.windows(2) {
         assert!(w[0] < w[1], "LSNs must be strictly increasing: {lsns:?}");
     }

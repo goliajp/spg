@@ -153,7 +153,10 @@ fn an_unknown_bare_word_is_a_malformed_literal_not_a_zone() {
 #[test]
 fn a_bare_time_literal_still_refuses_a_named_zone() {
     let mut e = engine();
-    assert!(!err(&mut e, "SELECT '10:00:00 America/New_York'::time").is_empty());
+    assert_ne!(
+        err(&mut e, "SELECT '10:00:00 America/New_York'::time").len(),
+        0
+    );
 }
 
 /// The zone-BEARING target is unchanged: it converts rather than

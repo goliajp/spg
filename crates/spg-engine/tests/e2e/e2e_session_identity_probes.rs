@@ -30,11 +30,11 @@ fn system_user_returns_auth_form_text() {
 fn current_query_returns_empty_text() {
     let mut e = Engine::new();
     match first(&mut e, "SELECT current_query()") {
-        spg_storage::Value::Text(s) => assert!(s.as_ref().is_empty()),
+        spg_storage::Value::Text(s) => assert_eq!(s.as_ref().len(), 0),
         other => panic!("got {other:?}"),
     }
     match first(&mut e, "SELECT pg_current_query()") {
-        spg_storage::Value::Text(s) => assert!(s.as_ref().is_empty()),
+        spg_storage::Value::Text(s) => assert_eq!(s.as_ref().len(), 0),
         other => panic!("got {other:?}"),
     }
 }

@@ -171,12 +171,13 @@ fn root_scalar_and_empty() {
         ),
         vec![vec!["1"]]
     );
-    assert!(
+    assert_eq!(
         rows(
             &mut e,
             "SELECT * FROM json_table('[]', '$[*]' COLUMNS (a INT PATH '$.a')) jt"
         )
-        .is_empty()
+        .len(),
+        0
     );
 }
 

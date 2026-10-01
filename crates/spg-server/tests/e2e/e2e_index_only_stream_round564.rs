@@ -164,7 +164,7 @@ fn round564_streamed_range_matches_the_materialised_one() {
     // An empty range still emits a RowDescription — not nothing.
     let (cols, none) = rows(&mut c, "SELECT k FROM s564 WHERE k BETWEEN 90000 AND 90010");
     assert_eq!(cols, vec!["k".to_string()], "header even with no rows");
-    assert!(none.is_empty());
+    assert_eq!(none.len(), 0);
 
     let _ = child.0.kill();
 }

@@ -53,5 +53,5 @@ fn create_statistics_does_not_block_following_dml() {
     let spg_engine::QueryResult::Rows { rows, .. } = r else {
         panic!()
     };
-    assert!(!rows.is_empty());
+    assert_ne!(rows.len(), 0);
 }

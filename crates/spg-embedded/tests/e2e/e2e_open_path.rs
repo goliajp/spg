@@ -127,7 +127,7 @@ fn explicit_checkpoint_rotates_wal_chunk() {
     );
     // Snapshot now carries the table state.
     let snap = std::fs::read(&db_path).unwrap();
-    assert!(!snap.is_empty());
+    assert_ne!(snap.len(), 0);
 }
 
 #[test]

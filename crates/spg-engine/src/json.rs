@@ -3777,7 +3777,7 @@ fn insert_at_path(
     new_val: JsonValue,
     insert_after: bool,
 ) -> Result<(), EvalError> {
-    debug_assert!(!path.is_empty());
+    debug_assert_ne!(path.len(), 0);
     if path.len() == 1 {
         let step = &path[0];
         match node {

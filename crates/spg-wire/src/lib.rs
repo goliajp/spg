@@ -622,7 +622,7 @@ mod tests {
     fn auth_user_empty_username_is_allowed_and_means_password_only() {
         let f = build_auth_user("", "secret").unwrap();
         let (u, p) = parse_auth_user(&f).unwrap();
-        assert!(u.is_empty());
+        assert_eq!(u.len(), 0);
         assert_eq!(p, "secret");
     }
 
@@ -772,7 +772,7 @@ mod tests {
     #[test]
     fn row_description_empty_column_list() {
         let f = build_row_description(&[]).unwrap();
-        assert!(parse_row_description(&f).unwrap().is_empty());
+        assert_eq!(parse_row_description(&f).unwrap().len(), 0);
     }
 
     #[test]
@@ -807,7 +807,7 @@ mod tests {
     fn stats_request_and_response_round_trip() {
         let req = build_stats_request();
         assert_eq!(req.op, Op::Stats);
-        assert!(req.payload.is_empty());
+        assert_eq!(req.payload.len(), 0);
 
         let resp = build_stats_response("tables=2 rows=42");
         assert_eq!(resp.op, Op::StatsResponse);

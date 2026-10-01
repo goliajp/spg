@@ -25,12 +25,13 @@ fn overflow_is_an_error_not_a_crash() {
     let mut e = Engine::new();
     // Both once aborted the process (debug multiply-overflow): a
     // beyond-window literal and a shifted-past-window instant.
-    assert!(
-        !err_of(
+    assert_ne!(
+        err_of(
             &mut e,
             "SELECT timestamp '294276-12-31 23:59:59' + interval '100 years'"
         )
-        .is_empty()
+        .len(),
+        0
     );
     assert!(
         err_of(

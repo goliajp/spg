@@ -73,5 +73,5 @@ fn replication_empty_when_no_subscriptions() {
     let mut eng = Engine::new();
     let res = eng.execute("SELECT * FROM spg_stat_replication").unwrap();
     let got = rows_of(res);
-    assert!(got.is_empty());
+    assert_eq!(got.len(), 0);
 }

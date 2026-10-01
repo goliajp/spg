@@ -56,5 +56,5 @@ fn triggers_view_explodes_events() {
 fn triggers_view_empty_without_triggers() {
     let mut e = Engine::new();
     let got = rows(&mut e, "SELECT * FROM information_schema.triggers");
-    assert!(got.is_empty());
+    assert_eq!(got.len(), 0);
 }

@@ -83,7 +83,10 @@ fn the_matching_row_comes_back() {
 #[test]
 fn a_predicate_matching_nothing_returns_nothing() {
     let mut e = collated();
-    assert!(ids(&mut e, "SELECT id FROM c WHERE a = 'zzz-nosuch' AND b = 42").is_empty());
+    assert_eq!(
+        ids(&mut e, "SELECT id FROM c WHERE a = 'zzz-nosuch' AND b = 42").len(),
+        0
+    );
 }
 
 #[test]

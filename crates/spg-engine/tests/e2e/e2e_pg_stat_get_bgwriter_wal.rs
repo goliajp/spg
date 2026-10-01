@@ -107,7 +107,7 @@ fn archiver_wal_text_probes_return_empty() {
     ] {
         let sql = format!("SELECT {f}");
         match first(&mut e, &sql) {
-            spg_storage::Value::Text(s) => assert!(s.as_ref().is_empty()),
+            spg_storage::Value::Text(s) => assert_eq!(s.as_ref().len(), 0),
             other => panic!("SELECT {f}: expected empty Text, got {other:?}"),
         }
     }

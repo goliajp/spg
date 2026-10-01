@@ -69,7 +69,7 @@ fn round522_set_value_survives_a_catalog_scan() {
 fn round522_session_identity_survives_a_catalog_scan() {
     let mut e = engine();
     let bare = text(&mut e, "SELECT current_user");
-    assert!(!bare.is_empty());
+    assert_ne!(bare.len(), 0);
     for view in ["pg_class", "pg_settings"] {
         assert_eq!(
             text(&mut e, &format!("SELECT current_user FROM {view} LIMIT 1")),

@@ -108,7 +108,7 @@ fn select_eq_returns_correct_row_via_index() {
     assert_eq!(rows[0][1], WireValue::Text("user3".into()));
 
     let none = run_select(&mut s, "SELECT * FROM accounts WHERE id = 99");
-    assert!(none.is_empty());
+    assert_eq!(none.len(), 0);
 }
 
 #[test]

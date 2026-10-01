@@ -91,7 +91,7 @@ mod tests {
 
     #[test]
     fn empty_input_yields_empty() {
-        assert!(simple_lex("").is_empty());
-        assert!(simple_lex(",,, ...").is_empty());
+        assert_eq!(simple_lex("").len(), 0);
+        assert_eq!(simple_lex(",,, ...").len(), 0);
     }
 }

@@ -173,7 +173,7 @@ fn round559_other_shapes_are_untouched() {
         ),
         vec!["5"]
     );
-    assert!(!rows(&mut e, "SELECT count(*) FROM pg_class").is_empty());
+    assert_ne!(rows(&mut e, "SELECT count(*) FROM pg_class").len(), 0);
 }
 
 /// A view over the table still counts through the view.

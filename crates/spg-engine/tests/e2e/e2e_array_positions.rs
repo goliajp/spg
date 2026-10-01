@@ -43,7 +43,7 @@ fn array_positions_no_matches_empty_array() {
     let mut e = Engine::new();
     let v = first(&mut e, "SELECT array_positions(ARRAY[1, 2, 3], 99)");
     match &v {
-        spg_storage::Value::IntArray(items) => assert!(items.is_empty()),
+        spg_storage::Value::IntArray(items) => assert_eq!(items.len(), 0),
         other => panic!("got {other:?}"),
     }
 }

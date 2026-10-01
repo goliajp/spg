@@ -393,15 +393,13 @@ fn step_residual(cs: &mut Vec<char>, rv: usize, r2: usize) {
             cs.pop();
         }
     }
-    for s in ["ion"] {
-        if ends_with(cs, s)
-            && in_region(cs, 3, r2)
-            && cs.len() >= 4
-            && matches!(cs[cs.len() - 4], 's' | 't')
-        {
-            cut(cs, s);
-            return;
-        }
+    if ends_with(cs, "ion")
+        && in_region(cs, 3, r2)
+        && cs.len() >= 4
+        && matches!(cs[cs.len() - 4], 's' | 't')
+    {
+        cut(cs, "ion");
+        return;
     }
     for s in ["ier", "ière", "Ier", "Ière"] {
         if ends_with(cs, s) && in_region(cs, s.chars().count(), rv) {

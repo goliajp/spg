@@ -22,7 +22,7 @@ fn pg_proc_lists_now() {
         e.execute("SELECT proname FROM pg_catalog.pg_proc WHERE proname = 'now'")
             .unwrap(),
     );
-    assert!(!r.is_empty());
+    assert_ne!(r.len(), 0);
     assert_eq!(r[0][0], Value::text("now"));
 }
 
@@ -49,7 +49,7 @@ fn pg_proc_window_function_kind() {
         e.execute("SELECT prokind FROM pg_catalog.pg_proc WHERE proname = 'row_number'")
             .unwrap(),
     );
-    assert!(!r.is_empty());
+    assert_ne!(r.len(), 0);
     assert_eq!(r[0][0], Value::Char1(b'w'));
 }
 
@@ -66,7 +66,7 @@ fn pg_proc_joins_with_pg_type_on_return() {
         )
         .unwrap(),
     );
-    assert!(!r.is_empty());
+    assert_ne!(r.len(), 0);
     assert_eq!(r[0][0], Value::text("length"));
     assert_eq!(r[0][1], Value::text("int4"));
 }

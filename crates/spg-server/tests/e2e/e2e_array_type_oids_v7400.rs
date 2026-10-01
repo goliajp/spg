@@ -121,12 +121,13 @@ fn the_new_array_columns_advertise_their_postgres_oids() {
     let _child = common::ChildGuard(raw);
     let mut s = handshake(addrs.pgwire.as_ref().unwrap());
 
-    assert!(
+    assert_eq!(
         column_type_oids(
             &mut s,
             "CREATE TABLE t (a real[], b time[], c timetz[], d inet[], e xml[], f oid[])",
         )
-        .is_empty()
+        .len(),
+        0
     );
     assert_eq!(
         column_type_oids(&mut s, "SELECT a, b, c, d, e, f FROM t"),

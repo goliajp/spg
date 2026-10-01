@@ -35,7 +35,7 @@ fn key_column_usage_lists_fk_columns() {
         )
         .unwrap(),
     );
-    assert!(!r.is_empty());
+    assert_ne!(r.len(), 0);
     assert_eq!(r[0][0], Value::text("parent_id"));
     assert_eq!(r[0][1], Value::text("parents"));
     assert_eq!(r[0][2], Value::text("id"));
@@ -58,7 +58,7 @@ fn referential_constraints_lists_fk() {
         )
         .unwrap(),
     );
-    assert!(!r.is_empty());
+    assert_ne!(r.len(), 0);
     assert_eq!(r[0][0], Value::text("children"));
     assert_eq!(r[0][1], Value::text("parents"));
 }

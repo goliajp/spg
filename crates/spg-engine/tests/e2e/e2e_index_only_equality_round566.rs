@@ -59,7 +59,7 @@ fn round566_equality_returns_every_duplicate() {
     // The row-fetching path on the same predicate.
     assert_eq!(vals(&mut e, "SELECT id FROM q566 WHERE g = 7").len(), 50);
     // A value that is not there.
-    assert!(vals(&mut e, "SELECT g FROM q566 WHERE g = 99").is_empty());
+    assert_eq!(vals(&mut e, "SELECT g FROM q566 WHERE g = 99").len(), 0);
     // Written the other way round.
     assert_eq!(vals(&mut e, "SELECT g FROM q566 WHERE 7 = g").len(), 50);
     // And with the column qualified, and the output aliased.
@@ -82,7 +82,7 @@ fn round566_equality_to_null_matches_nothing() {
     e.execute("INSERT INTO n566 VALUES (1, NULL), (2, NULL), (3, 5)")
         .unwrap();
     e.execute("CREATE INDEX n566g ON n566 (g)").unwrap();
-    assert!(vals(&mut e, "SELECT g FROM n566 WHERE g = NULL").is_empty());
+    assert_eq!(vals(&mut e, "SELECT g FROM n566 WHERE g = NULL").len(), 0);
     assert_eq!(vals(&mut e, "SELECT g FROM n566 WHERE g IS NULL").len(), 2);
     assert_eq!(vals(&mut e, "SELECT g FROM n566 WHERE g = 5"), vec!["5"]);
 }
@@ -98,7 +98,7 @@ fn round566_visibility_holds_for_equality() {
     // An UPDATE tombstones the old version and appends a new one.
     e.execute("UPDATE q566 SET g = 7 WHERE g = 3").unwrap();
     assert_eq!(vals(&mut e, "SELECT g FROM q566 WHERE g = 7").len(), 80);
-    assert!(vals(&mut e, "SELECT g FROM q566 WHERE g = 3").is_empty());
+    assert_eq!(vals(&mut e, "SELECT g FROM q566 WHERE g = 3").len(), 0);
 
     let (t1, t2) = (TxId(41), TxId(42));
     e.execute_in("BEGIN", t1).unwrap();

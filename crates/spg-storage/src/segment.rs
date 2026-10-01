@@ -1321,7 +1321,7 @@ mod tests {
         let (v1_bytes, _) =
             encode_segment(rows.into_iter(), 0.01, SEGMENT_PAGE_BYTES).expect("encode");
         let summaries = derive_brin_summaries(&v1_bytes).expect("derive");
-        assert!(!summaries.is_empty());
+        assert_ne!(summaries.len(), 0);
         let wrapped = wrap_v2_envelope_with_brin(v1_bytes, &summaries, true);
         // Parse it back via OwnedSegment.
         let seg = OwnedSegment::from_bytes(wrapped).expect("v2+brin parses");
@@ -1343,11 +1343,11 @@ mod tests {
             encode_segment(rows.into_iter(), 0.01, SEGMENT_PAGE_BYTES).expect("encode");
         // v1 segment (no v2 wrap).
         let seg1 = OwnedSegment::from_bytes(v1_bytes.clone()).expect("v1 parses");
-        assert!(seg1.brin_summaries().is_empty());
+        assert_eq!(seg1.brin_summaries().len(), 0);
         // v2 envelope without BRIN sidecar.
         let wrapped = wrap_v2_envelope(v1_bytes, true);
         let seg2 = OwnedSegment::from_bytes(wrapped).expect("v2 parses");
-        assert!(seg2.brin_summaries().is_empty());
+        assert_eq!(seg2.brin_summaries().len(), 0);
     }
 
     #[test]

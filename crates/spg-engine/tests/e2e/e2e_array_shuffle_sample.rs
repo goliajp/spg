@@ -36,7 +36,7 @@ fn array_shuffle_preserves_length_and_multiset() {
 fn array_shuffle_empty_returns_empty() {
     let mut e = Engine::new();
     match first(&mut e, "SELECT array_shuffle(ARRAY[]::int[])") {
-        spg_storage::Value::IntArray(items) => assert!(items.is_empty()),
+        spg_storage::Value::IntArray(items) => assert_eq!(items.len(), 0),
         other => panic!("got {other:?}"),
     }
 }

@@ -227,7 +227,10 @@ fn fetch_first_takes_a_parenthesised_expression() {
         3
     );
     // Bare arithmetic stays a parse error, as in PG.
-    assert!(!err(&mut e, "SELECT id FROM t23 FETCH FIRST 1+1 ROWS ONLY").is_empty());
+    assert_ne!(
+        err(&mut e, "SELECT id FROM t23 FETCH FIRST 1+1 ROWS ONLY").len(),
+        0
+    );
 }
 
 /// Guard for the shape that would be worst to get wrong: an ordinary
@@ -244,5 +247,5 @@ fn ordinary_constant_row_counts_still_apply() {
         rows(&mut e, "SELECT id FROM t23 ORDER BY id OFFSET 8"),
         ["9", "10"]
     );
-    assert!(rows(&mut e, "SELECT id FROM t23 LIMIT 0").is_empty());
+    assert_eq!(rows(&mut e, "SELECT id FROM t23 LIMIT 0").len(), 0);
 }

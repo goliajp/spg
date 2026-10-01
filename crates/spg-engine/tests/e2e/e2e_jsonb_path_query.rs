@@ -92,7 +92,7 @@ fn path_query_no_match_empty() {
     let r = e
         .execute(r#"SELECT jsonb_path_query('{"k":1}'::JSONB, '$.missing')"#)
         .unwrap();
-    assert!(col0_texts(r).is_empty());
+    assert_eq!(col0_texts(r).len(), 0);
 }
 
 #[test]
@@ -102,7 +102,7 @@ fn path_query_null_doc_emits_no_rows() {
     let r = e
         .execute(r#"SELECT jsonb_path_query(NULL::JSONB, '$.k')"#)
         .unwrap();
-    assert!(rows(r).is_empty());
+    assert_eq!(rows(r).len(), 0);
 }
 
 #[test]

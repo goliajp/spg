@@ -47,5 +47,5 @@ fn pg_replication_slots_is_empty_until_persistent_slots_land() {
     let QueryResult::Rows { rows, .. } = r else {
         panic!("expected Rows");
     };
-    assert!(rows.is_empty());
+    assert_eq!(rows.len(), 0);
 }

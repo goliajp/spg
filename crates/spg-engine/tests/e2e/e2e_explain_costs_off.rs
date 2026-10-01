@@ -70,7 +70,7 @@ fn explain_costs_explicit_on_is_no_op() {
         .execute("EXPLAIN (COSTS ON) SELECT * FROM t")
         .expect("EXPLAIN (COSTS ON) parses");
     let lines = explain_lines(&r);
-    assert!(!lines.is_empty());
+    assert_ne!(lines.len(), 0);
 }
 
 #[test]

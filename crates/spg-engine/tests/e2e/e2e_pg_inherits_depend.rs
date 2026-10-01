@@ -60,7 +60,7 @@ fn pg_inherits_empty_when_no_partitions() {
     let mut e = Engine::new();
     e.execute("CREATE TABLE plain (id INT)").unwrap();
     let rs = rows(&mut e, "SELECT * FROM pg_catalog.pg_inherits");
-    assert!(rs.is_empty());
+    assert_eq!(rs.len(), 0);
 }
 
 #[test]
@@ -82,5 +82,5 @@ fn pg_depend_returns_empty_with_pg_columns() {
     ] {
         assert!(names.contains(&must), "pg_depend missing {must}: {names:?}");
     }
-    assert!(rows.is_empty());
+    assert_eq!(rows.len(), 0);
 }

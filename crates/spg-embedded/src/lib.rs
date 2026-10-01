@@ -6116,7 +6116,7 @@ mod tests {
             vec!["CREATE TABLE a (x INT)", " INSERT INTO a VALUES (1)"]
         );
         // whitespace/comment-only chunks drop
-        assert!(split_statements("  ;; -- nothing\n;").is_empty());
+        assert_eq!(split_statements("  ;; -- nothing\n;").len(), 0);
     }
 
     #[test]

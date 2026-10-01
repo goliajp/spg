@@ -77,12 +77,13 @@ fn r1050_update_delete_ctes_and_column_overrides_describe() {
 #[test]
 fn r1050_a_returning_less_cte_stays_nodata() {
     let e = engine();
-    assert!(
+    assert_eq!(
         describe(
             &e,
             "WITH u AS (INSERT INTO ra (id, k, h) VALUES (gen_random_uuid(), 'x', 'y')) \
              SELECT 1 AS one FROM u",
         )
-        .is_empty()
+        .len(),
+        0
     );
 }

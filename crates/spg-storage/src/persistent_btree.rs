@@ -1619,7 +1619,7 @@ mod tests {
             keys(Bound::Included(&97), Bound::Unbounded),
             vec![97, 98, 99]
         );
-        assert!(keys(Bound::Included(&50), Bound::Included(&49)).is_empty());
+        assert_eq!(keys(Bound::Included(&50), Bound::Included(&49)).len(), 0);
         // Out-of-range bounds clamp to the data.
         assert_eq!(
             keys(Bound::Included(&-5), Bound::Included(&2)),

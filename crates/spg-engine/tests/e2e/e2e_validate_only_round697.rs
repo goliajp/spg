@@ -141,7 +141,7 @@ fn round697_the_extension_list_and_the_catalog_agree() {
             .collect::<Vec<_>>(),
         other => panic!("{other:?}"),
     };
-    assert!(!listed.is_empty());
+    assert_ne!(listed.len(), 0);
     // 8.0.3 — what `pg_extension` lists is what is installed, so creating
     // one of them again is a no-op only with IF NOT EXISTS.
     for name in &listed {

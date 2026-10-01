@@ -153,12 +153,13 @@ fn clause_command_matrix_errors() {
             .is_err()
     );
     // No policy landed.
-    assert!(
+    assert_eq!(
         rows(
             &mut e,
             "SELECT policyname FROM pg_policies WHERE tablename='d'"
         )
-        .is_empty()
+        .len(),
+        0
     );
 }
 
@@ -181,12 +182,13 @@ fn drop_policy_and_if_exists() {
     e.execute("DROP POLICY IF EXISTS nope ON d").unwrap();
     // Real drop.
     e.execute("DROP POLICY p ON d").unwrap();
-    assert!(
+    assert_eq!(
         rows(
             &mut e,
             "SELECT policyname FROM pg_policies WHERE tablename='d'"
         )
-        .is_empty()
+        .len(),
+        0
     );
 }
 
