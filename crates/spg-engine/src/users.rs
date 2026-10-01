@@ -24,6 +24,7 @@ use crate::{Engine, QueryResult};
 
 mod engine;
 mod merge;
+mod oids;
 
 const SALT_LEN: usize = 16;
 const HASH_LEN: usize = 32;
@@ -137,6 +138,8 @@ pub struct UserRecord {
     pub inherit: bool,
     /// `SUPERUSER`: bypasses every privilege check.
     pub superuser: bool,
+    /// See `oids`.
+    pub(crate) oid: u32,
 }
 
 /// SCRAM-SHA-256 stored credentials per RFC 5802 §5.
@@ -301,6 +304,7 @@ pub struct UserStore {
     /// member name → the roles it belongs to. `GRANT devs TO alice` records
     /// `alice → {devs}`.
     memberships: BTreeMap<String, BTreeSet<String>>,
+    next_oid: u32,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -377,6 +381,7 @@ impl UserStore {
             return Err(UserError::Exists);
         }
         let hash = derive_hash(&salt, password);
+        let oid = self.take_oid();
         let mysql_native = Some(compute_mysql_native_hash(password));
         let caching_sha2 = Some(compute_caching_sha2_hash(password));
         self.users.insert(
@@ -397,6 +402,7 @@ impl UserStore {
                 password_declared: true,
                 inherit: true,
                 superuser: matches!(role, Role::Admin),
+                oid,
             },
         );
         Ok(())
@@ -637,54 +643,24 @@ fn constant_time_eq_sha1(a: &[u8; MYSQL_NATIVE_HASH_LEN], b: &[u8; MYSQL_NATIVE_
     diff == 0
 }
 
-// ---- snapshot encoding ----
-//
-// Layout (after a magic + version envelope handled at Engine level):
-//
-// v1 (v4.1.0 — original):
-//   [u32 user_count]
-//   for each user:
-//     [u16 name_len][name][u8 role][16 salt][32 hash]
-//
-// v2 (v4.8.0 — adds SCRAM):
-//   [u8 format_version = 2]    // distinguishes from v1 (where the
-//                                 first byte is the LO of user_count
-//                                 u32, never 0xff)
-//   [u32 user_count]
-//   for each user:
-//     [u16 name_len][name][u8 role][16 salt][32 hash]
-//     [u8 scram_present]       // 0 or 1
-//     if scram_present:
-//       [u32 iters][16 scram_salt][32 stored_key][32 server_key]
-//
-// We use byte 0xff as the v2 marker — v1 would have to have ≥
-// 4 billion users for its first byte to be 0xff, so the version
-// switch is unambiguous.
+// Snapshot layouts (inside the engine's magic + version envelope). v1 is a
+// u32 user count then `[u16 name_len][name][u8 role][16 salt][32 hash]` per
+// user; every later one starts with a marker byte a v1 count's low byte
+// never takes, and appends to v1's per-user record: v2 the SCRAM verifier
+// (presence byte + iters, salt, keys), v3 `mysql_native_password`, v4
+// `caching_sha2_password`, v5 the role attributes and a trailing membership
+// block, v6 `password_declared`, v7 the role oids (`oids`).
 
 const SCRAM_FORMAT_MARKER: u8 = 0xff;
-/// v7.17.0 Phase 3.P0-71 — v3 format marker. v3 extends v2 by
-/// appending an optional `mysql_native_password` SHA1(SHA1(pwd))
-/// per user.
 const MYSQL_NATIVE_FORMAT_MARKER: u8 = 0xfe;
-/// v7.17.0 Phase 3.P0-72 — v4 format marker. v4 extends v3 by
-/// also appending an optional `caching_sha2_password`
-/// SHA256(SHA256(pwd)) per user. Writer always emits v4;
-/// reader understands v1 / v2 / v3 / v4.
 const CACHING_SHA2_FORMAT_MARKER: u8 = 0xfd;
-/// v7.39 (read01 round 58) — v5 format marker. v5 extends v4 with the PG role
-/// attributes (login / inherit / superuser) per user and a trailing role
-/// MEMBERSHIP block. Writer always emits v5; reader understands v1 … v5.
 const ROLE_ATTRS_FORMAT_MARKER: u8 = 0xfc;
-/// v7.39 (round 548) — v6: v5 plus a `password_declared` byte per user.
 const PASSWORD_DECLARED_FORMAT_MARKER: u8 = 0xfb;
 
 pub(crate) fn serialize_users(store: &UserStore) -> Vec<u8> {
     let per_user_floor = 2 + 16 + 1 + SALT_LEN + HASH_LEN + 1 + 1;
     let mut out = Vec::with_capacity(1 + 4 + store.len() * per_user_floor);
-    // v7.17.0 Phase 3.P0-72 — bump on-disk format to v4 so the
-    // per-user `caching_sha2_password` hash trails the
-    // mysql_native block.
-    out.push(PASSWORD_DECLARED_FORMAT_MARKER);
+    out.push(oids::ROLE_OIDS_FORMAT_MARKER);
     out.extend_from_slice(
         &u32::try_from(store.users.len())
             .expect("≤ 4G users")
@@ -748,6 +724,7 @@ pub(crate) fn serialize_users(store: &UserStore) -> Vec<u8> {
         out.extend_from_slice(&rl.to_le_bytes());
         out.extend_from_slice(role.as_bytes());
     }
+    store.write_oids(&mut out);
     out
 }
 
@@ -798,7 +775,10 @@ pub(crate) fn deserialize_users(buf: &[u8]) -> Result<UserStore, UserDeserialize
         caching_sha2_present_inline,
         role_attrs_inline,
         password_declared_inline,
-    ) = if !buf.is_empty() && buf[0] == PASSWORD_DECLARED_FORMAT_MARKER {
+    ) = if !buf.is_empty() && buf[0] == oids::ROLE_OIDS_FORMAT_MARKER {
+        p += 1;
+        (true, true, true, true, true)
+    } else if !buf.is_empty() && buf[0] == PASSWORD_DECLARED_FORMAT_MARKER {
         p += 1;
         (true, true, true, true, true)
     } else if !buf.is_empty() && buf[0] == ROLE_ATTRS_FORMAT_MARKER {
@@ -816,6 +796,7 @@ pub(crate) fn deserialize_users(buf: &[u8]) -> Result<UserStore, UserDeserialize
     } else {
         (false, false, false, false, false)
     };
+    let oids_inline = buf.first() == Some(&oids::ROLE_OIDS_FORMAT_MARKER);
     let count_bytes = take(&mut p, 4, buf)?;
     let count = u32::from_le_bytes(count_bytes.try_into().unwrap()) as usize;
     let mut store = UserStore::new();
@@ -917,6 +898,7 @@ pub(crate) fn deserialize_users(buf: &[u8]) -> Result<UserStore, UserDeserialize
                 password_declared,
                 inherit,
                 superuser,
+                oid: 0,
             },
         );
     }
@@ -934,6 +916,11 @@ pub(crate) fn deserialize_users(buf: &[u8]) -> Result<UserStore, UserDeserialize
                 .to_string();
             store.add_member(&role, &member);
         }
+    }
+    if oids_inline {
+        store.read_oids(buf, &mut p)?;
+    } else {
+        store.number_by_position();
     }
     if p != buf.len() {
         return Err(UserDeserializeError::Truncated);
@@ -1065,9 +1052,10 @@ mod tests {
         // v7.39 (round 548): and to the v6 marker (0xfb), which adds a
         // per-user `password_declared` byte. An empty store's bytes are
         // unchanged apart from the marker.
+        // v7 (0xfa) appends the next role oid (`oids`).
         let s = UserStore::new();
         let bytes = serialize_users(&s);
-        assert_eq!(bytes, [0xfb, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(bytes, [0xfa, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         let s2 = deserialize_users(&bytes).unwrap();
         assert!(s2.is_empty());
     }
@@ -1136,7 +1124,7 @@ mod p0_71_tests {
         s.create("alice", "wonderland", Role::Admin, [4u8; SALT_LEN])
             .unwrap();
         let bytes = serialize_users(&s);
-        assert_eq!(bytes[0], 0xfb, "v6 marker advertised (round 548)");
+        assert_eq!(bytes[0], 0xfa, "v7 marker advertised (role oids)");
         let s2 = deserialize_users(&bytes).unwrap();
         let r1 = s.get("alice").unwrap();
         let r2 = s2.get("alice").unwrap();

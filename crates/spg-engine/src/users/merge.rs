@@ -49,6 +49,7 @@ impl UserStore {
                 }
             }
         }
+        self.renumber_clashes(start, theirs);
         self
     }
 }

@@ -94,16 +94,16 @@ impl RoleDirectory {
         });
         let mut next = BOOTSTRAP_OID + 1;
         for (name, rec) in users.iter() {
+            next = next.max(i64::from(rec.oid) + 1);
             if Some(name) != bootstrap {
                 entries.push(RoleEntry {
-                    oid: next,
+                    oid: i64::from(rec.oid),
                     name: String::from(name),
                     superuser: rec.superuser,
                     inherit: rec.inherit,
                     can_login: rec.can_login,
                 });
             }
-            next += 1;
         }
         for (oid, name) in PREDEFINED {
             if !users.contains(name) {

@@ -98,7 +98,6 @@ mod e2e_chaos_async_commit;
     unused_variables
 )]
 mod e2e_chaos_freeze;
-#[allow(unused_mut, unused_variables, clippy::uninlined_format_args)]
 mod e2e_chaos_logical;
 #[allow(
     clippy::cast_lossless,
@@ -497,6 +496,7 @@ mod e2e_replication_filter;
 mod e2e_restore_drill;
 mod e2e_returning_command_tag_round131;
 mod e2e_rls_authenticated_round830;
+mod e2e_role_oids_920;
 mod e2e_role_tx_round828;
 mod e2e_roles_without_tier_920;
 mod e2e_row_locks_round297;
