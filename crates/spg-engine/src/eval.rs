@@ -2847,13 +2847,8 @@ fn eval_cast_arm(
             return Ok(Value::RegClass(oid, name.into_boxed_str()));
         }
     }
-    // 8.0.3 — `'mood'::regtype` names a USER type too: enums, composites
-    // and domains are in pg_type, at the oids `user_type_oids` gives them.
-    // The cast has no catalog, so it answered `type "mood" does not exist`
-    // and `WHERE contypid = 'posint'::regtype` — how a tool reads a domain's
-    // constraints — could not be written.
-    // And an oid names one too: `atttypid::regtype` on a column of a user
-    // type answered the number.
+    // 8.0.3 — `'mood'::regtype` and `atttypid::regtype` name a USER type
+    // too, at the oid `user_type_oids` gives it in pg_type.
     if matches!(target, CastTarget::RegType)
         && let Some(cat) = ctx.catalog
         && let Value::Int(_) | Value::BigInt(_) = v
@@ -2889,6 +2884,12 @@ fn eval_cast_arm(
                 spg_sql::namespace::display_key(&n).into(),
             ));
         }
+    }
+    if matches!(target, CastTarget::RegType)
+        && let Some(cat) = ctx.catalog
+        && let Some(row_type) = crate::system_catalog::row_types::as_regtype(cat, &v)
+    {
+        return Ok(row_type);
     }
     // v7.38 (read01 P6.40) — a cast to a user DOMAIN (`x::posint`)
     // enforces the domain's NOT NULL + CHECK constraints, matching PG.
@@ -3801,6 +3802,11 @@ fn eval_function_call_arm(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
+    if name.eq_ignore_ascii_case("pg_typeof")
+        && let Some(row_type) = crate::row_typeof::answer(args, ctx)
+    {
+        return Ok(row_type);
+    }
     let v = match eval_function_call_inner(name, args, row, ctx) {
         Ok(v) => v,
         Err(e) => return Err(name_the_call_pg_s_way(e, name, args, ctx)),
@@ -3829,11 +3835,8 @@ fn eval_function_call_arm(
 ///                        SPG: … (text, text) …
 /// ```
 ///
-/// 183 sites across the evaluator write the `needs …, got …` sentence,
-/// so the rewrite is here, where the call's own expressions are in hand
-/// — the same place `unknown_literal_cmp_error` and
-/// `name_untyped_concat_operands` already rename operands PostgreSQL
-/// names differently.
+/// 183 sites write the `needs …, got …` sentence, so the rewrite is
+/// here, where the call's own expressions are in hand.
 ///
 /// It fires only when EVERY argument can be typed: a rewrite that
 /// guessed at one would trade a clumsy sentence for a false one. And it
@@ -4113,11 +4116,8 @@ fn eval_function_call_inner(
     {
         return Ok(Value::Int(mysql_coercibility(arg)));
     }
-    // v7.39 (round 258) — `pg_typeof` over an ENUM. An enum value travels
-    // as `Value::Text` (its label), so the value-driven namer answered
-    // `text`; the type lives in the EXPRESSION, which this arm still has.
-    // `expr_enum_type_name` resolves a column or a cast statically — the
-    // same static-only discipline round 253 used for EXTRACT's type name.
+    // v7.39 (round 258) — `pg_typeof` over an ENUM: its value is the label
+    // text, so the type is read from the expression, statically.
     if name.eq_ignore_ascii_case("pg_typeof")
         && let [arg] = args
     {

@@ -6522,13 +6522,8 @@ impl Engine {
                     spg_sql::namespace::schema_of(&key),
                     new_name,
                 );
-                if cat
-                    .user_type_key(&spg_sql::namespace::written_key(&renamed))
-                    .is_some()
-                {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "type \"{new_name}\" already exists"
-                    )));
+                if types::type_name_taken(cat, &renamed) {
+                    return Err(types::type_exists(&renamed));
                 }
                 if !cat.rename_type(&key, &renamed) {
                     return Err(EngineError::Unsupported(alloc::format!(
@@ -6844,19 +6839,8 @@ impl Engine {
             }
         }
         let cat = self.active_catalog();
-        if cat.domain_types().contains_key(&s.name) {
-            return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                alloc::format!("domain \"{}\" already exists", s.name),
-            )));
-        }
-        if cat.get(&s.name).is_some()
-            || cat.has_sequence(&s.name)
-            || cat.has_view(&s.name)
-            || cat.enum_types().contains_key(&s.name)
-        {
-            return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                alloc::format!("domain {:?} would shadow an existing object", s.name),
-            )));
+        if types::type_name_taken(cat, &s.name) {
+            return Err(types::type_exists(&s.name));
         }
         // v7.39 (round 259) — `CREATE DOMAIN child AS parent`: the parent
         // supplies the ultimate scalar type (the parser typed the unknown

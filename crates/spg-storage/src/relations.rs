@@ -36,6 +36,9 @@ impl Catalog {
                 name: schema.name.clone(),
             });
         }
+        if !transient {
+            self.relation_name_free(&schema.name, true)?;
+        }
         let idx = self.tables.len();
         let name = schema.name.clone();
         let mut t = Table::new(schema);
@@ -156,6 +159,7 @@ impl Catalog {
                 "rename_table: target name \"{new}\" already exists"
             )));
         }
+        self.relation_name_free(new, false)?;
         let idx = self
             .by_name
             .make_mut()
@@ -179,10 +183,8 @@ impl Catalog {
         Ok(())
     }
 
-    /// v7.17.0 Phase 1.2 — install a VIEW. `or_replace=true`
-    /// overwrites an existing entry; `if_not_exists=true` is a
-    /// silent no-op when the name is taken. Errors if both flags
-    /// are off and the name collides.
+    /// v7.17.0 Phase 1.2 — install a VIEW, replacing one of the name when
+    /// `or_replace`, or doing nothing then when `if_not_exists`.
     pub fn create_view(
         &mut self,
         def: ViewDef,
@@ -191,7 +193,6 @@ impl Catalog {
     ) -> Result<(), StorageError> {
         if self.views.contains_key(&def.name) {
             if or_replace {
-                self.mark_nontable_dirty(NonTableKind::View, &def.name);
                 self.mark_nontable_dirty(NonTableKind::View, &def.name);
                 self.views.make_mut().insert(def.name.clone(), def);
                 return Ok(());
@@ -219,6 +220,7 @@ impl Catalog {
                 def.name
             )));
         }
+        self.relation_name_free(&def.name, true)?;
         self.assign_relation_oid(OidClass::View, &def.name);
         self.views.make_mut().insert(def.name.clone(), def);
         Ok(())
@@ -243,6 +245,7 @@ impl Catalog {
                 name: String::from(new),
             });
         }
+        self.relation_name_free(new, false)?;
         self.mark_nontable_dirty(NonTableKind::View, old);
         self.mark_nontable_dirty(NonTableKind::View, new);
         if let Some(mut def) = self.views.make_mut().remove(old) {

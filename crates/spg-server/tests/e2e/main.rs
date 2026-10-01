@@ -46,7 +46,6 @@ mod e2e_audit;
 )]
 mod e2e_audit_verify;
 mod e2e_auth;
-#[allow(unused_mut, unused_variables, clippy::uninlined_format_args)]
 mod e2e_auto_analyze;
 mod e2e_autovacuum_worker_round173;
 #[allow(
@@ -502,6 +501,7 @@ mod e2e_role_tx_round828;
 mod e2e_roles_without_tier_920;
 mod e2e_row_locks_round297;
 mod e2e_row_redo_920;
+mod e2e_row_types_920;
 mod e2e_rule_recursion_920;
 mod e2e_schema_catalog_surfaces_901;
 #[allow(clippy::uninlined_format_args)]

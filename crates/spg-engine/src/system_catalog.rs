@@ -14,6 +14,7 @@ mod pg_ts_config;
 pub(crate) mod proc_argtypes;
 pub(crate) mod proc_strict;
 mod relation_oids;
+pub(crate) mod row_types;
 mod triggerdef;
 mod user_collations;
 pub(crate) mod user_types;
@@ -4498,8 +4499,8 @@ pub(crate) fn synth_pg_class(
             Value::text(tname.clone()),
             // v7.38.14 — `pg_temp_N` for a session's temporary relation.
             Value::BigInt(namespace_oid_for_relname(cat, &stored)),
-            Value::BigInt(0), // reltype (composite type OID; SPG no composite)
-            Value::BigInt(0), // reloftype
+            Value::BigInt(this_oid), // reltype: the row type has the relation's oid
+            Value::BigInt(0),        // reloftype
             Value::BigInt(roles.owner_oid(schema_ref.owner.as_deref())),
             // 8.0.3 — heap (2) for a table and a materialized view, as PG
             // reports; a partitioned parent stores nothing and has none.
@@ -4600,8 +4601,8 @@ pub(crate) fn synth_pg_class(
             Value::BigInt(view_oid),
             Value::text(vname.to_string()),
             Value::BigInt(namespace_oid_for_relname(cat, stored)),
-            Value::BigInt(0), // reltype
-            Value::BigInt(0), // reloftype
+            Value::BigInt(view_oid), // reltype
+            Value::BigInt(0),        // reloftype
             Value::BigInt(
                 roles.owner_oid(cat.object_owner(spg_storage::NonTableKind::View, stored))
             ),
@@ -15391,15 +15392,9 @@ pub(crate) fn synth_pg_type(
             Value::BigInt(0),              // typrelid (composite-type table OID)
             Value::RegProc(0, "-".into()), // typsubscript
             Value::BigInt(elem),
-            // v7.39 (round 640) — typarray names the type's array type,
-            // and PG's invariant is that it resolves: zero dangling
-            // pointers there, measured. SPG had 16 — `bit` naming 1561,
-            // `int4range` naming 3905, one for every type rounds 635 and
-            // 638 added — because it listed the scalar and not the array,
-            // and it does not HAVE the array (`pg_typeof(NULL::bit[])`
-            // is `unknown`). Naming a type nothing carries is the false
-            // claim; 0 is what PG itself writes for a type with no array
-            // type. The real number comes back when the array type does.
+            // v7.39 (round 640) — typarray names the type's array type, which
+            // must resolve (PG has no dangling one). A type whose array SPG
+            // does not carry writes 0, as PG does for a type with no array.
             Value::BigInt(arr),
             // round 543 — the seven I/O-function oids, all 0: SPG's I/O
             // is not a catalogued function, so there is nothing to name.
@@ -15484,8 +15479,7 @@ pub(crate) fn synth_pg_type(
     // nothing — for a type that casts, compares and reports itself correctly
     // everywhere else. Composites and domains were absent for the same reason.
     // `typbasetype` carries the domain's base OID, which is what tells a
-    // client the domain is over an integer; a composite's `typrelid` stays 0
-    // because SPG does not give one a backing relation.
+    // client the domain is over an integer.
     let (enum_oids, composite_oids, domain_oids) = user_type_oids(cat);
     // 7.38.1 S5.1 — build_row stamps pg_catalog (11) for the builtin
     // types above; a USER type lives in its own schema, under its bare
@@ -15516,6 +15510,9 @@ pub(crate) fn synth_pg_type(
         r.values[11] = Value::BigInt(user_types::composite_relation_oid(cat, &name));
         rows.push(r);
     }
+    rows.extend(row_types::pg_type_rows(cat, roles, |oid, name| {
+        build_row(oid, name, -1, "c", "C", 0, 0, "-")
+    }));
     for (name, oid) in domain_oids {
         let base = cat
             .domain_types()

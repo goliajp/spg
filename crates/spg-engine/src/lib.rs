@@ -101,8 +101,7 @@ mod world;
 /// 9.0.0 (N23) — every `information_schema` relation PostgreSQL 18.6
 /// publishes, for the pin that asks each one whether it answers.
 ///
-/// Public because the pin lives in the e2e crate; the list itself is
-/// the module's, read off PG's own `information_schema.columns`.
+/// Public for the e2e pin; read off PG's `information_schema.columns`.
 #[must_use]
 pub fn info_schema_relation_names_for_test() -> alloc::vec::Vec<&'static str> {
     info_schema::info_schema_relation_names().collect()
@@ -148,6 +147,7 @@ mod rls;
 mod role_admin;
 mod role_directory;
 mod row_redo;
+mod row_typeof;
 mod rule_recursion;
 mod rules;
 pub mod scalarsq_streaming;

@@ -50,6 +50,7 @@ mod sequences;
 mod shadowing;
 pub mod signature;
 mod ts_configs;
+mod type_names;
 mod type_refs;
 pub use aggregates::AggregateDef;
 pub use attnums::DroppedColumn;
@@ -9541,6 +9542,11 @@ pub enum StorageError {
     DuplicateTable {
         name: String,
     },
+    /// A type of this name exists; `hint` when a relation's would meet it.
+    DuplicateType {
+        name: String,
+        hint: bool,
+    },
     TableNotFound {
         name: String,
     },
@@ -9565,17 +9571,14 @@ pub enum StorageError {
     ColumnNotFound {
         column: String,
     },
-    /// On-disk format failed to parse — corrupted file, wrong magic, truncated
-    /// payload, or unknown tag bytes.
+    /// On-disk format failed to parse (corrupt, truncated, unknown tag).
     Corrupt(String),
     /// v6.0.4 — ALTER INDEX targeted an index name that doesn't
     /// exist on any table in this catalog.
     IndexNotFound {
         name: String,
     },
-    /// v6.0.4 — operation requested isn't supported on this index
-    /// kind / column type (e.g. ALTER INDEX REBUILD on a `BTree`
-    /// index, or REBUILD WITH (encoding=…) on a non-vector column).
+    /// v6.0.4 — an operation this index kind or column type lacks.
     Unsupported(String),
     /// v7.39 (round 220) — a CYCLE-less sequence ran past its bound.
     /// PG's 2200H phrasing: `nextval: reached maximum value of
@@ -9592,13 +9595,18 @@ impl fmt::Display for StorageError {
         match self {
             // v7.39 (read01 round 47) — PG's 42P07 wording.
             Self::DuplicateTable { name } => write!(f, "relation \"{name}\" already exists"),
-            // v7.39 (read01 round 47) — PG's wording for a missing relation
-            // (42P01). DROP TABLE says "table" and raises its own error at
-            // the engine; every other path (SELECT / ALTER / …) says
-            // "relation", which is what this carries.
-            // 9.0.0 (C9) — a key carries its schema, and the sentence
-            // writes it the way PostgreSQL writes it: `sa.t`, not the
-            // separator the key holds it with.
+            Self::DuplicateType { name, hint } => {
+                write!(f, "type \"{name}\" already exists")?;
+                if *hint {
+                    f.write_str(
+                        "\nHINT:  A relation has an associated type of the same name, so you \
+                         must use a name that doesn't conflict with any existing type.",
+                    )?;
+                }
+                Ok(())
+            }
+            // PG's 42P01 wording (DROP TABLE says "table" at the engine);
+            // a key's schema is written `sa.t`, not with its separator.
             Self::TableNotFound { name } => write!(
                 f,
                 "relation \"{}\" does not exist",
@@ -9618,9 +9626,7 @@ impl fmt::Display for StorageError {
                 "type mismatch in column {column:?} (position {position}): expected {expected}, got {actual}"
             ),
             Self::NullInNotNull { column } => {
-                // v7.39 (SQLSTATE fidelity) — PG's 23502 phrasing (the
-                // relation-qualified long form is added by engine call
-                // sites that know the table name).
+                // PG's 23502 phrasing; callers that know the table add it
                 write!(
                     f,
                     "null value in column \"{column}\" violates not-null constraint"
@@ -9628,14 +9634,8 @@ impl fmt::Display for StorageError {
             }
             // v7.39 (read01 round 47) — an index is a relation to PG (42P07).
             Self::DuplicateIndex { name } => write!(f, "relation \"{name}\" already exists"),
-            // v7.39 (round 701) — PG's wording, and the same fix `EvalError::
-            // ColumnNotFound` took in read01 round 81 with the same reason:
-            // "column not found: x" matches none of the wire layer's `does
-            // not exist` patterns, so a missing column reached the client as
-            // the generic error class. The eval-side variant was changed and
-            // the storage-side one was not, so which sentence you got
-            // depended on which layer noticed — `CREATE INDEX ix ON t(nope)`
-            // came out of storage and kept the old spelling.
+            // v7.39 (round 701) — PG's wording, as `EvalError::ColumnNotFound`
+            // says it: the wire layer classifies by the `does not exist`.
             Self::ColumnNotFound { column } => write!(f, "column \"{column}\" does not exist"),
             Self::Corrupt(detail) => write!(f, "corrupt on-disk format: {detail}"),
             Self::IndexNotFound { name } => write!(f, "index \"{name}\" does not exist"),

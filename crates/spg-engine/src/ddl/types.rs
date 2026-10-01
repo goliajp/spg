@@ -14,42 +14,17 @@ impl Engine {
         mut s: spg_sql::ast::CreateTypeStatement,
     ) -> Result<QueryResult, EngineError> {
         s.name = self.object_create_key(&s.name)?;
-        // Name-collision check against tables / sequences / views /
-        // materialized views.
         let cat = self.active_catalog();
-        if cat.get(&s.name).is_some() {
-            return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                alloc::format!("type {:?} would shadow an existing table", s.name),
-            )));
+        if type_name_taken(cat, &s.name) {
+            return Err(type_exists(&s.name));
         }
-        if cat.has_sequence(&s.name) {
-            return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                alloc::format!("type {:?} would shadow an existing sequence", s.name),
-            )));
-        }
-        if cat.has_view(&s.name) {
-            return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                alloc::format!("type {:?} would shadow an existing view", s.name),
-            )));
-        }
-        // v7.37.42-T2 ζ-B — pre-check collision with the
-        // composite registry too, so creating ENUM with a name
-        // already used by a composite (or vice versa) fails
-        // uniformly regardless of which kind comes first.
-        if cat.composite_types().contains_key(&s.name) {
-            return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                alloc::format!("type \"{}\" already exists", bare_of(&s.name)),
-            )));
-        }
-        if cat.enum_types().contains_key(&s.name) {
-            return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                alloc::format!("type \"{}\" already exists", bare_of(&s.name)),
-            )));
-        }
-        if cat.domain_types().contains_key(&s.name) {
-            return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                alloc::format!("type \"{}\" already exists", bare_of(&s.name)),
-            )));
+        // a composite type is a relation too, so it meets a sequence
+        if matches!(s.kind, spg_sql::ast::TypeKind::Composite { .. }) && cat.has_sequence(&s.name) {
+            return Err(EngineError::Storage(
+                spg_storage::StorageError::DuplicateTable {
+                    name: bare_of(&s.name).into(),
+                },
+            ));
         }
         // v7.37.42-T2 ζ-B — composite types now live in their own
         // catalog registry (composite_types), parallel to enum_types
@@ -147,4 +122,21 @@ impl Engine {
             modified_catalog: self.catalog_change_is_committed(),
         })
     }
+}
+
+/// Whether a type named `key` would meet another: a user type, or the row
+/// type of a table, view or materialized view (a sequence has none).
+pub(crate) fn type_name_taken(cat: &spg_storage::Catalog, key: &str) -> bool {
+    cat.get_by_key(key).is_some()
+        || cat.has_view(key)
+        || cat.composite_types().contains_key(key)
+        || cat.enum_types().contains_key(key)
+        || cat.domain_types().contains_key(key)
+}
+
+pub(crate) fn type_exists(key: &str) -> EngineError {
+    EngineError::Storage(spg_storage::StorageError::DuplicateType {
+        name: bare_of(key).into(),
+        hint: false,
+    })
 }

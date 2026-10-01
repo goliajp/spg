@@ -17325,8 +17325,7 @@ fn apply_function_dispatch(
             // name. Round 621 put enums, composites and domains into
             // `pg_type`; this reader had to learn them too, or
             // `format_type(t.oid, -1)` over `pg_type` answered `???` for a row
-            // `pg_type` had just started returning. Owned, not leaked: this
-            // runs once per row of whatever is being described.
+            // `pg_type` had just started returning.
             // 9.0.0 — `_owned` resolves the ARRAY oids too, through
             // `ARRAY_TYPE_OIDS`. The scalar-only lookup made
             // `format_type(1008, -1)` answer `???` where PostgreSQL 18.6
@@ -17346,6 +17345,7 @@ fn apply_function_dispatch(
                             })
                     })
                 })
+                .or_else(|| crate::system_catalog::row_types::row_type_name(ctx.catalog?, oid))
             else {
                 return Ok(Value::text::<String>("???".into()));
             };

@@ -3597,6 +3597,7 @@ impl Engine {
         if let Some(lowered) = self.lower_record_expansion(stmt)? {
             return self.exec_select_cancel_inner(&lowered, cancel);
         }
+        crate::row_typeof::note_from(stmt);
         // v7.17.0 Phase 1.2 — user-defined VIEW expansion. If the
         // FROM / JOIN graph references any catalogued view name,
         // re-parse the view body and prepend it as a synthetic
@@ -10176,16 +10177,15 @@ impl Engine {
     where
         F: FnMut(crate::StreamItem<'_>) -> Result<(), EngineError>,
     {
+        crate::row_typeof::note_from(stmt);
         // Shape gates — keep the streamable surface narrow on
         // purpose. The fall-back path still handles everything else.
         let Some(from) = &stmt.from else {
             return Ok(None);
         };
-        // v7.40.10 — the FROM kinds this path can actually produce rows
-        // for, as a match with NO wildcard arm: a kind added to
-        // `FromItemKind` is a compile error here rather than a statement
-        // that falls through to the table lookup and answers
-        // `relation "<the function's own name>" does not exist`.
+        // v7.40.10 — the FROM kinds this path produces rows for, with NO
+        // wildcard arm: a new `FromItemKind` must be placed here, not fall
+        // through to the table lookup (`relation "<fn>" does not exist`).
         //
         // Which is what `SELECT * FROM jsonb_each_text('{"a":1}'::jsonb)`
         // did over the extended protocol, while `count(*)` over the same

@@ -289,11 +289,8 @@ impl Engine {
     /// each output row depends only on its outer row + the per-row
     /// scalar subquery evaluation.
     ///
-    /// `emit` takes `&[Value<'a>]` (not `&Row`) so the per-row
-    /// projection buffer can be reused via `clear()` + `push()`
-    /// without a per-row outer `Vec` alloc. The arena lifetime `'a`
-    /// is anchored by the caller's `&'a Bump`; the buffer + any
-    /// future `&'a str` cell payloads (Phase 3) inherit it.
+    /// `emit` takes `&[Value<'a>]` (not `&Row`) so the per-row buffer is
+    /// reused without a per-row `Vec`; `'a` is the caller's `&'a Bump`.
     ///
     /// Returns the column schema + total emitted row count
     /// (post-OFFSET, post-LIMIT).
@@ -307,6 +304,7 @@ impl Engine {
     where
         F: FnMut(&[ColumnSchema], &[Value<'a>]) -> Result<(), EngineError>,
     {
+        crate::row_typeof::note_from(stmt);
         if !is_scalarsq_streaming_shape(stmt) {
             return Err(EngineError::Unsupported(
                 "exec_scalarsq_streaming: not a streaming-shape SELECT".to_string(),

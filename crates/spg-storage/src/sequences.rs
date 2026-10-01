@@ -25,6 +25,7 @@ impl Catalog {
                 def.name
             )));
         }
+        self.relation_name_free(&def.name, true)?;
         self.mark_nontable_dirty(NonTableKind::Sequence, &def.name);
         self.assign_relation_oid(OidClass::Sequence, &def.name);
         self.sequences.make_mut().insert(def.name.clone(), def);
