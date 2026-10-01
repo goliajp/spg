@@ -341,10 +341,11 @@ impl Engine {
         // its presence enables capture too (the fan-out below copies;
         // `last_redo` stays the embedding layer's alone).
         let matview_capture = !self.world.matview_maintainable.is_empty();
-        // 9.2.0 — a statement outside a transaction that shares the
-        // committed database only reads it: it has no rows to capture, and
-        // the switch is the committed catalog's.
-        let reads_the_base = self.world.is_shared() && !self.tx_catalogs.contains_key(&tx_id);
+        // 9.2.0 — a statement sharing the committed database only reads it
+        // (outside a transaction, or in one writing in place): no rows to
+        // capture, and the switch is the committed catalog's.
+        let reads_the_base =
+            self.world.is_shared() && self.tx_catalogs.get(&tx_id).is_none_or(|s| s.in_place);
         let captures = (self.redo_capture || matview_capture) && !reads_the_base;
         if captures {
             self.active_catalog_mut().enable_redo_all();
@@ -367,9 +368,8 @@ impl Engine {
             // caught it.
             self.active_catalog_mut().disable_redo_all();
         }
-        // v7.38 Epic P (panic isolation) — run statement execution
-        // behind a catch_unwind firewall so a panic in query
-        // processing surfaces as an ordinary `EngineError` (after
+        // v7.38 Epic P (panic isolation) — behind a catch_unwind firewall
+        // a panic in query processing surfaces as an `EngineError` (after
         // rolling the in-flight tx back) instead of unwinding through
         // the server's engine `RwLock` write guard (which would poison
         // it) or aborting the process. NO-OP under the release

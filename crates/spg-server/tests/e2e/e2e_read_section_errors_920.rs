@@ -107,3 +107,27 @@ fn naming_a_missing_role_is_an_error_not_a_stopped_server() {
     drop(server);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// After a materialized view was refreshed, a read in a transaction took
+/// the committed catalog for writing to switch row capture, and the server
+/// stopped.
+#[test]
+fn a_read_in_a_transaction_after_a_refresh_leaves_the_server_up() {
+    use crate::e2e_drop_column_920::{one, start};
+    use crate::e2e_table_locks_920::{ok, unique_dir};
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for sql in [
+        "CREATE TABLE t (id int PRIMARY KEY, a int)",
+        "CREATE MATERIALIZED VIEW mv AS SELECT * FROM t",
+        "REFRESH MATERIALIZED VIEW mv",
+        "BEGIN",
+    ] {
+        ok(&mut s, sql);
+    }
+    assert_eq!(one(&mut s, "SELECT count(*) FROM mv"), "0");
+    ok(&mut s, "ROLLBACK");
+    assert_eq!(one(&mut s, "SELECT 42"), "42");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
