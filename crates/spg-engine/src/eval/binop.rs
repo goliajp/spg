@@ -6489,21 +6489,15 @@ pub(super) fn compare(
             | Value::RegType(b, _)
             | Value::Reg(_, b, _),
         ) => i64::from(*a).cmp(b),
-        // Text form compares by name (the pre-dual-shape contract).
+        // Text: digits are an oid, anything else the object's name now.
         (
-            Value::RegClass(_, a)
-            | Value::RegProc(_, a)
-            | Value::RegType(_, a)
-            | Value::Reg(_, _, a),
+            Value::RegClass(..) | Value::RegProc(..) | Value::RegType(..) | Value::Reg(..),
             Value::Text(b),
-        ) => a.as_ref().cmp(b.as_ref()),
+        ) => crate::reg_names::cmp_text(l, b),
         (
             Value::Text(a),
-            Value::RegClass(_, b)
-            | Value::RegProc(_, b)
-            | Value::RegType(_, b)
-            | Value::Reg(_, _, b),
-        ) => a.as_ref().cmp(b.as_ref()),
+            Value::RegClass(..) | Value::RegProc(..) | Value::RegType(..) | Value::Reg(..),
+        ) => crate::reg_names::cmp_text(r, a).reverse(),
         // v7.37.17 — same-type array `=` / `<>` / `<` / `<=` / `>` /
         // `>=` for the remaining Ord-element array variants. PG's
         // `array_cmp` total order = element-wise (`cmp_array`); uuid is

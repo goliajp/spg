@@ -202,3 +202,32 @@ fn the_native_protocol_reads_it_as_named_now() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+/// Against text a reg* value is its oid when the text is a number (`c =
+/// '1259'` is `pg_class` on PostgreSQL) and its name as of now otherwise.
+#[test]
+fn a_stored_object_identifier_compares_with_text_by_oid_or_by_its_name_now() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for sql in [
+        "CREATE TABLE t2 (x int)",
+        "CREATE TABLE t (c regclass)",
+        "INSERT INTO t VALUES ('pg_class'), ('t2')",
+    ] {
+        ok(&mut s, sql);
+    }
+    for (sql, want) in [
+        ("SELECT count(*) FROM t WHERE c = '1259'", "1"),
+        ("SELECT count(*) FROM t WHERE c < '2000'", "1"),
+        (
+            "SELECT count(*) FROM t WHERE c IN ('pg_class', 'pg_type')",
+            "1",
+        ),
+    ] {
+        assert_eq!(one(&mut s, sql), want, "{sql}");
+    }
+    ok(&mut s, "ALTER TABLE t2 RENAME TO t3");
+    assert_eq!(one(&mut s, "SELECT count(*) FROM t WHERE c IN ('t3')"), "1");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

@@ -114,6 +114,27 @@ fn named(v: &Value<'_>, scope: RegScope<'_>) -> Option<String> {
     })
 }
 
+/// A reg* value against text: an oid when the text is one, as PostgreSQL
+/// reads `c = '1259'`; otherwise the name the value reads as now.
+pub(crate) fn cmp_text(reg: &Value<'_>, text: &str) -> core::cmp::Ordering {
+    let oid = match reg {
+        Value::RegClass(o, _)
+        | Value::RegProc(o, _)
+        | Value::RegType(o, _)
+        | Value::Reg(_, o, _) => *o,
+        _ => 0,
+    };
+    let t = text.trim();
+    if !t.is_empty()
+        && t.bytes().all(|b| b.is_ascii_digit())
+        && let Ok(n) = t.parse::<i64>()
+    {
+        return oid.cmp(&n);
+    }
+    let now = reg_text(reg).unwrap_or_else(|| crate::eval::value_to_text(reg));
+    now.as_str().cmp(text)
+}
+
 /// A user type's name, or a relation's row type's.
 fn user_type(cat: &Catalog, oid: i64) -> Option<String> {
     let key = u32::try_from(oid)
