@@ -74,6 +74,17 @@ pub(super) fn copy_sqlstate(msg: &str) -> Option<&'static str> {
 /// 9.2.0 — schemas and who may give or change one; locking clauses a query
 /// cannot take.
 pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
+    // ALTER ROLE … RENAME TO
+    if msg.contains("user cannot be renamed") {
+        return Some("0A000");
+    }
+    if msg.contains("role name \"") && msg.contains("\" is reserved") {
+        return Some("42939");
+    }
+    // CREATE ROLE, and a rename onto a role that is there
+    if msg.contains("role \"") && msg.contains("\" already exists") {
+        return Some("42710");
+    }
     if msg.contains("cannot be applied to the nullable side of an outer join")
         || (msg.contains("FOR ") && msg.contains(" is not allowed with "))
     {

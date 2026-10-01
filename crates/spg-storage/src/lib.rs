@@ -41,6 +41,7 @@ pub mod quantize;
 mod reg_kind;
 mod reg_seen;
 mod relations;
+mod role_names;
 pub mod row_header;
 pub mod row_locator;
 mod schema_acls;
@@ -9581,8 +9582,7 @@ pub enum StorageError {
     },
     /// v6.0.4 — an operation this index kind or column type lacks.
     Unsupported(String),
-    /// v7.39 (round 220) — a CYCLE-less sequence ran past its bound (PG's
-    /// 2200H; `is_max: false` is the MINVALUE direction).
+    /// v7.39 (round 220) — a CYCLE-less sequence past its bound (2200H).
     SequenceExhausted {
         name: String,
         limit: i64,

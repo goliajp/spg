@@ -474,13 +474,15 @@ pub enum Statement {
         options: Vec<(String, Option<String>)>,
     },
     /// v7.39 (round 750) — `ALTER ROLE|USER <name> … PASSWORD 'x' |
-    /// PASSWORD NULL`. The one attribute of the no-op family with a
-    /// SECURITY consequence: it was silently dropped (ledgered r710),
-    /// so a rotated credential never rotated. `None` = PASSWORD NULL
-    /// (the role keeps existing but can no longer password-auth).
+    /// PASSWORD NULL` (`None`: the role can no longer password-auth).
     AlterRolePassword {
         name: String,
         password: Option<String>,
+    },
+    /// `ALTER ROLE|USER <name> RENAME TO <new_name>`.
+    AlterRoleRename {
+        name: String,
+        new_name: String,
     },
     /// `ALTER {SEQUENCE|VIEW|MATERIALIZED VIEW|TYPE|DOMAIN|FUNCTION}
     /// <name>[(args)] OWNER TO <role>`; `args` is a function's signature.
@@ -1337,17 +1339,8 @@ pub struct CreateTypeStatement {
     pub kind: TypeKind,
 }
 
-/// v7.17.0 Phase 1.4 — flavour of the new type. Only ENUM is
-/// implemented; the variant set is open so Phase 1.5 (DOMAIN)
-/// and later (COMPOSITE, RANGE) can land without an AST shape
-/// migration.
-///
-/// v7.37.x (ζ-B Phase 1 composite accept) — added Composite for
-/// `CREATE TYPE name AS (field_name field_type, …)`. Phase 1
-/// stores the field list in the catalog so PG dumps that emit
-/// `CREATE TYPE … AS (…)` don't error out; using a composite type
-/// as a column type lands in Phase 2 (Value::Composite encoding +
-/// ROW() literal + field-access syntax).
+/// v7.17.0 Phase 1.4 — flavour of the new type: an ENUM, or (v7.37.x)
+/// a composite, `CREATE TYPE name AS (field_name field_type, …)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TypeKind {
     /// `AS ENUM ('a', 'b', …)`. Order is preserved (PG enum
@@ -4181,20 +4174,12 @@ pub struct TransactionModes {
 
 /// v7.39 — what a read-only transaction refuses, and what PG calls it.
 ///
-/// SPG did not enforce read-only transactions at all: `BEGIN READ ONLY;
-/// INSERT …` answered `INSERT 0 1` and committed, and
-/// `default_transaction_read_only = on` changed nothing. Both GUCs were
-/// in the inventory, so a session could set one, read it back, and be
-/// told it held a guarantee nothing was enforcing. Applications open
-/// read-only transactions as a SAFETY measure — a reporting connection,
-/// a read-only leg in a pool, a "this path must not write" discipline —
-/// so accepting the writes is the worst possible answer.
+/// SPG did not enforce read-only transactions at all (`BEGIN READ ONLY;
+/// INSERT …` committed), while reporting the GUCs as set.
 ///
 /// `Some(tag)` means refuse with PG's message, `cannot execute {tag} in
-/// a read-only transaction` (SQLSTATE 25006). Every tag below was read
-/// back from PostgreSQL 18.6 by running the statement inside
-/// `BEGIN READ ONLY`, one statement per transaction so no error could be
-/// attributed to the wrong line.
+/// a read-only transaction` (SQLSTATE 25006), each tag as PostgreSQL
+/// 18.6 answers it inside `BEGIN READ ONLY`.
 ///
 /// Several answers were not what one would guess, which is why they were
 /// measured rather than reasoned:
@@ -4206,10 +4191,8 @@ pub struct TransactionModes {
 ///     the verb decides, not the row count.
 ///   * `GRANT`, `COMMENT ON` and `SELECT … FOR SHARE` are all REFUSED.
 ///
-/// The match is exhaustive on purpose. A new statement cannot be added
-/// without deciding here whether it writes, which is the failure this
-/// repository keeps meeting: one member of a family gets handled and its
-/// siblings quietly do not.
+/// The match is exhaustive on purpose: a new statement must decide here
+/// whether it writes.
 impl Statement {
     #[must_use]
     pub fn read_only_violation_tag(&self) -> Option<&'static str> {
@@ -4298,7 +4281,9 @@ impl Statement {
             // ---- changes roles / permissions ---------------------------
             Self::CreateUser { .. } => Some("CREATE ROLE"),
             Self::DropUser { .. } => Some("DROP ROLE"),
-            Self::AlterRolePassword { .. } | Self::SetDbRoleSetting { .. } => Some("ALTER ROLE"),
+            Self::AlterRolePassword { .. }
+            | Self::AlterRoleRename { .. }
+            | Self::SetDbRoleSetting { .. } => Some("ALTER ROLE"),
             Self::Grant { .. } => Some("GRANT"),
             Self::Revoke { .. } => Some("REVOKE"),
             Self::CreatePolicy { .. } => Some("CREATE POLICY"),
@@ -6484,6 +6469,7 @@ impl Statement {
             | Statement::AlterTsMapping { .. } => false,
             // v7.39 (round 750) — a credential rotation persists.
             Statement::AlterRolePassword { .. } => true,
+            Statement::AlterRoleRename { .. } => false,
             Statement::DropAggregate { .. } | Statement::CreateAggregate { .. } => false,
             // v7.39 (round 547) — records a GUC default in the catalog.
             Statement::SetDbRoleSetting(_) => false,
@@ -6819,6 +6805,12 @@ impl fmt::Display for Statement {
             | Self::AlterTsMapping { .. }
             | Self::DropAggregate { .. }
             | Self::CreateAggregate { .. } => objects::fmt(self, f),
+            Self::AlterRoleRename { name, new_name } => write!(
+                f,
+                "ALTER ROLE {} RENAME TO {}",
+                quote_ident(name),
+                quote_ident(new_name)
+            ),
             Self::AlterRolePassword { name, password } => {
                 write!(f, "ALTER ROLE {}", quote_ident(name))?;
                 match password {

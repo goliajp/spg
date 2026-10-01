@@ -2890,16 +2890,9 @@ impl Engine {
                 affected: 0,
                 modified_catalog: false,
             }),
-            // v7.39 (round 695) — `ALTER SYSTEM SET|RESET <name>`. SPG has
-            // no postgresql.auto.conf to write, so nothing is APPLIED; what
-            // changed is that a name PG18 does not know is now refused
-            // instead of accepted. It reuses the session's own GUC check —
-            // one place decides what a parameter name means, so `SET` and
-            // `ALTER SYSTEM` cannot drift apart in what they accept.
-            //
-            // The F31 audit found this: the test was called
-            // `alter_system_set_no_op` and set `work_mem`, a name that
-            // exists, so it could never have caught a name that does not.
+            // v7.39 (round 695) — `ALTER SYSTEM SET|RESET <name>`: nothing to
+            // write (no postgresql.auto.conf), but a name PG18 does not know
+            // is refused, by the same GUC check `SET` uses.
             // v7.39 (round 696) — the four statements the F31 sweep found
             // accepting a name that does not exist. SPG still performs
             // nothing for any of them; what changed is that it no longer
@@ -2945,6 +2938,13 @@ impl Engine {
                 self.check_alter_role_password(&name)?;
                 self.alter_user_password(&name, password.as_deref())
                     .map_err(|e| EngineError::Unsupported(alloc::format!("ALTER ROLE: {e}")))?;
+                Ok(QueryResult::CommandOk {
+                    affected: 0,
+                    modified_catalog: self.catalog_change_is_committed(),
+                })
+            }
+            Statement::AlterRoleRename { name, new_name } => {
+                self.rename_role(&name, &new_name)?;
                 Ok(QueryResult::CommandOk {
                     affected: 0,
                     modified_catalog: self.catalog_change_is_committed(),

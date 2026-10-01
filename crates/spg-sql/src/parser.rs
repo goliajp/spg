@@ -356,11 +356,8 @@ fn bits_literal_to_bytea_expr(bits: &str) -> Expr {
 /// (expanded to the plain decimal form); only a fractional depth beyond SPG's
 /// scale width (u8) falls back to double precision.
 ///
-/// v7.38.19 — that sentence used to end "(recorded delta)". Measured
-/// against PG 18.4: a literal with 300 fractional digits round-trips
-/// identically on both engines, so whatever the note described is gone.
-/// It is RD-7 in `docs/RECORDED_DELTAS.md`, under "corrected by
-/// measurement" rather than under "open".
+/// v7.38.19 — a literal with 300 fractional digits round-trips as on PG
+/// 18.4 (RD-7 in `docs/RECORDED_DELTAS.md`, corrected by measurement).
 /// Kept out of the parse_expr recursion frame — see the call site.
 #[inline(never)]
 fn numeric_token_to_literal(s: String) -> Result<Literal, String> {
@@ -10987,30 +10984,31 @@ impl Parser {
                 let is_database = s.eq_ignore_ascii_case("database");
                 return self.parse_db_role_setting(is_database);
             }
-            // v7.39 (round 708) — `ALTER ROLE|USER <name> [WITH attrs…]`
-            // (the non-SET forms; SET/RESET took the branch above). The
-            // attributes still no-op — recorded, and the ignored PASSWORD
-            // is ledgered as its own follow-up — but the ROLE is validated:
-            // any name was accepted for a role that does not exist.
+            // v7.39 (round 708) — `ALTER ROLE|USER <name> [WITH attrs…]`, the
+            // non-SET forms: the role is validated, and the attributes no-op.
             Token::Ident(s) | Token::QuotedIdent(s)
                 if s.eq_ignore_ascii_case("role") || s.eq_ignore_ascii_case("user") =>
             {
                 // NB: the enclosing `match self.advance()` already consumed
-                // ROLE/USER — the round-695 trap, hit again in this round's
-                // first draft (the name was eaten and WITH parsed as the
-                // role). The cursor is at the name.
+                // ROLE/USER; the cursor is at the name.
                 let name = self.expect_ident_or_string()?;
-                // v7.39 (round 750) — scan the attribute tail for
-                // PASSWORD. Everything else stays a recorded no-op, but
-                // a dropped credential rotation is a SECURITY bug:
-                // `ALTER USER x PASSWORD 'new'` answered ALTER ROLE and
-                // changed nothing, so the old password kept working.
-                // ENCRYPTED/UNENCRYPTED are PG-noise prefixes; `PASSWORD
-                // NULL` clears the credential.
+                // v7.39 (round 750) — PASSWORD in the tail rotates the
+                // credential (it was dropped, so the old one kept working);
+                // `PASSWORD NULL` clears it. RENAME TO renames the role.
                 let mut password: Option<Option<String>> = None;
                 loop {
                     match self.peek() {
                         Token::Semicolon | Token::Eof => break,
+                        Token::Ident(w) if w.eq_ignore_ascii_case("rename") => {
+                            self.advance();
+                            if matches!(self.peek(), Token::To) {
+                                self.advance();
+                            } else {
+                                self.expect_keyword_ident("to")?;
+                            }
+                            let new_name = self.expect_ident_or_string()?;
+                            return Ok(Statement::AlterRoleRename { name, new_name });
+                        }
                         Token::Ident(w) if w.eq_ignore_ascii_case("password") => {
                             self.advance();
                             match self.advance() {

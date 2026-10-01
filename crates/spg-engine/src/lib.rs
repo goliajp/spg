@@ -147,6 +147,7 @@ mod replay;
 mod rls;
 mod role_admin;
 mod role_directory;
+mod role_rename;
 mod row_redo;
 mod row_typeof;
 mod rule_recursion;
@@ -195,8 +196,7 @@ mod window;
 /// that reads the startup packet and application code that runs `SHOW`
 /// were being told different things by the same server.
 ///
-/// A fourth spelling, `18.4 (Debian 18.4-1.pgdg13+1)`, sat unseen in
-/// `guc_catalog` behind `canonical_gucs`, claiming a Debian build.
+/// A fourth (`18.4 (Debian …)`) sat unseen in `guc_catalog`.
 pub const PG_SERVER_VERSION: &str = "18.6 (spg)";
 
 /// `server_version_num` for [`PG_SERVER_VERSION`]. Keep the two in step:

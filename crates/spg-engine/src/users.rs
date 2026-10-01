@@ -25,6 +25,7 @@ use crate::{Engine, QueryResult};
 mod engine;
 mod merge;
 mod oids;
+mod rename;
 
 const SALT_LEN: usize = 16;
 const HASH_LEN: usize = 32;
@@ -757,8 +758,7 @@ fn take<'a>(p: &mut usize, n: usize, buf: &'a [u8]) -> Result<&'a [u8], UserDese
 
 pub(crate) fn deserialize_users(buf: &[u8]) -> Result<UserStore, UserDeserializeError> {
     let mut p = 0usize;
-    // v1 → starts with a u32 user_count (LO byte rarely 0xfd /
-    // 0xfe / 0xff in practice).
+    // v1 → starts with a u32 user_count (LO byte rarely ≥ 0xfa).
     // v2 → 0xff marker (SCRAM_FORMAT_MARKER) then u32 count.
     // v3 → 0xfe marker (MYSQL_NATIVE_FORMAT_MARKER) then u32
     //      count; per-user payload adds a 1-byte flag + 20-byte

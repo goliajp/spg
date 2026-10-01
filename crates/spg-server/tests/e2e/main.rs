@@ -459,7 +459,6 @@ mod e2e_pgwire_ssl;
 mod e2e_ping;
 #[allow(clippy::uninlined_format_args)]
 mod e2e_prefetch;
-#[allow(unused_mut, unused_variables, clippy::uninlined_format_args)]
 mod e2e_prepared_wal_durability;
 mod e2e_prevent_in_transaction_round794;
 #[allow(unused_mut, unused_variables, clippy::uninlined_format_args)]
@@ -497,6 +496,7 @@ mod e2e_restore_drill;
 mod e2e_returning_command_tag_round131;
 mod e2e_rls_authenticated_round830;
 mod e2e_role_oids_920;
+mod e2e_role_rename_920;
 mod e2e_role_tx_round828;
 mod e2e_roles_without_tier_920;
 mod e2e_row_locks_round297;
