@@ -61,6 +61,8 @@ pub(crate) struct DmlSession {
     /// The statement's clocks, its dialect and the session zone's offset,
     /// for a DEFAULT that reads the clock.
     pub clock: Option<(crate::clock::ClockAt, bool, i64)>,
+    /// The roles, for a statement that writes a `regrole` column.
+    pub roles: Option<crate::role_directory::RoleDirectory>,
 }
 
 impl Engine {
@@ -78,6 +80,21 @@ impl Engine {
                 let tz = self.session_tz_offset_at(at.xact);
                 (at, self.sess().speaks_mysql, tz)
             }),
+            roles: None,
         }
+    }
+
+    /// [`Self::dml_session`] for a statement writing this table: a
+    /// `regrole` value it reads or writes names a role.
+    pub(crate) fn dml_session_for(&self, table: &str, qualified: bool) -> DmlSession {
+        let mut sess = self.dml_session();
+        let role = spg_storage::DataType::Reg(spg_storage::RegKind::Role);
+        let cat = self.active_catalog();
+        if let Some(t) = cat.get_written(table, qualified)
+            && t.schema().columns.iter().any(|c| c.ty == role)
+        {
+            sess.roles = Some(crate::role_directory::RoleDirectory::of(self));
+        }
+        sess
     }
 }

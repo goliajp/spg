@@ -1968,7 +1968,7 @@ impl Engine {
         // Cloned rather than borrowed because the row loop below needs
         // `self` mutably; a session bag is small and this is once per
         // statement.
-        let sess = self.dml_session();
+        let sess = self.dml_session_for(&stmt.table, stmt.table_qualified);
         let ctx = EvalContext::new(
             schema_cols,
             Some(stmt.alias.as_deref().unwrap_or(stmt.table.as_str())),
@@ -4246,7 +4246,7 @@ impl Engine {
         let epq = self.take_epq_rows();
         // v7.39 (round 524) — with the session: `DELETE … WHERE
         // current_setting('app.tenant') = …` matched nothing.
-        let sess = self.dml_session();
+        let sess = self.dml_session_for(&stmt.table, stmt.table_qualified);
         let mysql_dialect = self.sess().speaks_mysql;
         let table = self
             .active_catalog_mut()
@@ -7853,15 +7853,15 @@ pub(crate) fn apply_generated_stored_columns(
                 users: None,
                 fn_depth: 0,
                 engine: None,
+                roles: None,
                 sample_rng: None,
                 recursion_base: core::cell::Cell::new(0),
                 render_style: crate::eval::RenderStyle::default(),
                 tz_offset_fn: None,
                 tz_localize_fn: None,
                 tz_abbrev_fn: None,
-                // This DEFAULT-expression eval path has no engine handle;
-                // gen_random_bytes / uuidv7 aren't expected in a column
-                // DEFAULT, so the deterministic fallbacks are acceptable here.
+                // No engine handle here; gen_random_bytes / uuidv7 are not
+                // expected in a column DEFAULT, so deterministic fallbacks do.
                 salt_fn: None,
                 clock: None,
                 xact: None,

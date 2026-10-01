@@ -220,6 +220,8 @@ pub struct EvalContext<'a> {
     /// function would happily read DEAD rows. `None` in a context with no
     /// engine behind it — a body with a FROM then errors, saying so.
     pub engine: Option<&'a crate::Engine>,
+    /// With no engine, the roles a reg* value written by a statement names.
+    pub(crate) roles: Option<&'a crate::role_directory::RoleDirectory>,
     /// v7.38 (read01 U15) — per-scan deterministic sampler state for
     /// `TABLESAMPLE … REPEATABLE(seed)`. A fresh cell is created before a
     /// scan whose predicate may draw `__tsm_fract(seed)`; the cell holds
@@ -375,6 +377,7 @@ impl<'a> EvalContext<'a> {
             users: None,
             fn_depth: 0,
             engine: None,
+            roles: None,
             sample_rng: None,
             recursion_base: core::cell::Cell::new(0),
             render_style: crate::eval::format::RenderStyle {
@@ -555,6 +558,7 @@ impl<'a> EvalContext<'a> {
         self.tz_offset_fn = s.tz_offset_fn;
         self.tz_localize_fn = s.tz_localize_fn;
         self.tz_abbrev_fn = s.tz_abbrev_fn;
+        self.roles = s.roles.as_ref();
         self
     }
 
@@ -2798,11 +2802,7 @@ fn eval_cast_arm(
     if let CastTarget::Named(written) = target
         && let Some(kind) = spg_storage::RegKind::from_type_name(written.trim_matches('"'))
     {
-        let scope = reg_types::RegScope {
-            cat: ctx.catalog,
-            engine: ctx.engine,
-        };
-        if let Some(r) = reg_types::cast(scope, kind, &v) {
+        if let Some(r) = reg_types::cast(reg_types::RegScope::of(ctx), kind, &v) {
             return r;
         }
     }

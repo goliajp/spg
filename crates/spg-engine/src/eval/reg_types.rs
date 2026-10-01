@@ -8,15 +8,10 @@ use alloc::vec::Vec;
 use spg_storage::{Catalog, RegKind, Value};
 
 use super::strings::pg_quote_ident;
-use crate::Engine;
 use crate::eval::EvalError;
 
-/// What resolution can see.
-#[derive(Clone, Copy)]
-pub(crate) struct RegScope<'a> {
-    pub cat: Option<&'a Catalog>,
-    pub engine: Option<&'a Engine>,
-}
+mod scope;
+pub(crate) use scope::RegScope;
 
 fn fail(detail: String) -> EvalError {
     EvalError::TypeMismatch { detail }
@@ -130,9 +125,7 @@ pub(crate) fn from_text(
         }
         RegKind::Role => {
             let name = ident(t);
-            scope
-                .engine
-                .and_then(|e| crate::role_directory::RoleDirectory::of(e).oid_of(&name))
+            (scope.role(|d| d.oid_of(&name)))
                 .ok_or_else(|| fail(alloc::format!("role \"{name}\" does not exist")))?
         }
         RegKind::Collation if let Some(engine) = scope.engine => {
@@ -247,7 +240,7 @@ fn name_of(scope: RegScope, kind: RegKind, oid: i64) -> Option<String> {
             };
             Some(pg_quote_ident(&name))
         }
-        RegKind::Role => Some(pg_quote_ident(&scope.engine?.role_name_for_oid(oid)?)),
+        RegKind::Role => scope.role(|d| d.name_of(oid).map(pg_quote_ident)),
         RegKind::Collation if let Some(e) = scope.engine => e.regcollation_name(oid),
         RegKind::Config if let Some(e) = scope.engine => e.regconfig_name(oid),
         RegKind::Config | RegKind::Dictionary | RegKind::Collation => catalog_rows(scope, kind)

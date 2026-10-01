@@ -15167,10 +15167,7 @@ fn apply_function_dispatch(
             }
         }
         "get_current_ts_config" => {
-            let scope = crate::eval::reg_types::RegScope {
-                cat: ctx.catalog,
-                engine: ctx.engine,
-            };
+            let scope = crate::eval::reg_types::RegScope::of(ctx);
             let name = ctx.default_text_search_config.unwrap_or("pg_catalog.english");
             let kind = spg_storage::RegKind::Config;
             crate::eval::reg_types::from_text(scope, kind, name)
@@ -17778,10 +17775,7 @@ fn apply_function_dispatch(
                 "to_regoper" => spg_storage::RegKind::Oper,
                 _ => spg_storage::RegKind::Operator,
             };
-            let scope = crate::eval::reg_types::RegScope {
-                cat: ctx.catalog,
-                engine: ctx.engine,
-            };
+            let scope = crate::eval::reg_types::RegScope::of(ctx);
             Ok(match args.first() {
                 Some(Value::Text(s)) => {
                     crate::eval::reg_types::from_text(scope, kind, s).unwrap_or(Value::Null)

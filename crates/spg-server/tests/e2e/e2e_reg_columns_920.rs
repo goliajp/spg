@@ -6,7 +6,7 @@
 //! restart from a checkpoint. Expected values are PostgreSQL 18.6's for
 //! the same statements.
 
-use crate::e2e_drop_column_920::{across_restarts, one, start};
+use crate::e2e_drop_column_920::{across_restarts, err, one, start};
 use crate::e2e_table_locks_920::{connect, ok, unique_dir};
 
 #[test]
@@ -70,8 +70,28 @@ fn an_object_identifier_column_stores_and_reads_back() {
         one(&mut s, "SELECT count(*) FROM td WHERE c = 't2'::regclass"),
         "2"
     );
-    ok(&mut s, "UPDATE t SET c = 'pg_type', n = 'pg_catalog'");
-    assert_eq!(one(&mut s, "SELECT c, n FROM t"), "pg_type|pg_catalog");
+    ok(&mut s, "CREATE ROLE r72");
+    ok(
+        &mut s,
+        "UPDATE t SET c = 'pg_type', n = 'pg_catalog', r = 'r72'",
+    );
+    assert_eq!(
+        one(&mut s, "SELECT c, n, r FROM t"),
+        "pg_type|pg_catalog|r72"
+    );
+    let e = err(&mut s, "UPDATE t SET r = 'r79_nope'");
+    assert!(
+        e.starts_with("42704 role \"r79_nope\" does not exist"),
+        "{e}"
+    );
+    ok(&mut s, "INSERT INTO t (r) VALUES ('r72')");
+    ok(
+        &mut s,
+        "DELETE FROM t WHERE r = 'r72'::regrole AND c IS NULL AND EXISTS (SELECT FROM td)",
+    );
+    assert_eq!(one(&mut s, "SELECT count(*) FROM t"), "1");
+    ok(&mut s, "DELETE FROM t WHERE r = 'r72'::regrole");
+    assert_eq!(one(&mut s, "SELECT count(*) FROM t"), "0");
     child.kill().unwrap();
     child.wait().unwrap();
 }

@@ -1005,11 +1005,7 @@ pub fn cast_value_ref_in(
             // through an owned lowercase copy. The copy was built for every
             // row and thrown away on every row that is not one of these.
             if let Some(kind) = spg_storage::RegKind::from_type_name(name) {
-                let scope = super::reg_types::RegScope {
-                    cat: None,
-                    engine: None,
-                };
-                if let Some(r) = super::reg_types::cast(scope, kind, &v) {
+                if let Some(r) = super::reg_types::cast(Default::default(), kind, &v) {
                     return r;
                 }
             }
