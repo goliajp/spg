@@ -140,6 +140,7 @@ mod qualorder;
 pub mod query_stats;
 mod readonly;
 mod reg_columns;
+mod reg_names;
 mod rel_estimates;
 pub mod reorder;
 mod replay;
@@ -194,11 +195,8 @@ mod window;
 /// that reads the startup packet and application code that runs `SHOW`
 /// were being told different things by the same server.
 ///
-/// A fourth spelling, `18.4 (Debian 18.4-1.pgdg13+1)`, sat in
-/// `guc_catalog`'s mirror of PG's parameter table and never surfaced,
-/// because `canonical_gucs` wins where the two overlap. It would have
-/// surfaced the moment that stopped being true, and it would have
-/// claimed SPG was a Debian build of PostgreSQL.
+/// A fourth spelling, `18.4 (Debian 18.4-1.pgdg13+1)`, sat unseen in
+/// `guc_catalog` behind `canonical_gucs`, claiming a Debian build.
 pub const PG_SERVER_VERSION: &str = "18.6 (spg)";
 
 /// `server_version_num` for [`PG_SERVER_VERSION`]. Keep the two in step:
@@ -294,6 +292,7 @@ pub use clock::{StatementClock, StatementInputs, statement_reads_the_clock, stat
 pub use execute::{RowCells, StreamItem};
 /// 9.0.0 — see [`Engine::prepare_select_streaming`].
 pub use readonly::PreparedSelect;
+pub use reg_names::reg_text;
 pub use replay::SessionImage;
 pub use row_redo::StatementUndo;
 

@@ -146,5 +146,6 @@ impl Engine {
         crate::fts::names::install(self.statement_ts_config_names());
         crate::aggregate::user::install(self.active_catalog());
         crate::row_typeof::clear();
+        crate::reg_names::install(self);
     }
 }

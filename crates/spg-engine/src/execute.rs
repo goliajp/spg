@@ -24,10 +24,8 @@ use crate::{
 };
 
 /// v7.38 Epic P — turn a caught panic payload into an
-/// [`EngineError::Internal`]. Recovers a human-readable detail from the
-/// common payload shapes (`&str` / `String`, and the injection framework's
-/// typed `InjectedError`) so the wire layer sends a clean message; falls
-/// back to a generic string when the payload type is opaque.
+/// [`EngineError::Internal`], with the payload's text when it has one
+/// (`&str`, `String`, the injection framework's `InjectedError`).
 // r1051 — a stray `#[cfg(feature = "std")]` sat here (misattached
 // between two doc comments) and gated this core/alloc-only function
 // out of the no_std build while its two call sites stayed: no_std had
@@ -1061,6 +1059,7 @@ impl Engine {
         sql: Option<&str>,
     ) -> Result<QueryResult, EngineError> {
         let start_us = self.stat_window(sql);
+        self.install_statement_names();
         let saved = self.current_tx;
         self.current_tx = Some(IMPLICIT_TX);
         // v7.38 Epic P (panic isolation) — Slice 3: route this read-only
@@ -1545,6 +1544,7 @@ impl Engine {
         F: FnMut(StreamItem<'_>) -> Result<(), EngineError>,
     {
         let start_us = self.stat_window(sql);
+        self.install_statement_names();
         let saved = self.current_tx;
         self.current_tx = Some(IMPLICIT_TX);
         // 9.2.0 — the same question every statement entry asks; a SELECT

@@ -11,6 +11,7 @@ use crate::{
 
 impl Catalog {
     pub fn create_table(&mut self, schema: TableSchema) -> Result<(), StorageError> {
+        self.admit_table(&schema)?;
         self.create_table_in(schema, false)
     }
 
@@ -35,9 +36,6 @@ impl Catalog {
             return Err(StorageError::DuplicateTable {
                 name: schema.name.clone(),
             });
-        }
-        if !transient {
-            self.relation_name_free(&schema.name, true)?;
         }
         let idx = self.tables.len();
         let name = schema.name.clone();

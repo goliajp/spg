@@ -420,11 +420,8 @@ pub fn cast_value_ref_in(
             // v7.38 (read01, T11) — bpchar → text strips the trailing blanks
             // (unlike the padded wire display).
             Value::BpChar(s) => s.trim_end_matches(' ').to_string(),
-            // v7.39 (read01 ruleutils.c) — regclass::text is the name.
-            Value::RegClass(_, name)
-            | Value::RegProc(_, name)
-            | Value::RegType(_, name)
-            | Value::Reg(_, _, name) => name.to_string(),
+            // v7.39 (read01 ruleutils.c) — regclass::text is the name, as
+            // now (`reg_names`) — and so is every other text it becomes.
             _ => value_to_text(&v),
         })),
         // v7.39 (round 254) — the integer targets refuse a NUMERIC special
@@ -1043,10 +1040,10 @@ pub fn cast_value_ref_in(
                     }
                     // A reg value cast to a DIFFERENT reg type goes through
                     // its name, as PostgreSQL does.
-                    Value::RegProc(_, n)
-                    | Value::RegClass(_, n)
-                    | Value::RegType(_, n)
-                    | Value::Reg(_, _, n) => n.to_string(),
+                    Value::RegProc(..)
+                    | Value::RegClass(..)
+                    | Value::RegType(..)
+                    | Value::Reg(..) => value_to_text(&v),
                     other => {
                         return Err(EvalError::TypeMismatch {
                             detail: alloc::format!(

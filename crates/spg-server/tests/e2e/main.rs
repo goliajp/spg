@@ -62,7 +62,6 @@ mod e2e_bare_column_streaming_round823;
 mod e2e_boot_and_startup_settings_v7411;
 mod e2e_builtin_objects_920;
 mod e2e_canned_audit_round320;
-#[allow(unused_mut, unused_variables, clippy::uninlined_format_args)]
 mod e2e_cascade;
 mod e2e_catalog_commit_witness_round795;
 #[allow(
@@ -477,6 +476,7 @@ mod e2e_read_section_errors_920;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_recursive_cte;
 mod e2e_reg_columns_920;
+mod e2e_reg_names_920;
 mod e2e_reg_types_920;
 mod e2e_rel_estimates_920;
 #[allow(clippy::uninlined_format_args, unsafe_code)]

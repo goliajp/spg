@@ -160,6 +160,7 @@ impl crate::Engine {
             col.default_text = Some(text);
             col = col.with_default(v);
         }
+        spg_storage::note_reg_type(col.ty);
         Ok(col)
     }
 

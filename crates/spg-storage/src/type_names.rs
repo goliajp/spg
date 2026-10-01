@@ -19,3 +19,44 @@ impl Catalog {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::{Catalog, ColumnSchema, DataType, EnumDef, StorageError, TableSchema};
+
+    fn table(name: &str) -> TableSchema {
+        TableSchema::new(
+            name,
+            alloc::vec![ColumnSchema::new("a", DataType::Int, true)],
+        )
+    }
+
+    #[test]
+    fn a_table_meets_a_type_of_its_name() {
+        let mut c = Catalog::default();
+        let e = EnumDef {
+            name: "e".into(),
+            labels: alloc::vec!["a".into()],
+        };
+        c.create_enum_type(e).unwrap();
+        let refused = c.create_table(table("e"));
+        assert!(
+            matches!(refused, Err(StorageError::DuplicateType { hint: true, .. })),
+            "{refused:?}"
+        );
+    }
+
+    /// An image an older release wrote may hold both; it must still open.
+    #[test]
+    fn an_image_holding_a_table_and_a_type_of_one_name_loads() {
+        let mut c = Catalog::default();
+        c.create_table(table("e")).unwrap();
+        let e = EnumDef {
+            name: "e".into(),
+            labels: alloc::vec!["a".into()],
+        };
+        c.create_enum_type(e).unwrap();
+        let back = Catalog::deserialize(&c.serialize()).unwrap();
+        assert!(back.get_by_key("e").is_some() && back.enum_types().contains_key("e"));
+    }
+}

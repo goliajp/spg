@@ -275,15 +275,10 @@ pub fn value_to_text(v: &Value) -> String {
 }
 
 /// 7.38.1 S4.1 (D5, MATRIX #18) — the COLUMN-AWARE canonical renderer.
-/// `timestamptz` stores the same i64 UTC microseconds as `timestamp`,
-/// so tz-ness lives only in the column type; a renderer that sees the
-/// value alone cannot append PG's offset suffix, and embedded output
-/// silently disagreed with the wire (`2026-01-05 09:00:00` vs
-/// `…09:00:00+00`). Callers that hold the result's `ColumnSchema` —
-/// the embedded surface, the sqllogictest runner, the diff/oracle
-/// harnesses — render through HERE so embedded and wire speak the
-/// same text. PG's own out-functions are type-addressed; this is the
-/// same shape.
+/// `timestamptz` stores the same microseconds as `timestamp`, so its
+/// offset suffix needs the column type; callers holding the result's
+/// `ColumnSchema` (embedded, sqllogictest, the oracle harnesses) render
+/// through here so they write what the wire writes.
 pub fn value_to_text_typed(v: &Value, dt: &spg_storage::DataType) -> String {
     value_to_text_typed_styled(v, dt, &crate::eval::RenderStyle::default())
 }
@@ -501,8 +496,12 @@ pub fn value_to_text_styled(v: &Value, style: &crate::eval::RenderStyle) -> Stri
         Value::Macaddr(b) => crate::conversions::format_macaddr(b),
         Value::Macaddr8(b) => crate::conversions::format_macaddr8(b),
         Value::PgLsn(l) => crate::conversions::format_pg_lsn(*l),
-        Value::RegClass(_, name) | Value::RegProc(_, name) => name.to_string(),
-        Value::RegType(_, name) | Value::Reg(_, _, name) => name.to_string(),
+        Value::RegClass(_, name)
+        | Value::RegProc(_, name)
+        | Value::RegType(_, name)
+        | Value::Reg(_, _, name) => {
+            crate::reg_names::reg_text(v).unwrap_or_else(|| name.to_string())
+        }
         // v7.39 (round 511) — PG renders a tid `(block,offset)`.
         Value::Tid(b, o) => alloc::format!("({b},{o})"),
         // A transaction / command id renders as its number.

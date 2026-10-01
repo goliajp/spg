@@ -39,6 +39,7 @@ pub mod persistent_btree;
 pub mod posting;
 pub mod quantize;
 mod reg_kind;
+mod reg_seen;
 mod relations;
 pub mod row_header;
 pub mod row_locator;
@@ -63,6 +64,7 @@ pub use conversions::ConversionDef;
 pub use estimates::{RelEstimates, RelSize};
 pub use oids::{NEW_OID_FLOOR, OidClass, TRANSIENT_OID_FLOOR};
 pub use reg_kind::RegKind;
+pub use reg_seen::{note_reg_columns, note_reg_type, reg_columns_seen};
 pub use schema_acls::DefaultAclKey;
 pub use sequence::SequenceDef;
 pub use ts_configs::TsConfigDef;
@@ -9573,16 +9575,14 @@ pub enum StorageError {
     },
     /// On-disk format failed to parse (corrupt, truncated, unknown tag).
     Corrupt(String),
-    /// v6.0.4 — ALTER INDEX targeted an index name that doesn't
-    /// exist on any table in this catalog.
+    /// v6.0.4 — ALTER INDEX named an index no table here has.
     IndexNotFound {
         name: String,
     },
     /// v6.0.4 — an operation this index kind or column type lacks.
     Unsupported(String),
-    /// v7.39 (round 220) — a CYCLE-less sequence ran past its bound.
-    /// PG's 2200H phrasing: `nextval: reached maximum value of
-    /// sequence "s" (n)` (`is_max: false` = the MINVALUE direction).
+    /// v7.39 (round 220) — a CYCLE-less sequence ran past its bound (PG's
+    /// 2200H; `is_max: false` is the MINVALUE direction).
     SequenceExhausted {
         name: String,
         limit: i64,
@@ -9626,7 +9626,6 @@ impl fmt::Display for StorageError {
                 "type mismatch in column {column:?} (position {position}): expected {expected}, got {actual}"
             ),
             Self::NullInNotNull { column } => {
-                // PG's 23502 phrasing; callers that know the table add it
                 write!(
                     f,
                     "null value in column \"{column}\" violates not-null constraint"

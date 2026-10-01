@@ -11,11 +11,8 @@ impl Engine {
         using: Option<Expr>,
         collation: Option<(spg_sql::ast::Collation, alloc::string::String)>,
     ) -> Result<(), EngineError> {
-        // v7.13.0 — mailrs round-5 G8. Re-evaluate each
-        // row's column value (either through the USING
-        // expression if supplied, or as a direct CAST of
-        // the existing value) and re-coerce to the new
-        // type. Indices on the column get rebuilt.
+        // v7.13.0 — mailrs round-5 G8. Each row's value goes through USING
+        // (or a CAST of itself) to the new type; its indexes are rebuilt.
         //
         // 9.0.4 — but not while a view reads that column. The view's
         // body is stored as text and re-planned on use, so SPG changed
@@ -251,6 +248,7 @@ impl Engine {
         {
             let sc = &mut table.schema_mut().columns[col_pos];
             sc.ty = new_data_type;
+            spg_storage::note_reg_type(new_data_type);
             sc.user_enum_type = target.as_ref().and_then(|c| c.user_enum_type.clone());
             sc.user_domain_type = target.as_ref().and_then(|c| c.user_domain_type.clone());
             sc.user_composite_type = target.as_ref().and_then(|c| c.user_composite_type.clone());

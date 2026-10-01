@@ -23,10 +23,8 @@ pub(crate) fn emit_result(
             write_frame(stream, &build_command_complete(affected as u64))
         }
         Ok(QueryResult::Rows { columns, rows }) => {
-            // v3.3.1: encode the entire response (RowDescription +
-            // DataRowBatch chunks + CommandComplete) into one Vec<u8>
-            // then a single write_all. Saves 2 syscalls per SELECT vs
-            // the old 3-write_frame path.
+            // v3.3.1: the whole response in one Vec<u8> and one write_all
+            // (2 syscalls fewer per SELECT than three frame writes).
             let descs = columns
                 .iter()
                 .map(column_schema_to_desc)
@@ -379,7 +377,9 @@ fn value_to_wire(v: &Value) -> WireValue {
         Value::RegClass(_, name)
         | Value::RegProc(_, name)
         | Value::RegType(_, name)
-        | Value::Reg(_, _, name) => WireValue::Text(name.to_string()),
+        | Value::Reg(_, _, name) => {
+            WireValue::Text(spg_engine::reg_text(v).unwrap_or_else(|| name.to_string()))
+        }
         Value::BitString { nbits, bytes } => {
             WireValue::Text(spg_engine::format_bit_string(*nbits, bytes))
         }
