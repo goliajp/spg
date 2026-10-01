@@ -4741,68 +4741,24 @@ impl Index {
     }
 }
 
-/// In-memory table: schema + a persistent row vector + secondary indices.
+/// One row-level physical redo record: the exact storage mutation the
+/// engine applied (`Table::insert` / `update_row` / `delete_rows`), so
+/// recovery replays it on the matching checkpoint in O(changed rows)
+/// without re-running the SQL or re-validating constraints.
 ///
-/// v4.39: `rows` is a [`PersistentVec`] (Bitmapped Vector Trie, 32-way) so
-/// `Table::clone()` is `O(1)` — the whole reason for v4.39's existence is
-/// to make `Catalog::clone()` cheap inside the v4.34 auto-commit wrap.
+/// Positions are physical: rows serialize in order and the mutations are
+/// deterministic, so the same sequence from the same checkpoint lands on
+/// the same positions (tables without a primary key included). A cold-tier
+/// freeze after the checkpoint shifts positions and must itself be logged
+/// or fenced by a checkpoint.
 ///
-/// v5.2.1: `hot_bytes` tracks the encoded byte size of every row currently
-/// in [`Self::rows`], summed over rows. Updated incrementally by `insert`
-/// (+= encoded row size), `delete_rows` (-= removed rows' encoded sizes),
-/// and `update_row` (-= old size, += new size). The value is what the
-/// v5.2 freezer reads to decide when to demote cold rows — when the
-/// catalog-wide sum crosses `SPG_HOT_TIER_BYTES` (default 4 GiB) the
-/// freezer thread wakes. v5.2.1 ships measurement only; the freezer
-/// itself lands in v5.2.2. Stored as `u64` so a single field clone in
-/// `Catalog::clone` stays at the O(1) invariant v4.39 built.
-/// v7.34 (crash-recovery P0 #2) — one row-level physical redo record.
-/// Row-level redo replaces statement-based WAL replay (which re-executes
-/// each SQL through the full engine — O(records × catalog_rows), the
-/// superlinear recovery hang root-caused on the mailrs crash-recovery
-/// P0). A `RowChange` is the exact storage mutation the engine applied
-/// (`Table::insert` / `update_row` / `delete_rows`); replaying it on a
-/// catalog restored from the matching checkpoint reproduces the state
-/// WITHOUT re-validating uniqueness/FK/parse/plan — O(changed rows).
-///
-/// Positions are physical, not key-based: `serialize`/`deserialize`
-/// preserve row order exactly (rows written + read back in `self.rows`
-/// order) and the mutation ops are deterministic, so the same op sequence
-/// replayed from the same checkpoint reproduces the same positions. This
-/// matches PostgreSQL's physical redo and supports tables with no primary
-/// key. (Caveat handled at replay integration: a post-checkpoint cold-tier
-/// freeze shifts hot positions and must itself be logged or fenced by a
-/// checkpoint — see `row-level-redo-design`.)
-/// ## v7.37.15 (Epic W slice 1) — additive MVCC identity metadata
-///
-/// Each variant now also carries, additively, the stable
-/// [`RowId`](row_header::RowId) of the affected row(s) and the
-/// **writer version** (`xmin` for an insert, `xmax` for a
-/// delete/update). This is the codec foundation for making
-/// in-place MVCC tombstones durable across crash/upgrade recovery.
-///
-/// Two important properties for the durability path:
-///
-/// 1. **Replay resolution is UNCHANGED.** `apply_redo_run_on_table`
-///    still resolves every change by physical `pos`/`positions`
-///    exactly as before. The new metadata is *carried but unused*
-///    by replay in this slice; resolving-by-`RowId` and
-///    header-preserving replay are later slices.
-/// 2. **Backward compatibility.** A redo payload written by
-///    pre-Epic-W code carries no metadata; [`decode_redo_log`]
-///    fills `rowid`/`rowids` with [`RowId::UNASSIGNED`](row_header::RowId::UNASSIGNED)
-///    (empty for `Delete`) and `writer_version` with `0`. See the
-///    codec version gate in [`encode_redo_log`]/[`decode_redo_log`].
-///
-/// The `writer_version` is captured as `0` at the storage layer
-/// (`Table::insert`/`delete_rows`/`update_row` don't have the
-/// committing `TxId`), then **stamped with the real committing
-/// version by the engine** after it drains the statement's changes
-/// (Epic W slice 2 — [`RowChange::set_writer_version`], driven from
-/// `Engine::writer_version_for_current_stmt`). All changes from one
-/// statement share the one version. Replay still resolves by
-/// physical position and does not read `writer_version` — that is a
-/// later slice (header-preserving replay).
+/// Each variant also carries the affected rows' [`RowId`](row_header::RowId)s
+/// and the writer version (`xmin` for an insert, `xmax` otherwise). The
+/// storage layer records version `0`; the engine stamps the committing
+/// version on every change of a statement ([`RowChange::set_writer_version`]).
+/// Replay still resolves by position. A payload from before this metadata
+/// decodes with [`RowId::UNASSIGNED`](row_header::RowId::UNASSIGNED) ids
+/// and version `0` (see [`encode_redo_log`] / [`decode_redo_log`]).
 #[derive(Debug, Clone, PartialEq)]
 pub enum RowChange {
     /// Append `row` to `table`.
@@ -6705,11 +6661,16 @@ impl Catalog {
     }
 
     /// The key of the sequence a bare name a client wrote reaches: the
-    /// first schema on the search path holding the name (`public`'s key is
-    /// the bare name, so looking that up first would let it win over a
-    /// schema ahead of it).
+    /// session's temporary one, else the first schema on the search path
+    /// holding the name (`public`'s key is the bare name, so looking that
+    /// up first would let it win over a schema ahead of it).
     #[must_use]
     pub fn sequence_key_on_path(&self, name: &str) -> String {
+        if let Some(mangled) = self.temp_name_for(name)
+            && self.sequences.contains_key(&mangled)
+        {
+            return mangled;
+        }
         self.resolved_key(name).into_owned()
     }
 
@@ -6878,8 +6839,22 @@ impl Catalog {
                 return alloc::borrow::Cow::Owned(key);
             }
         }
-        // an unset path resolves in `public`, whose key is the bare name
-        self.in_this_database(name)
+        // an unset path resolves in `public`, whose key is the bare name; a
+        // set one that holds nothing gives a key nothing is stored under
+        match names.search_path.first() {
+            None => self.in_this_database(name),
+            Some(first) => {
+                let key = spg_sql::namespace::qualified_key(first, name);
+                alloc::borrow::Cow::Owned(self.in_this_database(&key).into_owned())
+            }
+        }
+    }
+
+    /// A statement's own working table (a CTE, an expanded view, a
+    /// materialised catalog view), numbered from the process's range.
+    fn is_statement_table(&self, key: &str) -> bool {
+        self.oid_of(OidClass::Table, key)
+            .is_some_and(|o| o >= TRANSIENT_OID_FLOOR)
     }
 
     /// Does a view of this logical name exist for this session?
@@ -7490,26 +7465,19 @@ impl Catalog {
                 return None;
             }
         }
+        // `public`'s key is the bare name: a path set without it reaches
+        // only a statement's own table there (a CTE, an expanded view)
         let key = Self::in_database(db, name);
-        if let Some(idx) = self.by_name.get(key.as_ref()) {
+        if let Some(idx) = self.by_name.get(key.as_ref())
+            && (names.search_path.is_empty() || self.is_statement_table(key.as_ref()))
+        {
             return Some(*idx);
         }
-        // v7.39.2 — a MySQL session finds the relation under any
-        // spelling of its name.
-        // The lexer folds an unquoted identifier and leaves a backticked
-        // one alone, so `CREATE TABLE MyTable` stored `mytable` while
-        // ``SELECT 1 FROM `MyTable` `` looked for `MyTable` and found
-        // nothing: the two spellings of one name were two tables.
-        // `mysqldump` backticks every identifier, so a dump restored
-        // here and an application that writes the name unquoted were
-        // looking at different relations.
-        // This is MySQL's `lower_case_table_names = 1` — names compare
-        // without case — which is what SPG has always half-done, and
-        // what it now reports. Exact match first, so a catalog that
-        // already holds two names differing only in case keeps
-        // answering the way it did.
-        // PostgreSQL sessions never set this: `"MyTable"` and `mytable`
-        // are two relations there, and the flag is off.
+        // a MySQL session finds the relation under any spelling of its
+        // name (`lower_case_table_names = 1`): the lexer folds unquoted
+        // identifiers but not backticked ones, and `mysqldump` backticks
+        // every one. Exact match first, so two names differing only in
+        // case keep answering as before; PostgreSQL sessions leave it off.
         if names.case_insensitive_names {
             return self.index_ignoring_case(name);
         }

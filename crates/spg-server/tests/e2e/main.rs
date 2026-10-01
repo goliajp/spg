@@ -334,7 +334,6 @@ mod e2e_owner_checks_920;
 mod e2e_panel_collation_v7395;
 mod e2e_parallel_freezer;
 mod e2e_parse_analysis_wire_v7411;
-#[allow(unused_mut, unused_variables)]
 mod e2e_persistence;
 mod e2e_pg_abort_firewall_round86;
 #[allow(
@@ -467,6 +466,7 @@ mod e2e_prefetch;
 mod e2e_prepared_wal_durability;
 mod e2e_prevent_in_transaction_round794;
 #[allow(unused_mut, unused_variables, clippy::uninlined_format_args)]
+mod e2e_public_off_path_920;
 mod e2e_publication_ddl;
 mod e2e_query;
 mod e2e_query_budget;
