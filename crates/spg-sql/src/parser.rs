@@ -1207,11 +1207,8 @@ impl Parser {
             self.advance();
             kind = String::from("text search configuration");
         }
-        // The object name. ⚠️ `expect_ident_like` strips a leading
-        // `<schema>.` qualifier and returns only the trailing ident (SPG is
-        // single-schema), which would turn `COMMENT ON COLUMN t.c` into just
-        // `c`. Read the dotted parts from raw tokens instead, then let a
-        // 3-part `schema.t.c` drop its leading schema like everywhere else.
+        // The object name, from raw tokens: `COMMENT ON COLUMN t.c` has a
+        // dot that is not a schema's.
         let mut parts: alloc::vec::Vec<String> = alloc::vec::Vec::new();
         loop {
             match self.advance() {
@@ -1235,11 +1232,8 @@ impl Parser {
         }
         // COLUMN wants `table.column`; every other kind wants a bare name.
         let want = if kind == "column" { 2 } else { 1 };
-        // 9.0.2 (C9) — a RELATION's schema is part of its identity, so it
-        // is kept as a key rather than dropped: `COMMENT ON TABLE sa.t`
-        // landed on `public.t` (overwriting its comment), and every
-        // comment on an index, view, sequence or column in `sa` read back
-        // under `public`'s object of the same name.
+        // 9.0.2 (C9) — a RELATION's schema is part of its identity:
+        // `COMMENT ON TABLE sa.t` landed on `public.t`.
         let relation_kind = matches!(
             kind.as_str(),
             "table"
@@ -1263,7 +1257,15 @@ impl Parser {
             parts.remove(0);
         }
         if let Some(schema) = schema {
-            parts[0] = crate::namespace::qualified_key(&schema, &parts[0]);
+            let relation = matches!(
+                kind.as_str(),
+                "table" | "view" | "sequence" | "column" | "materialized" | "foreign"
+            );
+            parts[0] = if relation && schema == crate::namespace::PUBLIC {
+                crate::namespace::written_key(&parts[0])
+            } else {
+                crate::namespace::qualified_key(&schema, &parts[0])
+            };
         }
         let name = parts.join(".");
         // `COMMENT ON FUNCTION f(int, text)`: the signature picks the overload
@@ -1533,10 +1535,10 @@ impl Parser {
                 }
                 if matches!(lc.as_str(), "type" | "domain") {
                     self.advance();
-                    let mut names = alloc::vec![self.expect_relation_name()?];
+                    let mut names = alloc::vec![self.expect_object_name()?];
                     while matches!(self.peek(), Token::Comma) {
                         self.advance();
-                        names.push(self.expect_relation_name()?);
+                        names.push(self.expect_object_name()?);
                     }
                     self.consume_until_statement_boundary();
                     let domain = lc == "domain";
@@ -2131,52 +2133,50 @@ impl Parser {
         Ok(first)
     }
 
-    /// 9.0.0 (C9) — a RELATION name, which keeps its schema.
-    ///
-    /// [`Parser::expect_ident_like`] drops a leading `<qualifier>.` and
-    /// returns the trailing identifier alone. For a column, an alias or a
-    /// type that is right; for a relation it was the whole of C9 —
-    /// `CREATE TABLE sa.t` and `CREATE TABLE sb.t` made ONE table, and a
-    /// two-schema application read the other schema's rows.
-    ///
-    /// The qualifier is kept as part of the key (see
-    /// [`crate::namespace`]) except where it does not name a schema of
-    /// this database:
-    ///
-    ///   * `public` and the two catalog schemas — the relation's identity
-    ///     is its bare name, which is what keeps an existing catalog
-    ///     keyed as it was;
-    ///   * a MySQL session, where `db.tbl` names a DATABASE and SPG
-    ///     ignores that part exactly as it did before.
-    ///
-    /// A three-part `db.schema.rel` keeps the middle part, which is the
-    /// schema, and drops the database — the same rule one level up.
+    /// 9.0.0 (C9) — a RELATION name, which keeps its schema as part of its
+    /// key ([`crate::namespace`]); [`Parser::expect_ident_like`] drops it.
+    /// `public` and the catalog schemas key by the bare name, a MySQL
+    /// qualifier names a database and is dropped, and `db.schema.rel`
+    /// keeps the schema. 9.2.0 — a written `public.t` comes back as
+    /// `public\0t`, which no relation is stored under: the engine binds a
+    /// statement's names before it runs, a written schema exactly.
     fn expect_relation_name(&mut self) -> Result<String, ParseError> {
+        Ok(match self.relation_parts()? {
+            (Some(s), name) if s == crate::namespace::PUBLIC => {
+                crate::namespace::written_key(&name)
+            }
+            (Some(s), name) => crate::namespace::qualified_key(&s, &name),
+            (None, name) => name,
+        })
+    }
+
+    /// A name of an object that is not a relation (a type, a domain …),
+    /// keyed as written.
+    fn expect_object_name(&mut self) -> Result<String, ParseError> {
         self.expect_relation_ref().map(|(name, _)| name)
     }
 
     /// 9.0.1 (C9) — the relation's key AND whether the client wrote a
-    /// schema in front of it.
-    ///
-    /// The key cannot carry that on its own: a relation in `public` is
-    /// keyed by its bare name, so `t` and `public.t` arrive here
-    /// identical while PostgreSQL resolves them differently — the
-    /// second names `public`'s relation even when another schema on
-    /// the `search_path` holds a `t` of its own.
+    /// schema: `t` and `public.t` have one key, and only the second names
+    /// `public`'s relation when another schema on the path holds a `t`.
     fn expect_relation_ref(&mut self) -> Result<(String, bool), ParseError> {
+        Ok(match self.relation_parts()? {
+            (None, name) => (name, false),
+            (Some(s), name) => (crate::namespace::qualified_key(&s, &name), true),
+        })
+    }
+
+    /// The written schema (none in a MySQL session, where the qualifier
+    /// names a database) and the relation's name.
+    fn relation_parts(&mut self) -> Result<(Option<String>, String), ParseError> {
         let mut parts: alloc::vec::Vec<String> = alloc::vec![self.expect_one_ident()?];
         while matches!(self.peek(), Token::Dot) {
             self.advance();
             parts.push(self.expect_one_ident()?);
         }
         let name = parts.pop().expect("at least one part");
-        let schema = parts.pop();
-        match schema {
-            None => Ok((name, false)),
-            // MySQL's qualifier is a database, not a schema.
-            Some(_) if self.mysql_dialect => Ok((name, false)),
-            Some(s) => Ok((crate::namespace::qualified_key(&s, &name), true)),
-        }
+        let schema = parts.pop().filter(|_| !self.mysql_dialect);
+        Ok((schema, name))
     }
 
     /// 9.0.0 (N16) — one identifier in a PL/pgSQL body, where ANY
@@ -15686,15 +15686,9 @@ impl Parser {
         // v7.39 (round 531) — a `LIKE` clause brings its own columns, so
         // `CREATE TABLE k (LIKE t)` is a complete definition even though
         // nothing is written between the parentheses.
-        // v7.39 (round 621) — a table with NO columns is legal: PG creates it
-        // and `INSERT … DEFAULT VALUES` puts a row in it. This refused, so the
-        // empty parentheses were a parse error in their own right — quite apart
-        // from `CREATE TABLE c () INHERITS (p)`, which needs table inheritance
-        // SPG does not have (filed separately).
+        // v7.39 (round 621) — a table with NO columns is legal, as on PG.
         let _ = &like_specs;
-        // v7.39 (round 645) — `INHERITS (p1, p2)`, PG table inheritance.
-        // It sits between the column list and the MySQL table options,
-        // and it was a syntax error until this round.
+        // v7.39 (round 645) — `INHERITS (p1, p2)`, before the MySQL options.
         let mut inherits: Vec<String> = Vec::new();
         if matches!(self.peek(), Token::Ident(k) | Token::QuotedIdent(k)
             if k.eq_ignore_ascii_case("inherits"))
@@ -15708,7 +15702,7 @@ impl Parser {
             }
             self.advance();
             loop {
-                inherits.push(self.expect_ident_like()?);
+                inherits.push(self.expect_relation_name()?);
                 if matches!(self.peek(), Token::Comma) {
                     self.advance();
                     continue;
@@ -21532,7 +21526,7 @@ impl Parser {
     fn parse_table_shorthand(&mut self) -> Result<SelectStatement, ParseError> {
         debug_assert!(matches!(self.peek(), Token::Table));
         self.advance(); // TABLE
-        let tname = self.expect_relation_name()?;
+        let (tname, qualified) = self.expect_relation_ref()?;
         Ok(SelectStatement {
             where_token: SrcToken::NONE,
             having_token: SrcToken::NONE,
@@ -21544,6 +21538,7 @@ impl Parser {
             from: Some(FromClause {
                 primary: TableRef {
                     name: tname,
+                    qualified,
                     ..Default::default()
                 },
                 joins: Vec::new(),
@@ -24363,10 +24358,8 @@ impl Parser {
         let mut out = Vec::new();
         while let Token::Ident(n) | Token::QuotedIdent(n) = self.peek().clone() {
             self.advance();
-            // 9.0.0 (C9) — these are RELATION names (`LOCK TABLE a, b`),
-            // so the qualifier is part of the name. `pg_dump` locks every
-            // table it is about to read, qualified, and dropping the
-            // schema made it lock a relation that does not exist.
+            // 9.0.0 (C9) — relation names (`LOCK TABLE a, b`) keep their
+            // schema: `pg_dump` locks every table it reads, qualified.
             let mut last = n;
             let mut schema: Option<String> = None;
             while matches!(self.peek(), Token::Dot) {
@@ -24377,6 +24370,9 @@ impl Parser {
                 }
             }
             let last = match schema {
+                Some(s) if !self.mysql_dialect && s == crate::namespace::PUBLIC => {
+                    crate::namespace::written_key(&last)
+                }
                 Some(s) if !self.mysql_dialect => crate::namespace::qualified_key(&s, &last),
                 _ => last,
             };

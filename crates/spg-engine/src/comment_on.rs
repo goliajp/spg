@@ -23,7 +23,9 @@ fn relation_missing(name: &str) -> EngineError {
 
 /// The `pg_class` OID of relation `name` (a key or a written name).
 fn relation_oid(cat: &Catalog, name: &str) -> Option<u32> {
-    crate::eval::regclass_name_to_oid(cat, name).and_then(|o| u32::try_from(o).ok())
+    crate::system_catalog::relation_oid(cat, &cat.in_this_database(name))
+        .or_else(|| crate::eval::regclass_name_to_oid(cat, name))
+        .and_then(|o| u32::try_from(o).ok())
 }
 
 /// A type's `pg_type` OID: one made here, or a built-in one.

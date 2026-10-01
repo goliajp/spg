@@ -15883,7 +15883,7 @@ fn apply_function_dispatch(
                         .map(|&p| col_name_at(p))
                         .collect();
                     let parent_names: alloc::vec::Vec<String> =
-                        match ctx.catalog.and_then(|c| c.get(&fk.parent_table))
+                        match ctx.catalog.and_then(|c| c.get_written(&fk.parent_table, true))
                         {
                             Some(parent) => fk
                                 .parent_columns

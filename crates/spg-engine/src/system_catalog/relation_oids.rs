@@ -91,9 +91,7 @@ pub(crate) fn relation_name_for_oid(cat: &Catalog, oid: i64) -> Option<String> {
 }
 
 /// 9.0.1 (C9) — the index a bare name reaches: the first schema on the
-/// session's search path that holds an index called that. An empty path
-/// means `public` alone, which is where a session that never set one
-/// resolves.
+/// session's search path that holds an index called that.
 fn index_key_on_path(cat: &Catalog, listed: &str) -> Option<String> {
     let indexes = catalog_indexes(cat);
     let named = |schema: &str| {
@@ -102,11 +100,18 @@ fn index_key_on_path(cat: &Catalog, listed: &str) -> Option<String> {
                 && spg_sql::namespace::schema_of(&ci.table) == schema
         })
     };
-    let path = cat.effective_search_path();
-    if path.is_empty() {
-        return named(spg_sql::namespace::PUBLIC).map(index_key);
-    }
-    path.iter().find_map(|s| named(s)).map(index_key)
+    cat.effective_search_path()
+        .iter()
+        .find_map(|s| named(s))
+        .map(index_key)
+}
+
+/// An index of this bare name exists, but not in a schema on the path.
+pub(crate) fn index_off_path(cat: &Catalog, listed: &str) -> bool {
+    index_key_on_path(cat, listed).is_none()
+        && catalog_indexes(cat)
+            .iter()
+            .any(|ci| cat.listed_name(&ci.name) == Some(listed))
 }
 
 /// 9.0.3 — the sequence a bare name reaches, serial columns' own
@@ -123,11 +128,9 @@ fn sequence_key_on_path(cat: &Catalog, listed: &str) -> Option<String> {
             .find(|key| spg_sql::namespace::schema_of(key) == schema)
             .cloned()
     };
-    let path = cat.effective_search_path();
-    if path.is_empty() {
-        return in_schema(spg_sql::namespace::PUBLIC);
-    }
-    path.iter().find_map(|s| in_schema(s))
+    cat.effective_search_path()
+        .iter()
+        .find_map(|s| in_schema(s))
 }
 
 /// An index's key: it lives in its table's schema, as on PostgreSQL. Its
@@ -144,12 +147,6 @@ fn index_key(ci: &CatalogIndex) -> String {
 /// The composite type a bare name reaches, as a relation.
 fn composite_key_on_path(cat: &Catalog, listed: &str) -> Option<String> {
     let path = cat.effective_search_path();
-    let public = [String::from(spg_sql::namespace::PUBLIC)];
-    let path = if path.is_empty() {
-        &public[..]
-    } else {
-        &path[..]
-    };
     path.iter()
         .map(|s| spg_sql::namespace::qualified_key(s, listed))
         .find(|key| cat.composite_types().contains_key(key))
@@ -216,12 +213,6 @@ pub(crate) fn relation_oid_on_path(cat: &Catalog, name: &str) -> Option<i64> {
         return Some(oid);
     }
     let path = cat.effective_search_path();
-    let public = [String::from(spg_sql::namespace::PUBLIC)];
-    let path = if path.is_empty() {
-        &public[..]
-    } else {
-        &path[..]
-    };
     path.iter().find_map(|s| {
         let key = spg_sql::namespace::qualified_key(s, name);
         relation_oid_by_key(cat, &cat.in_this_database(&key))

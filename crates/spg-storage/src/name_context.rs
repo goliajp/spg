@@ -22,10 +22,11 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 /// The four answers a name lookup needs from its session.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NameContext {
     /// The schemas an unqualified relation name is looked for in, in
-    /// order. Empty means `public` alone.
+    /// order: `public` for a session that set none, nothing at all after
+    /// `SET search_path = ''`.
     pub search_path: Vec<String>,
     /// The mangled prefix of this session's temporary relations, or
     /// `None` when the session has none (one `Option` check per lookup).
@@ -41,13 +42,19 @@ impl NameContext {
     /// A session that never set anything: `public`, no temporary
     /// namespace, the datadir's own database, exact case.
     #[must_use]
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
-            search_path: Vec::new(),
+            search_path: alloc::vec![String::from(spg_sql::namespace::PUBLIC)],
             temp_prefix: None,
             database: None,
             case_insensitive_names: false,
         }
+    }
+}
+
+impl Default for NameContext {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

@@ -1745,12 +1745,11 @@ pub(crate) fn regclass_oid_for(
 }
 
 pub(crate) fn regclass_name_to_oid(cat: &spg_storage::Catalog, bare: &str) -> Option<i64> {
-    // 9.0.0 (C9) — a relation may live in a schema, so the name is
-    // resolved by the catalog's OWN resolver first: that is what knows
-    // the session's `search_path`, its temporary namespace and its
-    // database. The walk below matches a stored key literally, and an
-    // unqualified `t` is not the key of `sa.t`.
-    if let Some(key) = cat.get(bare).map(|t| t.schema().name.clone())
+    // 9.0.0 (C9) — the catalog's own resolver first: it knows the session's
+    // path, temporary namespace and database; the walk below matches keys.
+    if let Some(key) = cat
+        .get_written(bare, false)
+        .map(|t| t.schema().name.clone())
         && let Some(oid) = crate::system_catalog::relation_oid(cat, &key)
     {
         return Some(oid);
@@ -3092,7 +3091,7 @@ fn eval_cast_arm(
                 Some((n, rest)) => (n.trim(), Some(rest.trim_end_matches(')'))),
                 None => (raw, None),
             };
-            let written = spg_sql::namespace::key_from_text(name_part);
+            let written = spg_sql::namespace::written_key_from_text(name_part);
             let cands = cat.functions_on_path(&written);
             if let Some(args_txt) = args_part {
                 // An overload IS distinguishable here — the argument list

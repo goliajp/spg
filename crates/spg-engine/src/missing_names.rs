@@ -1,9 +1,8 @@
 //! What a statement says when a name it acts on is not there.
 //!
-//! PostgreSQL 18.6, measured: a utility statement reports a missing schema
-//! (`ALTER TABLE nosch.t …` → `schema "nosch" does not exist`), a query the
-//! relation (`relation "nosch.t" does not exist`). A DROP that finds nothing
-//! names it bare (`table "t" does not exist`); IF EXISTS skips in the same words.
+//! PostgreSQL 18.6: a utility statement reports a missing schema, a query the
+//! relation (`relation "nosch.t" does not exist`), a DROP that finds nothing
+//! the bare name (`table "t" does not exist`); IF EXISTS skips in those words.
 
 use alloc::format;
 use alloc::string::String;
@@ -112,7 +111,8 @@ impl Engine {
     /// qualifier names a database, and MySQL words that differently).
     fn missing_schema_of<'k>(&self, key: &'k str) -> Option<&'k str> {
         let schema = schema_of(key);
-        let there = self.sess().speaks_mysql
+        let there = schema.is_empty()
+            || self.sess().speaks_mysql
             || spg_storage::is_builtin_schema(schema)
             || self.active_catalog().schema_exists(schema);
         (!there).then_some(schema)

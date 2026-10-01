@@ -241,9 +241,10 @@ fn pg_class_lists_only_this_databases_relations() {
         other_oid,
         "an oid this database does not hold renders as the number"
     );
+    // `SET search_path TO cs` above left `public` off the path
     assert_eq!(
         scalar(&mut other, &format!("SELECT {other_oid}::regclass")),
-        "c8t"
+        "public.c8t"
     );
     assert_eq!(
         scalar(&mut other, &format!("SELECT {home_oid}::regclass")),

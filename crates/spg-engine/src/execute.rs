@@ -2317,10 +2317,10 @@ impl Engine {
             }
         }
         // 9.2.0 — in a read section, a statement that would write the
-        // committed database is sent back before it does anything, and
-        // does not abort the transaction (it did not fail; it will run
-        // again, alone). See `section_safety`.
+        // committed database is sent back before it does anything, without
+        // aborting the transaction: it will run again, alone.
         let mut stmt = stmt;
+        self.bind_written_relations(&mut stmt);
         // 9.2.0 — classified once, for every question below that asks.
         let mut facts: Option<crate::section_safety::SectionFacts> = None;
         if self.world.is_shared() {

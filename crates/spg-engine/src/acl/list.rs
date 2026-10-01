@@ -304,7 +304,7 @@ pub(crate) struct Change<'a> {
 /// schema first, then the relation as it was written.
 pub(crate) fn relation_missing(cat: &spg_storage::Catalog, key: &str) -> EngineError {
     let schema = spg_sql::namespace::schema_of(key);
-    if spg_sql::namespace::is_qualified(key) && !cat.schema_exists(schema) {
+    if !schema.is_empty() && spg_sql::namespace::is_qualified(key) && !cat.schema_exists(schema) {
         return crate::schema_acl::schema_missing(schema);
     }
     EngineError::Unsupported(alloc::format!(

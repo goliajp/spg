@@ -139,9 +139,6 @@ pub(crate) fn conversion_is_visible(cat: &Catalog, oid: i64) -> Option<bool> {
         return Some(false);
     }
     let mut path = cat.effective_search_path();
-    if path.is_empty() {
-        path.push(String::from(spg_sql::namespace::PUBLIC));
-    }
     // `pg_catalog` is searched first unless the path places it
     if !path.iter().any(|s| s == "pg_catalog") {
         path.insert(0, String::from("pg_catalog"));

@@ -37,8 +37,8 @@ pub(crate) use pg_ts_config::{
     synth_pg_ts_template,
 };
 pub(crate) use relation_oids::{
-    relation_display_for_oid, relation_is_visible, relation_key_for_oid, relation_name_for_oid,
-    relation_oid, relation_oid_on_path, table_oid,
+    index_off_path, relation_display_for_oid, relation_is_visible, relation_key_for_oid,
+    relation_name_for_oid, relation_oid, relation_oid_on_path, table_oid,
 };
 pub(crate) use triggerdef::trigger_def;
 use user_types::type_len_of_oid;
@@ -17365,7 +17365,7 @@ pub(crate) fn synth_info_constraint_column_usage(
                 .clone()
                 .unwrap_or_else(|| pg_fk_conname(t, fk, &tname));
             // FK rows reference the PARENT table's columns.
-            if let Some(parent) = cat.get(&fk.parent_table) {
+            if let Some(parent) = cat.get_written(&fk.parent_table, true) {
                 for &p in &fk.parent_columns {
                     let pname = parent
                         .schema()
@@ -17605,7 +17605,7 @@ pub(crate) fn synth_info_key_column_usage(
                 .enumerate()
             {
                 let parent_name = cat
-                    .get(&fk.parent_table)
+                    .get_written(&fk.parent_table, true)
                     .and_then(|pt| pt.schema().columns.get(parent).map(|c| c.name.clone()))
                     .unwrap_or_else(|| alloc::format!("col{parent}"));
                 #[allow(clippy::cast_possible_wrap)]
@@ -17615,7 +17615,7 @@ pub(crate) fn synth_info_key_column_usage(
                 // FK's own column list when the two are written in a
                 // different order.
                 let in_unique = cat
-                    .get(&fk.parent_table)
+                    .get_written(&fk.parent_table, true)
                     .and_then(|pt| {
                         pt.schema()
                             .uniqueness_constraints
@@ -17741,7 +17741,7 @@ pub(crate) fn synth_info_referential_constraints(
             // The parent-side UNIQUE / PK constraint covering exactly the
             // referenced columns.
             let unique_name: Value<'static> = cat
-                .get(&fk.parent_table)
+                .get_written(&fk.parent_table, true)
                 .and_then(|pt| {
                     pt.schema()
                         .uniqueness_constraints
@@ -18099,7 +18099,7 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
             let confrelid = by_table.get(&fk.parent_table).copied().unwrap_or(0);
             let conkey = conkey_vec(&fk.local_columns);
             let parent_attnums = cat
-                .get(&fk.parent_table)
+                .get_written(&fk.parent_table, true)
                 .map(|p| p.schema().attnums())
                 .unwrap_or_default();
             let confkey = Value::SmallIntArray(

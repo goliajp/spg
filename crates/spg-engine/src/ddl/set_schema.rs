@@ -46,7 +46,7 @@ impl Engine {
     }
 
     fn key_in(&self, schema: &str, bare: &str) -> String {
-        self.creation_key(&qualified_key(schema, bare), true)
+        self.qualified_creation_key(&qualified_key(schema, bare))
     }
 
     fn move_relation(

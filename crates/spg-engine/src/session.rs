@@ -525,18 +525,18 @@ impl Engine {
                 // an unvalidated caller keeps the raw text.
                 None => normalised,
             }
+        } else if key == "search_path" && normalised.trim().is_empty() {
+            // an empty path reads back as the empty identifier, as on PG
+            String::from("\"\"")
         } else {
             normalised
         };
         let is_render_guc = matches!(
             key.as_str(),
-            // v7.39 (round 524) — `bytea_output` joins them: it was
-            // accepted and never read.
+            // v7.39 (round 524) — `bytea_output` was accepted and never read
             "datestyle" | "intervalstyle" | "extra_float_digits" | "bytea_output"
         );
-        // 9.0.0 (C9) — the path an unqualified relation name is looked
-        // for along lives in the catalog, which is shared; this is the
-        // one write that can change it.
+        // 9.0.0 (C9) — the one write that changes the session's path
         let is_search_path = key == "search_path";
         // 9.0.0 (C8) — and the database this session is on, which the
         // server sets with the same write at connection time.

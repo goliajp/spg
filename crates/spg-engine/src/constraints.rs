@@ -25,18 +25,14 @@ use crate::{Engine, EngineError, check_unsigned_range, coerce_value, value_to_li
 /// absent from the index (NULL key, or a false partial predicate).
 type KeyStrFn<'a> = dyn Fn(&[Value<'static>]) -> Result<Option<String>, EngineError> + 'a;
 
-/// v7.6.1 — resolve a parser-level `ForeignKeyConstraint` (column
-/// names + parent table name) into the storage-layer shape (column
-/// indices + same parent table). Validates everything the engine
-/// needs to know about the FK at CREATE TABLE time:
-///
+/// v7.6.1 — a parser-level `ForeignKeyConstraint` (names) as the storage
+/// one (column indices, the parent's key). Validates at CREATE TABLE:
 ///   - parent table exists (catalog lookup, unless self-referencing)
 ///   - parent columns exist on the parent table
 ///   - parent column list matches the local arity (defaults to the
 ///     parent's primary index column when omitted)
-///   - parent columns are covered by a `BTree` UNIQUE-class index
-///     (SPG's stand-in for `PRIMARY KEY`/`UNIQUE`) — required so
-///     the v7.6.2 INSERT path can do an O(log n) parent lookup
+///   - parent columns are covered by a `BTree` UNIQUE-class index, so the
+///     INSERT path can do an O(log n) parent lookup
 ///   - local columns exist on the table being created
 pub(crate) fn resolve_foreign_key(
     local_table_name: &str,
@@ -57,14 +53,12 @@ pub(crate) fn resolve_foreign_key(
             })?;
         local_columns.push(pos);
     }
-    // Self-referencing FK: parent table is the one we're creating.
-    // The parent column resolution uses the local column list since
-    // the catalog doesn't have this table yet.
-    let is_self_ref = fk.parent_table == local_table_name;
+    // Self-referencing: the parent's columns are the local list.
+    let is_self_ref = crate::bind_names::names_itself(&fk.parent_table, local_table_name);
     let (parent_cols_for_lookup, parent_table_str): (&[ColumnSchema], &str) = if is_self_ref {
         (local_cols, local_table_name)
     } else {
-        let parent_table = catalog.get(&fk.parent_table).ok_or_else(|| {
+        let parent_table = catalog.get_written(&fk.parent_table, true).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound {
                 name: fk.parent_table.clone(),
             })
@@ -128,7 +122,9 @@ pub(crate) fn resolve_foreign_key(
     // matches the first parent column (multi-column BTree indices
     // are not in the v7.x roadmap).
     if !is_self_ref {
-        let parent_table = catalog.get(&fk.parent_table).expect("checked above");
+        let parent_table = catalog
+            .get_written(&fk.parent_table, true)
+            .expect("checked above");
         let primary_parent_col = parent_columns[0];
         let has_btree = parent_table
             .schema()
@@ -164,7 +160,11 @@ pub(crate) fn resolve_foreign_key(
     Ok(spg_storage::ForeignKeyConstraint {
         name: fk.name,
         local_columns,
-        parent_table: fk.parent_table,
+        parent_table: if is_self_ref {
+            local_table_name.into()
+        } else {
+            fk.parent_table
+        },
         parent_columns,
         on_delete,
         on_update,
@@ -3835,7 +3835,7 @@ pub(crate) fn enforce_fk_inserts(
                 })
             })?
         } else {
-            catalog.get(&fk.parent_table).ok_or_else(|| {
+            catalog.get_written(&fk.parent_table, true).ok_or_else(|| {
                 EngineError::Storage(StorageError::TableNotFound {
                     name: fk.parent_table.clone(),
                 })

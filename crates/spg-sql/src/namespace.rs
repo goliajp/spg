@@ -120,8 +120,9 @@ pub fn is_qualified(key: &str) -> bool {
 #[must_use]
 pub fn display_key(key: &str) -> String {
     let (schema, name) = split_key(key);
-    if schema == PUBLIC && !key.contains(SEP) {
-        return key.to_string();
+    // `\0t` is a bare name the search path does not reach
+    if schema.is_empty() || (schema == PUBLIC && !key.contains(SEP)) {
+        return name.to_string();
     }
     let mut out = String::with_capacity(schema.len() + 1 + name.len());
     out.push_str(schema);
@@ -180,6 +181,18 @@ pub fn key_from_text(text: &str) -> String {
     match trimmed.rsplit_once('.') {
         Some((schema, name)) => qualified_key(schema.trim_matches('"'), name.trim_matches('"')),
         None => trimmed.trim_matches('"').to_string(),
+    }
+}
+
+/// [`key_from_text`] keeping a written `public.`, for a lookup that must
+/// not go along the search path.
+#[must_use]
+pub fn written_key_from_text(text: &str) -> String {
+    match text.trim().rsplit_once('.') {
+        Some((schema, name)) if schema.trim_matches('"') == PUBLIC => {
+            written_key(name.trim_matches('"'))
+        }
+        _ => key_from_text(text),
     }
 }
 

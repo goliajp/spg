@@ -153,12 +153,7 @@ pub(crate) fn stored_relation_key(cat: &Catalog, name: &str, qualified: bool) ->
 /// The schemas a bare name is looked for in, in order; a session that
 /// never set a path looks in `public`.
 fn path_order(cat: &Catalog) -> Vec<String> {
-    let path = cat.effective_search_path();
-    if path.is_empty() {
-        alloc::vec![String::from(spg_sql::namespace::PUBLIC)]
-    } else {
-        path
-    }
+    cat.effective_search_path()
 }
 
 /// 9.0.2 (C9) — how a deparse WRITES a relation: bare when the
@@ -354,7 +349,9 @@ pub(crate) fn qualify_expr(e: &mut Expr, cat: &Catalog, ctes: &[String]) -> bool
 /// path needs it, by [`written_relation_name`]'s rule.
 fn written_regclass_literal(cat: &Catalog, rel: &str, public_hidden: bool) -> Option<String> {
     let key = spg_sql::namespace::key_from_text(rel);
-    let written = written_relation_name(cat, &key, rel.contains('.'), public_hidden)?;
+    // stored text names its relation by key when the path no longer does
+    let written = written_relation_name(cat, &key, rel.contains('.'), public_hidden)
+        .or_else(|| written_relation_name(cat, &key, true, public_hidden))?;
     Some(spg_sql::namespace::display_key(&written))
 }
 

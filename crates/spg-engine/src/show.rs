@@ -186,7 +186,7 @@ impl Engine {
                 })
                 .collect();
             let parent_cols: Vec<String> =
-                if let Some(parent) = self.active_catalog().get(&fk.parent_table) {
+                if let Some(parent) = self.active_catalog().get_written(&fk.parent_table, true) {
                     fk.parent_columns
                         .iter()
                         .map(|&p| {

@@ -16,15 +16,9 @@ use crate::{Catalog, FunctionDef, OidClass, StorageError, function_signature_key
 
 impl Catalog {
     /// The schemas an unqualified function or type name is looked up in,
-    /// in order: the search path, or `public` alone for a session that
-    /// never set one.
+    /// in order: the search path.
     pub(crate) fn object_path(&self) -> Vec<String> {
-        let path = &self.names().search_path;
-        if path.is_empty() {
-            alloc::vec![String::from("public")]
-        } else {
-            path.clone()
-        }
+        self.names().search_path.clone()
     }
 
     /// The functions a written name reaches: a qualified one only its own

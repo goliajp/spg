@@ -130,10 +130,6 @@ fn tsvector_source_column(e: &spg_sql::ast::Expr) -> Option<String> {
 /// * MySQL 9.7.2 refuses ``(`a` int, `A` int)`` with
 ///   `Duplicate column name 'A'`: its column names never distinguish
 ///   case, quoted or not.
-///
-/// The over-rejection was found by an ablation that did NOT bite —
-/// making the comparison case-sensitive left every pin green, which
-/// said the pin named for case was passing for another reason.
 fn first_duplicate<'a>(
     names: impl Iterator<Item = &'a str>,
     fold_case: bool,
@@ -399,12 +395,8 @@ impl Engine {
                 self.alter_add_table_constraint(tbl, constraint, token)
             }
             T::ValidateConstraint { name } => self.alter_validate_constraint(tbl, &name),
-            // v7.39 (round 652) — SPG is single-owner and has no
-            // clustered storage, so both of these remain no-ops once the
-            // name checks out. What was missing was the check.
-            // 8.0.3 — and the owner is recorded. It was a no-op, so a dump
-            // restored into SPG kept the restoring role as every table's
-            // owner, and the next dump said so.
+            // v7.39 (round 652) — a no-op once the name checks out. 8.0.3 —
+            // the owner is recorded (a restored dump kept the restorer's).
             T::OwnerTo { role } => {
                 let role = self.role_named_by(&role);
                 if !self.role_exists(&role) {
@@ -4045,15 +4037,9 @@ impl Engine {
         if_exists: bool,
         table: Option<String>,
     ) -> Result<QueryResult, EngineError> {
-        // v7.39.7 — `DROP INDEX i ON t` scopes the drop to `t`, because
-        // MySQL keys an index name inside its table. Measured on MySQL
-        // 9.7.2: the index existing on ANOTHER table is `Can't DROP
-        // 'ix'` (1091), the same answer as no such index, and a missing
-        // TABLE is 1146 — a different error, so the two are kept apart
-        // here.
-        // 9.0.2 (C9) — `DROP INDEX sa.ix`: an index lives in its table's
-        // schema, so the written schema picks the TABLE, and the index is
-        // dropped there under its own bare name.
+        // v7.39.7 — `DROP INDEX i ON t` scopes the drop to `t` (MySQL 9.7.2:
+        // 1091 on another table, 1146 for a missing one). 9.0.2 (C9) — `DROP
+        // INDEX sa.ix`: the written schema picks the TABLE.
         let key = name.clone();
         let (name, table) = if table.is_none() && spg_sql::namespace::is_qualified(&name) {
             match crate::system_catalog::index_for_key(self.active_catalog(), &name) {
@@ -4061,7 +4047,7 @@ impl Engine {
                     String::from(spg_sql::namespace::bare_of(&name)),
                     Some(ci.table),
                 ),
-                None => (spg_sql::namespace::display_key(&name), None),
+                None => (name, None),
             }
         } else {
             (name, table)
@@ -4087,30 +4073,24 @@ impl Engine {
         })
     }
 
-    /// 9.0.0 (C9) — a relation key names a schema that has to exist.
-    /// PostgreSQL 18.6: `CREATE TABLE nosuch.t (…)` answers
-    /// `schema "nosuch" does not exist`, not a relation in a schema
-    /// nobody made.
-    /// 9.0.0 (C9) — the key an unqualified CREATE puts the relation
-    /// under: the first EXISTING schema on the session's search path,
-    /// which is what `current_schema()` answers and where PostgreSQL
-    /// puts it. A name that already carries a schema is left alone, and
-    /// so is a temporary one, which has a namespace of its own.
-    pub(crate) fn creation_key(&self, name: &str, written_qualified: bool) -> String {
+    /// 9.0.0 (C9) — the key an unqualified CREATE puts the relation under:
+    /// the first EXISTING schema on the path, or none (3F000). A name that
+    /// carries a schema, or a temporary one's, is left alone.
+    pub(crate) fn creation_key(
+        &self,
+        name: &str,
+        written_qualified: bool,
+    ) -> Result<String, EngineError> {
         // A temporary relation has a namespace of its own, and an
         // internally synthesised one belongs to no database.
         if name.starts_with(spg_storage::Catalog::TEMP_NAME_MARKER)
             || name.starts_with(spg_storage::Catalog::INTERNAL_NAME_MARKER)
         {
-            return String::from(name);
+            return Ok(String::from(name));
         }
         let cat = self.active_catalog();
-        // 9.0.2 (C9) — a schema the client WROTE is final. A relation in
-        // `public` is keyed by its bare name, so `public.t2` arrives here
-        // looking exactly like `t2`, and was created in the first schema
-        // on the path: sentori measured `CREATE TABLE / INDEX / VIEW /
-        // SEQUENCE public.x` under `search_path = sa, public` all landing
-        // in `sa` on 9.0.1. PostgreSQL 18.6 puts every one in `public`.
+        // 9.0.2 (C9) — a schema the client WROTE is final: `public.t2`
+        // arrives looking like `t2` (sentori: 9.0.1 put it in `sa`).
         let key = if written_qualified || spg_sql::namespace::is_qualified(name) {
             String::from(name)
         } else {
@@ -4121,14 +4101,23 @@ impl Engine {
                 .cloned()
             {
                 Some(schema) => spg_sql::namespace::qualified_key(&schema, name),
-                None => String::from(name),
+                None => {
+                    return Err(EngineError::Unsupported(String::from(
+                        "no schema has been selected to create in",
+                    )));
+                }
             }
         };
-        // 9.0.0 (C8) — and inside the database this session is on.
-        match cat.effective_database() {
-            None => key,
+        Ok(self.qualified_creation_key(&key))
+    }
+
+    /// 9.0.0 (C8) — a key that names its schema, inside the database this
+    /// session is on.
+    pub(crate) fn qualified_creation_key(&self, key: &str) -> String {
+        match self.active_catalog().effective_database() {
+            None => String::from(key),
             Some(db) => {
-                let (schema, name) = spg_sql::namespace::split_key(&key);
+                let (schema, name) = spg_sql::namespace::split_key(key);
                 spg_sql::namespace::database_key(&db, schema, name)
             }
         }
@@ -4147,7 +4136,7 @@ impl Engine {
         mut stmt: CreateTableStatement,
     ) -> Result<QueryResult, EngineError> {
         self.ensure_schema_exists(&stmt.name)?;
-        stmt.name = self.creation_key(&stmt.name, stmt.name_qualified);
+        stmt.name = self.creation_key(&stmt.name, stmt.name_qualified || stmt.temporary)?;
         // v7.39 — an ENGINE MySQL does not know is refused, as MySQL does.
         // The clause was consumed and dropped, so `ENGINE=NONSUCH` built a
         // table while `sql_mode` claimed `NO_ENGINE_SUBSTITUTION` — a typo
@@ -5013,7 +5002,10 @@ impl Engine {
             let needs_parent = !fk.parent_table.eq_ignore_ascii_case(table_name);
             if !self.sess().foreign_key_checks
                 && needs_parent
-                && self.active_catalog().get(&fk.parent_table).is_none()
+                && self
+                    .active_catalog()
+                    .get_written(&fk.parent_table, true)
+                    .is_none()
             {
                 self.sess_mut()
                     .pending_foreign_keys
@@ -6072,7 +6064,7 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         self.ensure_schema_exists(&s.name)?;
         let mut s = s;
-        s.name = self.creation_key(&s.name, s.name_qualified);
+        s.name = self.creation_key(&s.name, s.name_qualified || s.temporary)?;
         // v7.39 (round 469) — a TEMPORARY sequence lives in the calling
         // session's namespace, exactly as round 436 put temporary tables
         // there. Until this round the keyword parsed and was dropped, so
@@ -6124,6 +6116,11 @@ impl Engine {
         s: spg_sql::ast::AlterSequenceStatement,
     ) -> Result<QueryResult, EngineError> {
         use spg_sql::ast::SeqBound;
+        let mut s = s;
+        // a sequence is looked up by its key from here on
+        if s.name.starts_with(spg_sql::namespace::SEP) {
+            s.name = self.active_catalog().sequence_key(&s.name);
+        }
         // v7.29 (round-23a) - implicit serial sequences materialise
         // on first address, ALTER SEQUENCE included.
         self.ensure_implicit_sequence(&s.name);
@@ -6192,7 +6189,7 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         self.ensure_schema_exists(&s.name)?;
         let mut s = s;
-        s.name = self.creation_key(&s.name, s.name_qualified);
+        s.name = self.creation_key(&s.name, s.name_qualified || s.temporary)?;
         // v7.39.2 — a name twice in the view's own column list. Both
         // engines refuse it; SPG built the view and every reference to
         // the name after that was ambiguous.
@@ -6993,7 +6990,10 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         self.ensure_schema_exists(&s.name)?;
         let mut s = s;
-        s.name = self.creation_key(&s.name, s.name_qualified);
+        s.name = self.creation_key(
+            &s.name,
+            s.name_qualified || (s.temporary && s.as_plain_table),
+        )?;
         // v7.39 (round 436) — `CREATE TEMPORARY TABLE x AS <select>` arrives
         // here (CTAS lowers to this node with `as_plain_table`). Same
         // treatment as the column-list form: build it under the session's

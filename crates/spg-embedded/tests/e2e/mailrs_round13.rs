@@ -12,15 +12,15 @@ const ROUND13_SCRIPT: &str = r"
 \restrict LK2QxkKy8wit4dFhIyEfs4HNRXTwhuUFdw1RP3ZMbzqfZTuEz26MuuOXfgUSkXW
 SET standard_conforming_strings = on;
 SELECT pg_catalog.set_config('search_path', '', false);
-CREATE TABLE contacts (
+CREATE TABLE public.contacts (
     id bigint CONSTRAINT contacts_id_not_null1 NOT NULL,
     embedding public.vector(4),
     key_type text,
     CONSTRAINT encryption_keys_key_type_check CHECK ((key_type = ANY (ARRAY['pgp'::text, 'smime'::text])))
 );
-CREATE TABLE groups (name text, domain text);
-ALTER TABLE ONLY groups ADD CONSTRAINT groups_name_domain_key UNIQUE NULLS NOT DISTINCT (name, domain);
-CREATE TABLE email_analysis (id int, embedding public.vector(4), clean_text text);
+CREATE TABLE public.groups (name text, domain text);
+ALTER TABLE ONLY public.groups ADD CONSTRAINT groups_name_domain_key UNIQUE NULLS NOT DISTINCT (name, domain);
+CREATE TABLE public.email_analysis (id int, embedding public.vector(4), clean_text text);
 CREATE INDEX idx_ea_embedding ON public.email_analysis USING hnsw (embedding public.vector_cosine_ops);
 CREATE INDEX idx_messages_clean_text_trgm ON public.email_analysis USING gin (clean_text public.gin_trgm_ops) WHERE clean_text IS NOT NULL;
 \unrestrict LK2QxkKy8wit4dFhIyEfs4HNRXTwhuUFdw1RP3ZMbzqfZTuEz26MuuOXfgUSkXW
@@ -30,6 +30,8 @@ fn loaded_db() -> Database {
     let mut db = Database::open_in_memory();
     db.execute_script(ROUND13_SCRIPT)
         .expect("round-13 script must load with zero preprocessing");
+    // the dump cleared the search path for its own session
+    db.execute("RESET search_path").unwrap();
     db
 }
 

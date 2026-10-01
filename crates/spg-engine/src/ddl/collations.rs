@@ -118,15 +118,11 @@ impl Engine {
     }
 
     fn collation_key_in(&self, schema: &str, bare: &str) -> String {
-        self.creation_key(&qualified_key(schema, bare), true)
+        self.qualified_creation_key(&qualified_key(schema, bare))
     }
 
-    pub(super) fn search_path_or_public(&self) -> Vec<String> {
-        let mut path = self.active_catalog().effective_search_path();
-        if path.is_empty() {
-            path.push(String::from(spg_sql::namespace::PUBLIC));
-        }
-        path
+    pub(super) fn search_path(&self) -> Vec<String> {
+        self.active_catalog().effective_search_path()
     }
 
     /// The collation `name` names: `pg_catalog`'s first, then its written
@@ -147,7 +143,7 @@ impl Engine {
             return Ok(cat.collation(&key).is_some().then_some(Found::User(key)));
         }
         Ok(self
-            .search_path_or_public()
+            .search_path()
             .iter()
             .filter(|s| cat.schema_exists(s))
             .map(|s| self.collation_key_in(s, bare))
@@ -187,7 +183,7 @@ impl Engine {
                 (format!("{schema}{SEP}{bare}"), c.performed_as.clone())
             })
             .collect();
-        for schema in self.search_path_or_public() {
+        for schema in self.search_path() {
             for c in cat.collations() {
                 let (s, bare) = split_key(&c.key);
                 if s == schema && builtin(bare).is_none() && !names.iter().any(|(n, _)| n == bare) {
@@ -216,7 +212,7 @@ impl Engine {
                 }
                 self.collation_key_in(schema, bare)
             }
-            (None, bare) => self.creation_key(bare, false),
+            (None, bare) => self.creation_key(bare, false)?,
         };
         if self.active_catalog().collation(&key).is_some() {
             let msg = exists_message(bare_of(&key), described.encoding);

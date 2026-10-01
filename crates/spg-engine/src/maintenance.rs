@@ -222,16 +222,19 @@ impl Engine {
         only: bool,
         cascade: bool,
     ) -> Result<QueryResult, EngineError> {
-        // v7.39 (round 647) — `ONLY` and the descent it turns off.
-        // Measured on PG18: a plain TRUNCATE of a parent empties its
-        // children too; `TRUNCATE ONLY <inheritance parent>` empties the
-        // parent alone; and `TRUNCATE ONLY <partitioned parent>` is not
-        // a no-op but an error, because a partitioned parent holds
-        // nothing and the spelling can only mean a mistake.
-        //
-        // The whole expansion sits inside this branch rather than beside
-        // it — rounds 641/643/644/646 each measured what an extra test
-        // in a function's body costs when the row loop is downstream.
+        // v7.39 (round 647) — PG18: TRUNCATE of a parent empties its children
+        // too, `ONLY` the parent alone, and is an error on a partitioned one.
+        // By key from here on: a written `public.t` is not the path's `t`.
+        let keyed: Vec<String> = tables
+            .iter()
+            .map(|n| {
+                self.active_catalog()
+                    .get(n)
+                    .map_or(n, |t| &t.schema().name)
+                    .clone()
+            })
+            .collect();
+        let tables = &keyed[..];
         let mut targets: Vec<String> = tables.to_vec();
         if !tables.is_empty() {
             for name in tables {
@@ -252,9 +255,7 @@ impl Engine {
                 }
             }
         }
-        // 9.0.4 — a table another one references cannot simply be
-        // emptied: every row on the other side would stop satisfying its
-        // foreign key, with nothing said. Measured on PostgreSQL 18.6:
+        // 9.0.4 — a referenced table cannot simply be emptied. PG 18.6:
         //
         // ```text
         //   ERROR:  0A000: cannot truncate a table referenced in a
@@ -264,9 +265,8 @@ impl Engine {
         //          TRUNCATE ... CASCADE.
         // ```
         //
-        // A referencing table named in the SAME statement is fine — both
-        // sides are emptied together — and CASCADE pulls the rest in,
-        // transitively, which is what PostgreSQL does.
+        // A referencing table named in the SAME statement is emptied with
+        // it, and CASCADE pulls the rest in transitively, as on PostgreSQL.
         {
             let mut i = 0;
             while i < targets.len() {
@@ -292,7 +292,7 @@ impl Engine {
         let mut emptied = Vec::new();
         for name in &targets {
             let cat = self.active_catalog_mut();
-            let Some(t) = cat.get_mut(name) else {
+            let Some(t) = cat.get_written_mut(name, true) else {
                 return Err(EngineError::Storage(StorageError::TableNotFound {
                     name: name.clone(),
                 }));

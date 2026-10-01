@@ -18,9 +18,8 @@ macro_rules! bump_counter {
     }};
 }
 
-/// Whether this build counts (`perf-counters`). A test that reads the
-/// counters asks this rather than a probe, which looks the same as the
-/// feature being off once it stops reaching its path.
+/// Whether this build counts (`perf-counters`): a test asks this, not a
+/// probe that looks the same as the feature being off.
 pub const PERF_COUNTERS: bool = cfg!(feature = "perf-counters");
 
 #[cfg(feature = "perf-counters")]
@@ -39,6 +38,7 @@ pub mod aggregate;
 pub(crate) mod amcheck;
 mod auto_counter;
 mod baregroup;
+mod bind_names;
 pub mod brin;
 mod bytebudget;
 mod cancel;

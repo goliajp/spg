@@ -14151,14 +14151,14 @@ impl Engine {
                 };
                 let mut body = alloc::format!(
                     "SELECT {cols}{sys} FROM ONLY {}",
-                    quote_ident_for_sql(parent_name)
+                    crate::bind_names::relation_sql(cat, parent_name)
                 );
                 // every descendant, each once and ONLY: a child's own
                 // children are terms here, not through it
                 for child in crate::partition::inheritance_descendants(cat, parent_name) {
                     body.push_str(&alloc::format!(
                         " UNION ALL SELECT {cols}{sys} FROM ONLY {}",
-                        quote_ident_for_sql(&child)
+                        crate::bind_names::relation_sql(cat, &child)
                     ));
                 }
                 return parse_select_or_corrupt(&body).map(Some);
@@ -14293,7 +14293,7 @@ impl Engine {
                 }
             }
             body.push_str(" FROM ");
-            body.push_str(&quote_ident_for_sql(child_name));
+            body.push_str(&crate::bind_names::relation_sql(cat, child_name));
         }
         parse_select_or_corrupt(&body).map(Some)
     }

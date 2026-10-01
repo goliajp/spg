@@ -76,7 +76,7 @@ impl Engine {
         if schema == "pg_catalog" {
             return super::builtin_objects::catalog_key(bare);
         }
-        self.creation_key(&qualified_key(schema, bare), true)
+        self.qualified_creation_key(&qualified_key(schema, bare))
     }
 
     /// The conversion `name` names: in its written schema, else the first
@@ -103,9 +103,6 @@ impl Engine {
         }
         // a session that never set a path searches `public`
         let mut path = cat.effective_search_path();
-        if path.is_empty() {
-            path.push(String::from(spg_sql::namespace::PUBLIC));
-        }
         Ok(path
             .iter()
             .filter(|s| cat.schema_exists(s))
@@ -142,7 +139,7 @@ impl Engine {
                 }
                 self.conversion_key_in(schema, bare)
             }
-            (None, bare) => self.creation_key(bare, false),
+            (None, bare) => self.creation_key(bare, false)?,
         };
         let cat = self.active_catalog();
         let builtin = split_key(&key).0 == "pg_catalog"

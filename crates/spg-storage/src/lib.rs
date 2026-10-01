@@ -856,16 +856,7 @@ impl IntervalKind {
 /// A row-cell value, including SQL `NULL`. `Float` uses `f64`; NaN compares
 /// non-equal to itself (PG behaviour) — `PartialEq` is derived so callers
 /// must opt into NaN-aware comparison if they need stronger guarantees.
-///
-/// v7.37.42-arena Phase 1: parameterised on `'arena` so heap-bearing
-/// variants (Text/Json/Xml/Bytes/Vector/BitString.bytes) can borrow from
-/// a per-query bump arena (`Cow::Borrowed(&'arena ...)`). Persistent /
-/// catalog Values use `Value<'static>` (alias `ValueOwned`) with
-/// `Cow::Owned(...)`. Phase 1 keeps Range/Multirange recursive `Box<Value>`
-/// at `'static` (owned) — arena migration deferred to a later phase.
-/// Array-of-Option<String> variants (TextArray etc.) also stay owned in
-/// Phase 1; their nested shape is awkward for the simple Cow lift and the
-/// SCALARSQ hot path doesn't touch them.
+/// (`'arena` lets heap-bearing variants borrow from a per-query arena.)
 /// v7.38 (read01, T6) — the IEEE-style class of a NUMERIC value. `Finite` is the
 /// ordinary fixed-point case; the specials mirror PG's `'NaN'` / `'Infinity'` /
 /// `'-Infinity'`. Derived `PartialEq` gives `NaN == NaN` — correct for NUMERIC
@@ -6392,7 +6383,7 @@ impl Catalog {
         total
     }
 
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             cold_read_stats: ColdReadStats {
                 cold_reads: core::sync::atomic::AtomicU64::new(0),
@@ -6793,12 +6784,8 @@ impl Catalog {
     /// `only_here`).
     #[must_use]
     pub fn path_key(&self, name: &str) -> Option<String> {
-        // The same order [`Self::resolve_index`] walks, and the same
-        // database scoping — the answer IS what that resolver would
-        // reach, so a key it agrees with needs no qualifier written.
-        // The session's temporary namespace comes first, as it does in
-        // every resolver: `mytmp` reaches the caller's own temporary
-        // table, whose stored key is the mangled one.
+        // The order and database scoping [`Self::resolve_index`] uses,
+        // the session's temporary namespace first.
         if let Some(mangled) = self.temp_name_for(name) {
             let key = self.in_this_database(&mangled).into_owned();
             if self.holds_key(&key) {
@@ -6813,11 +6800,7 @@ impl Catalog {
                 return Some(key);
             }
         }
-        // …and then the bare key, which is where a session that never
-        // set a path resolves. Leaving this out made every relation in
-        // `public` print as `public.t`.
-        let key = self.in_this_database(name).into_owned();
-        self.holds_key(&key).then_some(key)
+        None
     }
 
     /// Any registry keyed the way `by_name` is holds this exact key.
@@ -6827,11 +6810,12 @@ impl Catalog {
             || self.by_name.contains_key(key)
     }
 
-    /// 9.0.0 (C9) — the key a bare name resolves to for THIS session:
-    /// the first schema on the search path that holds it, else the name
-    /// itself. Shared by the registries that are keyed the way
-    /// `by_name` is.
+    /// 9.0.0 (C9) — the key a name resolves to for THIS session, for the
+    /// registries keyed the way `by_name` is.
     fn resolved_key<'a>(&self, name: &'a str) -> alloc::borrow::Cow<'a, str> {
+        if name.starts_with(spg_sql::namespace::SEP) {
+            return alloc::borrow::Cow::Owned(self.in_this_database(name).into_owned());
+        }
         if spg_sql::namespace::is_qualified(name) {
             return alloc::borrow::Cow::Borrowed(name);
         }
@@ -6843,10 +6827,9 @@ impl Catalog {
                 return alloc::borrow::Cow::Owned(key);
             }
         }
-        // an unset path resolves in `public`, whose key is the bare name; a
-        // set one that holds nothing gives a key nothing is stored under
+        // a path that holds nothing gives a key nothing is stored under
         match names.search_path.first() {
-            None => self.in_this_database(name),
+            None => alloc::borrow::Cow::Owned(alloc::format!("{}{name}", spg_sql::namespace::SEP)),
             Some(first) => {
                 let key = spg_sql::namespace::qualified_key(first, name);
                 alloc::borrow::Cow::Owned(self.in_this_database(&key).into_owned())
@@ -7418,7 +7401,19 @@ impl Catalog {
     /// over a permanent one, as `pg_temp` does in PG's search path and as
     /// MySQL's TEMPORARY shadowing does. Every name → index resolution in
     /// this catalog goes through here.
+    /// A table a name or a key reaches: along the search path, else the key
+    /// itself. `public`'s tables are keyed by their bare name, and a caller
+    /// holding a key, or a name written `public.x`, means that table; a
+    /// name a client wrote without a schema goes through
+    /// [`Self::get_written`], which reaches only the path.
     fn resolve_index(&self, name: &str) -> Option<usize> {
+        self.resolve_index_strict(name).or_else(|| {
+            let key = Self::in_database(self.names().database.as_deref(), name);
+            self.by_name.get(key.as_ref()).copied()
+        })
+    }
+
+    fn resolve_index_strict(&self, name: &str) -> Option<usize> {
         let names = self.names();
         let db = names.database.as_deref();
         if let Some(prefix) = &names.temp_prefix {
@@ -7443,15 +7438,8 @@ impl Catalog {
             let key = Self::in_database(db, name);
             return self.by_name.get(key.as_ref()).copied();
         }
-        // …and an unqualified one is looked for along the search path,
-        // which is PostgreSQL's rule. The `public` entry is the bare key,
-        // so a session that never set a path resolves exactly as before.
+        // …and an unqualified one along the search path, as PostgreSQL does.
         for schema in &names.search_path {
-            // 9.1.1 — the implicit schema's key IS the bare name, so it is
-            // looked up in place. `qualified_key` returns an owned String
-            // either way, and a single UPDATE resolves its table several
-            // times — the allocations were a visible slice of a one-row
-            // write's profile.
             // the implicit schema's key is the bare name, looked up without
             // allocating: a one-row write resolves its table several times
             let qualified;
@@ -7473,7 +7461,7 @@ impl Catalog {
         // only a statement's own table there (a CTE, an expanded view)
         let key = Self::in_database(db, name);
         if let Some(idx) = self.by_name.get(key.as_ref())
-            && (names.search_path.is_empty() || self.is_statement_table(key.as_ref()))
+            && self.is_statement_table(key.as_ref())
         {
             return Some(*idx);
         }
@@ -7545,7 +7533,8 @@ impl Catalog {
             let idx = *self.by_name.get(key.as_ref())?;
             return self.tables.get(idx).map(|t| &**t);
         }
-        self.get(name)
+        let idx = self.resolve_index_strict(name)?;
+        self.tables.get(idx).map(|t| &**t)
     }
 
     pub fn get(&self, name: &str) -> Option<&Table> {
@@ -7605,11 +7594,16 @@ impl Catalog {
             }
             return self.tables.get_mut(idx).map(Arc::make_mut);
         }
-        self.get_mut(name)
+        let idx = self.resolve_index_strict(name)?;
+        self.table_mut_at(idx)
     }
 
     pub fn get_mut(&mut self, name: &str) -> Option<&mut Table> {
         let idx = self.resolve_index(name)?;
+        self.table_mut_at(idx)
+    }
+
+    fn table_mut_at(&mut self, idx: usize) -> Option<&mut Table> {
         // v7.39 (round 496) — the choke point for changing a table, so the
         // record is taken here. Over-approximate on purpose: a caller that
         // takes the handle and writes nothing merely carries that table
@@ -8352,6 +8346,11 @@ impl Catalog {
             return alloc::borrow::Cow::Borrowed(key);
         }
         match database {
+            // `\0public\0t` is `public.t` written for an exact lookup
+            None if key.starts_with(spg_sql::namespace::SEP) => {
+                let (schema, name) = spg_sql::namespace::split_key(key);
+                alloc::borrow::Cow::Owned(spg_sql::namespace::qualified_key(schema, name))
+            }
             None => alloc::borrow::Cow::Borrowed(key),
             Some(db) => {
                 let (schema, name) = spg_sql::namespace::split_key(key);
@@ -8399,7 +8398,7 @@ impl Catalog {
     /// 9.0.0 (C9) — install the calling session's `search_path`. Same
     /// shape as [`Catalog::set_temp_prefix`] and for the same reason: one
     /// catalog serves every connection, so a per-session answer has to be
-    /// re-installed on each switch. An empty path means `public` alone.
+    /// re-installed on each switch. An empty path reaches no schema.
     pub fn set_search_path(&mut self, path: Vec<String>) {
         self.names.search_path = path;
     }

@@ -505,6 +505,7 @@ mod e2e_rule_recursion_920;
 mod e2e_schema_catalog_surfaces_901;
 #[allow(clippy::uninlined_format_args)]
 mod e2e_schema_rename_920;
+mod e2e_search_path_920;
 mod e2e_segment_forward;
 mod e2e_sequence_restart_920;
 mod e2e_session_per_thread_920;
@@ -533,7 +534,6 @@ mod e2e_spawn_control_v7398;
     clippy::uninlined_format_args
 )]
 mod e2e_spg_stat_activity;
-#[allow(unused_mut, unused_variables, clippy::uninlined_format_args)]
 mod e2e_spg_statistic;
 mod e2e_sq8;
 mod e2e_ssi_write_skew_round832;

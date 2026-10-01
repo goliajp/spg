@@ -100,7 +100,7 @@ impl Engine {
     }
 
     fn ts_config_key_in(&self, schema: &str, bare: &str) -> String {
-        self.creation_key(&qualified_key(schema, bare), true)
+        self.qualified_creation_key(&qualified_key(schema, bare))
     }
 
     /// The configuration `name` names: `pg_catalog`'s first, then in its
@@ -127,7 +127,7 @@ impl Engine {
             return Ok(cat.ts_config(&key).is_some().then_some(Found::User(key)));
         }
         Ok(self
-            .search_path_or_public()
+            .search_path()
             .iter()
             .filter(|s| cat.schema_exists(s))
             .map(|s| self.ts_config_key_in(s, bare))
@@ -153,7 +153,7 @@ impl Engine {
                 }
                 self.ts_config_key_in(schema, bare)
             }
-            (None, bare) => self.creation_key(bare, false),
+            (None, bare) => self.creation_key(bare, false)?,
         };
         let (mut parser, mut copy) = (None, None);
         for (option, value) in options {

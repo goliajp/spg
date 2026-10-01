@@ -128,7 +128,7 @@ impl Engine {
             };
             names.qualified.push((schema.into(), bare.into(), map));
         }
-        let path = self.search_path_or_public();
+        let path = self.search_path();
         for schema in core::iter::once("pg_catalog").chain(path.iter().map(String::as_str)) {
             for (s, bare, map) in &names.qualified {
                 if *s == schema && !names.visible.iter().any(|(b, _)| b == bare) {
