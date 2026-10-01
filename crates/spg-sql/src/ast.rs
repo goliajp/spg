@@ -14,6 +14,7 @@ use core::fmt;
 mod comment;
 mod maintain;
 mod objects;
+mod roles;
 mod routine;
 mod schema;
 mod sequence;
@@ -483,6 +484,15 @@ pub enum Statement {
     AlterRoleRename {
         name: String,
         new_name: String,
+    },
+    /// `ALTER ROLE|USER <name> [WITH] [NO]LOGIN [NO]INHERIT [NO]SUPERUSER
+    /// [PASSWORD …]`.
+    AlterRoleAttributes {
+        name: String,
+        login: Option<bool>,
+        inherit: Option<bool>,
+        superuser: Option<bool>,
+        password: Option<Option<String>>,
     },
     /// `ALTER {SEQUENCE|VIEW|MATERIALIZED VIEW|TYPE|DOMAIN|FUNCTION}
     /// <name>[(args)] OWNER TO <role>`; `args` is a function's signature.
@@ -4174,8 +4184,7 @@ pub struct TransactionModes {
 
 /// v7.39 — what a read-only transaction refuses, and what PG calls it.
 ///
-/// SPG did not enforce read-only transactions at all (`BEGIN READ ONLY;
-/// INSERT …` committed), while reporting the GUCs as set.
+/// SPG once committed `BEGIN READ ONLY; INSERT …` while reporting the GUCs.
 ///
 /// `Some(tag)` means refuse with PG's message, `cannot execute {tag} in
 /// a read-only transaction` (SQLSTATE 25006), each tag as PostgreSQL
@@ -4283,6 +4292,7 @@ impl Statement {
             Self::DropUser { .. } => Some("DROP ROLE"),
             Self::AlterRolePassword { .. }
             | Self::AlterRoleRename { .. }
+            | Self::AlterRoleAttributes { .. }
             | Self::SetDbRoleSetting { .. } => Some("ALTER ROLE"),
             Self::Grant { .. } => Some("GRANT"),
             Self::Revoke { .. } => Some("REVOKE"),
@@ -6469,7 +6479,7 @@ impl Statement {
             | Statement::AlterTsMapping { .. } => false,
             // v7.39 (round 750) — a credential rotation persists.
             Statement::AlterRolePassword { .. } => true,
-            Statement::AlterRoleRename { .. } => false,
+            Statement::AlterRoleRename { .. } | Statement::AlterRoleAttributes { .. } => false,
             Statement::DropAggregate { .. } | Statement::CreateAggregate { .. } => false,
             // v7.39 (round 547) — records a GUC default in the catalog.
             Statement::SetDbRoleSetting(_) => false,
@@ -6805,19 +6815,9 @@ impl fmt::Display for Statement {
             | Self::AlterTsMapping { .. }
             | Self::DropAggregate { .. }
             | Self::CreateAggregate { .. } => objects::fmt(self, f),
-            Self::AlterRoleRename { name, new_name } => write!(
-                f,
-                "ALTER ROLE {} RENAME TO {}",
-                quote_ident(name),
-                quote_ident(new_name)
-            ),
-            Self::AlterRolePassword { name, password } => {
-                write!(f, "ALTER ROLE {}", quote_ident(name))?;
-                match password {
-                    Some(_) => f.write_str(" PASSWORD '<redacted>'"),
-                    None => f.write_str(" PASSWORD NULL"),
-                }
-            }
+            Self::AlterRolePassword { .. }
+            | Self::AlterRoleRename { .. }
+            | Self::AlterRoleAttributes { .. } => roles::fmt(self, f),
             Self::LockTable {
                 names,
                 mode,

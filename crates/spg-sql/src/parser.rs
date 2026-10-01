@@ -824,6 +824,7 @@ mod alter_other;
 mod collation;
 mod conversion;
 mod reg_type_names;
+mod role;
 mod routine;
 mod schema;
 mod script;
@@ -10992,54 +10993,7 @@ impl Parser {
                 // NB: the enclosing `match self.advance()` already consumed
                 // ROLE/USER; the cursor is at the name.
                 let name = self.expect_ident_or_string()?;
-                // v7.39 (round 750) — PASSWORD in the tail rotates the
-                // credential (it was dropped, so the old one kept working);
-                // `PASSWORD NULL` clears it. RENAME TO renames the role.
-                let mut password: Option<Option<String>> = None;
-                loop {
-                    match self.peek() {
-                        Token::Semicolon | Token::Eof => break,
-                        Token::Ident(w) if w.eq_ignore_ascii_case("rename") => {
-                            self.advance();
-                            if matches!(self.peek(), Token::To) {
-                                self.advance();
-                            } else {
-                                self.expect_keyword_ident("to")?;
-                            }
-                            let new_name = self.expect_ident_or_string()?;
-                            return Ok(Statement::AlterRoleRename { name, new_name });
-                        }
-                        Token::Ident(w) if w.eq_ignore_ascii_case("password") => {
-                            self.advance();
-                            match self.advance() {
-                                Token::String(p) => password = Some(Some(p)),
-                                Token::Null => password = Some(None),
-                                Token::Ident(n) if n.eq_ignore_ascii_case("null") => {
-                                    password = Some(None);
-                                }
-                                other => {
-                                    return Err(self.err(alloc::format!(
-                                        "expected password string or NULL after PASSWORD, got {other:?}"
-                                    )));
-                                }
-                            }
-                        }
-                        _ => {
-                            self.advance();
-                        }
-                    }
-                }
-                if name.eq_ignore_ascii_case("all") {
-                    // `ALTER ROLE ALL …` names every role; nothing to check.
-                    return Ok(Statement::Empty);
-                }
-                if let Some(pw) = password {
-                    return Ok(Statement::AlterRolePassword { name, password: pw });
-                }
-                return Ok(Statement::ValidateOnly {
-                    kind: crate::ast::ValidateOnlyKind::RoleName,
-                    names: alloc::vec![name],
-                });
+                return self.parse_alter_role_tail(name);
             }
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("collation") => {
                 return self.parse_alter_collation();

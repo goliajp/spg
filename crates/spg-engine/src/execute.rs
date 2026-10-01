@@ -2891,8 +2891,7 @@ impl Engine {
                 modified_catalog: false,
             }),
             // v7.39 (round 695) — `ALTER SYSTEM SET|RESET <name>`: nothing to
-            // write (no postgresql.auto.conf), but a name PG18 does not know
-            // is refused, by the same GUC check `SET` uses.
+            // write, but a name PG18 does not know is refused, as `SET` does.
             // v7.39 (round 696) — the four statements the F31 sweep found
             // accepting a name that does not exist. SPG still performs
             // nothing for any of them; what changed is that it no longer
@@ -2943,6 +2942,7 @@ impl Engine {
                     modified_catalog: self.catalog_change_is_committed(),
                 })
             }
+            s @ Statement::AlterRoleAttributes { .. } => self.exec_alter_role_attributes(&s),
             Statement::AlterRoleRename { name, new_name } => {
                 self.rename_role(&name, &new_name)?;
                 Ok(QueryResult::CommandOk {

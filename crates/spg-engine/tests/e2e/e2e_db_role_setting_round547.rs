@@ -163,7 +163,7 @@ fn round547_plain_alter_role_unaffected() {
     // the new interception must not have taken them over.
     for sql in [
         "ALTER ROLE postgres WITH CREATEDB",
-        "ALTER ROLE postgres NOSUPERUSER",
+        "ALTER ROLE postgres WITH SUPERUSER INHERIT LOGIN",
     ] {
         e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
     }

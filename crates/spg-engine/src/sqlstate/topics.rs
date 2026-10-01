@@ -74,8 +74,8 @@ pub(super) fn copy_sqlstate(msg: &str) -> Option<&'static str> {
 /// 9.2.0 — schemas and who may give or change one; locking clauses a query
 /// cannot take.
 pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
-    // ALTER ROLE … RENAME TO
-    if msg.contains("user cannot be renamed") {
+    // ALTER ROLE … RENAME TO, and the bootstrap superuser losing SUPERUSER
+    if msg.contains("user cannot be renamed") || msg.contains("bootstrap superuser must have") {
         return Some("0A000");
     }
     if msg.contains("role name \"") && msg.contains("\" is reserved") {

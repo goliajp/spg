@@ -2098,6 +2098,14 @@ fn run_pg_session(
         }
     }
 
+    // a NOLOGIN role is refused whatever authenticated it, as on PostgreSQL
+    let nologin = crate::handles::read(state)
+        .is_ok_and(|e| e.users().iter().any(|(n, r)| *n == user && !r.can_login));
+    if nologin {
+        let msg = format!("role \"{user}\" is not permitted to log in");
+        send_error(stream, "28000", &msg)?;
+        return Ok(());
+    }
     // AuthenticationOk
     send_msg(stream, b'R', &0u32.to_be_bytes())?;
     // ParameterStatus pairs.
@@ -2117,18 +2125,8 @@ fn run_pg_session(
     //     psql            2026-01-01 00:00:00+00
     //     psycopg 3       Segmentation fault
     //
-    // Measured against the published 8.0.1 as well, so this is not new
-    // in 8.0.2 — it is as old as the list. `SELECT max(id)` and
-    // `SELECT occurred_at::text` are fine; any timestamptz reaching a
-    // libpq-based driver is not. Neither we nor the reporter had found
-    // it, because every instrument on both sides was psql, which
-    // formats server-side and needs none of this.
-    //
-    // The wire response itself was byte-identical to PostgreSQL's under
-    // both the simple and the extended protocol — RowDescription,
-    // DataRow, CommandComplete — which is why nothing that read the
-    // ANSWER could see it. What differed was what the connection had
-    // been told about itself before the query ran.
+    // As old as the list (8.0.1 had it too); psql formats server-side and
+    // never needed the key, which is why no instrument saw it.
     //
     // Measured, PostgreSQL 18.6 sends sixteen and SPG sent five. These
     // are the sixteen, with the session's own answer wherever the value

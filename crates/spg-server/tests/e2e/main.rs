@@ -461,7 +461,6 @@ mod e2e_ping;
 mod e2e_prefetch;
 mod e2e_prepared_wal_durability;
 mod e2e_prevent_in_transaction_round794;
-#[allow(unused_mut, unused_variables, clippy::uninlined_format_args)]
 mod e2e_public_off_path_920;
 mod e2e_publication_ddl;
 mod e2e_query;
@@ -495,6 +494,7 @@ mod e2e_replication_filter;
 mod e2e_restore_drill;
 mod e2e_returning_command_tag_round131;
 mod e2e_rls_authenticated_round830;
+mod e2e_role_attributes_920;
 mod e2e_role_oids_920;
 mod e2e_role_rename_920;
 mod e2e_role_tx_round828;
