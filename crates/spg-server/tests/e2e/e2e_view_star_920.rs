@@ -55,3 +55,35 @@ fn a_star_over_a_view_is_expanded_when_the_view_is_made() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+/// A view read in a FROM is still the view to everything else in the
+/// statement: SPG read it through a working table of the view's name, so
+/// `'v'::regclass` there named that table.
+#[test]
+fn a_view_read_in_a_query_keeps_its_identity() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for sql in [
+        "CREATE TABLE t (id int, x int)",
+        "INSERT INTO t VALUES (1, 10), (2, 20)",
+        "CREATE VIEW v AS SELECT id, x FROM t",
+    ] {
+        ok(&mut s, sql);
+    }
+    let same = "SELECT count(*), bool_and('v'::regclass::oid = \
+                (SELECT oid FROM pg_class WHERE relname = 'v')) FROM v";
+    assert_eq!(one(&mut s, same), "2|t");
+    for (sql, want) in [
+        ("SELECT v.id FROM v ORDER BY 1", ["1", "2"]),
+        ("SELECT public.v.x FROM public.v ORDER BY 1", ["10", "20"]),
+    ] {
+        assert_eq!(ok(&mut s, sql), want, "{sql}");
+    }
+    let join = "SELECT count(*) FROM v a JOIN v b ON a.id = b.id";
+    assert_eq!(one(&mut s, join), "2");
+    let union = "SELECT string_agg(a::text, ',' ORDER BY a) \
+                 FROM (SELECT id a FROM v UNION SELECT x FROM v) u";
+    assert_eq!(one(&mut s, union), "1,2,10,20");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

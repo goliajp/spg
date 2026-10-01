@@ -1789,15 +1789,10 @@ impl Engine {
                     "data-modifying CTE not supported on this SELECT entry"
                 ))
             })?;
-            // v7.39 (round 156) — a CTE may SHADOW a same-named real table
-            // (PG scoping: the WITH name wins for the outer query and later
-            // CTEs, while THIS body still sees the real table — a
-            // non-recursive body's self-name is the table, probe P2). This
-            // materialiser works on a CLONE, so the shadow is simply: run
-            // the body against the untouched clone, then drop the real
-            // table from the clone before installing the CTE's temp. A
-            // RECURSIVE self-reference is the CTE itself (P6), so there the
-            // drop happens before the iterating materialiser runs.
+            // a CTE shadows a same-named relation for the outer query and
+            // later CTEs, while a non-recursive body still sees the relation:
+            // the body runs on the untouched clone, then the namesakes go. A
+            // recursive self-reference is the CTE itself, so there they go first.
             let (columns, rows) = if cte.recursive && select_refers_to(body_select, &cte.name) {
                 let synthetic = spg_sql::ast::Cte {
                     name: cte.name.clone(),
@@ -13883,8 +13878,7 @@ impl Engine {
                 collect_view_refs(&j.table, cat, &mut referenced);
             }
         }
-        // Don't expand a view name that's already shadowed by a
-        // CTE on the same SELECT — the CTE wins per PG.
+        // a CTE of the same name on this SELECT wins over the view, as in PG
         referenced.retain(|(n, _)| !stmt.ctes.iter().any(|c| c.name == *n));
         if referenced.is_empty() {
             return Ok(None);
@@ -13899,29 +13893,8 @@ impl Engine {
             let mut parsed = spg_sql::parser::parse_statement(&view.body).map_err(|e| {
                 EngineError::Unsupported(alloc::format!("view {name:?} body re-parse failed: {e}"))
             })?;
-            // 8.0.2 — a view body is a statement, and it gets the passes
-            // every other statement gets.
-            //
-            // `preprocess` says of itself: "One function, both callers.
-            // A pass added here reaches every route by construction
-            // rather than by remembering." This body is parsed HERE,
-            // after the outer statement went through it, so it reached
-            // none of them — and the clock fold is one of them:
-            //
-            //   CREATE VIEW v AS SELECT now() FROM t   accepted
-            //   SELECT * FROM v                        ERROR: function now() does not exist
-            //
-            // The view was created and then unusable, and the stored
-            // definition was right the whole time
-            // (`pg_get_viewdef` reads `SELECT now() AS t FROM sv`). Any
-            // view whose definition names the clock family was in that
-            // state. Reported by sentori as §3.6 for the INSERT…SELECT
-            // position; this is the same missing pass at a fourth site.
-            //
-            // Folding here does NOT freeze the view: the fold happens
-            // per statement that READS it, with that statement's own
-            // `now`, which is what makes `now()` constant within a
-            // statement and different between two.
+            // a view body gets every pass a statement gets: the clock fold
+            // runs per reading statement, so `now()` is that statement's own
             self.preprocess(&mut parsed);
             let Statement::Select(body) = parsed else {
                 return Err(EngineError::Unsupported(alloc::format!(
@@ -13929,7 +13902,7 @@ impl Engine {
                 )));
             };
             new_ctes.push(spg_sql::ast::Cte {
-                name: name.clone(),
+                name: view_cte_name(name),
                 body: spg_sql::ast::CteBody::Select(body),
                 recursive: false,
                 column_overrides: view.columns.clone(),
@@ -13938,6 +13911,9 @@ impl Engine {
             });
         }
         let mut out = stmt.clone();
+        // the reference reads the CTE under the view's name, and the view
+        // itself stays in the catalog (`'v'::regclass` still names it)
+        point_at_view_ctes(&mut out, &referenced);
         // Prepend so view CTEs are visible to caller-supplied CTEs.
         new_ctes.extend(out.ctes);
         out.ctes = new_ctes;
@@ -14328,6 +14304,30 @@ impl Engine {
 /// original ref had no alias, preserve the parent name as an alias
 /// so column references like `events_partitioned.received_at`
 /// keep resolving.
+/// The CTE a view read in a FROM becomes: a name no client can write.
+fn view_cte_name(name: &str) -> alloc::string::String {
+    alloc::format!("__spg_view_{}", name.replace(spg_sql::namespace::SEP, "."))
+}
+
+/// Point each FROM reference to an expanded view, in this select and in
+/// the arms of its UNION, at the view's CTE, under the view's name.
+fn point_at_view_ctes(stmt: &mut SelectStatement, views: &[(String, bool)]) {
+    if let Some(from) = stmt.from.as_mut() {
+        let joins = from.joins.iter_mut().map(|j| &mut j.table);
+        for t in core::iter::once(&mut from.primary).chain(joins) {
+            if views.iter().any(|(n, _)| *n == t.name) {
+                t.alias
+                    .get_or_insert_with(|| String::from(spg_sql::namespace::bare_of(&t.name)));
+                t.name = view_cte_name(&t.name);
+                t.qualified = false;
+            }
+        }
+    }
+    for (_, arm) in &mut stmt.unions {
+        point_at_view_ctes(arm, views);
+    }
+}
+
 fn rewrite_partition_parent_table_ref(
     t: &mut spg_sql::ast::TableRef,
     parents: &[alloc::string::String],
