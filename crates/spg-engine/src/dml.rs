@@ -825,6 +825,8 @@ impl Engine {
         stmt: &spg_sql::ast::UpdateStatement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
+        let rewritten = self.cast_assignments_to_reg_columns(stmt);
+        let stmt = rewritten.as_ref().unwrap_or(stmt);
         let table = stmt.table.clone();
         self.bump_table_change(&table);
         let r = self
@@ -5334,8 +5336,9 @@ impl Engine {
 
     pub(crate) fn exec_insert(
         &mut self,
-        stmt: InsertStatement,
+        mut stmt: InsertStatement,
     ) -> Result<QueryResult, EngineError> {
+        self.cast_values_to_reg_columns(&mut stmt);
         // v7.39 (SQLSTATE fidelity) — qualify a NOT NULL rejection
         // with the relation, PG's full 23502 form (the storage layer
         // that raises it has no table name).
@@ -5625,6 +5628,7 @@ impl Engine {
         // after the statement so `SHOW WARNINGS` can read it.
         let mut stmt_warnings: Vec<crate::MysqlWarning> = Vec::new();
         let mut all_values = parse_insert_rows(
+            Some(&*self),
             table,
             Some(&cat_for_insert),
             stmt.rows,
@@ -7894,50 +7898,14 @@ mod spg_engine_no_alias {
 /// scoped cursors), run DEFAULT / ENUM / SET / unsigned-range checks.
 /// Reads the table immutably (`next_auto_value`); no row is written yet.
 #[allow(clippy::too_many_arguments)]
-/// v7.39 (round 523) — does this VALUES expression already name an
-/// INSTANT, rather than a wall-clock reading that still needs a zone?
-///
-/// Neither the value nor the expression's SHAPE is enough on its own.
-/// SPG keeps timestamptz in the same `Value::Timestamp` as a naive one,
-/// so by the time there is a value the two are indistinguishable; and a
-/// bare string names an instant exactly when it carries an offset
-/// (`'2020-01-01 00:00:00+05'` does, `'2020-01-01 00:00:00'` does not).
-/// A first cut keyed on the shape alone shifted the offset-bearing form
-/// a second time.
-///
-/// `TIMESTAMP '…'` is a wall-clock reading whatever it carries — PG
-/// drops the offset for that type — so only the string's own offset,
-/// read where the type does not already answer, decides.
-/// v7.39.13 — whether the SOURCE of an assignment is already an
-/// instant, asked of its TYPE rather than of its syntax.
-///
-/// `expr_names_an_instant` below recognises exactly two shapes: a
-/// string literal carrying an offset, and a `::timestamptz` cast.
-/// Everything else answered "not an instant", and
-/// `localize_assignment_to_tstz` then subtracted the session offset
-/// from values that were already instants. Measured against PG 18.6
-/// under `SET TimeZone='Asia/Tokyo'`, one instant copied four ways:
-///
-/// ```text
-///                                      SPG 7.39.12   PG 18.6
-///   INSERT INTO d SELECT ts FROM src    1767193200   1767225600
-///   UPDATE d SET v = (SELECT ts …)      1767193200   1767225600
-///   UPDATE d SET v = s.ts FROM src s    1767193200   1767225600
-///   CREATE TABLE d AS SELECT ts …       1767225600   1767225600
-/// ```
-///
-/// Nine hours, silently, on every write of a query result into a
-/// `timestamptz` column — reported by sentori against three writes in
-/// their own tree. The third row has no subquery in it at all, which
-/// is what rules out "a value that round-trips through a literal" as
-/// the boundary: it is every assignment whose source is a query
-/// expression.
-///
-/// The type is the thing that knows. A column reference resolves
-/// against the schema the expression is being evaluated in — for
-/// `UPDATE … FROM` that is the combined row — and a scalar subquery
-/// is described the same way `pg_typeof` describes it, which SPG
-/// already answers correctly for the same expression.
+/// Is the source of an assignment already an instant, asked of its TYPE
+/// rather than of its syntax? The syntax alone (an offset-bearing string,
+/// a `::timestamptz` cast) missed every query source, so the session
+/// offset was subtracted from values that were already instants: under
+/// `TimeZone='Asia/Tokyo'` an `INSERT … SELECT ts`, `UPDATE … SET v =
+/// (SELECT ts …)` or `UPDATE … FROM` wrote nine hours off PostgreSQL
+/// 18.6. A column resolves against the schema being evaluated, and a
+/// scalar subquery is described as `pg_typeof` describes it.
 fn source_names_an_instant(
     e: &Expr,
     cols: &[ColumnSchema],
@@ -7996,7 +7964,11 @@ fn values_cell_to_value(
     catalog: Option<&spg_storage::Catalog>,
     sess: Option<&crate::eval::DmlSession>,
     order: crate::eval::DateOrder,
+    engine: Option<&crate::Engine>,
 ) -> Result<Value<'static>, EngineError> {
+    if let Some(v) = crate::reg_columns::eval_reg_cell(&e, catalog, sess, engine) {
+        return v;
+    }
     if let Some(sess) = sess
         && let Expr::Cast { expr, target } = &e
         && matches!(
@@ -8165,6 +8137,7 @@ fn mysql_strict_refuse(
 }
 
 fn parse_insert_rows(
+    engine: Option<&crate::Engine>,
     table: &spg_storage::Table,
     // v7.39 (read01 round 55) — the catalog, so a user-named cast in an
     // INSERT's VALUES (`ROW(1,2)::pt`, `5::posint`) resolves. Without it the
@@ -8373,7 +8346,7 @@ fn parse_insert_rows(
                     if is_column_default_marker(&e) {
                         Ok(None)
                     } else {
-                        values_cell_to_value(e, catalog, insert_sess, date_order).map(Some)
+                        values_cell_to_value(e, catalog, insert_sess, date_order, engine).map(Some)
                     }
                 })
                 .collect::<Result<_, _>>()?;
@@ -8550,7 +8523,7 @@ fn parse_insert_rows(
                         resolve_column_default_free(col, clock, insert_sess)?
                     } else {
                         src_is_tstz = expr_names_an_instant(&e, date_order);
-                        values_cell_to_value(e, catalog, insert_sess, date_order)?
+                        values_cell_to_value(e, catalog, insert_sess, date_order, engine)?
                     }
                 } else {
                     resolve_column_default_free(col, clock, insert_sess)?

@@ -229,7 +229,6 @@ mod e2e_group_commit;
 mod e2e_group_commit_920;
 mod e2e_half;
 mod e2e_implicit_tx_multi_round803;
-#[allow(unused_mut, unused_variables)]
 mod e2e_index;
 mod e2e_index_only_stream_round564;
 mod e2e_inheritance_scan_920;
@@ -478,6 +477,7 @@ mod e2e_rbac;
 mod e2e_read_section_errors_920;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_recursive_cte;
+mod e2e_reg_columns_920;
 mod e2e_reg_types_920;
 mod e2e_rel_estimates_920;
 #[allow(clippy::uninlined_format_args, unsafe_code)]

@@ -549,23 +549,6 @@ pub fn cast_value_ref_in(
                 ),
             }),
         },
-        // v7.17.0 Phase 5.3 — `::regtype` / `::regclass`. PG
-        // semantics: each is a textual catalog-name surfacing as
-        // a numeric OID at the wire layer that renders back as
-        // the original name. SPG has no OID space, but pg_dump /
-        // mailrs / Django code uses the cast purely for textual
-        // round-trip — feeding `'public.t'::regclass::text` into
-        // a downstream `format(…)` or string concat. We map to
-        // that textual contract: Text in → Text out (the schema-
-        // qualifier `public.` is stripped to match PG's default
-        // search_path-aware rendering); numeric in → re-cast to
-        // Text as best-effort; anything else errors.
-        //
-        // Pre-3.3 / pre-5.3 (v7.9.26) the cast surfaced a clean
-        // error; this lifts to accept-and-textify so the dominant
-        // dump-loader pattern unblocks. SPG-shaped queries that
-        // genuinely need an OID for runtime joins are still
-        // documented as unsupported.
         // v7.39 (round 694) — `'{text,int4}'::regtype[]`. PG canonicalises
         // every ELEMENT (`int4` → `integer`) and rejects an unknown one, so
         // the array runs the scalar's own name resolution per member rather
@@ -698,6 +681,10 @@ pub fn cast_value_ref_in(
                     Ok(Value::text(alloc::format!("{n}")))
                 }
             }
+            // already of the type: `INSERT … SELECT 'x'::regclass` into a
+            // regclass column casts its value to the column's type
+            v @ Value::RegClass(..) if matches!(target, CastTarget::RegClass) => Ok(v),
+            v @ Value::RegType(..) if matches!(target, CastTarget::RegType) => Ok(v),
             other => Err(EvalError::TypeMismatch {
                 detail: alloc::format!(
                     "::regtype / ::regclass accepts TEXT (name) or integer (oid), got {}",

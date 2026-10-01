@@ -826,6 +826,7 @@ mod aggregate;
 mod alter_other;
 mod collation;
 mod conversion;
+mod reg_type_names;
 mod routine;
 mod schema;
 mod script;
@@ -4309,32 +4310,9 @@ impl Parser {
                     if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("transaction")) {
                         self.advance();
                     }
-                    // v7.39 — no longer a no-op. The note above said SPG
-                    // "doesn't yet honor session-set isolation across
-                    // statements"; it does now, through
-                    // `default_transaction_isolation`, and measured on
-                    // PG 18.6 this statement is exactly a way to set it:
-                    //
-                    //   SET SESSION CHARACTERISTICS AS TRANSACTION
-                    //       ISOLATION LEVEL REPEATABLE READ;
-                    //   current_setting('default_transaction_isolation')
-                    //       -> repeatable read
-                    //
-                    // pg_dump prepends this to fix the level for a
-                    // restore session, so accepting it and doing nothing
-                    // meant the restore ran at a level nobody chose.
-                    //
-                    // v7.39 wired READ ONLY here for the same reason,
-                    // once something enforced it.
-                    //
-                    // v7.40.12 — and DEFERRABLE, once something honoured
-                    // it. This was the LAST of the three still being
-                    // consumed and dropped: measured on PG 18.6,
-                    // `SET SESSION CHARACTERISTICS AS TRANSACTION
-                    // DEFERRABLE; SHOW default_transaction_deferrable`
-                    // answers `on`, and SPG answered `off` while
-                    // answering the READ ONLY and ISOLATION LEVEL forms
-                    // of the same statement correctly.
+                    // sets the session defaults (isolation level, READ
+                    // ONLY, DEFERRABLE), as on PG 18.6; pg_dump prepends it
+                    // to fix a restore session's level
                     let modes = self.parse_isolation_level_clauses()?;
                     self.consume_until_statement_boundary();
                     let mut pairs: alloc::vec::Vec<(
@@ -17925,6 +17903,10 @@ impl Parser {
             "name" => ColumnTypeName::Name,
             "xid" => ColumnTypeName::Xid,
             "oid" => ColumnTypeName::Oid,
+            "regclass" | "regtype" | "regproc" | "regprocedure" | "regoper" | "regoperator"
+            | "regnamespace" | "regrole" | "regconfig" | "regdictionary" | "regcollation" => {
+                ColumnTypeName::Reg(reg_type_names::reg_type_name(&ty_ident))
+            }
             "xid8" => ColumnTypeName::Xid8,
             "bool" | "boolean" => ColumnTypeName::Bool,
             // v7.39 (round 620) — an UNBOUNDED `varchar` is the same type as

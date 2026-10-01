@@ -3484,6 +3484,9 @@ pub enum ColumnTypeName {
     /// and `OID` was not, so `CREATE TABLE t(o OID)` answered
     /// `type "oid" does not exist` while `t(x XID)` built fine.
     Oid,
+    /// 9.2.0 — an object-identifier alias type (`regclass`, `regrole`, …),
+    /// by its canonical name: stores the oid, reads as the name it has now.
+    Reg(&'static str),
     SmallInt,
     Int,
     BigInt,
@@ -3702,6 +3705,7 @@ impl fmt::Display for ColumnTypeName {
             Self::Name => f.write_str("name"),
             Self::Xid => f.write_str("xid"),
             Self::Xid8 => f.write_str("xid8"),
+            Self::Reg(name) => f.write_str(name),
             Self::Oid => f.write_str("oid"),
             Self::Varchar(n) => write!(f, "VARCHAR({n})"),
             Self::Char(n) => write!(f, "CHAR({n})"),
@@ -5235,26 +5239,10 @@ impl TableRef {
     /// each pass that enumerated the slots for itself. That is the whole
     /// point of the function existing.
     ///
-    /// v7.40.10, on evidence. `TableRef` carries seven expression slots
-    /// and three separate passes each knew a different subset of them.
-    /// In one day: the parameter-substitution walk knew only
-    /// `lateral_subquery`, so `unnest($1)` reached execution still
-    /// holding a placeholder (a customer's live 500); `describe` knew
-    /// only `unnest_expr`, so `generate_series(…)` described no columns
-    /// and a driver got a protocol error; and the LIMIT/OFFSET
-    /// resolution knew CTEs and UNION peers but not a FROM subquery, so
-    /// `LIMIT $n` inside a derived table returned every row.
-    ///
-    /// Fixing those three one at a time left four slots unvisited.
-    /// Measured after the third fix shipped, all on the same message:
-    ///
-    /// ```text
-    ///   jsonb_each_text($1)  parameter $1 referenced but only 0 bound
-    ///   ROWS FROM (…$1…)     parameter $1 referenced but only 0 bound
-    ///   json_table($1, …)    parameter $1 referenced but only 0 bound
-    /// ```
-    ///
-    /// Those were the next three reports. This is what stops the fourth.
+    /// Three passes once each knew a different subset of the seven slots,
+    /// and each missing slot was a customer-visible defect (a parameter
+    /// left unbound in `unnest($1)`, `jsonb_each_text($1)`, `ROWS FROM`,
+    /// `json_table`; a `LIMIT $n` ignored in a derived table).
     ///
     /// # Errors
     /// Whatever the callbacks return; the walk stops at the first.

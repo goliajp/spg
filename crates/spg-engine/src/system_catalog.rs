@@ -3517,40 +3517,10 @@ pub(crate) fn synth_pg_stat_user_tables(
     (schema, rows)
 }
 
-/// v7.37.22 (22.x-stat-db) — synthesise `pg_catalog.pg_stat_database`.
-/// PG's per-database scrape view that every monitoring tool
-/// (pgwatch, pganalyze, Datadog) polls to track per-DB query
-/// counts, deadlocks, conflicts, and cache-hit ratios. SPG is
-/// single-database so the row set is always exactly one row,
-/// surfacing the global engine counters under the `spg` database
-/// name PG-targeted dashboards expect.
-///
-/// PG-canonical columns (subset that monitoring tools actually
-/// read; the full PG 18 view has 27 columns and the omitted ones
-/// are deprecated or PG-internal):
-///   * datid (BigInt) — database OID (16384)
-///   * datname (Text) — `spg`
-///   * numbackends (Int) — pgwire backend connection count
-///   * xact_commit / xact_rollback (BigInt) — committed /
-///     rolled-back transaction counters
-///   * blks_read / blks_hit (BigInt) — cold-tier reads /
-///     hot-tier hits (mirrors per-relation pg_statio
-///     aggregated up to DB)
-///   * tup_returned / tup_fetched (BigInt) — rows returned
-///     across every SELECT / rows physically read
-///   * tup_inserted / tup_updated / tup_deleted (BigInt) —
-///     write counters
-///   * conflicts / deadlocks (BigInt) — replication-conflict
-///     count + per-DB deadlock count (always 0 for SPG single-
-///     writer; shape-stable so monitoring queries don't break)
-///   * temp_files / temp_bytes (BigInt) — disk-spill counters, one
-///     file per sort run and the bytes they hold (round 884)
-///   * blk_read_time / blk_write_time (Float) — accumulated
-///     I/O wait time (0 until per-statement timing lands)
-/// 9.0.0 (N19) — the shape alone, so the catalog can list this
-/// relation's columns without building its rows. The rows and the
-/// columns come from one place, so `pg_attribute` cannot describe
-/// a relation differently from how it answers.
+/// The columns of `pg_stat_database`, the per-database view monitoring
+/// tools poll: the subset of PG 18's 27 they read, one row per database,
+/// from the engine's own counters. The rows and the columns come from one
+/// place, so `pg_attribute` cannot describe it differently from its rows.
 pub(crate) fn pg_stat_database_schema() -> Vec<ColumnSchema> {
     alloc::vec![
         ColumnSchema::new("datid", DataType::BigInt, false),
@@ -5564,6 +5534,13 @@ const PG_SCALAR_TYPES: &[(i64, &str, i16, &str, &str, i64, i64)] = &[
     (1034, "_aclitem", -1, "b", "A", 1033, 0),
     (2205, "regclass", 4, "b", "N", 0, 0),
     (3734, "regconfig", 4, "b", "N", 0, 0),
+    (2202, "regprocedure", 4, "b", "N", 0, 0),
+    (2203, "regoper", 4, "b", "N", 0, 0),
+    (2204, "regoperator", 4, "b", "N", 0, 0),
+    (3769, "regdictionary", 4, "b", "N", 0, 0),
+    (4089, "regnamespace", 4, "b", "N", 0, 0),
+    (4096, "regrole", 4, "b", "N", 0, 0),
+    (4191, "regcollation", 4, "b", "N", 0, 0),
     (2278, "void", 4, "p", "P", 0, 0),
     (2279, "trigger", 4, "p", "P", 0, 0),
     (3220, "pg_lsn", 8, "b", "U", 0, 0),

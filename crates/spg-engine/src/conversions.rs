@@ -2692,7 +2692,7 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
     })
 }
 
-pub(crate) const fn column_type_to_data_type(t: ColumnTypeName) -> DataType {
+pub(crate) fn column_type_to_data_type(t: ColumnTypeName) -> DataType {
     match t {
         ColumnTypeName::SmallInt => DataType::SmallInt,
         ColumnTypeName::Int => DataType::Int,
@@ -2704,6 +2704,12 @@ pub(crate) const fn column_type_to_data_type(t: ColumnTypeName) -> DataType {
         ColumnTypeName::Xid => DataType::Xid,
         ColumnTypeName::Xid8 => DataType::Xid8,
         ColumnTypeName::Oid => DataType::Oid,
+        ColumnTypeName::Reg("regclass") => DataType::RegClass,
+        ColumnTypeName::Reg("regtype") => DataType::RegType,
+        ColumnTypeName::Reg("regproc") => DataType::RegProc,
+        ColumnTypeName::Reg(name) => {
+            spg_storage::RegKind::from_type_name(name).map_or(DataType::RegClass, DataType::Reg)
+        }
         ColumnTypeName::Varchar(n) => DataType::Varchar(n),
         ColumnTypeName::Char(n) => DataType::Char(n),
         ColumnTypeName::Bool => DataType::Bool,
@@ -3126,14 +3132,8 @@ fn column_int_bounds(schema: &ColumnSchema) -> Option<(i128, i128)> {
 /// v7.39 — what MySQL calls a value that does not fit, in the STRICT
 /// case where it refuses rather than bends.
 ///
-/// Same classification as `mysql_fit_warning` and derived from it, so
-/// the two can never describe the same failure differently — which they
-/// did: the warning path had learned MySQL's vocabulary and the error
-/// path still spoke PostgreSQL's, so a MySQL client that let a value
-/// through got `Out of range value for column 'n' at row 1` and one
-/// that was refused got `integer out of range` with errno 1690.
-///
-/// The codes are NOT simply the warning's. Measured on MySQL 9.7.2,
+/// Derived from `mysql_fit_warning`, so the two describe one failure the
+/// same way. The codes are NOT simply the warning's. Measured on MySQL 9.7.2,
 /// `sql_mode='STRICT_TRANS_TABLES'` versus `sql_mode=''`:
 ///
 /// ```text
@@ -3145,11 +3145,7 @@ fn column_int_bounds(schema: &ColumnSchema) -> Option<(i128, i128)> {
 ///   omitted NOT NULL  1364 Field … no default       1364 (HY000) same wording
 /// ```
 ///
-/// The string case is the one that breaks the pattern: both the code and
-/// the wording change. Assuming otherwise would have been wrong on
-/// exactly the column type this version's worst defect lived in.
-///
-/// Returns the errno, the SQLSTATE MySQL pairs with it, and the message.
+/// The string case changes both the code and the wording. Returns the errno, the SQLSTATE MySQL pairs with it, and the message.
 /// `None` when the value fits and there is nothing to refuse.
 pub(crate) fn mysql_fit_error(
     before: &Value<'_>,
@@ -3872,6 +3868,9 @@ pub(crate) fn regtype_oid_to_name(oid: i64) -> Option<&'static str> {
         4537 => "anymultirange",
         5078 => "anycompatiblearray",
         other => {
+            if let Some(n) = crate::reg_columns::reg_type_name_for_oid(other) {
+                return Some(n);
+            }
             return PSEUDO_TYPES
                 .iter()
                 .find(|(o, _)| *o == other)

@@ -4920,7 +4920,7 @@ impl Engine {
         let mysql = self.sess().speaks_mysql;
         let mut cols = columns
             .into_iter()
-            .map(|c| column_def_to_schema(c, mysql))
+            .map(|c| self.column_schema_of(c, mysql))
             .collect::<Result<Vec<_>, _>>()?;
         // v7.39 (round 679) — say so when a declared collation is stored but
         // not applied.
@@ -8017,7 +8017,7 @@ pub(crate) fn enforce_enum_label(
     }
 }
 
-fn column_def_to_schema(c: ColumnDef, mysql: bool) -> Result<ColumnSchema, EngineError> {
+pub(crate) fn column_def_to_schema(c: ColumnDef, mysql: bool) -> Result<ColumnSchema, EngineError> {
     let ty = column_type_to_data_type(c.ty);
     let mut schema = ColumnSchema::new(c.name.clone(), ty, c.nullable);
     // user_type_ref is the raw ident the parser couldn't resolve

@@ -140,6 +140,7 @@ mod qualify;
 mod qualorder;
 pub mod query_stats;
 mod readonly;
+mod reg_columns;
 mod rel_estimates;
 pub mod reorder;
 mod replay;
@@ -236,68 +237,13 @@ pub const MYSQL_SERVER_VERSION: &str = "9.7.2-spg";
 /// which plugin a new account gets reads THIS name.
 pub const MYSQL_AUTHENTICATION_POLICY: &str = "*,,";
 
-/// What `@@version_comment` / `SHOW VARIABLES LIKE 'version_comment'`
-/// answer. MySQL puts its edition here ("MySQL Community Server - GPL");
-/// SPG says what it is, which is the one place on this surface where
-/// differing from MySQL is the point rather than a defect.
-///
-/// v7.39 — one constant. `show.rs` said "SPG dual-stack engine" and
-/// `eval/functions.rs` said "SPG (MySQL-compatible)": the same question,
-/// two answers, in the same pair of files that disagreed about
-/// `collation_server` and `version`.
-/// v7.39 — the `sql_mode` a fresh MySQL session reports, and it lists
-/// only what SPG actually does.
-///
-/// Two surfaces had two different hard-coded lists (`SHOW VARIABLES`
-/// named two flags, `@@sql_mode` three), and both named
-/// `NO_ENGINE_SUBSTITUTION` while `ENGINE=NONSUCH` was accepted silently,
-/// where MySQL 9.7.2 answers `ERROR 1286 Unknown storage engine`. It was
-/// removed from this list, and is back now that the name is checked —
-/// see `MYSQL_KNOWN_ENGINES` for what SPG can and cannot honour there.
-///
-/// Each flag below was verified by running the statement only that flag
-/// refuses, against MySQL 9.7.2 and against SPG on the MySQL wire:
-///
-///   STRICT_TRANS_TABLES          VARCHAR(3) <- 'abcdef'   -> refused
-///   NO_ZERO_DATE                 DATE <- '0000-00-00'     -> refused
-///   NO_ZERO_IN_DATE              DATE <- '2020-00-05'     -> refused
-///   ERROR_FOR_DIVISION_BY_ZERO   INT <- 1/0               -> refused
-///
-/// v7.39.2 — `ONLY_FULL_GROUP_BY` is listed now because it is enforced
-/// now. It was absent rather than claimed-and-ignored, which was the
-/// honest state while a bare non-aggregated column was still allowed
-/// through; the rule itself already existed as PostgreSQL's, and the
-/// dialect had switched it off wholesale rather than reading sql_mode.
-/// The order is MySQL's own, and it comes first there.
-///
-/// This is the DEFAULT only. `SET sql_mode = …` is honoured and read
-/// back faithfully, measured on both engines.
-/// v7.39 — the engine names a MySQL client may name, read out of
-/// MySQL 9.7.2's own `information_schema.ENGINES`:
-///
-///   ARCHIVE BLACKHOLE CSV FEDERATED InnoDB MEMORY MRG_MYISAM MyISAM
-///   ndbcluster ndbinfo PERFORMANCE_SCHEMA
-///
-/// Only the ones whose `support` is not `NO` are accepted — measured,
-/// `ENGINE=FEDERATED` is `ERROR 1286 Unknown storage engine 'FEDERATED'`
-/// on 9.7.2 even though the row exists, because that build cannot
-/// provide it. Matching is case-insensitive there (`ENGINE=innodb`
-/// works) and here.
-///
-/// SPG has ONE storage engine and stores every table its own way, so it
-/// substitutes for all of these. What it can honour is the half that
-/// matters to a client: a name MySQL would reject is rejected here too,
-/// rather than a typo in a dump silently becoming SPG's storage.
-/// v7.39.3 — the directory MySQL reports its charset definitions live
-/// in.
-///
-/// Answered rather than omitted: see the note in `eval/functions.rs`.
-/// The path is MySQL 9.7.2's own, measured on the oracle, because
-/// 9.7.2 is what SPG answers as; SPG's charsets are compiled in and
-/// there is no directory. A claim about the shape of the answer, like
-/// `ENGINE=InnoDB` for a table stored SPG's own way.
+/// The directory MySQL 9.7.2 reports its charset definitions in, answered
+/// rather than omitted; SPG's charsets are compiled in.
 pub const MYSQL_CHARACTER_SETS_DIR: &str = "/usr/share/mysql-9.7/charsets/";
 
+/// The engine names MySQL 9.7.2 accepts (its `information_schema.ENGINES`
+/// rows whose `support` is not `NO`, matched without case). SPG has one
+/// storage engine and substitutes for each, but rejects a name MySQL does.
 pub const MYSQL_KNOWN_ENGINES: &[&str] = &[
     "ARCHIVE",
     "BLACKHOLE",
@@ -309,8 +255,12 @@ pub const MYSQL_KNOWN_ENGINES: &[&str] = &[
     "PERFORMANCE_SCHEMA",
 ];
 
+/// The `sql_mode` a fresh MySQL session reports: only flags SPG enforces,
+/// each verified on MySQL 9.7.2 by the statement only it refuses, in
+/// MySQL's order. `SET sql_mode` is honoured and read back.
 pub const MYSQL_DEFAULT_SQL_MODE: &str = "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION";
 
+/// What `@@version_comment` answers: SPG says what it is.
 pub const MYSQL_VERSION_COMMENT: &str = "SPG dual-stack engine (MySQL-compatible)";
 
 /// What `@@version_compile_os` answers.

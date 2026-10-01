@@ -10,6 +10,8 @@
 
 use super::*;
 
+mod reg;
+
 /// Per-table deserialize body — schema, rows, indices. Pulled out of
 /// `Catalog::deserialize` to keep the latter under the line-budget lint
 /// and to give the row hot loop its own scope (so the borrow on `t`
@@ -1249,8 +1251,6 @@ fn read_gin_map(
 
 // --- low-level binary helpers ---------------------------------------------
 
-/// Write a `DataType` as a tag byte + optional payload (Vector carries its
-/// `u32` dimension). Inverse: [`read_data_type`].
 /// Serialize an HNSW graph after the `[kind=1][u16 M]` header (v7).
 /// Layout:
 /// - `[u16 m_max_0]`
@@ -2075,12 +2075,12 @@ fn value_body_encoded_len(v: &Value<'_>, _ty: DataType) -> usize {
         // v7.39 (round 640) — an `xid` column persists the 8-byte body
         // its BIGINT sibling does.
         Value::Xid(_) => 8,
-        Value::RegClass(..)
-        | Value::RegProc(..)
-        | Value::RegType(..)
-        | Value::Reg(..)
-        | Value::Tid(..)
-        | Value::Cid(_) => 0,
+        // an object-identifier alias column stores the oid and the name
+        // it read as when written
+        Value::RegClass(_, n) | Value::RegProc(_, n) | Value::RegType(_, n) | Value::Reg(_, _, n) => {
+            8 + if n.len() >= STR_LEN_ESCAPE as usize { 6 } else { 2 } + n.len()
+        }
+        Value::Tid(..) | Value::Cid(_) => 0,
         Value::Null => 0,
         // v7.37.5 β-P2 — INTERVAL is a 16-byte fixed body:
         // 8 i64 micros + 4 i32 days + 4 i32 months. PG byte-equal
@@ -2089,16 +2089,10 @@ fn value_body_encoded_len(v: &Value<'_>, _ty: DataType) -> usize {
     }
 }
 
-/// Encode one row's body in the v3.0.2 dense format (`FILE_VERSION`
-/// 8): per-row NULL bitmap (1 bit/col, ceil(cols/8) bytes), then
-/// each non-NULL cell as `write_value_body`. Same wire shape the
-/// catalog snapshot writes per row inside its rows-block. Exposed
-/// pub so v5.1+ cold-tier segment writers can produce row payloads
-/// that the catalog [`decode_row_body_dense`] decodes 1:1.
-///
-/// `row.values.len()` must equal `schema.columns.len()` — the row
-/// is expected to have been validated by `Table::insert` (the
-/// engine's INSERT path) before reaching this function.
+/// One row's body in the dense format: a NULL bitmap (1 bit per column),
+/// then each non-NULL cell as `write_value_body` — what the catalog
+/// snapshot and the cold-tier segments both hold, decoded by
+/// [`decode_row_body_dense`]. `row` has one value per schema column.
 pub fn encode_row_body_dense(row: &Row<'_>, schema: &TableSchema) -> Vec<u8> {
     let bitmap_bytes = schema.columns.len().div_ceil(8);
     // 8 B per fixed-width cell is a reasonable average; the buffer
@@ -2247,6 +2241,13 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
             out.extend_from_slice(&n.to_le_bytes())
         }
         (Value::Xid(x), DataType::Xid) => out.extend_from_slice(&i64::from(*x).to_le_bytes()),
+        (Value::RegClass(oid, _), DataType::RegClass)
+        | (Value::RegType(oid, _), DataType::RegType)
+        | (Value::RegProc(oid, _), DataType::RegProc)
+        | (Value::Reg(_, oid, _), DataType::Reg(_)) => {
+            out.extend_from_slice(&oid.to_le_bytes());
+            write_str(out, reg::reg_name(v));
+        }
         (Value::Float(x), DataType::Float) => out.extend_from_slice(&x.to_le_bytes()),
         (Value::Real(x), DataType::Real) => out.extend_from_slice(&x.to_le_bytes()),
         (Value::Bool(b), DataType::Bool) => out.push(u8::from(*b)),
@@ -2908,6 +2909,9 @@ fn write_value_encoded_len(v: &Value<'_>) -> usize {
             }
             n
         }
+        Value::RegClass(..) | Value::RegType(..) | Value::RegProc(..) | Value::Reg(..) => {
+            1 + 1 + value_body_encoded_len(v, DataType::RegClass)
+        }
         // Range-of-range and other nested cases — not currently
         // representable but defensively measured via the dense
         // body when the data_type is known.
@@ -2926,13 +2930,10 @@ pub(crate) fn write_value(out: &mut Vec<u8>, v: &Value<'_>) {
         Value::Composite(_) => out.push(0),
         // v8.0 — `void`, transient like the composite above.
         Value::Void => out.push(0),
-        Value::RegClass(..)
-        | Value::RegProc(..)
-        | Value::RegType(..)
-        | Value::Reg(..)
-        | Value::Tid(..)
-        | Value::Xid(_)
-        | Value::Cid(_) => out.push(0),
+        Value::RegClass(..) | Value::RegType(..) | Value::RegProc(..) | Value::Reg(..) => {
+            reg::write_tagged(out, v);
+        }
+        Value::Tid(..) | Value::Xid(_) | Value::Cid(_) => out.push(0),
         Value::Null => out.push(0),
         Value::SmallInt(n) => {
             out.push(7);
@@ -4059,11 +4060,11 @@ impl<'a> Cursor<'a> {
             // variant, not because a catalog can reach them.
             DataType::Tid => Ok(Value::Tid(self.read_i64()? as u32, self.read_i64()? as u32)),
             DataType::Cid => Ok(Value::Cid(self.read_i64()? as u32)),
-            // Result types only, as above: no stored cell declares one.
-            // The oid is what is written; the name is resolved on read.
+            // an object-identifier column: the oid, and the name it read
+            // as when written (the engine names it afresh when it is read)
             DataType::RegClass | DataType::RegType | DataType::RegProc => {
                 let oid = self.read_i64()?;
-                let name: alloc::boxed::Box<str> = alloc::format!("{oid}").into_boxed_str();
+                let name: alloc::boxed::Box<str> = self.read_str()?.into_boxed_str();
                 Ok(match ty {
                     DataType::RegClass => Value::RegClass(oid, name),
                     DataType::RegType => Value::RegType(oid, name),
@@ -4072,11 +4073,7 @@ impl<'a> Cursor<'a> {
             }
             DataType::Reg(kind) => {
                 let oid = self.read_i64()?;
-                Ok(Value::Reg(
-                    kind,
-                    oid,
-                    alloc::format!("{oid}").into_boxed_str(),
-                ))
+                Ok(Value::Reg(kind, oid, self.read_str()?.into_boxed_str()))
             }
             DataType::Float => Ok(Value::Float(self.read_f64()?)),
             DataType::Real => Ok(Value::Real(self.read_f32()?)),
@@ -4962,6 +4959,7 @@ impl<'a> Cursor<'a> {
         let tag = self.read_u8()?;
         match tag {
             0 => Ok(Value::Null),
+            68 => self.read_reg_tagged(),
             1 => Ok(Value::Int(self.read_i32()?)),
             2 => Ok(Value::BigInt(self.read_i64()?)),
             3 => Ok(Value::Float(self.read_f64()?)),

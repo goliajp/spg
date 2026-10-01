@@ -60,7 +60,7 @@ impl Engine {
                 self.check_expr_names(&e, &cols, place)?;
             }
         }
-        let mut col_schema = column_def_to_schema(column, add_mysql)?;
+        let mut col_schema = self.column_schema_of(column, add_mysql)?;
         self.resolve_declared_type(&mut col_schema)?;
         self.bind_column_collation(&mut col_schema);
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
