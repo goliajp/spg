@@ -34,6 +34,11 @@ impl Engine {
                     self.require_schema_create_for(&schema, None)?;
                 }
             }
+            // a database's owner checks its own (`alter_database_owner`)
+            Statement::AlterObjectOwner {
+                kind: AlterObjectKind::Database,
+                ..
+            } => {}
             Statement::AlterObjectOwner {
                 kind,
                 name,

@@ -91,3 +91,27 @@ fn set_schema(
         schema,
     }
 }
+
+impl Parser {
+    /// `ALTER DATABASE <d> OWNER TO <role>`, the cursor at the name;
+    /// `None` (nothing consumed) for any other ALTER DATABASE.
+    pub(super) fn parse_alter_database_owner(&mut self) -> Option<Result<Statement, ParseError>> {
+        let owner_to = matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(w)) if w.eq_ignore_ascii_case("owner"))
+            && matches!(self.tokens.get(self.pos + 2), Some(Token::To));
+        if !owner_to {
+            return None;
+        }
+        Some((|| {
+            let name = self.expect_ident_like()?;
+            self.advance(); // OWNER
+            self.advance(); // TO
+            let role = self.parse_role_spec()?;
+            Ok(Statement::AlterObjectOwner {
+                kind: AlterObjectKind::Database,
+                name,
+                args: None,
+                role,
+            })
+        })())
+    }
+}

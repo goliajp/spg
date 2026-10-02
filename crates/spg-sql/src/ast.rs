@@ -305,6 +305,7 @@ pub enum AlterObjectKind {
     Collation,
     TsConfig,
     Aggregate,
+    Database,
 }
 
 /// 9.2.0 — a table-level lock mode, as `LOCK TABLE … IN <mode> MODE`
@@ -449,16 +450,8 @@ pub enum Statement {
     /// to refuse the right ones.
     NoOpPreventedInTransaction {
         what: String,
-        /// v7.38.18 — `CREATE DATABASE … LC_COLLATE 'de_DE.utf8'` is in
-        /// every PostgreSQL bootstrap script there is, and SPG threw the
-        /// whole statement away. Being single-database makes the NAME a
-        /// no-op; it does not make the collation one, and a database
-        /// that quietly sorts by the container's `LANG` instead of the
-        /// one the script asked for is a silent difference in every
-        /// `ORDER BY` it will ever run.
-        ///
-        /// `LOCALE` and `LC_COLLATE` both land here; `LC_CTYPE` does
-        /// not, because SPG has no separate ctype.
+        /// `LOCALE` / `LC_COLLATE` (SPG has no separate ctype): every text
+        /// comparison follows it, so it is not a no-op.
         collation: Option<String>,
         /// v7.38.19 — the database's name, so `pg_database` can list one
         /// that was created and can be connected to. It was thrown away

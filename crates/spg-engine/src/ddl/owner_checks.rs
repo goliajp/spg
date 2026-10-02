@@ -1,6 +1,5 @@
-//! Who may change an object: a role that may act as its owner (the owner,
-//! a member of the owner role, or a superuser), as on PostgreSQL. Each
-//! check names the object as PostgreSQL's message for that statement does.
+//! Who may change an object: a role that may act as its owner, as on
+//! PostgreSQL, named as PostgreSQL's message for that statement names it.
 
 use alloc::format;
 use alloc::string::String;
@@ -52,6 +51,7 @@ impl Engine {
         let cat = self.active_catalog();
         let catalog = || String::from("pg_catalog");
         let (owner, what, schema) = match kind {
+            K::Database => unreachable!("a database's owner is checked by alter_database_owner"),
             K::View => {
                 let Some(v) = cat.view(name) else {
                     return Ok(None);

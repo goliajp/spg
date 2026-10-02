@@ -95,15 +95,6 @@ fn is_dump_noise_statement(lc: &str) -> bool {
 /// column / alias names — that's the PG contract for unreserved
 /// keywords (see PG docs Appendix C.1).
 ///
-/// Before this generalisation, sentori migration 0001_init.sql
-/// `release TEXT NOT NULL` blew up the parser with "expected
-/// identifier, got Release", and the same gap stalked every
-/// SPG drop-in user whose schema had a column / alias named
-/// `release` / `index` / `tables` / `show` / `savepoint` /
-/// `begin` / `commit` / `rollback` / `drop` / `insert` / `values`
-/// / `limit` / `partition`. PG accepts all of them as identifiers
-/// when unquoted, so SPG must too.
-///
 /// Returns the canonical lowercase identifier text when the token
 /// belongs to PG's unreserved class, `None` otherwise. Used by
 /// `expect_ident_like` (column / table / alias names) so the
@@ -10835,8 +10826,14 @@ impl Parser {
                 let is_database = s.eq_ignore_ascii_case("database");
                 return self.parse_db_role_setting(is_database);
             }
-            // v7.39 (round 708) — `ALTER ROLE|USER <name> [WITH attrs…]`, the
-            // non-SET forms: the role is validated, and the attributes no-op.
+            Token::Ident(s) if s.eq_ignore_ascii_case("database") => {
+                if let Some(owner) = self.parse_alter_database_owner() {
+                    return owner;
+                }
+                self.consume_until_statement_boundary();
+                return Ok(Statement::Empty);
+            }
+            // `ALTER ROLE|USER <name> [WITH attrs…]`, the non-SET forms
             Token::Ident(s) | Token::QuotedIdent(s)
                 if s.eq_ignore_ascii_case("role") || s.eq_ignore_ascii_case("user") =>
             {

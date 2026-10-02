@@ -90,17 +90,9 @@ use crate::{
 };
 use drop_column_deps::Reach;
 
-/// v7.39 (round 475) — the column a `to_tsvector(…)` index key reads.
-///
-/// PG's full-text idiom is `CREATE INDEX … USING gin (to_tsvector('simple',
-/// body))`, and it is the reason a PG schema reaches the expression path at
-/// all. SPG already builds a fulltext GIN over a column for MySQL's
-/// `FULLTEXT KEY`; this recognises the shape so the PG spelling lands on the
-/// same index instead of being refused.
-///
-/// `None` for anything else, including `to_tsvector` over an expression
-/// rather than a bare column — indexing a derived value is a different
-/// build, and guessing at it would be worse than refusing.
+/// The column a `to_tsvector(cfg, col)` index key reads, so PG's full-text
+/// idiom lands on the GIN that MySQL's `FULLTEXT KEY` builds; `None` for
+/// anything else, `to_tsvector` over an expression included.
 fn tsvector_source_column(e: &spg_sql::ast::Expr) -> Option<String> {
     let spg_sql::ast::Expr::FunctionCall { name, args, .. } = e else {
         return None;
@@ -6402,6 +6394,7 @@ impl Engine {
         let (name, new_name) = (name.as_str(), new_name_owned.as_str());
         let cat = self.active_catalog_mut();
         match kind {
+            K::Database => unreachable!("ALTER DATABASE RENAME does not parse to a rename"),
             K::Conversion => return self.rename_conversion(name, new_name),
             K::Collation => return self.rename_collation(name, new_name),
             K::TsConfig => return self.rename_ts_config(name, new_name),
@@ -6456,6 +6449,9 @@ impl Engine {
     ) -> Result<(), EngineError> {
         use spg_sql::ast::AlterObjectKind as K;
         use spg_storage::NonTableKind as N;
+        if kind == K::Database {
+            return self.alter_database_owner(name, role);
+        }
         if !self.role_exists(role) {
             return Err(EngineError::Unsupported(alloc::format!(
                 "role \"{role}\" does not exist"
@@ -6468,6 +6464,7 @@ impl Engine {
             })
         };
         match kind {
+            K::Database => unreachable!("handled above"),
             K::Schema => return self.alter_schema_owner(name, role),
             K::Conversion => return self.set_conversion_owner(name, role),
             K::Collation => return self.set_collation_owner(name, role),

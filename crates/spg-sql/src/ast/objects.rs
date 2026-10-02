@@ -23,6 +23,7 @@ impl AlterObjectKind {
             Self::Collation => "COLLATION",
             Self::TsConfig => "TEXT SEARCH CONFIGURATION",
             Self::Aggregate => "AGGREGATE",
+            Self::Database => "DATABASE",
         }
     }
 
@@ -40,6 +41,7 @@ impl AlterObjectKind {
             Self::Collation => "ALTER COLLATION",
             Self::TsConfig => "ALTER TEXT SEARCH CONFIGURATION",
             Self::Aggregate => "ALTER AGGREGATE",
+            Self::Database => "ALTER DATABASE",
         }
     }
 

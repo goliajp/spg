@@ -187,3 +187,71 @@ fn bypassrls_is_the_roles_own_and_row_security_off_refuses() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+/// `ALTER DATABASE … OWNER TO` answered success and changed nothing.
+#[test]
+fn a_databases_owner_changes_as_postgresql_allows() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let me = one(&mut s, "SELECT current_user");
+    for sql in [
+        "CREATE ROLE own CREATEDB",
+        "CREATE ROLE own2",
+        "CREATE ROLE nob",
+        "CREATE ROLE nocdb",
+        "GRANT own2 TO own",
+        "GRANT own2 TO nocdb",
+        "SET ROLE own",
+        "CREATE DATABASE dba",
+        "RESET ROLE",
+    ] {
+        ok(&mut s, sql);
+    }
+    let owner = "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'dba'";
+    for (role, sql, want) in [
+        (
+            "nob",
+            "ALTER DATABASE dba OWNER TO nob",
+            "42501 must be owner of database dba",
+        ),
+        (
+            "own",
+            "ALTER DATABASE dba OWNER TO nob",
+            "42501 must be able to SET ROLE \"nob\"",
+        ),
+        (
+            "own",
+            "ALTER DATABASE nosuchdb OWNER TO own",
+            "3D000 database \"nosuchdb\" does not exist",
+        ),
+        (
+            "own",
+            "ALTER DATABASE dba OWNER TO nosuch",
+            "42704 role \"nosuch\" does not exist",
+        ),
+    ] {
+        ok(&mut s, &format!("SET ROLE {role}"));
+        assert_eq!(err(&mut s, sql), want, "{role}: {sql}");
+        ok(&mut s, "RESET ROLE");
+    }
+    for sql in [
+        "SET ROLE own",
+        "ALTER DATABASE dba OWNER TO own2",
+        "RESET ROLE",
+    ] {
+        ok(&mut s, sql);
+    }
+    assert_eq!(one(&mut s, owner), "own2");
+    for sql in ["ALTER DATABASE dba OWNER TO nocdb", "SET ROLE nocdb"] {
+        ok(&mut s, sql);
+    }
+    assert_eq!(
+        err(&mut s, "ALTER DATABASE dba OWNER TO own2"),
+        "42501 permission denied to change owner of database"
+    );
+    ok(&mut s, "RESET ROLE");
+    ok(&mut s, "ALTER DATABASE dba OWNER TO CURRENT_USER");
+    let mut child = across_restarts(&dir, child, |s| assert_eq!(one(s, owner), me));
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

@@ -46,4 +46,47 @@ impl Engine {
     pub(crate) fn check_drop_database(&self, name: &str) -> Result<(), EngineError> {
         self.require_owner(self.database_owner(name), || format!("database {name}"))
     }
+
+    /// `ALTER DATABASE name OWNER TO role`: its owner, able to become
+    /// `role`, and with CREATEDB unless a superuser.
+    pub(crate) fn alter_database_owner(
+        &mut self,
+        name: &str,
+        role: &str,
+    ) -> Result<(), EngineError> {
+        let current = self.session_param("spg.database").unwrap_or("spg") == name;
+        if !current && !self.active_catalog().created_databases().contains(name) {
+            return Err(EngineError::Raised {
+                sqlstate: alloc::borrow::Cow::Borrowed("3D000"),
+                message: format!("database \"{name}\" does not exist"),
+            });
+        }
+        self.check_drop_database(name)?;
+        if !self.role_exists(role) {
+            return Err(EngineError::Unsupported(format!(
+                "role \"{role}\" does not exist"
+            )));
+        }
+        if !self.is_superuser() {
+            let me = self.current_role();
+            let settable = role == me
+                || self
+                    .effective_users()
+                    .settable_roles(me)
+                    .contains(&role.to_ascii_lowercase());
+            if !settable {
+                return Err(EngineError::Unsupported(format!(
+                    "must be able to SET ROLE \"{role}\""
+                )));
+            }
+            if !self.role_flags(me).createdb {
+                return Err(EngineError::Unsupported(String::from(
+                    "permission denied to change owner of database",
+                )));
+            }
+        }
+        self.active_catalog_mut()
+            .set_object_owner(NonTableKind::Database, name, role);
+        Ok(())
+    }
 }
