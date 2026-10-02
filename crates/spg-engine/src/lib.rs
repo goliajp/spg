@@ -134,6 +134,7 @@ mod opclass;
 mod orderby;
 mod parsort;
 mod partition;
+mod partition_serials;
 pub(crate) mod partition_walks;
 pub mod plan_cache;
 mod plpgsql;

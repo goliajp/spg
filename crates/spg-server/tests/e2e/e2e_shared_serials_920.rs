@@ -66,3 +66,38 @@ fn children_and_partitions_share_the_parents_serial() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+/// Rows inserted through a partitioned table take their serial values in
+/// the order the statement lists them, before they are routed.
+#[test]
+fn rows_through_a_partitioned_table_are_numbered_in_statement_order() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for sql in [
+        "CREATE TABLE pt (id serial, k int) PARTITION BY RANGE (k)",
+        "CREATE TABLE pt1 PARTITION OF pt FOR VALUES FROM (0) TO (10)",
+        "CREATE TABLE pt2 PARTITION OF pt FOR VALUES FROM (10) TO (20)",
+        "INSERT INTO pt (k) VALUES (1), (15), (2)",
+        "INSERT INTO pt VALUES (DEFAULT, 3), (100, 4), (DEFAULT, 16)",
+        "INSERT INTO pt (k, id) VALUES (5, DEFAULT), (17, 50)",
+        "INSERT INTO pt1 (k) VALUES (6)",
+        "INSERT INTO pt VALUES (DEFAULT, 19), (DEFAULT, 7)",
+    ] {
+        ok(&mut s, sql);
+    }
+    assert_eq!(
+        ok(&mut s, "SELECT id, k FROM pt ORDER BY k"),
+        [
+            "1|1", "3|2", "4|3", "100|4", "6|5", "7|6", "9|7", "2|15", "5|16", "50|17", "8|19"
+        ]
+    );
+    assert_eq!(
+        ok(
+            &mut s,
+            "INSERT INTO pt (k) VALUES (8), (18) RETURNING id, k"
+        ),
+        ["10|8", "11|18"]
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

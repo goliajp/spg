@@ -4385,7 +4385,6 @@ impl Engine {
         })
     }
 
-    /// `CREATE TABLE … PARTITION OF` (the parser leaves `columns` empty).
     fn exec_create_table_partition_of(
         &mut self,
         stmt: CreateTableStatement,

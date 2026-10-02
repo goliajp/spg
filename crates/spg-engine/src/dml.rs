@@ -6490,7 +6490,7 @@ impl Engine {
     ///     to read.
     pub(crate) fn exec_insert_route_partition_parent(
         &mut self,
-        stmt: InsertStatement,
+        mut stmt: InsertStatement,
     ) -> Result<QueryResult, EngineError> {
         use spg_storage::PartitionRole;
         // 9.0.0 — `RETURNING` and `ON CONFLICT` used to be refused here
@@ -6507,9 +6507,7 @@ impl Engine {
         // Everything else keeps the bucketed path, which is one
         // statement per child rather than one per row.
         let per_row = stmt.returning.is_some() || stmt.on_conflict.is_some();
-        // Pull what we need from the parent + child catalog state
-        // before any mutating call(per-child exec_insert below
-        // takes &mut self).
+        // parent state, read before any mutating call
         let parent_name = stmt.table.clone();
         let (parent_columns, key_position, parent_kind): (
             Vec<spg_storage::ColumnSchema>,
@@ -6543,6 +6541,7 @@ impl Engine {
             };
             (cols, key_position, kind)
         };
+        self.number_before_routing(&mut stmt, &parent_name, &parent_columns)?;
         // Map the user's INSERT column list back to a parent-schema
         // position. Missing list means "every column in schema
         // order" — common shape; sentori's
@@ -7681,7 +7680,7 @@ fn expand_merge_returning_items(
 /// v7.38 (read01) — the parser's `DEFAULT`-in-VALUES marker: a `__column_default()`
 /// call with no args. `INSERT … VALUES (…, DEFAULT, …)` uses it for a slot, and
 /// the INSERT executor resolves it against the target column's declared default.
-fn is_column_default_marker(e: &Expr) -> bool {
+pub(crate) fn is_column_default_marker(e: &Expr) -> bool {
     matches!(e, Expr::FunctionCall { name, args, ..} if name == "__column_default" && args.is_empty())
 }
 
