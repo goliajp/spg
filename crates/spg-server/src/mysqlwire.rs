@@ -49,12 +49,7 @@ use spg_storage::{ColumnSchema, DataType, Value};
 use crate::ServerState;
 use crate::StatementScope;
 
-/// v7.17.0 Phase 3.P0-77 — trait object surface that bridges
-/// plain TCP and the rustls-wrapped TLS stream. Every command-
-/// loop helper takes `&mut dyn ConnIo` so we don't have to
-/// monomorphise the entire surface twice. Blanket impl below
-/// covers both `std::net::TcpStream` and
-/// `rustls::Stream<'_, ServerConnection, TcpStream>`.
+/// Plain TCP or the rustls stream, so the command loop is built once.
 pub(crate) trait ReadWrite: Read + Write {}
 impl<T: Read + Write + ?Sized> ReadWrite for T {}
 
@@ -400,9 +395,7 @@ fn handle_conn(mut stream: TcpStream, state: &Arc<ServerState>) -> std::io::Resu
     )
 }
 
-/// v7.17.0 Phase 3.P0-77 — auth verification + command loop
-/// generic over the underlying stream. Plain-TCP and TLS paths
-/// converge here so the auth code only exists once.
+/// Auth verification and the command loop, for plain TCP and TLS alike.
 fn complete_auth_and_command(
     stream: &mut dyn ReadWrite,
     state: &Arc<ServerState>,
@@ -414,6 +407,13 @@ fn complete_auth_and_command(
 ) -> std::io::Result<()> {
     let auth_outcome = verify_handshake_response(state, parsed, scramble);
     let reply_seqno = seqno_in.wrapping_add(1);
+    let ok = matches!(
+        auth_outcome,
+        AuthOutcome::Ok | AuthOutcome::CachingSha2FastAuthOk
+    );
+    if let Some(why) = crate::login_limits::mysql_refusal(state, &parsed.username).filter(|_| ok) {
+        return write_packet(stream, reply_seqno, &why);
+    }
     match auth_outcome {
         AuthOutcome::Ok => {
             // No statement has run yet, so no transaction can be open.

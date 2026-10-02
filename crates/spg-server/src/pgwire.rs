@@ -2094,12 +2094,10 @@ fn run_pg_session(
         }
     }
 
-    // a NOLOGIN role is refused whatever authenticated it, as on PostgreSQL
-    let nologin = crate::handles::read(state)
-        .is_ok_and(|e| e.users().iter().any(|(n, r)| *n == user && !r.can_login));
-    if nologin {
-        let msg = format!("role \"{user}\" is not permitted to log in");
-        send_error(stream, "28000", &msg)?;
+    // NOLOGIN, VALID UNTIL (bounding a password only), CONNECTION LIMIT
+    let pw = hba_method != Some(crate::hba::Method::Trust) && (has_users || hba_method.is_some());
+    if let Some((code, msg)) = crate::login_limits::pg(state, &user, &conn_state, pw) {
+        send_error(stream, code, &msg)?;
         return Ok(());
     }
     // AuthenticationOk

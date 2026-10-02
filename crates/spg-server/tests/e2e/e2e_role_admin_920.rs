@@ -389,7 +389,7 @@ fn set_role_follows_the_set_option() {
         ok(&mut s, sql);
     }
     let addr = std::fs::read_to_string(dir.join("addr")).unwrap();
-    let mut m = crate::e2e_copy_from_file_wire_round251::scram_login(&addr, "m1", "pw");
+    let mut m = crate::e2e_scram_client::scram_login(&addr, "m1", "pw");
     assert_eq!(
         err(&mut m, "SET ROLE g"),
         "42501 permission denied to set role \"g\""

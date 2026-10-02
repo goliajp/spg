@@ -28,7 +28,7 @@ fn unique_tmpdir(label: &str) -> PathBuf {
     p
 }
 
-fn read_packet(stream: &mut TcpStream) -> (u8, Vec<u8>) {
+pub(crate) fn read_packet(stream: &mut TcpStream) -> (u8, Vec<u8>) {
     let mut hdr = [0u8; 4];
     stream.read_exact(&mut hdr).expect("read header");
     let len = u32::from(hdr[0]) | (u32::from(hdr[1]) << 8) | (u32::from(hdr[2]) << 16);
@@ -38,14 +38,14 @@ fn read_packet(stream: &mut TcpStream) -> (u8, Vec<u8>) {
     (seqno, payload)
 }
 
-fn write_packet(stream: &mut TcpStream, seqno: u8, payload: &[u8]) {
+pub(crate) fn write_packet(stream: &mut TcpStream, seqno: u8, payload: &[u8]) {
     let len = payload.len() as u32;
     let hdr = [len as u8, (len >> 8) as u8, (len >> 16) as u8, seqno];
     stream.write_all(&hdr).expect("write hdr");
     stream.write_all(payload).expect("write payload");
 }
 
-fn extract_scramble(payload: &[u8]) -> Vec<u8> {
+pub(crate) fn extract_scramble(payload: &[u8]) -> Vec<u8> {
     assert_eq!(payload[0], 10);
     let nul = payload[1..].iter().position(|b| *b == 0).unwrap();
     let pos = 1 + nul + 1 + 4;
@@ -75,7 +75,7 @@ fn caching_sha2_response(scramble: &[u8], password: &str) -> Vec<u8> {
 }
 
 /// SHA1(password) XOR SHA1(scramble || SHA1(SHA1(password)))
-fn mysql_native_response(scramble: &[u8], password: &str) -> Vec<u8> {
+pub(crate) fn mysql_native_response(scramble: &[u8], password: &str) -> Vec<u8> {
     use sha1::Digest;
     let sha_pwd = sha1::Sha1::digest(password.as_bytes());
     let sha_sha_pwd = sha1::Sha1::digest(sha_pwd);
@@ -90,7 +90,11 @@ fn mysql_native_response(scramble: &[u8], password: &str) -> Vec<u8> {
         .collect()
 }
 
-fn build_handshake_response(username: &str, auth_response: &[u8], plugin: &str) -> Vec<u8> {
+pub(crate) fn build_handshake_response(
+    username: &str,
+    auth_response: &[u8],
+    plugin: &str,
+) -> Vec<u8> {
     let caps: u32 = 0x0000_0200 | 0x0000_8000 | 0x0008_0000;
     let mut payload = Vec::new();
     payload.extend_from_slice(&caps.to_le_bytes());

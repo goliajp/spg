@@ -44,6 +44,7 @@ thread_local! {
 mod commands;
 mod hba;
 mod logical;
+mod login_limits;
 mod mysqlwire;
 mod pgwire;
 mod replication;
@@ -198,12 +199,9 @@ struct ChaosKnobs {
     disable_wal_preflight: bool,
 }
 
-/// v7.39 (round 178) — run one auto-commit write through the commit
-/// barrier: enqueue, drive the leader if this caller won the baton,
-/// wait for the ack. Shared by the native-wire wrap path (v4.42) and
-/// the pgwire plain-DML path (r178) so both fan into the same group
-/// fsync. `sync_commit` is resolved here from the session GUC —
-/// callers must NOT hold the engine lock.
+/// Run one auto-commit write through the commit barrier (enqueue, lead if
+/// this caller won the baton, wait for the ack), so the native and PG
+/// wires share one group fsync. Callers must NOT hold the engine lock.
 /// 7.38.1 (S2.4 rider) — the lock-wait loops' pacing. A flat 5 ms nap
 /// per retry taxed every conflicted statement half a commit's worth of
 /// idle time; measured on pgbench tellers c4/c8 the flat nap held SPG
@@ -214,9 +212,8 @@ struct ChaosKnobs {
 /// v7.38.2 (R2 S3.1) — always-on lock-wait retry counter, round-438
 /// style: two relaxed adds on a path that is about to SLEEP cost
 /// nothing, and a counter you must remember to enable is a counter
-/// you do not have when you need it. `RETRIES` counts backoff sleeps
-/// (= statement re-executions); `RETRY_SLEEP_US` accumulates the time
-/// spent asleep, so a bench can price the poll-vs-wake gap exactly.
+/// you do not have when you need it. `RETRIES` counts backoff sleeps;
+/// `RETRY_SLEEP_US` the time spent asleep.
 pub(crate) static LOCK_WAIT_RETRIES: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 pub(crate) static LOCK_WAIT_SLEEP_US: std::sync::atomic::AtomicU64 =
@@ -3983,6 +3980,9 @@ fn dispatch(
             let verified = crate::handles::read(state)
                 .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?
                 .verify_user(user, pw);
+            if let Some(msg) = verified.and_then(|_| crate::login_limits::native(state, user)) {
+                return write_frame(stream, &build_error_response(&msg));
+            }
             match verified {
                 Some(r) => {
                     *role = Some(r);

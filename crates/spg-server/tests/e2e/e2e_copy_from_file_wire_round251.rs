@@ -13,8 +13,7 @@
 //! round-250 STDIN path — atomic, and durable across kill -9.
 
 use crate::common;
-use spg_crypto::{base64, hmac, pbkdf2, sha256};
-use std::io::{Read, Write};
+use crate::e2e_scram_client::{pg_msg, scram_login, send_startup, send_typed};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -28,39 +27,6 @@ fn unique_dir(tag: &str) -> PathBuf {
     p
 }
 
-fn pg_msg(s: &mut TcpStream) -> (u8, Vec<u8>) {
-    let mut header = [0u8; 5];
-    s.read_exact(&mut header).expect("pg header");
-    let ty = header[0];
-    let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
-    let mut body = vec![0u8; len.saturating_sub(4)];
-    if !body.is_empty() {
-        s.read_exact(&mut body).expect("pg body");
-    }
-    (ty, body)
-}
-
-fn send_startup(s: &mut TcpStream, user: &str) {
-    let mut body = Vec::new();
-    body.extend_from_slice(&196_608u32.to_be_bytes());
-    body.extend_from_slice(b"user\0");
-    body.extend_from_slice(user.as_bytes());
-    body.extend_from_slice(b"\0\0");
-    let total = (body.len() + 4) as u32;
-    let mut out = Vec::new();
-    out.extend_from_slice(&total.to_be_bytes());
-    out.extend_from_slice(&body);
-    s.write_all(&out).unwrap();
-}
-
-fn send_typed(s: &mut TcpStream, ty: u8, body: &[u8]) {
-    let mut out = Vec::new();
-    out.push(ty);
-    out.extend_from_slice(&((body.len() + 4) as u32).to_be_bytes());
-    out.extend_from_slice(body);
-    s.write_all(&out).unwrap();
-}
-
 /// Open a pgwire connection with no auth configured (bench user).
 fn pg_connect(addr: &str) -> TcpStream {
     let mut s = common::connect_to(addr);
@@ -70,63 +36,6 @@ fn pg_connect(addr: &str) -> TcpStream {
         if pg_msg(&mut s).0 == b'Z' {
             break;
         }
-    }
-    s
-}
-
-/// Full SCRAM-SHA-256 login (the same protocol modern PG drivers run).
-pub(crate) fn scram_login(addr: &str, user: &str, password: &str) -> TcpStream {
-    let mut s = common::connect_to(addr);
-    s.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
-    send_startup(&mut s, user);
-    let (ty, body) = pg_msg(&mut s);
-    assert_eq!(ty, b'R', "expected auth request");
-    let subtype = u32::from_be_bytes([body[0], body[1], body[2], body[3]]);
-    assert_eq!(subtype, 10, "expected AuthenticationSASL");
-    let client_nonce = "r251-client-nonce";
-    let client_first_bare = format!("n={user},r={client_nonce}");
-    let client_first = format!("n,,{client_first_bare}");
-    let mut p1 = Vec::new();
-    p1.extend_from_slice(b"SCRAM-SHA-256\0");
-    p1.extend_from_slice(&(client_first.len() as i32).to_be_bytes());
-    p1.extend_from_slice(client_first.as_bytes());
-    send_typed(&mut s, b'p', &p1);
-    let (ty, body) = pg_msg(&mut s);
-    assert_eq!(ty, b'R');
-    assert_eq!(u32::from_be_bytes([body[0], body[1], body[2], body[3]]), 11);
-    let server_first = std::str::from_utf8(&body[4..]).unwrap().to_string();
-    let (mut combined_nonce, mut salt_b64, mut iters) = (String::new(), String::new(), 0u32);
-    for attr in server_first.split(',') {
-        if let Some(v) = attr.strip_prefix("r=") {
-            combined_nonce = v.to_string();
-        } else if let Some(v) = attr.strip_prefix("s=") {
-            salt_b64 = v.to_string();
-        } else if let Some(v) = attr.strip_prefix("i=") {
-            iters = v.parse().unwrap();
-        }
-    }
-    let salt = base64::decode(&salt_b64).unwrap();
-    let client_final_without_proof = format!("c=biws,r={combined_nonce}");
-    let auth_message = format!("{client_first_bare},{server_first},{client_final_without_proof}");
-    let salted = pbkdf2::pbkdf2_sha256_32(password.as_bytes(), &salt, iters);
-    let client_key = hmac::hmac_sha256(&salted, b"Client Key");
-    let stored_key = sha256::hash(&client_key);
-    let client_signature = hmac::hmac_sha256(&stored_key, auth_message.as_bytes());
-    let mut client_proof = [0u8; 32];
-    for (i, p) in client_proof.iter_mut().enumerate() {
-        *p = client_key[i] ^ client_signature[i];
-    }
-    let client_final = format!(
-        "{client_final_without_proof},p={}",
-        base64::encode(&client_proof)
-    );
-    send_typed(&mut s, b'p', client_final.as_bytes());
-    loop {
-        let (ty, _body) = pg_msg(&mut s);
-        if ty == b'Z' {
-            break;
-        }
-        assert_ne!(ty, b'E', "SCRAM login failed for {user}");
     }
     s
 }

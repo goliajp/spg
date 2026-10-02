@@ -243,6 +243,7 @@ mod e2e_key_wait_holds_table_920;
 mod e2e_ledger_red_l3_v7381;
 mod e2e_limits;
 mod e2e_logical_tx_920;
+mod e2e_login_limits_920;
 #[allow(
     clippy::cast_lossless,
     clippy::cast_possible_truncation,
@@ -647,6 +648,7 @@ mod e2e_connection_limits_904;
 mod e2e_copy_903;
 mod e2e_merge_pipeline_903;
 mod e2e_observability_904;
+mod e2e_scram_client;
 mod e2e_statement_atomicity_903;
 mod e2e_text_key_writes_903;
 mod e2e_volatile_inputs_survive_restart_904;
