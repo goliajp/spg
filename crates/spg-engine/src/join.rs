@@ -4791,15 +4791,14 @@ fn build_combined_schema(
     // 3 rows for `l JOIN r ON l.s = r.s` where the left side is lower and
     // the right side upper, SPG answered 0. A silently EMPTY result.
     //
-    // The trap is that the default is not neutral. It is a MEANINGFUL
-    // value that reads as "byte-wise on purpose", which is exactly the
-    // note v7.38.13 left on `ProjectedItem::fold_exempt` -- and this is
-    // the fifth field to fall through a schema rebuild.
+    // The default is not neutral: it reads as "byte-wise on purpose".
     let carry = |name: alloc::string::String, col: &ColumnSchema| {
         let mut c = ColumnSchema::new(name, col.ty, col.nullable);
         c.collation_name = col.collation_name.clone();
         c.collation = col.collation;
         c.user_enum_type = col.user_enum_type.clone();
+        c.user_domain_type = col.user_domain_type.clone();
+        c.user_composite_type = col.user_composite_type.clone();
         c
     };
     let mut combined_schema: Vec<ColumnSchema> = Vec::new();

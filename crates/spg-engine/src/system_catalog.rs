@@ -5232,7 +5232,7 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
                 Value::SmallInt(typlen),
                 Value::SmallInt(attnum),
                 Value::SmallInt(0), // attndims — smallint, as PG declares it
-                Value::Int(-1),
+                Value::Int(pg_atttypmod(col.ty)),
                 Value::Bool(typlen > 0 && typlen <= 8),
                 char1(if typlen > 0 { "p" } else { "x" }), // attstorage
                 char1(match typlen {
@@ -5542,23 +5542,18 @@ const PG_SCALAR_TYPES: &[(i64, &str, i16, &str, &str, i64, i64)] = &[
     (5078, "anycompatiblearray", -1, "p", "P", 0, 0),
 ];
 
-/// PG type OID lookup for the SPG DataType set. Used by
-/// `synth_pg_attribute`'s `atttypid` column.
-/// v7.39 (round 620) — PG's packed type modifier, which was hard-coded to
-/// `-1` (no modifier) for every column. `format_type` reads it to spell the
-/// length back out, so `character varying(8)` came out as bare `text` and
-/// `numeric(10,2)` as bare `numeric` — the declared precision was simply not
-/// reachable through the catalog.
-///
-/// The packing is PG's, measured against it: a length-carrying character type
-/// stores `n + 4` (`varchar(8)` -> 12, `char(4)` -> 8, `char(1)` -> 5), and
-/// numeric packs both halves, `((precision << 16) | scale) + 4`
-/// (`numeric(10,2)` -> 655366). Everything else has no modifier.
-fn pg_atttypmod(ty: DataType) -> i32 {
+/// PG's packed type modifier, as `format_type` reads it back: a character
+/// type of length `n` stores `n + 4` (`varchar(8)` -> 12), numeric
+/// `((precision << 16) | scale) + 4` (`numeric(10,2)` -> 655366). Everything
+/// else has none.
+#[must_use]
+pub fn pg_atttypmod(ty: DataType) -> i32 {
     match ty {
         DataType::Varchar(n) | DataType::Char(n) => {
             i32::try_from(n).map_or(-1, |n| n.saturating_add(4))
         }
+        // precision 0 is a NUMERIC declared without one
+        DataType::Numeric { precision: 0, .. } => -1,
         DataType::Numeric { precision, scale } => {
             let p = i32::from(precision);
             let s = i32::from(scale);

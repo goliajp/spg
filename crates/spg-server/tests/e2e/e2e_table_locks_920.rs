@@ -26,7 +26,7 @@ pub(crate) fn unique_dir() -> PathBuf {
     p
 }
 
-fn msg(s: &mut TcpStream) -> (u8, Vec<u8>) {
+pub(crate) fn msg(s: &mut TcpStream) -> (u8, Vec<u8>) {
     let mut h = [0u8; 5];
     s.read_exact(&mut h).expect("pg header");
     let len = u32::from_be_bytes([h[1], h[2], h[3], h[4]]) as usize;

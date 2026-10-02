@@ -590,6 +590,7 @@ fn describe_select_items(
                     nullable: true,
                 });
                 let name = alias.clone().unwrap_or(desc.name);
+                let user = crate::column_type::projected_user_type(Some(cat), expr, schema_cols);
                 out.push(ColumnSchema {
                     // a view column declares nothing; every field listed
                     // so a new one makes the compiler ask
@@ -600,16 +601,16 @@ fn describe_select_items(
                     not_null_name: None,
                     collation_name: None,
                     collation_oid: None,
-                    user_composite_type: None,
+                    user_composite_type: user.composite_type,
                     acl: alloc::vec::Vec::new(),
                     name,
-                    ty: desc.ty,
+                    ty: user.stored_as.unwrap_or(desc.ty),
                     nullable: desc.nullable,
                     auto_increment: false,
                     default: None,
                     runtime_default: None,
-                    user_enum_type: None,
-                    user_domain_type: None,
+                    user_enum_type: user.enum_type,
+                    user_domain_type: user.domain_type,
                     on_update_runtime: None,
                     collation: spg_storage::Collation::Binary,
                     is_unsigned: false,
@@ -1296,8 +1297,7 @@ pub(crate) fn describe_expr_in(
                 nullable: true,
             })
         }
-        // CASE — unify on the first THEN branch's shape (PG unifies
-        // across branches; first-branch is the pragmatic subset).
+        // CASE — the first THEN branch's shape (PG unifies across branches)
         Expr::Case {
             branches,
             else_branch,
@@ -1314,9 +1314,7 @@ pub(crate) fn describe_expr_in(
                 nullable: true,
             })
         }
-        // Binary — comparisons/logic → BOOL; everything else takes
-        // the left operand's shape (PG's numeric promotion is finer,
-        // but lhs covers the aggregate/projection metadata cases).
+        // Binary — comparisons/logic → BOOL; anything else the left operand's shape
         Expr::Binary { lhs, op, rhs: _ } => {
             use spg_sql::ast::BinOp as B;
             match op {
@@ -1357,14 +1355,16 @@ pub(crate) fn describe_expr_in(
                     // isn't a fixed `bit(N)`. So `B'10' || B'11'` is
                     // `bit varying`, matching PG's pg_typeof — not the left
                     // operand's `bit`.
-                    let ty = if matches!(op, B::Concat)
-                        && matches!(inner.ty, DataType::Bit(_) | DataType::BitVarying(_))
-                    {
-                        // The concatenation's length is not a fixed
-                        // typmod, so it widens to unbounded varbit.
-                        DataType::BitVarying(0)
-                    } else {
-                        inner.ty
+                    // a concatenation has no declared length: `varchar(5) || 'y'`
+                    // is text
+                    let ty = match inner.ty {
+                        DataType::Bit(_) | DataType::BitVarying(_) if matches!(op, B::Concat) => {
+                            DataType::BitVarying(0)
+                        }
+                        DataType::Varchar(_) | DataType::Char(_) if matches!(op, B::Concat) => {
+                            DataType::Text
+                        }
+                        other => other,
                     };
                     Some(ExprShape {
                         name: "?column?".to_string(),

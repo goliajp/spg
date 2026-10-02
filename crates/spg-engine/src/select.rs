@@ -11003,12 +11003,12 @@ pub(crate) struct ProjectedItem {
     pub(crate) output_name: String,
     pub(crate) ty: DataType,
     pub(crate) nullable: bool,
-    /// v7.39 (read01 round 54) — a projected enum column keeps its enum
-    /// identity. Enum-ness lives outside the DataType lattice (the value is a
-    /// Text), so a projection that dropped this made the RESULT schema forget
-    /// it — and a UNION's combined `ORDER BY <enum col>`, which sorts against
-    /// that schema, silently fell back to TEXT order instead of member order.
+    /// The user type a projected column keeps, enum, domain or composite;
+    /// each lives outside the DataType lattice, and an output schema that
+    /// forgot one sorted, typed and copied the column as its storage type.
     pub(crate) user_enum_type: Option<String>,
+    pub(crate) user_domain_type: Option<String>,
+    pub(crate) user_composite_type: Option<String>,
     /// v7.39 (round 425) — a projected MySQL temporal column keeps its
     /// declared fractional-seconds precision, so the renderer can pad to
     /// exactly that many digits (`DATETIME(3)` shows `.250`, and `.000` for
@@ -11045,27 +11045,14 @@ pub(crate) struct ProjectedItem {
 }
 
 impl ProjectedItem {
-    /// v7.38.14 — the output column this projected item describes.
-    ///
-    /// There were TWENTY-ONE places converting a `ProjectedItem` into a
-    /// `ColumnSchema`, each written as `ColumnSchema::new(..)` followed by a
-    /// hand-picked list of attributes to copy after it, and the lists did not
-    /// agree: six carried enum identity, the collation NAME and MySQL fsp; ten
-    /// carried the first and last but not the name; five carried nothing at
-    /// all. Not one carried `collation`, the enum every MySQL text comparison
-    /// actually reads.
-    ///
-    /// That is how a declared collation vanished between a subquery and the
-    /// query that selects from it: the inner SELECT's output schema claimed
-    /// `ColumnSchema::new`'s default, which is `Binary` — a value downstream
-    /// reads as "byte-wise ON PURPOSE" rather than as "unknown", so the loss
-    /// presents as a deliberate declaration.
-    ///
-    /// One conversion, so a field added to either type has one place to be
-    /// remembered instead of twenty-one.
+    /// The output column this projected item describes: the one conversion,
+    /// so a field added to either type has one place to be remembered (there
+    /// were twenty-one, and they disagreed about what to copy).
     pub(crate) fn to_column_schema(&self) -> ColumnSchema {
         let mut c = ColumnSchema::new(self.output_name.clone(), self.ty, self.nullable);
         c.user_enum_type.clone_from(&self.user_enum_type);
+        c.user_domain_type.clone_from(&self.user_domain_type);
+        c.user_composite_type.clone_from(&self.user_composite_type);
         c.collation_name.clone_from(&self.collation_name);
         c.mysql_fsp = self.mysql_fsp;
         // `fold_exempt` is the projection's answer to the same question
@@ -12695,6 +12682,8 @@ pub(crate) fn build_projection_hiding_tail(
                         ty: col.ty,
                         nullable: col.nullable,
                         user_enum_type: col.user_enum_type.clone(),
+                        user_domain_type: col.user_domain_type.clone(),
+                        user_composite_type: col.user_composite_type.clone(),
                         mysql_fsp: col.mysql_fsp,
                         collation_name: col.collation_name.clone(),
                         fold_exempt: matches!(col.collation, spg_storage::Collation::Binary),
@@ -12734,6 +12723,8 @@ pub(crate) fn build_projection_hiding_tail(
                         ty: col.ty,
                         nullable: col.nullable,
                         user_enum_type: col.user_enum_type.clone(),
+                        user_domain_type: col.user_domain_type.clone(),
+                        user_composite_type: col.user_composite_type.clone(),
                         mysql_fsp: col.mysql_fsp,
                         collation_name: col.collation_name.clone(),
                         fold_exempt: matches!(col.collation, spg_storage::Collation::Binary),
@@ -12764,9 +12755,9 @@ pub(crate) fn build_projection_hiding_tail(
                         output_name,
                         ty: sch.ty,
                         nullable: sch.nullable,
-                        // v7.39 (read01 round 54) — a bare enum column keeps
-                        // its enum identity through the projection.
                         user_enum_type: sch.user_enum_type.clone(),
+                        user_domain_type: sch.user_domain_type.clone(),
+                        user_composite_type: sch.user_composite_type.clone(),
                         mysql_fsp: sch.mysql_fsp,
                         collation_name: sch.collation_name.clone(),
                         // v7.38.13 — and its byte-wise-ness. This is the
@@ -12783,6 +12774,7 @@ pub(crate) fn build_projection_hiding_tail(
                     let output_name = alias
                         .clone()
                         .unwrap_or_else(|| default_output_name(expr, mysql));
+                    let user = crate::column_type::projected_user_type(cat, expr, schema_cols);
                     out.push(ProjectedItem {
                         expr: expr.clone(),
                         // v7.38.18 — a projected EXPRESSION has no column collation
@@ -12790,15 +12782,11 @@ pub(crate) fn build_projection_hiding_tail(
                         // 8.0's `utf8mb4_0900_ai_ci`: NO PAD.
                         pads: false,
                         output_name,
-                        ty: shape.ty,
-                        // v7.39 (round 258) — a projected EXPRESSION keeps its
-                        // enum identity too, not just a bare column. `FROM
-                        // (VALUES ('happy'::mood), …) t(m)` lowers to constant
-                        // SELECTs, so the derived column arrived here as a cast
-                        // and lost the enum — making the outer ORDER BY / min /
-                        // max / array_agg sort by the label's TEXT.
+                        ty: user.stored_as.unwrap_or(shape.ty),
                         nullable: shape.nullable,
-                        user_enum_type: None,
+                        user_enum_type: user.enum_type,
+                        user_domain_type: user.domain_type,
+                        user_composite_type: user.composite_type,
                         mysql_fsp: crate::eval::expr_mysql_fsp(expr, schema_cols),
                         // A bare column reference keeps its collation; any
                         // other expression produces a new value and has none.
@@ -12825,6 +12813,7 @@ pub(crate) fn build_projection_hiding_tail(
                     let output_name = alias
                         .clone()
                         .unwrap_or_else(|| default_output_name(expr, mysql));
+                    let user = crate::column_type::projected_user_type(cat, expr, schema_cols);
                     out.push(ProjectedItem {
                         expr: expr.clone(),
                         // v7.38.18 — a projected EXPRESSION has no column collation
@@ -12832,15 +12821,14 @@ pub(crate) fn build_projection_hiding_tail(
                         // 8.0's `utf8mb4_0900_ai_ci`: NO PAD.
                         pads: false,
                         output_name,
-                        // A user ENUM has no DataType of its own, so
-                        // `describe_expr` cannot type `'ok'::mood` and the
-                        // item lands HERE, defaulting to text — which is why
-                        // pg_typeof answered `text` and a derived table sorted
-                        // enum values by their label.
-                        ty: DataType::Text,
+                        // a user type has no DataType of its own, so
+                        // `describe_expr` cannot type `'ok'::mood` and it lands
+                        // here: text, unless the user type is stored as another
+                        ty: user.stored_as.unwrap_or(DataType::Text),
                         nullable: true,
-                        user_enum_type: crate::eval::expr_enum_type_name_pub(expr, schema_cols)
-                            .map(alloc::string::String::from),
+                        user_enum_type: user.enum_type,
+                        user_domain_type: user.domain_type,
+                        user_composite_type: user.composite_type,
                         mysql_fsp: crate::eval::expr_mysql_fsp(expr, schema_cols),
                         collation_name: match expr {
                             Expr::Column(c) => schema_cols

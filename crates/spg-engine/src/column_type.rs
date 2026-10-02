@@ -128,3 +128,60 @@ impl Engine {
         )))
     }
 }
+
+/// The user type a projected expression yields, in the slot of its kind,
+/// and the type its values are stored as when that is not the expression's
+/// own (a domain's base type, a composite's JSONB).
+#[derive(Default)]
+pub(crate) struct ProjectedUserType {
+    pub(crate) enum_type: Option<String>,
+    pub(crate) domain_type: Option<String>,
+    pub(crate) composite_type: Option<String>,
+    pub(crate) stored_as: Option<spg_storage::DataType>,
+}
+
+/// [`ProjectedUserType`] for `expr`: a cast to a user type, or a column or
+/// expression that carries one, named by the catalog's key for it.
+pub(crate) fn projected_user_type(
+    cat: Option<&spg_storage::Catalog>,
+    expr: &spg_sql::ast::Expr,
+    columns: &[ColumnSchema],
+) -> ProjectedUserType {
+    let mut out = ProjectedUserType::default();
+    if let spg_sql::ast::Expr::Column(c) = expr
+        && let Some(key) = columns
+            .iter()
+            .find(|col| col.name == c.name)
+            .and_then(|col| col.user_composite_type.clone())
+    {
+        out.stored_as = Some(spg_storage::DataType::Jsonb);
+        out.composite_type = Some(key);
+        return out;
+    }
+    let (Some(cat), Some(name)) = (cat, crate::eval::expr_enum_type_name_pub(expr, columns)) else {
+        return out;
+    };
+    let holds = |k: &str| {
+        cat.enum_types().contains_key(k)
+            || cat.domain_types().contains_key(k)
+            || cat.composite_types().contains_key(k)
+    };
+    let key = if holds(name) {
+        String::from(name)
+    } else {
+        match cat.user_type_key(name) {
+            Some(k) => k,
+            None => return out,
+        }
+    };
+    if cat.enum_types().contains_key(&key) {
+        out.enum_type = Some(key);
+    } else if let Some(d) = cat.domain_types().get(&key) {
+        out.stored_as = Some(d.base_type);
+        out.domain_type = Some(key);
+    } else {
+        out.stored_as = Some(spg_storage::DataType::Jsonb);
+        out.composite_type = Some(key);
+    }
+    out
+}

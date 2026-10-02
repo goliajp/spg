@@ -103,10 +103,8 @@ mod split_commit;
 mod sync;
 mod world;
 
-/// 9.0.0 (N23) — every `information_schema` relation PostgreSQL 18.6
-/// publishes, for the pin that asks each one whether it answers.
-///
-/// Public for the e2e pin; read off PG's `information_schema.columns`.
+/// Every `information_schema` relation PostgreSQL 18.6 publishes, for the
+/// e2e pin that asks each one whether it answers.
 #[must_use]
 pub fn info_schema_relation_names_for_test() -> alloc::vec::Vec<&'static str> {
     info_schema::info_schema_relation_names().collect()
@@ -172,6 +170,7 @@ pub mod subquery;
 pub mod subscriptions;
 mod substitute;
 mod system_catalog;
+pub use system_catalog::pg_atttypmod;
 mod table_access;
 mod table_locks;
 pub mod tempstore;
