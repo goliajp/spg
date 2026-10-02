@@ -1335,46 +1335,38 @@ impl Parser {
                 self.advance();
             }
             Token::All => {
-                // v7.39 (read01 round 61) — `ALL TABLES IN SCHEMA x` expands to
-                // every table at GRANT time, like PG. `ALL SEQUENCES/FUNCTIONS
-                // IN SCHEMA` stay no-ops and keep their own object class.
+                // `ALL <kind> IN SCHEMA a, b`: every such object at GRANT time
                 self.advance(); // ALL
-                let kind = match self.peek() {
+                let word = match self.peek() {
                     Token::Ident(w) | Token::QuotedIdent(w) => w.to_ascii_lowercase(),
                     // TABLES has its own token (SHOW TABLES owns it).
-                    Token::Tables | Token::Table => "tables".to_string(),
-                    _ => String::new(),
-                };
-                if !kind.is_empty() {
-                    self.advance();
-                }
-                // `IN SCHEMA <name>`
-                if matches!(self.peek(), Token::In) {
-                    self.advance();
-                    if self.peek_keyword_ident("schema") {
-                        self.advance();
-                        let _schema = self.expect_ident_like()?;
+                    Token::Tables | Token::Table => String::from("tables"),
+                    other => {
+                        return Err(self.err(alloc::format!("syntax error at or near {other:?}")));
                     }
+                };
+                let kind = crate::ast::AllInSchemaKind::from_word(&word).ok_or_else(|| {
+                    self.err(alloc::format!("syntax error at or near \"{word}\""))
+                })?;
+                self.advance();
+                if !matches!(self.peek(), Token::In) {
+                    return Err(
+                        self.err(alloc::format!("syntax error at or near {:?}", self.peek()))
+                    );
                 }
-                if kind != "tables" {
-                    self.consume_until_statement_boundary();
-                    return Ok(finish_grant(
-                        grant,
-                        GrantStatement {
-                            privileges,
-                            object: GrantObject::Other("ALL … IN SCHEMA".into()),
-                            grantees: Vec::new(),
-                            grant_option,
-                        },
-                    ));
+                self.advance();
+                self.expect_keyword_ident("schema")?;
+                let mut schemas = alloc::vec![self.expect_ident_like()?];
+                while matches!(self.peek(), Token::Comma) {
+                    self.advance();
+                    schemas.push(self.expect_ident_like()?);
                 }
-                let grantees = self.parse_grantee_list(grant)?;
-                self.consume_until_statement_boundary();
+                let (grantees, grant_option) = self.grant_tail(grant, grant_option)?;
                 return Ok(finish_grant(
                     grant,
                     GrantStatement {
                         privileges,
-                        object: GrantObject::AllTablesInSchema,
+                        object: GrantObject::AllInSchema { kind, schemas },
                         grantees,
                         grant_option,
                     },

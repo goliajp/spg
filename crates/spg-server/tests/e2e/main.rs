@@ -212,6 +212,7 @@ mod e2e_function_visible_same_query;
 mod e2e_fuzz;
 mod e2e_gen_series_tstz_round119;
 mod e2e_graceful_shutdown;
+mod e2e_grant_all_in_schema_920;
 #[allow(
     clippy::cast_lossless,
     clippy::cast_possible_truncation,

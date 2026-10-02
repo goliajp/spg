@@ -20,6 +20,7 @@
 //!   session that has explicitly assumed a non-admin role — byte-identical to a
 //!   customer on real PG connected as a superuser.
 
+mod all_in_schema;
 mod columns;
 pub(crate) mod list;
 mod relation_owner;
@@ -333,8 +334,7 @@ impl Engine {
         )))
     }
 
-    /// v7.39 (read01 round 61) — `GRANT … ON FUNCTION`, and the
-    /// `ON ALL TABLES IN SCHEMA` expansion.
+    /// `GRANT … ON FUNCTION`.
     fn exec_grant_functions_or_all_tables(
         &mut self,
         g: &GrantStatement,
@@ -344,70 +344,42 @@ impl Engine {
         for r in grantees {
             self.acl_check_role_exists(r)?;
         }
-        match &g.object {
-            GrantObject::Functions(names) => {
-                let mut mask = 0u16;
-                if g.privileges.is_empty() {
-                    mask = priv_bits::ALL_FUNCTION;
-                } else {
-                    for p in &g.privileges {
-                        mask |= if p.word.eq_ignore_ascii_case("ALL") {
-                            priv_bits::ALL_FUNCTION
-                        } else {
-                            priv_from_word(&p.word).ok_or_else(|| {
-                                EngineError::Unsupported(alloc::format!(
-                                    "unrecognized privilege type \"{}\"",
-                                    p.word.to_ascii_lowercase()
-                                ))
-                            })?
-                        };
-                    }
-                }
-                // v7.39 (read01 round 62) — a GRANT names ONE overload. With a
-                // signature, resolve it exactly; without one, the name must be
-                // unambiguous (PG's rule).
-                let mut keys: alloc::vec::Vec<alloc::string::String> = alloc::vec::Vec::new();
-                for (n, sig) in names {
-                    let key = self
-                        .routine_key(n, sig.as_deref())?
-                        .ok_or_else(|| crate::drop_routine::function_missing(n, sig.as_deref()))?;
-                    keys.push(key);
-                }
-                let change = crate::acl::list::Change {
-                    mask,
-                    grantees,
-                    grant,
-                    grant_option: g.grant_option,
-                };
-                for k in &keys {
-                    self.acl_apply_function(k, &change)?;
+        if let GrantObject::Functions(names) = &g.object {
+            let mut mask = 0u16;
+            if g.privileges.is_empty() {
+                mask = priv_bits::ALL_FUNCTION;
+            } else {
+                for p in &g.privileges {
+                    mask |= if p.word.eq_ignore_ascii_case("ALL") {
+                        priv_bits::ALL_FUNCTION
+                    } else {
+                        priv_from_word(&p.word).ok_or_else(|| {
+                            EngineError::Unsupported(alloc::format!(
+                                "unrecognized privilege type \"{}\"",
+                                p.word.to_ascii_lowercase()
+                            ))
+                        })?
+                    };
                 }
             }
-            _ => {
-                // ALL TABLES IN SCHEMA: PG expands it at GRANT time into each
-                // table's own relacl. Reporting success and doing nothing (what
-                // SPG did) tells a DBA the grant landed when it did not.
-                let mut mask = 0u16;
-                if g.privileges.is_empty() {
-                    mask = priv_bits::ALL;
-                } else {
-                    for p in &g.privileges {
-                        mask |= if p.word.eq_ignore_ascii_case("ALL") {
-                            priv_bits::ALL
-                        } else {
-                            priv_from_word(&p.word).ok_or_else(|| {
-                                EngineError::Unsupported(alloc::format!(
-                                    "unrecognized privilege type \"{}\"",
-                                    p.word.to_ascii_lowercase()
-                                ))
-                            })?
-                        };
-                    }
-                }
-                let tables = self.active_catalog().table_names();
-                for t in tables {
-                    self.acl_apply(&t, mask, grantees, grant, g.grant_option)?;
-                }
+            // v7.39 (read01 round 62) — a GRANT names ONE overload. With a
+            // signature, resolve it exactly; without one, the name must be
+            // unambiguous (PG's rule).
+            let mut keys: alloc::vec::Vec<alloc::string::String> = alloc::vec::Vec::new();
+            for (n, sig) in names {
+                let key = self
+                    .routine_key(n, sig.as_deref())?
+                    .ok_or_else(|| crate::drop_routine::function_missing(n, sig.as_deref()))?;
+                keys.push(key);
+            }
+            let change = crate::acl::list::Change {
+                mask,
+                grantees,
+                grant,
+                grant_option: g.grant_option,
+            };
+            for k in &keys {
+                self.acl_apply_function(k, &change)?;
             }
         }
         Ok(crate::QueryResult::CommandOk {
@@ -881,7 +853,10 @@ impl Engine {
         }
         // v7.39 (read01 round 61) — functions, and the `ALL TABLES IN SCHEMA`
         // expansion (which used to report success and do nothing).
-        if let GrantObject::Functions(_) | GrantObject::AllTablesInSchema = &g.object {
+        if let GrantObject::AllInSchema { kind, schemas } = &g.object {
+            return self.exec_grant_all_in_schema(g, *kind, schemas, grantees, grant);
+        }
+        if let GrantObject::Functions(_) = &g.object {
             return self.exec_grant_functions_or_all_tables(g, grantees, grant);
         }
         if let GrantObject::Types { .. } = &g.object {
@@ -1380,11 +1355,14 @@ impl Engine {
         seq: &str,
         change: &crate::acl::list::Change<'_>,
     ) -> Result<(), EngineError> {
-        let owner = self
-            .active_catalog()
-            .sequence(seq)
-            .and_then(|s| s.owner.clone())
-            .unwrap_or_else(|| String::from(crate::session::LOGIN_ROLE));
+        // a serial column's sequence is its table owner's
+        let cat = self.active_catalog();
+        let def = cat.sequence(seq);
+        let owner = def.and_then(|s| s.owner.as_deref()).or_else(|| {
+            let (table, _) = def?.owned_by.as_ref()?;
+            cat.get(table)?.schema().owner.as_deref()
+        });
+        let owner = String::from(crate::role_directory::RoleDirectory::of(self).owner_name(owner));
         let target = crate::acl::list::Target {
             kind: "sequence",
             name: spg_sql::namespace::bare_of(seq),

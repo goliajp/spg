@@ -13,6 +13,7 @@ use core::fmt;
 
 mod comment;
 mod default_privileges;
+mod grant_scope;
 mod maintain;
 mod objects;
 mod roles;
@@ -21,6 +22,7 @@ mod schema;
 mod sequence;
 mod views;
 pub use default_privileges::{AlterDefaultPrivilegesStatement, DefaultPrivObjects};
+pub use grant_scope::AllInSchemaKind;
 pub use maintain::MaintainKind;
 pub use objects::TsMapping;
 pub use routine::{
@@ -6609,8 +6611,7 @@ impl Statement {
     }
 }
 
-/// v7.39 (read01 round 57) — a parsed GRANT / REVOKE. The same shape serves
-/// both; `Statement::Grant` vs `Statement::Revoke` says which way it runs.
+/// A GRANT or REVOKE: `Statement::Grant` / `Statement::Revoke` says which.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GrantStatement {
     /// The privileges. EMPTY = `ALL [PRIVILEGES]`. In the role-membership shape
@@ -6636,32 +6637,28 @@ pub struct GrantPriv {
     pub columns: Vec<String>,
 }
 
-/// v7.39 (read01 round 57) — the object a GRANT names. SPG enforces TABLE
-/// privileges; every other object class parses and is accepted as a no-op, so
-/// a pg_dump that grants on schemas / sequences / functions still restores.
+/// The object a GRANT names; `Other` is a class SPG keeps nothing for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GrantObject {
     /// `ON [TABLE] a, b` — the enforced case.
     Tables(Vec<String>),
-    /// v7.39 (read01 round 58) — `GRANT devs TO alice` / `REVOKE devs FROM
-    /// alice`: role MEMBERSHIP, which has no ON clause at all. Carries the
-    /// granted roles; the grantees are the members.
+    /// `GRANT devs TO alice`: role membership; the grantees are the members.
     Roles(Vec<String>),
-    /// v7.39 (read01 round 60) — `ON SEQUENCE a, b`. A sequence's meaningful
-    /// privileges are SELECT (currval), UPDATE (setval) and USAGE (nextval).
+    /// `ON SEQUENCE a, b`: SELECT (currval), UPDATE (setval), USAGE (nextval).
     Sequences(Vec<String>),
-    /// v7.39 (read01 round 60) — `ON SCHEMA public`. USAGE / CREATE.
+    /// `ON SCHEMA s`: USAGE / CREATE.
     Schemas(Vec<String>),
-    /// v7.39 (read01 round 60) — `ON DATABASE app`. CREATE / CONNECT / TEMP.
+    /// `ON DATABASE d`: CREATE / CONNECT / TEMP.
     Databases(Vec<String>),
-    /// v7.39 (read01 round 61) — `ON FUNCTION f(int)`. The names are bare
-    /// (SPG keys functions by name); the argument list parses and is dropped.
+    /// `ON FUNCTION f(int)`: the signature, when written, picks the overload.
     Functions(Vec<(String, Option<Vec<String>>)>),
-    /// v7.39 (read01 round 61) — `ON ALL TABLES IN SCHEMA public`: expands to
-    /// every table at GRANT time, exactly like PG.
-    AllTablesInSchema,
-    /// `ON {TYPE | DOMAIN} a, b`: checked to exist, otherwise a no-op.
+    /// `ON ALL <kind> IN SCHEMA a, b`: every such object at GRANT time.
+    AllInSchema {
+        kind: AllInSchemaKind,
+        schemas: Vec<String>,
+    },
+    /// `ON {TYPE | DOMAIN} a, b`.
     Types { domain: bool, names: Vec<String> },
     /// `ON LANGUAGE / …`: the object-class word, for the no-op message.
     Other(String),
@@ -6720,7 +6717,10 @@ impl GrantStatement {
                     .collect();
                 alloc::format!("FUNCTION {}", names.join(", "))
             }
-            GrantObject::AllTablesInSchema => "ALL TABLES IN SCHEMA public".into(),
+            GrantObject::AllInSchema { kind, schemas } => {
+                let names: Vec<String> = schemas.iter().map(|n| quote_ident(n)).collect();
+                alloc::format!("ALL {kind} IN SCHEMA {}", names.join(", "))
+            }
             GrantObject::Types { domain, names } => {
                 let names: Vec<String> = names.iter().map(|n| quote_ident(n)).collect();
                 let class = if *domain { "DOMAIN" } else { "TYPE" };
