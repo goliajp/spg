@@ -222,12 +222,9 @@ impl Engine {
     /// caller cannot read directly. `None` means "the session's role", so
     /// every existing caller is unchanged.
     pub(crate) fn acl_holds_as(&self, table: &str, wanted: u16, as_role: Option<&str>) -> bool {
-        // ⚠️ The session case must go through `is_superuser`, NOT through
-        // `role_is_superuser(current_role())`: rounds 51 / 58 deliberately
-        // decoupled the REPORTED identity from privilege, so a connection
-        // that merely names itself `alice` in the startup packet is still a
-        // superuser session until it SETs a role. Only an explicit
-        // `as_role` — a definer function's owner — is judged by name.
+        // the session goes through `is_superuser`, not its role's name: an
+        // unverified login only names itself. Only an explicit `as_role`
+        // (a definer function's owner) is judged by name.
         let superuser = match as_role {
             Some(r) => self.role_is_superuser(r),
             None => self.is_superuser(),
@@ -793,7 +790,7 @@ impl Engine {
         self.acl_check_select_as(s, None)
     }
 
-    /// v7.39 (round 334, V55) — the read gate evaluated as `as_role`.
+    /// The read gate evaluated as `as_role`.
     pub(crate) fn acl_check_select_as(
         &self,
         s: &SelectStatement,
@@ -968,6 +965,9 @@ impl Engine {
         read: &ColRead,
         as_role: Option<&str>,
     ) -> Result<(), EngineError> {
+        if let Some(answer) = self.catalog_read(table, read) {
+            return answer;
+        }
         self.acl_require_usage(table)?;
         let held = self.acl_holds_as(table, priv_bits::SELECT, as_role);
         if self.view_oid(table).is_some() {

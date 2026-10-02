@@ -103,13 +103,13 @@ mod split_commit;
 mod sync;
 mod world;
 
-/// Every `information_schema` relation PostgreSQL 18.6 publishes, for the
-/// e2e pin that asks each one whether it answers.
+/// Every `information_schema` relation PostgreSQL 18.6 publishes (for a pin).
 #[must_use]
 pub fn info_schema_relation_names_for_test() -> alloc::vec::Vec<&'static str> {
     info_schema::info_schema_relation_names().collect()
 }
 mod analyze;
+mod catalog_acl;
 mod comment_on;
 mod database_owner;
 mod epq;
