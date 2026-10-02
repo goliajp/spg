@@ -1425,16 +1425,16 @@ impl Engine {
         // can see (a hidden row is silently skipped). None for superuser / non-
         // RLS tables (no clone).
         let rls_upd;
-        let stmt = match self.rls_write_using_predicate(&stmt.table, spg_storage::PolicyCmd::Update)
-        {
-            Some(pred) => {
-                let mut s = stmt.clone();
-                s.where_ = and_optional_predicates(s.where_.take(), Some(pred));
-                rls_upd = s;
-                &rls_upd
-            }
-            None => stmt,
-        };
+        let stmt =
+            match self.rls_write_using_predicate(&stmt.table, spg_storage::PolicyCmd::Update)? {
+                Some(pred) => {
+                    let mut s = stmt.clone();
+                    s.where_ = and_optional_predicates(s.where_.take(), Some(pred));
+                    rls_upd = s;
+                    &rls_upd
+                }
+                None => stmt,
+            };
         // v7.39 (round 139/141) — DO INSTEAD NOTHING rules narrow the UPDATE.
         // Unconditional → AND a constant FALSE. Conditional (WHERE over NEW/OLD)
         // → AND `COALESCE(NOT(cond), TRUE)` with `NEW.col` rewritten to the SET
@@ -3841,16 +3841,16 @@ impl Engine {
         // v7.39 (RLS) Phase 2 — DELETE USING visibility: only delete rows the
         // policy-subject session can see (a hidden row is silently skipped).
         let rls_del;
-        let stmt = match self.rls_write_using_predicate(&stmt.table, spg_storage::PolicyCmd::Delete)
-        {
-            Some(pred) => {
-                let mut s = stmt.clone();
-                s.where_ = and_optional_predicates(s.where_.take(), Some(pred));
-                rls_del = s;
-                &rls_del
-            }
-            None => stmt,
-        };
+        let stmt =
+            match self.rls_write_using_predicate(&stmt.table, spg_storage::PolicyCmd::Delete)? {
+                Some(pred) => {
+                    let mut s = stmt.clone();
+                    s.where_ = and_optional_predicates(s.where_.take(), Some(pred));
+                    rls_del = s;
+                    &rls_del
+                }
+                None => stmt,
+            };
         // v7.39 (round 139/141) — DO INSTEAD NOTHING rules narrow the DELETE.
         // Unconditional → AND a constant FALSE (deletes nothing). Conditional
         // (WHERE over OLD) → AND `COALESCE(NOT(cond), TRUE)` so only rows the

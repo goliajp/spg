@@ -31,8 +31,8 @@ use alloc::vec::Vec;
 use spg_sql::namespace::bare_of;
 
 use spg_sql::ast::{
-    ColumnDef, CreateIndexStatement, CreateTableStatement, CreateUserStatement, Expr, IndexMethod,
-    Literal, PartitionKindAst, PartitionOfBoundsAst, Statement, VecEncoding as SqlVecEncoding,
+    ColumnDef, CreateIndexStatement, CreateTableStatement, Expr, IndexMethod, Literal,
+    PartitionKindAst, PartitionOfBoundsAst, Statement, VecEncoding as SqlVecEncoding,
 };
 use spg_storage::{
     ColumnSchema, DataType, ExclusionConstraint, PartitionKind, PartitionRole, RangeKind,
@@ -86,7 +86,7 @@ pub(crate) fn rebuild_all_excl_indexes(cat: &mut spg_storage::Catalog) {
 use crate::{
     CancelToken, Engine, EngineError, QueryResult, check_existing_unique_violation, coerce_value,
     column_type_to_data_type, enforce_fk_inserts, eval, infer_column_types, literal_expr_to_value,
-    resolve_foreign_key, rewrite_column_in_source, users,
+    resolve_foreign_key, rewrite_column_in_source,
 };
 use drop_column_deps::Reach;
 
@@ -5618,79 +5618,6 @@ impl Engine {
         })
     }
 
-    pub(crate) fn exec_create_user(
-        &mut self,
-        s: &CreateUserStatement,
-    ) -> Result<QueryResult, EngineError> {
-        self.check_create_role()?;
-        // v7.37 (round 828) — no transaction guard any more. PG treats
-        // roles as ordinary catalog rows: BEGIN; CREATE ROLE r;
-        // ROLLBACK leaves nothing, COMMIT publishes (measured against
-        // PG18: count 0 after rollback, 1 after commit). The per-slot
-        // guard that stood here since round 794 refused the statement
-        // outright, which no drop-in client expects. Writes now go
-        // through the TX role shadow (`role_ddl_users_mut`), so both
-        // halves of PG's behaviour hold.
-        let role = users::Role::parse(&s.role).ok_or_else(|| {
-            EngineError::Unsupported(alloc::format!("invalid role: {:?}", s.role))
-        })?;
-        // Prefer the host-injected RNG. Falls back to a deterministic
-        // salt derived from the username only when no RNG is wired —
-        // acceptable for tests; the server always installs one.
-        let salt = self.salt_fn.map_or_else(
-            || {
-                let mut s_bytes = [0u8; 16];
-                let digest = spg_crypto::hash(s.name.as_bytes());
-                s_bytes.copy_from_slice(&digest[..16]);
-                s_bytes
-            },
-            |f| f(),
-        );
-        // v7.39 (TLS/SCRAM) — route through `create_user`, not `users.create`,
-        // so the SQL path also derives the SCRAM-SHA-256 verifier. Without
-        // this, a `CREATE USER … PASSWORD` user had `scram = None` and silently
-        // fell back to cleartext pgwire auth.
-        if self.effective_users().contains(&s.name) {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "role \"{}\" already exists",
-                s.name
-            )));
-        }
-        // v7.39 (read01 round 58) — a bare `CREATE ROLE devs` carries no
-        // password. It cannot log in (NOLOGIN is its default), so it needs no
-        // credential; give it an unguessable one derived from its own salt so
-        // no code path ever sees an empty-password record.
-        let password = if s.password.is_empty() {
-            let digest = spg_crypto::hash(&salt);
-            hex_of(&digest[..16])
-        } else {
-            s.password.clone()
-        };
-        self.create_user(&s.name, &password, role, salt)
-            .map_err(|e| EngineError::Unsupported(alloc::format!("CREATE USER: {e}")))?;
-        // PG's attribute defaults: LOGIN iff spelled CREATE USER, INHERIT, and
-        // NOSUPERUSER — but SPG's own coarse `ROLE 'admin'` still means
-        // superuser, which is how the existing admin account keeps working.
-        // v7.39 (round 548) — remember whether a password was DECLARED,
-        // not just whether the record ended up with one: the branch
-        // above substitutes an unguessable credential for a bare
-        // CREATE ROLE, and the wire's open-vs-authenticated decision
-        // has to tell the two apart.
-        self.role_ddl_users_mut()
-            .set_password_declared(&s.name, !s.password.is_empty());
-        self.role_ddl_users_mut().set_attributes(
-            &s.name,
-            s.login.unwrap_or(s.is_user),
-            s.inherit.unwrap_or(true),
-            s.superuser
-                .unwrap_or_else(|| matches!(role, users::Role::Admin)),
-        );
-        Ok(QueryResult::CommandOk {
-            affected: 1,
-            modified_catalog: true,
-        })
-    }
-
     pub(crate) fn exec_drop_user(
         &mut self,
         names: &[spg_sql::ast::RoleSpec],
@@ -8211,18 +8138,6 @@ fn constraint_name_taken(table: &spg_storage::Table, name: &str) -> bool {
             .iter()
             .any(|u| u.name.as_deref() == Some(name))
         || sch.checks.iter().any(|c| c.name.as_deref() == Some(name))
-}
-
-/// v7.39 (read01 round 58) — lowercase hex, for the synthetic credential a
-/// passwordless `CREATE ROLE` gets (it can't log in, but the record must not
-/// carry an empty password).
-fn hex_of(bytes: &[u8]) -> alloc::string::String {
-    use core::fmt::Write as _;
-    let mut s = alloc::string::String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        let _ = write!(s, "{b:02x}");
-    }
-    s
 }
 
 /// v7.39 (round 282) — render one argument type the way PG's NOTICE does.

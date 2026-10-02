@@ -58,6 +58,7 @@ pub(crate) struct RoleEntry {
     pub superuser: bool,
     pub inherit: bool,
     pub can_login: bool,
+    pub flags: crate::users::RoleFlags,
 }
 
 /// Is this one of PostgreSQL's predefined roles? They exist without anyone
@@ -91,6 +92,7 @@ impl RoleDirectory {
             superuser: true,
             inherit: true,
             can_login: true,
+            flags: crate::users::RoleFlags::ALL,
         });
         let mut next = BOOTSTRAP_OID + 1;
         for (name, rec) in users.iter() {
@@ -102,6 +104,7 @@ impl RoleDirectory {
                     superuser: rec.superuser,
                     inherit: rec.inherit,
                     can_login: rec.can_login,
+                    flags: rec.flags,
                 });
             }
         }
@@ -113,6 +116,7 @@ impl RoleDirectory {
                     superuser: false,
                     inherit: true,
                     can_login: false,
+                    flags: crate::users::RoleFlags::NONE,
                 });
             }
         }
@@ -130,6 +134,7 @@ impl RoleDirectory {
                 superuser: true,
                 inherit: true,
                 can_login: true,
+                flags: crate::users::RoleFlags::ALL,
             });
             next += 1;
         }
@@ -147,6 +152,7 @@ impl RoleDirectory {
                 superuser: true,
                 inherit: true,
                 can_login: true,
+                flags: crate::users::RoleFlags::ALL,
             }],
         }
     }

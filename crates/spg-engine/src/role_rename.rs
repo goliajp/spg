@@ -40,14 +40,13 @@ impl Engine {
 }
 
 impl Engine {
-    /// `ALTER ROLE … [NO]LOGIN [NO]INHERIT [NO]SUPERUSER`.
+    /// `ALTER ROLE … <attribute>…`.
     fn alter_role_attributes(
         &mut self,
         name: &str,
-        login: Option<bool>,
-        inherit: Option<bool>,
-        superuser: Option<bool>,
+        a: &spg_sql::ast::RoleAttrs,
     ) -> Result<(), EngineError> {
+        let superuser = a.superuser;
         if name.starts_with("pg_") {
             return Err(refused(format!(
                 "role name \"{name}\" is reserved DETAIL: Cannot alter reserved roles."
@@ -83,11 +82,12 @@ impl Engine {
                 "permission denied to alter role DETAIL: The bootstrap superuser must have the SUPERUSER attribute.",
             )));
         }
-        let was = (now.can_login, now.inherit, now.superuser);
+        let was = (now.can_login, now.inherit, now.superuser, now.flags);
         let want = (
-            login.unwrap_or(was.0),
-            inherit.unwrap_or(was.1),
+            a.login.unwrap_or(was.0),
+            a.inherit.unwrap_or(was.1),
             superuser.unwrap_or(was.2),
+            self.role_flags_with(was.3, a)?,
         );
         if undeclared {
             // a role no CREATE ROLE made stays as it is
@@ -97,8 +97,9 @@ impl Engine {
                 Err(refused(format!("cannot alter role \"{name}\"")))
             };
         }
-        self.role_ddl_users_mut()
-            .set_attributes(name, want.0, want.1, want.2);
+        let users = self.role_ddl_users_mut();
+        users.set_attributes(name, want.0, want.1, want.2);
+        users.set_flags(name, want.3);
         Ok(())
     }
 
@@ -108,15 +109,13 @@ impl Engine {
     ) -> Result<crate::QueryResult, EngineError> {
         let spg_sql::ast::Statement::AlterRoleAttributes {
             name,
-            login,
-            inherit,
-            superuser,
+            attrs,
             password,
         } = s
         else {
             unreachable!("called for ALTER ROLE attributes");
         };
-        self.alter_role_attributes(name, *login, *inherit, *superuser)?;
+        self.alter_role_attributes(name, attrs)?;
         if let Some(pw) = password {
             self.check_alter_role_password(name)?;
             self.alter_user_password(name, pw.as_deref())

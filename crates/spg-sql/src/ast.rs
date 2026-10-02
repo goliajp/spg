@@ -25,6 +25,7 @@ pub use default_privileges::{AlterDefaultPrivilegesStatement, DefaultPrivObjects
 pub use grant_scope::AllInSchemaKind;
 pub use maintain::MaintainKind;
 pub use objects::TsMapping;
+pub use roles::RoleAttrs;
 pub use routine::{
     FunctionArg, FunctionArgMode, FunctionArgType, FunctionBody, FunctionReturn, RoutineKind,
 };
@@ -491,13 +492,10 @@ pub enum Statement {
         name: String,
         new_name: String,
     },
-    /// `ALTER ROLE|USER <name> [WITH] [NO]LOGIN [NO]INHERIT [NO]SUPERUSER
-    /// [PASSWORD …]`.
+    /// `ALTER ROLE|USER <name> [WITH] <attribute>… [PASSWORD …]`.
     AlterRoleAttributes {
         name: String,
-        login: Option<bool>,
-        inherit: Option<bool>,
-        superuser: Option<bool>,
+        attrs: RoleAttrs,
         password: Option<Option<String>>,
     },
     /// `ALTER {SEQUENCE|VIEW|MATERIALIZED VIEW|TYPE|DOMAIN|FUNCTION}
@@ -2081,13 +2079,8 @@ pub struct CreateUserStatement {
     /// typo lands as a runtime error with a clear message rather than
     /// a parse failure.
     pub role: String,
-    /// v7.39 (read01 round 58) — the PG role attributes. `None` = the
-    /// statement did not say, so the default for its spelling applies:
-    /// `CREATE USER` is `CREATE ROLE … LOGIN`, `CREATE ROLE` is NOLOGIN;
-    /// both default to INHERIT and NOSUPERUSER.
-    pub login: Option<bool>,
-    pub inherit: Option<bool>,
-    pub superuser: Option<bool>,
+    /// What the statement said; the rest takes the default for its spelling.
+    pub attrs: RoleAttrs,
     /// `true` when spelled `CREATE USER` (LOGIN by default).
     pub is_user: bool,
 }

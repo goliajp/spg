@@ -18408,6 +18408,7 @@ pub(crate) fn synth_pg_database(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
             names.push(n.clone());
         }
     }
+    let roles = crate::role_directory::RoleDirectory::of(engine);
     let rows = names
         .into_iter()
         .enumerate()
@@ -18416,8 +18417,8 @@ pub(crate) fn synth_pg_database(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
                 Value::BigInt(CONNECTED_DATABASE_OID + i as i64),
                 // The name `current_database()` answers, read from the same place
                 // it reads, so the two cannot drift apart again.
-                Value::text(dbname),
-                Value::BigInt(10),
+                Value::text(dbname.clone()),
+                Value::BigInt(roles.owner_oid(engine.database_owner(&dbname))),
                 Value::Int(6), // UTF8
                 // 'c' = libc provider, which is what SPG's C collation is.
                 char1("c"),         // datlocprovider — libc
@@ -18501,35 +18502,28 @@ pub(crate) fn synth_pg_roles(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<'st
     let rows = crate::role_directory::RoleDirectory::of(engine)
         .entries()
         .iter()
-        .map(|r| pg_roles_row(r.oid, &r.name, r.superuser, r.inherit, r.can_login))
+        .map(pg_roles_row)
         .collect();
     (schema, rows)
 }
 
 /// One pg_roles row, so pg_user cannot drift from it.
-fn pg_roles_row(
-    oid: i64,
-    name: &str,
-    superuser: bool,
-    inherit: bool,
-    can_login: bool,
-) -> Row<'static> {
+fn pg_roles_row(r: &crate::role_directory::RoleEntry) -> Row<'static> {
+    let f = r.flags;
     Row::new(alloc::vec![
-        Value::text(alloc::string::String::from(name)),
-        Value::Bool(superuser),
-        Value::Bool(inherit),
-        // SPG does not record these four; a superuser bypasses the
-        // checks they gate, which is why PG reports them true for one.
-        Value::Bool(superuser), // rolcreaterole
-        Value::Bool(superuser), // rolcreatedb
-        Value::Bool(can_login),
-        Value::Bool(superuser), // rolreplication
-        Value::Int(-1),         // rolconnlimit — unlimited
+        Value::text(alloc::string::String::from(r.name.as_str())),
+        Value::Bool(r.superuser),
+        Value::Bool(r.inherit),
+        Value::Bool(f.createrole),
+        Value::Bool(f.createdb),
+        Value::Bool(r.can_login),
+        Value::Bool(f.replication),
+        Value::Int(f.conn_limit),
         Value::text("********"),
-        Value::Null, // rolvaliduntil
-        Value::Bool(superuser),
+        f.valid_until.map_or(Value::Null, Value::Timestamp),
+        Value::Bool(f.bypassrls),
         Value::Null, // rolconfig
-        Value::BigInt(oid),
+        Value::BigInt(r.oid),
     ])
 }
 
@@ -18575,7 +18569,7 @@ pub(crate) fn synth_pg_user(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<'sta
                 r.values[6].clone(),
                 r.values[10].clone(),
                 Value::text("********"),
-                Value::Null,
+                r.values[9].clone(),
                 Value::Null,
             ])
         })

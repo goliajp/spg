@@ -34,23 +34,19 @@ enum QualKind {
 }
 
 impl Engine {
-    /// v7.39 (RLS) Phase 1 — the SELECT `USING` predicate to AND into a
-    /// single-table SELECT's WHERE, or `None` when RLS does not apply.
-    /// Multi-table FROMs are handled earlier by `rls_rewrite_joins`.
+    /// The `USING` predicate to AND into a single-table SELECT's WHERE;
+    /// `None` when RLS does not apply (joins: `rls_rewrite_joins`).
     pub(crate) fn rls_select_predicate(
         &self,
         stmt: &SelectStatement,
     ) -> Result<Option<Expr>, EngineError> {
-        if self.is_superuser() {
+        if self.bypasses_rls() {
             return Ok(None);
         }
         let Some(from) = &stmt.from else {
             return Ok(None);
         };
         let cat = self.active_catalog();
-        // Joins are handled by `rls_rewrite_joins` (each RLS operand is wrapped
-        // in a security-barrier subquery filtered via this same pass), so the
-        // single-table predicate does not apply to a multi-table FROM.
         if !from.joins.is_empty() {
             return Ok(None);
         }
@@ -63,6 +59,7 @@ impl Engine {
         if !table.schema().row_security {
             return Ok(None);
         }
+        self.refuse_unfiltered(&from.primary.name)?;
         Ok(Some(build_policy_predicate(
             table.schema(),
             self.current_role(),
@@ -84,7 +81,7 @@ impl Engine {
     /// RLS-as-subquery rewrite. Returns the rewritten statement to re-enter, or
     /// `None` when nothing needs wrapping.
     pub(crate) fn rls_rewrite_joins(&self, stmt: &SelectStatement) -> Option<SelectStatement> {
-        if self.is_superuser() {
+        if self.bypasses_rls() {
             return None;
         }
         let from = stmt.from.as_ref()?;
@@ -106,18 +103,21 @@ impl Engine {
         Some(s)
     }
 
-    /// v7.39 (RLS) Phase 2 — the `USING` visibility predicate to AND into an
-    /// UPDATE / DELETE WHERE (a hidden row is silently skipped, `UPDATE 0`).
-    /// `None` when RLS does not apply.
-    pub(crate) fn rls_write_using_predicate(&self, table: &str, cmd: PolicyCmd) -> Option<Expr> {
-        if self.is_superuser() {
-            return None;
+    /// The `USING` predicate to AND into an UPDATE / DELETE WHERE (a hidden
+    /// row is skipped); `None` when RLS does not apply.
+    pub(crate) fn rls_write_using_predicate(
+        &self,
+        table: &str,
+        cmd: PolicyCmd,
+    ) -> Result<Option<Expr>, EngineError> {
+        let Some(t) = self.active_catalog().get(table) else {
+            return Ok(None);
+        };
+        if self.bypasses_rls() || !t.schema().row_security {
+            return Ok(None);
         }
-        let t = self.active_catalog().get(table)?;
-        if !t.schema().row_security {
-            return None;
-        }
-        Some(build_policy_predicate(
+        self.refuse_unfiltered(table)?;
+        Ok(Some(build_policy_predicate(
             t.schema(),
             self.current_role(),
             &self
@@ -126,13 +126,11 @@ impl Engine {
                 .memberships_of_transitive(self.current_role()),
             cmd,
             QualKind::Using,
-        ))
+        )))
     }
 
-    /// v7.39 (RLS) Phase 2 — validate every new row against the combined
-    /// `WITH CHECK` predicate for INSERT / UPDATE. A row that does not satisfy
-    /// it raises PG's "new row violates row-level security policy" error.
-    /// No-op for a superuser session or a non-RLS table.
+    /// Every new row of an INSERT / UPDATE against the combined `WITH CHECK`
+    /// predicate; a no-op where RLS does not apply.
     pub(crate) fn rls_check_new_rows(
         &self,
         table: &str,
@@ -140,7 +138,7 @@ impl Engine {
         columns: &[ColumnSchema],
         rows: &[Vec<Value<'static>>],
     ) -> Result<(), EngineError> {
-        if self.is_superuser() {
+        if self.bypasses_rls() {
             return Ok(());
         }
         let Some(t) = self.active_catalog().get(table) else {
@@ -149,6 +147,7 @@ impl Engine {
         if !t.schema().row_security {
             return Ok(());
         }
+        self.refuse_unfiltered(table)?;
         let pred = build_policy_predicate(
             t.schema(),
             self.current_role(),
@@ -302,7 +301,7 @@ impl Engine {
     /// sec` returned the policy's two rows while `SELECT val FROM sec`
     /// returned all three, same session, same table.
     pub(crate) fn select_reads_policy_subject_table(&self, stmt: &SelectStatement) -> bool {
-        if self.is_superuser() {
+        if self.bypasses_rls() {
             return false;
         }
         let Some(from) = &stmt.from else {

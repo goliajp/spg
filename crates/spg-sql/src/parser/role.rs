@@ -3,29 +3,59 @@
 use alloc::string::String;
 
 use super::{ParseError, Parser};
-use crate::ast::{Statement, ValidateOnlyKind};
+use crate::ast::{RoleAttrs, Statement, ValidateOnlyKind};
 use crate::lexer::Token;
 
 impl Parser {
+    /// One role attribute into `attrs`; `false` when the next token is not
+    /// one. A second mention of an attribute is PG's 42601.
+    pub(super) fn parse_role_attr(&mut self, attrs: &mut RoleAttrs) -> Result<bool, ParseError> {
+        let at = self.pos;
+        let redundant = |p: &Self| p.err_at(at, String::from("conflicting or redundant options"));
+        match self.peek().clone() {
+            Token::Connection => {
+                self.advance();
+                if !matches!(self.advance(), Token::Limit) {
+                    return Err(self.err(String::from("expected LIMIT after CONNECTION")));
+                }
+                let n_at = self.pos;
+                let n = i32::try_from(self.expect_signed_int()?).map_err(|_| {
+                    self.err_at(n_at, String::from("expected a 32-bit connection limit"))
+                })?;
+                if attrs.conn_limit.replace(n).is_some() {
+                    return Err(redundant(self));
+                }
+            }
+            Token::Ident(w) if w.eq_ignore_ascii_case("valid") => {
+                self.advance();
+                self.expect_keyword_ident("until")?;
+                let t = self.expect_string_literal()?;
+                if attrs.valid_until.replace(t).is_some() {
+                    return Err(redundant(self));
+                }
+            }
+            Token::Ident(w) => {
+                let Some((slot, on)) = attrs.flag(&w) else {
+                    return Ok(false);
+                };
+                if slot.replace(on).is_some() {
+                    return Err(redundant(self));
+                }
+                self.advance();
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
     pub(super) fn parse_alter_role_tail(&mut self, name: String) -> Result<Statement, ParseError> {
         // v7.39 (round 750) — PASSWORD in the tail rotates the
         // credential (it was dropped, so the old one kept working);
         // `PASSWORD NULL` clears it. RENAME TO renames the role.
         let mut password: Option<Option<String>> = None;
-        let (mut login, mut inherit, mut superuser) = (None, None, None);
+        let mut attrs = RoleAttrs::default();
         loop {
-            let attr = match self.peek() {
-                Token::Ident(w) => match w.to_ascii_lowercase().as_str() {
-                    "login" | "nologin" => Some((&mut login, w.len() == 5)),
-                    "inherit" | "noinherit" => Some((&mut inherit, w.len() == 7)),
-                    "superuser" | "nosuperuser" => Some((&mut superuser, w.len() == 9)),
-                    _ => None,
-                },
-                _ => None,
-            };
-            if let Some((slot, on)) = attr {
-                *slot = Some(on);
-                self.advance();
+            if self.parse_role_attr(&mut attrs)? {
                 continue;
             }
             match self.peek() {
@@ -64,12 +94,10 @@ impl Parser {
             // `ALTER ROLE ALL …` names every role; nothing to check.
             return Ok(Statement::Empty);
         }
-        if login.is_some() || inherit.is_some() || superuser.is_some() {
+        if !attrs.is_empty() {
             return Ok(Statement::AlterRoleAttributes {
                 name,
-                login,
-                inherit,
-                superuser,
+                attrs,
                 password,
             });
         }

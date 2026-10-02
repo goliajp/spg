@@ -111,6 +111,7 @@ pub fn info_schema_relation_names_for_test() -> alloc::vec::Vec<&'static str> {
 }
 mod analyze;
 mod comment_on;
+mod database_owner;
 mod epq;
 mod host;
 mod join;
@@ -148,7 +149,9 @@ mod rel_estimates;
 pub mod reorder;
 mod replay;
 mod rls;
+mod rls_bypass;
 mod role_admin;
+mod role_create;
 mod role_directory;
 mod role_rename;
 mod row_redo;
@@ -197,14 +200,10 @@ pub const PG_SERVER_VERSION_NUM: &str = "180006";
 /// willing to claim it is, so it stops after the version.
 pub const PG_VERSION_STRING: &str = "PostgreSQL 18.6 (spg)";
 
-/// The MySQL version SPG reports, in one place.
+/// The MySQL version SPG reports, in one place, so the handshake,
+/// `@@version` and `version()` give one answer.
 ///
-/// v7.39 — SPG used to advertise an 8.0 lineage, and the reason given
-/// was capability negotiation: "so caching_sha2 capable clients don't
-/// downgrade preemptively". That fixed SPG to a release line it does not
-/// track: the handshake, `@@version` and `version()` gave three answers.
-///
-/// The rule now is the same one the PG side follows: track the current
+/// The rule is the same one the PG side follows: track the current
 /// stable release of the engine SPG claims to be, and keep the
 /// differential oracle pinned to the same one
 /// (`xtests/oracle/mysql/Dockerfile`, `mysql:9.7.2`). A client that

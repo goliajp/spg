@@ -9002,13 +9002,14 @@ impl Parser {
         }
         let mut password = String::new();
         let mut role = String::new();
-        let mut login: Option<bool> = None;
-        let mut inherit: Option<bool> = None;
-        let mut superuser: Option<bool> = None;
+        let mut attrs = crate::ast::RoleAttrs::default();
         // Not a `while let`: the pattern would borrow `self` across the
         // body, which calls `self.advance()` / `self.expect_*` (&mut).
         #[allow(clippy::while_let_loop)]
         loop {
+            if self.parse_role_attr(&mut attrs)? {
+                continue;
+            }
             let (Token::Ident(w) | Token::QuotedIdent(w)) = self.peek() else {
                 break;
             };
@@ -9024,52 +9025,10 @@ impl Parser {
                     self.expect_keyword_ident("password")?;
                     password = self.expect_string_literal()?;
                 }
-                "login" => {
-                    self.advance();
-                    login = Some(true);
-                }
-                "nologin" => {
-                    self.advance();
-                    login = Some(false);
-                }
-                "inherit" => {
-                    self.advance();
-                    inherit = Some(true);
-                }
-                "noinherit" => {
-                    self.advance();
-                    inherit = Some(false);
-                }
-                "superuser" => {
-                    self.advance();
-                    superuser = Some(true);
-                }
-                "nosuperuser" => {
-                    self.advance();
-                    superuser = Some(false);
-                }
                 // SPG's own coarse wire role: `ROLE 'readwrite'`.
                 "role" => {
                     self.advance();
                     role = self.expect_string_literal()?;
-                }
-                // Every other PG role option (CREATEDB, CONNECTION LIMIT n,
-                // VALID UNTIL '…', CREATEROLE, REPLICATION, BYPASSRLS …) is
-                // accepted and ignored so a pg_dump role block restores. They
-                // gate capabilities SPG does not have.
-                "createdb" | "nocreatedb" | "createrole" | "nocreaterole" | "replication"
-                | "noreplication" | "bypassrls" | "nobypassrls" => {
-                    self.advance();
-                }
-                "connection" => {
-                    self.advance();
-                    self.expect_keyword_ident("limit")?;
-                    self.advance(); // the number
-                }
-                "valid" => {
-                    self.advance();
-                    self.expect_keyword_ident("until")?;
-                    self.expect_string_literal()?;
                 }
                 _ => break,
             }
@@ -9081,9 +9040,7 @@ impl Parser {
             name,
             password,
             role,
-            login,
-            inherit,
-            superuser,
+            attrs,
             is_user,
         }))
     }

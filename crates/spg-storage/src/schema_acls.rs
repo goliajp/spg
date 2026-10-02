@@ -241,8 +241,8 @@ mod tests {
         let mut v105 = body[..at - 2].to_vec();
         super::write_acl(&mut v105, &public);
         // Without the two empty counts of the 106 appendix, and the 108, 109,
-        // 110, 112 and 113 ones (113 holds two counts).
-        v105.extend_from_slice(&body[at..body.len() - 56]);
+        // 110, 112 and 113 ones (113 holds three counts).
+        v105.extend_from_slice(&body[at..body.len() - 60]);
         v105[FILE_MAGIC.len()] = 105;
         let crc = spg_crypto::crc32c::crc32c(&v105);
         write_u32(&mut v105, crc);

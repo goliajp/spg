@@ -20,8 +20,11 @@ use alloc::vec::Vec;
 
 use spg_storage::{ColumnSchema, DataType, Row, Value};
 
+pub use attrs::RoleFlags;
+
 use crate::{Engine, QueryResult};
 
+mod attrs;
 mod engine;
 mod merge;
 mod oids;
@@ -92,34 +95,16 @@ pub struct UserRecord {
     pub role: Role,
     salt: [u8; SALT_LEN],
     hash: [u8; HASH_LEN],
-    /// v4.8: SCRAM-SHA-256 verifier. Computed alongside the
-    /// BLAKE3 hash at user creation so PG-wire SASL auth can
-    /// verify without re-running PBKDF2 per attempt. `None`
-    /// means the user predates v4.8 (loaded from an older
-    /// snapshot); the PG-wire layer falls back to
-    /// `CleartextPassword` for those users.
+    /// SCRAM-SHA-256 verifier; `None` for a role from an older snapshot,
+    /// which the PG wire asks for a cleartext password instead.
     scram: Option<ScramSecrets>,
-    /// v7.17.0 Phase 3.P0-71: SHA1(SHA1(password)) — the
-    /// `mysql.user.authentication_string` shape for the
-    /// `mysql_native_password` plugin. Computed at create /
-    /// set_password time alongside the BLAKE3 hash and the
-    /// SCRAM verifier so the MySQL-wire shim doesn't need
-    /// plaintext to verify. `None` for users loaded from a
-    /// pre-v7.17.0 snapshot — the MySQL-wire shim rejects
-    /// those with Access Denied until the password is reset.
+    /// SHA1(SHA1(password)) for `mysql_native_password`; `None` for a role
+    /// from an older snapshot, refused on the MySQL wire until reset.
     mysql_native: Option<[u8; MYSQL_NATIVE_HASH_LEN]>,
-    /// v7.17.0 Phase 3.P0-72: SHA256(SHA256(password)) — the
-    /// `mysql.user.authentication_string` shape for MySQL 8.0+'s
-    /// default `caching_sha2_password` plugin. Computed at the
-    /// same time as `mysql_native`. The MySQL-wire shim's fast
-    /// path uses this for the SHA256-XOR proof verification —
-    /// the public-key-RSA full-auth path is a v7.18 carve-out.
+    /// SHA256(SHA256(password)) for `caching_sha2_password`'s fast path.
     caching_sha2: Option<[u8; CACHING_SHA2_HASH_LEN]>,
-    /// v7.39 (read01 round 58) — PG role attributes. `CREATE USER` is PG's
-    /// `CREATE ROLE … LOGIN`; `CREATE ROLE` alone cannot log in but can hold
-    /// privileges and have members. Attributes are NEVER inherited through
-    /// membership (that is PG's rule: only privileges flow, not attributes) —
-    /// a member of a superuser role must `SET ROLE` to it to act as one.
+    /// PG role attributes. None flows through membership: a member of a
+    /// superuser role must `SET ROLE` to it to act as one.
     pub can_login: bool,
     /// v7.39 (round 548) — was a password actually DECLARED for this
     /// role?
@@ -139,6 +124,7 @@ pub struct UserRecord {
     pub inherit: bool,
     /// `SUPERUSER`: bypasses every privilege check.
     pub superuser: bool,
+    pub flags: RoleFlags,
     /// See `oids`.
     pub(crate) oid: u32,
 }
@@ -394,23 +380,23 @@ impl UserStore {
                 scram: None,
                 mysql_native,
                 caching_sha2,
-                // CREATE USER is PG's `CREATE ROLE … LOGIN`; the caller
-                // overrides these for a bare `CREATE ROLE`.
+                // the caller overrides these for a bare `CREATE ROLE`
                 can_login: true,
-                // v7.39 (round 548) — a password reached this far, so
-                // one was declared. The bare `CREATE ROLE` path
-                // substitutes an unguessable one and clears this after.
                 password_declared: true,
                 inherit: true,
                 superuser: matches!(role, Role::Admin),
+                flags: if matches!(role, Role::Admin) {
+                    RoleFlags::ALL
+                } else {
+                    RoleFlags::NONE
+                },
                 oid,
             },
         );
         Ok(())
     }
 
-    /// v7.39 (read01 round 58) — set the PG role attributes on a freshly
-    /// created role. `CREATE ROLE` (no LOGIN) lands here right after `create`.
+    /// The attributes of a role just made.
     pub fn set_attributes(&mut self, name: &str, can_login: bool, inherit: bool, superuser: bool) {
         if let Some(r) = self.users.get_mut(name) {
             r.can_login = can_login;
@@ -661,7 +647,7 @@ const PASSWORD_DECLARED_FORMAT_MARKER: u8 = 0xfb;
 pub(crate) fn serialize_users(store: &UserStore) -> Vec<u8> {
     let per_user_floor = 2 + 16 + 1 + SALT_LEN + HASH_LEN + 1 + 1;
     let mut out = Vec::with_capacity(1 + 4 + store.len() * per_user_floor);
-    out.push(oids::ROLE_OIDS_FORMAT_MARKER);
+    out.push(attrs::ROLE_FLAGS_FORMAT_MARKER);
     out.extend_from_slice(
         &u32::try_from(store.users.len())
             .expect("≤ 4G users")
@@ -726,6 +712,7 @@ pub(crate) fn serialize_users(store: &UserStore) -> Vec<u8> {
         out.extend_from_slice(role.as_bytes());
     }
     store.write_oids(&mut out);
+    store.write_flags(&mut out);
     out
 }
 
@@ -775,7 +762,13 @@ pub(crate) fn deserialize_users(buf: &[u8]) -> Result<UserStore, UserDeserialize
         caching_sha2_present_inline,
         role_attrs_inline,
         password_declared_inline,
-    ) = if !buf.is_empty() && buf[0] == oids::ROLE_OIDS_FORMAT_MARKER {
+    ) = if !buf.is_empty()
+        && [
+            oids::ROLE_OIDS_FORMAT_MARKER,
+            attrs::ROLE_FLAGS_FORMAT_MARKER,
+        ]
+        .contains(&buf[0])
+    {
         p += 1;
         (true, true, true, true, true)
     } else if !buf.is_empty() && buf[0] == PASSWORD_DECLARED_FORMAT_MARKER {
@@ -796,7 +789,8 @@ pub(crate) fn deserialize_users(buf: &[u8]) -> Result<UserStore, UserDeserialize
     } else {
         (false, false, false, false, false)
     };
-    let oids_inline = buf.first() == Some(&oids::ROLE_OIDS_FORMAT_MARKER);
+    let flags_inline = buf.first() == Some(&attrs::ROLE_FLAGS_FORMAT_MARKER);
+    let oids_inline = flags_inline || buf.first() == Some(&oids::ROLE_OIDS_FORMAT_MARKER);
     let count_bytes = take(&mut p, 4, buf)?;
     let count = u32::from_le_bytes(count_bytes.try_into().unwrap()) as usize;
     let mut store = UserStore::new();
@@ -898,6 +892,7 @@ pub(crate) fn deserialize_users(buf: &[u8]) -> Result<UserStore, UserDeserialize
                 password_declared,
                 inherit,
                 superuser,
+                flags: RoleFlags::NONE,
                 oid: 0,
             },
         );
@@ -921,6 +916,11 @@ pub(crate) fn deserialize_users(buf: &[u8]) -> Result<UserStore, UserDeserialize
         store.read_oids(buf, &mut p)?;
     } else {
         store.number_by_position();
+    }
+    if flags_inline {
+        store.read_flags(buf, &mut p)?;
+    } else {
+        store.flags_from_superuser();
     }
     if p != buf.len() {
         return Err(UserDeserializeError::Truncated);
@@ -1055,7 +1055,7 @@ mod tests {
         // v7 (0xfa) appends the next role oid (`oids`).
         let s = UserStore::new();
         let bytes = serialize_users(&s);
-        assert_eq!(bytes, [0xfa, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(bytes, [0xf9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         let s2 = deserialize_users(&bytes).unwrap();
         assert!(s2.is_empty());
     }
@@ -1124,7 +1124,7 @@ mod p0_71_tests {
         s.create("alice", "wonderland", Role::Admin, [4u8; SALT_LEN])
             .unwrap();
         let bytes = serialize_users(&s);
-        assert_eq!(bytes[0], 0xfa, "v7 marker advertised (role oids)");
+        assert_eq!(bytes[0], 0xf9, "v8 marker advertised (role attributes)");
         let s2 = deserialize_users(&bytes).unwrap();
         let r1 = s.get("alice").unwrap();
         let r2 = s2.get("alice").unwrap();

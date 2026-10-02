@@ -3152,9 +3152,11 @@ impl Engine {
                 })
             }
             Statement::DropDatabase { name, if_exists } => {
-                // PG refuses this inside a transaction block; so does
-                // CREATE DATABASE, and both go through the same guard.
                 self.require_no_transaction_block("DROP DATABASE")?;
+                let created = self.active_catalog().created_databases().contains(&name);
+                if created || self.session_param("spg.database").unwrap_or("spg") == name {
+                    self.check_drop_database(&name)?;
+                }
                 let is_current = self
                     .session_param("spg.database")
                     .unwrap_or("spg")
@@ -3164,16 +3166,15 @@ impl Engine {
                         "cannot drop the currently open database",
                     )));
                 }
-                // 9.0.0 (C8) — a database `CREATE DATABASE` made owns its
-                // relations, so dropping it takes them. Before this, the
-                // name was the whole of it: the statement could only
-                // refuse, because there was nothing to drop.
-                if self.active_catalog().created_databases().contains(&name) {
+                // a database `CREATE DATABASE` made owns its relations
+                if created {
                     let owned = self.relations_in_database(&name);
                     for key in owned {
                         self.drop_relation_key(&key);
                     }
-                    self.active_catalog_mut().forget_created_database(&name);
+                    let cat = self.active_catalog_mut();
+                    cat.forget_created_database(&name);
+                    cat.clear_object_owner(spg_storage::NonTableKind::Database, &name);
                     return Ok(QueryResult::CommandOk {
                         affected: 0,
                         modified_catalog: self.catalog_change_is_committed(),
@@ -3198,22 +3199,16 @@ impl Engine {
                 name,
             } => {
                 self.require_no_transaction_block(&what)?;
-                // v7.38.18 — the NAME is a no-op here; the collation is
-                // not. A bootstrap script that says `LC_COLLATE
-                // 'de_DE.utf8'` and gets the container's `LANG` instead
-                // has a different answer to every ORDER BY it runs, and
-                // nothing told it so.
+                // the collation is not a no-op: an ORDER BY answers by it
                 let mut modified_catalog = false;
-                // v7.38.19 — record the name, so `pg_database` can list a
-                // database that was just created and can be connected to.
-                // sentori reported both halves of this against 7.38.18:
-                // `dd` answered `current_database()` and was absent from
-                // the catalogue, which is what `psql \l`, a migration
-                // tool's "does this database exist", and a backup script
-                // that enumerates all read.
+                if name.is_some() {
+                    self.check_create_database()?;
+                }
+                // recorded so `pg_database` lists it
                 if let Some(n) = &name
                     && self.active_catalog_mut().record_created_database(n)
                 {
+                    self.record_database_owner(n);
                     modified_catalog = true;
                 }
                 if let Some(c) = collation {

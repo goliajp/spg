@@ -5529,9 +5529,8 @@ impl Clone for ColdReadStats {
     }
 }
 
-/// 7.38.1 S3.1 (D4) — the non-table catalog families that carry a
-/// per-transaction dirty window (see `Catalog::dirty_nontable`). One
-/// entry class per side-map the poisoned-commit merge reconciles.
+/// The non-table catalog families with a per-transaction dirty window
+/// (`Catalog::dirty_nontable`), one per side-map a merge reconciles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum NonTableKind {
@@ -5541,12 +5540,12 @@ pub enum NonTableKind {
     EnumType,
     DomainType,
     CompositeType,
-    /// 8.0.3 — an extension `CREATE EXTENSION` installed.
     Extension,
-    /// 8.0.3 — the operator class an index was declared with.
+    /// the operator class an index was declared with
     IndexOpclass,
-    /// 9.2.0 — a schema's owner (its ACL is `schema_acls`).
+    /// a schema's owner (its ACL is `schema_acls`)
     Schema,
+    Database,
 }
 
 /// 9.1.1 — a catalog collection that a clone SHARES.
@@ -5558,9 +5557,8 @@ pub enum NonTableKind {
 /// which copies only if someone else still holds the value.
 ///
 /// Two states rather than a bare `Arc` so that [`Catalog::new`] stays a
-/// `const fn`, which is a published signature: an empty collection is
-/// built inline at compile time and moves behind an `Arc` on its first
-/// write. The collections that a public `const fn` hands out by
+/// `const fn` (a published signature): an empty collection is built
+/// inline and moves behind an `Arc` on its first write. The collections that a public `const fn` hands out by
 /// reference (`functions()`, `comments()`, …) are NOT wrapped — a deref
 /// cannot run in a const fn, and dropping `const` from those accessors is
 /// a major-version change.
@@ -10060,7 +10058,7 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// the OIDs objects were given when created; v109 each relation's size;
 /// v110 comments by the object they are on; v111 keys functions by
 /// their PostgreSQL signature; v112 what a table declares beyond what it
-/// inherits; v113 types' and views' ACLs.
+/// inherits; v113 types' and views' ACLs (and database owners).
 const FILE_VERSION: u8 = 113;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
@@ -10075,6 +10073,7 @@ const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
         NonTableKind::Extension => 6,
         NonTableKind::IndexOpclass => 7,
         NonTableKind::Schema => 8,
+        NonTableKind::Database => 9,
     }
 }
 
@@ -10089,6 +10088,7 @@ fn non_table_kind_from_tag(tag: u8) -> Result<NonTableKind, StorageError> {
         6 => NonTableKind::Extension,
         7 => NonTableKind::IndexOpclass,
         8 => NonTableKind::Schema,
+        9 => NonTableKind::Database,
         other => {
             return Err(StorageError::Corrupt(format!(
                 "object owner kind: unknown byte {other}"

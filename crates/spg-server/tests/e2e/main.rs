@@ -496,6 +496,7 @@ mod e2e_restore_drill;
 mod e2e_returning_command_tag_round131;
 mod e2e_rls_authenticated_round830;
 mod e2e_role_attributes_920;
+mod e2e_role_flags_920;
 mod e2e_role_oids_920;
 mod e2e_role_rename_920;
 mod e2e_role_tx_round828;

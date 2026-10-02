@@ -39,7 +39,8 @@ impl Catalog {
     }
 
     /// `[u32 n]([u8 kind][u32 oid][acl] × n)`, then
-    /// `[u32 m]([u32 oid][u16 k]([str name][str value] × k) × m)`.
+    /// `[u32 m]([u32 oid][u16 k]([str name][str value] × k) × m)`, then the
+    /// databases `CREATE DATABASE` made: `[u32 d]([str name] × d)`.
     pub(crate) fn write_object_acls(&self, out: &mut Vec<u8>) {
         write_u32(
             out,
@@ -62,6 +63,11 @@ impl Catalog {
                 write_str(out, value);
             }
         }
+        let dbs = &self.created_databases;
+        write_u32(out, u32::try_from(dbs.len()).expect("≤ 4G databases"));
+        for name in dbs.iter() {
+            write_str(out, name);
+        }
     }
 
     pub(crate) fn read_object_acls(&mut self, cur: &mut Cursor) -> Result<(), StorageError> {
@@ -81,6 +87,10 @@ impl Catalog {
                 opts.push((cur.read_str()?, cur.read_str()?));
             }
             self.view_options.make_mut().insert(oid, opts);
+        }
+        for _ in 0..cur.read_u32()? {
+            let name = cur.read_str()?;
+            self.created_databases.make_mut().insert(name);
         }
         Ok(())
     }

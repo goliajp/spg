@@ -106,7 +106,7 @@ mod tests {
         let s = store(&["a", "b", "c"]);
         let mut old = serialize_users(&s);
         old[0] = 0xfb;
-        old.truncate(old.len() - 4 * 4);
+        old.truncate(old.len() - 4 * 4 - 3 * 13);
         let back = deserialize_users(&old).unwrap();
         let oids: alloc::vec::Vec<u32> = back.users.values().map(|r| r.oid).collect();
         assert_eq!(oids, [11, 12, 13]);
