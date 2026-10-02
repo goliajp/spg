@@ -125,6 +125,7 @@ impl Catalog {
             self.forget_table_children(table_oid);
         }
         self.forget_oid(OidClass::Table, &key);
+        self.drop_statistics_on(&key, None);
         // swap_remove invalidates the trailing index → rebuild
         // by_name for affected entries.
         self.tables.swap_remove(idx);

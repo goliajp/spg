@@ -24,6 +24,7 @@ impl AlterObjectKind {
             Self::TsConfig => "TEXT SEARCH CONFIGURATION",
             Self::Aggregate => "AGGREGATE",
             Self::Database => "DATABASE",
+            Self::Statistics => "STATISTICS",
         }
     }
 
@@ -42,6 +43,7 @@ impl AlterObjectKind {
             Self::TsConfig => "ALTER TEXT SEARCH CONFIGURATION",
             Self::Aggregate => "ALTER AGGREGATE",
             Self::Database => "ALTER DATABASE",
+            Self::Statistics => "ALTER STATISTICS",
         }
     }
 
@@ -52,6 +54,7 @@ impl AlterObjectKind {
             Self::Conversion => "DROP CONVERSION",
             Self::Collation => "DROP COLLATION",
             Self::TsConfig => "DROP TEXT SEARCH CONFIGURATION",
+            Self::Statistics => "DROP STATISTICS",
             _ => "DROP",
         }
     }
@@ -228,6 +231,33 @@ pub(crate) fn fmt(stmt: &Statement, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 "CREATE {replace}AGGREGATE {name}({sig}) ({})",
                 options.join(", ")
             )
+        }
+        Statement::CreateStatistics {
+            name,
+            if_not_exists,
+            kinds,
+            columns,
+            table,
+        } => {
+            let exists = if *if_not_exists { "IF NOT EXISTS " } else { "" };
+            write!(f, "CREATE STATISTICS {exists}")?;
+            if let Some(name) = name {
+                write!(f, "{} ", quote_ident(name))?;
+            }
+            if !kinds.is_empty() {
+                write!(f, "({}) ", kinds.join(", "))?;
+            }
+            write!(f, "ON {} FROM {}", columns.join(", "), quote_ident(table))
+        }
+        Statement::AlterStatisticsTarget {
+            name,
+            if_exists,
+            target,
+        } => {
+            let exists = if *if_exists { "IF EXISTS " } else { "" };
+            let target = target.map_or_else(|| String::from("DEFAULT"), |t| alloc::format!("{t}"));
+            let name = quote_ident(name);
+            write!(f, "ALTER STATISTICS {exists}{name} SET STATISTICS {target}")
         }
         _ => unreachable!("not an object statement"),
     }

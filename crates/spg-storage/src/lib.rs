@@ -50,6 +50,7 @@ mod sequence;
 mod sequences;
 mod shadowing;
 pub mod signature;
+mod statistics_ext;
 mod ts_configs;
 mod type_names;
 mod type_refs;
@@ -68,6 +69,7 @@ pub use reg_kind::RegKind;
 pub use reg_seen::{note_reg_columns, note_reg_type, reg_columns_seen};
 pub use schema_acls::DefaultAclKey;
 pub use sequence::SequenceDef;
+pub use statistics_ext::StatisticsExtDef;
 pub use ts_configs::TsConfigDef;
 pub use type_refs::TypeUse;
 pub mod snapshot;
@@ -6035,17 +6037,6 @@ pub struct TriggerDef {
     pub when_condition: String,
 }
 
-/// v7.39 (round 280) — one `CREATE STATISTICS` object.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StatisticsExtDef {
-    pub name: String,
-    pub table: String,
-    /// PG's single-letter kinds: `d` ndistinct, `f` dependencies,
-    /// `m` mcv. PG's default set is all three.
-    pub kinds: Vec<String>,
-    pub columns: Vec<String>,
-}
-
 /// v7.39 (round 139) — a catalogued query-rewrite RULE. Stored flat like
 /// `TriggerDef`, keyed by `(name, table)`. Command / WHEN text is deparsed SQL
 /// re-parsed at rewrite time (the same round-trip trick as
@@ -7243,12 +7234,6 @@ impl Catalog {
         &self.rules
     }
 
-    /// v7.39 (round 280) — the catalogued extended-statistics objects.
-    #[must_use]
-    pub fn statistics_ext(&self) -> &[StatisticsExtDef] {
-        &self.statistics_ext
-    }
-
     /// v7.39 (round 287) — every large object, ascending by OID.
     #[must_use]
     pub fn large_objects(&self) -> &alloc::collections::BTreeMap<u32, Vec<u8>> {
@@ -7324,22 +7309,6 @@ impl Catalog {
             .keys()
             .next_back()
             .map_or(500_000, |m| m.saturating_add(1))
-    }
-
-    /// Register one. `Err(name)` when the name is taken.
-    pub fn create_statistics_ext(&mut self, def: StatisticsExtDef) -> Result<(), String> {
-        if self.statistics_ext.iter().any(|s| s.name == def.name) {
-            return Err(def.name);
-        }
-        self.statistics_ext.make_mut().push(def);
-        Ok(())
-    }
-
-    /// Drop one by name; false when absent.
-    pub fn drop_statistics_ext(&mut self, name: &str) -> bool {
-        let before = self.statistics_ext.len();
-        self.statistics_ext.make_mut().retain(|s| s.name != name);
-        before != self.statistics_ext.len()
     }
 
     /// v7.39 (round 139) — register a RULE. Its target relation (table or view)
@@ -10055,8 +10024,9 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// the OIDs objects were given when created; v109 each relation's size;
 /// v110 comments by the object they are on; v111 keys functions by
 /// their PostgreSQL signature; v112 what a table declares beyond what it
-/// inherits; v113 types' and views' ACLs (and database owners).
-const FILE_VERSION: u8 = 113;
+/// inherits; v113 types' and views' ACLs (and database owners); v114 an
+/// extended statistics object's owner and target.
+const FILE_VERSION: u8 = 114;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -11497,33 +11467,8 @@ impl Catalog {
                 write_str(&mut out, c);
             }
         }
-        // v7.39 (round 280) — extended-statistics block (FILE_VERSION
-        // 77+), appended after the RULE block for the same reason: an
-        // older reader stops cleanly before it. Layout: [u32 count]
-        // then per object [str name][str table][u16 n]([str kind] × n)
-        // [u16 m]([str column] × m).
-        write_u32(
-            &mut out,
-            u32::try_from(self.statistics_ext.len()).expect("≤ 4G statistics objects"),
-        );
-        for st in self.statistics_ext.iter() {
-            write_str(&mut out, &st.name);
-            write_str(&mut out, &st.table);
-            write_u16(
-                &mut out,
-                u16::try_from(st.kinds.len()).expect("≤ 65k kinds"),
-            );
-            for k in &st.kinds {
-                write_str(&mut out, k);
-            }
-            write_u16(
-                &mut out,
-                u16::try_from(st.columns.len()).expect("≤ 65k columns"),
-            );
-            for c in &st.columns {
-                write_str(&mut out, c);
-            }
-        }
+        // extended statistics (FILE_VERSION 77+)
+        self.write_statistics_ext(&mut out);
         // v7.39 (round 287) — large-object block (FILE_VERSION 78+),
         // appended after the statistics block for the same reason: an
         // older reader stops cleanly before it. Layout: [u32 count]
@@ -12148,30 +12093,8 @@ impl Catalog {
                 });
             }
         }
-        // v7.39 (round 280) — extended-statistics block (FILE_VERSION
-        // 77+). Pre-77 images stop before it.
         if version >= 77 {
-            let count = cur.read_u32()? as usize;
-            for _ in 0..count {
-                let name = cur.read_str()?;
-                let table = cur.read_str()?;
-                let nk = cur.read_u16()? as usize;
-                let mut kinds = Vec::with_capacity(nk);
-                for _ in 0..nk {
-                    kinds.push(cur.read_str()?);
-                }
-                let nc = cur.read_u16()? as usize;
-                let mut columns = Vec::with_capacity(nc);
-                for _ in 0..nc {
-                    columns.push(cur.read_str()?);
-                }
-                cat.statistics_ext.make_mut().push(StatisticsExtDef {
-                    name,
-                    table,
-                    kinds,
-                    columns,
-                });
-            }
+            cat.read_statistics_ext(&mut cur, version)?;
         }
         // v7.39 (round 287) — large-object block (FILE_VERSION 78+).
         // Pre-78 images stop before it.

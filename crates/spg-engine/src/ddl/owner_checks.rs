@@ -37,9 +37,8 @@ pub(crate) fn type_owner<'a>(cat: &'a spg_storage::Catalog, key: &str) -> Option
 
 impl Engine {
     /// `ALTER <kind> … RENAME TO` / `OWNER TO` / `SET SCHEMA`: refuse unless
-    /// the current role may act as the object's owner, named as those
-    /// statements name it; `Ok(Some(schema))` is the schema the object is
-    /// in. A missing object is left to the statement's own error.
+    /// the current role may act as the object's owner; `Ok(Some(schema))` is
+    /// the object's schema, and a missing one is left to the statement.
     pub(crate) fn require_alter_owner(
         &self,
         kind: AlterObjectKind,
@@ -166,6 +165,7 @@ impl Engine {
                 Err(_) => return Ok(None),
             },
             K::Schema => return Ok(None),
+            K::Statistics => return self.require_statistics_alter(name),
         };
         self.require_owner(owner, || what).map(|()| Some(schema))
     }

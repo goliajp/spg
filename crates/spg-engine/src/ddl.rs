@@ -19,6 +19,7 @@ pub(crate) mod inherited_columns;
 pub(crate) mod owner_checks;
 mod set_schema;
 mod shared_serials;
+mod statistics_ext;
 mod temp_names;
 mod ts_config_deps;
 mod ts_config_names;
@@ -2355,8 +2356,9 @@ impl Engine {
         // Drop the column. New helper on Table does the
         // row + schema + index shift atomically.
         table.drop_column(col_pos);
-        self.active_catalog_mut()
-            .forget_serial(&table_key, &dropped);
+        let cat = self.active_catalog_mut();
+        cat.forget_serial(&table_key, &dropped);
+        cat.drop_statistics_on(&table_key, Some(&dropped));
         Ok(())
     }
 
@@ -2805,9 +2807,8 @@ impl Engine {
         self.active_catalog_mut()
             .rename_table(&old, &new)
             .map_err(EngineError::Storage)?;
-        // r192 — carry the non-transactional DML counters to the new
-        // name (PG keeps stats across a rename). After the storage
-        // rename succeeded, so a failed rename leaves them keyed as-is.
+        // the DML counters follow the name, as PostgreSQL keeps its stats;
+        // after the storage rename, so a failed one leaves them as they were
         let mut writes = self.shared.table_write_stats.lock();
         if let Some(stats) = writes.remove(&old) {
             writes.insert(new.clone(), stats);
@@ -2873,11 +2874,7 @@ impl Engine {
         let table_key = table.schema().name.clone();
         let old_stored = table.schema().columns[col_pos].name.clone();
         table.rename_column(col_pos, &new);
-        // Rewrite per-column runtime_default sources on
-        // every column of this table — a DEFAULT expression
-        // on column X may reference column Y by name (rare,
-        // but legal in PG when the value is supplied via a
-        // function that takes the row).
+        // column names inside runtime-default sources
         let n_cols = table.schema().columns.len();
         for i in 0..n_cols {
             let rt = table.schema().columns[i].runtime_default.clone();
@@ -2940,8 +2937,9 @@ impl Engine {
                 }
             }
         }
-        self.active_catalog_mut()
-            .move_serial(&table_key, &old_stored, &new);
+        let cat = self.active_catalog_mut();
+        cat.move_serial(&table_key, &old_stored, &new);
+        cat.rename_statistics_column(&table_key, &old_stored, &new);
         Ok(())
     }
 
@@ -6387,6 +6385,7 @@ impl Engine {
         match kind {
             K::Database => unreachable!("ALTER DATABASE RENAME does not parse to a rename"),
             K::Conversion => return self.rename_conversion(name, new_name),
+            K::Statistics => return self.rename_statistics(name, new_name),
             K::Collation => return self.rename_collation(name, new_name),
             K::TsConfig => return self.rename_ts_config(name, new_name),
             K::Aggregate => return self.rename_aggregate(name, args.unwrap_or_default(), new_name),
@@ -6458,6 +6457,7 @@ impl Engine {
             K::Database => unreachable!("handled above"),
             K::Schema => return self.alter_schema_owner(name, role),
             K::Conversion => return self.set_conversion_owner(name, role),
+            K::Statistics => return self.set_statistics_owner(name, role),
             K::Collation => return self.set_collation_owner(name, role),
             K::TsConfig => return self.set_ts_config_owner(name, role),
             K::Aggregate => return self.set_aggregate_owner(name, args.unwrap_or_default(), role),

@@ -53,6 +53,8 @@ pub enum OidClass {
     TsConfig,
     /// A default-privileges row (`pg_default_acl`), by role, schema and kind.
     DefaultAcl,
+    /// An extended statistics object (`pg_statistic_ext`), by its key.
+    StatisticsExt,
 }
 
 /// The classes whose key begins with a table's OID.
@@ -66,8 +68,8 @@ const PER_TABLE: [OidClass; 4] = [
 /// The first number the counter hands out.
 pub const NEW_OID_FLOOR: u32 = 1_000_000;
 
-/// Relations that do not outlive the server number from here on a counter of
-/// the process's own, since recovery does not replay their creation.
+/// Relations that do not outlive the server number from here, on the process's
+/// own counter: recovery does not replay their creation.
 pub const TRANSIENT_OID_FLOOR: u32 = 3_000_000_000;
 
 static NEXT_TRANSIENT: AtomicU32 = AtomicU32::new(TRANSIENT_OID_FLOOR);
@@ -95,15 +97,15 @@ pub(crate) fn class_of(tag: u8) -> Result<OidClass, StorageError> {
         15 => Ok(OidClass::Collation),
         16 => Ok(OidClass::TsConfig),
         17 => Ok(OidClass::DefaultAcl),
+        18 => Ok(OidClass::StatisticsExt),
         t => Err(StorageError::Corrupt(alloc::format!(
             "unknown OID class {t}"
         ))),
     }
 }
 
-/// `key` with the parent number it embeds moved to the parent's new one,
-/// for the classes whose key carries one (an enum label's is
-/// `type-oid/label`, a serial column's sequence's `table-oid/column`).
+/// `key` with the parent number it embeds moved to the parent's new one (an
+/// enum label's `type-oid/label`, a serial sequence's `table-oid/column`).
 pub(crate) fn with_parent_renumbered(
     class: OidClass,
     key: String,
@@ -128,9 +130,8 @@ impl Catalog {
         self.oids.get(&(class, String::from(key))).copied()
     }
 
-    /// The object of `class` an OID names. OIDs are unique within a class;
-    /// a database from before 108 can hold a schema and an extension that
-    /// share one.
+    /// The object of `class` an OID names (unique within a class; before 108
+    /// a schema and an extension could share one).
     #[must_use]
     pub fn object_for_oid(&self, class: OidClass, oid: u32) -> Option<&str> {
         self.oids
@@ -171,9 +172,8 @@ impl Catalog {
         oid
     }
 
-    /// Make the registry's entries of `classes` exactly `wanted`: an entry
-    /// missing takes a number (from the process's range when its flag says
-    /// the object is temporary), one no longer wanted is forgotten.
+    /// Make the registry's entries of `classes` exactly `wanted`: a missing
+    /// one takes a number (the process's when flagged temporary), others go.
     pub fn sync_oids(&mut self, classes: &[OidClass], wanted: &[(OidClass, String, bool)]) {
         let keep: alloc::collections::BTreeSet<(OidClass, &str)> =
             wanted.iter().map(|(c, k, _)| (*c, k.as_str())).collect();

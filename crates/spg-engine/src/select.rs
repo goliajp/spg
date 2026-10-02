@@ -1092,8 +1092,7 @@ impl Engine {
                     );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.37.24 (24.1) — pg_catalog.pg_enum (label list
-                // for ENUM types; sqlx / ORM enum codecs read this).
+                // pg_enum: the labels ENUM codecs (sqlx, ORMs) read
                 "__spg_pg_enum" => {
                     let (schema, rows) =
                         crate::system_catalog::synth_pg_enum(self.active_catalog());
@@ -1111,15 +1110,13 @@ impl Engine {
                         crate::system_catalog::synth_pg_replication_slots(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.37.21 (21.13-b) — pg_catalog.pg_publication
-                // (one row per CREATE PUBLICATION).
+                // pg_publication: a row per CREATE PUBLICATION
                 "__spg_pg_publication" => {
                     let (schema, rows) = crate::system_catalog::synth_pg_publication(self);
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.37.21 (21.13-c) — pg_catalog.pg_subscription
-                // (one row per CREATE SUBSCRIPTION; subconninfo
-                // redacted so dashboards can't leak credentials).
+                // pg_subscription: a row per CREATE SUBSCRIPTION, its
+                // subconninfo redacted so a dashboard cannot leak credentials
                 "__spg_pg_subscription" => {
                     let (schema, rows) = crate::system_catalog::synth_pg_subscription(self);
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
@@ -1224,8 +1221,11 @@ impl Engine {
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 "__spg_pg_statistic_ext" => {
-                    let (schema, rows) =
-                        crate::system_catalog::synth_pg_statistic_ext(self.active_catalog());
+                    let roles = crate::role_directory::RoleDirectory::of(self);
+                    let (schema, rows) = crate::system_catalog::synth_pg_statistic_ext(
+                        self.active_catalog(),
+                        &roles,
+                    );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 // v7.38.18 — pg_catalog.pg_stats, the readable view.

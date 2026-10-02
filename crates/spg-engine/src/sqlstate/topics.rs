@@ -34,9 +34,6 @@ pub(super) fn window_sqlstate(msg: &str) -> Option<&'static str> {
     None
 }
 
-/// v7.39 (round 429) — crate-visible so the MySQL wire can derive its own
-/// errno from the SAME classification: the two protocols disagree only on
-/// the code's spelling, never on which failure it was.
 /// The SQLSTATE PostgreSQL 18.6 gives each COPY refusal. The codes do
 /// not follow one rule — FORCE_QUOTE on a COPY FROM is 0A000 while
 /// FORCE_NULL on a COPY TO is 22023 — so each is listed as measured.
@@ -245,6 +242,30 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
         && msg.contains("\" does not exist")
     {
         return Some("42704");
+    }
+    // extended statistics objects
+    if bare.starts_with("statistics object \"") {
+        if msg.contains(" already exists") {
+            return Some("42710");
+        }
+        if msg.ends_with("\" does not exist") {
+            return Some("42704");
+        }
+    }
+    match bare.as_str() {
+        "duplicate column name in statistics definition" => return Some("42701"),
+        "extended statistics require at least 2 columns" => return Some("42P17"),
+        "cannot have more than 8 columns in statistics" => return Some("54011"),
+        _ => {}
+    }
+    if bare.starts_with("unrecognized statistics kind \"") {
+        return Some("42601");
+    }
+    if bare.starts_with("cannot define statistics for relation \"") {
+        return Some("42809");
+    }
+    if bare.starts_with("statistics target ") && msg.ends_with(" is too low") {
+        return Some("22023");
     }
     if msg.contains("clause not found in FROM clause") {
         return Some("42P01");

@@ -306,6 +306,7 @@ pub enum AlterObjectKind {
     TsConfig,
     Aggregate,
     Database,
+    Statistics,
 }
 
 /// 9.2.0 — a table-level lock mode, as `LOCK TABLE … IN <mode> MODE`
@@ -654,23 +655,21 @@ pub enum Statement {
     },
     /// v7.39 (round 277) — `DEALLOCATE {<name> | ALL}`. `None` = ALL.
     Deallocate(Option<String>),
-    /// v7.39 (round 280) — `CREATE STATISTICS [IF NOT EXISTS] <name>
-    /// [(kind, …)] ON <col>, … FROM <table>`. SPG records the object so
-    /// dumps restore and reflection is honest; the planner does not
-    /// consult it yet.
+    /// `CREATE STATISTICS [IF NOT EXISTS] [<name>] [(kind, …)] ON <col>, …
+    /// FROM <table>`: the kinds as written, none being every kind. The
+    /// planner does not consult the object.
     CreateStatistics {
-        name: String,
+        name: Option<String>,
         if_not_exists: bool,
-        /// Requested kinds as PG's single letters (`d` ndistinct,
-        /// `f` dependencies, `m` mcv). Empty = PG's default set.
         kinds: Vec<String>,
         columns: Vec<String>,
         table: String,
     },
-    /// v7.39 (round 280) — `DROP STATISTICS [IF EXISTS] <name>`.
-    DropStatistics {
+    /// `ALTER STATISTICS [IF EXISTS] <name> SET STATISTICS {<n> | DEFAULT}`.
+    AlterStatisticsTarget {
         name: String,
         if_exists: bool,
+        target: Option<i64>,
     },
     /// v7.39 (round 278) — `CALL <proc>(…)`. Parses; the engine
     /// reports that the procedure does not exist, because SPG has no
@@ -4231,7 +4230,7 @@ impl Statement {
             Self::DropRule { .. } => Some("DROP RULE"),
             Self::CreateExtension { .. } => Some("CREATE EXTENSION"),
             Self::CreateStatistics { .. } => Some("CREATE STATISTICS"),
-            Self::DropStatistics { .. } => Some("DROP STATISTICS"),
+            Self::AlterStatisticsTarget { .. } => Some("ALTER STATISTICS"),
             Self::DropAggregate { .. } => Some("DROP AGGREGATE"),
             Self::CreateAggregate { .. } => Some("CREATE AGGREGATE"),
             Self::CommentOn { .. } => Some("COMMENT"),
@@ -6367,7 +6366,7 @@ impl Statement {
             | Self::Truncate { .. }
             | Self::Analyze { .. }
             | Self::CreateStatistics { .. }
-            | Self::DropStatistics { .. }
+            | Self::AlterStatisticsTarget { .. }
             | Self::CreateView { .. }
             | Self::DropView { .. }
             | Self::CreateMaterializedView { .. }
@@ -6462,7 +6461,7 @@ impl Statement {
             | Statement::Call(_)
             | Statement::PrepareTransaction(_)
             | Statement::CreateStatistics { .. }
-            | Statement::DropStatistics { .. }
+            | Statement::AlterStatisticsTarget { .. }
             // v7.39 (round 318, V51) — KILL signals another connection;
             // it must run on the writer path that owns the registry hook.
             | Statement::Kill { .. }
@@ -6778,7 +6777,9 @@ impl fmt::Display for Statement {
             | Self::CreateTsConfig { .. }
             | Self::AlterTsMapping { .. }
             | Self::DropAggregate { .. }
-            | Self::CreateAggregate { .. } => objects::fmt(self, f),
+            | Self::CreateAggregate { .. }
+            | Self::CreateStatistics { .. }
+            | Self::AlterStatisticsTarget { .. } => objects::fmt(self, f),
             Self::AlterRolePassword { .. }
             | Self::AlterRoleRename { .. }
             | Self::AlterRoleAttributes { .. } => roles::fmt(self, f),
@@ -6913,30 +6914,6 @@ impl fmt::Display for Statement {
                     f.write_str(")")?;
                 }
                 Ok(())
-            }
-            Self::CreateStatistics {
-                name,
-                if_not_exists,
-                kinds,
-                columns,
-                table,
-            } => {
-                f.write_str("CREATE STATISTICS ")?;
-                if *if_not_exists {
-                    f.write_str("IF NOT EXISTS ")?;
-                }
-                write!(f, "{}", quote_ident(name))?;
-                if !kinds.is_empty() {
-                    write!(f, " ({})", kinds.join(", "))?;
-                }
-                write!(f, " ON {} FROM {}", columns.join(", "), quote_ident(table))
-            }
-            Self::DropStatistics { name, if_exists } => {
-                f.write_str("DROP STATISTICS ")?;
-                if *if_exists {
-                    f.write_str("IF EXISTS ")?;
-                }
-                write!(f, "{}", quote_ident(name))
             }
             Self::Call(n) => write!(f, "CALL {}()", quote_ident(n)),
             Self::PrepareTransaction(gid) => write!(f, "PREPARE TRANSACTION '{gid}'"),

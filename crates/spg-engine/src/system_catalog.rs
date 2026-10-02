@@ -10,6 +10,7 @@ mod function_oids;
 pub(crate) mod indexes;
 mod pg_aggregate;
 mod pg_conversion;
+pub(crate) mod pg_statistic_ext;
 mod pg_ts_config;
 pub(crate) mod proc_argtypes;
 pub(crate) mod proc_strict;
@@ -32,6 +33,7 @@ pub(crate) use pg_conversion::{
     builtin_argtypes, builtin_conversion, builtin_procs, check_conversion, conversion_is_visible,
     synth_pg_conversion,
 };
+pub(crate) use pg_statistic_ext::{statisticsobjdef, synth_pg_statistic_ext};
 pub(crate) use pg_ts_config::{
     synth_pg_ts_config, synth_pg_ts_config_map, synth_pg_ts_dict, synth_pg_ts_parser,
     synth_pg_ts_template,
@@ -2087,7 +2089,10 @@ pub(crate) fn synth_pg_depend(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'sta
             rows.push(dep_row((1259, child, 0), (1259, parent, 0), deptype));
         }
     }
-    for (obj, referenced, deptype) in user_types::type_dependencies(cat) {
+    for (obj, referenced, deptype) in user_types::type_dependencies(cat)
+        .into_iter()
+        .chain(pg_statistic_ext::statistics_dependencies(cat))
+    {
         rows.push(dep_row(obj, referenced, deptype));
     }
     (schema, rows)
@@ -2414,66 +2419,6 @@ pub(crate) fn synth_pg_largeobject_metadata(
                 Value::BigInt(i64::from(*oid)),
                 Value::BigInt(10),
                 Value::Null,
-            ])
-        })
-        .collect();
-    (schema, rows)
-}
-
-/// v7.37.23 (23.7-a) — synthesise `pg_catalog.pg_statistic_ext`.
-/// PG's extended-statistics catalog (one row per CREATE
-/// STATISTICS). SPG accepts CREATE STATISTICS as a parser
-/// no-op today; the view ships empty so the column shape is
-/// stable. When the engine wires real extended-stats tracking
-/// (v7.38 candidate), rows light up here.
-///
-/// PG-canonical columns (subset that pg_dump + monitoring
-/// queries read at handshake):
-///   * oid (BigInt)
-///   * stxrelid (BigInt) — owning table OID
-///   * stxname (Text) — statistics name
-///   * stxnamespace (BigInt)
-///   * stxowner (BigInt)
-///   * stxkind (Text) — "{d,f,m,e}" array flattened to comma
-///   * stxkeys (Text) — int2vector of column positions, flat
-pub(crate) fn synth_pg_statistic_ext(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    let schema = alloc::vec![
-        ColumnSchema::new("oid", DataType::Oid, false),
-        ColumnSchema::new("stxrelid", DataType::Oid, false),
-        ColumnSchema::new("stxname", DataType::Name, false),
-        ColumnSchema::new("stxnamespace", DataType::Oid, false),
-        ColumnSchema::new("stxowner", DataType::Oid, false),
-        // v7.39 (round 543) — PG's order is stxkeys, stxstattarget,
-        // stxkind, stxexprs; SPG had the first two swapped and the
-        // other two missing.
-        ColumnSchema::new("stxkeys", DataType::Int2Vector, false),
-        ColumnSchema::new("stxstattarget", DataType::SmallInt, true),
-        ColumnSchema::new("stxkind", DataType::Char1Array, false),
-        ColumnSchema::new("stxexprs", DataType::PgNodeTree, true),
-    ];
-    // v7.39 (round 280) — one row per catalogued CREATE STATISTICS.
-    // The view was shape-stable empty because the statement was
-    // swallowed; now it reports what the catalog holds.
-    let rows: Vec<Row<'static>> = cat
-        .statistics_ext()
-        .iter()
-        .map(|st| {
-            Row::new(alloc::vec![
-                Value::BigInt(0),
-                Value::BigInt(0),
-                Value::text(st.name.clone()),
-                Value::BigInt(2200),
-                Value::BigInt(0),
-                // 9.0.0 — `int2vector`, as PostgreSQL declares it.
-                Value::Int2Vector(
-                    st.columns
-                        .iter()
-                        .filter_map(|c| c.parse::<i16>().ok())
-                        .collect(),
-                ),
-                Value::Null, // stxstattarget — the default target
-                Value::text(alloc::format!("{{{}}}", st.kinds.join(","))),
-                Value::Null, // stxexprs — SPG has no expression statistics
             ])
         })
         .collect();
@@ -22170,7 +22115,7 @@ pub(crate) fn catalog_relation_columns(name: &str, cat: &Catalog) -> Option<Vec<
         "pg_proc" => synth_pg_proc(cat, &crate::role_directory::RoleDirectory::for_shape_only()).0,
         "pg_statistic" => synth_pg_statistic(cat, &crate::statistics::Statistics::new()).0,
         "pg_stats" => synth_pg_stats(cat, &crate::statistics::Statistics::new()).0,
-        "pg_statistic_ext" => synth_pg_statistic_ext(cat).0,
+        "pg_statistic_ext" => synth_pg_statistic_ext(cat, &RoleDirectory::for_shape_only()).0,
         "pg_tablespace" => synth_pg_tablespace(cat).0,
         "pg_trigger" => synth_pg_trigger(cat).0,
         "pg_type" => synth_pg_type(cat, &crate::role_directory::RoleDirectory::for_shape_only()).0,

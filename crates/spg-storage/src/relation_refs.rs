@@ -1,5 +1,6 @@
 //! A renamed relation keeps everything that names it: a partition's or an
-//! inheritance child's parent, a sequence's OWNED BY, a trigger and a rule.
+//! inheritance child's parent, a sequence's OWNED BY, a trigger, a
+//! rule and an extended statistics object.
 
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -53,6 +54,7 @@ impl Catalog {
                 }
             }
         }
+        self.rename_statistics_table(old, new);
         if self.triggers.iter().any(|t| t.table == old) {
             self.triggers
                 .make_mut()

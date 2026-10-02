@@ -16069,11 +16069,6 @@ fn apply_function_dispatch(
                 Err(detail) => Err(EvalError::TypeMismatch { detail }),
             }
         }
-        // v7.37.17 (17.6 siblings) — additional pg_catalog probe
-        // helpers that ORMs / migration tools emit. All return
-        // NULL / empty text where PG would return real DDL text.
-        // Full DDL reconstruction queues with the get_ddl surface
-        // in v7.40 that reuses spgctl's DDL round-tripper.
         // pg_get_viewdef(view [, pretty]) — REAL: SPG's catalog
         // keeps every view's SQL body; look it up by name (regclass
         // text form; 'public.' qualification stripped). The pretty
@@ -16250,7 +16245,12 @@ fn apply_function_dispatch(
             let qualify = public_hidden_in(ctx);
             Ok(crate::system_catalog::trigger_def(cat, oid, qualify).map_or(Value::Null, Value::text))
         }
-        "pg_get_statisticsobjdef" => Ok(Value::Null),
+        "pg_get_statisticsobjdef" => {
+            let (Some(cat), Some(oid)) = (ctx.catalog, oid_arg(args.first())) else {
+                return Ok(Value::Null);
+            };
+            Ok(crate::system_catalog::statisticsobjdef(cat, oid).map_or(Value::Null, Value::text))
+        }
         // 7.38.1 S5.2 — the partition-key deparse: pg_dump composes
         // `PARTITION BY <this>` from it, and NULL printed
         // `PARTITION BY ;` — unrestorable anywhere.

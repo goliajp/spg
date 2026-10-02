@@ -20,7 +20,7 @@ impl Parser {
         Ok(alloc::format!("{first}{}{name}", crate::namespace::SEP))
     }
 
-    fn expect_token(&mut self, want: &Token, shown: &str) -> Result<(), ParseError> {
+    pub(super) fn expect_token(&mut self, want: &Token, shown: &str) -> Result<(), ParseError> {
         if self.peek() == want {
             self.advance();
             return Ok(());

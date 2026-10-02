@@ -29,6 +29,7 @@ impl Engine {
             functions.extend(self.collations_in_schema(name));
             functions.extend(self.ts_configs_in_schema(name));
             functions.extend(self.aggregates_in_schema(name));
+            let stats = self.statistics_in_schema(name);
             if let Some(pinned) = self.pinned_among(&functions) {
                 return Err(pinned);
             }
@@ -47,7 +48,7 @@ impl Engine {
                     (columns, detail, listed)
                 })
                 .collect();
-            if !owned.is_empty() || !functions.is_empty() {
+            if !owned.is_empty() || !functions.is_empty() || !stats.is_empty() {
                 if !cascade {
                     // 9.0.2 — PostgreSQL 18.6's own sentence, each dependent
                     // on its own DETAIL line (measured). The message was a
@@ -58,6 +59,11 @@ impl Engine {
                         .iter()
                         .map(|(key, shown)| (object_kind(key), shown.clone()))
                         .chain(self.cascade_listing(&owned))
+                        .chain(
+                            stats
+                                .iter()
+                                .map(|(_, shown)| ("statistics object", shown.clone())),
+                        )
                         .map(|(kind, obj)| alloc::format!("{kind} {obj} depends on schema {name}"))
                         .chain(
                             collated
@@ -88,6 +94,11 @@ impl Engine {
                     .map(|(key, shown)| (object_kind(key), shown.clone()))
                     .chain(self.cascade_listing(&owned))
                     .chain(
+                        stats
+                            .iter()
+                            .map(|(_, shown)| ("statistics object", shown.clone())),
+                    )
+                    .chain(
                         collated
                             .iter()
                             .flat_map(|(_, _, listed)| listed.iter().cloned()),
@@ -96,6 +107,9 @@ impl Engine {
                 self.notice_cascade(&listed);
                 for (columns, _, _) in collated {
                     self.drop_columns(columns)?;
+                }
+                for (key, _) in stats {
+                    self.active_catalog_mut().drop_statistics_ext(&key);
                 }
                 for (key, _) in functions {
                     self.drop_schema_object(&key);
