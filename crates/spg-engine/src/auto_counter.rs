@@ -26,7 +26,13 @@ pub(crate) fn column_counter_sequence(
     col.default_text
         .as_deref()
         .and_then(crate::system_catalog::nextval_target)
-        .filter(|named| cat.has_sequence(named))
+        // a real sequence, or another table's implicit one (a parent's)
+        .filter(|named| {
+            cat.has_sequence(named)
+                || crate::sequence::implicit_sequences(cat)
+                    .iter()
+                    .any(|d| d.name == *named)
+        })
         .unwrap_or(implicit)
 }
 

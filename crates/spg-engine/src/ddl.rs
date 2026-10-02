@@ -18,6 +18,7 @@ mod drop_schema;
 pub(crate) mod inherited_columns;
 pub(crate) mod owner_checks;
 mod set_schema;
+mod shared_serials;
 mod temp_names;
 mod ts_config_deps;
 mod ts_config_names;
@@ -4384,9 +4385,7 @@ impl Engine {
         })
     }
 
-    /// v7.37.6-B — child-table branch of `CREATE TABLE`. The parser
-    /// guarantees `stmt.partition_of.is_some()` + `stmt.columns`
-    /// is empty before we land here.
+    /// `CREATE TABLE … PARTITION OF` (the parser leaves `columns` empty).
     fn exec_create_table_partition_of(
         &mut self,
         stmt: CreateTableStatement,
@@ -4394,9 +4393,7 @@ impl Engine {
         let spec = stmt
             .partition_of
             .expect("caller checked partition_of.is_some()");
-        // Lift parent schema bits (columns + partition_role + index
-        // template list) so we don't trip the active_catalog_mut()
-        // borrow when we splice the child in.
+        // the parent's columns, kind and index templates, read up front
         let (parent_columns, parent_kind, index_template_sources, parent_uniqueness) = {
             let parent = self
                 .active_catalog()
@@ -4412,7 +4409,11 @@ impl Engine {
                     index_template_sources,
                     ..
                 }) => (
-                    parent.schema().columns.clone(),
+                    shared_serials::shared_serials(
+                        self.active_catalog(),
+                        &spec.parent_name,
+                        parent.schema().columns.clone(),
+                    ),
                     *kind,
                     index_template_sources.clone(),
                     parent.schema().uniqueness_constraints.clone(),

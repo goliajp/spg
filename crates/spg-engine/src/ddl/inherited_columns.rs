@@ -128,10 +128,9 @@ fn type_conflict(what: &str, name: &str, a: DataType, b: DataType) -> EngineErro
 }
 
 impl Engine {
-    /// `CREATE TABLE … INHERITS (…)`: each parent's columns, in the order
-    /// the parents are written, then the table's own. A name met twice is
-    /// one column, and must have one type. NOT NULL and DEFAULT come with
-    /// a column; PRIMARY KEY and UNIQUE do not.
+    /// `CREATE TABLE … INHERITS (…)`: each parent's columns in order, then
+    /// the table's own; a name met twice is one column of one type. NOT
+    /// NULL and DEFAULT come with a column; PRIMARY KEY and UNIQUE do not.
     pub(super) fn merge_inherited_columns(
         &mut self,
         schema: &mut TableSchema,
@@ -146,7 +145,8 @@ impl Engine {
                     },
                 ));
             };
-            for col in p.schema().columns.clone() {
+            let cols = p.schema().columns.clone();
+            for col in super::shared_serials::shared_serials(self.active_catalog(), parent, cols) {
                 if let Some(seen) = merged
                     .iter()
                     .find(|c| c.name.eq_ignore_ascii_case(&col.name))
