@@ -12,14 +12,7 @@ impl UserStore {
         }
         let rec = self.users.remove(old).ok_or(UserError::NotFound)?;
         self.users.insert(String::from(new), rec);
-        if let Some(of) = self.memberships.remove(old) {
-            self.memberships.insert(String::from(new), of);
-        }
-        for of in self.memberships.values_mut() {
-            if of.remove(old) {
-                of.insert(String::from(new));
-            }
-        }
+        self.rename_in_memberships(old, new);
         Ok(())
     }
 }

@@ -123,7 +123,7 @@ mod tests {
         // the layout before these: no block, so a non-superuser has none
         let mut old = bytes;
         old[0] = 0xfa;
-        old.truncate(old.len() - 2 * 13);
+        old.truncate(old.len() - 2 * 13 - 4);
         let back = deserialize_users(&old).unwrap();
         assert_eq!(back.get("b").unwrap().flags, RoleFlags::NONE);
     }

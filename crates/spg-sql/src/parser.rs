@@ -807,6 +807,7 @@ mod conversion;
 mod default_privileges;
 mod reg_type_names;
 mod role;
+mod role_grant;
 mod routine;
 mod schema;
 mod script;
@@ -1282,15 +1283,9 @@ impl Parser {
         })
     }
 
-    /// v7.39 (read01 round 57) — `GRANT <privs> ON <obj> TO <roles> [WITH GRANT
-    /// OPTION]` / `REVOKE [GRANT OPTION FOR] <privs> ON <obj> FROM <roles>
-    /// [CASCADE|RESTRICT]`.
-    ///
-    /// TABLE privileges are the real ones (stored, enforced, introspectable).
-    /// Every other object class — SCHEMA / SEQUENCE / DATABASE / FUNCTION / …,
-    /// and the no-ON `GRANT role TO role` membership form — parses into
-    /// `GrantObject::Other` and no-ops in the engine, so a pg_dump that grants
-    /// on them still restores.
+    /// `GRANT <privs> ON <obj> TO <roles> [WITH GRANT OPTION]`, `REVOKE
+    /// [GRANT OPTION FOR] <privs> ON <obj> FROM <roles> [CASCADE|RESTRICT]`,
+    /// and with no ON clause, role membership.
     fn parse_grant_or_revoke(&mut self, grant: bool) -> Result<Statement, ParseError> {
         self.advance(); // GRANT / REVOKE
         // REVOKE's optional `GRANT OPTION FOR` prefix.
@@ -1304,6 +1299,10 @@ impl Parser {
             self.expect_keyword_ident("for")?;
             grant_option = true;
         }
+        let mut role_opts = crate::ast::RoleGrantOpts::default();
+        if !grant {
+            self.parse_revoked_role_option(&mut role_opts);
+        }
         let mut privileges = self.parse_privilege_list()?;
         // v7.39 (read01 round 58) — no ON clause at all = `GRANT devs TO alice`:
         // role MEMBERSHIP. The words parsed as "privileges" are the role names.
@@ -1313,14 +1312,15 @@ impl Parser {
                 .map(|p| p.word)
                 .collect();
             let grantees = self.parse_grantee_list(grant)?;
-            // `WITH ADMIN OPTION` / `GRANTED BY x` — accepted, ignored (SPG has
-            // no admin-option layer: a member cannot re-grant).
-            self.consume_until_statement_boundary();
+            self.parse_role_grant_tail(grant, &mut role_opts)?;
             return Ok(finish_grant(
                 grant,
                 GrantStatement {
                     privileges: Vec::new(),
-                    object: GrantObject::Roles(roles),
+                    object: GrantObject::Roles {
+                        roles,
+                        opts: role_opts,
+                    },
                     grantees,
                     grant_option,
                 },

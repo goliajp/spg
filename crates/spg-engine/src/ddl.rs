@@ -5623,8 +5623,7 @@ impl Engine {
         names: &[spg_sql::ast::RoleSpec],
         if_exists: bool,
     ) -> Result<QueryResult, EngineError> {
-        self.check_drop_role()?;
-        // v7.37 (round 828) — transactional now; see exec_create_user.
+        self.check_drop_role(None)?;
         // 9.2.0 — every name is looked up before any is checked for what
         // depends on it, and nothing is dropped unless all of them can be:
         // PG 18.6 answers `DROP ROLE pg_monitor, nosuchrole` with the
@@ -5669,6 +5668,7 @@ impl Engine {
                     "cannot drop role {name} because it is required by the database system"
                 )));
             }
+            self.check_drop_role(Some(name))?;
             let depends = self.role_dependencies(name);
             if !depends.is_empty() {
                 return Err(EngineError::Unsupported(alloc::format!(

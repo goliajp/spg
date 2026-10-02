@@ -16716,26 +16716,11 @@ fn apply_function_dispatch(
                 2 => (current_role_from_ctx(ctx), &args[0]),
                 _ => return Ok(Value::Bool(true)),
             };
-            // 9.0.0 — three answers were wrong, all measured on PG 18.6
-            // (as the superuser and again after `SET ROLE alice`):
-            //
-            // | call | superuser | alice |
-            // |---|---|---|
-            // | `pg_has_role('pg_monitor','USAGE')` | t | f |
-            // | `pg_has_role(999999::oid,'USAGE')`  | t | f |
-            // | `pg_has_role('no_such','USAGE')`    | ERROR | ERROR |
-            //
-            // SPG answered `f`, `t`, `f`. The order below is what makes all
-            // six agree: a NAME that does not exist raises before anything
-            // else, a superuser then holds every role, and only after that
-            // does an unresolvable OID answer `false`.
-            //
-            // Every lookup goes through the ROLE DIRECTORY, which is what
-            // `pg_roles` answers from — asking the user store instead said
-            // the bootstrap superuser does not exist, because an embedded
-            // engine that ran no `CREATE USER` has an empty store while
-            // `pg_roles` still lists `admin` and `postgres`. Two surfaces,
-            // one question.
+            // PG's order: a NAME that does not exist raises first, then a
+            // superuser holds every role, then an unknown OID is `false`.
+            // Names resolve through the role directory, as `pg_roles` does:
+            // an embedded engine's user store can be empty while `pg_roles`
+            // lists the bootstrap superuser.
             let directory = ctx.engine.map(crate::role_directory::RoleDirectory::of);
             let known = |name: &str| -> bool {
                 directory.as_ref().is_some_and(|d| {
@@ -16811,12 +16796,18 @@ fn apply_function_dispatch(
             let Some(users) = ctx.users else {
                 return Ok(Value::Bool(true));
             };
-            Ok(Value::Bool(
-                users
-                    .effective_roles(&member)
-                    .iter()
-                    .any(|r| r.eq_ignore_ascii_case(role)),
-            ))
+            // USAGE follows INHERIT, MEMBER any row, SET the rows with SET
+            let mode = match args.last() {
+                Some(Value::Text(m)) => m.to_ascii_lowercase(),
+                _ => alloc::string::String::new(),
+            };
+            let reached = match mode.split_whitespace().next() {
+                _ if mode.contains("admin") => return Ok(Value::Bool(users.has_admin(&member, role))),
+                Some("member") => users.memberships_of_transitive(&member),
+                Some("set") => users.settable_roles(&member),
+                _ => users.effective_roles(&member),
+            };
+            Ok(Value::Bool(reached.iter().any(|r| r.eq_ignore_ascii_case(role))))
         }
         // The non-table privilege probes; see `object_privilege_fns`.
         "has_schema_privilege" | "has_database_privilege" | "has_sequence_privilege" => {

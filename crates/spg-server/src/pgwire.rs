@@ -3714,17 +3714,8 @@ fn command_tag_with_execute_verb(sql: &str, affected: usize, execute_verb: Optio
         "SELECT" if contains_word_into(sql.as_bytes()) => spg_sql::parser::parse_statement(sql)
             .map(|stmt| command_tag_for_ast(&stmt, affected))
             .unwrap_or(first),
-        // v7.39 (read01 utils/adt) — PG's DDL tags are "<VERB> <OBJECT>"
-        // (CREATE TABLE / DROP INDEX / ALTER TYPE ...). Scan past the
-        // modifier words (UNIQUE / OR REPLACE / TEMP / IF EXISTS ...) to
-        // the object keyword; USER tags as ROLE (PG's alias), MATERIALIZED
-        // as MATERIALIZED VIEW. CREATE MATERIALIZED VIEW is a recorded
-        // delta: PG tags it SELECT <n> (the materialised row count).
-        // A `CREATE` whose text contains `AS` may be a CTAS or a
-        // materialized view, and those two do not tag like the DDL
-        // around them. Parsing is the only way to tell `CREATE TABLE t
-        // AS SELECT` from `CREATE TABLE t (a int)` without guessing, and
-        // the `AS` test keeps the cost off every other CREATE.
+        // DDL tags are "<VERB> <OBJECT>"; a CREATE with `AS` may be a CTAS
+        // or a materialized view, which only a parse tells apart.
         "CREATE"
             if sql
                 .split_ascii_whitespace()
@@ -3738,6 +3729,9 @@ fn command_tag_with_execute_verb(sql: &str, affected: usize, execute_verb: Optio
             }
         }
         first @ ("CREATE" | "ALTER" | "DROP") => tags::ddl_object(sql, first),
+        "GRANT" | "REVOKE" => spg_sql::parser::parse_statement(sql)
+            .map(|stmt| command_tag_for_ast(&stmt, affected))
+            .unwrap_or(first),
         "TRUNCATE" => "TRUNCATE TABLE".to_string(),
         "REFRESH" => "REFRESH MATERIALIZED VIEW".to_string(),
         "REASSIGN" => "REASSIGN OWNED".to_string(),
@@ -5594,9 +5588,15 @@ fn command_tag_for_ast(stmt: &spg_sql::ast::Statement, affected: usize) -> Strin
         Statement::Analyze(_) => "ANALYZE".to_string(),
         Statement::Vacuum { .. } => "VACUUM".to_string(),
         Statement::CommentOn { .. } => "COMMENT".to_string(),
+        Statement::Grant(g) if matches!(g.object, spg_sql::ast::GrantObject::Roles { .. }) => {
+            "GRANT ROLE".into()
+        }
         Statement::Grant(_) => "GRANT".to_string(),
         Statement::AlterDefaultPrivileges(_) => "ALTER DEFAULT PRIVILEGES".to_string(),
         Statement::AlterViewOptions(_) => "ALTER VIEW".to_string(),
+        Statement::Revoke(g) if matches!(g.object, spg_sql::ast::GrantObject::Roles { .. }) => {
+            "REVOKE ROLE".into()
+        }
         Statement::Revoke(_) => "REVOKE".to_string(),
         Statement::Prepare { .. } => "PREPARE".to_string(),
         Statement::Deallocate(_) => "DEALLOCATE".to_string(),

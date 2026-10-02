@@ -470,40 +470,6 @@ impl Engine {
         })
     }
 
-    /// v7.39 (read01 round 58) — `GRANT devs TO alice` / `REVOKE devs FROM
-    /// alice`. Both the granted roles and the members must exist; PUBLIC cannot
-    /// be a member of anything.
-    fn exec_role_membership(
-        &mut self,
-        roles: &[String],
-        members: &[String],
-        grant: bool,
-    ) -> Result<crate::QueryResult, EngineError> {
-        for r in roles {
-            self.acl_check_role_exists(r)?;
-        }
-        for m in members {
-            self.acl_check_role_exists(m)?;
-        }
-        self.check_role_membership(roles, grant)?;
-        // v7.37 (round 828) — memberships are role catalog state too:
-        // routed through the TX shadow so GRANT/REVOKE roll back.
-        let store = self.role_ddl_users_mut();
-        for r in roles {
-            for m in members {
-                if grant {
-                    store.add_member(r, m);
-                } else {
-                    store.drop_member(r, m);
-                }
-            }
-        }
-        Ok(crate::QueryResult::CommandOk {
-            affected: 0,
-            modified_catalog: true,
-        })
-    }
-
     /// A role named in a GRANT must exist. PUBLIC (the empty grantee) always
     /// does; so does the login role, which is not a UserStore entry.
     pub(crate) fn acl_check_role_exists(&self, role: &str) -> Result<(), EngineError> {
@@ -839,8 +805,8 @@ impl Engine {
             })
             .collect();
         let grantees = grantees.as_slice();
-        if let GrantObject::Roles(roles) = &g.object {
-            return self.exec_role_membership(roles, grantees, grant);
+        if let GrantObject::Roles { roles, opts } = &g.object {
+            return self.exec_role_membership(roles, grantees, grant, opts);
         }
         // v7.39 (read01 round 60) — the non-table objects.
         if let GrantObject::Sequences(_) | GrantObject::Schemas(_) | GrantObject::Databases(_) =

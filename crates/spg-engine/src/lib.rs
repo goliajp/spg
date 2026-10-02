@@ -153,6 +153,7 @@ mod rls_bypass;
 mod role_admin;
 mod role_create;
 mod role_directory;
+mod role_membership;
 mod role_rename;
 mod row_redo;
 mod row_typeof;
@@ -200,8 +201,7 @@ pub const PG_SERVER_VERSION_NUM: &str = "180006";
 /// willing to claim it is, so it stops after the version.
 pub const PG_VERSION_STRING: &str = "PostgreSQL 18.6 (spg)";
 
-/// The MySQL version SPG reports, in one place, so the handshake,
-/// `@@version` and `version()` give one answer.
+/// The MySQL version the handshake, `@@version` and `version()` give.
 ///
 /// The rule is the same one the PG side follows: track the current
 /// stable release of the engine SPG claims to be, and keep the

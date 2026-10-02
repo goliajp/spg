@@ -53,15 +53,20 @@ impl Engine {
         &mut self,
         s: &CreateUserStatement,
     ) -> Result<QueryResult, EngineError> {
-        self.check_create_role()?;
         let role = users::Role::parse(&s.role)
             .ok_or_else(|| EngineError::Unsupported(format!("invalid role: {:?}", s.role)))?;
-        let base = if matches!(role, users::Role::Admin) {
+        // SPG's own `ROLE 'admin'` still means superuser
+        let admin = matches!(role, users::Role::Admin);
+        let superuser = s.attrs.superuser.unwrap_or(admin);
+        let base = if admin {
             RoleFlags::ALL
         } else {
             RoleFlags::NONE
         };
         let flags = self.role_flags_with(base, &s.attrs)?;
+        self.check_create_role(superuser, &flags)?;
+        // a role a CREATEROLE role makes is the maker's to administer
+        let maker = (!self.is_superuser()).then(|| String::from(self.current_role()));
         // the server installs an RNG; without one the salt comes from the name
         let salt = self.salt_fn.map_or_else(
             || {
@@ -92,16 +97,21 @@ impl Engine {
         // password was declared, not by whether the record has one
         let users = self.role_ddl_users_mut();
         users.set_password_declared(&s.name, !s.password.is_empty());
-        // SPG's own `ROLE 'admin'` still means superuser
         users.set_attributes(
             &s.name,
             s.attrs.login.unwrap_or(s.is_user),
             s.attrs.inherit.unwrap_or(true),
-            s.attrs
-                .superuser
-                .unwrap_or_else(|| matches!(role, users::Role::Admin)),
+            superuser,
         );
         users.set_flags(&s.name, flags);
+        if let Some(m) = maker {
+            let o = users::MemberOpts {
+                admin: true,
+                inherit: false,
+                set: false,
+            };
+            users.set_member_grant(&s.name, &m, "", o);
+        }
         Ok(QueryResult::CommandOk {
             affected: 1,
             modified_catalog: true,

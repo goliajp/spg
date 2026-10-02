@@ -14,18 +14,20 @@
 //! enough that the snapshot itself doesn't leak plaintext, and that
 //! an in-memory dump can't trivially reverse a typed password.
 
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use spg_storage::{ColumnSchema, DataType, Row, Value};
 
 pub use attrs::RoleFlags;
+pub use members::MemberOpts;
 
 use crate::{Engine, QueryResult};
 
 mod attrs;
 mod engine;
+mod members;
 mod merge;
 mod oids;
 mod rename;
@@ -287,10 +289,8 @@ fn sha256_bytes(input: &[u8]) -> [u8; CACHING_SHA2_HASH_LEN] {
 #[derive(Debug, Clone, Default)]
 pub struct UserStore {
     users: BTreeMap<String, UserRecord>,
-    /// v7.39 (read01 round 58) — role membership (PG `pg_auth_members`):
-    /// member name → the roles it belongs to. `GRANT devs TO alice` records
-    /// `alice → {devs}`.
-    memberships: BTreeMap<String, BTreeSet<String>>,
+    /// `pg_auth_members`: see `members`.
+    memberships: BTreeMap<members::MemberKey, MemberOpts>,
     next_oid: u32,
 }
 
@@ -413,96 +413,8 @@ impl UserStore {
         }
     }
 
-    /// v7.39 (read01 round 58) — `GRANT <role> TO <member>`.
-    pub fn add_member(&mut self, role: &str, member: &str) {
-        self.memberships
-            .entry(member.to_string())
-            .or_default()
-            .insert(role.to_string());
-    }
-
-    /// v7.39 (read01 round 58) — `REVOKE <role> FROM <member>`.
-    pub fn drop_member(&mut self, role: &str, member: &str) {
-        if let Some(set) = self.memberships.get_mut(member) {
-            set.remove(role);
-            if set.is_empty() {
-                self.memberships.remove(member);
-            }
-        }
-    }
-
-    /// The roles `member` directly belongs to.
-    #[must_use]
-    /// v7.39 (round 202) — transitive role membership closure (PG
-    /// role inheritance: a policy `TO grp` applies to a member of
-    /// `grp`, including through nested grants). BFS with a seen-set
-    /// so a grant cycle can't loop. Names are stored as given; the
-    /// caller compares case-insensitively.
-    pub fn memberships_of_transitive(&self, member: &str) -> alloc::collections::BTreeSet<String> {
-        let mut seen: alloc::collections::BTreeSet<String> = alloc::collections::BTreeSet::new();
-        let mut queue: alloc::vec::Vec<String> = alloc::vec![String::from(member)];
-        while let Some(cur) = queue.pop() {
-            for (m, roles) in &self.memberships {
-                if m.eq_ignore_ascii_case(&cur) {
-                    for r in roles {
-                        if seen.insert(r.to_ascii_lowercase()) {
-                            queue.push(r.clone());
-                        }
-                    }
-                }
-            }
-        }
-        seen
-    }
-
-    pub fn memberships_of(&self, member: &str) -> Vec<String> {
-        self.memberships
-            .get(member)
-            .map(|s| s.iter().cloned().collect())
-            .unwrap_or_default()
-    }
-
-    /// Every (member, role) pair — `pg_auth_members`.
-    pub fn all_memberships(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.memberships
-            .iter()
-            .flat_map(|(m, roles)| roles.iter().map(move |r| (m.as_str(), r.as_str())))
-    }
-
-    /// v7.39 (read01 round 58) — every role whose privileges `role` effectively
-    /// holds: itself, plus (transitively) every role it INHERITs from. A
-    /// NOINHERIT role holds only its own — it must `SET ROLE` to the others.
-    /// Cycles cannot happen (PG rejects them) but the visited set guards anyway.
-    #[must_use]
-    pub fn effective_roles(&self, role: &str) -> BTreeSet<String> {
-        let mut out = BTreeSet::new();
-        out.insert(role.to_string());
-        // The INHERIT attribute of the ROLE ITSELF decides whether its
-        // memberships flow into it. An unknown role (the built-in login) is
-        // treated as inheriting — it has no memberships anyway.
-        let inherits = self.users.get(role).is_none_or(|r| r.inherit);
-        if !inherits {
-            return out;
-        }
-        let mut queue: Vec<String> = self.memberships_of(role);
-        while let Some(r) = queue.pop() {
-            if !out.insert(r.clone()) {
-                continue;
-            }
-            // A role reached through membership contributes its OWN memberships
-            // only when it, too, inherits.
-            if self.users.get(&r).is_none_or(|rec| rec.inherit) {
-                queue.extend(self.memberships_of(&r));
-            }
-        }
-        out
-    }
-
     pub fn drop(&mut self, name: &str) -> Result<(), UserError> {
-        self.memberships.remove(name);
-        for set in self.memberships.values_mut() {
-            set.remove(name);
-        }
+        self.forget_memberships(name);
         self.users
             .remove(name)
             .map(|_| ())
@@ -647,7 +559,7 @@ const PASSWORD_DECLARED_FORMAT_MARKER: u8 = 0xfb;
 pub(crate) fn serialize_users(store: &UserStore) -> Vec<u8> {
     let per_user_floor = 2 + 16 + 1 + SALT_LEN + HASH_LEN + 1 + 1;
     let mut out = Vec::with_capacity(1 + 4 + store.len() * per_user_floor);
-    out.push(attrs::ROLE_FLAGS_FORMAT_MARKER);
+    out.push(members::ROLE_GRANTS_FORMAT_MARKER);
     out.extend_from_slice(
         &u32::try_from(store.users.len())
             .expect("≤ 4G users")
@@ -713,6 +625,7 @@ pub(crate) fn serialize_users(store: &UserStore) -> Vec<u8> {
     }
     store.write_oids(&mut out);
     store.write_flags(&mut out);
+    store.write_grants(&mut out);
     out
 }
 
@@ -766,6 +679,7 @@ pub(crate) fn deserialize_users(buf: &[u8]) -> Result<UserStore, UserDeserialize
         && [
             oids::ROLE_OIDS_FORMAT_MARKER,
             attrs::ROLE_FLAGS_FORMAT_MARKER,
+            members::ROLE_GRANTS_FORMAT_MARKER,
         ]
         .contains(&buf[0])
     {
@@ -789,7 +703,8 @@ pub(crate) fn deserialize_users(buf: &[u8]) -> Result<UserStore, UserDeserialize
     } else {
         (false, false, false, false, false)
     };
-    let flags_inline = buf.first() == Some(&attrs::ROLE_FLAGS_FORMAT_MARKER);
+    let grants_inline = buf.first() == Some(&members::ROLE_GRANTS_FORMAT_MARKER);
+    let flags_inline = grants_inline || buf.first() == Some(&attrs::ROLE_FLAGS_FORMAT_MARKER);
     let oids_inline = flags_inline || buf.first() == Some(&oids::ROLE_OIDS_FORMAT_MARKER);
     let count_bytes = take(&mut p, 4, buf)?;
     let count = u32::from_le_bytes(count_bytes.try_into().unwrap()) as usize;
@@ -921,6 +836,9 @@ pub(crate) fn deserialize_users(buf: &[u8]) -> Result<UserStore, UserDeserialize
         store.read_flags(buf, &mut p)?;
     } else {
         store.flags_from_superuser();
+    }
+    if grants_inline {
+        store.read_grants(buf, &mut p)?;
     }
     if p != buf.len() {
         return Err(UserDeserializeError::Truncated);
@@ -1055,7 +973,10 @@ mod tests {
         // v7 (0xfa) appends the next role oid (`oids`).
         let s = UserStore::new();
         let bytes = serialize_users(&s);
-        assert_eq!(bytes, [0xf9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            bytes,
+            [0xf8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
         let s2 = deserialize_users(&bytes).unwrap();
         assert!(s2.is_empty());
     }
@@ -1124,7 +1045,7 @@ mod p0_71_tests {
         s.create("alice", "wonderland", Role::Admin, [4u8; SALT_LEN])
             .unwrap();
         let bytes = serialize_users(&s);
-        assert_eq!(bytes[0], 0xf9, "v8 marker advertised (role attributes)");
+        assert_eq!(bytes[0], 0xf8, "v9 marker advertised (membership rows)");
         let s2 = deserialize_users(&bytes).unwrap();
         let r1 = s.get("alice").unwrap();
         let r2 = s2.get("alice").unwrap();

@@ -75,7 +75,7 @@ fn pg_connect(addr: &str) -> TcpStream {
 }
 
 /// Full SCRAM-SHA-256 login (the same protocol modern PG drivers run).
-fn scram_login(addr: &str, user: &str, password: &str) -> TcpStream {
+pub(crate) fn scram_login(addr: &str, user: &str, password: &str) -> TcpStream {
     let mut s = common::connect_to(addr);
     s.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
     send_startup(&mut s, user);

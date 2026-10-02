@@ -18609,15 +18609,15 @@ pub(crate) fn synth_pg_auth_members(engine: &Engine) -> (Vec<ColumnSchema>, Vec<
             .unwrap_or(crate::role_directory::BOOTSTRAP_OID)
     };
     let mut rows: Vec<Row<'static>> = Vec::new();
-    for (i, (member, role)) in engine.world.users.all_memberships().enumerate() {
+    for (i, (member, role, grantor, o)) in engine.effective_users().grants().enumerate() {
         rows.push(Row::new(alloc::vec![
             Value::BigInt(200_000 + (i as i64)),
             Value::BigInt(oid_of(role)),
             Value::BigInt(oid_of(member)),
-            Value::BigInt(10), // grantor — the bootstrap superuser
-            Value::Bool(false),
-            Value::Bool(true), // inherit_option
-            Value::Bool(true), // set_option
+            Value::BigInt(roles.owner_oid(Some(grantor).filter(|g| !g.is_empty()))),
+            Value::Bool(o.admin),
+            Value::Bool(o.inherit),
+            Value::Bool(o.set),
         ]));
     }
     (schema, rows)

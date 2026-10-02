@@ -30,21 +30,21 @@ impl UserStore {
                 }
             }
         }
-        let members: BTreeSet<String> = self
+        let rows: BTreeSet<_> = self
             .memberships
             .keys()
             .chain(theirs.memberships.keys())
             .chain(start.memberships.keys())
             .cloned()
             .collect();
-        for m in members {
-            if self.memberships.get(&m) == start.memberships.get(&m) {
-                match theirs.memberships.get(&m) {
-                    Some(r) => {
-                        self.memberships.insert(m, r.clone());
+        for k in rows {
+            if self.memberships.get(&k) == start.memberships.get(&k) {
+                match theirs.memberships.get(&k) {
+                    Some(o) => {
+                        self.memberships.insert(k, *o);
                     }
                     None => {
-                        self.memberships.remove(&m);
+                        self.memberships.remove(&k);
                     }
                 }
             }

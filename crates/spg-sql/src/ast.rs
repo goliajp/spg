@@ -16,6 +16,7 @@ mod default_privileges;
 mod grant_scope;
 mod maintain;
 mod objects;
+mod role_grant;
 mod roles;
 mod routine;
 mod schema;
@@ -25,6 +26,7 @@ pub use default_privileges::{AlterDefaultPrivilegesStatement, DefaultPrivObjects
 pub use grant_scope::AllInSchemaKind;
 pub use maintain::MaintainKind;
 pub use objects::TsMapping;
+pub use role_grant::RoleGrantOpts;
 pub use roles::RoleAttrs;
 pub use routine::{
     FunctionArg, FunctionArgMode, FunctionArgType, FunctionBody, FunctionReturn, RoutineKind,
@@ -2074,10 +2076,7 @@ pub struct CreateUserStatement {
     /// Empty when the statement carried no PASSWORD — legal for a bare
     /// `CREATE ROLE`, which cannot log in anyway.
     pub password: String,
-    /// One of `admin` / `readwrite` / `readonly`. Stored verbatim from
-    /// the parser; the engine validates against `Role::parse` so a
-    /// typo lands as a runtime error with a clear message rather than
-    /// a parse failure.
+    /// SPG's own `admin` / `readwrite` / `readonly`, checked by the engine.
     pub role: String,
     /// What the statement said; the rest takes the default for its spelling.
     pub attrs: RoleAttrs,
@@ -4269,6 +4268,8 @@ impl Statement {
             | Self::AlterRoleRename { .. }
             | Self::AlterRoleAttributes { .. }
             | Self::SetDbRoleSetting { .. } => Some("ALTER ROLE"),
+            Self::Grant(g) if matches!(g.object, GrantObject::Roles { .. }) => Some("GRANT ROLE"),
+            Self::Revoke(g) if matches!(g.object, GrantObject::Roles { .. }) => Some("REVOKE ROLE"),
             Self::Grant { .. } => Some("GRANT"),
             Self::Revoke { .. } => Some("REVOKE"),
             Self::AlterDefaultPrivileges(_) => Some("ALTER DEFAULT PRIVILEGES"),
@@ -6607,23 +6608,16 @@ impl Statement {
 /// A GRANT or REVOKE: `Statement::Grant` / `Statement::Revoke` says which.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GrantStatement {
-    /// The privileges. EMPTY = `ALL [PRIVILEGES]`. In the role-membership shape
-    /// (`GRANT devs TO alice`, no ON clause) these words are ROLE NAMES, which
-    /// is why they keep the case the user typed.
+    /// The privileges; empty is `ALL [PRIVILEGES]`.
     pub privileges: Vec<GrantPriv>,
-    /// What the privileges are on.
     pub object: GrantObject,
-    /// The roles granted to / revoked from.
     pub grantees: Vec<RoleSpec>,
-    /// GRANT: a trailing `WITH GRANT OPTION`. REVOKE: a leading
-    /// `GRANT OPTION FOR` (revoke only the right to re-grant, keep the
-    /// privilege itself).
+    /// GRANT's `WITH GRANT OPTION`; REVOKE's `GRANT OPTION FOR`.
     pub grant_option: bool,
 }
 
-/// v7.39 (read01 round 59) — one privilege in a GRANT, with the optional COLUMN
-/// list PG allows per privilege: `GRANT SELECT (a, b), INSERT (c) ON t TO dan`.
-/// An empty column list means the privilege is table-wide.
+/// One privilege in a GRANT and its columns (`SELECT (a, b)`); none is the
+/// whole table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GrantPriv {
     pub word: String,
@@ -6634,10 +6628,13 @@ pub struct GrantPriv {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GrantObject {
-    /// `ON [TABLE] a, b` — the enforced case.
+    /// `ON [TABLE] a, b`.
     Tables(Vec<String>),
     /// `GRANT devs TO alice`: role membership; the grantees are the members.
-    Roles(Vec<String>),
+    Roles {
+        roles: Vec<String>,
+        opts: RoleGrantOpts,
+    },
     /// `ON SEQUENCE a, b`: SELECT (currval), UPDATE (setval), USAGE (nextval).
     Sequences(Vec<String>),
     /// `ON SCHEMA s`: USAGE / CREATE.
@@ -6684,8 +6681,8 @@ impl GrantStatement {
                 let names: Vec<_> = t.iter().map(|n| quote_ident(n)).collect();
                 alloc::format!("TABLE {}", names.join(", "))
             }
-            GrantObject::Roles(r) => {
-                let names: Vec<_> = r.iter().map(|n| quote_ident(n)).collect();
+            GrantObject::Roles { roles, .. } => {
+                let names: Vec<_> = roles.iter().map(|n| quote_ident(n)).collect();
                 names.join(", ")
             }
             GrantObject::Sequences(n) => {
@@ -6722,12 +6719,15 @@ impl GrantStatement {
             GrantObject::Other(k) => k.clone(),
         };
         let who: Vec<String> = self.grantees.iter().map(ToString::to_string).collect();
-        if let GrantObject::Roles(_) = &self.object {
+        if let GrantObject::Roles { opts, .. } = &self.object {
             let _ = if grant {
                 write!(s, "GRANT {obj} TO {}", who.join(", "))
+            } else if let Some(w) = opts.revoked_option() {
+                write!(s, "REVOKE {w} OPTION FOR {obj} FROM {}", who.join(", "))
             } else {
                 write!(s, "REVOKE {obj} FROM {}", who.join(", "))
             };
+            opts.render(grant, &mut s);
             return s;
         }
         if grant {

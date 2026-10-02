@@ -13,10 +13,10 @@ fn refused(msg: alloc::string::String) -> EngineError {
 
 impl Engine {
     pub(crate) fn rename_role(&mut self, old: &str, new: &str) -> Result<(), EngineError> {
-        self.check_drop_role()?;
         if !self.role_exists(old) {
             return Err(refused(format!("role \"{old}\" does not exist")));
         }
+        self.check_role_admin("rename role", "rename", old)?;
         if old == self.session_user() {
             return Err(refused("session user cannot be renamed".into()));
         }
@@ -55,20 +55,7 @@ impl Engine {
         if !self.role_exists(name) {
             return Err(refused(format!("role \"{name}\" does not exist")));
         }
-        if !self.is_superuser() {
-            let detail = if superuser.is_some() {
-                String::from(
-                    "Only roles with the SUPERUSER attribute may change the SUPERUSER attribute.",
-                )
-            } else {
-                format!(
-                    "Only roles with the CREATEROLE attribute and the ADMIN option on role \"{name}\" may alter this role."
-                )
-            };
-            return Err(refused(format!(
-                "permission denied to alter role DETAIL: {detail}"
-            )));
-        }
+        self.check_alter_role_attrs(name, a)?;
         let dir = crate::role_directory::RoleDirectory::of(self);
         let Some(now) = dir.entries().iter().find(|e| e.name == name) else {
             return Err(refused(format!("role \"{name}\" does not exist")));
