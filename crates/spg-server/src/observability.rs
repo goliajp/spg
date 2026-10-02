@@ -603,7 +603,7 @@ fn approx_row_bytes(schema: &TableSchema) -> u64 {
                 | DataType::AnyArray
                 | DataType::AclItemArray
                 | DataType::Char1Array
-                | DataType::RegTypeArray => 0,
+                | DataType::RegArray(_) => 0,
                 DataType::SmallInt => 2,
                 DataType::Int => 4,
                 DataType::Real => 4,

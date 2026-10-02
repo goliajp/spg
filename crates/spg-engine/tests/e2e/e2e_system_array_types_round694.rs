@@ -104,10 +104,10 @@ fn round694_an_oid_array_reports_its_own_type() {
     assert_eq!(one(&mut e, "SELECT pg_typeof(1::oid)"), "oid");
 }
 
-/// A recorded difference, not an agreement: PG gives `{text}` here.
-/// Pinned so the day it changes, someone sees it.
+/// An array of regtype values names its types, as PG does (9.2.0; it
+/// rendered the oids).
 #[test]
-fn round694_array_of_regtype_still_renders_the_oid() {
+fn round694_array_of_regtype_names_its_types() {
     let mut e = Engine::new();
-    assert_eq!(one(&mut e, "SELECT ARRAY['text'::regtype]"), "{25}");
+    assert_eq!(one(&mut e, "SELECT ARRAY['text'::regtype]"), "{text}");
 }

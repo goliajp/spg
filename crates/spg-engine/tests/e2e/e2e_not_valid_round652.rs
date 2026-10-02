@@ -237,15 +237,14 @@ fn round652_g_reg_casts_survive_in_lists_and_arrays() {
     );
 }
 
-/// The array built from reg values is a bigint array, not text: the
-/// classification arm and the materialisation arm are two lists that have
-/// to agree, and teaching only the first one panicked on the wire.
+/// The array built from reg values keeps their type (9.2.0; it was a
+/// bigint array), and a wire client can read it.
 #[test]
 fn round652_h_a_reg_array_is_an_oid_array() {
     let mut e = Engine::new();
     assert_eq!(
         one(&mut e, "SELECT pg_typeof(ARRAY['pg_class'::regclass])"),
-        "bigint[]"
+        "regclass[]"
     );
     assert_eq!(
         one(

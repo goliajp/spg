@@ -1523,12 +1523,8 @@ fn apply_function_dispatch(
         }
     }
     match name {
-        // v7.38 P0 元机制 A — SQL-facing handles for the injection
-        // points framework. Tests call these to attach an action
-        // (`wait` / `error[:msg]` / `notice[:msg]`) to a registered
-        // point, wake parked threads, or detach. Release builds
-        // (feature off) reject the calls outright so a production
-        // SPG can't be coerced into deadlocking.
+        // v7.38 — injection-point handles for tests; release builds
+        // (feature off) reject them, so production cannot be deadlocked.
         "spg_injection_attach" => spg_injection_attach(args),
         "spg_injection_wakeup" => spg_injection_wakeup(args),
         "spg_injection_detach" => spg_injection_detach(args),
@@ -1538,13 +1534,8 @@ fn apply_function_dispatch(
         | "currval" | "setval" => {
             super::sequence_fns::apply(name, args, ctx)
         }
-        // v7.22 (round-13) — char_length / character_length are the
-        // SQL-standard spellings PG accepts everywhere; pg_dump
-        // CHECK predicates carry them verbatim.
-        // v7.39 (round 510) — `length(bytea, encoding)` reads the bytes in
-        // the named encoding and counts CHARACTERS, which is why it takes an
-        // encoding at all. SPG stores text as UTF-8 and only accepts UTF-8
-        // here; another encoding name says so rather than counting wrong.
+        // v7.39 (round 510) — `length(bytea, encoding)` counts CHARACTERS in
+        // the named encoding; only UTF-8 is accepted, and another says so.
         "length" if args.len() == 2 => match (&args[0], &args[1]) {
             (Value::Null, _) | (_, Value::Null) => Ok(Value::Null),
             (Value::Bytes(b), enc) => {
@@ -6087,6 +6078,9 @@ fn apply_function_dispatch(
             } else {
                 (&args[1], &args[0], true)
             };
+            if let Some(v) = super::reg_arrays::concat(&args[0], &args[1]) {
+                return Ok(v);
+            }
             let push_text = |items: &[Option<String>], el: Option<String>| {
                 let mut out: alloc::vec::Vec<Option<String>> = items.to_vec();
                 if prepend {
@@ -6189,6 +6183,9 @@ fn apply_function_dispatch(
         "array_cat" => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("array_cat"), types: arg_type_list(args) });
+            }
+            if let Some(v) = super::reg_arrays::concat(&args[0], &args[1]) {
+                return Ok(v);
             }
             match (&args[0], &args[1]) {
                 (Value::Null, other) | (other, Value::Null) => {

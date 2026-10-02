@@ -1335,7 +1335,7 @@ pub(crate) fn write_data_type(out: &mut Vec<u8>, t: DataType) {
         DataType::AnyArray => out.push(90),
         DataType::AclItemArray => out.push(91),
         DataType::Char1Array => out.push(92),
-        DataType::RegTypeArray => out.push(93),
+        DataType::RegArray(e) => crate::reg_array::write_type(out, e),
         DataType::Reg(kind) => {
             out.push(94);
             out.push(kind.tag());
@@ -1556,7 +1556,7 @@ impl Cursor<'_> {
             90 => Ok(DataType::AnyArray),
             91 => Ok(DataType::AclItemArray),
             92 => Ok(DataType::Char1Array),
-            93 => Ok(DataType::RegTypeArray),
+            93 | 95 => self.read_reg_array_type(tag),
             94 => {
                 let tag = self.read_u8()?;
                 crate::RegKind::from_tag(tag)
@@ -2072,14 +2072,13 @@ fn value_body_encoded_len(v: &Value<'_>, _ty: DataType) -> usize {
         // v8.0 — `void` is transient for the same reason: it is what a
         // void-returning function answers with, never a stored column.
         Value::Void => 0,
-        // v7.39 (round 640) — an `xid` column persists the 8-byte body
-        // its BIGINT sibling does.
+        // v7.39 (round 640) — an `xid` column persists BIGINT's 8 bytes.
         Value::Xid(_) => 8,
-        // an object-identifier alias column stores the oid and the name
-        // it read as when written
+        // an object-identifier alias column stores the oid and its name
         Value::RegClass(_, n) | Value::RegProc(_, n) | Value::RegType(_, n) | Value::Reg(_, _, n) => {
             8 + if n.len() >= STR_LEN_ESCAPE as usize { 6 } else { 2 } + n.len()
         }
+        Value::RegArray(_, items) => crate::reg_array::tagged_len(items) - 1,
         Value::Tid(..) | Value::Cid(_) => 0,
         Value::Null => 0,
         // v7.37.5 β-P2 — INTERVAL is a 16-byte fixed body:
@@ -2247,6 +2246,9 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
         | (Value::Reg(_, oid, _), DataType::Reg(_)) => {
             out.extend_from_slice(&oid.to_le_bytes());
             write_str(out, reg::reg_name(v));
+        }
+        (Value::RegArray(e, items), DataType::RegArray(_)) => {
+            crate::reg_array::write_body(out, *e, items);
         }
         (Value::Float(x), DataType::Float) => out.extend_from_slice(&x.to_le_bytes()),
         (Value::Real(x), DataType::Real) => out.extend_from_slice(&x.to_le_bytes()),
@@ -2912,9 +2914,8 @@ fn write_value_encoded_len(v: &Value<'_>) -> usize {
         Value::RegClass(..) | Value::RegType(..) | Value::RegProc(..) | Value::Reg(..) => {
             1 + 1 + value_body_encoded_len(v, DataType::RegClass)
         }
-        // Range-of-range and other nested cases — not currently
-        // representable but defensively measured via the dense
-        // body when the data_type is known.
+        Value::RegArray(_, items) => crate::reg_array::tagged_len(items),
+        // anything else, by its dense body
         other => {
             let ty = other.data_type().unwrap_or(DataType::Int);
             1 + value_body_encoded_len(other, ty)
@@ -2924,15 +2925,13 @@ fn write_value_encoded_len(v: &Value<'_>) -> usize {
 
 pub(crate) fn write_value(out: &mut Vec<u8>, v: &Value<'_>) {
     match v {
-        // v7.38 (read01, T9) — a composite is transient (never persisted); the
-        // binary codec encodes it as absent (the text protocol renders it via
-        // value_to_text and row_to_json converts it to JSON before storage).
+        // v7.38 (read01, T9) — a composite is transient: encoded as absent.
         Value::Composite(_) => out.push(0),
-        // v8.0 — `void`, transient like the composite above.
         Value::Void => out.push(0),
         Value::RegClass(..) | Value::RegType(..) | Value::RegProc(..) | Value::Reg(..) => {
             reg::write_tagged(out, v);
         }
+        Value::RegArray(e, items) => crate::reg_array::write_tagged(out, *e, items),
         Value::Tid(..) | Value::Xid(_) | Value::Cid(_) => out.push(0),
         Value::Null => out.push(0),
         Value::SmallInt(n) => {
@@ -4086,8 +4085,8 @@ impl<'a> Cursor<'a> {
             | DataType::PgNodeTree
             | DataType::AnyArray
             | DataType::AclItemArray
-            | DataType::Char1Array
-            | DataType::RegTypeArray => Ok(Value::Text(Cow::Owned(self.read_str()?))),
+            | DataType::Char1Array => Ok(Value::Text(Cow::Owned(self.read_str()?))),
+            DataType::RegArray(_) => self.read_reg_array_tagged(),
             // v7.38 (read01, T11) — a CHAR(n) column reads back as bpchar.
             DataType::Char(_) => Ok(Value::BpChar(Cow::Owned(self.read_str()?))),
             DataType::Vector {
@@ -4960,6 +4959,7 @@ impl<'a> Cursor<'a> {
         match tag {
             0 => Ok(Value::Null),
             68 => self.read_reg_tagged(),
+            69 => self.read_reg_array_tagged(),
             1 => Ok(Value::Int(self.read_i32()?)),
             2 => Ok(Value::BigInt(self.read_i64()?)),
             3 => Ok(Value::Float(self.read_f64()?)),

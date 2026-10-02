@@ -183,12 +183,8 @@ pub(super) fn apply_unary(op: UnOp, v: Value<'static>) -> Result<Value<'static>,
                 NK::NegInf => Ok(Value::numeric_special(NK::PosInf)),
             }
         }
-        // v7.40.0 — a numeric too wide for the i128 fast path. Unary
-        // minus had an arm for `Numeric` and none for `NumericBig`, so
-        // `SELECT -1e308` — which PostgreSQL 18.6 answers — failed with
-        // "operator does not exist: - numeric", naming the type it had
-        // just refused to negate. Found by the MySQL corpus, but the
-        // defect is on both faces.
+        // v7.40.0 — a numeric too wide for the i128 fast path: `SELECT
+        // -1e308` failed with "operator does not exist: - numeric".
         (UnOp::Neg, Value::NumericBig(b)) => Ok(Value::NumericBig(alloc::boxed::Box::new(b.neg()))),
         // NOTE: PG has no `- money` operator (unary minus on money is an
         // error there), so money is intentionally NOT handled here.
@@ -2959,6 +2955,9 @@ fn char1_concat_is_ambiguous(l: &Value<'static>, r: &Value<'static>) -> Option<E
 }
 
 fn text_concat<'a>(l: &'a Value<'static>, r: &'a Value<'static>) -> Value<'static> {
+    if let Some(v) = super::reg_arrays::concat(l, r) {
+        return v;
+    }
     // v7.38 (read01, T11) — bpchar concatenates with its trailing blanks
     // removed (`'ab'::char(4) || 'x'` = `abx`).
     if matches!(l, Value::BpChar(_)) || matches!(r, Value::BpChar(_)) {
@@ -2993,15 +2992,11 @@ fn text_concat<'a>(l: &'a Value<'static>, r: &'a Value<'static>) -> Value<'stati
             bytes: alloc::borrow::Cow::Owned(out),
         };
     }
-    // v7.11.8 — PG `||` overloads: TEXT[] || TEXT[] = concatenated array;
-    // TEXT[] || TEXT (or TEXT || TEXT[]) prepends/appends the single
-    // element. NULL || anything = NULL (PG semantics for arrays;
-    // text concat treats NULL the same way after value_to_text).
+    // v7.11.8 — PG `||`: arrays concatenate, an element is appended or
+    // prepended, and NULL || anything is NULL.
     match (l, r) {
         (Value::Null, _) | (_, Value::Null) => {
-            // PG text concat: NULL || x = NULL. Array concat: NULL || x = NULL.
-            // Keep the legacy text path (value_to_text handles Null as ""),
-            // but for arrays we surface real NULL to match PG.
+            // NULL || x is NULL; an array side answers a real NULL
             if matches!(
                 l,
                 Value::TextArray(_) | Value::IntArray(_) | Value::BigIntArray(_) | Value::Bytes(_)
@@ -6295,11 +6290,13 @@ pub(super) fn compare(
             })?;
             au.cmp(b)
         }
-        // v7.37.16 — element-wise array ordering for `=` / `<>` /
-        // `<` / `<=` / `>` / `>=`. PG compares same-type arrays with
-        // `array_cmp`; see `cmp_array` for the NULL / length rules.
+        // v7.37.16 — element-wise array ordering (reg* arrays by oid), as
+        // PG's `array_cmp`; see `cmp_array` for the NULL / length rules.
         (Value::IntArray(a), Value::IntArray(b)) => cmp_array(a, b),
         (Value::BigIntArray(a), Value::BigIntArray(b)) => cmp_array(a, b),
+        (Value::RegArray(ea, a), Value::RegArray(eb, b)) if ea == eb => {
+            cmp_array(&super::reg_arrays::oids(a), &super::reg_arrays::oids(b))
+        }
         (Value::SmallIntArray(a), Value::SmallIntArray(b)) => cmp_array(a, b),
         // 7.38.1 S5.1 — cross-width integer array comparison, as PG
         // coerces int2[]/int4[]/int8[] to a common type before

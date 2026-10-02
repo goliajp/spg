@@ -7923,10 +7923,9 @@ fn encode_one_raw(out: &mut String, v: &Value) {
         Value::Money(m) => {
             let _ = write!(out, "M{m}|");
         }
-        // v7.5.0 — Value is #[non_exhaustive] for downstream
-        // forward-compat. Any future variant lacking explicit
-        // handling here will share a debug-derived group key,
-        // which is observably wrong but won't crash.
+        v if crate::eval::reg_arrays::group_key(v, out) => {}
+        // v7.5.0 — Value is #[non_exhaustive]: a variant without an arm
+        // here shares a debug-derived key, observably wrong but no crash.
         _ => {
             out.push('?');
             out.push_str(&format!("{v:?}"));

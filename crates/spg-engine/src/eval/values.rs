@@ -502,6 +502,7 @@ pub fn value_to_text_styled(v: &Value, style: &crate::eval::RenderStyle) -> Stri
         | Value::Reg(_, _, name) => {
             crate::reg_names::reg_text(v).unwrap_or_else(|| name.to_string())
         }
+        Value::RegArray(e, items) => super::reg_arrays::text(*e, items),
         // v7.39 (round 511) — PG renders a tid `(block,offset)`.
         Value::Tid(b, o) => alloc::format!("({b},{o})"),
         // A transaction / command id renders as its number.
@@ -529,6 +530,7 @@ pub(crate) fn array_len(v: &Value) -> Option<usize> {
         | Value::JsonbArray(items) => Some(items.len()),
         Value::IntArray(items) => Some(items.len()),
         Value::BigIntArray(items) => Some(items.len()),
+        Value::RegArray(_, items) => Some(items.len()),
         Value::SmallIntArray(items) => Some(items.len()),
         // v7.39.11 — the catalog vectors ARE arrays; only their I/O
         // differs. Without these two arms `= ANY (i.indkey)` raised.
@@ -597,12 +599,9 @@ pub(super) fn array_2d_dims(v: &Value) -> Option<(usize, usize)> {
     }
 }
 
-/// The `pos`-th (0-based) element of a 1-D array as an owned scalar
-/// `Value` (a NULL hole becomes `Value::Null`), or `None` when `pos` is
-/// out of range or `v` is not a 1-D array. O(1) per element. This is the
-/// single per-type element menu shared by array subscript and
-/// array_position / array_positions, which previously only matched
-/// Text/Int/BigInt arrays and errored on every other element type.
+/// The `pos`-th (0-based) element of a 1-D array as an owned scalar (a
+/// NULL hole is `Value::Null`); `None` out of range or for no 1-D array.
+/// The per-type element menu every array function shares.
 pub(crate) fn array_element_at(v: &Value, pos: usize) -> Option<Value<'static>> {
     use alloc::borrow::Cow;
     macro_rules! nth {
@@ -659,18 +658,14 @@ pub(crate) fn array_element_at(v: &Value, pos: usize) -> Option<Value<'static>> 
             addr: *addr,
         }),
         Value::XmlArray(items) => nth!(items, |x| Value::Xml(Cow::Owned(x.clone()))),
+        Value::RegArray(e, items) => super::reg_arrays::element(*e, items, pos),
         _ => None,
     }
 }
 
 /// v7.39 (read01 round 72) — rebuild an array of the SAME variant as `model`
-/// from a list of element values. The mirror of `array_element_at`, and the
-/// piece that was missing: without it, every array function that BUILDS a result
-/// was written variant by variant, and the variants nobody had needed yet were
-/// simply absent (`array_remove` had int arms only — see round 71).
-///
-/// A value that does not fit the model's element type is a caller error, and the
-/// caller phrases it; here it becomes `None`.
+/// from element values: the mirror of `array_element_at`. A value that does
+/// not fit the element type is the caller's error to phrase (`None` here).
 pub(super) fn array_rebuild(model: &Value<'_>, elems: &[Value<'static>]) -> Option<Value<'static>> {
     macro_rules! build {
         ($variant:ident, $conv:expr) => {{
@@ -694,6 +689,7 @@ pub(super) fn array_rebuild(model: &Value<'_>, elems: &[Value<'static>]) -> Opti
         }
     };
     match model {
+        Value::RegArray(e, _) => super::reg_arrays::rebuild(*e, elems),
         Value::TextArray(_) => build!(TextArray, |e: &Value<'_>| match e {
             Value::Text(s) => Some(s.as_ref().to_string()),
             _ => None,
@@ -919,6 +915,9 @@ pub(crate) fn build_array_from_values(vals: &[Value<'static>]) -> Value<'static>
 /// type. `None` for an empty list or a mix.
 pub(crate) fn homogeneous_typed_array(vals: &[Value<'static>]) -> Option<Value<'static>> {
     let first = vals.iter().find(|v| !matches!(v, Value::Null))?;
+    if spg_storage::RegElem::of(first).is_some() {
+        return super::reg_arrays::from_values(vals);
+    }
     macro_rules! collect {
         ($variant:ident, $pat:pat => $val:expr) => {{
             let mut out = alloc::vec::Vec::with_capacity(vals.len());

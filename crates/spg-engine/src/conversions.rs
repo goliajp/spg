@@ -2458,6 +2458,11 @@ pub(crate) fn with_lower_name<R>(name: &str, f: impl FnOnce(&str) -> R) -> R {
     f(&name.to_ascii_lowercase())
 }
 
+fn reg_array_of(n: &str) -> Option<spg_storage::RegElem> {
+    n.strip_suffix("_array")
+        .and_then(spg_storage::RegElem::from_type_name)
+}
+
 fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
     // 9.0.0 — the table below is keyed on the `_array` suffix the parser
     // canonicalises postfix `[]` into, so this function answered `None`
@@ -2626,13 +2631,10 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
         // CastTarget variants, so they never reached the postfix `[]`
         // handling); `oid[]` and `name[]` parsed and then met `type
         // "oid_array" does not exist`.
-        // They land on TextArray rather than a variant apiece for the
-        // reason the scalars do NOT: a reg* value renders as a NAME, and
-        // TextArray already carries and renders names. `oid_array` is the
-        // exception and takes BigIntArray, because an OID renders as its
-        // number.
+        // 9.2.0 — a reg* array keeps its element type (`regclass[]`).
         "oid_array" => DataType::OidArray,
-        "name_array" | "regtype_array" | "regclass_array" | "regproc_array" => DataType::TextArray,
+        "name_array" => DataType::TextArray,
+        n if reg_array_of(n).is_some() => DataType::RegArray(reg_array_of(n)?),
         // TIME [WITHOUT TIME ZONE] — first-class since the codec
         // carries Value::Time; the coerce path parses HH:MM:SS.
         "time" | "time without time zone" => DataType::Time,
@@ -6622,15 +6624,12 @@ pub(crate) fn coerce_value(
         // to the column's declared type and coerces the other branch into
         // it, so the coercion table has to know the declaration even
         // though the value shape stays the text it has always been.
-        // 9.0.0 — a `regtype[]` cell is the catalog's TEXT ARRAY.
-        (v @ Value::TextArray(_), DataType::RegTypeArray) => Some(v),
         (
             Value::Text(s),
             DataType::PgNodeTree
             | DataType::AnyArray
             | DataType::AclItemArray
-            | DataType::Char1Array
-            | DataType::RegTypeArray,
+            | DataType::Char1Array,
         ) => Some(Value::text(s)),
         (Value::Text(s), DataType::Name) => {
             let mut cut = s.into_owned();

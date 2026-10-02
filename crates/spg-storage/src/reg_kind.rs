@@ -81,7 +81,11 @@ mod tests {
         let types: alloc::vec::Vec<DataType> = RegKind::ALL
             .into_iter()
             .map(DataType::Reg)
-            .chain([DataType::RegTypeArray])
+            .chain([
+                DataType::RegArray(crate::RegElem::Type),
+                DataType::RegArray(crate::RegElem::Class),
+                DataType::RegArray(crate::RegElem::Other(RegKind::Role)),
+            ])
             .collect();
         for ty in types {
             let mut out = alloc::vec::Vec::new();

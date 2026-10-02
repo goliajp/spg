@@ -164,6 +164,23 @@ fn reference_and_system_types_are_announced_and_encoded_as_pg_does() {
     assert_eq!(r[1], (2206, Some(23u32.to_be_bytes().to_vec())));
     assert_eq!(r[2], (2205, Some(1259u32.to_be_bytes().to_vec())));
 
+    // 9.2.0 — a regclass[] is announced as `_regclass` and sent as an
+    // array of oids: ndim 1, no nulls, element type 2205, one element
+    let r = binary(&mut s, "SELECT ARRAY['pg_class'::regclass]");
+    let mut want = Vec::new();
+    for word in [1u32, 0, 2205, 1, 1, 4, 1259] {
+        want.extend_from_slice(&word.to_be_bytes());
+    }
+    assert_eq!(r[0], (2210, Some(want)));
+    assert_eq!(
+        describe_oid(&mut s, "SELECT '{pg_class}'::regclass[]"),
+        2210
+    );
+    assert_eq!(
+        describe_oid(&mut s, "SELECT ('{pg_class}'::regclass[])[1]"),
+        2205
+    );
+
     let r = binary(&mut s, "SELECT ctid, xmin, cmin, tableoid FROM bt");
     assert_eq!(r[0], (27, Some(vec![0, 0, 0, 0, 0, 1])), "ctid (0,1)");
     for (i, (want_oid, name)) in [(28, "xmin"), (29, "cmin"), (26, "tableoid")]

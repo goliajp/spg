@@ -38,6 +38,7 @@ pub mod persistent;
 pub mod persistent_btree;
 pub mod posting;
 pub mod quantize;
+mod reg_array;
 mod reg_kind;
 mod reg_seen;
 mod relations;
@@ -64,6 +65,7 @@ pub use comments::{
 pub use conversions::ConversionDef;
 pub use estimates::{RelEstimates, RelSize};
 pub use oids::{NEW_OID_FLOOR, OidClass, TRANSIENT_OID_FLOOR};
+pub use reg_array::{RegElem, RegItem};
 pub use reg_kind::RegKind;
 pub use reg_seen::{note_reg_columns, note_reg_type, reg_columns_seen};
 pub use schema_acls::DefaultAclKey;
@@ -275,12 +277,8 @@ pub enum DataType {
     /// [`DataType::Tid`], for `cmin` / `cmax`.
     Cid,
     /// 9.0.0 — PG's `regclass` / `regtype` / `regproc`: an oid that
-    /// renders as a name. `Value::RegClass` and friends carried both
-    /// halves already; the DECLARED type did not exist, so
-    /// `pg_typeof(1)`, `'int4'::regtype` and `oid::regclass` all
-    /// described as `text` where PostgreSQL 18.6 describes each as its
-    /// own reg type. Result types only — a column cannot be declared
-    /// with one here.
+    /// renders as a name. Without the DECLARED type `pg_typeof(1)`,
+    /// `'int4'::regtype` and `oid::regclass` all described as `text`.
     RegClass,
     RegType,
     RegProc,
@@ -306,10 +304,8 @@ pub enum DataType {
     AnyArray,
     AclItemArray,
     Char1Array,
-    /// 9.0.0 — `regtype[]` (`_regtype`, oid 2211), which
-    /// `pg_prepared_statements.parameter_types` is declared as. Its cell
-    /// is the text rendering PostgreSQL prints, as the four above.
-    RegTypeArray,
+    /// 9.2.0 — `regclass[]`, `regtype[]` and the other reg* arrays.
+    RegArray(RegElem),
     /// `INTERVAL` — calendar-aware span (months + microseconds). v2.11
     /// supports INTERVAL only as a runtime intermediate (literals,
     /// arithmetic results); on-disk encoding is rejected so this branch
@@ -638,7 +634,7 @@ impl fmt::Display for DataType {
             Self::AnyArray => f.write_str("ANYARRAY"),
             Self::AclItemArray => f.write_str("ACLITEM[]"),
             Self::Char1Array => f.write_str("\"char\"[]"),
-            Self::RegTypeArray => f.write_str("regtype[]"),
+            Self::RegArray(e) => f.write_str(e.array_type_name()),
             Self::Xid8 => f.write_str("XID8"),
             Self::Oid => f.write_str("OID"),
             Self::OidArray => f.write_str("OID[]"),
@@ -1094,7 +1090,6 @@ pub enum Value<'arena> {
     /// reference that renders as the relation name. SPG carries BOTH
     /// (the synthetic oid for catalog joins, the name for display) so
     /// `conrelid = 't'::regclass` and `'t'::regclass::text` agree.
-    /// Eval-only (no column storage).
     RegClass(i64, alloc::boxed::Box<str>),
     /// v7.39 (round 342, V65) — PG `regproc`: an OID-typed FUNCTION
     /// reference that renders as the function name. Same dual shape
@@ -1102,7 +1097,6 @@ pub enum Value<'arena> {
     /// oid half, `pg_proc.oid = 'f'::regproc` cannot join, and a callee
     /// cannot tell `pg_get_functiondef('f'::regproc)` — which PG answers
     /// — from `pg_get_functiondef('f')` — which PG rejects.
-    /// Eval-only (no column storage).
     RegProc(i64, alloc::boxed::Box<str>),
     /// v7.39 (round 648) — PG `regtype`: an OID-typed TYPE reference
     /// that renders as the type name. The third of the shape
@@ -1112,11 +1106,11 @@ pub enum Value<'arena> {
     /// parse the NAME as a number and answered `invalid input syntax
     /// for type oid: "text"` where PG answers 25. `pg_typeof` on one
     /// said `text` rather than `regtype` for the same reason.
-    ///
-    /// Eval-only (no column storage).
     RegType(i64, alloc::boxed::Box<str>),
     /// The other reg* types: the oid and the name it renders as.
     Reg(RegKind, i64, alloc::boxed::Box<str>),
+    /// 9.2.0 — an array of reg* values, each with its oid and name.
+    RegArray(RegElem, Vec<RegItem>),
     /// v7.39 (round 512) — PG `xid` and `cid`, the transaction and command
     /// ids the `xmin` / `xmax` / `cmin` / `cmax` system columns carry.
     ///
@@ -1418,6 +1412,7 @@ impl<'arena> Value<'arena> {
             Self::RegType(..) => Some(DataType::RegType),
             Self::RegProc(..) => Some(DataType::RegProc),
             Self::Reg(kind, ..) => Some(DataType::Reg(*kind)),
+            Self::RegArray(e, _) => Some(DataType::RegArray(*e)),
             Self::Null => None,
         }
     }
@@ -1506,6 +1501,7 @@ impl<'arena> Value<'arena> {
             Value::RegProc(oid, name) => Value::RegProc(oid, name),
             Value::Reg(kind, oid, name) => Value::Reg(kind, oid, name),
             Value::RegType(oid, name) => Value::RegType(oid, name),
+            Value::RegArray(e, items) => Value::RegArray(e, items),
             Value::Point(p) => Value::Point(p),
             Value::Lseg(a, b) => Value::Lseg(a, b),
             Value::Path { points, closed } => Value::Path { points, closed },
@@ -3318,7 +3314,8 @@ impl IndexKey {
             | Value::RegClass(..)
             | Value::RegProc(..)
             | Value::RegType(..)
-            | Value::Reg(..) => None,
+            | Value::Reg(..)
+            | Value::RegArray(..) => None,
             // Interval isn't index-eligible (and can't reach this path
             // through column storage anyway). Float / Real stay out
             // because `f64` is only `PartialOrd`.
@@ -3901,7 +3898,7 @@ pub(crate) fn multi_component_type_ok(ty: DataType) -> bool {
         | DataType::AnyArray
         | DataType::AclItemArray
         | DataType::Char1Array
-        | DataType::RegTypeArray => false,
+        | DataType::RegArray(_) => false,
         // Integers, and everything whose storage IS an i64 with the
         // same order: dates, both timestamps, times, money, year.
         DataType::SmallInt

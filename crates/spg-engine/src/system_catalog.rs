@@ -288,14 +288,12 @@ pub(crate) fn information_schema_data_type(ty: DataType) -> alloc::string::Strin
         return alloc::string::String::from("ARRAY");
     }
     match ty {
-        // The two catalog vectors and the two catalog array types are
-        // arrays to PostgreSQL even though SPG models them as scalars:
-        // `pg_index.indkey` and `pg_class.relacl` both read `ARRAY`.
+        // arrays to PostgreSQL whatever SPG's value shape
         DataType::Int2Vector
         | DataType::OidVector
         | DataType::AclItemArray
         | DataType::Char1Array
-        | DataType::RegTypeArray => alloc::string::String::from("ARRAY"),
+        | DataType::RegArray(_) => alloc::string::String::from("ARRAY"),
         other => pg_data_type_text(other),
     }
 }
@@ -326,7 +324,7 @@ pub(crate) fn pg_data_type_text(ty: DataType) -> alloc::string::String {
         DataType::AnyArray => "anyarray",
         DataType::AclItemArray => "aclitem[]",
         DataType::Char1Array => "\"char\"[]",
-        DataType::RegTypeArray => "regtype[]",
+        DataType::RegArray(e) => e.array_type_name(),
         DataType::SmallInt => "smallint",
         DataType::Float => "double precision",
         DataType::Real => "real",
@@ -897,7 +895,11 @@ pub(crate) fn pg_prepared_statements_schema() -> Vec<ColumnSchema> {
         ColumnSchema::new("name", DataType::Text, false),
         ColumnSchema::new("statement", DataType::Text, false),
         // 9.0.0 — PostgreSQL 18.6 declares it `regtype[]`.
-        ColumnSchema::new("parameter_types", DataType::RegTypeArray, false),
+        ColumnSchema::new(
+            "parameter_types",
+            DataType::RegArray(spg_storage::RegElem::Type),
+            false,
+        ),
         ColumnSchema::new("from_sql", DataType::Bool, false),
     ]
 }
@@ -912,22 +914,20 @@ pub(crate) fn synth_pg_prepared_statements(
             Row::new(alloc::vec![
                 Value::text(name.clone()),
                 Value::text(p.source.clone()),
-                Value::TextArray(
+                Value::RegArray(
+                    spg_storage::RegElem::Type,
                     p.param_types
                         .iter()
-                        // PG reports the CANONICAL type name, so a
-                        // declared `int` comes back `integer`. An
-                        // unrecognised name passes through as written.
+                        // the CANONICAL name (`int` is `integer`), as on PG
                         .map(|t| {
-                            Some(
-                                crate::conversions::type_name_to_data_type(t)
-                                    .map_or_else(|| t.clone(), pg_data_type_text),
-                            )
+                            let name = crate::conversions::type_name_to_data_type(t)
+                                .map_or_else(|| t.clone(), pg_data_type_text);
+                            let oid = crate::conversions::regtype_name_to_oid(&name).unwrap_or(0);
+                            Some((oid, name.into_boxed_str()))
                         })
                         .collect(),
                 ),
-                // Every entry here arrived through SQL PREPARE; the
-                // extended-query path keeps its named plans elsewhere.
+                // every entry here arrived through SQL PREPARE
                 Value::Bool(true),
             ])
         })
@@ -5629,7 +5629,7 @@ pub(crate) fn pg_type_oid(ty: DataType) -> i64 {
         DataType::AnyArray => 2277,
         DataType::AclItemArray => 1034,
         DataType::Char1Array => 1002,
-        DataType::RegTypeArray => 2211,
+        DataType::RegArray(e) => i64::from(e.array_oid()),
         // 9.0.0 — PG's internal single-byte type. Without it every
         // catalog column declared `"char"` reported atttypid 0, so 28
         // pg_attribute rows pointed at no pg_type row at all.

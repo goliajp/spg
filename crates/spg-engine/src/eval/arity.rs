@@ -1058,7 +1058,6 @@ pub(crate) static KNOWN_FUNCTION_NAMES: &[&str] = &[
     "regproc_to_text",
     "regprocedure_to_text",
     "regrole_to_text",
-    "regtype_array",
     "regtype_to_text",
     "repeat",
     "replace",

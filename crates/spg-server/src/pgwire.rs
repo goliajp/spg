@@ -8276,23 +8276,21 @@ fn encode_binary_cell(out: &mut Vec<u8>, v: &Value, ty: DataType) -> Result<(), 
                 .ok_or("binary numeric: value out of range")?;
             put(&numeric_binary(scaled, scale));
         }
-        // v7.39 — 1-D array binary format: ndim, hasnull, element
-        // OID, (len, lower-bound=1), then per-element [len][payload].
+        // v7.39 — 1-D arrays in PG's binary array format (`binary_array`)
         Value::IntArray(items) => put(&binary_array(items, 23, |v, b| {
             b.extend_from_slice(&v.to_be_bytes());
         })),
         Value::BigIntArray(items) => put(&binary_array(items, 20, |v, b| {
             b.extend_from_slice(&v.to_be_bytes());
         })),
+        Value::RegArray(e, items) => put(&binary_array(items, e.type_oid(), |(o, _), b| {
+            b.extend_from_slice(&(*o as u32).to_be_bytes());
+        })),
         Value::SmallIntArray(items) => put(&binary_array(items, 21, |v, b| {
             b.extend_from_slice(&v.to_be_bytes());
         })),
-        // v7.39.11 — PG's catalog vectors ARE arrays on the wire; the
-        // only difference is that their subscripts start at 0, which
-        // the array header carries as the lower bound. Without these
-        // two arms a binary-format client reading `pg_index.indkey`
-        // got "binary result format not implemented" where it used to
-        // read the column as text.
+        // v7.39.11 — PG's catalog vectors ARE arrays on the wire, with a
+        // lower bound of 0.
         Value::Int2Vector(items) => put(&binary_vector(items, 21, |v, b| {
             b.extend_from_slice(&v.to_be_bytes());
         })),
@@ -8909,7 +8907,7 @@ const fn pg_type_oid(ty: DataType) -> u32 {
         DataType::AnyArray => 2277,
         DataType::AclItemArray => 1034,
         DataType::Char1Array => 1002,
-        DataType::RegTypeArray => 2211,
+        DataType::RegArray(e) => e.array_oid(),
         // v7.39 (round 667) — PG's oid type oid.
         DataType::Oid => 26,
         DataType::SmallInt => 21,

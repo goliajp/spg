@@ -1419,9 +1419,8 @@ pub(crate) fn describe_expr_in(
 /// `smallint[]`, and psql — which aligns a column by the type the ROW
 /// STREAM declares — left-aligned a number.
 ///
-/// Reported by sentori against 7.39.11: `\gdesc` gave the right type
-/// for every one of these and the row stream did not, and the tell was
-/// the alignment.
+/// Reported by sentori against 7.39.11 (`\gdesc` was right, the rows
+/// were not).
 pub(crate) fn array_element_type(ty: DataType) -> Option<DataType> {
     Some(match ty {
         DataType::IntArray => DataType::Int,

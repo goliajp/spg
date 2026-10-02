@@ -24,6 +24,7 @@ use spg_sql::ast::{BinOp, CastTarget, ColumnName, Expr, Literal};
 use spg_storage::{ColumnSchema, Row, Value};
 
 pub(crate) mod arity;
+mod array_slices;
 pub(crate) use dml_session::DmlSession;
 pub(crate) mod binop;
 pub(crate) mod cast;
@@ -40,6 +41,7 @@ mod format;
 pub(crate) mod functions;
 mod inet;
 pub(crate) mod math;
+pub(crate) mod reg_arrays;
 pub(crate) mod reg_types;
 mod regexp;
 mod resolve;
@@ -2797,6 +2799,11 @@ fn eval_cast_arm(
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
     let v = eval_expr(expr, row, ctx)?;
+    if let Some(r) = reg_arrays::cast_arm(&v, target, |l, to| {
+        eval_cast_arm(&Expr::Literal(l), to, row, ctx)
+    }) {
+        return r;
+    }
     // The reg* types beyond regclass / regtype / regproc (`reg_types`).
     if let CastTarget::Named(written) = target
         && let Some(kind) = spg_storage::RegKind::from_type_name(written.trim_matches('"'))
@@ -2805,15 +2812,9 @@ fn eval_cast_arm(
             return r;
         }
     }
-    // v7.39 (round 473) — `<oid>::regclass` names the relation.
-    //
-    // The cast itself has no catalog, so it answered the bare number:
-    // `indexrelid::regclass` printed `100001` where PG prints `ix1`, and
-    // pg_class / pg_index rows are read by joining on oids and rendering
-    // them — a tool cannot match the two up. `relation_name_for_oid`
-    // mirrors `relation_oid`'s walks so the two directions agree; an oid
-    // that names nothing keeps rendering as the number, which is what PG
-    // does for a dropped relation's oid too.
+    // v7.39 (round 473) — `<oid>::regclass` names the relation (the cast
+    // itself has no catalog). An oid that names nothing renders as the
+    // number, as PG does for a dropped relation's oid.
     if matches!(target, CastTarget::RegClass)
         && let Some(cat) = ctx.catalog
     {
@@ -3041,17 +3042,9 @@ fn eval_cast_arm(
                     .unwrap_or_else(|| spg_sql::namespace::display_key(&bare));
                 return Ok(Value::RegClass(oid, shown.into()));
             }
-            // v7.39 (round 337, V62) — a name that is no relation at all is
-            // PG's error, not a silent pass-through. `'nope'::regclass`
-            // used to answer the TEXT `nope`, so a downstream
-            // `pg_get_viewdef('nope'::regclass)` reported "no such view"
-            // when the truth is there is no such relation — and a
-            // catalog join on it quietly matched nothing. PG 18.4:
-            // `ERROR: relation "nope" does not exist`. (`to_regclass` is
-            // the spelling that answers NULL instead, and still does.)
-            //
-            // The system views SPG synthesises have no oid space, so they
-            // keep the textual form rather than erroring.
+            // v7.39 (round 337, V62) — a name that is no relation is PG's
+            // error (`to_regclass` answers NULL instead). The system views
+            // SPG synthesises have no oid space and keep the textual form.
             const SYSTEM_RELS: &[&str] = &[
                 "pg_roles",
                 "pg_user",
@@ -3080,8 +3073,7 @@ fn eval_cast_arm(
             }
         }
     }
-    // `::regproc` / `::regprocedure` of a user function or aggregate: the
-    // cast layer has no catalog, so it is resolved here, as `::regclass` is
+    // `::regproc` / `::regprocedure` of a user function or aggregate, here
     if let (CastTarget::Named(tname), Some(cat), Value::Text(s)) = (target, ctx.catalog, &v) {
         let lower = tname.to_ascii_lowercase();
         if matches!(lower.as_str(), "regproc" | "regprocedure") {
@@ -5154,6 +5146,7 @@ fn eval_array_slice_arm(
             let (s, e) = window(items.len(), lo_b, hi_b);
             Ok(Value::BigIntArray(items[s..e].to_vec()))
         }
+        other if let Some(v) = array_slices::slice(&other, |n| window(n, lo_b, hi_b)) => Ok(v),
         other => Err(EvalError::TypeMismatch {
             detail: format!(
                 "slice target must be an array, got {}",
