@@ -2792,17 +2792,11 @@ impl Engine {
             Some(i) => alloc::format!("{}{new}", &old[..=i]),
             None => new,
         };
-        // v7.39 (read01 round 47) — PG rejects a rename onto a name that
-        // already names a relation (42P07), including a rename onto the
-        // table's own name. SPG used to accept both silently.
-        // 9.0.2 — a constraint keeps its name through a table rename, as
-        // PostgreSQL's does: `ALTER TABLE t RENAME TO t3` leaves `t_pkey`
-        // called `t_pkey`. SPG derives an undeclared constraint's name
-        // from the table's, so the key became `t3_pkey` — a different
-        // name for the same object, which a later `ALTER TABLE … DROP
-        // CONSTRAINT t_pkey` could not find. The derived names are written
-        // down before the table's name changes.
+        // a rename onto any relation's name, its own included, is 42P07;
+        // names derived from the table's (an undeclared constraint's, a
+        // serial's sequence) are written down first so they stay put
         self.freeze_constraint_names(&old);
+        self.freeze_serial_sequences(&old);
         if self.active_catalog().get_written(&new, true).is_some() {
             return Err(EngineError::Unsupported(alloc::format!(
                 "relation \"{new}\" already exists"

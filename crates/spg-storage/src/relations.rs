@@ -173,11 +173,7 @@ impl Catalog {
                 }
             }
         }
-        for trig in self.triggers.make_mut().iter_mut() {
-            if trig.table == old {
-                trig.table = new.to_string();
-            }
-        }
+        self.rename_relation_refs(old, new);
         Ok(())
     }
 

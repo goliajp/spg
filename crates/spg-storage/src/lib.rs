@@ -1,8 +1,4 @@
-//! In-memory storage primitives.
-//!
-//! v0.3 is intentionally simple: a flat catalog of tables, each holding rows
-//! as `Vec<Value>` (positional, matching the table's `TableSchema`). No MVCC,
-//! no on-disk format — those land in later milestones.
+//! Storage primitives: the catalog, its tables and their rows.
 #![no_std]
 // v3.3.2 NEON path for l2_distance_sq (aarch64 only). Scoped allow:
 // `unsafe_code = "deny"` at workspace level stays in force for every
@@ -42,6 +38,7 @@ pub mod quantize;
 mod reg_array;
 mod reg_kind;
 mod reg_seen;
+mod relation_refs;
 mod relations;
 mod role_names;
 pub mod row_header;
