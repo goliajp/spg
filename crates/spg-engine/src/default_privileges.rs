@@ -234,7 +234,8 @@ pub(crate) fn synth_pg_default_acl(engine: &Engine) -> (Vec<ColumnSchema>, Vec<R
         .default_acls()
         .iter()
         .enumerate()
-        .map(|(i, ((role, ns, kind), acl))| {
+        .map(|(i, (key, acl))| {
+            let (role, ns, kind) = key;
             let ns_oid = if ns.is_empty() {
                 0
             } else {
@@ -244,7 +245,10 @@ pub(crate) fn synth_pg_default_acl(engine: &Engine) -> (Vec<ColumnSchema>, Vec<R
                     .unwrap_or(0)
             };
             Row::new(alloc::vec![
-                Value::BigInt(DEFAULT_ACL_OID_BASE + i as i64),
+                Value::BigInt(
+                    cat.default_acl_oid(key)
+                        .map_or(DEFAULT_ACL_OID_BASE + i as i64, i64::from)
+                ),
                 Value::BigInt(dir.oid_of(role).unwrap_or(0)),
                 Value::BigInt(ns_oid),
                 Value::Char1(*kind),
@@ -265,5 +269,6 @@ pub(crate) fn default_acl_columns() -> Vec<ColumnSchema> {
     ]
 }
 
-/// Where the rows' own oids start; they are numbered by position.
+/// Where a row's oid comes from when it has none: a row an image before
+/// default privileges were numbered wrote, by its position.
 const DEFAULT_ACL_OID_BASE: i64 = 9_400_000;

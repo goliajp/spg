@@ -51,6 +51,8 @@ pub enum OidClass {
     Collation,
     /// A text search configuration (`pg_ts_config`), by its key.
     TsConfig,
+    /// A default-privileges row (`pg_default_acl`), by role, schema and kind.
+    DefaultAcl,
 }
 
 /// The classes whose key begins with a table's OID.
@@ -64,11 +66,8 @@ const PER_TABLE: [OidClass; 4] = [
 /// The first number the counter hands out.
 pub const NEW_OID_FLOOR: u32 = 1_000_000;
 
-/// Relations that do not outlive the server — temporary tables and views,
-/// a statement's own working tables — number from here, on a counter of
-/// the process's own. Recovery does not replay their creation the way it
-/// replays DDL, so a number taken from the catalog's counter would move
-/// every number handed out after it.
+/// Relations that do not outlive the server number from here on a counter of
+/// the process's own, since recovery does not replay their creation.
 pub const TRANSIENT_OID_FLOOR: u32 = 3_000_000_000;
 
 static NEXT_TRANSIENT: AtomicU32 = AtomicU32::new(TRANSIENT_OID_FLOOR);
@@ -95,6 +94,7 @@ pub(crate) fn class_of(tag: u8) -> Result<OidClass, StorageError> {
         14 => Ok(OidClass::Conversion),
         15 => Ok(OidClass::Collation),
         16 => Ok(OidClass::TsConfig),
+        17 => Ok(OidClass::DefaultAcl),
         t => Err(StorageError::Corrupt(alloc::format!(
             "unknown OID class {t}"
         ))),

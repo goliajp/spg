@@ -51,6 +51,15 @@ pub(crate) fn connect(addr: &str) -> TcpStream {
 
 /// Simple query: every row as `a|b|…`, or the error as `CODE message`.
 pub(crate) fn q(s: &mut TcpStream, sql: &str) -> Result<Vec<String>, String> {
+    q_full(s, sql).map_err(|(e, _)| e)
+}
+
+/// The error a statement raises, as `CODE message`, and its DETAIL.
+pub(crate) fn err_detail(s: &mut TcpStream, sql: &str) -> (String, String) {
+    q_full(s, sql).expect_err(sql)
+}
+
+fn q_full(s: &mut TcpStream, sql: &str) -> Result<Vec<String>, (String, String)> {
     let mut b = sql.as_bytes().to_vec();
     b.push(0);
     let mut out = vec![b'Q'];
@@ -79,15 +88,18 @@ pub(crate) fn q(s: &mut TcpStream, sql: &str) -> Result<Vec<String>, String> {
                 rows.push(cells.join("|"));
             }
             b'E' => {
-                let (mut code, mut text) = (String::new(), String::new());
+                let (mut code, mut text, mut detail) =
+                    (String::new(), String::new(), String::new());
                 for field in body.split(|b| *b == 0) {
+                    let value = || String::from_utf8_lossy(&field[1..]).into_owned();
                     match field.first() {
-                        Some(b'C') => code = String::from_utf8_lossy(&field[1..]).into_owned(),
-                        Some(b'M') => text = String::from_utf8_lossy(&field[1..]).into_owned(),
+                        Some(b'C') => code = value(),
+                        Some(b'M') => text = value(),
+                        Some(b'D') => detail = value(),
                         _ => {}
                     }
                 }
-                err = Some(format!("{code} {text}"));
+                err = Some((format!("{code} {text}"), detail));
             }
             b'Z' => return err.map_or(Ok(rows), Err),
             _ => {}

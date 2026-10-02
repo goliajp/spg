@@ -5742,23 +5742,11 @@ impl Engine {
                     "cannot drop role {name} because it is required by the database system"
                 )));
             }
-            // a role still holding privileges would leave dangling aclitems
-            let depends: alloc::vec::Vec<alloc::string::String> = self
-                .active_catalog()
-                .table_names()
-                .into_iter()
-                .filter(|t| {
-                    self.active_catalog().get(t).is_some_and(|tb| {
-                        let (s, named) = (tb.schema(), |r: &str| r.eq_ignore_ascii_case(name));
-                        s.acl.iter().flatten().any(|a| named(&a.grantee))
-                            || s.owner.as_deref().is_some_and(named)
-                    })
-                })
-                .collect();
+            let depends = self.role_dependencies(name);
             if !depends.is_empty() {
                 return Err(EngineError::Unsupported(alloc::format!(
-                    "role \"{name}\" cannot be dropped because some objects depend on it DETAIL: privileges for table {}",
-                    depends.join(", ")
+                    "role \"{name}\" cannot be dropped because some objects depend on it\nDETAIL:  {}",
+                    depends.join("\n")
                 )));
             }
         }

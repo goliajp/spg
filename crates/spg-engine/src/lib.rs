@@ -87,6 +87,7 @@ mod index_access;
 mod index_def;
 mod info_schema;
 mod info_schema_columns;
+mod role_deps;
 mod schema_acl;
 mod session_scope;
 mod type_acl;
@@ -202,10 +203,7 @@ pub const PG_VERSION_STRING: &str = "PostgreSQL 18.6 (spg)";
 /// v7.39 — SPG used to advertise an 8.0 lineage, and the reason given
 /// was capability negotiation: "so caching_sha2 capable clients don't
 /// downgrade preemptively". That fixed SPG to a release line it does not
-/// track, and it showed: the handshake said `8.0.0-spg-v…`, `@@version`
-/// said `8.0.35-spg`, and `version()` answered `PostgreSQL 18.6 (spg)`
-/// -- three answers to one question on one wire, one of them naming the
-/// wrong product entirely.
+/// track: the handshake, `@@version` and `version()` gave three answers.
 ///
 /// The rule now is the same one the PG side follows: track the current
 /// stable release of the engine SPG claims to be, and keep the

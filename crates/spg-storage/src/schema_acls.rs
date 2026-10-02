@@ -13,10 +13,14 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::codec::{Cursor, write_str, write_u16, write_u32};
-use crate::{AclItem, Catalog, NonTableKind, StorageError};
+use crate::{AclItem, Catalog, NonTableKind, OidClass, StorageError};
 
 /// `(role, schema or "", object type)`.
 pub type DefaultAclKey = (String, String, u8);
+
+fn default_acl_oid_key(key: &DefaultAclKey) -> String {
+    alloc::format!("{}\0{}\0{}", key.0, key.1, char::from(key.2))
+}
 
 pub(crate) fn write_acl(out: &mut Vec<u8>, acl: &[AclItem]) {
     write_u16(out, u16::try_from(acl.len()).expect("≤ 65k aclitems"));
@@ -128,12 +132,24 @@ impl Catalog {
         &self.default_acls
     }
 
+    /// A default-privileges row, made (and numbered) if there was none.
     pub fn default_acl_mut(&mut self, key: DefaultAclKey) -> &mut Vec<AclItem> {
+        let k = default_acl_oid_key(&key);
+        if self.oid_of(OidClass::DefaultAcl, &k).is_none() {
+            self.assign_oid(OidClass::DefaultAcl, &k);
+        }
         self.default_acls.make_mut().entry(key).or_default()
     }
 
     pub fn remove_default_acl(&mut self, key: &DefaultAclKey) {
         self.default_acls.make_mut().remove(key);
+        self.forget_oid(OidClass::DefaultAcl, &default_acl_oid_key(key));
+    }
+
+    /// The oid of a default-privileges row, in the order rows were made.
+    #[must_use]
+    pub fn default_acl_oid(&self, key: &DefaultAclKey) -> Option<u32> {
+        self.oid_of(OidClass::DefaultAcl, &default_acl_oid_key(key))
     }
 
     /// A dropped schema takes its ACL and owner with it.
