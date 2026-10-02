@@ -54,3 +54,48 @@ fn a_schemas_partitions_and_triggers_are_where_pg_dump_reads_them() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+/// An inheritance child depends on its parent in `pg_depend`, which is
+/// how `pg_dump` orders the parent's CREATE TABLE first; and a default
+/// naming a sequence is a default `pg_dump` writes.
+#[test]
+fn a_dump_creates_a_parent_before_its_child_and_keeps_named_defaults() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for sql in [
+        "CREATE SCHEMA s",
+        "CREATE TABLE s.p (a int)",
+        "CREATE TABLE s.kid (x int) INHERITS (s.p)",
+        "CREATE TABLE p2 (a int)",
+        "CREATE TABLE kid2 (x int) INHERITS (p2)",
+        "CREATE SEQUENCE s.q",
+        "CREATE TABLE s.c (id int, n int)",
+        "ALTER TABLE s.c ALTER n SET DEFAULT nextval('s.q')",
+    ] {
+        ok(&mut s, sql);
+    }
+    let mut edges = ok(
+        &mut s,
+        "SELECT objid::regclass, refobjid::regclass, deptype FROM pg_depend \
+         WHERE classid = 'pg_class'::regclass AND refclassid = 'pg_class'::regclass \
+         AND objid IN ('s.kid'::regclass, 'kid2'::regclass) AND refobjsubid = 0",
+    );
+    edges.sort();
+    assert_eq!(edges, ["kid2|p2|n", "s.kid|s.p|n"]);
+    assert_eq!(
+        ok(
+            &mut s,
+            "SELECT relname, relhassubclass FROM pg_class WHERE relname IN ('p', 'p2') ORDER BY 1"
+        ),
+        ["p|t", "p2|t"]
+    );
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT atthasdef FROM pg_attribute WHERE attrelid = 's.c'::regclass AND attname = 'n'"
+        ),
+        "t"
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

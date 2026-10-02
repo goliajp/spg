@@ -2063,31 +2063,28 @@ pub(crate) fn synth_pg_depend(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'sta
             rows.push(dep_row((2604, row_oid, 0), (1259, seq_oid, 0), "n"));
         }
     }
-    for tname in cat.visible_relation_keys() {
-        // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client
-        // reads and `nsp` the schema column it belongs in, while every
-        // catalog lookup below goes on `key`.
-        let key = tname;
-        let nsp = alloc::string::String::from(cat.listed_schema(&key));
-        let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
-            continue;
-        };
+    // a partition depends on its parent ('a'), an inheritance child on each
+    // parent ('n'): what orders a parent's CREATE TABLE first in a dump
+    for key in cat.visible_relation_keys() {
         let Some(t) = cat.get_by_key(&key) else {
             continue;
         };
         use spg_storage::PartitionRole as R;
-        let parent = match t.schema().partition_role.as_ref() {
+        let (parents, deptype) = match t.schema().partition_role.as_ref() {
             Some(
                 R::Range { parent_name, .. }
                 | R::List { parent_name, .. }
                 | R::Hash { parent_name, .. }
                 | R::Default { parent_name, .. },
-            ) => parent_name,
+            ) => (core::slice::from_ref(parent_name), "a"),
+            Some(R::Inherits { parent_names }) => (parent_names.as_slice(), "n"),
             _ => continue,
         };
-        if let (Some(child), Some(parent)) = (relation_oid(cat, &tname), relation_oid(cat, parent))
-        {
-            rows.push(dep_row((1259, child, 0), (1259, parent, 0), "a"));
+        let Some(child) = relation_oid(cat, &key) else {
+            continue;
+        };
+        for parent in parents.iter().filter_map(|p| relation_oid(cat, p)) {
+            rows.push(dep_row((1259, child, 0), (1259, parent, 0), deptype));
         }
     }
     for (obj, referenced, deptype) in user_types::type_dependencies(cat) {
@@ -4528,7 +4525,7 @@ pub(crate) fn synth_pg_class(
                         .any(|r| r.table.eq_ignore_ascii_case(&tname)),
             ),
             Value::Bool(has_triggers),
-            Value::Bool(parents_with_children.contains(&tname.to_ascii_lowercase())),
+            Value::Bool(parents_with_children.contains(&stored.to_ascii_lowercase())),
             Value::Bool(schema_ref.row_security), // relrowsecurity (v7.39 RLS)
             Value::Bool(schema_ref.force_row_security), // relforcerowsecurity
             Value::Bool(true),                    // relispopulated
@@ -5135,6 +5132,7 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
             };
             let has_default = col.default.is_some()
                 || col.runtime_default.is_some()
+                || col.default_text.is_some()
                 || is_serial(col)
                 || col.generated_stored_expr.is_some();
             // attidentity — '' (none), 'a' ALWAYS, 'd' BY DEFAULT. A bare
