@@ -165,6 +165,7 @@ pub mod selectivity;
 mod sequence;
 mod sequence_def;
 mod session;
+mod session_auth;
 mod show;
 mod spg_admin;
 pub mod sqlstate;
@@ -2061,11 +2062,8 @@ impl Engine {
     /// and roles live on the engine rather than the catalog.
     #[must_use]
     pub fn role_exists(&self, name: &str) -> bool {
-        // v7.39 (round 696) — the SESSION's own identity, same class as the
-        // `postgres` case below and missed by it. `current_user` reported
-        // the connected name while this predicate denied it, so `SET ROLE
-        // <me>` refused the role the session was already running as.
-        if name == self.session_user() {
+        // the session's own identity and its login, like `postgres` below
+        if name == self.session_user() || name == self.login_user() {
             return true;
         }
         // The engine's default identity exists even before any CREATE USER.

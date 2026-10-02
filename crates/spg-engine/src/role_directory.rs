@@ -122,6 +122,7 @@ impl RoleDirectory {
         }
         let mut undeclared: BTreeSet<String> = recorded_owners(engine);
         undeclared.insert(String::from(engine.session_user()));
+        undeclared.insert(engine.login_user());
         for name in undeclared {
             if entries.iter().any(|e| e.name == name) {
                 continue;

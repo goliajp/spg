@@ -36,10 +36,8 @@ impl Engine {
     /// exist"; inside a transaction block it is
     /// `ERROR: DISCARD ALL cannot run inside a transaction block`.
     ///
-    /// v7.39 (round 321, V54) — cursors are closed here too, as PG's
-    /// DISCARD ALL does. Round 320 had to leave them alone because the
-    /// cursor table was process-wide: closing "all" from one connection
-    /// would have closed another's. They live in the session bag now.
+    /// Cursors are closed too, as PG's DISCARD ALL does: they live in the
+    /// session bag, so "all" is this connection's.
     pub(crate) fn exec_discard(
         &mut self,
         target: spg_sql::ast::DiscardTarget,
@@ -54,6 +52,7 @@ impl Engine {
         }
         match target {
             DiscardTarget::All => {
+                self.reset_session_authorization();
                 self.reset_all_gucs();
                 self.sess_mut().prepared_statements.clear();
                 self.sess_mut().lo_descriptors.clear();

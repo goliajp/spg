@@ -3572,27 +3572,9 @@ impl Engine {
             Statement::ShowSubscriptions => Ok(self.exec_show_subscriptions()),
             Statement::CreateUser(s) => self.exec_create_user(&s),
             Statement::DropUser { names, if_exists } => self.exec_drop_user(&names, if_exists),
-            Statement::SetRole(role) => {
-                match role {
-                    Some(name) => {
-                        // PG rejects a SET ROLE to a role that does not exist.
-                        self.check_role_setting_names_a_role(&name)?;
-                        self.check_set_role(&name)?;
-                        self.sess_settings_mut().session_params.insert(
-                            alloc::string::String::from(crate::session::CURRENT_ROLE_KEY),
-                            name,
-                        );
-                    }
-                    None => {
-                        self.sess_settings_mut()
-                            .session_params
-                            .remove(crate::session::CURRENT_ROLE_KEY);
-                    }
-                }
-                Ok(QueryResult::CommandOk {
-                    affected: 0,
-                    modified_catalog: false,
-                })
+            Statement::SetRole { role, local } => self.exec_set_role(role, local),
+            Statement::SetSessionAuthorization { role, local } => {
+                self.exec_set_session_authorization(role, local)
             }
             Statement::Grant(g) => self.exec_grant(&g, true),
             Statement::AlterDefaultPrivileges(a) => self.exec_alter_default_privileges(&a),
@@ -3710,6 +3692,7 @@ impl Engine {
                 if let Some(msg) = Self::null_set_rejection(&name, &value) {
                     return Err(EngineError::Unsupported(msg));
                 }
+                self.warn_local_outside_block(local);
                 // v7.38 (read01) — SPG serves the wire as UTF8, so a
                 // non-UTF8 client_encoding can't be honoured (the bytes
                 // stay UTF8). Reject it rather than silently store a value

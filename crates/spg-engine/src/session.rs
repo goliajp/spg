@@ -178,17 +178,8 @@ impl Engine {
     /// role is policy-subject.
     #[must_use]
     pub(crate) fn is_superuser(&self) -> bool {
-        // v7.39 (read01 round 51) — keyed on whether an explicit `SET ROLE` to
-        // a non-superuser role is in effect, NOT on the login NAME. The wire
-        // reports the startup packet's `user` as current_user / session_user;
-        // if superuser-ness followed that name, every connection as e.g.
-        // "unmei" would silently become RLS-subject. Reported identity and
-        // privilege semantics stay decoupled.
-        //
-        // v7.39 (read01 round 58) — the role's own SUPERUSER attribute decides
-        // now. `SET ROLE admin` still is one (the built-in login role), and so
-        // is any role created SUPERUSER. PG never inherits the attribute
-        // through membership, so this reads the role itself, not its set.
+        // the role in effect decides by its own SUPERUSER attribute (never
+        // inherited); without one, the login decides only if it was verified
         match self.sess().session_params.get(CURRENT_ROLE_KEY) {
             Some(r) => self.role_is_superuser(r),
             // v7.37 (round 830) — with no SET ROLE in effect, the login
@@ -748,20 +739,25 @@ impl Engine {
         }
     }
 
-    /// v7.39 (round 320, V53) — `RESET ALL` / the reset half of
-    /// `DISCARD ALL`: drop every GUC override, keeping the internal keys
-    /// that are not GUCs at all (the connection's login identity and its
-    /// database). Clearing the whole map took those with it.
+    /// `RESET ALL` / the reset half of `DISCARD ALL`: drop every GUC
+    /// override, keeping who the session is (its login and whether that was
+    /// verified, its role and session authorization) and its database.
     pub(crate) fn reset_all_gucs(&mut self) {
-        let keep: alloc::vec::Vec<(String, String)> = [SESSION_USER_KEY, "spg.database"]
-            .iter()
-            .filter_map(|k| {
-                self.sess()
-                    .session_params
-                    .get(*k)
-                    .map(|v| (String::from(*k), v.clone()))
-            })
-            .collect();
+        let keep: alloc::vec::Vec<(String, String)> = [
+            SESSION_USER_KEY,
+            SESSION_AUTHENTICATED_KEY,
+            CURRENT_ROLE_KEY,
+            crate::session_auth::LOGIN_USER_KEY,
+            "spg.database",
+        ]
+        .iter()
+        .filter_map(|k| {
+            self.sess()
+                .session_params
+                .get(*k)
+                .map(|v| (String::from(*k), v.clone()))
+        })
+        .collect();
         self.sess_settings_mut().session_params.clear();
         for (k, v) in keep {
             self.sess_settings_mut().session_params.insert(k, v);

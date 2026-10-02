@@ -807,13 +807,7 @@ pub enum Statement {
     /// (notably `pgvector`) load against SPG without splitting
     /// init scripts. mailrs migration follow-up F3.
     CreateExtension(String),
-    /// v7.9.27 → v7.16.2 — PG `DO $$ … $$ [LANGUAGE plpgsql];`
-    /// block. The body is now CAPTURED as a [`PlPgSqlBlock`] and
-    /// the engine executes it at top level (mailrs round-10
-    /// A.2). Pre-v7.16.2 the parser discarded the body and the
-    /// engine returned CommandOk — a SEV-1 silent no-op that
-    /// turned mailrs's `DO BEGIN IF EXISTS … THEN ALTER … END
-    /// $$` idempotent migrations into invisible no-ops.
+    /// PG `DO $$ … $$ [LANGUAGE plpgsql];`, run at top level.
     DoBlock(PlPgSqlBlock),
     CreateIndex(CreateIndexStatement),
     Insert(InsertStatement),
@@ -821,13 +815,7 @@ pub enum Statement {
     Update(UpdateStatement),
     /// v4.4 — `DELETE FROM <table> [WHERE cond]`.
     Delete(DeleteStatement),
-    /// v7.17.0 Phase 3.P0-42 — SQL:2003 / PG 15+ `MERGE` statement.
-    /// `MERGE INTO target [alias] USING source [alias] ON cond
-    /// WHEN MATCHED [AND cond] THEN { UPDATE SET … | DELETE | DO NOTHING }
-    /// WHEN NOT MATCHED [AND cond] THEN { INSERT (cols) VALUES (vals) | DO NOTHING }
-    /// [WHEN …]`. SPG v7.17 supports table-based source (subquery
-    /// source is a follow-up); BY SOURCE / BY TARGET and RETURNING
-    /// are also follow-ups.
+    /// `MERGE INTO target USING source ON cond WHEN [NOT] MATCHED … THEN …`.
     Merge(MergeStatement),
     /// v7.39 (round 169) — `VACUUM [(opts)] [FULL|FREEZE|VERBOSE|ANALYZE]
     /// [<table>]`. Was a parse-time no-op from the pre-MVCC era; with the
@@ -863,16 +851,8 @@ pub enum Statement {
     /// returns the canonical MySQL set so the mysql / MariaDB
     /// client populates its database selector.
     ShowDatabases,
-    /// v7.39.2 — MySQL `USE <db>`.
-    ///
-    /// It parsed as `Empty` and did nothing at all, so `USE myapp;
-    /// SELECT DATABASE()` answered the same constant it answered before
-    /// — measured against MySQL 9.7.2, which answers `myapp`. SPG serves
-    /// ONE database and answers to any name (see `CREATE DATABASE`), so
-    /// this does not switch catalogs; it records the NAME, which is the
-    /// half a client can observe and the half the PostgreSQL wire has
-    /// tracked since v7.39 (`current_database()` names what the startup
-    /// message asked for).
+    /// MySQL `USE <db>`: SPG serves one database under any name, so this
+    /// records the name `DATABASE()` answers rather than switching catalogs.
     UseDatabase(String),
     /// v7.17.0 Phase 3.P0-59 — MySQL `SHOW CREATE TABLE <t>`
     /// returns a 2-column row `(Table, "Create Table")` carrying
@@ -915,11 +895,18 @@ pub enum Statement {
         names: Vec<RoleSpec>,
         if_exists: bool,
     },
-    /// v7.39 (RLS) — `SET ROLE { name | NONE | DEFAULT }` / `RESET ROLE`.
-    /// `Some(name)` switches the session's effective role (drives
-    /// `current_user` and RLS enforcement); `None` resets to the login
-    /// identity (the Admin superuser).
-    SetRole(Option<String>),
+    /// `SET [LOCAL] ROLE { name | NONE }` / `RESET ROLE`; `None` is the
+    /// session user again.
+    SetRole {
+        role: Option<String>,
+        local: bool,
+    },
+    /// `SET [LOCAL] SESSION AUTHORIZATION { name | DEFAULT }` / `RESET
+    /// SESSION AUTHORIZATION`; `None` is the login again.
+    SetSessionAuthorization {
+        role: Option<String>,
+        local: bool,
+    },
     /// v7.39 (read01 round 57) — `GRANT <privs> ON <object> TO <roles>`.
     Grant(GrantStatement),
     AlterDefaultPrivileges(AlterDefaultPrivilegesStatement),
@@ -4306,6 +4293,7 @@ impl Statement {
             | Self::SetParameterList { .. }
             | Self::SetUserVars { .. }
             | Self::SetRole { .. }
+            | Self::SetSessionAuthorization { .. }
             | Self::ResetParameter { .. }
             | Self::ShowParameter { .. }
             | Self::Discard { .. }
@@ -6542,7 +6530,8 @@ impl Statement {
             | Statement::ReleaseSavepoint(_)
             | Statement::CreateUser(_)
             | Statement::DropUser { .. }
-            | Statement::SetRole(_)
+            | Statement::SetRole { .. }
+            | Statement::SetSessionAuthorization { .. }
             | Statement::Grant(_)
             | Statement::AlterDefaultPrivileges(_)
             | Statement::Revoke(_)
@@ -7208,8 +7197,17 @@ impl fmt::Display for Statement {
                 }
                 Ok(())
             }
-            Self::SetRole(Some(r)) => write!(f, "SET ROLE {}", quote_ident(r)),
-            Self::SetRole(None) => f.write_str("RESET ROLE"),
+            Self::SetRole { role, local } | Self::SetSessionAuthorization { role, local } => {
+                let what = match self {
+                    Self::SetRole { .. } => "ROLE",
+                    _ => "SESSION AUTHORIZATION",
+                };
+                match role {
+                    Some(r) if *local => write!(f, "SET LOCAL {what} {}", quote_ident(r)),
+                    Some(r) => write!(f, "SET {what} {}", quote_ident(r)),
+                    None => write!(f, "RESET {what}"),
+                }
+            }
             Self::Grant(g) => write!(f, "{}", g.render(true)),
             Self::AlterDefaultPrivileges(a) => write!(f, "{a}"),
             Self::AlterViewOptions(a) => write!(f, "{a}"),

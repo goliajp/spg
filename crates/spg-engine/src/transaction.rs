@@ -171,16 +171,14 @@ pub(crate) fn classify_stmt_for_tx(stmt: &spg_sql::ast::Statement) -> TxStmtClas
         // data, so it cannot invalidate a write-set replay and must not
         // poison the rebase.
         //
-        // It used to fall to the catch-all below, and the consequence was
-        // measured: `BEGIN ISOLATION LEVEL REPEATABLE READ; SET …; UPDATE
-        // …; COMMIT` skipped the Phase E3 merge and installed its shadow
-        // wholesale, deleting whatever another session had committed
-        // meanwhile — the round-494 defect reached through a different
-        // gate. PG18 keeps both writes (`iso_matrix` M5).
+        // Falling to the catch-all made a REPEATABLE READ transaction with a
+        // SET install its shadow wholesale, deleting another session's
+        // commits (`iso_matrix` M5).
         S::SetParameter { .. }
         | S::SetParameterList(_)
         | S::SetUserVars(..)
-        | S::SetRole(_)
+        | S::SetRole { .. }
+        | S::SetSessionAuthorization { .. }
         | S::ShowTables
         | S::ShowDatabases
         | S::ShowCreateTable { .. }
@@ -1600,7 +1598,8 @@ pub(crate) fn takes_a_snapshot(stmt: &spg_sql::ast::Statement) -> bool {
             | S::SetParameter { .. }
             | S::SetParameterList(_)
             | S::SetUserVars(..)
-            | S::SetRole(_)
+            | S::SetRole { .. }
+            | S::SetSessionAuthorization { .. }
             | S::ShowParameter(_)
             | S::ResetParameter(_)
             | S::Listen(_)

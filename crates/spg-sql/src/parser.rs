@@ -4103,11 +4103,10 @@ impl Parser {
                         self.advance();
                     }
                 }
-                // 7.38.1 S5.2 — PG `SET [SESSION] AUTHORIZATION
-                // { DEFAULT | <role> }`. pg_dump's ACL section switches
-                // to the object owner with it. SPG maps it onto the
-                // session-role machinery (recorded delta RD-10: PG moves
-                // session_user too; SPG moves the effective role).
+                // `SET [LOCAL] SESSION AUTHORIZATION { DEFAULT | <role> }`
+                if set_local && self.peek_keyword_ident("session") {
+                    self.advance();
+                }
                 if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s)
                     if s.eq_ignore_ascii_case("authorization"))
                 {
@@ -4123,7 +4122,10 @@ impl Parser {
                         }
                         _ => None,
                     };
-                    return Ok(Statement::SetRole(role));
+                    return Ok(Statement::SetSessionAuthorization {
+                        role,
+                        local: set_local,
+                    });
                 }
                 // v7.14.0 — MySQL `SET NAMES <charset> [COLLATE
                 // <collation>]` — change the connection client
@@ -4182,11 +4184,7 @@ impl Parser {
                     }
                     return Ok(Statement::SetParameterList(pairs));
                 }
-                // v7.37.17 (17.6 sibling) — PG `SET ROLE
-                // { NONE | DEFAULT | <role_name> }`. pg_dump preamble
-                // uses this to switch to the object owner before
-                // recreating tables. SPG has no role system so this
-                // is a no-op.
+                // `SET [LOCAL] ROLE { NONE | DEFAULT | <role_name> }`
                 if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("role"))
                 {
                     self.advance(); // ROLE
@@ -4210,7 +4208,10 @@ impl Parser {
                         }
                         _ => None,
                     };
-                    return Ok(Statement::SetRole(role));
+                    return Ok(Statement::SetRole {
+                        role,
+                        local: set_local,
+                    });
                 }
                 // v7.37.17 (17.6 sibling) — PG `SET SESSION
                 // CHARACTERISTICS AS TRANSACTION <mode>` (per PG
@@ -4330,42 +4331,6 @@ impl Parser {
                     };
                     self.advance();
                     return Ok(Statement::SetConstraints { names, deferred });
-                }
-                // v7.16.2 — PG `SET [SESSION] AUTHORIZATION
-                // { DEFAULT | '<role>' | <ident> }` (mailrs
-                // round-10 A.1). pg_dump preamble emits the
-                // `DEFAULT` form to reset session authorization.
-                //
-                // v7.39 (round 697) — this said "SPG has no role system so
-                // this is a strict no-op". SPG has had one since round 58;
-                // the comment outlived it, and with it the reason a name
-                // that is not a role was accepted here. It still switches
-                // no authorization — what it does now is refuse a role
-                // that does not exist, as PG18 does. PG also accepts `RESET SESSION
-                // AUTHORIZATION` (handled by the RESET parser
-                // elsewhere). Reference:
-                // <https://www.postgresql.org/docs/current/sql-set-session-authorization.html>
-                if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("authorization"))
-                {
-                    self.advance(); // AUTHORIZATION
-                    match self.peek().clone() {
-                        Token::Default => {
-                            self.advance();
-                        }
-                        Token::String(r) | Token::Ident(r) | Token::QuotedIdent(r) => {
-                            self.advance();
-                            return Ok(Statement::ValidateOnly {
-                                kind: crate::ast::ValidateOnlyKind::SessionAuthorization,
-                                names: alloc::vec![r],
-                            });
-                        }
-                        other => {
-                            return Err(self.err(alloc::format!(
-                                "expected DEFAULT / '<role>' / <ident> after SET SESSION AUTHORIZATION, got {other:?}"
-                            )));
-                        }
-                    }
-                    return Ok(Statement::Empty);
                 }
                 // v7.38 轴 4 — `SET [SESSION] TRANSACTION
                 // ISOLATION LEVEL { READ COMMITTED | READ
@@ -4533,10 +4498,11 @@ impl Parser {
                     // v7.39 (RLS) — `RESET ROLE` clears the session role.
                     Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("role") => {
                         self.advance();
-                        Ok(Statement::SetRole(None))
+                        Ok(Statement::SetRole {
+                            role: None,
+                            local: false,
+                        })
                     }
-                    // 7.38.1 S5.2 — `RESET SESSION AUTHORIZATION`
-                    // (pg_dump's return from the owner switch).
                     Token::Ident(s) | Token::QuotedIdent(s)
                         if s.eq_ignore_ascii_case("session")
                             && matches!(
@@ -4547,7 +4513,10 @@ impl Parser {
                     {
                         self.advance(); // SESSION
                         self.advance(); // AUTHORIZATION
-                        Ok(Statement::SetRole(None))
+                        Ok(Statement::SetSessionAuthorization {
+                            role: None,
+                            local: false,
+                        })
                     }
                     _ => {
                         let name = self.parse_set_param_name()?;
@@ -30269,6 +30238,31 @@ mod tests {
     /// embedded API gets it too. `SHOW SESSION AUTHORIZATION` was known
     /// nowhere: `session` is a bare ident, so the statement ended there
     /// and the next word was a syntax error.
+    #[test]
+    fn role_and_session_authorization_settings_parse() {
+        let sa = |role: Option<&str>, local| Statement::SetSessionAuthorization {
+            role: role.map(String::from),
+            local,
+        };
+        let sr = |role: Option<&str>, local| Statement::SetRole {
+            role: role.map(String::from),
+            local,
+        };
+        for (sql, want) in [
+            ("SET SESSION AUTHORIZATION m1", sa(Some("m1"), false)),
+            ("SET SESSION AUTHORIZATION 'm1'", sa(Some("m1"), false)),
+            ("SET LOCAL SESSION AUTHORIZATION m1", sa(Some("m1"), true)),
+            ("SET SESSION AUTHORIZATION DEFAULT", sa(None, false)),
+            ("RESET SESSION AUTHORIZATION", sa(None, false)),
+            ("SET ROLE m1", sr(Some("m1"), false)),
+            ("SET LOCAL ROLE m1", sr(Some("m1"), true)),
+            ("SET ROLE NONE", sr(None, false)),
+            ("RESET ROLE", sr(None, false)),
+        ] {
+            assert_eq!(parse(sql), want, "{sql}");
+        }
+    }
+
     #[test]
     fn show_multi_word_spellings_parse() {
         assert_eq!(

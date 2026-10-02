@@ -14,7 +14,8 @@ impl Engine {
     /// itself, so it carries no privilege of that name and the session
     /// stays the superuser it has always been.
     pub(crate) fn session_user_is_superuser(&self) -> bool {
-        !self.session_is_authenticated() || self.role_is_superuser(self.session_user())
+        !(self.session_is_authenticated() || self.session_authorization_switched())
+            || self.role_is_superuser(self.session_user())
     }
 
     /// `SET ROLE` and `SET SESSION AUTHORIZATION` are settings in
