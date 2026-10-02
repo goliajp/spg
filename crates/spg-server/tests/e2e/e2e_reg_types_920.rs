@@ -332,3 +332,48 @@ fn an_execute_argument_takes_the_declared_type() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+/// A `::regrole` in a JOIN's WHERE is pushed down into one side's scan,
+/// and resolved there: it reported the role as missing.
+#[test]
+fn a_role_named_in_a_joins_where_resolves() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for sql in [
+        "CREATE ROLE g",
+        "CREATE ROLE m",
+        "GRANT g TO m",
+        "CREATE TABLE t1 (r regrole)",
+        "INSERT INTO t1 VALUES ('g'), ('m')",
+        "CREATE TABLE t2 (a int)",
+        "INSERT INTO t2 VALUES (1)",
+        "CREATE TABLE t3 (r regrole)",
+        "INSERT INTO t3 VALUES ('g')",
+    ] {
+        ok(&mut s, sql);
+    }
+    for (sql, n) in [
+        (
+            "SELECT count(*) FROM t2 JOIN t1 ON true JOIN t3 ON true WHERE t3.r = 'g'::regrole",
+            "2",
+        ),
+        ("SELECT count(*) FROM t2, t1 WHERE t1.r = 'g'::regrole", "1"),
+        (
+            "SELECT count(*) FROM t2 CROSS JOIN t1 CROSS JOIN t3 WHERE t1.r = 'm'::regrole",
+            "1",
+        ),
+    ] {
+        assert_eq!(one(&mut s, sql), n, "{sql}");
+    }
+    for sql in [
+        "SELECT count(*) FROM pg_auth_members a JOIN pg_roles m ON m.oid = a.member WHERE a.roleid = 'g'::regrole",
+        "SELECT count(*) FROM pg_auth_members a JOIN pg_roles m ON m.oid = a.member WHERE m.oid = 'm'::regrole",
+        "SELECT count(*) FROM pg_roles m JOIN pg_auth_members a ON m.oid = a.member WHERE a.roleid = 'g'::regrole",
+        "SELECT count(*) FROM t1 JOIN t2 ON true WHERE t1.r = 'g'::regrole",
+        "SELECT count(*) FROM t2 JOIN t1 ON true WHERE t1.r = 'g'::regrole",
+    ] {
+        assert_eq!(one(&mut s, sql), "1", "{sql}");
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

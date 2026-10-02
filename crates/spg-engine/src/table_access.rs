@@ -425,18 +425,13 @@ impl Engine {
                 }
             }
         }
-        // v7.39 (read01 round 53) — carry the catalog: a WHERE conjunct pushed
-        // down into a JOIN peer's scan is evaluated HERE, and a `::regclass` /
-        // enum / composite cast in it needs the catalog to resolve. Without it
-        // `pg_class JOIN pg_index … WHERE indrelid = 't'::regclass` errored on
-        // "comparison between BigInt and Text" while the same predicate on a
-        // bare single-table SELECT worked.
-        // v7.39 (round 525) — and the session. A WHERE pushed down to the
-        // scan is the same predicate the caller wrote, so it needs what
-        // the caller's context has.
+        // a WHERE conjunct pushed down into a JOIN peer's scan is evaluated
+        // here, and needs what the caller's context has: the catalog for a
+        // `::regclass` or enum cast, the engine for a `::regrole`, the session.
         let scan_sess = self.dml_session();
         let ctx = EvalContext::new(&cols, Some(alias))
             .with_catalog(self.active_catalog())
+            .with_engine_session(self)
             .with_session(&scan_sess);
         let mut out: Vec<Row<'static>> = Vec::new();
         let push_if =
@@ -679,10 +674,11 @@ impl Engine {
                 _ => {}
             }
         }
-        // v7.39 (round 525) — and the session, as above.
+        // and the engine and session, as above
         let scan_sess = self.dml_session();
         let ctx = EvalContext::new(cols, Some(alias))
             .with_catalog(self.active_catalog())
+            .with_engine_session(self)
             .with_session(&scan_sess);
         // v7.39 (round 574) — compile the conjuncts once, as the
         // single-table scan does.
