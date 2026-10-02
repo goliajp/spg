@@ -1312,15 +1312,11 @@ impl Engine {
                         crate::system_catalog::synth_pg_ts_template(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.37.24 (24.17) — pg_catalog.pg_depend
-                // (dependency graph; shape-stable empty since
-                // SPG's drop enforcement is per-kind, not per-object).
                 "__spg_pg_depend" => {
                     let (schema, rows) =
                         crate::system_catalog::synth_pg_depend(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // 7.38.1 S5.1 — pg_catalog.pg_opclass (pg_dump wall #1).
                 "__spg_pg_opclass" => {
                     let (schema, rows) =
                         crate::system_catalog::synth_pg_opclass(self.active_catalog());
@@ -1341,11 +1337,13 @@ impl Engine {
                         crate::system_catalog::synth_pg_amproc(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.38 (read01) — pg_catalog.pg_attrdef (column defaults;
-                // ORM reflection + pg_dump read the deparsed default text).
                 "__spg_pg_attrdef" => {
                     let (schema, rows) =
                         crate::system_catalog::synth_pg_attrdef(self.active_catalog());
+                    materialise_meta_view(&mut catalog, view, schema, rows)?;
+                }
+                "__spg_pg_default_acl" => {
+                    let (schema, rows) = crate::default_privileges::synth_pg_default_acl(self);
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 // v7.39 (RLS) — pg_catalog.pg_policy (raw) + pg_policies (view).

@@ -251,7 +251,7 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
     if msg.contains("unacceptable schema name") {
         return Some("42939");
     }
-    if msg.contains("invalid privilege type ") {
+    if msg.contains("invalid privilege type ") || msg.contains("cannot use IN SCHEMA clause") {
         return Some("0LP01");
     }
     if msg.contains("must be owner of schema")

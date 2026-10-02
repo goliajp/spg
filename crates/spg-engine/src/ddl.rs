@@ -4374,6 +4374,7 @@ impl Engine {
         }
         self.active_catalog_mut().create_table(schema)?;
         self.create_identity_sequences(&table_name, identity_specs)?;
+        self.serials_take_defaults(&table_name, None);
         // v7.39 (round 621) — the indexes an `INCLUDING INDEXES` asked for,
         // created once the table they sit on exists.
         for mut ci in like_indexes {
@@ -4667,25 +4668,10 @@ impl Engine {
         let mut schema = TableSchema::new(stmt.name.clone(), parent_columns);
         // v7.39 (read01 round 57) — whoever runs CREATE TABLE owns it.
         schema.owner = Some(alloc::string::String::from(self.current_role()));
-        // 9.0.0 — the parent's PRIMARY KEY / UNIQUE constraints, which the
-        // child is what ENFORCES. The rows live in the children, so a key
-        // declared on the parent alone was enforced nowhere:
-        //
-        // ```text
-        //   CREATE TABLE pt(id int primary key, v text) PARTITION BY RANGE (id);
-        //   CREATE TABLE pt1 PARTITION OF pt FOR VALUES FROM (0) TO (100);
-        //   INSERT INTO pt1 VALUES (5,'a'); INSERT INTO pt1 VALUES (5,'b');
-        //     PG 18.6   duplicate key value violates unique constraint "pt1_pkey"
-        //     SPG 8.0.4 INSERT 0 1  -- and count(*) is 2
-        // ```
-        //
-        // PostgreSQL 18.6 shows `pt1_pkey` on the child beside the
-        // parent's `pt_pkey`; SPG showed only the parent's. Same defect
-        // class as the `CREATE TABLE … LIKE` one closed in v7.40.0 —
-        // "the copy of a keyed table had no key" — at the other site.
-        //
-        // The names come out synthesised (`pt1_pkey`), not inherited, so
-        // two children do not collide on one constraint name.
+        schema.acl = self.initial_acl_for(b'r', &stmt.name);
+        // The parent's PRIMARY KEY / UNIQUE constraints: the child enforces
+        // them, as its rows live there. Names are synthesised (`pt1_pkey`),
+        // so two children do not collide on one.
         schema.uniqueness_constraints = parent_uniqueness
             .into_iter()
             .map(|mut uc| {
@@ -5023,6 +5009,7 @@ impl Engine {
         // v7.39 (read01 round 57) — whoever runs CREATE TABLE owns it (PG
         // `pg_class.relowner`); the owner holds every privilege implicitly.
         schema.owner = Some(alloc::string::String::from(self.current_role()));
+        schema.acl = self.initial_acl_for(b'r', table_name);
         schema.foreign_keys = fks;
         // v7.9.19 — translate AST table_constraints to storage
         // UniquenessConstraints (column name → position) so the
@@ -5819,6 +5806,7 @@ impl Engine {
         s: spg_sql::ast::CreateFunctionStatement,
     ) -> Result<QueryResult, EngineError> {
         let name = self.object_create_key(&s.name)?;
+        let acl = self.initial_acl_for(b'f', &name);
         self.check_function_types(&s)?;
         self.check_function_body(&s)?;
         // a type made here is held by the key it reaches now, so the
@@ -5849,7 +5837,7 @@ impl Engine {
             body: body_text,
             // v7.39 (read01 round 61) — whoever runs CREATE FUNCTION owns it.
             owner: Some(alloc::string::String::from(self.current_role())),
-            acl: None,
+            acl,
             // v7.39 (round 322, V46) — the declared attribute clauses.
             volatility: match s.attrs.volatility {
                 spg_sql::ast::FunctionVolatility::Immutable => spg_storage::FN_IMMUTABLE,
@@ -6090,7 +6078,9 @@ impl Engine {
             Some(AstDt::BigInt) => SequenceDataType::BigInt,
         };
         let owner = alloc::string::String::from(self.current_role());
-        let def = crate::sequence_def::sequence_def(s.name.clone(), dt, s.options.clone(), owner)?;
+        let mut def =
+            crate::sequence_def::sequence_def(s.name.clone(), dt, s.options.clone(), owner)?;
+        def.acl = self.initial_acl_for(b'S', &s.name);
         // v7.39 (read01 round 46) — PG's IF NOT EXISTS skip NOTICE. The
         // storage call swallows the collision when the flag is set, so
         // detect it here before handing over.
@@ -7113,6 +7103,7 @@ impl Engine {
         // materialized view and a CTAS table recorded no owner, so both
         // reported the bootstrap superuser.
         schema.owner = Some(alloc::string::String::from(self.current_role()));
+        schema.acl = self.initial_acl_for(b'r', &s.name);
         let cat = self.active_catalog_mut();
         cat.create_table(schema).map_err(EngineError::Storage)?;
         // v7.38.19 — the materialised row count is the statement's

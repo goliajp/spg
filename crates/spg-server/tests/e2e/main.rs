@@ -148,6 +148,7 @@ mod e2e_cursor_lazy_round792;
 mod e2e_cursor_wire_round219;
 mod e2e_database_listing_900;
 mod e2e_declared_types_binary_900;
+mod e2e_default_privileges_920;
 mod e2e_derived_sort_work_mem_v7411;
 #[allow(
     clippy::cast_lossless,
@@ -466,7 +467,6 @@ mod e2e_publication_ddl;
 mod e2e_query;
 mod e2e_query_budget;
 mod e2e_query_cancel;
-#[allow(clippy::uninlined_format_args)]
 mod e2e_query_ns_budget;
 mod e2e_rbac;
 mod e2e_read_section_errors_920;

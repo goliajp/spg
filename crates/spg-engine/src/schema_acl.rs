@@ -109,8 +109,12 @@ impl Engine {
                 self.notice(alloc::format!("schema \"{name}\" already exists, skipping"));
             }
         } else {
-            self.active_catalog_mut()
-                .set_object_owner(NonTableKind::Schema, &name, &owner);
+            let acl = self.initial_acl(b'n', &owner, "");
+            let cat = self.active_catalog_mut();
+            cat.set_object_owner(NonTableKind::Schema, &name, &owner);
+            if acl.is_some() {
+                cat.set_schema_acl(&name, acl);
+            }
         }
         self.active_catalog_mut()
             .create_schema(name, if_not_exists)

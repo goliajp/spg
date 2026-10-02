@@ -23,12 +23,12 @@ use crate::ast::{
     CreateSubscriptionStatement, CreateTableStatement, CreateTriggerStatement, DiscardTarget, Expr,
     ExtractField, FkAction, ForeignKeyConstraint, FrameBound, FrameExclusion, FrameKind,
     FromClause, FromJoin, FunctionArg, FunctionArgType, FunctionAttrs, FunctionBody,
-    FunctionParallel, FunctionReturn, FunctionVolatility, GrantObject, GrantPriv, GrantStatement,
-    IndexMethod, InsertStatement, IsolationLevel, JoinKind, Literal, MysqlIntWidth, NullTreatment,
-    OrderBy, Overriding, PlPgSqlBlock, PlPgSqlDeclare, PlPgSqlStmt, PlPgSqlStmtKind,
-    PublicationScope, RaiseLevel, RangeKindAst, ReturnTarget, SelectItem, SelectStatement,
-    SrcToken, Statement, TableRef, TriggerEvent, TriggerForEach, TriggerTiming, UnOp, UnionKind,
-    VecEncoding, WindowFrame,
+    FunctionParallel, FunctionReturn, FunctionVolatility, GrantObject, GrantStatement, IndexMethod,
+    InsertStatement, IsolationLevel, JoinKind, Literal, MysqlIntWidth, NullTreatment, OrderBy,
+    Overriding, PlPgSqlBlock, PlPgSqlDeclare, PlPgSqlStmt, PlPgSqlStmtKind, PublicationScope,
+    RaiseLevel, RangeKindAst, ReturnTarget, SelectItem, SelectStatement, SrcToken, Statement,
+    TableRef, TriggerEvent, TriggerForEach, TriggerTiming, UnOp, UnionKind, VecEncoding,
+    WindowFrame,
 };
 use crate::lexer::{self, LexError, Token};
 
@@ -823,6 +823,7 @@ mod aggregate;
 mod alter_other;
 mod collation;
 mod conversion;
+mod default_privileges;
 mod reg_type_names;
 mod role;
 mod routine;
@@ -1321,65 +1322,7 @@ impl Parser {
             self.expect_keyword_ident("for")?;
             grant_option = true;
         }
-        // The privilege list: `ALL [PRIVILEGES] [(cols)]`, or comma-separated
-        // words each with an optional COLUMN list.
-        let mut privileges: Vec<GrantPriv> = Vec::new();
-        if matches!(self.peek(), Token::All) {
-            self.advance();
-            if self.peek_keyword_ident("privileges") {
-                self.advance();
-            }
-            // `GRANT ALL (col) ON t TO r` — every column privilege, on that
-            // column only.
-            if matches!(self.peek(), Token::LParen) {
-                let columns = self.parse_grant_column_list()?;
-                privileges.push(GrantPriv {
-                    word: "ALL".into(),
-                    columns,
-                });
-            }
-        } else {
-            loop {
-                // SELECT and INSERT lex as reserved tokens, so they never
-                // reach `expect_ident_like` as plain idents; the rest
-                // (UPDATE / DELETE / TRUNCATE / REFERENCES / TRIGGER /
-                // MAINTAIN) are ordinary identifiers.
-                let w = match self.peek() {
-                    Token::Select => {
-                        self.advance();
-                        "SELECT".to_string()
-                    }
-                    Token::Insert => {
-                        self.advance();
-                        "INSERT".to_string()
-                    }
-                    // v7.39 (read01 round 60) — CREATE is a privilege word on a
-                    // schema / database, and it lexes as a reserved token.
-                    Token::Create => {
-                        self.advance();
-                        "CREATE".to_string()
-                    }
-                    // NOT upper-cased: in the no-ON shape (`GRANT devs TO
-                    // alice`) these "privilege words" are ROLE NAMES, and a
-                    // role name is case-sensitive. `priv_from_word` folds case
-                    // itself when they really are privileges.
-                    _ => self.expect_ident_like()?,
-                };
-                // v7.39 (read01 round 59) — the optional per-privilege COLUMN
-                // list: `GRANT SELECT (a, b), INSERT (c) ON t TO dan`.
-                let columns = if matches!(self.peek(), Token::LParen) {
-                    self.parse_grant_column_list()?
-                } else {
-                    Vec::new()
-                };
-                privileges.push(GrantPriv { word: w, columns });
-                if matches!(self.peek(), Token::Comma) {
-                    self.advance();
-                } else {
-                    break;
-                }
-            }
-        }
+        let mut privileges = self.parse_privilege_list()?;
         // v7.39 (read01 round 58) — no ON clause at all = `GRANT devs TO alice`:
         // role MEMBERSHIP. The words parsed as "privileges" are the role names.
         if !matches!(self.peek(), Token::On) {
@@ -10800,6 +10743,7 @@ impl Parser {
             // v6.7.2 — ALTER TABLE t SET hot_tier_bytes = X
             // v7.14.0 — ALTER TABLE ONLY t … strip the `ONLY`.
             Token::Table => return self.parse_alter_table_after_keyword(),
+            Token::Default => return self.parse_alter_default_privileges(),
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("policy") => {
                 return self.parse_alter_policy_after_keyword();
             }

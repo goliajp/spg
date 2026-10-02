@@ -3582,11 +3582,7 @@ impl Engine {
             Statement::SetRole(role) => {
                 match role {
                     Some(name) => {
-                        // v7.39 (read01 round 58) — PG rejects a SET ROLE to a
-                        // role that does not exist. Before roles were real
-                        // there was nothing to check against, so any name was
-                        // accepted — and a typo silently put the session into
-                        // a role that held nothing.
+                        // PG rejects a SET ROLE to a role that does not exist.
                         self.check_role_setting_names_a_role(&name)?;
                         self.check_set_role(&name)?;
                         self.sess_settings_mut().session_params.insert(
@@ -3606,6 +3602,7 @@ impl Engine {
                 })
             }
             Statement::Grant(g) => self.exec_grant(&g, true),
+            Statement::AlterDefaultPrivileges(a) => self.exec_alter_default_privileges(&a),
             Statement::Revoke(g) => self.exec_grant(&g, false),
             Statement::CreatePolicy(s) => self.exec_create_policy(s),
             Statement::AlterPolicy(s) => self.exec_alter_policy(s),

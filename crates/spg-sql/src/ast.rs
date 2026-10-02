@@ -12,12 +12,14 @@ use alloc::vec::Vec;
 use core::fmt;
 
 mod comment;
+mod default_privileges;
 mod maintain;
 mod objects;
 mod roles;
 mod routine;
 mod schema;
 mod sequence;
+pub use default_privileges::{AlterDefaultPrivilegesStatement, DefaultPrivObjects};
 pub use maintain::MaintainKind;
 pub use objects::TsMapping;
 pub use routine::{
@@ -885,10 +887,8 @@ pub enum Statement {
     ShowVariablesLike(String),
     /// v7.17.0 Phase 3.P0-62 — MySQL `SHOW PROCESSLIST`.
     ShowProcesslist,
-    /// v7.39 (round 320, V53) — `DISCARD { ALL | PLANS | SEQUENCES | TEMP }`.
-    /// pgbouncer sends `DISCARD ALL` between pooled client sessions to make
-    /// the connection look brand new to the next client; it used to be
-    /// swallowed as dump noise, so nothing was discarded.
+    /// `DISCARD { ALL | PLANS | SEQUENCES | TEMP }`; pgbouncer sends
+    /// `DISCARD ALL` between pooled client sessions.
     Discard(DiscardTarget),
     /// v7.39 (round 318, V51) — MySQL `KILL [CONNECTION | QUERY] <expr>`.
     /// The id is an expression because MariaDB accepts one
@@ -918,8 +918,8 @@ pub enum Statement {
     SetRole(Option<String>),
     /// v7.39 (read01 round 57) — `GRANT <privs> ON <object> TO <roles>`.
     Grant(GrantStatement),
-    /// v7.39 (read01 round 57) — `REVOKE [GRANT OPTION FOR] <privs> ON
-    /// <object> FROM <roles>`.
+    AlterDefaultPrivileges(AlterDefaultPrivilegesStatement),
+    /// `REVOKE [GRANT OPTION FOR] <privs> ON <object> FROM <roles>`.
     Revoke(GrantStatement),
     /// v7.39 (RLS) — `CREATE POLICY name ON table …`.
     CreatePolicy(CreatePolicyStatement),
@@ -929,21 +929,14 @@ pub enum Statement {
     DropPolicy(DropPolicyStatement),
     /// `SHOW USERS` (v4.1) — admin-only listing of (name, role).
     ShowUsers,
-    /// v4.26 — `EXPLAIN [ANALYZE] <select>`. The engine returns a
-    /// single-column text table describing the rewritten plan tree
-    /// for `inner`. `analyze` triggers an actual exec to attach
-    /// observed row counts and elapsed micros to each node.
+    /// `EXPLAIN [ANALYZE] <select>`; `analyze` runs it to attach observed
+    /// row counts and times to each node.
     Explain(ExplainStatement),
-    /// v6.0.4 — `ALTER INDEX <name> REBUILD [WITH (encoding = ...)]`.
-    /// Synchronous rebuild of an NSW index. With the optional
-    /// encoding clause, every stored cell at the indexed column is
-    /// also re-encoded through `coerce_value` before the new graph
-    /// builds.
+    /// `ALTER INDEX <name> REBUILD [WITH (encoding = ...)]`: rebuilds an
+    /// NSW index, re-encoding the indexed cells first when asked.
     AlterIndex(AlterIndexStatement),
-    /// v6.7.2 — `ALTER TABLE <name> SET <setting> = <value>`.
-    /// The only setting in v6.7.2 is `hot_tier_bytes`, which
-    /// overrides the global `SPG_HOT_TIER_BYTES` freezer trigger
-    /// for the named table.
+    /// `ALTER TABLE <name> SET hot_tier_bytes = <value>` and the rest of
+    /// ALTER TABLE.
     AlterTable(AlterTableStatement),
     /// v6.1.2 — `CREATE PUBLICATION <name> [FOR ALL TABLES]`.
     /// The catalog row lives in `spg_publications`. Publisher-side
@@ -4296,6 +4289,7 @@ impl Statement {
             | Self::SetDbRoleSetting { .. } => Some("ALTER ROLE"),
             Self::Grant { .. } => Some("GRANT"),
             Self::Revoke { .. } => Some("REVOKE"),
+            Self::AlterDefaultPrivileges(_) => Some("ALTER DEFAULT PRIVILEGES"),
             Self::CreatePolicy { .. } => Some("CREATE POLICY"),
             Self::AlterPolicy { .. } => Some("ALTER POLICY"),
             Self::DropPolicy { .. } => Some("DROP POLICY"),
@@ -6433,6 +6427,7 @@ impl Statement {
             | Self::DropUser { .. }
             | Self::Grant { .. }
             | Self::Revoke { .. }
+            | Self::AlterDefaultPrivileges(_)
             | Self::CreatePolicy(_)
             | Self::AlterPolicy(_)
             | Self::DropPolicy { .. }
@@ -6560,6 +6555,7 @@ impl Statement {
             | Statement::DropUser { .. }
             | Statement::SetRole(_)
             | Statement::Grant(_)
+            | Statement::AlterDefaultPrivileges(_)
             | Statement::Revoke(_)
             | Statement::CreatePolicy(_)
             | Statement::AlterPolicy(_)
@@ -7229,6 +7225,7 @@ impl fmt::Display for Statement {
             Self::SetRole(Some(r)) => write!(f, "SET ROLE {}", quote_ident(r)),
             Self::SetRole(None) => f.write_str("RESET ROLE"),
             Self::Grant(g) => write!(f, "{}", g.render(true)),
+            Self::AlterDefaultPrivileges(a) => write!(f, "{a}"),
             Self::Revoke(g) => write!(f, "{}", g.render(false)),
             Self::CreatePolicy(s) => {
                 write!(

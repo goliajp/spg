@@ -10,10 +10,7 @@ impl Engine {
         if_not_exists: bool,
         position: Option<spg_sql::ast::ColumnPosition>,
     ) -> Result<(), EngineError> {
-        // v7.13.0 — mailrs round-5 G1. Append-only column add
-        // with back-fill of the DEFAULT (or NULL) into every
-        // existing row. Column positions don't shift, so we
-        // skip index rebuild.
+        // append-only: column positions don't shift, so no index rebuild
         let clock = self.default_now_micros();
         let add_mysql = self.sess().speaks_mysql;
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
@@ -73,12 +70,7 @@ impl Engine {
         // and NULL for `nextval` and `serial`.
         let per_row = identity_options.is_none()
             && (col_schema.runtime_default.is_some() || col_schema.auto_increment);
-        // Compute the back-fill value. Literal / runtime DEFAULT
-        // funnels through the same resolver that INSERT uses
-        // (v7.9.21 `resolve_column_default_free`). NULL when
-        // the column is nullable and has no DEFAULT. NOT NULL
-        // without DEFAULT errors when the table has existing
-        // rows — same as PG.
+        // NOT NULL without a DEFAULT errors when the table has rows, as in PG.
         let fill_value: Value<'static> = if per_row {
             Value::Null
         } else if has_default || col_schema.runtime_default.is_some() {
@@ -116,6 +108,9 @@ impl Engine {
                 };
                 table.add_column_at(at + 1, col_schema, fill_value);
             }
+        }
+        if serial {
+            self.serials_take_defaults(&table_key, Some(&col_name));
         }
         if per_row {
             self.fill_added_column(&table_key, &col_name, clock)?;

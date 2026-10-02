@@ -18673,17 +18673,6 @@ pub(crate) fn synth_pg_auth_members(engine: &Engine) -> (Vec<ColumnSchema>, Vec<
 ///
 /// Column names and types are PG18 readings.
 const EMPTY_PG_CATALOGS: &[(&str, &[(&str, DataType)])] = &[
-    // v7.39 (round 546) — SPG has no ALTER DEFAULT PRIVILEGES
-    (
-        "pg_default_acl",
-        &[
-            ("oid", DataType::BigInt),
-            ("defaclrole", DataType::BigInt),
-            ("defaclnamespace", DataType::BigInt),
-            ("defaclobjtype", DataType::Text),
-            ("defaclacl", DataType::TextArray),
-        ],
-    ),
     (
         "pg_event_trigger",
         &[
@@ -22196,6 +22185,7 @@ pub(crate) fn catalog_relation_columns(name: &str, cat: &Catalog) -> Option<Vec<
         "pg_policy" => {
             synth_pg_policy(cat, &crate::role_directory::RoleDirectory::for_shape_only()).0
         }
+        "pg_default_acl" => crate::default_privileges::default_acl_columns(),
         "pg_proc" => synth_pg_proc(cat, &crate::role_directory::RoleDirectory::for_shape_only()).0,
         "pg_statistic" => synth_pg_statistic(cat, &crate::statistics::Statistics::new()).0,
         "pg_stats" => synth_pg_stats(cat, &crate::statistics::Statistics::new()).0,

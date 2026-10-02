@@ -50,8 +50,8 @@ fn alloc_fmt(err: spg_engine::EngineError) -> String {
 /// The 27 columns, named and typed as PostgreSQL 18.6 names and types
 /// them — the sweep's own output, transcribed. 9.2.0 adds
 /// `pg_init_privs.initprivs`, declared `text[]` while the catalog had no
-/// rows, and `pg_database.datacl`, declared `text` while it was always
-/// NULL.
+/// rows, `pg_database.datacl`, declared `text` while it was always
+/// NULL, and `pg_default_acl.defaclacl`, a catalog that had no columns.
 const DECLARED: &[(&str, &str)] = &[
     ("pg_attrdef.adbin", "pg_node_tree"),
     ("pg_attribute.attacl", "aclitem[]"),
@@ -60,6 +60,7 @@ const DECLARED: &[(&str, &str)] = &[
     ("pg_class.relpartbound", "pg_node_tree"),
     ("pg_constraint.conbin", "pg_node_tree"),
     ("pg_database.datacl", "aclitem[]"),
+    ("pg_default_acl.defaclacl", "aclitem[]"),
     ("pg_index.indexprs", "pg_node_tree"),
     ("pg_index.indpred", "pg_node_tree"),
     ("pg_init_privs.initprivs", "aclitem[]"),

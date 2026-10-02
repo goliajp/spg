@@ -78,10 +78,7 @@ pub(crate) fn sequence_def(
 
 impl Engine {
     /// An identity column's sequence, made when the column is: typed as
-    /// the column, owned by it, and stepping as its options say. It used
-    /// to appear at the first INSERT with PostgreSQL's defaults whatever
-    /// the column declared, so `START WITH 10 INCREMENT BY 5` handed out
-    /// 1, 2, 3.
+    /// the column, owned by it, and stepping as its options say.
     pub(crate) fn create_identity_sequence(
         &mut self,
         table_key: &str,
@@ -97,6 +94,7 @@ impl Engine {
         let name = name.unwrap_or_else(|| alloc::format!("{table_key}_{}_seq", col.name));
         let mut def = sequence_def(name, dt, options, String::from(self.current_role()))?;
         def.owned_by = Some((String::from(table_key), col.name.clone()));
+        def.acl = self.initial_acl_for(b'S', &def.name);
         if let Some(existing) = self.active_catalog().sequence(&def.name) {
             // The column's own implicit sequence, made early, is replaced;
             // anything else of that name is in the way, as in PostgreSQL.

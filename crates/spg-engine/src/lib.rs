@@ -55,6 +55,7 @@ pub mod copy;
 pub mod copy_from;
 mod cursor;
 mod ddl;
+mod default_privileges;
 pub mod describe;
 mod describe_sample;
 mod distinct;
@@ -180,23 +181,8 @@ mod window;
 
 /// The PostgreSQL version SPG reports, in one place.
 ///
-/// It used to be in four, and they disagreed. Measured on a live server
-/// with a PostgreSQL 18.6 client, SPG answered the same question two
-/// ways at once:
-///
-/// ```text
-/// startup ParameterStatus   -> 18.4 (spg)
-/// pg_settings.setting       -> 18.4 (spg)
-/// SHOW server_version       -> 18.4 (SPG-compat)
-/// current_setting(...)      -> 18.4 (SPG-compat)
-/// ```
-///
-/// In PostgreSQL those are the same GUC and cannot differ: real 18.6
-/// gives `18.6 (Debian 18.6-1.pgdg13+2)` on every one of them. A driver
-/// that reads the startup packet and application code that runs `SHOW`
-/// were being told different things by the same server.
-///
-/// A fourth (`18.4 (Debian …)`) sat unseen in `guc_catalog`.
+/// The startup packet, `pg_settings`, `SHOW server_version` and
+/// `current_setting` are one GUC in PostgreSQL and must not differ.
 pub const PG_SERVER_VERSION: &str = "18.6 (spg)";
 
 /// `server_version_num` for [`PG_SERVER_VERSION`]. Keep the two in step:
