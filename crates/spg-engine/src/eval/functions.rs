@@ -11,6 +11,7 @@ use super::*;
 
 mod object_privilege_fns;
 mod operator_call;
+mod type_privilege_fns;
 mod user_call;
 mod visibility;
 
@@ -16826,18 +16827,10 @@ fn apply_function_dispatch(
         // v7.39 (read01 round 61) — EXECUTE, for real. The default is `true`
         // because PG grants it to PUBLIC, not because we are guessing.
         "has_function_privilege" => object_privilege_fns::function_privilege(args, ctx),
+        "has_type_privilege" => type_privilege_fns::type_privilege(args, ctx),
         "has_language_privilege"
         | "has_tablespace_privilege"
-        | "has_type_privilege"
-        // v7.37.17 (17.6 siblings) — round out the privilege
-        // family. `has_any_column_privilege(obj, priv)` is a
-        // sibling of has_column_privilege used by ORMs to detect
-        // "can the current role touch this table at all?".
-        // `has_server_privilege` / `has_foreign_data_wrapper_privilege`
-        // are for foreign-data callers; SPG has no FDW yet so
-        // return true. `has_parameter_privilege` (PG 15+) probes
-        // ALTER SYSTEM permission on a GUC. `pg_has_role` is the
-        // role-membership check used by RBAC-aware tooling.
+        // no foreign servers, wrappers, languages or tablespaces to deny
         | "has_server_privilege"
         | "has_foreign_data_wrapper_privilege"
         | "has_parameter_privilege" => Ok(Value::Bool(true)),

@@ -251,12 +251,16 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
     if msg.contains("unacceptable schema name") {
         return Some("42939");
     }
-    if msg.contains("invalid privilege type ") || msg.contains("cannot use IN SCHEMA clause") {
+    if msg.contains("invalid privilege type ")
+        || msg.contains("cannot use IN SCHEMA clause")
+        || msg.contains("cannot set privileges of array types")
+    {
         return Some("0LP01");
     }
     if msg.contains("must be owner of schema")
         || msg.contains("must be able to SET ROLE")
         || msg.contains("permission denied for database")
+        || msg.contains("permission denied for type ")
     {
         return Some("42501");
     }

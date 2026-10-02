@@ -15528,9 +15528,7 @@ pub(crate) fn synth_pg_type(
         {
             *slot = Value::BigInt(type_collation(base));
         }
-        // Found by NAME, not by a counted index: the first cut wrote to
-        // position 20 and landed on `typmodout`, so the domain reported a base
-        // of 0 and the test said so.
+        // found by name: a counted index once landed on `typmodout`
         if let Some(i) = schema.iter().position(|c| c.name == "typbasetype")
             && let Some(slot) = r.values.get_mut(i)
         {
@@ -15542,7 +15540,7 @@ pub(crate) fn synth_pg_type(
             &name,
         ));
     }
-
+    crate::type_acl::fill_typacl(cat, &schema, &mut rows);
     (schema, rows)
 }
 

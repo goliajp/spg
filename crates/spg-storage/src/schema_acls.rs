@@ -136,6 +136,46 @@ impl Catalog {
         self.default_acls.make_mut().remove(key);
     }
 
+    /// The ACL of the type with `oid`; `None` when it was never granted on.
+    #[must_use]
+    pub fn type_acl_of(&self, oid: u32) -> Option<&[AclItem]> {
+        self.type_acls.get(&oid).map(Vec::as_slice)
+    }
+
+    /// Replace a type's ACL; `None` returns it to the default.
+    pub fn set_type_acl(&mut self, oid: u32, acl: Option<Vec<AclItem>>) {
+        match acl {
+            Some(a) => {
+                self.type_acls.make_mut().insert(oid, a);
+            }
+            None => {
+                self.type_acls.make_mut().remove(&oid);
+            }
+        }
+    }
+
+    /// `[u32 n]([u32 oid][acl] × n)`.
+    pub(crate) fn write_type_acls(&self, out: &mut Vec<u8>) {
+        write_u32(
+            out,
+            u32::try_from(self.type_acls.len()).expect("≤ 4G types"),
+        );
+        for (oid, acl) in self.type_acls.iter() {
+            write_u32(out, *oid);
+            write_acl(out, acl);
+        }
+    }
+
+    pub(crate) fn read_type_acls(&mut self, cur: &mut Cursor) -> Result<(), StorageError> {
+        let n = cur.read_u32()? as usize;
+        for _ in 0..n {
+            let oid = cur.read_u32()?;
+            let acl = read_acl(cur)?;
+            self.type_acls.make_mut().insert(oid, acl);
+        }
+        Ok(())
+    }
+
     /// A dropped schema takes its ACL and owner with it.
     pub(crate) fn forget_schema(&mut self, schema: &str) {
         self.schema_acls.make_mut().remove(schema);
@@ -225,8 +265,8 @@ mod tests {
         let mut v105 = body[..at - 2].to_vec();
         super::write_acl(&mut v105, &public);
         // Without the two empty counts of the 106 appendix, and the 108, 109,
-        // 110 and 112 ones.
-        v105.extend_from_slice(&body[at..body.len() - 48]);
+        // 110, 112 and 113 ones.
+        v105.extend_from_slice(&body[at..body.len() - 52]);
         v105[FILE_MAGIC.len()] = 105;
         let crc = spg_crypto::crc32c::crc32c(&v105);
         write_u32(&mut v105, crc);

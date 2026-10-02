@@ -189,6 +189,14 @@ impl Engine {
                 "type \"{t}\" does not exist"
             )));
         }
+        for a in &s.args {
+            if let spg_sql::ast::FunctionArgType::Raw(raw) = &a.ty {
+                self.require_written_type_usage(raw)?;
+            }
+        }
+        if let spg_sql::ast::FunctionReturn::Other(raw) = &s.returns {
+            self.require_written_type_usage(raw)?;
+        }
         Ok(())
     }
 

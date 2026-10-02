@@ -141,7 +141,6 @@ mod e2e_copy_options;
 mod e2e_copy_query_to_stdout_round94;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_correlated;
-#[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_cte;
 mod e2e_cursor_isolation_round321;
 mod e2e_cursor_lazy_round792;
@@ -568,6 +567,7 @@ mod e2e_two_tier_server;
 #[allow(unused_mut, unused_variables)]
 mod e2e_tx;
 mod e2e_tx_single_fsync_round177;
+mod e2e_type_acls_920;
 mod e2e_unknown_column_empty_v7392;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_update_delete;

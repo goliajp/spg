@@ -57,11 +57,7 @@ fn finish_grant(grant: bool, g: GrantStatement) -> Statement {
 fn is_dump_noise_statement(lc: &str) -> bool {
     matches!(
         lc,
-        // v7.39 (read01 round 50): "comment" moved OUT — COMMENT ON is now a
-        // real statement with a real store. v7.39 (read01 round 57): "grant" /
-        // "revoke" moved OUT — table privileges are now REAL (stored in
-        // `relacl`, enforced against the session role); a grant on any other
-        // object class still parses and no-ops so dumps restore.
+        // COMMENT, GRANT and REVOKE are real statements, not noise
         // MySQL bulk-load brackets.
         "unlock"
             // MySQL OPTIMIZE / ANALYZE TABLE / CHECK TABLE
@@ -1418,15 +1414,7 @@ impl Parser {
                             break;
                         }
                     }
-                    let grantees = self.parse_grantee_list(grant)?;
-                    let mut grant_option = grant_option;
-                    if grant && self.peek_keyword_ident("with") {
-                        self.advance();
-                        self.expect_keyword_ident("grant")?;
-                        self.expect_keyword_ident("option")?;
-                        grant_option = true;
-                    }
-                    self.consume_until_statement_boundary();
+                    let (grantees, grant_option) = self.grant_tail(grant, grant_option)?;
                     let object = match lc.as_str() {
                         "sequence" => GrantObject::Sequences(names),
                         "schema" => GrantObject::Schemas(names),
@@ -1442,16 +1430,12 @@ impl Parser {
                         },
                     ));
                 }
-                // v7.39 (read01 round 61) — `ON FUNCTION f(int)` is real. SPG
-                // keys functions by NAME, so the argument list parses and is
-                // dropped (an overload set shares one ACL — recorded residual).
+                // `ON FUNCTION f(int)`: the signature picks the overload
                 if matches!(lc.as_str(), "function" | "procedure" | "routine") {
                     self.advance();
                     let mut names: Vec<(String, Option<Vec<String>>)> = Vec::new();
                     loop {
                         let fname = self.expect_routine_name()?;
-                        // v7.39 (read01 round 62) — the signature picks the
-                        // overload, so it is captured.
                         let sig = if matches!(self.peek(), Token::LParen) {
                             Some(self.parse_function_signature_types()?)
                         } else {
@@ -1464,8 +1448,7 @@ impl Parser {
                             break;
                         }
                     }
-                    let grantees = self.parse_grantee_list(grant)?;
-                    self.consume_until_statement_boundary();
+                    let (grantees, grant_option) = self.grant_tail(grant, grant_option)?;
                     return Ok(finish_grant(
                         grant,
                         GrantStatement {
@@ -1483,14 +1466,14 @@ impl Parser {
                         self.advance();
                         names.push(self.expect_object_name()?);
                     }
-                    self.consume_until_statement_boundary();
+                    let (grantees, grant_option) = self.grant_tail(grant, grant_option)?;
                     let domain = lc == "domain";
                     return Ok(finish_grant(
                         grant,
                         GrantStatement {
                             privileges,
                             object: GrantObject::Types { domain, names },
-                            grantees: Vec::new(),
+                            grantees,
                             grant_option,
                         },
                     ));
@@ -1573,6 +1556,23 @@ impl Parser {
 
     /// `TO <roles>` (grant) / `FROM <roles>` (revoke). An empty-string entry is
     /// PUBLIC.
+    /// `TO | FROM <roles> [WITH GRANT OPTION] …`, to the statement's end.
+    fn grant_tail(
+        &mut self,
+        grant: bool,
+        mut grant_option: bool,
+    ) -> Result<(Vec<crate::ast::RoleSpec>, bool), ParseError> {
+        let grantees = self.parse_grantee_list(grant)?;
+        if grant && self.peek_keyword_ident("with") {
+            self.advance();
+            self.expect_keyword_ident("grant")?;
+            self.expect_keyword_ident("option")?;
+            grant_option = true;
+        }
+        self.consume_until_statement_boundary();
+        Ok((grantees, grant_option))
+    }
+
     fn parse_grantee_list(&mut self, grant: bool) -> Result<Vec<crate::ast::RoleSpec>, ParseError> {
         if grant {
             if matches!(self.peek(), Token::To) {

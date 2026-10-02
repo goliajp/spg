@@ -16,7 +16,7 @@ pub(crate) mod conversions;
 mod drop_column_deps;
 mod drop_schema;
 pub(crate) mod inherited_columns;
-mod owner_checks;
+pub(crate) mod owner_checks;
 mod set_schema;
 mod temp_names;
 mod ts_config_deps;
@@ -5752,9 +5752,7 @@ impl Engine {
                     "cannot drop role {name} because it is required by the database system"
                 )));
             }
-            // v7.39 (read01 round 58) — PG refuses to drop a role that still
-            // holds privileges: they would become dangling aclitems. It names
-            // the tables.
+            // a role still holding privileges would leave dangling aclitems
             let depends: alloc::vec::Vec<alloc::string::String> = self
                 .active_catalog()
                 .table_names()
@@ -6615,6 +6613,7 @@ impl Engine {
                         "type \"{name}\" does not exist"
                     )));
                 };
+                self.type_acl_new_owner(name, role);
                 self.active_catalog_mut()
                     .set_object_owner(which, name, role);
             }
@@ -6829,15 +6828,12 @@ impl Engine {
         if types::type_name_taken(cat, &s.name) {
             return Err(types::type_exists(&s.name));
         }
-        // v7.39 (round 259) — `CREATE DOMAIN child AS parent`: the parent
-        // supplies the ultimate scalar type (the parser typed the unknown
-        // name as Text), and its NAME is recorded so the check walk can
-        // reach the parent's constraints — which an ALTER on the parent
-        // must keep affecting, so the chain is walked at check time rather
-        // than copied here (probed against PG).
+        // `AS parent`: the parent's scalar type, and its name so the parent's
+        // constraints, later ALTERs included, are walked at check time
         let mut base_domain: Option<alloc::string::String> = None;
         let mut base_type = column_type_to_data_type(s.base_type);
         if let Some(parent) = &s.base_domain {
+            self.require_written_type_usage(parent)?;
             if let Some(pd) = cat.domain_types().get(parent) {
                 base_type = pd.base_type;
                 base_domain = Some(parent.clone());
@@ -6848,8 +6844,7 @@ impl Engine {
             }
         }
         let default = s.default.as_ref().map(|e| alloc::format!("{e}"));
-        // v7.39 (round 260) — PG names an unnamed domain CHECK
-        // `<domain>_check`, then `_check1`, `_check2`, … (probed).
+        // an unnamed CHECK is `<domain>_check`, then `_check1`, `_check2`, …
         let checks = s
             .checks
             .iter()
@@ -7098,10 +7093,9 @@ impl Engine {
                 self.sess().speaks_mysql,
             )));
         }
+        self.require_columns_type_usage(&cols)?;
         let mut schema = spg_storage::TableSchema::new(s.name.clone(), cols);
-        // 8.0.3 — whoever runs it owns it, as CREATE TABLE records. A
-        // materialized view and a CTAS table recorded no owner, so both
-        // reported the bootstrap superuser.
+        // whoever runs it owns it, as CREATE TABLE records
         schema.owner = Some(alloc::string::String::from(self.current_role()));
         schema.acl = self.initial_acl_for(b'r', &s.name);
         let cat = self.active_catalog_mut();

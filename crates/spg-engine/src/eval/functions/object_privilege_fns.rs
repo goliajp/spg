@@ -6,8 +6,8 @@
 //! (but not CREATE — PG 15 revoked that), and CONNECT + TEMPORARY on the
 //! database.
 
+use super::regclass_name_of;
 use super::*;
-use super::{current_role_from_ctx, regclass_name_of};
 
 pub(super) fn apply(
     name: &str,
@@ -52,25 +52,8 @@ pub(super) fn apply(
     let Some(cat) = ctx.catalog else {
         return Ok(Value::Bool(true));
     };
-    let role = match args.first() {
-        Some(Value::Text(r)) if named_role => alloc::string::String::from(r.as_ref()),
-        _ => current_role_from_ctx(ctx),
-    };
-    let roles = ctx.users.map_or_else(
-        || {
-            let mut s = alloc::collections::BTreeSet::new();
-            s.insert(role.clone());
-            s
-        },
-        |u| u.effective_roles(&role),
-    );
-    // A superuser holds everything on whatever exists.
-    let superuser = role.eq_ignore_ascii_case(crate::session::LOGIN_ROLE)
-        || role.eq_ignore_ascii_case(crate::session::BOOTSTRAP_ROLE)
-        || ctx
-            .users
-            .and_then(|u| u.get(&role))
-            .is_some_and(|r| r.superuser);
+    // a superuser holds everything on whatever exists
+    let (_, roles, superuser) = super::type_privilege_fns::asked_role(args, named_role, ctx);
     let held = if is_seq {
         let Some(sname) = regclass_name_of(obj_arg) else {
             return Ok(Value::Bool(true));
@@ -223,18 +206,7 @@ pub(super) fn function_privilege(
         }
         _ => return Ok(Value::Bool(true)),
     };
-    let role = match args.first() {
-        Some(Value::Text(r)) if named_role => alloc::string::String::from(r.as_ref()),
-        _ => current_role_from_ctx(ctx),
-    };
-    let roles = ctx.users.map_or_else(
-        || {
-            let mut s = alloc::collections::BTreeSet::new();
-            s.insert(role.clone());
-            s
-        },
-        |u| u.effective_roles(&role),
-    );
+    let (_, roles, _) = super::type_privilege_fns::asked_role(args, named_role, ctx);
     let Value::Text(p) = priv_arg else {
         return Ok(Value::Bool(true));
     };

@@ -24,6 +24,7 @@ impl Engine {
         let Some(name) = cat.user_type_key(&written) else {
             return self.undeclarable_type(col, &written);
         };
+        self.require_type_usage(&name)?;
         if cat.enum_types().contains_key(&name) {
             // 8.0.3 — a string default on an enum column is a constant
             // of the ENUM (PG 18.6: `'ok'::mood`). It was deparsed

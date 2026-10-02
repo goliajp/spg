@@ -5790,32 +5790,23 @@ pub struct Catalog {
     /// database that had just been created, and could be connected to,
     /// was absent from the catalogue. `psql \l`, a migration tool asking
     /// "does this database exist", and a backup script that enumerates
-    /// all read that table.
-    ///
-    /// Reported by sentori against 7.38.18. Runtime only, like
+    /// all read that table. Runtime only, like
     /// `db_collation`: the statement is audited whenever it records a
     /// name, so replay rebuilds the set.
     created_databases: CowMeta<alloc::collections::BTreeSet<String>>,
     /// v7.37.42-T2 ζ-B — catalogued user-defined COMPOSITE types
-    /// (`CREATE TYPE name AS (field_name field_type, …)`). Columns
-    /// reference these by name via
-    /// `ColumnSchema.user_composite_type` (parallel to
-    /// `user_enum_type` / `user_domain_type`). Persisted in catalog
-    /// FILE_VERSION 52+; older catalogs deserialise with an empty
-    /// map.
+    /// (`CREATE TYPE name AS (field_name field_type, …)`), which columns
+    /// name through `ColumnSchema.user_composite_type`.
     composite_types: CowMeta<BTreeMap<String, CompositeDef>>,
     /// v7.17.0 — schema-namespace registry (Phase 1.6). Tracks
     /// which schemas exist. `public`, `pg_catalog`, and
     /// `information_schema` are built-in and always present.
-    /// Schema-qualified table references still strip the prefix
-    /// at lookup time per v7.16-and-earlier — full
-    /// schema-as-isolation is v7.18+ scope. Persisted in catalog
-    /// FILE_VERSION 31+; older catalogs deserialise with just
-    /// the built-ins.
     schemas: CowMeta<alloc::collections::BTreeSet<String>>,
     /// 9.2.0 — every schema's ACL, `public`'s included; see `schema_acls`.
     schema_acls: CowMeta<BTreeMap<String, Vec<AclItem>>>,
     default_acls: CowMeta<BTreeMap<DefaultAclKey, Vec<AclItem>>>,
+    /// Every type granted on, by its oid; none means the default.
+    type_acls: CowMeta<BTreeMap<u32, Vec<AclItem>>>,
     /// 8.0.3 — the role that created each view and user-defined type
     /// (PG `pg_class.relowner` / `pg_type.typowner`). Tables, sequences and
     /// functions record theirs on the definition; these four families'
@@ -6419,6 +6410,7 @@ impl Catalog {
             schemas: CowMeta::inline(alloc::collections::BTreeSet::new()),
             schema_acls: CowMeta::inline(BTreeMap::new()),
             default_acls: CowMeta::inline(BTreeMap::new()),
+            type_acls: CowMeta::inline(BTreeMap::new()),
             object_owners: CowMeta::inline(BTreeMap::new()),
             oids: CowMeta::inline(BTreeMap::new()),
             next_oid: NEW_OID_FLOOR,
@@ -10069,8 +10061,9 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// 9.2.0 — v106 adds every schema's ACL and the default privileges; v108
 /// the OIDs objects were given when created; v109 each relation's size;
 /// v110 comments by the object they are on; v111 keys functions by
-/// their PostgreSQL signature; v112 what a table declares beyond what it inherits.
-const FILE_VERSION: u8 = 112;
+/// their PostgreSQL signature; v112 what a table declares beyond what it
+/// inherits; v113 types' ACLs.
+const FILE_VERSION: u8 = 113;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -11701,6 +11694,9 @@ impl Catalog {
             self.write_aggregates(&mut out);
             self.write_hidden_builtins(&mut out);
         }
+        if version >= 113 {
+            self.write_type_acls(&mut out);
+        }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
         out
@@ -12335,6 +12331,9 @@ impl Catalog {
             cat.read_ts_configs(&mut cur)?;
             cat.read_aggregates(&mut cur)?;
             cat.read_hidden_builtins(&mut cur)?;
+        }
+        if version >= 113 {
+            cat.read_type_acls(&mut cur)?;
         }
         // v7.38.18 (S2) — and every table read back learns it, because a
         // table decides for itself which of its indexes key under a

@@ -1097,7 +1097,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
     // 9.2.0 — schema ACLs and default privileges (FILE_VERSION 106): two
     // `u32` counts of 0. SIXTEENTH.
     const EMPTY_SCHEMA_ACLS_APPENDIX: usize = 8;
-    // 9.2.0 — the appendices of 108, 109, 110 and 112 come off.
+    // 9.2.0 — the appendices of 108, 109, 110, 112 and 113 come off.
     let oids_appendix = {
         let mut buf = Vec::new();
         c.write_oids(&mut buf);
@@ -1109,6 +1109,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
         c.write_ts_configs(&mut buf);
         c.write_aggregates(&mut buf);
         c.write_hidden_builtins(&mut buf);
+        c.write_type_acls(&mut buf);
         buf.len()
     };
     let tail_v60plus = EMPTY_CONSTRAINT_NAME_APPENDIX

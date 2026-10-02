@@ -89,6 +89,7 @@ mod info_schema;
 mod info_schema_columns;
 mod schema_acl;
 mod session_scope;
+mod type_acl;
 #[cfg(feature = "std")]
 pub use handle::{Section, SectionToken};
 #[cfg(feature = "std")]
@@ -2114,9 +2115,8 @@ impl Engine {
             .map(String::from)
     }
 
-    /// v7.37.15 (Phase B / C / E) — current per-row visibility
-    /// snapshot for in-engine scans. Captures the live writer-
-    /// version cursor + active-writer set; readers built from this
+    /// The current per-row visibility snapshot for in-engine scans: the
+    /// live writer-version cursor and active-writer set; readers built from this
     /// Snapshot see committed state through the moment of capture
     /// and DO NOT observe uncommitted writes still inside
     /// `active_writer_versions`.

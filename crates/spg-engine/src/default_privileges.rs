@@ -22,11 +22,7 @@ fn defaults(kind: u8) -> Defaults {
     match kind {
         b'S' => list::SEQUENCE,
         b'f' => list::FUNCTION,
-        b'T' => Defaults {
-            owner: priv_bits::USAGE,
-            public: priv_bits::USAGE,
-            public_first: true,
-        },
+        b'T' => crate::type_acl::TYPE,
         b'n' => Defaults {
             owner: priv_bits::ALL_SCHEMA,
             public: 0,

@@ -121,6 +121,7 @@ impl Catalog {
         merge_set(&mut self.schemas, &base.schemas, &start.schemas);
         self.merge_oids(base, start);
         merge_map(&mut self.schema_acls, &base.schema_acls, &start.schema_acls);
+        merge_map(&mut self.type_acls, &base.type_acls, &start.type_acls);
         merge_map(
             &mut self.default_acls,
             &base.default_acls,
