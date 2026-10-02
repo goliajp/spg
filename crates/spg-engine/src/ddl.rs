@@ -669,23 +669,20 @@ impl Engine {
                     "column \"{column}\" of relation \"{tbl}\" does not exist"
                 ))
             })?;
-        // v7.39.9 — the source text follows the default, which it did
-        // not.
-        //
-        // `default_text` is what `information_schema.columns`,
-        // `pg_attrdef` and the DUMP all read, and it was written once at
-        // CREATE TABLE and never again. So after `ALTER TABLE t ALTER
-        // COLUMN b DROP DEFAULT` — PostgreSQL's own spelling — the
-        // catalog held no default and `dump_sql` still wrote
-        // `DEFAULT 5`: restoring that dump brought the default back, and
-        // the schema you got was not the schema you dumped. `SET
-        // DEFAULT 9` had the mirror problem, reporting and dumping the
-        // value it replaced.
+        // `default_text` is what `information_schema.columns`, `pg_attrdef`
+        // and the dump read, so it follows the default.
         let ty = table.schema().columns[pos].ty;
         let text = deparse_default(&default_expr, ty);
         let col = &mut table.schema_mut().columns[pos];
         col.default_text = Some(text);
-        if is_runtime {
+        // numbered from the sequence the default names, as CREATE TABLE does
+        if is_nextval_call(&default_expr)
+            && matches!(ty, DataType::SmallInt | DataType::Int | DataType::BigInt)
+        {
+            col.auto_increment = true;
+            col.runtime_default = None;
+            col.default = None;
+        } else if is_runtime {
             col.runtime_default = Some(display);
             col.default = None;
         } else if let Some(v) = literal_value {

@@ -11857,24 +11857,10 @@ impl Parser {
                     Token::Ident(s) if s.eq_ignore_ascii_case("type") => {
                         self.advance();
                     }
-                    // v7.14.0 — pg_dump emits BIGSERIAL via
-                    // `ALTER TABLE … ALTER COLUMN id SET DEFAULT
-                    // nextval('seq')` (the sequence is created
-                    // separately). SPG's BIGSERIAL already uses
-                    // AUTO_INCREMENT; accept SET DEFAULT / DROP
-                    // DEFAULT / SET NOT NULL / DROP NOT NULL as
-                    // engine no-ops by consuming the tail.
+                    // `SET DEFAULT nextval('s'::regclass)` is an ordinary
+                    // default: the sequence it names numbers the column,
+                    // so a dump's `setval` carries over.
                     Token::Ident(s) if s.eq_ignore_ascii_case("set") => {
-                        // v7.22 (round-13 T2) — `SET DEFAULT
-                        // nextval('…')` is how pg_dump spells a
-                        // SERIAL column (plain integer in CREATE
-                        // TABLE + this ALTER). It used to be
-                        // swallowed as a no-op, which silently
-                        // STRIPPED auto-increment from imported
-                        // schemas — the first post-import INSERT
-                        // without an explicit id then violated NOT
-                        // NULL. Lower it to the auto-increment
-                        // marker instead.
                         // 9.0.0 — `SET GENERATED { ALWAYS | BY DEFAULT }`
                         // changes an identity column's flavour. The SET
                         // tail's catch-all swallowed it.
@@ -11893,21 +11879,6 @@ impl Parser {
                                 crate::ast::AlterTableTarget::AlterColumnSetIdentityKind {
                                     column: col_name,
                                     kind,
-                                }
-                            ]);
-                        }
-                        let is_default_nextval =
-                            matches!(self.tokens.get(self.pos + 1), Some(Token::Default))
-                                && matches!(
-                                    self.tokens.get(self.pos + 2),
-                                    Some(Token::Ident(f)) if f.eq_ignore_ascii_case("nextval")
-                                );
-                        if is_default_nextval {
-                            let seq_name = self.scan_sequence_name_until_boundary();
-                            return Ok(alloc::vec![
-                                crate::ast::AlterTableTarget::SetColumnAutoIncrement {
-                                    column: col_name,
-                                    seq_name,
                                 }
                             ]);
                         }

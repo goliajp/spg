@@ -650,6 +650,7 @@ mod e2e_merge_pipeline_903;
 mod e2e_observability_904;
 mod e2e_scram_client;
 mod e2e_session_authorization_920;
+mod e2e_set_default_nextval_920;
 mod e2e_statement_atomicity_903;
 mod e2e_text_key_writes_903;
 mod e2e_volatile_inputs_survive_restart_904;
