@@ -2196,20 +2196,12 @@ pub(crate) fn synth_pg_attrdef(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'st
             continue;
         };
         for (i, col) in t.schema().columns.iter().enumerate() {
-            // 8.0.3 — a SERIAL column's default is its sequence's nextval,
-            // as PG stores it; it had no row, so `pg_dump` never wrote the
-            // `SET DEFAULT` and the column restored without one.
+            // a SERIAL column's default is its sequence's nextval
             let serial_default;
             let txt = match &col.default_text {
                 Some(txt) => txt,
                 None if is_serial(col) => {
-                    // 9.0.2 (C9) — the sequence lives in the TABLE's schema,
-                    // and the default names it there. It named the bare
-                    // `s_id_seq`, which a deparse under `pg_dump`'s empty
-                    // path then qualified with `public.` — a sequence that
-                    // does not exist — and the restore stopped on it
-                    // (sentori, 9.0.1). `pg_get_expr` writes it bare again
-                    // when the path reaches it, as PostgreSQL does.
+                    // the sequence is in the TABLE's schema and named there
                     let seq = spg_sql::namespace::qualified_key(
                         cat.listed_schema(&key),
                         &alloc::format!("{tname}_{}_seq", col.name),
@@ -2220,7 +2212,11 @@ pub(crate) fn synth_pg_attrdef(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'st
                     );
                     &serial_default
                 }
-                None => continue,
+                // a generated column's expression is pg_attrdef's to hold
+                None => match &col.generated_stored_expr {
+                    Some(expr) => expr,
+                    None => continue,
+                },
             };
             let adnum = t.schema().attnum_of(i);
             // Synthetic row OID: table OID × 1000 + column position. Distinct
@@ -5137,8 +5133,10 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
                 4 => "i",
                 _ => "d",
             };
-            let has_default =
-                col.default.is_some() || col.runtime_default.is_some() || is_serial(col);
+            let has_default = col.default.is_some()
+                || col.runtime_default.is_some()
+                || is_serial(col)
+                || col.generated_stored_expr.is_some();
             // attidentity — '' (none), 'a' ALWAYS, 'd' BY DEFAULT. A bare
             // auto-increment flag is SERIAL (a default and an owned
             // sequence), which is how `pg_dump` must write it back.

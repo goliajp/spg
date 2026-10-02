@@ -203,9 +203,8 @@ pub const PG_SERVER_VERSION_NUM: &str = "180006";
 /// willing to claim it is, so it stops after the version.
 pub const PG_VERSION_STRING: &str = "PostgreSQL 18.6 (spg)";
 
-/// The MySQL version the handshake, `@@version` and `version()` give.
-///
-/// The rule is the same one the PG side follows: track the current
+/// The MySQL version the handshake, `@@version` and `version()` give. The
+/// rule is the same one the PG side follows: track the current
 /// stable release of the engine SPG claims to be, and keep the
 /// differential oracle pinned to the same one
 /// (`xtests/oracle/mysql/Dockerfile`, `mysql:9.7.2`). A client that
