@@ -4396,13 +4396,8 @@ pub(crate) fn synth_pg_class(
     // whether to write WITH LOCAL/CASCADED CHECK OPTION.
     let mut view_reloptions: alloc::collections::BTreeMap<alloc::string::String, Vec<String>> =
         alloc::collections::BTreeMap::new();
-    // v7.39 (round 642) — `relhassubclass` was hardcoded false, so a
-    // PARTITIONED parent reported that it had no children while
-    // `pg_inherits` listed them two queries away. PG reads true for a
-    // partitioned parent and for an inheritance parent alike, measured.
-    // Collected once for the whole scan rather than asked per row: the
-    // question is "does any relation name this one as its parent", and
-    // answering it inside the loop would walk the catalog per relation.
+    // `relhassubclass`: true for a partitioned or an inheritance parent;
+    // the parents are collected once for the whole scan.
     let parents_with_children: alloc::collections::BTreeSet<alloc::string::String> = cat
         .visible_relation_keys()
         .iter()
@@ -4488,7 +4483,7 @@ pub(crate) fn synth_pg_class(
         let has_triggers = cat
             .triggers()
             .iter()
-            .any(|tr| tr.table.eq_ignore_ascii_case(&tname));
+            .any(|tr| tr.table.eq_ignore_ascii_case(&stored));
         let has_checks = schema_ref.checks.len();
         rows.push(Row::new(alloc::vec![
             Value::BigInt(this_oid),
@@ -4958,8 +4953,13 @@ fn splice_pg_class_v18_row(
     row.values.push(reloptions);
     // 7.38.1 S5.2 — a partition child's bound deparses here; pg_dump
     // reads it through pg_get_expr and replays ATTACH PARTITION.
+    let oid = match row.values.first() {
+        Some(Value::BigInt(o)) => *o,
+        _ => 0,
+    };
     row.values.push(
-        cat.get(&relname)
+        relation_key_for_oid(cat, oid)
+            .and_then(|k| cat.get(&k))
             .and_then(|t| t.schema().partition_role.as_ref())
             .and_then(|role| relpartbound_text(cat, role))
             .map_or(Value::Null, Value::text),
@@ -22506,9 +22506,9 @@ pub(crate) fn partition_bound_sql(
             }
             _ => alloc::format!("'{}'", crate::eval::format_timestamptz(*us)),
         },
-        B::BigInt(n) => alloc::format!("'{n}'"),
-        B::Int(n) => alloc::format!("'{n}'"),
-        B::SmallInt(n) => alloc::format!("'{n}'"),
+        B::BigInt(n) => alloc::format!("{n}"),
+        B::Int(n) => alloc::format!("{n}"),
+        B::SmallInt(n) => alloc::format!("{n}"),
         B::Date(d) => alloc::format!("'{}'", crate::eval::format_date(*d)),
         B::Text(s) => alloc::format!("'{}'", s.replace('\'', "''")),
     }
@@ -22571,8 +22571,7 @@ pub(crate) fn relpartbound_text(
 /// from the parent's own partition metadata. `None` when the oid does
 /// not name a partitioned parent.
 pub(crate) fn partkey_def_text(cat: &Catalog, oid: i64) -> Option<String> {
-    let name = relation_name_for_oid(cat, oid)?;
-    let t = cat.get(&name)?;
+    let t = cat.get(&relation_key_for_oid(cat, oid)?)?;
     let spg_storage::PartitionRole::Parent {
         kind,
         key_column_positions,
