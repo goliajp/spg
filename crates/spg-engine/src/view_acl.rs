@@ -1,0 +1,225 @@
+//! 9.2.0 — a view's ACL.
+//!
+//! PostgreSQL 18.6, measured: a view's privileges are a table's — the
+//! owner everything, PUBLIC nothing — granted with `GRANT … ON [TABLE] v`
+//! and shown in `pg_class.relacl`. Reading a view needs SELECT on the view;
+//! what the view itself reads is checked as the view's owner.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_storage::{AclItem, OidClass};
+
+use crate::acl::list::{self, TABLE};
+use crate::role_directory::RoleDirectory;
+use crate::{Engine, EngineError};
+
+impl Engine {
+    /// The oid of the view filed under `key`, when there is one.
+    pub(crate) fn view_oid(&self, key: &str) -> Option<u32> {
+        let cat = self.active_catalog();
+        cat.view(key)?;
+        cat.oid_of(OidClass::View, key)
+    }
+
+    /// The role a view's reads are checked as: its owner.
+    pub(crate) fn view_owner(&self, key: &str) -> String {
+        let owner = self
+            .active_catalog()
+            .object_owner(spg_storage::NonTableKind::View, key);
+        String::from(RoleDirectory::of(self).owner_name(owner))
+    }
+
+    /// The privileges `role` holds on the view `key`; `None` for no view.
+    pub(crate) fn view_privs(&self, key: &str, role: &str) -> Option<u16> {
+        let oid = self.view_oid(key)?;
+        let roles = self.effective_users().effective_roles(role);
+        let acl = self.active_catalog().object_acl_of(b'v', oid);
+        Some(list::held(acl, TABLE, &self.view_owner(key), &roles))
+    }
+
+    /// `GRANT | REVOKE` of table privileges on the view `key`.
+    pub(crate) fn acl_apply_view(
+        &mut self,
+        key: &str,
+        change: &list::Change<'_>,
+    ) -> Result<(), EngineError> {
+        let Some(oid) = self.view_oid(key) else {
+            return Err(list::relation_missing(self.active_catalog(), key));
+        };
+        let owner = self.view_owner(key);
+        let in_force = self
+            .active_catalog()
+            .object_acl_of(b'v', oid)
+            .map_or_else(|| TABLE.list(&owner), <[AclItem]>::to_vec);
+        let target = list::Target {
+            kind: "view",
+            name: spg_sql::namespace::bare_of(key),
+            owner: &owner,
+        };
+        let Some((mask, grantor)) =
+            self.grant_authority(&target, &in_force, change.mask, change.grant)?
+        else {
+            return Ok(());
+        };
+        let mut next = in_force;
+        list::edit(
+            &mut next,
+            mask,
+            change.grantees,
+            change.grant,
+            change.grant_option,
+            &grantor,
+        );
+        self.active_catalog_mut()
+            .set_object_acl(b'v', oid, Some(next));
+        Ok(())
+    }
+
+    /// A new view under `key` starts with its creator's table defaults.
+    pub(crate) fn view_takes_defaults(&mut self, key: &str) {
+        let Some(acl) = self.initial_acl_for(b'r', key) else {
+            return;
+        };
+        if let Some(oid) = self.view_oid(key) {
+            self.active_catalog_mut()
+                .set_object_acl(b'v', oid, Some(acl));
+        }
+    }
+
+    /// `ALTER VIEW … OWNER TO`, before the owner changes: the list follows.
+    pub(crate) fn view_acl_new_owner(&mut self, key: &str, new: &str) {
+        let Some(oid) = self.view_oid(key) else {
+            return;
+        };
+        let Some(acl) = self.active_catalog().object_acl_of(b'v', oid) else {
+            return;
+        };
+        let mut acl: Vec<AclItem> = acl.to_vec();
+        list::change_owner(&mut acl, &self.view_owner(key), new);
+        self.active_catalog_mut()
+            .set_object_acl(b'v', oid, Some(acl));
+    }
+}
+
+/// PostgreSQL's refusal for a view, named as written.
+pub(crate) fn view_denied(key: &str) -> EngineError {
+    EngineError::Unsupported(alloc::format!(
+        "permission denied for view {}",
+        spg_sql::namespace::bare_of(key)
+    ))
+}
+
+impl Engine {
+    /// What the view `key` reads, checked as its owner — or, for a
+    /// `security_invoker` view, as `reader`: a no-op for anything else.
+    pub(crate) fn check_view_body(
+        &self,
+        key: &str,
+        reader: Option<&str>,
+    ) -> Result<(), EngineError> {
+        let Some(view) = self.active_catalog().view(key) else {
+            return Ok(());
+        };
+        let parsed = spg_sql::parser::parse_statement(&view.body).map_err(|e| {
+            EngineError::Unsupported(alloc::format!("view {key:?} body re-parse failed: {e}"))
+        })?;
+        let spg_sql::ast::Statement::Select(body) = parsed else {
+            return Ok(());
+        };
+        if self.view_is_security_invoker(key) {
+            return self.acl_check_select_as(&body, reader);
+        }
+        let owner = self.view_owner(key);
+        self.acl_check_select_as(&body, Some(&owner))
+    }
+}
+
+/// A view's recorded owner and its list, when `key` is a view.
+pub(crate) fn view_owner_and_acl(
+    cat: &spg_storage::Catalog,
+    key: &str,
+) -> Option<(Option<String>, Option<Vec<AclItem>>)> {
+    cat.view(key)?;
+    let owner = cat
+        .object_owner(spg_storage::NonTableKind::View, key)
+        .map(String::from);
+    let acl = cat
+        .oid_of(OidClass::View, key)
+        .and_then(|o| cat.object_acl_of(b'v', o))
+        .map(<[AclItem]>::to_vec);
+    Some((owner, acl))
+}
+
+impl Engine {
+    /// A write of `wanted` through the view `key`: the writer must hold it
+    /// on the view, and each view's owner on the relation that view writes
+    /// into, down to the table.
+    pub(crate) fn require_view_write(&self, key: &str, wanted: u16) -> Result<(), EngineError> {
+        let mut rel = String::from(key);
+        let mut role: Option<String> = None;
+        loop {
+            if !self.acl_holds_as(&rel, wanted, role.as_deref()) {
+                return Err(if self.view_oid(&rel).is_some() {
+                    view_denied(&rel)
+                } else {
+                    EngineError::Unsupported(alloc::format!("permission denied for table {rel}"))
+                });
+            }
+            let Some(view) = self.active_catalog().view(&rel) else {
+                return Ok(());
+            };
+            let Ok(spg_sql::ast::Statement::Select(body)) =
+                spg_sql::parser::parse_statement(&view.body)
+            else {
+                return Ok(());
+            };
+            let Some(from) = &body.from else {
+                return Ok(());
+            };
+            if !self.view_is_security_invoker(&rel) {
+                role = Some(self.view_owner(&rel));
+            }
+            rel = from.primary.name.clone();
+        }
+    }
+
+    /// The view an INSERT, UPDATE or DELETE writes through, and how.
+    pub(crate) fn view_write_target<'s>(
+        &self,
+        stmt: &'s spg_sql::ast::Statement,
+    ) -> Option<(&'s str, u16)> {
+        use spg_sql::ast::Statement as S;
+        use spg_storage::priv_bits as P;
+        let (table, wanted) = match stmt {
+            S::Insert(i) => (i.table.as_str(), P::INSERT),
+            S::Update(u) => (u.table.as_str(), P::UPDATE),
+            S::Delete(d) => (d.table.as_str(), P::DELETE),
+            _ => return None,
+        };
+        self.view_oid(table).map(|_| (table, wanted))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Engine;
+
+    /// A dropped view's list and options go with it: nothing in SQL can
+    /// reach the old oid, so only the catalog shows what was left behind.
+    #[test]
+    fn a_dropped_view_leaves_no_list() {
+        let mut e = Engine::new();
+        e.execute("CREATE ROLE r").unwrap();
+        e.execute("CREATE TABLE t (a int)").unwrap();
+        e.execute("CREATE VIEW v WITH (security_invoker) AS SELECT a FROM t")
+            .unwrap();
+        e.execute("GRANT SELECT ON v TO r").unwrap();
+        let oid = e.view_oid("v").expect("the view has an oid");
+        assert!(e.active_catalog().object_acl_of(b'v', oid).is_some());
+        assert_eq!(e.active_catalog().view_options_of(oid).len(), 1);
+        e.execute("DROP VIEW v").unwrap();
+        assert_eq!(e.active_catalog().object_acl_of(b'v', oid), None);
+        assert_eq!(e.active_catalog().view_options_of(oid).len(), 0);
+    }
+}

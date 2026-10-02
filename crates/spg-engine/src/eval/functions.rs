@@ -1390,11 +1390,8 @@ fn apply_function_dispatch(
     // v7.39 (round 414) — MySQL reads a plain integer (YYYYMMDD / YYMMDD /
     // YYYYMMDDHHMMSS / YYMMDDHHMMSS) as a DATE / TIMESTAMP when a date-family
     // function sees one; an unrecognised shape (`DATE(202005)`, `YEAR(69)`)
-    // returns NULL. Only the positions listed in `date_int_coerce_positions`
-    // participate — WEEK's mode arg, TIMESTAMPADD's count, FROM_UNIXTIME's
-    // seconds are never dates. We re-dispatch only when at least one arg was
-    // actually replaced, so a call whose date positions carry non-int values
-    // (e.g. `WEEK('2020-01-01', 0)`) falls straight through unchanged.
+    // returns NULL. Only `date_int_coerce_positions` take part, and the call
+    // is re-dispatched only when an argument was actually replaced.
     if ctx.mysql_dialect
         && let Some(date_positions) = date_int_coerce_positions(name)
     {
@@ -1466,17 +1463,9 @@ fn apply_function_dispatch(
     if let Some(result) = crate::numeric::special_math(name, args) {
         return result;
     }
-    // v7.38 (read01 sweep) — PG resolves an unknown-type string literal in a
-    // numeric function's argument to numeric (`abs('-7')`, `sqrt('16')`,
-    // `round('3.567', 2)`). For the single-numeric-first-argument math
-    // functions, coerce a Text arg[0] that parses as a number and re-dispatch;
-    // a non-numeric string falls through to the normal type error unchanged.
-    // `trunc` is intentionally excluded: PG leaves `trunc('unknown')` ambiguous
-    // ("function trunc(unknown) is not unique"), so SPG lets it error too.
-    // v7.38 (read01, T16) — coerce an unknown-type string literal in ANY
-    // argument position to the parameter's type, per a small registry. `N`
-    // coerces a Text arg to numeric, `I` to integer, `.` leaves it. Ambiguous
-    // names (`trunc`, `mod`, `div`) are omitted so they error like PG.
+    // An unknown-type string literal argument takes the parameter's type, per
+    // the registry: `N` numeric, `I` integer, `.` as is (`abs('-7')`). The
+    // ambiguous names (`trunc`, `mod`, `div`) are left out to error as on PG.
     #[derive(Clone, Copy)]
     enum Co {
         N,
@@ -16510,6 +16499,7 @@ fn apply_function_dispatch(
             if let Some(name) = regclass_name_of(tbl_arg)
                 && let Some(cat) = ctx.catalog
                 && cat.get(&spg_sql::namespace::key_from_text(&name)).is_none()
+                && cat.view(&spg_sql::namespace::key_from_text(&name)).is_none()
             {
                 return Err(EvalError::TypeMismatch {
                     detail: alloc::format!("relation \"{name}\" does not exist"),
@@ -16547,8 +16537,13 @@ fn apply_function_dispatch(
             let (Some(name), Some(cat)) = (regclass_name_of(tbl_arg), ctx.catalog) else {
                 return Ok(Value::Bool(true));
             };
-            let Some(t) = cat.get(&spg_sql::namespace::key_from_text(&name)) else {
-                return Ok(Value::Bool(true));
+            let key = spg_sql::namespace::key_from_text(&name);
+            let (owner, acl) = match cat.get(&key) {
+                Some(t) => (t.schema().owner.clone(), None),
+                None => match crate::view_acl::view_owner_and_acl(cat, &key) {
+                    Some((owner, acl)) => (owner, Some(acl)),
+                    None => return Ok(Value::Bool(true)),
+                },
             };
             let Value::Text(p) = priv_arg else {
                 return Ok(Value::Bool(true));
@@ -16564,11 +16559,8 @@ fn apply_function_dispatch(
             } else {
                 current_role_from_ctx(ctx)
             };
-            let owner = t
-                .schema()
-                .owner
-                .clone()
-                .unwrap_or_else(|| alloc::string::String::from(crate::session::LOGIN_ROLE));
+            let owner =
+                owner.unwrap_or_else(|| alloc::string::String::from(crate::session::LOGIN_ROLE));
             // v7.39 (read01 round 58) — through role MEMBERSHIP: a grant to a
             // group role answers `true` for its inheriting members. The role
             // set has to come from the engine's user store, which the eval
@@ -16582,7 +16574,13 @@ fn apply_function_dispatch(
                 },
                 |u| u.effective_roles(&role),
             );
-            let held = crate::acl::privs_of_roles(t.schema(), &owner, &roles);
+            let held = match (acl, cat.get(&key)) {
+                (Some(acl), _) => {
+                    crate::acl::list::held(acl.as_deref(), crate::acl::list::TABLE, &owner, &roles)
+                }
+                (None, Some(t)) => crate::acl::privs_of_roles(t.schema(), &owner, &roles),
+                (None, None) => 0,
+            };
             Ok(Value::Bool(held & bit != 0))
         }
         // v7.39 (read01 round 58) — the COLUMN privilege probes answer from the

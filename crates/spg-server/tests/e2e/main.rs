@@ -139,7 +139,6 @@ mod e2e_copy_from_wire_round250;
 )]
 mod e2e_copy_options;
 mod e2e_copy_query_to_stdout_round94;
-#[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_correlated;
 mod e2e_cte;
 mod e2e_cursor_isolation_round321;
@@ -575,6 +574,7 @@ mod e2e_user_aggregates_920;
 mod e2e_utility_wire_shape_v7411;
 mod e2e_values_session_zone_920;
 mod e2e_vector;
+mod e2e_view_acls_920;
 mod e2e_view_star_920;
 mod e2e_volatile_replay_920;
 #[allow(

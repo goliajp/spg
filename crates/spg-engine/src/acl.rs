@@ -20,6 +20,7 @@
 //!   session that has explicitly assumed a non-admin role — byte-identical to a
 //!   customer on real PG connected as a superuser.
 
+mod columns;
 pub(crate) mod list;
 mod relation_owner;
 mod schema_gate;
@@ -33,6 +34,7 @@ use spg_sql::ast::{
 use spg_storage::{AclItem, TableSchema, priv_bits};
 
 use crate::session::LOGIN_ROLE;
+use crate::view_acl::view_denied;
 use crate::{Engine, EngineError};
 
 /// The privilege letters PG renders an aclitem with, in its order (`arwdDxtm`).
@@ -249,6 +251,9 @@ impl Engine {
         // have hit. RLS is unaffected either way: it filters ROWS, and this
         // decides access to the TABLE.
         let baseline = self.coarse_role_privs(role);
+        if let Some(held) = self.view_privs(table, role) {
+            return (held | baseline) & wanted == wanted;
+        }
         let Some(t) = self.active_catalog().get(table) else {
             return true;
         };
@@ -304,6 +309,8 @@ impl Engine {
         self.acl_require_usage(table)?;
         if self.acl_holds(table, wanted) {
             Ok(())
+        } else if self.view_oid(table).is_some() {
+            Err(view_denied(table))
         } else {
             Err(EngineError::Unsupported(alloc::format!(
                 "permission denied for table {table}"
@@ -492,70 +499,6 @@ impl Engine {
             affected: 0,
             modified_catalog: true,
         })
-    }
-
-    /// v7.39 (read01 round 59) — a column-scoped GRANT / REVOKE. Column grants
-    /// live in the COLUMN's own acl (PG `pg_attribute.attacl`) and never touch
-    /// the table's `relacl`, which is why a role can hold `SELECT (pub)` while
-    /// `has_table_privilege(…, 'SELECT')` stays false.
-    pub(crate) fn acl_apply_columns(
-        &mut self,
-        table: &str,
-        mask: u16,
-        columns: &[String],
-        grantees: &[String],
-        grant: bool,
-        grant_option: bool,
-    ) -> Result<(), EngineError> {
-        self.acl_require_owner(table)?;
-        let grantor = self.current_role().to_string();
-        let cat = self.active_catalog_mut();
-        let t = cat.get_mut(table).ok_or_else(|| {
-            EngineError::Unsupported(alloc::format!("relation \"{table}\" does not exist"))
-        })?;
-        for cname in columns {
-            let Some(col) = t
-                .schema_mut()
-                .columns
-                .iter_mut()
-                .find(|sc| sc.name.eq_ignore_ascii_case(cname))
-            else {
-                continue;
-            };
-            for g in grantees {
-                let at = col
-                    .acl
-                    .iter()
-                    .position(|a| a.grantee.eq_ignore_ascii_case(g));
-                if grant {
-                    match at {
-                        Some(i) => {
-                            col.acl[i].privs |= mask;
-                            if grant_option {
-                                col.acl[i].grantable |= mask;
-                            }
-                        }
-                        None => col.acl.push(AclItem {
-                            grantee: g.clone(),
-                            privs: mask,
-                            grantable: if grant_option { mask } else { 0 },
-                            grantor: grantor.clone(),
-                        }),
-                    }
-                } else if let Some(i) = at {
-                    if grant_option {
-                        col.acl[i].grantable &= !mask;
-                    } else {
-                        col.acl[i].privs &= !mask;
-                        col.acl[i].grantable &= !mask;
-                    }
-                    if col.acl[i].privs == 0 {
-                        col.acl.remove(i);
-                    }
-                }
-            }
-        }
-        Ok(())
     }
 
     /// v7.39 (read01 round 58) — `GRANT devs TO alice` / `REVOKE devs FROM
@@ -759,6 +702,9 @@ impl Engine {
     /// skips it entirely, so nothing changes for a customer who never runs
     /// `SET ROLE` — exactly as on PG connected as a superuser.
     pub(crate) fn acl_check_statement(&self, stmt: &Statement) -> Result<(), EngineError> {
+        if let Some((view, wanted)) = self.view_write_target(stmt) {
+            self.require_view_write(view, wanted)?;
+        }
         if self.is_superuser() {
             return Ok(());
         }
@@ -887,16 +833,20 @@ impl Engine {
             Some(r) => self.role_is_superuser(r),
             None => self.is_superuser(),
         };
-        if superuser {
+        // a superuser reads anything, except what a view reads as its owner
+        if superuser && self.active_catalog().views_all().is_empty() {
             return Ok(());
         }
-        // v7.39 (read01 round 59) — column-aware: a role may hold SELECT on a
-        // few columns and nothing table-wide.
+        // column-aware: a role may hold SELECT on a few columns only
         let mut reads: alloc::collections::BTreeMap<String, ColRead> =
             alloc::collections::BTreeMap::new();
         self.collect_select_reads(s, &mut reads);
         for (t, read) in &reads {
-            self.acl_require_read_as(t, read, as_role)?;
+            if superuser {
+                self.check_view_body(t, as_role)?;
+            } else {
+                self.acl_require_read_as(t, read, as_role)?;
+            }
         }
         Ok(())
     }
@@ -972,6 +922,9 @@ impl Engine {
             }
         }
         for t in tables {
+            if self.view_oid(t).is_some() && column_masks.is_empty() {
+                continue;
+            }
             let Some(tb) = self.active_catalog().get(t) else {
                 return Err(crate::acl::list::relation_missing(self.active_catalog(), t));
             };
@@ -996,6 +949,16 @@ impl Engine {
             self.acl_check_role_exists(r)?;
         }
         for t in tables {
+            if self.view_oid(t).is_some() {
+                let change = crate::acl::list::Change {
+                    mask: table_mask,
+                    grantees,
+                    grant,
+                    grant_option: g.grant_option,
+                };
+                self.acl_apply_view(t, &change)?;
+                continue;
+            }
             if table_mask != 0 {
                 self.acl_apply(t, table_mask, grantees, grant, g.grant_option)?;
             }
@@ -1031,7 +994,15 @@ impl Engine {
         as_role: Option<&str>,
     ) -> Result<(), EngineError> {
         self.acl_require_usage(table)?;
-        if self.acl_holds_as(table, priv_bits::SELECT, as_role) {
+        let held = self.acl_holds_as(table, priv_bits::SELECT, as_role);
+        if self.view_oid(table).is_some() {
+            return if held {
+                self.check_view_body(table, as_role)
+            } else {
+                Err(view_denied(table))
+            };
+        }
+        if held {
             return Ok(());
         }
         let denied =
@@ -1086,7 +1057,7 @@ impl Engine {
         columns: &[String],
         wanted: u16,
     ) -> Result<(), EngineError> {
-        if self.acl_holds(table, wanted) {
+        if self.acl_holds(table, wanted) || self.view_oid(table).is_some() {
             return Ok(());
         }
         let Some(t) = self.active_catalog().get(table) else {
@@ -1159,13 +1130,15 @@ impl Engine {
                 }
             }
         }
+        // a view is read whole, so any unqualified column may be its own
         let owns = |table: &str, col: &str| -> bool {
-            cat.get(table).is_some_and(|t| {
-                t.schema()
-                    .columns
-                    .iter()
-                    .any(|c| c.name.eq_ignore_ascii_case(col))
-            })
+            cat.view(table).is_some()
+                || cat.get(table).is_some_and(|t| {
+                    t.schema()
+                        .columns
+                        .iter()
+                        .any(|c| c.name.eq_ignore_ascii_case(col))
+                })
         };
         let mut add_col =
             |c: &ColumnName, into: &mut alloc::collections::BTreeMap<String, ColRead>| {
@@ -1233,7 +1206,8 @@ impl Engine {
         for (_, peer) in &stmt.unions {
             self.collect_select_reads(peer, into);
         }
-        for cte in &stmt.ctes {
+        // a view's body was checked, as its owner, where the view was read
+        for cte in stmt.ctes.iter().filter(|c| c.view.is_none()) {
             if let Some(s) = cte.body.as_select() {
                 self.collect_select_reads(s, into);
             }

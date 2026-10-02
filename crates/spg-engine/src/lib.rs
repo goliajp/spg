@@ -90,6 +90,8 @@ mod info_schema_columns;
 mod schema_acl;
 mod session_scope;
 mod type_acl;
+mod view_acl;
+mod view_options;
 #[cfg(feature = "std")]
 pub use handle::{Section, SectionToken};
 #[cfg(feature = "std")]
@@ -2072,14 +2074,8 @@ impl Engine {
         }
         // The engine's default identity exists even before any CREATE USER.
         //
-        // v7.39 (round 652) — and so does `postgres`. `synth_pg_roles`
-        // has always inserted it as the bootstrap superuser when no user
-        // by that name was created, so this predicate and the catalogue
-        // it is supposed to reflect disagreed: `pg_roles` listed
-        // `postgres` while `'postgres'::regrole` said it did not exist.
-        // Every pg_dump names it (`OWNER TO postgres`), so the ALTER
-        // TABLE OWNER check added this round would have refused the one
-        // role that appears in essentially every dump.
+        // and so does `postgres`, which `pg_roles` lists as the bootstrap
+        // superuser and nearly every pg_dump names (`OWNER TO postgres`)
         self.effective_users().contains(name)
             || name.eq_ignore_ascii_case("admin")
             || name.eq_ignore_ascii_case("postgres")

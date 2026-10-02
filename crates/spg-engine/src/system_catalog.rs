@@ -4398,7 +4398,7 @@ pub(crate) fn synth_pg_class(
     // relname -> reloptions, for the views that carry a check option.
     // PG stores it there and pg_dump reads it back out to decide
     // whether to write WITH LOCAL/CASCADED CHECK OPTION.
-    let mut view_reloptions: alloc::collections::BTreeMap<alloc::string::String, &'static str> =
+    let mut view_reloptions: alloc::collections::BTreeMap<alloc::string::String, Vec<String>> =
         alloc::collections::BTreeMap::new();
     // v7.39 (round 642) — `relhassubclass` was hardcoded false, so a
     // PARTITIONED parent reported that it had no children while
@@ -4579,23 +4579,10 @@ pub(crate) fn synth_pg_class(
         };
         let relnatts = i16::try_from(crate::describe::describe_view_columns(cat, vname).len())
             .unwrap_or(i16::MAX);
-        // v7.39 (round 541) — a view's WITH CHECK OPTION lives in
-        // reloptions in PG, and that is where pg_dump reads it back
-        // from. SPG stored the option (information_schema.views
-        // reported it) but pg_class never published it, so a dump lost
-        // the clause.
-        if let Some(v) = cat.views_all().get(stored) {
-            match v.check_option {
-                1 => {
-                    view_reloptions
-                        .insert(alloc::string::String::from(vname), "check_option=local");
-                }
-                2 => {
-                    view_reloptions
-                        .insert(alloc::string::String::from(vname), "check_option=cascaded");
-                }
-                _ => {}
-            }
+        // pg_dump reads a view's options, its check option among them, here
+        let opts = crate::view_options::reloptions(cat, stored, view_oid);
+        if !opts.is_empty() {
+            view_reloptions.insert(alloc::string::String::from(vname), opts);
         }
         rows.push(Row::new(alloc::vec![
             Value::BigInt(view_oid),
@@ -4627,7 +4614,12 @@ pub(crate) fn synth_pg_class(
             Value::Bool(true),  // relispopulated
             char1("n"),         // relreplident — 'n' for a view
             Value::Bool(false), // relispartition
-            Value::Null,        // relacl
+            crate::acl::list::render(
+                u32::try_from(view_oid)
+                    .ok()
+                    .and_then(|o| cat.object_acl_of(b'v', o)),
+            )
+            .map_or(Value::Null, Value::text), // relacl
         ]));
     }
     // 7.38.1 S5.2 — a row PER COMPOSITE TYPE (relkind 'c'): PG models
@@ -4940,7 +4932,7 @@ fn splice_pg_class_v18_schema(schema: &mut Vec<ColumnSchema>) {
 fn splice_pg_class_v18_row(
     row: &mut Row<'static>,
     frozen_xid: i64,
-    view_reloptions: &alloc::collections::BTreeMap<alloc::string::String, &'static str>,
+    view_reloptions: &alloc::collections::BTreeMap<alloc::string::String, Vec<String>>,
     cat: &Catalog,
 ) {
     // 9.0.0 — relkind is a `"char"`, which is what PG declares it. This
@@ -4965,7 +4957,7 @@ fn splice_pg_class_v18_row(
         .get(&relname)
         .filter(|_| relkind == "v" || relkind == "m")
         .map_or(Value::Null, |o| {
-            Value::TextArray(alloc::vec![Some(alloc::string::String::from(*o))])
+            Value::TextArray(o.iter().cloned().map(Some).collect())
         });
     row.values.push(reloptions);
     // 7.38.1 S5.2 — a partition child's bound deparses here; pg_dump
@@ -21043,7 +21035,15 @@ pub(crate) fn synth_info_role_table_grants(
     ];
     let mut rows: Vec<Row<'static>> = Vec::new();
     let _ = grantee;
-    for tname in cat.visible_relation_keys() {
+    let views = cat
+        .views_all()
+        .keys()
+        .filter(|k| cat.listed_name(k).is_some());
+    for tname in cat
+        .visible_relation_keys()
+        .into_iter()
+        .chain(views.cloned())
+    {
         // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client
         // reads and `nsp` the schema column it belongs in, while every
         // catalog lookup below goes on `key`.
@@ -21052,19 +21052,17 @@ pub(crate) fn synth_info_role_table_grants(
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
             continue;
         };
-        let Some(t) = cat.get_by_key(&key) else {
-            continue;
+        let (owner, acl) = match cat.get_by_key(&key) {
+            Some(t) => (t.schema().owner.clone(), t.schema().acl.clone()),
+            None => match crate::view_acl::view_owner_and_acl(cat, &key) {
+                Some(found) => found,
+                None => continue,
+            },
         };
-        let sc = t.schema();
-        let owner = sc
-            .owner
-            .clone()
-            .unwrap_or_else(|| alloc::string::String::from(crate::session::LOGIN_ROLE));
-        // The list in force: the owner's default until one is written out.
-        let list = sc
-            .acl
-            .clone()
-            .unwrap_or_else(|| crate::acl::list::TABLE.list(&owner));
+        let owner =
+            owner.unwrap_or_else(|| alloc::string::String::from(crate::session::LOGIN_ROLE));
+        // the list in force: the owner's default until one is written out
+        let list = acl.unwrap_or_else(|| crate::acl::list::TABLE.list(&owner));
         let acl = list.iter().map(|a| {
             // The owner's own row is grantable throughout; a grantee's is
             // grantable only where WITH GRANT OPTION was given.

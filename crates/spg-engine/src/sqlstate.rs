@@ -80,9 +80,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     // 42601. Ahead of the variant short-circuits for the same reason the
     // window arm below is: these arrive as `Unsupported`, whose Display
     // prefixes the message.
-    // v7.39 (round 299, E3 Phase 2) — a wait that ran out of
-    // `lock_timeout` is PG's 55P03, same class as NOWAIT; a wait-for
-    // cycle is 40P01, which clients retry.
+    // a `lock_timeout` wait is 55P03 like NOWAIT; a deadlock is 40P01
     if let EngineError::LockDeadlock = e {
         return (alloc::borrow::Cow::Borrowed("40P01"), e.to_string());
     }
@@ -652,6 +650,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             || msg.contains("permission denied for sequence")
             || msg.contains("permission denied for schema")
             || msg.contains("permission denied for function")
+            || msg.contains("permission denied for view")
             || msg.contains("must be owner of ")
             || msg.contains("permission denied to ")
         {

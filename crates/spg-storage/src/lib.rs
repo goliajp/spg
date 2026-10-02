@@ -33,6 +33,7 @@ pub mod keyed_redo;
 mod merge;
 pub mod name_context;
 mod nsw;
+mod object_acls;
 mod oids;
 pub mod persistent;
 pub mod persistent_btree;
@@ -5805,8 +5806,10 @@ pub struct Catalog {
     /// 9.2.0 — every schema's ACL, `public`'s included; see `schema_acls`.
     schema_acls: CowMeta<BTreeMap<String, Vec<AclItem>>>,
     default_acls: CowMeta<BTreeMap<DefaultAclKey, Vec<AclItem>>>,
-    /// Every type granted on, by its oid; none means the default.
-    type_acls: CowMeta<BTreeMap<u32, Vec<AclItem>>>,
+    /// Every type and view granted on, by kind and oid.
+    object_acls: CowMeta<BTreeMap<(u8, u32), Vec<AclItem>>>,
+    /// A view's `WITH (…)` options besides `check_option`, by its oid.
+    view_options: CowMeta<BTreeMap<u32, Vec<(String, String)>>>,
     /// 8.0.3 — the role that created each view and user-defined type
     /// (PG `pg_class.relowner` / `pg_type.typowner`). Tables, sequences and
     /// functions record theirs on the definition; these four families'
@@ -5929,14 +5932,8 @@ pub fn function_arg_types(args_repr: &str) -> Vec<String> {
             {
                 words.remove(0);
             }
-            // v7.39 (round 315, V19) — two or more words is USUALLY
-            // `name TYPE`, but not when the type itself is spelled in
-            // several words. `double precision` was read as a parameter
-            // named "double" of type "precision", so it keyed differently
-            // from `x double precision` — the same signature written two
-            // ways did not resolve to the same function. Decide by asking
-            // whether the whole phrase names a type first; only then is
-            // the leading word a parameter name.
+            // Two or more words is usually `name TYPE`, unless the whole
+            // phrase names a type (`double precision`): ask that first.
             let whole = words.join(" ");
             let ty = if words.len() >= 2 && !is_multiword_type_phrase(&whole) {
                 words[1..].join(" ")
@@ -6410,7 +6407,8 @@ impl Catalog {
             schemas: CowMeta::inline(alloc::collections::BTreeSet::new()),
             schema_acls: CowMeta::inline(BTreeMap::new()),
             default_acls: CowMeta::inline(BTreeMap::new()),
-            type_acls: CowMeta::inline(BTreeMap::new()),
+            object_acls: CowMeta::inline(BTreeMap::new()),
+            view_options: CowMeta::inline(BTreeMap::new()),
             object_owners: CowMeta::inline(BTreeMap::new()),
             oids: CowMeta::inline(BTreeMap::new()),
             next_oid: NEW_OID_FLOOR,
@@ -10062,7 +10060,7 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// the OIDs objects were given when created; v109 each relation's size;
 /// v110 comments by the object they are on; v111 keys functions by
 /// their PostgreSQL signature; v112 what a table declares beyond what it
-/// inherits; v113 types' ACLs.
+/// inherits; v113 types' and views' ACLs.
 const FILE_VERSION: u8 = 113;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
@@ -11695,7 +11693,7 @@ impl Catalog {
             self.write_hidden_builtins(&mut out);
         }
         if version >= 113 {
-            self.write_type_acls(&mut out);
+            self.write_object_acls(&mut out);
         }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
@@ -12333,7 +12331,7 @@ impl Catalog {
             cat.read_hidden_builtins(&mut cur)?;
         }
         if version >= 113 {
-            cat.read_type_acls(&mut cur)?;
+            cat.read_object_acls(&mut cur)?;
         }
         // v7.38.18 (S2) — and every table read back learns it, because a
         // table decides for itself which of its indexes key under a

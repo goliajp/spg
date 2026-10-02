@@ -41,6 +41,11 @@ impl Parser {
         if let Some(schema) = self.set_schema_target()? {
             return Ok(Some(set_schema(kind, name, args, schema)));
         }
+        if matches!(kind, AlterObjectKind::View)
+            && let Some(alter) = self.parse_alter_view_options(&name, if_exists)?
+        {
+            return Ok(Some(alter));
+        }
         self.consume_until_statement_boundary();
         Ok(Some(Statement::AlterObjectOther {
             kind,

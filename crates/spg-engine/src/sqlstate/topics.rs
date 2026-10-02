@@ -232,6 +232,15 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
     if bare.starts_with("token type \"") && msg.ends_with("\" does not exist") {
         return Some("22023");
     }
+    if bare.starts_with("WITH CHECK OPTION is supported only on automatically updatable") {
+        return Some("0A000");
+    }
+    if bare.starts_with("unrecognized parameter \"")
+        || bare.starts_with("invalid value for boolean option \"")
+        || bare.starts_with("invalid value for enum option \"")
+    {
+        return Some("22023");
+    }
     if (bare.starts_with("mapping for token type \"") || bare.starts_with("text search parser \""))
         && msg.contains("\" does not exist")
     {

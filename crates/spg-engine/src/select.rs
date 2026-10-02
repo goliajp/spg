@@ -250,14 +250,8 @@ impl Engine {
                 &synthetic_from
             }
         };
-        // v7.17.0 Phase 3.P0-43 — JOIN + window functions. Phase
-        // 3.6 rejected this combination outright ("queued for
-        // v5.x"); P0-43 materialises the join + WHERE through the
-        // existing nested-loop helper and runs the window pipeline
-        // on the joined row set with the combined `alias.col`
-        // schema. The window expressions resolve through the
-        // qualifier-aware column resolver same as the aggregate /
-        // projection paths on JOIN.
+        // JOIN + window functions: the join and WHERE are materialised, then
+        // the window pipeline runs on the joined rows' `alias.col` schema.
         let (schema_cols_owned, alias_opt): (Vec<ColumnSchema>, Option<&str>);
         // v7.39 (round 976) — rows this walk OWNS. A derived FROM item and
         // a JOIN both produce rows that exist nowhere else, so they land
@@ -1799,6 +1793,7 @@ impl Engine {
                     column_overrides: cte.column_overrides.clone(),
                     search: None,
                     cycle: None,
+                    view: None,
                 };
                 catalog.clear_name_for_statement(&cte.name);
                 self.materialise_recursive_cte(&synthetic, &catalog, cancel)?
@@ -1911,6 +1906,7 @@ impl Engine {
                         column_overrides: cte.column_overrides.clone(),
                         search: None,
                         cycle: None,
+                        view: None,
                     };
                     self.materialise_recursive_cte(&synthetic, &catalog, cancel)?
                 }
@@ -3248,7 +3244,7 @@ impl Engine {
             return Ok(r);
         }
         self.validate_locking_clause(stmt)?;
-        let result = self.exec_select_cancel_inner(stmt, cancel)?;
+        let result = self.exec_select_cancel_inner(stmt, cancel, as_role)?;
         // v7.39 (round 135) — drop the synthetic `__grp_ord_*` ordering columns
         // the parser injects for GROUPING() in ORDER BY on a grouping-set query.
         // They carry the per-branch mask through the UNION-ALL sort and must not
@@ -3544,6 +3540,7 @@ impl Engine {
         &self,
         stmt: &SelectStatement,
         cancel: CancelToken<'_>,
+        as_role: Option<&str>,
     ) -> Result<QueryResult, EngineError> {
         cancel.check()?;
         // v7.38 P0 元机制 A — first observable point inside the
@@ -3583,7 +3580,7 @@ impl Engine {
             probe.limit = Some(spg_sql::ast::LimitExpr::Literal(0));
             probe.offset = None;
             probe.limit_with_ties = false;
-            self.exec_select_cancel_inner(&probe, cancel)?;
+            self.exec_select_cancel_inner(&probe, cancel, as_role)?;
         }
         // v7.39 (read01 round 74) — lower `(f(args)).*`. Naming a record's fields
         // takes the catalog, so the parser leaves a marker and the rewrite lands
@@ -3593,7 +3590,7 @@ impl Engine {
         // set-returning FROM machinery of rounds 65 and 69 rather than growing a
         // second one.
         if let Some(lowered) = self.lower_record_expansion(stmt)? {
-            return self.exec_select_cancel_inner(&lowered, cancel);
+            return self.exec_select_cancel_inner(&lowered, cancel, as_role);
         }
         crate::row_typeof::note_from(stmt);
         // v7.17.0 Phase 1.2 — user-defined VIEW expansion. If the
@@ -3604,7 +3601,7 @@ impl Engine {
         // the catalog has no views (the typical OLTP load).
         if !self.active_catalog().views_all().is_empty() {
             if let Some(rewritten) = self.expand_views_in_select(stmt)? {
-                return self.exec_select_cancel(&rewritten, cancel);
+                return self.exec_select_cancel_as(&rewritten, cancel, as_role);
             }
         }
         // v7.37.6-B(sentori Epic 2 P0)— `SELECT … FROM <partition-parent>`
@@ -3613,7 +3610,7 @@ impl Engine {
         // trick as VIEW expansion above so downstream resolution
         // doesn't need a partition-aware code path.
         if let Some(rewritten) = self.expand_partition_parents_in_select(stmt)? {
-            return self.exec_select_cancel(&rewritten, cancel);
+            return self.exec_select_cancel_as(&rewritten, cancel, as_role);
         }
         // v7.16.2 — information_schema / pg_catalog virtual
         // views (mailrs round-10 A.3). If the SELECT touches a
@@ -13906,6 +13903,7 @@ impl Engine {
                 column_overrides: view.columns.clone(),
                 search: None,
                 cycle: None,
+                view: Some(name.clone()),
             });
         }
         let mut out = stmt.clone();
@@ -13976,6 +13974,7 @@ impl Engine {
                 column_overrides: Vec::new(),
                 search: None,
                 cycle: None,
+                view: None,
             });
             expanded_parents.push(parent_name.clone());
         }

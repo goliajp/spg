@@ -467,12 +467,8 @@ impl Engine {
                 // grouped scan; per-row resolution becomes a map
                 // lookup. 23.5k per-group executions (~900 ms) became
                 // one scan + lookups.
-                // v7.37.x (docker-fair SCALARSQ attack) — pointer-keyed
-                // fast cache. The inner SelectStatement is stable for
-                // the duration of the query, so its address makes a
-                // unique key that costs nothing to compute (vs
-                // `alloc::format!("{}", inner)` ~ 500 ns × N outer
-                // rows of pure repr churn).
+                // Cached by the inner statement's address, stable for the
+                // query and free to compute, unlike its rendered text.
                 if memo.is_some() {
                     let ptr_key = core::ptr::from_ref::<SelectStatement>(&**inner) as usize;
                     let entry_known = memo
@@ -2387,6 +2383,7 @@ impl Engine {
             column_overrides: Vec::new(),
             search: None,
             cycle: None,
+            view: None,
         };
         // LEFT JOIN __cl1_N ON __cl1_N.jk = <outer_col>
         let join = FromJoin {

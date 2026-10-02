@@ -108,10 +108,6 @@ pub fn spawn_listener(
     // `spg-follower`); the ones that actually serve clients were the
     // anonymous ones, which is exactly backwards for anyone reading a
     // profile, a crash log or `ps -M`.
-    // It cost a round: profiling a DELETE, the only way to find the serving
-    // thread was "first block in the sample that mentions an engine frame",
-    // which is a guess, and the attribution it produced turned out to be
-    // five background workers' idle sleep.
     let _ = thread::Builder::new()
         .name("spg-pgwire-listen".into())
         .spawn(move || {
@@ -5600,6 +5596,7 @@ fn command_tag_for_ast(stmt: &spg_sql::ast::Statement, affected: usize) -> Strin
         Statement::CommentOn { .. } => "COMMENT".to_string(),
         Statement::Grant(_) => "GRANT".to_string(),
         Statement::AlterDefaultPrivileges(_) => "ALTER DEFAULT PRIVILEGES".to_string(),
+        Statement::AlterViewOptions(_) => "ALTER VIEW".to_string(),
         Statement::Revoke(_) => "REVOKE".to_string(),
         Statement::Prepare { .. } => "PREPARE".to_string(),
         Statement::Deallocate(_) => "DEALLOCATE".to_string(),

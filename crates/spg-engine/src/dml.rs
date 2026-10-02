@@ -99,15 +99,9 @@ fn compose_view_maps(a: &[(String, String)], b: &[(String, String)]) -> Vec<(Str
         .collect()
 }
 
-/// v7.39 (round 267) — why a view is not auto-updatable. PG reports a
-/// specific DETAIL per reason, and when several apply it names exactly
-/// one: measured precedence on PG 18.4 is set-op > DISTINCT > GROUP BY
-/// > WITH > LIMIT/OFFSET > not-a-single-table, which is the order the
-/// checks below run in.
-///
-/// `Unsupported` is the honest odd one out: the shape may well be
-/// auto-updatable in PG, but SPG's redirect cannot express it yet. It
-/// must not borrow a PG DETAIL it does not mean.
+/// Why a view is not auto-updatable: one reason, by PG's precedence
+/// set-op > DISTINCT > GROUP BY > WITH > LIMIT/OFFSET > not-a-single-table.
+/// `Unsupported` is a shape PG may update and SPG cannot redirect yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ViewNotUpdatable {
     SetOp,
@@ -208,6 +202,16 @@ fn view_not_updatable_error(
 /// through the simple ones).
 pub(crate) fn view_is_auto_updatable(catalog: &spg_storage::Catalog, view_name: &str) -> bool {
     view_redirect_checked(catalog, view_name).is_ok()
+}
+
+/// Why a view is not automatically updatable, in PostgreSQL's words.
+pub(crate) fn why_view_not_updatable(
+    cat: &spg_storage::Catalog,
+    view: &str,
+) -> Option<&'static str> {
+    view_redirect_checked(cat, view)
+        .err()
+        .map(ViewNotUpdatable::detail)
 }
 
 /// v7.39 (round 268) — the view's columns that are plain base columns,
@@ -1494,14 +1498,9 @@ impl Engine {
         if !iof_upd.is_empty() {
             return self.exec_update_view_instead_of(stmt, iof_upd, cancel);
         }
-        // v7.37.19 (19.13) — auto-updatable view redirect. v7.38 (P6.46) — a
-        // view WHERE is AND-ed onto the caller's so only rows visible through
-        // the view are updated.
-        // v7.39 (round 267) — the view exists but is not auto-updatable.
-        // Without this the write fell through to the base-table lookup and
-        // reported `relation "<view>" does not exist`, which is not merely
-        // the wrong wording — it denies the existence of an object the
-        // catalog plainly has.
+        // An auto-updatable view redirects to its table, its WHERE AND-ed onto
+        // the caller's; any other view is refused as not updatable, not as
+        // missing.
         if let Err(reason) = view_redirect_checked(self.active_catalog(), &stmt.table) {
             if self.active_catalog().has_view(&stmt.table) {
                 return Err(view_not_updatable_error(
@@ -7172,6 +7171,7 @@ impl Engine {
                     column_overrides: cte.column_overrides.clone(),
                     search: None,
                     cycle: None,
+                    view: None,
                 };
                 let (columns, rows) =
                     self.materialise_recursive_cte(&synthetic, &snapshot, cancel)?;

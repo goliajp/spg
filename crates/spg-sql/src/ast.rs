@@ -19,6 +19,7 @@ mod roles;
 mod routine;
 mod schema;
 mod sequence;
+mod views;
 pub use default_privileges::{AlterDefaultPrivilegesStatement, DefaultPrivObjects};
 pub use maintain::MaintainKind;
 pub use objects::TsMapping;
@@ -27,6 +28,7 @@ pub use routine::{
 };
 pub use schema::CreateSchemaStatement;
 pub use sequence::{SeqBound, SequenceDataType, SequenceOptions, SequenceOwnedBy};
+pub use views::{AlterViewOptions, RelOption};
 
 /// `COPY … TO STDOUT` output format. `text` is PG's default
 /// (tab-separated, `\N` nulls, backslash escapes); `csv` follows
@@ -919,6 +921,7 @@ pub enum Statement {
     /// v7.39 (read01 round 57) — `GRANT <privs> ON <object> TO <roles>`.
     Grant(GrantStatement),
     AlterDefaultPrivileges(AlterDefaultPrivilegesStatement),
+    AlterViewOptions(AlterViewOptions),
     /// `REVOKE [GRANT OPTION FOR] <privs> ON <object> FROM <roles>`.
     Revoke(GrantStatement),
     /// v7.39 (RLS) — `CREATE POLICY name ON table …`.
@@ -952,19 +955,11 @@ pub enum Statement {
         /// the executor was wrong).
         if_exists: bool,
     },
-    /// v6.1.3 — `SHOW PUBLICATIONS`. Returns one row per
-    /// publication ordered by name with `(name, scope_summary,
-    /// table_count)` columns. The scope summary is the human-
-    /// readable form `ALL TABLES` / `FOR TABLE …` / `FOR ALL
-    /// TABLES EXCEPT …`; `table_count` is `NULL` for the
-    /// `AllTables` scope and the table-list length otherwise.
+    /// `SHOW PUBLICATIONS`: `(name, scope_summary, table_count)` by name;
+    /// `table_count` is NULL for ALL TABLES.
     ShowPublications,
-    /// v6.1.4 — `CREATE SUBSCRIPTION <name> CONNECTION '<conn>'
-    /// PUBLICATION <pub_name> [, <pub_name> …]`. Catalog lands
-    /// in `spg_subscriptions`; when the subscription is
-    /// `enabled = true` (default) the server spawns a
-    /// background worker that connects to `conn` and drains the
-    /// requested publication(s) into the local engine.
+    /// `CREATE SUBSCRIPTION <name> CONNECTION '<conn>' PUBLICATION …`; an
+    /// enabled one gets a worker that drains the publications into the engine.
     CreateSubscription(CreateSubscriptionStatement),
     /// v6.1.4 — `DROP SUBSCRIPTION <name>`. Like DROP
     /// PUBLICATION, silent no-op when absent. Stops the
@@ -1454,11 +1449,7 @@ impl core::fmt::Display for IsolationLevel {
     }
 }
 
-/// v6.1.4 — `CREATE SUBSCRIPTION` AST node. v6.1.4 ships a
-/// single fixed-shape DDL; the WITH-clause options PG supports
-/// (`enabled`, `slot_name`, `streaming`, `binary`) are out of
-/// scope for v6.1.4 — `enabled` defaults to true and there are
-/// no other knobs to set in v6.1.x.
+/// `CREATE SUBSCRIPTION`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreateSubscriptionStatement {
     pub name: String,
@@ -1556,6 +1547,8 @@ pub struct CreateViewStatement {
     /// view whose resulting row fails the view's WHERE is rejected (SQLSTATE
     /// 44000). `None` = no check option.
     pub check_option: Option<ViewCheckOption>,
+    /// `WITH (security_invoker = true, …)`, as written.
+    pub options: Vec<RelOption>,
 }
 
 /// v7.17.0 — `ALTER SEQUENCE` AST node.
@@ -1569,21 +1562,14 @@ pub struct AlterSequenceStatement {
     pub rename_to: Option<String>,
 }
 
-/// v6.1.2 — `CREATE PUBLICATION` AST node. The `scope` field uses
-/// the [`PublicationScope`] shape. v6.1.2 only accepted
-/// `AllTables`; v6.1.3 unlocks the `ForTables` / `AllTablesExcept`
-/// variants by flipping the parser gate (no AST migration).
+/// `CREATE PUBLICATION`; `scope` is a [`PublicationScope`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreatePublicationStatement {
     pub name: String,
     pub scope: PublicationScope,
 }
 
-/// v6.1.2 — Which tables a publication covers. v6.1.3 (this commit)
-/// flips the parser gate for the `ForTables` / `AllTablesExcept`
-/// variants — the on-disk shape, snapshot serialisation, and the
-/// AST round-trip Display path were already in place in v6.1.2
-/// so this is a parser-only widening.
+/// Which tables a publication covers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PublicationScope {
     AllTables,
@@ -4249,6 +4235,7 @@ impl Statement {
             | Self::AlterObjectOwner { kind, .. }
             | Self::AlterObjectOther { kind, .. }
             | Self::AlterObjectSetSchema { kind, .. } => Some(kind.alter_tag()),
+            Self::AlterViewOptions(_) => Some("ALTER VIEW"),
             Self::DropObjects { kind, .. } => Some(kind.drop_tag()),
             Self::CreateConversion { .. } => Some("CREATE CONVERSION"),
             Self::CreateCollation { .. } => Some("CREATE COLLATION"),
@@ -4823,6 +4810,10 @@ pub struct Cte {
     /// v7.38 (read01 U16) — `CYCLE cols SET markcol [TO v DEFAULT w]
     /// USING pathcol` cycle detection, desugared at parse time.
     pub cycle: Option<CycleClause>,
+    /// The view this CTE was expanded from. Never set by the parser, so a
+    /// query cannot pass its own CTE off as a view to be checked as the
+    /// view's owner.
+    pub view: Option<String>,
 }
 
 /// v7.38 (read01 U16) — parsed `SEARCH … FIRST BY … SET …` clause.
@@ -6428,6 +6419,7 @@ impl Statement {
             | Self::Grant { .. }
             | Self::Revoke { .. }
             | Self::AlterDefaultPrivileges(_)
+            | Self::AlterViewOptions(_)
             | Self::CreatePolicy(_)
             | Self::AlterPolicy(_)
             | Self::DropPolicy { .. }
@@ -6465,6 +6457,7 @@ impl Statement {
             Statement::AlterObjectOwner { .. }
             | Statement::AlterObjectRename { .. }
             | Statement::AlterObjectOther { .. }
+            | Statement::AlterViewOptions(_)
             | Statement::AlterObjectSetSchema { .. }
             | Statement::DropObjects { .. }
             | Statement::CreateConversion { .. }
@@ -7226,6 +7219,7 @@ impl fmt::Display for Statement {
             Self::SetRole(None) => f.write_str("RESET ROLE"),
             Self::Grant(g) => write!(f, "{}", g.render(true)),
             Self::AlterDefaultPrivileges(a) => write!(f, "{a}"),
+            Self::AlterViewOptions(a) => write!(f, "{a}"),
             Self::Revoke(g) => write!(f, "{}", g.render(false)),
             Self::CreatePolicy(s) => {
                 write!(
@@ -7819,6 +7813,7 @@ impl fmt::Display for CreateViewStatement {
             }
             f.write_str(")")?;
         }
+        views::write_options(f, &self.options)?;
         write!(f, " AS {}", self.body)?;
         match self.check_option {
             Some(ViewCheckOption::Local) => f.write_str(" WITH LOCAL CHECK OPTION"),

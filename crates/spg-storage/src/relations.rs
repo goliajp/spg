@@ -255,20 +255,22 @@ impl Catalog {
         Ok(())
     }
 
-    /// v7.17.0 Phase 1.2 — remove a view by name. Returns true if
-    /// a view was removed.
+    /// Remove a view, and its ACL, by name; true when there was one.
     pub fn drop_view(&mut self, name: &str) -> bool {
         self.mark_nontable_dirty(NonTableKind::View, name);
         let gone = self.views.make_mut().remove(name).is_some();
         if gone {
+            if let Some(oid) = self.oid_of(OidClass::View, name) {
+                self.set_object_acl(b'v', oid, None);
+                self.set_view_options(oid, alloc::vec::Vec::new());
+            }
             self.forget_oid(OidClass::View, name);
         }
         gone
     }
 
     /// Column `col_pos` of `parent` is gone: every foreign key that reads
-    /// `parent`, its own included, reads the later columns one position
-    /// lower. A key that read the column itself was dropped first.
+    /// `parent`, its own included, reads the later columns one lower.
     pub fn shift_fk_parent_columns(&mut self, parent: &str, col_pos: usize) {
         let referencing: alloc::vec::Vec<String> = self
             .iter_tables()

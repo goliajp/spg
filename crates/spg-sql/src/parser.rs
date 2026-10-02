@@ -80,24 +80,9 @@ fn is_dump_noise_statement(lc: &str) -> bool {
             // about the terminator, so consume DELIMITER lines
             // as Empty.
             | "delimiter"
-            // v7.37.17 (17.6 siblings) — additional PG maintenance /
-            // session-state statements pg_dump + application startup
-            // scripts emit. SPG has no matching session-state to
-            // discard (no prepared-plan cache surface, no temp
-            // sequences), no matching security-label / storage-
-            // option to apply, no separate CREATE/DROP CAST that
-            // affects execution.
-            // v7.37.17 (17.6 siblings) — PG role-cleanup statements
-            // pg_dump / pg_dumpall emit around DROP ROLE:
-            //   REASSIGN OWNED BY <role> [, ...] TO <newrole>
-            //   DROP OWNED BY <role> [, ...] [CASCADE | RESTRICT]
-            // Both operate on the role's owned objects; SPG has no
-            // role-owner model, so accept-and-no-op.
-            // v7.37.17 (17.6 sibling) — LOAD '<library>'. pg_dump
-            // + extension scripts use LOAD to preload shared
-            // libraries. SPG doesn't have a shared-library extension
-            // point today (extensions ship as first-class crates
-            // linked at build time); accept as a no-op.
+            // Maintenance and session statements pg_dump, pg_dumpall and
+            // startup scripts emit that have nothing to act on here (no
+            // security labels, separate casts or shared libraries to load).
             | "load"
     )
 }
@@ -829,6 +814,7 @@ mod sequence_options;
 mod signature;
 mod ts_config;
 mod vacuum;
+mod views;
 pub use script::parse_statements;
 
 struct Parser {
@@ -6157,6 +6143,7 @@ impl Parser {
                 )));
             }
         }
+        let options = self.parse_view_with_options()?;
         // Required `AS`.
         if !matches!(self.peek(), Token::As) {
             return Err(self.err(alloc::format!(
@@ -6231,6 +6218,7 @@ impl Parser {
             columns,
             body,
             check_option,
+            options,
         }))
     }
 
@@ -25534,6 +25522,7 @@ impl Parser {
                 column_overrides,
                 search,
                 cycle,
+                view: None,
             };
             self.validate_recursive_cte(&cte)?;
             self.desugar_cte_search_cycle(&mut cte)?;

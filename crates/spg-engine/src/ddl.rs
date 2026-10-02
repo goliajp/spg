@@ -1005,19 +1005,9 @@ impl Engine {
                 }
             }
         };
-        // PG-style "partition constraint" check — every existing row
-        // in child must satisfy the new role's predicate. For now we
-        // leave row-validation as TODO (16.3.b): pre-existing rows
-        // could violate the bound. v7.37.16.3 ships with a
-        // pessimistic gate: refuse ATTACH if the child has any rows
-        // and require the operator to either DROP them first or use
-        // a fresh empty child. This matches PG's safest behaviour
-        // (PG actually scans the rows; our scan path lands in
-        // 16.3.b). Match the spirit, not the letter.
-        // Count *visible* rows: under in-place MVCC a DELETE leaves a
-        // tombstoned physical row behind, which must not fail the
-        // empty-child gate (legacy path removed it physically).
-        // v7.39 (round 621) — 16.3.b, the row scan the gate above promised.
+        // Every existing row of the child must satisfy the partition bound.
+        // Only visible rows count: a DELETE under in-place MVCC leaves a
+        // tombstoned physical row behind.
         //
         // The pessimistic "child must be empty" gate refused the ordinary
         // migration — build a table, load it, attach it — that partitioned
@@ -6203,6 +6193,7 @@ impl Engine {
             self.refresh_temp_prefix();
             return Ok(result);
         }
+        let options = self.take_view_options(&mut s)?;
         // v7.39 (round 151) — PG rejects data-modifying CTEs in a view
         // body (DefineView, view.c): the definition would run the write
         // on every reference. Read-only WITH is fine.
@@ -6275,6 +6266,10 @@ impl Engine {
             .create_view(def, or_replace, if_not_exists)
             .map_err(EngineError::Storage)?;
         self.record_creator(spg_storage::NonTableKind::View, &stored);
+        self.store_view_options(&stored, options);
+        if check_option != 0 {
+            self.require_check_option_target(&stored)?;
+        }
         Ok(QueryResult::CommandOk {
             affected: 0,
             modified_catalog: self.catalog_change_is_committed(),
@@ -6576,6 +6571,7 @@ impl Engine {
                 if self.active_catalog().view(name).is_none() {
                     return Err(missing_relation());
                 }
+                self.view_acl_new_owner(name, role);
                 self.active_catalog_mut()
                     .set_object_owner(N::View, name, role);
             }

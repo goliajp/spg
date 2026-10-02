@@ -336,10 +336,8 @@ impl Engine {
         // changes into `last_redo` for the embedding layer's WAL, on
         // failure discard them (a failed statement leaves no redo; the
         // drain clears the tables' capture buffers either way).
-        // v7.39 (round 736, S14/B3) — a delta-maintainable materialized
-        // view needs the same physical change stream the WAL reads, so
-        // its presence enables capture too (the fan-out below copies;
-        // `last_redo` stays the embedding layer's alone).
+        // A delta-maintainable materialized view reads the same change
+        // stream, so it enables capture too; `last_redo` stays the WAL's.
         let matview_capture = !self.world.matview_maintainable.is_empty();
         // 9.2.0 — a statement sharing the committed database only reads it
         // (outside a transaction, or in one writing in place): no rows to
@@ -3603,6 +3601,7 @@ impl Engine {
             }
             Statement::Grant(g) => self.exec_grant(&g, true),
             Statement::AlterDefaultPrivileges(a) => self.exec_alter_default_privileges(&a),
+            Statement::AlterViewOptions(a) => self.exec_alter_view_options(&a),
             Statement::Revoke(g) => self.exec_grant(&g, false),
             Statement::CreatePolicy(s) => self.exec_create_policy(s),
             Statement::AlterPolicy(s) => self.exec_alter_policy(s),

@@ -216,7 +216,9 @@ impl Engine {
         let role = String::from(self.current_role());
         self.active_catalog_mut()
             .set_object_owner(kind, name, &role);
-        if kind != spg_storage::NonTableKind::View {
+        if kind == spg_storage::NonTableKind::View {
+            self.view_takes_defaults(name);
+        } else {
             self.type_takes_defaults(name);
         }
     }
