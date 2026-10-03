@@ -13,6 +13,7 @@ pub(crate) mod collations;
 mod column_stats;
 mod constraint_names;
 pub(crate) mod conversions;
+mod database_rename;
 mod drop_column_deps;
 mod drop_schema;
 pub(crate) mod inherited_columns;
@@ -6342,8 +6343,7 @@ impl Engine {
         Ok(())
     }
 
-    /// `ALTER <object> <name> RENAME TO <new>`. A view that names the object
-    /// is not followed (a view body is text here, a parse tree on PG).
+    /// `ALTER <object> <name> RENAME TO <new>`; a view naming a renamed relation follows it.
     pub(crate) fn exec_alter_object_rename(
         &mut self,
         kind: spg_sql::ast::AlterObjectKind,
@@ -6352,6 +6352,9 @@ impl Engine {
         new_name: &str,
     ) -> Result<(), EngineError> {
         use spg_sql::ast::AlterObjectKind as K;
+        if kind == K::Database {
+            return self.rename_database(name, new_name);
+        }
         self.require_alter_owner(kind, name, args)?;
         // a relation keeps its schema: the stored key's last part changes
         let relation_key = |cat: &spg_storage::Catalog| -> Option<String> {
@@ -6383,7 +6386,7 @@ impl Engine {
         let (name, new_name) = (name.as_str(), new_name_owned.as_str());
         let cat = self.active_catalog_mut();
         match kind {
-            K::Database => unreachable!("ALTER DATABASE RENAME does not parse to a rename"),
+            K::Database => unreachable!("renamed above"),
             K::Conversion => return self.rename_conversion(name, new_name),
             K::Statistics => return self.rename_statistics(name, new_name),
             K::Collation => return self.rename_collation(name, new_name),
@@ -6411,8 +6414,7 @@ impl Engine {
             }
             K::Sequence => cat.rename_sequence(name, new_name)?,
             K::Schema => return self.rename_schema(name, new_name),
-            // 9.0.0 (S1) — `ALTER FUNCTION f(…) RENAME TO g`: the signature
-            // picks the overload; a bare name must be unambiguous
+            // the signature picks the overload; a bare name must be unambiguous
             K::Function => {
                 let key = self
                     .routine_key(name, args)?
@@ -6420,8 +6422,7 @@ impl Engine {
                 self.active_catalog_mut().rename_function(&key, new_name);
             }
         }
-        // A view or a materialized view is a relation another view can
-        // read, so the rewrite follows those renames too. A type is not.
+        // views read views, materialized views and sequences, not types
         if matches!(kind, K::View | K::MaterializedView | K::Sequence) {
             self.rewrite_view_bodies_for_rename(name, new_name);
         }
@@ -6789,8 +6790,6 @@ impl Engine {
             .map_err(EngineError::Storage)
     }
 
-    /// 9.0.0 (C9) — every relation key this schema owns: tables,
-    /// sequences and views alike, since all three are keyed the same way.
     /// 9.0.2 — the objects a CASCADE names, as `(kind, name)`, in the
     /// order PostgreSQL lists them for the shapes measured: tables, then
     /// views, then the sequences no column owns.

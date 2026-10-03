@@ -19,6 +19,7 @@ mod collations;
 mod column_fill;
 mod comments;
 mod conversions;
+mod databases;
 mod declared_columns;
 mod estimates;
 pub mod fts_simple;
@@ -8198,8 +8199,7 @@ impl Catalog {
         Ok(())
     }
 
-    /// v7.14.0 — remove a named index across the catalog.
-    /// Returns `true` when found + dropped.
+    /// Drop the index named `name`, wherever it is; `true` when there was one.
     pub fn drop_named_index(&mut self, name: &str) -> bool {
         for t in self.tables.iter_mut() {
             // Only the table that carries the index is written: every

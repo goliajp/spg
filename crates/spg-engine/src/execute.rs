@@ -2633,11 +2633,7 @@ impl Engine {
             self.exec_commit()?;
         }
         let result = match stmt {
-            // v7.39 (round 547) — `ALTER ROLE … SET/RESET` and
-            // `ALTER DATABASE … SET/RESET`. These reported success and
-            // changed nothing: both fell into the parser's pg_dump
-            // no-op tail, so a DBA setting a per-role default got no
-            // effect and no error.
+            // `ALTER ROLE … SET/RESET` and `ALTER DATABASE … SET/RESET`
             Statement::SetDbRoleSetting(st) => {
                 // PG refuses a scope that names something absent.
                 // v7.39 (round 696) — one predicate. This wrote its own
@@ -2659,7 +2655,8 @@ impl Engine {
                         .get("spg.database")
                         .cloned()
                         .unwrap_or_else(|| alloc::string::String::from("spg"));
-                    if !db.eq_ignore_ascii_case(&current) {
+                    let created = self.active_catalog().created_databases().contains(db);
+                    if !db.eq_ignore_ascii_case(&current) && !created {
                         return Err(EngineError::Unsupported(alloc::format!(
                             "database \"{db}\" does not exist"
                         )));

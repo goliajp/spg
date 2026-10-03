@@ -18314,37 +18314,11 @@ pub(crate) fn pg_database_schema() -> Vec<ColumnSchema> {
 }
 
 pub(crate) fn synth_pg_database(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    // v7.39 (round 474) — PG18's pg_database has eighteen columns; this had
-    // five, so `SELECT datfrozenxid FROM pg_database` — what a monitoring
-    // query asks to watch wraparound — failed outright with "column does
-    // not exist".
-    // It also named the database `postgres` while `current_database()`
-    // answers `spg`, so a client joining the two found no row at all.
     let schema = pg_database_schema();
-    // v7.38.19 — every name this server answers to, not only the one the
-    // asking session connected with.
-    // SPG serves one database and accepts any name for it, so a
-    // `CREATE DATABASE dd` succeeds and `dd` connects — and this table
-    // listed exactly one row, whichever name the current session used.
-    // A database that had just been created and could be connected to
-    // was absent from the catalogue. `psql \l`, a migration tool asking
-    // "does this database exist", and a backup script that enumerates
-    // all read this table. Reported by sentori against 7.38.18.
-    // The names are aliases onto one database, so every row carries the
-    // same collation and the same frozen xid. That is the honest
-    // rendering of what SPG is; showing one row was not.
-    let connected = engine
-        .sess()
-        .session_params
-        .get("spg.database")
-        .cloned()
-        .unwrap_or_else(|| alloc::string::String::from("spg"));
-    let mut names: alloc::vec::Vec<alloc::string::String> = alloc::vec![connected.clone()];
-    for n in engine.world.catalog.created_databases() {
-        if !names.iter().any(|k| k == n) {
-            names.push(n.clone());
-        }
-    }
+    // the session's database and every one `CREATE DATABASE` made; they
+    // share the datadir's collation and frozen xid
+    let names = database_names(engine);
+    let connected = names[0].clone();
     let roles = crate::role_directory::RoleDirectory::of(engine);
     let rows = names
         .into_iter()
@@ -19050,6 +19024,19 @@ pub(crate) fn pg_db_role_setting_schema() -> Vec<ColumnSchema> {
     ]
 }
 
+/// The databases `pg_database` lists, in the order of their oids from
+/// [`CONNECTED_DATABASE_OID`]: the session's own, then the created ones.
+fn database_names(engine: &Engine) -> alloc::vec::Vec<alloc::string::String> {
+    let connected = engine.session_param("spg.database").unwrap_or("spg");
+    let mut names = alloc::vec![alloc::string::String::from(connected)];
+    for n in engine.world.catalog.created_databases() {
+        if !names.iter().any(|k| k == n) {
+            names.push(n.clone());
+        }
+    }
+    names
+}
+
 pub(crate) fn synth_pg_db_role_setting(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = pg_db_role_setting_schema();
     let (_, roles) = synth_pg_roles(engine);
@@ -19063,6 +19050,13 @@ pub(crate) fn synth_pg_db_role_setting(engine: &Engine) -> (Vec<ColumnSchema>, V
             })
             .unwrap_or(0)
     };
+    let databases = database_names(engine);
+    let db_oid = |db: &str| {
+        databases
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case(db))
+            .map_or(0, |i| CONNECTED_DATABASE_OID + i as i64)
+    };
     let rows = engine
         .active_catalog()
         .db_role_settings()
@@ -19073,9 +19067,7 @@ pub(crate) fn synth_pg_db_role_setting(engine: &Engine) -> (Vec<ColumnSchema>, V
                 .map(|(k, v)| Some(alloc::format!("{k}={v}")))
                 .collect();
             Row::new(alloc::vec![
-                // SPG has one database; its oid is the one pg_database
-                // publishes.
-                Value::BigInt(if db.is_empty() { 0 } else { 16384 }),
+                Value::BigInt(db_oid(db)),
                 Value::BigInt(if role.is_empty() { 0 } else { role_oid(role) }),
                 Value::TextArray(config),
             ])

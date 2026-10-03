@@ -58,7 +58,7 @@ fn send_msg(s: &mut TcpStream, ty: u8, body: &[u8]) {
 
 /// A connection whose startup packet names `database`, which is the only
 /// way a session's database is set the way a client sets it.
-fn open(addr: &str, database: &str) -> TcpStream {
+pub(crate) fn open(addr: &str, database: &str) -> TcpStream {
     let mut s = TcpStream::connect(addr).expect("connect");
     s.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
     let mut startup = Vec::new();

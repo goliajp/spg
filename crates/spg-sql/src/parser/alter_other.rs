@@ -93,12 +93,24 @@ fn set_schema(
 }
 
 impl Parser {
-    /// `ALTER DATABASE <d> OWNER TO <role>`, the cursor at the name;
-    /// `None` (nothing consumed) for any other ALTER DATABASE.
+    /// `ALTER DATABASE <d> OWNER TO <role>` or `… RENAME TO <name>`, the
+    /// cursor at the name; `None` (nothing consumed) for any other form.
     pub(super) fn parse_alter_database_owner(&mut self) -> Option<Result<Statement, ParseError>> {
-        let owner_to = matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(w)) if w.eq_ignore_ascii_case("owner"))
-            && matches!(self.tokens.get(self.pos + 2), Some(Token::To));
-        if !owner_to {
+        let word = |w: &str| matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(x)) if x.eq_ignore_ascii_case(w));
+        let (owner, rename) = (word("owner"), word("rename"));
+        if rename && matches!(self.tokens.get(self.pos + 2), Some(Token::To)) {
+            return Some((|| {
+                let name = self.expect_ident_like()?;
+                let new_name = self.parse_rename_to_name()?;
+                Ok(Statement::AlterObjectRename {
+                    kind: AlterObjectKind::Database,
+                    name,
+                    args: None,
+                    new_name,
+                })
+            })());
+        }
+        if !(owner && matches!(self.tokens.get(self.pos + 2), Some(Token::To))) {
             return None;
         }
         Some((|| {

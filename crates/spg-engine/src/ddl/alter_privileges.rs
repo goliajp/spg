@@ -26,6 +26,11 @@ impl Engine {
                 }
                 self.require_alter_owner(*kind, name, args.as_deref())?;
             }
+            // a database's rename checks its own (`rename_database`)
+            Statement::AlterObjectRename {
+                kind: AlterObjectKind::Database,
+                ..
+            } => {}
             Statement::AlterObjectRename {
                 kind, name, args, ..
             } => {

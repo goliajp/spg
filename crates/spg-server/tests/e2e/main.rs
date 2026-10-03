@@ -646,6 +646,7 @@ mod e2e_autocommit_row_locks_903;
 mod e2e_catalog_reads_920;
 mod e2e_connection_limits_904;
 mod e2e_copy_903;
+mod e2e_database_rename_920;
 mod e2e_function_moves_920;
 mod e2e_generated_dump_920;
 mod e2e_merge_pipeline_903;
