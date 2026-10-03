@@ -730,27 +730,9 @@ pub(crate) fn locate_column(
             detail: alloc::format!("column reference \"{}\" is ambiguous", c.name),
         }),
         _ => {
-            // v7.38 (read01, T9) — whole-row reference: a bare name equal to
-            // the FROM alias (real table or subquery) with no matching column
-            // resolves to the composite record of every column, exactly as PG
-            // treats `row_to_json(e)` / `to_jsonb(e)` / a bare `SELECT e`.
-            // Column resolution above wins, so a real column named like the
-            // alias is unaffected.
-            // The whole-row reference. Two schema shapes carry it: a
-            // single-table / subquery / CTE scan, which knows its alias
-            // and has bare column names, and a JOIN's combined schema,
-            // which has no alias at all and qualifies every column
-            // `alias.col` — there the alias is identified by the prefix,
-            // which is what `whole_row_composite` already keys on to pick
-            // the fields out. Only the first shape could reach it before,
-            // so `SELECT wr FROM wr JOIN jb ON …` — `(7,z)` on PG18.4 —
-            // raised here (round 961).
-            if c.qualifier.is_none()
-                && (ctx.table_alias == Some(c.name.as_str()) || {
-                    let prefix = alloc::format!("{name}.", name = c.name);
-                    ctx.columns.iter().any(|s| s.name.starts_with(&prefix))
-                })
-            {
+            // A bare name for a FROM item with no column of that name is the
+            // whole row (`row_to_json(e)`, `SELECT e`); a real column wins.
+            if c.qualifier.is_none() && whole_row_owner(ctx, &c.name).is_some() {
                 return Ok(None);
             }
             Err(EvalError::ColumnNotFound {
@@ -783,8 +765,12 @@ pub(super) fn resolve_column(
         Some(pos) => rehydrate_cell(pos, row, ctx),
         // `locate_column` only declines a name it has already checked is
         // the FROM alias, so this is the whole-row reference.
-        None => whole_row_composite(row, ctx, &c.name),
+        None => whole_row_composite(row, ctx, whole_row_owner(ctx, &c.name).unwrap_or(&c.name)),
     }
+}
+
+fn whole_row_owner<'a>(ctx: &'a EvalContext<'_>, name: &str) -> Option<&'a str> {
+    crate::implicit_alias::whole_row_item(ctx.table_alias, ctx.columns, name)
 }
 
 /// v7.38 (read01, T9) — build the whole-row `Value::Composite` for `alias`

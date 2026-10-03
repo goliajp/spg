@@ -120,20 +120,20 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         {
             return (alloc::borrow::Cow::Borrowed("42P10"), msg);
         }
-        // v7.39 (round 240) — the other two ON CONFLICT refusals: touching
-        // the same row twice in one command is 21000 CARDINALITY_VIOLATION,
-        // and DO UPDATE without a conflict target is 42601.
+        // touching the same row twice in one command (ON CONFLICT)
         if msg.contains("cannot affect row a second time") {
             return (alloc::borrow::Cow::Borrowed("21000"), msg);
         }
-        // v7.39 (round 241) — a qualifier naming no table in scope is PG's
-        // 42P01 UNDEFINED_TABLE, same class as a missing relation.
-        if msg.contains("missing FROM-clause entry for table") {
+        // a qualifier no FROM item answers, or that two do
+        if msg.contains("missing FROM-clause entry for table")
+            || msg.contains("invalid reference to FROM-clause entry")
+        {
             return (alloc::borrow::Cow::Borrowed("42P01"), msg);
         }
-        // v7.39 (round 242) — grouping() over a non-key is PG's 42803
-        // GROUPING_ERROR. Parser-raised, so ahead of the Parse→42601
-        // short-circuit.
+        if msg.contains("table reference \"") && msg.contains("\" is ambiguous") {
+            return (alloc::borrow::Cow::Borrowed("42P09"), msg);
+        }
+        // grouping() over a non-key; parser-raised, so ahead of Parse→42601
         if msg.contains("arguments to GROUPING must be grouping expressions") {
             return (alloc::borrow::Cow::Borrowed("42803"), msg);
         }

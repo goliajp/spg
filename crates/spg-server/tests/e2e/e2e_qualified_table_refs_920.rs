@@ -99,8 +99,10 @@ fn an_unaliased_schema_table_is_named_by_its_table() {
     assert_eq!(one(&mut s, "SELECT count(*) FROM s.c"), "1");
     ok(&mut s, "EXPLAIN SELECT p.id FROM s.p WHERE p.v > 1");
     // two unaliased items share the name: never one picked silently
-    let twice = err(&mut s, "SELECT p.id FROM s.p, x.p");
-    assert!(twice.contains("\"p\""), "{twice}");
+    assert_eq!(
+        err(&mut s, "SELECT p.id FROM s.p, x.p WHERE false"),
+        "42P09 table reference \"p\" is ambiguous"
+    );
     child.kill().unwrap();
     child.wait().unwrap();
 }
@@ -125,6 +127,41 @@ fn a_view_may_name_an_unaliased_schema_table_by_its_table() {
         assert_eq!(ok(s, "SELECT id FROM s.mv"), ["2"]);
     };
     let mut child = across_restarts(&dir, child, check);
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// The table's name reaches the whole row, a source of UPDATE … FROM and an
+/// EXPLAIN node; a schema written before it must be the item's own.
+#[test]
+fn an_unaliased_schema_table_is_named_by_its_table_everywhere() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    setup(&mut s);
+    for (sql, want) in [
+        ("SELECT p FROM s.p ORDER BY id", &["(1,10)", "(2,20)"][..]),
+        (
+            "SELECT row_to_json(p) FROM s.p ORDER BY id",
+            &["{\"id\":1,\"v\":10}", "{\"id\":2,\"v\":20}"],
+        ),
+        (
+            "SELECT p, c.n FROM s.p JOIN s.c ON c.pid = p.id ORDER BY p.id",
+            &["(1,10)|5", "(2,20)|6"],
+        ),
+        ("SELECT 1 FROM s.p, x.p WHERE false", &[]),
+        ("EXPLAIN (COSTS OFF) SELECT * FROM s.p", &["Seq Scan on p"]),
+    ] {
+        assert_eq!(ok(&mut s, sql), want, "{sql}");
+    }
+    assert_eq!(
+        err(&mut s, "SELECT x.p.id FROM s.p WHERE false"),
+        "42P01 invalid reference to FROM-clause entry for table \"p\""
+    );
+    ok(&mut s, "UPDATE s.c SET n = p.v FROM s.p WHERE c.pid = p.id");
+    assert_eq!(
+        ok(&mut s, "SELECT pid, n FROM s.c ORDER BY 1"),
+        ["1|10", "2|20"]
+    );
     child.kill().unwrap();
     child.wait().unwrap();
 }

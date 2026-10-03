@@ -1,7 +1,6 @@
-//! A FROM item written `schema.table` without an alias is named by the
-//! table's bare name, as on PostgreSQL: `SELECT p.id FROM s.p`. The engine
-//! names such an item by its key, so before a statement runs a qualifier
-//! that is the bare name is written as the key, level by level.
+//! A FROM item written `schema.table` without an alias is named by its table's
+//! bare name, as on PostgreSQL (`SELECT p.id FROM s.p`). The engine names it by
+//! its key, so before a statement runs such a qualifier is written as the key.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -11,40 +10,64 @@ use spg_sql::ast::{
     TableRef,
 };
 use spg_sql::namespace::{bare_of, is_qualified};
+use spg_storage::ColumnSchema;
 
-/// One level's names: what a qualifier may say, and the key to write in
-/// its place (`None`: it stays as written).
-type Scope = Vec<(String, Option<String>)>;
+/// A qualifier the statement may not use, marked with why: an entry named by
+/// a schema it is not in, and a bare name two entries share.
+pub(crate) const INVALID_REFERENCE: char = '\u{1}';
+pub(crate) const AMBIGUOUS_REFERENCE: char = '\u{2}';
 
-/// The name an item is reached by; a name given twice is left alone.
-fn add(scope: &mut Scope, name: String, key: Option<String>) {
-    match scope.iter_mut().find(|(n, _)| *n == name) {
-        Some(seen) => seen.1 = None,
-        None => scope.push((name, key)),
+/// A name a level's FROM item is reached by.
+#[derive(Clone)]
+struct Entry {
+    name: String,
+    /// The key to write in its place (`None`: it stays as written).
+    key: Option<String>,
+    /// The relation as written, for a relation item without an alias.
+    relation: Option<String>,
+    ambiguous: bool,
+}
+
+type Scope = Vec<Entry>;
+
+/// The name an item is reached by. A name given twice is left alone unless
+/// one of the two is a table's implicit name, which makes it ambiguous.
+fn add(scope: &mut Scope, name: String, key: Option<String>, relation: Option<String>) {
+    match scope.iter_mut().find(|e| e.name == name) {
+        Some(seen) => {
+            seen.ambiguous |= seen.key.is_some() || key.is_some();
+            seen.key = None;
+        }
+        None => scope.push(Entry {
+            name,
+            key,
+            relation,
+            ambiguous: false,
+        }),
     }
 }
 
 fn add_item(scope: &mut Scope, t: &TableRef) {
     match &t.alias {
-        Some(a) => add(scope, a.clone(), None),
-        None if t.names_a_relation() && is_qualified(&t.name) => {
-            add(scope, String::from(bare_of(&t.name)), Some(t.name.clone()));
-        }
-        None => add(scope, t.name.clone(), None),
+        Some(a) => add(scope, a.clone(), None, None),
+        None if t.names_a_relation() => add_target(scope, &t.name, None),
+        None => add(scope, t.name.clone(), None, None),
     }
 }
 
 fn add_target(scope: &mut Scope, table: &str, alias: Option<&String>) {
+    let relation = Some(String::from(table));
     match alias {
-        Some(a) => add(scope, a.clone(), None),
+        Some(a) => add(scope, a.clone(), None, None),
         None if is_qualified(table) => {
             add(
                 scope,
                 String::from(bare_of(table)),
-                Some(String::from(table)),
+                relation.clone(),
+                relation,
             );
         }
-        None => add(scope, String::from(table), None),
+        None => add(scope, String::from(table), None, relation),
     }
 }
 
@@ -55,15 +78,38 @@ fn add_from(scope: &mut Scope, from: &FromClause) {
     }
 }
 
+/// `p` as the key of the entry it names; `s\0p` (`s.p.id`) as that entry's name
+/// when it is that relation, marked invalid when another schema's or aliased.
 fn rewrite(q: &mut String, scopes: &[Scope]) {
-    for scope in scopes.iter().rev() {
-        if let Some((_, key)) = scope.iter().find(|(n, _)| n == q) {
-            if let Some(key) = key {
-                q.clone_from(key);
-            }
-            return;
+    let schema_written = is_qualified(q);
+    let name = if schema_written {
+        String::from(bare_of(q))
+    } else {
+        q.clone()
+    };
+    let Some(e) = scopes
+        .iter()
+        .rev()
+        .find_map(|s| s.iter().find(|e| e.name == name))
+    else {
+        if schema_written {
+            *q = name;
         }
+        return;
+    };
+    if e.ambiguous {
+        *q = alloc::format!("{AMBIGUOUS_REFERENCE}{name}");
+        return;
     }
+    let invalid = schema_written
+        && e.relation
+            .as_ref()
+            .is_none_or(|r| is_qualified(r) && r != q);
+    *q = match (&e.key, invalid) {
+        (_, true) => alloc::format!("{INVALID_REFERENCE}{name}"),
+        (Some(key), false) => key.clone(),
+        (None, false) => name,
+    };
 }
 
 fn expr(e: &mut Expr, scopes: &[Scope]) {
@@ -218,4 +264,34 @@ pub(crate) fn bind_implicit_aliases(stmt: &mut Statement) {
         Statement::Explain(e) => bind_implicit_aliases(&mut e.inner),
         _ => {}
     }
+}
+
+/// The FROM item a bare name refers to as a whole row: one named so, or an
+/// unaliased `schema.table`. A single item is the scan's alias; a join
+/// qualifies each column with its item's name.
+pub(crate) fn whole_row_item<'a>(
+    alias: Option<&'a str>,
+    columns: &'a [ColumnSchema],
+    name: &str,
+) -> Option<&'a str> {
+    let named = |item: &str| item == name || (is_qualified(item) && bare_of(item) == name);
+    if let Some(alias) = alias.filter(|a| named(a)) {
+        return Some(alias);
+    }
+    columns
+        .iter()
+        .filter_map(|s| s.name.rsplit_once('.').map(|(item, _)| item))
+        .find(|item| named(item))
+}
+
+/// The sentence for a qualifier `rewrite` marked as refused.
+pub(crate) fn refused_reference(q: &str) -> Option<String> {
+    if let Some(t) = q.strip_prefix(INVALID_REFERENCE) {
+        return Some(alloc::format!(
+            "invalid reference to FROM-clause entry for table \"{t}\" DETAIL: There is an entry \
+             for table \"{t}\", but it cannot be referenced from this part of the query."
+        ));
+    }
+    let t = q.strip_prefix(AMBIGUOUS_REFERENCE)?;
+    Some(alloc::format!("table reference \"{t}\" is ambiguous"))
 }

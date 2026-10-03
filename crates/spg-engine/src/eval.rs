@@ -861,12 +861,12 @@ impl core::fmt::Display for EvalError {
             } => {
                 write!(f, "column {qualifier}.{column} does not exist")
             }
-            // v7.39 (round 241) — PG's wording (and 42P01 trigger): a
-            // qualifier that names no table in scope is "missing
-            // FROM-clause entry for table \"x\"". The old "unknown table
-            // qualifier" matched nothing a driver branches on.
+            // PG's sentences for a qualifier no FROM item answers
             Self::UnknownQualifier { qualifier, .. } => {
-                write!(f, "missing FROM-clause entry for table \"{qualifier}\"")
+                match crate::implicit_alias::refused_reference(qualifier) {
+                    Some(sentence) => f.write_str(&sentence),
+                    None => write!(f, "missing FROM-clause entry for table \"{qualifier}\""),
+                }
             }
             Self::DivisionByZero => f.write_str("division by zero"),
             Self::TypeMismatch { detail } => write!(f, "type mismatch: {detail}"),

@@ -9708,10 +9708,14 @@ impl Parser {
             let names: Vec<String> = core::iter::once(&fc.primary)
                 .chain(fc.joins.iter().map(|j| &j.table))
                 .flat_map(|t| {
+                    // an unaliased `s.p` is also reached by `p`
+                    let implicit = (t.alias.is_none() && crate::namespace::is_qualified(&t.name))
+                        .then(|| String::from(crate::namespace::bare_of(&t.name)));
                     t.alias
                         .clone()
                         .into_iter()
-                        .chain(core::iter::once(t.name.clone()))
+                        .chain([t.name.clone()])
+                        .chain(implicit)
                 })
                 .collect();
             let refs_list = |e: &Expr| -> bool {
@@ -9760,16 +9764,10 @@ impl Parser {
                 limit_with_ties: false,
                 window_check_exprs: Vec::new(),
             };
-            // v7.37 D.30 — replace each FROM-qualified column *leaf* in the
-            // assignment RHS with a correlated scalar subquery, instead of
-            // wrapping the whole RHS. Wrapping the whole expr moved a target-
-            // column reference (`SET v = v + u.bonus`, where `v` is the target
-            // table's column) inside a subquery whose FROM only has the source
-            // table, so the unqualified `v` resolved against the source and
-            // errored ColumnNotFound. Leaving target columns in the outer UPDATE
-            // context — where they belong — fixes it; only the source columns
-            // (`u.bonus`) become subqueries. A whole-expr fallback covers
-            // compound variants the leaf-walk doesn't decompose.
+            // Each FROM-qualified column leaf of an assignment becomes a
+            // correlated scalar subquery; the target's own columns stay in
+            // the outer UPDATE (`SET v = v + u.bonus`). A whole-expression
+            // fallback covers the shapes the leaf walk does not split.
             let make_subq = |inner: Expr| {
                 Expr::ScalarSubquery(Box::new(sub_select(alloc::vec![SelectItem::Expr {
                     expr: inner,
@@ -26644,11 +26642,7 @@ impl Parser {
         }
         if matches!(self.peek(), Token::Dot) {
             self.advance();
-            // 9.0.2 (C9) — ONE identifier. `expect_ident_like` strips a
-            // qualifier it finds, so `y.z` came back as `z` and a
-            // three-part `public.t.who` became the column `who` of a
-            // relation called `public` — `missing FROM-clause entry for
-            // table "public"` (sentori, 9.0.1).
+            // one identifier: `expect_ident_like` would strip a qualifier
             let name = self.expect_one_ident()?;
             // `<schema>.<fn>(args)`. A `pg_catalog.` call is a built-in
             // (pg_dump's preamble writes `pg_catalog.set_config(...)`);
@@ -26662,12 +26656,7 @@ impl Parser {
                 };
                 return self.finish_ident_atom(called, token);
             }
-            // 9.0.2 (C9) — `schema.table.column`. The relation is the
-            // MIDDLE part; the first names its schema, which a FROM
-            // item's own name already carries. Taking the first part as
-            // the qualifier answered `missing FROM-clause entry for table
-            // "public"` to `SELECT public.t.who FROM public.t` (sentori,
-            // 9.0.1), which PostgreSQL 18.6 answers.
+            // `schema.table.column`: the relation is the middle part.
             if matches!(self.peek(), Token::Dot)
                 && matches!(
                     self.tokens.get(self.pos + 1),
@@ -26676,8 +26665,14 @@ impl Parser {
             {
                 self.advance();
                 let column = self.expect_ident_like()?;
+                // the schema stays, so a FROM item of another one is refused
+                let qualifier = if self.mysql_dialect {
+                    name
+                } else {
+                    crate::namespace::qualified_key(&first, &name)
+                };
                 return Ok(Expr::Column(ColumnName {
-                    qualifier: Some(name),
+                    qualifier: Some(qualifier),
                     name: column,
                     token: crate::ast::SrcToken::at(token),
                 }));

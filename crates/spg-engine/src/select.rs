@@ -12442,26 +12442,14 @@ pub(crate) fn resolve_projection_column<'a>(
         (Some(_), Some(_)) => Err(EngineError::Eval(EvalError::TypeMismatch {
             detail: alloc::format!("column reference \"{}\" is ambiguous", c.name),
         })),
-        // The whole-row reference, checked LAST so a real column carrying
-        // the alias's name still wins — the same precedence
-        // `resolve_column` applies on the evaluation side.
-        //
-        // Two schema shapes reach here. A single-table (or subquery, or
-        // CTE) scan carries its alias and bare column names, so the name
-        // has to equal the alias. A JOIN's combined schema carries no
-        // alias at all and qualifies every column `alias.col`, so the
-        // alias is identified by the prefix instead — which is exactly
-        // how `whole_row_composite` picks the fields out on the
-        // evaluation side. Measured: `SELECT wr FROM wr JOIN jb ON …`
-        // answers `(7,z)` on PG18.4 and errored here until this arm
-        // covered the joined shape too.
-        _ if !table_alias.is_empty() && c.name == table_alias => {
-            Ok(Cow::Owned(whole_row_projection_schema(table_alias)))
-        }
-        _ if table_alias.is_empty() && {
-            let prefix = alloc::format!("{name}.", name = c.name);
-            schema_cols.iter().any(|s| s.name.starts_with(&prefix))
-        } =>
+        // The whole-row reference, checked last so a real column carrying
+        // the item's name still wins, as `resolve_column` does.
+        _ if crate::implicit_alias::whole_row_item(
+            Some(table_alias).filter(|a| !a.is_empty()),
+            schema_cols,
+            &c.name,
+        )
+        .is_some() =>
         {
             Ok(Cow::Owned(whole_row_projection_schema(&c.name)))
         }
@@ -15630,7 +15618,12 @@ impl crate::Engine {
             // the first time the select list was checked at all — the
             // other clauses never met the shape because a whole row is
             // something you project, not something you filter on.
-            if c.qualifier.is_none() && sources.iter().any(|(a, _)| self.col_name_eq(a, &c.name)) {
+            let names_source = |a: &str| {
+                self.col_name_eq(a, &c.name)
+                    || (spg_sql::namespace::is_qualified(a)
+                        && spg_sql::namespace::bare_of(a) == c.name)
+            };
+            if c.qualifier.is_none() && sources.iter().any(|(a, _)| names_source(a)) {
                 return true;
             }
             if let Some(q) = &c.qualifier {

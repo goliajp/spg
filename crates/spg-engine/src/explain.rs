@@ -647,14 +647,10 @@ fn pg_conjuncts(list: &[&Expr]) -> String {
     }
 }
 
-/// v7.39 (round 224) — build the scan node for one table reference:
-/// `Index Scan using <idx> on <t>` when the executor's own index-seek
-/// heuristic fires (the WHERE lands in `Index Cond:`), else
-/// `Seq Scan on <t>` with the WHERE in `Filter:`. `where_` is attached
-/// only when `attach_where` (the caller owns predicate placement for
-/// joins). The plan shown is SPG's REAL access decision expressed in
-/// PG's vocabulary — node names/indentation match PG so tools parse it;
-/// the planner choices are SPG's own.
+/// The scan node for one table reference: `Index Scan using <idx> on <t>`
+/// when the executor's own index seek fires (the WHERE in `Index Cond:`),
+/// else `Seq Scan on <t>` with the WHERE in `Filter:`. SPG's real access
+/// decision, in PostgreSQL's vocabulary.
 fn scan_node(
     engine: &Engine,
     name: &str,
@@ -664,6 +660,8 @@ fn scan_node(
     index_only: bool,
     only: bool,
 ) -> PlanNode {
+    // a node names its relation without its schema, as PostgreSQL's does
+    let shown = spg_sql::namespace::bare_of(name);
     let alias_sfx = match alias {
         Some(a) if a != name => alloc::format!(" {a}"),
         _ => String::new(),
@@ -809,7 +807,7 @@ fn scan_node(
         } else {
             "Index Scan using"
         };
-        let mut n = PlanNode::new(alloc::format!("{verb} {idx_name} on {name}{alias_sfx}"));
+        let mut n = PlanNode::new(alloc::format!("{verb} {idx_name} on {shown}{alias_sfx}"));
         // r1038 — the conjunct this plan SEEKS, taken before `split` is
         // consumed below. `None` from the split means the seek took the
         // whole predicate, so `where_` is that conjunct.
@@ -845,7 +843,7 @@ fn scan_node(
         n.cost = Some((0.15, 0.15 + 8.0 + rows as f64 * 0.01, rows, width));
         n
     } else {
-        let mut n = PlanNode::new(alloc::format!("Seq Scan on {name}{alias_sfx}"));
+        let mut n = PlanNode::new(alloc::format!("Seq Scan on {shown}{alias_sfx}"));
         let filtered = where_.is_some();
         if let Some(w) = where_ {
             n.attrs.push(alloc::format!("Filter: {}", pg_cond(w)));
