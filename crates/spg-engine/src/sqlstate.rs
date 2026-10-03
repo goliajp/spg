@@ -194,9 +194,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     if let Some(code) = window_sqlstate(&e.to_string()) {
         return (alloc::borrow::Cow::Borrowed(code), e.to_string());
     }
-    // v7.39 (read01 round 95) — a parse failure is PG's 42601 SYNTAX_ERROR
-    // (was the generic 42000). The character position rides the separate `P`
-    // field (see parse_error_position).
+    // a parse failure is 42601; its position rides the separate `P` field
     if let EngineError::Parse(_) = e {
         return (alloc::borrow::Cow::Borrowed("42601"), e.to_string());
     }
@@ -214,6 +212,8 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     {
         // PG 18.4, measured: 55006 OBJECT_IN_USE.
         "55006"
+    } else if msg.contains("sequence must be in same schema as table it is linked to") {
+        "55000"
     } else if msg.contains("current database cannot be renamed") {
         "0A000"
     } else if msg.contains("database \"") && msg.ends_with("\" already exists") {

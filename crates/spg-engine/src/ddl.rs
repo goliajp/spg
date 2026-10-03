@@ -19,9 +19,11 @@ mod drop_schema;
 pub(crate) mod inherited_columns;
 pub(crate) mod owner_checks;
 mod schema_rename;
+mod sequence_owner;
 mod set_schema;
 mod shared_serials;
 mod statistics_ext;
+mod table_move;
 mod temp_names;
 mod ts_config_deps;
 mod ts_config_names;
@@ -2776,18 +2778,8 @@ impl Engine {
     }
 
     fn alter_rename_table(&mut self, tbl: &str, new: String) -> Result<(), EngineError> {
-        // v7.16.2 — table-level rename (mailrs round-10
-        // A.5 — used by migrate-042's `ALTER TABLE
-        // contacts RENAME TO email_contacts`). Storage
-        // helper updates the schema + by_name index +
-        // dangling FK / trigger references in one
-        // atomic step.
-        // 9.0.2 (C9) — a rename keeps the relation in its schema: `ALTER
-        // TABLE sw.t RENAME TO t3` names `sw.t3` in PostgreSQL 18.6. The
-        // new name went in bare, which moved the table into `public`
-        // (measured: `DROP TABLE sw.t3` then answered that it did not
-        // exist). The new key is the old one with its last part replaced,
-        // so the schema — and the database, when there is one — stay.
+        // A rename keeps the relation in its schema (and database): the new
+        // key is the old one with its last part replaced.
         let old = self
             .active_catalog()
             .get(tbl)
@@ -5962,6 +5954,7 @@ impl Engine {
             Some(AstDt::Int) => SequenceDataType::Int,
             Some(AstDt::BigInt) => SequenceDataType::BigInt,
         };
+        self.check_owned_by(&s.name, s.options.owned_by.as_ref())?;
         let owner = alloc::string::String::from(self.current_role());
         let mut def =
             crate::sequence_def::sequence_def(s.name.clone(), dt, s.options.clone(), owner)?;
@@ -6032,6 +6025,8 @@ impl Engine {
             Some(SeqBound::NoBound) => None,
             Some(SeqBound::Value(n)) => Some(n),
         };
+        self.check_owned_by(&s.name, s.options.owned_by.as_ref())?;
+        let cat = self.active_catalog_mut();
         let owned_by = s.options.owned_by.map(|ob| match ob {
             spg_sql::ast::SequenceOwnedBy::None => None,
             spg_sql::ast::SequenceOwnedBy::Column { table, column } => Some((table, column)),
@@ -6783,11 +6778,11 @@ impl Engine {
         if !self.active_catalog().schema_exists(target) {
             return Err(crate::schema_acl::schema_missing(target));
         }
-        let bare = spg_sql::namespace::bare_of(tbl);
-        let moved = spg_sql::namespace::qualified_key(target, bare);
+        let moved = spg_sql::namespace::qualified_key(target, spg_sql::namespace::bare_of(tbl));
         self.active_catalog_mut()
             .rename_table(tbl, &moved)
-            .map_err(EngineError::Storage)
+            .map_err(EngineError::Storage)?;
+        self.follow_table_move(tbl, &moved, target)
     }
 
     /// 9.0.2 — the objects a CASCADE names, as `(kind, name)`, in the

@@ -15,6 +15,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use spg_sql::ast::Expr;
+use spg_sql::namespace::bare_of;
 use spg_storage::{Catalog, ColumnSchema, Row, StorageError, Value};
 
 use crate::aggregate;
@@ -2373,11 +2374,12 @@ fn fk_violation_message(
         })
         .collect::<Vec<_>>()
         .join(", ");
+    // PostgreSQL names both tables without their schemas
+    let (child_table, parent) = (bare_of(child_table), bare_of(&fk.parent_table));
     alloc::format!(
         "insert or update on table \"{child_table}\" violates foreign key \
          constraint \"{conname}\" DETAIL: Key ({cols})=({vals}) is not present \
-         in table \"{}\".",
-        fk.parent_table
+         in table \"{parent}\"."
     )
 }
 
@@ -2417,16 +2419,13 @@ fn fk_restrict_message(
         })
         .collect::<Vec<_>>()
         .join(", ");
-    // v7.39 (round 695) — PG18 distinguishes RESTRICT from NO ACTION in
-    // BOTH halves of this message, and SPG had been giving NO ACTION's
-    // wording for both. Measured:
-    //   RESTRICT   `violates RESTRICT setting of foreign key constraint …`
-    //              `… is referenced from table "…"`
-    //   NO ACTION  `violates foreign key constraint …`
-    //              `… is still referenced from table "…"`
+    // PG18 words RESTRICT and NO ACTION differently in both halves:
+    // `violates RESTRICT setting of …` / `is referenced from`, against
+    // `violates foreign key constraint …` / `is still referenced from`.
     // The distinction is not cosmetic: the two differ in WHEN they fire (a
     // deferred NO ACTION is checked at commit, RESTRICT immediately), so a
     // reader who sees the wrong word draws the wrong conclusion about why.
+    let (parent_name, child_name) = (bare_of(parent_name), bare_of(child_name));
     if matches!(action, spg_storage::FkAction::Restrict) {
         return alloc::format!(
             "update or delete on table \"{parent_name}\" violates RESTRICT \
