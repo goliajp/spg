@@ -25,6 +25,7 @@ impl Engine {
             return self.undeclarable_type(col, &written);
         };
         self.require_type_usage(&name)?;
+        let array = col.ty == DataType::TextArray;
         if cat.enum_types().contains_key(&name) {
             // 8.0.3 — a string default on an enum column is a constant
             // of the ENUM (PG 18.6: `'ok'::mood`). It was deparsed
@@ -43,10 +44,19 @@ impl Engine {
             return Ok(());
         }
         if let Some(dom) = cat.domain_types().get(&name) {
+            col.user_domain_type = Some(name);
+            if array {
+                col.ty = crate::user_type_arrays::array_of(dom.base_type).ok_or_else(|| {
+                    EngineError::Unsupported(alloc::format!(
+                        "arrays of domain {} are not supported",
+                        spg_sql::namespace::display_key(&written)
+                    ))
+                })?;
+                return Ok(());
+            }
             let base_type = dom.base_type;
             let dom_default = dom.default.clone();
             col.ty = base_type;
-            col.user_domain_type = Some(name);
             if !dom.nullable {
                 col.nullable = false;
             }
@@ -98,7 +108,11 @@ impl Engine {
             // canonical `(2,b)` text form all work — every one of those was
             // already implemented on Value::Composite; the column simply
             // never remembered its type.
-            col.ty = spg_storage::DataType::Jsonb;
+            col.ty = if array {
+                DataType::TextArray
+            } else {
+                DataType::Jsonb
+            };
             col.user_composite_type = Some(name.clone());
             return Ok(());
         }

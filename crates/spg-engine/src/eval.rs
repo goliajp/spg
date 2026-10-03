@@ -2858,31 +2858,17 @@ fn eval_cast_arm(
             Value::BigInt(n) => n,
             _ => 0,
         };
-        if let Some(key) = u32::try_from(oid)
-            .ok()
-            .and_then(|o| cat.object_for_oid(spg_storage::OidClass::Type, o))
-        {
-            return Ok(Value::RegType(
-                oid,
-                spg_sql::namespace::display_key(key).into(),
-            ));
+        if let Some(name) = crate::reg_names::user_type(cat, oid) {
+            return Ok(Value::RegType(oid, name.into()));
         }
     }
     if matches!(target, CastTarget::RegType)
         && let (Some(cat), Value::Text(name)) = (ctx.catalog, &v)
     {
-        let key = cat.user_type_key(&spg_sql::namespace::key_from_text(name));
-        let (enums, composites, domains) = crate::system_catalog::user_type_oids(cat);
-        if let Some((n, oid)) = enums
-            .into_iter()
-            .chain(composites)
-            .chain(domains)
-            .find(|(n, _)| key.as_ref() == Some(n))
+        if let Some((oid, shown)) = crate::user_type_arrays::resolve_type_name(cat, name)
+            .and_then(|(key, array)| crate::user_type_arrays::type_identity(cat, &key, array))
         {
-            return Ok(Value::RegType(
-                oid,
-                spg_sql::namespace::display_key(&n).into(),
-            ));
+            return Ok(Value::RegType(oid, shown.into()));
         }
     }
     if matches!(target, CastTarget::RegType)
@@ -2891,11 +2877,14 @@ fn eval_cast_arm(
     {
         return Ok(row_type);
     }
-    // v7.38 (read01 P6.40) — a cast to a user DOMAIN (`x::posint`)
-    // enforces the domain's NOT NULL + CHECK constraints, matching PG.
-    // The base-type coercion already happened when `v` was produced
-    // (the domain is a constrained alias of its base type); here we
-    // only run the constraints.
+    // A cast to a user type's array checks each element; one to a domain
+    // runs the domain's NOT NULL and CHECK constraints.
+    if let CastTarget::Named(written) = target
+        && let Some(cat) = ctx.catalog
+        && let Some((key, true)) = crate::user_type_arrays::resolve_type_name(cat, written)
+    {
+        return crate::user_type_arrays::cast(cat, &key, v);
+    }
     if let CastTarget::Named(written) = target
         && let Some(cat) = ctx.catalog
     {
@@ -4157,6 +4146,11 @@ fn eval_function_call_inner(
                 _ => spg_sql::namespace::display_key(&key),
             })
         };
+        if let Some(cat) = ctx.catalog
+            && let Some(shown) = crate::user_type_arrays::typeof_name(arg, ctx.columns, cat)
+        {
+            return Ok(Value::text(shown));
+        }
         if let Some(en) = is_enum(arg) {
             return Ok(Value::text(en));
         }

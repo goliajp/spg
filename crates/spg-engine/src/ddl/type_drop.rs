@@ -7,6 +7,25 @@ use spg_storage::{NonTableKind, TypeUse};
 
 use super::*;
 
+/// What a type's drop takes along.
+enum Dependent {
+    Type(TypeUse),
+    Function(String),
+}
+
+/// `f(mood2[])`: a function by its name and its key's argument types.
+fn function_shown(cat: &spg_storage::Catalog, key: &str) -> String {
+    let name = cat
+        .functions()
+        .get(key)
+        .map_or_else(|| String::from(key), |f| display_key(&f.name));
+    let args = key
+        .split_once('(')
+        .map_or("", |(_, a)| a)
+        .trim_end_matches(')');
+    alloc::format!("{name}({})", args.replace(',', ", "))
+}
+
 impl Engine {
     pub(crate) fn exec_drop_domain(
         &mut self,
@@ -80,31 +99,39 @@ impl Engine {
 
     /// Refuse the drop while anything uses the type, or with CASCADE take
     /// every use along — through domains built on it, whose own uses go
-    /// too.
+    /// too — and the functions taking or returning it.
     fn settle_type_uses(&mut self, key: &str, cascade: bool) -> Result<(), EngineError> {
-        let mut uses: Vec<(TypeUse, String)> = Vec::new();
+        let mut uses: Vec<(Dependent, String)> = Vec::new();
         let mut pending = alloc::vec![String::from(key)];
         while let Some(on) = pending.pop() {
-            for u in self.active_catalog().type_uses(&on) {
+            let cat = self.active_catalog();
+            for u in cat.type_uses(&on) {
                 if let TypeUse::Domain { domain } = &u {
                     pending.push(domain.clone());
                 }
-                uses.push((u, on.clone()));
+                let shown = self.used_as(&u, &on);
+                uses.push((Dependent::Type(u), shown));
+            }
+            for (function, array) in cat.functions_using_type(&on) {
+                let shown = alloc::format!("{}{}", display_key(&on), if array { "[]" } else { "" });
+                uses.push((Dependent::Function(function), shown));
             }
         }
         if uses.is_empty() {
             return Ok(());
         }
-        let described = |u: &TypeUse| match u {
-            TypeUse::Column { table, column } => (
+        let cat = self.active_catalog();
+        let described = |u: &Dependent| match u {
+            Dependent::Type(TypeUse::Column { table, column }) => (
                 "column",
                 alloc::format!("{column} of table {}", display_key(table)),
             ),
-            TypeUse::Field { composite, field } => (
+            Dependent::Type(TypeUse::Field { composite, field }) => (
                 "column",
                 alloc::format!("{field} of composite type {}", display_key(composite)),
             ),
-            TypeUse::Domain { domain } => ("type", display_key(domain)),
+            Dependent::Type(TypeUse::Domain { domain }) => ("type", display_key(domain)),
+            Dependent::Function(k) => ("function", function_shown(cat, k)),
         };
         if !cascade {
             let mut detail = String::new();
@@ -112,8 +139,7 @@ impl Engine {
                 let head = if i == 0 { "DETAIL:  " } else { "" };
                 let (kind, what) = described(u);
                 detail.push_str(&alloc::format!(
-                    "{head}{kind} {what} depends on type {}\n",
-                    display_key(on)
+                    "{head}{kind} {what} depends on type {on}\n"
                 ));
             }
             return Err(EngineError::Unsupported(alloc::format!(
@@ -126,17 +152,41 @@ impl Engine {
         self.notice_cascade(&listed);
         for (u, _) in uses {
             match u {
-                TypeUse::Column { table, column } => {
+                Dependent::Type(TypeUse::Column { table, column }) => {
                     self.drop_column_from(&table, column, true, true, super::Reach::FromParent)?;
                 }
-                TypeUse::Field { composite, field } => {
+                Dependent::Type(TypeUse::Field { composite, field }) => {
                     self.active_catalog_mut()
                         .drop_composite_field(&composite, &field);
                 }
-                TypeUse::Domain { domain } => self.drop_user_type(&domain),
+                Dependent::Type(TypeUse::Domain { domain }) => self.drop_user_type(&domain),
+                Dependent::Function(k) => {
+                    self.active_catalog_mut().drop_function_by_key(&k);
+                }
             }
         }
         Ok(())
+    }
+
+    /// The type a use depends on as PostgreSQL names it: a column of the
+    /// type's array depends on the array type.
+    fn used_as(&self, u: &TypeUse, on: &str) -> String {
+        let cat = self.active_catalog();
+        let array = match u {
+            TypeUse::Column { table, column } => cat
+                .get(table)
+                .and_then(|t| {
+                    t.schema()
+                        .columns
+                        .iter()
+                        .find(|c| &c.name == column)
+                        .cloned()
+                })
+                .and_then(|c| crate::user_type_arrays::column_user_type(cat, &c).map(|(_, a)| a))
+                .unwrap_or(false),
+            _ => false,
+        };
+        alloc::format!("{}{}", display_key(on), if array { "[]" } else { "" })
     }
 
     fn drop_user_type(&mut self, key: &str) {

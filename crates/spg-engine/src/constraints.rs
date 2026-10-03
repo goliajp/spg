@@ -3545,10 +3545,7 @@ pub(crate) fn enforce_check_constraints(
         })
     })?;
     let schema = table.schema();
-    // v7.17.0 Phase 1.5 — domain-level CHECKs are enforced in
-    // parallel with table-level CHECKs. Collect both lists up
-    // front; if neither exists we early-out.
-    // v7.39 (round 260) — each parsed CHECK carries its constraint name.
+    // domain CHECKs, each with its constraint name, run beside the table's
     let mut domain_checks_per_col: alloc::vec::Vec<(
         usize,
         String,
@@ -3558,7 +3555,12 @@ pub(crate) fn enforce_check_constraints(
         let Some(dname) = &col.user_domain_type else {
             continue;
         };
-        let Some(dom) = catalog.domain_types().get(dname) else {
+        // an array of the domain checks each element as it is assigned
+        let Some(dom) = catalog
+            .domain_types()
+            .get(dname)
+            .filter(|d| d.base_type == col.ty)
+        else {
             continue;
         };
         // v7.39 (round 260) — carry each CHECK's NAME so the violation
@@ -3624,11 +3626,7 @@ pub(crate) fn enforce_check_constraints(
                 )));
             }
         }
-        // v7.17.0 Phase 1.5 — domain-level CHECKs. Each CHECK
-        // expression references VALUE as a column-name; we
-        // substitute the per-row cell into the eval context by
-        // synthesising a single-column row of just that value
-        // under a temporary `value` column schema.
+        // domain CHECKs read the cell as a one-column row named `value`
         for (col_idx, dname, checks) in &domain_checks_per_col {
             let cell = row_values
                 .get(*col_idx)

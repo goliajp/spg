@@ -2475,14 +2475,17 @@ fn accumulate_groups(
     let arg_pos: Vec<Option<usize>> = agg_specs
         .iter()
         .map(|spec| spec.arg.as_ref().and_then(|e| col_pos(e)))
+        // a composite column is read through the evaluator, which rebuilds the record
+        .map(|p| {
+            p.filter(|&i| {
+                schema_cols
+                    .get(i)
+                    .is_none_or(|c| c.user_composite_type.is_none())
+            })
+        })
         .collect();
-    // v7.39 (round 370, M4 P4a) — the MySQL dialect folds GROUP BY /
-    // DISTINCT text keys (M4 P2), EXCEPT over a column with an explicit
-    // `COLLATE utf8mb4_bin` (stored `Binary`), which de-dups byte-wise.
-    // A folding default column stores `CaseInsensitive`, so only an
-    // explicit binary column suppresses the fold. Multi-column GROUP BY
-    // mixing a binary and a folding column is treated byte-wise as a whole
-    // (rare; residual).
+    // MySQL folds GROUP BY / DISTINCT text keys except over an explicit
+    // `COLLATE utf8mb4_bin` column; a key mixing the two is taken byte-wise.
     let is_binary_key_col = |p: Option<usize>| -> bool {
         p.and_then(|i| schema_cols.get(i))
             .is_some_and(|c| matches!(c.collation, spg_storage::Collation::Binary))
@@ -4253,24 +4256,10 @@ fn build_synth_schema(
         if let Some(Expr::Column(c)) = group_exprs.get(i) {
             let src = schema_cols.iter().find(|sc| sc.name == c.name);
             col.user_enum_type = src.and_then(|sc| sc.user_enum_type.clone());
-            // v7.39 (round 686) — and its collation, for the same reason and
-            // by the same route. A `__grp_j` column is where a GROUP BY key
-            // lives from here on, so anything the downstream ORDER BY needs
-            // about the original column has to travel with it. Without this
-            // the resolver looks the key up in the synthetic schema, finds
-            // `__grp_0` with no collation, and the group-by ordering silently
-            // stays byte-wise.
+            // and its collation, name and enum both: a `__grp_j` column is
+            // where the key lives from here on, and `ColumnSchema::new`'s
+            // `Binary` would read as byte-wise on purpose
             col.collation_name = src.and_then(|sc| sc.collation_name.clone());
-            // v7.38.14 — and the collation ENUM, which is a different field
-            // and the one every MySQL text comparison actually reads. The
-            // note above carried the NAME and stopped, exactly as round 688
-            // did in `join.rs::build_combined_schema`; both left the enum
-            // behind, and `ColumnSchema::new` defaults it to `Binary`, which
-            // downstream reads as "byte-wise ON PURPOSE" rather than as
-            // "unknown". So a `__grp_j` column claimed to be an explicit
-            // binary column and `SELECT DISTINCT ... GROUP BY` stopped
-            // folding. Sixth field through this hole, second site with the
-            // identical shape.
             if let Some(sc) = src {
                 col.collation = sc.collation;
             }
@@ -4278,7 +4267,17 @@ fn build_synth_schema(
         synth_schema.push(col);
     }
     for (i, ty) in agg_types.iter().enumerate() {
-        synth_schema.push(ColumnSchema::new(format!("__agg_{i}"), *ty, true));
+        let mut col = ColumnSchema::new(format!("__agg_{i}"), *ty, true);
+        // `array_agg` of a column of a user type is an array of that type
+        if let Some(spec) = agg_specs.get(i).filter(|s| s.name == "array_agg")
+            && let Some(Expr::Column(c)) = &spec.arg
+            && let Some(src) = schema_cols.iter().find(|sc| sc.name == c.name)
+        {
+            col.user_enum_type.clone_from(&src.user_enum_type);
+            col.user_domain_type.clone_from(&src.user_domain_type);
+            col.user_composite_type.clone_from(&src.user_composite_type);
+        }
+        synth_schema.push(col);
     }
     Ok(synth_schema)
 }

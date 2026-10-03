@@ -2101,12 +2101,8 @@ impl Engine {
                     &schema_cols[*pos],
                     Some(&cat_for_ctx),
                 )?;
-                // v7.39 (round 524) — an UPDATE assigns under the same
-                // session rules an INSERT does: an ambiguous date is read
-                // in the session's order, and a naive value bound for a
-                // timestamptz column is a wall-clock reading in the
-                // session zone. Round 523 gave INSERT both and left this
-                // path measuring the same way it always had.
+                // an UPDATE assigns under the session rules an INSERT does:
+                // the session's date order, and its zone for timestamptz
                 let sc = crate::eval::SessionCoercion::from_ctx(&ctx);
                 let col = &schema_cols[*pos];
                 let v = crate::eval::session_read_temporal_text(v, col.ty, sc.as_ref());
@@ -2121,6 +2117,7 @@ impl Engine {
                 let coerced = naive_assignment_from_tstz(coerced, col, src_instant, sc.as_ref());
                 let coerced = crate::conversions::truncate_to_column_fsp(coerced, col);
                 let coerced = crate::conversions::round_to_column_float_md(coerced, col)?;
+                let coerced = crate::user_type_arrays::conform(Some(&cat_for_ctx), col, coerced)?;
                 check_unsigned_range(&coerced, col, *pos)?;
                 new_vals[*pos] = coerced;
             }
@@ -8414,11 +8411,8 @@ fn parse_insert_rows(
                         *first_auto_key = Some(n);
                     }
                 }
-                // v7.39 (round 263) — a COMPOSITE column relabels + coerces
-                // its value through the declared type first; ROW()'s
-                // placeholder names would otherwise be stored and the
-                // read side, which looks fields up by name, would rebuild
-                // an all-NULL record.
+                // a composite column relabels ROW()'s placeholder field names
+                // first; the read side looks fields up by name
                 let raw = crate::conversions::normalize_composite_for_column(
                     raw.into_owned(),
                     col,
@@ -8495,6 +8489,7 @@ fn parse_insert_rows(
                 let coerced = localize_assignment_to_tstz(coerced, col, src_instant, session_zone);
                 let coerced = naive_assignment_from_tstz(coerced, col, src_instant, session_zone);
                 enforce_enum_label(enum_label_lookup, i, col, &coerced)?;
+                let coerced = crate::user_type_arrays::conform(catalog, col, coerced)?;
                 let coerced = canonicalize_set_value(set_variant_lookup, i, &col.name, coerced)?;
                 let coerced = crate::conversions::truncate_to_column_fsp(coerced, col);
                 let coerced = crate::conversions::round_to_column_float_md(coerced, col)?;
@@ -8624,6 +8619,7 @@ fn parse_insert_rows(
                 let coerced = localize_assignment_to_tstz(coerced, col, src_is_tstz, session_zone);
                 let coerced = naive_assignment_from_tstz(coerced, col, src_is_tstz, session_zone);
                 enforce_enum_label(enum_label_lookup, i, col, &coerced)?;
+                let coerced = crate::user_type_arrays::conform(catalog, col, coerced)?;
                 let coerced = canonicalize_set_value(set_variant_lookup, i, &col.name, coerced)?;
                 let coerced = crate::conversions::truncate_to_column_fsp(coerced, col);
                 let coerced = crate::conversions::round_to_column_float_md(coerced, col)?;

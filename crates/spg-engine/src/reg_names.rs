@@ -135,15 +135,16 @@ pub(crate) fn cmp_text(reg: &Value<'_>, text: &str) -> core::cmp::Ordering {
     now.as_str().cmp(text)
 }
 
-/// A user type's name, or a relation's row type's.
-fn user_type(cat: &Catalog, oid: i64) -> Option<String> {
-    let key = u32::try_from(oid)
-        .ok()
-        .and_then(|o| cat.object_for_oid(spg_storage::OidClass::Type, o));
-    match key {
-        Some(key) => Some(spg_sql::namespace::display_key(key)),
-        None => crate::system_catalog::row_types::row_type_name(cat, oid),
+/// A user type's name, its array type's, or a relation's row type's.
+pub(crate) fn user_type(cat: &Catalog, oid: i64) -> Option<String> {
+    let named = |class| cat.object_for_oid(class, u32::try_from(oid).ok()?);
+    if let Some(key) = named(spg_storage::OidClass::Type) {
+        return Some(spg_sql::namespace::display_key(key));
     }
+    if let Some(key) = named(spg_storage::OidClass::ArrayType) {
+        return Some(alloc::format!("{}[]", spg_sql::namespace::display_key(key)));
+    }
+    crate::system_catalog::row_types::row_type_name(cat, oid)
 }
 
 /// `<oid>::regproc` of a user function or aggregate: its name.

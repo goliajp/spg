@@ -17,6 +17,7 @@ pub(crate) mod proc_strict;
 mod relation_oids;
 pub(crate) mod row_types;
 mod triggerdef;
+mod user_array_types;
 mod user_collations;
 pub(crate) mod user_types;
 
@@ -5061,10 +5062,15 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
             // it. Reported by sentori against 7.39.10, where it was
             // `integer`: a client that binds the column by its declared
             // width reads two bytes and gets the wrong number.
-            // v7.40.0 — one table, not two. The list here used to be a
-            // shorter copy of `array_element_type`'s and answered 0 for
-            // six array spellings PG 18.6 answers 1 for.
+            // A column of a domain over an array type has none, as on PG.
             let attndims: i16 = match col.ty {
+                _ if matches!(
+                    crate::user_type_arrays::column_user_type(cat, col),
+                    Some((_, false))
+                ) =>
+                {
+                    0
+                }
                 DataType::IntArray2D | DataType::BigIntArray2D | DataType::TextArray2D => 2,
                 other => i16::from(crate::conversions::array_element_type(other).is_some()),
             };
@@ -5517,23 +5523,12 @@ pub fn pg_atttypmod(ty: DataType) -> i32 {
 /// CREATE TABLE — a composite column restored as jsonb refuses its
 /// own COPY data.
 pub(crate) fn attr_type_oid(cat: &Catalog, col: &ColumnSchema) -> i64 {
-    let (enums, composites, domains) = user_type_oids(cat);
-    if let Some(n) = &col.user_composite_type
-        && let Some((_, oid)) = composites.iter().find(|(name, _)| name == n)
-    {
-        return *oid;
-    }
-    if let Some(n) = &col.user_enum_type
-        && let Some((_, oid)) = enums.iter().find(|(name, _)| name == n)
-    {
-        return *oid;
-    }
-    if let Some(n) = &col.user_domain_type
-        && let Some((_, oid)) = domains.iter().find(|(name, _)| name == n)
-    {
-        return *oid;
-    }
-    pg_type_oid(col.ty)
+    let user = match crate::user_type_arrays::column_user_type(cat, col) {
+        Some((key, false)) => cat.oid_of(spg_storage::OidClass::Type, key),
+        Some((key, true)) => cat.array_type_oid(key),
+        None => None,
+    };
+    user.map_or_else(|| pg_type_oid(col.ty), i64::from)
 }
 
 pub(crate) fn pg_type_oid(ty: DataType) -> i64 {
@@ -15406,18 +15401,10 @@ pub(crate) fn synth_pg_type(
         }
         rows.push(row);
     }
-    // v7.39 (round 621) — the user-defined types. `pg_enum` listed an enum's
-    // labels while `pg_type` did not list the enum, so the standard
-    // `pg_enum JOIN pg_type` came back empty and `WHERE typtype = 'e'` found
-    // nothing — for a type that casts, compares and reports itself correctly
-    // everywhere else. Composites and domains were absent for the same reason.
-    // `typbasetype` carries the domain's base OID, which is what tells a
-    // client the domain is over an integer.
+    // the user-defined types; a domain's `typbasetype` is its base type's OID
     let (enum_oids, composite_oids, domain_oids) = user_type_oids(cat);
-    // 7.38.1 S5.1 — build_row stamps pg_catalog (11) for the builtin
-    // types above; a USER type lives in its own schema, under its bare
-    // name, so pg_dump keeps dumping it (CREATE TYPE / CREATE DOMAIN
-    // survive the roundtrip).
+    // a user type lives in its own schema under its bare name, which is
+    // what makes pg_dump dump it
     let into_public = |mut r: Row<'static>, key: &str| -> Row<'static> {
         r.values[1] = Value::text(alloc::string::String::from(spg_sql::namespace::bare_of(
             key,
@@ -15430,12 +15417,19 @@ pub(crate) fn synth_pg_type(
         r.values[3] = Value::BigInt(roles.owner_oid(cat.object_owner(kind, name)));
         r
     };
+    let arr = |key: &str| cat.array_type_oid(key).map_or(0, i64::from);
     for (name, oid) in enum_oids {
-        let r = into_public(build_row(oid, &name, 4, "e", "E", 0, 0, "-"), &name);
+        let r = into_public(
+            build_row(oid, &name, 4, "e", "E", 0, arr(&name), "-"),
+            &name,
+        );
         rows.push(owned(r, spg_storage::NonTableKind::EnumType, &name));
     }
     for (name, oid) in composite_oids {
-        let r = into_public(build_row(oid, &name, -1, "c", "C", 0, 0, "-"), &name);
+        let r = into_public(
+            build_row(oid, &name, -1, "c", "C", 0, arr(&name), "-"),
+            &name,
+        );
         let mut r = owned(r, spg_storage::NonTableKind::CompositeType, &name);
         // 7.38.1 S5.2 — typrelid points at the relkind-'c' pg_class
         // row whose pg_attribute rows carry the fields;
@@ -15454,7 +15448,8 @@ pub(crate) fn synth_pg_type(
             .unwrap_or(0);
         // 8.0.3 — a domain is as long as its base type (PG: `posint` over
         // integer is 4, storage plain).
-        let mut r = build_row(oid, &name, type_len_of_oid(cat, base), "d", "N", 0, 0, "-");
+        let len = type_len_of_oid(cat, base);
+        let mut r = build_row(oid, &name, len, "d", "N", 0, arr(&name), "-");
         // A domain collates as its base type does.
         if let Some(i) = schema.iter().position(|c| c.name == "typcollation")
             && let Some(slot) = r.values.get_mut(i)
@@ -15473,6 +15468,7 @@ pub(crate) fn synth_pg_type(
             &name,
         ));
     }
+    user_array_types::push_rows(cat, &schema, &mut rows);
     crate::type_acl::fill_typacl(cat, &schema, &mut rows);
     (schema, rows)
 }

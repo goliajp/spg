@@ -1,8 +1,6 @@
 //! Storage primitives: the catalog, its tables and their rows.
 #![no_std]
-// v3.3.2 NEON path for l2_distance_sq (aarch64 only). Scoped allow:
-// `unsafe_code = "deny"` at workspace level stays in force for every
-// other crate.
+// the aarch64 NEON l2_distance_sq; the workspace still denies unsafe elsewhere
 #![cfg_attr(target_arch = "aarch64", allow(unsafe_code))]
 
 extern crate alloc;
@@ -10,6 +8,7 @@ extern crate alloc;
 extern crate std;
 
 mod aggregates;
+mod array_types;
 mod attnums;
 pub mod bignum;
 pub mod bloom;
@@ -24,6 +23,7 @@ mod declared_columns;
 mod estimates;
 pub mod fts_simple;
 mod function_names;
+mod function_types;
 pub mod halfvec;
 pub mod jsonb_gin;
 pub mod keyed_redo;

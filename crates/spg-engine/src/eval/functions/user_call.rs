@@ -128,3 +128,99 @@ pub(super) fn resolve_overload<'c>(
         ),
     })
 }
+
+/// The arguments as the parameters declare them. A string is read as the
+/// parameter's type, since a literal has none until then; a value of a user
+/// type is checked as one: an enum's label, a domain's constraints, each
+/// element of an array of either.
+pub(super) fn as_declared(
+    def: &spg_storage::FunctionDef,
+    args: &[Value<'_>],
+    cat: Option<&spg_storage::Catalog>,
+) -> Result<Vec<Value<'static>>, EvalError> {
+    let declared =
+        spg_storage::function_arg_types(&spg_storage::signature::input_args(&def.args_repr));
+    let owned = args.iter().map(|v| v.clone().into_owned());
+    if declared.len() != args.len() {
+        return Ok(owned.collect());
+    }
+    owned
+        .zip(&declared)
+        .map(|(v, d)| as_declared_one(v, d, cat))
+        .collect()
+}
+
+pub(super) fn as_declared_one(
+    v: Value<'static>,
+    declared: &str,
+    cat: Option<&spg_storage::Catalog>,
+) -> Result<Value<'static>, EvalError> {
+    let mismatch = |e: crate::EngineError| EvalError::TypeMismatch {
+        detail: format!("{e}"),
+    };
+    if matches!(v, Value::Null) {
+        return Ok(v);
+    }
+    if let Some(cat) = cat
+        && let Some((key, array)) = crate::user_type_arrays::resolve_type_name(cat, declared)
+    {
+        if array {
+            return crate::user_type_arrays::cast(cat, &key, v);
+        }
+        if let Some(en) = cat.enum_types().get(&key) {
+            return crate::eval::user_types::apply_enum_cast(v, en, &key);
+        }
+        if let Some(dom) = cat.domain_types().get(&key) {
+            let v = crate::conversions::coerce_value(v, dom.base_type, "", 0).map_err(mismatch)?;
+            let shown = spg_sql::namespace::display_key(&key);
+            return crate::eval::apply_domain_constraints(v, dom, &shown, cat);
+        }
+        return Ok(v);
+    }
+    match crate::conversions::type_name_to_data_type(declared) {
+        Some(ty) if matches!(v, Value::Text(_)) => {
+            crate::conversions::coerce_value(v, ty, "", 0).map_err(mismatch)
+        }
+        _ => Ok(v),
+    }
+}
+
+/// The parameters as the columns a body reads them through: a parameter of
+/// a user type is a column of that type.
+pub(super) fn parameter_columns(
+    def: &spg_storage::FunctionDef,
+    names: &[String],
+    values: &[Value<'static>],
+    cat: Option<&spg_storage::Catalog>,
+) -> Vec<spg_storage::ColumnSchema> {
+    let declared =
+        spg_storage::function_arg_types(&spg_storage::signature::input_args(&def.args_repr));
+    names
+        .iter()
+        .zip(values)
+        .enumerate()
+        .map(|(i, (n, v))| {
+            let ty = v.data_type().unwrap_or(spg_storage::DataType::Text);
+            let mut col = spg_storage::ColumnSchema::new(n.clone(), ty, true);
+            let user = cat.zip(declared.get(i)).and_then(|(c, d)| {
+                crate::user_type_arrays::resolve_type_name(c, d).map(|(k, a)| (c, k, a))
+            });
+            if let Some((cat, key, array)) = user {
+                if cat.enum_types().contains_key(&key) {
+                    col.ty = if array {
+                        spg_storage::DataType::TextArray
+                    } else {
+                        spg_storage::DataType::Text
+                    };
+                    col.user_enum_type = Some(key);
+                } else if cat.domain_types().contains_key(&key) {
+                    col.user_domain_type = Some(key);
+                } else if array {
+                    col.ty = spg_storage::DataType::TextArray;
+                    col.user_composite_type = Some(key);
+                }
+            }
+            col
+        })
+        .collect()
+}

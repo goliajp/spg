@@ -11,12 +11,8 @@ use crate::system_catalog::{
     mysql_column_collation, mysql_data_type_text_of, mysql_info_columns, udt_name_for,
 };
 
-/// v7.16.2 — synthesise `information_schema.columns`. mailrs
-/// queries are of shape `SELECT 1 FROM information_schema.columns
-/// WHERE table_name = … AND column_name = … AND data_type = …` —
-/// the v7.16.2 view returns the columns mailrs probes; broader
-/// PG-spec parity (ordinal_position, is_nullable, character_
-/// maximum_length, udt_name, …) lands as needed.
+/// `information_schema.columns`: every table, view, system catalog and
+/// `information_schema` relation's columns.
 pub(crate) fn synth_information_schema_columns(
     cat: &Catalog,
     mysql: bool,
@@ -42,19 +38,9 @@ pub(crate) fn synth_information_schema_columns(
     // recover a column's length and unsigned-ness. It is appended only in
     // the MySQL dialect, so the view's shape stays PG's on a PG session
     // (a PG query naming `column_type` still errors, as it does in PG).
-    // v7.39 — and the charset a MySQL reflection reads to learn how a
-    // column compares. `SELECT CHARACTER_SET_NAME FROM
-    // information_schema.COLUMNS` errored with "column does not exist",
-    // so an ORM could not tell a case-insensitive column from a binary
-    // one. Measured on MySQL 9.7.2: character types report `utf8mb4`,
-    // and int, decimal, date, blob and varbinary report NULL.
-    //
-    // Its partner `collation_name` is NOT appended here: PG's own view
-    // already has that column, and a second one of the same name is
-    // simply not the one a query resolves to. The first attempt did
-    // exactly that, and the tell was a half-right answer — the charset
-    // filled in and the collation still NULL. The existing column
-    // answers in MySQL's terms on a MySQL session instead.
+    // And `character_set_name` (MySQL 9.7.2: `utf8mb4` for character
+    // types, NULL otherwise). `collation_name` is not appended: PG's view
+    // has that column already, and it answers in MySQL's terms there.
     let mut rows: Vec<Row<'static>> = Vec::new();
     for tname in cat.visible_relation_keys() {
         // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client
@@ -83,15 +69,20 @@ pub(crate) fn synth_information_schema_columns(
             let identity = col
                 .identity
                 .and_then(|_| identity_sequence_of(cat, &key, &col.name));
+            let array_of = crate::user_type_arrays::column_user_type(cat, col).filter(|(_, a)| *a);
             rows.push(info_column_row_in(
-                &nsp, &tname, ordinal, col, None, false, identity,
+                &nsp,
+                &tname,
+                ordinal,
+                col,
+                None,
+                false,
+                identity,
+                array_of.map(|(k, _)| k),
             ));
         }
     }
-    // v7.39 (round 268) — view columns. The view reported NO rows for a
-    // view before this, so a reflection tool saw every view as a
-    // relation with no columns at all. Shapes whose body does not fully
-    // resolve contribute nothing rather than a guess.
+    // view columns; a body that does not fully resolve contributes nothing
     for (vkey, _) in cat.views_all() {
         // v7.39 (round 469) — a temporary view belongs to one session; the
         // others must not see it listed under its mangled storage name.
@@ -104,10 +95,7 @@ pub(crate) fn synth_information_schema_columns(
         let Some(vname) = cat.listed_name(vkey) else {
             continue;
         };
-        // 9.0.0 (C9) — the three questions are asked of the KEY, which
-        // is what the view registry is keyed by; the bare name finds
-        // nothing for a view in another schema, so its columns were
-        // listed nowhere.
+        // asked of the key: the bare name finds no view in another schema
         let cols = crate::describe::describe_view_columns(cat, vkey);
         // A column is writable only if the view itself is auto-updatable
         // AND the column is a plain base column — the same two questions
@@ -126,13 +114,11 @@ pub(crate) fn synth_information_schema_columns(
                 Some(writable),
                 false,
                 None,
+                None,
             ));
         }
     }
-    // 9.0.0 — the system catalogs' own columns. PostgreSQL 18.6 answers
-    // 34 rows for `WHERE table_name='pg_class'` and SPG answered none,
-    // so a tool reflecting through `information_schema` was told the
-    // catalogs have no columns — or do not exist.
+    // the system catalogs' own columns (PG 18.6: 34 rows for pg_class)
     for (name, _, relkind, _) in CATALOG_RELATIONS {
         let Some(cols) = catalog_relation_columns(name, cat) else {
             continue;
@@ -149,13 +135,11 @@ pub(crate) fn synth_information_schema_columns(
                 updatable,
                 false,
                 None,
+                None,
             ));
         }
     }
-    // 9.0.0 (N20) — and `information_schema`'s own columns. PG 18.6
-    // answers 696 rows for its own schema and SPG answered none, so a
-    // tool reflecting the whole database saw `information_schema` as
-    // empty — the same defect as the catalogs above, one schema over.
+    // and `information_schema`'s own (PG 18.6: 696 rows)
     for name in crate::info_schema::info_schema_relation_names() {
         let Some(cols) = crate::info_schema::info_schema_columns(name) else {
             continue;
@@ -170,6 +154,7 @@ pub(crate) fn synth_information_schema_columns(
                 col,
                 Some(false),
                 false,
+                None,
                 None,
             ));
         }
@@ -187,11 +172,10 @@ fn info_column_row_in(
     view_updatable: Option<bool>,
     mysql: bool,
     identity: Option<&spg_storage::SequenceDef>,
+    array_of: Option<&str>,
 ) -> Row<'static> {
-    // column_default: v7.38 (read01) — the deparsed source text of the
-    // DEFAULT expression (cached at CREATE TABLE), matching PG's
-    // pg_get_expr output. Falls back to the serial nextval
-    // spelling, else NULL.
+    // column_default: the DEFAULT's deparsed text as pg_get_expr gives it,
+    // else the serial nextval spelling, else NULL.
     let default_text: Value<'static> = if let Some(txt) = &col.default_text {
         Value::text(txt.clone())
     } else if is_serial(col) {
@@ -243,11 +227,13 @@ fn info_column_row_in(
         _ => Value::Null,
     };
     // An enum or composite column is USER-DEFINED and names its own type;
-    // a domain column describes its base type and names the domain.
+    // a domain column describes its base type and names the domain. A column
+    // of a user type's array is an ARRAY of `_<type>`.
     let user_type = col
         .user_enum_type
         .as_deref()
-        .or(col.user_composite_type.as_deref());
+        .or(col.user_composite_type.as_deref())
+        .filter(|_| array_of.is_none());
     let type_key_parts = |key: &str| {
         let (schema, name) = spg_sql::namespace::split_key(key);
         let schema = if schema.is_empty() { "public" } else { schema };
@@ -256,11 +242,22 @@ fn info_column_row_in(
             Value::text(alloc::string::String::from(name)),
         )
     };
-    let (udt_schema, udt_name) = match user_type {
-        Some(t) => type_key_parts(t),
-        None => (Value::text("pg_catalog"), Value::text::<&str>(udt)),
+    let (udt_schema, udt_name) = match (user_type, array_of) {
+        (Some(t), _) => type_key_parts(t),
+        (_, Some(t)) => {
+            let (schema, name) = type_key_parts(t);
+            (
+                schema,
+                Value::text(alloc::format!("_{}", crate::eval::value_to_text(&name))),
+            )
+        }
+        _ => (Value::text("pg_catalog"), Value::text::<&str>(udt)),
     };
-    let (domain_catalog, domain_schema, domain_name) = match col.user_domain_type.as_deref() {
+    let (domain_catalog, domain_schema, domain_name) = match col
+        .user_domain_type
+        .as_deref()
+        .filter(|_| array_of.is_none())
+    {
         Some(d) => {
             let (schema, name) = type_key_parts(d);
             (Value::text("spg"), schema, name)

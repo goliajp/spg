@@ -1,0 +1,235 @@
+//! Arrays of user types (`mood[]`, `posint[]`, `pair[]`). Their values are
+//! ordinary arrays: an enum's labels as text, a domain's base values, a
+//! composite's records in their text form `(1,x)`. What makes one an array
+//! of the user type is the type the column, cast or argument declares.
+
+use alloc::string::String;
+
+use spg_storage::{Catalog, ColumnSchema, DataType, Value};
+
+use spg_sql::ast::{CastTarget, Expr};
+
+use crate::EngineError;
+use crate::eval::EvalError;
+
+/// The user type a column holds, by key, and whether it holds an array of
+/// it. A domain whose own base type is an array is not an array of it.
+pub(crate) fn column_user_type<'c>(
+    cat: &Catalog,
+    col: &'c ColumnSchema,
+) -> Option<(&'c str, bool)> {
+    let is_array = crate::conversions::array_element_type(col.ty).is_some();
+    if let Some(k) = col.user_composite_type.as_deref() {
+        return cat
+            .composite_types()
+            .contains_key(k)
+            .then_some((k, is_array));
+    }
+    if let Some(k) = col.user_enum_type.as_deref() {
+        return cat.enum_types().contains_key(k).then_some((k, is_array));
+    }
+    let k = col.user_domain_type.as_deref()?;
+    let base = cat.domain_types().get(k)?.base_type;
+    Some((k, is_array && col.ty != base))
+}
+
+/// The array type whose elements are `elem`.
+pub(crate) fn array_of(elem: DataType) -> Option<DataType> {
+    use DataType as D;
+    const ARRAYS: [DataType; 24] = [
+        D::TextArray,
+        D::IntArray,
+        D::BigIntArray,
+        D::OidArray,
+        D::SmallIntArray,
+        D::FloatArray,
+        D::NumericArray,
+        D::BoolArray,
+        D::DateArray,
+        D::TimestampArray,
+        D::TimestamptzArray,
+        D::IntervalArray,
+        D::UuidArray,
+        D::JsonbArray,
+        D::BytesArray,
+        D::MoneyArray,
+        D::VarcharArray,
+        D::CharArray,
+        D::RealArray,
+        D::TimeArray,
+        D::TimeTzArray,
+        D::InetArray,
+        D::XmlArray,
+        D::JsonArray,
+    ];
+    if elem == D::Json {
+        return Some(D::JsonArray);
+    }
+    ARRAYS.into_iter().find(|a| {
+        crate::conversions::array_element_type(*a)
+            .is_some_and(|e| core::mem::discriminant(&e) == core::mem::discriminant(&elem))
+    })
+}
+
+/// The user type a written type name reaches, by key, and whether the name
+/// is its array's: `mood[]`, `_mood`, or `mood_array`, the parser's
+/// spelling of `mood[]`. A type of the exact name wins.
+pub(crate) fn resolve_type_name(cat: &Catalog, written: &str) -> Option<(String, bool)> {
+    let key = |name: &str| cat.user_type_key(&spg_sql::namespace::key_from_text(name));
+    if let Some(k) = key(written) {
+        return Some((k, false));
+    }
+    if let Some(stem) = written
+        .strip_suffix("[]")
+        .or_else(|| written.strip_suffix("_array"))
+    {
+        return key(stem.trim_end()).map(|k| (k, true));
+    }
+    let (schema, bare) = written
+        .rsplit_once('.')
+        .map_or((None, written), |(s, b)| (Some(s), b));
+    let elem = bare.strip_prefix('_')?;
+    let name = schema.map_or_else(|| String::from(elem), |s| alloc::format!("{s}.{elem}"));
+    key(&name).map(|k| (k, true))
+}
+
+/// The OID and display name of a resolved user type or its array.
+pub(crate) fn type_identity(cat: &Catalog, key: &str, array: bool) -> Option<(i64, String)> {
+    let shown = spg_sql::namespace::display_key(key);
+    if array {
+        Some((
+            i64::from(cat.array_type_oid(key)?),
+            alloc::format!("{shown}[]"),
+        ))
+    } else {
+        Some((
+            i64::from(cat.oid_of(spg_storage::OidClass::Type, key)?),
+            shown,
+        ))
+    }
+}
+
+/// A value assigned to a column of a user type's array, each element as a
+/// value of that type.
+pub(crate) fn conform(
+    cat: Option<&Catalog>,
+    col: &ColumnSchema,
+    v: Value<'static>,
+) -> Result<Value<'static>, EngineError> {
+    match cat.and_then(|c| Some((c, column_user_type(c, col)?))) {
+        Some((cat, (key, true))) => conform_elements(cat, key, v).map_err(EngineError::Eval),
+        _ => Ok(v),
+    }
+}
+
+/// `v::mood[]`: the value as an array of the type stores it, each element
+/// a value of the type.
+pub(crate) fn cast(
+    cat: &Catalog,
+    key: &str,
+    v: Value<'static>,
+) -> Result<Value<'static>, EvalError> {
+    let stored = match cat.domain_types().get(key) {
+        Some(dom) => array_of(dom.base_type).ok_or_else(|| EvalError::TypeMismatch {
+            detail: alloc::format!(
+                "arrays of domain {} are not supported",
+                spg_sql::namespace::display_key(key)
+            ),
+        })?,
+        None => DataType::TextArray,
+    };
+    let v = crate::conversions::coerce_value(v, stored, "", 0).map_err(|e| {
+        EvalError::TypeMismatch {
+            detail: alloc::format!("{e}"),
+        }
+    })?;
+    conform_elements(cat, key, v)
+}
+
+/// The name `pg_typeof` gives a cast to a user type's array, a column of
+/// one, or a call of a user function returning the type or its array.
+pub(crate) fn typeof_name(e: &Expr, columns: &[ColumnSchema], cat: &Catalog) -> Option<String> {
+    let key = match e {
+        Expr::Cast {
+            target: CastTarget::Named(n),
+            ..
+        } => match resolve_type_name(cat, n)? {
+            (key, true) => key,
+            _ => return None,
+        },
+        Expr::Column(c) => {
+            match column_user_type(cat, columns.iter().find(|col| col.name == c.name)?)? {
+                (key, true) => String::from(key),
+                _ => return None,
+            }
+        }
+        // a user function declared to return the type or its array
+        Expr::FunctionCall { name, .. } => match cat.functions_on_path(name).as_slice() {
+            [f] => {
+                let (key, array) = resolve_type_name(cat, f.returns.trim())?;
+                let shown = typeof_shown(cat, &key);
+                return Some(if array {
+                    alloc::format!("{shown}[]")
+                } else {
+                    shown
+                });
+            }
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(alloc::format!("{}[]", typeof_shown(cat, &key)))
+}
+
+/// A type as `pg_typeof` names it: bare when the search path finds it bare.
+fn typeof_shown(cat: &Catalog, key: &str) -> String {
+    let bare = spg_sql::namespace::bare_of(key);
+    if cat.user_type_key(bare).as_deref() == Some(key) {
+        String::from(bare)
+    } else {
+        spg_sql::namespace::display_key(key)
+    }
+}
+
+/// Each element of `v` as a value of the user type keyed `key`: an enum
+/// label that is one, a domain value its constraints admit, a record in its
+/// type's canonical text.
+fn conform_elements(
+    cat: &Catalog,
+    key: &str,
+    v: Value<'static>,
+) -> Result<Value<'static>, EvalError> {
+    let shown = spg_sql::namespace::display_key(key);
+    if let Some(def) = cat.enum_types().get(key) {
+        if let Value::TextArray(items) = &v
+            && let Some(bad) = items.iter().flatten().find(|s| !def.labels.contains(s))
+        {
+            return Err(EvalError::TypeMismatch {
+                detail: alloc::format!("invalid input value for enum {shown}: \"{bad}\""),
+            });
+        }
+        return Ok(v);
+    }
+    if let Some(dom) = cat.domain_types().get(key) {
+        for elem in crate::eval::values::array_elements(&v).unwrap_or_default() {
+            crate::eval::apply_domain_constraints(elem, dom, &shown, cat)?;
+        }
+        return Ok(v);
+    }
+    let Some(def) = cat.composite_types().get(key) else {
+        return Ok(v);
+    };
+    let Value::TextArray(items) = v else {
+        return Ok(v);
+    };
+    let mut records = alloc::vec::Vec::with_capacity(items.len());
+    for item in items {
+        let Some(text) = item else {
+            records.push(None);
+            continue;
+        };
+        let record = crate::eval::apply_composite_cast_pub(Value::text(text), def, Some(cat))?;
+        records.push(Some(crate::eval::value_to_text(&record)));
+    }
+    Ok(Value::TextArray(records))
+}

@@ -63,7 +63,7 @@ impl Catalog {
             _ => unreachable!("kind is one of the three set just above"),
         }
         self.move_object_owner(kind, old, new);
-        self.move_oid(OidClass::Type, old, new);
+        self.follow_type_rename(old, new);
         self.move_oid(OidClass::CompositeRelation, old, new);
         self.retarget_type_uses(old, new);
         true
@@ -172,7 +172,7 @@ impl Catalog {
             )));
         }
         self.mark_nontable_dirty(NonTableKind::EnumType, &def.name);
-        self.assign_oid(OidClass::Type, &def.name);
+        self.assign_type_oids(&def.name);
         for label in &def.labels {
             let key = self.enum_label_key(&def.name, label);
             self.assign_oid(OidClass::EnumLabel, &key);
@@ -190,7 +190,7 @@ impl Catalog {
                 let key = self.enum_label_key(name, &label);
                 self.forget_oid(OidClass::EnumLabel, &key);
             }
-            self.forget_oid(OidClass::Type, name);
+            self.forget_type_oids(name);
         }
         gone
     }
@@ -205,7 +205,7 @@ impl Catalog {
             )));
         }
         self.mark_nontable_dirty(NonTableKind::DomainType, &def.name);
-        self.assign_oid(OidClass::Type, &def.name);
+        self.assign_type_oids(&def.name);
         self.domain_types.make_mut().insert(def.name.clone(), def);
         Ok(())
     }
@@ -215,7 +215,7 @@ impl Catalog {
         self.mark_nontable_dirty(NonTableKind::DomainType, name);
         let gone = self.domain_types.make_mut().remove(name).is_some();
         if gone {
-            self.forget_oid(OidClass::Type, name);
+            self.forget_type_oids(name);
         }
         gone
     }
@@ -232,7 +232,7 @@ impl Catalog {
             )));
         }
         self.mark_nontable_dirty(NonTableKind::CompositeType, &def.name);
-        self.assign_oid(OidClass::Type, &def.name);
+        self.assign_type_oids(&def.name);
         self.assign_oid(OidClass::CompositeRelation, &def.name);
         self.composite_types
             .make_mut()
@@ -246,7 +246,7 @@ impl Catalog {
         self.mark_nontable_dirty(NonTableKind::CompositeType, name);
         let gone = self.composite_types.make_mut().remove(name).is_some();
         if gone {
-            self.forget_oid(OidClass::Type, name);
+            self.forget_type_oids(name);
             self.forget_oid(OidClass::CompositeRelation, name);
         }
         gone

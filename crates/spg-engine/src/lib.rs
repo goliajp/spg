@@ -92,6 +92,7 @@ mod role_deps;
 mod schema_acl;
 mod session_scope;
 mod type_acl;
+mod user_type_arrays;
 mod view_acl;
 mod view_options;
 #[cfg(feature = "std")]
@@ -199,9 +200,8 @@ pub const PG_SERVER_VERSION: &str = "18.6 (spg)";
 /// `18.6` is `180006`.
 pub const PG_SERVER_VERSION_NUM: &str = "180006";
 
-/// What `version()` answers. PostgreSQL adds the platform and the
-/// compiler; SPG is neither built the way that string describes nor
-/// willing to claim it is, so it stops after the version.
+/// What `version()` answers. PostgreSQL adds the platform and the compiler;
+/// SPG is not built the way that string describes, so it stops after the version.
 pub const PG_VERSION_STRING: &str = "PostgreSQL 18.6 (spg)";
 
 /// The MySQL version the handshake, `@@version` and `version()` give. The

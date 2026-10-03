@@ -17278,7 +17278,8 @@ fn apply_function_dispatch(
             };
             // A standard array-type OID renders as `<element>[]` (PG's
             // typelem deconstruction).
-            let oid = match crate::conversions::array_oid_element(oid) {
+            let user_elem = || crate::system_catalog::user_types::array_element_oid(ctx.catalog?, oid);
+            let oid = match crate::conversions::array_oid_element(oid).or_else(user_elem) {
                 Some(elem) => {
                     is_array = true;
                     elem
@@ -19487,20 +19488,10 @@ pub(crate) fn call_user_function<'v>(
     }
     // The arguments become the columns of a synthetic one-row table, so the
     // body's `x` resolves through the ordinary column path.
-    let owned: Vec<Value<'static>> = args.iter().map(|v| v.clone().into_owned()).collect();
+    let owned = user_call::as_declared(def, args, ctx.catalog)?;
     // `$1`, `$2` in the body are the arguments by position
     let positional = owned.clone();
-    let columns: Vec<spg_storage::ColumnSchema> = names
-        .iter()
-        .zip(&owned)
-        .map(|(n, v)| {
-            spg_storage::ColumnSchema::new(
-                n.clone(),
-                v.data_type().unwrap_or(spg_storage::DataType::Text),
-                true,
-            )
-        })
-        .collect();
+    let columns = user_call::parameter_columns(def, &names, &owned, ctx.catalog);
     let row = spg_storage::Row::new(owned);
 
     // v7.39 (read01 round 63) — a body with its own FROM is a QUERY, not an
@@ -19593,6 +19584,11 @@ pub(crate) fn call_user_function<'v>(
     let declared = def.returns.trim();
     if declared.eq_ignore_ascii_case("VOID") {
         return Ok(Value::Null);
+    }
+    if let Some(cat) = ctx.catalog
+        && crate::user_type_arrays::resolve_type_name(cat, declared).is_some()
+    {
+        return user_call::as_declared_one(out.into_owned(), declared, ctx.catalog);
     }
     crate::eval::cast::cast_value(
         out.into_owned(),

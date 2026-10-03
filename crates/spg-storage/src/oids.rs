@@ -1,10 +1,8 @@
 //! Object identifiers that stay put (FILE_VERSION 108+).
 //!
-//! An object gets its OID at creation from a counter in the catalog its
-//! transaction works on, and keeps it (a rollback takes its numbers back,
-//! so recovery hands out the same ones). Numbers start at
-//! [`NEW_OID_FLOOR`]; an image from before 108 keeps the numbers it was
-//! written with.
+//! An object gets its OID at creation from a counter in the catalog its transaction works
+//! on, and keeps it (a rollback takes its numbers back, so recovery hands out the same
+//! ones). Numbers start at [`NEW_OID_FLOOR`]; an image from before 108 keeps its numbers.
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -55,6 +53,8 @@ pub enum OidClass {
     DefaultAcl,
     /// An extended statistics object (`pg_statistic_ext`), by its key.
     StatisticsExt,
+    /// A user type's array type (`pg_type`), by the element type's key.
+    ArrayType,
 }
 
 /// The classes whose key begins with a table's OID.
@@ -98,6 +98,7 @@ pub(crate) fn class_of(tag: u8) -> Result<OidClass, StorageError> {
         16 => Ok(OidClass::TsConfig),
         17 => Ok(OidClass::DefaultAcl),
         18 => Ok(OidClass::StatisticsExt),
+        19 => Ok(OidClass::ArrayType),
         t => Err(StorageError::Corrupt(alloc::format!(
             "unknown OID class {t}"
         ))),
@@ -278,13 +279,12 @@ impl Catalog {
         }
     }
 
-    /// Number the objects of an image from before 108 the way that image's
-    /// binary did, each class in key order: enums from 50,001, composite
-    /// types from 54,001 (their `pg_class` rows from 56,001), domains from
-    /// 58,001, enum labels from 60,001 (type by type, in label order),
-    /// functions from 400,001, schemas and extensions each from 700,000,
-    /// tables from 16,384 in the order they are stored, views from 32,768,
-    /// sequences from 300,001.
+    /// Number the objects of an image from before 108 the way that image's binary did, each
+    /// class in key order: enums from 50,001, composite types from 54,001 (their `pg_class`
+    /// rows from 56,001), domains from 58,001, enum labels from 60,001 (type by type, in
+    /// label order), functions from 400,001, schemas and extensions each from 700,000,
+    /// tables from 16,384 in the order they are stored, views from 32,768, sequences from
+    /// 300,001.
     /// Recovery then replays that binary's WAL on top, so it asks again
     /// once replay is done: see [`Self::renumber_legacy`].
     pub(crate) fn number_legacy(&mut self) {
@@ -468,9 +468,11 @@ mod tests {
         second.create_enum_type(enum_def("t1")).unwrap();
         // `first` commits, then `second` merges onto it.
         second.merge_registries_from(&first, &start);
-        assert_eq!(second.oid_of(OidClass::Type, "t2"), Some(NEW_OID_FLOOR));
-        assert_eq!(second.oid_of(OidClass::Type, "t1"), Some(NEW_OID_FLOOR + 1));
+        // each type takes its array's number first
+        assert_eq!(second.oid_of(OidClass::Type, "t2"), Some(NEW_OID_FLOOR + 1));
+        assert_eq!(second.array_type_oid("t1"), Some(NEW_OID_FLOOR + 2));
+        assert_eq!(second.oid_of(OidClass::Type, "t1"), Some(NEW_OID_FLOOR + 3));
         second.create_enum_type(enum_def("t3")).unwrap();
-        assert_eq!(second.oid_of(OidClass::Type, "t3"), Some(NEW_OID_FLOOR + 2));
+        assert_eq!(second.oid_of(OidClass::Type, "t3"), Some(NEW_OID_FLOOR + 5));
     }
 }

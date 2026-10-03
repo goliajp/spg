@@ -28,6 +28,12 @@ pub(crate) fn type_oid(cat: &Catalog, key: &str) -> i64 {
     )
 }
 
+/// The element type of a user type's array type, by OID.
+pub(crate) fn array_element_oid(cat: &Catalog, oid: i64) -> Option<i64> {
+    let key = cat.object_for_oid(spg_storage::OidClass::ArrayType, u32::try_from(oid).ok()?)?;
+    cat.oid_of(spg_storage::OidClass::Type, key).map(i64::from)
+}
+
 /// The OID of a composite type's `pg_class` row.
 pub(crate) fn composite_relation_oid(cat: &Catalog, key: &str) -> i64 {
     i64::from(
@@ -84,6 +90,11 @@ pub(super) fn type_dependencies(
                 let attnum = i32::try_from(i + 1).unwrap_or(i32::MAX);
                 out.push(((1259, rel, attnum), (1247, field, 0), "n"));
             }
+        }
+    }
+    for (key, elem) in enums.iter().chain(&composites).chain(&domains) {
+        if let Some(arr) = cat.array_type_oid(key) {
+            out.push(((1247, i64::from(arr), 0), (1247, *elem, 0), "i"));
         }
     }
     for (key, def) in cat.domain_types() {

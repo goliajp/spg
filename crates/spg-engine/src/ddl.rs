@@ -7811,8 +7811,7 @@ pub(crate) fn canonicalize_set_value(
             if s.is_empty() {
                 return Ok(Value::text(alloc::string::String::new()));
             }
-            // Collect a presence-set of variant indices to keep
-            // definition order + handle de-dup in one pass.
+            // a presence set keeps definition order and drops duplicates
             let mut present = alloc::vec![false; variants.len()];
             for raw in s.split(',') {
                 let tok = raw.trim();
@@ -7827,7 +7826,6 @@ pub(crate) fn canonicalize_set_value(
                 })?;
                 present[idx] = true;
             }
-            // Re-emit in definition order.
             let mut out = alloc::string::String::new();
             let mut first = true;
             for (i, keep) in present.iter().enumerate() {
@@ -7874,6 +7872,8 @@ pub(crate) fn enforce_enum_label(
                     )))
                 }
             }
+            // an array of the enum: `conform` checks each label
+            Value::TextArray(_) => Ok(()),
             other => Err(EngineError::Unsupported(alloc::format!(
                 "column {col_name:?}: enum-typed column expects TEXT, got {}",
                 crate::conversions::pg_type_name_for_error_opt(other.data_type())

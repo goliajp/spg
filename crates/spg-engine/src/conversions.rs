@@ -346,7 +346,7 @@ pub(crate) fn array_literal_widen(items: alloc::vec::Vec<Value<'static>>) -> Val
             .map(|v| match v {
                 Value::Null => None,
                 Value::Text(s) | Value::Json(s) => Some(s.into_owned()),
-                other => Some(alloc::format!("{other:?}")),
+                other => Some(crate::eval::value_to_text(&other)),
             })
             .collect();
         return Value::TextArray(out);
@@ -4352,11 +4352,11 @@ pub(crate) fn normalize_composite_for_column(
     let Some(tname) = col.user_composite_type.as_deref() else {
         return Ok(v);
     };
-    if matches!(v, Value::Null) {
+    // an array of the type is conformed element by element once coerced
+    if matches!(v, Value::Null) || col.ty == DataType::TextArray {
         return Ok(v);
     }
-    // No catalog in scope degrades to the previous behaviour rather than
-    // erroring, matching how the read-side rehydration handles it.
+    // no catalog in scope keeps the value, as the read side does
     let Some(def) = catalog.and_then(|c| c.composite_types().get(tname)) else {
         return Ok(v);
     };

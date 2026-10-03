@@ -50,9 +50,8 @@ pub(crate) fn declared_arg_oids(cat: &Catalog, args_repr: &str) -> alloc::vec::V
         .map(|t| {
             crate::conversions::regtype_name_to_oid(t)
                 .or_else(|| {
-                    let written = spg_sql::namespace::key_from_text(t);
-                    cat.user_type_key(&written)
-                        .map(|k| super::user_types::type_oid(cat, &k))
+                    let (key, array) = crate::user_type_arrays::resolve_type_name(cat, t)?;
+                    Some(crate::user_type_arrays::type_identity(cat, &key, array)?.0)
                 })
                 .and_then(|o| u32::try_from(o).ok())
                 .unwrap_or(0)
@@ -84,7 +83,13 @@ impl crate::Engine {
     /// `numbered` says whether that log was started by a release that
     /// numbers from the counter; one an older release wrote is numbered by
     /// its rule.
+    /// User types from before array types were numbered get theirs too.
     pub fn renumber_legacy_oids_if(&mut self, numbered: bool) -> bool {
+        let renumbered = self.renumber_legacy_numbers(numbered);
+        self.active_catalog_mut().number_missing_array_types() || renumbered
+    }
+
+    fn renumber_legacy_numbers(&mut self, numbered: bool) -> bool {
         if !numbered {
             self.active_catalog_mut().mark_legacy_numbered();
         }

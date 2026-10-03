@@ -33,19 +33,44 @@ fn oids(db: &mut Database) -> String {
     }
 }
 
-#[test]
-fn a_log_910_left_keeps_its_numbers() {
+/// A copy of the log 9.1.0 left, as the database file to open.
+fn log_910_left(tag: &str) -> std::path::PathBuf {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../xtests/upgrade-fixtures/embedded/910-wal/d.spgdb.wal");
-    let dir = scratch("910");
+    let dir = scratch(tag);
     let wal = dir.join("d.spgdb.wal");
     std::fs::create_dir_all(&wal).unwrap();
     for entry in std::fs::read_dir(&fixture).unwrap() {
         let entry = entry.unwrap();
         std::fs::copy(entry.path(), wal.join(entry.file_name())).unwrap();
     }
-    let mut db = Database::open_path(dir.join("d.spgdb")).unwrap();
+    dir.join("d.spgdb")
+}
+
+#[test]
+fn a_log_910_left_keeps_its_numbers() {
+    let mut db = Database::open_path(log_910_left("910")).unwrap();
     assert_eq!(oids(&mut db), "16384,50001,400001");
+}
+
+/// 9.1.0 kept no array types; its enum gets one when opened, and keeps it.
+#[test]
+fn a_type_910_made_gets_an_array_type_that_stays() {
+    const ARRAY: &str = "SELECT '_mood'::regtype::oid::text || ',' || \
+                         ((SELECT typarray FROM pg_type WHERE typname = 'mood') = '_mood'::regtype::oid)::text";
+    let path = log_910_left("910-array");
+    let first = {
+        let mut db = Database::open_path(&path).unwrap();
+        let first = db.query(ARRAY).unwrap()[0][0].clone();
+        assert_eq!(oids(&mut db), "16384,50001,400001");
+        first
+    };
+    let Value::Text(seen) = &first else {
+        panic!("{first:?}")
+    };
+    assert!(seen.ends_with(",true") && !seen.starts_with("0,"), "{seen}");
+    let mut db = Database::open_path(&path).unwrap();
+    assert_eq!(db.query(ARRAY).unwrap()[0][0], first);
 }
 
 #[test]
