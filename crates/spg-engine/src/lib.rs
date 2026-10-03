@@ -18,8 +18,7 @@ macro_rules! bump_counter {
     }};
 }
 
-/// Whether this build counts (`perf-counters`): a test asks this, not a
-/// probe that looks the same as the feature being off.
+/// Whether this build counts (`perf-counters`), for a test to ask rather than probe.
 pub const PERF_COUNTERS: bool = cfg!(feature = "perf-counters");
 
 #[cfg(feature = "perf-counters")]
@@ -36,6 +35,7 @@ macro_rules! bump_counter {
 mod acl;
 pub mod aggregate;
 pub(crate) mod amcheck;
+mod array_order;
 mod auto_counter;
 mod baregroup;
 mod bind_names;
