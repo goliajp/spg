@@ -127,6 +127,23 @@ impl Catalog {
         true
     }
 
+    /// Point every aggregate whose state or final function is `old` at
+    /// `new`, the function's key after a move or a rename.
+    pub(crate) fn retarget_aggregate_functions(&mut self, old: &str, new: &str) {
+        let uses = |d: &AggregateDef| d.sfunc == old || d.finalfunc.as_deref() == Some(old);
+        if !self.aggregates.values().any(uses) {
+            return;
+        }
+        for d in self.aggregates.make_mut().values_mut() {
+            if d.sfunc == old {
+                d.sfunc = String::from(new);
+            }
+            if d.finalfunc.as_deref() == Some(old) {
+                d.finalfunc = Some(String::from(new));
+            }
+        }
+    }
+
     pub fn set_aggregate_owner(&mut self, key: &str, owner: &str) {
         if let Some(def) = self.aggregates.make_mut().get_mut(key) {
             def.owner = Some(String::from(owner));

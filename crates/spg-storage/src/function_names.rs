@@ -80,9 +80,11 @@ impl Catalog {
         let Some(mut def) = self.functions.make_mut().remove(key) else {
             return false;
         };
-        def.name = qualified_key(def.schema(), new_name);
+        let renamed = qualified_key(def.schema(), new_name);
+        let old_name = core::mem::replace(&mut def.name, renamed);
         let new_key = function_signature_key(&def.name, &def.args_repr);
         self.move_oid(OidClass::Function, key, &new_key);
+        self.retarget_function_uses((&old_name, key), (&def.name, &new_key), &def.args_repr);
         self.functions.make_mut().insert(new_key, def);
         true
     }
@@ -98,10 +100,33 @@ impl Catalog {
             return None;
         }
         let mut def = self.functions.make_mut().remove(key)?;
-        def.name = name;
+        let old_name = core::mem::replace(&mut def.name, name);
         self.move_oid(OidClass::Function, key, &new_key);
+        self.retarget_function_uses((&old_name, key), (&def.name, &new_key), &def.args_repr);
         self.functions.make_mut().insert(new_key.clone(), def);
         Some(new_key)
+    }
+
+    /// What names a function that moved or was renamed follows it: a
+    /// trigger (by name, its function taking no arguments) and an
+    /// aggregate's state and final functions (by signature key).
+    fn retarget_function_uses(
+        &mut self,
+        (old_name, old_key): (&str, &str),
+        (new_name, new_key): (&str, &str),
+        args_repr: &str,
+    ) {
+        if args_repr == "()" && self.triggers.iter().any(|t| t.function == old_name) {
+            for t in self
+                .triggers
+                .make_mut()
+                .iter_mut()
+                .filter(|t| t.function == old_name)
+            {
+                t.function = String::from(new_name);
+            }
+        }
+        self.retarget_aggregate_functions(old_key, new_key);
     }
 
     /// Where `CREATE FUNCTION`, `CREATE TYPE` or `CREATE DOMAIN` puts a

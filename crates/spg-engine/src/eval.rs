@@ -3013,12 +3013,8 @@ fn eval_cast_arm(
             // its bare name, so `public.t` reached the path resolver and
             // came back as `sa.t` whenever `sa` sat ahead of `public`.
             let written_qualified = s.contains('.');
-            // 9.0.0 — PostgreSQL's `regclassin` reads an all-digit string
-            // as the OID itself, and the relation need not exist
-            // (`'999999'::regclass` is `999999` on 18.6). SPG looked it
-            // up as a NAME, so `psql \d t` failed outright: its
-            // constraint query ends with
-            // `VALUES ('16384'::pg_catalog.regclass)`.
+            // an all-digit string is the OID itself, the relation need not
+            // exist (`'999999'::regclass` is `999999`); psql \d sends one
             if !bare.is_empty()
                 && bare.bytes().all(|b| b.is_ascii_digit())
                 && let Ok(oid) = bare.parse::<i64>()
@@ -3031,13 +3027,8 @@ fn eval_cast_arm(
                 return Ok(Value::RegClass(oid, name.into()));
             }
             if let Some(oid) = regclass_oid_for(cat, &bare, written_qualified) {
-                // 9.0.0 (C9) — a RegClass carries the name a client
-                // READS. `bare` is the stored key, whose separator is
-                // not a character a name may contain, so
-                // `'sa.t'::regclass::text` rendered `sa`.
-                // 9.0.1 (C9) — and the qualifier appears only when a
-                // client would need it, which is the one rule the oid
-                // form uses as well.
+                // a RegClass carries the name a client reads, qualified only
+                // when a client would need it, as the oid form is
                 let shown = crate::system_catalog::relation_display_for_oid(cat, oid)
                     .unwrap_or_else(|| spg_sql::namespace::display_key(&bare));
                 return Ok(Value::RegClass(oid, shown.into()));
@@ -3074,6 +3065,12 @@ fn eval_cast_arm(
         }
     }
     // `::regproc` / `::regprocedure` of a user function or aggregate, here
+    if let (CastTarget::Named(tname), Some(cat)) = (target, ctx.catalog)
+        && tname.eq_ignore_ascii_case("regproc")
+        && let Some(named) = crate::reg_names::user_regproc(cat, &v)
+    {
+        return Ok(named);
+    }
     if let (CastTarget::Named(tname), Some(cat), Value::Text(s)) = (target, ctx.catalog, &v) {
         let lower = tname.to_ascii_lowercase();
         if matches!(lower.as_str(), "regproc" | "regprocedure") {

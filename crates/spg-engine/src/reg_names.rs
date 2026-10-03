@@ -146,6 +146,17 @@ fn user_type(cat: &Catalog, oid: i64) -> Option<String> {
     }
 }
 
+/// `<oid>::regproc` of a user function or aggregate: its name.
+pub(crate) fn user_regproc(cat: &Catalog, v: &Value<'_>) -> Option<Value<'static>> {
+    let oid = match v {
+        Value::SmallInt(n) => i64::from(*n),
+        Value::Int(n) => i64::from(*n),
+        Value::BigInt(n) => *n,
+        _ => return None,
+    };
+    user_routine(cat, oid).map(|name| Value::RegProc(oid, name.into()))
+}
+
 /// A user function's or aggregate's name.
 fn user_routine(cat: &Catalog, oid: i64) -> Option<String> {
     match crate::system_catalog::user_function_for_oid(cat, oid) {
