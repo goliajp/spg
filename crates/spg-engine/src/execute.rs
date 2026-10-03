@@ -699,14 +699,14 @@ impl Engine {
         // common case and it was costing an index seek: `WHERE id = 7`
         // sought and `WHERE id = 7::int` scanned, 23x apart at 400k rows.
         crate::constfold::fold_statement(stmt);
+        crate::implicit_alias::bind_implicit_aliases(stmt);
         if let Statement::Select(s) = stmt {
             // v6.4.1 — expand `GROUP BY ALL` to every non-aggregate
             // SELECT-list item BEFORE position / alias resolution so
             // downstream passes see the explicit list.
             expand_group_by_all(s);
             resolve_order_by_position(s);
-            // v6.2.3 — cost-based JOIN reorder. No-op for
-            // single-table FROMs or any non-INNER join shape.
+            // cost-based JOIN reorder; none for one table or non-INNER joins
             // v7.38 元机制 D — `SPG_TEST_PLAN_DETERMINISTIC=1` gates
             // this so regression tests pin a stable join order.
             reorder::reorder_joins_with(

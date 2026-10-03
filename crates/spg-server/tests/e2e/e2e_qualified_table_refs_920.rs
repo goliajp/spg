@@ -1,0 +1,130 @@
+//! 9.2.0 — a FROM item written `schema.table` without an alias is
+//! referred to by the table's name, as on PostgreSQL.
+//!
+//! `SELECT p.id FROM s.p` answered `missing FROM-clause entry for table
+//! "p"`, and so did `s.p.id`, a join's `ON c.pid = p.id`, a correlated
+//! subquery, `p.*`, an UPDATE or DELETE naming its target that way, and a
+//! view defined that way could not be created. Each level of a statement
+//! resolves the name against its own FROM items first, then the outer
+//! ones. Expected values are PostgreSQL 18.6's for the same statements.
+
+use crate::e2e_drop_column_920::{across_restarts, err, one, start};
+use crate::e2e_table_locks_920::{ok, unique_dir};
+
+fn setup(s: &mut std::net::TcpStream) {
+    for sql in [
+        "CREATE SCHEMA s",
+        "CREATE SCHEMA x",
+        "CREATE TABLE s.p (id int, v int)",
+        "CREATE TABLE x.p (id int, w int)",
+        "CREATE TABLE s.c (pid int, n int)",
+        "INSERT INTO s.p VALUES (1, 10), (2, 20)",
+        "INSERT INTO x.p VALUES (1, 100)",
+        "INSERT INTO s.c VALUES (1, 5), (2, 6)",
+    ] {
+        ok(s, sql);
+    }
+}
+
+#[test]
+fn an_unaliased_schema_table_is_named_by_its_table() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    setup(&mut s);
+    for (sql, want) in [
+        ("SELECT p.id FROM s.p ORDER BY 1", &["1", "2"][..]),
+        ("SELECT s.p.id FROM s.p ORDER BY 1", &["1", "2"]),
+        (
+            "SELECT p.id, c.n FROM s.p JOIN s.c ON c.pid = p.id ORDER BY 1",
+            &["1|5", "2|6"],
+        ),
+        ("SELECT p.* FROM s.p ORDER BY 1", &["1|10", "2|20"]),
+        ("SELECT count(*) FROM s.p WHERE p.v > 10", &["1"]),
+        (
+            "SELECT p.id FROM s.p GROUP BY p.id ORDER BY p.id",
+            &["1", "2"],
+        ),
+        ("SELECT sum(p.v) FROM s.p", &["30"]),
+        (
+            "SELECT (SELECT max(c.n) FROM s.c WHERE c.pid = p.id) FROM s.p ORDER BY 1",
+            &["5", "6"],
+        ),
+        (
+            "SELECT p.id FROM s.p WHERE EXISTS (SELECT 1 FROM s.c WHERE c.pid = p.id) ORDER BY 1",
+            &["1", "2"],
+        ),
+        (
+            "SELECT p.id FROM s.p WHERE p.v IN (SELECT p.w / 10 FROM x.p) ORDER BY 1",
+            &["1"],
+        ),
+        (
+            "SELECT a.id, p.w FROM s.p a JOIN x.p ON p.id = a.id",
+            &["1|100"],
+        ),
+        (
+            "WITH w AS (SELECT p.id FROM s.p) SELECT w.id FROM w ORDER BY 1",
+            &["1", "2"],
+        ),
+        (
+            "SELECT q.id FROM (SELECT p.id FROM s.p) q ORDER BY 1",
+            &["1", "2"],
+        ),
+        ("SELECT p.id FROM s.p ORDER BY p.v DESC LIMIT 1", &["2"]),
+        (
+            "SELECT DISTINCT ON (p.id) p.id FROM s.p ORDER BY p.id",
+            &["1", "2"],
+        ),
+        (
+            "SELECT p.id FROM s.p UNION SELECT p.id FROM x.p ORDER BY 1",
+            &["1", "2"],
+        ),
+    ] {
+        assert_eq!(ok(&mut s, sql), want, "{sql}");
+    }
+    for sql in [
+        "UPDATE s.p SET v = p.v + 1 WHERE p.id = 1",
+        "DELETE FROM s.c WHERE c.n = 6",
+        "INSERT INTO s.c SELECT p.id, p.v FROM s.p WHERE p.id = 2",
+    ] {
+        ok(&mut s, sql);
+    }
+    assert_eq!(
+        ok(&mut s, "SELECT id, v FROM s.p ORDER BY 1"),
+        ["1|11", "2|20"]
+    );
+    assert_eq!(
+        ok(&mut s, "DELETE FROM s.c WHERE c.n = 20 RETURNING c.pid"),
+        ["2"]
+    );
+    assert_eq!(one(&mut s, "SELECT count(*) FROM s.c"), "1");
+    ok(&mut s, "EXPLAIN SELECT p.id FROM s.p WHERE p.v > 1");
+    // two unaliased items share the name: never one picked silently
+    let twice = err(&mut s, "SELECT p.id FROM s.p, x.p");
+    assert!(twice.contains("\"p\""), "{twice}");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// A view and a materialized view defined that way are created and read
+/// the same after restarts.
+#[test]
+fn a_view_may_name_an_unaliased_schema_table_by_its_table() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    setup(&mut s);
+    ok(
+        &mut s,
+        "CREATE VIEW s.v AS SELECT p.id, c.n FROM s.p JOIN s.c ON c.pid = p.id",
+    );
+    ok(
+        &mut s,
+        "CREATE MATERIALIZED VIEW s.mv AS SELECT p.id FROM s.p WHERE p.v > 10",
+    );
+    let check = |s: &mut std::net::TcpStream| {
+        assert_eq!(ok(s, "SELECT id, n FROM s.v ORDER BY 1"), ["1|5", "2|6"]);
+        assert_eq!(ok(s, "SELECT id FROM s.mv"), ["2"]);
+    };
+    let mut child = across_restarts(&dir, child, check);
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

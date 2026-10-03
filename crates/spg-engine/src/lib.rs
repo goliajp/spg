@@ -83,6 +83,7 @@ mod guc_catalog;
 #[cfg(feature = "std")]
 mod handle;
 mod immutable_fn;
+mod implicit_alias;
 mod index_access;
 mod index_def;
 mod info_schema;
@@ -339,9 +340,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
-// v7.16.0 — re-export the parsed-statement AST so downstream
-// crates (spg-embedded → spg-sqlx) don't need a direct dep on
-// spg-sql for the prepare/bind handle.
+// the parsed-statement AST, so spg-embedded and spg-sqlx need no spg-sql
+// dependency for the prepare/bind handle
 pub use spg_sql::ast::{SelectStatement, Statement as ParsedStatement};
 // v7.37.15 Phase B — re-export the visibility primitives for engine
 // callers so the per-row MVCC types live behind one stable name
