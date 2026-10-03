@@ -230,39 +230,3 @@ impl Engine {
 pub(crate) fn schema_missing(schema: &str) -> EngineError {
     EngineError::Unsupported(alloc::format!("schema \"{schema}\" does not exist"))
 }
-
-impl Engine {
-    /// `ALTER SCHEMA s RENAME TO t`, which reported success and renamed
-    /// nothing. The owner and the ACL go with the name. A schema holding
-    /// relations is refused out loud: their keys carry the schema name,
-    /// and moving them is not done yet.
-    pub(crate) fn rename_schema(&mut self, schema: &str, to: &str) -> Result<(), EngineError> {
-        let cat = self.active_catalog();
-        if !cat.schema_exists(schema) {
-            return Err(schema_missing(schema));
-        }
-        if to.len() >= 3 && to[..3].eq_ignore_ascii_case("pg_") {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "unacceptable schema name \"{to}\"\nDETAIL:  The prefix \"pg_\" is reserved for system schemas."
-            )));
-        }
-        if cat.schema_exists(to) {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "schema \"{to}\" already exists"
-            )));
-        }
-        self.require_schema_owner(schema)?;
-        if spg_storage::is_builtin_schema(schema)
-            || !self.relations_in_schema(schema).is_empty()
-            || !self.functions_in_schema(schema).is_empty()
-            || !self.types_in_schema(schema).is_empty()
-        {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "ALTER SCHEMA {schema} RENAME TO: renaming a schema that holds relations or functions is not supported"
-            )));
-        }
-        self.active_catalog_mut()
-            .rename_schema(schema, to)
-            .map_err(EngineError::Storage)
-    }
-}

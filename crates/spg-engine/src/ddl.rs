@@ -17,6 +17,7 @@ mod drop_column_deps;
 mod drop_schema;
 pub(crate) mod inherited_columns;
 pub(crate) mod owner_checks;
+mod schema_rename;
 mod set_schema;
 mod shared_serials;
 mod statistics_ext;
@@ -5816,8 +5817,7 @@ impl Engine {
             function: (self.active_catalog().functions_on_path(&s.function).first())
                 .map_or_else(|| s.function.clone(), |f| f.name.clone()),
             update_columns: s.update_columns.clone(),
-            // v7.16.1 — every trigger is born enabled. Toggled
-            // by ALTER TABLE … { ENABLE | DISABLE } TRIGGER.
+            // born enabled; ALTER TABLE … ENABLE / DISABLE TRIGGER toggles
             enabled: true,
             // v7.39 (round 138) — deparse the WHEN predicate to text; re-parsed
             // at fire time. Empty when there is no WHEN.

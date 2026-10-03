@@ -50,7 +50,9 @@ impl Catalog {
         Ok(())
     }
 
-    /// An empty schema under a new name, keeping its oid, owner and grants.
+    /// A schema under a new name, keeping its oid, owner and grants, the
+    /// default privileges set for it and the extensions installed in it.
+    /// Its objects are the caller's to move.
     pub fn rename_schema(&mut self, old: &str, new: &str) -> Result<(), StorageError> {
         if !self.schemas.make_mut().remove(old) {
             return Err(StorageError::Corrupt(format!(
@@ -63,6 +65,17 @@ impl Catalog {
             self.schema_acls.make_mut().insert(String::from(new), acl);
         }
         self.move_object_owner(NonTableKind::Schema, old, new);
+        self.move_schema_default_acls(old, new);
+        if self.extensions.values().any(|s| s == old) {
+            for s in self
+                .extensions
+                .make_mut()
+                .values_mut()
+                .filter(|s| *s == old)
+            {
+                *s = String::from(new);
+            }
+        }
         Ok(())
     }
 

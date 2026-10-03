@@ -127,6 +127,26 @@ impl Catalog {
         self.object_owner(NonTableKind::Schema, schema)
     }
 
+    /// The default privileges set `IN SCHEMA old`, now for `new`.
+    pub(crate) fn move_schema_default_acls(&mut self, old: &str, new: &str) {
+        let keys: Vec<DefaultAclKey> = self
+            .default_acls
+            .keys()
+            .filter(|k| k.1 == old)
+            .cloned()
+            .collect();
+        for key in keys {
+            let acl = self.default_acls.make_mut().remove(&key).expect("listed");
+            let moved = (key.0.clone(), String::from(new), key.2);
+            self.move_oid(
+                OidClass::DefaultAcl,
+                &default_acl_oid_key(&key),
+                &default_acl_oid_key(&moved),
+            );
+            self.default_acls.make_mut().insert(moved, acl);
+        }
+    }
+
     #[must_use]
     pub fn default_acls(&self) -> &BTreeMap<DefaultAclKey, Vec<AclItem>> {
         &self.default_acls

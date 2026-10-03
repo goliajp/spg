@@ -218,7 +218,7 @@ impl Engine {
 
 /// Marks a type's and a conversion's key among the functions' in one
 /// listing.
-const TYPE_MARK: &str = "type:";
+pub(super) const TYPE_MARK: &str = "type:";
 pub(super) const CONVERSION_MARK: &str = "conversion:";
 pub(super) const COLLATION_MARK: &str = "collation:";
 pub(super) const TS_CONFIG_MARK: &str = "text search configuration:";
