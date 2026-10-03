@@ -38,6 +38,28 @@ pub(crate) fn user_function_for_oid(cat: &Catalog, oid: i64) -> Option<&spg_stor
     cat.function_by_key(key)
 }
 
+/// The oids of the types a user function declares, as `proargtypes` lists
+/// them; 0 for a type this catalog does not hold.
+pub(crate) fn declared_arg_oids(cat: &Catalog, args_repr: &str) -> alloc::vec::Vec<u32> {
+    let canonical = super::canonical_arg_types(args_repr);
+    if canonical.is_empty() {
+        return alloc::vec::Vec::new();
+    }
+    canonical
+        .split(',')
+        .map(|t| {
+            crate::conversions::regtype_name_to_oid(t)
+                .or_else(|| {
+                    let written = spg_sql::namespace::key_from_text(t);
+                    cat.user_type_key(&written)
+                        .map(|k| super::user_types::type_oid(cat, &k))
+                })
+                .and_then(|o| u32::try_from(o).ok())
+                .unwrap_or(0)
+        })
+        .collect()
+}
+
 /// Bring a catalog read from an image up to what this binary reports: the
 /// index OIDs an image from before 108 numbered the way its binary did (the
 /// engine is what knows that rule), and the size estimates of indexes an

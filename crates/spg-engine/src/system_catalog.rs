@@ -15792,11 +15792,7 @@ pub(crate) fn synth_pg_proc(
             Value::SmallInt(i16::try_from(nargs).unwrap_or(i16::MAX)),
             Value::SmallInt(0),
             Value::BigInt(0),
-            // v7.39.11 — proargtypes is an `oidvector` now, and a
-            // user-defined function's row has to carry one too or the
-            // column holds two shapes. Placeholder zeros, one per
-            // declared argument, as the built-in rows carry.
-            Value::OidVector(alloc::vec![0; nargs]),
+            Value::OidVector(function_oids::declared_arg_oids(cat, &def.args_repr)),
             Value::Null, // proallargtypes
             Value::Null, // proargmodes
             // v7.39 (round 543) — the declared parameter NAMES, which

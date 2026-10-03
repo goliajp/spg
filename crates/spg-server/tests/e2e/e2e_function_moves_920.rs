@@ -85,3 +85,41 @@ fn a_user_function_oid_reads_as_its_name() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+/// `proargtypes` lists a user function's argument types, and an argument of
+/// a user type in another schema, written qualified or found on the search
+/// path, is accepted.
+#[test]
+fn a_function_lists_its_argument_types() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for sql in [
+        "CREATE SCHEMA x",
+        "CREATE TYPE x.mood AS ENUM ('a')",
+        "CREATE FUNCTION x.f(int) RETURNS int LANGUAGE sql AS 'SELECT $1'",
+        "CREATE FUNCTION x.g(m x.mood, y text[], z numeric(10,2), w character varying) \
+         RETURNS int LANGUAGE sql AS 'SELECT 1'",
+        "SET search_path = x, public",
+        "CREATE FUNCTION g3(m mood) RETURNS int LANGUAGE sql AS 'SELECT 1'",
+        "RESET search_path",
+    ] {
+        ok(&mut s, sql);
+    }
+    assert_eq!(
+        ok(
+            &mut s,
+            "SELECT proname, proargtypes::text = CASE proname WHEN 'f' THEN '23' \
+             WHEN 'g' THEN ('x.mood'::regtype::oid)::text || ' 1009 1700 1043' \
+             ELSE ('x.mood'::regtype::oid)::text END, \
+             pg_get_function_identity_arguments(oid) \
+             FROM pg_proc WHERE proname IN ('f', 'g', 'g3') ORDER BY 1"
+        ),
+        [
+            "f|t|integer",
+            "g|t|m x.mood, y text[], z numeric, w character varying",
+            "g3|t|m x.mood",
+        ]
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

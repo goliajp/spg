@@ -157,12 +157,8 @@ impl Engine {
             || ["citext", "hstore", "ltree", "vector", "halfvec", "sparsevec", "geometry", "geography", "cube", "lo"]
                 .iter()
                 .any(|p| p.eq_ignore_ascii_case(bare))
-            || [t, bare].iter().any(|n| {
-                cat.enum_types().contains_key(*n)
-                    || cat.domain_types().contains_key(*n)
-                    || cat.composite_types().contains_key(*n)
-                    || cat.get(n).is_some()
-            });
+            || cat.user_type_key(&spg_sql::namespace::key_from_text(t)).is_some()
+            || [t, bare].iter().any(|n| cat.get(n).is_some());
         (!known).then(|| String::from(t))
     }
 
