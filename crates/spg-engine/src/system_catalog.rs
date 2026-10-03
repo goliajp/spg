@@ -4264,6 +4264,11 @@ pub(crate) fn namespace_oid_for_relname(cat: &Catalog, name: &str) -> i64 {
     if let Some(sid) = crate::Engine::temp_session_of(bare) {
         return TEMP_NS_OID_BASE + i64::from(sid);
     }
+    schema_oid(cat, schema)
+}
+
+/// A schema's oid, by name.
+fn schema_oid(cat: &Catalog, schema: &str) -> i64 {
     user_schema_oid(cat, schema)
         .or_else(|| builtin_schema_oid(schema).map(i64::from))
         .unwrap_or(2200)
@@ -15680,12 +15685,8 @@ pub(crate) fn synth_pg_proc(
         "current_schema",
     ];
     for &(oid, name, kind, nargs, rettype) in funcs {
-        // 9.0.0 — a function an EXTENSION supplies is in the catalog once
-        // the extension is installed, and not before. It was always
-        // listed, so `SELECT count(*) FROM pg_proc WHERE
-        // proname = 'similarity'` — the probe a client uses to decide
-        // whether pg_trgm is there — answered 1 on a database where
-        // CALLING it says it does not exist. Two surfaces, two answers.
+        // a function an extension supplies is listed once the extension is
+        // installed, in the schema it went into, as calling it agrees
         let extension_schema = match crate::extension::supplying_extension(name) {
             None => None,
             Some(ext) => match cat
@@ -15694,9 +15695,7 @@ pub(crate) fn synth_pg_proc(
                 .find(|(k, _)| k.eq_ignore_ascii_case(ext))
             {
                 None => continue,
-                // Extensions install into `public` here; SPG has one
-                // user schema, so that is the oid whatever the name.
-                Some(_) => Some(2200),
+                Some((_, schema)) => Some(schema_oid(cat, schema)),
             },
         };
         let provolatile: &str = if volatile_names.contains(&name) {
@@ -19632,12 +19631,12 @@ pub(crate) fn synth_pg_extension(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
     let mut rows: Vec<Row<'static>> =
         alloc::vec![row(13643, crate::extension::ALWAYS_INSTALLED, 11, false)];
     for (name, schema) in cat.extensions().iter() {
-        let namespace = match schema.as_str() {
-            "pg_catalog" => 11,
-            "information_schema" => 13000,
-            _ => 2200,
-        };
-        rows.push(row(extension_oid(cat, name), name, namespace, true));
+        rows.push(row(
+            extension_oid(cat, name),
+            name,
+            schema_oid(cat, schema),
+            true,
+        ));
     }
     (schema, rows)
 }

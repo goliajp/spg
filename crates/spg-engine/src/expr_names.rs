@@ -34,10 +34,11 @@ impl Engine {
         cols: &[ColumnSchema],
     ) -> Option<EngineError> {
         let cat = self.active_catalog();
-        // A qualified name no user function answers is judged as the
-        // built-in it reaches, where it reaches one.
+        // A qualified name no user function or aggregate answers is judged
+        // as the built-in it reaches, where it reaches one.
         if spg_sql::namespace::is_qualified(lowered)
             && cat.functions_on_path(lowered).is_empty()
+            && cat.aggregates_on_path(lowered).is_empty()
             && cat.schema_reaches_builtins(spg_sql::namespace::schema_of(lowered))
         {
             return self.unresolved_call(spg_sql::namespace::bare_of(lowered), args, cols);
