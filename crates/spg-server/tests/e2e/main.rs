@@ -654,6 +654,7 @@ mod e2e_generated_dump_920;
 mod e2e_merge_pipeline_903;
 mod e2e_observability_904;
 mod e2e_qualified_table_refs_920;
+mod e2e_rls_owner_920;
 mod e2e_schema_dump_920;
 mod e2e_schema_rename_objects_920;
 mod e2e_scram_client;

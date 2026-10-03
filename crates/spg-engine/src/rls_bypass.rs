@@ -17,6 +17,23 @@ impl Engine {
                 .is_some_and(|r| r.flags.bypassrls)
     }
 
+    /// Whether the policies of the table `schema` describes bind this
+    /// session. They do not bind one that bypasses RLS, nor the table's owner
+    /// or a role holding its privileges, unless the table FORCEs them.
+    pub(crate) fn rls_binds(&self, schema: &spg_storage::TableSchema) -> bool {
+        if !schema.row_security || self.bypasses_rls() {
+            return false;
+        }
+        let owner = self.table_owner(schema);
+        schema.force_row_security
+            || !self
+                .world
+                .users
+                .effective_roles(self.current_role())
+                .iter()
+                .any(|r| r.eq_ignore_ascii_case(owner))
+    }
+
     /// With `row_security` off, a query the policies of `table` would
     /// filter is refused rather than run unfiltered.
     pub(crate) fn refuse_unfiltered(&self, table: &str) -> Result<(), EngineError> {

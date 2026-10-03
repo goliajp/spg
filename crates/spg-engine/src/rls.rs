@@ -1,11 +1,9 @@
 //! v7.39 — row-level security enforcement (Phase 1 SELECT `USING`; Phase 2
 //! write side: INSERT/UPDATE `WITH CHECK`, UPDATE/DELETE `USING`).
 //!
-//! The catalog side (policies, the ENABLE/FORCE flags, pg_policy/pg_policies)
-//! landed in Phase 0. Enforcement only applies to a *policy-subject* session (a
-//! non-superuser `SET ROLE`); the default Admin/login session is a superuser
-//! and bypasses RLS entirely — byte-identical to a customer on real PG
-//! connected as a superuser, so every existing path is unaffected.
+//! Enforcement applies where the policies bind (`rls_binds`): not for a
+//! superuser or BYPASSRLS role, nor for the table's owner unless FORCEd. A join
+//! wraps every RLS table, and the single-table pass decides on re-entry.
 //!
 //! Joins (Phase 3): each RLS-enabled operand of a multi-table FROM is wrapped
 //! in a security-barrier subquery `(SELECT * FROM t) alias`, whose single-table
@@ -40,9 +38,6 @@ impl Engine {
         &self,
         stmt: &SelectStatement,
     ) -> Result<Option<Expr>, EngineError> {
-        if self.bypasses_rls() {
-            return Ok(None);
-        }
         let Some(from) = &stmt.from else {
             return Ok(None);
         };
@@ -56,7 +51,7 @@ impl Engine {
         let Some(table) = cat.get_written(&from.primary.name, from.primary.qualified) else {
             return Ok(None);
         };
-        if !table.schema().row_security {
+        if !self.rls_binds(table.schema()) {
             return Ok(None);
         }
         self.refuse_unfiltered(&from.primary.name)?;
@@ -113,7 +108,7 @@ impl Engine {
         let Some(t) = self.active_catalog().get(table) else {
             return Ok(None);
         };
-        if self.bypasses_rls() || !t.schema().row_security {
+        if !self.rls_binds(t.schema()) {
             return Ok(None);
         }
         self.refuse_unfiltered(table)?;
@@ -138,13 +133,10 @@ impl Engine {
         columns: &[ColumnSchema],
         rows: &[Vec<Value<'static>>],
     ) -> Result<(), EngineError> {
-        if self.bypasses_rls() {
-            return Ok(());
-        }
         let Some(t) = self.active_catalog().get(table) else {
             return Ok(());
         };
-        if !t.schema().row_security {
+        if !self.rls_binds(t.schema()) {
             return Ok(());
         }
         self.refuse_unfiltered(table)?;
@@ -167,9 +159,13 @@ impl Engine {
             // RLS rejects unless the check is definitely true (false OR NULL
             // both violate — stricter than a CHECK constraint, matching PG).
             if !matches!(v, Value::Bool(true)) {
-                return Err(EngineError::Unsupported(alloc::format!(
-                    "new row violates row-level security policy for table {table:?}"
-                )));
+                return Err(EngineError::Raised {
+                    sqlstate: alloc::borrow::Cow::Borrowed("42501"),
+                    message: alloc::format!(
+                        "new row violates row-level security policy for table \"{}\"",
+                        spg_sql::namespace::bare_of(table)
+                    ),
+                });
             }
         }
         Ok(())
@@ -293,13 +289,6 @@ impl Engine {
     /// statement: policy injection happens further down, in
     /// `exec_bare_select_cancel`, so a shape the streaming path accepts
     /// never meets it.
-    ///
-    /// That was invisible while `is_superuser` answered true for every
-    /// session without an explicit SET ROLE — nothing was enforced anywhere,
-    /// so nothing could be bypassed. With authenticated identities carrying
-    /// privilege it became measurable immediately: `SELECT upper(val) FROM
-    /// sec` returned the policy's two rows while `SELECT val FROM sec`
-    /// returned all three, same session, same table.
     pub(crate) fn select_reads_policy_subject_table(&self, stmt: &SelectStatement) -> bool {
         if self.bypasses_rls() {
             return false;
