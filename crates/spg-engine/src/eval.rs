@@ -937,13 +937,6 @@ fn apply_domain_checks_of(
     Ok(())
 }
 
-/// v7.38 (read01 P6.67) — validate a value cast to a user ENUM: a text label
-/// must be one of the enum's members (else error, as PG does); a NULL is a
-/// valid typed null. The stored representation stays the text label.
-/// v7.39 (read01 rowtypes.c) — cast into a user composite type: parse the
-/// `(v1,"v 2",)` record text (double-quote wrapping with doubled quotes,
-/// empty field = NULL) and coerce each field to the declared type; a ROW
-/// value re-labels positionally.
 /// v7.39 (round 350/351, M7 + M11) — how MySQL reads a TEXT operand of
 /// an arithmetic or comparison operator. The identity in the PG dialect,
 /// and out-of-line so it costs the recursive `eval_expr` frame nothing.
@@ -1078,19 +1071,8 @@ fn is_numeric_type(t: spg_storage::DataType) -> bool {
 /// whose comparisons do not pass through `collation_fold_for_compare`.
 fn mysql_collation_key(v: Value<'static>, mysql: bool, pads: bool) -> Value<'static> {
     match v {
-        // v7.38.16 — BpChar too. `mysql_compare_fold` trims trailing
-        // spaces before folding, which is the PAD SPACE half of the same
-        // comparison, so a CHAR cell needs exactly this call and was not
-        // getting it: `s IN ('ALPHA','BETA')` on CHAR(8) answered 1 where
-        // MySQL 9.7.1 answers 1,2. `eval/values.rs` had the pair right
-        // and these two sites did not.
-        // v7.38.17 — CHAR's padding is not data, TEXT's trailing
-        // spaces are. Two calls because they are two questions.
-        // v7.38.18 — and the collation's padding rule. A CHAR's padding
-        // is the type's and never counts; a TEXT's is the collation's.
-        // `t IN ('ALPHA')` on a `utf8mb4_uca1400_ai_ci` column — what a
-        // MariaDB dump declares — missed the row holding `'alpha  '`,
-        // which MariaDB 12.3.2 matches.
+        // a CHAR's padding never counts; a TEXT's trailing spaces count
+        // unless the collation pads (MariaDB's uca1400 collations do)
         Value::BpChar(s) if mysql => Value::text(spg_storage::mysql_compare_fold_char(&s)),
         Value::Text(s) if mysql && pads => Value::text(spg_storage::mysql_compare_fold_char(&s)),
         Value::Text(s) if mysql => Value::text(spg_storage::mysql_compare_fold(&s)),
@@ -1956,18 +1938,8 @@ fn parse_record_text(s: &str) -> Option<alloc::vec::Vec<Option<alloc::string::St
     Some(out)
 }
 
-/// v7.39 (read01 utils/adt, enum.c) — enum_first / enum_last /
-/// enum_range resolved from the argument's STATIC enum type (an explicit
-/// `::enumtype` cast or a column's `ColumnSchema.user_enum_type`) over the
-/// catalog's member order. Returns None when no argument names a known
-/// enum, letting the generic function path produce its usual error.
-/// Out-of-line (`inline(never)`) so the sizable locals don't land in
-/// `eval_expr`'s recursion frame.
-/// Enum-ness lives outside the DataType lattice: the witness for "this
-/// expression is enum-typed" is an explicit `::enumtype` cast or a column
-/// whose `ColumnSchema.user_enum_type` is set.
-/// v7.39 (round 258) — crate-visible wrapper so the projection builder
-/// can keep an expression's enum identity (see `select.rs`).
+/// The enum type an expression is known to have — an explicit `::enumtype`
+/// cast or a column declared with one — for the projection builder.
 pub(crate) fn expr_enum_type_name_pub<'e>(
     e: &'e Expr,
     columns: &'e [ColumnSchema],
@@ -2797,6 +2769,20 @@ fn eval_cast_arm(
     }) {
         return r;
     }
+    // a name written with its schema is looked up through it
+    let reg = match target {
+        CastTarget::RegClass | CastTarget::RegType => true,
+        CastTarget::Named(t) => matches!(
+            t.to_ascii_lowercase().as_str(),
+            "regclass" | "regproc" | "regprocedure" | "regtype"
+        ),
+        _ => false,
+    };
+    if let (true, Value::Text(s), Some(e)) = (reg, &v, ctx.engine)
+        && let Some(detail) = e.written_usage_denied(s)
+    {
+        return Err(EvalError::TypeMismatch { detail });
+    }
     // The reg* types beyond regclass / regtype / regproc (`reg_types`).
     if let CastTarget::Named(written) = target
         && let Some(kind) = spg_storage::RegKind::from_type_name(written.trim_matches('"'))
@@ -2863,6 +2849,12 @@ fn eval_cast_arm(
         && let Some(row_type) = crate::system_catalog::row_types::as_regtype(cat, &v)
     {
         return Ok(row_type);
+    }
+    if let (CastTarget::Named(written), Some(cat), Some(e)) = (target, ctx.catalog, ctx.engine)
+        && let Some((key, _)) = crate::user_type_arrays::resolve_type_name(cat, written)
+        && let Some(detail) = e.usage_denied(&key)
+    {
+        return Err(EvalError::TypeMismatch { detail });
     }
     // A cast to a user type's array checks each element; one to a domain
     // runs the domain's NOT NULL and CHECK constraints.

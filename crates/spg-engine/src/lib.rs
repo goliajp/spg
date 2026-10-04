@@ -2925,7 +2925,7 @@ impl Engine {
     /// catalog resolves names the way the session would.
     fn install_thread_names(&self) {
         #[cfg(feature = "std")]
-        spg_storage::name_context::install_for_thread(Some(self.sess().names.clone()));
+        spg_storage::name_context::install_for_thread(Some(self.usable_names()));
     }
 
     /// v7.39 (round 436) — the catalog-name prefix session `id` stores its

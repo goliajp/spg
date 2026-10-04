@@ -44,6 +44,7 @@ pub(super) fn type_privilege(
     let (Some(ty), Some(Value::Text(p))) = (args.get(base), args.get(base + 1)) else {
         return Ok(Value::Null);
     };
+    super::object_privilege_fns::written_usage(ty, ctx)?;
     let Some(cat) = ctx.catalog else {
         return Ok(Value::Bool(true));
     };

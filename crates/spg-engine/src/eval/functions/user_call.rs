@@ -23,6 +23,9 @@ pub(super) fn call(
     if let Some(cat) = ctx.catalog
         && let Some(def) = resolve_overload(cat, name, args)?
     {
+        if let Some(detail) = ctx.engine.and_then(|e| e.usage_denied(&def.name)) {
+            return Err(EvalError::TypeMismatch { detail });
+        }
         // v7.39 (read01 round 61) — EXECUTE. PG grants it to PUBLIC by
         // default, so this only ever bites after a REVOKE … FROM PUBLIC.
         let role = current_role_from_ctx(ctx);

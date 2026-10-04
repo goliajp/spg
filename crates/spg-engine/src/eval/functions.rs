@@ -2502,15 +2502,10 @@ fn apply_function_dispatch(
         //   pg_split_walfile_name(name)  → NULL
         //   pg_ls_slru()                 → NULL
         //   pg_ls_replslotdir()          → NULL
-        //   pg_promote(...)              → true (accept-and-no-op —
-        //                                    SPG is single-writer)
-        //   pg_reload_conf()             → true (SPG config is
-        //                                       CLI/env-only, no
-        //                                       reload semantics)
-        //   pg_rotate_logfile()          → true (no-op)
-        //   pg_rotate_logfile_v2()       → true
-        //   pg_switch_wal()              → NULL (returns LSN of
-        //                                       switched location)
+        //   pg_promote(...)              → true (SPG is single-writer)
+        //   pg_reload_conf()             → true (no reloadable config)
+        //   pg_rotate_logfile[_v2]()     → true (no-op)
+        //   pg_switch_wal()              → NULL
         "pg_walfile_name"
         | "pg_walfile_name_offset"
         | "pg_split_walfile_name"
@@ -16496,6 +16491,7 @@ fn apply_function_dispatch(
             if matches!(tbl_arg, Value::Null) || matches!(priv_arg, Value::Null) {
                 return Ok(Value::Null);
             }
+            object_privilege_fns::written_usage(tbl_arg, ctx)?;
             if let Some(name) = regclass_name_of(tbl_arg)
                 && let Some(cat) = ctx.catalog
                 && cat.get(&spg_sql::namespace::key_from_text(&name)).is_none()
@@ -16609,6 +16605,7 @@ fn apply_function_dispatch(
             if matches!(tbl_arg, Value::Null) || matches!(priv_arg, Value::Null) {
                 return Ok(Value::Null);
             }
+            object_privilege_fns::written_usage(tbl_arg, ctx)?;
             let (Some(tname), Some(cat)) = (regclass_name_of(tbl_arg), ctx.catalog) else {
                 return Ok(Value::Bool(true));
             };
@@ -17085,7 +17082,9 @@ fn apply_function_dispatch(
                 if name.is_empty() || (include_implicit && name == "pg_catalog") {
                     continue;
                 }
-                if ctx.catalog.is_none_or(|cat| cat.schema_exists(name)) {
+                if ctx.catalog.is_none_or(|cat| cat.schema_exists(name))
+                    && ctx.engine.is_none_or(|e| e.schema_usable(name))
+                {
                     schemas.push(Some(alloc::string::String::from(name)));
                 }
             }
@@ -18653,6 +18652,7 @@ fn apply_function_dispatch(
                 }
                 match ctx.catalog {
                     Some(cat) if !cat.schema_exists(name) => None,
+                    _ if ctx.engine.is_some_and(|e| !e.schema_usable(name)) => None,
                     _ => Some(alloc::string::String::from(name)),
                 }
             });

@@ -74,12 +74,60 @@ impl Engine {
         )))
     }
 
+    /// The session's names with the schemas its role may not use left off
+    /// the search path, as PostgreSQL's path skips them; recomputed each
+    /// statement, since a grant or a SET ROLE changes the answer.
+    pub(crate) fn usable_names(&self) -> alloc::sync::Arc<spg_storage::name_context::NameContext> {
+        let names = &self.sess().names;
+        if matches!(self.world, crate::world::WorldRef::Detached) || !self.acts_on_grants_alone() {
+            return names.clone();
+        }
+        let usable = |s: &String| self.schema_usable(s);
+        if names.search_path.iter().all(usable) {
+            return names.clone();
+        }
+        let mut n = (**names).clone();
+        n.search_path.retain(usable);
+        alloc::sync::Arc::new(n)
+    }
+
     /// USAGE on the schema a relation key is in.
     pub(crate) fn acl_require_usage(&self, key: &str) -> Result<(), EngineError> {
         if !self.acts_on_grants_alone() {
             return Ok(());
         }
         self.acl_require_schema(spg_sql::namespace::schema_of(key), priv_bits::USAGE)
+    }
+
+    /// Whether the session's role may look names up through `schema`.
+    pub(crate) fn schema_usable(&self, schema: &str) -> bool {
+        !self.acts_on_grants_alone() || self.acl_require_schema(schema, priv_bits::USAGE).is_ok()
+    }
+
+    /// [`Self::acl_require_usage`]'s refusal as text, for an evaluation
+    /// that reports its own errors.
+    pub(crate) fn usage_denied(&self, key: &str) -> Option<String> {
+        self.acl_require_usage(key).err().map(|_| {
+            alloc::format!(
+                "permission denied for schema {}",
+                spg_sql::namespace::schema_of(key)
+            )
+        })
+    }
+
+    /// The refusal for a name WRITTEN as `schema.name` (a regprocedure's
+    /// argument list after it), when the role lacks USAGE on that schema.
+    /// A schema that is not there is the lookup's own error.
+    pub(crate) fn written_usage_denied(&self, written: &str) -> Option<String> {
+        let head = written.split('(').next()?;
+        let (schema, _) = head.trim().rsplit_once('.')?;
+        let schema = schema.trim().trim_matches('"');
+        if !self.acts_on_grants_alone() || !self.active_catalog().schema_exists(schema) {
+            return None;
+        }
+        self.acl_require_schema(schema, priv_bits::USAGE)
+            .err()
+            .map(|_| alloc::format!("permission denied for schema {schema}"))
     }
 
     fn acl_require_schema(&self, schema: &str, wanted: u16) -> Result<(), EngineError> {

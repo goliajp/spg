@@ -24,6 +24,7 @@ impl Engine {
         let Some(name) = cat.user_type_key(&written) else {
             return self.undeclarable_type(col, &written);
         };
+        self.acl_require_usage(&name)?;
         self.require_type_usage(&name)?;
         let array = col.ty == DataType::TextArray;
         if cat.enum_types().contains_key(&name) {

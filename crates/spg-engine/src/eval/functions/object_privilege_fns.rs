@@ -9,6 +9,17 @@
 use super::regclass_name_of;
 use super::*;
 
+/// The name a `has_*_privilege` is given is looked up as the current role,
+/// through a schema it must be able to use.
+pub(super) fn written_usage(obj: &Value<'_>, ctx: &EvalContext<'_>) -> Result<(), EvalError> {
+    if let (Value::Text(t), Some(e)) = (obj, ctx.engine)
+        && let Some(detail) = e.written_usage_denied(t)
+    {
+        return Err(EvalError::TypeMismatch { detail });
+    }
+    Ok(())
+}
+
 pub(super) fn apply(
     name: &str,
     args: &[Value<'_>],
@@ -25,6 +36,9 @@ pub(super) fn apply(
     };
     if matches!(obj_arg, Value::Null) || matches!(priv_arg, Value::Null) {
         return Ok(Value::Null);
+    }
+    if is_seq {
+        written_usage(obj_arg, ctx)?;
     }
     let Value::Text(p) = priv_arg else {
         return Ok(Value::Bool(true));
@@ -164,6 +178,7 @@ pub(super) fn function_privilege(
     if matches!(fn_arg, Value::Null) || matches!(priv_arg, Value::Null) {
         return Ok(Value::Null);
     }
+    written_usage(fn_arg, ctx)?;
     let Some(cat) = ctx.catalog else {
         return Ok(Value::Bool(true));
     };

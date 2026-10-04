@@ -239,15 +239,8 @@ impl Engine {
         // sells: a readwrite account may read and write, without anyone
         // having to GRANT it each table.
         //
-        // It only started mattering here now. Until this round every
-        // session without an explicit SET ROLE was a superuser and returned
-        // above, so the coarse role never had to be consulted; making an
-        // authenticated identity carry privilege sent readwrite accounts
-        // down this path for the first time, and a `CREATE USER bi ROLE
-        // 'readwrite'` could no longer INSERT into a table admin created —
-        // measured, and exactly what a customer using coarse roles would
-        // have hit. RLS is unaffected either way: it filters ROWS, and this
-        // decides access to the TABLE.
+        // a `ROLE 'readwrite'` account keeps its account-wide grant; RLS
+        // still filters its rows
         let baseline = self.coarse_role_privs(role);
         if let Some(held) = self.view_privs(table, role) {
             return (held | baseline) & wanted == wanted;
@@ -998,6 +991,7 @@ impl Engine {
         columns: &[String],
         wanted: u16,
     ) -> Result<(), EngineError> {
+        self.acl_require_usage(table)?;
         if self.acl_holds(table, wanted) || self.view_oid(table).is_some() {
             return Ok(());
         }
@@ -1288,6 +1282,7 @@ impl Engine {
         if self.active_catalog().sequence(seq).is_none() {
             return Ok(());
         }
+        self.acl_require_usage(seq)?;
         let roles = self.world.users.effective_roles(self.current_role());
         if self.sequence_privs(seq, &roles) & wanted != 0 {
             Ok(())

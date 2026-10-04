@@ -662,6 +662,7 @@ mod e2e_reserved_role_names_920;
 mod e2e_rls_owner_920;
 mod e2e_schema_dump_920;
 mod e2e_schema_rename_objects_920;
+mod e2e_schema_usage_920;
 mod e2e_scram_client;
 mod e2e_session_authorization_920;
 mod e2e_set_default_nextval_920;

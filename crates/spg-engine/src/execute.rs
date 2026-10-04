@@ -310,6 +310,8 @@ impl Engine {
         self.sess_mut().pending_notices.clear();
         let saved = self.current_tx;
         self.current_tx = Some(tx_id);
+        // the search path leaves out what the role may not use now
+        self.install_thread_names();
         // v7.40.12 — an undrained `pg_sleep` request must not leak into
         // the next statement.
         self.pending_sleep_us = 0;
@@ -349,16 +351,9 @@ impl Engine {
             // makes turning it OFF this statement's job when capture is
             // no longer wanted.
             //
-            // Asked through the READ-ONLY catalog first, and only then
-            // taken for writing. `active_catalog_mut` marks a
-            // transaction's shadow dirty, and the first cut called it on
-            // every statement: a read-only REPEATABLE READ transaction
-            // then looked as though it had written, and its COMMIT
-            // installed the catalog it froze at BEGIN — erasing whatever
-            // other connections had committed meanwhile.
-            // `round559_a_frozen_view_keeps_its_count` and
-            // `a_readonly_repeatable_read_commit_does_not_revert_another_connection`
-            // caught it.
+            // asked read-only first: `active_catalog_mut` marks a shadow
+            // dirty, and a read-only REPEATABLE READ commit then installed
+            // the catalog it froze at BEGIN over other connections' commits
             self.active_catalog_mut().disable_redo_all();
         }
         // v7.38 Epic P (panic isolation) — behind a catch_unwind firewall
