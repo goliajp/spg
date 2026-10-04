@@ -172,5 +172,16 @@ pub(crate) fn sequence_written_in(cat: &spg_storage::Catalog, text: &str) -> all
     if text.contains('.') {
         return key;
     }
-    cat.sequence_key_on_path(&key)
+    let found = cat.sequence_key_on_path(&key);
+    if cat.has_sequence(&found) {
+        return found;
+    }
+    // a serial column's sequence is made at its first draw; until then the
+    // path finds it among the columns' sequences
+    let implicit = implicit_sequences(cat);
+    cat.effective_search_path()
+        .iter()
+        .map(|schema| spg_sql::namespace::qualified_key(schema, &key))
+        .find(|k| implicit.iter().any(|d| &d.name == k))
+        .unwrap_or(found)
 }

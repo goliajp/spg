@@ -1268,6 +1268,8 @@ pub(crate) struct SessionBag {
     /// on the thread whenever the thread acts for this session. See
     /// `spg_storage::name_context`.
     pub(crate) names: alloc::sync::Arc<spg_storage::name_context::NameContext>,
+    /// The role `$user` in `names`' search path was read as.
+    pub(crate) path_role: String,
     /// v7.39 (round 222) — channels this session LISTENs on. Never
     /// serialized. Until 9.2.0 one set served every connection, so a
     /// notification went to every connection once anyone listened.
@@ -1378,6 +1380,7 @@ impl Default for SessionBag {
             published_gen: 0,
             tx_pending_notifies: Vec::new(),
             names: alloc::sync::Arc::new(spg_storage::name_context::NameContext::new()),
+            path_role: String::new(),
         }
     }
 }
@@ -3022,34 +3025,10 @@ impl Engine {
 
     /// 9.0.0 (C9) — this session's `search_path`, as the ordered list of
     /// schemas an unqualified name is looked for in.
-    ///
-    /// The GUC's spelling is PostgreSQL's — a comma-separated list whose
-    /// entries may be quoted, where `$user` is the session user and
-    /// `pg_temp` / `pg_catalog` are resolved before it by their own
-    /// rules.
     pub(crate) fn refresh_search_path(&mut self) {
-        let raw = self
-            .session_param("search_path")
-            .map_or_else(|| String::from("\"$user\", public"), String::from);
-        let user = String::from(self.session_user());
-        let mut path: Vec<String> = Vec::new();
-        for entry in raw.split(',') {
-            let e = entry.trim().trim_matches('"');
-            if e.is_empty()
-                || e.eq_ignore_ascii_case("pg_temp")
-                || e.eq_ignore_ascii_case("pg_catalog")
-            {
-                continue;
-            }
-            let name = if e == "$user" {
-                user.clone()
-            } else {
-                String::from(e)
-            };
-            if !path.contains(&name) {
-                path.push(name);
-            }
-        }
+        let role = String::from(self.current_role());
+        let path = self.search_path_for(&role);
+        self.sess_mut().path_role = role;
         self.update_session_names(|n| n.search_path = path);
     }
 

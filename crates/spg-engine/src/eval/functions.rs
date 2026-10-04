@@ -17070,7 +17070,7 @@ fn apply_function_dispatch(
                 .session_gucs
                 .and_then(|g| g.get("search_path"))
                 .map_or("\"$user\", public", String::as_str);
-            let me = session_user_from_ctx(ctx);
+            let me = current_role_from_ctx(ctx);
             let mut schemas: alloc::vec::Vec<Option<alloc::string::String>> =
                 alloc::vec::Vec::new();
             if include_implicit {
@@ -18643,7 +18643,7 @@ fn apply_function_dispatch(
                 .and_then(|g| g.get("search_path"))
                 .map(String::as_str)
                 .unwrap_or("\"$user\", public");
-            let me = session_user_from_ctx(ctx);
+            let me = current_role_from_ctx(ctx);
             let first = path.split(',').find_map(|raw| {
                 let name = raw.trim().trim_matches('"');
                 let name = if name == "$user" { me.as_str() } else { name };

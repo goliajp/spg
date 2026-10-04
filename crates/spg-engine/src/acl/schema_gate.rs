@@ -78,17 +78,47 @@ impl Engine {
     /// the search path, as PostgreSQL's path skips them; recomputed each
     /// statement, since a grant or a SET ROLE changes the answer.
     pub(crate) fn usable_names(&self) -> alloc::sync::Arc<spg_storage::name_context::NameContext> {
-        let names = &self.sess().names;
+        let mut names = self.sess().names.clone();
+        // `$user` is the current role, which a SET ROLE since changed
+        if self.sess().path_role != self.current_role() {
+            let path = self.search_path_for(self.current_role());
+            alloc::sync::Arc::make_mut(&mut names).search_path = path;
+        }
         if matches!(self.world, crate::world::WorldRef::Detached) || !self.acts_on_grants_alone() {
-            return names.clone();
+            return names;
         }
         let usable = |s: &String| self.schema_usable(s);
         if names.search_path.iter().all(usable) {
-            return names.clone();
+            return names;
         }
-        let mut n = (**names).clone();
-        n.search_path.retain(usable);
-        alloc::sync::Arc::new(n)
+        alloc::sync::Arc::make_mut(&mut names)
+            .search_path
+            .retain(usable);
+        names
+    }
+
+    /// The `search_path` setting as the schemas an unqualified name is looked
+    /// for in: PostgreSQL's spelling, entries maybe quoted, `$user` read as
+    /// `role`, `pg_temp` and `pg_catalog` left to their own rules.
+    pub(crate) fn search_path_for(&self, role: &str) -> alloc::vec::Vec<String> {
+        let raw = self
+            .session_param("search_path")
+            .unwrap_or("\"$user\", public");
+        let mut path: alloc::vec::Vec<String> = alloc::vec::Vec::new();
+        for entry in raw.split(',') {
+            let e = entry.trim().trim_matches('"');
+            if e.is_empty()
+                || e.eq_ignore_ascii_case("pg_temp")
+                || e.eq_ignore_ascii_case("pg_catalog")
+            {
+                continue;
+            }
+            let name = String::from(if e == "$user" { role } else { e });
+            if !path.contains(&name) {
+                path.push(name);
+            }
+        }
+        path
     }
 
     /// USAGE on the schema a relation key is in.
