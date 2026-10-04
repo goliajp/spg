@@ -34,6 +34,7 @@ macro_rules! bump_counter {
 
 mod acl;
 pub mod aggregate;
+mod aggregate_acl;
 pub(crate) mod amcheck;
 mod array_order;
 mod auto_counter;
@@ -413,11 +414,8 @@ pub enum EngineError {
     Unsupported(String),
     /// 9.0.0 — an error that knows where in the statement it happened.
     ///
-    /// PostgreSQL reports a character position for errors the engine
-    /// raises from places that hold no reference to the text, and the
-    /// host's fallback — read a quoted name out of the message and find
-    /// it — cannot answer them, because the token PostgreSQL points at is
-    /// not in the message. `ALTER TABLE t ADD CONSTRAINT c UNIQUE USING
+    /// A position for an error raised where the text is out of reach and
+    /// the token PostgreSQL points at is not in the message. `ALTER TABLE t ADD CONSTRAINT c UNIQUE USING
     /// INDEX <not unique>` is the first: measured on 18.6 the caret sits
     /// on `CONSTRAINT`, and the message names the index.
     ///

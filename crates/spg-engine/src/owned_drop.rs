@@ -37,6 +37,14 @@ impl Engine {
                 (f.name.clone(), Some(spg_storage::function_arg_types(&args)))
             })
             .collect();
+        let aggregates: Vec<(String, Vec<String>)> = cat
+            .aggregates()
+            .filter(|a| owns(a.owner.as_deref()))
+            .map(|a| {
+                let args = spg_storage::signature::input_args(&a.args_repr);
+                (a.name.clone(), spg_storage::function_arg_types(&args))
+            })
+            .collect();
         let of_kind = |kind: NonTableKind, keys: Vec<&String>| -> Vec<String> {
             keys.into_iter()
                 .filter(|k| owns(cat.object_owner(kind, k)))
@@ -70,6 +78,7 @@ impl Engine {
                 .map(|(k, _)| k.clone())
                 .collect();
             self.exec_drop_sequence(&sequences, true)?;
+            self.exec_drop_aggregates(&aggregates, true, cascade)?;
             self.exec_drop_function(RoutineKind::Function, &functions, true, cascade)?;
             self.exec_drop_type(&types, true, cascade)?;
             self.exec_drop_domain(&domains, true, cascade)?;

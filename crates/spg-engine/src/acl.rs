@@ -338,12 +338,14 @@ impl Engine {
             // v7.39 (read01 round 62) — a GRANT names ONE overload. With a
             // signature, resolve it exactly; without one, the name must be
             // unambiguous (PG's rule).
-            let mut keys: alloc::vec::Vec<alloc::string::String> = alloc::vec::Vec::new();
+            let mut keys = alloc::vec::Vec::new();
             for (n, sig) in names {
-                let key = self
-                    .routine_key(n, sig.as_deref())?
-                    .ok_or_else(|| crate::drop_routine::function_missing(n, sig.as_deref()))?;
-                keys.push(key);
+                let key = match self.routine_key(n, sig.as_deref())? {
+                    Some(k) => (Some(k), false),
+                    None => (self.aggregate_for_grant(n, sig.as_deref())?, true),
+                };
+                let missing = || crate::drop_routine::function_missing(n, sig.as_deref());
+                keys.push((key.0.ok_or_else(missing)?, key.1));
             }
             let change = crate::acl::list::Change {
                 mask,
@@ -351,8 +353,11 @@ impl Engine {
                 grant,
                 grant_option: g.grant_option,
             };
-            for k in &keys {
-                self.acl_apply_function(k, &change)?;
+            for (k, aggregate) in &keys {
+                match aggregate {
+                    true => self.acl_apply_aggregate(k, &change)?,
+                    false => self.acl_apply_function(k, &change)?,
+                }
             }
         }
         Ok(crate::QueryResult::CommandOk {
@@ -495,12 +500,8 @@ impl Engine {
     }
 }
 
-/// Every base table a SELECT READS — the primary FROM, every join, every
-/// derived table, every CTE body, and every subquery hiding in an expression.
-/// A name that is not a real table (a CTE alias, a meta view) simply answers
-/// "privilege held" downstream, so over-collecting is safe and under-collecting
-/// is not: a missed subquery would be a way to read a table you were never
-/// granted.
+/// Every base table a SELECT reads, subqueries in expressions included:
+/// collecting too much is harmless, missing one would bypass a grant.
 pub(crate) fn collect_read_tables(
     stmt: &SelectStatement,
     into: &mut alloc::collections::BTreeSet<String>,
@@ -905,12 +906,8 @@ impl Engine {
 impl Engine {
     /// v7.39 (read01 round 59) — the column-aware SELECT gate for ONE table.
     ///
-    /// PG's rule, in order: a table-wide SELECT settles it. Otherwise every
-    /// column the statement actually READS must carry a column-level SELECT —
-    /// and `SELECT *`, which reaches every column, therefore needs every column
-    /// granted. A statement that reads NO column value of the table
-    /// (`SELECT count(*)`) needs only *some* column privilege on it, which is
-    /// exactly `has_any_column_privilege`.
+    /// A table-wide SELECT, or SELECT on every column read; reading none
+    /// (`count(*)`) needs some column privilege, as on PostgreSQL.
     pub(crate) fn acl_require_read(&self, table: &str, read: &ColRead) -> Result<(), EngineError> {
         self.acl_require_read_as(table, read, None)
     }

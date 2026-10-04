@@ -1,12 +1,7 @@
 //! The SQLSTATE and client-facing message an [`EngineError`] carries.
 //!
-//! 8.0.3 — moved here from `spg-server`'s pgwire module, unchanged, so
-//! that the engine can answer the question itself. A PL/pgSQL
-//! `EXCEPTION WHEN unique_violation` has to know an error's SQLSTATE
-//! while the block is still running, which is inside the engine, and a
-//! second classifier in the engine would drift from the one the wire
-//! uses — the same SQLSTATE for one error, two answers. The server now
-//! calls this one.
+//! One classifier for the wire and for PL/pgSQL's `EXCEPTION WHEN`, which
+//! needs an error's SQLSTATE while the block still runs.
 
 extern crate alloc;
 
@@ -640,6 +635,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         || msg.contains("permission denied for sequence")
         || msg.contains("permission denied for schema")
         || msg.contains("permission denied for function")
+        || msg.contains("permission denied for aggregate")
         || msg.contains("permission denied for view")
         || msg.contains("must be owner of ")
         || msg.contains("permission denied to ")

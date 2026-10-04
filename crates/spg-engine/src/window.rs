@@ -364,17 +364,9 @@ pub(crate) fn compute_window_partition(
             // whole-partition for unordered).
             let eff = effective_frame(frame, ordered)?;
             let exclude = frame_exclusion(frame)?;
-            // v7.39 (round 589) — the two commonest frames start at the
-            // partition's first row and end at the current row or its last,
-            // so the frame only ever GROWS as `i` advances. Recomputing the
-            // aggregate from the start for every row made both O(partition²):
-            // `sum(x) OVER (PARTITION BY g)` over 500k rows in 50 partitions
-            // took 36.6 SECONDS where PG takes 7.65 ms, and the classic
-            // running total `sum(x) OVER (ORDER BY t)` took 1.46 s over
-            // 20k rows against PG's 1.10 ms. Carry the accumulators across
-            // rows and extend them only over the rows that just entered.
-            // Any other frame shape, or any EXCLUDE (which can drop a row
-            // that is already in the accumulator), keeps the recompute path.
+            // a frame from the partition start to the current or last row
+            // only grows, so its accumulators carry over (recomputing was
+            // O(partition²)); other shapes, and any EXCLUDE, recompute
             let incremental = matches!(eff.1, FrameBound::UnboundedPreceding)
                 && matches!(
                     eff.2,
@@ -879,10 +871,14 @@ fn generic_aggregate_window(
             let cols = (0..args.len())
                 .map(eval_arg)
                 .collect::<Result<Vec<_>, _>>()?;
-            Some((
-                crate::aggregate::user::resolve(cat, name, args.len())?,
-                cols,
-            ))
+            let agg = crate::aggregate::user::resolve(cat, name, args.len())?;
+            if let Some(detail) = ctx
+                .engine
+                .and_then(|e| e.aggregate_call_denied(&agg.def.key(), "function"))
+            {
+                return Err(crate::EvalError::TypeMismatch { detail }.into());
+            }
+            Some((agg, cols))
         }
         _ => None,
     };

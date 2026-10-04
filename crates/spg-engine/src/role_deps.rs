@@ -125,6 +125,23 @@ impl Engine {
                 names(f.acl.as_deref(), role),
             );
         }
+        for a in cat.aggregates() {
+            let oid = cat.oid_of(OidClass::Function, &a.key());
+            let what = alloc::format!(
+                "function {}({})",
+                display_key(&a.name),
+                crate::system_catalog::canonical_arg_types(&a.args_repr)
+            );
+            let acl = oid.and_then(|o| cat.object_acl_of(b'a', o));
+            let owner = is(a.owner.as_deref(), role);
+            object(
+                &mut out,
+                oid.map_or(0, i64::from),
+                &what,
+                owner,
+                names(acl, role),
+            );
+        }
         let types = cat
             .enum_types()
             .keys()

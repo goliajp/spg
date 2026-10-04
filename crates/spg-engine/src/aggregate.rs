@@ -427,17 +427,8 @@ pub(crate) enum AggKind {
     User,
 }
 
-/// v7.37.4 (R34) — name → kind, called once per spec at build time.
-/// Hot path (`update_state_kind`) only sees the enum; the canonical
-/// string still travels with the spec so `finalize` and errors can
-/// quote it.
-/// v7.39 (round 231) — the spelling `classify_agg_name` / `update_state` /
-/// `finalize` expect. PG's `every` is a standard-SQL alias for `bool_and`
-/// and every accumulator keys off the latter. The GROUP BY builder folded
-/// it at two of its own call sites; the window path (round 230) reached
-/// `classify_agg_name` without folding and hit its panic arm, so
-/// `every(x) OVER (…)` aborted the query. One entry point now, and
-/// `every_aggregate_name_classifies` keeps the two name lists in step.
+/// The spelling the accumulators key on: `every` is `bool_and`. Both the
+/// GROUP BY and the window paths fold through here.
 pub(crate) fn canonical_agg_name(name: &str) -> &str {
     if name.eq_ignore_ascii_case("every") {
         "bool_and"
@@ -1090,7 +1081,13 @@ pub(crate) fn run(
         let cat = catalog.ok_or_else(|| EvalError::TypeMismatch {
             detail: alloc::format!("aggregate {} needs the catalog", spec.name),
         })?;
-        spec.user = Some(user::resolve(cat, &spec.name, spec.user_args.len())?);
+        let agg = user::resolve(cat, &spec.name, spec.user_args.len())?;
+        if let Some(detail) =
+            engine.and_then(|e| e.aggregate_call_denied(&agg.def.key(), "aggregate"))
+        {
+            return Err(EvalError::TypeMismatch { detail });
+        }
+        spec.user = Some(agg);
     }
     validate_within_group(&agg_specs, schema_cols, stmt.group_by.as_deref())?;
 

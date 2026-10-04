@@ -186,7 +186,11 @@ pub(super) fn proc_rows<'a>(
             Value::Null,
             Value::Null,
             Value::Null,
-            Value::Null,
+            // proacl
+            u32::try_from(oid_of(cat, &def.key()))
+                .ok()
+                .and_then(|oid| crate::acl::list::render(cat.object_acl_of(b'a', oid)))
+                .map_or(Value::Null, Value::text),
         ])
     })
 }

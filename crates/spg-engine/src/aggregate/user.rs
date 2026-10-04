@@ -23,7 +23,7 @@ extern crate std;
 /// A user aggregate a call resolved to.
 #[derive(Debug)]
 pub(crate) struct UserAgg {
-    pub(super) def: AggregateDef,
+    pub(crate) def: AggregateDef,
     sfunc: FunctionDef,
     finalfunc: Option<FunctionDef>,
     nargs: usize,

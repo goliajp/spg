@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{AllInSchemaKind, GrantStatement};
 use spg_sql::namespace::schema_of;
-use spg_storage::priv_bits;
+use spg_storage::{AggregateDef, priv_bits};
 
 use super::list::Change;
 use crate::{Engine, EngineError};
@@ -117,8 +117,16 @@ impl Engine {
                     .filter(|(_, f)| within(&f.name))
                     .map(|(k, _)| k.clone())
                     .collect();
+                let aggregates: Vec<String> = cat
+                    .aggregates()
+                    .filter(|a| within(&a.name))
+                    .map(AggregateDef::key)
+                    .collect();
                 for k in &keys {
                     self.acl_apply_function(k, &change)?;
+                }
+                for k in &aggregates {
+                    self.acl_apply_aggregate(k, &change)?;
                 }
             }
             K::Procedures => {}

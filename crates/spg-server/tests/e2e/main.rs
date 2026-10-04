@@ -4,6 +4,7 @@
 mod common;
 mod e2e_aborted_commit_920;
 mod e2e_add_column_default_920;
+mod e2e_aggregate_acl_920;
 mod e2e_alter_hierarchy_920;
 mod e2e_alter_rebuild;
 #[allow(

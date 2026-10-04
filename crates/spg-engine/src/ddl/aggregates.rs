@@ -158,6 +158,7 @@ impl Engine {
             cat.replace_aggregate(def);
         } else {
             cat.create_aggregate(def);
+            self.aggregate_takes_defaults(&key);
         }
         Ok(self.aggregate_done())
     }
@@ -204,7 +205,11 @@ impl Engine {
     }
 
     /// The aggregate `name(types)` names, if the current role owns it.
-    fn aggregate_named(&self, name: &str, types: &[String]) -> Result<String, EngineError> {
+    pub(crate) fn aggregate_named(
+        &self,
+        name: &str,
+        types: &[String],
+    ) -> Result<String, EngineError> {
         let key = self.aggregate_key(name, types)?;
         let builtin = crate::aggregate::is_builtin_aggregate_name(bare_of(name));
         if key.is_some() || builtin {
@@ -324,17 +329,6 @@ impl Engine {
                 crate::system_catalog::canonical_arg_types(&def.args_repr)
             )));
         }
-        Ok(())
-    }
-
-    pub(crate) fn set_aggregate_owner(
-        &mut self,
-        name: &str,
-        types: &[String],
-        role: &str,
-    ) -> Result<(), EngineError> {
-        let key = self.aggregate_named(name, types)?;
-        self.active_catalog_mut().set_aggregate_owner(&key, role);
         Ok(())
     }
 

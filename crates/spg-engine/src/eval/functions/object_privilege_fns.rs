@@ -212,6 +212,15 @@ pub(super) fn function_privilege(
                     .collect()
             });
             let found = cat.routines_on_path(&written, types.as_deref());
+            if found.is_empty()
+                && let Some(e) = ctx.engine
+                && let Ok(Some(key)) = e.aggregate_for_grant(&written, types.as_deref())
+            {
+                let (_, roles, _) = super::type_privilege_fns::asked_role(args, named_role, ctx);
+                let held =
+                    execute_bit(priv_arg)?.is_none_or(|b| e.aggregate_privs(&key, &roles) & b != 0);
+                return Ok(Value::Bool(held));
+            }
             let [def] = found.as_slice() else {
                 return Err(EvalError::TypeMismatch {
                     detail: alloc::format!("function {} does not exist", fname.as_ref()),
@@ -222,17 +231,22 @@ pub(super) fn function_privilege(
         _ => return Ok(Value::Bool(true)),
     };
     let (_, roles, _) = super::type_privilege_fns::asked_role(args, named_role, ctx);
+    let held =
+        execute_bit(priv_arg)?.is_none_or(|b| crate::acl::function_privs(def, &roles) & b != 0);
+    Ok(Value::Bool(held))
+}
+
+/// The privilege word asked of a function, as its bit; `None` for a word
+/// that is not text, which is answered yes.
+fn execute_bit(priv_arg: &Value<'_>) -> Result<Option<u16>, EvalError> {
     let Value::Text(p) = priv_arg else {
-        return Ok(Value::Bool(true));
+        return Ok(None);
     };
-    let Some(bit) = crate::acl::priv_from_word(p.as_ref()) else {
-        return Err(EvalError::TypeMismatch {
+    crate::acl::priv_from_word(p.as_ref())
+        .map(Some)
+        .ok_or_else(|| EvalError::TypeMismatch {
             detail: alloc::format!("unrecognized privilege type: \"{}\"", p.as_ref()),
-        });
-    };
-    Ok(Value::Bool(
-        crate::acl::function_privs(def, &roles) & bit != 0,
-    ))
+        })
 }
 
 /// An object given by OID asks about the object that OID names; `None`
