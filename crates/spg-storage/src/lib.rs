@@ -42,6 +42,7 @@ mod reg_seen;
 mod relation_refs;
 mod relations;
 mod role_names;
+mod role_revoke;
 pub mod row_header;
 pub mod row_locator;
 mod schema_acls;
@@ -397,14 +398,8 @@ pub enum DataType {
     TimeTzArray,      // PG `_timetz`      OID 1270, tag 81
     InetArray,        // PG `_inet`        OID 1041, tag 82
     XmlArray,         // PG `_xml`         OID 143,  tag 83
-    /// v7.37.5 δ — PG 14+ multirange types. A multirange is an
-    /// ordered collection of non-overlapping ranges of the same
-    /// element kind (e.g. `int4multirange(int4range(1,5),
-    /// int4range(10,15))` → `{[1,5),[10,15)}`). The same DataType
-    /// variant covers all six builtin multiranges; `RangeKind`
-    /// pins the element type so encode/decode/display can route
-    /// off one switch (parallel to `Range(RangeKind)`).
-    /// Wire OIDs: int4multirange=4451, int8multirange=4537,
+    /// PG 14+ multiranges: ordered non-overlapping ranges of one element
+    /// kind, `RangeKind` naming which. Wire OIDs: int4multirange=4451, int8multirange=4537,
     /// nummultirange=4536, tsmultirange=4533, tstzmultirange=4534,
     /// datemultirange=4535. Catalog tag 49 + 1-byte RangeKind on
     /// the dense type-tag side. FILE_VERSION 48+ (same window as

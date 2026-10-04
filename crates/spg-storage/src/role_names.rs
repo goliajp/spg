@@ -3,8 +3,8 @@
 //! PostgreSQL refers to a role by oid, so `ALTER ROLE … RENAME TO` changes
 //! one row there. Here owners, grants, policies and per-role settings hold
 //! the name, and each is rewritten; an owner missed would surface as a
-//! role of the old name nobody declared. (Default privileges have a place
-//! in the catalog, but no statement makes one yet.)
+//! role of the old name nobody declared. `REASSIGN OWNED` walks the same
+//! places for owners alone.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -46,6 +46,18 @@ fn table_names(s: &TableSchema, old: &str) -> bool {
 impl Catalog {
     /// Every reference to role `old` now names `new`.
     pub fn rename_role_references(&mut self, old: &str, new: &str) {
+        self.retarget_role(old, new, true);
+    }
+
+    /// `REASSIGN OWNED BY old TO new`: what `old` owns, `new` owns; its
+    /// grants and policies stay `old`'s.
+    pub fn reassign_owned(&mut self, old: &str, new: &str) {
+        self.retarget_role(old, new, false);
+    }
+
+    /// Owners of `old` become `new`, and with `grants` every grant and
+    /// policy naming it too.
+    fn retarget_role(&mut self, old: &str, new: &str, grants: bool) {
         let tables: Vec<String> = self
             .tables
             .iter()
@@ -58,6 +70,9 @@ impl Catalog {
             };
             let s = t.schema_mut();
             rename_owner(&mut s.owner, old, new);
+            if !grants {
+                continue;
+            }
             if let Some(a) = &mut s.acl {
                 rename_acl(a, old, new);
             }
@@ -75,7 +90,7 @@ impl Catalog {
         }) {
             for f in self.functions.make_mut().values_mut() {
                 rename_owner(&mut f.owner, old, new);
-                if let Some(a) = &mut f.acl {
+                if let Some(a) = f.acl.as_mut().filter(|_| grants) {
                     rename_acl(a, old, new);
                 }
             }
@@ -93,7 +108,7 @@ impl Catalog {
             self.mark_nontable_dirty(NonTableKind::Sequence, &key);
             if let Some(d) = self.sequences.make_mut().get_mut(&key) {
                 rename_owner(&mut d.owner, old, new);
-                if let Some(a) = &mut d.acl {
+                if let Some(a) = d.acl.as_mut().filter(|_| grants) {
                     rename_acl(a, old, new);
                 }
             }
@@ -142,6 +157,28 @@ impl Catalog {
             .collect();
         for (kind, name) in owned {
             self.set_object_owner(kind, &name, new);
+        }
+        if !grants {
+            return;
+        }
+        if self.object_acls.values().any(|a| acl_names(a, old)) {
+            for a in self.object_acls.make_mut().values_mut() {
+                rename_acl(a, old, new);
+            }
+        }
+        if self
+            .default_acls
+            .iter()
+            .any(|((o, _, _), a)| o == old || acl_names(a, old))
+        {
+            let all = core::mem::take(self.default_acls.make_mut());
+            for ((mut owner, schema, kind), mut acl) in all {
+                rename(&mut owner, old, new);
+                rename_acl(&mut acl, old, new);
+                self.default_acls
+                    .make_mut()
+                    .insert((owner, schema, kind), acl);
+            }
         }
         if self.schema_acls.values().any(|a| acl_names(a, old)) {
             for a in self.schema_acls.make_mut().values_mut() {

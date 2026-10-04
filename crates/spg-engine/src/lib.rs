@@ -134,6 +134,8 @@ mod notify;
 mod numeric;
 mod opclass;
 mod orderby;
+mod owned_by;
+mod owned_drop;
 mod parsort;
 mod partition;
 mod partition_serials;
@@ -794,15 +796,8 @@ pub type SaltFn = fn() -> [u8; 16];
 /// `CancelToken::none()` is a no-op — used by the legacy `execute`
 /// and `execute_readonly` entry points so existing callers don't
 /// change.
-/// v4.41.1 opaque transaction handle. Returned by `Engine::alloc_tx_id`,
-/// threaded through `Engine::execute_in` so dispatch can identify which
-/// in-flight TX a statement belongs to. `IMPLICIT_TX` is the reserved
-/// slot every legacy caller — engine self-tests, spg-cli, spg-embedded,
-/// startup replay — implicitly uses through the unchanged
-/// `Engine::execute(sql)` API. v4.41.1 keeps at most one active slot at
-/// runtime (dispatch holds `engine.write()` across the wrap, same as
-/// v4.34); the map shape is here to let v4.42 turn on N in-flight
-/// implicit TXs without reshuffling the engine internals.
+/// Opaque transaction handle from `Engine::alloc_tx_id`, threaded through
+/// `Engine::execute_in`; `IMPLICIT_TX` is the slot `Engine::execute` uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TxId(pub u64);
 

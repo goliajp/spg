@@ -136,13 +136,6 @@ fn unreserved_keyword_text(tok: &Token) -> Option<String> {
         .then(|| alloc::string::String::from(text))
 }
 
-/// v7.9.22 — recognise pgvector / SPG vector-index opclass names
-/// in CREATE INDEX. SPG's HNSW already routes by query operator;
-/// the opclass is accepted for `pg_dump` compatibility (mailrs
-/// migration follow-up G5).
-/// v7.13.0 — extended to recognise PG built-in / pg_trgm opclasses
-/// (mailrs round-5 G5). These are tokens-only acceptance — SPG
-/// doesn't change index behaviour based on them.
 /// v7.37.17 (17.6 siblings) — the four PG `each` SRFs share one
 /// FROM-clause pipeline; the stored name tells the executor whether
 /// the value column keeps JSON rendering (`jsonb_each` / `json_each`)
@@ -2197,9 +2190,7 @@ impl Parser {
             if lc == "discard" {
                 return self.parse_discard();
             }
-            // v7.39 (round 696) — REASSIGN OWNED BY <role> [, …] TO <role>.
-            // Still performs nothing; the roles are carried out so a name
-            // that does not exist is refused, as PG18 refuses it.
+            // REASSIGN OWNED BY <role> [, …] TO <role>
             if lc == "reassign" {
                 self.advance();
                 if matches!(self.peek(), Token::Ident(k) if k.eq_ignore_ascii_case("owned")) {
@@ -2208,18 +2199,19 @@ impl Parser {
                 if self.peek_is_by() {
                     self.advance();
                 }
-                // Only the roles BEFORE the TO are the ones that must
-                // exist — `TO` names the new owner, which PG checks as
-                // well, so both lists are collected.
-                let mut names = self.take_role_names()?;
-                if matches!(self.peek(), Token::To) {
-                    self.advance();
-                    names.extend(self.take_role_names()?);
+                let roles = self.take_role_names()?;
+                if !matches!(self.peek(), Token::To) {
+                    return Err(self.err("expected TO after REASSIGN OWNED BY <role>".into()));
                 }
-                self.consume_until_statement_boundary();
-                return Ok(Statement::ValidateOnly {
-                    kind: crate::ast::ValidateOnlyKind::RoleName,
-                    names,
+                self.advance();
+                let to = self
+                    .take_role_names()?
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default();
+                return Ok(Statement::OwnedBy {
+                    roles,
+                    action: crate::ast::OwnedAction::Reassign(to),
                 });
             }
             // v7.39 (round 696) — SECURITY LABEL. PG18 refuses it
@@ -3143,11 +3135,14 @@ impl Parser {
                         if self.peek_is_by() {
                             self.advance();
                         }
-                        let names = self.take_role_names()?;
-                        self.consume_until_statement_boundary();
-                        Ok(Statement::ValidateOnly {
-                            kind: crate::ast::ValidateOnlyKind::RoleName,
-                            names,
+                        let roles = self.take_role_names()?;
+                        let cascade = self.peek_keyword_ident("cascade");
+                        if cascade || self.peek_keyword_ident("restrict") {
+                            self.advance();
+                        }
+                        Ok(Statement::OwnedBy {
+                            roles,
+                            action: crate::ast::OwnedAction::Drop { cascade },
                         })
                     }
                     // v7.39 (round 436) — MySQL's `DROP TEMPORARY TABLE t`.

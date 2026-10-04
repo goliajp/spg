@@ -26,11 +26,6 @@ use crate::{
 /// v7.38 Epic P — turn a caught panic payload into an
 /// [`EngineError::Internal`], with the payload's text when it has one
 /// (`&str`, `String`, the injection framework's `InjectedError`).
-// r1051 — a stray `#[cfg(feature = "std")]` sat here (misattached
-// between two doc comments) and gated this core/alloc-only function
-// out of the no_std build while its two call sites stayed: no_std had
-// not compiled since the GUC round, and nothing in the gate builds
-// no_std, so nothing said so. The suite's first no_std probe did.
 /// v7.38 (read01 P3.17) — reject a clearly-invalid value for a handful of
 /// well-known typed GUCs (boolean / memory-size / duration), so a typo
 /// like `SET work_mem = 'bogus'` errors like PG instead of silently
@@ -2941,6 +2936,7 @@ impl Engine {
             ref s @ (Statement::AlterObjectSetSchema { .. }
             | Statement::DropObjects { .. }
             | Statement::CreateConversion { .. }) => self.exec_conversion_statement(s),
+            Statement::OwnedBy { roles, action } => self.exec_owned_by(&roles, &action),
             Statement::ValidateOnly { kind, names } => {
                 use spg_sql::ast::ValidateOnlyKind as K;
                 match kind {

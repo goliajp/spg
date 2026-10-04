@@ -382,6 +382,15 @@ impl TableLockMode {
 
 /// v7.39 (round 696) — which operand a [`Statement::ValidateOnly`] names,
 /// and therefore which catalog answers whether it exists.
+/// What `… OWNED BY` does with the roles' objects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwnedAction {
+    /// Give them to this role.
+    Reassign(String),
+    /// Drop them, and revoke what was granted to the roles.
+    Drop { cascade: bool },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValidateOnlyKind {
     /// Every role named must exist: `DROP OWNED BY <r> [, …]`,
@@ -566,6 +575,11 @@ pub enum Statement {
         mode: TableLockMode,
         nowait: bool,
     },
+    /// `REASSIGN OWNED BY r, … TO n` and `DROP OWNED BY r, … [CASCADE]`.
+    OwnedBy {
+        roles: Vec<String>,
+        action: OwnedAction,
+    },
     /// A statement SPG performs nothing for whose operand PostgreSQL still
     /// checks: the name must resolve, or the statement is refused.
     ValidateOnly {
@@ -628,13 +642,6 @@ pub enum Statement {
         /// refuses — as MySQL does.
         table: Option<String>,
     },
-    /// v7.14.0 — empty / comment-only statement. The lexer strips
-    /// `--` line comments and `/* … */` block comments (including
-    /// the MySQL conditional `/*!NNNNN … */` form) before the
-    /// parser ever sees them; a SQL chunk that contains nothing
-    /// else lands here. Engine returns CommandOk no-op so
-    /// pg_dump / mysqldump preambles (`SET NAMES utf8mb4`
-    /// wrapped in conditional comments, etc.) load cleanly.
     /// v7.39 (round 277) — SQL-level `PREPARE <name> [(type, …)] AS
     /// <stmt>`. Session-scoped; the body keeps its `$N` placeholders
     /// and is substituted at EXECUTE time.
@@ -1775,18 +1782,8 @@ pub enum AlterTableTarget {
     /// if they all pass, mark it validated. It used to be swallowed as a
     /// no-op on the theory that SPG validated at ADD time; SPG did not.
     ValidateConstraint { name: String },
-    /// v7.15.0 — `ALTER TABLE t RENAME [COLUMN] old TO new`.
-    /// Renames the column in the schema and propagates the rename
-    /// to every stored source string that references it as a
-    /// (potentially-qualified) column identifier: CHECK predicates,
-    /// partial-index predicates, runtime DEFAULT expressions, and
-    /// triggers' `UPDATE OF` column lists. Function bodies and
-    /// trigger bodies are NOT auto-rewritten — they're loose
-    /// source text and may contain references SPG can't statically
-    /// resolve to this column (NEW./OLD. + dynamic SQL). Renames
-    /// the column even if dependents exist; users renaming a
-    /// column referenced by a function body update the function
-    /// body separately.
+    /// `ALTER TABLE t RENAME [COLUMN] old TO new`: stored texts naming the
+    /// column follow it; function and trigger bodies do not.
     RenameColumn { old: String, new: String },
     /// v7.39 (read01 round 48) — `ALTER TABLE t RENAME CONSTRAINT old TO new`.
     /// Reachable now that the schema stores user-supplied constraint names.
@@ -1813,19 +1810,8 @@ pub enum AlterTableTarget {
     /// (FKs pointing at this table, triggers watching this
     /// table) tracks the rename through the storage layer.
     RenameTable { new: String },
-    /// v7.16.1 — `ALTER TABLE t { ENABLE | DISABLE } TRIGGER
-    /// { ALL | <name> }`. Toggles whether row-level triggers
-    /// fire on subsequent INSERT/UPDATE/DELETE on the table.
-    /// `pg_dump --disable-triggers` emits a DISABLE wrapper +
-    /// ENABLE epilogue around every table's data block so the
-    /// rows already-computed in prod don't get re-rewritten
-    /// (and so trigger-driven side effects like
-    /// audit/queueing don't re-fire during a bulk reload).
-    /// `which == TriggerSelector::All` toggles every trigger
-    /// on the table; `Named(name)` toggles one trigger. The
-    /// engine persists the disabled state on `TriggerDef.enabled`
-    /// (catalog FILE_VERSION 25+) and the row-write paths skip
-    /// the trigger when `!enabled`.
+    /// `ALTER TABLE t { ENABLE | DISABLE } TRIGGER { ALL | <name> }`:
+    /// whether the table's row-level triggers fire (`TriggerDef.enabled`).
     SetTriggerEnabled {
         which: TriggerSelector,
         enabled: bool,
@@ -4169,6 +4155,10 @@ impl Statement {
             Self::Delete { .. } => Some("DELETE"),
             Self::Merge { .. } => Some("MERGE"),
             Self::Truncate { .. } => Some("TRUNCATE TABLE"),
+            Self::OwnedBy { action, .. } => Some(match action {
+                OwnedAction::Reassign(_) => "REASSIGN OWNED",
+                OwnedAction::Drop { .. } => "DROP OWNED",
+            }),
             Self::CopyFromFile { .. } | Self::CopyFromStdin { .. } => Some("COPY FROM"),
 
             // A SELECT that takes row locks writes lock state, and PG
@@ -4450,12 +4440,8 @@ impl Expr {
     /// silently failed to visit would leave a `LimitExpr::Expr` behind —
     /// which every row-count reader would take as "no limit", i.e. the
     /// whole table. Compile-time exhaustiveness is what rules that out.
-    /// Iterative on purpose. Expression trees here get deep (long
-    /// boolean chains, big IN lists), and this walk is on the path of
-    /// every statement; recursing would add a frame per node to a stack
-    /// budget the engine already runs close to — a depth guard that runs
-    /// on a deliberately small stack caught exactly that. Depth costs
-    /// heap here instead.
+    /// Iterative on purpose: expression trees get deep and recursing would
+    /// spend the stack every statement runs close to.
     pub fn for_each_subquery_mut<E>(
         &mut self,
         f: &mut impl FnMut(&mut SelectStatement) -> Result<(), E>,
@@ -6427,7 +6413,7 @@ impl Statement {
             // v7.39 (round 696) — they perform nothing, so nothing is
             // written; PG classes LOCK and the OWNED BY pair as writers and
             // a read-only session refuses them there.
-            Statement::ValidateOnly { .. } => false,
+            Statement::ValidateOnly { .. } | Statement::OwnedBy { .. } => false,
             Statement::LockTable { .. } => true,
             Statement::AlterObjectOwner { .. }
             | Statement::AlterObjectRename { .. }
@@ -6798,6 +6784,17 @@ impl fmt::Display for Statement {
                 }
                 Ok(())
             }
+            Self::OwnedBy { roles, action } => match action {
+                OwnedAction::Reassign(to) => {
+                    write!(f, "REASSIGN OWNED BY {} TO {to}", roles.join(", "))
+                }
+                OwnedAction::Drop { cascade } => write!(
+                    f,
+                    "DROP OWNED BY {}{}",
+                    roles.join(", "),
+                    if *cascade { " CASCADE" } else { "" }
+                ),
+            },
             Self::ValidateOnly { kind, names } => match kind {
                 ValidateOnlyKind::RoleName => {
                     write!(f, "DROP OWNED BY {}", names.join(", "))
