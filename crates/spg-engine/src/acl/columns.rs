@@ -21,7 +21,11 @@ impl Engine {
         grant_option: bool,
     ) -> Result<(), EngineError> {
         self.acl_require_owner(table)?;
-        let grantor = self.current_role().to_string();
+        // whoever may grant here acts as the owner, which PostgreSQL records
+        let grantor = match self.active_catalog().get(table) {
+            Some(t) => self.table_owner(t.schema()).to_string(),
+            None => self.current_role().to_string(),
+        };
         let cat = self.active_catalog_mut();
         let t = cat.get_mut(table).ok_or_else(|| {
             EngineError::Unsupported(alloc::format!("relation \"{table}\" does not exist"))
