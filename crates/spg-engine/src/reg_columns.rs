@@ -17,6 +17,9 @@ pub(crate) fn reg_cast_target(ty: &DataType) -> Option<CastTarget> {
         DataType::RegType => Some(CastTarget::RegType),
         DataType::RegProc => Some(CastTarget::Named(String::from("regproc"))),
         DataType::Reg(kind) => Some(CastTarget::Named(String::from(kind.type_name()))),
+        DataType::RegArray(elem) => {
+            Some(CastTarget::Named(alloc::format!("{}[]", elem.type_name())))
+        }
         _ => None,
     }
 }
@@ -37,7 +40,9 @@ pub(crate) fn is_reg_cast(target: &CastTarget) -> bool {
         CastTarget::RegClass | CastTarget::RegType => true,
         CastTarget::Named(n) => {
             let n = n.trim_matches('"');
-            n.eq_ignore_ascii_case("regproc") || spg_storage::RegKind::from_type_name(n).is_some()
+            n.eq_ignore_ascii_case("regproc")
+                || spg_storage::RegKind::from_type_name(n).is_some()
+                || crate::eval::reg_arrays::cast_target(target).is_some()
         }
         _ => false,
     }

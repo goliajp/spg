@@ -3429,19 +3429,17 @@ pub enum ColumnTypeName {
     /// catalogs use. `CREATE TABLE t (a name)` is legal SQL that SPG
     /// answered `type "name" does not exist` to.
     Name,
-    /// v7.39 (round 640) — PG's transaction-id types. `xid` is the
-    /// 32-bit wrapping counter the row header carries; `xid8` is the
-    /// 64-bit monotonic one. `CREATE TABLE t (a xid)` is legal SQL that
-    /// SPG answered `type "xid" does not exist` to.
+    /// PG's transaction-id types: `xid`, the 32-bit wrapping counter the
+    /// row header carries, and `xid8`, the 64-bit monotonic one.
     Xid,
     Xid8,
-    /// v7.39 (round 667) — `OID`. `XID` was already a column type here
-    /// and `OID` was not, so `CREATE TABLE t(o OID)` answered
-    /// `type "oid" does not exist` while `t(x XID)` built fine.
+    /// `OID`.
     Oid,
     /// 9.2.0 — an object-identifier alias type (`regclass`, `regrole`, …),
     /// by its canonical name: stores the oid, reads as the name it has now.
     Reg(&'static str),
+    /// An array of one, `regclass[]`.
+    RegArray(&'static str),
     SmallInt,
     Int,
     BigInt,
@@ -3661,6 +3659,7 @@ impl fmt::Display for ColumnTypeName {
             Self::Xid => f.write_str("xid"),
             Self::Xid8 => f.write_str("xid8"),
             Self::Reg(name) => f.write_str(name),
+            Self::RegArray(name) => write!(f, "{name}[]"),
             Self::Oid => f.write_str("oid"),
             Self::Varchar(n) => write!(f, "VARCHAR({n})"),
             Self::Char(n) => write!(f, "CHAR({n})"),

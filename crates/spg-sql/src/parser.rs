@@ -18074,10 +18074,7 @@ impl Parser {
             }
             break;
         }
-        // v7.10.10 — postfix `[]` widens the base type to its array
-        // type. PG accepts `TYPE[]` after any base type and so does
-        // SPG now (round-753 probe: INT[] / NUMERIC[] / TIMESTAMP[]
-        // all through; the old "only TEXT[]" note was stale).
+        // postfix `[]` widens the base type to its array type
         if matches!(self.peek(), Token::LBracket) {
             self.advance();
             if !matches!(self.peek(), Token::RBracket) {
@@ -18131,6 +18128,7 @@ impl Parser {
                 // v7.37.5 ζ-A — MONEY[] (OID 791) ship-triage
                 // follow-up.
                 ColumnTypeName::Money => ColumnTypeName::MoneyArray,
+                ColumnTypeName::Reg(name) => ColumnTypeName::RegArray(name),
                 other => {
                     return Err(self.err(alloc::format!("{other:?}[] not yet supported")));
                 }

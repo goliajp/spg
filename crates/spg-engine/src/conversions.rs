@@ -2619,19 +2619,9 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
         // representation.
         "float4" | "real" => DataType::Real,
         "float8" | "double precision" | "float" => DataType::Float,
-        // v7.39 (round 667) — this said "OIDs are plain integers" and
-        // mapped to BigInt, which is why `pg_typeof(1::oid)` answered
-        // `bigint`. The VALUE is still a bigint; what changed is that the
-        // declared type is no longer thrown away. See `DataType::Oid`.
+        // the value is a bigint; the declared type is kept (`DataType::Oid`)
         "oid" => DataType::Oid,
-        // v7.39 (round 694) — the array forms of the system types. PG has
-        // an array type for every scalar; these five were the ones a cast
-        // could name and SPG could not answer. `regtype[]` and
-        // `regclass[]` did not even parse (their scalars have dedicated
-        // CastTarget variants, so they never reached the postfix `[]`
-        // handling); `oid[]` and `name[]` parsed and then met `type
-        // "oid_array" does not exist`.
-        // 9.2.0 — a reg* array keeps its element type (`regclass[]`).
+        // the system types' arrays; a reg* array keeps its element type
         "oid_array" => DataType::OidArray,
         "name_array" => DataType::TextArray,
         n if reg_array_of(n).is_some() => DataType::RegArray(reg_array_of(n)?),
@@ -2712,6 +2702,9 @@ pub(crate) fn column_type_to_data_type(t: ColumnTypeName) -> DataType {
         ColumnTypeName::Reg(name) => {
             spg_storage::RegKind::from_type_name(name).map_or(DataType::RegClass, DataType::Reg)
         }
+        ColumnTypeName::RegArray(name) => DataType::RegArray(
+            spg_storage::RegElem::from_type_name(name).expect("the parser names a reg* type"),
+        ),
         ColumnTypeName::Varchar(n) => DataType::Varchar(n),
         ColumnTypeName::Char(n) => DataType::Char(n),
         ColumnTypeName::Bool => DataType::Bool,

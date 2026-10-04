@@ -18,7 +18,11 @@ pub fn reg_columns_seen() -> bool {
 pub fn note_reg_type(ty: DataType) {
     if matches!(
         ty,
-        DataType::RegClass | DataType::RegProc | DataType::RegType | DataType::Reg(_)
+        DataType::RegClass
+            | DataType::RegProc
+            | DataType::RegType
+            | DataType::Reg(_)
+            | DataType::RegArray(_)
     ) {
         SEEN.store(true, Ordering::Relaxed);
     }

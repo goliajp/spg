@@ -5375,10 +5375,6 @@ const PG_SCALAR_TYPES: &[(i64, &str, i16, &str, &str, i64, i64)] = &[
     // is 0 rather than PG's 1263 for `cstring`, as the note in
     // `build_row` explains for the rows above.
     (2275, "cstring", -2, "p", "P", 0, 0),
-    // 9.0.0 — `regtype[]`, which `pg_prepared_statements.parameter_types`
-    // is declared as. Measured off PG 18.6: element 2206, no array type
-    // of its own, the generic array I/O.
-    (2211, "_regtype", -1, "b", "A", 2206, 0),
     (269, "table_am_handler", 4, "p", "P", 0, 0),
     (325, "index_am_handler", 4, "p", "P", 0, 0),
     // v7.39.11 — PG's catalog vectors. `pg_index.indkey` and kin are
@@ -5396,19 +5392,9 @@ const PG_SCALAR_TYPES: &[(i64, &str, i16, &str, &str, i64, i64)] = &[
     (701, "float8", 8, "b", "N", 0, 1022),
     (650, "cidr", -1, "b", "I", 0, 651),
     (869, "inet", -1, "b", "I", 0, 1041),
-    // v7.39 (round 635) — the bit-string types. SPG has had the VALUES
-    // since the bit family shipped; pg_type never listed the TYPES, so
-    // the canonical `pg_cast JOIN pg_type` lost its eight bit rows to
-    // the join even though the cast table carried them. Read off PG18:
-    // category V, variable length, array oids 1561 / 1563.
-    // v7.39 (round 638) — the types pg_proc's rows point at. Publishing
-    // 283 more functions left 18 of them orphaned by
-    // `pg_proc JOIN pg_type`, and four of those orphans predate this
-    // round: array_agg, lag, lead, first_value and last_value have
-    // always returned anyelement / anyarray and pg_type never listed
-    // either. Read off PG18; the pseudo-types are typtype 'p' and the
-    // multiranges 'm', which is how a client tells them apart.
-    (2206, "regtype", 4, "b", "N", 0, 0),
+    // The bit-string types, and the types pg_proc's rows point at, read
+    // off PG18: pseudo-types are typtype 'p', multiranges 'm'.
+    (2206, "regtype", 4, "b", "N", 0, 2211),
     (2249, "record", -1, "p", "P", 0, 0),
     (2277, "anyarray", -1, "p", "P", 0, 0),
     (2283, "anyelement", 4, "p", "P", 0, 0),
@@ -5449,36 +5435,22 @@ const PG_SCALAR_TYPES: &[(i64, &str, i16, &str, &str, i64, i64)] = &[
     (3926, "int8range", -1, "r", "R", 0, 0),
     (3906, "numrange", -1, "r", "R", 0, 0),
     (3912, "daterange", -1, "r", "R", 0, 0),
-    // v7.39 (round 653) — F20 side-effect, and a good one. Adding the
-    // 235 missing pg_proc rows made an existing pin go red: 19 of them
-    // named a return type `pg_type` did not carry, so the catalog join
-    // dropped them. The pin was right to refuse.
-    // Every one of these is a type the engine really produces —
-    // measured, not assumed: `point(1,2)` -> `(1,2)`,
-    // `'pg_class'::regclass` -> `pg_class`, `acldefault('r',10)` ->
-    // `{postgres=arwdDxtm/postgres}`, `range_merge` -> `[1,7)`,
-    // `setseed(0.5)` -> void. `regclass` is the sharpest of them: the
-    // cast has worked for rounds and the type was never listed.
-    // Metadata is PG18's own (oid, typlen, typtype, typcategory,
-    // typelem, typarray) — except that `typarray` is ZEROED for the four
-    // whose array type SPG does not carry (`_point`, `_macaddr8`,
-    // `_regclass`, `_pg_lsn`), which is the convention round 640
-    // established for exactly this and which its pin re-enforced the
-    // moment these rows landed. `_aclitem` is carried, so `aclitem`
-    // keeps its real 1034.
+    // Types pg_proc's rows return, each one the engine produces. Metadata
+    // is PG18's own, except that `typarray` is 0 where SPG carries no
+    // array type (`_point`, `_macaddr8`, `_pg_lsn`).
     (600, "point", 16, "b", "G", 701, 0),
     (774, "macaddr8", 8, "b", "U", 0, 0),
     (1033, "aclitem", 16, "b", "U", 0, 1034),
     (1034, "_aclitem", -1, "b", "A", 1033, 0),
-    (2205, "regclass", 4, "b", "N", 0, 0),
-    (3734, "regconfig", 4, "b", "N", 0, 0),
-    (2202, "regprocedure", 4, "b", "N", 0, 0),
-    (2203, "regoper", 4, "b", "N", 0, 0),
-    (2204, "regoperator", 4, "b", "N", 0, 0),
-    (3769, "regdictionary", 4, "b", "N", 0, 0),
-    (4089, "regnamespace", 4, "b", "N", 0, 0),
-    (4096, "regrole", 4, "b", "N", 0, 0),
-    (4191, "regcollation", 4, "b", "N", 0, 0),
+    (2205, "regclass", 4, "b", "N", 0, 2210),
+    (3734, "regconfig", 4, "b", "N", 0, 3735),
+    (2202, "regprocedure", 4, "b", "N", 0, 2207),
+    (2203, "regoper", 4, "b", "N", 0, 2208),
+    (2204, "regoperator", 4, "b", "N", 0, 2209),
+    (3769, "regdictionary", 4, "b", "N", 0, 3770),
+    (4089, "regnamespace", 4, "b", "N", 0, 4090),
+    (4096, "regrole", 4, "b", "N", 0, 4097),
+    (4191, "regcollation", 4, "b", "N", 0, 4192),
     (2278, "void", 4, "p", "P", 0, 0),
     (2279, "trigger", 4, "p", "P", 0, 0),
     (3220, "pg_lsn", 8, "b", "U", 0, 0),
@@ -5668,6 +5640,16 @@ pub(crate) const ARRAY_TYPE_OIDS: &[(i64, &str, i64)] = &[
     (1005, "_int2", 21),
     (1007, "_int4", 23),
     (1008, "_regproc", 24),
+    (2211, "_regtype", 2206),
+    (2210, "_regclass", 2205),
+    (3735, "_regconfig", 3734),
+    (2207, "_regprocedure", 2202),
+    (2208, "_regoper", 2203),
+    (2209, "_regoperator", 2204),
+    (3770, "_regdictionary", 3769),
+    (4090, "_regnamespace", 4089),
+    (4097, "_regrole", 4096),
+    (4192, "_regcollation", 4191),
     (1009, "_text", 25),
     (1028, "_oid", 26),
     (199, "_json", 114),
@@ -14979,6 +14961,15 @@ const PG_TYPE_IO: &[(i64, &str, &str, &str, &str)] = &[
     (1005, "array_in", "array_out", "array_recv", "array_send"),
     (1007, "array_in", "array_out", "array_recv", "array_send"),
     (1008, "array_in", "array_out", "array_recv", "array_send"),
+    (2210, "array_in", "array_out", "array_recv", "array_send"),
+    (3735, "array_in", "array_out", "array_recv", "array_send"),
+    (2207, "array_in", "array_out", "array_recv", "array_send"),
+    (2208, "array_in", "array_out", "array_recv", "array_send"),
+    (2209, "array_in", "array_out", "array_recv", "array_send"),
+    (3770, "array_in", "array_out", "array_recv", "array_send"),
+    (4090, "array_in", "array_out", "array_recv", "array_send"),
+    (4097, "array_in", "array_out", "array_recv", "array_send"),
+    (4192, "array_in", "array_out", "array_recv", "array_send"),
     (1009, "array_in", "array_out", "array_recv", "array_send"),
     (1014, "array_in", "array_out", "array_recv", "array_send"),
     (1015, "array_in", "array_out", "array_recv", "array_send"),
