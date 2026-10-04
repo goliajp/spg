@@ -137,32 +137,32 @@ fn each_reason_reports_pgs_detail_and_hint() {
     // PG 18.4's exact DETAIL per reason, and the verb-specific HINT.
     assert_eq!(
         err(&mut e, "INSERT INTO na VALUES ('q', 1)"),
-        "unsupported: cannot insert into view \"na\" DETAIL: Views containing GROUP BY are not \
-         automatically updatable. HINT: To enable inserting into the view, provide an INSTEAD OF \
+        "cannot insert into view \"na\" DETAIL: Views containing GROUP BY are not \
+         automatically updatable.\nHINT:  To enable inserting into the view, provide an INSTEAD OF \
          INSERT trigger or an unconditional ON INSERT DO INSTEAD rule.",
     );
     assert_eq!(
         err(&mut e, "UPDATE nd SET a = 1"),
-        "unsupported: cannot update view \"nd\" DETAIL: Views containing DISTINCT are not \
-         automatically updatable. HINT: To enable updating the view, provide an INSTEAD OF UPDATE \
+        "cannot update view \"nd\" DETAIL: Views containing DISTINCT are not \
+         automatically updatable.\nHINT:  To enable updating the view, provide an INSTEAD OF UPDATE \
          trigger or an unconditional ON UPDATE DO INSTEAD rule.",
     );
     assert_eq!(
         err(&mut e, "DELETE FROM nl"),
-        "unsupported: cannot delete from view \"nl\" DETAIL: Views containing LIMIT or OFFSET are \
-         not automatically updatable. HINT: To enable deleting from the view, provide an INSTEAD \
+        "cannot delete from view \"nl\" DETAIL: Views containing LIMIT or OFFSET are \
+         not automatically updatable.\nHINT:  To enable deleting from the view, provide an INSTEAD \
          OF DELETE trigger or an unconditional ON DELETE DO INSTEAD rule.",
     );
     assert_eq!(
         err(&mut e, "DELETE FROM nj"),
-        "unsupported: cannot delete from view \"nj\" DETAIL: Views that do not select from a \
-         single table or view are not automatically updatable. HINT: To enable deleting from the \
+        "cannot delete from view \"nj\" DETAIL: Views that do not select from a \
+         single table or view are not automatically updatable.\nHINT:  To enable deleting from the \
          view, provide an INSTEAD OF DELETE trigger or an unconditional ON DELETE DO INSTEAD rule.",
     );
     assert_eq!(
         err(&mut e, "INSERT INTO nu VALUES (1)"),
-        "unsupported: cannot insert into view \"nu\" DETAIL: Views containing UNION, INTERSECT, or \
-         EXCEPT are not automatically updatable. HINT: To enable inserting into the view, provide \
+        "cannot insert into view \"nu\" DETAIL: Views containing UNION, INTERSECT, or \
+         EXCEPT are not automatically updatable.\nHINT:  To enable inserting into the view, provide \
          an INSTEAD OF INSERT trigger or an unconditional ON INSERT DO INSTEAD rule.",
     );
 }
@@ -175,8 +175,8 @@ fn a_with_clause_reports_its_own_reason() {
         .unwrap();
     assert_eq!(
         err(&mut e, "INSERT INTO cv VALUES (1)"),
-        "unsupported: cannot insert into view \"cv\" DETAIL: Views containing WITH are not \
-         automatically updatable. HINT: To enable inserting into the view, provide an INSTEAD OF \
+        "cannot insert into view \"cv\" DETAIL: Views containing WITH are not \
+         automatically updatable.\nHINT:  To enable inserting into the view, provide an INSTEAD OF \
          INSERT trigger or an unconditional ON INSERT DO INSTEAD rule.",
     );
 }
@@ -203,7 +203,7 @@ fn when_several_reasons_apply_pg_names_exactly_one() {
         m.split(" DETAIL: ")
             .nth(1)
             .unwrap()
-            .split(" HINT")
+            .split("\nHINT")
             .next()
             .unwrap()
             .to_string()
@@ -250,8 +250,8 @@ fn merge_names_merge_in_the_hint() {
     );
     assert_eq!(
         m,
-        "unsupported: cannot update view \"gv\" DETAIL: Views containing DISTINCT are not \
-         automatically updatable. HINT: To enable updating the view using MERGE, provide an \
+        "cannot update view \"gv\" DETAIL: Views containing DISTINCT are not \
+         automatically updatable.\nHINT:  To enable updating the view using MERGE, provide an \
          INSTEAD OF UPDATE trigger.",
     );
 }

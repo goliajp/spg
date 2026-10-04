@@ -199,21 +199,8 @@ impl Engine {
         })
     }
 
-    /// v6.7.3 — `COMPACT COLD SEGMENTS` runtime path. Drives the
-    /// engine-layer compaction shim with the default
-    /// 4 MiB segment-size threshold. spg-server intercepts the
-    /// SQL before it reaches the engine on a server build —
-    /// it reads `SPG_COMPACTION_TARGET_SEGMENT_BYTES`, calls
-    /// `Engine::compact_cold_segments_with_target` directly with
-    /// the env value, and persists every merged segment to
-    /// `<db>.spg/segments/`. This arm only fires for engine-only
-    /// callers (spg-embedded, lib tests); in that mode merged
-    /// segments live in memory and are dropped at process exit.
-    /// v7.37.17 (17.6 sibling) — `TRUNCATE [TABLE] <t>[, ...]
-    /// [RESTART IDENTITY]`. Clears every row from each named
-    /// table by dispatching to `Table::truncate()` (already exists
-    /// for internal callers). RESTART IDENTITY additionally resets
-    /// the table's associated sequence back to its start value.
+    /// `TRUNCATE [TABLE] <t>[, ...] [RESTART IDENTITY]`: every row of each
+    /// named table goes, and RESTART IDENTITY resets its sequences.
     pub(crate) fn exec_truncate(
         &mut self,
         tables: &[String],
@@ -223,6 +210,19 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         // v7.39 (round 647) — PG18: TRUNCATE of a parent empties its children
         // too, `ONLY` the parent alone, and is an error on a partitioned one.
+        // a view or a sequence is a relation TRUNCATE cannot empty
+        for n in tables {
+            let cat = self.active_catalog();
+            if cat.get(n).is_none() && (cat.view(n).is_some() || cat.has_sequence(n)) {
+                return Err(EngineError::Raised {
+                    sqlstate: alloc::borrow::Cow::Borrowed("42809"),
+                    message: alloc::format!(
+                        "\"{}\" is not a table",
+                        spg_sql::namespace::relname(n)
+                    ),
+                });
+            }
+        }
         // By key from here on: a written `public.t` is not the path's `t`.
         let keyed: Vec<String> = tables
             .iter()
@@ -254,18 +254,9 @@ impl Engine {
                 }
             }
         }
-        // 9.0.4 — a referenced table cannot simply be emptied. PG 18.6:
-        //
-        // ```text
-        //   ERROR:  0A000: cannot truncate a table referenced in a
-        //                  foreign key constraint
-        //   DETAIL:  Table "m" references "mp".
-        //   HINT:  Truncate table "m" at the same time, or use
-        //          TRUNCATE ... CASCADE.
-        // ```
-        //
-        // A referencing table named in the SAME statement is emptied with
-        // it, and CASCADE pulls the rest in transitively, as on PostgreSQL.
+        // A referenced table cannot simply be emptied: a referencing table
+        // named in the same statement is emptied with it, and CASCADE pulls
+        // the rest in transitively, as on PostgreSQL.
         {
             let mut i = 0;
             while i < targets.len() {
@@ -278,9 +269,11 @@ impl Engine {
                     if !cascade {
                         return Err(EngineError::Unsupported(alloc::format!(
                             "cannot truncate a table referenced in a foreign key constraint\n\
-                             DETAIL:  Table \"{child}\" references \"{name}\".\n\
-                             HINT:  Truncate table \"{child}\" at the same time, or use \
-                             TRUNCATE ... CASCADE."
+                             DETAIL:  Table \"{c}\" references \"{p}\".\n\
+                             HINT:  Truncate table \"{c}\" at the same time, or use \
+                             TRUNCATE ... CASCADE.",
+                            c = spg_sql::namespace::relname(&child),
+                            p = spg_sql::namespace::relname(&name),
                         )));
                     }
                     targets.push(child);

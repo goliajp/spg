@@ -186,20 +186,21 @@ fn view_not_updatable_error(
             verb.keyword,
         )
     };
-    EngineError::Unsupported(alloc::format!(
-        "cannot {} view \"{}\" DETAIL: {} HINT: {}",
-        verb.cannot,
-        view_name,
-        reason.detail(),
-        hint,
-    ))
+    EngineError::Raised {
+        sqlstate: alloc::borrow::Cow::Borrowed("55000"),
+        message: alloc::format!(
+            "cannot {} view \"{}\" DETAIL: {}\nHINT:  {}",
+            verb.cannot,
+            spg_sql::namespace::relname(view_name),
+            reason.detail(),
+            hint,
+        ),
+    }
 }
 
 /// v7.39 (round 267) — the single auto-updatability judgement. The write
 /// paths and `information_schema` both go through it, so the catalog
-/// cannot advertise an updatability the engine does not honour (before
-/// this round it advertised NO for every view while happily writing
-/// through the simple ones).
+/// cannot advertise an updatability the engine does not honour.
 pub(crate) fn view_is_auto_updatable(catalog: &spg_storage::Catalog, view_name: &str) -> bool {
     view_redirect_checked(catalog, view_name).is_ok()
 }
@@ -7759,14 +7760,11 @@ fn build_tuple_pos(
                     .iter()
                     .position(|c| c.name == *name)
                     .ok_or_else(|| {
-                        // v7.39 (read01 round 88) — PG names the relation in an
-                        // INSERT target-column miss: `column "x" of relation "t"
-                        // does not exist` (42703). The bare ColumnNotFound
-                        // ("column \"x\" does not exist") dropped the relation.
+                        // PG names the relation in a target-column miss (42703)
                         EngineError::Unsupported(alloc::format!(
                             "column \"{}\" of relation \"{}\" does not exist",
                             name,
-                            table_name
+                            spg_sql::namespace::relname(table_name)
                         ))
                     })?;
                 if map[idx].is_some() {
@@ -9055,8 +9053,9 @@ fn enrich_not_null(e: EngineError, table: &str) -> EngineError {
     match e {
         EngineError::Storage(spg_storage::StorageError::NullInNotNull { column }) => {
             EngineError::Unsupported(alloc::format!(
-                "null value in column \"{column}\" of relation \"{table}\" \
-                 violates not-null constraint"
+                "null value in column \"{column}\" of relation \"{rel}\" \
+                 violates not-null constraint",
+                rel = spg_sql::namespace::relname(table)
             ))
         }
         other => other,

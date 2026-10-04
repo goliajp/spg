@@ -168,7 +168,7 @@ impl Engine {
                     .ok_or_else(|| {
                         EngineError::Unsupported(alloc::format!(
                             "column \"{col}\" of relation \"{}\" does not exist",
-                            spg_sql::namespace::display_key(tbl)
+                            spg_sql::namespace::relname(tbl)
                         ))
                     })?;
                 let table = relation_oid(cat, tbl).ok_or_else(|| relation_missing(tbl))?;

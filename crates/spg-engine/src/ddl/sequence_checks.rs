@@ -1,4 +1,5 @@
-//! The column a sequence is owned by (`OWNED BY table.column`).
+//! What PostgreSQL checks of a sequence's options: the column it is owned
+//! by (`OWNED BY table.column`), and its bounds.
 
 use alloc::string::String;
 
@@ -37,4 +38,15 @@ impl Engine {
         }
         Ok(())
     }
+}
+
+/// MINVALUE below MAXVALUE, as `CREATE SEQUENCE` and `ALTER SEQUENCE` require.
+pub(crate) fn check_bounds(min: i64, max: i64) -> Result<(), EngineError> {
+    if min < max {
+        return Ok(());
+    }
+    Err(EngineError::Raised {
+        sqlstate: alloc::borrow::Cow::Borrowed("22023"),
+        message: alloc::format!("MINVALUE ({min}) must be less than MAXVALUE ({max})"),
+    })
 }

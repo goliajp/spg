@@ -30,11 +30,7 @@ pub(crate) fn sequence_def(
         None | Some(SeqBound::NoBound) => def_max,
         Some(SeqBound::Value(n)) => n,
     };
-    if min_value > max_value {
-        return Err(EngineError::Unsupported(alloc::format!(
-            "MINVALUE ({min_value}) must be <= MAXVALUE ({max_value})"
-        )));
-    }
+    crate::ddl::sequence_checks::check_bounds(min_value, max_value)?;
     let start = options
         .start
         .unwrap_or(if increment > 0 { min_value } else { max_value });
@@ -101,7 +97,7 @@ impl Engine {
             if existing.owned_by != def.owned_by {
                 return Err(EngineError::Unsupported(alloc::format!(
                     "relation \"{}\" already exists",
-                    def.name
+                    spg_sql::namespace::relname(&def.name)
                 )));
             }
             let _ = self.active_catalog_mut().drop_sequence(&def.name);
@@ -205,8 +201,9 @@ impl Engine {
                 // whole point of the IF EXISTS spelling is that the
                 // operator wanted to know either way.
                 self.notice(alloc::format!(
-                    "column \"{column}\" of relation \"{tbl}\" is not an identity column, \
-                     skipping"
+                    "column \"{column}\" of relation \"{rel}\" is not an identity column, \
+                     skipping",
+                    rel = spg_sql::namespace::relname(tbl)
                 ));
                 return Ok(());
             }
@@ -235,8 +232,7 @@ impl Engine {
     /// refusals never fired. Measured on PG 18.6:
     ///
     /// ```text
-    ///   column "id" of relation "t" must be declared NOT NULL before
-    ///     identity can be added
+    ///   column "id" of relation "t" must be declared NOT NULL before …
     ///   column "id" of relation "t" is already an identity column
     /// ```
     pub(crate) fn alter_column_add_identity(
@@ -257,13 +253,15 @@ impl Engine {
         let col = &table.schema().columns[pos];
         if col.identity.is_some() {
             return Err(EngineError::Unsupported(alloc::format!(
-                "column \"{column}\" of relation \"{tbl}\" is already an identity column"
+                "column \"{column}\" of relation \"{rel}\" is already an identity column",
+                rel = spg_sql::namespace::relname(tbl)
             )));
         }
         if col.nullable {
             return Err(EngineError::Unsupported(alloc::format!(
-                "column \"{column}\" of relation \"{tbl}\" must be declared NOT NULL \
-                 before identity can be added"
+                "column \"{column}\" of relation \"{rel}\" must be declared NOT NULL \
+                 before identity can be added",
+                rel = spg_sql::namespace::relname(tbl)
             )));
         }
         let col = &mut table.schema_mut().columns[pos];
@@ -293,7 +291,8 @@ impl Engine {
         if table.schema().columns[pos].identity.is_none() {
             // PG 18.6's sentence for the same shape on DROP IDENTITY.
             return Err(EngineError::Unsupported(alloc::format!(
-                "column \"{column}\" of relation \"{tbl}\" is not an identity column"
+                "column \"{column}\" of relation \"{rel}\" is not an identity column",
+                rel = spg_sql::namespace::relname(tbl)
             )));
         }
         table.schema_mut().columns[pos].identity = Some(kind);
@@ -304,7 +303,8 @@ impl Engine {
     /// and the relation does not have.
     fn identity_no_such_column(tbl: &str, column: &str) -> EngineError {
         EngineError::Unsupported(alloc::format!(
-            "column \"{column}\" of relation \"{tbl}\" does not exist"
+            "column \"{column}\" of relation \"{rel}\" does not exist",
+            rel = spg_sql::namespace::relname(tbl)
         ))
     }
 }

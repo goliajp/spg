@@ -114,6 +114,15 @@ pub fn is_qualified(key: &str) -> bool {
     key.contains(SEP)
 }
 
+/// A relation's own name (`relname`), without its schema, whether `name` is a
+/// key (`s\0t`) or written out (`s.t`): PostgreSQL's messages about a
+/// relation's columns, constraints and rows name it so.
+#[must_use]
+pub fn relname(name: &str) -> &str {
+    let bare = bare_of(name);
+    bare.rsplit_once('.').map_or(bare, |(_, n)| n)
+}
+
 /// How a key is written in a sentence a client reads: `sa.t` for a
 /// relation in another schema, `t` for one in `public`. PostgreSQL
 /// writes the qualifier the same way (`relation "sa.t" does not exist`).

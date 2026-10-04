@@ -837,10 +837,6 @@ pub enum EvalError {
 impl core::fmt::Display for EvalError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            // v7.39 (read01 round 81) — PG's wording (and SQLSTATE trigger):
-            // `column "x" does not exist`, 42703. The old "column not found: x"
-            // matched none of the wire layer's `does not exist` patterns, so a
-            // missing column reached the client as the generic error class.
             // PostgreSQL 18.6 makes no distinction between a missing
             // function and a missing overload — `nosuchfn(text, integer,
             // date)` and `lower(text, integer)` get the identical
@@ -850,15 +846,12 @@ impl core::fmt::Display for EvalError {
                 write!(f, "function {name}({types}) does not exist")
             }
             Self::ColumnNotFound { name, .. } => write!(f, "column \"{name}\" does not exist"),
-            // v7.39.2 — a QUALIFIED reference prints unquoted and
-            // dotted on PostgreSQL 18.6: `column ea.no_such does not
-            // exist`, where the bare form is `column "no_such" does not
-            // exist` (both measured). The two shapes are not
-            // interchangeable — a caller matching on `ea.no_such` finds
-            // nothing in the quoted one.
+            // a qualified reference prints unquoted and dotted, by the
+            // relation's own name: `column t.no_such does not exist`
             Self::QualifiedColumnNotFound {
                 qualifier, column, ..
             } => {
+                let qualifier = spg_sql::namespace::bare_of(qualifier);
                 write!(f, "column {qualifier}.{column} does not exist")
             }
             // PG's sentences for a qualifier no FROM item answers

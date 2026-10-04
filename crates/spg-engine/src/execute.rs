@@ -3940,8 +3940,7 @@ impl Engine {
     /// carries, checked in PostgreSQL's order before a data row is looked
     /// at: the relation exists, every written column exists on it, and no
     /// column is written twice. A written schema is final
-    /// ([`spg_storage::Catalog::get_written`]): `COPY public.t` filled the
-    /// search path's `t` when another schema ahead of `public` had one.
+    /// ([`spg_storage::Catalog::get_written`]).
     ///
     /// # Errors
     /// `relation "t" does not exist`, `column "x" of relation "t" does
@@ -3972,7 +3971,8 @@ impl Engine {
                         .any(|c| c.name.eq_ignore_ascii_case(name))
                     {
                         return Err(EngineError::Unsupported(alloc::format!(
-                            "column \"{name}\" of relation \"{shown}\" does not exist"
+                            "column \"{name}\" of relation \"{rel}\" does not exist",
+                            rel = spg_sql::namespace::relname(&shown)
                         )));
                     }
                     if cols[..i].iter().any(|p| p.eq_ignore_ascii_case(name)) {

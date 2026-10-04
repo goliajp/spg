@@ -27,7 +27,7 @@ impl Engine {
                 self.notice(alloc::format!(
                     "column \"{}\" of relation \"{}\" already exists, skipping",
                     column.name,
-                    tbl
+                    spg_sql::namespace::relname(tbl)
                 ));
                 return Ok(());
             }
@@ -35,7 +35,7 @@ impl Engine {
             return Err(EngineError::Unsupported(alloc::format!(
                 "column \"{}\" of relation \"{}\" already exists",
                 column.name,
-                tbl
+                spg_sql::namespace::relname(tbl)
             )));
         }
         let col_name = column.name.clone();
@@ -64,10 +64,8 @@ impl Engine {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
         })?;
         let row_count = table.row_count();
-        // 9.2.0 — a default that is computed, or a counter, is computed for
-        // each row, as PostgreSQL does by writing the table out again. It
-        // was computed once and copied: every row one `gen_random_uuid()`,
-        // and NULL for `nextval` and `serial`.
+        // a computed default or a counter is computed for each row, as
+        // PostgreSQL does by writing the table out again
         let per_row = identity_options.is_none()
             && (col_schema.runtime_default.is_some() || col_schema.auto_increment);
         // NOT NULL without a DEFAULT errors when the table has rows, as in PG.
@@ -81,7 +79,8 @@ impl Engine {
             // v7.39 (read01 round 89) — PG's exact wording (23502):
             // `column "req" of relation "t" contains null values`.
             return Err(EngineError::Unsupported(alloc::format!(
-                "column \"{col_name}\" of relation \"{tbl}\" contains null values"
+                "column \"{col_name}\" of relation \"{rel}\" contains null values",
+                rel = spg_sql::namespace::relname(tbl)
             )));
         };
         let serial = col_schema.auto_increment;

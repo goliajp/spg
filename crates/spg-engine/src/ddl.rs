@@ -19,7 +19,7 @@ mod drop_schema;
 pub(crate) mod inherited_columns;
 pub(crate) mod owner_checks;
 mod schema_rename;
-mod sequence_owner;
+pub(crate) mod sequence_checks;
 mod set_schema;
 mod shared_serials;
 mod statistics_ext;
@@ -496,7 +496,8 @@ impl Engine {
                     .find(|c| c.name.eq_ignore_ascii_case(&column))
                 else {
                     return Err(EngineError::Unsupported(alloc::format!(
-                        "column \"{column}\" of relation \"{tbl}\" does not exist"
+                        "column \"{column}\" of relation \"{rel}\" does not exist",
+                        rel = spg_sql::namespace::relname(tbl)
                     )));
                 };
                 col.auto_restart = Some(with.unwrap_or(1));
@@ -633,12 +634,14 @@ impl Engine {
             // restore scripts rely on that).
             if if_exists {
                 self.notice(alloc::format!(
-                    "column \"{column}\" of relation \"{tbl}\" is not a generated column, skipping"
+                    "column \"{column}\" of relation \"{rel}\" is not a generated column, skipping",
+                    rel = spg_sql::namespace::relname(tbl)
                 ));
                 return Ok(());
             }
             return Err(EngineError::Unsupported(alloc::format!(
-                "column \"{column}\" of relation \"{tbl}\" is not a generated column"
+                "column \"{column}\" of relation \"{rel}\" is not a generated column",
+                rel = spg_sql::namespace::relname(tbl)
             )));
         }
         table.schema_mut().columns[pos].generated_stored_expr = None;
@@ -672,7 +675,8 @@ impl Engine {
             .position(|c| c.name.eq_ignore_ascii_case(&column))
             .ok_or_else(|| {
                 EngineError::Unsupported(alloc::format!(
-                    "column \"{column}\" of relation \"{tbl}\" does not exist"
+                    "column \"{column}\" of relation \"{rel}\" does not exist",
+                    rel = spg_sql::namespace::relname(tbl)
                 ))
             })?;
         // `default_text` is what `information_schema.columns`, `pg_attrdef`
@@ -745,7 +749,8 @@ impl Engine {
             .position(|c| c.name.eq_ignore_ascii_case(&column))
             .ok_or_else(|| {
                 EngineError::Unsupported(alloc::format!(
-                    "column \"{column}\" of relation \"{tbl}\" does not exist"
+                    "column \"{column}\" of relation \"{rel}\" does not exist",
+                    rel = spg_sql::namespace::relname(tbl)
                 ))
             })?;
         for (_, row) in table.scan_visible(&snap) {
@@ -1311,7 +1316,8 @@ impl Engine {
         {
             // v7.39 (read01 round 47) — PG wording (42710).
             return Err(EngineError::Unsupported(alloc::format!(
-                "constraint \"{name}\" for relation \"{tbl}\" already exists"
+                "constraint \"{name}\" for relation \"{rel}\" already exists",
+                rel = spg_sql::namespace::relname(tbl)
             )));
         }
         table.schema_mut().foreign_keys.push(storage_fk);
@@ -1392,13 +1398,7 @@ impl Engine {
         if fks.len() != fk_before {
             return Ok(());
         }
-        // 2) Try PK / UNIQUE constraints by their SYNTHESISED name.
-        //    v7.39 (read01 round 48) — resolve through the very
-        //    synthesisers pg_constraint / pg_get_constraintdef report from
-        //    (`pg_unique_conname` / `pg_check_connames`), so a name the
-        //    catalog shows is always a name DROP accepts. The old ad-hoc
-        //    `<table>_uniqN` / `<table>_checkN` prefixes never matched what
-        //    the views printed (`<table>_<col>_key` / `<table>_<col>_check`).
+        // 2) PK / UNIQUE constraints by the name pg_constraint shows for them
         // (Single-column UNIQUE indices that don't have a UC entry need to go
         // through `DROP INDEX <name>` instead — indices are a slice, not a Vec.)
         let uc_hit = table.schema().uniqueness_constraints.iter().position(|uc| {
@@ -1427,7 +1427,8 @@ impl Engine {
         // inconsistency: DROP CONSTRAINT says "of relation" while ADD
         // CONSTRAINT says "for relation" — both are matched verbatim.
         Err(EngineError::Unsupported(alloc::format!(
-            "constraint \"{name}\" of relation \"{tbl}\" does not exist"
+            "constraint \"{name}\" of relation \"{rel}\" does not exist",
+            rel = spg_sql::namespace::relname(tbl)
         )))
     }
 
@@ -1637,7 +1638,8 @@ impl Engine {
             let Some(at) = fk_at else {
                 // PG names the relation it looked in.
                 return Err(EngineError::Unsupported(alloc::format!(
-                    "constraint \"{name}\" of relation \"{tbl}\" does not exist"
+                    "constraint \"{name}\" of relation \"{rel}\" does not exist",
+                    rel = spg_sql::namespace::relname(tbl)
                 )));
             };
             let fk = table.schema().foreign_keys[at].clone();
@@ -1693,7 +1695,8 @@ impl Engine {
             && constraint_name_taken(table, n)
         {
             return Err(EngineError::Unsupported(alloc::format!(
-                "constraint \"{n}\" for relation \"{tbl}\" already exists"
+                "constraint \"{n}\" for relation \"{rel}\" already exists",
+                rel = spg_sql::namespace::relname(tbl)
             )));
         }
         // v7.39 (read01 round 45) — a table may have at most one PRIMARY
@@ -2211,15 +2214,8 @@ impl Engine {
     ) -> Result<(), EngineError> {
         // RESTRICT (the default) refuses what depends on the column;
         // CASCADE removes it first.
-        // 9.0.0 (D8) — a view that READS this column, refused the way
-        // PostgreSQL refuses it. Before the borrow below, because the
-        // check reads the whole catalog.
-        //
-        // ```text
-        //   ERROR:  cannot drop column a of table dt8 because other objects depend on it
-        //   DETAIL:  view dv8 depends on column a of table dt8
-        //   HINT:  Use DROP ... CASCADE to drop the dependent objects too.
-        // ```
+        // a view that reads this column is refused as PostgreSQL refuses
+        // it; before the borrow below, because the check reads the catalog
         if !cascade {
             let readers = self.views_reading_column(tbl, &column);
             if !readers.is_empty() {
@@ -2254,14 +2250,14 @@ impl Engine {
                     // v7.39 (read01 round 46) — PG's IF EXISTS skip NOTICE.
                     self.notice(alloc::format!(
                         "column \"{column}\" of relation \"{}\" does not exist, skipping",
-                        tbl
+                        spg_sql::namespace::relname(tbl)
                     ));
                     return Ok(());
                 }
                 // v7.39 (read01 round 45) — PG wording (42703 at the wire).
                 return Err(EngineError::Unsupported(alloc::format!(
                     "column \"{column}\" of relation \"{}\" does not exist",
-                    tbl
+                    spg_sql::namespace::relname(tbl)
                 )));
             }
         };
@@ -2500,7 +2496,8 @@ impl Engine {
         }
         if constraint_name_taken(table, &new) {
             return Err(EngineError::Unsupported(alloc::format!(
-                "constraint \"{new}\" for relation \"{tbl}\" already exists"
+                "constraint \"{new}\" for relation \"{rel}\" already exists",
+                rel = spg_sql::namespace::relname(tbl)
             )));
         }
         let sch = table.schema_mut();
@@ -2795,7 +2792,8 @@ impl Engine {
         self.freeze_serial_sequences(&old);
         if self.active_catalog().get_written(&new, true).is_some() {
             return Err(EngineError::Unsupported(alloc::format!(
-                "relation \"{new}\" already exists"
+                "relation \"{rel}\" already exists",
+                rel = spg_sql::namespace::relname(&new)
             )));
         }
         self.active_catalog_mut()
@@ -2818,19 +2816,10 @@ impl Engine {
         old: String,
         new: String,
     ) -> Result<(), EngineError> {
-        // v7.15.0 — `ALTER TABLE t RENAME [COLUMN] old TO
-        // new`. Rename the column in the schema; rewrite
-        // every stored source string on this table that
-        // references it as a (potentially-qualified)
-        // column identifier: CHECK predicates, partial-
-        // index predicates, runtime DEFAULT expressions.
-        // Then walk catalog triggers on this table and
-        // patch any `UPDATE OF` column list. Function and
-        // trigger bodies are NOT auto-rewritten — that
-        // surface is dynamic SQL territory; users update
-        // those separately (matches PG plpgsql behavior:
-        // a column rename invalidates name-referencing
-        // plpgsql at call time, not rename time).
+        // Rename the column and every stored text on this table that names
+        // it (CHECK and partial-index predicates, runtime defaults, triggers'
+        // `UPDATE OF` lists); function and trigger bodies are not rewritten,
+        // as on PostgreSQL.
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
         })?;
@@ -2856,7 +2845,7 @@ impl Engine {
             // v7.39 (read01 round 47) — PG wording (42701).
             return Err(EngineError::Unsupported(alloc::format!(
                 "column \"{new}\" of relation \"{}\" already exists",
-                tbl
+                spg_sql::namespace::relname(tbl)
             )));
         }
         // Schema rename first — even idempotent same-name
@@ -3217,7 +3206,7 @@ impl Engine {
             // (an index is a relation, so PG says "relation").
             self.notice(alloc::format!(
                 "relation \"{}\" already exists, skipping",
-                stmt.name
+                spg_sql::namespace::relname(&stmt.name)
             ));
             return Ok(QueryResult::CommandOk {
                 affected: 0,
@@ -4193,7 +4182,7 @@ impl Engine {
             // v7.39 (read01 round 46) — PG's IF NOT EXISTS skip NOTICE.
             self.notice(alloc::format!(
                 "relation \"{}\" already exists, skipping",
-                stmt.name
+                spg_sql::namespace::relname(&stmt.name)
             ));
             // v7.16.2 — PG-strict silent no-op (mailrs round-10
             // surfaced this). v7.13.3's "reconcile by adding
@@ -5965,7 +5954,7 @@ impl Engine {
         if s.if_not_exists && self.active_catalog().has_sequence(&s.name) {
             self.notice(alloc::format!(
                 "relation \"{}\" already exists, skipping",
-                s.name
+                spg_sql::namespace::relname(&s.name)
             ));
         }
         self.active_catalog_mut()
@@ -6026,6 +6015,10 @@ impl Engine {
             Some(SeqBound::Value(n)) => Some(n),
         };
         self.check_owned_by(&s.name, s.options.owned_by.as_ref())?;
+        if let Some(seq) = self.active_catalog().sequence(&s.name) {
+            let min = min_value.unwrap_or(seq.min_value);
+            sequence_checks::check_bounds(min, max_value.unwrap_or(seq.max_value))?;
+        }
         let cat = self.active_catalog_mut();
         let owned_by = s.options.owned_by.map(|ob| match ob {
             spg_sql::ast::SequenceOwnedBy::None => None,

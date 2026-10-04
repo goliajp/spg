@@ -3445,9 +3445,7 @@ pub(crate) fn format_failing_row(row_values: &[Value<'static>]) -> String {
 /// fully-assembled rows (defaults / generated columns already applied).
 /// Raised PRE-WRITE alongside the FK / CHECK guards, so a violating row aborts
 /// the whole statement before any row is written (no partial rows) and carries
-/// PG's `DETAIL: Failing row contains (...)`. Nullability is the schema's own
-/// per-column flag — the same one the storage insert path checks — so this is a
-/// pre-write mirror with the row context, not a second policy.
+/// PG's `DETAIL: Failing row contains (...)`, from the schema's own flag.
 pub(crate) fn enforce_not_null(
     catalog: &Catalog,
     table_name: &str,
@@ -3462,9 +3460,7 @@ pub(crate) fn enforce_not_null(
     for row in rows {
         for (val, col) in row.iter().zip(cols) {
             if val.is_null() && !col.nullable {
-                // v7.39 (round 220) — a NOT NULL that comes from the
-                // column's DOMAIN reports PG's domain wording, not the
-                // column-level 23502 form.
+                // a NOT NULL from the column's domain words it as the domain's
                 if let Some(dname) = &col.user_domain_type
                     && catalog
                         .domain_types()
@@ -3476,10 +3472,11 @@ pub(crate) fn enforce_not_null(
                     )));
                 }
                 return Err(EngineError::Unsupported(alloc::format!(
-                    "null value in column \"{}\" of relation \"{table_name}\" \
+                    "null value in column \"{}\" of relation \"{rel}\" \
                      violates not-null constraint DETAIL: Failing row contains ({}).",
                     col.name,
-                    format_failing_row(row)
+                    format_failing_row(row),
+                    rel = spg_sql::namespace::relname(table_name)
                 )));
             }
         }
@@ -3620,8 +3617,9 @@ pub(crate) fn enforce_check_constraints(
                     .unwrap_or_else(|| alloc::format!("{table_name}_check"));
                 let failing = format_failing_row(row_values);
                 return Err(EngineError::Unsupported(alloc::format!(
-                    "new row for relation \"{table_name}\" violates check constraint \
-                     \"{conname}\" DETAIL: Failing row contains ({failing})."
+                    "new row for relation \"{rel}\" violates check constraint \
+                     \"{conname}\" DETAIL: Failing row contains ({failing}).",
+                    rel = spg_sql::namespace::relname(table_name)
                 )));
             }
         }
@@ -5288,8 +5286,9 @@ pub fn validate_check_against_existing_rows(
         // As on the INSERT path: NULL passes, only definite-false refuses.
         if matches!(v, spg_storage::Value::Bool(false)) {
             return Err(EngineError::Unsupported(alloc::format!(
-                "check constraint \"{conname}\" of relation \"{table_name}\" \
-                 is violated by some row"
+                "check constraint \"{conname}\" of relation \"{rel}\" \
+                 is violated by some row",
+                rel = spg_sql::namespace::relname(table_name)
             )));
         }
     }

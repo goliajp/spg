@@ -9544,7 +9544,10 @@ impl fmt::Display for StorageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             // v7.39 (read01 round 47) — PG's 42P07 wording.
-            Self::DuplicateTable { name } => write!(f, "relation \"{name}\" already exists"),
+            Self::DuplicateTable { name } => {
+                let name = spg_sql::namespace::relname(name);
+                write!(f, "relation \"{name}\" already exists")
+            }
             Self::DuplicateType { name, hint } => {
                 write!(f, "type \"{name}\" already exists")?;
                 if *hint {
@@ -9651,12 +9654,8 @@ impl ColumnSchema {
     /// attributes to copy across. They all pick differently and none picks
     /// them all.
     ///
-    /// Five fields have been lost through that shape so far -- enum identity,
-    /// MySQL fsp, the PG collation name, `ProjectedItem::fold_exempt`, and
-    /// the `collation` enum -- and v7.38.14 alone found four sites dropping
-    /// the last of those. The failure is never loud: `collation` defaults to
-    /// `Binary`, which downstream reads as "byte-wise ON PURPOSE" rather than
-    /// as "unknown", so a dropped declaration presents as a deliberate one.
+    /// A field lost that way is never loud: `collation` defaults to `Binary`,
+    /// which reads as byte-wise on purpose rather than as unknown.
     ///
     /// This constructor copies everything by construction. A field added to
     /// `ColumnSchema` therefore reaches every re-describe site without anyone

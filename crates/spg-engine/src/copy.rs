@@ -194,7 +194,7 @@ pub fn check_listed_column(
     {
         return Err(crate::EngineError::Unsupported(alloc::format!(
             "column \"{column}\" of relation \"{}\" does not exist",
-            spg_sql::namespace::display_key(&target.table)
+            spg_sql::namespace::relname(&target.table)
         )));
     }
     if !target.names.iter().any(|c| c.eq_ignore_ascii_case(column)) {

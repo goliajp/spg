@@ -15400,11 +15400,8 @@ impl crate::Engine {
         ))
     }
 
-    /// The columns a DML statement WRITES must exist on its target. PG's
-    /// wording names the relation as well as the column, which is what
-    /// the INSERT path here has always said; UPDATE said only the
-    /// column, so the same mistake read differently depending on the
-    /// verb.
+    /// The columns a DML statement writes must exist on its target; PG's
+    /// refusal names the relation as well as the column.
     fn require_target_columns<'n>(
         &self,
         cat: &spg_storage::Catalog,
@@ -15425,7 +15422,8 @@ impl crate::Engine {
                 continue;
             }
             return Err(EngineError::Unsupported(alloc::format!(
-                "column \"{c}\" of relation \"{table}\" does not exist"
+                "column \"{c}\" of relation \"{rel}\" does not exist",
+                rel = spg_sql::namespace::relname(table)
             )));
         }
         Ok(())
