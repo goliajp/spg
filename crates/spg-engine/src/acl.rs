@@ -14,17 +14,14 @@
 //!   owner's implicit privileges apply, then materialises the whole list —
 //!   owner's own default entry included — on the first GRANT, and keeps it
 //!   thereafter even if every grant is later revoked.
-//! - A superuser bypasses every check. SPG's superuser rule is the RLS one:
-//!   the default login, and an explicit `SET ROLE admin`, are superuser; any
-//!   other `SET ROLE` is privilege-subject. So enforcement only ever bites a
-//!   session that has explicitly assumed a non-admin role — byte-identical to a
-//!   customer on real PG connected as a superuser.
+//! - A superuser bypasses every check.
 
 mod all_in_schema;
 mod columns;
 pub(crate) mod list;
 mod relation_owner;
 mod schema_gate;
+mod sequence_as_table;
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -215,12 +212,8 @@ impl Engine {
         self.acl_holds_as(table, wanted, None)
     }
 
-    /// v7.39 (round 334, V55) — the same check evaluated as `as_role`
-    /// instead of the session's own. A `SECURITY DEFINER` function's body
-    /// is authorised as the function's OWNER, which is the whole point of
-    /// the form: it lets an owner expose controlled access to a table the
-    /// caller cannot read directly. `None` means "the session's role", so
-    /// every existing caller is unchanged.
+    /// The same check judged as `as_role` (a `SECURITY DEFINER` body runs as
+    /// the function's owner), or as the session's role for `None`.
     pub(crate) fn acl_holds_as(&self, table: &str, wanted: u16, as_role: Option<&str>) -> bool {
         // the session goes through `is_superuser`, not its role's name: an
         // unverified login only names itself. Only an explicit `as_role`
@@ -258,18 +251,8 @@ impl Engine {
     /// spells SELECT/INSERT/UPDATE/DELETE and `ReadOnly` is SELECT; `Admin`
     /// never reaches here, being a superuser.
     ///
-    /// Scope is the whole point, and getting it wrong was measured. The
-    /// baseline belongs to the account, not to any role a statement happens
-    /// to be judged against: `SET ROLE x` is an explicit request to act with
-    /// x's own grants, which is PG's semantics and what the round-57 pins
-    /// hold — they were locked against a live PG18 oracle, and a first
-    /// version of this that keyed on the role being judged rather than the
-    /// authenticated identity dismantled six of them, `SET ROLE bob`
-    /// silently regaining table access the ACL denies it.
-    ///
-    /// So: only when no SET ROLE is in effect AND the login identity was
-    /// verified. Unverified sessions are superusers anyway (see
-    /// `is_superuser`) and never reach this.
+    /// It belongs to the verified login account, and only while no SET ROLE
+    /// is in effect: `SET ROLE x` acts with x's own grants, as on PostgreSQL.
     pub(crate) fn coarse_tier_privs(&self) -> u16 {
         self.coarse_role_privs(self.session_user())
     }
@@ -738,13 +721,8 @@ impl Engine {
         Ok(())
     }
 
-    /// The SELECT-level gate. `acl_check_statement` covers the statement
-    /// dispatchers, but the read path has FOUR public entries that hand a
-    /// `SelectStatement` straight to the executor (the prepared, arena,
-    /// streaming and streaming-prepared fast paths) — and two of those
-    /// short-circuit before `exec_select_cancel`. Each is a way into the data,
-    /// so each takes the gate: a check that only lives on the "normal" path is
-    /// not a check.
+    /// The SELECT-level gate, taken by every read entry (prepared, arena and
+    /// both streaming paths), not only the one `acl_check_statement` covers.
     pub(crate) fn acl_check_select(&self, s: &SelectStatement) -> Result<(), EngineError> {
         self.acl_check_select_as(s, None)
     }
@@ -856,6 +834,12 @@ impl Engine {
             if self.view_oid(t).is_some() && column_masks.is_empty() {
                 continue;
             }
+            if self.active_catalog().sequence(t).is_some() {
+                match column_masks.first().and_then(|(_, cols)| cols.first()) {
+                    Some(c) => return Err(self.refuse_sequence_columns(t, c)),
+                    None => continue,
+                }
+            }
             let Some(tb) = self.active_catalog().get(t) else {
                 return Err(crate::acl::list::relation_missing(self.active_catalog(), t));
             };
@@ -879,7 +863,21 @@ impl Engine {
         for r in grantees {
             self.acl_check_role_exists(r)?;
         }
+        let all = g.privileges.is_empty()
+            || g.privileges
+                .iter()
+                .any(|p| p.word.eq_ignore_ascii_case("ALL"));
+        let as_seq = crate::acl::list::Change {
+            mask: 0,
+            grantees,
+            grant,
+            grant_option: g.grant_option,
+        };
         for t in tables {
+            if self.active_catalog().sequence(t).is_some() {
+                self.grant_sequence_as_table(t, all, table_mask, &as_seq)?;
+                continue;
+            }
             if self.view_oid(t).is_some() {
                 let change = crate::acl::list::Change {
                     mask: table_mask,
