@@ -3,6 +3,8 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use spg_storage::OidClass;
+
 use crate::{Engine, EngineError, QueryResult};
 
 impl Engine {
@@ -49,21 +51,15 @@ impl Engine {
                 })
                 .collect();
             if !owned.is_empty() || !functions.is_empty() || !stats.is_empty() {
+                let listed = self.schema_listing(&functions, &owned, &stats);
                 if !cascade {
                     // 9.0.2 — PostgreSQL 18.6's own sentence, each dependent
                     // on its own DETAIL line (measured). The message was a
                     // Rust string continuation that kept its indentation, so
                     // it arrived with thirty spaces in the middle and a count
                     // where PostgreSQL names the objects.
-                    let detail: Vec<String> = functions
+                    let detail: Vec<String> = listed
                         .iter()
-                        .map(|(key, shown)| (object_kind(key), shown.clone()))
-                        .chain(self.cascade_listing(&owned))
-                        .chain(
-                            stats
-                                .iter()
-                                .map(|(_, shown)| ("statistics object", shown.clone())),
-                        )
                         .map(|(kind, obj)| alloc::format!("{kind} {obj} depends on schema {name}"))
                         .chain(
                             collated
@@ -89,15 +85,8 @@ impl Engine {
                 //
                 // A sequence a column OWNS goes with its table silently, as
                 // an index does, so it is not listed.
-                let listed: Vec<(&'static str, String)> = functions
-                    .iter()
-                    .map(|(key, shown)| (object_kind(key), shown.clone()))
-                    .chain(self.cascade_listing(&owned))
-                    .chain(
-                        stats
-                            .iter()
-                            .map(|(_, shown)| ("statistics object", shown.clone())),
-                    )
+                let listed: Vec<(&'static str, String)> = listed
+                    .into_iter()
                     .chain(
                         collated
                             .iter()
@@ -213,6 +202,65 @@ impl Engine {
                 cat.clear_object_owner(kind, ty);
             }
         }
+    }
+}
+
+impl Engine {
+    /// What a schema holds, as `(kind, name)` in the order PostgreSQL lists
+    /// it: the order it was made in. A sequence a column owns goes with its
+    /// table and is not listed.
+    fn schema_listing(
+        &self,
+        objects: &[(String, String)],
+        relations: &[String],
+        stats: &[(String, String)],
+    ) -> Vec<(&'static str, String)> {
+        let cat = self.active_catalog();
+        let oid = |class: OidClass, key: &str| cat.oid_of(class, key).map_or(i64::MAX, i64::from);
+        let mut out: Vec<(i64, &'static str, String)> = Vec::new();
+        for (key, shown) in objects {
+            let marked = [
+                (TYPE_MARK, OidClass::Type),
+                (CONVERSION_MARK, OidClass::Conversion),
+                (COLLATION_MARK, OidClass::Collation),
+                (TS_CONFIG_MARK, OidClass::TsConfig),
+                (AGGREGATE_MARK, OidClass::Function),
+            ]
+            .into_iter()
+            .find_map(|(mark, class)| key.strip_prefix(mark).map(|k| oid(class, k)));
+            let at = marked.unwrap_or_else(|| oid(OidClass::Function, key));
+            out.push((at, object_kind(key), shown.clone()));
+        }
+        for k in relations {
+            let kind = if cat.materialized_views().contains_key(k) {
+                "materialized view"
+            } else if cat.get_written(k, true).is_some() {
+                "table"
+            } else if cat.views_all().contains_key(k) {
+                "view"
+            } else if cat
+                .sequences_all()
+                .get(k)
+                .is_some_and(|d| d.owned_by.is_none())
+            {
+                "sequence"
+            } else {
+                continue;
+            };
+            let at = crate::system_catalog::relation_oid(cat, k).unwrap_or(i64::MAX);
+            out.push((at, kind, spg_sql::namespace::display_key(k)));
+        }
+        for (key, shown) in stats {
+            out.push((
+                oid(OidClass::StatisticsExt, key),
+                "statistics object",
+                shown.clone(),
+            ));
+        }
+        out.sort_by_key(|(at, _, _)| *at);
+        out.into_iter()
+            .map(|(_, kind, shown)| (kind, shown))
+            .collect()
     }
 }
 

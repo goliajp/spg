@@ -6778,35 +6778,6 @@ impl Engine {
         self.follow_table_move(tbl, &moved, target)
     }
 
-    /// 9.0.2 — the objects a CASCADE names, as `(kind, name)`, in the
-    /// order PostgreSQL lists them for the shapes measured: tables, then
-    /// views, then the sequences no column owns.
-    pub(crate) fn cascade_listing(&self, keys: &[String]) -> Vec<(&'static str, String)> {
-        let cat = self.active_catalog();
-        let shown = |k: &str| spg_sql::namespace::display_key(k);
-        let mut out = Vec::new();
-        for k in keys {
-            if cat.materialized_views().contains_key(k) {
-                out.push(("materialized view", shown(k)));
-            } else if cat.get_written(k, true).is_some() {
-                out.push(("table", shown(k)));
-            }
-        }
-        for k in keys {
-            if cat.views_all().contains_key(k) {
-                out.push(("view", shown(k)));
-            }
-        }
-        for k in keys {
-            if let Some(def) = cat.sequences_all().get(k)
-                && def.owned_by.is_none()
-            {
-                out.push(("sequence", shown(k)));
-            }
-        }
-        out
-    }
-
     /// PostgreSQL's CASCADE notice: one object on one line, more than one
     /// behind a count with the list in DETAIL.
     pub(crate) fn notice_cascade(&mut self, objects: &[(&'static str, String)]) {
