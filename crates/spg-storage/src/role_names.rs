@@ -52,6 +52,7 @@ impl Catalog {
     /// `REASSIGN OWNED BY old TO new`: what `old` owns, `new` owns; its
     /// grants and policies stay `old`'s.
     pub fn reassign_owned(&mut self, old: &str, new: &str) {
+        self.reassign_owned_acls(old, new);
         self.retarget_role(old, new, false);
     }
 

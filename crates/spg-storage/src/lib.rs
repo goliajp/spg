@@ -32,6 +32,7 @@ pub mod name_context;
 mod nsw;
 mod object_acls;
 mod oids;
+mod owner_acls;
 pub mod persistent;
 pub mod persistent_btree;
 pub mod posting;
@@ -66,6 +67,7 @@ pub use comments::{
 pub use conversions::ConversionDef;
 pub use estimates::{RelEstimates, RelSize};
 pub use oids::{NEW_OID_FLOOR, OidClass, TRANSIENT_OID_FLOOR};
+pub use owner_acls::acl_new_owner;
 pub use reg_array::{RegElem, RegItem};
 pub use reg_kind::RegKind;
 pub use reg_seen::{note_reg_columns, note_reg_type, reg_columns_seen};
@@ -414,10 +416,7 @@ pub enum DataType {
     ///   Polygon = varlena ([u32 n][Point*n])            OID 604
     ///   Line    = 24 B fixed (f64 a + f64 b + f64 c)    OID 628
     ///   Circle  = 24 B fixed (Point center + f64 r)     OID 718
-    /// Catalog tags 50..56. FILE_VERSION 48+ (same window as β/γ/δ;
-    /// no separate bump). Geometric operators (`<->` / `@>` / `&&`
-    /// / `<<` / `>>` / `~=`) are a planner-integration follow-up,
-    /// parallel to the Range operator defer in e2e_pg_range.rs.
+    /// Catalog tags 50..56, FILE_VERSION 48+.
     Point,
     Lseg,
     Path,

@@ -85,6 +85,12 @@ impl Engine {
                 )));
             }
         }
+        if current {
+            let old = self.database_acl_owner();
+            if let Some(acl) = self.active_catalog_mut().database_acl_mut() {
+                crate::acl::list::change_owner(acl, &old, role);
+            }
+        }
         self.active_catalog_mut()
             .set_object_owner(NonTableKind::Database, name, role);
         Ok(())

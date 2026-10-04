@@ -145,7 +145,7 @@ impl Engine {
             return Ok(());
         }
         let roles = self.effective_users().effective_roles(self.current_role());
-        if crate::acl::database_privs_of(self.active_catalog(), &roles) & priv_bits::CREATE != 0 {
+        if self.database_privs(&roles) & priv_bits::CREATE != 0 {
             return Ok(());
         }
         let database: String = self

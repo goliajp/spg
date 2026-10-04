@@ -47,7 +47,7 @@ pub(crate) const FUNCTION: Defaults = Defaults {
 pub(crate) const DATABASE: Defaults = Defaults {
     owner: priv_bits::ALL_DATABASE,
     public: priv_bits::CONNECT | priv_bits::TEMPORARY,
-    public_first: false,
+    public_first: true,
 };
 
 impl Defaults {
@@ -141,32 +141,7 @@ pub(crate) fn edit(
     }
 }
 
-/// An ACL's old owner replaced by the new one, as grantee and as grantor,
-/// with entries that now coincide merged.
-pub(crate) fn change_owner(acl: &mut Vec<AclItem>, old: &str, new: &str) {
-    for a in acl.iter_mut() {
-        if a.grantee.eq_ignore_ascii_case(old) {
-            a.grantee = String::from(new);
-        }
-        if a.grantor.eq_ignore_ascii_case(old) {
-            a.grantor = String::from(new);
-        }
-    }
-    let mut merged: Vec<AclItem> = Vec::with_capacity(acl.len());
-    for a in acl.drain(..) {
-        match merged
-            .iter_mut()
-            .find(|m| m.grantee == a.grantee && m.grantor == a.grantor)
-        {
-            Some(m) => {
-                m.privs |= a.privs;
-                m.grantable |= a.grantable;
-            }
-            None => merged.push(a),
-        }
-    }
-    *acl = merged;
-}
+pub(crate) use spg_storage::acl_new_owner as change_owner;
 
 /// The object a GRANT or REVOKE names, for its sentences: `kind` as in
 /// "permission denied for table t", `name` as the warnings quote it.

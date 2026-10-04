@@ -147,14 +147,10 @@ pub(crate) fn render_relacl(schema: &TableSchema) -> Option<String> {
 /// with PG's defaults when nothing has been granted yet.
 pub(crate) fn database_privs_of(
     cat: &spg_storage::Catalog,
+    owner: &str,
     roles: &alloc::collections::BTreeSet<String>,
 ) -> u16 {
-    crate::acl::list::held(
-        cat.database_acl(),
-        crate::acl::list::DATABASE,
-        crate::session::BOOTSTRAP_ROLE,
-        roles,
-    )
+    crate::acl::list::held(cat.database_acl(), crate::acl::list::DATABASE, owner, roles)
 }
 
 /// v7.39 (read01 round 59) — the privileges `roles` hold on ONE column: its own
@@ -1233,11 +1229,8 @@ pub(crate) fn bare_table_ref(name: String) -> TableRef {
 // v7.39 (read01 round 60) — the NON-TABLE objects: sequences, the schema, the
 // database.
 //
-// The trap here is that PG's default for these is NOT "nobody holds anything".
-// PUBLIC holds USAGE on the `public` schema, and CONNECT + TEMPORARY on the
-// database, out of the box — but NOT CREATE on either (PG 15 revoked the
-// schema one). A model that started them empty would deny every role's first
-// SELECT, and a model that started them full would let any role create tables.
+// PUBLIC starts with USAGE on `public` and CONNECT + TEMPORARY on the
+// database, and CREATE on neither (PG 15 revoked the schema one).
 // ===========================================================================
 
 impl Engine {
@@ -1249,9 +1242,18 @@ impl Engine {
     }
 
     /// The privileges `roles` hold on the database.
-    #[allow(dead_code)]
     pub(crate) fn database_privs(&self, roles: &alloc::collections::BTreeSet<String>) -> u16 {
-        database_privs_of(self.active_catalog(), roles)
+        database_privs_of(self.active_catalog(), &self.database_acl_owner(), roles)
+    }
+
+    /// The owner the database's ACL is kept for: its `ALTER DATABASE …
+    /// OWNER TO` one, else the bootstrap superuser.
+    pub(crate) fn database_acl_owner(&self) -> String {
+        let name = self.session_param("spg.database").unwrap_or("spg");
+        self.database_owner(name).map_or_else(
+            || String::from(crate::role_directory::RoleDirectory::of(self).owner_name(None)),
+            String::from,
+        )
     }
 
     /// The privileges `roles` hold on one sequence: its ACL's, or with none
@@ -1288,13 +1290,13 @@ impl Engine {
         }
     }
 
-    /// GRANT / REVOKE on the database, owned by the bootstrap superuser.
+    /// GRANT / REVOKE on the database.
     pub(crate) fn acl_apply_database(
         &mut self,
         name: &str,
         change: &crate::acl::list::Change<'_>,
     ) -> Result<(), EngineError> {
-        let owner = String::from(crate::role_directory::RoleDirectory::of(self).owner_name(None));
+        let owner = self.database_acl_owner();
         let target = crate::acl::list::Target {
             kind: "database",
             name,
@@ -1331,10 +1333,7 @@ impl Engine {
 }
 
 // ===========================================================================
-// v7.39 (read01 round 61) — FUNCTION privileges. Round 60's lesson again, in a
-// third shape: PG's default is not "empty". EXECUTE is granted to PUBLIC out of
-// the box, and `proacl` stays NULL to say so — so a function is callable by
-// everyone until someone REVOKEs it FROM PUBLIC.
+// FUNCTION privileges: PUBLIC holds EXECUTE until revoked, `proacl` NULL.
 // ===========================================================================
 
 /// v7.39 (read01 round 61) — how many arguments a stored function declares,

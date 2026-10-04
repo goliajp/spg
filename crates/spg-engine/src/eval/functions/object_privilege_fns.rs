@@ -111,7 +111,10 @@ pub(super) fn apply(
     } else if superuser {
         valid
     } else {
-        crate::acl::database_privs_of(cat, &roles)
+        ctx.engine.map_or_else(
+            || crate::acl::database_privs_of(cat, crate::session::BOOTSTRAP_ROLE, &roles),
+            |e| e.database_privs(&roles),
+        )
     };
     Ok(Value::Bool(held & bit != 0))
 }

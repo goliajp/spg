@@ -131,9 +131,7 @@ impl Engine {
         }
         let owns_schema = cat.user_schemas().iter().any(|s| owns(cat.schema_owner(s)));
         let roles = self.effective_users().effective_roles(to);
-        if owns_schema
-            && crate::acl::database_privs_of(cat, &roles) & spg_storage::priv_bits::CREATE == 0
-        {
+        if owns_schema && self.database_privs(&roles) & spg_storage::priv_bits::CREATE == 0 {
             let database = self.session_param("spg.database").unwrap_or("spg");
             return Err(EngineError::Raised {
                 sqlstate: Cow::Borrowed("42501"),
