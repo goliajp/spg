@@ -40,7 +40,8 @@ fn pg_namespace_lists_information_schema() {
             .unwrap(),
     );
     assert_eq!(r.len(), 1);
-    assert_eq!(r[0][0], Value::BigInt(13000));
+    // PostgreSQL 18.6's own oid for it
+    assert_eq!(r[0][0], Value::BigInt(13293));
 }
 
 #[test]

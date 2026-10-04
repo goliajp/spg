@@ -4,6 +4,7 @@
 //! catalog (or Engine state, for roles/settings/users) to a
 //! `(schema, rows)` pair that `materialise_meta_view` installs.
 
+mod builtin_relations;
 mod conversions;
 mod dropped_attributes;
 mod function_oids;
@@ -4241,7 +4242,7 @@ pub(crate) fn schema_name_for_oid(cat: &Catalog, oid: i64) -> Option<alloc::stri
     let name = match oid {
         11 => "pg_catalog",
         2200 => "public",
-        13000 => "information_schema",
+        spg_sql::catalog_registry::INFORMATION_SCHEMA_OID => "information_schema",
         _ => return None,
     };
     Some(alloc::string::String::from(name))
@@ -4720,28 +4721,23 @@ pub(crate) fn synth_pg_class(
             crate::acl::list::render(def.acl.as_deref()).map_or(Value::Null, Value::text),
         ]));
     }
-    // v7.39 (round 623, S05b) — the catalogs themselves.
-    // `SELECT count(*) FROM pg_class WHERE relname = 'pg_class'` answered 0.
-    // SPG's catalogs were invisible to the catalogs, so a tool asking what
-    // relations exist saw the user's tables and nothing that would let it
-    // ask about the catalogs it was about to query.
-    // `relnamespace` is pg_catalog's oid, which is what keeps them OUT of
-    // everything that lists user relations: every such query filters on the
-    // namespace (pg_dump, psql \dt, and SPG's own pg_tables all do), and a
-    // catalog landing in `public` would show up as a table the user owns.
-    // relkind 'r' and relpersistence 'p', as PG reports for its own.
-    for (name, oid, relkind, _) in CATALOG_RELATIONS {
-        let relnatts = catalog_relation_columns(name, cat)
+    // The built-in relations, each in its own namespace (pg_catalog or
+    // information_schema), which keeps them out of every listing of user
+    // relations, all of which filter on the namespace.
+    for r in builtin_relations::all(cat) {
+        let relnatts = r
+            .columns
+            .as_ref()
             .map_or(0, |c| i16::try_from(c.len()).unwrap_or(i16::MAX));
         rows.push(Row::new(alloc::vec![
-            Value::BigInt(*oid),
-            Value::text((*name).to_string()),
-            Value::BigInt(11), // relnamespace — pg_catalog
+            Value::BigInt(r.oid),
+            Value::text(r.name.to_string()),
+            Value::BigInt(r.namespace),
             Value::BigInt(0),  // reltype
             Value::BigInt(0),  // reloftype
             Value::BigInt(10), // relowner
             Value::BigInt(2),  // relam — heap
-            Value::BigInt(*oid),
+            Value::BigInt(r.oid),
             Value::BigInt(0),
             Value::Int(0),     // relpages
             Value::Real(-1.0), // reltuples — never analysed
@@ -4753,7 +4749,7 @@ pub(crate) fn synth_pg_class(
             // 9.0.0 — the catalog says which kind it is: `pg_stats` and
             // the ten views beside it are `v` on PostgreSQL 18.6, and
             // every one of them read `r` here.
-            char1(relkind), // relkind
+            char1(r.relkind), // relkind
             Value::SmallInt(relnatts),
             Value::SmallInt(0),
             Value::Bool(false), // relhasrules
@@ -5274,16 +5270,10 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
             ]));
         }
     }
-    // v7.39 (round 623, S05b) — the catalogs' OWN columns.
-    // This loop walked the user's relations only, so `pg_attribute` could
-    // not answer what columns `pg_class` has — the question a tool asks
-    // BEFORE it queries pg_class. PG has 2584 such rows; SPG had none.
-    // The types are what the relation actually publishes, read off the
-    // synth's schema, so a column added to a catalog shows up here without
-    // anyone remembering to. `attnotnull` follows the schema's own
-    // nullability; the rest is what a plain column reports.
-    for (name, oid, _, _) in CATALOG_RELATIONS {
-        let Some(cols) = catalog_relation_columns(name, cat) else {
+    // The built-in relations' own columns, read off what each publishes;
+    // `attnotnull` follows its nullability, the rest is a plain column's.
+    for r in builtin_relations::all(cat) {
+        let Some(cols) = r.columns else {
             continue;
         };
         for (i, col) in cols.iter().enumerate() {
@@ -5291,7 +5281,7 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
             let attnum = (i + 1) as i16;
             let typlen: i16 = pg_type_len(col.ty);
             rows.push(Row::new(alloc::vec![
-                Value::BigInt(*oid),
+                Value::BigInt(r.oid),
                 Value::text(col.name.clone()),
                 Value::BigInt(attr_type_oid(cat, col)),
                 Value::Null, // attstattarget
@@ -5318,7 +5308,10 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
                 Value::Null,                              // attmissingval
             ]));
         }
-        push_system_attributes(&mut rows, *oid);
+        // a view has no system columns
+        if r.relkind != "v" {
+            push_system_attributes(&mut rows, r.oid);
+        }
     }
     (schema, rows)
 }
@@ -15395,7 +15388,7 @@ pub(crate) fn synth_pg_type(
             "-",
         );
         // typnamespace → information_schema, typbasetype → the base type.
-        row.values[2] = Value::BigInt(13000);
+        row.values[2] = Value::BigInt(spg_sql::catalog_registry::INFORMATION_SCHEMA_OID);
         if let Some(slot) = schema.iter().position(|c| c.name == "typbasetype") {
             row.values[slot] = Value::BigInt(base_oid);
         }
@@ -21185,7 +21178,7 @@ pub(crate) fn builtin_schema_oid(name: &str) -> Option<i32> {
     match name {
         "pg_catalog" => Some(11),
         "public" => Some(2200),
-        "information_schema" => Some(13000),
+        "information_schema" => Some(13293),
         _ => None,
     }
 }

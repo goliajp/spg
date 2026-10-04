@@ -2831,19 +2831,13 @@ fn eval_cast_arm(
                         .iter()
                         .find(|(_, o, ..)| *o == oid)
                         .map(|(n, ..)| alloc::string::String::from(*n))
+                        .or_else(|| {
+                            spg_sql::catalog_registry::information_schema_relation_for_oid(oid)
+                                .map(|n| alloc::format!("information_schema.{n}"))
+                        })
                 })
         {
-            // 9.0.0 — keep the OID. This answered the NAME as plain text,
-            // so an oid cast to regclass rendered right and was wrong for
-            // everything else: `pg_typeof(16387::regclass)` said `text`
-            // where PG 18.6 says `regclass`, `(oid::regclass)::bigint`
-            // failed with `invalid input syntax for type bigint:
-            // "zz_last"` where PG gives the oid back, and
-            // `ORDER BY oid::regclass` sorted by NAME where PG sorts by
-            // OID (measured: PG `zz_last, aa_first`, SPG `aa_first,
-            // zz_last`). The NAME cast one line down already answers
-            // `Value::RegClass`; this is the same object arriving from
-            // the other side.
+            // the oid stays: a regclass compares, sorts and casts as one
             return Ok(Value::RegClass(oid, name.into_boxed_str()));
         }
     }
@@ -2974,14 +2968,8 @@ fn eval_cast_arm(
             Value::BigInt(n) => Some(*n),
             _ => None,
         };
-        // 9.0.0 (C8) — through `relation_name_for_oid`, which is the one
-        // that knows what a relation of ANOTHER database is, what a
-        // foreign session's temporary table is, and what a key's display
-        // name is. This was a second implementation — a bare positional
-        // `nth(oid - 16384)` over the raw list — and it answered the
-        // STORED KEY, so `16385::regclass` on a two-database server
-        // rendered `c8a`: the key `c8a\0public\0c8t` truncated at the
-        // separator on its way to the client.
+        // through `relation_name_for_oid`, which knows another database's
+        // relations, other sessions' temporary tables and display names
         if let (Some(oid), Some(cat)) = (oid_in, ctx.catalog)
             && let Some(name) = crate::system_catalog::relation_name_for_oid(cat, oid)
         {
@@ -2991,6 +2979,14 @@ fn eval_cast_arm(
             && s.trim() == "-"
         {
             return Ok(Value::RegClass(0, "-".into()));
+        }
+        if let Value::Text(s) = &v
+            && let Some(oid) = s
+                .trim()
+                .strip_prefix("information_schema.")
+                .and_then(spg_sql::catalog_registry::information_schema_relation_oid)
+        {
+            return Ok(Value::RegClass(oid, s.trim().into()));
         }
         if let (Value::Text(s), Some(cat)) = (&v, ctx.catalog) {
             // 9.0.0 (C9) — `'sa.t'::regclass` names the relation in `sa`.

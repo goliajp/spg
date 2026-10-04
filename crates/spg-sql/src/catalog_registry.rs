@@ -176,3 +176,98 @@ pub fn is_catalog_relation(name: &str) -> bool {
         .iter()
         .any(|(n, _, _, _)| n.eq_ignore_ascii_case(name))
 }
+
+/// `information_schema`'s own oid on PostgreSQL 18.6.
+pub const INFORMATION_SCHEMA_OID: i64 = 13293;
+
+/// `(name, oid, relkind)` for every relation of `information_schema`, read
+/// off PostgreSQL 18.6's own `pg_class` like the list above.
+pub const INFORMATION_SCHEMA_RELATIONS: &[(&str, i64, &str)] = &[
+    ("_pg_foreign_data_wrappers", 13592, "v"),
+    ("_pg_foreign_servers", 13604, "v"),
+    ("_pg_foreign_table_columns", 13583, "v"),
+    ("_pg_foreign_tables", 13616, "v"),
+    ("_pg_user_mappings", 13629, "v"),
+    ("administrable_role_authorizations", 13327, "v"),
+    ("applicable_roles", 13322, "v"),
+    ("attributes", 13331, "v"),
+    ("character_sets", 13336, "v"),
+    ("check_constraint_routine_usage", 13341, "v"),
+    ("check_constraints", 13346, "v"),
+    ("collation_character_set_applicability", 13356, "v"),
+    ("collations", 13351, "v"),
+    ("column_column_usage", 13361, "v"),
+    ("column_domain_usage", 13366, "v"),
+    ("column_options", 13588, "v"),
+    ("column_privileges", 13371, "v"),
+    ("column_udt_usage", 13376, "v"),
+    ("columns", 13381, "v"),
+    ("constraint_column_usage", 13386, "v"),
+    ("constraint_table_usage", 13391, "v"),
+    ("data_type_privileges", 13573, "v"),
+    ("domain_constraints", 13396, "v"),
+    ("domain_udt_usage", 13401, "v"),
+    ("domains", 13405, "v"),
+    ("element_types", 13578, "v"),
+    ("enabled_roles", 13410, "v"),
+    ("foreign_data_wrapper_options", 13596, "v"),
+    ("foreign_data_wrappers", 13600, "v"),
+    ("foreign_server_options", 13608, "v"),
+    ("foreign_servers", 13612, "v"),
+    ("foreign_table_options", 13621, "v"),
+    ("foreign_tables", 13625, "v"),
+    ("information_schema_catalog_name", 13313, "v"),
+    ("key_column_usage", 13414, "v"),
+    ("parameters", 13419, "v"),
+    ("referential_constraints", 13424, "v"),
+    ("role_column_grants", 13429, "v"),
+    ("role_routine_grants", 13443, "v"),
+    ("role_table_grants", 13506, "v"),
+    ("role_udt_grants", 13535, "v"),
+    ("role_usage_grants", 13544, "v"),
+    ("routine_column_usage", 13433, "v"),
+    ("routine_privileges", 13438, "v"),
+    ("routine_routine_usage", 13447, "v"),
+    ("routine_sequence_usage", 13452, "v"),
+    ("routine_table_usage", 13457, "v"),
+    ("routines", 13462, "v"),
+    ("schemata", 13467, "v"),
+    ("sequences", 13471, "v"),
+    ("sql_features", 13476, "r"),
+    ("sql_implementation_info", 13481, "r"),
+    ("sql_parts", 13486, "r"),
+    ("sql_sizing", 13491, "r"),
+    ("table_constraints", 13496, "v"),
+    ("table_privileges", 13501, "v"),
+    ("tables", 13510, "v"),
+    ("transforms", 13515, "v"),
+    ("triggered_update_columns", 13520, "v"),
+    ("triggers", 13525, "v"),
+    ("udt_privileges", 13530, "v"),
+    ("usage_privileges", 13539, "v"),
+    ("user_defined_types", 13548, "v"),
+    ("user_mapping_options", 13634, "v"),
+    ("user_mappings", 13639, "v"),
+    ("view_column_usage", 13553, "v"),
+    ("view_routine_usage", 13558, "v"),
+    ("view_table_usage", 13563, "v"),
+    ("views", 13568, "v"),
+];
+
+/// The oid of `information_schema.<name>`.
+#[must_use]
+pub fn information_schema_relation_oid(name: &str) -> Option<i64> {
+    INFORMATION_SCHEMA_RELATIONS
+        .iter()
+        .find(|(n, ..)| n.eq_ignore_ascii_case(name))
+        .map(|(_, oid, _)| *oid)
+}
+
+/// The `information_schema` relation an oid names.
+#[must_use]
+pub fn information_schema_relation_for_oid(oid: i64) -> Option<&'static str> {
+    INFORMATION_SCHEMA_RELATIONS
+        .iter()
+        .find(|(_, o, _)| *o == oid)
+        .map(|(n, ..)| *n)
+}

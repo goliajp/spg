@@ -651,6 +651,7 @@ mod e2e_database_rename_920;
 mod e2e_extension_schema_920;
 mod e2e_function_moves_920;
 mod e2e_generated_dump_920;
+mod e2e_information_schema_class_920;
 mod e2e_merge_pipeline_903;
 mod e2e_observability_904;
 mod e2e_qualified_table_refs_920;

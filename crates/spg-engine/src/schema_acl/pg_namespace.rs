@@ -70,7 +70,7 @@ pub(crate) fn synth_pg_namespace(
             acl("public"),
         ]),
         Row::new(alloc::vec![
-            Value::BigInt(13000),
+            Value::BigInt(spg_sql::catalog_registry::INFORMATION_SCHEMA_OID),
             Value::text("information_schema"),
             owner("information_schema"),
             acl("information_schema"),
