@@ -85,7 +85,7 @@ impl Parser {
                 } else {
                     self.advance();
                 }
-                roles.extend(self.ident_list()?);
+                roles.extend(self.parse_role_name_list()?);
             } else if matches!(self.peek(), Token::In) {
                 self.advance();
                 self.expect_keyword_ident("schema")?;

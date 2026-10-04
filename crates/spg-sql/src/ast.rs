@@ -386,7 +386,7 @@ impl TableLockMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OwnedAction {
     /// Give them to this role.
-    Reassign(String),
+    Reassign(RoleSpec),
     /// Drop them, and revoke what was granted to the roles.
     Drop { cascade: bool },
 }
@@ -577,7 +577,7 @@ pub enum Statement {
     },
     /// `REASSIGN OWNED BY r, … TO n` and `DROP OWNED BY r, … [CASCADE]`.
     OwnedBy {
-        roles: Vec<String>,
+        roles: Vec<RoleSpec>,
         action: OwnedAction,
     },
     /// A statement SPG performs nothing for whose operand PostgreSQL still
@@ -1380,26 +1380,8 @@ pub enum IsolationLevel {
 }
 
 impl IsolationLevel {
-    /// Canonical PG-style display name, as `SHOW transaction_isolation`
-    /// would return it. v7.39 (round 770, F31 tranche 6 #154) — PG
-    /// KEEPS the "read uncommitted" label (measured: `BEGIN ISOLATION
-    /// LEVEL READ UNCOMMITTED; SHOW transaction_isolation` answers
-    /// `read uncommitted`) and only BEHAVES as read committed; the old
-    /// fold renamed the label too.
-    /// v7.39 — the MySQL display name, which is NOT the PG one: MySQL
-    /// hyphenates and upper-cases. Measured on MySQL 9.7.2 by setting
-    /// each level and reading `@@transaction_isolation` back:
-    /// `READ-UNCOMMITTED` / `READ-COMMITTED` / `REPEATABLE-READ` /
-    /// `SERIALIZABLE` (the last has no hyphen because it is one word).
-    ///
-    /// This exists so the two MySQL surfaces cannot drift: both
-    /// `SHOW VARIABLES` and `@@transaction_isolation` used to carry
-    /// their own hard-coded literal, and the literals disagreed —
-    /// one said `REPEATABLE-READ` while the engine ran read committed.
-    /// v7.39 — parse what `default_transaction_isolation` holds. PG
-    /// accepts the SQL spellings and stores them lower-cased with a
-    /// space; anything else is not a level this understands and the
-    /// caller keeps its own default rather than guessing.
+    /// A `default_transaction_isolation` value in PG's spellings, or `None`
+    /// for anything else, which the caller leaves at its own default.
     #[must_use]
     pub fn from_pg_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
@@ -1411,6 +1393,7 @@ impl IsolationLevel {
         }
     }
 
+    /// MySQL's spelling, as `@@transaction_isolation` reads back.
     #[must_use]
     pub fn as_mysql_str(self) -> &'static str {
         match self {
@@ -6784,17 +6767,20 @@ impl fmt::Display for Statement {
                 }
                 Ok(())
             }
-            Self::OwnedBy { roles, action } => match action {
-                OwnedAction::Reassign(to) => {
-                    write!(f, "REASSIGN OWNED BY {} TO {to}", roles.join(", "))
+            Self::OwnedBy { roles, action } => {
+                let roles: Vec<String> = roles.iter().map(ToString::to_string).collect();
+                match action {
+                    OwnedAction::Reassign(to) => {
+                        write!(f, "REASSIGN OWNED BY {} TO {to}", roles.join(", "))
+                    }
+                    OwnedAction::Drop { cascade } => write!(
+                        f,
+                        "DROP OWNED BY {}{}",
+                        roles.join(", "),
+                        if *cascade { " CASCADE" } else { "" }
+                    ),
                 }
-                OwnedAction::Drop { cascade } => write!(
-                    f,
-                    "DROP OWNED BY {}{}",
-                    roles.join(", "),
-                    if *cascade { " CASCADE" } else { "" }
-                ),
-            },
+            }
             Self::ValidateOnly { kind, names } => match kind {
                 ValidateOnlyKind::RoleName => {
                     write!(f, "DROP OWNED BY {}", names.join(", "))

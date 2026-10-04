@@ -2204,11 +2204,7 @@ impl Parser {
                     return Err(self.err("expected TO after REASSIGN OWNED BY <role>".into()));
                 }
                 self.advance();
-                let to = self
-                    .take_role_names()?
-                    .into_iter()
-                    .next()
-                    .unwrap_or_default();
+                let to = self.parse_role_spec()?;
                 return Ok(Statement::OwnedBy {
                     roles,
                     action: crate::ast::OwnedAction::Reassign(to),
@@ -3120,17 +3116,10 @@ impl Parser {
             Token::Drop => {
                 self.advance();
                 match self.peek() {
-                    // v7.37.17 (17.6 sibling) — DROP OWNED BY <role>
-                    // [, ...] [CASCADE | RESTRICT]. pg_dumpall emits
-                    // around DROP ROLE cleanup. SPG has no role-owner
-                    // model, so consume to boundary as a no-op.
+                    // DROP OWNED BY <role> [, ...] [CASCADE | RESTRICT]
                     Token::Ident(s) | Token::QuotedIdent(s)
                         if s.eq_ignore_ascii_case("owned") =>
                     {
-                        // v7.39 (round 696) — still a no-op (SPG has no
-                        // role-owner model), but the ROLE is carried out so
-                        // the engine can refuse one that does not exist,
-                        // which is what PG18 does.
                         self.advance();
                         if self.peek_is_by() {
                             self.advance();
@@ -4825,6 +4814,11 @@ impl Parser {
                 self.advance();
                 self.parse_create_user_after_keyword(false)
             }
+            // `CREATE GROUP` is CREATE ROLE's older spelling
+            Token::Group => {
+                self.advance();
+                self.parse_create_user_after_keyword(false)
+            }
             // v7.39 (RLS) — `CREATE POLICY name ON table …`.
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("policy") => {
                 self.advance();
@@ -6377,7 +6371,11 @@ impl Parser {
             self.advance();
             return Ok(r);
         }
-        Ok(RoleSpec::Named(self.expect_ident_like()?))
+        let at = self.pos;
+        match self.expect_ident_like()? {
+            n if n == "none" && !self.mysql_dialect => Err(self.err_at(at, role::reserved(&n))),
+            n => Ok(RoleSpec::Named(n)),
+        }
     }
 
     fn parse_alter_sequence_after_keyword(&mut self) -> Result<Statement, ParseError> {
@@ -8786,8 +8784,10 @@ impl Parser {
         let name = if matches!(self.peek(), Token::All) {
             self.advance();
             String::from("all")
-        } else {
+        } else if is_database {
             self.expect_ident_or_string()?
+        } else {
+            self.parse_existing_role_name()?
         };
         // `ALTER ROLE ALL SET …` is PG's every-role scope (oid 0).
         let all = name.eq_ignore_ascii_case("all");
@@ -8854,7 +8854,7 @@ impl Parser {
     }
 
     fn parse_create_user_after_keyword(&mut self, is_user: bool) -> Result<Statement, ParseError> {
-        let name = self.expect_ident_or_string()?;
+        let name = self.parse_new_role_name()?;
         if self.peek_keyword_ident("with") {
             self.advance();
         }
@@ -8925,19 +8925,6 @@ impl Parser {
     }
 
     /// v7.39 (RLS) — `TO role [, role]*`; caller has consumed `TO`.
-    fn parse_policy_roles(&mut self) -> Result<Vec<String>, ParseError> {
-        let mut roles = Vec::new();
-        loop {
-            roles.push(self.expect_ident_like()?);
-            if matches!(self.peek(), Token::Comma) {
-                self.advance();
-            } else {
-                break;
-            }
-        }
-        Ok(roles)
-    }
-
     /// v7.39 (RLS) — `CREATE POLICY name ON table [AS {PERMISSIVE|RESTRICTIVE}]
     /// [FOR cmd] [TO roles] [USING (expr)] [WITH CHECK (expr)]`. Caller consumed
     /// `CREATE POLICY`.
@@ -8977,7 +8964,7 @@ impl Parser {
         let mut roles = Vec::new();
         if matches!(self.peek(), Token::To) {
             self.advance();
-            roles = self.parse_policy_roles()?;
+            roles = self.parse_role_name_list()?;
         }
 
         let mut using = None;
@@ -9096,7 +9083,7 @@ impl Parser {
         let mut roles = None;
         if matches!(self.peek(), Token::To) {
             self.advance();
-            roles = Some(self.parse_policy_roles()?);
+            roles = Some(self.parse_role_name_list()?);
         }
         let mut using = None;
         if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("using"))
@@ -10735,7 +10722,7 @@ impl Parser {
             {
                 // NB: the enclosing `match self.advance()` already consumed
                 // ROLE/USER; the cursor is at the name.
-                let name = self.expect_ident_or_string()?;
+                let name = self.parse_existing_role_name()?;
                 return self.parse_alter_role_tail(name);
             }
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("collation") => {
@@ -24055,12 +24042,10 @@ impl Parser {
     /// 9.2.0 — the roles of `DROP OWNED BY` / `REASSIGN OWNED BY`, for the
     /// engine to check they exist. CURRENT_USER and its kin always do, so
     /// they are left out (they were checked as roles of those names).
-    fn take_role_names(&mut self) -> Result<Vec<String>, ParseError> {
+    fn take_role_names(&mut self) -> Result<Vec<crate::ast::RoleSpec>, ParseError> {
         let mut out = Vec::new();
         loop {
-            if let crate::ast::RoleSpec::Named(n) = self.parse_role_spec()? {
-                out.push(n);
-            }
+            out.push(self.parse_role_spec()?);
             if matches!(self.peek(), Token::Comma) {
                 self.advance();
             } else {

@@ -65,6 +65,12 @@ impl Engine {
         };
         let flags = self.role_flags_with(base, &s.attrs)?;
         self.check_create_role(superuser, &flags)?;
+        if s.name.starts_with("pg_") {
+            return Err(EngineError::Unsupported(format!(
+                "role name \"{}\" is reserved DETAIL: Role names starting with \"pg_\" are reserved.",
+                s.name
+            )));
+        }
         // a role a CREATEROLE role makes is the maker's to administer
         let maker = (!self.is_superuser()).then(|| String::from(self.current_role()));
         // the server installs an RNG; without one the salt comes from the name

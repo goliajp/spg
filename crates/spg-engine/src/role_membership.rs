@@ -69,8 +69,9 @@ impl Engine {
         grant: bool,
         opts: &RoleGrantOpts,
     ) -> Result<QueryResult, EngineError> {
+        // PUBLIC (the empty name) is not a role one can be a member of
         for r in roles.iter().chain(members) {
-            self.acl_check_role_exists(r)?;
+            self.acl_check_role_exists(if r.is_empty() { "public" } else { r })?;
         }
         let by = opts.granted_by.as_ref().map(|r| self.role_named_by(r));
         for r in roles {

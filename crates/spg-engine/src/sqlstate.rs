@@ -196,7 +196,15 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     }
     // a parse failure is 42601; its position rides the separate `P` field
     if let EngineError::Parse(_) = e {
-        return (alloc::borrow::Cow::Borrowed("42601"), e.to_string());
+        let msg = e.to_string();
+        // a role name the grammar reserves is refused while parsing
+        let code =
+            if msg.contains("\" is reserved") || msg.contains("cannot be used as a role name") {
+                "42939"
+            } else {
+                "42601"
+            };
+        return (alloc::borrow::Cow::Borrowed(code), msg);
     }
     let msg = e.to_string();
     // Map constraint violations to their PG SQLSTATE class-23 codes so
@@ -412,26 +420,13 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         "42701"
     } else if msg.contains("column \"") && msg.contains("does not exist") {
         "42703"
-    // v7.39.2 — PG's QUALIFIED form carries no quotes: `column
-    // ea.no_such does not exist`. The quoted pattern above cannot
-    // see it, and without this the state fell through to the
-    // generic one.
-    // 9.0.0 — on the STRIPPED message. The classification runs on the
-    // full Display, which starts with the error's class (`eval: `), so
-    // a rule anchored at the start never fired: a qualified column PG
-    // reports as 42703 reached the wire as the generic 42000.
+    // the qualified form carries no quotes (`column ea.no_such does not
+    // exist`); matched past the error's class prefix
     } else if strip_error_class(&msg).starts_with("column ") && msg.ends_with(" does not exist") {
         "42703"
-    // v7.39 (read01 round 47) — constraint errors must be classified
-    // BEFORE the table/relation patterns below: PG's RENAME CONSTRAINT
-    // wording ("constraint \"c\" for table \"t\" does not exist") also
-    // contains `table "`, which would otherwise steal it for 42P01.
-    // A duplicate object (constraint / type) is 42710; a missing one is
-    // 42704 UNDEFINED_OBJECT.
-    // The dup-constraint pattern must be narrow: PG's 23505 duplicate-key
-    // message also carries `constraint "t_pkey"` and a DETAIL ending in
-    // "already exists.", so key on PG's distinctive "for relation" /
-    // "for table" qualifier, which only the DDL form has.
+    // constraint errors come before the table patterns, which their
+    // `for table "t"` would match; the duplicate-key 23505 message names a
+    // constraint too, so a duplicate one is keyed on "for relation/table"
     } else if msg.contains("constraint \"")
         && (msg.contains("\" for relation \"") || msg.contains("\" for table \""))
         && msg.contains("already exists")
@@ -670,7 +665,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             // catch-all 42000 — so a migration tool that branches on
             // 2BP01 to run the CASCADE form saw an unclassified error.
             || msg.contains("because other objects depend on")
-            || msg.contains("because it is required by the database system")
+            || msg.contains("required by the database system")
     {
         "2BP01"
     // v7.39 (read01 round 62) — an overloaded name with no signature to

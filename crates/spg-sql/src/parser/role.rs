@@ -67,7 +67,7 @@ impl Parser {
                     } else {
                         self.expect_keyword_ident("to")?;
                     }
-                    let new_name = self.expect_ident_or_string()?;
+                    let new_name = self.parse_new_role_name()?;
                     return Ok(Statement::AlterRoleRename { name, new_name });
                 }
                 Token::Ident(w) if w.eq_ignore_ascii_case("password") => {
@@ -109,4 +109,64 @@ impl Parser {
             names: alloc::vec![name],
         })
     }
+
+    /// The name of a role being made or renamed. `none` and `public` are
+    /// reserved, and the unquoted CURRENT_USER family is not a name here; a
+    /// string is a MySQL account name and is taken as written.
+    pub(super) fn parse_new_role_name(&mut self) -> Result<String, ParseError> {
+        let at = self.pos;
+        if let Token::Ident(w) = self.peek() {
+            if matches!(w.as_str(), "current_user" | "current_role" | "session_user") {
+                let msg = alloc::format!(
+                    "{} cannot be used as a role name here",
+                    w.to_ascii_uppercase()
+                );
+                return Err(self.err_at(at, msg));
+            }
+        }
+        let ident = !matches!(self.peek(), Token::String(_));
+        let name = self.expect_ident_or_string()?;
+        if ident && !self.mysql_dialect && (name == "none" || name == "public") {
+            return Err(self.err_at(at, reserved(&name)));
+        }
+        Ok(name)
+    }
+
+    /// The name of a role that should exist. `none` is reserved; `public` is
+    /// left for the caller to find missing.
+    pub(super) fn parse_existing_role_name(&mut self) -> Result<String, ParseError> {
+        let at = self.pos;
+        let ident = !matches!(self.peek(), Token::String(_));
+        let name = self.expect_ident_or_string()?;
+        if ident {
+            self.refuse_none(at, &name)?;
+        }
+        Ok(name)
+    }
+
+    /// `role [, …]` where each names a role, as a policy's TO list does.
+    pub(super) fn parse_role_name_list(&mut self) -> Result<alloc::vec::Vec<String>, ParseError> {
+        let mut out = alloc::vec::Vec::new();
+        loop {
+            let at = self.pos;
+            let name = self.expect_ident_like()?;
+            self.refuse_none(at, &name)?;
+            out.push(name);
+            if !matches!(self.peek(), Token::Comma) {
+                return Ok(out);
+            }
+            self.advance();
+        }
+    }
+
+    fn refuse_none(&self, at: usize, name: &str) -> Result<(), ParseError> {
+        if name == "none" && !self.mysql_dialect {
+            return Err(self.err_at(at, reserved(name)));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn reserved(name: &str) -> String {
+    alloc::format!("role name \"{name}\" is reserved")
 }

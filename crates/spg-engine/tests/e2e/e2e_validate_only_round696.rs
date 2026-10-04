@@ -79,9 +79,16 @@ fn round696_owned_by_refuses_a_missing_role() {
     let mut e = Engine::new();
     assert!(err_of(&mut e, "DROP OWNED BY nosuch696").contains("nosuch696"));
     assert!(err_of(&mut e, "REASSIGN OWNED BY nosuch696 TO postgres").contains("nosuch696"));
-    // The bootstrap role, and the session's own, are accepted.
-    ok(&mut e, "DROP OWNED BY postgres");
-    ok(&mut e, "REASSIGN OWNED BY postgres TO postgres");
+    // The bootstrap role exists; what it owns is the system's (2BP01).
+    for sql in [
+        "DROP OWNED BY postgres",
+        "REASSIGN OWNED BY postgres TO postgres",
+    ] {
+        assert!(
+            err_of(&mut e, sql).contains("required by the database system"),
+            "{sql}"
+        );
+    }
 }
 
 /// PG18 refuses this whatever it names, because no label provider is
@@ -115,7 +122,11 @@ fn round696_the_session_identity_is_a_role() {
     assert_ne!(me.len(), 0);
     ok(&mut e, &format!("SET ROLE {me}"));
     ok(&mut e, "SET ROLE NONE");
-    ok(&mut e, &format!("DROP OWNED BY {me}"));
+    let dropped = err_of(&mut e, &format!("DROP OWNED BY {me}"));
+    assert!(
+        dropped.contains("required by the database system"),
+        "{dropped}"
+    );
     // And it is visible where a role should be visible.
     let listed = match e.execute("SELECT rolname FROM pg_roles").unwrap() {
         QueryResult::Rows { rows, .. } => rows

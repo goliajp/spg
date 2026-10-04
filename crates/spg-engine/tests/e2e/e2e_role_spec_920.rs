@@ -35,11 +35,16 @@ fn grant_and_revoke_take_the_sessions_role() {
         "GRANT SELECT ON rg TO CURRENT_USER",
         "REVOKE SELECT ON rg FROM CURRENT_ROLE",
         "GRANT SELECT ON rg TO PUBLIC, CURRENT_USER",
-        "DROP OWNED BY CURRENT_USER",
     ] {
         e.execute(sql)
             .unwrap_or_else(|err| panic!("{sql}: {err:?}"));
     }
+    // the engine's own identity owns the system's objects
+    let dropped = format!("{}", e.execute("DROP OWNED BY CURRENT_USER").unwrap_err());
+    assert!(
+        dropped.contains("required by the database system"),
+        "{dropped}"
+    );
     for sql in [
         "GRANT SELECT ON rg TO \"current_user\"",
         "GRANT rr TO \"session_user\"",

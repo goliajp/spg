@@ -12,13 +12,15 @@ use crate::{Engine, EngineError, QueryResult};
 impl Engine {
     pub(crate) fn exec_owned_by(
         &mut self,
-        roles: &[String],
+        roles: &[spg_sql::ast::RoleSpec],
         action: &OwnedAction,
     ) -> Result<QueryResult, EngineError> {
+        let roles: Vec<String> = roles.iter().map(|r| self.role_named_by(r)).collect();
         let to = match action {
-            OwnedAction::Reassign(to) => Some(to.as_str()),
+            OwnedAction::Reassign(to) => Some(self.role_named_by(to)),
             OwnedAction::Drop { .. } => None,
         };
+        let to = to.as_deref();
         for r in roles.iter().map(String::as_str).chain(to) {
             if !self.role_exists(r) {
                 return Err(EngineError::Unsupported(alloc::format!(
@@ -27,12 +29,23 @@ impl Engine {
             }
         }
         let verb = if to.is_some() { "reassign" } else { "drop" };
-        for r in roles {
+        for r in &roles {
             self.require_privileges_of(r, verb, "objects owned by it")?;
+        }
+        // a role no CREATE ROLE made owns the system's own objects
+        let what = if to.is_some() {
+            "reassign ownership of"
+        } else {
+            "drop"
+        };
+        if let Some(r) = roles.iter().find(|r| !self.effective_users().contains(r)) {
+            return Err(EngineError::Unsupported(alloc::format!(
+                "cannot {what} objects owned by role {r} because they are required by the database system"
+            )));
         }
         let Some(to) = to else {
             let cascade = matches!(action, OwnedAction::Drop { cascade: true });
-            for r in roles {
+            for r in &roles {
                 self.drop_owned(r, cascade)?;
             }
             return Ok(QueryResult::CommandOk {
@@ -41,10 +54,10 @@ impl Engine {
             });
         };
         self.require_privileges_of(to, verb, "objects to it")?;
-        for r in roles {
+        for r in &roles {
             self.require_new_owner_may_create(r, to)?;
         }
-        for r in roles {
+        for r in &roles {
             self.active_catalog_mut().reassign_owned(r, to);
         }
         Ok(QueryResult::CommandOk {
