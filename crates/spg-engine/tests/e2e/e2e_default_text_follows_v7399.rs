@@ -152,7 +152,7 @@ fn a_runtime_default_follows_too() {
     // The volatile path stores the expression rather than a value, and
     // it has its own branch in the setter.
     let mut e = seeded();
-    e.execute("ALTER TABLE m1 ALTER COLUMN c SET DEFAULT now()")
+    e.execute("ALTER TABLE m1 ALTER COLUMN c SET DEFAULT length(now()::text)")
         .unwrap();
     let v = view_default(&mut e, "c").expect("a default");
     assert!(

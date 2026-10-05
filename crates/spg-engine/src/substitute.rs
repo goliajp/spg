@@ -454,22 +454,9 @@ fn array_elements(v: &Value) -> Option<alloc::vec::Vec<Expr>> {
         .ok()
 }
 
-/// that need lossy textual round-trip (BYTEA, arrays, ts*)
-/// surface as an Unsupported error so the caller can add a cast
-/// in the inner SELECT.
-/// v7.39.13 — as [`value_to_literal_expr_permissive`], told the type the
-/// value came OUT of.
-///
-/// `Value::Timestamp` is what a `timestamp` and a `timestamptz` both
-/// hold, so a literal built from the value alone is a wall clock with
-/// no offset. `INSERT … SELECT` materialises its source rows through
-/// here, and the assignment on the other side then read that wall
-/// clock in the session's zone: under `Asia/Tokyo` an instant copied
-/// between two timestamptz columns moved nine hours, every time, with
-/// no cast and no subquery anywhere in the statement.
-///
-/// The source column's type is right there in the same `QueryResult`
-/// the rows came from — it was being discarded by a `..` pattern.
+/// [`value_to_literal_expr_permissive`], told the type the value came out
+/// of: `Value::Timestamp` holds both `timestamp` and `timestamptz`, and a
+/// wall clock with no offset would be read again in the session's zone.
 pub(crate) fn value_to_literal_expr_permissive_typed(
     v: Value,
     src: Option<spg_storage::DataType>,
@@ -481,17 +468,21 @@ pub(crate) fn value_to_literal_expr_permissive_typed(
 }
 
 pub(crate) fn value_to_literal_expr_permissive(v: Value) -> Result<Expr, EngineError> {
-    // v7.39 (round 621) — an ARRAY goes back through its own text form, cast
-    // to its own type: the road Tid, UUID and BYTEA already take.
-    //
-    // Without it `INSERT INTO b SELECT * FROM a` failed outright whenever `a`
-    // had an array column, for EVERY array type — so array data could not be
-    // moved between tables at all, and neither could `CREATE TABLE … AS
-    // SELECT` carry one. The error told the caller to "add an explicit CAST in
-    // the inner SELECT"; the cast did not help either, because the value still
-    // arrived here as an array on its way back to a literal.
+    // an array comes back as its elements cast to its own type, which an
+    // assignment then judges as that type (`ARRAY[]` alone has none)
     if let Some(elems) = array_elements(&v) {
-        return Ok(Expr::Array(elems));
+        let own = v
+            .data_type()
+            .map(crate::conversions::pg_type_name_for_error);
+        return Ok(
+            match own.map(|t| spg_sql::parser::parse_expression(&alloc::format!("NULL::{t}"))) {
+                Some(Ok(Expr::Cast { target, .. })) => Expr::Cast {
+                    expr: alloc::boxed::Box::new(Expr::Array(elems)),
+                    target,
+                },
+                _ => Expr::Array(elems),
+            },
+        );
     }
     let lit = match v {
         Value::Null => Literal::Null,
@@ -568,11 +559,8 @@ pub(crate) fn value_to_literal_expr_permissive(v: Value) -> Result<Expr, EngineE
             });
         }
         Value::Vector(xs) => Literal::Vector(xs.into_owned()),
-        // Date / Timestamp / Timestamptz / Numeric round-trip
-        // through a TEXT literal that `coerce_value` re-parses
-        // against the target column type.
-        // 9.2.0 — through the type's own text form, which knows the
-        // infinities and BC; see `canonical_cast`.
+        // dates go through their own text form, which knows the
+        // infinities and BC; see `canonical_cast`
         v @ Value::Date(_) => return canonical_cast(&v),
         // Untyped, as before: `timestamp` and `timestamptz` both hold this
         // value, and a cast to either would be read in the session's zone
@@ -582,6 +570,16 @@ pub(crate) fn value_to_literal_expr_permissive(v: Value) -> Result<Expr, EngineE
             &v,
             &spg_storage::DataType::Timestamp,
         )),
+        // a finite numeric stays typed, so the column it is written to
+        // converts it as an assignment (an integer column rounds it)
+        Value::Numeric {
+            scaled,
+            scale,
+            kind: spg_storage::NumericKind::Finite,
+        } => Literal::Numeric {
+            unscaled: scaled,
+            scale,
+        },
         Value::Numeric {
             scaled,
             scale,

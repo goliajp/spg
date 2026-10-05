@@ -658,11 +658,11 @@ impl Engine {
         &mut self,
         tbl: &str,
         column: String,
-        default_expr: spg_sql::ast::Expr,
+        mut default_expr: spg_sql::ast::Expr,
     ) -> Result<(), EngineError> {
         self.check_table_expr(tbl, &default_expr, crate::expr_names::Place::Default)?;
-        // Volatile defaults (now(), nextval(), …) go through the
-        // runtime_default path; literal defaults freeze into `default`.
+        let written = self.fit_set_default(tbl, &column, &mut default_expr)?;
+        // volatile defaults run per row; literal ones freeze into `default`
         let display = alloc::format!("{}", default_expr);
         let is_runtime = matches!(default_expr, spg_sql::ast::Expr::FunctionCall { .. });
         let literal_value = if is_runtime {
@@ -687,7 +687,7 @@ impl Engine {
         // `default_text` is what `information_schema.columns`, `pg_attrdef`
         // and the dump read, so it follows the default.
         let ty = table.schema().columns[pos].ty;
-        let text = deparse_default(&default_expr, ty);
+        let text = deparse_default(&written, ty);
         let col = &mut table.schema_mut().columns[pos];
         col.default_text = Some(text);
         // numbered from the sequence the default names, as CREATE TABLE does
@@ -7569,7 +7569,7 @@ fn pg_parenless_keyword(name: &str) -> Option<&'static str> {
 ///     types per operand (`'hi' || 'there'` → PG `('hi'::text ||
 ///     'there'::text)`). Full parity needs PG's recursive `get_rule_expr`
 ///     constant-typing deparser.
-fn deparse_default(expr: &Expr, col_ty: DataType) -> alloc::string::String {
+pub(crate) fn deparse_default(expr: &Expr, col_ty: DataType) -> alloc::string::String {
     match expr {
         // Bare string literal → PG's typed-literal form `'…'::<coltype>`.
         // 7.38.1 S5.2 — the typed-literal cast must name the SQL type

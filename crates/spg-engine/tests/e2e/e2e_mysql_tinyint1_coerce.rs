@@ -12,6 +12,14 @@
 use spg_engine::{Engine, QueryResult};
 use spg_storage::Value;
 
+// MySQL semantics, so a MySQL session: PostgreSQL has no int-to-boolean
+// assignment and refuses the same INSERT
+fn mysql() -> Engine {
+    let mut e = Engine::new();
+    e.set_mysql_dialect(true);
+    e
+}
+
 fn rows(r: QueryResult) -> Vec<Vec<Value<'static>>> {
     match r {
         QueryResult::Rows { rows, .. } => rows.into_iter().map(|r| r.values).collect(),
@@ -21,7 +29,7 @@ fn rows(r: QueryResult) -> Vec<Vec<Value<'static>>> {
 
 #[test]
 fn insert_int_one_becomes_bool_true() {
-    let mut e = Engine::new();
+    let mut e = mysql();
     e.execute("CREATE TABLE t (id INT NOT NULL, flag TINYINT(1) NOT NULL)")
         .unwrap();
     e.execute("INSERT INTO t VALUES (1, 1)").unwrap();
@@ -31,7 +39,7 @@ fn insert_int_one_becomes_bool_true() {
 
 #[test]
 fn insert_int_zero_becomes_bool_false() {
-    let mut e = Engine::new();
+    let mut e = mysql();
     e.execute("CREATE TABLE t (id INT NOT NULL, flag TINYINT(1) NOT NULL)")
         .unwrap();
     e.execute("INSERT INTO t VALUES (1, 0)").unwrap();
@@ -41,7 +49,7 @@ fn insert_int_zero_becomes_bool_false() {
 
 #[test]
 fn insert_mixed_int_literals_round_trip() {
-    let mut e = Engine::new();
+    let mut e = mysql();
     e.execute("CREATE TABLE t (id INT NOT NULL, flag TINYINT(1) NOT NULL)")
         .unwrap();
     e.execute("INSERT INTO t VALUES (1, 0), (2, 1), (3, 1)")
@@ -55,7 +63,7 @@ fn insert_mixed_int_literals_round_trip() {
 #[test]
 fn nonzero_int_is_truthy_mysql_semantics() {
     // MySQL: any non-zero integer is truthy when stored in TINYINT(1).
-    let mut e = Engine::new();
+    let mut e = mysql();
     e.execute("CREATE TABLE t (id INT NOT NULL, flag TINYINT(1) NOT NULL)")
         .unwrap();
     e.execute("INSERT INTO t VALUES (1, 2), (2, 99), (3, -1)")
@@ -68,7 +76,7 @@ fn nonzero_int_is_truthy_mysql_semantics() {
 
 #[test]
 fn null_remains_null_for_nullable_column() {
-    let mut e = Engine::new();
+    let mut e = mysql();
     e.execute("CREATE TABLE t (id INT NOT NULL, flag TINYINT(1) NULL)")
         .unwrap();
     e.execute("INSERT INTO t VALUES (1, NULL)").unwrap();
@@ -78,7 +86,7 @@ fn null_remains_null_for_nullable_column() {
 
 #[test]
 fn update_int_to_tinyint1_coerces() {
-    let mut e = Engine::new();
+    let mut e = mysql();
     e.execute("CREATE TABLE t (id INT NOT NULL, flag TINYINT(1) NOT NULL)")
         .unwrap();
     e.execute("INSERT INTO t VALUES (1, 0)").unwrap();
@@ -91,7 +99,7 @@ fn update_int_to_tinyint1_coerces() {
 fn bigint_literal_coerces() {
     // Wide MySQL dumps sometimes emit the boolean column with a
     // BIGINT-shaped literal (e.g. `1000000`). Still truthy.
-    let mut e = Engine::new();
+    let mut e = mysql();
     e.execute("CREATE TABLE t (id INT NOT NULL, flag TINYINT(1) NOT NULL)")
         .unwrap();
     e.execute("INSERT INTO t VALUES (1, 1000000)").unwrap();
@@ -103,7 +111,7 @@ fn bigint_literal_coerces() {
 fn boolean_literal_still_works_phase_4_3_regression() {
     // Phase 4.3 already supported `TRUE` / `FALSE` literals;
     // P0-46 must not break that path.
-    let mut e = Engine::new();
+    let mut e = mysql();
     e.execute("CREATE TABLE t (id INT NOT NULL, flag TINYINT(1) NOT NULL)")
         .unwrap();
     e.execute("INSERT INTO t VALUES (1, TRUE), (2, FALSE)")
@@ -120,7 +128,7 @@ fn explicit_bool_column_also_accepts_int_literals() {
     // PG itself does not, but the customer surface (PG-clones
     // like ClickHouse, MySQL) does, and we want a single coerce
     // path for both spellings.
-    let mut e = Engine::new();
+    let mut e = mysql();
     e.execute("CREATE TABLE t (id INT NOT NULL, flag BOOLEAN NOT NULL)")
         .unwrap();
     e.execute("INSERT INTO t VALUES (1, 0), (2, 1)").unwrap();

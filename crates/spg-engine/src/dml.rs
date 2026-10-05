@@ -830,7 +830,7 @@ impl Engine {
         stmt: &spg_sql::ast::UpdateStatement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
-        let rewritten = self.cast_assignments_to_reg_columns(stmt);
+        let rewritten = self.assign_update(stmt)?;
         let stmt = rewritten.as_ref().unwrap_or(stmt);
         let table = stmt.table.clone();
         self.bump_table_change(&table);
@@ -2625,12 +2625,12 @@ impl Engine {
         stmt: &spg_sql::ast::MergeStatement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
-        // v7.39 (round 149) — writable CTE outer body (MERGE): PG 15
-        // allows `WITH <ctes> MERGE INTO …`; each CTE materialises
-        // first and its alias resolves as a source relation.
+        // each leading CTE materialises first and resolves as a source
         if !stmt.ctes.is_empty() {
             return self.exec_merge_with_ctes(stmt.clone(), cancel);
         }
+        let rewritten = self.assign_merge(stmt)?;
+        let stmt = rewritten.as_ref().unwrap_or(stmt);
         // v7.39 (round 148, PG17) — MERGE INTO an auto-updatable view rewrites
         // to the base table: column names map view → base (qualified by the
         // view's alias), the view's WHERE narrows which target rows the merge
@@ -5335,7 +5335,7 @@ impl Engine {
         &mut self,
         mut stmt: InsertStatement,
     ) -> Result<QueryResult, EngineError> {
-        self.cast_values_to_reg_columns(&mut stmt);
+        self.assign_insert(&mut stmt)?;
         // v7.39 (SQLSTATE fidelity) — qualify a NOT NULL rejection
         // with the relation, PG's full 23502 form (the storage layer
         // that raises it has no table name).

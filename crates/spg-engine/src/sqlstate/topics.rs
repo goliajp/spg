@@ -118,8 +118,9 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
     if HIERARCHY.iter().any(|m| msg.contains(m)) {
         return Some("42P16");
     }
-    // a table that cannot take a parent as it stands
-    const ADOPTION: [&str; 5] = [
+    // a table that cannot take a parent as it stands, or a column a value
+    const ADOPTION: [&str; 6] = [
+        " expression is of type ",
         "child table is missing column",
         "child table is missing constraint",
         "\" has different type for column \"",

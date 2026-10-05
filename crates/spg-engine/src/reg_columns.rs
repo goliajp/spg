@@ -160,7 +160,17 @@ impl crate::Engine {
         mysql: bool,
     ) -> Result<spg_storage::ColumnSchema, crate::EngineError> {
         let reg_default = self.take_reg_default(&mut c)?;
+        let written = c.default.take();
+        let mut fitted = written.clone();
+        if let Some(e) = fitted.as_mut() {
+            self.fit_default(&crate::ddl::column_def_to_schema(c.clone(), mysql)?, e)?;
+        }
+        c.default = fitted;
         let mut col = crate::ddl::column_def_to_schema(c, mysql)?;
+        // the catalog shows the default as written
+        if let Some(e) = written.filter(|_| col.default_text.is_some()) {
+            col.default_text = Some(crate::ddl::deparse_default(&e, col.ty));
+        }
         if let Some((v, text)) = reg_default {
             col.default_text = Some(text);
             col = col.with_default(v);

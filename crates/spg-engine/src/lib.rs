@@ -37,12 +37,14 @@ pub mod aggregate;
 mod aggregate_acl;
 pub(crate) mod amcheck;
 mod array_order;
+mod assignment;
 mod auto_counter;
 mod baregroup;
 mod bind_names;
 pub mod brin;
 mod bytebudget;
 mod cancel;
+mod casts;
 mod catalog_deparse;
 mod clock;
 mod collate;
@@ -412,15 +414,10 @@ pub enum EngineError {
     Eval(EvalError),
     /// Front-end accepted a construct that the v0.x executor doesn't support.
     Unsupported(String),
-    /// 9.0.0 — an error that knows where in the statement it happened.
-    ///
-    /// A position for an error raised where the text is out of reach and
-    /// the token PostgreSQL points at is not in the message. `ALTER TABLE t ADD CONSTRAINT c UNIQUE USING
-    /// INDEX <not unique>` is the first: measured on 18.6 the caret sits
-    /// on `CONSTRAINT`, and the message names the index.
-    ///
-    /// The SQLSTATE and the wire message are the inner error's; only the
-    /// position is added.
+    /// An error with the token PostgreSQL points at, for one raised where
+    /// the text is out of reach and the message does not name that token
+    /// (`ADD CONSTRAINT c UNIQUE USING INDEX i`: the caret is on
+    /// `CONSTRAINT`). The SQLSTATE and the message are the inner error's.
     At {
         token: spg_sql::ast::SrcToken,
         inner: alloc::boxed::Box<EngineError>,

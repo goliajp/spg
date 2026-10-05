@@ -1,0 +1,251 @@
+//! The statements that write columns, made to fit them before they run;
+//! see the parent module for the rule.
+
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_sql::ast::{
+    CastTarget, Expr, InsertStatement, Literal, MergeAction, MergeStatement, OnConflictAction,
+    SelectItem, SelectStatement, UpdateStatement,
+};
+use spg_storage::{Catalog, ColumnSchema};
+
+use super::{
+    Scope, Src, assign, assign_all, refusal, resolved, select_scope, settled, targets, untyped,
+};
+use crate::{Engine, EngineError};
+
+impl Engine {
+    /// An INSERT's values, its SELECT's output and its ON CONFLICT
+    /// assignments, made to fit the columns they go into.
+    pub(crate) fn assign_insert(&self, ins: &mut InsertStatement) -> Result<(), EngineError> {
+        self.fit_insert(ins)?;
+        self.cast_values_to_reg_columns(ins);
+        Ok(())
+    }
+
+    fn fit_insert(&self, ins: &mut InsertStatement) -> Result<(), EngineError> {
+        let cat = self.active_catalog();
+        let Some(table) = cat.get_written(&ins.table, ins.table_qualified) else {
+            return Ok(());
+        };
+        if self.sess().speaks_mysql {
+            return Ok(());
+        }
+        let key = table.schema().name.clone();
+        let cols = &table.schema().columns;
+        let into = targets(cols, ins.columns.as_deref());
+        let none = Scope { tables: Vec::new() };
+        for row in &mut ins.rows {
+            for (e, col) in row.iter_mut().zip(&into) {
+                if let Some(col) = col {
+                    assign(e, col, &none, cat, "expression")?;
+                }
+            }
+        }
+        if let Some(sel) = ins.select_source.as_deref()
+            && !sel.unions.is_empty()
+            && ins.ctes.is_empty()
+        {
+            refuse_set_operation(sel, &into, cat)?;
+        }
+        if let Some(sel) = ins.select_source.as_deref_mut()
+            && sel.unions.is_empty()
+            && ins.ctes.is_empty()
+        {
+            let scope = select_scope(cat, sel).unwrap_or(Scope { tables: Vec::new() });
+            for (item, col) in sel.items.iter_mut().zip(&into) {
+                if let (SelectItem::Expr { expr, .. }, Some(col)) = (item, col) {
+                    assign(expr, col, &scope, cat, "expression")?;
+                }
+            }
+        }
+        if let Some(oc) = ins.on_conflict.as_mut()
+            && let OnConflictAction::Update { assignments, .. } = &mut oc.action
+            && let Some(scope) = Scope::of(cat, &key, ins.alias.as_deref(), &["excluded"])
+        {
+            assign_all(assignments, cols, &scope, cat)?;
+        }
+        Ok(())
+    }
+
+    /// An UPDATE's `SET`, made to fit: a copy when anything changed.
+    pub(crate) fn assign_update(
+        &self,
+        upd: &UpdateStatement,
+    ) -> Result<Option<UpdateStatement>, EngineError> {
+        let mut out = upd.clone();
+        let cat = self.active_catalog();
+        if !self.sess().speaks_mysql
+            && let Some(table) = cat.get_written(&upd.table, upd.table_qualified)
+            && let Some(scope) = Scope::of(cat, &table.schema().name, upd.alias.as_deref(), &[])
+        {
+            assign_all(&mut out.assignments, &table.schema().columns, &scope, cat)?;
+        }
+        let out = self.cast_assignments_to_reg_columns(&out).unwrap_or(out);
+        Ok((out != *upd).then_some(out))
+    }
+
+    /// A MERGE's UPDATE and INSERT actions, made to fit: a copy when
+    /// anything changed. Only casts and constants are judged, since an
+    /// unqualified name may be the source's.
+    pub(crate) fn assign_merge(
+        &self,
+        m: &MergeStatement,
+    ) -> Result<Option<MergeStatement>, EngineError> {
+        if self.sess().speaks_mysql {
+            return Ok(None);
+        }
+        let cat = self.active_catalog();
+        let Some(table) = cat.get(&m.target) else {
+            return Ok(None);
+        };
+        let cols = &table.schema().columns;
+        let none = Scope { tables: Vec::new() };
+        let mut out = m.clone();
+        for c in &mut out.clauses {
+            match &mut c.action {
+                MergeAction::Update { assignments } => assign_all(assignments, cols, &none, cat)?,
+                MergeAction::Insert { columns, values } => {
+                    let named = (!columns.is_empty()).then_some(columns.as_slice());
+                    for (e, col) in values.iter_mut().zip(targets(cols, named)) {
+                        if let Some(col) = col {
+                            assign(e, col, &none, cat, "expression")?;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok((out != *m).then_some(out))
+    }
+}
+
+impl Engine {
+    /// A column default whose type is settled must fit the column, which
+    /// PostgreSQL checks when the default is given; one that fits is made
+    /// to convert as the column's values do.
+    pub(crate) fn fit_default(&self, col: &ColumnSchema, e: &mut Expr) -> Result<(), EngineError> {
+        if self.sess().speaks_mysql {
+            return Ok(());
+        }
+        let none = Scope { tables: Vec::new() };
+        let mut fitted = e.clone();
+        assign(
+            &mut fitted,
+            col,
+            &none,
+            self.active_catalog(),
+            "default expression",
+        )?;
+        // a sequence is drawn only by a default that is the bare call
+        let mut draws = false;
+        crate::describe::walk_expr(e, &mut |x| {
+            draws |= matches!(x, Expr::FunctionCall { name, .. } if name.eq_ignore_ascii_case("nextval"));
+        });
+        if !draws {
+            *e = fitted;
+        }
+        Ok(())
+    }
+
+    /// [`Self::fit_default`] for `ALTER COLUMN … SET DEFAULT`, answering
+    /// the default as written, which is what the catalog shows.
+    pub(crate) fn fit_set_default(
+        &self,
+        tbl: &str,
+        column: &str,
+        e: &mut Expr,
+    ) -> Result<Expr, EngineError> {
+        let written = e.clone();
+        let cat = self.active_catalog();
+        let col = cat.get(tbl).and_then(|t| {
+            t.schema()
+                .columns
+                .iter()
+                .find(|c| c.name.eq_ignore_ascii_case(column))
+        });
+        if let Some(col) = col {
+            self.fit_default(&col.clone(), e)?;
+        }
+        Ok(written)
+    }
+}
+
+impl Engine {
+    /// `PREPARE p (types) AS INSERT … / UPDATE …`: a parameter written
+    /// straight into a column has its declared type, which PostgreSQL
+    /// judges when the statement is prepared.
+    pub(crate) fn check_prepared(
+        &self,
+        body: &spg_sql::ast::Statement,
+        types: &[String],
+    ) -> Result<(), EngineError> {
+        let typed = |e: &mut Expr| {
+            if let Expr::Placeholder(n) = *e
+                && let Some(t) = types.get(usize::from(n).wrapping_sub(1))
+            {
+                *e = Expr::Cast {
+                    expr: Box::new(Expr::Literal(Literal::Null)),
+                    target: CastTarget::Named(t.clone()),
+                };
+            }
+        };
+        match body {
+            spg_sql::ast::Statement::Insert(ins) if !types.is_empty() => {
+                let mut ins = ins.clone();
+                ins.rows.iter_mut().flatten().for_each(typed);
+                self.assign_insert(&mut ins)
+            }
+            spg_sql::ast::Statement::Update(upd) if !types.is_empty() => {
+                let mut upd = upd.clone();
+                upd.assignments.iter_mut().for_each(|(_, e)| typed(e));
+                self.assign_update(&upd).map(drop)
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// A set operation's output column type, where it is settled: text when
+/// every branch gives an untyped literal, as PostgreSQL resolves it.
+/// Only refused, never converted, since converting each branch first
+/// would change which rows the set operation keeps.
+fn refuse_set_operation(
+    sel: &SelectStatement,
+    into: &[Option<&ColumnSchema>],
+    cat: &Catalog,
+) -> Result<(), EngineError> {
+    let branches: Vec<&SelectStatement> = core::iter::once(sel)
+        .chain(sel.unions.iter().map(|(_, b)| b))
+        .collect();
+    'column: for (k, col) in into.iter().enumerate() {
+        let Some(col) = col else { continue };
+        if crate::user_type_arrays::column_user_type(cat, col).is_some() {
+            continue;
+        }
+        let mut types = Vec::new();
+        for b in &branches {
+            let Some(SelectItem::Expr { expr, .. }) = b.items.get(k) else {
+                continue 'column;
+            };
+            if untyped(expr) {
+                continue;
+            }
+            let scope = select_scope(cat, b).unwrap_or(Scope { tables: Vec::new() });
+            let Some(Src::Builtin(ty)) = settled(expr, &scope, cat) else {
+                continue 'column;
+            };
+            types.push(ty);
+        }
+        let Some(ty) = resolved(&types) else {
+            continue;
+        };
+        if !crate::casts::assignable(ty, col.ty) {
+            let shown = crate::conversions::pg_type_name_for_error(col.ty);
+            return Err(refusal(col, &shown, &Src::Builtin(ty), "expression"));
+        }
+    }
+    Ok(())
+}
