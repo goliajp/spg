@@ -218,7 +218,7 @@ impl Engine {
             // PG refuses a bare name when it is overloaded: it cannot know
             // which one is meant.
             _ => Err(EngineError::Unsupported(alloc::format!(
-                "function name \"{}\" is not unique DETAIL: Specify the argument list to select the function unambiguously.",
+                "function name \"{}\" is not unique\nHINT:  Specify the argument list to select the function unambiguously.",
                 spg_sql::namespace::display_key(name)
             ))),
         }
