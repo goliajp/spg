@@ -17,6 +17,7 @@ pub(crate) mod conversions;
 mod database_rename;
 mod drop_column_deps;
 mod drop_schema;
+mod function_deps;
 pub(crate) mod inherited_columns;
 pub(crate) mod owner_checks;
 mod schema_dependents;
@@ -356,12 +357,8 @@ impl Engine {
             T::DropForeignKey { name, if_exists } => {
                 self.alter_drop_foreign_key(tbl, name, if_exists)
             }
-            // v7.39 (round 431) — `ALTER TABLE t DROP {INDEX|KEY} name`
-            // shares the standalone DROP INDEX path, so the two spellings
-            // cannot diverge on the not-found / IF EXISTS behaviour.
-            // v7.39.7 — and the table is the one ALTER named, so this
-            // spelling scopes the same way MySQL's own `DROP INDEX i ON
-            // t` does.
+            // `ALTER TABLE t DROP {INDEX|KEY} name` is DROP INDEX scoped to
+            // the table ALTER names, as MySQL's `DROP INDEX i ON t` is
             T::DropIndex { name, if_exists } => self
                 .exec_drop_index(name, if_exists, Some(tbl.to_string()))
                 .map(|_| ()),

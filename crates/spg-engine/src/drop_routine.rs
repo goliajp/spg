@@ -124,6 +124,7 @@ impl Engine {
             }
         }
         for key in &doomed {
+            self.drop_function_dependents(key, cascade)?;
             self.drop_aggregates_using(key, cascade)?;
         }
         let n = doomed.len();

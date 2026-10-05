@@ -203,7 +203,7 @@ impl Engine {
         out
     }
 
-    fn relation_kind(&self, key: &str) -> &'static str {
+    pub(super) fn relation_kind(&self, key: &str) -> &'static str {
         if self.active_catalog().materialized_views().contains_key(key) {
             "materialized view"
         } else if self.active_catalog().views_all().contains_key(key) {
@@ -226,15 +226,7 @@ impl Engine {
             let mut hit = false;
             crate::describe::walk_select(&sel, &mut |e| {
                 if let Expr::FunctionCall { name, args, .. } = e {
-                    hit |= cat
-                        .functions_on_path(&name.to_ascii_lowercase())
-                        .iter()
-                        .filter(|f| {
-                            spg_storage::signature::identity_types(&f.args_repr).len() == args.len()
-                        })
-                        .any(|f| {
-                            spg_storage::function_signature_key(&f.name, &f.args_repr) == fkey
-                        });
+                    hit |= self.call_resolves_to(name, args, fkey);
                 }
             });
             if hit {
