@@ -51,16 +51,25 @@ impl Engine {
                 })
                 .collect();
             if !owned.is_empty() || !functions.is_empty() || !stats.is_empty() {
-                let listed = self.schema_listing(&functions, &owned, &stats);
+                let held = self.schema_listing(&functions, &owned, &stats);
+                let outside = self.outside_dependents(name, &held);
+                // each held object, then what outside depends on it
+                let mut listed: Vec<(&'static str, String, Option<(&'static str, String)>)> =
+                    Vec::new();
+                for (i, (_, kind, shown)) in held.iter().enumerate() {
+                    listed.push((kind, shown.clone(), None));
+                    for (_, o) in outside.iter().filter(|(at, _)| *at == i) {
+                        listed.push((o.kind, o.shown.clone(), Some(o.on.clone())));
+                    }
+                }
                 if !cascade {
-                    // 9.0.2 — PostgreSQL 18.6's own sentence, each dependent
-                    // on its own DETAIL line (measured). The message was a
-                    // Rust string continuation that kept its indentation, so
-                    // it arrived with thirty spaces in the middle and a count
-                    // where PostgreSQL names the objects.
+                    // PostgreSQL's sentence, each dependent on its own line
                     let detail: Vec<String> = listed
                         .iter()
-                        .map(|(kind, obj)| alloc::format!("{kind} {obj} depends on schema {name}"))
+                        .map(|(kind, obj, on)| match on {
+                            None => alloc::format!("{kind} {obj} depends on schema {name}"),
+                            Some((k, o)) => alloc::format!("{kind} {obj} depends on {k} {o}"),
+                        })
                         .chain(
                             collated
                                 .iter()
@@ -74,19 +83,11 @@ impl Engine {
                         detail.join("\n")
                     )));
                 }
-                // 9.0.2 — PostgreSQL says what CASCADE took, and sentori
-                // measured SPG saying nothing: `DROP SCHEMA sa CASCADE`
-                // over a table and two views answers, on 18.6,
-                //
-                //   NOTICE:  drop cascades to 3 other objects
-                //   DETAIL:  drop cascades to table sa.t
-                //   drop cascades to view sa.v1
-                //   drop cascades to view sa.v3
-                //
-                // A sequence a column OWNS goes with its table silently, as
-                // an index does, so it is not listed.
+                // what CASCADE took, as PostgreSQL lists it; a sequence a
+                // column owns goes with its table unlisted
                 let listed: Vec<(&'static str, String)> = listed
                     .into_iter()
+                    .map(|(kind, shown, _)| (kind, shown))
                     .chain(
                         collated
                             .iter()
@@ -94,6 +95,7 @@ impl Engine {
                     )
                     .collect();
                 self.notice_cascade(&listed);
+                self.drop_outside(&outside)?;
                 for (columns, _, _) in collated {
                     self.drop_columns(columns)?;
                 }
@@ -214,10 +216,10 @@ impl Engine {
         objects: &[(String, String)],
         relations: &[String],
         stats: &[(String, String)],
-    ) -> Vec<(&'static str, String)> {
+    ) -> Vec<(String, &'static str, String)> {
         let cat = self.active_catalog();
         let oid = |class: OidClass, key: &str| cat.oid_of(class, key).map_or(i64::MAX, i64::from);
-        let mut out: Vec<(i64, &'static str, String)> = Vec::new();
+        let mut out: Vec<(i64, String, &'static str, String)> = Vec::new();
         for (key, shown) in objects {
             let marked = [
                 (TYPE_MARK, OidClass::Type),
@@ -229,7 +231,7 @@ impl Engine {
             .into_iter()
             .find_map(|(mark, class)| key.strip_prefix(mark).map(|k| oid(class, k)));
             let at = marked.unwrap_or_else(|| oid(OidClass::Function, key));
-            out.push((at, object_kind(key), shown.clone()));
+            out.push((at, key.clone(), object_kind(key), shown.clone()));
         }
         for k in relations {
             let kind = if cat.materialized_views().contains_key(k) {
@@ -248,18 +250,15 @@ impl Engine {
                 continue;
             };
             let at = crate::system_catalog::relation_oid(cat, k).unwrap_or(i64::MAX);
-            out.push((at, kind, spg_sql::namespace::display_key(k)));
+            out.push((at, k.clone(), kind, spg_sql::namespace::display_key(k)));
         }
         for (key, shown) in stats {
-            out.push((
-                oid(OidClass::StatisticsExt, key),
-                "statistics object",
-                shown.clone(),
-            ));
+            let at = oid(OidClass::StatisticsExt, key);
+            out.push((at, key.clone(), "statistics object", shown.clone()));
         }
-        out.sort_by_key(|(at, _, _)| *at);
+        out.sort_by_key(|(at, ..)| *at);
         out.into_iter()
-            .map(|(_, kind, shown)| (kind, shown))
+            .map(|(_, key, kind, shown)| (key, kind, shown))
             .collect()
     }
 }

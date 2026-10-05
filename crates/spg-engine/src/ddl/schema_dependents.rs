@@ -1,0 +1,247 @@
+//! What outside a schema depends on what the schema holds, for `DROP
+//! SCHEMA`: a view in another schema reading its table or calling its
+//! function, another table's foreign key to its table, another table's
+//! column of its type. PostgreSQL 18.6 names each right after the object
+//! it depends on, refuses them under RESTRICT and takes them under
+//! CASCADE.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_sql::ast::{Expr, Statement};
+use spg_sql::namespace::{display_key, schema_of};
+use spg_storage::TypeUse;
+
+use super::drop_schema::{AGGREGATE_MARK, TYPE_MARK};
+use crate::{Engine, EngineError};
+
+/// One outside object, the object it depends on, and how it goes.
+pub(super) struct Outside {
+    pub kind: &'static str,
+    pub shown: String,
+    pub on: (&'static str, String),
+    removal: Removal,
+}
+
+enum Removal {
+    Relation(String),
+    ForeignKey(String, String),
+    Column(String, String),
+    Field(String, String),
+    Default(String, String),
+}
+
+impl Engine {
+    /// The outside dependents of each listed `(key, kind, shown)`, each
+    /// paired with the index of the object it follows.
+    pub(super) fn outside_dependents(
+        &self,
+        schema: &str,
+        listed: &[(String, &'static str, String)],
+    ) -> Vec<(usize, Outside)> {
+        let inside = |k: &str| schema_of(k) == schema;
+        let mut seen: Vec<String> = Vec::new();
+        let mut out = Vec::new();
+        for (at, (key, kind, shown)) in listed.iter().enumerate() {
+            let mut add = |o: Outside, id: String| {
+                if !seen.contains(&id) {
+                    seen.push(id);
+                    out.push((at, o));
+                }
+            };
+            let mut views = |deps: Vec<(String, String)>, root: (&'static str, String)| {
+                for (view, on) in deps.into_iter().filter(|(v, _)| !inside(v)) {
+                    // one reading another held view follows that one
+                    if on != *key && inside(&on) {
+                        continue;
+                    }
+                    let on = if on == *key {
+                        root.clone()
+                    } else {
+                        (self.relation_kind(&on), display_key(&on))
+                    };
+                    let o = Outside {
+                        kind: self.relation_kind(&view),
+                        shown: display_key(&view),
+                        on,
+                        removal: Removal::Relation(view.clone()),
+                    };
+                    add(o, view);
+                }
+            };
+            let root = (*kind, shown.clone());
+            if let Some(ty) = key.strip_prefix(TYPE_MARK) {
+                for u in self.active_catalog().type_uses(ty) {
+                    let (kind, shown, id, removal) = match u {
+                        TypeUse::Column { table, column } if !inside(&table) => {
+                            let col = alloc::format!("{column} of table {}", display_key(&table));
+                            for (vkind, view) in self.views_reading(&table, &column) {
+                                let o = Outside {
+                                    kind: vkind,
+                                    shown: display_key(&view),
+                                    on: ("column", col.clone()),
+                                    removal: Removal::Relation(view.clone()),
+                                };
+                                add(o, view);
+                            }
+                            let id = alloc::format!("{table}\0{column}");
+                            ("column", col, id, Removal::Column(table, column))
+                        }
+                        TypeUse::Field { composite, field } if !inside(&composite) => {
+                            let shown = alloc::format!(
+                                "{field} of composite type {}",
+                                display_key(&composite)
+                            );
+                            let id = alloc::format!("{composite}\0{field}");
+                            ("column", shown, id, Removal::Field(composite, field))
+                        }
+                        _ => continue,
+                    };
+                    let o = Outside {
+                        kind,
+                        shown,
+                        on: root.clone(),
+                        removal,
+                    };
+                    add(o, id);
+                }
+            } else if let Some(agg) = key.strip_prefix(AGGREGATE_MARK) {
+                let deps = self
+                    .views_calling_aggregate(agg)
+                    .into_iter()
+                    .map(|(_, v)| (v, key.clone()))
+                    .collect();
+                views(deps, root);
+            } else if self.active_catalog().functions().contains_key(key) {
+                let deps = self
+                    .views_calling_function(key)
+                    .into_iter()
+                    .map(|v| (v, key.clone()))
+                    .collect();
+                views(deps, root);
+            } else if *kind == "sequence" {
+                for (table, column) in self.columns_defaulting_to(key) {
+                    if inside(&table) {
+                        continue;
+                    }
+                    let o = Outside {
+                        kind: "default value",
+                        shown: alloc::format!(
+                            "for column {column} of table {}",
+                            display_key(&table)
+                        ),
+                        on: root.clone(),
+                        removal: Removal::Default(table.clone(), column.clone()),
+                    };
+                    add(o, alloc::format!("{table}\0{column}\0default"));
+                }
+            } else if *kind != "statistics object" {
+                views(self.dependent_views(key), root.clone());
+                for (child, con) in self.referencing_foreign_keys(key) {
+                    if inside(&child) {
+                        continue;
+                    }
+                    let o = Outside {
+                        kind: "constraint",
+                        shown: alloc::format!("{con} on table {}", display_key(&child)),
+                        on: root.clone(),
+                        removal: Removal::ForeignKey(child.clone(), con.clone()),
+                    };
+                    add(o, alloc::format!("{child}\0{con}"));
+                }
+            }
+        }
+        out
+    }
+
+    /// Take what [`Self::outside_dependents`] found: views deepest first,
+    /// then the constraints and columns, saying nothing (the caller has
+    /// listed them).
+    pub(super) fn drop_outside(&mut self, deps: &[(usize, Outside)]) -> Result<(), EngineError> {
+        for (_, o) in deps.iter().rev() {
+            if let Removal::Relation(key) = &o.removal {
+                self.drop_relation_key(key);
+            }
+        }
+        for (_, o) in deps {
+            match &o.removal {
+                Removal::ForeignKey(table, con) => {
+                    self.remove_foreign_keys(&[(table.clone(), con.clone())]);
+                }
+                Removal::Column(table, column) => {
+                    self.drop_columns(alloc::vec![(table.clone(), column.clone())])?;
+                }
+                Removal::Field(composite, field) => {
+                    self.active_catalog_mut()
+                        .drop_composite_field(composite, field);
+                }
+                Removal::Default(table, column) => {
+                    self.alter_column_drop_default(table, column.clone())?;
+                }
+                Removal::Relation(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The columns whose default draws from sequence `seq`.
+    fn columns_defaulting_to(&self, seq: &str) -> Vec<(String, String)> {
+        let cat = self.active_catalog();
+        let mut out = Vec::new();
+        for key in cat.table_names() {
+            let Some(t) = cat.get(&key) else { continue };
+            for c in &t.schema().columns {
+                let target = c
+                    .default_text
+                    .as_deref()
+                    .and_then(crate::system_catalog::nextval_target);
+                if target.as_deref() == Some(seq) {
+                    out.push((key.clone(), c.name.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    fn relation_kind(&self, key: &str) -> &'static str {
+        if self.active_catalog().materialized_views().contains_key(key) {
+            "materialized view"
+        } else if self.active_catalog().views_all().contains_key(key) {
+            "view"
+        } else {
+            "table"
+        }
+    }
+
+    /// The views and materialized views whose body calls function `fkey`.
+    pub(crate) fn views_calling_function(&self, fkey: &str) -> Vec<String> {
+        let cat = self.active_catalog();
+        let views = cat.views_all().iter().map(|(k, d)| (k, &d.body));
+        let matviews = cat.materialized_views().iter();
+        let mut out = Vec::new();
+        for (view, body) in views.chain(matviews) {
+            let Ok(Statement::Select(sel)) = spg_sql::parser::parse_statement(body) else {
+                continue;
+            };
+            let mut hit = false;
+            crate::describe::walk_select(&sel, &mut |e| {
+                if let Expr::FunctionCall { name, args, .. } = e {
+                    hit |= cat
+                        .functions_on_path(&name.to_ascii_lowercase())
+                        .iter()
+                        .filter(|f| {
+                            spg_storage::signature::identity_types(&f.args_repr).len() == args.len()
+                        })
+                        .any(|f| {
+                            spg_storage::function_signature_key(&f.name, &f.args_repr) == fkey
+                        });
+                }
+            });
+            if hit {
+                out.push(view.clone());
+            }
+        }
+        out.sort_by_key(|v| crate::eval::regclass_name_to_oid(cat, v));
+        out
+    }
+}

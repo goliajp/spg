@@ -189,7 +189,7 @@ impl Engine {
         alloc::format!("{}{}", display_key(on), if array { "[]" } else { "" })
     }
 
-    fn drop_user_type(&mut self, key: &str) {
+    pub(super) fn drop_user_type(&mut self, key: &str) {
         let cat = self.active_catalog_mut();
         if let Some(oid) = cat.oid_of(spg_storage::OidClass::Type, key) {
             cat.set_type_acl(oid, None);

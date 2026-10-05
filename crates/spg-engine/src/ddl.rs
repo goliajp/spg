@@ -19,6 +19,7 @@ mod drop_column_deps;
 mod drop_schema;
 pub(crate) mod inherited_columns;
 pub(crate) mod owner_checks;
+mod schema_dependents;
 mod schema_rename;
 pub(crate) mod sequence_checks;
 mod set_schema;
@@ -724,11 +725,25 @@ impl Engine {
                     "ALTER COLUMN DROP DEFAULT: column {column:?} not in table {tbl:?}"
                 ))
             })?;
+        let col = &table.schema().columns[pos];
+        // a `nextval` default is held as numbering, which stops with it;
+        // a serial column's own sequence stays, made now if not yet drawn
+        let numbered = col.auto_increment && col.identity.is_none();
+        if numbered && col.default_text.is_none() {
+            let seq = alloc::format!("{}_{}_seq", table.schema().name, col.name);
+            self.ensure_implicit_sequence(&seq);
+        }
+        let Some(table) = self.active_catalog_mut().get_mut(tbl) else {
+            return Ok(());
+        };
         let col = &mut table.schema_mut().columns[pos];
         col.default = None;
         col.runtime_default = None;
         // v7.39.9 — and the source text the views and the dump read.
         col.default_text = None;
+        if numbered {
+            col.auto_increment = false;
+        }
         Ok(())
     }
 
@@ -7957,22 +7972,8 @@ pub(crate) fn column_def_to_schema(c: ColumnDef, mysql: bool) -> Result<ColumnSc
         // INSERT). Function calls (`now()`, `current_timestamp`
         // — see v7.9.20 keyword promotion) take the runtime path.
         // Literals continue to cache. mailrs G4.
-        // v7.38.19 — a `nextval(…)` DEFAULT is the column being
-        // NUMBERED, not an expression to re-evaluate per row.
-        //
-        // Advancing a sequence needs a mutable catalog, and the context a
-        // runtime DEFAULT is evaluated in does not hold one -- so this
-        // stored the call as text and every INSERT that left the column
-        // to its default answered `nextval() requires a sequence
-        // resolver (read-only context)`. PostgreSQL 18.4 inserts.
-        //
-        // The OTHER spelling of the same column has worked since v7.22:
-        // `ALTER TABLE … SET DEFAULT nextval(…)` lowers to the
-        // auto-increment marker, because that is what `pg_dump` emits
-        // for a serial column and imports were losing their numbering.
-        // Two spellings of one column definition disagreed about whether
-        // the column worked at all. This is the same lowering, reached
-        // from the other side.
+        // a `nextval(…)` DEFAULT numbers the column (as `SET DEFAULT
+        // nextval(…)` does): a runtime default cannot advance a sequence
         if is_nextval_call(&default_expr) {
             if !matches!(ty, DataType::SmallInt | DataType::Int | DataType::BigInt) {
                 return Err(EngineError::Unsupported(alloc::format!(
@@ -8114,26 +8115,10 @@ pub(crate) fn pg_signature_type_name(raw: &str) -> alloc::string::String {
     alloc::format!("pg_catalog.{internal}")
 }
 
-/// v7.39 (round 735, S14/B3) — the FULL set of stored tables a
-/// materialized-view body reads, or `None` when that set cannot be
-/// PROVEN (CTEs, unions, subqueries anywhere, any non-table FROM
-/// source, a join whose ON carries a subquery…). `None` means "always
-/// refresh fully" — the conservative direction; an under-collected set
-/// here would be a WRONG no-op serving stale data, so every uncertain
-/// shape bails.
 impl Engine {
-    /// v7.39 (round 737, S14/B3 knife 2) — run buffered INSERTs through
-    /// the view's projection and append the survivors. The body is a
-    /// registered-maintainable single-table pure projection, so each new
-    /// base row maps to at most one view row: eval the WHERE (absent =
-    /// keep), then each item, against the base row.
-    /// v7.39 (round 738) — apply buffered changes in ARRIVAL order.
-    /// `Ok(None)` = this buffer cannot be applied incrementally (an
-    /// Update change; or a delete/tombstone with no valid row map) —
-    /// the caller takes the full path. Inserts run the projection and
-    /// append; deletes and tombstones resolve base RowIds through the
-    /// row map and remove the view rows, keeping the map's positions
-    /// and expected length exact after every step.
+    /// Apply buffered changes to a single-table projection view in arrival
+    /// order: inserts through the projection, deletes through the row map.
+    /// `Ok(None)` when the buffer cannot be applied incrementally.
     fn apply_matview_delta_ordered(
         &mut self,
         name: &str,

@@ -165,6 +165,7 @@ mod e2e_dml_kill_restart_matrix_round179;
 mod e2e_drop_column_920;
 mod e2e_drop_column_cascade_920;
 mod e2e_drop_role_deps_920;
+mod e2e_drop_schema_dependents_920;
 mod e2e_drop_schema_order_920;
 mod e2e_empty_target_list_round341;
 #[allow(

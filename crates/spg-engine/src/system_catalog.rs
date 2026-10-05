@@ -4574,7 +4574,7 @@ pub(crate) fn synth_pg_class(
         let relnatts = i16::try_from(def.fields.len()).unwrap_or(0);
         rows.push(Row::new(alloc::vec![
             Value::BigInt(comp_oid),
-            Value::text(cname.clone()),
+            Value::text(spg_sql::namespace::bare_of(cname)),
             Value::BigInt(namespace_oid_for_relname(cat, cname)),
             Value::BigInt(user_types::type_oid(cat, cname)), // reltype — the pg_type row
             Value::BigInt(0),                                // reloftype

@@ -224,6 +224,16 @@ impl Engine {
     }
 
     fn drop_foreign_keys(&mut self, doomed: &[(String, String)]) {
+        let shown = self.remove_foreign_keys(doomed);
+        self.notice_cascade(&shown);
+    }
+
+    /// Remove the foreign keys `doomed` names, saying nothing; what was
+    /// removed, as a CASCADE notice lists it.
+    pub(crate) fn remove_foreign_keys(
+        &mut self,
+        doomed: &[(String, String)],
+    ) -> Vec<(&'static str, String)> {
         let mut shown = Vec::new();
         for (table, constraint) in doomed {
             let tname = String::from(bare_of(table));
@@ -247,6 +257,6 @@ impl Engine {
                 alloc::format!("{constraint} on table {tname}"),
             ));
         }
-        self.notice_cascade(&shown);
+        shown
     }
 }
