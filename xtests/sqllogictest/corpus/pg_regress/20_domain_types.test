@@ -84,8 +84,12 @@ INSERT INTO w VALUES (2, 'too long')
 
 # ---- DROP DOMAIN ----
 
-statement ok
+# a domain a column is declared over is refused; CASCADE takes the column
+statement error
 DROP DOMAIN positive_int
+
+statement ok
+DROP DOMAIN positive_int CASCADE
 
 statement ok
 DROP DOMAIN IF EXISTS does_not_exist
@@ -124,3 +128,15 @@ DROP TABLE IF EXISTS w CASCADE
 
 statement ok
 DROP TABLE IF EXISTS foo CASCADE
+
+statement ok
+DROP DOMAIN IF EXISTS required_text
+
+statement ok
+DROP DOMAIN IF EXISTS small_pos
+
+statement ok
+DROP DOMAIN IF EXISTS short_label
+
+statement ok
+DROP DOMAIN IF EXISTS d

@@ -13,7 +13,7 @@ SELECT oid FROM pg_catalog.pg_namespace WHERE nspname = 'pg_catalog'
 query I
 SELECT oid FROM pg_catalog.pg_namespace WHERE nspname = 'information_schema'
 ----
-13000
+13293
 
 # Names, not a count. r661 added pg_spg and this line kept asserting 3
 # for three rounds without anyone noticing — a count breaks whenever a

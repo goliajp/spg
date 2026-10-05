@@ -16,7 +16,14 @@ CREATE SCHEMA app
 statement ok
 CREATE SCHEMA IF NOT EXISTS app
 
-# AUTHORIZATION clause accepted.
+# AUTHORIZATION clause accepted; the role has to exist
+# (role "nobody_here" does not exist)
+statement error
+CREATE SCHEMA nowhere AUTHORIZATION nobody_here
+
+statement ok
+CREATE ROLE fin_admin
+
 statement ok
 CREATE SCHEMA finance AUTHORIZATION fin_admin
 
@@ -102,3 +109,9 @@ RESET search_path
 # 7.38.1 S4.2 — cleanup discipline: leave nothing behind.
 statement ok
 DROP TABLE IF EXISTS app.users CASCADE
+
+statement ok
+DROP SCHEMA finance
+
+statement ok
+DROP ROLE fin_admin
