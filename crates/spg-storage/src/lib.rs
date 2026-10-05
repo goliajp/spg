@@ -355,17 +355,8 @@ pub enum DataType {
     /// `pg_typeof('{1,2}'::oid[])` with `bigint[]`, which is the defect
     /// round 667 closed for the scalar.
     OidArray,
-    /// v7.39.11 — PG's `int2vector`: the type its catalogs use for
-    /// `pg_index.indkey` and `pg_index.indoption`. It IS an array of
-    /// `smallint` — `a.attnum = ANY (i.indkey)` is how Django, Rails,
-    /// sqlalchemy and every hand-written schema-diff query ask which
-    /// columns an index covers — but its output function prints the
-    /// elements space-separated with no braces, and its subscripts
-    /// start at 0 rather than 1. Carrying it as `text` (which SPG did
-    /// through 7.39.10) got the printing right and made every array
-    /// operation raise; carrying it as `smallint[]` would trade one
-    /// of those for the other. It is its own type here for the same
-    /// reason it is one there.
+    /// PG's `int2vector` (`pg_index.indkey`): an array of smallint for
+    /// `= ANY`, printed space-separated without braces, subscripted from 0.
     Int2Vector,
     /// v7.39.11 — PG's `oidvector`: `pg_index.indclass`,
     /// `pg_index.indcollation`, `pg_proc.proargtypes`. `int2vector`
@@ -1922,6 +1913,9 @@ pub struct ColumnSchema {
     /// table, the column and its parents (PG keeps a constraint's name
     /// through a column rename and through `NO INHERIT`).
     pub not_null_name: Option<String>,
+    /// `ALTER COLUMN … SET STATISTICS n` (`attstattarget`); `None` is the
+    /// default.
+    pub stattarget: Option<i16>,
 }
 
 /// v7.17.0 Phase 2.5 — column-level text collation. Drives the
@@ -9632,6 +9626,7 @@ impl ColumnSchema {
             declared_locally: false,
             not_null_declared_locally: false,
             not_null_name: None,
+            stattarget: None,
         }
     }
 

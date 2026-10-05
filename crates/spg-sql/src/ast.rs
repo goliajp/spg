@@ -1047,15 +1047,8 @@ pub enum Statement {
         /// SESSION`) leave this false and persist for the session.
         local: bool,
     },
-    /// v7.14.0 — `SET a = 1, b = 2, …` MySQL-flavoured
-    /// multi-assignment (mysqldump preamble uses
-    /// `SET @OLD_FOREIGN_KEY_CHECKS = @@FOREIGN_KEY_CHECKS,
-    /// FOREIGN_KEY_CHECKS=0`). Engine applies each pair in
-    /// source order. Pairs whose LHS is a MySQL session/user
-    /// variable (`@VAR` / `@@VAR`) are recorded with the raw
-    /// name so the engine can ignore them; pairs whose LHS is
-    /// a recognised engine parameter (e.g. `FOREIGN_KEY_CHECKS`)
-    /// go through the regular `set_session_param` path.
+    /// MySQL's `SET a = 1, b = 2, …`, applied pair by pair in order; a
+    /// `@VAR` / `@@VAR` keeps its raw name.
     SetParameterList(Vec<(String, SetValue)>),
     /// v7.39 (round 430) — MySQL's USER-defined variables:
     /// `SET @x = 5, @s := CONCAT('a','b')`. Distinct from
@@ -1138,17 +1131,7 @@ pub enum Statement {
         /// With CASCADE, the aggregates built on it go too.
         cascade: bool,
     },
-    /// v7.17.0 — `CREATE [TEMPORARY] SEQUENCE [IF NOT EXISTS] name
-    /// [AS data_type]
-    /// [INCREMENT [BY] n]
-    /// [MINVALUE n | NO MINVALUE]
-    /// [MAXVALUE n | NO MAXVALUE]
-    /// [START [WITH] n]
-    /// [CACHE n]
-    /// [[NO] CYCLE]
-    /// [OWNED BY {table.col | NONE}]`.
-    /// Closes the round-7+ silent-no-op SEQUENCE story so pg_dump
-    /// emits + nextval/currval/setval downstream all work.
+    /// `CREATE [TEMPORARY] SEQUENCE [IF NOT EXISTS] name <options>`.
     CreateSequence(CreateSequenceStatement),
     /// v7.17.0 — `ALTER SEQUENCE [IF EXISTS] name <options>` with
     /// the same option grammar as CREATE SEQUENCE, plus
@@ -1877,6 +1860,8 @@ pub enum AlterTableTarget {
     /// EXPRESSION AS (expr)` (PG 17) changes a stored generated column's
     /// expression and recomputes every existing row.
     AlterColumnSetExpression { column: String, expr: Expr },
+    /// `ALTER COLUMN col SET STATISTICS { n | DEFAULT }`; `None` for DEFAULT.
+    AlterColumnSetStatistics { column: String, target: Option<i64> },
     /// v7.39 (round 710) — `OF <type>` / the type half of the typed-table
     /// binding. The BINDING stays a no-op (recorded); the TYPE must exist
     /// (PG: `type "x" does not exist`).
@@ -8695,6 +8680,14 @@ fn fmt_alter_target(f: &mut fmt::Formatter<'_>, t: &AlterTableTarget) -> fmt::Re
                 if *if_exists { " IF EXISTS" } else { "" }
             )
         }
+        AlterTableTarget::AlterColumnSetStatistics { column, target } => match target {
+            Some(n) => write!(f, "ALTER COLUMN {} SET STATISTICS {n}", quote_ident(column)),
+            None => write!(
+                f,
+                "ALTER COLUMN {} SET STATISTICS DEFAULT",
+                quote_ident(column)
+            ),
+        },
         AlterTableTarget::AlterColumnSetExpression { column, expr } => {
             write!(
                 f,

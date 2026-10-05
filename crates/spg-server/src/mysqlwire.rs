@@ -1373,17 +1373,9 @@ fn mysql_error_parts_inner(
         // therefore labelled `'field list'` where MySQL would say
         // `'where clause'` — the number, the SQLSTATE and the column
         // name are right, the clause is not, and that is recorded.
-        // v7.39.2 — a built-in called with the wrong NUMBER of
-        // arguments. MySQL 9.7.2 numbers this 1582 and words it without
-        // types, and it is a DIFFERENT number from 1305, which is the
-        // one for a name MySQL does not know — PostgreSQL gives both
-        // the same sentence, so only a distinct variant can tell them
-        // apart here. Measured: `SELECT LOWER()` and `SELECT LOWER(1,2)`
-        // both answer 1582.
-        // v7.39.3 — a value wider than a column's declared width. MySQL
-        // 9.7.2 numbers it 1264 / 22003; SPG's TypeMismatch fell to the
-        // unmapped 1064, which reads as a PARSE error and is wrong about
-        // what happened.
+        // a built-in given the wrong number of arguments is MySQL's 1582,
+        // apart from 1305 for an unknown name; a value wider than its
+        // column is 1264 / 22003
         spg_engine::EngineError::Eval(spg_engine::eval::EvalError::TypeMismatch { detail })
             if detail.starts_with("Out of range value for column ") =>
         {
@@ -2034,6 +2026,7 @@ fn handle_com_stmt_prepare(
                 declared_locally: false,
                 not_null_declared_locally: false,
                 not_null_name: None,
+                stattarget: None,
                 collation_name: None,
                 collation_oid: None,
                 user_composite_type: None,

@@ -71,6 +71,7 @@ pub(crate) fn deserialize_table(
             declared_locally: false,
             not_null_declared_locally: false,
             not_null_name: None,
+            stattarget: None,
         });
     }
     let n_cols = cols.len();
@@ -1251,8 +1252,7 @@ fn read_gin_map(
 
 // --- low-level binary helpers ---------------------------------------------
 
-/// Serialize an HNSW graph after the `[kind=1][u16 M]` header (v7).
-/// Layout:
+/// Serialize an HNSW graph after the `[kind=1][u16 M]` header (v7):
 /// - `[u16 m_max_0]`
 /// - `[entry u32]` — `u32::MAX` means `None`, else the entry node index
 /// - `[u8 entry_level]`

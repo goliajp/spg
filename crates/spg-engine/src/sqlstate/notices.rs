@@ -26,6 +26,8 @@ fn warning_sqlstate(msg: &str) -> &'static str {
         || msg.contains("can only be used in transaction blocks")
     {
         "25P01"
+    } else if msg.starts_with("lowering statistics target") {
+        "22023"
     } else if msg.starts_with("sequence \"") && msg.contains("\" only supports ") {
         "0LP01"
     } else if msg.contains("privileges were granted") {

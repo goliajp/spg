@@ -51,6 +51,11 @@ impl Engine {
             .active_catalog_mut()
             .add_enum_value(&key, label, if_not_exists, position)
             .map_err(EngineError::Storage)?;
+        if !added {
+            self.notice(alloc::format!(
+                "enum label \"{label}\" already exists, skipping"
+            ));
+        }
         Ok(QueryResult::CommandOk {
             affected: 0,
             modified_catalog: added,

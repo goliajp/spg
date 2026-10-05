@@ -10,6 +10,7 @@ mod builtin_objects;
 mod collation_deps;
 mod collation_options;
 pub(crate) mod collations;
+mod column_statistics;
 mod column_stats;
 mod constraint_names;
 pub(crate) mod conversions;
@@ -520,6 +521,9 @@ impl Engine {
             }
             T::AlterColumnSetExpression { column, expr } => {
                 self.alter_column_set_expression(tbl, column, expr)
+            }
+            T::AlterColumnSetStatistics { column, target } => {
+                self.alter_column_set_statistics(tbl, &column, target)
             }
             T::SetRowSecurity { enabled, force } => {
                 self.alter_set_row_security(tbl, enabled, force)
@@ -4184,24 +4188,8 @@ impl Engine {
                 "relation \"{}\" already exists, skipping",
                 spg_sql::namespace::relname(&stmt.name)
             ));
-            // v7.16.2 — PG-strict silent no-op (mailrs round-10
-            // surfaced this). v7.13.3's "reconcile by adding
-            // missing columns" was friendly for mailrs round-7
-            // where init-schema's `contacts` and migrate-023's
-            // CardDAV `contacts` collided; but it ALSO silently
-            // added columns to existing tables when later
-            // migrations had a duplicate `CREATE TABLE IF NOT
-            // EXISTS <t> (different-shape-cols)` shape. mailrs's
-            // migrate-030 has exactly that — re-declares
-            // system_config with `key` even though init-schema
-            // already created it with `config_key`. PG's silent
-            // no-op leaves system_config at `config_key`;
-            // v7.13.3 added a phantom `key` column that then
-            // tripped migrate-040's idempotent rename guard.
-            // mailrs v1.7.106 ships the proper PG-style
-            // contacts rename via DO + IF EXISTS, so SPG can
-            // revert to PG-strict here without re-breaking the
-            // round-7 case.
+            // the existing table stays as it is, whatever columns the
+            // statement declares, as on PostgreSQL
             return Ok(QueryResult::CommandOk {
                 affected: 0,
                 modified_catalog: false,

@@ -5,7 +5,8 @@
 //! then `(position, flags)` for each such column and each such CHECK.
 //! Column flags: 1 the column is declared as well as inherited, 2 its NOT
 //! NULL is, 4 its NOT NULL has a kept name, 8 it has a user collation's
-//! OID (each written after the flags, in that order). CHECK flags: 1 `NO
+//! OID, 16 a statistics target (each written after the flags, in that
+//! order). CHECK flags: 1 `NO
 //! INHERIT`, 2 declared as well as inherited.
 //! Then the columns `DROP COLUMN` removed: `(attnum, type, collation)`.
 //! An older catalog has none of either: a child declared nothing its
@@ -21,6 +22,7 @@ fn column_flags(c: &ColumnSchema) -> u8 {
         | (u8::from(c.not_null_declared_locally) << 1)
         | (u8::from(c.not_null_name.is_some()) << 2)
         | (u8::from(c.collation_oid.is_some()) << 3)
+        | (u8::from(c.stattarget.is_some()) << 4)
 }
 
 fn check_flags(c: &CheckConstraint) -> u8 {
@@ -80,6 +82,9 @@ impl Catalog {
                 if let Some(oid) = c.collation_oid {
                     write_u32(out, oid);
                 }
+                if let Some(target) = c.stattarget {
+                    write_u16(out, target.cast_unsigned());
+                }
             }
             write_flagged(out, &checks);
             let dropped = &schema.dropped_columns;
@@ -114,7 +119,12 @@ impl Catalog {
                 } else {
                     None
                 };
-                cols.push((i, f, name, collation));
+                let target = if f & 16 != 0 {
+                    Some(cur.read_u16()?.cast_signed())
+                } else {
+                    None
+                };
+                cols.push((i, f, name, collation, target));
             }
             let checks = read_flagged(cur)?;
             let mut dropped = Vec::new();
@@ -141,7 +151,7 @@ impl Catalog {
             };
             let schema = t.schema_mut();
             schema.dropped_columns = dropped;
-            for (i, f, name, collation) in cols {
+            for (i, f, name, collation, target) in cols {
                 let c = schema
                     .columns
                     .get_mut(i)
@@ -150,6 +160,7 @@ impl Catalog {
                 c.not_null_declared_locally = f & 2 != 0;
                 c.not_null_name = name;
                 c.collation_oid = collation;
+                c.stattarget = target;
             }
             for (i, f) in checks {
                 let c = schema

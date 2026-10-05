@@ -5,9 +5,8 @@
 //! whether the table declares it too (`attislocal`). A parent's
 //! `DROP COLUMN` takes a child's column only when no other parent has it
 //! and the child never declared it; `ALTER TABLE ONLY` leaves it, as the
-//! child's own, in every child. The count is read off the parents as they
-//! stand; the declaration is kept on the column
-//! (`ColumnSchema::declared_locally`).
+//! child's own, in every child. The count is read off the parents; the
+//! declaration is kept on the column (`ColumnSchema::declared_locally`).
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -169,6 +168,7 @@ impl Engine {
                     declared_locally: false,
                     not_null_declared_locally: false,
                     not_null_name: None,
+                    stattarget: None,
                     ..col
                 });
             }

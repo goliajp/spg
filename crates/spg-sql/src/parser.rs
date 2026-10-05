@@ -11812,10 +11812,25 @@ impl Parser {
                                     }
                                 ]);
                             }
+                            Token::Ident(s) if s.eq_ignore_ascii_case("statistics") => {
+                                self.advance();
+                                let target = if matches!(self.peek(), Token::Default) {
+                                    self.advance();
+                                    None
+                                } else {
+                                    Some(self.expect_signed_int()?)
+                                };
+                                return Ok(alloc::vec![
+                                    crate::ast::AlterTableTarget::AlterColumnSetStatistics {
+                                        column: col_name,
+                                        target,
+                                    }
+                                ]);
+                            }
                             other => {
-                                // Other SET subjects (STATISTICS,
-                                // STORAGE, COMPRESSION, …) stay no-ops —
-                                // storage hints with no SPG semantics.
+                                // Other SET subjects (STORAGE, COMPRESSION,
+                                // …) stay no-ops — storage hints with no SPG
+                                // semantics.
                                 let _ = other;
                                 self.consume_subaction();
                                 return Ok(Vec::new());
@@ -19975,25 +19990,8 @@ impl Parser {
                 ..Default::default()
             });
         }
-        // v7.37.43-T4.5 — bare `CROSS JOIN jsonb_each_text(t.col)`
-        // without an explicit `LATERAL` keyword is the same shape
-        // PG accepts (SRF naturally licences lateral correlation).
-        // We mirror the LATERAL rewrite when the argument syntactic-
-        // ally references an outer column (Column { qualifier:
-        // Some(_), … }). For simplicity we apply the rewrite
-        // whenever the SRF directly follows JOIN/CROSS JOIN/comma
-        // in the FROM-list — caller-side join parsing positions
-        // this peek correctly.
-        // (Implementation note: detection lives below; the LATERAL
-        // branch above already covers the explicit form; the bare
-        // form falls through to the plain SRF arm and the engine
-        // treats it as a constant-arg SRF if no outer reference is
-        // present.)
-        // v7.17.0 Phase 3.P0-41 — `LATERAL ( SELECT … )` derived
-        // table. Detect at the head so it claims precedence over
-        // every other table-ref shape (unnest / generate_series /
-        // bare ident); the lateral subquery itself follows the
-        // regular SELECT grammar.
+        // `LATERAL ( SELECT … )` is detected first, ahead of every other
+        // table-ref shape.
         // v7.37.17 (17.6 siblings) — `FROM ( VALUES (…), (…) ) [AS]
         // t(cols)`. Each row lowers to a constant SELECT with PG's
         // default column1..columnN names; subsequent rows chain as

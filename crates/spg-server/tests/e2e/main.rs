@@ -117,6 +117,7 @@ mod e2e_clock_replay_920;
 mod e2e_collation_survives_restart;
 mod e2e_collations_920;
 mod e2e_column_grantor_920;
+mod e2e_column_statistics_920;
 mod e2e_comments_920;
 mod e2e_commit_disk_920;
 #[allow(unsafe_code)]

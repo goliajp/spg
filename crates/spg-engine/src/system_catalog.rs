@@ -5098,7 +5098,7 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
                 Value::BigInt(attrelid),
                 Value::text(col.name.clone()),
                 Value::BigInt(attr_type_oid(cat, col)),
-                Value::Null, // attstattarget: PG 18 leaves it unset
+                col.stattarget.map_or(Value::Null, Value::SmallInt),
                 Value::SmallInt(typlen),
                 Value::SmallInt(attnum),
                 Value::SmallInt(attndims),
