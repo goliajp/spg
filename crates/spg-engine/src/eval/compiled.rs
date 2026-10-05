@@ -1194,21 +1194,18 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
                 });
                 return;
             }
-            if matches!(target, spg_sql::ast::CastTarget::RegClass)
-                || (matches!(target, spg_sql::ast::CastTarget::Named(_)) && !named_text_family)
+            // both reg casts name a user object only through the catalog
+            if matches!(
+                target,
+                spg_sql::ast::CastTarget::RegClass | spg_sql::ast::CastTarget::RegType
+            ) || (matches!(target, spg_sql::ast::CastTarget::Named(_)) && !named_text_family)
             {
                 steps.push(Step::Subtree(e.clone()));
                 return;
             }
-            // v7.39 (read01 round 76) — `<timestamptz>::text` renders the
-            // `+00` offset, and tz-ness lives in the *static* type, not in
-            // the runtime `Value::Timestamp`. `Step::Cast` calls the pure
-            // `cast_value(value, target)`, which cannot see the expression
-            // it came from — so a cast the interpreter renders with an
-            // offset came out without one whenever the compiled VM drove
-            // it (every cast inside an aggregate argument, and every cast
-            // over an aggregate result: `string_agg(x::text, ',')`,
-            // `min(x)::text`). Keep this one shape on Subtree.
+            // `<timestamptz>::text` renders the `+00` offset, and tz-ness
+            // lives in the static type, which the value-only `Step::Cast`
+            // cannot see (`string_agg(x::text, ',')`, `min(x)::text`)
             if (matches!(target, spg_sql::ast::CastTarget::Text) || named_text_family)
                 && crate::describe::describe_expr(expr, ctx.columns)
                     .is_some_and(|s| matches!(s.ty, spg_storage::DataType::Timestamptz))
