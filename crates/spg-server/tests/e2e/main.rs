@@ -334,6 +334,7 @@ mod e2e_native_sessions_920;
 mod e2e_not_null_detail_round117;
 mod e2e_notify_wire_round222;
 mod e2e_nowal_returning_round182;
+mod e2e_numeric_array_casts_920;
 mod e2e_observability;
 mod e2e_off_path_names_920;
 mod e2e_oid_comparison_900;

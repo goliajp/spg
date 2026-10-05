@@ -377,14 +377,9 @@ pub fn cast_value_ref_in(
             return cast_value_ref_in(v, &CastTarget::RegType, mysql);
         }
     }
-    // v7.39 (round 509) — PG validates the cast TARGET whatever the operand
-    // is: `NULL::nosuchtype` is an error there, not NULL. This returned early
-    // before ever looking at the target, so a misspelt type name silently
-    // produced NULL and `pg_typeof(NULL::nosuchtype)` answered `unknown`. A
-    // value operand DID error, so the gap was exactly the NULL case, in both
-    // spellings (`::t` and `CAST(… AS t)`).
-    //
-    // Only `Named` can fail to resolve; every other CastTarget is a variant
+    // PG validates the cast target whatever the operand is:
+    // `NULL::nosuchtype` is an error, not NULL. Only `Named` can fail to
+    // resolve; every other CastTarget is a variant
     // the parser already settled. So a NULL keeps its short-circuit
     // everywhere else and a Named target runs the real path, which is the
     // only thing that knows every name that resolves. Writing a second
@@ -394,6 +389,7 @@ pub fn cast_value_ref_in(
     if matches!(v, Value::Null) {
         return Ok(Value::Null);
     }
+    let v = super::array_cast::elementwise(v, target, mysql)?;
     // 9.0.0 — `oidvector` and `int2vector` are arrays to every cast that
     // takes one; PostgreSQL converts them element-wise. `indkey::int[]`
     // and `indclass::oid[]` — the shape a schema-diff query uses to read

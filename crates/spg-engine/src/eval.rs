@@ -24,6 +24,7 @@ use spg_sql::ast::{BinOp, CastTarget, ColumnName, Expr, Literal};
 use spg_storage::{ColumnSchema, Row, Value};
 
 pub(crate) mod arity;
+mod array_cast;
 mod array_slices;
 pub(crate) use dml_session::DmlSession;
 pub(crate) mod binop;
@@ -2762,7 +2763,8 @@ fn eval_cast_arm(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
-    let v = eval_expr(expr, row, ctx)?;
+    let pushed = array_cast::constructor(expr, target);
+    let v = eval_expr(pushed.as_ref().unwrap_or(expr), row, ctx)?;
     if let Some(r) = reg_arrays::cast_arm(&v, target, |l, to| {
         eval_cast_arm(&Expr::Literal(l), to, row, ctx)
     }) {
@@ -2790,9 +2792,7 @@ fn eval_cast_arm(
             return r;
         }
     }
-    // v7.39 (round 473) — `<oid>::regclass` names the relation (the cast
-    // itself has no catalog). An oid that names nothing renders as the
-    // number, as PG does for a dropped relation's oid.
+    // `<oid>::regclass` names the relation, or stays the number for none
     if matches!(target, CastTarget::RegClass)
         && let Some(cat) = ctx.catalog
     {
