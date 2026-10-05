@@ -779,12 +779,6 @@ struct InsertSnapshots {
 }
 
 impl Engine {
-    /// v4.4 `UPDATE <table> SET col = expr [, ...] [WHERE cond]`.
-    /// Filter pass uses the same WHERE eval as `exec_select`. Per
-    /// matched row, evaluate each RHS expression against the *old*
-    /// row, then call `Table::update_row` which rebuilds indices.
-    /// Indexed columns are correctly reflected because rebuild
-    /// happens after the cell rewrite.
     /// v7.39 (round 132/136) — enforce a view's `WITH CHECK OPTION` over the base
     /// rows a write produced. Each row must satisfy the qual of every checked
     /// view in the chain (only a definite TRUE passes — NULL / FALSE fail,
@@ -834,9 +828,10 @@ impl Engine {
         let stmt = rewritten.as_ref().unwrap_or(stmt);
         let table = stmt.table.clone();
         self.bump_table_change(&table);
+        let key = self.target_key(&table, stmt.table_qualified);
         let r = self
             .exec_update_cancel_inner(stmt, None, cancel)
-            .map_err(|e| enrich_not_null(e, &table));
+            .map_err(|e| enrich_not_null(e, &key));
         // v7.38.16 — an UPDATE rewrites `rows`, which moves the positions
         // an expression index stores; storage retires it and only an
         // evaluator can refill it. Do that here, while the statement
@@ -5336,13 +5331,13 @@ impl Engine {
         mut stmt: InsertStatement,
     ) -> Result<QueryResult, EngineError> {
         self.assign_insert(&mut stmt)?;
-        // v7.39 (SQLSTATE fidelity) — qualify a NOT NULL rejection
-        // with the relation, PG's full 23502 form (the storage layer
-        // that raises it has no table name).
+        // a NOT NULL rejection names the relation (the storage layer has
+        // no table name), and a violation is reported on the table
         let table = stmt.table.clone();
         self.bump_table_change(&table);
+        let key = self.target_key(&table, stmt.table_qualified);
         self.exec_insert_inner(stmt)
-            .map_err(|e| enrich_not_null(e, &table))
+            .map_err(|e| enrich_not_null(e, &key))
     }
 
     fn exec_insert_inner(&mut self, mut stmt: InsertStatement) -> Result<QueryResult, EngineError> {
@@ -9060,6 +9055,7 @@ fn enrich_not_null(e: EngineError, table: &str) -> EngineError {
         }
         other => other,
     }
+    .on_table(table)
 }
 
 /// v7.39 (round 150) — relation reads of a CTE body, for the

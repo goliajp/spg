@@ -46,7 +46,7 @@ pub fn error_to_wire(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, Stri
 
 fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     // a positioned error is classified by what it wraps
-    if let EngineError::At { inner, .. } = e {
+    if let EngineError::At { inner, .. } | EngineError::OnTable { inner, .. } = e {
         return classify(inner);
     }
     if let EngineError::Raised { sqlstate, message } = e {

@@ -40,6 +40,7 @@
 mod missing;
 mod position;
 mod tags;
+mod violation;
 use missing::parse_error_position;
 
 use std::cell::RefCell;
@@ -5776,6 +5777,7 @@ fn engine_error_to_wire_conn(
     e: &EngineError,
     conn_state: &crate::ConnState,
 ) -> (std::borrow::Cow<'static, str>, String) {
+    violation::note(e);
     // 9.0.4 — terminate outranks cancel, and it has its own SQLSTATE.
     // `pg_terminate_backend` trips the cancel flag too, so without this
     // the victim was told `57014` and psql, running a single `-c`, left
@@ -8012,15 +8014,13 @@ fn send_error_full(
         body.extend_from_slice(con.as_bytes());
         body.push(0);
     }
-    if let Some(t) = quoted_after("on table ").or_else(|| quoted_after("of relation ")) {
-        body.push(b't');
-        body.extend_from_slice(t.as_bytes());
-        body.push(0);
-        body.push(b's');
-        body.extend_from_slice(b"public");
-        body.push(0);
-    }
-    if let Some(c) = quoted_after("null value in column ") {
+    violation::push_table(&mut body, sqlstate, main);
+    let null_column = quoted_after("null value in column ").or_else(|| {
+        main.contains("contains null values")
+            .then(|| quoted_after("column "))
+            .flatten()
+    });
+    if let Some(c) = null_column {
         body.push(b'c');
         body.extend_from_slice(c.as_bytes());
         body.push(0);

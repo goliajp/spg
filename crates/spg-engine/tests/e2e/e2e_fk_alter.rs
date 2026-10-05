@@ -27,7 +27,7 @@ fn add_constraint_on_compatible_existing_data_succeeds() {
     // Subsequent insert violating the new FK is rejected.
     let r = eng.execute("INSERT INTO o VALUES (12, 99)");
     assert!(
-        matches!(r, Err(EngineError::Unsupported(ref s)) if s.to_lowercase().contains("foreign key"))
+        matches!(r.as_ref().map_err(EngineError::innermost), Err(EngineError::Unsupported(s)) if s.to_lowercase().contains("foreign key"))
     );
 }
 
@@ -43,7 +43,7 @@ fn add_constraint_against_violating_existing_data_is_rejected() {
     ]);
     let r = eng.execute("ALTER TABLE o ADD CONSTRAINT fk_user FOREIGN KEY (uid) REFERENCES u(id)");
     assert!(
-        matches!(r, Err(EngineError::Unsupported(ref s)) if s.to_lowercase().contains("foreign key"))
+        matches!(r.as_ref().map_err(EngineError::innermost), Err(EngineError::Unsupported(s)) if s.to_lowercase().contains("foreign key"))
     );
 }
 
@@ -89,7 +89,9 @@ fn duplicate_constraint_name_is_rejected() {
          CONSTRAINT shared FOREIGN KEY (a) REFERENCES u(id))",
     ]);
     let r = eng.execute("ALTER TABLE o ADD CONSTRAINT shared FOREIGN KEY (b) REFERENCES u(id)");
-    assert!(matches!(r, Err(EngineError::Unsupported(ref s)) if s.contains("already exists")));
+    assert!(
+        matches!(r.as_ref().map_err(EngineError::innermost), Err(EngineError::Unsupported(s)) if s.contains("already exists"))
+    );
 }
 
 #[test]

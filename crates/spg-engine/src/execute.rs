@@ -460,21 +460,11 @@ impl Engine {
         result
     }
 
-    /// v6.1.1 — parse and pre-process a SQL string ONCE so the
-    /// resulting [`Statement`] can be cached and re-executed via
-    /// [`Engine::execute_prepared`]. Returns the same `Statement`
-    /// the simple-query path would synthesise internally (clock
-    /// rewrites + ORDER BY position-ref resolution applied at
-    /// prepare time, since both are session-independent). The
-    /// `$N` placeholders in the SQL stay as `Expr::Placeholder(n)`
-    /// nodes; they're resolved to concrete values per-call by
-    /// `execute_prepared`'s substitution walk.
-    ///
+    /// Parse and pre-process a SQL string once, for
+    /// [`Engine::execute_prepared`] to run again: ORDER BY positions are
+    /// resolved, `$N` placeholders stay for each call to fill, and clock
+    /// calls stay so the statement reads the clock when it runs.
     /// Pgwire's `Parse` (P) message lands here.
-    /// 9.2.0 — the clock calls stay: a prepared statement reads the clock
-    /// when it runs, as PostgreSQL's does. Folded here, an extended-protocol
-    /// statement answered `now()` with the moment it was PARSED, not the
-    /// start of the transaction it ran in.
     pub fn prepare(&self, sql: &str) -> Result<Statement, ParseError> {
         let mut stmt = parser::parse_statement_with(sql, self.sql_dialect())?;
         self.preprocess_rest(&mut stmt);
@@ -3187,7 +3177,8 @@ impl Engine {
                 if s.concurrently {
                     self.require_no_transaction_block("CREATE INDEX CONCURRENTLY")?;
                 }
-                let result = self.exec_create_index(s)?;
+                let key = self.target_key(&s.table, s.table_qualified);
+                let result = self.exec_create_index(s).map_err(|e| e.on_table(&key))?;
                 self.sync_index_oids();
                 Ok(result)
             }
@@ -3293,7 +3284,11 @@ impl Engine {
                 }
                 Ok(r)
             }
-            Statement::Merge(s) => self.exec_merge_cancel(&s, cancel),
+            Statement::Merge(s) => {
+                let key = self.target_key(&s.target, true);
+                self.exec_merge_cancel(&s, cancel)
+                    .map_err(|e| e.on_table(&key))
+            }
             // v7.39 (round 295, E3 Phase 1b) — a locking SELECT takes its
             // locks in a `&mut self` pre-pass that respects LIMIT, then
             // runs the ordinary read path with the rows another
@@ -3516,7 +3511,8 @@ impl Engine {
                 Ok(result)
             }
             Statement::AlterTable(s) => {
-                let result = self.exec_alter_table(s)?;
+                let key = self.target_key(&s.name, true);
+                let result = self.exec_alter_table(s).map_err(|e| e.on_table(&key))?;
                 self.sync_index_oids();
                 Ok(result)
             }

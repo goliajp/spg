@@ -32,7 +32,7 @@ fn delete_parent_with_child_reference_is_restricted() {
     ]);
     let r = eng.execute("DELETE FROM u WHERE id = 1");
     assert!(
-        matches!(r, Err(EngineError::Unsupported(ref s)) if s.to_lowercase().contains("foreign key")),
+        matches!(r.as_ref().map_err(EngineError::innermost), Err(EngineError::Unsupported(s)) if s.to_lowercase().contains("foreign key")),
         "got {r:?}"
     );
     // Parent unchanged.
@@ -80,7 +80,10 @@ fn delete_with_explicit_no_action_is_also_restricted() {
         "INSERT INTO o VALUES (10, 1)",
     ]);
     let r = eng.execute("DELETE FROM u WHERE id = 1");
-    assert!(matches!(r, Err(EngineError::Unsupported(_))));
+    assert!(matches!(
+        r.as_ref().map_err(EngineError::innermost),
+        Err(EngineError::Unsupported(_))
+    ));
 }
 
 #[test]
@@ -109,7 +112,7 @@ fn self_referencing_delete_root_with_child_is_restricted() {
     ]);
     let r = eng.execute("DELETE FROM org WHERE id = 1");
     assert!(
-        matches!(r, Err(EngineError::Unsupported(ref s)) if s.to_lowercase().contains("foreign key"))
+        matches!(r.as_ref().map_err(EngineError::innermost), Err(EngineError::Unsupported(s)) if s.to_lowercase().contains("foreign key"))
     );
 }
 

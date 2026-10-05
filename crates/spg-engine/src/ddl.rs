@@ -119,9 +119,7 @@ fn tsvector_source_column(e: &spg_sql::ast::Expr) -> Option<String> {
 
 /// The first name that appears twice, or `None`.
 ///
-/// v7.39.2 — whether case matters is the DIALECT's answer, and the
-/// first version of this got it wrong in a way no refusal pin could
-/// see. Measured:
+/// Whether case matters is the dialect's answer:
 ///
 /// * PostgreSQL 18.6 accepts `CREATE TABLE t ("a" int, "A" int)` —
 ///   quoting preserves case there, so those are two columns. Unquoted
@@ -773,7 +771,8 @@ impl Engine {
             if matches!(row.values.get(pos), Some(spg_storage::Value::Null)) {
                 // v7.39 (read01 round 49) — PG wording (23502 at the wire).
                 return Err(EngineError::Unsupported(alloc::format!(
-                    "column {column:?} of relation {tbl:?} contains null values"
+                    "column {column:?} of relation \"{}\" contains null values",
+                    spg_sql::namespace::relname(tbl)
                 )));
             }
         }
@@ -1880,7 +1879,8 @@ impl Engine {
                         });
                         if has_null {
                             return Err(EngineError::Unsupported(alloc::format!(
-                                "column {name:?} of relation {tbl:?} contains null values"
+                                "column {name:?} of relation \"{}\" contains null values",
+                                spg_sql::namespace::relname(tbl)
                             )));
                         }
                     }

@@ -98,6 +98,7 @@ mod type_acl;
 mod user_type_arrays;
 mod view_acl;
 mod view_options;
+mod violations;
 #[cfg(feature = "std")]
 pub use handle::{Section, SectionToken};
 #[cfg(feature = "std")]
@@ -253,18 +254,8 @@ pub const MYSQL_DEFAULT_SQL_MODE: &str = "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES
 /// What `@@version_comment` answers: SPG says what it is.
 pub const MYSQL_VERSION_COMMENT: &str = "SPG dual-stack engine (MySQL-compatible)";
 
-/// What `@@version_compile_os` answers.
-///
-/// v7.39 — SPG did not have this variable at all, and answered `YES` to
-/// `have_ssl`, which MySQL REMOVED in 8.0.26 and 9.7.2 does not answer
-/// on either surface (measured). The two go together: one invented a
-/// variable the engine does not have, the other was missing one it does.
-///
-/// The value is derived from the build target rather than hard-coded,
-/// because a constant `"Linux"` would be a lie on the macOS testbed this
-/// is developed on — and a variable whose whole purpose is to say where
-/// the server was built is a poor place to start lying. `no_std` here,
-/// so this is `cfg!` rather than `std::env::consts::OS`.
+/// What `@@version_compile_os` answers: where the server was built, from
+/// the build target by `cfg!` (`no_std` here).
 pub const MYSQL_COMPILE_OS: &str = if cfg!(target_os = "linux") {
     "Linux"
 } else if cfg!(target_os = "macos") {
@@ -427,6 +418,11 @@ pub enum EngineError {
         at: spg_sql::element_position::Element,
         inner: alloc::boxed::Box<EngineError>,
     },
+    /// A constraint violation, with the key of the table it is reported on.
+    OnTable {
+        table: String,
+        inner: alloc::boxed::Box<EngineError>,
+    },
     /// `BEGIN` while another transaction is already open.
     TransactionAlreadyOpen,
     /// `COMMIT` / `ROLLBACK` with no active transaction.
@@ -552,6 +548,7 @@ impl EngineError {
                 | eval::EvalError::NotBoolean { token, .. },
             ) => token.index(),
             Self::At { token, inner } => token.index().or_else(|| inner.error_token()),
+            Self::OnTable { inner, .. } => inner.error_token(),
             _ => None,
         }
     }
@@ -560,7 +557,9 @@ impl EngineError {
 impl fmt::Display for EngineError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::At { inner, .. } | Self::Located { inner, .. } => inner.fmt(f),
+            Self::At { inner, .. } | Self::Located { inner, .. } | Self::OnTable { inner, .. } => {
+                inner.fmt(f)
+            }
             Self::Parse(e) => write!(f, "parse: {e}"),
             Self::Storage(e) => write!(f, "storage: {e}"),
             Self::Eval(e) => write!(f, "eval: {e}"),

@@ -201,10 +201,7 @@ fn pick_pk_index_column(
     })
 }
 
-/// The conflict-key column positions for ON CONFLICT, and whether the
-/// matched constraint declares NULLS NOT DISTINCT.
-/// v7.39 (round 240) — the arbiter column sets an ON CONFLICT clause
-/// watches. PG's rules, probed against 18.4:
+/// The arbiter column sets an ON CONFLICT clause watches, by PG's rules:
 ///
 ///   * a BARE `ON CONFLICT` (no target) arbitrates on EVERY unique
 ///     constraint and unique index — SPG used to pick the FIRST one, so a
@@ -2541,9 +2538,9 @@ pub(crate) fn check_existing_unique_violation(
             continue;
         }
         if seen.iter().any(|other| *other == key) {
-            // v7.39 (read01 round 52) — PG wording (23505 at the wire).
+            let (cols, vals) = crate::violations::duplicated_key(idx, schema, row, &key_positions);
             return Err(EngineError::Unsupported(alloc::format!(
-                "could not create unique index {:?}",
+                "could not create unique index {:?} DETAIL: Key ({cols})=({vals}) is duplicated.",
                 idx.name
             )));
         }
@@ -4274,7 +4271,8 @@ pub(crate) fn plan_fk_parent_deletions(
                                 fk,
                                 &parent_key,
                                 fk.on_delete,
-                            )));
+                            ))
+                            .on_table(&child_name));
                         }
                         spg_storage::FkAction::Cascade => {
                             if visited.insert((child_name.clone(), child_row_idx)) {
@@ -4514,7 +4512,8 @@ pub(crate) fn plan_fk_parent_updates(
                                 fk,
                                 &old_key,
                                 fk.on_update,
-                            )));
+                            ))
+                            .on_table(&child_name));
                         }
                         spg_storage::FkAction::Cascade => {
                             // Rewrite child FK columns to new key.

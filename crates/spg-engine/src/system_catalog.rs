@@ -66,6 +66,8 @@ pub(crate) fn pg_unique_conname(
     uc: &spg_storage::UniquenessConstraint,
     tname: &str,
 ) -> String {
+    // a key in another schema names the constraint by the bare name
+    let tname = spg_sql::namespace::relname(tname);
     // v7.39 (round 290) — a DECLARED name wins. `CONSTRAINT rdc_uq
     // UNIQUE (code)` was stored and then ignored here, so both the
     // catalog views and pg_get_constraintdef reported the synthesised
@@ -100,6 +102,8 @@ pub(crate) fn pg_fk_conname(
     fk: &spg_storage::ForeignKeyConstraint,
     tname: &str,
 ) -> String {
+    // a key in another schema names the constraint by the bare name
+    let tname = spg_sql::namespace::relname(tname);
     // v7.39 (round 290) — a DECLARED name wins, the same rule the
     // uniqueness helper follows. Verified against PG: `CONSTRAINT
     // child_pid_fk FOREIGN KEY …` reports as `child_pid_fk`, not the
@@ -193,6 +197,7 @@ pub(crate) fn pg_check_connames(
     tname: &str,
     checks: &[spg_storage::CheckConstraint],
 ) -> Vec<String> {
+    let tname = spg_sql::namespace::relname(tname);
     // A given name wins; an unnamed CHECK takes `<table>_<col>_check` (or
     // `<table>_check`), suffixed 1, 2, … past every name already taken,
     // a given one included.
@@ -430,15 +435,8 @@ pub(crate) fn pg_data_type_text(ty: DataType) -> alloc::string::String {
 
 /// v7.39.2 — `information_schema.COLUMNS` in MySQL's shape.
 ///
-/// SPG served PostgreSQL's view to the MySQL wire with `column_type`
-/// and `character_set_name` bolted onto the end, which matched neither
-/// engine: MySQL 9.7.2 has 22 columns in its own order, six of which
-/// were simply absent (`CHARACTER_OCTET_LENGTH`, `COLUMN_KEY`,
-/// `EXTRA`, `PRIVILEGES`, `COLUMN_COMMENT`, `SRS_ID`), and a client
-/// reading by position got PostgreSQL's `udt_name` where MySQL puts
-/// `COLUMN_TYPE`.
-///
-/// The values differ too, not only the shape. Measured against 9.7.2:
+/// MySQL 9.7.2's 22 columns in its own order. The values differ from
+/// PostgreSQL's too, measured against 9.7.2:
 /// an INT reports `NUMERIC_PRECISION` 10 (decimal digits) where PG
 /// reports 32 (bits); TEXT reports 65535 for both length columns where
 /// PG reports NULL; an AUTO_INCREMENT column's `COLUMN_DEFAULT` is NULL
