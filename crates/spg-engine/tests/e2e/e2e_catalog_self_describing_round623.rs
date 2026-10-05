@@ -189,7 +189,7 @@ fn round623_pg_attribute_describes_the_catalogs() {
         // PostgreSQL 18.6 answers 268 to the same query: SPG publishes
         // a subset of the catalogs and always has, and what this pin
         // holds is that every one it DOES publish is self-described.
-        vec!["111"]
+        vec!["144"]
     );
 }
 

@@ -66,11 +66,9 @@ impl Engine {
             .filter(|n| n.starts_with("pg_"));
         let name = match pg {
             Some(n) => n,
-            None if table.starts_with("__spg_mysql_")
-                || crate::select::meta_view_named(table).is_some() =>
-            {
-                return Some(Ok(()));
-            }
+            None if table.starts_with("__spg_mysql_") => return Some(Ok(())),
+            // a view answered under its own name is checked by that name
+            None if crate::select::meta_view_named(table).is_some() => table,
             None => return None,
         };
         if NOT_PUBLIC_TABLES.contains(&name) {

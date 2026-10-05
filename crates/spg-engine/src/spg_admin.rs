@@ -1601,9 +1601,9 @@ pub(crate) fn pg_stat_activity_schema() -> Vec<ColumnSchema> {
 /// relation's columns without running the view.
 pub(crate) fn pg_statio_user_tables_schema() -> Vec<ColumnSchema> {
     alloc::vec![
-        ColumnSchema::new("relid", DataType::BigInt, false),
-        ColumnSchema::new("schemaname", DataType::Text, false),
-        ColumnSchema::new("relname", DataType::Text, false),
+        ColumnSchema::new("relid", DataType::Oid, false),
+        ColumnSchema::new("schemaname", DataType::Name, false),
+        ColumnSchema::new("relname", DataType::Name, false),
         ColumnSchema::new("heap_blks_read", DataType::BigInt, false),
         ColumnSchema::new("heap_blks_hit", DataType::BigInt, false),
         ColumnSchema::new("idx_blks_read", DataType::BigInt, false),

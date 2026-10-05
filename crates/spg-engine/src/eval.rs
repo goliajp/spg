@@ -1721,7 +1721,14 @@ pub(crate) fn regclass_oid_for(
     written_qualified: bool,
 ) -> Option<i64> {
     if written_qualified {
-        return crate::system_catalog::relation_oid(cat, &cat.in_this_database(key));
+        // `pg_catalog.x` arrives as the bare key and names a system relation
+        let system = || {
+            (!spg_sql::namespace::is_qualified(key))
+                .then(|| spg_sql::catalog_registry::catalog_relation_oid(key))
+                .flatten()
+        };
+        return crate::system_catalog::relation_oid(cat, &cat.in_this_database(key))
+            .or_else(system);
     }
     regclass_name_to_oid(cat, key)
 }
@@ -2962,14 +2969,9 @@ fn eval_cast_arm(
             return Ok(Value::RegClass(oid, s.trim().into()));
         }
         if let (Value::Text(s), Some(cat)) = (&v, ctx.catalog) {
-            // 9.0.0 (C9) — `'sa.t'::regclass` names the relation in `sa`.
-            // The qualifier was stripped here, so it looked for a bare
-            // `t` and answered `relation "t" does not exist`.
+            // `'sa.t'::regclass` names the relation in `sa` and no other,
+            // whatever the search path reaches first
             let bare = regclass_lookup_name(s);
-            // 9.0.1 (C9) — a name the client QUALIFIED names that
-            // relation and no other. A relation in `public` is keyed by
-            // its bare name, so `public.t` reached the path resolver and
-            // came back as `sa.t` whenever `sa` sat ahead of `public`.
             let written_qualified = s.contains('.');
             // an all-digit string is the OID itself, the relation need not
             // exist (`'999999'::regclass` is `999999`); psql \d sends one
@@ -2977,9 +2979,7 @@ fn eval_cast_arm(
                 && bare.bytes().all(|b| b.is_ascii_digit())
                 && let Ok(oid) = bare.parse::<i64>()
             {
-                // 9.0.0 (C8) — the same one resolver; see above.
-                // 9.0.1 (C9) — and it writes the qualifier when a client
-                // would need one, the way `regclassout` does.
+                // qualified when a client would need it, as `regclassout` is
                 let name =
                     crate::system_catalog::relation_display_for_oid(cat, oid).unwrap_or(bare);
                 return Ok(Value::RegClass(oid, name.into()));

@@ -46,6 +46,7 @@ mod bytebudget;
 mod cancel;
 mod casts;
 mod catalog_deparse;
+mod catalog_views;
 mod clock;
 mod collate;
 mod collate_derive;
@@ -254,8 +255,7 @@ pub const MYSQL_DEFAULT_SQL_MODE: &str = "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES
 /// What `@@version_comment` answers: SPG says what it is.
 pub const MYSQL_VERSION_COMMENT: &str = "SPG dual-stack engine (MySQL-compatible)";
 
-/// What `@@version_compile_os` answers: where the server was built, from
-/// the build target by `cfg!` (`no_std` here).
+/// `@@version_compile_os`: the build target, by `cfg!` (`no_std` here).
 pub const MYSQL_COMPILE_OS: &str = if cfg!(target_os = "linux") {
     "Linux"
 } else if cfg!(target_os = "macos") {

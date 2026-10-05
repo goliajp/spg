@@ -17731,10 +17731,8 @@ fn try_count_over_const_unnest(
     out.where_ = counted.where_.clone();
     Some(out)
 }
-/// The meta views that never reach the catalog: each is a fixed row set
-/// built inside its own `exec_*`.
-///
-/// v7.40.11 — one table rather than a `match`, because two questions are
+/// The meta views that never reach the catalog, each built by its own
+/// `exec_*`. One table rather than a `match`, because two questions are
 /// asked of this list and they must not be able to disagree. Describe
 /// needs "is this name a relation at all?" and answering it by
 /// re-listing the names is how a name gets added to one list and not the
@@ -17766,6 +17764,7 @@ static META_VIEWS: &[(&str, MetaViewFn)] = &[
 pub(crate) fn meta_view_named(name: &str) -> Option<&'static (&'static str, MetaViewFn)> {
     META_VIEWS
         .iter()
+        .chain(crate::catalog_views::VIEW_FNS)
         .find(|(n, _)| n.eq_ignore_ascii_case(name))
 }
 

@@ -3218,12 +3218,13 @@ pub(crate) fn synth_pg_tablespace(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row
 /// a relation differently from how it answers.
 pub(crate) fn pg_stat_user_indexes_schema() -> Vec<ColumnSchema> {
     alloc::vec![
-        ColumnSchema::new("relid", DataType::BigInt, false),
+        ColumnSchema::new("relid", DataType::Oid, false),
         ColumnSchema::new("indexrelid", DataType::Oid, false),
         ColumnSchema::new("schemaname", DataType::Name, false),
         ColumnSchema::new("relname", DataType::Name, false),
-        ColumnSchema::new("indexrelname", DataType::Text, false),
+        ColumnSchema::new("indexrelname", DataType::Name, false),
         ColumnSchema::new("idx_scan", DataType::BigInt, false),
+        ColumnSchema::new("last_idx_scan", DataType::Timestamptz, true),
         ColumnSchema::new("idx_tup_read", DataType::BigInt, false),
         ColumnSchema::new("idx_tup_fetch", DataType::BigInt, false),
     ]
@@ -3269,6 +3270,7 @@ pub(crate) fn synth_pg_stat_user_indexes(cat: &Catalog) -> (Vec<ColumnSchema>, V
                 )),
                 Value::Text(alloc::borrow::Cow::Owned(ci.name.clone())),
                 Value::BigInt(0), // idx_scan
+                Value::Null,      // last_idx_scan
                 Value::BigInt(0), // idx_tup_read
                 Value::BigInt(0), // idx_tup_fetch
             ]));
@@ -3307,7 +3309,7 @@ pub(crate) fn pg_stat_user_tables_schema() -> Vec<ColumnSchema> {
     // was REFUSED, so Datadog / pganalyze / a hand-written Grafana panel
     // got an error rather than a number.
     alloc::vec![
-        ColumnSchema::new("relid", DataType::BigInt, false),
+        ColumnSchema::new("relid", DataType::Oid, false),
         ColumnSchema::new("schemaname", DataType::Name, false),
         ColumnSchema::new("relname", DataType::Name, false),
         ColumnSchema::new("seq_scan", DataType::BigInt, false),
@@ -5573,9 +5575,8 @@ pub(crate) fn pg_type_oid(ty: DataType) -> i64 {
         DataType::BigIntArray2D => 1016,
         DataType::TextArray2D => 1009,
         // the network / money / time-of-day family, which this table lacked
-        // `_ => 0` is not harmless: `pg_attribute.atttypid` and `pg_typeof`
-        // come from here. Every OID is PG's own, with a matching entry in
-        // `regtype_oid_to_name`, so the round trip closes.
+        // `atttypid` and `pg_typeof` come from here: PG's own oids, each in
+        // `regtype_oid_to_name` too
         DataType::Point => 600,
         DataType::Lseg => 601,
         DataType::Path => 602,
@@ -5590,6 +5591,7 @@ pub(crate) fn pg_type_oid(ty: DataType) -> i64 {
         DataType::Cidr => 650,
         DataType::TsVector => 3614,
         DataType::TsQuery => 3615,
+        DataType::PgLsn => 3220,
         _ => 0,
     }
 }
@@ -21991,13 +21993,11 @@ pub(crate) fn catalog_relation_columns(name: &str, cat: &Catalog) -> Option<Vec<
         "pg_subscription" => pg_subscription_schema(),
         "pg_timezone_abbrevs" => pg_timezone_abbrevs_schema(),
         "pg_timezone_names" => pg_timezone_names_schema(),
-        // 9.0.0 (N19) — the catalogs SPG is genuinely empty of carry
-        // their columns in `EMPTY_PG_CATALOGS`, and those columns were
-        // reaching the query path and not `pg_attribute`: the relation
-        // was published and not self-described.
+        // the catalogs SPG is empty of describe themselves too, and the
+        // views answered by a query over others
         other => match synth_empty_pg_catalog(&alloc::format!("__spg_{other}")) {
             Some((cols, _)) => cols,
-            None => return None,
+            None => return crate::catalog_views::columns(other),
         },
     })
 }

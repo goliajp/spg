@@ -1,25 +1,8 @@
-//! 9.0.0 (N19) — the one list of catalog relations SPG answers for.
-//!
-//! It used to be written in six places: the parser gate that decides
-//! whether `pg_catalog.x` is rewritten at all (107 names), the
-//! `pg_class` row builder (43), the empty-catalog table (30), the
-//! meta-view dispatch (17), a catalog-oid table (64) and a
-//! hand-copied 13-name subset in the evaluator. They disagreed, and
-//! the disagreement was observable: **64 names answered a query and
-//! had no `pg_class` row** — `SELECT count(*) FROM pg_database`
-//! answered 1 while `SELECT count(*) FROM pg_class WHERE
-//! relname = 'pg_database'` answered 0. PostgreSQL 18.6 answers 7
-//! and 1.
-//!
-//! This lives in `spg-sql` because the parser is the lowest layer
-//! that needs it, and the dependency only points down. The engine
-//! reads it for `pg_class`, for `::regclass`, and to decide which
-//! relations `information_schema` lists; a test asserts every table
-//! that HOLDS a relation's columns names a relation that is here.
-//!
-//! Each row is `(name, oid, relkind)`, read off PostgreSQL 18.6's
-//! own `pg_class`. The oids are a contract: `'pg_type'::regclass`
-//! answering 1247 is something any client can observe.
+//! The one list of catalog relations SPG answers for, read by the parser
+//! (which `pg_catalog.x` to rewrite), by `pg_class`, by `::regclass` and
+//! by `information_schema`; a test asserts every table holding a
+//! relation's columns names one here. Each oid is PostgreSQL 18.6's own,
+//! and a contract: `'pg_type'::regclass` answering 1247 is observable.
 
 /// `(name, oid, relkind, rewrite)` for every catalog relation SPG
 /// answers for.
@@ -146,6 +129,39 @@ pub const CATALOG_RELATIONS: &[(&str, i64, &str, bool)] = &[
     ("pg_locks", 12073, "v", false),
     ("pg_stat_activity", 12226, "v", false),
     ("pg_statio_user_tables", 12183, "v", false),
+    ("pg_aios", 12355, "v", false),
+    ("pg_available_extension_versions", 12085, "v", false),
+    ("pg_available_extensions", 12081, "v", false),
+    ("pg_backend_memory_contexts", 12142, "v", false),
+    ("pg_config", 12130, "v", false),
+    ("pg_cursors", 12077, "v", false),
+    ("pg_stat_all_indexes", 12187, "v", false),
+    ("pg_stat_all_tables", 12146, "v", false),
+    ("pg_stat_database_conflicts", 12275, "v", false),
+    ("pg_stat_gssapi", 12257, "v", false),
+    ("pg_stat_progress_basebackup", 12329, "v", false),
+    ("pg_stat_progress_cluster", 12319, "v", false),
+    ("pg_stat_progress_copy", 12333, "v", false),
+    ("pg_stat_recovery_prefetch", 12244, "v", false),
+    ("pg_stat_replication_slots", 12266, "v", false),
+    ("pg_stat_ssl", 12253, "v", false),
+    ("pg_stat_subscription", 12248, "v", false),
+    ("pg_stat_sys_indexes", 12192, "v", false),
+    ("pg_stat_sys_tables", 12156, "v", false),
+    ("pg_stat_wal_receiver", 12240, "v", false),
+    ("pg_stat_xact_all_tables", 12151, "v", false),
+    ("pg_stat_xact_sys_tables", 12161, "v", false),
+    ("pg_stat_xact_user_functions", 12284, "v", false),
+    ("pg_stat_xact_user_tables", 12170, "v", false),
+    ("pg_statio_all_indexes", 12200, "v", false),
+    ("pg_statio_all_sequences", 12213, "v", false),
+    ("pg_statio_all_tables", 12174, "v", false),
+    ("pg_statio_sys_indexes", 12205, "v", false),
+    ("pg_statio_sys_sequences", 12218, "v", false),
+    ("pg_statio_sys_tables", 12179, "v", false),
+    ("pg_statio_user_indexes", 12209, "v", false),
+    ("pg_statio_user_sequences", 12222, "v", false),
+    ("pg_wait_events", 12351, "v", false),
 ];
 
 /// The oid PostgreSQL 18.6 gives this catalog relation, if SPG
