@@ -5,6 +5,7 @@
 
 mod setof;
 
+use crate::eval::NO_FUNCTION_HINT;
 use alloc::borrow::Cow;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -256,16 +257,8 @@ impl Engine {
         // v7.39 (round 976) — rows this walk OWNS. A derived FROM item and
         // a JOIN both produce rows that exist nowhere else, so they land
         // here; a plain stored table does not, and borrows instead.
-        // It used to clone every row out of the table, on the reasoning
-        // that "the clone is cheap relative to the window computation that
-        // follows". Measured on 400k rows, `row_number() OVER ()` cost
-        // 31.881 ms against 46.520 with a 200-byte column added — so the
-        // clone tracks row width at about 36 ns per row per 200 bytes, and
-        // the window computation it was being compared against is a
-        // counter increment per row. Nothing downstream needs the rows
-        // owned: the very next statement used to be
-        // `filtered.iter().collect()` into the `&Row` slice the window
-        // pipeline actually reads.
+        // Cloning every stored row cost about 36 ns per row per 200 bytes
+        // of width, and nothing downstream needs them owned.
         let mut owned_rows: Vec<Row<'static>> = Vec::new();
         // What the pipeline reads. Borrows `owned_rows` or the table.
         let mut filtered: Vec<&Row<'static>> = Vec::new();
@@ -3892,7 +3885,7 @@ impl Engine {
                         // the same sentence, and it is a type mismatch.
                         return Err(EngineError::Eval(EvalError::TypeMismatch {
                             detail: alloc::format!(
-                                "function unnest({}) does not exist",
+                                "function unnest({}) does not exist{NO_FUNCTION_HINT}",
                                 crate::conversions::pg_type_name_for_error_opt(other.data_type())
                             ),
                         }));
@@ -13821,7 +13814,7 @@ pub(crate) fn array_value_to_elements(v: &Value) -> Result<Vec<Value<'static>>, 
             .collect()),
         other => Err(EngineError::Eval(EvalError::TypeMismatch {
             detail: alloc::format!(
-                "function unnest({}) does not exist",
+                "function unnest({}) does not exist{NO_FUNCTION_HINT}",
                 crate::conversions::pg_type_name_for_error_opt(other.data_type())
             ),
         })),

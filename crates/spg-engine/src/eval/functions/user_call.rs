@@ -1,6 +1,7 @@
 //! A call to a user-defined function.
 
 use super::*;
+use crate::eval::NO_FUNCTION_HINT;
 
 /// The value of calling `name` when it names a user-defined function the
 /// caller may execute; `None` when it names none.
@@ -125,7 +126,7 @@ pub(super) fn resolve_overload<'c>(
         .collect();
     Err(EvalError::TypeMismatch {
         detail: format!(
-            "function {}({}) does not exist",
+            "function {}({}) does not exist{NO_FUNCTION_HINT}",
             spg_sql::namespace::display_key(name),
             sig.join(", ")
         ),

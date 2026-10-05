@@ -1,6 +1,7 @@
 //! `nextval`, `currval` and `setval` as the value dispatch sees them.
 
 use super::*;
+use crate::eval::NO_FUNCTION_HINT;
 use crate::eval::functions::arg_type_list;
 
 pub(super) fn apply(
@@ -22,7 +23,7 @@ pub(super) fn apply(
                 Some(other) => {
                     return Err(EvalError::TypeMismatch {
                         detail: format!(
-                            "function setval(regclass, {}) does not exist",
+                            "function setval(regclass, {}) does not exist{NO_FUNCTION_HINT}",
                             crate::conversions::pg_type_name_for_error_opt(other.data_type())
                         ),
                     });

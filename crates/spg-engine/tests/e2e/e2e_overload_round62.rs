@@ -137,6 +137,6 @@ fn a_call_that_matches_no_overload_says_so() {
     // Wrong arity names no function that exists.
     assert_eq!(
         err(&mut e, "SELECT only_int(1, 2)"),
-        "eval: type mismatch: function only_int(integer, integer) does not exist"
+        "eval: type mismatch: function only_int(integer, integer) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts."
     );
 }

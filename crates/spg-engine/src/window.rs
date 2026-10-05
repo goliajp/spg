@@ -9,6 +9,7 @@
 //! (value_cmp / order_by_value_cmp) and the evaluator stay in the crate
 //! root and are reached via `use crate::`.
 
+use crate::eval::NO_FUNCTION_HINT;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{
@@ -825,7 +826,7 @@ pub(crate) fn compute_window_partition(
         // Neither a window function nor an aggregate: PG resolves the call
         // like any other and reports the missing function (42883).
         other => Err(EngineError::Unsupported(alloc::format!(
-            "function {other}() does not exist"
+            "function {other}() does not exist{NO_FUNCTION_HINT}"
         ))),
     }
 }
@@ -1128,16 +1129,9 @@ fn frame_bounds_for_row(
             (lo, hi)
         }
         FrameKind::Range | FrameKind::Groups => {
-            // RANGE bounds are peer-aware. With only UNBOUNDED and
-            // CURRENT ROW supported (rejected at effective_frame for
-            // explicit offsets), the start/end map to the
-            // partition's full extent at the same-order-key peer
-            // group boundary.
-            //
-            // v7.37.19 (19.11) — GROUPS with UNBOUNDED / CURRENT ROW
-            // bounds behaves identically to RANGE. Integer-offset
-            // GROUPS (PG 11+ `GROUPS N PRECEDING`) is rejected at
-            // effective_frame the same way RANGE offsets are.
+            // RANGE and GROUPS bounds are peer-aware: UNBOUNDED and
+            // CURRENT ROW map to the partition's extent at the peer group
+            // boundary (explicit offsets are refused at effective_frame).
             let lo = match start {
                 FrameBound::UnboundedPreceding => 0,
                 FrameBound::CurrentRow => peer_group_start(slice, i),

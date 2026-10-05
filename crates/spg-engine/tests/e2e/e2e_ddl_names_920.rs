@@ -27,8 +27,8 @@ fn stored_expressions_must_name_what_exists() {
     let mut e = Engine::new();
     ok(&mut e, "CREATE TABLE t (a int, v text)");
     let col = "42703 column \"nosuchcol\" does not exist";
-    let func0 = "42883 function nosuchfn() does not exist";
-    let func1 = "42883 function nosuchfn(integer) does not exist";
+    let func0 = "42883 function nosuchfn() does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.";
+    let func1 = "42883 function nosuchfn(integer) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.";
     for (sql, want) in [
         ("CREATE TABLE x (a int CHECK (nosuchcol > 0))", col),
         ("CREATE TABLE x (a int DEFAULT nosuchfn())", func0),
@@ -187,7 +187,7 @@ fn a_sql_function_body_is_checked_when_the_function_is_made() {
         ),
         (
             "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT nosuchfn(1)'",
-            "42883 function nosuchfn(integer) does not exist",
+            "42883 function nosuchfn(integer) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
         (
             "CREATE FUNCTION f() RETURNS void LANGUAGE sql AS 'INSERT INTO nosuch_t VALUES (1)'",

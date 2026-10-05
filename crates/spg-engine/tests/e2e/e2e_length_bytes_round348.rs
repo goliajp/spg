@@ -94,6 +94,6 @@ fn a_number_argument_splits_by_dialect() {
     let mut p = Engine::new();
     assert_eq!(
         err(&mut p, "SELECT length(12345)"),
-        "eval: type mismatch: function length(integer) does not exist",
+        "eval: type mismatch: function length(integer) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
     );
 }

@@ -20,6 +20,7 @@
 //! `count(*)`, which counts rows). `sum(int)` widens to `BigInt`;
 //! `avg(int|bigint)` returns `Float`.
 
+use crate::eval::NO_FUNCTION_HINT;
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::collections::BTreeSet;
@@ -879,17 +880,9 @@ pub(crate) fn run(
     // expands to `let _ = (...);`.
     let __spg_row_count = rows.len();
     crate::injection_point!("aggregate_spill_trigger", &__spg_row_count);
-    // v7.35.0 — pure `SELECT COUNT(*) FROM … WHERE …` short-circuit.
-    // The caller already filtered rows by WHERE (we run on the
-    // post-WHERE survivor set), so for the canonical pure-COUNT(*)
-    // shape (no GROUP BY / HAVING / ORDER BY / DISTINCT / FILTER /
-    // window) the answer is simply `rows.len()`. The four-stage
-    // aggregate pipeline below (accumulate_groups → build_synth_schema
-    // → finalize_synth_rows → project_groups) collapses to a single
-    // BigInt cell when there's a single group, but each stage still
-    // pays its own allocation tax — group state map, synth schema
-    // vec, finalize loop. `exists_in_60` (mailrs prod #4 baseline)
-    // is exactly this shape on a 25 k-row JOIN.
+    // A pure `COUNT(*)` (no GROUP BY / HAVING / ORDER BY / DISTINCT /
+    // FILTER / window) over the rows WHERE kept is `rows.len()`; the
+    // four-stage pipeline below would allocate at every stage for it.
     if let Some(short) = try_pure_count_star_short_circuit(stmt, rows, schema_cols, table_alias) {
         return Ok(short);
     }
@@ -1475,7 +1468,10 @@ fn ordered_set_signature_error(name: &str, spec: &AggSpec, columns: &[ColumnSche
         parts.push(ordered_set_arg_type_name(&o.expr, columns));
     }
     EvalError::TypeMismatch {
-        detail: format!("function {name}({}) does not exist", parts.join(", ")),
+        detail: format!(
+            "function {name}({}) does not exist{NO_FUNCTION_HINT}",
+            parts.join(", ")
+        ),
     }
 }
 
@@ -2183,7 +2179,7 @@ fn fused_extreme_cell(a: &mut FusedAcc, v: &Value<'_>, max: bool) -> Result<(), 
     if !a.extreme_mysql && min_max_unsupported_type(v) {
         return Err(EvalError::TypeMismatch {
             detail: format!(
-                "function {}({}) does not exist",
+                "function {}({}) does not exist{NO_FUNCTION_HINT}",
                 if max { "max" } else { "min" },
                 crate::conversions::pg_type_name_for_error_opt(v.data_type())
             ),
@@ -3502,7 +3498,7 @@ fn accumulate_groups(
                             if !ctx.mysql_dialect && min_max_unsupported_type(arg_ref) {
                                 return Err(EvalError::TypeMismatch {
                                     detail: format!(
-                                        "function max({}) does not exist",
+                                        "function max({}) does not exist{NO_FUNCTION_HINT}",
                                         crate::conversions::pg_type_name_for_error_opt(
                                             arg_ref.data_type()
                                         )
@@ -3533,7 +3529,7 @@ fn accumulate_groups(
                             if !ctx.mysql_dialect && min_max_unsupported_type(arg_ref) {
                                 return Err(EvalError::TypeMismatch {
                                     detail: format!(
-                                        "function min({}) does not exist",
+                                        "function min({}) does not exist{NO_FUNCTION_HINT}",
                                         crate::conversions::pg_type_name_for_error_opt(
                                             arg_ref.data_type()
                                         )
@@ -3937,7 +3933,7 @@ fn accumulate_groups(
                             if !ctx.mysql_dialect && min_max_unsupported_type(arg_ref) {
                                 return Err(EvalError::TypeMismatch {
                                     detail: format!(
-                                        "function max({}) does not exist",
+                                        "function max({}) does not exist{NO_FUNCTION_HINT}",
                                         crate::conversions::pg_type_name_for_error_opt(
                                             arg_ref.data_type()
                                         )
@@ -3968,7 +3964,7 @@ fn accumulate_groups(
                             if !ctx.mysql_dialect && min_max_unsupported_type(arg_ref) {
                                 return Err(EvalError::TypeMismatch {
                                     detail: format!(
-                                        "function min({}) does not exist",
+                                        "function min({}) does not exist{NO_FUNCTION_HINT}",
                                         crate::conversions::pg_type_name_for_error_opt(
                                             arg_ref.data_type()
                                         )
@@ -5665,7 +5661,7 @@ pub(crate) fn update_state(
             if !mysql && min_max_unsupported_type(v) {
                 return Err(EvalError::TypeMismatch {
                     detail: format!(
-                        "function min({}) does not exist",
+                        "function min({}) does not exist{NO_FUNCTION_HINT}",
                         crate::conversions::pg_type_name_for_error_opt(v.data_type())
                     ),
                 });
@@ -5753,7 +5749,7 @@ pub(crate) fn update_state(
             if !mysql && min_max_unsupported_type(v) {
                 return Err(EvalError::TypeMismatch {
                     detail: format!(
-                        "function max({}) does not exist",
+                        "function max({}) does not exist{NO_FUNCTION_HINT}",
                         crate::conversions::pg_type_name_for_error_opt(v.data_type())
                     ),
                 });
@@ -5841,7 +5837,7 @@ pub(crate) fn update_state(
                 other => {
                     return Err(EvalError::TypeMismatch {
                         detail: format!(
-                            "function bool_and({}) does not exist",
+                            "function bool_and({}) does not exist{NO_FUNCTION_HINT}",
                             crate::conversions::pg_type_name_for_error_opt(other.data_type())
                         ),
                     });
@@ -5860,7 +5856,7 @@ pub(crate) fn update_state(
                 other => {
                     return Err(EvalError::TypeMismatch {
                         detail: format!(
-                            "function bool_or({}) does not exist",
+                            "function bool_or({}) does not exist{NO_FUNCTION_HINT}",
                             crate::conversions::pg_type_name_for_error_opt(other.data_type())
                         ),
                     });

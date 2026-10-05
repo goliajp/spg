@@ -122,6 +122,12 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                 }
                 // A malformed reg* literal: the caret is under the literal.
                 let bare = crate::strip_internal_error_prefixes(&msg);
+                // the schema a name is written with, or the literal naming it
+                if let Some(schema) = bare.strip_prefix("permission denied for schema ") {
+                    let pg = spg_sql::lexer::Dialect::PG;
+                    return spg_sql::parser::identifier_position(sql, pg, schema)
+                        .or_else(|| spg_sql::element_position::literal_naming(sql, pg, schema));
+                }
                 let malformed = bare.ends_with("expected a left parenthesis")
                     || bare.ends_with("expected a right parenthesis")
                     || (bare.starts_with("type \"") && bare.ends_with("does not exist"));

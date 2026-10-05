@@ -64,6 +64,7 @@ mod e2e_backup_open_tx_920;
 mod e2e_bare_column_streaming_round823;
 mod e2e_boot_and_startup_settings_v7411;
 mod e2e_builtin_objects_920;
+mod e2e_call_checks_920;
 mod e2e_canned_audit_round320;
 mod e2e_cascade;
 mod e2e_catalog_commit_witness_round795;

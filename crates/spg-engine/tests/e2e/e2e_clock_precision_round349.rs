@@ -131,7 +131,7 @@ fn now_with_a_precision_is_mysql_only() {
     let mut p = engine(false);
     assert_eq!(
         err(&mut p, "SELECT NOW(3)"),
-        "eval: type mismatch: function now(integer) does not exist",
+        "eval: type mismatch: function now(integer) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         "PG really has no now(integer) — measured"
     );
 }

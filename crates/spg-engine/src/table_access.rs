@@ -5,6 +5,7 @@
 //! schema, apply pushed-down predicates via index seeks, and prune
 //! columns the query never references.
 
+use crate::eval::NO_FUNCTION_HINT;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -205,7 +206,7 @@ impl Engine {
                     // of the three raised it. PG answers 42883 for all.
                     return Err(EngineError::Eval(EvalError::TypeMismatch {
                         detail: alloc::format!(
-                            "function unnest({}) does not exist",
+                            "function unnest({}) does not exist{NO_FUNCTION_HINT}",
                             crate::conversions::pg_type_name_for_error_opt(other.data_type())
                         ),
                     }));
@@ -447,14 +448,8 @@ impl Engine {
             };
         match seeded {
             Some(ids) => {
-                // v7.37.15 (Phase C.3, step 2) — MVCC visibility gate for
-                // the index-seeded materialise path. The None branch below
-                // was gated in Phase B via `scan_visible`, but this seeded
-                // (index-seek) branch returns cloned rows straight into the
-                // join pipeline, so under gate-on it must likewise drop
-                // rows the reader's snapshot cannot see (an index entry can
-                // outlive its tombstoned hot row). No-op under the default
-                // gate-off: every hot row is frozen/alive.
+                // an index entry can outlive its row: keep only the rows
+                // the reader's snapshot sees, as the scan below does
                 let snap = self.current_snapshot();
                 for i in ids {
                     if !table.is_row_visible(i, &snap) {

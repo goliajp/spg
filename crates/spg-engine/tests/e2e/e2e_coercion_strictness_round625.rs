@@ -70,47 +70,50 @@ fn err(e: &mut Engine, sql: &str) -> String {
 fn round625_string_functions_require_text() {
     let mut e = Engine::new();
     for (sql, want) in [
-        ("SELECT btrim(1)", "function btrim(integer) does not exist"),
+        (
+            "SELECT btrim(1)",
+            "function btrim(integer) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
+        ),
         (
             "SELECT ltrim(1.5)",
-            "function ltrim(numeric) does not exist",
+            "function ltrim(numeric) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
         (
             "SELECT rtrim(TRUE)",
-            "function rtrim(boolean) does not exist",
+            "function rtrim(boolean) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
         (
             "SELECT lpad(1,5)",
-            "function lpad(integer, integer) does not exist",
+            "function lpad(integer, integer) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
         (
             "SELECT repeat(1,2)",
-            "function repeat(integer, integer) does not exist",
+            "function repeat(integer, integer) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
         (
             "SELECT strpos(1,'a')",
-            "function strpos(integer, unknown) does not exist",
+            "function strpos(integer, unknown) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
         (
             "SELECT left(1,1)",
-            "function left(integer, integer) does not exist",
+            "function left(integer, integer) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
         (
             "SELECT right(1,1)",
-            "function right(integer, integer) does not exist",
+            "function right(integer, integer) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
         (
             "SELECT translate(1,'a','b')",
-            "function translate(integer, unknown, unknown) does not exist",
+            "function translate(integer, unknown, unknown) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
         (
             "SELECT quote_ident(1)",
-            "function quote_ident(integer) does not exist",
+            "function quote_ident(integer) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
         // PG resolves `trim` to pg_catalog.btrim and says so.
         (
             "SELECT trim(1)",
-            "function pg_catalog.btrim(integer) does not exist",
+            "function pg_catalog.btrim(integer) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
     ] {
         let m = err(&mut e, sql);

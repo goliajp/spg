@@ -48,35 +48,38 @@ fn postgresql_names_the_signature_it_could_not_match() {
         .unwrap();
     e.execute("INSERT INTO ar VALUES ('a', 1, 1.5)").unwrap();
     for (sql, want) in [
-        ("SELECT lower()", "function lower() does not exist"),
+        (
+            "SELECT lower()",
+            "function lower() does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
+        ),
         (
             "SELECT lower(t, n) FROM ar",
-            "function lower(text, integer) does not exist",
+            "function lower(text, integer) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
         (
             "SELECT substr(t) FROM ar",
-            "function substr(text) does not exist",
+            "function substr(text) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
         (
             "SELECT round(f, n, t) FROM ar",
-            "function round(double precision, integer, text) does not exist",
+            "function round(double precision, integer, text) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
         // The four that once took the whole process down (round 636).
         (
             "SELECT microsecond()",
-            "function microsecond() does not exist",
+            "function microsecond() does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
         (
             "SELECT time_to_sec()",
-            "function time_to_sec() does not exist",
+            "function time_to_sec() does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
         (
             "SELECT sec_to_time()",
-            "function sec_to_time() does not exist",
+            "function sec_to_time() does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
         (
             "SELECT obj_description()",
-            "function obj_description() does not exist",
+            "function obj_description() does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
     ] {
         assert_eq!(err(&mut e, sql), want, "{sql}");
@@ -109,18 +112,18 @@ fn an_empty_table_stops_hiding_a_wrong_arity_call() {
     // Empty, and it is refused — with PostgreSQL's own signature.
     assert_eq!(
         err(&mut e, "SELECT lower(t, n) FROM et"),
-        "function lower(text, integer) does not exist"
+        "function lower(text, integer) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts."
     );
     assert_eq!(
         err(&mut e, "SELECT substr(t) FROM et"),
-        "function substr(text) does not exist"
+        "function substr(text) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts."
     );
     // The same answer once there IS a row — the point is that the two
     // agree, which is what they did not do before.
     e.execute("INSERT INTO et VALUES ('a', 1)").expect("insert");
     assert_eq!(
         err(&mut e, "SELECT lower(t, n) FROM et"),
-        "function lower(text, integer) does not exist"
+        "function lower(text, integer) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts."
     );
 }
 
@@ -174,47 +177,50 @@ fn the_remaining_families_say_it_too() {
         .expect("insert");
     for (sql, want) in [
         // inet
-        ("SELECT host()", "function host() does not exist"),
+        (
+            "SELECT host()",
+            "function host() does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
+        ),
         (
             "SELECT host('a','b')",
-            "function host(unknown, unknown) does not exist",
+            "function host(unknown, unknown) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
         (
             "SELECT masklen(t, n) FROM fam",
-            "function masklen(text, integer) does not exist",
+            "function masklen(text, integer) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
         // encode / decode
         (
             "SELECT encode('a')",
-            "function encode(unknown) does not exist",
+            "function encode(unknown) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
         (
             "SELECT decode('a')",
-            "function decode(unknown) does not exist",
+            "function decode(unknown) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
         // trim family
         (
             "SELECT ltrim('a','b','c')",
-            "function ltrim(unknown, unknown, unknown) does not exist",
+            "function ltrim(unknown, unknown, unknown) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
         // arrays
         (
             "SELECT string_to_array('a')",
-            "function string_to_array(unknown) does not exist",
+            "function string_to_array(unknown) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
         // full-text search
         (
             "SELECT to_tsvector('a','b','c')",
-            "function to_tsvector(unknown, unknown, unknown) does not exist",
+            "function to_tsvector(unknown, unknown, unknown) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
         (
             "SELECT setweight('a')",
-            "function setweight(unknown) does not exist",
+            "function setweight(unknown) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
         // formatting
         (
             "SELECT to_char(n) FROM fam",
-            "function to_char(integer) does not exist",
+            "function to_char(integer) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
     ] {
         assert_eq!(err(&mut e, sql), want, "{sql}");
@@ -232,27 +238,30 @@ fn a_window_and_an_aggregate_say_it_too() {
     for (sql, want) in [
         (
             "SELECT lag() OVER () FROM wf",
-            "function lag() does not exist",
+            "function lag() does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
         (
             "SELECT first_value() OVER () FROM wf",
-            "function first_value() does not exist",
+            "function first_value() does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
         // The aggregate check names a bare literal `unknown` and a
         // column by its declared type, the way PostgreSQL does.
         (
             "SELECT count(1, 2) FROM wf",
-            "function count(integer, integer) does not exist",
+            "function count(integer, integer) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
         (
             "SELECT sum(a, t) FROM wf",
-            "function sum(integer, text) does not exist",
+            "function sum(integer, text) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
         (
             "SELECT max('a', 'b') FROM wf",
-            "function max(unknown, unknown) does not exist",
+            "function max(unknown, unknown) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
         ),
-        ("SELECT nextval()", "function nextval() does not exist"),
+        (
+            "SELECT nextval()",
+            "function nextval() does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
+        ),
     ] {
         assert_eq!(err(&mut e, sql), want, "{sql}");
     }

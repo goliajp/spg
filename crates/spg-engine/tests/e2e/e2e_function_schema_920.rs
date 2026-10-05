@@ -80,7 +80,7 @@ fn a_name_is_looked_up_where_it_says() {
     let mut e = seeded();
     assert_eq!(
         err(&mut e, "SELECT fs.nosuch()"),
-        "42883 function fs.nosuch() does not exist"
+        "42883 function fs.nosuch() does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts."
     );
     assert_eq!(
         err(
@@ -99,14 +99,14 @@ fn a_name_is_looked_up_where_it_says() {
     assert_eq!(col(&mut e, PROCS), "f|fs,g|fs,f|public");
     assert_eq!(
         err(&mut e, "SELECT g()"),
-        "42883 function g() does not exist"
+        "42883 function g() does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts."
     );
     assert_eq!(col(&mut e, "SELECT fs.g()"), "7");
     assert_eq!(col(&mut e, "SELECT 'fs.f'::regproc::text"), "fs.f");
     // A built-in lives in pg_catalog, not in public.
     assert_eq!(
         err(&mut e, "SELECT public.lower('X')"),
-        "42883 function public.lower(unknown) does not exist"
+        "42883 function public.lower(unknown) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts."
     );
 }
 

@@ -3,7 +3,7 @@
 //! VALUES list, an item of the SELECT an INSERT reads, or the value a SET
 //! assigns to a column. The engine names the element; the text is only
 //! at hand on the error path, so it is found here by its place among the
-//! tokens.
+//! tokens. A literal that names an object is found the same way.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -98,6 +98,22 @@ pub fn element_position(input: &str, dialect: lexer::Dialect, el: &Element) -> O
             }
         }
     };
+    let byte_off = *offsets.get(i)?;
+    if byte_off > input.len() || !input.is_char_boundary(byte_off) {
+        return None;
+    }
+    Some(input[..byte_off].chars().count() + 1)
+}
+
+/// The 1-based character position of the first string literal that names
+/// an object in `schema` (`'s.q'`), as `nextval('s.q')` does.
+#[must_use]
+pub fn literal_naming(input: &str, dialect: lexer::Dialect, schema: &str) -> Option<usize> {
+    let (tokens, offsets) = lexer::tokenize_with_offsets(input, dialect).ok()?;
+    let prefix = alloc::format!("{schema}.");
+    let i = tokens
+        .iter()
+        .position(|t| matches!(t, Token::String(s) if s.starts_with(&prefix)))?;
     let byte_off = *offsets.get(i)?;
     if byte_off > input.len() || !input.is_char_boundary(byte_off) {
         return None;

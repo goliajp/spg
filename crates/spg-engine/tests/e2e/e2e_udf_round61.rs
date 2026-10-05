@@ -97,7 +97,7 @@ fn a_wrong_arity_call_reports_pgs_no_such_signature() {
     let mut e = seeded();
     assert_eq!(
         err(&mut e, "SELECT f1(1,2)"),
-        "eval: type mismatch: function f1(integer, integer) does not exist"
+        "eval: type mismatch: function f1(integer, integer) does not exist\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts."
     );
 }
 

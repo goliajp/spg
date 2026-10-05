@@ -1,12 +1,5 @@
-//! v7.39 (read01 round 57) — table privileges: GRANT / REVOKE, `pg_class.relacl`,
-//! and enforcement against the session role.
-//!
-//! Before this, GRANT and REVOKE were swallowed as pg_dump noise, `relacl` was
-//! hard-NULL and `has_table_privilege` hard-`true` — all three excused by "SPG
-//! is single-user". That excuse died with the RLS epic, which gave sessions a
-//! real role (`SET ROLE`) and a real superuser rule.
-//!
-//! The model, straight from PG:
+//! Table privileges: GRANT / REVOKE, `pg_class.relacl`, and enforcement
+//! against the session role. The model is PostgreSQL's:
 //!
 //! - Every table has an OWNER — whoever ran CREATE TABLE. The owner holds every
 //!   privilege implicitly and is the only role that may ALTER / DROP it.
@@ -18,6 +11,7 @@
 
 mod all_in_schema;
 mod columns;
+mod function_calls;
 pub(crate) mod list;
 mod relation_owner;
 mod schema_gate;
@@ -655,6 +649,7 @@ impl Engine {
                         sub.items.push(item.clone());
                     }
                 }
+                self.acl_require_calls(&sub)?;
                 self.collect_select_reads(&sub, &mut reads);
                 // The UPDATE target is not "read" merely by being written to.
                 if let Some(r) = reads.get(&u.table)
@@ -677,6 +672,7 @@ impl Engine {
                         sub.items.push(item.clone());
                     }
                 }
+                self.acl_require_calls(&sub)?;
                 self.collect_select_reads(&sub, &mut reads);
                 if let Some(r) = reads.get(&d.table)
                     && !r.all
@@ -736,6 +732,9 @@ impl Engine {
             Some(r) => self.role_is_superuser(r),
             None => self.is_superuser(),
         };
+        if as_role.is_none() {
+            self.acl_require_calls(s)?;
+        }
         // a superuser reads anything, except what a view reads as its owner
         if superuser && self.active_catalog().views_all().is_empty() {
             return Ok(());

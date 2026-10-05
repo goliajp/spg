@@ -8,6 +8,7 @@
 //! wide call surface from needing dozens of explicit imports).
 
 use super::*;
+use crate::eval::NO_FUNCTION_HINT;
 
 mod object_privilege_fns;
 mod operator_call;
@@ -631,31 +632,13 @@ fn random_in_range(lo: &Value<'_>, hi: &Value<'_>) -> Result<Value<'static>, Eva
 /// the probing happens once, offline, rather than per query.
 #[cfg(test)]
 pub(crate) fn probe_refuses_arity(name: &str, argc: usize) -> bool {
-    // v7.39.3 — SEVERAL argument fillings, and what counts as evidence.
-    //
-    // A count is ACCEPTED the moment any filling runs it. It is REFUSED
-    // only when no filling runs and at least one answers `WrongArity`.
-    // A filling that fails for some other reason — a type the function
-    // will not take — says nothing either way, which is the distinction
-    // the first version of this missed in both directions:
-    //
-    //   * NULL alone was too narrow. Some arms route on the VALUE:
-    //     `"jsonb_insert" | "json_insert" if args.len() >= 3 &&
-    //     matches!(&args[1], Value::Text(p) if p.starts_with('$'))`
-    //     sends a MySQL-shaped call to MySQL's implementation and
-    //     everything else to PostgreSQL's, which takes 3 or 4. Probed
-    //     with NULLs the MySQL arm was never reached, so five arguments
-    //     — ordinary MySQL — came back recorded as refused.
-    //
-    //   * Requiring EVERY filling to refuse was too wide. `ltrim(1,1,1)`
-    //     is stopped by the type guard ahead of the dispatch, which
-    //     answers a type error rather than `WrongArity`, so a genuine
-    //     arity refusal was read as acceptance and `ltrim('a','b','c')`
-    //     fell through to row time — where a literal has already become
-    //     `text`, and the sentence read `ltrim(text, text, text)` where
-    //     PostgreSQL 18.6 says `ltrim(unknown, unknown, unknown)`.
-    //
-    // Both dialects still have to refuse it.
+    // Several argument fillings. A count is accepted once any filling
+    // runs it, and refused only when none runs and one answers
+    // `WrongArity`; a type refusal says nothing either way. NULLs alone
+    // never reach an arm that routes on a value (`jsonb_insert` with a
+    // `$` path is MySQL's), and a type guard ahead of the dispatch
+    // (`ltrim(1,1,1)`) must not read as acceptance. Both dialects have to
+    // refuse it.
     let ctx_cols: alloc::vec::Vec<ColumnSchema> = alloc::vec::Vec::new();
     for mysql in [false, true] {
         let mut ctx = crate::eval::EvalContext::new(&ctx_cols, None);
@@ -722,7 +705,9 @@ pub(crate) fn probe_knows_name(name: &str) -> bool {
                     Ok(_) => return true,
                     Err(EvalError::TypeMismatch { detail })
                         if detail.starts_with(unknown_prefix.as_str())
-                            && detail.ends_with(") does not exist") =>
+                            && detail.ends_with(&alloc::format!(
+                                ") does not exist{NO_FUNCTION_HINT}"
+                            )) =>
                     {
                         // The dispatch's own "no such name" sentence.
                     }
@@ -1250,7 +1235,7 @@ fn reject_non_character_length_arg(name: &str, args: &[Value<'_>]) -> Result<(),
     }
     Err(EvalError::TypeMismatch {
         detail: alloc::format!(
-            "function {name}({}) does not exist",
+            "function {name}({}) does not exist{NO_FUNCTION_HINT}",
             crate::conversions::pg_type_name_for_error_opt(first.data_type())
         ),
     })
@@ -1307,7 +1292,7 @@ fn reject_non_text_first_arg(name: &str, args: &[Value<'_>]) -> Result<(), EvalE
         name
     };
     Err(EvalError::TypeMismatch {
-        detail: alloc::format!("function {shown}({types}) does not exist"),
+        detail: alloc::format!("function {shown}({types}) does not exist{NO_FUNCTION_HINT}"),
     })
 }
 
@@ -1637,7 +1622,7 @@ fn apply_function_dispatch(
                 // shape, the same leak round 346 cleaned out of NOT.
                 other => Err(EvalError::TypeMismatch {
                     detail: alloc::format!(
-                        "function {name}({}) does not exist",
+                        "function {name}({}) does not exist{NO_FUNCTION_HINT}",
                         crate::eval::strings::pg_typeof_name(other)
                     ),
                 }),
@@ -19396,7 +19381,7 @@ fn apply_function_dispatch(
                 .collect();
             Err(EvalError::TypeMismatch {
                 detail: format!(
-                    "function {}({}) does not exist",
+                    "function {}({}) does not exist{NO_FUNCTION_HINT}",
                     spg_sql::namespace::display_key(other),
                     sig.join(", ")
                 ),
@@ -19476,7 +19461,11 @@ pub(crate) fn call_user_function<'v>(
             })
             .collect();
         return Err(EvalError::TypeMismatch {
-            detail: format!("function {}({}) does not exist", def.name, sig.join(", ")),
+            detail: format!(
+                "function {}({}) does not exist{NO_FUNCTION_HINT}",
+                def.name,
+                sig.join(", ")
+            ),
         });
     }
     // v7.39 (round 322, V46) — `STRICT` / `RETURNS NULL ON NULL INPUT`:

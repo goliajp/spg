@@ -4,6 +4,7 @@
 //! PostgreSQL 18.6 analyses when the DDL runs. SPG stored them unread, so
 //! `CHECK (nosuchcol > 0)` was accepted and every later INSERT failed.
 
+use crate::eval::NO_FUNCTION_HINT;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -123,8 +124,8 @@ impl Engine {
         }
         Some(EngineError::Eval(EvalError::TypeMismatch {
             detail: alloc::format!(
-                "function {}({}) does not exist",
-                spg_sql::namespace::display_key(lowered),
+                "function {}({}) does not exist{NO_FUNCTION_HINT}",
+                spg_sql::namespace::display_key(crate::eval::written_function_name(lowered)),
                 types.join(", ")
             ),
         }))

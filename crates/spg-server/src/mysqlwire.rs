@@ -24,11 +24,6 @@
 //! / MySQL Workbench / sqlx-mysql can connect against the same
 //! Engine instance".
 //!
-//! P0-70 lands the framing + handshake exchange ONLY. The
-//! follow-on P0s wire auth verification (P0-71/P0-72), command
-//! handling (P0-73/P0-74/P0-75), binary result encoding (P0-76),
-//! and SSL upgrade (P0-77).
-//!
 //! Packet framing is fixed (every MySQL packet on the wire):
 //!   bytes 0..3 — payload length, little-endian u24
 //!   byte  3    — sequence id (starts at 0 from the server's
@@ -1288,7 +1283,11 @@ fn mysql_error_parts_inner(
         // more about why nothing matched — the same choice the
         // ONLY_FULL_GROUP_BY arm below makes.
         spg_engine::EngineError::Eval(spg_engine::eval::EvalError::TypeMismatch { detail })
-            if detail.starts_with("function ") && detail.ends_with(" does not exist") =>
+            if detail.starts_with("function ")
+                && detail
+                    .split("\nHINT:")
+                    .next()
+                    .is_some_and(|m| m.ends_with(" does not exist")) =>
         {
             // v7.39.2 — MySQL's own sentence. The comment here used to
             // say SPG keeps its own because it "names the argument types
