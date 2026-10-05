@@ -32,7 +32,10 @@ fn strip_error_class(msg: &str) -> String {
     msg.to_string()
 }
 
+mod notices;
 mod topics;
+
+pub use notices::notice_sqlstate;
 use topics::{copy_sqlstate, object_sqlstate, window_sqlstate};
 
 /// A relation key in the message shows as its name was written.
@@ -180,12 +183,8 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             return (alloc::borrow::Cow::Borrowed("42804"), msg);
         }
     }
-    // v7.39 (read01 round 230) — window-clause errors carry PG's own class
-    // and must be classified BEFORE the two variant-level short-circuits
-    // below: the named-window complaints are raised by the parser (which
-    // would otherwise blanket them as 42601) and the frame ones arrive as
-    // `Unsupported` (whose Display prefixes "unsupported: ", so the message
-    // arms further down only ever see a substring).
+    // window-clause errors keep their own class, before the parse and
+    // variant short-circuits below would blanket them
     if let Some(code) = window_sqlstate(&e.to_string()) {
         return (alloc::borrow::Cow::Borrowed(code), e.to_string());
     }

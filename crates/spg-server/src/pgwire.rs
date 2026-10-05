@@ -7806,7 +7806,7 @@ fn send_queued_notifications(
 }
 
 /// NoticeResponse ('N'): an ErrorResponse's fields with the engine's
-/// severity and SQLSTATE 00000, as PG sends a notice or a warning.
+/// severity and the notice's SQLSTATE, as PG sends a notice or a warning.
 fn send_notice(
     stream: &mut dyn Write,
     severity: spg_engine::NoticeSeverity,
@@ -7820,7 +7820,7 @@ fn send_notice(
     body.extend_from_slice(severity.as_pg_str().as_bytes());
     body.push(0);
     body.push(b'C');
-    body.extend_from_slice(b"00000");
+    body.extend_from_slice(spg_engine::sqlstate::notice_sqlstate(severity, msg).as_bytes());
     body.push(0);
     // a DETAIL / HINT goes in its own field, as on an error
     let (main, detail, hint) = spg_engine::sqlstate::split_detail_and_hint(msg);
