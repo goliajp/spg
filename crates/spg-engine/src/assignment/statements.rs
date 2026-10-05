@@ -12,9 +12,11 @@ use spg_sql::ast::{
 use spg_storage::{Catalog, ColumnSchema};
 
 use super::{
-    Scope, Src, assign, assign_all, refusal, resolved, select_scope, settled, targets, untyped,
+    Scope, Src, assign, assign_all, located, refusal, resolved, select_scope, settled, targets,
+    untyped,
 };
 use crate::{Engine, EngineError};
+use spg_sql::element_position::Element;
 
 impl Engine {
     /// An INSERT's values, its SELECT's output and its ON CONFLICT
@@ -37,10 +39,11 @@ impl Engine {
         let cols = &table.schema().columns;
         let into = targets(cols, ins.columns.as_deref());
         let none = Scope { tables: Vec::new() };
-        for row in &mut ins.rows {
-            for (e, col) in row.iter_mut().zip(&into) {
+        for (row, cells) in ins.rows.iter_mut().enumerate() {
+            for (c, (e, col)) in cells.iter_mut().zip(&into).enumerate() {
                 if let Some(col) = col {
-                    assign(e, col, &none, cat, "expression")?;
+                    let r = assign(e, col, &none, cat, "expression");
+                    located(r, Element::Value { row, col: c })?;
                 }
             }
         }
@@ -55,9 +58,12 @@ impl Engine {
             && ins.ctes.is_empty()
         {
             let scope = select_scope(cat, sel).unwrap_or(Scope { tables: Vec::new() });
-            for (item, col) in sel.items.iter_mut().zip(&into) {
+            for (k, (item, col)) in sel.items.iter_mut().zip(&into).enumerate() {
                 if let (SelectItem::Expr { expr, .. }, Some(col)) = (item, col) {
-                    assign(expr, col, &scope, cat, "expression")?;
+                    located(
+                        assign(expr, col, &scope, cat, "expression"),
+                        Element::Item(k),
+                    )?;
                 }
             }
         }
@@ -109,9 +115,10 @@ impl Engine {
                 MergeAction::Update { assignments } => assign_all(assignments, cols, &none, cat)?,
                 MergeAction::Insert { columns, values } => {
                     let named = (!columns.is_empty()).then_some(columns.as_slice());
-                    for (e, col) in values.iter_mut().zip(targets(cols, named)) {
+                    for (c, (e, col)) in values.iter_mut().zip(targets(cols, named)).enumerate() {
                         if let Some(col) = col {
-                            assign(e, col, &none, cat, "expression")?;
+                            let r = assign(e, col, &none, cat, "expression");
+                            located(r, Element::Value { row: 0, col: c })?;
                         }
                     }
                 }
@@ -244,7 +251,8 @@ fn refuse_set_operation(
         };
         if !crate::casts::assignable(ty, col.ty) {
             let shown = crate::conversions::pg_type_name_for_error(col.ty);
-            return Err(refusal(col, &shown, &Src::Builtin(ty), "expression"));
+            let e = refusal(col, &shown, &Src::Builtin(ty), "expression");
+            return located(Err(e), Element::Item(k));
         }
     }
     Ok(())

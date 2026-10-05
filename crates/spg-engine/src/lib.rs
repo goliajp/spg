@@ -422,6 +422,11 @@ pub enum EngineError {
         token: spg_sql::ast::SrcToken,
         inner: alloc::boxed::Box<EngineError>,
     },
+    /// The same, for an error about one value the statement writes.
+    Located {
+        at: spg_sql::element_position::Element,
+        inner: alloc::boxed::Box<EngineError>,
+    },
     /// `BEGIN` while another transaction is already open.
     TransactionAlreadyOpen,
     /// `COMMIT` / `ROLLBACK` with no active transaction.
@@ -530,16 +535,9 @@ pub enum EngineError {
 }
 
 impl EngineError {
-    /// 9.0.0 — the statement token this error points at, when it points at
-    /// one: the reference whose name could not be resolved. `None` for an
-    /// error with no place in the statement, and for one raised about a
-    /// reference the engine synthesised itself.
-    ///
-    /// PostgreSQL reports a character position for every such error and
-    /// psql draws its caret there; SPG reported none (sentori's §3.27).
-    /// The host maps the token to a character offset with
-    /// `spg_sql::parser::syntax_error_position`, which re-tokenizes — a
-    /// cold path, which is why the token and not the offset is carried.
+    /// The statement token this error points at, when it points at one:
+    /// the reference whose name could not be resolved. The host maps it
+    /// to a character offset on the cold error path, by re-tokenizing.
     #[must_use]
     pub fn error_token(&self) -> Option<usize> {
         match self {
@@ -562,7 +560,7 @@ impl EngineError {
 impl fmt::Display for EngineError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::At { inner, .. } => inner.fmt(f),
+            Self::At { inner, .. } | Self::Located { inner, .. } => inner.fmt(f),
             Self::Parse(e) => write!(f, "parse: {e}"),
             Self::Storage(e) => write!(f, "storage: {e}"),
             Self::Eval(e) => write!(f, "eval: {e}"),

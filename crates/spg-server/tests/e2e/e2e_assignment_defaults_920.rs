@@ -1,11 +1,12 @@
 //! 9.2.0 — the assignment rule of `e2e_assignment_casts_920` for a column
 //! default, which PostgreSQL judges when the default is given, and for a
-//! column of an enum or a domain. SPG accepted `DEFAULT '7'::text` on an
+//! column of an enum or a domain, and where the refusal points. SPG accepted `DEFAULT '7'::text` on an
 //! integer column and refused `DEFAULT 5` on a text one. Expected values
 //! are PostgreSQL 18.6's.
 
 use crate::e2e_assignment_casts_920::refused;
 use crate::e2e_drop_column_920::{err, one, start};
+use crate::e2e_error_position_900::{field, query};
 use crate::e2e_table_locks_920::{ok, unique_dir};
 
 #[test]
@@ -139,5 +140,57 @@ fn a_value_of_a_type_made_here_is_judged_by_that_type() {
         ),
         "5,7,8,ok,5,true"
     );
+    let _ = child.kill();
+}
+
+/// The refusal points where the value starts: a VALUES cell, a SELECT
+/// item, or the value a SET gives the column.
+#[test]
+fn a_refusal_points_at_the_value() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    ok(
+        &mut s,
+        "CREATE TABLE ce (i int PRIMARY KEY, t text, n numeric, bo boolean)",
+    );
+    ok(&mut s, "INSERT INTO ce VALUES (1, 'a', 1, true)");
+    ok(&mut s, "CREATE TABLE ca (ia int[], i int, t text)");
+    for (sql, at) in [
+        ("INSERT INTO ce (i) SELECT '1'::text", "'1'"),
+        ("INSERT INTO ce (i) SELECT '1' UNION SELECT '2'", "'1'"),
+        ("INSERT INTO ce (i) VALUES ('1'::text)", "'1'"),
+        (
+            "INSERT INTO ce VALUES (2, 'b'::text, 2, false), ('3'::text, 'c', 3, true)",
+            "'3'",
+        ),
+        (
+            "INSERT INTO ce VALUES (1, 'd', 4, true) ON CONFLICT (i) DO UPDATE SET i = 'x'::text",
+            "'x'",
+        ),
+        (
+            "MERGE INTO ce USING (SELECT 1 AS k) s ON ce.i = s.k \
+             WHEN MATCHED THEN UPDATE SET i = 'y'::text",
+            "'y'",
+        ),
+        (
+            "MERGE INTO ce USING (SELECT 9 AS k) s ON ce.i = s.k \
+             WHEN NOT MATCHED THEN INSERT (i) VALUES ('9'::text)",
+            "'9'",
+        ),
+        ("UPDATE ce SET (i, t) = ('1'::text, 'x')", "'1'"),
+        ("UPDATE ce SET (t, i) = ('x', '1'::text)", "'1'"),
+        ("UPDATE ce SET bo = 1", "1"),
+        ("INSERT INTO ca (t, i) VALUES ('a', '1'::text)", "'1'"),
+        ("INSERT INTO ca (t, i) SELECT 'a', '1'::text", "'1'"),
+        ("INSERT INTO ca VALUES (ARRAY[1, 2], '1'::text)", "'1'"),
+    ] {
+        let msgs = query(&mut s, sql);
+        let e = msgs.iter().find(|m| m.ty == b'E').expect(sql);
+        let want = (sql.rfind(at).unwrap() + 1).to_string();
+        assert_eq!(field(&e.body, b'P'), Some(want), "{sql}");
+    }
+    let msgs = query(&mut s, "CREATE TABLE ce4 (k int DEFAULT 'x'::text)");
+    let e = msgs.iter().find(|m| m.ty == b'E').expect("refused");
+    assert_eq!(field(&e.body, b'P'), None, "a default has no position");
     let _ = child.kill();
 }

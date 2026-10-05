@@ -261,8 +261,20 @@ fn assign_all(
 ) -> Result<(), EngineError> {
     for (name, e) in pairs {
         if let Some(col) = cols.iter().find(|c| c.name == *name) {
-            assign(e, col, scope, cat, "expression")?;
+            let r = assign(e, col, scope, cat, "expression");
+            located(r, spg_sql::element_position::Element::Set(name.clone()))?;
         }
     }
     Ok(())
+}
+
+/// An error about the value at `at`, so the host can point at it.
+fn located(
+    r: Result<(), EngineError>,
+    at: spg_sql::element_position::Element,
+) -> Result<(), EngineError> {
+    r.map_err(|e| EngineError::Located {
+        at,
+        inner: Box::new(e),
+    })
 }

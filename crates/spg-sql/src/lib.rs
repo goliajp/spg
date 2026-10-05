@@ -13,6 +13,7 @@ extern crate alloc;
 pub mod ast;
 pub mod catalog_registry;
 pub mod charset;
+pub mod element_position;
 pub mod lexer;
 pub mod namespace;
 pub mod parser;

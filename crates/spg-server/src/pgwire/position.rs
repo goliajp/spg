@@ -33,6 +33,9 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
     if let EngineError::Raised { .. } = e {
         return None;
     }
+    if let EngineError::Located { at, .. } = e {
+        return spg_sql::element_position::element_position(sql, spg_sql::lexer::Dialect::PG, at);
+    }
     // 9.0.0 (N17) — an error from inside a PL/pgSQL body. `token_pos` is
     // the body TOKEN in this statement and `body_pos` the byte offset
     // inside the body, so the caret lands where PostgreSQL's does:
