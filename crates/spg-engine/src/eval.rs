@@ -30,8 +30,7 @@ pub(crate) mod binop;
 pub(crate) mod cast;
 pub mod compiled;
 mod user_types;
-pub(crate) use user_types::apply_domain_constraints;
-use user_types::apply_enum_cast;
+pub(crate) use user_types::{apply_domain_constraints, apply_enum_cast};
 mod collations;
 mod datetime;
 pub(crate) mod dml_session;
@@ -2204,9 +2203,9 @@ pub(crate) fn expr_enum_labels<'c>(
     catalog: Option<&'c spg_storage::Catalog>,
 ) -> Option<&'c [String]> {
     let name = expr_enum_type_name(e, columns)?;
-    catalog
-        .and_then(|cat| cat.enum_types().get(name))
-        .map(|en| en.labels.as_slice())
+    let cat = catalog?;
+    let name = cat.domain_enum_base(name).unwrap_or(name);
+    cat.enum_types().get(name).map(|en| en.labels.as_slice())
 }
 
 /// v7.39 (enum order knife) — compare two enum labels by member order.

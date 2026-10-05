@@ -48,6 +48,13 @@ pub(crate) fn apply_domain_constraints<'a>(
         chain.push(parent);
         cur = parent;
     }
+    // a domain over an enum takes only the enum's labels, checked first
+    if let Some(en) = cat
+        .domain_enum_base(name)
+        .and_then(|e| cat.enum_types().get(e).map(|d| (e, d)))
+    {
+        apply_enum_cast(v.clone(), en.1, en.0)?;
+    }
     chain.reverse();
     for owner in chain {
         apply_domain_checks_of(&v, owner, name)?;
@@ -55,7 +62,7 @@ pub(crate) fn apply_domain_constraints<'a>(
     Ok(v)
 }
 
-pub(super) fn apply_enum_cast<'a>(
+pub(crate) fn apply_enum_cast<'a>(
     v: Value<'a>,
     en: &spg_storage::EnumDef,
     name: &str,

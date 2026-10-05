@@ -1098,19 +1098,8 @@ pub(crate) fn synth_information_schema_schemata(
     // question spelled the other way.
     mysql_databases: &alloc::collections::BTreeSet<alloc::string::String>,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    // v7.39 — the columns a MySQL reflection reads off a schema.
-    // PostgreSQL 18.6 has `default_character_set_name` and leaves it
-    // NULL (measured), and has no `default_collation_name` at all;
-    // MySQL 9.7.2 answers `utf8mb4` and `utf8mb4_0900_ai_ci`. SPG
-    // presented PG's shape to both, so a MySQL client asking either got
-    // NULL or `column does not exist`.
-    // Appended in the MySQL dialect only, which is how `column_type`
-    // joins `information_schema.columns`: the view's shape stays PG's on
-    // a PG session.
-    // v7.39.2 — MySQL's SCHEMATA is its own six columns in its own
-    // order (measured on 9.7.2), not PG's seven with a collation
-    // appended: a client reading by position found `admin` where the
-    // charset belongs, and `DEFAULT_ENCRYPTION` was absent entirely.
+    // MySQL's SCHEMATA is its own six columns in its own order (9.7.2);
+    // a PG session keeps PG's shape
     let schema = if mysql {
         alloc::vec![
             ColumnSchema::new("catalog_name", DataType::Text, false),
@@ -15425,11 +15414,14 @@ pub(crate) fn synth_pg_type(
         build_row(oid, name, -1, "c", "C", 0, 0, "-")
     }));
     for (name, oid) in domain_oids {
-        let base = cat
-            .domain_types()
-            .get(&name)
+        let def = cat.domain_types().get(&name);
+        let base = def
             .and_then(|d| pg_type_oid_for_domain_base(d))
             .unwrap_or(0);
+        // typbasetype is the type it was declared over: an enum, a domain
+        let declared = def
+            .and_then(|d| d.base_domain.as_deref())
+            .map_or(base, |b| user_types::type_oid(cat, b));
         // 8.0.3 — a domain is as long as its base type (PG: `posint` over
         // integer is 4, storage plain).
         let len = type_len_of_oid(cat, base);
@@ -15444,7 +15436,7 @@ pub(crate) fn synth_pg_type(
         if let Some(i) = schema.iter().position(|c| c.name == "typbasetype")
             && let Some(slot) = r.values.get_mut(i)
         {
-            *slot = Value::BigInt(base);
+            *slot = Value::BigInt(declared);
         }
         rows.push(owned(
             into_public(r, &name),

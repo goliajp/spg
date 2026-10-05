@@ -113,15 +113,8 @@ pub(crate) fn resolve_foreign_key(
             parent_columns.len()
         )));
     }
-    // For non-self-referencing FKs, verify the parent column set is
-    // covered by a BTree index. SPG doesn't have a `PRIMARY KEY`
-    // declaration; the convention is "the parent column for FK
-    // purposes must have a BTree index" — which the user creates via
-    // `CREATE INDEX ... USING btree (col)` (the default). We accept
-    // any single-column BTree index that covers a parent column;
-    // composite parent column lists require an index whose `column_position`
-    // matches the first parent column (multi-column BTree indices
-    // are not in the v7.x roadmap).
+    // a non-self-referencing FK's parent columns must be covered by a
+    // BTree index whose first column is the first parent column
     if !is_self_ref {
         let parent_table = catalog
             .get_written(&fk.parent_table, true)
@@ -208,16 +201,8 @@ fn pick_pk_index_column(
     })
 }
 
-/// v7.9.8 / v7.9.10 — resolve the column positions that
-/// identify a conflict for ON CONFLICT. Returns a Vec of
-/// column positions (1 element for single-column form, N for
-/// composite). When the user wrote bare `ON CONFLICT DO …`,
-/// falls back to the table's first unconditional BTree index
-/// (always single-column today).
-/// Returns the conflict-key column positions plus whether the
-/// matched constraint declares NULLS NOT DISTINCT (v7.29 — a NULL
-/// in the key only rules out a conflict under the default
-/// NULLS DISTINCT semantics).
+/// The conflict-key column positions for ON CONFLICT, and whether the
+/// matched constraint declares NULLS NOT DISTINCT.
 /// v7.39 (round 240) — the arbiter column sets an ON CONFLICT clause
 /// watches. PG's rules, probed against 18.4:
 ///
@@ -3579,7 +3564,17 @@ pub(crate) fn enforce_check_constraints(
             domain_checks_per_col.push((idx, dname.clone(), parsed_for_col));
         }
     }
-    if schema.checks.is_empty() && domain_checks_per_col.is_empty() {
+    // a domain over an enum takes only the enum's labels
+    let domain_enums: alloc::vec::Vec<(usize, &str, &spg_storage::EnumDef)> = schema
+        .columns
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| {
+            let e = catalog.domain_enum_base(c.user_domain_type.as_deref()?)?;
+            Some((i, e, catalog.enum_types().get(e)?))
+        })
+        .collect();
+    if schema.checks.is_empty() && domain_checks_per_col.is_empty() && domain_enums.is_empty() {
         return Ok(());
     }
     let mut ctx = eval::EvalContext::new(&schema.columns, None);
@@ -3621,6 +3616,11 @@ pub(crate) fn enforce_check_constraints(
                      \"{conname}\" DETAIL: Failing row contains ({failing}).",
                     rel = spg_sql::namespace::relname(table_name)
                 )));
+            }
+        }
+        for (i, name, def) in &domain_enums {
+            if let Some(v) = row_values.get(*i) {
+                eval::apply_enum_cast(v.clone(), def, name).map_err(EngineError::Eval)?;
             }
         }
         // domain CHECKs read the cell as a one-column row named `value`

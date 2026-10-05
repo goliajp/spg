@@ -1,5 +1,5 @@
 //! Where a user-defined type is used: table columns, composite type
-//! fields and domains built on another domain. Renaming the type follows
+//! fields and domains built on another type. Renaming the type follows
 //! every use; dropping it has to ask about them.
 
 use alloc::format;
@@ -20,13 +20,8 @@ pub enum TypeUse {
 }
 
 impl Catalog {
-    /// 9.0.0 — `ALTER TYPE old RENAME TO new`, for whichever of the three
-    /// user type maps holds it. `false` = no such type.
-    ///
-    /// The caller checks first and words both refusals, because `type "x"
-    /// does not exist` is PostgreSQL's sentence for a type and nothing in
-    /// `StorageError` says it. Returning the bool keeps the membership
-    /// test where the rename is rather than growing a second one.
+    /// `ALTER TYPE old RENAME TO new`, for whichever user type map holds it;
+    /// `false` when none does (the caller words the refusals).
     pub fn rename_type(&mut self, old: &str, new: &str) -> bool {
         let kind = if self.enum_types.contains_key(old) {
             NonTableKind::EnumType
@@ -67,6 +62,20 @@ impl Catalog {
         self.move_oid(OidClass::CompositeRelation, old, new);
         self.retarget_type_uses(old, new);
         true
+    }
+
+    /// The enum a domain is declared over, through any domains between.
+    #[must_use]
+    pub fn domain_enum_base(&self, domain: &str) -> Option<&str> {
+        let mut cur = domain;
+        for _ in 0..self.domain_types.len() {
+            let base = self.domain_types.get(cur)?.base_domain.as_deref()?;
+            if self.enum_types.contains_key(base) {
+                return Some(base);
+            }
+            cur = base;
+        }
+        None
     }
 
     /// Every place that names the type keyed `key`: columns in table
@@ -161,9 +170,7 @@ impl Catalog {
 }
 
 impl Catalog {
-    /// v7.17.0 Phase 1.4 — install a new ENUM type. Errors if
-    /// `name` collides with an existing enum (no IF NOT EXISTS
-    /// per PG semantics for CREATE TYPE).
+    /// Install a new ENUM type; a name taken by an enum is refused.
     pub fn create_enum_type(&mut self, def: EnumDef) -> Result<(), StorageError> {
         if self.enum_types.contains_key(&def.name) {
             return Err(StorageError::Corrupt(format!(
@@ -220,10 +227,7 @@ impl Catalog {
         gone
     }
 
-    /// v7.37.42-T2 ζ-B — install a new COMPOSITE type. Errors if
-    /// `name` already exists in the composite registry (PG forbids
-    /// IF NOT EXISTS on CREATE TYPE composite; the engine surfaces
-    /// the collision with the existing name).
+    /// Install a new COMPOSITE type; a name already registered is refused.
     pub fn create_composite_type(&mut self, def: CompositeDef) -> Result<(), StorageError> {
         if self.composite_types.contains_key(&def.name) {
             return Err(StorageError::Corrupt(format!(
@@ -240,8 +244,7 @@ impl Catalog {
         Ok(())
     }
 
-    /// v7.37.42-T2 ζ-B — drop a COMPOSITE type by name. Returns
-    /// true if a type was removed.
+    /// Drop a COMPOSITE type by name; `true` when one was removed.
     pub fn drop_composite_type(&mut self, name: &str) -> bool {
         self.mark_nontable_dirty(NonTableKind::CompositeType, name);
         let gone = self.composite_types.make_mut().remove(name).is_some();
@@ -259,11 +262,8 @@ impl Catalog {
         self.domain_types.make_mut().insert(def.name.clone(), def);
     }
 
-    /// v7.37 D.55 — `ALTER TYPE … ADD VALUE`. Appends `label` to an existing
-    /// enum's ordered label list, or inserts it before/after an existing label.
-    /// `if_not_exists` makes a duplicate a no-op; otherwise a duplicate errors.
-    /// Returns `Ok(true)` if a label was added, `Ok(false)` if it already existed
-    /// (only possible under `if_not_exists`).
+    /// `ALTER TYPE … ADD VALUE`, at the end or before/after a label;
+    /// `Ok(false)` when `if_not_exists` met a label the enum has.
     pub fn add_enum_value(
         &mut self,
         type_name: &str,

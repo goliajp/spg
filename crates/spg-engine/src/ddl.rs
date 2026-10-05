@@ -810,20 +810,9 @@ impl Engine {
 
     /// v7.37.16 (16.3) — `ALTER TABLE parent ATTACH PARTITION child <bounds>`.
     ///
-    /// Promotes an existing standalone table `child` into a partition
-    /// of `parent`. Enforces:
-    ///   1. `parent` is a partition parent (`PartitionRole::Parent`).
-    ///   2. `child` is currently standalone (`partition_role == None`).
-    ///   3. `child`'s column list is layout-compatible with `parent`
-    ///      (same column names, types and ordering — PG also requires
-    ///      this and uses it to delegate the actual storage).
-    ///   4. `bounds` shape matches `parent.kind` (Range/List/Hash).
-    ///   5. New range / list / hash bounds don't overlap any existing
-    ///      sibling — same gates as the CREATE TABLE … PARTITION OF
-    ///      path.
-    ///   6. Every existing row in `child` satisfies the bound predicate
-    ///      (PG's "partition constraint" check). Mis-fits raise; no
-    ///      silent re-routing.
+    /// Promotes standalone table `child` into a partition of `parent`: the
+    /// columns must match, the bounds fit `parent`'s kind and overlap no
+    /// sibling, and every row of `child` must satisfy them.
     fn alter_attach_partition(
         &mut self,
         parent_name: &str,
@@ -6728,7 +6717,9 @@ impl Engine {
             if let Some(pd) = cat.domain_types().get(parent) {
                 base_type = pd.base_type;
                 base_domain = Some(parent.clone());
-            } else if !cat.enum_types().contains_key(parent) {
+            } else if cat.enum_types().contains_key(parent) {
+                base_domain = Some(parent.clone());
+            } else {
                 return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
                     alloc::format!("type \"{parent}\" does not exist"),
                 )));

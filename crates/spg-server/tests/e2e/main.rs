@@ -162,6 +162,7 @@ mod e2e_derived_sort_work_mem_v7411;
 )]
 mod e2e_disk_watermark;
 mod e2e_dml_kill_restart_matrix_round179;
+mod e2e_domain_over_enum_920;
 mod e2e_drop_column_920;
 mod e2e_drop_column_cascade_920;
 mod e2e_drop_role_deps_920;

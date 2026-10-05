@@ -102,21 +102,7 @@ impl Engine {
     /// too — and the functions taking or returning it.
     fn settle_type_uses(&mut self, key: &str, cascade: bool) -> Result<(), EngineError> {
         let mut uses: Vec<(Dependent, String)> = Vec::new();
-        let mut pending = alloc::vec![String::from(key)];
-        while let Some(on) = pending.pop() {
-            let cat = self.active_catalog();
-            for u in cat.type_uses(&on) {
-                if let TypeUse::Domain { domain } = &u {
-                    pending.push(domain.clone());
-                }
-                let shown = self.used_as(&u, &on);
-                uses.push((Dependent::Type(u), shown));
-            }
-            for (function, array) in cat.functions_using_type(&on) {
-                let shown = alloc::format!("{}{}", display_key(&on), if array { "[]" } else { "" });
-                uses.push((Dependent::Function(function), shown));
-            }
-        }
+        self.collect_type_uses(key, &mut uses);
         if uses.is_empty() {
             return Ok(());
         }
@@ -168,6 +154,37 @@ impl Engine {
         Ok(())
     }
 
+    /// What uses the type `on`, depth first and each level in the order it
+    /// was made, as PostgreSQL lists it: a domain's own uses follow it.
+    fn collect_type_uses(&self, on: &str, uses: &mut Vec<(Dependent, String)>) {
+        let cat = self.active_catalog();
+        let made = |u: &TypeUse| match u {
+            TypeUse::Column { table, .. } => {
+                crate::system_catalog::relation_oid(cat, table).unwrap_or(i64::MAX)
+            }
+            TypeUse::Field { composite: k, .. } | TypeUse::Domain { domain: k } => cat
+                .oid_of(spg_storage::OidClass::Type, k)
+                .map_or(i64::MAX, i64::from),
+        };
+        let mut level = cat.type_uses(on);
+        level.sort_by_key(made);
+        for u in level {
+            let shown = self.used_as(&u, on);
+            let domain = match &u {
+                TypeUse::Domain { domain } => Some(domain.clone()),
+                _ => None,
+            };
+            uses.push((Dependent::Type(u), shown));
+            if let Some(d) = domain {
+                self.collect_type_uses(&d, uses);
+            }
+        }
+        for (function, array) in cat.functions_using_type(on) {
+            let shown = alloc::format!("{}{}", display_key(on), if array { "[]" } else { "" });
+            uses.push((Dependent::Function(function), shown));
+        }
+    }
+
     /// The type a use depends on as PostgreSQL names it: a column of the
     /// type's array depends on the array type.
     fn used_as(&self, u: &TypeUse, on: &str) -> String {
@@ -189,7 +206,7 @@ impl Engine {
         alloc::format!("{}{}", display_key(on), if array { "[]" } else { "" })
     }
 
-    pub(super) fn drop_user_type(&mut self, key: &str) {
+    fn drop_user_type(&mut self, key: &str) {
         let cat = self.active_catalog_mut();
         if let Some(oid) = cat.oid_of(spg_storage::OidClass::Type, key) {
             cat.set_type_acl(oid, None);

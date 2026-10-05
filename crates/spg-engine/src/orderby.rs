@@ -578,20 +578,9 @@ pub(crate) fn value_cmp(a: &Value, b: &Value) -> core::cmp::Ordering {
             .unwrap_or(Ordering::Equal),
         (Value::Date(x), Value::Date(y)) => x.cmp(y),
         (Value::Timestamp(x), Value::Timestamp(y)) => x.cmp(y),
-        // v7.39 (round 673) — the rest of what `aggregate`'s `value_cmp`
-        // carries and this one did not. Every one of these fell to the
-        // canonical-text fallback, which sorts by how a value PRINTS:
-        //   ORDER BY inet   10.0.0.10, 10.0.0.100, 10.0.0.9   (PG: .9, .10, .100)
-        //   ORDER BY money  $10.00, $100.00, $9.00            (PG: 9, 10, 100)
-        //   ORDER BY bytea  64, 0a, 09                        (PG: 09, 0a, 64)
-        //   ORDER BY uuid   0000000a, 00000064, 00000009      (PG: 09, 0a, 64)
-        // Round 672 measured these as "fine" and was wrong: its probe used
-        // 2/5/9, single digits that sort identically by text and by value.
-        // 9/10/100 is what tells them apart.
-        // The comment forty lines below already recorded this exact failure
-        // for NUMERIC — "the old `_ => debug-string` fallback sorted
-        // 12.50 < 5.25 < 99.99, corrupting ORDER BY numeric_col". That fix
-        // named one type; the fallback kept the rest.
+        // by value, not by how the value prints (inet .9 < .10 < .100,
+        // money 9 < 10 < 100, bytea and uuid by bytes), as `aggregate`'s
+        // `value_cmp` compares them
         (Value::Money(x), Value::Money(y)) => x.cmp(y),
         (Value::Bytes(x), Value::Bytes(y)) => x.as_ref().cmp(y.as_ref()),
         (Value::Uuid(x), Value::Uuid(y)) => x.cmp(y),
@@ -2259,7 +2248,11 @@ pub(crate) fn enum_order_ordinal(expr: &Expr, v: &Value, ctx: &EvalContext) -> O
     // v7.39 (round 401) — an inline MySQL `ENUM('a','b',…)` column sorts by
     // its variant declaration order too (`ORDER BY e` is low, mid, high, not
     // the alphabetical high, low, mid), like a PG CREATE TYPE enum.
-    let ord = if let Some(enum_name) = col.user_enum_type.as_deref() {
+    let domain_enum = col
+        .user_domain_type
+        .as_deref()
+        .and_then(|d| ctx.catalog?.domain_enum_base(d));
+    let ord = if let Some(enum_name) = col.user_enum_type.as_deref().or(domain_enum) {
         ctx.catalog?
             .enum_types()
             .get(enum_name)?
