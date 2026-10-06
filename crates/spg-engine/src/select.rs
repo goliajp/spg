@@ -12785,9 +12785,9 @@ pub(crate) fn build_projection_hiding_tail(
                                 .is_some_and(|sc| {
                                     matches!(sc.collation, spg_storage::Collation::Binary)
                                 }),
-                            // Not a column: no declared collation to honour,
-                            // so the session default applies and it folds.
-                            _ => false,
+                            // Not a column: the session default applies, which
+                            // folds case in MySQL only.
+                            _ => !mysql,
                         },
                     });
                 } else {
@@ -12825,9 +12825,9 @@ pub(crate) fn build_projection_hiding_tail(
                                 .is_some_and(|sc| {
                                     matches!(sc.collation, spg_storage::Collation::Binary)
                                 }),
-                            // Not a column: no declared collation to honour,
-                            // so the session default applies and it folds.
-                            _ => false,
+                            // Not a column: the session default applies, which
+                            // folds case in MySQL only.
+                            _ => !mysql,
                         },
                     });
                 }
