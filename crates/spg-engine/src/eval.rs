@@ -3812,19 +3812,9 @@ fn name_the_call_pg_s_way(
     if !already_named && ours.is_none() {
         return err;
     }
-    // A lone bare string literal is the one shape PostgreSQL answers
-    // differently again: it commits the literal to the only candidate's
-    // type and reports the INPUT FUNCTION's error.
-    //
-    // 9.0.0 — for the numeric family that candidate is `double
-    // precision`, which is the preferred type of the numeric category,
-    // and the answer is the same sentence for every one of them.
-    // Measured on PG 18.6: `abs('x')`, `sqrt('x')`, `ceil('x')`,
-    // `ln('x')`, `round('x')` and `abs('')` all answer
-    // `invalid input syntax for type double precision: "x"`. SPG said
-    // `abs() needs numeric, got text`. A TYPED argument is a different
-    // question and already matched (`abs('x'::text)` is
-    // `function abs(text) does not exist` on both).
+    // A lone bare string literal is committed to the only candidate's
+    // type, double precision for the numeric family, and reports that
+    // type's input error (`abs('x')`), as PostgreSQL 18.6 does.
     if args.len() == 1 && is_unknown_string_literal(&args[0]) {
         let needs_numeric = ours.is_some_and(|(head, _)| head.contains("needs numeric"))
             || detail.contains("needs numeric");
@@ -6636,7 +6626,11 @@ pub(crate) fn bind_user_fn_args(
         binds.insert(name.to_ascii_lowercase(), lit);
     }
     substitute_arg_refs_in_select(&mut bound, &binds);
-    crate::substitute::substitute_select(&mut bound, args).map_err(|e| {
+    let params = crate::substitute::Params {
+        values: args,
+        oids: &[],
+    };
+    crate::substitute::substitute_select(&mut bound, params).map_err(|e| {
         EvalError::TypeMismatch {
             detail: alloc::format!("{e}"),
         }

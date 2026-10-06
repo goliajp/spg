@@ -14,6 +14,7 @@ hashbrown    = { workspace = true }
 spg-crypto  = { workspace = true }
 spg-sql     = { workspace = true }
 spg-storage = { workspace = true }
+spg-tzif    = { workspace = true, optional = true }
 # v7.37.42-arena Phase 2 — per-query Bump arena for the SCALARSQ
 # streaming executor's row scratch + projection buffer. Keeps the
 # Vec<Value> outer alloc off the heap and bulk-resets at query end.
@@ -55,7 +56,7 @@ icu_locale_core = { workspace = true }
 # embedders (spg-server, spg-embedded, tests); downstream bare-metal
 # users can opt out via `default-features = false`.
 default = ["std"]
-std     = ["spg-storage/std"]
+std     = ["spg-storage/std", "dep:spg-tzif"]
 
 # v7.37.16 — the in-place MVCC write path is ON BY DEFAULT (the
 # v7.37.15 gate flipped after the full evidence chain: both engine

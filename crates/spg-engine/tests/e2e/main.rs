@@ -306,6 +306,7 @@ mod e2e_drop_wider_pg_dump_compat;
 mod e2e_dump_restores_into_postgres;
 mod e2e_dump_roundtrip_r1054;
 mod e2e_duplicate_column_v7392;
+mod e2e_embedded_zones_920;
 mod e2e_empty_acl_920;
 mod e2e_empty_target_list_round341;
 mod e2e_encoding_matrix;

@@ -118,10 +118,10 @@ fn timetz_literal_and_at_time_zone() {
 
 #[test]
 fn unknown_zone_still_errors() {
-    // No tz fns installed → named zone errors honestly (not silently UTC).
+    // a zone the database does not have errors (not silently UTC)
     let mut e = Engine::new();
     let err = e
-        .execute("SELECT timestamp '2026-07-19 12:00:00' AT TIME ZONE 'Asia/Tokyo'")
+        .execute("SELECT timestamp '2026-07-19 12:00:00' AT TIME ZONE 'Nowhere/Fake'")
         .unwrap_err()
         .to_string();
     assert!(err.contains("not recognized"), "{err}");

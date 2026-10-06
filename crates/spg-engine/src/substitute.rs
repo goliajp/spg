@@ -27,36 +27,10 @@ pub(crate) fn value_to_literal_expr(v: Value) -> Result<Expr, EngineError> {
     value_to_literal_expr_typed(v, None)
 }
 
-/// v7.39.12 — the same conversion, told what the subquery DECLARED.
-///
-/// A scalar subquery materialises through a literal expression, and the
-/// arms below add an explicit cast wherever a `Value` cannot carry its
-/// own identity — this file already records three of those: BIGINT
-/// narrowing to integer, `CHAR(8)` truncating to one character, and
-/// `BIT(n)` failing outright.
-///
-/// Four more, reported by sentori against 7.39.11, and the first is not
-/// an introspection complaint:
-///
-/// ```text
-///                                   PG 18                   SPG 7.39.11
-///   pg_typeof over timestamptz   timestamp with time zone   WITHOUT
-///   pg_typeof over jsonb         jsonb                      unknown
-///   pg_typeof over text          text                       unknown
-///   pg_typeof over bigint[]      bigint[]                   integer[]
-/// ```
-///
-/// `SET TimeZone = 'Asia/Tokyo'; UPDATE iss SET first_seen = (SELECT
-/// min(occurred_at) …)` then stores an instant nine hours from the one
-/// PostgreSQL stores — the session's offset — because the assignment
-/// coerces a `timestamp` rather than moving a `timestamptz`. Under UTC
-/// both agree, which is why nothing had caught it: the published image
-/// defaults to UTC and so do the official ones.
-///
-/// SPG carries no scalar `Value::Timestamptz` — the zone lives in the
-/// column's declared type, not in the value — so the value alone cannot
-/// preserve it. The declared type is what this parameter is for, and it
-/// is used only where the value is genuinely ambiguous.
+/// The same conversion, told what the subquery declared: a cast is added
+/// wherever a `Value` cannot carry its own type (timestamptz, jsonb, text,
+/// the integer arrays, a narrowed bigint, `char(n)`, `bit(n)`), so an
+/// instant is not read back as a wall clock in the session's zone.
 /// 8.0.2 — the declared type a CORRELATED scalar subquery hands to
 /// [`value_to_literal_expr_typed`], which is every type except `text`.
 ///
@@ -838,6 +812,38 @@ pub fn substitute_placeholders(
     stmt: &mut Statement,
     params: &[Value<'static>],
 ) -> Result<(), EngineError> {
+    substitute_placeholders_typed(stmt, params, &[])
+}
+
+/// The bound values, with the type oid each was sent as where known.
+#[derive(Clone, Copy)]
+pub(crate) struct Params<'a> {
+    pub(crate) values: &'a [Value<'static>],
+    pub(crate) oids: &'a [u32],
+}
+
+impl Params<'_> {
+    fn get(&self, idx: usize) -> Option<&Value<'static>> {
+        self.values.get(idx)
+    }
+
+    const fn len(&self) -> usize {
+        self.values.len()
+    }
+}
+
+/// [`substitute_placeholders`], told each parameter's type oid as the
+/// protocol carried it (0 or absent for none). A timestamptz parameter is
+/// an instant, which a value alone cannot say.
+pub fn substitute_placeholders_typed(
+    stmt: &mut Statement,
+    params: &[Value<'static>],
+    oids: &[u32],
+) -> Result<(), EngineError> {
+    let params = Params {
+        values: params,
+        oids,
+    };
     match stmt {
         Statement::Select(s) => substitute_select(s, params)?,
         Statement::Insert(ins) => {
@@ -886,7 +892,9 @@ pub fn substitute_placeholders(
         }
         // v7.39 (round 225) — the EXPLAIN body is a whole Statement now
         // (SELECT or DML); recurse through the generic walker.
-        Statement::Explain(e) => substitute_placeholders(&mut e.inner, params)?,
+        Statement::Explain(e) => {
+            substitute_placeholders_typed(&mut e.inner, params.values, params.oids)?
+        }
         // v7.39 (round 149) — prepared MERGE: `$N` may appear in the ON
         // condition, WHEN filters, action exprs, and RETURNING.
         Statement::Merge(m) => walk_merge_exprs_mut(m, &mut |e| substitute_expr(e, params))?,
@@ -1139,7 +1147,7 @@ pub(crate) fn walk_merge_exprs_mut(
 
 pub(crate) fn substitute_select(
     s: &mut SelectStatement,
-    params: &[Value<'static>],
+    params: Params<'_>,
 ) -> Result<(), EngineError> {
     walk_select_exprs_mut(s, &mut |e| substitute_expr(e, params))?;
     // v7.25.1 — LIMIT/OFFSET placeholders inside CTE bodies and
@@ -1188,7 +1196,7 @@ pub(crate) fn substitute_select(
 /// nested statements (CTE bodies / UNION peers).
 fn resolve_limit_offset_placeholders(
     s: &mut SelectStatement,
-    params: &[Value<'static>],
+    params: Params<'_>,
 ) -> Result<(), EngineError> {
     if let Some(le) = s.limit.take() {
         s.limit = Some(resolve_limit_placeholder(le, params)?);
@@ -1239,7 +1247,7 @@ fn resolve_limit_offset_placeholders(
 
 fn resolve_limit_placeholder(
     le: spg_sql::ast::LimitExpr,
-    params: &[Value<'static>],
+    params: Params<'_>,
 ) -> Result<spg_sql::ast::LimitExpr, EngineError> {
     use spg_sql::ast::LimitExpr;
     match le {
@@ -1289,7 +1297,7 @@ fn resolve_limit_placeholder(
     }
 }
 
-fn substitute_expr(e: &mut Expr, params: &[Value<'static>]) -> Result<(), EngineError> {
+fn substitute_expr(e: &mut Expr, params: Params<'_>) -> Result<(), EngineError> {
     if let Expr::Placeholder(n) = e {
         let idx = usize::from(*n).saturating_sub(1);
         let v = params.get(idx).ok_or_else(|| {
@@ -1298,30 +1306,17 @@ fn substitute_expr(e: &mut Expr, params: &[Value<'static>]) -> Result<(), Engine
                 bound: u16::try_from(params.len()).unwrap_or(u16::MAX),
             })
         })?;
-        // v7.40.11 — through the EXPRESSION funnel, not the Literal one.
-        //
-        // `clock::value_to_literal` returns a `Literal`, which cannot
-        // express an array at all beyond the three variants
-        // `Literal::{Text,Int,BigInt}Array` — and its last arm renders
-        // anything else with `{v:?}`. So a `PREPARE`-declared `uuid[]`
-        // or `timestamptz[]` parameter arrived as the Rust Debug form of
-        // the value, and the reporter got the internal spelling back in
-        // a user-facing error:
-        //
-        //   ERROR:  malformed array literal: "UuidArray([Some([0, 0, …, 1])])"
-        //
-        // and, where the coercion did not raise,
-        // `unnest() expects an array argument, got text`. `bigint[]` and
-        // `text[]` had `Literal` arms, so those two worked and every
-        // other element type did not — measured here for `numeric[]` and
-        // `inet[]` as well as the two reported (sentori §3.8).
-        //
-        // The permissive road rebuilds an array as the `ARRAY[…]` it came
-        // from, through the per-type element menu the rest of the engine
-        // uses, and a scalar through its own text form cast back to its
-        // own type. A value with no round trip raises here instead of
-        // being Debug-printed into the statement.
-        *e = value_to_literal_expr_permissive(v.clone())?;
+        // through the expression funnel: an array is rebuilt as the
+        // `ARRAY[…]` it came from and a scalar through its text form cast
+        // back to its type; a value with no round trip raises here
+        *e = match (params.oids.get(idx), v) {
+            // a timestamptz is an instant, not a wall-clock reading
+            (Some(1184), Value::Timestamp(t)) => Expr::Literal(Literal::TimestampTz {
+                micros: *t,
+                text: alloc::format!("{}+00", crate::eval::format_timestamp(*t)),
+            }),
+            _ => value_to_literal_expr_permissive(v.clone())?,
+        };
         return Ok(());
     }
     match e {

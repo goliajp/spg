@@ -121,6 +121,7 @@ mod comment_on;
 mod database_owner;
 mod epq;
 mod host;
+mod host_tz;
 mod join;
 mod join_using;
 mod joinfold;
@@ -326,8 +327,8 @@ pub use subquery::{
     expr_tree_has_subquery,
 };
 pub(crate) use subquery::{build_in_list_set, collect_scalar_subqueries, expr_has_subquery};
-pub use substitute::substitute_placeholders;
 use substitute::*;
+pub use substitute::{substitute_placeholders, substitute_placeholders_typed};
 use system_catalog::*;
 use window::*;
 
@@ -698,13 +699,8 @@ pub use tempstore::{SpillStats, TempRun, TempRunFactory, TempStoreError};
 /// engine can't read the system zoneinfo directory; spg-tzif is the
 /// std-side implementation). All instants are MICROSECONDS.
 /// UTC offset (µs east) of a zone at a UTC instant; None = unknown zone.
-/// v7.39 (round 534) — the compiled-in default PG18 reports for a
-/// configuration parameter, for the wire's own SHOW shortcut.
-///
-/// The pgwire layer answers `SHOW <name>` from a small canned list
-/// before the statement ever reaches the engine, so it needs the same
-/// inventory the engine reads or the two disagree — which they did:
-/// `SHOW fsync` over the wire returned an empty row.
+/// The compiled-in default PostgreSQL 18 reports for a configuration
+/// parameter, for the wire's own `SHOW` shortcut, from the engine's list.
 #[must_use]
 pub fn pg_guc_boot_value(name: &str) -> Option<&'static str> {
     crate::guc_catalog::guc_boot_value(name)
@@ -2003,11 +1999,11 @@ impl Engine {
             slow_query_logger: None,
             statement_insert_id: core::sync::atomic::AtomicI64::new(0),
             backend_count_fn: None,
-            tz_offset_fn: None,
-            tz_localize_fn: None,
-            tz_canon_fn: None,
-            tz_abbrev_fn: None,
-            tz_all_fn: None,
+            tz_offset_fn: host_tz::OFFSET,
+            tz_localize_fn: host_tz::LOCALIZE,
+            tz_canon_fn: host_tz::CANON,
+            tz_abbrev_fn: host_tz::ABBREV,
+            tz_all_fn: host_tz::ALL,
             tx_gucs: BTreeMap::new(),
             trigger_recursion_depth: 0,
             rule_rewrite_active: false,
@@ -2540,11 +2536,11 @@ impl Engine {
             slow_query_logger: None,
             statement_insert_id: core::sync::atomic::AtomicI64::new(0),
             backend_count_fn: None,
-            tz_offset_fn: None,
-            tz_localize_fn: None,
-            tz_canon_fn: None,
-            tz_abbrev_fn: None,
-            tz_all_fn: None,
+            tz_offset_fn: host_tz::OFFSET,
+            tz_localize_fn: host_tz::LOCALIZE,
+            tz_canon_fn: host_tz::CANON,
+            tz_abbrev_fn: host_tz::ABBREV,
+            tz_all_fn: host_tz::ALL,
             tx_gucs: BTreeMap::new(),
             trigger_recursion_depth: 0,
             rule_rewrite_active: false,
@@ -2734,11 +2730,11 @@ impl Engine {
                     slow_query_logger: None,
                     statement_insert_id: core::sync::atomic::AtomicI64::new(0),
                     backend_count_fn: None,
-                    tz_offset_fn: None,
-                    tz_localize_fn: None,
-                    tz_canon_fn: None,
-                    tz_abbrev_fn: None,
-                    tz_all_fn: None,
+                    tz_offset_fn: host_tz::OFFSET,
+                    tz_localize_fn: host_tz::LOCALIZE,
+                    tz_canon_fn: host_tz::CANON,
+                    tz_abbrev_fn: host_tz::ABBREV,
+                    tz_all_fn: host_tz::ALL,
                     tx_gucs: BTreeMap::new(),
                     trigger_recursion_depth: 0,
                     rule_rewrite_active: false,

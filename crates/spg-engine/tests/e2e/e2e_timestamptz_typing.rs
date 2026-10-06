@@ -178,8 +178,7 @@ fn union_of_timestamptz_and_timestamp_is_timestamptz() {
 fn timestamptz_text_honours_session_timezone() {
     // v7.38 (T-tstz Phase 2) — `<timestamptz>::text` renders in the session
     // TimeZone. A fixed offset / abbreviation shifts the wall clock and shows
-    // the matching suffix; a named IANA zone (no tzdata) falls back to +00
-    // rather than erroring. AT TIME ZONE keeps its own (PG-quirky) sign
+    // the matching suffix, and so does a named IANA zone. AT TIME ZONE keeps its own (PG-quirky) sign
     // convention and is checked here too so the shared parser can't drift it.
     // Oracle: live PG 18.4.
     let mut e = Engine::new();
@@ -200,11 +199,11 @@ fn timestamptz_text_honours_session_timezone() {
         t(&mut e, "SELECT '2024-01-15 10:30:00+00'::timestamptz::text"),
         "2024-01-15 16:00:00+05:30"
     );
-    // Named IANA zone → fallback to +00 (no tzdata), never an error.
+    // a named IANA zone, from the system's zone database
     e.execute("SET TimeZone='America/New_York'").unwrap();
     assert_eq!(
         t(&mut e, "SELECT '2024-01-15 10:30:00+00'::timestamptz::text"),
-        "2024-01-15 10:30:00+00"
+        "2024-01-15 05:30:00-05"
     );
     // Back to UTC restores the plain +00 form.
     e.execute("SET TimeZone='UTC'").unwrap();

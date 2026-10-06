@@ -504,25 +504,7 @@ fn handle_pg_simple_query(
         wbuf.clear();
         return Ok(());
     }
-    // v4.17: COPY ... FROM STDIN / TO STDOUT runs its own
-    // multi-frame protocol; intercept before the regular
-    // execute path tries to parse them.
-    // v4.19: SET name=value / SET name TO value /
-    // SET SESSION name=value / SET LOCAL name=value.
-    // We store the assignment and return CC "SET";
-    // SPG doesn't act on the value (most are
-    // client-side hints), but `SHOW name` later
-    // returns what was stored.
-    // v7.14.0 — SET dispatch is two-tiered:
-    //   1. Engine-affecting (FOREIGN_KEY_CHECKS,
-    //      session_replication_role, default_text_search_config)
-    //      and multi-assignment SET (mysqldump preamble
-    //      `SET @OLD_FK_CHECKS=@@FK_CHECKS, FK_CHECKS=0`)
-    //      fall through to the engine so the flag
-    //      flips.
-    //   2. All other SETs (search_path / client_encoding /
-    //      timezone / …) stay intercepted to keep the
-    //      engine RWLock contention low.
+    // COPY runs its own protocol; a SET the engine acts on goes to it
     if let Some((name, value)) = parse_set_statement(sql) {
         let name_lc = name.to_ascii_lowercase();
         settings.insert(name_lc.clone(), value.clone());
@@ -2756,7 +2738,7 @@ fn log_prepared(
     let as_rows = engine.tx_row_redo(conn_state.tx_id) || engine.row_changes_pending();
     if wrote && !params.is_empty() && !as_rows {
         let mut bind_ast = stmt.ast.clone();
-        spg_engine::substitute_placeholders(&mut bind_ast, params)
+        spg_engine::substitute_placeholders_typed(&mut bind_ast, params, &stmt.param_type_oids)
             .map_err(|e| std::io::Error::other(format!("bind-final render failed: {e}")))?;
         return log_wire_statement(state, engine, &bind_ast.to_string(), result, conn_state);
     }
@@ -5238,8 +5220,12 @@ fn handle_execute(
             stmt.sql.clone()
         } else {
             let mut bind_ast = stmt.ast.clone();
-            spg_engine::substitute_placeholders(&mut bind_ast, &portal.params)
-                .map_err(|e| proto(format!("Execute: bind-final render failed: {e}")))?;
+            spg_engine::substitute_placeholders_typed(
+                &mut bind_ast,
+                &portal.params,
+                &stmt.param_type_oids,
+            )
+            .map_err(|e| proto(format!("Execute: bind-final render failed: {e}")))?;
             bind_ast.to_string()
         };
         // Fresh per-task flag — same reasoning as the simple-query
@@ -5322,9 +5308,23 @@ fn handle_execute(
                 eng.request_row_redo();
                 eng.request_split_commit();
             }
+            // the parameter types the statement was prepared with decide
+            // what a bound value is (a timestamptz is an instant)
+            let mut ast = stmt.ast.clone();
+            let typed = stmt
+                .param_type_oids
+                .iter()
+                .any(|o| matches!(o, 1114 | 1184))
+                && spg_engine::substitute_placeholders_typed(
+                    &mut ast,
+                    &portal.params,
+                    &stmt.param_type_oids,
+                )
+                .is_ok();
+            let params: &[spg_storage::Value<'static>] = if typed { &[] } else { &portal.params };
             let r = eng.execute_prepared_in_as(
-                stmt.ast.clone(),
-                &portal.params,
+                if typed { ast } else { stmt.ast.clone() },
+                params,
                 conn_state.tx_id,
                 cancel,
                 Some(stmt.sql.as_str()),

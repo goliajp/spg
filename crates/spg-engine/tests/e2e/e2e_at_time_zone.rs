@@ -59,9 +59,17 @@ fn function_form_and_named_zone_error() {
         ),
         "2024-06-01 01:30:00"
     );
+    // a named zone reads the system's zone database; an unknown one errors
+    assert_eq!(
+        text(
+            &mut e,
+            "SELECT (TIMESTAMP '2024-01-01 00:00:00' AT TIME ZONE 'Asia/Tokyo')::text"
+        ),
+        "2023-12-31 15:00:00+00"
+    );
     let err = e
-        .execute("SELECT TIMESTAMP '2024-01-01 00:00:00' AT TIME ZONE 'Asia/Tokyo'")
+        .execute("SELECT TIMESTAMP '2024-01-01 00:00:00' AT TIME ZONE 'Nowhere/Fake'")
         .unwrap_err();
     let msg = format!("{err:?}");
-    assert!(msg.contains("tzdata"), "unexpected error: {msg}");
+    assert!(msg.contains("not recognized"), "unexpected error: {msg}");
 }

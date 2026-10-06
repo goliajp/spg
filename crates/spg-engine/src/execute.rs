@@ -20,7 +20,7 @@ use spg_storage::{ColumnSchema, Value};
 use crate::describe;
 use crate::{
     CancelToken, Engine, EngineError, IMPLICIT_TX, QueryResult, TxId, expand_group_by_all,
-    plan_cache, reorder, resolve_order_by_position, substitute_placeholders,
+    plan_cache, reorder, resolve_order_by_position, substitute_placeholders_typed,
 };
 
 /// v7.38 Epic P — turn a caught panic payload into an
@@ -1882,21 +1882,9 @@ impl Engine {
         self.execute_prepared_in_as(stmt, params, tx_id, cancel, None)
     }
 
-    /// 9.1.0 — the extended protocol's execute, told which text this
-    /// statement is.
-    ///
-    /// `spg_stat_query` and the slow-query log are recorded by the
-    /// simple-query path only, so neither could see a statement sent
-    /// through Parse/Bind/Execute — which is how sqlx, asyncpg and most
-    /// drivers send EVERYTHING. A per-statement timing view that covers
-    /// the protocol an application does not use covers nothing, and it
-    /// said so nowhere.
-    ///
-    /// The text is the PARSE message's, not the bind-final render: one
-    /// entry per prepared statement, the way `pg_stat_statements`
-    /// groups them, and no rendering cost on the hot path because the
-    /// caller already holds it. `None` keeps the old behaviour for
-    /// callers that have no text to give.
+    /// The extended protocol's execute, told which text this statement is
+    /// (the Parse message's), so `spg_stat_query` and the slow-query log
+    /// see prepared statements too; `None` for callers with no text.
     pub fn execute_prepared_in_as(
         &mut self,
         mut stmt: Statement,
@@ -1908,7 +1896,16 @@ impl Engine {
         // 9.0.0 — one clock reading for this statement; see
         // `Engine::begin_statement`.
         let _stmt_clock = self.begin_statement();
-        substitute_placeholders(&mut stmt, params)?;
+        // a timestamp bound without a type takes the one its place
+        // implies, as PostgreSQL infers an unknown parameter's
+        let inferred;
+        let oids: &[u32] = if params.iter().any(|v| matches!(v, Value::Timestamp(_))) {
+            inferred = self.describe_prepared(&stmt).0;
+            &inferred
+        } else {
+            &[]
+        };
+        substitute_placeholders_typed(&mut stmt, params, oids)?;
         // 9.2.0 — with the parameters in place, their constant parts fold
         // (r1042): `fingerprint = 'fp' || $1` is `fingerprint = 'fp42'`,
         // which an index seeks. Folded only at Parse, while it still held
