@@ -79,7 +79,7 @@ pub(super) fn refuse_missing(
     let Some(to) = target_type(target) else {
         return Ok(());
     };
-    if castable(from, to) {
+    if castable(from, to) && !(from == DataType::BigInt && written_oid(expr, columns)) {
         return Ok(());
     }
     let written = crate::describe::describe_expr(expr, columns).map(|s| s.ty);
@@ -99,6 +99,22 @@ pub(super) fn refuse_missing(
             pg_type_name_for_error(to)
         ),
     })
+}
+
+/// Whether `expr` is an oid, which a value holds as a bigint: a cast to
+/// oid or a column of that type.
+fn written_oid(expr: &Expr, columns: &[ColumnSchema]) -> bool {
+    match expr {
+        Expr::Cast {
+            target: CastTarget::Named(n),
+            ..
+        } => n.eq_ignore_ascii_case("oid"),
+        Expr::Column(c) => columns
+            .iter()
+            .find(|col| col.name == c.name)
+            .is_some_and(|col| col.ty == DataType::Oid),
+        _ => false,
+    }
 }
 
 /// A character type other than text, with or without a length.

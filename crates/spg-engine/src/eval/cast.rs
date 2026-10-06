@@ -505,11 +505,16 @@ pub fn cast_value_ref_in(
             }),
             other => cast_to_interval(other),
         },
-        // v7.9.25 — `::json` keeps the input text verbatim (PG's json
-        // type preserves whitespace / key order / duplicates).
+        // `::json` keeps valid input verbatim
         CastTarget::Json => match v {
             Value::Json(s) => Ok(Value::json(s)),
-            Value::Text(s) => Ok(Value::json(s)),
+            // the text is kept as written, once it is JSON
+            Value::Text(s) => match crate::json::parse(s.as_ref()) {
+                Ok(_) => Ok(Value::json(s)),
+                Err(_) => Err(EvalError::TypeMismatch {
+                    detail: alloc::string::String::from("invalid input syntax for type json"),
+                }),
+            },
             other => Err(EvalError::TypeMismatch {
                 detail: alloc::format!(
                     "::json only accepts TEXT-shape inputs, got {}",
@@ -517,15 +522,9 @@ pub fn cast_value_ref_in(
                 ),
             }),
         },
-        // v7.38 (read01) — `::jsonb` canonicalises like PG: object keys
-        // sorted (length, then bytes) + duplicates collapsed last-wins,
-        // `, ` / `: ` whitespace, and numbers normalised. Invalid JSON
-        // falls back to the verbatim text (validation stays a separate
-        // concern from this representation fix).
+        // `::jsonb` canonicalises: keys sorted by length then bytes, the
+        // last duplicate kept, numbers normalised
         CastTarget::Jsonb => match v {
-            // v7.39 (read01 jsonb) — the explicit ::jsonb cast validates:
-            // invalid tokens (NaN / Infinity / malformed) error like PG
-            // instead of passing the raw text through.
             Value::Json(s) | Value::Text(s) => match crate::json::canonicalize_jsonb(s.as_ref()) {
                 Ok(c) => Ok(Value::json(c)),
                 Err(_) => Err(EvalError::TypeMismatch {

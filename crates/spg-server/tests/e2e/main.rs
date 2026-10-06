@@ -347,6 +347,7 @@ mod e2e_nowal_returning_round182;
 mod e2e_numeric_array_casts_920;
 mod e2e_observability;
 mod e2e_off_path_names_920;
+mod e2e_oid_and_json_casts_920;
 mod e2e_oid_comparison_900;
 mod e2e_oid_numbering_920;
 mod e2e_operator_functions_920;
