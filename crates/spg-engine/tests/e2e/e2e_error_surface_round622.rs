@@ -104,9 +104,15 @@ fn round622_failed_cast_is_not_phrased_as_a_column() {
     // `type mismatch in column "inet" (position 0)`, naming a column that
     // does not exist at a position that means nothing.
     let m = err(&mut e, "SELECT 1::INET");
-    assert_eq!(m, "eval: type mismatch: cannot cast integer to inet", "{m}");
+    assert_eq!(
+        m, "eval: type mismatch: cannot cast type integer to inet",
+        "{m}"
+    );
     let m = err(&mut e, "SELECT TRUE::TIMESTAMP");
-    assert!(m.contains("cannot cast boolean to"), "{m}");
+    assert!(
+        m.ends_with("cannot cast type boolean to timestamp without time zone"),
+        "{m}"
+    );
     // An INSERT still names the column — that phrasing belongs there.
     e.execute("CREATE TABLE ci (a INET)").unwrap();
     let m = err(&mut e, "INSERT INTO ci VALUES (1)");

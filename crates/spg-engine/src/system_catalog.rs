@@ -376,15 +376,8 @@ pub(crate) fn pg_data_type_text(ty: DataType) -> alloc::string::String {
         DataType::Circle => "circle",
         DataType::TsVector => "tsvector",
         DataType::TsQuery => "tsquery",
-        // 9.0.0 — an array spells its element type. This table used to
-        // answer the single word `ARRAY` for every one of them, which is
-        // right for exactly two readers (`information_schema.columns`
-        // and `.attributes`, which now call `information_schema_data_type`)
-        // and wrong for the four others that share it: PostgreSQL 18.6,
-        // measured, says `operator does not exist: integer[] + integer`,
-        // and `pg_prepared_statements.parameter_types` for `PREPARE
-        // p(int[])` reads `{integer[],text}` — both read `ARRAY` here.
-        // `dump.rs` had to carry a second copy of this table to undo it.
+        // an array spells its element type (`integer[]`); information_schema
+        // has its own `ARRAY`
         DataType::TextArray => "text[]",
         DataType::IntArray => "integer[]",
         DataType::BigIntArray => "bigint[]",
@@ -1465,16 +1458,9 @@ pub(crate) fn synth_pg_inherits(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'s
             Value::Bool(false),
         ]));
     }
-    // 9.0.0 — an INDEX inherits too. PostgreSQL records a partitioned
-    // table's index declaration as the parent of each partition's index
-    // here, and `pg_dump` reads exactly this to decide that the parent
-    // index is worth writing (`CREATE INDEX … ON ONLY …`) and to emit
-    // the `ALTER INDEX … ATTACH PARTITION …` that follows it. Without
-    // the rows, `pg_dump` wrote the partitions' indexes alone, so a
-    // restore lost the declaration and a partition created afterwards
-    // inherited nothing.
-    // The pairing is by COLUMNS, not by name: a child's index is named
-    // after the child, and the columns are what the template gave it.
+    // A partitioned table's index is the parent of each partition's index,
+    // which `pg_dump` reads to write `ON ONLY` and `ATTACH PARTITION`; the
+    // pairing is by columns, since a child's index is named after the child.
     let all = catalog_indexes(cat);
     for parent_idx in all.iter().filter(|ci| ci.only) {
         for child_name in crate::partition::children_of_parent(cat, &parent_idx.table) {
@@ -5560,6 +5546,15 @@ pub(crate) fn pg_type_oid(ty: DataType) -> i64 {
         DataType::TsVector => 3614,
         DataType::TsQuery => 3615,
         DataType::PgLsn => 3220,
+        DataType::Bit(_) => 1560,
+        DataType::BitVarying(_) => 1562,
+        DataType::Xml => 142,
+        DataType::MoneyArray => 791,
+        DataType::VarcharArray => 1015,
+        DataType::CharArray => 1014,
+        DataType::IntervalArray => 1187,
+        DataType::JsonbArray => 3807,
+        DataType::BoolArray2D => 1000,
         _ => 0,
     }
 }

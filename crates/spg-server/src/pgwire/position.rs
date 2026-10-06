@@ -135,6 +135,18 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     let pg = spg_sql::lexer::Dialect::PG;
                     return spg_sql::element_position::cast_position(sql, pg, bare_ty);
                 }
+                // any other cast with no conversion: at the `::` naming the
+                // target, or at `CAST`
+                if let Some((_, to)) = bare
+                    .strip_prefix("cannot cast type ")
+                    .and_then(|r| r.rsplit_once(" to "))
+                {
+                    let pg = spg_sql::lexer::Dialect::PG;
+                    return cast_spellings(to)
+                        .iter()
+                        .find_map(|n| spg_sql::element_position::cast_position(sql, pg, n))
+                        .or_else(|| spg_sql::element_position::cast_call_position(sql, pg));
+                }
                 let malformed = bare.ends_with("expected a left parenthesis")
                     || bare.ends_with("expected a right parenthesis")
                     || (bare.starts_with("type \"") && bare.ends_with("does not exist"));
@@ -201,4 +213,24 @@ fn reg_cast_literal_position(sql: &str) -> Option<usize> {
     let off = *offsets.get(i)?;
     sql.is_char_boundary(off)
         .then(|| sql[..off].chars().count() + 1)
+}
+
+/// The ways a cast target PostgreSQL names `to` may be written after `::`.
+fn cast_spellings(to: &str) -> Vec<&str> {
+    let more: &[&str] = match to {
+        "integer" => &["int4", "int"],
+        "bigint" => &["int8"],
+        "smallint" => &["int2"],
+        "boolean" => &["bool"],
+        "real" => &["float4"],
+        "double precision" => &["float8", "float", "double"],
+        "numeric" => &["decimal"],
+        "timestamp without time zone" => &["timestamp"],
+        "timestamp with time zone" => &["timestamptz", "timestamp"],
+        "time without time zone" => &["time"],
+        "time with time zone" => &["timetz", "time"],
+        "bit varying" => &["varbit", "bit"],
+        _ => &[],
+    };
+    core::iter::once(to).chain(more.iter().copied()).collect()
 }

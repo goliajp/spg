@@ -5982,13 +5982,7 @@ pub enum Literal {
     /// ROW — 32 ns of the 52 a comparison cost, measured on a customer
     /// profile. `constfold` produced text for the same reason: its exit
     /// had nothing else to hand back.
-    ///
-    /// `text` keeps the spelling so `Display` round-trips byte for byte,
-    /// the way `Interval` already does and for the same reason: this
-    /// node is printed in EXPLAIN, in dumps and in error messages, and
-    /// none of those should change because the value stopped being
-    /// carried as a string. The enum already holds a `String` and an
-    /// `i128`, so neither variant widens it.
+    /// `text` keeps the spelling so `Display` round-trips byte for byte.
     Timestamp {
         micros: i64,
         text: String,
@@ -5997,6 +5991,11 @@ pub enum Literal {
     /// [`Literal::Timestamp`].
     Date {
         days: i32,
+        text: String,
+    },
+    /// An instant the engine computed (`timestamptz`), `text` in UTC.
+    TimestampTz {
+        micros: i64,
         text: String,
     },
     Bool(bool),
@@ -9767,14 +9766,8 @@ fn figure_name_inner(expr: &Expr) -> (Option<String>, NameStrength) {
         // A column keeps its own name, qualifier and all discarded:
         // `lbl.a` reports `a`.
         Expr::Column(c) => strong(c.name.clone()),
-        // Calls are named for the function. This covers the shapes that
-        // only LOOK like syntax — `EXTRACT(year FROM …)` reports
-        // `extract`, `SUBSTRING(x FROM 1 FOR 2)` reports `substring` —
-        // because PG resolves them to functions before naming them.
-        // 9.0.0 — an operator the parser lowers onto a function is still
-        // an operator, and PostgreSQL names an operator expression
-        // `?column?`: `SELECT 'a' ~ 'a'` was `regexp_like`, `'ab' ^@ 'a'`
-        // was `starts_with`, `2 ^ 3` was `power`.
+        // A call is named for its function (`extract`, `substring`), but an
+        // operator the parser lowers onto a function is `?column?`.
         Expr::FunctionCall {
             syntax: CallSyntax::Operator,
             ..
@@ -10396,6 +10389,10 @@ impl fmt::Display for Literal {
             // Printed exactly as the text form was, so a reader cannot
             // tell whether the constant was decoded or not.
             Self::Timestamp { text, .. } | Self::Date { text, .. } => write_quoted(f, text),
+            Self::TimestampTz { text, .. } => {
+                write_quoted(f, text)?;
+                f.write_str("::timestamptz")
+            }
             Self::String(s) => write_quoted(f, s),
             Self::Bool(b) => f.write_str(if *b { "TRUE" } else { "FALSE" }),
             Self::Null => f.write_str("NULL"),

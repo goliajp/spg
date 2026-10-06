@@ -131,9 +131,17 @@ fn round634_time_and_timestamp_reach_timetz() {
         vec!["03:04:05+00"]
     );
     assert_eq!(
-        vals(&mut e, "SELECT TIMESTAMP '1969-12-31 23:00:00'::TIMETZ"),
+        vals(
+            &mut e,
+            "SELECT TIMESTAMPTZ '1969-12-31 23:00:00+00'::TIMETZ"
+        ),
         vec!["23:00:00+00"],
         "before the epoch, where a plain remainder would go negative"
+    );
+    // PostgreSQL has no cast from a timestamp without a zone
+    assert!(
+        e.execute("SELECT TIMESTAMP '1969-12-31 23:00:00'::TIMETZ")
+            .is_err()
     );
     // The text entry point is unchanged.
     assert_eq!(

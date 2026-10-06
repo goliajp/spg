@@ -1446,14 +1446,9 @@ impl Engine {
                 }
                 None => stmt,
             };
-        // v7.39 (round 139/141) — DO INSTEAD NOTHING rules narrow the UPDATE.
-        // Unconditional → AND a constant FALSE. Conditional (WHERE over NEW/OLD)
-        // → AND `COALESCE(NOT(cond), TRUE)` with `NEW.col` rewritten to the SET
-        // expression, so the predicate — evaluated against the pre-image row —
-        // reproduces the rule's post-image test. RETURNING on a fully suppressed
-        // statement is rejected as PG does.
-        // v7.39 (round 333, V59) — the statement as the caller wrote it: a
-        // conditional instead-command rule's action runs against THESE rows.
+        // DO INSTEAD NOTHING rules narrow the UPDATE (a conditional one by
+        // `COALESCE(NOT(cond), TRUE)` over the SET values); a conditional
+        // instead-command rule's action runs against the rows as written.
         let unnarrowed_upd = stmt;
         let rule_blocked_upd;
         let upd_block = if self.rule_blocks_statement(&stmt.table, "UPDATE") {
@@ -7982,6 +7977,7 @@ fn expr_names_an_instant(e: &Expr, order: crate::eval::DateOrder) -> bool {
     };
     match e {
         Expr::Literal(spg_sql::ast::Literal::String(s)) => text_carries_offset(s),
+        Expr::Literal(spg_sql::ast::Literal::TimestampTz { .. }) => true,
         Expr::Cast { expr, target } => match target {
             // A naive type, whatever the literal says.
             spg_sql::ast::CastTarget::Timestamp | spg_sql::ast::CastTarget::Date => false,

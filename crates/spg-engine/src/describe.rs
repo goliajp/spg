@@ -244,16 +244,8 @@ fn relation_columns(
         let cols = describe_view_columns_depth(catalog, &t.name, depth + 1);
         return (!cols.is_empty()).then_some(cols);
     }
-    // v7.38.3 — a set-returning function in FROM. The parser lowers
-    // `jsonb_object_keys(x) AS key`, `unnest(a)`, `string_to_table(...)`
-    // and the rest onto `unnest_expr` and already resolved the column
-    // NAMES into `unnest_column_aliases` (PG's rules for which live
-    // there). Only the types were missing here, so any statement with
-    // one of these in FROM described NOTHING — sentori's project
-    // context-keys page, one step past where their suite stands.
-    // The element type is the array expression's type with one level
-    // peeled; anything this build cannot name that way is TEXT, which
-    // is what the SRFs in question actually return.
+    // A set-returning function in FROM: the parser resolved its column
+    // names; the type is the array's element type, else text.
     if let Some(arr) = &t.unnest_expr {
         let elem = describe_expr_type(arr, &[]).map_or(DataType::Text, |ty| match ty {
             DataType::IntArray => DataType::Int,
@@ -758,6 +750,7 @@ fn literal_type(lit: &spg_sql::ast::Literal) -> Option<(DataType, bool)> {
         // reported to a driver.
         L::Timestamp { .. } => (DataType::Timestamp, false),
         L::Date { .. } => (DataType::Date, false),
+        L::TimestampTz { .. } => (DataType::Timestamptz, false),
         // PG-canonical literal-int typing: `pg_typeof(1) =
         // integer`, `pg_typeof(2147483648) = bigint`. The
         // engine's runtime Value::Int(i32) flows naturally

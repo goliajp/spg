@@ -17,7 +17,10 @@ pub(super) fn settled(e: &Expr, scope: &Scope<'_>, cat: &Catalog) -> Option<Src>
             | Literal::Float(_)
             | Literal::Numeric { .. }
             | Literal::NumericBig(_)
-            | Literal::Bool(_),
+            | Literal::Bool(_)
+            | Literal::Timestamp { .. }
+            | Literal::TimestampTz { .. }
+            | Literal::Date { .. },
         ) => builtin(crate::describe::describe_expr_type(e, &[])),
         Expr::Column(c) => {
             let col = scope.column(c.qualifier.as_deref(), &c.name)?;

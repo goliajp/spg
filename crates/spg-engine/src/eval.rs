@@ -28,6 +28,7 @@ mod no_such_function;
 pub(crate) use no_such_function::{NO_FUNCTION_HINT, written_function_name};
 mod array_cast;
 mod array_slices;
+mod cast_exists;
 pub(crate) use dml_session::DmlSession;
 pub(crate) mod binop;
 pub(crate) mod cast;
@@ -2758,8 +2759,16 @@ fn eval_cast_arm(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
+    // a character type takes the text form `::text` gives, then its length
+    if !ctx.mysql_dialect && cast_exists::is_character(target) {
+        let text = eval_cast_arm(expr, &CastTarget::Text, row, ctx)?;
+        return cast::cast_value_ref_in(text, target, false);
+    }
     let pushed = array_cast::constructor(expr, target);
     let v = eval_expr(pushed.as_ref().unwrap_or(expr), row, ctx)?;
+    if !ctx.mysql_dialect && !matches!(v, Value::Null) {
+        cast_exists::refuse_missing(expr, target, &v, ctx.columns)?;
+    }
     if let Some(r) = reg_arrays::cast_arm(&v, target, |l, to| {
         eval_cast_arm(&Expr::Literal(l), to, row, ctx)
     }) {
@@ -3084,12 +3093,8 @@ fn eval_cast_arm(
             }
         }
     }
-    // v7.38 (T-tstz Phase 1) — `<timestamptz>::text` renders the offset
-    // (`2024-01-15 10:30:00+00`); plain timestamp does not. The runtime
-    // value is the same tz-less `Value::Timestamp`, so consult the
-    // inner expression's static type. Falls through to the ordinary
-    // cast on any shape the static typer can't resolve — worst case is
-    // today's no-offset rendering, never a wrong instant.
+    // `<timestamptz>::text` renders the offset; the value is tz-less, so
+    // the expression's static type decides
     if matches!(target, CastTarget::Text)
         && let Value::Timestamp(t) = &v
         && crate::describe::describe_expr(expr, ctx.columns)
@@ -3254,17 +3259,8 @@ fn eval_cast_arm(
             return Ok(Value::Timestamp(wall));
         }
     }
-    // v7.39 (round 523) — a NAIVE timestamp cast to timestamptz is a
-    // wall-clock reading in the session zone, exactly as the text form
-    // above already is. This was a no-op, so under `SET TimeZone =
-    // 'Asia/Tokyo'` a `TIMESTAMP '2020-01-01 00:00:00'::timestamptz`
-    // named 09:00 JST — a different INSTANT, nine hours from the one PG
-    // stores, not a different rendering of the same one.
-    //
-    // The source's static type is the witness: SPG keeps timestamptz in
-    // the same `Value::Timestamp`, so only an expression that is not
-    // ALREADY timestamptz may be shifted, or a tstz-to-tstz cast would
-    // move the instant twice.
+    // A naive timestamp cast to timestamptz is a wall-clock reading in the
+    // session zone; an expression already timestamptz is not shifted again.
     if matches!(target, CastTarget::Timestamptz)
         && let Value::Timestamp(wall) = &v
         && !matches!(
@@ -6521,7 +6517,9 @@ pub(crate) fn literal_to_value(l: &Literal) -> Value<'static> {
         Literal::NumericBig(s) => crate::conversions::big_literal_to_value(s),
         // v7.38.8 — already decoded, so the row loop neither clones a
         // string nor coerces one back into a timestamp.
-        Literal::Timestamp { micros, .. } => Value::Timestamp(*micros),
+        Literal::Timestamp { micros, .. } | Literal::TimestampTz { micros, .. } => {
+            Value::Timestamp(*micros)
+        }
         Literal::Date { days, .. } => Value::Date(*days),
         Literal::String(s) => Value::text(s.clone()),
         Literal::Vector(v) => Value::vector(v.clone()),

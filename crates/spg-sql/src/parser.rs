@@ -4308,18 +4308,8 @@ impl Parser {
                     self.advance();
                     return Ok(Statement::SetConstraints { names, deferred });
                 }
-                // v7.38 轴 4 — `SET [SESSION] TRANSACTION
-                // ISOLATION LEVEL { READ COMMITTED | READ
-                // UNCOMMITTED | REPEATABLE READ | SERIALIZABLE }
-                // [, READ {ONLY|WRITE}] [, [NOT] DEFERRABLE]`.
-                // PG-standard surface. v7.37.8 accepts the syntax
-                // and tracks the selected level on
-                // `Engine::current_isolation_level()`; the actual
-                // MVCC / SSI semantics implementation lands in
-                // the 轴 4 isolation framework (separate train).
-                // PG itself maps READ UNCOMMITTED to READ COMMITTED
-                // internally; SPG behaves the same (effectively
-                // READ COMMITTED at every level today).
+                // `SET [SESSION] TRANSACTION ISOLATION LEVEL …
+                // [, READ {ONLY|WRITE}] [, [NOT] DEFERRABLE]`
                 if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("transaction"))
                 {
                     self.advance(); // TRANSACTION
@@ -4341,10 +4331,8 @@ impl Parser {
                     }
                     return Ok(Statement::Empty);
                 }
-                // v7.39 (GUC) — PG spells the timezone GUC as two
-                // keywords: `SET [LOCAL|SESSION] TIME ZONE <value>`,
-                // where <value> is a string/ident or the LOCAL /
-                // DEFAULT keyword (both mean "back to the default").
+                // `SET [LOCAL|SESSION] TIME ZONE <value>`, LOCAL and DEFAULT
+                // meaning the default
                 if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("time"))
                     && matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(s)) if s.eq_ignore_ascii_case("zone"))
                 {
@@ -4471,7 +4459,15 @@ impl Parser {
                         self.advance();
                         Ok(Statement::ResetParameter(None))
                     }
-                    // v7.39 (RLS) — `RESET ROLE` clears the session role.
+                    // `RESET TIME ZONE` is the timezone setting's
+                    Token::Ident(s)
+                        if s.eq_ignore_ascii_case("time")
+                            && matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(z)) if z.eq_ignore_ascii_case("zone")) =>
+                    {
+                        self.advance(); // TIME
+                        self.advance(); // ZONE
+                        Ok(Statement::ResetParameter(Some(String::from("timezone"))))
+                    }
                     Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("role") => {
                         self.advance();
                         Ok(Statement::SetRole {

@@ -176,14 +176,26 @@ pub(crate) fn assignable(from: DataType, to: DataType) -> bool {
     if !known(f) || !known(t) {
         return true;
     }
-    CASTS
-        .iter()
-        .any(|&(s, d, ctx, _)| s == f && d == t && ctx != "e")
+    registered(f, t).is_some_and(|ctx| ctx != "e")
 }
 
-/// The types whose casts the table holds in full. uuid has none at all.
+/// The context of the registered cast from `f` to `t`. The table is in
+/// source, target order.
+fn registered(f: i64, t: i64) -> Option<&'static str> {
+    let i = CASTS
+        .binary_search_by(|&(s, d, ..)| (s, d).cmp(&(f, t)))
+        .ok()?;
+    Some(CASTS[i].2)
+}
+
+/// The types the table holds every cast of, in order; uuid has none.
+const KNOWN: [i64; 30] = [
+    16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 114, 142, 650, 700, 701, 790, 869, 1042, 1043, 1082,
+    1083, 1114, 1184, 1186, 1266, 1560, 1562, 1700, 2950, 3802,
+];
+
 fn known(oid: i64) -> bool {
-    oid == 2950 || CASTS.iter().any(|&(s, d, ..)| s == oid || d == oid)
+    KNOWN.binary_search(&oid).is_ok()
 }
 
 /// The object-identifier types. Their casts follow one pattern on
@@ -200,4 +212,87 @@ fn reg_assignable(f: i64, t: i64) -> bool {
             (f, t),
             (24, 2202) | (2202, 24) | (2203, 2204) | (2204, 2203)
         )
+}
+
+/// The casts PostgreSQL registers among the geometric types and between
+/// the two MAC address types, which the table above leaves out.
+const OTHER_CASTS: &[(i64, i64)] = &[
+    (600, 603),
+    (601, 600),
+    (602, 604),
+    (603, 600),
+    (603, 601),
+    (603, 604),
+    (603, 718),
+    (604, 600),
+    (604, 602),
+    (604, 603),
+    (604, 718),
+    (718, 600),
+    (718, 603),
+    (718, 604),
+    (774, 829),
+    (829, 774),
+];
+
+fn known_explicitly(oid: i64) -> bool {
+    known(oid) || OTHER_CASTS.iter().any(|&(s, d)| s == oid || d == oid)
+}
+
+/// Whether `from` converts to `to` by an explicit cast, as PostgreSQL
+/// decides it: the same type, any registered cast, through the text form
+/// of a string type in either direction, or arrays whose elements do. A
+/// type outside the tables is not judged, so the answer there is yes.
+pub(crate) fn castable(from: DataType, to: DataType) -> bool {
+    let (f, t) = (pg_type_oid(from), pg_type_oid(to));
+    let string = |o: i64| matches!(o, 19 | 25 | 1042 | 1043);
+    if f == t || string(f) || string(t) {
+        return true;
+    }
+    match (array_element_type(from), array_element_type(to)) {
+        (Some(a), Some(b)) => return castable(a, b),
+        (Some(_), None) => return !known_explicitly(t),
+        (None, Some(_)) => return !known_explicitly(f),
+        (None, None) => {}
+    }
+    if REG.contains(&f) || REG.contains(&t) {
+        return reg_assignable(f, t) || !known_explicitly(f) || !known_explicitly(t);
+    }
+    if !known_explicitly(f) || !known_explicitly(t) {
+        return true;
+    }
+    registered(f, t).is_some() || OTHER_CASTS.contains(&(f, t))
+}
+
+/// The types a value of type `t` may have been written as, where one
+/// representation holds several: a value alone cannot tell them apart.
+pub(crate) fn written_as(t: DataType) -> &'static [DataType] {
+    match t {
+        DataType::Timestamp | DataType::Timestamptz => {
+            &[DataType::Timestamp, DataType::Timestamptz]
+        }
+        DataType::BigInt | DataType::Oid => &[DataType::BigInt, DataType::Oid],
+        DataType::Json | DataType::Jsonb => &[DataType::Json, DataType::Jsonb],
+        DataType::Bit(_) | DataType::BitVarying(_) => &[DataType::Bit(0), DataType::BitVarying(0)],
+        _ => &[],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CASTS, KNOWN};
+
+    #[test]
+    fn the_tables_are_in_the_order_their_lookups_assume() {
+        assert!(
+            CASTS
+                .windows(2)
+                .all(|w| (w[0].0, w[0].1) < (w[1].0, w[1].1))
+        );
+        let mut types: alloc::vec::Vec<i64> = CASTS.iter().flat_map(|&(s, d, ..)| [s, d]).collect();
+        types.push(2950);
+        types.sort_unstable();
+        types.dedup();
+        assert_eq!(types, KNOWN);
+    }
 }

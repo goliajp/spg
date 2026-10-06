@@ -312,13 +312,6 @@ pub fn cast_value_in(
     cast_value_ref_in(v, &target, mysql)
 }
 
-/// v7.39 (round 607) — the same dispatch, taking the target by REFERENCE.
-///
-/// `eval_cast_arm` cloned the target for every row. For the settled variants
-/// that clone is free, which is why `id::FLOAT` allocated nothing a row while
-/// `id::REAL` — the same conversion under a name the parser leaves as
-/// `Named(String)` — allocated one just to hand the name over, and seven more
-/// re-deriving its lowercase form inside.
 /// v7.39.2 — is this cast target a character type, for the purpose of
 /// reading a binary string's bytes as its characters?
 ///
@@ -367,6 +360,10 @@ pub fn cast_value_ref_in(
                 .map(|&x| x as char)
                 .collect::<alloc::string::String>(),
         ),
+        // a char(n) value converts to any other type through its text form
+        Value::BpChar(s) if !cast_reads_bytes_as_characters(target) => {
+            Value::text(String::from(s.trim_end_matches(' ')))
+        }
         _ => v,
     };
     if let CastTarget::Named(n) = target {
@@ -2050,7 +2047,7 @@ fn decode_text_array_external(s: &str) -> Result<Vec<Option<String>>, EvalError>
         .and_then(|x| x.strip_suffix('}'))
         .or_else(|| trimmed.strip_prefix('[').and_then(|x| x.strip_suffix(']')))
         .ok_or_else(|| EvalError::TypeMismatch {
-            detail: alloc::format!("TEXT[] literal {s:?} must be enclosed in '{{...}}'"),
+            detail: crate::conversions::malformed_array_literal(s),
         })?;
     let mut out: Vec<Option<String>> = Vec::new();
     if inner.trim().is_empty() {

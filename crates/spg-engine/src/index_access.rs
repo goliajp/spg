@@ -196,15 +196,8 @@ pub(crate) fn try_pk_walk_top_n<'a>(
     let col_pos = schema_cols
         .iter()
         .position(|s| s.name.eq_ignore_ascii_case(&col.name))?;
-    // The B-tree walks in BYTE order. Under MySQL a text column does not
-    // sort that way — `ORDER BY s LIMIT 2` over alpha/Beta/GAMMA/delta is
-    // 1,2 there and this walk answered 2,3. Ordering is the one thing a
-    // walk contributes, so when it is the wrong ordering there is nothing
-    // left to keep.
-    // v7.38.18 (S0) — a locale-collated column's tree is keyed by ICU
-    // sort keys, so the walk comes out in the LOCALE's order, which is
-    // the order the query asked for. That is the one thing a walk
-    // contributes, and now it contributes the right one.
+    // The B-tree walks in byte order, or a locale-collated column's ICU
+    // sort-key order; any other collation's order is not the walk's.
     if collated_column(schema_cols.get(col_pos)?, table.db_collation()).is_none()
         && !crate::collate::column_key_is_bytewise(schema_cols.get(col_pos)?, mysql)
     {
@@ -3263,7 +3256,9 @@ pub(crate) fn literal_as_column_value(
         // or date column into a full scan the moment the constant
         // started being carried decoded — a silent perf regression
         // wearing the shape of a planner decision.
-        Literal::Timestamp { micros, .. } => Value::Timestamp(*micros),
+        Literal::Timestamp { micros, .. } | Literal::TimestampTz { micros, .. } => {
+            Value::Timestamp(*micros)
+        }
         Literal::Date { days, .. } => Value::Date(*days),
         Literal::String(s) => Value::text(s.clone()),
         Literal::Bool(b) => Value::Bool(*b),

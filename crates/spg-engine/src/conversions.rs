@@ -312,16 +312,8 @@ fn discriminant_eq(a: UniformArrayKind, b: UniformArrayKind) -> bool {
 ///   - any Text → TextArray (fallback; non-string elements
 ///     render as text)
 pub(crate) fn array_literal_widen(items: alloc::vec::Vec<Value<'static>>) -> Value<'static> {
-    // v7.37.5 γ — first, detect a uniform new-array-type. If every
-    // non-NULL element shares one of the array-of-scalar element
-    // shapes (Bool / Float / Numeric / Date / Timestamp / Uuid /
-    // Bytes / Interval), build the matching typed array directly
-    // so INSERT to a typed column doesn't have to go through the
-    // TextArray fallback + coerce chain.
-    // v7.39 (read01 round 75) — rows that are themselves arrays make a 2-D array.
-    // This path (the INSERT literal one) did not know 2-D at all, so an
-    // `ARRAY[ARRAY[…]]` in a VALUES list silently collapsed to text[] — the same
-    // per-variant hole, in the builder next door.
+    // Elements of one scalar shape build that typed array directly; rows
+    // that are themselves arrays build a 2-D array.
     if let Some(m) = crate::eval::values::build_2d_from_rows(&items) {
         return m;
     }
@@ -2967,7 +2959,9 @@ pub(crate) fn literal_to_value(l: Literal) -> Value<'static> {
             kind: spg_storage::NumericKind::Finite,
         },
         Literal::NumericBig(s) => big_literal_to_value(&s),
-        Literal::Timestamp { micros, .. } => Value::Timestamp(micros),
+        Literal::Timestamp { micros, .. } | Literal::TimestampTz { micros, .. } => {
+            Value::Timestamp(micros)
+        }
         Literal::Date { days, .. } => Value::Date(days),
         Literal::String(s) => Value::text(s),
         Literal::Bool(b) => Value::Bool(b),

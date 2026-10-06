@@ -178,3 +178,14 @@ pub fn cast_position(input: &str, dialect: lexer::Dialect, type_name: &str) -> O
     )?;
     text.position(cast)
 }
+
+/// The 1-based position of the first `CAST (`.
+#[must_use]
+pub fn cast_call_position(input: &str, dialect: lexer::Dialect) -> Option<usize> {
+    let text = Text::of(input, dialect)?;
+    let i = text
+        .tokens
+        .windows(2)
+        .position(|w| word(&w[0], "cast") && matches!(w[1], Token::LParen))?;
+    text.position(i)
+}
