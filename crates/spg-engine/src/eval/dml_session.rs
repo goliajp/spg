@@ -31,9 +31,10 @@ pub(crate) fn eval_default(
     let Statement::Select(mut select) = stmt else {
         return Err(unparsable(&"not an expression"));
     };
-    let Some(SelectItem::Expr { expr, .. }) = select.items.pop() else {
+    let Some(SelectItem::Expr { mut expr, .. }) = select.items.pop() else {
         return Err(unparsable(&"not an expression"));
     };
+    crate::stmt_sequences::rewrite_to_draws(&mut expr);
     let no_cols: [ColumnSchema; 0] = [];
     let mut ctx = eval::EvalContext::new(&no_cols, None);
     if let Some(sv) = sess {

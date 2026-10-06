@@ -241,7 +241,7 @@ impl Engine {
             } else {
                 def.last_value
             };
-            floors.insert(pos, crate::auto_counter::SeqCounter { floor, def });
+            floors.insert(pos, crate::auto_counter::SeqCounter::own(floor, def));
         }
         let mut cursors = alloc::collections::BTreeMap::new();
         let t = self

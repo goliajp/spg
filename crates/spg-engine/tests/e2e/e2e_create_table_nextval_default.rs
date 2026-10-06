@@ -117,18 +117,16 @@ fn the_alter_spelling_agrees() {
     );
 }
 
-/// A non-integer column cannot be numbered, and must say so rather than
-/// accept the definition and fail at the first INSERT -- which is the
-/// shape of the defect being fixed.
+/// A text column takes the sequence's next value as its text, as on
+/// PostgreSQL 18.6.
 #[test]
-fn a_nextval_default_on_a_text_column_is_refused_at_definition_time() {
+fn a_nextval_default_on_a_text_column_draws_per_row() {
     let mut e = Engine::new();
     e.execute("CREATE SEQUENCE zs").unwrap();
-    let r = e.execute("CREATE TABLE z (id text DEFAULT nextval('zs'), k text)");
-    assert!(
-        r.is_err(),
-        "a text column cannot carry a sequence default: {r:?}"
-    );
+    e.execute("CREATE TABLE z (id text DEFAULT nextval('zs'), k text)")
+        .unwrap();
+    e.execute("INSERT INTO z (k) VALUES ('a'), ('b')").unwrap();
+    assert_eq!(rows(&mut e, "SELECT id FROM z ORDER BY k"), ["1", "2"]);
 }
 
 /// Other expression defaults are untouched: they keep the re-parse path,

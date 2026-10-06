@@ -74,9 +74,21 @@ pub(crate) struct SeqCounter {
     /// Where MySQL's table-derived counter may not go below.
     pub(crate) floor: i64,
     pub(crate) def: spg_storage::SequenceDef,
+    /// The key the statement holds the sequence under when another
+    /// column's default draws from it too: both then take turns.
+    pub(crate) shared: Option<String>,
 }
 
 impl SeqCounter {
+    /// A counter no default of the statement shares.
+    pub(crate) const fn own(floor: i64, def: spg_storage::SequenceDef) -> Self {
+        Self {
+            floor,
+            def,
+            shared: None,
+        }
+    }
+
     /// The value `nextval` hands out after `last`, or first when `None`.
     fn next(&self, last: Option<i64>) -> Result<i64, EngineError> {
         let mut d = self.def.clone();
@@ -105,6 +117,11 @@ pub(crate) fn pg_next_auto(
     seq_floors: &alloc::collections::BTreeMap<usize, SeqCounter>,
     auto_cursors: &mut alloc::collections::BTreeMap<usize, i64>,
 ) -> Result<i64, EngineError> {
+    if let Some(key) = seq_floors.get(&i).and_then(|c| c.shared.as_deref()) {
+        let v = crate::stmt_sequences::draw(key).map_err(EngineError::Storage)?;
+        auto_cursors.insert(i, v);
+        return Ok(v);
+    }
     let next = match (seq_floors.get(&i), auto_cursors.get(&i).copied()) {
         (Some(c), Some(prev)) => c.next(Some(prev))?,
         (Some(c), None) => {

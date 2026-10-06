@@ -4780,17 +4780,9 @@ impl Engine {
         // beyond one map probe per auto column per statement).
         let mut seq_floors: alloc::collections::BTreeMap<usize, SeqCounter> =
             alloc::collections::BTreeMap::new();
-        // 9.0.0 — PostgreSQL's nextval is a COUNTER: it does not consult
-        // the table, so an explicit id does not move it. Measured on
-        // 18.6, `INSERT (v); INSERT (id=50,v); INSERT (v); INSERT (v)`
-        // hands out 1, 2, 3 where SPG handed out 1, 51, 52 — SPG derived
-        // the next value from the table's MAX. The counter lives in the
-        // column's implicit sequence, so it has to EXIST: born here, at
-        // the first insert that needs it, seeded from the table's
-        // current max so no value the table already holds is handed out
-        // again. That one-time catch-up is what keeps an existing
-        // database from colliding on the upgrade; after it, the
-        // behaviour is PostgreSQL's.
+        // PostgreSQL's nextval is a counter that an explicit id does not
+        // move; the column's implicit sequence is born at the first insert
+        // that needs it, seeded from the table's max.
         if !self.sess().speaks_mysql {
             for (_, seq_name) in &auto_sequences {
                 self.ensure_implicit_sequence(seq_name);
@@ -4810,6 +4802,7 @@ impl Engine {
                     SeqCounter {
                         floor,
                         def: sd.clone(),
+                        shared: crate::stmt_sequences::holds(seq_name).then(|| seq_name.clone()),
                     },
                 );
             }
@@ -5690,6 +5683,10 @@ impl Engine {
         // above is per-statement. MySQL keeps its table-derived rule.
         if !self.sess().speaks_mysql {
             for (i, next) in &auto_cursors_out {
+                // a counter shared with a default moves with the draws
+                if seq_floors.get(i).is_some_and(|c| c.shared.is_some()) {
+                    continue;
+                }
                 if let Some(col) = column_meta.get(*i) {
                     let seq_name = column_counter_sequence(self.active_catalog(), &stmt.table, col);
                     if self.active_catalog().has_sequence(&seq_name) {

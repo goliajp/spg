@@ -7578,14 +7578,7 @@ pub(crate) fn deparse_default(expr: &Expr, col_ty: DataType) -> alloc::string::S
             s.replace('\'', "''"),
             crate::conversions::pg_type_name_for_error(col_ty)
         ),
-        // r1054 — an ALREADY-typed string literal re-parses as a Cast
-        // node, and the generic Display arm below rendered it
-        // `('dflt')::text` where the first pass wrote `'dflt'::text`:
-        // two producers of default_text, two spellings, and the dump
-        // round-trip stopped being a fixed point on exactly that line.
-        // Same normalized shape as the bare-literal arm (PG stores a
-        // default through the assignment cast and reports the column's
-        // type, so re-normalizing to `col_ty` matches PG here too).
+        // an already-typed string literal prints as the bare one does
         Expr::Cast { expr: inner, .. }
             if matches!(inner.as_ref(), Expr::Literal(Literal::String(_))) =>
         {
@@ -7598,27 +7591,9 @@ pub(crate) fn deparse_default(expr: &Expr, col_ty: DataType) -> alloc::string::S
                 crate::conversions::pg_type_name_for_error(col_ty)
             )
         }
-        // v7.38.19 — a call renders its arguments the way PostgreSQL
-        // prints them, which for a typed string literal is
-        // `'zs'::regclass` and not `('zs')::regclass`.
-        //
-        // The generic Display arm below parenthesises a Cast, so
-        // `nextval('zs'::regclass)` — what `pg_dump` writes for a serial
-        // column, and what a schema-diff tool compares — read back as
-        // `nextval(('zs')::regclass)`. It re-parses here and the dump
-        // round-trip is a fixed point, so this never broke anything of
-        // ours; it broke the comparison with theirs, which is the bar.
-        //
-        // r1054 fixed the same spelling for a default that IS a cast.
-        // This is the same fix one level in.
-        // Narrow on purpose: only a call that CARRIES such an argument
-        // is re-rendered. Taking every call broke `CURRENT_DATE`, which
-        // the parser lowers to a zero-argument `current_date` whose
-        // Display prints the keyword — this arm printed the lowering.
-        // The existing default-text test caught it in the same minute.
-        // 8.0.3 — a sequence function's argument is a `regclass`, and PG
-        // stores the constant as one: `nextval('s')` reads back
-        // `nextval('s'::regclass)` (measured on 18.6).
+        // a sequence function's argument is a regclass constant
+        // (`nextval('s'::regclass)`), and a call carrying a typed string
+        // literal prints it unparenthesised
         Expr::FunctionCall { name, args, .. }
             if matches!(name.to_ascii_lowercase().as_str(), "nextval" | "currval")
                 && matches!(args.as_slice(), [Expr::Literal(Literal::String(_))]) =>
@@ -7639,6 +7614,18 @@ pub(crate) fn deparse_default(expr: &Expr, col_ty: DataType) -> alloc::string::S
                 .map(crate::qualify::render_call_argument)
                 .collect();
             alloc::format!("{name}({})", rendered.join(", "))
+        }
+        // an operator prints each side as a default would, a string
+        // concatenated as text
+        Expr::Binary { lhs, op, rhs } => {
+            let side = |e: &Expr| match e {
+                Expr::Literal(Literal::String(s)) if matches!(op, spg_sql::ast::BinOp::Concat) => {
+                    alloc::format!("'{}'::text", s.replace('\'', "''"))
+                }
+                Expr::Literal(Literal::String(_)) => alloc::format!("{e}"),
+                other => deparse_default(other, col_ty),
+            };
+            alloc::format!("({} {op} {})", side(lhs), side(rhs))
         }
         // Boolean literal → PG's lowercase `true` / `false` (SPG's Literal
         // Display emits uppercase `TRUE`).
@@ -7963,12 +7950,6 @@ pub(crate) fn column_def_to_schema(c: ColumnDef, mysql: bool) -> Result<ColumnSc
         // a `nextval(…)` DEFAULT numbers the column (as `SET DEFAULT
         // nextval(…)` does): a runtime default cannot advance a sequence
         if is_nextval_call(&default_expr) {
-            if !matches!(ty, DataType::SmallInt | DataType::Int | DataType::BigInt) {
-                return Err(EngineError::Unsupported(alloc::format!(
-                    "auto-increment applies to integer columns only ({:?} is {ty:?})",
-                    c.name
-                )));
-            }
             schema.auto_increment = true;
         } else if is_runtime_default_expr(&default_expr) {
             let display = alloc::format!("{default_expr}");

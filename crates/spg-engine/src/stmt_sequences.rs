@@ -1,11 +1,7 @@
-//! `nextval` and `currval` evaluated row by row, where each call stands,
-//! as on PostgreSQL 18.6 (a once-per-statement fold gave every row of
-//! `SELECT nextval('s') FROM generate_series(1, 3)` the same value).
-//!
-//! The engine checks each named sequence before the statement runs and
-//! puts a copy here for the thread running it, then rewrites the call to a
-//! draw from that copy; when the statement ends the engine moves the
-//! sequences to where the copies stopped.
+//! `nextval` and `currval` evaluated row by row, where each call stands, as
+//! on PostgreSQL 18.6. The engine checks each named sequence before the
+//! statement runs, keeps a copy here for the thread running it, rewrites
+//! each call to a draw from it, and moves the sequences there at the end.
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -27,8 +23,7 @@ pub(crate) struct Slot {
     pub(crate) drawn: Option<i64>,
     /// The session's `currval` when the statement began.
     session_currval: Option<i64>,
-    /// When this slot last drew, relative to the others: `lastval` is the
-    /// sequence drawn last.
+    /// When this slot last drew, relative to the others, for `lastval`.
     pub(crate) order: u64,
     /// `nextval` or `setval` moved it.
     touched: bool,
@@ -36,6 +31,8 @@ pub(crate) struct Slot {
 
 pub(crate) struct Draws {
     slots: BTreeMap<String, Slot>,
+    /// The key a sequence a column default names is held under.
+    written: BTreeMap<String, String>,
     clock: u64,
     /// The session's `lastval` when the statement began.
     session_lastval: Option<i64>,
@@ -45,16 +42,15 @@ impl Draws {
     const fn new() -> Self {
         Self {
             slots: BTreeMap::new(),
+            written: BTreeMap::new(),
             clock: 0,
             session_lastval: None,
         }
     }
 }
 
-// Kept for the thread running the statement: the value dispatch runs
-// there, and the parallel paths never evaluate a sequence call. A
-// process-wide map keyed by connection would put every embedded engine
-// of a process under one key.
+// Kept per thread: the value dispatch runs on the statement's thread, and
+// a process-wide map would put every embedded engine under one key.
 #[cfg(feature = "std")]
 extern crate std;
 
@@ -191,6 +187,9 @@ pub(crate) fn drawn_so_far() -> Vec<(String, SequenceDef)> {
     })
 }
 
+mod defaults;
+pub(crate) use defaults::rewrite_to_draws;
+
 use core::cell::RefCell;
 use spg_sql::ast::{Expr, Literal, Statement};
 
@@ -285,6 +284,7 @@ impl crate::Engine {
             Statement::Merge(m) => w::walk_merge_exprs_mut(m, &mut on_expr)?,
             _ => {}
         }
+        self.hold_default_sequences(stmt)?;
         for (op, key) in found.into_inner() {
             // `lastval()` names no sequence: it takes the session's.
             if matches!(op, Op::Last) {
@@ -338,9 +338,9 @@ impl crate::Engine {
         Ok(())
     }
 
-    /// Where the sequences a statement drew now stand, written where
-    /// `nextval` always writes: the committed catalog, which a rollback
-    /// does not take back, unless the transaction made the sequence.
+    /// Where the sequences a statement drew now stand, in the committed
+    /// catalog (a rollback does not take a draw back) unless the
+    /// transaction made the sequence.
     fn store_drawn(&mut self, key: &str, def: &SequenceDef) {
         let target = if self.world.catalog.has_sequence(key) {
             self.world.catalog.sequence_mut(key)

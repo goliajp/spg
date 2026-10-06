@@ -154,23 +154,7 @@ impl Engine {
             return Ok(());
         }
         let none = Scope { tables: Vec::new() };
-        let mut fitted = e.clone();
-        assign(
-            &mut fitted,
-            col,
-            &none,
-            self.active_catalog(),
-            "default expression",
-        )?;
-        // a sequence is drawn only by a default that is the bare call
-        let mut draws = false;
-        crate::describe::walk_expr(e, &mut |x| {
-            draws |= matches!(x, Expr::FunctionCall { name, .. } if name.eq_ignore_ascii_case("nextval"));
-        });
-        if !draws {
-            *e = fitted;
-        }
-        Ok(())
+        assign(e, col, &none, self.active_catalog(), "default expression")
     }
 
     /// [`Self::fit_default`] for `ALTER COLUMN … SET DEFAULT`, answering
