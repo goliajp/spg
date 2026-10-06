@@ -6,16 +6,11 @@
 
 use spg_storage::{DroppedColumn, Row, Value};
 
-use super::{char1, pg_attr_collation_named, pg_atttypmod, pg_type_len};
+use super::{builtin_types, char1, pg_attr_collation_named, pg_atttypmod, pg_type_oid};
 
 pub(super) fn dropped_attribute_row(attrelid: i64, d: &DroppedColumn) -> Row<'static> {
-    let typlen = pg_type_len(d.ty);
-    let align = match typlen {
-        1 => "c",
-        2 => "s",
-        4 => "i",
-        _ => "d",
-    };
+    let (typlen, byval, align, storage) =
+        builtin_types::layout(pg_type_oid(d.ty)).unwrap_or((-1, false, "i", "x"));
     Row::new(alloc::vec![
         Value::BigInt(attrelid),
         Value::text(alloc::format!("........pg.dropped.{}........", d.attnum)),
@@ -25,8 +20,8 @@ pub(super) fn dropped_attribute_row(attrelid: i64, d: &DroppedColumn) -> Row<'st
         Value::SmallInt(i16::try_from(d.attnum).expect("≤ 32k columns")),
         Value::SmallInt(0), // attndims
         Value::Int(pg_atttypmod(d.ty)),
-        Value::Bool(typlen > 0 && typlen <= 8),
-        char1(if typlen > 0 { "p" } else { "x" }),
+        Value::Bool(byval),
+        char1(storage),
         char1(align),
         Value::Bool(false), // attnotnull
         Value::Bool(false), // atthasdef

@@ -48,7 +48,7 @@ pub(crate) use relation_oids::{
     relation_name_for_oid, relation_oid, relation_oid_on_path, table_oid,
 };
 pub(crate) use triggerdef::trigger_def;
-use user_types::type_len_of_oid;
+use user_types::layout_of_oid;
 pub(crate) use user_types::user_type_oids;
 
 use alloc::string::{String, ToString};
@@ -5043,7 +5043,7 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
             // `attstorage 'x'` against its type's `'p'`, and `pg_dump` wrote
             // `SET STORAGE EXTENDED` for it.
             let atttypid = attr_type_oid(cat, col);
-            let typlen: i16 = type_len_of_oid(cat, atttypid);
+            let (typlen, byval, attalign, attstorage) = layout_of_oid(cat, atttypid);
             // attndims — number of array dimensions. Most array
             // types are 1-D in SPG; jagged / 2-D arrays report 2.
             // v7.39.11 — `smallint`, which is what PostgreSQL declares
@@ -5061,18 +5061,6 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
                 }
                 DataType::IntArray2D | DataType::BigIntArray2D | DataType::TextArray2D => 2,
                 other => i16::from(crate::conversions::array_element_type(other).is_some()),
-            };
-            // attstorage — 'p' plain (fixed-width), 'e' external,
-            // 'm' main-or-toast, 'x' extended (default for varlena).
-            // SPG's hot tier stores everything in-line; PG-style
-            // approximation: fixed-width = 'p', variable = 'x'.
-            let attstorage = if typlen > 0 { "p" } else { "x" };
-            // attalign — 'c' char, 's' short, 'i' int, 'd' double.
-            let attalign = match typlen {
-                1 => "c",
-                2 => "s",
-                4 => "i",
-                _ => "d",
             };
             let has_default = col.default.is_some()
                 || col.runtime_default.is_some()
@@ -5095,7 +5083,7 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
                 Value::SmallInt(attnum),
                 Value::SmallInt(attndims),
                 Value::Int(pg_atttypmod(col.ty)),
-                Value::Bool(typlen > 0 && typlen <= 8),
+                Value::Bool(byval),
                 char1(attstorage),
                 char1(attalign),
                 Value::Bool(!col.nullable),
@@ -5163,24 +5151,20 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
         {
             #[allow(clippy::cast_possible_wrap)]
             let attnum = (i + 1) as i16;
-            let typlen: i16 = pg_type_len(col.ty);
+            let atttypid = attr_type_oid(cat, col);
+            let (typlen, byval, align, storage) = layout_of_oid(cat, atttypid);
             rows.push(Row::new(alloc::vec![
                 Value::BigInt(view_oid),
                 Value::text(col.name.clone()),
-                Value::BigInt(attr_type_oid(cat, col)),
+                Value::BigInt(atttypid),
                 Value::Null, // attstattarget
                 Value::SmallInt(typlen),
                 Value::SmallInt(attnum),
                 Value::SmallInt(0), // attndims — smallint, as PG declares it
                 Value::Int(pg_atttypmod(col.ty)),
-                Value::Bool(typlen > 0 && typlen <= 8),
-                char1(if typlen > 0 { "p" } else { "x" }), // attstorage
-                char1(match typlen {
-                    1 => "c",
-                    2 => "s",
-                    4 => "i",
-                    _ => "d",
-                }),
+                Value::Bool(byval),
+                char1(storage),
+                char1(align),
                 // A view column is nullable regardless of the base
                 // column's constraint — an outer join can null it.
                 Value::Bool(false),
@@ -5211,7 +5195,6 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
         for (i, (fname, fty)) in def.fields.iter().enumerate() {
             #[allow(clippy::cast_possible_wrap)]
             let attnum = (i + 1) as i16;
-            let typlen: i16 = pg_type_len(*fty);
             // A field that is itself a named user type carries that
             // type's oid, same rule as attr_type_oid for columns.
             let type_oid = def
@@ -5228,6 +5211,7 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
                         .map(|(_, o)| *o)
                 })
                 .unwrap_or_else(|| pg_type_oid(*fty));
+            let (typlen, byval, align, storage) = layout_of_oid(cat, type_oid);
             rows.push(Row::new(alloc::vec![
                 Value::BigInt(comp_oid),
                 Value::text(fname.clone()),
@@ -5237,14 +5221,9 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
                 Value::SmallInt(attnum),
                 Value::SmallInt(0), // attndims — smallint, as PG declares it
                 Value::Int(pg_atttypmod(*fty)),
-                Value::Bool(typlen > 0 && typlen <= 8),
-                char1(if typlen > 0 { "p" } else { "x" }), // attstorage
-                char1(match typlen {
-                    1 => "c",
-                    2 => "s",
-                    4 => "i",
-                    _ => "d",
-                }),
+                Value::Bool(byval),
+                char1(storage),
+                char1(align),
                 Value::Bool(false), // attnotnull
                 Value::Bool(false), // atthasdef
                 char1(""),          // attidentity
@@ -5271,19 +5250,20 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
         for (i, col) in cols.iter().enumerate() {
             #[allow(clippy::cast_possible_wrap)]
             let attnum = (i + 1) as i16;
-            let typlen: i16 = pg_type_len(col.ty);
+            let atttypid = attr_type_oid(cat, col);
+            let (typlen, byval, align, storage) = layout_of_oid(cat, atttypid);
             rows.push(Row::new(alloc::vec![
                 Value::BigInt(r.oid),
                 Value::text(col.name.clone()),
-                Value::BigInt(attr_type_oid(cat, col)),
+                Value::BigInt(atttypid),
                 Value::Null, // attstattarget
                 Value::SmallInt(typlen),
                 Value::SmallInt(attnum),
                 Value::SmallInt(0), // attndims — smallint, as PG declares it
                 Value::Int(pg_atttypmod(col.ty)),
-                Value::Bool(typlen > 0 && typlen <= 8),
-                char1(if typlen > 0 { "p" } else { "x" }), // attstorage
-                char1("i"),                                // attalign
+                Value::Bool(byval),
+                char1(storage),
+                char1(align),
                 Value::Bool(!col.nullable),
                 Value::Bool(false),                       // atthasdef
                 char1(""),                                // attidentity
@@ -5306,21 +5286,6 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
         }
     }
     (schema, rows)
-}
-
-/// v7.39 (round 338) — PG's typlen for a type: the fixed width in bytes,
-/// -1 for a var-length one. Shared by the table and view attribute rows.
-/// 8.0.3 — a column's `attlen`: its type's `typlen`, from the one table
-/// `pg_type` publishes. This was a second, shorter table that knew seven
-/// types, so a `uuid` column read `attlen -1` and `attstorage 'x'` while
-/// its type read 16 and `'p'`, and `pg_dump` wrote
-/// `ALTER COLUMN … SET STORAGE EXTENDED` for every uuid column.
-fn pg_type_len(ty: DataType) -> i16 {
-    let oid = pg_type_oid(ty);
-    PG_SCALAR_TYPES
-        .iter()
-        .find(|t| t.0 == oid)
-        .map_or(-1, |t| t.2)
 }
 
 /// `(oid, name, len, type, cat, elem, array_oid)` of the built-in scalar
@@ -15413,8 +15378,18 @@ pub(crate) fn synth_pg_type(
             .map_or(base, |b| user_types::type_oid(cat, b));
         // 8.0.3 — a domain is as long as its base type (PG: `posint` over
         // integer is 4, storage plain).
-        let len = type_len_of_oid(cat, base);
+        let (len, byval, align, storage) = layout_of_oid(cat, base);
         let mut r = build_row(oid, &name, len, "d", "N", 0, arr(&name), "-");
+        for (col, v) in [
+            ("typbyval", Value::Bool(byval)),
+            ("typalign", char1(align)),
+            ("typstorage", char1(storage)),
+        ] {
+            r.values[schema
+                .iter()
+                .position(|c| c.name == col)
+                .expect("a pg_type column")] = v;
+        }
         // A domain collates as its base type does.
         if let Some(i) = schema.iter().position(|c| c.name == "typcollation")
             && let Some(slot) = r.values.get_mut(i)

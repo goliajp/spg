@@ -561,3 +561,13 @@ pub(crate) fn oid_of(written: &str) -> Option<i64> {
         (f.next()? == typname).then(|| oid.parse().ok()).flatten()
     })
 }
+
+/// How a built-in type is laid out: `typlen`, `typbyval`, `typalign` and
+/// `typstorage`.
+pub(crate) fn layout(oid: i64) -> Option<(i16, bool, &'static str, &'static str)> {
+    TYPES.lines().find_map(|l| {
+        let f: Vec<&'static str> = l.split('|').collect();
+        (f[0].parse::<i64>().ok()? == oid)
+            .then(|| (f[2].parse().unwrap_or(-1), f[3] == "t", f[27], f[28]))
+    })
+}

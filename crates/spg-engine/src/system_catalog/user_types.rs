@@ -42,25 +42,34 @@ pub(crate) fn composite_relation_oid(cat: &Catalog, key: &str) -> i64 {
     )
 }
 
-/// 8.0.3 — the length of a catalogued type by oid: a built-in's own, an
-/// enum's 4, a domain's base type's, and -1 for a composite or anything
-/// variable.
-pub(super) fn type_len_of_oid(cat: &Catalog, oid: i64) -> i16 {
-    let (enums, _, domains) = user_type_oids(cat);
+/// How a catalogued type is laid out, by oid: `typlen`, `typbyval`,
+/// `typalign` and `typstorage`. An enum is a 4-byte value, a domain is
+/// laid out as its base type, a composite and an array are variable, and
+/// an array aligns as its element does, at least to an int.
+pub(crate) fn layout_of_oid(cat: &Catalog, oid: i64) -> (i16, bool, &'static str, &'static str) {
+    let (enums, composites, domains) = user_type_oids(cat);
     if enums.iter().any(|(_, o)| *o == oid) {
-        return 4;
+        return (4, true, "i", "p");
+    }
+    if composites.iter().any(|(_, o)| *o == oid) {
+        return (-1, false, "d", "x");
     }
     if let Some((name, _)) = domains.iter().find(|(_, o)| *o == oid) {
-        return cat
+        let base = cat
             .domain_types()
             .get(name)
-            .and_then(pg_type_oid_for_domain_base)
-            .map_or(-1, |base| type_len_of_oid(cat, base));
+            .and_then(pg_type_oid_for_domain_base);
+        return base.map_or((-1, false, "i", "x"), |b| layout_of_oid(cat, b));
     }
-    PG_SCALAR_TYPES
-        .iter()
-        .find(|t| t.0 == oid)
-        .map_or(-1, |t| t.2)
+    if let Some(elem) = array_element_oid(cat, oid) {
+        let align = if layout_of_oid(cat, elem).2 == "d" {
+            "d"
+        } else {
+            "i"
+        };
+        return (-1, false, align, "x");
+    }
+    builtin_types::layout(oid).unwrap_or((-1, false, "i", "x"))
 }
 
 /// The pg_depend edges between user types, as PostgreSQL 18.6 records them:
