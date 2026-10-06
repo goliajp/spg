@@ -11,15 +11,19 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{CastTarget, Expr, Literal, SelectStatement};
-use spg_storage::{Catalog, ColumnSchema, DataType};
-
+use spg_sql::ast::{Expr, Literal, SelectStatement};
+use spg_sql::element_position::Element;
 use spg_sql::namespace::display_key;
+use spg_storage::{Catalog, ColumnSchema, DataType};
 
 use crate::EngineError;
 use crate::system_catalog::pg_type_oid;
 
+mod rows;
+mod settled;
 mod statements;
+
+use settled::settled;
 
 /// The relations an expression may name columns of, each with the names
 /// a qualifier reaches it by.
@@ -94,55 +98,6 @@ impl Src {
     }
 }
 
-/// The type of `e` when it is settled before any row is read.
-fn settled(e: &Expr, scope: &Scope<'_>, cat: &Catalog) -> Option<Src> {
-    let builtin = |t: Option<DataType>| t.map(Src::Builtin);
-    match e {
-        Expr::Literal(
-            Literal::Integer(_)
-            | Literal::Float(_)
-            | Literal::Numeric { .. }
-            | Literal::NumericBig(_)
-            | Literal::Bool(_),
-        ) => builtin(crate::describe::describe_expr_type(e, &[])),
-        Expr::Column(c) => {
-            let col = scope.column(c.qualifier.as_deref(), &c.name)?;
-            match crate::user_type_arrays::column_user_type(cat, col) {
-                None => Some(Src::Builtin(col.ty)),
-                Some((k, false)) => Some(Src::made(cat, k)),
-                Some(_) => None,
-            }
-        }
-        Expr::Array(items) => {
-            let types = items
-                .iter()
-                .filter(|x| !untyped(x))
-                .map(|x| match settled(x, scope, cat) {
-                    Some(Src::Builtin(t)) => Some(t),
-                    _ => None,
-                })
-                .collect::<Option<Vec<_>>>()?;
-            builtin(crate::user_type_arrays::array_of(resolved(&types)?))
-        }
-        Expr::FunctionCall { .. } => {
-            let cols = match scope.tables.as_slice() {
-                [(_, cols)] => cols,
-                _ => &[][..],
-            };
-            builtin(crate::describe::describe_expr_in(e, cols, Some(cat)).map(|s| s.ty))
-        }
-        Expr::Cast { target, .. } => {
-            if let CastTarget::Named(n) = target
-                && let Some((k, array)) = crate::user_type_arrays::resolve_type_name(cat, n)
-            {
-                return (!array).then(|| Src::made(cat, &k));
-            }
-            builtin(crate::describe::describe_expr_type(e, &[]))
-        }
-        _ => None,
-    }
-}
-
 /// Make `e` fit column `col`: refuse it, wrap it in the conversion the
 /// assignment rule names, or leave it.
 fn assign(
@@ -152,7 +107,22 @@ fn assign(
     cat: &Catalog,
     what: &str,
 ) -> Result<(), EngineError> {
+    if let Expr::FunctionCall { name, args, .. } = &*e
+        && name.eq_ignore_ascii_case("row")
+        && let Some((k, false)) = crate::user_type_arrays::column_user_type(cat, col)
+        && let Some(comp) = cat.composite_types().get(k)
+    {
+        return rows::fit_row(args, comp, k, scope, cat);
+    }
+    let stringy = |o: i64| matches!(o, 19 | 25 | 1042 | 1043);
     let Some(from) = settled(e, scope, cat) else {
+        // any other operator's value goes into a string by its text form
+        if matches!(e, Expr::Binary { .. } | Expr::Unary { .. })
+            && crate::user_type_arrays::column_user_type(cat, col).is_none()
+            && stringy(pg_type_oid(col.ty))
+        {
+            as_text(e, "");
+        }
         return Ok(());
     };
     // A type made here takes its own type; besides, an enum takes only an
@@ -177,7 +147,6 @@ fn assign(
         },
         Some(_) => return Ok(()),
     };
-    let stringy = |o: i64| matches!(o, 19 | 25 | 1042 | 1043);
     let Some(from_ty) = from.base() else {
         // an enum or a composite goes into a string by its text form
         if stringy(pg_type_oid(to)) {
@@ -199,9 +168,14 @@ fn assign(
         (Some(a), Some(b)) => (pg_type_oid(a), pg_type_oid(b), "[]"),
         _ => (pg_type_oid(from_ty), pg_type_oid(to), ""),
     };
-    if !stringy(t) || stringy(f) {
-        return Ok(());
+    if stringy(t) && !stringy(f) {
+        as_text(e, suffix);
     }
+    Ok(())
+}
+
+/// Wrap `e` in a cast to text, or to text[] with `suffix` `[]`.
+fn as_text(e: &mut Expr, suffix: &str) {
     if let Ok(Expr::Cast { target, .. }) =
         spg_sql::parser::parse_expression(&alloc::format!("NULL::text{suffix}"))
     {
@@ -211,7 +185,6 @@ fn assign(
             target,
         };
     }
-    Ok(())
 }
 
 fn refusal(col: &ColumnSchema, to: &str, from: &Src, what: &str) -> EngineError {
@@ -262,19 +235,29 @@ fn assign_all(
     for (name, e) in pairs {
         if let Some(col) = cols.iter().find(|c| c.name == *name) {
             let r = assign(e, col, scope, cat, "expression");
-            located(r, spg_sql::element_position::Element::Set(name.clone()))?;
+            located(r, Element::Set(name.clone()))?;
         }
     }
     Ok(())
 }
 
 /// An error about the value at `at`, so the host can point at it.
-fn located(
-    r: Result<(), EngineError>,
-    at: spg_sql::element_position::Element,
-) -> Result<(), EngineError> {
-    r.map_err(|e| EngineError::Located {
-        at,
-        inner: Box::new(e),
+fn located(r: Result<(), EngineError>, at: Element) -> Result<(), EngineError> {
+    r.map_err(|e| match e {
+        // a field of the row this element is
+        EngineError::Located {
+            at: Element::Field { of: None, k },
+            inner,
+        } => EngineError::Located {
+            at: Element::Field {
+                of: Some(Box::new(at)),
+                k,
+            },
+            inner,
+        },
+        e => EngineError::Located {
+            at,
+            inner: Box::new(e),
+        },
     })
 }

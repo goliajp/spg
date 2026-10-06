@@ -550,6 +550,21 @@ fn view_computed_col_write_err(verb: &str, col: &str, view: &str) -> EngineError
 /// alias onto every rewritten ref (the combined-row context resolves
 /// target columns through it); `None` (single-table UPDATE / DELETE /
 /// INSERT context) rewrites every ref and leaves them bare.
+/// A column an UPDATE qualifies with the view's own name is the base
+/// table's column of that name once the write is redirected.
+fn unqualify_view_refs(expr: &mut spg_sql::ast::Expr, view: &str) {
+    let view = spg_sql::namespace::bare_of(view);
+    crate::expr_analysis::rewrite_nodes_mut(expr, &mut |n| {
+        let spg_sql::ast::Expr::Column(c) = n else {
+            return false;
+        };
+        if c.qualifier.as_deref() == Some(view) {
+            c.qualifier = None;
+        }
+        true
+    });
+}
+
 fn rewrite_view_refs_to_base(
     expr: &mut spg_sql::ast::Expr,
     map: &alloc::collections::BTreeMap<String, String>,
@@ -1575,32 +1590,22 @@ impl Engine {
                     ));
                 }
             }
+            if rewritten.alias.is_none() {
+                let exprs = rewritten.assignments.iter_mut().map(|(_, e)| e);
+                exprs
+                    .chain(&mut rewritten.where_)
+                    .for_each(|e| unqualify_view_refs(e, &stmt.table));
+            }
             rewritten.table = base;
             rewritten.where_ = and_optional_predicates(where_at_base, rewritten.where_);
             return self.exec_update_cancel_inner(&rewritten, check, cancel);
         }
-        // v7.37 D.47 (partial) — UPDATE on a partition parent fans out to every
-        // child (the parent holds no rows of its own, so a parent-targeted UPDATE
-        // would otherwise affect nothing). An UPDATE whose SET list touches the
-        // partition-key column may move a row across a partition boundary, which
-        // needs row movement (delete-from-source + reinsert-through-routing) — a
-        // focused follow-up. Until then, reject a key-touching parent UPDATE
-        // honestly rather than fan it out in place and leave a row in the wrong
-        // partition (silent-wrong). A non-key UPDATE is always safe to fan out.
-        // v7.39 (round 646) — an INHERITANCE parent fans out to its
-        // children AND to itself; see the DELETE twin for why `only` is
-        // what makes the parent expressible without recursing. There is
-        // no partition key here, so the row-movement branch below cannot
-        // apply: nothing moves between an inheritance parent and a child.
-        // The extra test lives INSIDE the branch, not beside it. Round
-        // 646 first wrote `let inherit_fanout = …` at the top of this
-        // function — one statement, evaluated on every UPDATE and DELETE
-        // — and `SELECT count(*) FROM d WHERE g BETWEEN 10 AND 20` went
-        // 5.9 ms to 97 ms, reproduced outside the panel. Nothing about
-        // that query comes near here. Rounds 641, 643 and 644 met the
-        // same wall from their own directions; what a function's BODY
-        // holds is a codegen decision, and the cold side of a branch is
-        // not the body.
+        // An UPDATE on a partition parent fans out to every child, since the
+        // parent holds no rows of its own.
+        // An inheritance parent fans out to its children and itself (`only`
+        // keeps the parent from recursing); no row moves between them.
+        // the extra test stays inside the branch: hoisted to the top of the
+        // function it slowed unrelated queries through code layout
         if !stmt.only
             && (crate::partition::is_partition_parent(self.active_catalog(), &stmt.table)
                 || crate::partition::has_inheritance_children(self.active_catalog(), &stmt.table))
@@ -3930,9 +3935,7 @@ impl Engine {
             // WITH CHECK OPTION does not apply. The composed WHERE (all nested
             // levels AND-ed) still restricts which base rows are visible.
             let mut rewritten = stmt.clone();
-            // v7.39 (round 133) — column-renamed view: rewrite the WHERE's view
-            // columns to base columns before AND-ing the view WHERE. Round 154
-            // — a computed column READ substitutes its defining expression.
+            // a renamed or computed view column reads as its base expression
             if !vr.col_map.is_empty() || !vr.computed.is_empty() {
                 let map: alloc::collections::BTreeMap<String, String> =
                     vr.col_map.iter().cloned().collect();
@@ -3971,15 +3974,8 @@ impl Engine {
         //
         // `ONLY` on the incoming statement means the caller asked for
         // the parent alone, so neither parent descends.
-        // The extra test lives INSIDE the branch, not beside it. Round
-        // 646 first wrote `let inherit_fanout = …` at the top of this
-        // function — one statement, evaluated on every UPDATE and DELETE
-        // — and `SELECT count(*) FROM d WHERE g BETWEEN 10 AND 20` went
-        // 5.9 ms to 97 ms, reproduced outside the panel. Nothing about
-        // that query comes near here. Rounds 641, 643 and 644 met the
-        // same wall from their own directions; what a function's BODY
-        // holds is a codegen decision, and the cold side of a branch is
-        // not the body.
+        // the extra test stays inside the branch: hoisted to the top of the
+        // function it slowed unrelated queries through code layout
         if !stmt.only
             && (crate::partition::is_partition_parent(self.active_catalog(), &stmt.table)
                 || crate::partition::has_inheritance_children(self.active_catalog(), &stmt.table))

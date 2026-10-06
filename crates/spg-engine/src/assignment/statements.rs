@@ -29,14 +29,20 @@ impl Engine {
 
     fn fit_insert(&self, ins: &mut InsertStatement) -> Result<(), EngineError> {
         let cat = self.active_catalog();
-        let Some(table) = cat.get_written(&ins.table, ins.table_qualified) else {
-            return Ok(());
-        };
         if self.sess().speaks_mysql {
             return Ok(());
         }
-        let key = table.schema().name.clone();
-        let cols = &table.schema().columns;
+        let table = cat.get_written(&ins.table, ins.table_qualified);
+        let view_cols;
+        let cols = match table {
+            Some(t) => &t.schema().columns,
+            // a view's values fit its columns before the write is redirected
+            None if cat.view(&ins.table).is_some() => {
+                view_cols = crate::describe::describe_view_columns(cat, &ins.table);
+                &view_cols
+            }
+            None => return Ok(()),
+        };
         let into = targets(cols, ins.columns.as_deref());
         let none = Scope { tables: Vec::new() };
         for (row, cells) in ins.rows.iter_mut().enumerate() {
@@ -67,9 +73,11 @@ impl Engine {
                 }
             }
         }
-        if let Some(oc) = ins.on_conflict.as_mut()
+        if let Some(t) = table
+            && let Some(oc) = ins.on_conflict.as_mut()
             && let OnConflictAction::Update { assignments, .. } = &mut oc.action
-            && let Some(scope) = Scope::of(cat, &key, ins.alias.as_deref(), &["excluded"])
+            && let Some(scope) =
+                Scope::of(cat, &t.schema().name, ins.alias.as_deref(), &["excluded"])
         {
             assign_all(assignments, cols, &scope, cat)?;
         }
@@ -88,6 +96,14 @@ impl Engine {
             && let Some(scope) = Scope::of(cat, &table.schema().name, upd.alias.as_deref(), &[])
         {
             assign_all(&mut out.assignments, &table.schema().columns, &scope, cat)?;
+        } else if !self.sess().speaks_mysql && cat.view(&upd.table).is_some() {
+            let cols = crate::describe::describe_view_columns(cat, &upd.table);
+            let mut names = alloc::vec![String::from(spg_sql::namespace::bare_of(&upd.table))];
+            names.extend(upd.alias.clone());
+            let scope = Scope {
+                tables: alloc::vec![(names, cols.as_slice())],
+            };
+            assign_all(&mut out.assignments, &cols, &scope, cat)?;
         }
         let out = self.cast_assignments_to_reg_columns(&out).unwrap_or(out);
         Ok((out != *upd).then_some(out))
@@ -184,6 +200,20 @@ impl Engine {
     /// `PREPARE p (types) AS INSERT … / UPDATE …`: a parameter written
     /// straight into a column has its declared type, which PostgreSQL
     /// judges when the statement is prepared.
+    /// The parameter types a Parse message declares, by oid (0 for none),
+    /// checked against the columns their values go into.
+    pub fn check_declared_params(
+        &self,
+        body: &spg_sql::ast::Statement,
+        oids: &[u32],
+    ) -> Result<(), EngineError> {
+        let types: Vec<String> = oids
+            .iter()
+            .map(|&o| crate::system_catalog::builtin_type_name(i64::from(o)).unwrap_or_default())
+            .collect();
+        self.check_prepared(body, &types)
+    }
+
     pub(crate) fn check_prepared(
         &self,
         body: &spg_sql::ast::Statement,
@@ -203,6 +233,13 @@ impl Engine {
             spg_sql::ast::Statement::Insert(ins) if !types.is_empty() => {
                 let mut ins = ins.clone();
                 ins.rows.iter_mut().flatten().for_each(typed);
+                if let Some(sel) = ins.select_source.as_deref_mut() {
+                    for item in &mut sel.items {
+                        if let SelectItem::Expr { expr, .. } = item {
+                            typed(expr);
+                        }
+                    }
+                }
                 self.assign_insert(&mut ins)
             }
             spg_sql::ast::Statement::Update(upd) if !types.is_empty() => {

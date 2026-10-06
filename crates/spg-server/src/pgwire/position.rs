@@ -96,7 +96,7 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     .split_whitespace()
                     .take(4)
                     .any(|w| w.eq_ignore_ascii_case("aggregate"));
-                if let Some(v) = msg
+                if let Some(v) = crate::strip_internal_error_prefixes(&msg)
                     .strip_prefix("invalid input syntax for type ")
                     .filter(|_| !initcond)
                     .or_else(|| msg.strip_prefix("invalid input value for enum "))
@@ -127,6 +127,13 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     let pg = spg_sql::lexer::Dialect::PG;
                     return spg_sql::parser::identifier_position(sql, pg, schema)
                         .or_else(|| spg_sql::element_position::literal_naming(sql, pg, schema));
+                }
+                // a row that cannot become a composite type: at the `::`
+                if let Some(rest) = bare.strip_prefix("cannot cast type record to ") {
+                    let ty = rest.split('\n').next().unwrap_or(rest);
+                    let bare_ty = ty.rsplit('.').next().unwrap_or(ty).trim_matches('"');
+                    let pg = spg_sql::lexer::Dialect::PG;
+                    return spg_sql::element_position::cast_position(sql, pg, bare_ty);
                 }
                 let malformed = bare.ends_with("expected a left parenthesis")
                     || bare.ends_with("expected a right parenthesis")

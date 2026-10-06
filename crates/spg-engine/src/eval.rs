@@ -1823,23 +1823,56 @@ fn apply_composite_cast_in(
     comp: &spg_storage::CompositeDef,
     cat: Option<&spg_storage::Catalog>,
 ) -> Result<Value<'static>, EvalError> {
+    apply_composite_cast_typed(v, comp, cat, &[])
+}
+
+/// `written` holds the type each field was written with, where it is
+/// known: a value alone cannot tell timestamptz from timestamp.
+fn apply_composite_cast_typed(
+    v: Value<'static>,
+    comp: &spg_storage::CompositeDef,
+    cat: Option<&spg_storage::Catalog>,
+    written: &[Option<spg_storage::DataType>],
+) -> Result<Value<'static>, EvalError> {
     match v {
         Value::Null => Ok(Value::Null),
         Value::Composite(fields) => {
+            let refused = |detail: alloc::string::String| EvalError::TypeMismatch {
+                detail: alloc::format!(
+                    "cannot cast type record to {}\nDETAIL:  {detail}",
+                    comp.name
+                ),
+            };
             if fields.len() != comp.fields.len() {
-                // PG reports the SHAPE mismatch as a plain cast refusal.
-                return Err(EvalError::TypeMismatch {
-                    detail: alloc::format!("cannot cast type record to {}", comp.name),
-                });
+                let many = if fields.len() > comp.fields.len() {
+                    "many"
+                } else {
+                    "few"
+                };
+                return Err(refused(alloc::format!("Input has too {many} columns.")));
             }
-            // v7.39 (round 263) — relabel AND coerce: this branch only
-            // renamed the fields, so `ROW('x','notanint')::addr` kept the
-            // text in an int field and PG's input error never fired.
+            // each field is coerced, so a value its field cannot hold is refused
             let mut out: alloc::vec::Vec<(alloc::string::String, Value<'static>)> =
                 alloc::vec::Vec::with_capacity(comp.fields.len());
             for (i, ((name, fty), (_, val))) in comp.fields.iter().zip(fields).enumerate() {
                 let ut = comp.field_user_types.get(i).and_then(Option::as_deref);
-                let coerced = coerce_composite_field(val, name, *fty, ut, cat)?;
+                let from = match written.get(i).copied().flatten() {
+                    Some(t) => crate::conversions::pg_type_name_for_error(t),
+                    None => alloc::string::String::from(crate::eval::strings::pg_typeof_name(&val)),
+                };
+                let coerced = match coerce_composite_field(val, name, *fty, ut, cat) {
+                    Err(EvalError::TypeMismatch { detail })
+                        if detail.contains("type mismatch in column") =>
+                    {
+                        return Err(refused(alloc::format!(
+                            "Cannot cast type {} to {} in column {}.",
+                            from,
+                            crate::conversions::pg_type_name_for_error(*fty),
+                            i + 1
+                        )));
+                    }
+                    r => r?,
+                };
                 out.push((name.clone(), coerced));
             }
             Ok(Value::Composite(out))
@@ -2299,30 +2332,11 @@ fn collate_compare_hook(
             ),
         }));
     }
-    // v7.38.18 (S2) — and the DATABASE's collation when neither side
-    // declares one, which is what an undeclared text column is compared
-    // under. `C` is byte order and resolves to `None`, so a database
-    // that never asked for a locale takes the same path it always did.
-    //
-    // Ordering only. Whether a comparison PADS is decided in
-    // `text_compare_of` from a MySQL collation NAME, and a PostgreSQL
-    // database collating as `en_US.utf8` does not pad — inheritance
-    // reaching that would make `'a' = 'a  '` true everywhere.
-    // v7.39.2 — an operand WRITTEN as `BINARY x`, `CAST(x AS BINARY)` or
-    // `x COLLATE utf8mb4_bin` asks for byte order, and the database's
-    // collation must not answer over it.
-    //
-    // The `_bin` spelling lowers onto the BINARY cast, so it never
-    // reaches `derive` as a collation at all — the fallback below then
-    // ordered by the database's locale. Measured on MySQL 9.7.2 against
-    // an image collating `en_US.utf8`: `'B' COLLATE utf8mb4_bin < 'a'`
-    // is 1 there and was 0 here, and `>` was wrong to match. The fold
-    // was already suppressed, so `=` was right and only the ORDERING
-    // comparisons were wrong — the half that works is what hid it.
-    //
-    // A COLUMN whose stored collation is `Binary` is NOT this: that is
-    // the struct's default and means "nothing was said", which is why
-    // `operand_is_binary_column` is deliberately not consulted here.
+    // The database's collation applies when neither side declares one
+    // (ordering only; padding is decided in `text_compare_of`). An operand
+    // written as `BINARY x`, `CAST(x AS BINARY)` or `x COLLATE utf8mb4_bin`
+    // asks for byte order and ends the chain; a column whose stored
+    // collation is `Binary` does not, since that is the default.
     if crate::eval::is_binary_coerced(lhs) || crate::eval::is_binary_coerced(rhs) {
         return None;
     }
@@ -2339,24 +2353,9 @@ fn collate_compare_hook(
     {
         return None;
     }
-    // v7.39.4 — the SESSION sits between the two, and it was missing.
-    //
-    // The chain here was "what the operands declare, else the DATABASE",
-    // and a session collation declares nothing on an operand. So under
-    // `SET NAMES utf8mb4 COLLATE utf8mb4_bin` on a database collating
-    // `en_US.UTF-8` — which is what the server ships — `'a' < 'B'`
-    // answered 1 where MySQL 9.7.2 answers 0: the collator was handed
-    // the database's locale and the session was never consulted.
-    // Measured against the published 7.39.3 image, side by side with
-    // MySQL, and reproduced here only after the test engine was given
-    // the SHIPPED database collation — on a byte-ordering database the
-    // defect cannot exist, which is why every pin passed.
-    //
-    // A byte-wise session ends the chain rather than choosing a name:
-    // returning `None` hands the comparison back to byte order, which is
-    // what `utf8mb4_bin` means. The comment above explains why `=` was
-    // right all along — the fold reads the session already, and only the
-    // ordering operators come through here.
+    // The session's collation sits between the operands' and the
+    // database's; a byte-wise session ends the chain, handing the
+    // comparison back to byte order as `utf8mb4_bin` means.
     let session = ctx
         .mysql_dialect
         .then(|| crate::eval::resolve::session_collation_name(ctx))
@@ -2874,13 +2873,17 @@ fn eval_cast_arm(
         if let Some(en) = cat.enum_types().get(name.as_str()) {
             return apply_enum_cast(v, en, name);
         }
-        // v7.39 (read01 rowtypes.c) — `'(1,x)'::<composite>` parses PG's
-        // record text form against the type's field list; a ROW value
-        // re-labels its fields.
+        // `'(1,x)'::<composite>` parses the record text form against the
+        // type's fields and a ROW value is coerced field by field
         if let Some(comp) = cat.composite_types().get(name.as_str()) {
-            // v7.39 (round 264) — pass the catalog so a NESTED composite
-            // field resolves into a record rather than staying text.
-            return apply_composite_cast_in(v, comp, ctx.catalog);
+            let written: alloc::vec::Vec<_> = match expr {
+                Expr::FunctionCall { name, args, .. } if name.eq_ignore_ascii_case("row") => args
+                    .iter()
+                    .map(|a| crate::describe::describe_expr_type(a, &[]))
+                    .collect(),
+                _ => alloc::vec::Vec::new(),
+            };
+            return apply_composite_cast_typed(v, comp, ctx.catalog, &written);
         }
         // v7.39 (round 509) — every TABLE also names a row type, and
         // `jsonb_populate_record(NULL::mytable, …)` is PG's canonical
@@ -4657,30 +4660,10 @@ fn eval_function_call_positional(
     let evaluated: Result<Vec<Value<'static>>, _> =
         args.iter().map(|a| eval_expr(a, row, ctx)).collect();
     let mut evaluated = evaluated?;
-    // v7.39 (read01 json.c) — a `timestamptz` in JSON is ISO 8601 WITH the
-    // session-zone offset ("2024-03-09T14:05:06+00:00"), unlike plain
-    // timestamp, and its instant is spelled IN that zone. The runtime value
-    // carries no tz tag — `Value` has `Timestamp(i64)` and no timestamptz
-    // variant — so the argument's static type is the only witness, and it
-    // is only in reach here, where the argument ASTs are.
-    //
-    // v7.40.9 — every builder, not only the one-argument scalar.
-    //
-    // `to_jsonb(ts)` was right and `row_to_json(t)`, `to_jsonb(t)` and
-    // `json_build_object('ts', ts)` all rendered a bare
-    // "2026-01-01T00:00:00": no offset, and not converted to the session
-    // zone either. Reported by a customer whose CLI dumps and exports every
-    // table with `SELECT row_to_json(t) FROM <table> t` — so a dump taken
-    // from SPG carried no timezone on any timestamp, and one taken from
-    // PostgreSQL did. Measured against PG 18.6 on the same row, session
-    // zone `Asia/Tokyo`: PG says "2026-01-01T09:00:00+09:00" for all four
-    // forms; SPG said "2026-01-01T00:00:00" for three of them.
-    //
-    // Rewriting the VALUE rather than special-casing each builder: the JSON
-    // encoder passes `Value::Json` through verbatim (PG's own identity for
-    // json input), so one rewrite ahead of the dispatch reaches the scalar,
-    // the composite and the object builder alike, and any builder added
-    // later.
+    // A timestamptz in JSON is ISO 8601 with the session-zone offset. A
+    // value carries no tz tag, so the argument's static type decides, and
+    // the value is rewritten ahead of the dispatch so every builder
+    // (scalar, composite, object) renders it the same way.
     if is_json_builder(name) {
         let keys_are_odd = name.len() > 5 && name.to_ascii_lowercase().ends_with("build_object");
         for (i, v) in evaluated.iter_mut().enumerate() {

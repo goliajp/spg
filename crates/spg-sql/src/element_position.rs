@@ -19,37 +19,66 @@ pub enum Element {
     Item(usize),
     /// The value a SET assigns to the column.
     Set(String),
+    /// Field `k` of the row constructor that element `of` is; `of` is
+    /// filled in by whoever knows where the row stands.
+    Field {
+        of: Option<alloc::boxed::Box<Element>>,
+        k: usize,
+    },
 }
 
 fn word(t: &Token, w: &str) -> bool {
     matches!(t, Token::Ident(s) if s.eq_ignore_ascii_case(w))
 }
 
-/// The 1-based character position where `el` starts in `input`.
-#[must_use]
-pub fn element_position(input: &str, dialect: lexer::Dialect, el: &Element) -> Option<usize> {
-    let (tokens, offsets) = lexer::tokenize_with_offsets(input, dialect).ok()?;
-    // the nesting each token stands at
-    let mut depth = Vec::with_capacity(tokens.len());
-    let mut d = 0usize;
-    for t in &tokens {
-        if matches!(t, Token::RParen | Token::RBracket) {
-            d = d.saturating_sub(1);
+/// A statement's tokens, where each starts, and the nesting each stands at.
+struct Text<'a> {
+    input: &'a str,
+    tokens: Vec<Token>,
+    offsets: Vec<usize>,
+    depth: Vec<usize>,
+}
+
+impl<'a> Text<'a> {
+    fn of(input: &'a str, dialect: lexer::Dialect) -> Option<Self> {
+        let (tokens, offsets) = lexer::tokenize_with_offsets(input, dialect).ok()?;
+        let mut depth = Vec::with_capacity(tokens.len());
+        let mut d = 0usize;
+        for t in &tokens {
+            if matches!(t, Token::RParen | Token::RBracket) {
+                d = d.saturating_sub(1);
+            }
+            depth.push(d);
+            if matches!(t, Token::LParen | Token::LBracket) {
+                d += 1;
+            }
         }
-        depth.push(d);
-        if matches!(t, Token::LParen | Token::LBracket) {
-            d += 1;
-        }
+        Some(Self {
+            input,
+            tokens,
+            offsets,
+            depth,
+        })
     }
-    // the start of element `n` of a comma list opening at `from`, at `at`
-    let nth = |from: usize, at: usize, n: usize| -> Option<usize> {
+
+    /// The 1-based character position token `i` starts at.
+    fn position(&self, i: usize) -> Option<usize> {
+        let byte_off = *self.offsets.get(i)?;
+        if byte_off > self.input.len() || !self.input.is_char_boundary(byte_off) {
+            return None;
+        }
+        Some(self.input[..byte_off].chars().count() + 1)
+    }
+
+    /// The start of element `n` of a comma list opening at `from`, at `at`.
+    fn nth(&self, from: usize, at: usize, n: usize) -> Option<usize> {
         let mut seen = 0;
         let mut start = from;
-        for i in from..tokens.len() {
-            if depth[i] < at {
+        for i in from..self.tokens.len() {
+            if self.depth[i] < at {
                 return None;
             }
-            if depth[i] == at && matches!(tokens[i], Token::Comma) {
+            if self.depth[i] == at && matches!(self.tokens[i], Token::Comma) {
                 if seen == n {
                     return None;
                 }
@@ -61,62 +90,91 @@ pub fn element_position(input: &str, dialect: lexer::Dialect, el: &Element) -> O
             }
         }
         None
-    };
-    let i = match el {
-        Element::Value { row, col } => {
-            let v = tokens.iter().position(|t| matches!(t, Token::Values))?;
-            let rows: Vec<usize> = (v + 1..tokens.len())
-                .filter(|&i| depth[i] == depth[v] && matches!(tokens[i], Token::LParen))
-                .collect();
-            let open = *rows.get(*row)?;
-            nth(open + 1, depth[v] + 1, *col)?
+    }
+
+    /// Field `k` of the row constructor, `ROW(…)` or `(…)`, at token `at`.
+    fn field(&self, at: usize, k: usize) -> Option<usize> {
+        let open = if word(&self.tokens[at], "row") {
+            at + 1
+        } else {
+            at
+        };
+        if !matches!(self.tokens.get(open), Some(Token::LParen)) {
+            return None;
         }
-        Element::Item(k) => {
-            let s =
-                (0..tokens.len()).find(|&i| depth[i] == 0 && matches!(tokens[i], Token::Select))?;
-            nth(s + 1, 0, *k)?
-        }
-        Element::Set(col) => {
-            let set = tokens.iter().position(|t| word(t, "set"))?;
-            let names =
-                |t: &Token| matches!(t, Token::Ident(s) | Token::QuotedIdent(s) if s == col);
-            let single = (set + 1..tokens.len().saturating_sub(2))
-                .find(|&i| names(&tokens[i]) && matches!(tokens[i + 1], Token::Eq));
-            match single {
-                Some(i) => i + 2,
-                // `SET (a, b) = (x, y)`
-                None => {
-                    let open = set + 1;
-                    let at = depth[open] + 1;
-                    let close = (open + 1..tokens.len())
-                        .find(|&i| depth[i] == depth[open] && matches!(tokens[i], Token::RParen))?;
-                    let j = (open + 1..close)
-                        .filter(|&i| depth[i] == at && !matches!(tokens[i], Token::Comma))
-                        .position(|i| names(&tokens[i]))?;
-                    nth(close + 3, at, j)?
+        self.nth(open + 1, self.depth[open] + 1, k)
+    }
+
+    /// The token element `el` starts at.
+    fn element(&self, el: &Element) -> Option<usize> {
+        let (tokens, depth) = (&self.tokens, &self.depth);
+        match el {
+            Element::Field { of, k } => self.field(self.element(of.as_deref()?)?, *k),
+            Element::Value { row, col } => {
+                let v = tokens.iter().position(|t| matches!(t, Token::Values))?;
+                let rows: Vec<usize> = (v + 1..tokens.len())
+                    .filter(|&i| depth[i] == depth[v] && matches!(tokens[i], Token::LParen))
+                    .collect();
+                let open = *rows.get(*row)?;
+                self.nth(open + 1, depth[v] + 1, *col)
+            }
+            Element::Item(k) => {
+                let s = (0..tokens.len())
+                    .find(|&i| depth[i] == 0 && matches!(tokens[i], Token::Select))?;
+                self.nth(s + 1, 0, *k)
+            }
+            Element::Set(col) => {
+                let set = tokens.iter().position(|t| word(t, "set"))?;
+                let names =
+                    |t: &Token| matches!(t, Token::Ident(s) | Token::QuotedIdent(s) if s == col);
+                let single = (set + 1..tokens.len().saturating_sub(2))
+                    .find(|&i| names(&tokens[i]) && matches!(tokens[i + 1], Token::Eq));
+                match single {
+                    Some(i) => Some(i + 2),
+                    // `SET (a, b) = (x, y)`
+                    None => {
+                        let open = set + 1;
+                        let at = depth[open] + 1;
+                        let close = (open + 1..tokens.len()).find(|&i| {
+                            depth[i] == depth[open] && matches!(tokens[i], Token::RParen)
+                        })?;
+                        let j = (open + 1..close)
+                            .filter(|&i| depth[i] == at && !matches!(tokens[i], Token::Comma))
+                            .position(|i| names(&tokens[i]))?;
+                        self.nth(close + 3, at, j)
+                    }
                 }
             }
         }
-    };
-    let byte_off = *offsets.get(i)?;
-    if byte_off > input.len() || !input.is_char_boundary(byte_off) {
-        return None;
     }
-    Some(input[..byte_off].chars().count() + 1)
+}
+
+/// The 1-based character position where `el` starts in `input`.
+#[must_use]
+pub fn element_position(input: &str, dialect: lexer::Dialect, el: &Element) -> Option<usize> {
+    let text = Text::of(input, dialect)?;
+    text.position(text.element(el)?)
 }
 
 /// The 1-based character position of the first string literal that names
 /// an object in `schema` (`'s.q'`), as `nextval('s.q')` does.
 #[must_use]
 pub fn literal_naming(input: &str, dialect: lexer::Dialect, schema: &str) -> Option<usize> {
-    let (tokens, offsets) = lexer::tokenize_with_offsets(input, dialect).ok()?;
+    let text = Text::of(input, dialect)?;
     let prefix = alloc::format!("{schema}.");
-    let i = tokens
+    let i = text
+        .tokens
         .iter()
         .position(|t| matches!(t, Token::String(s) if s.starts_with(&prefix)))?;
-    let byte_off = *offsets.get(i)?;
-    if byte_off > input.len() || !input.is_char_boundary(byte_off) {
-        return None;
-    }
-    Some(input[..byte_off].chars().count() + 1)
+    text.position(i)
+}
+
+/// The 1-based position of the first `::` that casts to `type_name`.
+#[must_use]
+pub fn cast_position(input: &str, dialect: lexer::Dialect, type_name: &str) -> Option<usize> {
+    let text = Text::of(input, dialect)?;
+    let cast = text.tokens.windows(2).position(
+        |w| matches!(w, [Token::DoubleColon, Token::Ident(t)] if t.eq_ignore_ascii_case(type_name)),
+    )?;
+    text.position(cast)
 }

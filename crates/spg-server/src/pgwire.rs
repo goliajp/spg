@@ -2435,19 +2435,8 @@ fn run_pg_session(
                             let eng = crate::handles::read(state)
                                 .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
                             let (mut oids, cols) = eng.describe_prepared(&stmt.ast);
-                            // r1050 — an OID the client DECLARED in Parse
-                            // fixes that parameter's type (PG semantics),
-                            // and this answer must say so. Reporting a
-                            // fresh inference here let the two halves of
-                            // the protocol disagree about one parameter:
-                            // sqlx declared jsonb (3802) for a json
-                            // column, was told json (114) here, patched
-                            // its payload to the json spelling (leading
-                            // 0x20 instead of the version byte — that is
-                            // where sentori's constant 32 came from),
-                            // and Bind then decoded it as jsonb with the
-                            // stored 3802. One list, the stored one, is
-                            // the answer everywhere.
+                            // an OID declared in Parse fixes the parameter's
+                            // type here as in Bind, so the two never disagree
                             if oids.len() < stmt.param_type_oids.len() {
                                 oids.resize(stmt.param_type_oids.len(), 0);
                             }
@@ -4262,11 +4251,17 @@ fn handle_parse(
     // v7.40.11 — and PG's parse analysis, which runs here: a statement
     // naming a relation or a column that does not exist is refused at
     // Parse there, not at Execute.
-    let (inferred_oids, columns) = eng.describe_prepared_checked(&ast).map_err(|e| {
-        let e = eng.as_written(e, &sql);
-        *error_position = parse_error_position(&e, &sql);
-        engine_error_to_wire(&e)
-    })?;
+    let (inferred_oids, columns) = eng
+        .describe_prepared_checked(&ast)
+        .and_then(|r| {
+            eng.check_declared_params(&ast, &param_type_oids)
+                .map(|()| r)
+        })
+        .map_err(|e| {
+            let e = eng.as_written(e, &sql);
+            *error_position = parse_error_position(&e, &sql);
+            engine_error_to_wire(&e)
+        })?;
     drop(eng);
     let row_desc_body: Option<Vec<u8>> = if columns.is_empty() {
         None

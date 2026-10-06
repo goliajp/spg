@@ -30,6 +30,7 @@ mod e2e_application_name;
 mod e2e_array_type_oids_v7400;
 mod e2e_assignment_casts_920;
 mod e2e_assignment_defaults_920;
+mod e2e_assignment_sources_920;
 #[allow(
     clippy::cast_lossless,
     clippy::cast_possible_truncation,
