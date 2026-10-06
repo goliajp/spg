@@ -6801,7 +6801,8 @@ impl Catalog {
 
     /// A statement's own working table (a CTE, an expanded view, a
     /// materialised catalog view), numbered from the process's range.
-    fn is_statement_table(&self, key: &str) -> bool {
+    #[must_use]
+    pub fn is_statement_table(&self, key: &str) -> bool {
         self.oid_of(OidClass::Table, key)
             .is_some_and(|o| o >= TRANSIENT_OID_FLOOR)
     }
@@ -8686,16 +8687,8 @@ impl Catalog {
         });
         let t_mut = self.get_mut(table_name).expect("still present");
         t_mut.register_cold_locators(index_name, new_cold)?;
-        // r944 — a freeze has to say that it froze something.
-        // `has_cold_rows_fast()` reads the cached count, and neither
-        // freeze path touched it, so afterwards it answered "no cold
-        // rows" while cold rows existed. That predicate gates four join
-        // paths, and a gate that wrongly declines the cold-aware path
-        // drops the frozen rows from the answer.
-        // Marking it stale rather than adding to it: stale reads as
-        // true, which is the safe direction, and this function cannot
-        // know the exact total (rows may already have been cold). ANALYZE
-        // recomputes the number.
+        // a freeze leaves cold rows, so the cached count that gates the
+        // cold-aware join paths is marked stale (stale reads as "some")
         t_mut.mark_cold_row_count_stale();
 
         Ok(FreezeReport {
@@ -8787,16 +8780,8 @@ impl Catalog {
                         .get(segment_id as usize)
                         .and_then(|s| s.as_deref())
                     else {
-                        // v6.7.3 — `None` slot = compaction
-                        // retired this segment; the live locator
-                        // on a freshly-compacted index points to
-                        // the merged segment_id, so a Cold hit
-                        // here against a tombstone means the BTree
-                        // entry hasn't been swapped yet (mid-
-                        // compaction reader race) or the caller is
-                        // looking up a stale snapshot. Skip — the
-                        // next locator in the list, if any, is
-                        // typically the merged segment.
+                        // compaction retired this segment; the next locator
+                        // is typically the merged one
                         continue;
                     };
                     let Some(payload) = seg.lookup(u64_key) else {

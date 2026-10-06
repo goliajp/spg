@@ -6756,7 +6756,7 @@ impl Engine {
 
     /// v7.37.43-T4.4 — execute an INSERT carrying leading `WITH cte
     /// AS (…)` clauses (PG writable CTE outer). Materialises every
-    /// CTE through `materialise_ctes` (running any modifying CTE
+    /// CTE (running any modifying CTE
     /// bodies against the active engine so their mutations land in
     /// the current transaction), then runs the outer INSERT
     /// against an enriched catalog where each CTE alias resolves

@@ -543,6 +543,12 @@ impl<'a> EvalContext<'a> {
         // string renders in a string context (latin-1 bytes vs PG `\x…`).
         self.render_style.mysql = mysql;
         self.engine = Some(engine);
+        // the session's parameters, its role among them
+        self.session_gucs = Some(&engine.sess().session_params);
+        // the host's zone database, for a zone written in the expression
+        self.tz_offset_fn = engine.tz_offset_fn;
+        self.tz_localize_fn = engine.tz_localize_fn;
+        self.tz_abbrev_fn = engine.tz_abbrev_fn;
         self
     }
 
@@ -3163,18 +3169,9 @@ fn eval_cast_arm(
             _ => {}
         }
     }
-    // v7.39 (round 309, V30) — the mirror of the timestamptz arm
-    // below. A literal carrying a zone NAME is legal input to the
-    // zone-less types, and PG throws the zone away rather than
-    // converting: `'2020-01-01 10:00:00 America/New_York'::timestamp`
-    // is 10:00, not 15:00. Round 289 did this for a numeric `+02`
-    // offset; a named zone still failed to parse at all.
-    //
-    // The name is not simply stripped — PG validates it, and says so
-    // (`time zone "bogus/zone" not recognized`, lowercased) rather than
-    // reporting a malformed literal. That check is why this belongs
-    // here and not in `cast_value`: resolving a zone needs the host
-    // functions, which only the context carries.
+    // A literal naming a zone casts to a zone-less type by dropping the
+    // zone (`'… America/New_York'::timestamp` keeps 10:00), after checking
+    // the name with the host's zone functions, which only the context has.
     let zoneless_target = match &target {
         CastTarget::Timestamp => Some("timestamp"),
         CastTarget::Date => Some("date"),

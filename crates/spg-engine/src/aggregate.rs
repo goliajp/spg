@@ -1285,6 +1285,7 @@ pub(crate) fn run(
         correlated_eval,
         defer_projection,
         catalog,
+        engine,
         engine.is_some_and(|e| e.sess().speaks_mysql),
     )?;
 
@@ -1327,6 +1328,7 @@ pub(crate) fn run(
             correlated_eval,
             keep_n,
             catalog,
+            engine,
             engine.is_some_and(|e| e.sess().speaks_mysql),
         )?;
         kept_synth = sorted_synth;
@@ -4650,6 +4652,7 @@ fn project_groups(
     correlated_eval: Option<CorrelatedEval<'_>>,
     defer_projection: bool,
     catalog: Option<&spg_storage::Catalog>,
+    engine: Option<&crate::Engine>,
     mysql: bool,
 ) -> Result<Projection, EvalError> {
     // Rewrite the user's SELECT items + ORDER BY to reference synthetic
@@ -4700,13 +4703,8 @@ fn project_groups(
     // we keep the projected row — same semantics as PG: HAVING runs
     // against the aggregated row (so `HAVING count(*) > 1` works) and
     // sees only group-by'd columns plus aggregate values.
-    let mut synth_ctx = EvalContext::new(synth_schema, None);
-    // v7.39 (enum order knife) — HAVING comparisons over enum group keys
-    // need the catalog for member-order semantics (both the compile-time
-    // Subtree fallback witness and the eval hook read it).
-    if let Some(cat) = catalog {
-        synth_ctx = synth_ctx.with_catalog(cat);
-    }
+    // the catalog for enum member order in HAVING, the session for the rest
+    let synth_ctx = with_catalog(EvalContext::new(synth_schema, None), catalog, engine);
     // v7.39 (round 404) — a MySQL session lets HAVING name a SELECT alias.
     // Build the (alias, expr) map from renaming SELECT items, then subst
     // before the aggregate rewrite.
@@ -4937,12 +4935,10 @@ fn sort_synth_by_order_by(
     correlated_eval: Option<CorrelatedEval<'_>>,
     keep_n: Option<usize>,
     catalog: Option<&spg_storage::Catalog>,
+    engine: Option<&crate::Engine>,
     mysql: bool,
 ) -> Result<(Vec<Row<'static>>, Vec<Row<'static>>), EvalError> {
-    let mut synth_ctx = EvalContext::new(synth_schema, None);
-    if let Some(cat) = catalog {
-        synth_ctx = synth_ctx.with_catalog(cat);
-    }
+    let synth_ctx = with_catalog(EvalContext::new(synth_schema, None), catalog, engine);
     // v7.39 (enum order knife) — per-key member labels when the rewritten
     // sort key is an enum-typed column (`__grp_K` carrying user_enum_type).
     let key_enum_labels: Vec<Option<&[String]>> = order_rewritten

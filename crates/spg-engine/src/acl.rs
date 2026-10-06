@@ -216,14 +216,9 @@ impl Engine {
             return true;
         }
         let role = as_role.unwrap_or_else(|| self.current_role());
-        // v7.37 (round 830) — SPG's coarse role is the BASELINE privilege of
-        // an account, and per-table GRANTs add to it. That contract predates
-        // the aclitem work and is what `CREATE USER … ROLE 'readwrite'`
-        // sells: a readwrite account may read and write, without anyone
-        // having to GRANT it each table.
-        //
-        // a `ROLE 'readwrite'` account keeps its account-wide grant; RLS
-        // still filters its rows
+        // an account's coarse role (`CREATE USER … ROLE 'readwrite'`) is its
+        // baseline privilege on every table, per-table grants add to it,
+        // and row security still filters its rows
         let baseline = self.coarse_role_privs(role);
         if let Some(held) = self.view_privs(table, role) {
             return (held | baseline) & wanted == wanted;
@@ -726,6 +721,8 @@ impl Engine {
         s: &SelectStatement,
         as_role: Option<&str>,
     ) -> Result<(), EngineError> {
+        // a view's body reads with its owner's privileges
+        let as_role = as_role.or_else(|| self.view_body_owner());
         // Same rule as `acl_holds_as`: the session case keeps its own
         // superuser test.
         let superuser = match as_role {
@@ -916,6 +913,9 @@ impl Engine {
     ) -> Result<(), EngineError> {
         if let Some(answer) = self.catalog_read(table, read) {
             return answer;
+        }
+        if self.active_catalog().is_statement_table(table) {
+            return Ok(());
         }
         self.acl_require_usage(table)?;
         let held = self.acl_holds_as(table, priv_bits::SELECT, as_role);

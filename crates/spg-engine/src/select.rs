@@ -960,38 +960,7 @@ impl Engine {
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
         let catalog = self.meta_view_catalog(stmt)?;
-        let mut temp = Engine::restore(catalog);
-        if let Some(c) = self.clock {
-            temp = temp.with_clock(c);
-        }
-        if let Some(f) = self.salt_fn {
-            temp = temp.with_salt_fn(f);
-        }
-        // v7.39 (round 522) — the temp engine holds the materialised
-        // catalog and, until now, nothing of the SESSION. So every
-        // session-scoped answer changed the moment a system view
-        // appeared in the FROM clause: `SELECT current_user` said
-        // `unmei` and `SELECT current_user FROM pg_class` said `admin`;
-        // `current_setting('work_mem')` fell back to the boot default
-        // after a SET; `application_name` read empty. A privilege check
-        // written against a catalog join was reading a different
-        // identity than the same check written without one.
-        //
-        // Carry what a session can be observed through — its parameters
-        // (which is also where the session user lives), the role store
-        // the privilege builtins read, the dialect, and the rendering
-        // settings a timestamp is spelled with.
-        temp.sess_mut()
-            .session_params
-            .clone_from(&self.sess().session_params);
-        temp.world.users.clone_from(&self.world.users);
-        temp.sess_mut().backslash_escapes = self.sess().backslash_escapes;
-        temp.sess_mut().speaks_mysql = self.sess().speaks_mysql;
-        temp.sess_mut().mysql_strict = self.sess().mysql_strict;
-        temp.sess_mut().render_style = self.sess().render_style;
-        temp.tz_offset_fn = self.tz_offset_fn;
-        temp.tz_localize_fn = self.tz_localize_fn;
-        temp.tz_abbrev_fn = self.tz_abbrev_fn;
+        let mut temp = self.session_engine(catalog);
         // `WHERE pid = pg_backend_pid()` is how a monitor leaves itself
         // out; the temp engine answers it for the connection asking.
         // And the locks of the server, not of this private copy.
@@ -1714,6 +1683,7 @@ impl Engine {
         &self,
         stmt: &SelectStatement,
         cancel: CancelToken<'_>,
+        as_role: Option<&str>,
     ) -> Result<QueryResult, EngineError> {
         cancel.check()?;
         // v7.37.43-T4.4 — `&self` SELECT path: only read-only CTE
@@ -1734,19 +1704,47 @@ impl Engine {
                 "WITH clause containing a data-modifying statement must be at the top level".into(),
             ));
         }
-        let catalog = self.materialise_ctes_readonly(&stmt.ctes, cancel)?;
+        let catalog = self.materialise_ctes_readonly(&stmt.ctes, cancel, as_role)?;
         // Strip CTEs from the body before running on the temp engine
         // so we don't recurse forever.
         let mut body = stmt.clone();
         body.ctes = Vec::new();
-        self.cte_engine(catalog).exec_select_cancel(&body, cancel)
+        self.cte_engine(catalog, as_role)
+            .exec_select_cancel(&body, cancel)
     }
 
     /// The engine a CTE body, or the query over the CTEs, runs on: the
     /// materialised catalog, this statement's clock and salt, and the rows
     /// a locking pass found held elsewhere — which it ignored, so a CTE's
     /// `SKIP LOCKED` returned rows another transaction held.
-    fn cte_engine(&self, catalog: crate::Catalog) -> Engine {
+    fn cte_engine(&self, catalog: crate::Catalog, as_role: Option<&str>) -> Engine {
+        let mut e = self.session_engine(catalog);
+        e.lock_skip_rows.clone_from(&self.lock_skip_rows);
+        // a SECURITY DEFINER body runs as the function's owner
+        if let Some(r) = as_role {
+            let key = String::from(crate::session::CURRENT_ROLE_KEY);
+            e.sess_mut().session_params.insert(key, String::from(r));
+        }
+        e
+    }
+
+    /// A view's body reads as the view's owner, as PostgreSQL reads it,
+    /// unless the view reads as its reader.
+    fn read_as_view_owner(&self, e: &mut Engine, view: Option<&str>) {
+        if let Some(v) = view
+            && !self.view_is_security_invoker(v)
+        {
+            let key = String::from(crate::session::VIEW_OWNER_KEY);
+            e.sess_mut().session_params.insert(key, self.view_owner(v));
+        }
+    }
+
+    /// An engine over `catalog` that answers as this session: its clock
+    /// and salt, its parameters (where the session user, the role in
+    /// effect, the time zone and every `SET` live), the role store, the
+    /// dialect, the rendering settings and the zone database. A query run
+    /// on it sees the identity and settings the statement was run with.
+    fn session_engine(&self, catalog: crate::Catalog) -> Engine {
         let mut e = Engine::restore(catalog);
         if let Some(c) = self.clock {
             e = e.with_clock(c);
@@ -1754,7 +1752,16 @@ impl Engine {
         if let Some(f) = self.salt_fn {
             e = e.with_salt_fn(f);
         }
-        e.lock_skip_rows.clone_from(&self.lock_skip_rows);
+        let (from, to) = (self.sess(), e.sess_mut());
+        to.session_params.clone_from(&from.session_params);
+        to.backslash_escapes = from.backslash_escapes;
+        to.speaks_mysql = from.speaks_mysql;
+        to.mysql_strict = from.mysql_strict;
+        to.render_style = from.render_style;
+        e.world.users.clone_from(&self.world.users);
+        e.tz_offset_fn = self.tz_offset_fn;
+        e.tz_localize_fn = self.tz_localize_fn;
+        e.tz_abbrev_fn = self.tz_abbrev_fn;
         e
     }
 
@@ -1765,6 +1772,7 @@ impl Engine {
         &self,
         ctes: &[spg_sql::ast::Cte],
         cancel: CancelToken<'_>,
+        as_role: Option<&str>,
     ) -> Result<crate::Catalog, EngineError> {
         cancel.check()?;
         let mut catalog = self.active_catalog().clone();
@@ -1791,9 +1799,9 @@ impl Engine {
                 catalog.clear_name_for_statement(&cte.name);
                 self.materialise_recursive_cte(&synthetic, &catalog, cancel)?
             } else {
-                let body_result = self
-                    .cte_engine(catalog.clone())
-                    .exec_select_cancel(body_select, cancel)?;
+                let mut body_engine = self.cte_engine(catalog.clone(), as_role);
+                self.read_as_view_owner(&mut body_engine, cte.view.as_deref());
+                let body_result = body_engine.exec_select_cancel(body_select, cancel)?;
                 let QueryResult::Rows { columns, rows } = body_result else {
                     return Err(EngineError::Unsupported(alloc::format!(
                         "CTE {:?} body did not return rows",
@@ -1821,141 +1829,6 @@ impl Engine {
             // v7.39 (round 156) — the body ran against the untouched clone;
             // from here on the CTE name resolves to the temp (PG scoping).
             catalog.clear_name_for_statement(&cte.name);
-            catalog
-                .create_statement_table(schema)
-                .map_err(EngineError::Storage)?;
-            let table = catalog
-                .get_mut(&cte.name)
-                .expect("just-created CTE table must exist");
-            for row in rows {
-                table.insert(row).map_err(EngineError::Storage)?;
-            }
-        }
-        Ok(catalog)
-    }
-
-    /// v7.37.43-T4.4 — shared CTE materialiser (mutable variant).
-    /// Retained for non-DML callers; the DML path (writable CTE on
-    /// INSERT/UPDATE/DELETE outer) uses `run_with_cte_temps` in
-    /// `dml.rs` which installs the CTE temps directly on the
-    /// active catalog so the outer statement's writes hit real
-    /// tables.
-    #[allow(dead_code)]
-    pub(crate) fn materialise_ctes(
-        &mut self,
-        ctes: &[spg_sql::ast::Cte],
-        cancel: CancelToken<'_>,
-    ) -> Result<crate::Catalog, EngineError> {
-        cancel.check()?;
-        // v7.37.43-T4.4 — modifying CTEs need to write through the
-        // SAME catalog as the outer statement, not a clone (PG's
-        // writable CTE puts all modifications in one transaction).
-        // For the read-only case the original logic cloned, but
-        // since the outer statement also goes through the cloned
-        // engine and ALL writes must converge, we now drive the
-        // accumulator off `self.active_catalog().clone()` and
-        // commit the modifying writes directly to `self`'s active
-        // catalog so the surface is consistent.
-        let mut catalog = self.active_catalog().clone();
-        // v7.39 (round 149) — a modifying CTE body's target must be a
-        // real relation, never a sibling CTE (PG: relation does not
-        // exist); checked before any alias lands in the accumulator.
-        for cte in ctes {
-            let body_target = match &cte.body {
-                spg_sql::ast::CteBody::Select(_) => None,
-                spg_sql::ast::CteBody::Insert(i) => Some(i.table.as_str()),
-                spg_sql::ast::CteBody::Update(u) => Some(u.table.as_str()),
-                spg_sql::ast::CteBody::Delete(d) => Some(d.table.as_str()),
-                spg_sql::ast::CteBody::Merge(m) => Some(m.target.as_str()),
-            };
-            if let Some(t) = body_target
-                && ctes.iter().any(|c| c.name.eq_ignore_ascii_case(t))
-                && catalog.get(t).is_none()
-            {
-                return Err(EngineError::Storage(
-                    spg_storage::StorageError::TableNotFound { name: t.into() },
-                ));
-            }
-        }
-        for cte in ctes {
-            if catalog.get(&cte.name).is_some() {
-                return Err(EngineError::Unsupported(alloc::format!(
-                    "CTE name {:?} shadows an existing table; rename the CTE",
-                    cte.name
-                )));
-            }
-            let (columns, rows) = match &cte.body {
-                // v7.39 (round 145) — see the sibling site: only a body that
-                // truly self-references takes the iterating materialiser.
-                spg_sql::ast::CteBody::Select(body)
-                    if cte.recursive && select_refers_to(body, &cte.name) =>
-                {
-                    // Recursive CTE — the existing helper takes a
-                    // SELECT body and the snapshot catalog.
-                    let synthetic = spg_sql::ast::Cte {
-                        name: cte.name.clone(),
-                        body: spg_sql::ast::CteBody::Select(body.clone()),
-                        recursive: true,
-                        column_overrides: cte.column_overrides.clone(),
-                        search: None,
-                        cycle: None,
-                        view: None,
-                    };
-                    self.materialise_recursive_cte(&synthetic, &catalog, cancel)?
-                }
-                spg_sql::ast::CteBody::Select(body) => {
-                    // v7.25 (round-17) — run against the accumulated
-                    // catalog so later CTEs can reference earlier
-                    // ones in the same WITH clause.
-                    let mut cte_engine = Engine::restore(catalog.clone());
-                    if let Some(c) = self.clock {
-                        cte_engine = cte_engine.with_clock(c);
-                    }
-                    if let Some(f) = self.salt_fn {
-                        cte_engine = cte_engine.with_salt_fn(f);
-                    }
-                    let body_result = cte_engine.exec_select_cancel(body, cancel)?;
-                    let QueryResult::Rows { columns, rows } = body_result else {
-                        return Err(EngineError::Unsupported(alloc::format!(
-                            "CTE {:?} body did not return rows",
-                            cte.name
-                        )));
-                    };
-                    (columns, rows)
-                }
-                spg_sql::ast::CteBody::Insert(body) => {
-                    self.exec_modifying_cte_insert(&cte.name, body, cancel)?
-                }
-                spg_sql::ast::CteBody::Update(body) => {
-                    self.exec_modifying_cte_update(&cte.name, body, cancel)?
-                }
-                spg_sql::ast::CteBody::Delete(body) => {
-                    self.exec_modifying_cte_delete(&cte.name, body, cancel)?
-                }
-                spg_sql::ast::CteBody::Merge(body) => {
-                    self.exec_modifying_cte_merge(&cte.name, body, cancel)?
-                }
-            };
-            // v4.22: the projection builder labels any non-column
-            // expression as Text — including literal SELECT 1.
-            // Promote each column's type to whatever the rows
-            // actually carry so the CTE storage table accepts them.
-            let inferred = infer_column_types(&columns, &rows);
-            let mut columns = inferred;
-            if !cte.column_overrides.is_empty() {
-                if cte.column_overrides.len() != columns.len() {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "CTE {:?} column list has {} names but body returns {} columns",
-                        cte.name,
-                        cte.column_overrides.len(),
-                        columns.len()
-                    )));
-                }
-                for (col, name) in columns.iter_mut().zip(cte.column_overrides.iter()) {
-                    col.name.clone_from(name);
-                }
-            }
-            let schema = TableSchema::new(cte.name.clone(), columns);
             catalog
                 .create_statement_table(schema)
                 .map_err(EngineError::Storage)?;
@@ -2202,13 +2075,7 @@ impl Engine {
         iter_catalog
             .create_statement_table(schema)
             .map_err(EngineError::Storage)?;
-        let mut iter_engine = Engine::restore(iter_catalog);
-        if let Some(c) = self.clock {
-            iter_engine = iter_engine.with_clock(c);
-        }
-        if let Some(f) = self.salt_fn {
-            iter_engine = iter_engine.with_salt_fn(f);
-        }
+        let mut iter_engine = self.session_engine(iter_catalog);
         // The recursive terms are cloned once too — the clone stripped the
         // CTE list off each of them, per term per iteration.
         let recursive_terms: Vec<SelectStatement> = union_terms
@@ -3637,7 +3504,7 @@ impl Engine {
         // to-right materialisation would relax this, but we keep
         // it simple for v4.11 MVP).
         if !stmt.ctes.is_empty() {
-            return self.exec_with_ctes(stmt, cancel);
+            return self.exec_with_ctes(stmt, cancel, as_role);
         }
         // v4.10: subqueries (uncorrelated) are resolved here, before
         // the executor sees the row loop. We clone the statement so
@@ -3673,7 +3540,7 @@ impl Engine {
             // SELECT runs. exec_with_ctes strips ctes from the body
             // clone, then re-enters select.
             if !stmt_owned.ctes.is_empty() {
-                return self.exec_with_ctes(&stmt_owned, cancel);
+                return self.exec_with_ctes(&stmt_owned, cancel, as_role);
             }
             // v7.37.x (docker-fair INSUBQ attack) — short-circuit
             //   SELECT COUNT(*) FROM A WHERE A.pk IN (<uncorrelated subquery>)

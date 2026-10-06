@@ -39,6 +39,11 @@ pub(crate) const SESSION_USER_KEY: &str = "__spg_session_user";
 /// configuration where roles and their policies mean anything at all.
 pub(crate) const SESSION_AUTHENTICATED_KEY: &str = "__spg_session_authenticated";
 
+/// The owner of the view whose body this session reads: privileges and
+/// row security are judged as that role, while `current_user` stays the
+/// session's, as PostgreSQL reads a view.
+pub(crate) const VIEW_OWNER_KEY: &str = "__spg_view_owner";
+
 /// v7.39 (RLS) — the login identity (superuser). SPG's embedded engine and
 /// its default server session both authenticate as this.
 pub(crate) const LOGIN_ROLE: &str = "admin";
@@ -182,25 +187,9 @@ impl Engine {
         // inherited); without one, the login decides only if it was verified
         match self.sess().session_params.get(CURRENT_ROLE_KEY) {
             Some(r) => self.role_is_superuser(r),
-            // v7.37 (round 830) — with no SET ROLE in effect, the login
-            // identity decides IF it was verified. Measured before this:
-            // psql authenticated as a role with rolsuper = f, over a table
-            // with row security enabled and a USING policy in place, read
-            // every row including another owner's — for every projection
-            // shape, because the predicate was never injected at all.
-            //
-            // The unconditional `true` this replaces was deliberate and is
-            // still right for the case it was written for: in open mode the
-            // startup `user` is unverified, so letting it carry privilege
-            // would mean anyone could name themselves into a role. What
-            // changed is that the name is no longer always unverified — once
-            // a credentialed LOGIN role exists the server demands SCRAM, and
-            // that is exactly the configuration where policies and grants
-            // are supposed to bind.
-            //
-            // `role_is_superuser` still exempts the admin and bootstrap
-            // logins and any role created SUPERUSER, so authenticating as an
-            // administrator changes nothing.
+            // With no SET ROLE in effect, the login decides: an unverified
+            // one (open mode, where anyone could name any role) is the
+            // superuser it always was; a verified one by its own attribute.
             None => self.session_user_is_superuser(),
         }
     }
@@ -212,6 +201,9 @@ impl Engine {
         role.eq_ignore_ascii_case(LOGIN_ROLE)
             || role.eq_ignore_ascii_case(BOOTSTRAP_ROLE)
             || self.world.users.get(role).is_some_and(|rec| rec.superuser)
+            // the session's own unverified login, as `is_superuser` takes it
+            || (role.eq_ignore_ascii_case(self.session_user())
+                && !(self.session_is_authenticated() || self.session_authorization_switched()))
     }
 
     /// v7.12.1 — record a `SET <name> = <value>` parameter. Names

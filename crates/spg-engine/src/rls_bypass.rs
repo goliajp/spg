@@ -10,11 +10,29 @@ impl Engine {
     /// A superuser, or a current role with BYPASSRLS. The attribute is the
     /// role's own; membership in a role that has it does not count.
     pub(crate) fn bypasses_rls(&self) -> bool {
-        self.is_superuser()
+        let superuser = match self.view_body_owner() {
+            Some(owner) => self.role_is_superuser(owner),
+            None => self.is_superuser(),
+        };
+        superuser
             || self
                 .effective_users()
-                .get(self.current_role())
+                .get(self.rls_role())
                 .is_some_and(|r| r.flags.bypassrls)
+    }
+
+    /// The owner of the view whose body this session reads, if it is one.
+    pub(crate) fn view_body_owner(&self) -> Option<&str> {
+        self.sess()
+            .session_params
+            .get(crate::session::VIEW_OWNER_KEY)
+            .map(alloc::string::String::as_str)
+    }
+
+    /// The role row security is judged for: a view's owner in its body.
+    fn rls_role(&self) -> &str {
+        self.view_body_owner()
+            .unwrap_or_else(|| self.current_role())
     }
 
     /// Whether the policies of the table `schema` describes bind this
@@ -29,7 +47,7 @@ impl Engine {
             || !self
                 .world
                 .users
-                .effective_roles(self.current_role())
+                .effective_roles(self.rls_role())
                 .iter()
                 .any(|r| r.eq_ignore_ascii_case(owner))
     }
