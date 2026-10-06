@@ -17283,17 +17283,8 @@ fn apply_function_dispatch(
                     return Ok(Value::text::<String>(n.into()));
                 }
             }
-            // PG's deparse names (SQL-standard spellings, not the
-            // internal typname) — shared with the `::regtype` cast.
-            // v7.39 (round 621) — a user-defined type is named by its own
-            // name. Round 621 put enums, composites and domains into
-            // `pg_type`; this reader had to learn them too, or
-            // `format_type(t.oid, -1)` over `pg_type` answered `???` for a row
-            // `pg_type` had just started returning.
-            // 9.0.0 — `_owned` resolves the ARRAY oids too, through
-            // `ARRAY_TYPE_OIDS`. The scalar-only lookup made
-            // `format_type(1008, -1)` answer `???` where PostgreSQL 18.6
-            // says `regproc[]`.
+            // PG's deparse names (`integer`, not `int4`) and arrays of them,
+            // then a type made here, a row type, any other built-in type
             let Some(base) = crate::conversions::regtype_oid_to_name_owned(oid)
                 .or_else(|| {
                     ctx.catalog.and_then(|cat| {
@@ -17310,6 +17301,7 @@ fn apply_function_dispatch(
                     })
                 })
                 .or_else(|| crate::system_catalog::row_types::row_type_name(ctx.catalog?, oid))
+                .or_else(|| crate::system_catalog::builtin_type_name(oid))
             else {
                 return Ok(Value::text::<String>("???".into()));
             };

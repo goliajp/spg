@@ -553,13 +553,8 @@ pub fn cast_value_ref_in(
                 if bare.trim() == "-" {
                     return Ok(zero_reg(target));
                 }
-                // 9.0.0 — PostgreSQL's `regclassin` / `regtypein` read an
-                // all-digit string as the OID itself, and the object need
-                // not exist: `'999999'::regclass` is `999999` on 18.6.
-                // SPG looked it up as a NAME, which is why `psql \d t`
-                // failed outright — its constraint query ends with
-                // `VALUES ('16384'::pg_catalog.regclass)` and SPG
-                // answered `relation "16384" does not exist`.
+                // an all-digit string is the OID itself, and the object need
+                // not exist: `'999999'::regclass` is `999999` (psql's `\d`)
                 if !bare.is_empty()
                     && bare.bytes().all(|b| b.is_ascii_digit())
                     && let Ok(oid) = bare.parse::<i64>()
@@ -577,23 +572,26 @@ pub fn cast_value_ref_in(
                 // name ('int4' → 'integer') and rejects unknown types
                 // (PG 42704).
                 if matches!(target, CastTarget::RegType) {
-                    // v7.39 (round 648) — carry the OID as well as the
-                    // name, the way `::regclass` and `::regproc` already
-                    // do. As a plain Text this rendered correctly and
-                    // then failed everything downstream: `'text'::regtype
-                    // ::oid` parsed the NAME as a number and answered
-                    // `invalid input syntax for type oid: "text"` where
-                    // PG answers 25, and `pg_typeof` said `text`.
+                    // the OID as well as the name, as `::regclass` carries
+                    // a built-in type the canonical table lacks, by its own name
+                    let builtin = crate::system_catalog::builtin_type_oid;
                     return match crate::conversions::regtype_canonical_name(&bare) {
                         Some(c) => {
                             let oid =
                                 crate::conversions::regtype_name_to_oid(&c.to_ascii_lowercase())
+                                    .filter(|&o| o != 0)
+                                    .or_else(|| builtin(&c))
                                     .unwrap_or(0);
                             Ok(Value::RegType(oid, c.into_boxed_str()))
                         }
-                        None => Err(EvalError::TypeMismatch {
-                            detail: alloc::format!("type \"{s}\" does not exist"),
-                        }),
+                        None => match builtin(&bare)
+                            .zip(builtin(&bare).and_then(crate::system_catalog::builtin_type_name))
+                        {
+                            Some((oid, name)) => Ok(Value::RegType(oid, name.into_boxed_str())),
+                            None => Err(EvalError::TypeMismatch {
+                                detail: alloc::format!("type \"{s}\" does not exist"),
+                            }),
+                        },
                     };
                 }
                 // 7.38.1 S5.1 — a CATALOG relation name folds to the

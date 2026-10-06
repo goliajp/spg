@@ -104,14 +104,22 @@ fn pg_type_array_companion_typelem_points_at_scalar() {
 }
 
 #[test]
-fn pg_type_typdelim_is_comma_for_all_builtins() {
+fn pg_type_typdelim_is_postgresqls_for_all_builtins() {
     let mut e = Engine::new();
     let rs = rows(&mut e, "SELECT * FROM pg_catalog.pg_type");
-    // Position 10 = typdelim.
+    // Position 10 = typdelim: a comma, but for `box` and its array, whose
+    // text form has commas inside it and which PostgreSQL 18.6 delimits
+    // with `;`.
     for r in &rs {
+        let want = if matches!(r[0], Value::BigInt(603 | 1020)) {
+            b';'
+        } else {
+            b','
+        };
         assert!(
-            matches!(&r[10], Value::Char1(b) if *b == b','),
-            "all built-in typdelim should be ','"
+            matches!(&r[10], Value::Char1(b) if *b == want),
+            "typdelim of {:?}",
+            r[1]
         );
     }
 }

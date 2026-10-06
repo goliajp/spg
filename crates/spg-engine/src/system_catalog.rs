@@ -5,6 +5,8 @@
 //! `(schema, rows)` pair that `materialise_meta_view` installs.
 
 mod builtin_relations;
+mod builtin_types;
+pub(crate) use builtin_types::{name as builtin_type_name, oid_of as builtin_type_oid};
 mod conversions;
 mod dropped_attributes;
 mod function_oids;
@@ -18,6 +20,7 @@ pub(crate) mod proc_strict;
 mod relation_oids;
 pub(crate) mod row_types;
 mod triggerdef;
+mod type_procs;
 mod user_array_types;
 mod user_collations;
 pub(crate) mod user_types;
@@ -15323,21 +15326,7 @@ pub(crate) fn synth_pg_type(
             Value::Null, // typacl — PG's default: no explicit grant
         ])
     };
-    for &(oid, name, len, ty, cat, elem, arr) in scalars {
-        rows.push(build_row(oid, name, len, ty, cat, elem, arr, "-"));
-    }
-    for &(oid, name, elem) in arrays {
-        rows.push(build_row(
-            oid,
-            name,
-            -1,
-            "b",
-            "A",
-            elem,
-            0,
-            "array_subscript_handler",
-        ));
-    }
+    rows.extend(builtin_types::rows());
     // v7.39 (round 330, V48) — the four domains `information_schema` is
     // built out of. PG has them in pg_type with `typtype = 'd'` and a real
     // `typbasetype` (measured: sql_identifier over name, character_data
@@ -15656,7 +15645,7 @@ pub(crate) fn synth_pg_proc(
         "session_user",
         "current_schema",
     ];
-    for &(oid, name, kind, nargs, rettype) in funcs {
+    for &(oid, name, kind, nargs, rettype) in funcs.iter().chain(type_procs::FUNCS) {
         // a function an extension supplies is listed once the extension is
         // installed, in the schema it went into, as calling it agrees
         let extension_schema = match crate::extension::supplying_extension(name) {
