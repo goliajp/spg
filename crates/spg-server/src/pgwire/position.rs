@@ -122,6 +122,19 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                 }
                 // A malformed reg* literal: the caret is under the literal.
                 let bare = crate::strip_internal_error_prefixes(&msg);
+                // an operator no types match: at the operator
+                if let Some(op) = bare
+                    .strip_prefix("operator does not exist: ")
+                    .and_then(|r| r.lines().next())
+                    .and_then(|r| {
+                        r.split(' ').find(|w| {
+                            !w.is_empty() && w.chars().all(|c| "+-*/<>=~!@#%^&|`?".contains(c))
+                        })
+                    })
+                {
+                    let pg = spg_sql::lexer::Dialect::PG;
+                    return spg_sql::element_position::operator_position(sql, pg, op);
+                }
                 // the schema a name is written with, or the literal naming it
                 if let Some(schema) = bare.strip_prefix("permission denied for schema ") {
                     let pg = spg_sql::lexer::Dialect::PG;

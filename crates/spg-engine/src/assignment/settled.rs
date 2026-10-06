@@ -62,6 +62,18 @@ pub(super) fn settled(e: &Expr, scope: &Scope<'_>, cat: &Catalog) -> Option<Src>
                 builtin(Some(DataType::Bool))
             }
             B::JsonGetText | B::JsonGetPathText => builtin(Some(DataType::Text)),
+            // a concatenation with a string on one side is text, with an
+            // array an array
+            B::Concat => {
+                let cols = match scope.tables.as_slice() {
+                    [(_, cols)] => cols,
+                    _ => &[][..],
+                };
+                let ty = crate::describe::describe_expr_in(e, cols, Some(cat)).map(|s| s.ty);
+                builtin(ty.filter(|t| {
+                    *t == DataType::Text || crate::describe::array_element_type(*t).is_some()
+                }))
+            }
             _ => None,
         },
         Expr::Unary { op: UnOp::Not, .. } => builtin(Some(DataType::Bool)),

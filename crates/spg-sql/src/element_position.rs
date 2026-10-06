@@ -189,3 +189,20 @@ pub fn cast_call_position(input: &str, dialect: lexer::Dialect) -> Option<usize>
         .position(|w| word(&w[0], "cast") && matches!(w[1], Token::LParen))?;
     text.position(i)
 }
+
+/// The 1-based position of the first operator token spelled `op`.
+#[must_use]
+pub fn operator_position(input: &str, dialect: lexer::Dialect, op: &str) -> Option<usize> {
+    let text = Text::of(input, dialect)?;
+    let i = (0..text.tokens.len()).find(|&i| {
+        !matches!(
+            text.tokens[i],
+            Token::String(_) | Token::Ident(_) | Token::QuotedIdent(_)
+        ) && text
+            .offsets
+            .get(i)
+            .and_then(|&o| input.get(o..o + op.len()))
+            == Some(op)
+    })?;
+    text.position(i)
+}

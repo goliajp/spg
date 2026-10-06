@@ -30,6 +30,8 @@
 //! [`crate::tests`] pins the two against each other over a shape
 //! corpus so a future shape cannot drift the way views did.
 
+mod concat;
+
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -1291,7 +1293,7 @@ pub(crate) fn describe_expr_in(
             })
         }
         // Binary — comparisons/logic → BOOL; anything else the left operand's shape
-        Expr::Binary { lhs, op, rhs: _ } => {
+        Expr::Binary { lhs, op, rhs } => {
             use spg_sql::ast::BinOp as B;
             match op {
                 B::Eq | B::NotEq | B::Lt | B::LtEq | B::Gt | B::GtEq | B::And | B::Or => {
@@ -1323,25 +1325,9 @@ pub(crate) fn describe_expr_in(
                     ty: DataType::Bool,
                     nullable: true,
                 }),
+                B::Concat => concat::shape(lhs, rhs, schema_cols, cat),
                 _ => {
-                    let inner = describe_expr_in(lhs, schema_cols, cat)?;
-                    // v7.38 (read01 A-bitcat) — PG's `||` on bit strings is
-                    // `bitcat`, whose result is always `bit varying`: the
-                    // operands widen to varbit and the concatenated length
-                    // isn't a fixed `bit(N)`. So `B'10' || B'11'` is
-                    // `bit varying`, matching PG's pg_typeof — not the left
-                    // operand's `bit`.
-                    // a concatenation has no declared length: `varchar(5) || 'y'`
-                    // is text
-                    let ty = match inner.ty {
-                        DataType::Bit(_) | DataType::BitVarying(_) if matches!(op, B::Concat) => {
-                            DataType::BitVarying(0)
-                        }
-                        DataType::Varchar(_) | DataType::Char(_) if matches!(op, B::Concat) => {
-                            DataType::Text
-                        }
-                        other => other,
-                    };
+                    let ty = describe_expr_in(lhs, schema_cols, cat)?.ty;
                     Some(ExprShape {
                         name: "?column?".to_string(),
                         ty,

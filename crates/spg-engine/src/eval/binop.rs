@@ -385,20 +385,9 @@ pub(crate) fn apply_binary_by_ref(
             _ => return Ok(None),
         }
     }
-    // v7.39 (round 614) — integer arithmetic answered here rather than by
-    // falling through to the owning path.
-    //
-    // `apply_binary_by_ref` used to decline every arithmetic operator, so
-    // `id + 1` popped both operands owned and then walked `apply_binary`'s
-    // whole guard chain — inet, pg_lsn, range, multirange, calendar, the
-    // unknown-literal coercion — none of which can match two integers,
-    // before reaching the `arith` call at the bottom. Measured over 500k
-    // rows on a two-INT table: `WHERE id > 5`, which never enters this path
-    // at all, cost 18.1 ms and `WHERE id + 1 > 5` cost 71.9 — for one
-    // addition. The dispatch below is the SAME `arith` / `div_op` /
-    // `mod_op` / `int_div_op` the bottom of `apply_binary` calls, with the
-    // same arguments, so the answer (and every overflow and divide-by-zero
-    // error) is identical by construction rather than by a second reading.
+    // Integer arithmetic answered here, by the same `arith` / `div_op` /
+    // `mod_op` / `int_div_op` the bottom of `apply_binary` calls, without
+    // walking its guards for other types.
     let int_operand = |v: &Value<'_>| match v {
         Value::SmallInt(n) => Some(Value::SmallInt(*n)),
         Value::Int(n) => Some(Value::Int(*n)),
@@ -543,6 +532,10 @@ pub(crate) fn apply_binary(
     // Everything else: any NULL operand → NULL.
     if l.is_null() || r.is_null() {
         return Ok(Value::Null);
+    }
+    // `||` takes a string or an array on one side at least
+    if matches!(op, BinOp::Concat) && plain_scalar(&l) && plain_scalar(&r) {
+        return Err(no_such_operator(op, &l, &r));
     }
     // v7.38 (read01 sweep) — arithmetic against an unknown-type string literal
     // coerces the literal to the numeric operand's type (`5 + '3'`, `'10' - 2`,
@@ -5964,6 +5957,25 @@ pub(crate) const fn trgm_operator_function(op: BinOp) -> Option<&'static str> {
     })
 }
 
+/// A value of a type no `||` takes on both sides: a number, a boolean, a
+/// date or time, an interval or a uuid.
+fn plain_scalar(v: &Value<'_>) -> bool {
+    matches!(
+        v,
+        Value::SmallInt(_)
+            | Value::Int(_)
+            | Value::BigInt(_)
+            | Value::Float(_)
+            | Value::Real(_)
+            | Value::Numeric { .. }
+            | Value::Bool(_)
+            | Value::Date(_)
+            | Value::Timestamp(_)
+            | Value::Interval { .. }
+            | Value::Uuid(_)
+    )
+}
+
 fn no_such_operator(op: BinOp, a: &Value<'_>, b: &Value<'_>) -> EvalError {
     // `pg_typeof_name` is the FULL value→type-name table (the one pg_typeof
     // itself answers from); `pg_typeof_name_for_datatype` covers only the
@@ -5971,7 +5983,8 @@ fn no_such_operator(op: BinOp, a: &Value<'_>, b: &Value<'_>) -> EvalError {
     // type this error is most often about.
     EvalError::TypeMismatch {
         detail: alloc::format!(
-            "operator does not exist: {} {op} {}",
+            "operator does not exist: {} {op} {}\nHINT:  No operator matches the given name and \
+             argument types. You might need to add explicit type casts.",
             super::strings::pg_typeof_name(a),
             super::strings::pg_typeof_name(b)
         ),
@@ -6386,30 +6399,9 @@ pub(super) fn compare(
         (Value::SmallInt(n), Value::Year(y)) => i64::from(*n).cmp(&i64::from(*y)),
         (Value::Int(n), Value::Year(y)) => i64::from(*n).cmp(&i64::from(*y)),
         (Value::BigInt(n), Value::Year(y)) => n.cmp(&i64::from(*y)),
-        // v7.39.13 — TIMETZ had NO arm here, so `timetz = timetz`,
-        // `<`, `BETWEEN` and every other comparison raised `operator
-        // does not exist: time with time zone = time with time zone`
-        // — a type SPG stores, renders and accepts in DDL, with no
-        // operator to ask a question about it.
-        //
-        // The order is `spg_storage::timetz_sort_key`, the one
-        // definition all three surfaces read — measured on PostgreSQL
-        // 18.6 rather than assumed: the UTC-equivalent instant first,
-        // then the OFFSET DESCENDING. Values sharing an instant are
-        // DISTINCT, and which zone they were written in decides their
-        // order:
-        //
-        // ```text
-        //   ORDER BY k     07:00:00+01   (06:00 UTC)
-        //                  06:59:59+00
-        //                  09:00:00+02   -+
-        //                  07:00:00+00    |  all 07:00 UTC,
-        //                  02:00:00-05    |  offset descending
-        //                  01:00:00-06   -+
-        // ```
-        //
-        // `'07:00:00+00' = '02:00:00-05'` is FALSE on PostgreSQL, which
-        // is why the instant alone cannot be the whole key.
+        // timetz orders by its UTC instant, then by offset descending
+        // (`spg_storage::timetz_sort_key`); values sharing an instant in
+        // different zones are distinct
         (
             Value::TimeTz {
                 us: ua,

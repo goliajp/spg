@@ -130,6 +130,7 @@ mod e2e_comments_920;
 mod e2e_commit_disk_920;
 #[allow(unsafe_code)]
 mod e2e_compression_metrics;
+mod e2e_concat_types_920;
 mod e2e_concurrent_alter_920;
 mod e2e_concurrent_ddl_920;
 mod e2e_concurrent_recovery_920;
