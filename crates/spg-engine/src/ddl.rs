@@ -40,8 +40,8 @@ use alloc::vec::Vec;
 use spg_sql::namespace::bare_of;
 
 use spg_sql::ast::{
-    ColumnDef, CreateIndexStatement, CreateTableStatement, Expr, IndexMethod, Literal,
-    PartitionKindAst, PartitionOfBoundsAst, Statement, VecEncoding as SqlVecEncoding,
+    ColumnDef, CreateIndexStatement, CreateTableStatement, Expr, IndexMethod, PartitionKindAst,
+    PartitionOfBoundsAst, Statement, VecEncoding as SqlVecEncoding,
 };
 use spg_storage::{
     ColumnSchema, DataType, ExclusionConstraint, PartitionKind, PartitionRole, RangeKind,
@@ -682,9 +682,9 @@ impl Engine {
         // `default_text` is what `information_schema.columns`, `pg_attrdef`
         // and the dump read, so it follows the default.
         let ty = table.schema().columns[pos].ty;
-        let text = deparse_default(&written, ty);
+        let text = crate::default_text::deparse_default(&written, ty);
         let col = &mut table.schema_mut().columns[pos];
-        col.default_text = Some(text);
+        col.default_text = text;
         // numbered from the sequence the default names, as CREATE TABLE does
         if is_nextval_call(&default_expr)
             && matches!(ty, DataType::SmallInt | DataType::Int | DataType::BigInt)
@@ -7530,7 +7530,7 @@ fn is_runtime_default_expr(expr: &Expr) -> bool {
 /// `pg_get_expr` renders these as the bare uppercase keyword (not
 /// `current_date()`), so a default that uses one must deparse the same way.
 /// Returns `None` for a real function (`now()`) which keeps its call form.
-fn pg_parenless_keyword(name: &str) -> Option<&'static str> {
+pub(crate) fn pg_parenless_keyword(name: &str) -> Option<&'static str> {
     match name.to_ascii_lowercase().as_str() {
         "current_date" => Some("CURRENT_DATE"),
         "current_time" => Some("CURRENT_TIME"),
@@ -7542,118 +7542,6 @@ fn pg_parenless_keyword(name: &str) -> Option<&'static str> {
         "current_role" => Some("CURRENT_ROLE"),
         "current_catalog" => Some("CURRENT_CATALOG"),
         _ => None,
-    }
-}
-
-/// v7.38 (read01) — deparse a column DEFAULT expression to the PG-compatible
-/// source text cached on `ColumnSchema.default_text` (surfaced by
-/// information_schema.columns.column_default / pg_attrdef / pg_get_expr).
-///
-/// SPG's `Expr` Display already matches PG's deparse for non-negative integer
-/// / numeric / boolean literals, arithmetic (`(3 + 4)`), and ordinary function
-/// calls (`now()`). This additionally matches PG for the shapes where Display
-/// diverges: bare string literals (PG types them, `'hi'::text`), the parenless
-/// SQL-standard keyword functions (`CURRENT_DATE`, not `current_date()`), and
-/// negative numeric constants, which PG's `get_const_expr` folds into a typed
-/// literal (`int DEFAULT -5` → `'-5'::integer`, `numeric DEFAULT -1.5` →
-/// `'-1.5'::numeric`).
-///
-/// KNOWN Phase-2 residuals (fall through to Display, a valid but not
-/// byte-identical-to-PG spelling — documented in the read01 checklist):
-///   * integer literals wider than int4 (`bigint DEFAULT 5000000000` →
-///     PG `'5000000000'::bigint`; SPG `5000000000`);
-///   * string / numeric literals nested inside a larger expression, which PG
-///     types per operand (`'hi' || 'there'` → PG `('hi'::text ||
-///     'there'::text)`). Full parity needs PG's recursive `get_rule_expr`
-///     constant-typing deparser.
-pub(crate) fn deparse_default(expr: &Expr, col_ty: DataType) -> alloc::string::String {
-    match expr {
-        // Bare string literal → PG's typed-literal form `'…'::<coltype>`.
-        // 7.38.1 S5.2 — the typed-literal cast must name the SQL type
-        // (`text[]`), not information_schema's category word (`ARRAY`):
-        // pg_dump copies this text into the dumped DEFAULT, and
-        // `'{}'::ARRAY` parses nowhere — not even back into SPG.
-        Expr::Literal(Literal::String(s)) => alloc::format!(
-            "'{}'::{}",
-            s.replace('\'', "''"),
-            crate::conversions::pg_type_name_for_error(col_ty)
-        ),
-        // an already-typed string literal prints as the bare one does
-        Expr::Cast { expr: inner, .. }
-            if matches!(inner.as_ref(), Expr::Literal(Literal::String(_))) =>
-        {
-            let Expr::Literal(Literal::String(s)) = inner.as_ref() else {
-                unreachable!("guarded by matches!")
-            };
-            alloc::format!(
-                "'{}'::{}",
-                s.replace('\'', "''"),
-                crate::conversions::pg_type_name_for_error(col_ty)
-            )
-        }
-        // a sequence function's argument is a regclass constant
-        // (`nextval('s'::regclass)`), and a call carrying a typed string
-        // literal prints it unparenthesised
-        Expr::FunctionCall { name, args, .. }
-            if matches!(name.to_ascii_lowercase().as_str(), "nextval" | "currval")
-                && matches!(args.as_slice(), [Expr::Literal(Literal::String(_))]) =>
-        {
-            let [Expr::Literal(Literal::String(seq))] = args.as_slice() else {
-                unreachable!("guarded by matches!")
-            };
-            alloc::format!("{name}('{}'::regclass)", seq.replace('\'', "''"))
-        }
-        Expr::FunctionCall { name, args, .. }
-            if args.iter().any(|a| {
-                matches!(a, Expr::Cast { expr: inner, .. }
-                    if matches!(inner.as_ref(), Expr::Literal(Literal::String(_))))
-            }) =>
-        {
-            let rendered: Vec<alloc::string::String> = args
-                .iter()
-                .map(crate::qualify::render_call_argument)
-                .collect();
-            alloc::format!("{name}({})", rendered.join(", "))
-        }
-        // an operator prints each side as a default would, a string
-        // concatenated as text
-        Expr::Binary { lhs, op, rhs } => {
-            let side = |e: &Expr| match e {
-                Expr::Literal(Literal::String(s)) if matches!(op, spg_sql::ast::BinOp::Concat) => {
-                    alloc::format!("'{}'::text", s.replace('\'', "''"))
-                }
-                Expr::Literal(Literal::String(_)) => alloc::format!("{e}"),
-                other => deparse_default(other, col_ty),
-            };
-            alloc::format!("({} {op} {})", side(lhs), side(rhs))
-        }
-        // Boolean literal → PG's lowercase `true` / `false` (SPG's Literal
-        // Display emits uppercase `TRUE`).
-        Expr::Literal(Literal::Bool(b)) => {
-            alloc::string::String::from(if *b { "true" } else { "false" })
-        }
-        // Negative numeric constant: PG folds `- <lit>` into a typed Const.
-        // The cast type is the *literal's* natural type (integer / numeric),
-        // not the column type.
-        Expr::Unary {
-            op: spg_sql::ast::UnOp::Neg,
-            expr: inner,
-        } => match inner.as_ref() {
-            Expr::Literal(Literal::Integer(n)) => alloc::format!("'-{n}'::integer"),
-            Expr::Literal(Literal::Float(_) | Literal::NumericBig(_) | Literal::Numeric { .. }) => {
-                alloc::format!("'-{inner}'::numeric")
-            }
-            _ => alloc::format!("{expr}"),
-        },
-        // Parenless SQL-standard keyword functions → bare uppercase keyword.
-        Expr::FunctionCall { name, args, .. } if args.is_empty() => {
-            if let Some(kw) = pg_parenless_keyword(name) {
-                alloc::string::String::from(kw)
-            } else {
-                alloc::format!("{expr}")
-            }
-        }
-        _ => alloc::format!("{expr}"),
     }
 }
 
@@ -7941,7 +7829,7 @@ pub(crate) fn column_def_to_schema(c: ColumnDef, mysql: bool) -> Result<ColumnSc
         // v7.38 (read01) — cache the PG-compatible source text of the DEFAULT
         // expression for catalog introspection, independent of the
         // literal/runtime split below (which loses the source spelling).
-        schema.default_text = Some(deparse_default(&default_expr, ty));
+        schema.default_text = crate::default_text::deparse_default(&default_expr, ty);
         // v7.9.21 — distinguish literal defaults (evaluated once
         // at CREATE TABLE) from expression defaults (deferred to
         // INSERT). Function calls (`now()`, `current_timestamp`

@@ -9,6 +9,7 @@
 //! which says `record`.
 
 use alloc::string::String;
+#[cfg(feature = "std")]
 use alloc::vec::Vec;
 
 use spg_sql::ast::{Expr, SelectStatement};

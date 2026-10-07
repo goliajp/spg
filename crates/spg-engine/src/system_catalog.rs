@@ -5402,13 +5402,12 @@ const PG_SCALAR_TYPES: &[(i64, &str, i16, &str, &str, i64, i64)] = &[
     (5078, "anycompatiblearray", -1, "p", "P", 0, 0),
 ];
 
-/// PG's packed type modifier, as `format_type` reads it back: a character
-/// type of length `n` stores `n + 4` (`varchar(8)` -> 12), numeric
-/// `((precision << 16) | scale) + 4` (`numeric(10,2)` -> 655366). Everything
-/// else has none.
+/// PG's packed type modifier: `n + 4` for a character length (none for a
+/// bare `bpchar`), `((precision << 16) | scale) + 4` for numeric.
 #[must_use]
 pub fn pg_atttypmod(ty: DataType) -> i32 {
     match ty {
+        DataType::Char(0) => -1,
         DataType::Varchar(n) | DataType::Char(n) => {
             i32::try_from(n).map_or(-1, |n| n.saturating_add(4))
         }

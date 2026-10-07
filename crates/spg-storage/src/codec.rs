@@ -32,6 +32,7 @@ pub(crate) fn deserialize_table(
         let default = match cur.read_u8()? {
             0 => None,
             1 => Some(cur.read_value()?),
+            2 => Some(cur.read_value_body(ty)?),
             other => {
                 return Err(StorageError::Corrupt(format!(
                     "unknown default tag: {other}"
@@ -2923,8 +2924,54 @@ fn write_value_encoded_len(v: &Value<'_>) -> usize {
     }
 }
 
+/// The values with no schema-less tag, as a pattern.
+macro_rules! tagless_values {
+    () => {
+        Value::BoolArray(_)
+            | Value::SmallIntArray(_)
+            | Value::Int2Vector(_)
+            | Value::OidVector(_)
+            | Value::FloatArray(_)
+            | Value::NumericArray(_)
+            | Value::DateArray(_)
+            | Value::TimestampArray(_)
+            | Value::TimestamptzArray(_)
+            | Value::UuidArray(_)
+            | Value::JsonArray(_)
+            | Value::JsonbArray(_)
+            | Value::BytesArray(_)
+            | Value::VarcharArray(_)
+            | Value::RealArray(_)
+            | Value::TimeArray(_)
+            | Value::TimeTzArray(_)
+            | Value::InetArray(_)
+            | Value::XmlArray(_)
+            | Value::CharArray(_)
+            | Value::Multirange { .. }
+            | Value::Point(_)
+            | Value::Lseg(_, _)
+            | Value::Path { .. }
+            | Value::PgBox(_, _)
+            | Value::Polygon(_)
+            | Value::Line { .. }
+            | Value::Circle { .. }
+            | Value::Inet { .. }
+            | Value::Cidr { .. }
+            | Value::Macaddr(_)
+            | Value::Macaddr8(_)
+            | Value::PgLsn(_)
+            | Value::BitString { .. }
+            | Value::Xml(_)
+            | Value::Char1(_)
+            | Value::MoneyArray(_)
+    };
+}
+
 pub(crate) fn write_value(out: &mut Vec<u8>, v: &Value<'_>) {
     match v {
+        // no tag of its own: a column's rows and its default encode it by
+        // the column's type (`write_value_body`, `write_default`)
+        tagless_values!() => unreachable!("{v:?} has no schema-less codec tag"),
         // v7.38 (read01, T9) — a composite is transient: encoded as absent.
         Value::Composite(_) => out.push(0),
         Value::Void => out.push(0),
@@ -3147,69 +3194,6 @@ pub(crate) fn write_value(out: &mut Vec<u8>, v: &Value<'_>) {
                 }
             }
         }
-        // v7.37.5 γ — array-of-scalar family. These reach the
-        // schema-less path only through corrupt / synthetic
-        // catalogs (Range elements; never through normal column
-        // storage which is always schema-aware). Until a use
-        // case appears, fence with `unreachable!()` so a future
-        // accidental call surfaces loud instead of writing a
-        // silently-invalid tag.
-        Value::BoolArray(_)
-        | Value::SmallIntArray(_)
-        | Value::Int2Vector(_)
-        | Value::OidVector(_)
-        | Value::FloatArray(_)
-        | Value::NumericArray(_)
-        | Value::DateArray(_)
-        | Value::TimestampArray(_)
-        | Value::TimestamptzArray(_)
-        | Value::UuidArray(_)
-        | Value::JsonArray(_)
-        | Value::JsonbArray(_)
-        | Value::BytesArray(_)
-        | Value::VarcharArray(_)
-        | Value::RealArray(_)
-        | Value::TimeArray(_)
-        | Value::TimeTzArray(_)
-        | Value::InetArray(_)
-        | Value::XmlArray(_)
-        | Value::CharArray(_) => unreachable!(
-            "v7.37.5 γ array-of-scalar lacks a schema-less codec tag — \
-             use schema-aware write_value_body via the column's DataType"
-        ),
-        // v7.37.5 δ — Multirange is column-typed only (the RangeKind
-        // pin lives on the DataType slot). Schema-less path fences
-        // for the same reason as the γ array-of-scalar family.
-        Value::Multirange { .. } => unreachable!(
-            "v7.37.5 δ Multirange lacks a schema-less codec tag — \
-             use schema-aware write_value_body via the column's DataType"
-        ),
-        // v7.37.5 ε — geometry scalars are column-typed only.
-        // Schema-less path fences for the same reason as γ / δ.
-        Value::Point(_)
-        | Value::Lseg(_, _)
-        | Value::Path { .. }
-        | Value::PgBox(_, _)
-        | Value::Polygon(_)
-        | Value::Line { .. }
-        | Value::Circle { .. } => unreachable!(
-            "v7.37.5 ε geometry scalar lacks a schema-less codec tag — \
-             use schema-aware write_value_body via the column's DataType"
-        ),
-        // v7.37.5 ζ-A — network / bit / xml / "char" / money[]
-        // column-typed only.
-        Value::Inet { .. }
-        | Value::Cidr { .. }
-        | Value::Macaddr(_)
-        | Value::Macaddr8(_)
-        | Value::PgLsn(_)
-        | Value::BitString { .. }
-        | Value::Xml(_)
-        | Value::Char1(_)
-        | Value::MoneyArray(_) => unreachable!(
-            "v7.37.5 ζ-A network/bit/xml/\"char\"/money[] lack a schema-less codec tag — \
-             use schema-aware write_value_body via the column's DataType"
-        ),
         // v7.12.0: tsvector — tag 18. Body shape matches
         // `write_tsvector_body`.
         Value::TsVector(lexs) => {
@@ -3314,6 +3298,22 @@ pub(crate) fn write_value(out: &mut Vec<u8>, v: &Value<'_>) {
             write_bool_2d_body(out, rows);
         }
     }
+}
+
+/// A column default: flag 1 and a tagged value, or, for a value with no
+/// tag of its own, flag 2 and the body the column's rows use.
+pub(crate) fn write_default(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
+    if tagless(v) {
+        out.push(2);
+        write_value_body(out, v, ty);
+    } else {
+        out.push(1);
+        write_value(out, v);
+    }
+}
+
+fn tagless(v: &Value<'_>) -> bool {
+    matches!(v, tagless_values!())
 }
 
 /// v7.39 (read01 round 75) — 2-D BOOL writer; one byte per cell (0 = false,

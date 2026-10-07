@@ -17584,9 +17584,9 @@ impl Parser {
                     ColumnTypeName::Text
                 }
             }
-            // v7.39 (bpchar epic) — bare `char` = char(1), same as bare
-            // `character` below (SQL standard).
-            "char" => {
+            // `bpchar` without a length has none; bare `char` is char(1)
+            "bpchar" if !matches!(self.peek(), Token::LParen) => ColumnTypeName::Char(0),
+            "char" | "bpchar" => {
                 if matches!(self.peek(), Token::LParen) {
                     ColumnTypeName::Char(self.parse_paren_size("CHAR")?)
                 } else {
@@ -23394,22 +23394,12 @@ impl Parser {
                     target,
                 })
             }
-            // v7.39 (round 221) — the SQL-standard long spellings:
-            // `TIME [WITHOUT|WITH] TIME ZONE '…'` / `TIMESTAMP [WITHOUT|WITH]
-            // TIME ZONE '…'`. Consume the modifier and lower to the same
-            // typed-literal cast (`timetz` / `timestamptz` for WITH).
+            // `TIME [WITH|WITHOUT] TIME ZONE '…'` and the timestamp form
             Token::Ident(s)
                 if (s.eq_ignore_ascii_case("time") || s.eq_ignore_ascii_case("timestamp"))
-                    && matches!(self.peek(), Token::Ident(w) if w.eq_ignore_ascii_case("with")
-                        || w.eq_ignore_ascii_case("without"))
-                    && matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(t)) if t.eq_ignore_ascii_case("time"))
-                    && matches!(self.tokens.get(self.pos + 2), Some(Token::Ident(z)) if z.eq_ignore_ascii_case("zone"))
-                    && matches!(self.tokens.get(self.pos + 3), Some(Token::String(_))) =>
+                    && matches!(self.tokens.get(self.pos + 3), Some(Token::String(_)))
+                    && let Some(with_tz) = self.take_zone_suffix() =>
             {
-                let with_tz = matches!(self.peek(), Token::Ident(w) if w.eq_ignore_ascii_case("with"));
-                self.advance(); // WITH / WITHOUT
-                self.advance(); // TIME
-                self.advance(); // ZONE
                 let Token::String(lit) = self.advance() else {
                     unreachable!("guard checked a string token");
                 };
@@ -23506,6 +23496,19 @@ impl Parser {
     /// If the next tokens are `( N )`, consume them and return the canonical
     /// `base(N)` name so a temporal cast (`::timestamp(2)`) carries its
     /// fractional-seconds precision into `CastTarget::Named`; otherwise `None`.
+    /// `WITH TIME ZONE` (true) or `WITHOUT TIME ZONE` (false) after a
+    /// time or timestamp type name, consumed when present.
+    fn take_zone_suffix(&mut self) -> Option<bool> {
+        let word = |t: Option<&Token>, w: &str| matches!(t, Some(Token::Ident(s)) if s.eq_ignore_ascii_case(w));
+        let at = |i: usize| self.tokens.get(self.pos + i);
+        let with = word(at(0), "with");
+        if !(with || word(at(0), "without")) || !word(at(1), "time") || !word(at(2), "zone") {
+            return None;
+        }
+        self.pos += 3;
+        Some(with)
+    }
+
     fn consume_temporal_typmod(&mut self, base: &str) -> Option<alloc::string::String> {
         if !matches!(self.peek(), Token::LParen) {
             return None;
@@ -23548,7 +23551,14 @@ impl Parser {
                         CastTarget::BigInt
                     }
                 }
-                "float" | "double" => CastTarget::Float,
+                "float" | "double" => {
+                    if s.eq_ignore_ascii_case("double")
+                        && matches!(self.peek(), Token::Ident(p) if p.eq_ignore_ascii_case("precision"))
+                    {
+                        self.advance();
+                    }
+                    CastTarget::Float
+                }
                 "text" => {
                     // v7.10.11 — `::TEXT[]` widens to TextArray.
                     if matches!(self.peek(), Token::LBracket)
@@ -23567,10 +23577,17 @@ impl Parser {
                 // v7.38 (read01) — `::timestamp(N)` carries its fractional-
                 // seconds precision through the Named path (the engine rounds
                 // the sub-second field); bare `::timestamp` keeps the fast arm.
-                "timestamp" | "datetime" => match self.consume_temporal_typmod("timestamp") {
-                    Some(named) => CastTarget::Named(named),
-                    None => CastTarget::Timestamp,
-                },
+                "timestamp" | "datetime" => {
+                    let typmod = self.consume_temporal_typmod("timestamp");
+                    match (self.take_zone_suffix(), typmod) {
+                        (Some(true), Some(n)) => {
+                            CastTarget::Named(n.replacen("timestamp", "timestamptz", 1))
+                        }
+                        (Some(true), None) => CastTarget::Timestamptz,
+                        (_, Some(n)) => CastTarget::Named(n),
+                        (_, None) => CastTarget::Timestamp,
+                    }
+                }
                 "timestamptz" => match self.consume_temporal_typmod("timestamptz") {
                     Some(named) => CastTarget::Named(named),
                     None => CastTarget::Timestamptz,
@@ -23630,14 +23647,7 @@ impl Parser {
                 // or escape form (`'\\x05\\x00'`). Closes
                 // mailrs D-pre #3 reverse-acceptance gap.
                 "bytea" => CastTarget::Bytea,
-                // v7.37.5 ship triage — generic typed-cast escape.
-                // Anything the long-tail PG type ident table knows
-                // about(network/bit/geometry/multirange/etc.)flows
-                // through `CastTarget::Named(canonical)`; the engine
-                // resolves via `column_type_to_data_type` and dispatches
-                // through the typed `coerce_value` path. Truly
-                // unrecognised idents still hit the error arm below
-                // because the engine rejects them.
+                // any other type goes by name; the engine resolves it
                 other => {
                     // Optional `(N[, M])` precision args — `::numeric(10,2)`,
                     // `::varchar(255)`, etc. Capture into the canonical
@@ -23645,21 +23655,14 @@ impl Parser {
                     // reconstruct the `DataType::Numeric { precision,
                     // scale }` (and similar param-carrying types).
                     let mut name = other.to_string();
-                    // v7.39 (round 281) — `::bit varying(3)` is two
-                    // words; fold the tail in so the typmod reaches the
-                    // type resolver instead of tripping the parser.
+                    // `bit varying(3)` is two words
                     if name.eq_ignore_ascii_case("bit")
                         && matches!(self.peek(), Token::Ident(k) if k.eq_ignore_ascii_case("varying"))
                     {
                         self.advance();
                         name = alloc::string::String::from("varbit");
                     }
-                    // v7.39 (round 613) — `::character varying` is the same
-                    // two-word shape and had no fold, so the `varying` was
-                    // left behind and the cast became a bare `character`,
-                    // which is `char(1)`: `'ab'::CHARACTER VARYING` answered
-                    // `a` where PG answers `ab`. Silently, and for a spelling
-                    // pg_dump writes.
+                    // `character varying` too; a bare `character` is char(1)
                     if name.eq_ignore_ascii_case("character")
                         && matches!(self.peek(), Token::Ident(k) if k.eq_ignore_ascii_case("varying"))
                     {
@@ -23687,19 +23690,16 @@ impl Parser {
                                 }
                                 Token::Comma => buf.push(','),
                                 Token::Integer(n) => buf.push_str(&alloc::format!("{n}")),
-                                // v7.39 (round 273) — a minus used to fall
-                                // into the catch-all below and vanish, so
-                                // `::numeric(10,-2)` reached the engine as
-                                // the text `numeric(10,2)` and silently
-                                // rounded to two DECIMALS instead of to
-                                // hundreds. A dropped token is not a
-                                // no-op when it carries a sign.
+                                // a negative scale rounds to tens or hundreds
                                 Token::Minus => buf.push('-'),
                                 Token::Eof => break,
                                 _ => {}
                             }
                         }
                         name.push_str(&buf);
+                    }
+                    if other == "time" && self.take_zone_suffix() == Some(true) {
+                        name = name.replacen("time", "timetz", 1);
                     }
                     // Optional postfix `[]` widens to the array form —
                     // `::BOOL[]`, `::NUMERIC[]`, `::SMALLINT[]`, etc.

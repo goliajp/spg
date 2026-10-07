@@ -60,6 +60,7 @@ pub mod copy_from;
 mod cursor;
 mod ddl;
 mod default_privileges;
+mod default_text;
 pub mod describe;
 mod describe_sample;
 mod distinct;
@@ -350,11 +351,8 @@ pub use spg_storage::snapshot::{
     AllCommitted, InProgressSet, Snapshot, XactStatus, XactStatusOracle,
 };
 
-/// v7.37.15 (Phase C.2) — the engine is its own visibility oracle.
-/// Scans hold `&Engine` while reading, so a scan site can pass `self`
-/// as the [`XactStatusOracle`] alongside its [`Snapshot`] when the
-/// visibility gate migrates from `visible` to `visible_with_status`
-/// (next Phase C step). Delegates to [`Engine::xact_status`].
+/// The engine is its own visibility oracle: a scan holding `&Engine` passes
+/// it beside its [`Snapshot`].
 impl XactStatusOracle for Engine {
     fn status(&self, version: u64) -> XactStatus {
         self.xact_status(version)

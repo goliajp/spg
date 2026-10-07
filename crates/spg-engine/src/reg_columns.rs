@@ -169,7 +169,7 @@ impl crate::Engine {
         let mut col = crate::ddl::column_def_to_schema(c, mysql)?;
         // the catalog shows the default as written
         if let Some(e) = written.filter(|_| col.default_text.is_some()) {
-            col.default_text = Some(crate::ddl::deparse_default(&e, col.ty));
+            col.default_text = crate::default_text::deparse_default(&e, col.ty);
         }
         if let Some((v, text)) = reg_default {
             col.default_text = Some(text);

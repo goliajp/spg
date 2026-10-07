@@ -3751,7 +3751,20 @@ fn eval_function_call_arm(
     }
     let v = match eval_function_call_inner(name, args, row, ctx) {
         Ok(v) => v,
-        Err(e) => return Err(name_the_call_pg_s_way(e, name, args, ctx)),
+        // an unknown literal no overload took takes the type PostgreSQL
+        // resolves it to; a refusal of the value itself stands
+        Err(e) => {
+            let wrong_types = matches!(&e, EvalError::TypeMismatch { detail }
+                if detail.contains(", got ") || detail.starts_with("function "));
+            if wrong_types
+                && args.iter().any(is_unknown_string_literal)
+                && let Some(typed) = crate::default_text::typed_unknown_args(name, args)
+                && let Ok(v) = eval_function_call_arm(name, &typed, row, ctx)
+            {
+                return Ok(v);
+            }
+            return Err(name_the_call_pg_s_way(e, name, args, ctx));
+        }
     };
     if name.eq_ignore_ascii_case("pg_typeof") {
         return pg_typeof_as_regtype(v, ctx);
@@ -3764,30 +3777,11 @@ fn eval_function_call_arm(
     Ok(v)
 }
 
-/// 9.0.0 — a built-in called with argument types no overload accepts is
-/// `function <name>(<argtypes>) does not exist` on PostgreSQL, and a
-/// bare string literal is `unknown` there, not `text`.
-///
-/// Measured on PG 18.6 against SPG:
-///
-/// ```text
-///   lower(id)            function lower(integer) does not exist
-///                        SPG: lower() needs text, got integer
-///   nosuchfn('a','b')    function nosuchfn(unknown, unknown) does not exist
-///                        SPG: … (text, text) …
-/// ```
-///
-/// 183 sites write the `needs …, got …` sentence, so the rewrite is
-/// here, where the call's own expressions are in hand.
-///
-/// It fires only when EVERY argument can be typed: a rewrite that
-/// guessed at one would trade a clumsy sentence for a false one. And it
-/// leaves a call carrying a bare string literal on the `needs` path,
-/// because PostgreSQL does something else there again — it commits the
-/// literal to the only candidate's type and reports the input
-/// function's error (`abs('x')` is `invalid input syntax for type
-/// double precision`), which needs a per-function candidate table this
-/// does not have.
+/// A built-in called with argument types no overload accepts is
+/// `function <name>(<argtypes>) does not exist` on PostgreSQL, a bare
+/// string literal typed `unknown`. Rewritten only when every argument can
+/// be typed; a call with a bare string literal keeps the `needs` path,
+/// where PostgreSQL reports the literal's input error (`abs('x')`).
 #[cold]
 #[inline(never)]
 fn name_the_call_pg_s_way(
@@ -3812,9 +3806,7 @@ fn name_the_call_pg_s_way(
     if !already_named && ours.is_none() {
         return err;
     }
-    // A lone bare string literal is committed to the only candidate's
-    // type, double precision for the numeric family, and reports that
-    // type's input error (`abs('x')`), as PostgreSQL 18.6 does.
+    // the same literal that does not read as a number reports its input error
     if args.len() == 1 && is_unknown_string_literal(&args[0]) {
         let needs_numeric = ours.is_some_and(|(head, _)| head.contains("needs numeric"))
             || detail.contains("needs numeric");

@@ -1,0 +1,130 @@
+//! A call in a column default: a string argument typed as PostgreSQL
+//! resolves it, `AT TIME ZONE` and `COALESCE` in their SQL spelling.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_sql::ast::{Expr, Literal};
+
+use super::{nested, quoted, type_name};
+
+/// The type an untyped literal takes as argument `i` of `name` with `n`
+/// arguments, as PostgreSQL resolves an unknown one; none for `any` and
+/// for a choice PostgreSQL itself refuses as not unique. Without an overload of `n`
+/// arguments, a shorter one's last argument is the variadic one.
+pub(crate) fn argument_type(name: &str, n: usize, i: usize) -> Option<&'static str> {
+    let n = i32::try_from(n).ok()?;
+    let overloads = |exact: bool| -> Vec<u32> {
+        crate::system_catalog::PG_PROC_FUNCS
+            .iter()
+            .filter(|(_, f, _, nargs, _)| {
+                f.eq_ignore_ascii_case(name)
+                    && if exact {
+                        *nargs == n
+                    } else {
+                        (1..n).contains(nargs)
+                    }
+            })
+            .filter_map(|(oid, ..)| crate::system_catalog::proc_argtypes::proc_argtypes(*oid))
+            .filter_map(|args| args.get(i.min(args.len().saturating_sub(1))).copied())
+            .collect()
+    };
+    let mut types = overloads(true);
+    if types.is_empty() {
+        types = overloads(false);
+    }
+    if types.is_empty() || types.contains(&2276) {
+        return None;
+    }
+    // text, then the preferred type of the one category every overload is
+    // in: name among strings, float8 among numbers, timestamptz among times
+    let all_in = |set: &[u32]| types.iter().all(|t| set.contains(t));
+    let pick = if types.contains(&25) {
+        25
+    } else if let Some(&s) = types.iter().find(|t| matches!(t, 19 | 1042 | 1043)) {
+        s
+    } else if all_in(&[20, 21, 23, 700, 701, 1700]) && types.contains(&701) {
+        701
+    } else if all_in(&[1082, 1083, 1114, 1184, 1266]) && types.contains(&1184) {
+        1184
+    } else if types.iter().all(|&t| t == types[0]) {
+        types[0]
+    } else {
+        return None;
+    };
+    crate::conversions::regtype_oid_to_name(i64::from(pick))
+}
+
+/// A string constant as argument `i` of a call, typed as PostgreSQL types it.
+fn argument(name: &str, args: &[Expr], i: usize) -> String {
+    match &args[i] {
+        Expr::Literal(Literal::String(s)) => match argument_type(name, args.len(), i) {
+            // the constant as PostgreSQL prints one of that type
+            Some(ty) => crate::conversions::type_name_to_data_type(ty).map_or_else(
+                || alloc::format!("{}::{ty}", quoted(s)),
+                |dt| super::constant(s, dt),
+            ),
+            None => quoted(s),
+        },
+        other => nested(other),
+    }
+}
+
+pub(super) fn call(e: &Expr, name: &str, args: &[Expr]) -> String {
+    let lower = name.to_ascii_lowercase();
+    match (lower.as_str(), args) {
+        ("nextval" | "currval", [Expr::Literal(Literal::String(seq))]) => {
+            alloc::format!("{name}({}::regclass)", quoted(seq))
+        }
+        // `AT TIME ZONE`, which the parser reads as this call
+        ("timezone", [_, at]) => {
+            alloc::format!("({} AT TIME ZONE {})", nested(at), argument(name, args, 0))
+        }
+        // a NULL takes the type of the arguments beside it
+        ("coalesce", _) => {
+            let typed = args.iter().find_map(|a| {
+                crate::describe::describe_expr_type(a, &[])
+                    .filter(|_| !matches!(a, Expr::Literal(Literal::Null)))
+            });
+            let parts: Vec<String> = args
+                .iter()
+                .map(|a| match (a, typed) {
+                    (Expr::Literal(Literal::Null), Some(t)) => {
+                        alloc::format!("NULL::{}", type_name(t))
+                    }
+                    _ => nested(a),
+                })
+                .collect();
+            alloc::format!("COALESCE({})", parts.join(", "))
+        }
+        (_, []) => crate::ddl::pg_parenless_keyword(name)
+            .map_or_else(|| alloc::format!("{e}"), String::from),
+        _ => {
+            let parts: Vec<String> = (0..args.len()).map(|i| argument(name, args, i)).collect();
+            // a function named by a keyword is quoted
+            let name = match lower.as_str() {
+                "left" | "right" => alloc::format!("\"{lower}\""),
+                _ => String::from(name),
+            };
+            alloc::format!("{name}({})", parts.join(", "))
+        }
+    }
+}
+
+/// `args` with each unknown string literal cast to the type PostgreSQL
+/// resolves it to for `name`; none when a literal has no such type.
+pub(crate) fn typed_unknown_args(name: &str, args: &[Expr]) -> Option<Vec<Expr>> {
+    use spg_sql::ast::CastTarget;
+    (0..args.len())
+        .map(|i| match &args[i] {
+            Expr::Literal(Literal::String(_)) => {
+                let target = CastTarget::Named(String::from(argument_type(name, args.len(), i)?));
+                Some(Expr::Cast {
+                    expr: alloc::boxed::Box::new(args[i].clone()),
+                    target,
+                })
+            }
+            other => Some(other.clone()),
+        })
+        .collect()
+}

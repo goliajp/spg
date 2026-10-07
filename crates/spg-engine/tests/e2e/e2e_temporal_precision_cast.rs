@@ -1,7 +1,7 @@
 //! v7.38 (read01) — `::time(N)` / `::timestamp(N)` / `::timestamptz(N)` round
 //! the fractional-seconds field to N digits (half-away-from-zero, like PG's
 //! AdjustTimestampForTypmod). Bare `::time` / `::timestamp` are unchanged.
-//! Oracle: live PG 18.4.
+//! Oracle: live PG 18.6.
 
 use spg_engine::{Engine, QueryResult};
 
@@ -33,7 +33,7 @@ fn time_and_timestamp_precision_casts() {
         ),
         (
             "('2024-06-15 12:34:56.789'::timestamptz(0))::text",
-            "2024-06-15 12:34:57",
+            "2024-06-15 12:34:57+00",
         ),
         ("('12:34:56.789'::time)::text", "12:34:56.789"), // bare cast unchanged
     ];

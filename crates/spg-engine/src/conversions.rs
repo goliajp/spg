@@ -2511,16 +2511,16 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
                 }
                 return Some(DataType::Numeric { precision, scale });
             }
-            // `varchar(n)` / `char(n)` carry length caps; SPG stores
-            // these as DataType::Varchar / Char(n). v7.37.5 cast
-            // recognises both but the cast itself drops the cap
-            // (Text widening at value time honours the per-row
-            // length contract already in coerce_value).
+            // the cast drops a length cap; coerce_value applies it per row
             "varchar" => {
                 return Some(DataType::Varchar(nums.first().copied().unwrap_or(0).into()));
             }
-            "char" | "character" => {
+            "char" | "character" | "bpchar" => {
                 return Some(DataType::Char(nums.first().copied().unwrap_or(0).into()));
+            }
+            // a fractional-seconds precision leaves the type as it is
+            "time" | "timetz" | "timestamp" | "timestamptz" => {
+                return type_name_to_data_type_lower(head);
             }
             _ => {}
         }
@@ -5477,12 +5477,11 @@ pub(crate) fn coerce_value(
             }
             Some(Value::xml(s))
         }
-        // v7.39 (round 634) — the bpchar forms of two casts the Text arms
-        // above already have. `'ab'::CHAR(4)::"char"` answered "cannot cast
-        // character to \"char\"" and `::XML` likewise, while the same value
-        // as TEXT worked: the cast path never normalises a bpchar the way
-        // the function dispatch does. PG answers `a` and `ab` — the text
-        // form of a bpchar drops its padding.
+        // the text form of a bpchar drops its padding
+        (Value::BpChar(s), DataType::Text | DataType::Varchar(_)) => {
+            let text = Value::text(alloc::string::String::from(s.trim_end_matches(' ')));
+            return coerce_value(text, expected, col_name, position);
+        }
         (Value::BpChar(s), DataType::Char1) => {
             Some(Value::Char1(s.as_bytes().first().copied().unwrap_or(0)))
         }
@@ -6681,14 +6680,11 @@ pub(crate) fn coerce_value(
         // CHAR(n) right-pads with U+0020 to exactly n chars. Overflow that
         // is only trailing blanks is trimmed to fit (PG: 'abcd  ' fits
         // CHAR(5)); real overflow is 22001.
-        (Value::Text(s), DataType::Char(size)) => {
-            // v7.39 (bpchar epic) — bare `bpchar` (no length) is PG's
-            // unlimited blank-trimmed character type: store stripped,
-            // no pad, no length check.
+        (Value::Text(s) | Value::BpChar(s), DataType::Char(size)) => {
+            // bare `bpchar` has no length: kept as written, trailing blanks
+            // included, which only comparison and `::text` ignore
             if size == 0 {
-                return Ok(Value::BpChar(alloc::borrow::Cow::Owned(
-                    s.trim_end_matches(' ').to_string(),
-                )));
+                return Ok(Value::BpChar(alloc::borrow::Cow::Owned(s.into_owned())));
             }
             let len = u32::try_from(s.chars().count()).unwrap_or(u32::MAX);
             let body = if len > size {

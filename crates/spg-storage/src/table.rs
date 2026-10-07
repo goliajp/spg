@@ -1582,12 +1582,8 @@ impl Table {
             // mismatch instead; the engine coerces these before they get here
             // on every path that knows how.
             let Some(actual) = val.data_type() else {
-                // An eval-only value (RegClass carries oid + name, Composite a
-                // field tuple) has no DataType in the storage lattice. It is
-                // NOT NULL, so the old `.expect("non-null")` PANICKED — which
-                // is how `WITH w AS (SELECT 't'::regclass)` blew up with an
-                // "internal error". Accept it: the value keeps its dual shape
-                // and downstream comparisons (RegClass vs BigInt oid) handle it.
+                // an eval-only value (a regclass, a composite) has no storage
+                // type; it keeps its shape and comparisons handle it
                 continue;
             };
             // A Vector column needs the variant AND the dimension to
@@ -3953,12 +3949,8 @@ impl Table {
             // mismatch instead; the engine coerces these before they get here
             // on every path that knows how.
             let Some(actual) = val.data_type() else {
-                // An eval-only value (RegClass carries oid + name, Composite a
-                // field tuple) has no DataType in the storage lattice. It is
-                // NOT NULL, so the old `.expect("non-null")` PANICKED — which
-                // is how `WITH w AS (SELECT 't'::regclass)` blew up with an
-                // "internal error". Accept it: the value keeps its dual shape
-                // and downstream comparisons (RegClass vs BigInt oid) handle it.
+                // an eval-only value (a regclass, a composite) has no storage
+                // type; it keeps its shape and comparisons handle it
                 continue;
             };
             let compatible = column_accepts(actual, col.ty);
@@ -4794,6 +4786,8 @@ fn column_accepts(actual: DataType, declared: DataType) -> bool {
                 | DataType::Json
                 | DataType::Jsonb
         )
+            // a `bpchar` column without a length takes any blank-padded value
+            | (DataType::Char(_), DataType::Char(0))
             // 9.0.0 — four types the catalogs announce whose CELL is the
             // text rendering PostgreSQL prints: `pg_node_tree` (a parsed
             // expression), `anyarray`, `aclitem[]` and `"char"[]`. Only

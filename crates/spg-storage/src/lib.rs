@@ -10117,10 +10117,7 @@ impl Catalog {
                 out.push(u8::from(c.nullable));
                 match &c.default {
                     None => out.push(0),
-                    Some(v) => {
-                        out.push(1);
-                        write_value(&mut out, v);
-                    }
+                    Some(v) => codec::write_default(&mut out, v, c.ty),
                 }
                 out.push(u8::from(c.auto_increment));
             }

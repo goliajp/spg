@@ -120,6 +120,7 @@ mod e2e_chaos_logical;
     unused_variables
 )]
 mod e2e_chaos_netsplit;
+mod e2e_checkpoint_defaults_920;
 mod e2e_checkpoint_streams_920;
 mod e2e_checkpoint_wire_v7411;
 mod e2e_clock_replay_920;
@@ -161,6 +162,7 @@ mod e2e_cursor_wire_round219;
 mod e2e_database_listing_900;
 mod e2e_declared_types_binary_900;
 mod e2e_default_privileges_920;
+mod e2e_default_text_920;
 mod e2e_derived_column_types_920;
 mod e2e_derived_sort_work_mem_v7411;
 mod e2e_derived_text_case_920;
