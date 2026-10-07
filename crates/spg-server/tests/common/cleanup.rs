@@ -2,38 +2,41 @@
 //! failed test never killed.
 
 use std::process::Child;
-use std::sync::{Mutex, Once};
+use std::sync::{Mutex, Once, OnceLock};
 use std::time::{Duration, SystemTime};
 
-/// v7.38.19 — the base every test scratch directory hangs off.
-///
-/// 161 files across this workspace build a unique path under
-/// `std::env::temp_dir().join("spg-tests")` per run and none of them removes it. On the
-/// machine this was found on, `$TMPDIR` had reached **61,708 entries and
-/// 30 GB** — and it was not only disk. `spg-server` swept that directory
-/// at every start, so one `readdir` took **95 seconds** and every server
-/// an e2e test spawned waited a minute and a half before it could
-/// listen. The failures that produces read exactly like a busy machine:
-/// `EWOULDBLOCK` on a socket read, "server didn't publish native listen
-/// addr within Ns".
-///
-/// The server no longer scans `$TMPDIR` (its run files moved into
-/// `spg-run/`), so what is left is the mess itself. Putting every test's
-/// scratch under one directory does not stop the tests leaking — that
-/// needs 161 edits with a guard type, and the common shape here is a
-/// helper that CREATES the directory and returns a path INSIDE it, so a
-/// drop guard would delete it before the caller could use it. So the
-/// first call in each test process removes what is older than any run:
-/// left alone, a testbed running the suite all day filled its 32 GB
-/// `/tmp` in three days and the next run failed with `No space left on
-/// device`.
+/// The directory every test scratch directory of this process hangs off:
+/// `spg-tests/run-<pid>` under the system temp dir, removed when the
+/// process exits. The helpers that make scratch directories return a path
+/// inside a directory they create, so a per-test drop guard would delete
+/// it under the caller; one directory per process is removed at exit
+/// instead. A process killed before exit leaves its directory, so the
+/// first call also removes anything older than any run.
 #[must_use]
 pub fn tmp_base() -> std::path::PathBuf {
-    static SWEPT: Once = Once::new();
-    let p = std::env::temp_dir().join("spg-tests");
-    let _ = std::fs::create_dir_all(&p);
-    SWEPT.call_once(|| remove_older_than(&p, Duration::from_secs(6 * 3600)));
-    p
+    RUN_DIR
+        .get_or_init(|| {
+            let base = std::env::temp_dir().join("spg-tests");
+            let _ = std::fs::create_dir_all(&base);
+            remove_older_than(&base, Duration::from_secs(6 * 3600));
+            let run = base.join(format!("run-{}", std::process::id()));
+            let _ = std::fs::create_dir_all(&run);
+            // SAFETY: registers a plain `extern "C"` function that captures
+            // nothing; `atexit` only stores the pointer.
+            #[allow(unsafe_code)]
+            let rc = unsafe { libc::atexit(remove_run_dir) };
+            assert_eq!(rc, 0, "atexit");
+            run
+        })
+        .clone()
+}
+
+static RUN_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+extern "C" fn remove_run_dir() {
+    if let Some(dir) = RUN_DIR.get() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 fn remove_older_than(base: &std::path::Path, age: Duration) {
