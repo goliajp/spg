@@ -3099,24 +3099,10 @@ fn eval_cast_arm(
             }
         }
     }
-    // `<timestamptz>::text` renders the offset; the value is tz-less, so
-    // the expression's static type decides
     if matches!(target, CastTarget::Text)
-        && let Value::Timestamp(t) = &v
-        && crate::describe::describe_expr(expr, ctx.columns)
-            .is_some_and(|s| matches!(s.ty, spg_storage::DataType::Timestamptz))
+        && let Some(text) = timestamptz_text(expr, &v, ctx)
     {
-        // v7.39 (tz epic) — per-VALUE session offset (DST zones
-        // vary within a statement); non-ISO DateStyles carry the
-        // zone designation instead of the numeric offset.
-        let off = ctx.session_tz_offset_at(*t);
-        let abbr = ctx.session_tz_abbrev_at(*t);
-        return Ok(Value::text(format::format_timestamptz_tz(
-            *t,
-            &ctx.render_style,
-            off,
-            abbr.as_deref(),
-        )));
+        return Ok(text);
     }
     // v7.39 (read01 utils/adt, datetime.c) — the relative
     // reserved words resolve against the transaction clock:
@@ -3735,6 +3721,108 @@ fn pg_typeof_as_regtype(
     })
 }
 
+/// The arguments of `concat`, `concat_ws` and `format` with each
+/// timestamptz one cast to text, which carries its offset; none when no
+/// argument is a timestamptz. Out of line: the evaluator's frame is what
+/// bounds expression depth.
+#[inline(never)]
+fn timestamptz_args_as_text(name: &str, args: &[Expr], ctx: &EvalContext<'_>) -> Option<Vec<Expr>> {
+    if !matches!(
+        name.to_ascii_lowercase().as_str(),
+        "concat" | "concat_ws" | "format"
+    ) {
+        return None;
+    }
+    let is_tstz = |a: &Expr| {
+        crate::describe::describe_expr(a, ctx.columns)
+            .is_some_and(|s| matches!(s.ty, spg_storage::DataType::Timestamptz))
+    };
+    args.iter().any(is_tstz).then(|| {
+        args.iter()
+            .map(|a| {
+                if is_tstz(a) {
+                    Expr::Cast {
+                        expr: alloc::boxed::Box::new(a.clone()),
+                        target: CastTarget::Text,
+                    }
+                } else {
+                    a.clone()
+                }
+            })
+            .collect()
+    })
+}
+
+/// `lhs || rhs`: a timestamptz operand is its text with the session's
+/// offset, and a date, interval or float one renders under the session
+/// style. Out of line: the evaluator's frame is what bounds expression
+/// depth.
+#[inline(never)]
+fn eval_concat_arm(
+    lhs: &Expr,
+    rhs: &Expr,
+    l: Value<'static>,
+    r: Value<'static>,
+    ctx: &EvalContext<'_>,
+) -> Result<Value<'static>, EvalError> {
+    use spg_sql::ast::BinOp;
+    let tz = |e: &Expr, v: Value<'static>| timestamptz_text(e, &v, ctx).unwrap_or(v);
+    let (l, r) = (tz(lhs, l), tz(rhs, r));
+    if ctx.render_style != format::RenderStyle::default() {
+        let styled = |v: Value<'static>| -> Value<'static> {
+            match &v {
+                Value::Date(_)
+                | Value::Timestamp(_)
+                | Value::Interval { .. }
+                | Value::Float(_)
+                | Value::Real(_) => {
+                    Value::text(values::value_to_text_styled(&v, &ctx.render_style))
+                }
+                _ => v,
+            }
+        };
+        return apply_binary(BinOp::Concat, styled(l), styled(r));
+    }
+    if ctx.mysql_dialect {
+        return apply_binary_mysql_unsigned(BinOp::Concat, lhs, rhs, l, r, ctx);
+    }
+    // a refused `||` names an untyped literal `unknown`, which only the
+    // expression can tell from `'x'::text`
+    let untyped = is_unknown_string_literal(lhs) || is_unknown_string_literal(rhs);
+    binop::apply_binary(BinOp::Concat, l, r).map_err(|e| {
+        if untyped {
+            name_untyped_concat_operands(e, lhs, rhs)
+        } else {
+            e
+        }
+    })
+}
+
+/// The text of a value whose expression is a timestamptz, with the session
+/// offset of that instant (a DST zone varies within a statement); none for
+/// any other value. The value alone cannot tell a timestamptz.
+fn timestamptz_text(
+    expr: &Expr,
+    v: &Value<'static>,
+    ctx: &EvalContext<'_>,
+) -> Option<Value<'static>> {
+    let Value::Timestamp(t) = v else {
+        return None;
+    };
+    crate::describe::describe_expr(expr, ctx.columns)
+        .is_some_and(|s| matches!(s.ty, spg_storage::DataType::Timestamptz))
+        .then(|| {
+            let abbr = ctx.session_tz_abbrev_at(*t);
+            let off = ctx.session_tz_offset_at(*t);
+            Value::text(format::format_timestamptz_tz(
+                *t,
+                &ctx.render_style,
+                off,
+                abbr.as_deref(),
+            ))
+        })
+}
+
 /// What a call answers, finished where the argument EXPRESSIONS matter:
 /// `pg_typeof`'s oid and `pg_collation_for`'s collation. Not an arm on
 /// `eval_expr`, whose debug frame the stack-depth guard measures.
@@ -3748,6 +3836,9 @@ fn eval_function_call_arm(
         && let Some(row_type) = crate::row_typeof::answer(args, ctx)
     {
         return Ok(row_type);
+    }
+    if let Some(texts) = timestamptz_args_as_text(name, args, ctx) {
+        return eval_function_call_arm(name, &texts, row, ctx);
     }
     let v = match eval_function_call_inner(name, args, row, ctx) {
         Ok(v) => v,
@@ -4316,17 +4407,8 @@ fn eval_function_call_positional(
         ];
         return crate::eval::strings::to_char_in_zone(&vals, Some((&abbrev, off)));
     }
-    // v7.39 (round 523) — `date_trunc(unit, tstz)` truncates on the
-    // LOCAL calendar in the session zone. It was truncating in UTC and
-    // rendering the result in the session zone, so under `SET TimeZone =
-    // 'Asia/Tokyo'` a day truncation answered `2020-01-01 09:00:00+09` —
-    // not a day boundary at all, and the wrong day for anything before
-    // 09:00. Every report grouped by day was cut nine hours late.
-    //
-    // The three-argument form already does exactly this, DST reverse
-    // lookup and all, so the session zone is passed to THAT rather than
-    // written a second time. Only a statically-known timestamptz shifts:
-    // a naive timestamp has no zone to be read in.
+    // `date_trunc(unit, tstz)` truncates on the session zone's calendar,
+    // through the three-argument form; a naive timestamp has no zone
     if args.len() == 2
         && (name.eq_ignore_ascii_case("date_trunc") || name.eq_ignore_ascii_case("date_bin"))
         && let Some(zone) = ctx.session_gucs.and_then(|g| g.get("timezone"))
@@ -4496,19 +4578,8 @@ fn eval_function_call_positional(
     {
         return Ok(Value::text::<alloc::string::String>("unknown".into()));
     }
-    // v7.37.16 — pg_typeof of a NULL cell reports the COLUMN's
-    // static type when it has one (PG: `VALUES (NULL),(1.5)`
-    // types the column numeric and its NULL row's pg_typeof says
-    // numeric, not unknown).
-    //
-    // A BARE `NULL` stays "unknown", as PG has it. That used to fall
-    // out of TEXT being absent from the name table — a NULL literal
-    // describes as TEXT, so the lookup returned None and the caller
-    // reported unknown. Round 871 filled that table in, which silently
-    // took the bare-NULL behaviour with it and broke
-    // `pg_typeof_null_returns_unknown`. The rule is now stated rather
-    // than emergent: an untyped NULL literal is unknown, a NULL that
-    // was cast reports what it was cast to.
+    // pg_typeof of a NULL reports the column's static type; a bare NULL
+    // literal is unknown, a cast one what it was cast to
     if args.len() == 1 && name.eq_ignore_ascii_case("pg_typeof") {
         if matches!(&args[0], Expr::Literal(spg_sql::ast::Literal::Null)) {
             return Ok(Value::text::<alloc::string::String>("unknown".into()));
@@ -4565,21 +4636,9 @@ fn eval_function_call_positional(
     // instead of `12:00:00`. Only kicks in when the picked value is a
     // bare Text and a non-text cast-target sibling exists.
     if name.eq_ignore_ascii_case("coalesce") && !args.is_empty() {
-        // v7.39 (round 609) — PG's COALESCE does not evaluate a branch past
-        // the first non-NULL one. This evaluated every branch into a `Vec`
-        // and so RAISED errors PG never raises: `coalesce(1, 1/0)`,
-        // `coalesce(NULL, 2, 1/0)` and `coalesce(1, NULL, 1/0)` all failed
-        // with "division by zero" where PG answers 1, 2 and 1.
-        //
-        // A branch after the pick is still READ for its type — that is what
-        // decides the result's, and `COALESCE(1, 2.5)` is numeric in both
-        // engines — but its error is discarded, because PG never runs it and
-        // so never reports it. A branch that fails contributes no type,
-        // which is the same as SPG having no declared type to widen to.
-        //
-        // The two `Vec`s this replaces cost two allocations a row even for
-        // `coalesce(id, 0)` over a plain INTEGER column, where the answer
-        // needs none.
+        // a branch past the first non-NULL one is read only for its type
+        // (`COALESCE(1, 2.5)` is numeric), and its error is discarded:
+        // `coalesce(1, 1/0)` is 1
         let mut result: Option<Value<'static>> = None;
         let mut tbuf = [spg_storage::DataType::Int; 8];
         let mut ntypes = 0usize;
@@ -5792,11 +5851,8 @@ pub fn eval_expr(
                     rc.into_owned(),
                     ctx,
                 );
-                // The owned call consumes the values; the rewrite needs the
-                // literal's text and the other side's type only on the ERROR
-                // path, so capture those two up front — the capture itself is
-                // gated on the cheap expr test, so a comparison with no
-                // unknown literal pays one branch.
+                // the error rewrite needs both values, kept only when a
+                // literal is unknown
                 let probe = (is_unknown_string_literal(lhs) || is_unknown_string_literal(rhs))
                     .then(|| (l.clone(), r.clone()));
                 return apply_binary_in(*op, l, r, ctx.mysql_dialect).map_err(|e| match &probe {
@@ -5806,14 +5862,7 @@ pub fn eval_expr(
             }
             let l = eval_expr(lhs, row, ctx)?;
             let r = eval_expr(rhs, row, ctx)?;
-            // v7.17.0 Phase 2.5 — collation-aware text comparison.
-            // When either operand of a comparison op references a
-            // column declared `COLLATE "case_insensitive"` (or any
-            // MySQL `_ci` collation), case-fold both sides before
-            // the byte-wise compare so `WHERE name = 'foo'` matches
-            // stored `'Foo'`. Non-Text values fall straight through
-            // — the helper is a no-op outside Text-Text equality
-            // and inequality.
+            // a case-insensitive collation folds both sides of a comparison
             let (l, r) = collation_fold_for_compare(*op, lhs, rhs, l, r, ctx);
             // 9.0.0 — pg_trgm resolves `%` and `<->` over two texts to its
             // own operators, and supplies eight more.
@@ -5829,64 +5878,17 @@ pub fn eval_expr(
             {
                 return Ok(out);
             }
-            // v7.39 (GUC knife 4) — `date/interval/float || text` textifies
-            // through the out-functions, which honour the session render
-            // style. Pre-render the style-sensitive operand here (the
-            // orthodox home is an implicit-cast node at type resolution;
-            // until then this keeps apply_binary style-free). Default
-            // style short-circuits — text_concat's own value_to_text
-            // produces the identical bytes.
-            if matches!(op, spg_sql::ast::BinOp::Concat)
-                && ctx.render_style != format::RenderStyle::default()
-            {
-                let styled = |v: Value<'static>| -> Value<'static> {
-                    match &v {
-                        Value::Date(_)
-                        | Value::Timestamp(_)
-                        | Value::Interval { .. }
-                        | Value::Float(_)
-                        | Value::Real(_) => {
-                            Value::text(values::value_to_text_styled(&v, &ctx.render_style))
-                        }
-                        _ => v,
-                    }
-                };
-                let (sl, sr) = (styled(l), styled(r));
-                return apply_binary(*op, sl, sr);
+            if matches!(op, spg_sql::ast::BinOp::Concat) {
+                return eval_concat_arm(lhs, rhs, l, r, ctx);
             }
-            // v7.38.13 — in PG mode `apply_binary_mysql_unsigned` checks a
-            // dialect flag and forwards, and `apply_binary_in` does the
-            // same; both take two 48-byte `Value`s by value. Skip them.
             if ctx.mysql_dialect {
                 apply_binary_mysql_unsigned(*op, lhs, rhs, l, r, ctx)
             } else {
-                // v7.39.13 — `||` against a `"char"` refuses, and PG names
-                // an untyped literal `unknown` in the refusal. SPG holds
-                // both `'x'` and `'x'::text` as `Value::Text`, so only the
-                // EXPRESSION can tell them apart — the same knowledge
-                // `unknown_literal_cmp_error` already uses one arm above,
-                // for comparisons. Reported by sentori: the refusal is
-                // right, the left-hand type named in it was not.
-                //
-                // On the error path only; a successful concat pays one
-                // branch on the op.
-                let untyped = matches!(op, spg_sql::ast::BinOp::Concat)
-                    && (is_unknown_string_literal(lhs) || is_unknown_string_literal(rhs));
-                // 9.0.0 — an unknown literal beside a TYPED operand is
-                // committed to that type and reported as the input
-                // function's error, for arithmetic as well as for
-                // comparison. Measured on PG 18.6: `1 + 'x'`, `1 - 'x'`,
-                // `'x' + 1` and `1.5 + 'x'` all answer
-                // `invalid input syntax for type …: "x"`, where SPG named
-                // the operator instead. The comparison spelling
-                // (`1 = 'x'`) already matched — one rewriter, two callers
-                // now.
-                let unknown_here =
-                    !untyped && (is_unknown_string_literal(lhs) || is_unknown_string_literal(rhs));
+                // an unknown literal beside a typed operand reports that
+                // type's input error (`1 + 'x'`)
+                let unknown_here = is_unknown_string_literal(lhs) || is_unknown_string_literal(rhs);
                 binop::apply_binary(*op, l, r).map_err(|e| {
-                    if untyped {
-                        name_untyped_concat_operands(e, lhs, rhs)
-                    } else if unknown_here {
+                    if unknown_here {
                         unknown_literal_operand_error(e, lhs, rhs, ctx)
                     } else {
                         e
@@ -5897,10 +5899,7 @@ pub fn eval_expr(
         Expr::Cast { expr, target } => eval_cast_arm(expr, target, row, ctx),
         Expr::FieldAccess { base, field } => eval_field_access_arm(base, field, row, ctx),
         Expr::IsNull { expr, negated } => eval_is_null_arm(expr, *negated, row, ctx),
-        // v7.39 (round 328, V45) — `x IS [NOT] TRUE | FALSE | UNKNOWN`.
-        // Out-of-line like its IS NULL neighbour: an inline body here
-        // grows every frame of the recursive evaluator, which is what
-        // tipped the 512KB depth guard in round 305.
+        // out of line, as every arm here: an inline body widens each frame
         Expr::BoolTest {
             expr,
             value,
