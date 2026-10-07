@@ -58,13 +58,11 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             "canceling statement due to statement timeout".to_string(),
         );
     }
-    // v7.38 (read01 P3.26) — an aborted-transaction rejection carries PG's
-    // 25P02 so clients recognise "commands ignored until end of block".
+    // "commands ignored until end of block" is 25P02
     if let EngineError::InFailedTransaction = e {
         return (alloc::borrow::Cow::Borrowed("25P02"), e.to_string());
     }
-    // v7.38 (read01 P4.02) — a single-row subquery that returned many rows
-    // is PG's 21000 CARDINALITY_VIOLATION.
+    // a single-row subquery that returned many rows is 21000
     if let EngineError::CardinalityViolation = e {
         return (alloc::borrow::Cow::Borrowed("21000"), e.to_string());
     }
@@ -272,6 +270,8 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             || msg.contains("interval out of range")
     {
         "22008"
+    } else if msg.contains("unsupported Unicode escape sequence") {
+        "22P05"
     } else if msg.contains("invalid input syntax for type date")
         || msg.contains("invalid input syntax for type timestamp")
     {

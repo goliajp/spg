@@ -148,20 +148,8 @@ pub fn spawn_listener(
     Ok(local)
 }
 
-/// v7.37.43-T4 — split a PG simple-query SQL body into top-level
-/// statements at unquoted, unparenthesized `;` separators.
-///
-/// PG's simple-query protocol explicitly accepts a script with
-/// multiple statements separated by `;` (see PG docs §53.2.2 — "Simple
-/// Query"). `sqlx::migrate!()` relies on this: every migration file
-/// is submitted as one Query message and the server executes each
-/// statement in order. Before this change SPG's parser bailed on
-/// the second statement with "expected end of input, got Create",
-/// which broke every sqlx-migrate user (sentori, mailrs, and every
-/// drop-in port via sqlx 0.8).
-///
-/// The splitter respects PG lexer boundaries — `;` inside any of
-/// the constructs below is NOT a separator:
+/// A simple-query body split into its statements at the `;` outside
+/// these, which PG's lexer does not end a statement in:
 ///   * single-quoted strings `'…'` (incl. `''` escape)
 ///   * double-quoted identifiers `"…"` (incl. `""` escape)
 ///   * `--` line comments through end-of-line
@@ -7946,9 +7934,12 @@ fn send_error_full(
     body.push(b'C');
     body.extend_from_slice(sqlstate.as_bytes());
     body.push(0);
-    // v7.39 (GUC knife 5) — split a trailing "\nHINT:  ..." into its
-    // own H field, like PG (the DateStyle input hint rides this).
-    // Split a trailing " DETAIL: ..." into its own D field, like PG.
+    // a trailing CONTEXT, DETAIL and HINT each go in their own field
+    let (msg, written_context) = match msg.split_once("\nCONTEXT:  ") {
+        Some((m, c)) => (m, Some(c)),
+        None => (msg, None),
+    };
+    let context = context.or(written_context);
     let (main, detail, hint) = spg_engine::sqlstate::split_detail_and_hint(msg);
     // v7.39 — engine constraint errors ride EngineError::Unsupported,
     // whose Display prefixes "unsupported: ". That prefix is only

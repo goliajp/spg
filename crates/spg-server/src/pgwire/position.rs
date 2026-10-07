@@ -96,6 +96,23 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     .split_whitespace()
                     .take(4)
                     .any(|w| w.eq_ignore_ascii_case("aggregate"));
+                // a JSON input error is under the literal that reads that way
+                let bare_msg = crate::strip_internal_error_prefixes(&msg);
+                if bare_msg.starts_with("invalid input syntax for type json")
+                    || bare_msg.starts_with("unsupported Unicode escape sequence")
+                {
+                    let explains = |lit: &str| {
+                        [true, false].into_iter().any(|jsonb| {
+                            spg_engine::json_errors::explain(lit, jsonb).as_deref()
+                                == Some(bare_msg)
+                        })
+                    };
+                    return spg_sql::parser::string_literal_position_where(
+                        sql,
+                        spg_sql::lexer::Dialect::PG,
+                        explains,
+                    );
+                }
                 if let Some(v) = crate::strip_internal_error_prefixes(&msg)
                     .strip_prefix("invalid input syntax for type ")
                     .filter(|_| !initcond)

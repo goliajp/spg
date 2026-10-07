@@ -87,19 +87,8 @@ fn is_dump_noise_statement(lc: &str) -> bool {
     )
 }
 
-/// v7.37.43-T4 — PG-unreserved keywords that are legal identifiers
-/// per `pg_get_keywords()`. SPG tokenizes these as named variants
-/// so the parser can dispatch on them in their owning contexts
-/// (`RELEASE SAVEPOINT`, `SHOW name`, `BEGIN`/`COMMIT`/`ROLLBACK`,
-/// `CREATE INDEX`, etc.), but they MUST stay usable as table /
-/// column / alias names — that's the PG contract for unreserved
-/// keywords (see PG docs Appendix C.1).
-///
-/// Returns the canonical lowercase identifier text when the token
-/// belongs to PG's unreserved class, `None` otherwise. Used by
-/// `expect_ident_like` (column / table / alias names) so the
-/// generalisation applies everywhere an identifier may appear,
-/// not just in the contexts these tokens were introduced for.
+/// The lowercase text of a keyword PG leaves unreserved, which stays a
+/// legal table, column or alias name wherever an identifier may appear.
 fn unreserved_keyword_text(tok: &Token) -> Option<String> {
     // 9.0.0 (N16) — the SPELLING comes from the lexer, which owns it.
     // This list answers the other question, which is PostgreSQL's
@@ -748,10 +737,19 @@ pub fn identifier_position(input: &str, dialect: lexer::Dialect, name: &str) -> 
 /// `invalid input syntax for type …: "x"`.
 #[must_use]
 pub fn string_literal_position(input: &str, dialect: lexer::Dialect, value: &str) -> Option<usize> {
+    string_literal_position_where(input, dialect, |s| s == value)
+}
+
+/// The position of the first string literal whose text `pick` accepts.
+pub fn string_literal_position_where(
+    input: &str,
+    dialect: lexer::Dialect,
+    pick: impl Fn(&str) -> bool,
+) -> Option<usize> {
     let (tokens, offsets) = lexer::tokenize_with_offsets(input, dialect).ok()?;
     let i = tokens
         .iter()
-        .position(|t| matches!(t, Token::String(s) if s == value))?;
+        .position(|t| matches!(t, Token::String(s) if pick(s)))?;
     let byte_off = *offsets.get(i)?;
     if byte_off > input.len() || !input.is_char_boundary(byte_off) {
         return None;

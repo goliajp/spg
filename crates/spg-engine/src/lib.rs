@@ -127,6 +127,7 @@ mod join;
 mod join_using;
 mod joinfold;
 pub mod json;
+pub mod json_errors;
 pub mod largeobject;
 mod limit_expr;
 mod lock_waits;
@@ -440,16 +441,9 @@ pub enum EngineError {
     /// write lock — doing so would stop the whole server, including the
     /// transaction whose commit would release the lock.
     LockWouldBlock,
-    /// v7.40.12 — a `SERIALIZABLE READ ONLY DEFERRABLE` transaction is
-    /// waiting for a snapshot it can run against without serialization
-    /// failures, which means waiting for every concurrent SERIALIZABLE
-    /// read-write transaction to finish. Like `LockWouldBlock`, the WAIT
-    /// cannot happen inside the engine lock -- that would stop the very
-    /// connection whose COMMIT ends it -- so the engine reports this and
-    /// the host retries after the guard drops.
-    ///
-    /// Measured on PG 18.6: the wait is cancelled by `statement_timeout`
-    /// and NOT by `lock_timeout`.
+    /// A `SERIALIZABLE READ ONLY DEFERRABLE` transaction waits for every
+    /// concurrent serializable writer; as with `LockWouldBlock` the host
+    /// retries outside the engine lock. `statement_timeout` cancels it.
     DeferrableWouldBlock,
     /// v7.39 (round 299) — granting the wait would close a wait-for
     /// cycle. PG's 40P01.

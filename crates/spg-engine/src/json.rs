@@ -871,28 +871,10 @@ pub fn path_walk(lhs: &Value, rhs: &Value, as_text: bool) -> Result<Value<'stati
 ///   - Objects: every (key, value) in rhs exists in lhs with a
 ///     containing value
 ///   - Arrays: every element in rhs has a containing element in lhs
-/// v7.38.19 — does the top level carry this key, answered by walking
-/// the bytes instead of building a document.
-///
-/// `?`, `?|` and `?&` each called `parse` on the left side, which
-/// allocates every key and every value of the whole document in order
-/// to answer whether ONE key is present. The accessor beside them
-/// (`->`, `->>`) has scanned bytes since v7.38.9 and skips validating a
-/// value that came out of storage; the existence operators were reading
-/// the same column and paying a document for it.
-///
-/// Measured on 25,000 rows of an 885-byte document with 41 keys:
-/// `d ? 'target'` took 246.591 ms against PostgreSQL 18's 2.291. On
-/// sentori's own four-key `traits`, 200,000 rows, 44.0 against 6.097 --
-/// and `traits->>'plan'`, which finds the same key AND copies the value
-/// out, took 14.137. Locating cost three times what locating and
-/// copying cost.
-///
-/// `None` = the top level is not a shape `?` can be true of, which the
+/// Whether the top level carries `key`, read off the bytes rather than a
+/// built document: an object's keys, an array's string elements or a bare
+/// string, as PostgreSQL's `?` tests. None for any other shape, which the
 /// callers answer as false.
-///
-/// PostgreSQL's `?` tests three shapes: an object's KEYS, an array's
-/// string ELEMENTS, and a bare string. All three are here.
 fn scan_has_key(src: &str, key: &str) -> Option<bool> {
     let mut found = [false];
     scan_mark_keys(src, &KeyList::One(key), &mut found)?;
@@ -1245,35 +1227,9 @@ pub fn contains(lhs: &Value, rhs: &Value) -> Result<Value<'static>, EvalError> {
 /// or a located slice that will not parse.
 /// v7.38.19 — flat containment answered from both documents' BYTES.
 ///
-/// v7.38.9 stopped building a tree for the LEFT document, which is the
-/// big one. What stayed was a tree for the RIGHT — a CONSTANT in every
-/// `WHERE … @> '{…}'` there is — rebuilt on every matched row, plus one
-/// more parse per located value on the left.
-///
-/// `@>` rides the GIN index, so what shows is the recheck per MATCHED
-/// row. On sentori's 200,000-row `events`:
-///
-/// ```text
-/// traits @> '{"plan":"pro"}'                 66,667 rows   18.713 ms   PG 8.193
-/// traits @> '{"plan":"pro","country":"jp"}'  16,667 rows    8.154      PG 4.387
-/// … plus "version":"7"                            0 rows    0.631      PG 0.808
-/// ```
-///
-/// The last line is what named it: with nothing to recheck we are
-/// FASTER than PostgreSQL. The whole gap is per-matched-row, and it
-/// grew by about 70 ns for each key added to the constant — two
-/// allocations a key, which is what building a document costs.
-///
-/// `None` = not a shape this can decide; the caller builds the trees.
-///
-/// Byte equality is only value equality for tokens that denote
-/// themselves. `'{"a":1.00}'::jsonb @> '{"a":1.0}'` is TRUE in
-/// PostgreSQL 18.4 and the two tokens differ, because jsonb numbers
-/// compare numerically while keeping the scale they were written with —
-/// so numbers are handed to the parser. A string carrying an escape is
-/// refused for the same reason from the other direction: `"\u0078"` and
-/// `"x"` are the same string, and only one of them is what canonical
-/// jsonb stores.
+/// Whether a token's bytes are its value, so byte equality is value
+/// equality: not a number (jsonb compares numbers by value, keeping their
+/// scale) nor a string with an escape (`"\u0078"` is `"x"`).
 fn token_denotes_itself(tok: &str) -> bool {
     match tok.as_bytes().first() {
         Some(b'"') => !tok.as_bytes().contains(&b'\\'),
@@ -1596,6 +1552,12 @@ impl core::fmt::Display for ParseError {
     }
 }
 
+/// Whether `src` is `json` input. The type keeps the text as written, so
+/// unlike jsonb it takes a lone surrogate and `\u0000`.
+pub(crate) fn is_json_text(src: &str) -> bool {
+    parse(src).is_ok() || crate::json_errors::explain(src, false).is_none()
+}
+
 pub fn parse(src: &str) -> Result<JsonValue, ParseError> {
     let bytes = src.as_bytes();
     let mut p = 0;
@@ -1811,18 +1773,25 @@ fn parse_string(bytes: &[u8], p: &mut usize) -> Result<String, ParseError> {
                         *p += 1;
                     }
                     b'u' => {
-                        if *p + 5 > bytes.len() {
-                            return Err(ParseError::Truncated);
-                        }
-                        let hex = &bytes[*p + 1..*p + 5];
-                        let n = u32::from_str_radix(
-                            core::str::from_utf8(hex)
-                                .map_err(|_| ParseError::InvalidEscape(start))?,
-                            16,
-                        )
-                        .map_err(|_| ParseError::InvalidEscape(start))?;
-                        out.push(char::from_u32(n).ok_or(ParseError::InvalidEscape(start))?);
+                        let n = hex4(bytes, *p + 1).ok_or(ParseError::InvalidEscape(start))?;
                         *p += 5;
+                        // a high surrogate pairs with the low one after it;
+                        // alone, either half, and NUL, are no text
+                        let n = if (0xD800..0xDC00).contains(&n) {
+                            let low = (bytes.get(*p..*p + 2) == Some(b"\\u"))
+                                .then(|| hex4(bytes, *p + 2))
+                                .flatten()
+                                .filter(|l| (0xDC00..0xE000).contains(l))
+                                .ok_or(ParseError::InvalidEscape(start))?;
+                            *p += 6;
+                            0x10000 + ((n - 0xD800) << 10) + (low - 0xDC00)
+                        } else {
+                            n
+                        };
+                        match char::from_u32(n) {
+                            Some(c) if n != 0 => out.push(c),
+                            _ => return Err(ParseError::InvalidEscape(start)),
+                        }
                     }
                     _ => return Err(ParseError::InvalidEscape(start)),
                 }
@@ -1849,6 +1818,15 @@ fn parse_string(bytes: &[u8], p: &mut usize) -> Result<String, ParseError> {
     Err(ParseError::Truncated)
 }
 
+/// The four hex digits at `at`, as a code unit.
+fn hex4(bytes: &[u8], at: usize) -> Option<u32> {
+    let hex = core::str::from_utf8(bytes.get(at..at + 4)?).ok()?;
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(hex, 16).ok()
+}
+
 fn parse_bool(bytes: &[u8], p: &mut usize) -> Result<JsonValue, ParseError> {
     if bytes[*p..].starts_with(b"true") {
         *p += 4;
@@ -1872,16 +1850,26 @@ fn parse_null(bytes: &[u8], p: &mut usize) -> Result<JsonValue, ParseError> {
 
 fn parse_number(bytes: &[u8], p: &mut usize) -> Result<JsonValue, ParseError> {
     let start = *p;
+    let digits = |p: &mut usize| {
+        let from = *p;
+        while *p < bytes.len() && bytes[*p].is_ascii_digit() {
+            *p += 1;
+        }
+        *p > from
+    };
     if bytes[*p] == b'-' {
         *p += 1;
     }
-    while *p < bytes.len() && bytes[*p].is_ascii_digit() {
+    // no leading zero, and a point or an exponent has digits after it
+    if bytes.get(*p) == Some(&b'0') {
         *p += 1;
+    } else if !digits(p) {
+        return Err(ParseError::InvalidNumber(start));
     }
     if *p < bytes.len() && bytes[*p] == b'.' {
         *p += 1;
-        while *p < bytes.len() && bytes[*p].is_ascii_digit() {
-            *p += 1;
+        if !digits(p) {
+            return Err(ParseError::InvalidNumber(start));
         }
     }
     if *p < bytes.len() && matches!(bytes[*p], b'e' | b'E') {
@@ -1889,8 +1877,8 @@ fn parse_number(bytes: &[u8], p: &mut usize) -> Result<JsonValue, ParseError> {
         if *p < bytes.len() && matches!(bytes[*p], b'+' | b'-') {
             *p += 1;
         }
-        while *p < bytes.len() && bytes[*p].is_ascii_digit() {
-            *p += 1;
+        if !digits(p) {
+            return Err(ParseError::InvalidNumber(start));
         }
     }
     let text = core::str::from_utf8(&bytes[start..*p])

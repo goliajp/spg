@@ -368,9 +368,7 @@ pub(crate) fn array_literal_widen(items: alloc::vec::Vec<Value<'static>>) -> Val
     Value::IntArray(out)
 }
 
-/// v7.39 (round 325, V57) — PG's message for a literal that will not
-/// become an array, DETAIL and all. Measured on PG 18.4 (INSERT into a
-/// typed column):
+/// PG's message for a literal that will not become an array, DETAIL and all:
 ///
 /// | literal | DETAIL |
 /// |---|---|
@@ -379,10 +377,7 @@ pub(crate) fn array_literal_widen(items: alloc::vec::Vec<Value<'static>>) -> Val
 /// | `{1,2}}` · `{1,2}x` | `Junk after closing right brace.` |
 /// | `{1,}` | `Unexpected "}" character.` |
 ///
-/// The `" DETAIL: "` separator is the one the wire splits into the
-/// ErrorResponse `D` field. An element that fails to convert is NOT this
-/// error: PG reports the ELEMENT type's own input-syntax error, which is
-/// what the per-element coercion below already produces.
+/// An element that fails to convert reports its own type's input error.
 #[must_use]
 pub(crate) fn malformed_array_literal(text: &str) -> alloc::string::String {
     let t = text.trim();
@@ -4689,17 +4684,20 @@ pub(crate) fn coerce_value(
     {
         let bad = || {
             EngineError::Eval(crate::eval::EvalError::TypeMismatch {
-                detail: alloc::string::String::from("invalid input syntax for type json"),
+                detail: crate::json_errors::explain(s.as_ref(), expected == DataType::Jsonb)
+                    .unwrap_or_else(|| {
+                        alloc::string::String::from("invalid input syntax for type json")
+                    }),
             })
         };
         return if expected == DataType::Jsonb {
             crate::json::canonicalize_jsonb(s.as_ref())
                 .map(Value::json)
                 .map_err(|_| bad())
+        } else if crate::json::is_json_text(s.as_ref()) {
+            Ok(Value::json(s.clone()))
         } else {
-            crate::json::parse(s.as_ref())
-                .map_err(|_| bad())
-                .map(|_| Value::json(s.clone()))
+            Err(bad())
         };
     }
     let coerced: Option<Value<'static>> = match (v, expected) {

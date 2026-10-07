@@ -509,12 +509,11 @@ pub fn cast_value_ref_in(
         CastTarget::Json => match v {
             Value::Json(s) => Ok(Value::json(s)),
             // the text is kept as written, once it is JSON
-            Value::Text(s) => match crate::json::parse(s.as_ref()) {
-                Ok(_) => Ok(Value::json(s)),
-                Err(_) => Err(EvalError::TypeMismatch {
-                    detail: alloc::string::String::from("invalid input syntax for type json"),
-                }),
-            },
+            Value::Text(s) if crate::json::is_json_text(s.as_ref()) => Ok(Value::json(s)),
+            Value::Text(s) => Err(EvalError::TypeMismatch {
+                detail: crate::json_errors::explain(s.as_ref(), false)
+                    .unwrap_or_else(|| String::from("invalid input syntax for type json")),
+            }),
             other => Err(EvalError::TypeMismatch {
                 detail: alloc::format!(
                     "::json only accepts TEXT-shape inputs, got {}",
@@ -528,7 +527,8 @@ pub fn cast_value_ref_in(
             Value::Json(s) | Value::Text(s) => match crate::json::canonicalize_jsonb(s.as_ref()) {
                 Ok(c) => Ok(Value::json(c)),
                 Err(_) => Err(EvalError::TypeMismatch {
-                    detail: alloc::string::String::from("invalid input syntax for type json"),
+                    detail: crate::json_errors::explain(s.as_ref(), true)
+                        .unwrap_or_else(|| String::from("invalid input syntax for type json")),
                 }),
             },
             other => Err(EvalError::TypeMismatch {

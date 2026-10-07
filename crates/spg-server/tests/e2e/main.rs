@@ -258,6 +258,7 @@ mod e2e_join_collation_920;
 mod e2e_join_filters_920;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_json;
+mod e2e_json_input_errors_920;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_json_path;
 mod e2e_json_timestamptz_wire_v7409;
