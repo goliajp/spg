@@ -159,6 +159,9 @@ impl crate::Engine {
         mut c: spg_sql::ast::ColumnDef,
         mysql: bool,
     ) -> Result<spg_storage::ColumnSchema, crate::EngineError> {
+        if let Some(e) = c.default.as_mut() {
+            self.fold_relative_default(e, crate::conversions::column_type_to_data_type(c.ty))?;
+        }
         let reg_default = self.take_reg_default(&mut c)?;
         let written = c.default.take();
         let mut fitted = written.clone();
@@ -208,5 +211,35 @@ impl crate::Engine {
         };
         let text = alloc::format!("'{}'::{ty}", shown.replace('\'', "''"));
         Ok(Some((v, text)))
+    }
+
+    /// A default written as `'now'`, `'today'` and the like is read once,
+    /// now, in the session's zone, as PostgreSQL stores it: the column
+    /// defaults to that fixed value.
+    pub(crate) fn fold_relative_default(
+        &self,
+        e: &mut Expr,
+        ty: DataType,
+    ) -> Result<(), crate::EngineError> {
+        let text = match &*e {
+            Expr::Literal(Literal::String(s)) => s,
+            Expr::Cast { expr, .. } => match expr.as_ref() {
+                Expr::Literal(Literal::String(s)) => s,
+                _ => return Ok(()),
+            },
+            _ => return Ok(()),
+        };
+        let Some(target) = crate::eval::relative_dates::relative_word_target(text, ty) else {
+            return Ok(());
+        };
+        let cast = Expr::Cast {
+            expr: Box::new(Expr::Literal(Literal::String(text.clone()))),
+            target,
+        };
+        let ctx = self.ev_ctx(&[], None);
+        let v = crate::eval::eval_expr(&cast, &Row::new(alloc::vec::Vec::new()), &ctx)
+            .map_err(crate::EngineError::Eval)?;
+        *e = Expr::Literal(Literal::String(crate::eval::value_to_text_typed(&v, &ty)));
+        Ok(())
     }
 }

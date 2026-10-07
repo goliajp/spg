@@ -47,6 +47,7 @@ pub(crate) mod math;
 pub(crate) mod reg_arrays;
 pub(crate) mod reg_types;
 mod regexp;
+pub(crate) mod relative_dates;
 mod resolve;
 mod sequence_fns;
 pub(crate) mod strings;
@@ -3104,34 +3105,14 @@ fn eval_cast_arm(
     {
         return Ok(text);
     }
-    // v7.39 (read01 utils/adt, datetime.c) — the relative
-    // reserved words resolve against the transaction clock:
-    // 'today'/'tomorrow'/'yesterday' are midnight dates, 'now'
-    // is the current instant ('now'::date = today). Clockless
-    // engines fall through to the parser (which rejects them).
-    if matches!(
-        target,
-        CastTarget::Date | CastTarget::Timestamp | CastTarget::Timestamptz
-    ) && let Value::Text(word) = &v
-        && let Some(clock) = ctx.clock
+    // `today`, `tomorrow`, `yesterday` and `now`, in the session's zone
+    if let Value::Text(word) = &v
+        && let Some(resolved) = relative_dates::relative_date(word, target, ctx)
     {
-        let w = word.trim().to_ascii_lowercase();
-        if matches!(w.as_str(), "today" | "tomorrow" | "yesterday" | "now") {
-            let now_us = clock();
-            let today = i32::try_from(now_us.div_euclid(86_400_000_000)).ok();
-            if let Some(today) = today {
-                let day = match w.as_str() {
-                    "tomorrow" => today + 1,
-                    "yesterday" => today - 1,
-                    _ => today,
-                };
-                return Ok(match (&target, w.as_str()) {
-                    (CastTarget::Date, _) => Value::Date(day),
-                    (_, "now") => Value::Timestamp(now_us),
-                    _ => Value::Timestamp(crate::conversions::date_days_to_micros(day)),
-                });
-            }
-        }
+        return match target {
+            CastTarget::Named(_) => cast::cast_value(resolved, target.clone()),
+            _ => Ok(resolved),
+        };
     }
     // v7.39 (GUC knife 5) — text INPUT to date/timestamp under a
     // non-MDY DateOrder disambiguates by the session order

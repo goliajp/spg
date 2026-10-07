@@ -114,6 +114,16 @@ fn assign(
     {
         return rows::fit_row(args, comp, k, scope, cat);
     }
+    // a relative date word reads in the session's zone, through its cast
+    if let Expr::Literal(spg_sql::ast::Literal::String(s)) = &*e
+        && let Some(target) = crate::eval::relative_dates::relative_word_target(s, col.ty)
+    {
+        *e = Expr::Cast {
+            expr: alloc::boxed::Box::new(e.clone()),
+            target,
+        };
+        return Ok(());
+    }
     let stringy = |o: i64| matches!(o, 19 | 25 | 1042 | 1043);
     let Some(from) = settled(e, scope, cat) else {
         // any other operator's value goes into a string by its text form

@@ -7925,17 +7925,9 @@ fn source_temporal_type(
     }
 }
 
-/// 9.2.0 — one VALUES cell, read the way the session would read it.
-///
-/// VALUES goes through the context-free literal walker, which converts an
-/// instant to a local type as though the session were on UTC. Measured
-/// under `SET TIME ZONE 'Asia/Tokyo'` on the published 9.1.0:
-/// `INSERT … VALUES (now()::timestamp)` stored a value nine hours behind
-/// PostgreSQL 18's, `now()::text` lost its `+09`, while the same
-/// expressions through `INSERT … SELECT` — the full evaluator, which
-/// carries the session — were right. So a cell that turns an instant
-/// into a local reading is handed to that evaluator; every other cell is
-/// the walker's, as before.
+/// One VALUES cell. The literal walker reads as though the session were
+/// on UTC, so a cell that turns an instant into a local reading, or names
+/// a relative date, goes to the session's evaluator instead.
 fn values_cell_to_value(
     e: Expr,
     catalog: Option<&spg_storage::Catalog>,
@@ -7948,13 +7940,15 @@ fn values_cell_to_value(
     }
     if let Some(sess) = sess
         && let Expr::Cast { expr, target } = &e
-        && matches!(
+        && ((matches!(
             target,
             spg_sql::ast::CastTarget::Timestamp
                 | spg_sql::ast::CastTarget::Date
                 | spg_sql::ast::CastTarget::Text
-        )
-        && expr_names_an_instant(expr, order)
+        ) && expr_names_an_instant(expr, order))
+            // `today` and its kin read the session's calendar
+            || matches!(expr.as_ref(), Expr::Literal(spg_sql::ast::Literal::String(w))
+                if crate::eval::relative_dates::relative_word_target(w, spg_storage::DataType::Date).is_some()))
     {
         let no_columns: Vec<ColumnSchema> = Vec::new();
         let mut ctx = EvalContext::new(&no_columns, None).with_session(sess);
@@ -7972,6 +7966,11 @@ fn expr_names_an_instant(e: &Expr, order: crate::eval::DateOrder) -> bool {
         crate::eval::parse_timestamp_literal_tz_ordered_pub(s, order)
             .is_some_and(|(_, had_tz)| had_tz)
     };
+    // `today` and its kin read as a timestamptz are an instant already
+    let instant_text = |s: &str| {
+        text_carries_offset(s)
+            || crate::eval::relative_dates::relative_word_target(s, DataType::Date).is_some()
+    };
     match e {
         Expr::Literal(spg_sql::ast::Literal::String(s)) => text_carries_offset(s),
         Expr::Literal(spg_sql::ast::Literal::TimestampTz { .. }) => true,
@@ -7979,7 +7978,7 @@ fn expr_names_an_instant(e: &Expr, order: crate::eval::DateOrder) -> bool {
             // A naive type, whatever the literal says.
             spg_sql::ast::CastTarget::Timestamp | spg_sql::ast::CastTarget::Date => false,
             spg_sql::ast::CastTarget::Timestamptz => match &**expr {
-                Expr::Literal(spg_sql::ast::Literal::String(s)) => text_carries_offset(s),
+                Expr::Literal(spg_sql::ast::Literal::String(s)) => instant_text(s),
                 _ => true,
             },
             // v7.39.13 — and the same cast spelled as a NAME.
@@ -7997,7 +7996,7 @@ fn expr_names_an_instant(e: &Expr, order: crate::eval::DateOrder) -> bool {
                     || n.eq_ignore_ascii_case("timestamp with time zone") =>
             {
                 match &**expr {
-                    Expr::Literal(spg_sql::ast::Literal::String(s)) => text_carries_offset(s),
+                    Expr::Literal(spg_sql::ast::Literal::String(s)) => instant_text(s),
                     _ => true,
                 }
             }

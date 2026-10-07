@@ -165,7 +165,6 @@ impl Engine {
         column: &str,
         e: &mut Expr,
     ) -> Result<Expr, EngineError> {
-        let written = e.clone();
         let cat = self.active_catalog();
         let col = cat.get(tbl).and_then(|t| {
             t.schema()
@@ -173,9 +172,12 @@ impl Engine {
                 .iter()
                 .find(|c| c.name.eq_ignore_ascii_case(column))
         });
-        if let Some(col) = col {
-            self.fit_default(&col.clone(), e)?;
-        }
+        let Some(col) = col.cloned() else {
+            return Ok(e.clone());
+        };
+        self.fold_relative_default(e, col.ty)?;
+        let written = e.clone();
+        self.fit_default(&col, e)?;
         Ok(written)
     }
 }
