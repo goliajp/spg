@@ -4864,14 +4864,11 @@ const REDO_META_MARKER: u8 = 0xFF;
 /// metadata shape changes; an unknown value is a hard decode error.
 const REDO_META_VERSION: u8 = 1;
 
-/// v7.37.15 (Epic W durable-tombstone slice) — process-wide count of
-/// [`RowChange::Tombstone`] targets that `apply_redo` could NOT resolve
-/// to a row by `RowId`. A non-zero value is expected only across a
-/// checkpoint boundary (the table's ids are reassigned on deserialize
-/// and the V6 envelope does not yet persist them), where a tombstone
-/// naming a pre-checkpoint row is left visible rather than mis-applied.
-/// Surfaced for observability; never affects correctness of the resolved
-/// tombstones. Read via [`unresolved_tombstone_count`].
+/// Process-wide count of [`RowChange::Tombstone`] targets `apply_redo`
+/// could not resolve to a row by `RowId`. A snapshot keeps each row's id
+/// (FILE_VERSION 53 on), so a tombstone naming a row from before the last
+/// checkpoint resolves; one that does not names a row no snapshot or redo
+/// run produced, and is skipped rather than applied to another row.
 static UNRESOLVED_TOMBSTONES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// v7.39 (flip crash-replay P0) — observability read for the replay
@@ -8066,18 +8063,8 @@ impl Catalog {
                         let _ = table.mark_row_deleted(slot, *xmax);
                     }
                     None => {
-                        // The target row was not produced by THIS redo
-                        // run and its id was not in the run-start
-                        // snapshot — the documented cross-checkpoint
-                        // limitation: after a checkpoint restore the
-                        // table's ids are reassigned (not yet persisted
-                        // in the envelope), so a tombstone naming a
-                        // pre-checkpoint row cannot be resolved by id.
-                        // Skipping leaves the row visible (identical to
-                        // the pre-Epic-W non-durable behaviour); it is
-                        // never a correctness regression, only an
-                        // unclosed durability gap the V6 envelope slice
-                        // closes. Counted for observability.
+                        // a row neither this run nor the snapshot holds:
+                        // skipped, never applied to another row, counted
                         UNRESOLVED_TOMBSTONES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
                     }
                 }
