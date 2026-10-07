@@ -188,7 +188,7 @@ pub mod subquery;
 pub mod subscriptions;
 mod substitute;
 mod system_catalog;
-pub use system_catalog::pg_atttypmod;
+pub use system_catalog::{column_atttypmod, pg_atttypmod};
 mod table_access;
 mod table_locks;
 pub mod tempstore;

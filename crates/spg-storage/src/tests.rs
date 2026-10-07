@@ -1094,6 +1094,8 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
     // own list beside the ALWAYS one so an 8.0.x image still reads.
     // FIFTEENTH.
     const EMPTY_IDENTITY_BY_DEFAULT_APPENDIX: usize = 2;
+    // 9.2.0 — the time-precision appendix (FILE_VERSION 115): a u16 0.
+    const EMPTY_TIME_PRECISION_APPENDIX: usize = 2;
     // 9.2.0 — schema ACLs and default privileges (FILE_VERSION 106): two
     // `u32` counts of 0. SIXTEENTH.
     const EMPTY_SCHEMA_ACLS_APPENDIX: usize = 8;
@@ -1127,6 +1129,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
         + EMPTY_MYSQL_FLOAT_MD_APPENDIX
         + EMPTY_IDENTITY_ALWAYS_APPENDIX
         + EMPTY_IDENTITY_BY_DEFAULT_APPENDIX
+        + EMPTY_TIME_PRECISION_APPENDIX
         + EMPTY_SCHEMA_ACLS_APPENDIX;
     let mut v52 = Vec::with_capacity(v53.len() - appendix.len() - trailing_v53plus - tail_v60plus);
     v52.extend_from_slice(&v53[..start - trailing_v53plus]);

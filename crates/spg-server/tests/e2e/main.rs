@@ -8,6 +8,7 @@ mod e2e_aggregate_acl_920;
 mod e2e_alter_function_overloads_920;
 mod e2e_alter_hierarchy_920;
 mod e2e_alter_rebuild;
+mod e2e_alter_type_dead_versions_920;
 #[allow(
     clippy::cast_lossless,
     clippy::cast_possible_truncation,
@@ -605,6 +606,7 @@ mod e2e_tx;
 mod e2e_tx_single_fsync_round177;
 mod e2e_type_acls_920;
 mod e2e_type_layout_920;
+mod e2e_type_precision_920;
 mod e2e_unknown_column_empty_v7392;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_update_delete;

@@ -384,8 +384,15 @@ impl Engine {
                 user_type,
                 using,
                 collation,
+                time_precision,
                 ..
-            } => self.alter_column_type(tbl, column, (new_type, user_type), using, collation),
+            } => self.alter_column_type(
+                tbl,
+                column,
+                (new_type, user_type, time_precision),
+                using,
+                collation,
+            ),
             T::AddTableConstraint { constraint, token } => {
                 self.alter_add_table_constraint(tbl, constraint, token)
             }
@@ -1471,7 +1478,11 @@ impl Engine {
         self.alter_column_type(
             tbl,
             column.clone(),
-            (definition.ty, definition.user_type_ref.clone()),
+            (
+                definition.ty,
+                definition.user_type_ref.clone(),
+                definition.time_precision,
+            ),
             None,
             None,
         )?;
@@ -2057,17 +2068,8 @@ impl Engine {
                 // on the leading column using the
                 // user-supplied or synthesised name.
                 //
-                // v7.39 (round 431) — the outcome now matches a measured
-                // MariaDB 11 run in three ways it did not before:
-                //   * a second index on an already-indexed column is
-                //     BUILT, not skipped. Skipping it made the following
-                //     `DROP INDEX <that name>` fail with "does not
-                //     exist" — the name was never registered.
-                //   * a name collision raises 42710 (MariaDB: 1061
-                //     "Duplicate key name") instead of being swallowed.
-                //   * an unknown column raises 42703 (MariaDB: 1072 "Key
-                //     column doesn't exist in table") instead of being
-                //     swallowed into a no-op.
+                // as MariaDB: a second index on an indexed column is built, a name
+                // collision is 42710 and an unknown column 42703
                 let leading = &columns[0];
                 let idx_name = match name {
                     Some(n) => n.clone(),
@@ -7771,6 +7773,7 @@ pub(crate) fn column_def_to_schema(c: ColumnDef, mysql: bool) -> Result<ColumnSc
     // precision of a MySQL temporal column. Drives write-path truncation
     // and render padding; None keeps PG's full-microsecond behaviour.
     schema.mysql_fsp = c.mysql_fsp;
+    schema.time_precision = c.time_precision;
     schema.mysql_declared_timestamp = c.mysql_declared_timestamp;
     schema.mysql_float_md = c.mysql_float_md;
     // v7.39 (round 389, type-fidelity epic P4a) — a "real" SMALLINT /
@@ -8065,17 +8068,8 @@ impl Engine {
                 }
                 spg_storage::RowChange::Delete { rowids, .. }
                 | spg_storage::RowChange::Tombstone { rowids, .. } => {
-                    // v7.39 (round 740) — TOMBSTONE the view row, never
-                    // physically remove it. delete_rows on a mid-table
-                    // position is O(table) in the persistent vec, and
-                    // every surviving map entry would need shifting —
-                    // measured 70 ms for THREE deletes over a 250k-row
-                    // view. A tombstone is O(1), keeps every physical
-                    // position (the map needs no shift and `expected`
-                    // means what it says), and the view's readers
-                    // already gate on MVCC visibility like any table.
-                    // Vacuumed/compacted views change their length and
-                    // the expected-length check catches it -> full.
+                    // tombstone the view row rather than remove it: O(1), and every
+                    // position the map holds stays where it is
                     for rid in rowids {
                         let Some((_, map)) = self.world.matview_row_map.get_mut(name) else {
                             unreachable!("needs_map gated above");

@@ -134,8 +134,8 @@ fn stored_instant_is_exact_regardless_of_renderer() {
     );
 }
 
-/// A PostgreSQL session's temporal columns keep full microseconds — the
-/// precision is captured only under the MySQL dialect.
+/// A PostgreSQL session's temporal columns keep full microseconds unless
+/// they declare a precision, which rounds rather than truncates.
 #[test]
 fn postgres_columns_keep_microseconds() {
     let mut e = Engine::new();
@@ -146,6 +146,7 @@ fn postgres_columns_keep_microseconds() {
     )
     .unwrap();
     assert_eq!(one(&mut e, "SELECT a FROM c"), "2020-01-01 00:00:00.256789");
-    assert_eq!(one(&mut e, "SELECT b FROM c"), "2020-01-01 00:00:00.256789");
+    // a declared precision rounds, as PostgreSQL 18.6 does
+    assert_eq!(one(&mut e, "SELECT b FROM c"), "2020-01-01 00:00:00.3");
     assert_eq!(one(&mut e, "SELECT t FROM c"), "10:00:00.756");
 }

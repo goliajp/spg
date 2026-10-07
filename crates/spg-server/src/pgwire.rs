@@ -8122,7 +8122,7 @@ fn encode_row_description_body(cols: &[ColumnSchema], formats: &[i16]) -> Vec<u8
         body.extend_from_slice(&0u16.to_be_bytes()); // attribute number
         body.extend_from_slice(&pg_type_oid(c.ty).to_be_bytes()); // type OID
         body.extend_from_slice(&pg_type_len(c.ty).to_be_bytes()); // type len (i16)
-        body.extend_from_slice(&spg_engine::pg_atttypmod(c.ty).to_be_bytes());
+        body.extend_from_slice(&spg_engine::column_atttypmod(c).to_be_bytes());
         body.extend_from_slice(&u16::from(col_is_binary(formats, i)).to_be_bytes());
     }
     body

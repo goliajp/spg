@@ -3323,19 +3323,8 @@ fn eval_array_arm(
     for elem in items {
         materialised.push(eval_expr(elem, row, ctx)?);
     }
-    // v7.38 (read01, T10) — a constructor whose elements are all 1-D
-    // arrays builds a 2-D array (`ARRAY[[1,2],[3,4]]`). All rows must
-    // share a length (PG: "multidimensional arrays must have array
-    // expressions with matching dimensions"). Int rows promote to
-    // bigint if any row is bigint; a text row makes the whole thing text.
-    // v7.39 (read01 round 73) — a row of ANY array kind counts. Round 72 gave
-    // `ARRAY[true,false]` its real `bool[]` type, and this detector only knew
-    // Int / BigInt / Text rows — so `ARRAY[ARRAY[true,false]]` stopped being a
-    // 2-D array at all and collapsed into a 1-D text[] of rendered rows, with
-    // `[1][2]` failing outright. A regression THIS campaign introduced, caught by
-    // the very sweep that was chasing its own residual. Rows that are not
-    // int/bigint arrays render into the text 2-D form below (SPG has no bool 2-D
-    // storage variant — a recorded residual), but they stay 2-D.
+    // elements that are all 1-D arrays of one length build a 2-D array; rows
+    // other than int or bigint arrays render into the text 2-D form
     let all_arrays = !materialised.is_empty()
         && materialised.iter().all(|v| {
             values::array_len(v).is_some()
@@ -4533,6 +4522,17 @@ fn eval_function_call_positional(
             .any(|sc| sc.name.eq_ignore_ascii_case(&c.name) && sc.ty == spg_storage::DataType::Name)
     {
         return Ok(Value::text::<alloc::string::String>("name".into()));
+    }
+    // a varchar is text in the value; its type is the expression's
+    if args.len() == 1
+        && name.eq_ignore_ascii_case("pg_typeof")
+        && let Some(shown) =
+            crate::describe::describe_expr(&args[0], ctx.columns).and_then(|s| match s.ty {
+                spg_storage::DataType::Varchar(_) => Some("character varying"),
+                _ => None,
+            })
+    {
+        return Ok(Value::text::<alloc::string::String>(shown.into()));
     }
     // …and the same for a bare `'abc'::name`, where the cast TARGET is
     // the witness. PG computes pg_typeof statically; SPG reads the
@@ -5777,17 +5777,8 @@ pub fn eval_expr(
             eval_connective(lhs, *op, rhs, row, ctx)
         }
         Expr::Binary { lhs, op, rhs } => {
-            // v7.32 (P4 borrow channel) — comparison fast path. A pure
-            // comparison op only reads its operands and returns Bool,
-            // and for non-NUMERIC / non-INTERVAL / non-CI-collation
-            // operands `apply_binary` IS just the NULL-3VL check plus
-            // the ref-based `compare` (NUMERIC routes through fixed-
-            // point `apply_binary_numeric`; INTERVAL through
-            // `apply_binary_interval`; CI columns fold). So read the
-            // operands borrowed — a column cell is no longer cloned
-            // just to compare it (`WHERE thread_id != ''` alone cloned
-            // one Text cell per scanned row). Anything that needs the
-            // owned path falls through unchanged.
+            // a plain comparison reads its operands borrowed; NUMERIC, INTERVAL and
+            // case-insensitive collations take the owned path
             if matches!(
                 op,
                 BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq

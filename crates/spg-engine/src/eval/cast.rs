@@ -337,20 +337,8 @@ pub fn cast_value_ref_in(
     target: &CastTarget,
     mysql: bool,
 ) -> Result<Value<'static>, EvalError> {
-    // v7.37 (round 896) — the quoted spelling of these two arrives as
-    // `Named`, the bare one as its own variant, and only the variant had an
-    // arm. `::regclass` worked and `::"regclass"` answered `type "regclass"
-    // does not exist` — and quoted identifiers are what an ORM or pg_dump
-    // writes. Folding here rather than adding a second arm keeps one
-    // implementation: whatever the variant does, the quoted form now does.
-    // Round 894 fixed `tsvector` / `tsquery` the same way round and left
-    // these open because this path had not been read; it has now.
-    // v7.39.2 — MySQL reads a binary string's BYTES when it casts to a
-    // character type. This path rendered it PG's way instead, so
-    // `CAST(0x41 AS CHAR)` answered the six characters `\x41`, and the
-    // answers built on it were wrong without saying so: measured on MySQL
-    // 9.7.2, `CAST(0x41 AS CHAR)='A'` is 1 and was 0 here, and
-    // `LENGTH(CAST(0x4142 AS CHAR))` is 2 and was 6.
+    // the quoted spelling (`::"regclass"`) arrives as Named; fold it into
+    // the variant. MySQL casts a binary string to text by its bytes.
     //
     // `CAST(x AS CHAR)` lowers onto `Text` in the MySQL dialect (it is
     // UNBOUNDED there, round 352); `CHAR(n)` / `VARCHAR(n)` arrive named.
@@ -1810,7 +1798,11 @@ fn temporal_typmod(name: &str) -> Option<u8> {
 /// AdjustTimestamp ROUNDS half-away-from-zero (`::timestamp(1)` of `.256` is
 /// `.3`); MariaDB TRUNCATES toward zero (`.2`, measured). Same function, one
 /// flag, because everything else about the reduction is identical.
-fn round_temporal_to_precision(v: Value<'static>, prec: u8, truncate: bool) -> Value<'static> {
+pub(crate) fn round_temporal_to_precision(
+    v: Value<'static>,
+    prec: u8,
+    truncate: bool,
+) -> Value<'static> {
     if prec >= 6 {
         return v;
     }
@@ -1831,6 +1823,10 @@ fn round_temporal_to_precision(v: Value<'static>, prec: u8, truncate: bool) -> V
     match v {
         Value::Timestamp(m) => Value::Timestamp(reduce(m)),
         Value::Time(m) => Value::Time(reduce(m)),
+        Value::TimeTz { us, offset_secs } => Value::TimeTz {
+            us: reduce(us),
+            offset_secs,
+        },
         other => other,
     }
 }

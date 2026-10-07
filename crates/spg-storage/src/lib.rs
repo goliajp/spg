@@ -1890,6 +1890,10 @@ pub struct ColumnSchema {
     /// Persisted in the FILE_VERSION 82+ sparse appendix; older catalogs
     /// deserialise as None.
     pub mysql_fsp: Option<u8>,
+    /// The fractional-seconds precision a PG time / timetz / timestamp /
+    /// timestamptz column declares, which a written value is rounded to;
+    /// None for full microseconds. FILE_VERSION 115 appendix.
+    pub time_precision: Option<u8>,
     /// v7.39.2 — this column was DECLARED `TIMESTAMP` in a MySQL session.
     /// MySQL keeps `timestamp` and `datetime` apart in `SHOW CREATE TABLE`,
     /// `SHOW COLUMNS` and `information_schema`; SPG stores both as
@@ -9593,6 +9597,7 @@ impl ColumnSchema {
             scalar_row_source: false,
             mysql_int_width: None,
             mysql_fsp: None,
+            time_precision: None,
             mysql_declared_timestamp: false,
             mysql_float_md: None,
             declared_locally: false,
@@ -9848,84 +9853,10 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 ///     identically; v47 readers fed a v48 catalog that contains
 ///     INTERVAL hit the explicit "unknown data type tag: 34"
 ///     fence in `read_data_type`.
-/// v49 introduces (v7.37.6-B, sentori Epic 2 P0):
-///   * Per-table partition role appendix(declarative
-///     `PARTITION BY RANGE` parent / range child / DEFAULT
-///     child)。Layout, written **after** the inline_set_variants
-///     appendix and **before** the per-table block close:
-///       `[u8 role_tag]`
-///         0 = `None`(普通表,后向兼容默认)
-///         1 = `Parent`:  `[u8 kind_tag (0=Range)]`
-///                        `[u16 key_col_count]` `(× u16 col_pos)`
-///                        `[u16 tmpl_count]` `(× str source)`
-///         2 = `Range`:   `[str parent_name]` `[Bound]` `[Bound]`
-///         3 = `Default`: `[str parent_name]`
-///     `PartitionBound` codec:
-///       `[u8 bound_tag]` 0=MinValue 1=MaxValue 2=TimestampTz(`[i64 LE micros]`)
-///     v48-and-below readers stop after the inline_set_variants
-///     block — they don't see this appendix and deserialise every
-///     table with `partition_role = None`. v49 writers always emit
-///     `[0]` for plain tables, so the encoding stays one-byte-cheap.
-/// v50 introduces (v7.37.7, sentori Epic 3 P1):
-///   * Per-table `generated_stored_expr` appendix(stored generated
-///     columns — `GENERATED ALWAYS AS (<expr>) STORED`)。Layout,
-///     written **after** the partition_role appendix and before
-///     the per-table block close:
-///       `[u16 binding_count]`
-///       `binding_count × { [u16 col_pos][str expr_source] }`
-///     Sparse — only generated columns land here, so plain-shape
-///     catalogs stay byte-for-byte identical save for the new
-///     u16 zero count. v49-and-below readers stop after the
-///     partition_role appendix; v50 readers default every column
-///     to `generated_stored_expr = None` when this block is absent.
-/// v51 introduces (v7.37.8, sentori Epic 5 P2):
-///   * Per-index tag byte 6 = `GinJsonb`(real posting-list GIN
-///     over a JSONB column). Payload shape mirrors tag-3 / 4 / 5:
-///     `[u32 posting_list_count]` then `(str token, u32 locator_count,
-///     locators …)` per posting list. Same `write_str` /
-///     `RowLocator::write_le` codec as the rest of the GIN family.
-///     v50 catalogs never wrote tag 6(the same DDL loaded as a
-///     BTree fallback); v51 readers see tag 6 explicitly and dispatch
-///     into `IndexKind::GinJsonb`.
-/// v52 introduces (v7.37.42-T2 ζ-B composite + domain metasystem):
-///   * Trailing COMPOSITE-types catalog block after the
-///     user-schemas block. Encoded as `u32 count` followed by
-///     per-entry: `name`, `u16 field_count`, then `field_count`
-///     `[str field_name][data_type]` pairs (`write_data_type` is
-///     reused). v51-and-below catalogs deserialise with an empty
-///     composite_types map; v52 readers tolerate v51 catalogs by
-///     stopping at the schema block (no composite block present
-///     ⇒ empty map). Composite types are referenced by columns
-///     via `ColumnSchema.user_composite_type`, mirroring the
-///     `user_enum_type` / `user_domain_type` pattern. The block
-///     lands here (not as a per-table appendix) so dropping the
-///     composite type registers globally and DROP TYPE can find it
-///     without a table scan.
-/// v53 introduces (v7.37.16 Epic W — cross-checkpoint tombstone
-///   durability):
-///   * Trailing per-table MVCC appendix carrying, for every row,
-///     its `RowHeader` (`xmin:u64`, `xmax:u64`, `flags:u8`) and its
-///     stable `RowId` (`u64`), followed by the relation's
-///     `next_rowid:u64`. Layout per table (after the v50
-///     generated_stored_expr block, before the table loop closes):
-///       `[u32 row_count]` (== `Table::rows().len()`, cross-check)
-///       per row in physical order:
-///         `[u64 xmin][u64 xmax][u8 flags][u64 rowid]`
-///       `[u64 next_rowid]`
-///     v52-and-below catalogs never wrote this block; their reader
-///     stops after the last per-table appendix and
-///     `deserialize_rows` leaves every row `RowHeader::frozen()`
-///     with dense 1..=N ids — the exact pre-v53 contract. A v53
-///     reader instead reconstructs headers + ids VERBATIM, so a
-///     tombstone-redo naming a row inserted before the last
-///     checkpoint resolves by `RowId` across the base-snapshot
-///     boundary (closing the coupling the Epic W WAL slices deferred
-///     to this format bump). Because the reader routes on `version`,
-///     the block is strictly backward-compatible: old images load
-///     byte-for-byte as before. `SPG_MVCC_INPLACE` is unaffected —
-///     a gate-off database's rows are all frozen/alive, so
-///     persisting + restoring their headers is observationally a
-///     no-op.
+/// v49 adds the per-table partition role appendix; v50 the stored
+/// generated columns; v51 the jsonb GIN index tag 6; v52 the composite
+/// types block; v53 every row's MVCC header and stable RowId, so a redo
+/// tombstone naming a row from before the checkpoint resolves.
 /// v7.38 (read01 P5.05) — v54 appends a CRC32C over the whole preceding
 /// image so a corrupted `base.spg` is caught on load instead of silently
 /// deserialising garbage. Older images (v8..=53) carry no trailer and load
@@ -9985,8 +9916,9 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// v110 comments by the object they are on; v111 keys functions by
 /// their PostgreSQL signature; v112 what a table declares beyond what it
 /// inherits; v113 types' and views' ACLs (and database owners); v114 an
-/// extended statistics object's owner and target.
-const FILE_VERSION: u8 = 114;
+/// extended statistics object's owner and target; v115 the precision a
+/// time type declares.
+const FILE_VERSION: u8 = 115;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -11142,6 +11074,25 @@ impl Catalog {
                 // as ALWAYS or not at all.
                 if version >= 102 {
                     write_list(of_kind(spg_sql::ast::IdentityKind::ByDefault), &mut out);
+                }
+            }
+            // the precision a PG time type declares (FILE_VERSION 115+),
+            // `[u16 count]([u16 col_pos][u8 p]) × count`
+            if version >= 115 {
+                let precisions: Vec<(usize, u8)> = t
+                    .schema
+                    .columns
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, c)| c.time_precision.map(|p| (i, p)))
+                    .collect();
+                write_u16(
+                    &mut out,
+                    u16::try_from(precisions.len()).expect("≤ 65k columns/table"),
+                );
+                for (pos, p) in precisions {
+                    write_u16(&mut out, u16::try_from(pos).expect("≤ 65k columns/table"));
+                    out.push(p);
                 }
             }
         }

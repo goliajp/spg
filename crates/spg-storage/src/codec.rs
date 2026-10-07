@@ -67,6 +67,7 @@ pub(crate) fn deserialize_table(
             scalar_row_source: false,
             mysql_int_width: None,
             mysql_fsp: None,
+            time_precision: None,
             mysql_declared_timestamp: false,
             mysql_float_md: None,
             declared_locally: false,
@@ -415,13 +416,7 @@ pub(crate) fn deserialize_table(
         }
         t.schema_mut().policies = policies;
     }
-    // v7.37.16 (Epic W) — per-row MVCC header + stable RowId appendix
-    // (FILE_VERSION 53+). Overwrites the frozen headers + dense rowids
-    // that `deserialize_rows` installed above, restoring xmin/xmax/flags
-    // + real ids verbatim so a cross-checkpoint tombstone redo resolves
-    // by RowId. v52-and-below catalogs skip this entirely (their reader
-    // stops after the generated_stored_expr block); the frozen/dense
-    // state left by `deserialize_rows` is the exact pre-v53 contract.
+    // v53+: the rows' MVCC headers and ids, verbatim
     if version >= 53 {
         read_mvcc_header_appendix(cur, t)?;
     }
@@ -695,17 +690,28 @@ pub(crate) fn deserialize_table(
             read_list(cur, t, spg_sql::ast::IdentityKind::ByDefault)?;
         }
     }
+    // the precision a PG time type declares (FILE_VERSION 115+)
+    if version >= 115 {
+        let n = cur.read_u16()? as usize;
+        for _ in 0..n {
+            let pos = cur.read_u16()? as usize;
+            let p = cur.read_u8()?;
+            match t.schema_mut().columns.get_mut(pos) {
+                Some(col) if p <= 6 => col.time_precision = Some(p),
+                _ => {
+                    return Err(StorageError::Corrupt(format!(
+                        "time precision appendix: column {pos}, precision {p} for table {table_name:?}"
+                    )));
+                }
+            }
+        }
+    }
     let _ = table_name;
     Ok(())
 }
 
-/// v7.37.16 (Epic W) — parse the FILE_VERSION 53+ per-row MVCC header +
-/// stable RowId appendix and reconstruct `Table::headers` / `rowids` /
-/// `next_rowid` verbatim (replacing the frozen/dense placeholders
-/// `deserialize_rows` installed). See the FILE_VERSION 53 docstring for
-/// the on-disk layout. Every field read goes through `Cursor` helpers,
-/// which return `StorageError::Corrupt` on a short/truncated image — no
-/// panic on untrusted bytes.
+/// The v53+ per-row MVCC headers and stable RowIds, replacing the frozen
+/// headers and dense ids `deserialize_rows` installed.
 fn read_mvcc_header_appendix(cur: &mut Cursor<'_>, t: &mut Table) -> Result<(), StorageError> {
     let count = cur.read_u32()? as usize;
     // Cross-check against the rows block already decoded. A mismatch means
@@ -794,13 +800,7 @@ fn deserialize_rows(
         // encoder rather than the snapshot's row prefix layout.
         hot_bytes = hot_bytes.saturating_add(row_body_encoded_len(&row, &t.schema) as u64);
         t.rows.push_mut(row);
-        // v7.37.15 (Phase A.3) — keep headers lock-step with rows on
-        // snapshot restore. Pre-MVCC snapshots and current snapshots
-        // both load rows as RowHeader::frozen so every visibility
-        // check against any snapshot returns true. v7.37.15 Phase E
-        // will add a parallel `headers` stream in the snapshot codec
-        // to round-trip actual xmin / xmax per row; for now the
-        // load path mirrors the insert path's lock-step invariant.
+        // a restored row starts frozen, visible to every snapshot
         t.headers.push_mut(crate::row_header::RowHeader::frozen());
     }
     debug_assert_eq!(
@@ -809,12 +809,7 @@ fn deserialize_rows(
         "headers must stay in lock-step with rows after snapshot restore"
     );
     t.hot_bytes = hot_bytes;
-    // v7.37.15 (Phase C.1) — assign fresh dense stable ids to the
-    // restored rows so `rowids` joins the lock-step invariant. Pre-V6
-    // envelopes carry no ids; a dense 1..=len assignment is correct
-    // while ids are process-local bookkeeping. The V6 envelope (Phase
-    // C.6) will round-trip real ids so a WAL redo can name a row
-    // across restart.
+    // dense ids for an image that carries none (before v53)
     t.assign_dense_rowids();
     Ok(())
 }
@@ -3496,16 +3491,8 @@ pub(crate) fn write_u32(out: &mut Vec<u8>, n: u32) {
 pub(crate) fn write_u64(out: &mut Vec<u8>, n: u64) {
     out.extend_from_slice(&n.to_le_bytes());
 }
-/// v7.23 (mailrs round-14) — sentinel for the escape form of the
-/// short-string codec: a u16 length of `0xFFFF` means "the REAL
-/// length follows as a u32". Strings of length `>= 0xFFFF` take the
-/// escape form (including exactly 65 535, so the sentinel is
-/// unambiguous within v46+ payloads); shorter strings keep the
-/// 2-byte header — zero overhead for identifiers and typical text.
-/// Pre-v46 catalogs (and pre-V3 segments) may legitimately contain
-/// a plain length of 0xFFFF, so DECODING is gated on the container
-/// version (`Cursor::codec_version`); encoding always emits the v46
-/// form because every new container carries the new version mark.
+/// A u16 length of `0xFFFF` says the real length follows as a u32 (v46 on);
+/// older containers may hold a plain 0xFFFF length, so decoding checks the version.
 pub(crate) const STR_LEN_ESCAPE: u16 = u16::MAX;
 
 /// v7.27 (round-21) — escaped length for RAW BYTE payloads (BYTEA

@@ -540,26 +540,8 @@ fn describe_select_items(
                     }
                     _ => describe_output_expr(expr, schema_cols, Some(cat), typing),
                 };
-                // v7.38.7 — an item we cannot TYPE still contributes a
-                // COLUMN.
-                // This `else` used to `return Vec::new()`, which reported
-                // the WHOLE statement as having no columns because one
-                // item was unknown. Nine defects have now come in against
-                // this one behaviour — a data-modifying CTE, a subquery in
-                // the select list, a top-level null test, ordered-set
-                // aggregates, a set-returning function in FROM, and most
-                // recently a call to a user-defined function — and each
-                // time the report says the same thing: an ordinary column
-                // sitting next to the unknown one disappeared with it, and
-                // a driver that sizes rows from Describe got nothing while
-                // psql looked healthy.
-                // The type is the part we genuinely may not know. The NAME
-                // is derivable from the item alone, and TEXT is a safe
-                // answer for a type on the text wire format (the same
-                // choice round T4 made for placeholders). So an unknown
-                // now costs one loosely-typed column instead of the
-                // statement's entire shape — a failure proportional to
-                // what was actually missing.
+                // an item that cannot be typed still names a column, typed text, rather
+                // than costing the statement its whole shape
                 let desc = shape.unwrap_or_else(|| ExprShape {
                     name: pg_select_item_name(expr, schema_cols),
                     ty: DataType::Text,
@@ -600,6 +582,7 @@ fn describe_select_items(
                     scalar_row_source: false,
                     mysql_int_width: None,
                     mysql_fsp: None,
+                    time_precision: None,
                 });
             }
         }

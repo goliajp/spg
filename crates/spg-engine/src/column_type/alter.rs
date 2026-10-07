@@ -7,27 +7,17 @@ impl Engine {
         &mut self,
         tbl: &str,
         column: String,
-        (new_type, user_type): (spg_sql::ast::ColumnTypeName, Option<String>),
+        (new_type, user_type, time_precision): (
+            spg_sql::ast::ColumnTypeName,
+            Option<String>,
+            Option<u8>,
+        ),
         using: Option<Expr>,
         collation: Option<(spg_sql::ast::Collation, alloc::string::String)>,
     ) -> Result<(), EngineError> {
-        // v7.13.0 — mailrs round-5 G8. Each row's value goes through USING
-        // (or a CAST of itself) to the new type; its indexes are rebuilt.
-        //
-        // 9.0.4 — but not while a view reads that column. The view's
-        // body is stored as text and re-planned on use, so SPG changed
-        // the type underneath it and said nothing; the view then
-        // answered a different type than the one it was created with.
-        // PostgreSQL refuses, and has no CASCADE for this one:
-        //
-        // ```text
-        //   ERROR:  0A000: cannot alter type of a column used by a view or rule
-        //   DETAIL:  rule _RETURN on view wv depends on column "v"
-        // ```
-        //
-        // Before the borrow below, because the check reads the whole
-        // catalog. Same reader set the DROP COLUMN refusal uses, so the
-        // two cannot disagree about what "reads this column" means.
+        // Each row's value goes through USING (or a cast of itself) to the
+        // new type. Not while a view reads the column, as PostgreSQL refuses;
+        // the readers are the ones DROP COLUMN's refusal uses.
         {
             let readers = self.views_reading_column(tbl, &column);
             if let Some(v) = readers.first() {
@@ -62,6 +52,7 @@ impl Engine {
                 crate::eval::pg_typeof_name_for_datatype(new_data_type).unwrap_or("unknown"),
             ),
         };
+        let mysql = self.sess().speaks_mysql;
         let cannot_cast = || {
             EngineError::Unsupported(alloc::format!(
                 "column \"{column}\" cannot be cast automatically to type {target_name}\n\
@@ -86,17 +77,8 @@ impl Engine {
                 "collations are not supported by type {spelled}"
             )));
         }
-        // v7.38.18 (G2) — a collation PostgreSQL does not have is not a
-        // collation, and PG 18.4 says so: `collation "x" for encoding
-        // "UTF8" does not exist`. Round 670 chose warn-not-refuse under
-        // the zero-customer-change ruling, when this build could perform
-        // almost nothing and refusing would have failed working DDL.
-        // That calculus has inverted: 880 names are performable now, so
-        // the only ones refused here are the ones PG refuses too, and
-        // refusing is what keeps a customer's DDL behaving the same.
-        //
-        // The dialect decides, because MySQL's names are not in PG's
-        // catalogue and PG rejects them — measured on 18.4.
+        // a collation PostgreSQL does not have is refused, by the dialect's
+        // own catalogue
         if let Some((_, name)) = &collation
             && !crate::collate::is_known(name)
         {
@@ -117,14 +99,18 @@ impl Engine {
         }
         let mysql_dialect = self.sess().speaks_mysql;
         let bound = collation.as_ref().map(|(_, n)| self.bound_collation(n));
-        // v7.39 — under in-place MVCC the row store carries tombstoned
-        // versions; their dead values must not join the rewrite (an
-        // INT corpse under a TEXT conversion would abort the whole
-        // ALTER). Snapshot BEFORE the &mut borrow.
+        // The table is written out again, as PostgreSQL does: versions no
+        // transaction can still see are dropped, and the ones left that the
+        // statement does not see are converted below.
         let scan_snapshot = self.current_snapshot();
+        let oldest_active = self.vacuum_oldest_active();
+        let mvcc = self.mvcc_inplace;
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
         })?;
+        if mvcc {
+            table.vacuum(oldest_active, false);
+        }
         let col_pos = table
             .schema()
             .columns
@@ -136,14 +122,8 @@ impl Engine {
                     tbl
                 ))
             })?;
-        // v7.36 (cold-tier coverage) — ALTER COLUMN TYPE rewrites
-        // every row's value to the new representation. Cold-tier
-        // rows live in segments encoded against the OLD type and
-        // can't be rewritten in-place from this path; doing the
-        // ALTER anyway would leave the segments unreadable under
-        // the new schema. Match PG / MariaDB's invariant of "never
-        // half-apply a schema change" by raising explicitly.
-        // v7.39 (round 456) — O(1) predicate first; see the DELETE path.
+        // cold-tier rows are encoded by the old type and cannot be rewritten
+        // here; refuse rather than half-apply the change
         if table.has_cold_rows_fast() && table.count_cold_locators() > 0 {
             return Err(EngineError::Unsupported(alloc::format!(
                 "ALTER COLUMN TYPE on {tbl:?}: cold-tier rows exist for this table; \
@@ -152,6 +132,18 @@ impl Engine {
             )));
         }
         let schema_cols = table.schema().columns.clone();
+        // without USING the old type must convert by assignment
+        let old = &schema_cols[col_pos];
+        if using.is_none()
+            && !mysql
+            && target.is_none()
+            && old.user_enum_type.is_none()
+            && old.user_domain_type.is_none()
+            && old.user_composite_type.is_none()
+            && !crate::casts::assignable(old.ty, new_data_type)
+        {
+            return Err(cannot_cast());
+        }
         // No text value becomes an enum label without a cast saying so.
         if using.is_none()
             && let Some(e) = target.as_ref().and_then(|c| c.user_enum_type.as_ref())
@@ -160,13 +152,22 @@ impl Engine {
             return Err(cannot_cast());
         }
         let ctx = eval::EvalContext::new(&schema_cols, None);
-        // `None` = a tombstoned version: left untouched entirely (its
-        // slot is never rewritten, so the update_row type check on the
-        // NEW schema never sees the old-type corpse).
+        // `None` = a version no snapshot sees, whose value still takes the
+        // new type (NULL when it does not convert), since a checkpoint
+        // writes every version by the column's type
         let mut new_values: alloc::vec::Vec<Option<Value<'static>>> =
             alloc::vec::Vec::with_capacity(table.row_count());
+        let mut dead: alloc::vec::Vec<(usize, Value<'static>)> = alloc::vec::Vec::new();
         for (ri, row) in table.rows().iter().enumerate() {
             if !table.is_row_visible(ri, &scan_snapshot) {
+                let old = row.values.get(col_pos).cloned().unwrap_or(Value::Null);
+                if let Ok(v) = coerce_value(old, new_data_type, &column, col_pos) {
+                    dead.push((ri, v));
+                } else if schema_cols[col_pos].nullable {
+                    dead.push((ri, Value::Null));
+                } else {
+                    return Err(cannot_cast());
+                }
                 new_values.push(None);
                 continue;
             }
@@ -178,13 +179,8 @@ impl Engine {
                 })?,
                 None => row.values.get(col_pos).cloned().unwrap_or(Value::Null),
             };
-            // v7.39 — PG's ALTER TYPE without USING applies the
-            // assignment cast, which is wider than INSERT's strict
-            // coercion: any value casts to the text family through
-            // its output function (INT -> TEXT rewrites the column),
-            // while a narrowing like TEXT -> INT is refused with
-            // PG's phrasing + HINT. A USING expression bypasses this
-            // (its result must strictly coerce).
+            // without USING the assignment cast applies, wider than INSERT's:
+            // anything converts to the text family through its output
             let coerced = match coerce_value(raw.clone(), new_data_type, &column, col_pos) {
                 Ok(v) => v,
                 Err(_)
@@ -207,6 +203,10 @@ impl Engine {
                     }
                     return Err(e);
                 }
+            };
+            let coerced = match time_precision {
+                Some(p) => crate::eval::cast::round_temporal_to_precision(coerced, p, false),
+                None => coerced,
             };
             new_values.push(Some(coerced));
         }
@@ -248,17 +248,14 @@ impl Engine {
         {
             let sc = &mut table.schema_mut().columns[col_pos];
             sc.ty = new_data_type;
+            sc.time_precision = time_precision;
             spg_storage::note_reg_type(new_data_type);
             sc.user_enum_type = target.as_ref().and_then(|c| c.user_enum_type.clone());
             sc.user_domain_type = target.as_ref().and_then(|c| c.user_domain_type.clone());
             sc.user_composite_type = target.as_ref().and_then(|c| c.user_composite_type.clone());
         }
-        // v7.39 (round 713) — the collation lands with the type, exactly
-        // as CREATE TABLE lands it (the round-370/676 pair of fields).
-        // An absent clause is a RESET, not a keep: PG re-derives the
-        // collation from the new type, so `TYPE text` alone takes the
-        // column back to the default — under the MySQL dialect that
-        // default is the folding collation, everywhere else byte order.
+        // the collation comes with the type, an absent clause resetting it
+        // to the new type's default
         {
             let sc = &mut table.schema_mut().columns[col_pos];
             match &collation {
@@ -282,8 +279,11 @@ impl Engine {
                 }
             }
         }
-        for (i, v) in new_values.into_iter().enumerate() {
-            let Some(v) = v else { continue };
+        let written = new_values
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, v)| Some((i, v?)));
+        for (i, v) in written.chain(dead) {
             let mut row_values = table
                 .rows()
                 .get(i)

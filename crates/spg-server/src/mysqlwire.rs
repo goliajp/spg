@@ -1325,22 +1325,8 @@ fn mysql_error_parts_inner(
         spg_engine::EngineError::Unsupported(m) if m.starts_with("Unknown collation: ") => {
             (1273, "HY000", m.clone())
         }
-        // v7.39.2 — ONLY_FULL_GROUP_BY. The engine answers PostgreSQL's
-        // sentence for it, which is the rule SPG enforces; MySQL 9.7.2
-        // words it differently and numbers it 1055
-        // (ER_WRONG_FIELD_WITH_GROUP), and the number is what a driver
-        // branches on. It read 1064 here — a PARSE error — which is
-        // what an unmapped message falls back to and is wrong about
-        // what happened.
-        // v7.39.2 — a qualifier that names no source. PostgreSQL names the
-        // missing TABLE (`missing FROM-clause entry for table "zz"`) and
-        // SPG numbered it 1146, which a driver reads as "that table is
-        // gone". MySQL 9.7.2 names the whole reference and numbers it a
-        // COLUMN error: `Unknown column 'zz.a' in 'where clause'`,
-        // measured. The clause is `'field list'` here because the check
-        // that knows the clause deliberately lets an unknown qualifier
-        // through — a correlated subquery's outer alias is unknown at the
-        // inner level and refusing it would be a worse defect.
+        // ONLY_FULL_GROUP_BY is MySQL's 1055, and a qualifier naming no source
+        // is its 1054 `Unknown column 'zz.a' in 'field list'`
         spg_engine::EngineError::Eval(spg_engine::eval::EvalError::UnknownQualifier {
             qualifier,
             column,
@@ -2050,6 +2036,7 @@ fn handle_com_stmt_prepare(
                 scalar_row_source: false,
                 mysql_int_width: None,
                 mysql_fsp: None,
+                time_precision: None,
             };
             let buf = encode_column_def_41(&placeholder);
             write_packet(stream, seq, &buf)?;

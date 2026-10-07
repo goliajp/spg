@@ -293,3 +293,20 @@ fn the_postgresql_dialect_does_not_take_the_hint() {
     };
     assert!(matches!(&rows[0].values[0], spg_storage::Value::Int(7)));
 }
+
+/// MySQL converts a column's values when MODIFY changes its type, where
+/// PostgreSQL asks for USING.
+#[test]
+fn modify_converts_text_to_int() {
+    let mut e = mysql();
+    e.execute("CREATE TABLE m9 (id INT, f TEXT)").unwrap();
+    e.execute("INSERT INTO m9 VALUES (1, '5')").unwrap();
+    e.execute("ALTER TABLE m9 MODIFY COLUMN f INT").unwrap();
+    e.execute("UPDATE m9 SET f = f + 1").unwrap();
+    match e.execute("SELECT f FROM m9").unwrap() {
+        spg_engine::QueryResult::Rows { rows, .. } => {
+            assert_eq!(rows[0].values[0], spg_storage::Value::Int(6));
+        }
+        other => panic!("{other:?}"),
+    }
+}

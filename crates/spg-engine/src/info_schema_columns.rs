@@ -31,16 +31,8 @@ pub(crate) fn synth_information_schema_columns(
     // disagree.
     let schema = crate::info_schema::info_schema_columns("columns")
         .expect("information_schema.columns is listed");
-    // v7.39 (round 362, M18) — MySQL's `information_schema.columns` has a
-    // `column_type` column PG has no equivalent of: the full declared
-    // type WITH its display width (`int(11)`, `varchar(10)`,
-    // `decimal(10,2)`), which SQLAlchemy's mysql reflection reads to
-    // recover a column's length and unsigned-ness. It is appended only in
-    // the MySQL dialect, so the view's shape stays PG's on a PG session
-    // (a PG query naming `column_type` still errors, as it does in PG).
-    // And `character_set_name` (MySQL 9.7.2: `utf8mb4` for character
-    // types, NULL otherwise). `collation_name` is not appended: PG's view
-    // has that column already, and it answers in MySQL's terms there.
+    // MySQL's view adds `column_type` (the declared type with its width) and
+    // `character_set_name`, in the MySQL dialect only
     let mut rows: Vec<Row<'static>> = Vec::new();
     for tname in cat.visible_relation_keys() {
         // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client
@@ -217,13 +209,14 @@ fn info_column_row_in(
         _ => (Value::Null, Value::Null),
     };
     let udt: &str = udt_name_for(col);
-    // v7.39 (round 248) — datetime_precision: PG reports 6 for the
-    // microsecond-carrying types and 0 for date.
+    // the declared precision, 6 when none was written, 0 for a date
     let dt_prec: Value<'static> = match col.ty {
         DataType::Date => Value::Int(0),
-        DataType::Time | DataType::Timestamp | DataType::Timestamptz | DataType::Interval => {
-            Value::Int(6)
-        }
+        DataType::Time
+        | DataType::TimeTz
+        | DataType::Timestamp
+        | DataType::Timestamptz
+        | DataType::Interval => Value::Int(col.time_precision.map_or(6, i32::from)),
         _ => Value::Null,
     };
     // An enum or composite column is USER-DEFINED and names its own type;

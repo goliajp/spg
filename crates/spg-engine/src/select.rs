@@ -529,27 +529,8 @@ impl Engine {
                         )
                     )
                 });
-            // v7.39 (round 979) — the same idea for a single bound INT
-            // window ORDER BY: sort on the i64 instead of on a heap vector
-            // per row.
-            // Measured at 400k rows (round 978, ablation, answer checked
-            // byte-for-byte against the general path on a key column that
-            // is a permutation): `row_number() OVER (ORDER BY k)` went
-            // 157.057-157.868 ms to 31.253-31.679, which is 79.8% and puts
-            // it on top of the `OVER ()` baseline — the sort essentially
-            // disappears. Round 977 had already shown the cost was
-            // key-shaped rather than row-shaped: the sort's share was
-            // 132.0 ms on a three-integer table and 132.5 with a 200-byte
-            // column added, and a per-row COPY does scale with width
-            // (round 976 measured that at +36 ns/row/200 bytes).
-            // Gated to ROW_NUMBER, which is the one function that reads
-            // neither key vector — it numbers the order it is handed.
-            // `rank` and `dense_rank` compare adjacent entries' order keys
-            // in `compute_window_partition`, so leaving those vectors
-            // empty would silently give every row rank 1. A wider version
-            // would carry the i64 in the entry and teach those two to use
-            // it; this one is the part that can be shown correct by
-            // construction.
+            // a bound INT window key for ROW_NUMBER sorts on the i64, not a vector
+            // per row; rank and dense_rank read the key vectors and keep them
             let int_okey_fast = partition_by.is_empty()
                 && order_by.len() == 1
                 && frame.is_none()
@@ -10876,6 +10857,9 @@ pub(crate) struct ProjectedItem {
     /// DataType lattice, so a projection that dropped it made the RESULT
     /// schema forget how wide the fraction should print.
     pub(crate) mysql_fsp: Option<u8>,
+    /// A PG time column's declared precision, which a table made from the
+    /// result keeps.
+    pub(crate) time_precision: Option<u8>,
     /// v7.39 (round 688) — and its declared collation, the third thing to
     /// live outside the DataType lattice and the third to be lost the same
     /// way. Measured: `SELECT a.loc FROM a JOIN b … ORDER BY a.loc` over a
@@ -10915,6 +10899,7 @@ impl ProjectedItem {
         c.user_composite_type.clone_from(&self.user_composite_type);
         c.collation_name.clone_from(&self.collation_name);
         c.mysql_fsp = self.mysql_fsp;
+        c.time_precision = self.time_precision;
         // `fold_exempt` is the projection's answer to the same question
         // `ColumnSchema::collation` answers downstream, and it was computed
         // from the source column. Keeping the two in step here is what stops
@@ -12533,6 +12518,7 @@ pub(crate) fn build_projection_hiding_tail(
                         user_domain_type: col.user_domain_type.clone(),
                         user_composite_type: col.user_composite_type.clone(),
                         mysql_fsp: col.mysql_fsp,
+                        time_precision: col.time_precision,
                         collation_name: col.collation_name.clone(),
                         fold_exempt: matches!(col.collation, spg_storage::Collation::Binary),
                         pads: crate::collate::pads_space(col.collation_name.as_deref()),
@@ -12574,6 +12560,7 @@ pub(crate) fn build_projection_hiding_tail(
                         user_domain_type: col.user_domain_type.clone(),
                         user_composite_type: col.user_composite_type.clone(),
                         mysql_fsp: col.mysql_fsp,
+                        time_precision: col.time_precision,
                         collation_name: col.collation_name.clone(),
                         fold_exempt: matches!(col.collation, spg_storage::Collation::Binary),
                         pads: crate::collate::pads_space(col.collation_name.as_deref()),
@@ -12607,6 +12594,7 @@ pub(crate) fn build_projection_hiding_tail(
                         user_domain_type: sch.user_domain_type.clone(),
                         user_composite_type: sch.user_composite_type.clone(),
                         mysql_fsp: sch.mysql_fsp,
+                        time_precision: sch.time_precision,
                         collation_name: sch.collation_name.clone(),
                         // v7.38.13 — and its byte-wise-ness. This is the
                         // site `SELECT DISTINCT t FROM t` arrives at.
@@ -12636,6 +12624,7 @@ pub(crate) fn build_projection_hiding_tail(
                         user_domain_type: user.domain_type,
                         user_composite_type: user.composite_type,
                         mysql_fsp: crate::eval::expr_mysql_fsp(expr, schema_cols),
+                        time_precision: None,
                         // A bare column reference keeps its collation; any
                         // other expression produces a new value and has none.
                         collation_name: match expr {
@@ -12678,6 +12667,7 @@ pub(crate) fn build_projection_hiding_tail(
                         user_domain_type: user.domain_type,
                         user_composite_type: user.composite_type,
                         mysql_fsp: crate::eval::expr_mysql_fsp(expr, schema_cols),
+                        time_precision: None,
                         collation_name: match expr {
                             Expr::Column(c) => schema_cols
                                 .iter()

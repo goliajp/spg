@@ -2998,6 +2998,10 @@ pub(crate) fn int_value_for(n: i64) -> Value<'static> {
 /// site; a column with no declared precision (every PG column) is untouched,
 /// which is what keeps microsecond behaviour intact there.
 pub(crate) fn truncate_to_column_fsp(v: Value<'static>, schema: &ColumnSchema) -> Value<'static> {
+    // a PG column's declared precision rounds, as `::time(n)` does
+    if let Some(p) = schema.time_precision {
+        return crate::eval::cast::round_temporal_to_precision(v, p, false);
+    }
     let Some(fsp) = schema.mysql_fsp else {
         return v;
     };
@@ -4659,26 +4663,8 @@ pub(crate) fn coerce_value(
     if actual == expected {
         return Ok(v);
     }
-    // v7.38.8 — text reaching a json/jsonb column is validated here, the
-    // way PG validates at its own input boundary, and reports what PG
-    // reports when it will not parse.
-    // It was not validated at all, and the comment where the coercion
-    // used to live said so outright: "no structural validation — the
-    // responsibility for valid JSON lies with the producer". The jsonb
-    // side went further and swallowed the parse error, storing the raw
-    // text when canonicalisation failed. So `INSERT INTO t VALUES
-    // ('{bad')` into a jsonb column was accepted where PG18 answers
-    // `invalid input syntax for type json`, and every later read of
-    // that row raised instead — including, in v7.38.7, one on the
-    // checkpoint thread, which is the worst place for it: writes keep
-    // being acknowledged while nothing reaches disk.
-    // Handled ahead of the match so the message names the real problem.
-    // Reported through the generic path it read `expected Jsonb, actual
-    // Text`, which describes a coercion that is ordinarily fine and
-    // says nothing about the document being malformed.
-    // This boundary is also what the accessors now rest on: with it
-    // enforced, a `Value::Json` is valid by construction, and `->>`
-    // stops parsing the whole document once per row to find that out.
+    // text written into json or jsonb is validated here, at the input
+    // boundary, so a `Value::Json` is valid by construction
     if matches!(expected, DataType::Json | DataType::Jsonb)
         && let Value::Text(ref s) | Value::Json(ref s) = v
     {

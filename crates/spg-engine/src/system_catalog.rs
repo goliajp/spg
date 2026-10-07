@@ -841,6 +841,7 @@ pub(crate) fn udt_name_for(col: &ColumnSchema) -> &'static str {
         // timestamptz / time / interval / numeric.
         DataType::Timestamptz => "timestamptz",
         DataType::Time => "time",
+        DataType::TimeTz => "timetz",
         DataType::Interval => "interval",
         DataType::Numeric { .. } => "numeric",
         // v7.39 (round 248) — varchar/char kept falling into the
@@ -5068,7 +5069,7 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
                 Value::SmallInt(typlen),
                 Value::SmallInt(attnum),
                 Value::SmallInt(attndims),
-                Value::Int(pg_atttypmod(col.ty)),
+                Value::Int(column_atttypmod(col)),
                 Value::Bool(byval),
                 char1(attstorage),
                 char1(attalign),
@@ -5147,7 +5148,7 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
                 Value::SmallInt(typlen),
                 Value::SmallInt(attnum),
                 Value::SmallInt(0), // attndims — smallint, as PG declares it
-                Value::Int(pg_atttypmod(col.ty)),
+                Value::Int(column_atttypmod(col)),
                 Value::Bool(byval),
                 char1(storage),
                 char1(align),
@@ -5246,7 +5247,7 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
                 Value::SmallInt(typlen),
                 Value::SmallInt(attnum),
                 Value::SmallInt(0), // attndims — smallint, as PG declares it
-                Value::Int(pg_atttypmod(col.ty)),
+                Value::Int(column_atttypmod(col)),
                 Value::Bool(byval),
                 char1(storage),
                 char1(align),
@@ -5404,10 +5405,18 @@ const PG_SCALAR_TYPES: &[(i64, &str, i16, &str, &str, i64, i64)] = &[
 
 /// PG's packed type modifier: `n + 4` for a character length (none for a
 /// bare `bpchar`), `((precision << 16) | scale) + 4` for numeric.
+/// [`pg_atttypmod`] of a column, which also carries a time type's
+/// declared precision.
+#[must_use]
+pub fn column_atttypmod(col: &ColumnSchema) -> i32 {
+    col.time_precision
+        .map_or_else(|| pg_atttypmod(col.ty), i32::from)
+}
+
 #[must_use]
 pub fn pg_atttypmod(ty: DataType) -> i32 {
     match ty {
-        DataType::Char(0) => -1,
+        DataType::Char(0) | DataType::Varchar(0) => -1,
         DataType::Varchar(n) | DataType::Char(n) => {
             i32::try_from(n).map_or(-1, |n| n.saturating_add(4))
         }
@@ -15957,23 +15966,9 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (3112, "first_value", "w", 1, 2283),
     (3113, "last_value", "w", 1, 2283),
     (3114, "nth_value", "w", 2, 2283),
-    // v7.39 (round 638, F20) — the functions SPG implements that this table
-    // did not list. It had 90 rows against PG's 3415, so a tool asking
-    // "does this function exist" was told no for almost everything the
-    // engine can do.
-    // Every row is measured, not declared. The dispatcher's names were
-    // probed against the engine (rounds 636/637), the arity read out of its
-    // own "takes N arg" errors, and the return type from
-    // `pg_typeof(f(NULL...))` with typed NULLs where an untyped one left it
-    // unknown. Only the 283 whose return type could actually be measured
-    // are here; the rest are stubs whose result is an untyped NULL, and
-    // listing them with a made-up type would be inventing the thing this
-    // catalog exists to report.
-    // `pronargs` comes from PG where PG has the function — that is the
-    // signature the implementation targets, and SPG's stubs accept any
-    // arity, so its own arity probe is not evidence of the intended one.
-    // For the 86 functions PG does not have, the measured arity is all
-    // there is, and their oids are synthesised above 900000.
+    // the functions SPG implements beyond PG's list, each measured: arity
+    // from PG where PG has the function, return type from pg_typeof; oids
+    // of those PG lacks above 900000
     (1601, "acos", "f", 1, 701),
     (338, "amvalidate", "f", 1, 16),
     (1620, "ascii", "f", 1, 23),

@@ -1704,6 +1704,8 @@ pub enum AlterTableTarget {
         /// the statement succeeded and the ordering did not change, the
         /// silent-divergence shape. Folded variant + the name as written.
         collation: Option<(Collation, String)>,
+        /// The `(n)` of a time type; None for full microseconds.
+        time_precision: Option<u8>,
     },
     /// v7.13.3 — `ALTER TABLE t DROP [COLUMN] [IF EXISTS] <col>
     /// [CASCADE | RESTRICT]` (mailrs round-7 S8). The column +
@@ -3197,6 +3199,9 @@ pub struct ColumnDef {
     /// can pad. None under the PG dialect, where temporal columns keep full
     /// microseconds.
     pub mysql_fsp: Option<u8>,
+    /// The `(n)` written after a PG time / timetz / timestamp / timestamptz
+    /// column type; None for full microseconds.
+    pub time_precision: Option<u8>,
     /// v7.39.2 — the column was written `TIMESTAMP` rather than
     /// `DATETIME` in a MySQL session. The engine copies it to
     /// `ColumnSchema.mysql_declared_timestamp` at CREATE TABLE.
@@ -4934,16 +4939,8 @@ pub struct TableRef {
     /// from 1 in element order. PG names it `ordinality`; a second
     /// entry in the column-alias list renames it.
     pub with_ordinality: bool,
-    /// v7.17.0 Phase 3.10 — `FROM generate_series(start, stop
-    /// [, step])` set-returning source. When `Some`, the engine
-    /// materialises a single-column virtual table by stepping
-    /// `start` to `stop` inclusive. Args are the literal arg list
-    /// (2 for default-step, 3 for explicit-step). Supports:
-    ///   * SmallInt / Int / BigInt with integer step (default = 1)
-    ///   * Timestamp with INTERVAL step (PG date-range pattern)
-    /// Mutually exclusive with `unnest_expr` — both populate the
-    /// same downstream dispatch slot. `name` defaults to
-    /// `"generate_series"` when no alias is provided.
+    /// `FROM generate_series(start, stop [, step])`: integers by an integer
+    /// step, timestamps by an interval; exclusive with `unnest_expr`.
     pub generate_series_args: Option<Vec<Expr>>,
     /// v7.17.0 Phase 3.P0-41 — `LATERAL ( SELECT … )` derived
     /// table. When `Some`, the TableRef is a parenthesised SELECT
@@ -4955,17 +4952,8 @@ pub struct TableRef {
     /// Mutually exclusive with `name` / `unnest_expr` /
     /// `generate_series_args`.
     pub lateral_subquery: Option<Box<SelectStatement>>,
-    /// v7.37.43-T4.5 — `jsonb_each_text(<expr>)` set-returning
-    /// function as a FROM item. PG semantics: for each key/value
-    /// pair in the JSONB object argument, emit one (key TEXT,
-    /// value TEXT) row. When prefixed by `LATERAL` and joined via
-    /// `CROSS JOIN LATERAL`, the argument may reference columns
-    /// from a preceding FROM item, in which case the executor
-    /// evaluates `<expr>` per outer row.
-    /// Mutually exclusive with `unnest_expr` / `generate_series_args`
-    /// / `lateral_subquery`. The optional `LATERAL` keyword does not
-    /// require a separate flag — the executor evaluates per-row
-    /// whenever the join sits in a JoinKind context.
+    /// `jsonb_each_text(<expr>)` as a FROM item: one (key, value) text row per
+    /// member, evaluated per outer row under LATERAL.
     ///
     /// v7.37.17 (17.6 siblings) — the tuple's first slot carries the
     /// lowercase SRF name (`jsonb_each` / `jsonb_each_text` /
@@ -8491,6 +8479,7 @@ fn fmt_alter_target(f: &mut fmt::Formatter<'_>, t: &AlterTableTarget) -> fmt::Re
             user_type,
             using,
             collation,
+            time_precision,
             ..
         } => {
             match user_type {
@@ -8501,6 +8490,9 @@ fn fmt_alter_target(f: &mut fmt::Formatter<'_>, t: &AlterTableTarget) -> fmt::Re
                     quote_ident(t)
                 )?,
                 None => write!(f, "ALTER COLUMN {} TYPE {new_type}", quote_ident(column))?,
+            }
+            if let Some(p) = time_precision {
+                write!(f, "({p})")?;
             }
             if let Some((_, name)) = collation {
                 write!(f, " COLLATE {}", quote_ident(name))?;
@@ -8892,6 +8884,9 @@ impl fmt::Display for ColumnDef {
             write_variant_list(f, "SET", variants)?;
         } else {
             write!(f, " {}", self.ty)?;
+            if let Some(p) = self.time_precision {
+                write!(f, "({p})")?;
+            }
         }
         if self.is_unsigned {
             f.write_str(" UNSIGNED")?;

@@ -856,6 +856,8 @@ struct Parser {
     /// v7.39.3 — (token index, first-segment byte length) for every
     /// string literal the lexer built by implicit concatenation.
     merges: Vec<(usize, usize)>,
+    /// The `(n)` of the time type the last type parse read, for its column.
+    time_precision: Option<u8>,
 }
 
 /// 9.0.0 (N19) — the catalogs SPG answers for, from the ONE list.
@@ -978,6 +980,7 @@ impl Parser {
             last_consumed: 0,
             src: None,
             merges: Vec::new(),
+            time_precision: None,
             body_lines: Vec::new(),
         }
     }
@@ -11930,6 +11933,7 @@ impl Parser {
                 // nothing. Keep the clause; the engine re-collates.
                 let (new_type, _, _, user_type, coll, coll_explicit, coll_name, _, _, _, _, _, _, _) =
                     self.parse_type_with_implied_flags()?;
+                let time_precision = self.time_precision.take();
                 let collation = if coll_explicit {
                     coll_name.map(|n| (coll, n))
                 } else {
@@ -11949,6 +11953,7 @@ impl Parser {
                     user_type,
                     using,
                     collation,
+                    time_precision,
                 }])
             }
             // v7.15.0 — `ALTER TABLE t RENAME [COLUMN] old TO new`.
@@ -14844,25 +14849,9 @@ impl Parser {
             if let Some(h) = &mut stmt.having {
                 Self::substitute_grouping_calls(h, &head_dropped);
             }
-            // v7.39 (round 135) — GROUPING() in ORDER BY. Parse the ORDER BY now
-            // (while `grouping_universe` / the per-branch sets are in scope). For
-            // each grouping() call in it, inject a per-branch hidden column
-            // `__grp_ord_K` carrying that branch's mask into the head + every
-            // peer, and rewrite the ORDER BY to reference it. `parse_select_tail_into`
-            // preserves this pre-set order_by; the engine strips `__grp_ord_*`
-            // from the final output. A standalone grouping-set query has ORDER BY
-            // (not an explicit set-op) next, so consuming it here is safe.
-            // v7.39 (round 472) — absent the client's own ORDER BY, a MySQL
-            // rollup carries the hierarchical order: sort by the grouping
-            // keys with the rolled-up NULLs last, which is exactly the
-            // interleaving both oracles emit. A client's own ORDER BY wins,
-            // which is what MySQL does (MariaDB refuses to let one be
-            // written at all).
-            // The synthesised keys have to travel the SAME path a written
-            // ORDER BY does: the block below is what turns a `grouping()`
-            // call into the per-branch `__grp_ord_K` column the engine can
-            // actually sort on. Bypassing it left a bare `grouping(text)`
-            // for the evaluator to reject.
+            // GROUPING() in ORDER BY becomes a per-branch hidden `__grp_ord_K` column;
+            // a MySQL rollup without an ORDER BY sorts by its keys, NULLs last, through
+            // the same path
             let synthesised_or_parsed: Vec<OrderBy> = if matches!(self.peek(), Token::Order) {
                 self.parse_order_by_keys()?
             } else if mysql_rollup {
@@ -16633,23 +16622,8 @@ impl Parser {
                 }
             }
         }
-        // v7.6.7 / v7.17.0 Phase 3.1 — interleave `[NOT] DEFERRABLE
-        // [INITIALLY {DEFERRED | IMMEDIATE}]` and `ON DELETE
-        // <action>` / `ON UPDATE <action>` in either order. PG /
-        // pg_dump emits the timing clause AFTER the ON clauses
-        // (`ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED`),
-        // but the SQL spec allows either order. We loop over
-        // every possible trailer and dispatch on the next token,
-        // stopping when nothing matches. Phase 3.1 changes the
-        // bare DEFERRABLE form from hard-error to accept-as-
-        // immediate; SPG is single-writer with no deferred-
-        // constraint window so the runtime semantics are always
-        // immediate even when INITIALLY DEFERRED is requested.
-        // PG's default referential action (no ON DELETE / ON UPDATE
-        // clause) is NO ACTION, not RESTRICT — the two enforce
-        // identically in SPG (single-writer, no deferred window; see the
-        // shared match arm in constraints.rs) but information_schema.
-        // referential_constraints must report NO ACTION to match PG.
+        // the timing clause and the ON DELETE / ON UPDATE actions in either order;
+        // no action written is NO ACTION, as information_schema reports
         let mut on_delete = FkAction::NoAction;
         let mut on_update = FkAction::NoAction;
         let mut seen_on_delete = false;
@@ -17366,6 +17340,7 @@ impl Parser {
         // MySQL temporal column. Set by the temporal arms below; stays None
         // for PG (whose temporal columns keep full microseconds).
         let mut mysql_fsp: Option<u8> = None;
+        self.time_precision = None;
         let mut mysql_declared_timestamp = false;
         let mut mysql_float_md: Option<(u8, u8)> = None;
         let mut ty = match ty_ident.as_str() {
@@ -17572,8 +17547,10 @@ impl Parser {
             "varchar" => {
                 if matches!(self.peek(), Token::LParen) {
                     ColumnTypeName::Varchar(self.parse_paren_size("VARCHAR")?)
-                } else {
+                } else if self.mysql_dialect {
                     ColumnTypeName::Text
+                } else {
+                    ColumnTypeName::Varchar(0)
                 }
             }
             // `bpchar` without a length has none; bare `char` is char(1)
@@ -17593,8 +17570,10 @@ impl Parser {
                     self.advance();
                     if matches!(self.peek(), Token::LParen) {
                         ColumnTypeName::Varchar(self.parse_paren_size("VARCHAR")?)
-                    } else {
+                    } else if self.mysql_dialect {
                         ColumnTypeName::Text
+                    } else {
+                        ColumnTypeName::Varchar(0)
                     }
                 } else if matches!(self.peek(), Token::LParen) {
                     ColumnTypeName::Char(self.parse_paren_size("CHAR")?)
@@ -17635,6 +17614,9 @@ impl Parser {
                 // a bare spelling means precision 0 there. PG stores µs always
                 // and keeps `None`.
                 let n = self.take_optional_paren_size();
+                if !self.mysql_dialect {
+                    self.time_precision = n.map(|n| n.min(6));
+                }
                 if self.mysql_dialect {
                     mysql_fsp = Some(n.unwrap_or(0).min(6));
                     // v7.39.2 — remember WHICH spelling was written.
@@ -17679,7 +17661,7 @@ impl Parser {
             // `TIMESTAMP WITH TIME ZONE`. Same storage as TIMESTAMP;
             // only PG-wire OID differs.
             "timestamptz" => {
-                self.consume_optional_paren_size();
+                self.time_precision = self.take_optional_paren_size().map(|n| n.min(6));
                 ColumnTypeName::Timestamptz
             }
             // v4.9: JSON / JSONB. Stored as raw text — no parse-time
@@ -17735,6 +17717,9 @@ impl Parser {
                 // v7.39 (round 424) — MySQL TIME carries a semantic
                 // fractional-seconds precision, bare meaning 0.
                 let n = self.take_optional_paren_size();
+                if !self.mysql_dialect {
+                    self.time_precision = n.map(|n| n.min(6));
+                }
                 if self.mysql_dialect {
                     mysql_fsp = Some(n.unwrap_or(0).min(6));
                 }
@@ -17763,7 +17748,10 @@ impl Parser {
             "year" => ColumnTypeName::Year,
             // v7.17.0 Phase 3.P0-34 — PG `TIMETZ` / `TIME WITH
             // TIME ZONE`. i64 us + i32 offset_secs. Wire OID 1266.
-            "timetz" => ColumnTypeName::TimeTz,
+            "timetz" => {
+                self.time_precision = self.take_optional_paren_size().map(|n| n.min(6));
+                ColumnTypeName::TimeTz
+            }
             // v7.17.0 Phase 3.P0-35 — PG `MONEY` — i64 cents.
             // Wire OID 790.
             "money" => ColumnTypeName::Money,
@@ -18225,6 +18213,7 @@ impl Parser {
             mysql_declared_timestamp,
             mysql_float_md,
         ) = self.parse_type_with_implied_flags()?;
+        let time_precision = self.time_precision.take();
         // Column constraints: `DEFAULT <expr>`, `NOT NULL`, and the
         // MySQL-flavoured `AUTO_INCREMENT` may appear in any order;
         // each at most once.
@@ -18664,6 +18653,7 @@ impl Parser {
             identity_options,
             mysql_int_width,
             mysql_fsp,
+            time_precision,
             mysql_declared_timestamp,
             mysql_float_md,
         })
@@ -20008,27 +19998,8 @@ impl Parser {
                 ..Default::default()
             });
         }
-        // v7.37.17 (17.6 siblings) — plain derived table:
-        // `FROM ( SELECT … ) [AS] alias`. Rides the same
-        // lateral_subquery channel the explicit LATERAL form uses —
-        // an uncorrelated inner SELECT executes identically. The
-        // inner parse carries UNION tails (they live on
-        // SelectStatement.unions).
-        // v7.37 D.20 — the derived-table inner may itself be a
-        // parenthesized set-operation group (`FROM ((SELECT…) UNION
-        // (SELECT…)) s`) or a CTE (`FROM (WITH … SELECT …) z`), not just a
-        // bare `(SELECT …)`. parse_one_statement already routes a leading
-        // `(` set-op group (its LParen arm) and a leading WITH
-        // (parse_with_cte_then_select), so widen the second-token gate to
-        // Select | LParen | WITH.
-        // v7.39 (round 869) — `Table` joins that gate. `TABLE t` is
-        // PG's spelling of `SELECT * FROM t` and is accepted wherever a
-        // SELECT is, so `FROM (TABLE t) x` has to parse. The desugaring
-        // has existed since the shorthand landed and `parse_bare_select`
-        // already routes it ("valid anywhere a SELECT head is"); what was
-        // missing is this second-token gate, and the CTE body's dispatch
-        // below. Round 868 found both by putting the shorthand in a
-        // subquery — the top-level forms had been the only ones tested.
+        // a derived table `FROM ( … ) [AS] alias`, its inner a SELECT, a
+        // parenthesised set operation, a CTE or `TABLE t`, on the lateral channel
         if matches!(self.peek(), Token::LParen)
             && (matches!(
                 self.tokens.get(self.pos + 1),
@@ -25141,27 +25112,7 @@ impl Parser {
                     };
                     crate::ast::CteBody::Select(s)
                 }
-                // v7.39 (round 869) — `WITH x AS (TABLE t)`. PG spells
-                // `SELECT * FROM t` this way and accepts it wherever a
-                // SELECT goes, so the CTE body dispatch needs its own
-                // arm: this match is keyed on the FIRST token, and
-                // `Token::Table` fell through to a tail that then
-                // rejected what it got. `parse_table_shorthand` has
-                // returned a desugared SelectStatement since the
-                // shorthand landed — only the routing was missing.
-                // Round 868 found this by putting the shorthand in a
-                // subquery; every earlier check used a top-level form.
-                // v7.39 (round 869) — `WITH x AS (TABLE t)`. PG spells
-                // `SELECT * FROM t` this way and accepts it wherever a
-                // SELECT goes, so the CTE body dispatch needs its own
-                // arm: this match is keyed on the FIRST token, and
-                // `Token::Table` fell through to a tail that rejected
-                // what it got. `parse_table_shorthand` has returned a
-                // desugared SelectStatement since the shorthand landed —
-                // only the routing was missing, here and in the derived
-                // table's second-token gate. Round 868 found both by
-                // putting the shorthand in a subquery; every earlier
-                // check had used a top-level form.
+                // `WITH x AS (TABLE t)`: `TABLE t` is a SELECT wherever one may stand
                 Token::Table
                     if matches!(
                         self.tokens.get(self.pos + 1),
@@ -30450,6 +30401,21 @@ mod tests {
     fn parser_rejects_analyze_with_garbage_token() {
         let err = parse_statement("ANALYZE 42").expect_err("must error");
         assert_ne!(err.message.len(), 0);
+    }
+
+    #[test]
+    fn time_precision_display_roundtrips() {
+        for sql in [
+            "CREATE TABLE t (a time(2), b timetz(1), c timestamp(0), d timestamptz(3))",
+            "ALTER TABLE t ALTER COLUMN a TYPE time(0)",
+            "ALTER TABLE t ALTER COLUMN d TYPE timestamptz(1) USING d",
+        ] {
+            let s = parse(sql);
+            let printed = s.to_string();
+            let again = parse_statement(&printed)
+                .unwrap_or_else(|e| panic!("re-parse failed for {printed:?}: {e}"));
+            assert_eq!(s, again, "{sql}");
+        }
     }
 
     #[test]
