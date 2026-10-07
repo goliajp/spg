@@ -323,19 +323,8 @@ pub(crate) fn value_cmp(a: &Value, b: &Value) -> core::cmp::Ordering {
     if let Some(ord) = numeric_bignum_cmp(a, b) {
         return ord;
     }
-    // v7.38 (read01, T6.P3) — a NUMERIC special orders by the total order
-    // -Inf < finite < +Inf < NaN (NaN == NaN), ahead of the finite arms which
-    // would read a special's canonical 0 as the number 0.
-    // v7.37.16 — FLOAT specials ride the same rank. The float arms below used
-    // `partial_cmp().unwrap_or(Equal)`, so a float NaN compared Equal to EVERY
-    // number: ORDER BY interleaved NaNs mid-stream and DISTINCT swallowed
-    // every float that followed a NaN (a non-transitive "equality"). PG's
-    // float8 total order is -Inf < finite < +Inf < NaN with NaN = NaN (and
-    // -0 = 0, which partial_cmp already gives on the finite path). Routing
-    // float NaN/±Inf through the NumericKind rank fixes both, and also closes
-    // the `Float(0.0) == Numeric-NaN` hole (the special's canonical scaled=0
-    // used to reach the Numeric↔Float f64 arm). Every float arm below is now
-    // reached only with both sides finite, where partial_cmp is total.
+    // numeric and float specials order -Inf < finite < +Inf < NaN, NaN equal
+    // to itself, ahead of the finite arms
     {
         use spg_storage::NumericKind as NK;
         let kind = |v: &Value| -> Option<NK> {
@@ -1010,17 +999,8 @@ pub(crate) fn order_by_names_an_alias(s: &SelectStatement) -> bool {
 }
 
 pub(crate) fn resolve_order_by_position(s: &mut SelectStatement) {
-    // v6.4.0 — iterate every ORDER BY key. Position references
-    // (`ORDER BY 2`) bind to the 1-based projection index;
-    // identifier references that match a SELECT-list alias bind to
-    // the projected expression (Step 4 of L3a).
-    // v7.37.17 (17.6 siblings) — with UNION peers the combined
-    // result is already projected, so substituting the HEAD's item
-    // expression would sort every combined row by the head's value
-    // (a constant SELECT head made `… UNION ALL … ORDER BY x` a
-    // silent no-sort). Resolve to the projected column NAME instead;
-    // the union ORDER BY path evaluates names against the output
-    // schema.
+    // a position binds the projection index and an alias its expression; with
+    // UNION peers the projected column's name, the combined rows being projected
     let has_unions = !s.unions.is_empty();
     for order in &mut s.order_by {
         match &order.expr {
@@ -1120,17 +1100,9 @@ pub(crate) fn resolve_order_by_position(s: &mut SelectStatement) {
                         break;
                     }
                 }
-                // v7.39 (round 185) — PG binds `ORDER BY <name>` to the
-                // OUTPUT column even when its label is implicit: a cast
-                // keeps the inner column's name (`SELECT x::text …
-                // ORDER BY x` sorts the TEXT), a function call is named
-                // after the function. Pre-r185 only explicit aliases
-                // matched, so the sort silently used the SOURCE column
-                // (int order instead of text order — live-PG18
-                // differential 2026-07-18). A bare column projection is
-                // skipped (substitution would be identity), and SRF
-                // expressions keep the name path (round-80 reasoning:
-                // copying a set into the key breaks the sort).
+                // `ORDER BY <name>` binds the output column, implicit label included (a
+                // cast keeps the inner name, a call takes the function's); a bare column
+                // and a set-returning expression keep the name path
                 if !bound {
                     for item in &s.items {
                         if let SelectItem::Expr { expr, alias: None } = item
@@ -1162,19 +1134,9 @@ pub(crate) fn resolve_order_by_position(s: &mut SelectStatement) {
 /// caller decides what `keep` is; passing `None` (no LIMIT) keeps the
 /// full-sort behaviour.
 ///
-/// `tagged` holds `(Option<f64>, Row)` (the SELECT path) — `None` keys
-/// sort last in ascending order, mirroring NULL-sorts-last in SQL.
-/// v7.37.16 — one ORDER BY sort-key component. Numeric-shaped values
-/// (int / float / date / numeric / time / money / …) keep the
-/// lossless-enough `f64` fast path; TEXT carries the FULL string so
-/// values sharing a long common prefix (`product_001` vs
-/// `product_002`, ISO timestamps stored as text, prefixed IDs / SKUs)
-/// order by their exact bytes rather than the old ~6-byte f64 coarse
-/// key (which packed only the first 8 bytes into an f64 mantissa and
-/// tied past ~6 bytes). Text comparison is byte-lexicographic, which
-/// matches PG's default C / binary collation (SPG's collations are
-/// byte-order). NULLs continue to ride the `Num(±INFINITY)` sentinel
-/// the builders emit, so NULLS FIRST/LAST placement is unchanged.
+/// `tagged` holds `(Option<f64>, Row)`; `None` sorts last ascending.
+/// A sort-key component: numbers as `f64`, text as its full bytes, NULLs
+/// as the `Num(±INFINITY)` sentinel.
 /// v7.38.19 — a sort key's text, without a heap allocation when it fits.
 ///
 /// `OrderKey::Text` held a `String`, so ordering 200,000 rows by a text
@@ -2236,13 +2198,33 @@ pub(crate) fn cmp_multi_key_in(
 
 /// v6.4.0 — eval every ORDER BY expression for a row and pack the
 /// resulting keys into a `Vec<f64>`. NULL → `f64::INFINITY`.
-/// When the ORDER BY item is a bare reference to an enum column and the
-/// value is one of the type's labels, return its 0-based ordinal in the
+/// When the ORDER BY item is a bare reference to an enum column, or a cast
+/// to an enum, and the value is one of the type's labels, return its 0-based ordinal in the
 /// enum's declaration order — the key PG sorts by (enumsortorder). Else
 /// `None`, so the caller falls back to the normal value key.
 pub(crate) fn enum_order_ordinal(expr: &Expr, v: &Value, ctx: &EvalContext) -> Option<f64> {
-    let Expr::Column(c) = expr else { return None };
     let Value::Text(label) = v else { return None };
+    // a cast to an enum, or to a domain over one, sorts by that enum
+    if let Expr::Cast {
+        target: spg_sql::ast::CastTarget::Named(name),
+        ..
+    } = expr
+    {
+        let cat = ctx.catalog?;
+        let (key, false) = crate::user_type_arrays::resolve_type_name(cat, name)? else {
+            return None;
+        };
+        let base = cat.domain_enum_base(&key).unwrap_or(&key);
+        let ord = cat
+            .enum_types()
+            .get(base)?
+            .labels
+            .iter()
+            .position(|l| l.as_str() == label.as_ref())?;
+        #[allow(clippy::cast_precision_loss)]
+        return Some(ord as f64);
+    }
+    let Expr::Column(c) = expr else { return None };
     let pos = eval::find_column_pos(c, ctx)?;
     let col = ctx.columns.get(pos)?;
     // v7.39 (round 401) — an inline MySQL `ENUM('a','b',…)` column sorts by
@@ -2613,18 +2595,8 @@ fn build_order_keys_in(
             // `Mango`. The precomputed key must fold to match
             // `order_by_value_cmp_in`; a byte key would sort by ASCII case.
             //
-            // v7.38.13 — but ONLY when no collation applies at this
-            // position. `COLLATE utf8mb4_bin` compares byte-wise, and a
-            // folded key cannot be un-folded by any comparator downstream:
-            // ORDER BY on such a column answered `a, A, bar, Bar` where
-            // MySQL 9.7.1 answers `A, Bar, a, bar`. The two spellings the
-            // fold used to swallow -- the column's declaration and an
-            // explicit COLLATE in the query -- are both resolved into
-            // `collations` before the scan starts.
-            // v7.38.17 — CHAR's padding is not data and TEXT's trailing
-            // spaces are, so the two types take different folds. Ordering
-            // has to agree with equality or a sort puts rows in an order
-            // the WHERE clause does not recognise.
+            // only where no collation applies: a byte-wise collation cannot be
+            // recovered from a folded key, and CHAR's padding folds apart from TEXT's
             let folded = match v {
                 Value::BpChar(s) => spg_storage::mysql_compare_fold_char(s),
                 Value::Text(s) => spg_storage::mysql_compare_fold(s),
@@ -2780,6 +2752,26 @@ pub(crate) fn apply_offset_and_limit_tagged(
 ///   that ordering.
 ///
 /// Wording and rules measured off live PG18.4 (r232 probe).
+/// The select-list entry `e` stands for: the item at a position, or the
+/// one an output name labels; none for any other expression.
+pub(crate) fn named_item(
+    stmt: &spg_sql::ast::SelectStatement,
+    e: &spg_sql::ast::Expr,
+) -> Option<spg_sql::ast::Expr> {
+    use spg_sql::ast::{Expr, Literal, SelectItem};
+    let found = match e {
+        Expr::Literal(Literal::Integer(n)) => stmt.items.get(usize::try_from(*n).ok()?.checked_sub(1)?),
+        Expr::Column(c) if c.qualifier.is_none() => stmt.items.iter().find(|i| {
+            matches!(i, SelectItem::Expr { alias: Some(a), .. } if a.eq_ignore_ascii_case(&c.name))
+        }),
+        _ => None,
+    };
+    match found? {
+        SelectItem::Expr { expr, .. } => Some(expr.clone()),
+        _ => None,
+    }
+}
+
 pub(crate) fn check_order_by_legality(
     stmt: &spg_sql::ast::SelectStatement,
 ) -> Result<(), crate::EngineError> {
@@ -2819,12 +2811,16 @@ pub(crate) fn check_order_by_legality(
         // are free — `DISTINCT ON (a) … ORDER BY a, b` is fine while
         // `ORDER BY b, a` is not, and running out of sort keys early
         // (`DISTINCT ON (a, b) … ORDER BY a`) is fine too.
+        // both sides compared as the select-list entries they name
+        let canonical = |e: &Expr| named_item(stmt, e).unwrap_or_else(|| e.clone());
+        let distinct: alloc::vec::Vec<Expr> = stmt.distinct_on.iter().map(canonical).collect();
         let mut matched = alloc::vec![false; stmt.distinct_on.len()];
         for ob in &stmt.order_by {
             if matched.iter().all(|m| *m) {
                 break;
             }
-            match stmt.distinct_on.iter().position(|d| d == &ob.expr) {
+            let key = canonical(&ob.expr);
+            match distinct.iter().position(|d| d == &key) {
                 Some(i) => matched[i] = true,
                 None => {
                     return err(

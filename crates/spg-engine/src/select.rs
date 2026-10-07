@@ -3000,26 +3000,23 @@ impl Engine {
             (stmt, 0, (None, None), 0usize)
         } else {
             let mut s = stmt.clone();
+            // a position or an output name stands for its select item
+            s.distinct_on = stmt
+                .distinct_on
+                .iter()
+                .map(|e| crate::orderby::named_item(stmt, e).unwrap_or_else(|| e.clone()))
+                .collect();
             let hidden = s.distinct_on.len();
-            for (i, e) in stmt.distinct_on.iter().enumerate() {
+            for (i, e) in s.distinct_on.iter().enumerate() {
                 s.items.push(SelectItem::Expr {
                     expr: e.clone(),
                     alias: Some(alloc::format!("__distinct_on_{i}")),
                 });
             }
-            // v7.39 (round 729) — group-top-1 short circuit. When the
-            // DISTINCT ON keys are exactly the ORDER BY's leading keys,
-            // the answer is "per group, the row that wins the remaining
-            // order" — a single O(n) hash pass. The old path sorted the
-            // ENTIRE input first (500k rows, ~180 ms on the panel cell)
-            // to keep 100. The inner query runs UNSORTED with every
-            // order key appended as a hidden column; the dedup below
-            // keeps each group's best, then sorts the SURVIVORS.
-            // Declared-collation order keys stay on the sorting path
-            // (the value comparator here is collation-blind).
+            // DISTINCT ON keys that lead the ORDER BY: one hash pass keeps each
+            // group's best row, then the survivors sort (collated keys keep the sort)
             let prefix_matches = s.order_by.len() >= hidden
-                && stmt
-                    .distinct_on
+                && s.distinct_on
                     .iter()
                     .zip(s.order_by.iter())
                     .all(|(d, o)| *d == o.expr && !o.desc && o.nulls_first.is_none());
