@@ -360,10 +360,7 @@ fn parse_decimal_literal(s: &str) -> Option<(i128, u16)> {
         Some((i, f)) => (i, f),
         None => (s, ""),
     };
-    // v7.39 (round 271) — was u8::MAX. A literal with 256 decimal
-    // places fell out of the numeric path here, which is why
-    // `pg_typeof(1e-256)` answered double precision and a plain
-    // 256-place decimal aborted the query in the big-decimal converter.
+    // a numeric literal may have more than 255 decimal places
     if frac_part.len() > u16::MAX as usize {
         return None;
     }
@@ -855,11 +852,8 @@ struct Parser {
     /// Index of the token the last `advance()` returned — see
     /// [`Parser::consumed_pos`].
     last_consumed: usize,
-    /// v7.39 (round 506) — the statement's own text and the byte each token
-    /// starts at, so a MySQL projection item can report the SOURCE TEXT
-    /// MariaDB reports: `SELECT a  +  b` names its column `a  +  b`,
-    /// spacing and all. Only filled for a MySQL session — a PG one names
-    /// columns from the parsed shape and pays nothing for this.
+    /// The statement's text and each token's start, for a MySQL session,
+    /// which names a column by its source text (`a  +  b`)
     src: Option<(String, Vec<usize>)>,
     /// v7.39.3 — (token index, first-segment byte length) for every
     /// string literal the lexer built by implicit concatenation.
@@ -25719,37 +25713,7 @@ impl Parser {
         }
         self.advance();
         let field_name = self.expect_ident_like()?;
-        let field = match field_name.to_ascii_lowercase().as_str() {
-            // PG accepts the plural spellings (years/months/…/millenniums) as
-            // aliases for the singular fields — its datetime unit table has both.
-            // (quarter has no plural; dow/doy/isoyear/epoch/julian likewise.)
-            "year" | "years" => ExtractField::Year,
-            "month" | "months" => ExtractField::Month,
-            "day" | "days" => ExtractField::Day,
-            "hour" | "hours" => ExtractField::Hour,
-            "minute" | "minutes" => ExtractField::Minute,
-            "second" | "seconds" => ExtractField::Second,
-            "microsecond" | "microseconds" => ExtractField::Microsecond,
-            "epoch" => ExtractField::Epoch,
-            "dow" => ExtractField::Dow,
-            "isodow" => ExtractField::Isodow,
-            "doy" => ExtractField::Doy,
-            "week" | "weeks" => ExtractField::Week,
-            "isoyear" => ExtractField::Isoyear,
-            "quarter" => ExtractField::Quarter,
-            "decade" | "decades" => ExtractField::Decade,
-            "century" | "centuries" => ExtractField::Century,
-            "millennium" | "millenniums" | "millennia" => ExtractField::Millennium,
-            "julian" => ExtractField::Julian,
-            "millisecond" | "milliseconds" => ExtractField::Millisecond,
-            "timezone" => ExtractField::Timezone,
-            "timezone_hour" => ExtractField::TimezoneHour,
-            "timezone_minute" => ExtractField::TimezoneMinute,
-            // v7.39 (round 253) — PG resolves EXTRACT fields at runtime and
-            // reports an unknown one with the source type (22023); carry the
-            // raw name so eval can word it.
-            other => ExtractField::Other(alloc::string::String::from(other)),
-        };
+        let field = extract_field_named(&field_name);
         if !matches!(self.peek(), Token::From) {
             return Err(self.err(format!(
                 "expected FROM after EXTRACT field, got {:?}",
@@ -28937,6 +28901,42 @@ fn round_scaled_half_away(unscaled: i128, scale: u16) -> i128 {
     let mag = unscaled.unsigned_abs() as i128;
     let rounded = (mag + div / 2) / div;
     if neg { -rounded } else { rounded }
+}
+
+/// The EXTRACT field a name spells; an unknown one carries its name so
+/// evaluation can word the error.
+pub fn extract_field_named(name: &str) -> ExtractField {
+    match name.to_ascii_lowercase().as_str() {
+        // PG accepts the plural spellings (years/months/…/millenniums) as
+        // aliases for the singular fields — its datetime unit table has both.
+        // (quarter has no plural; dow/doy/isoyear/epoch/julian likewise.)
+        "year" | "years" => ExtractField::Year,
+        "month" | "months" => ExtractField::Month,
+        "day" | "days" => ExtractField::Day,
+        "hour" | "hours" => ExtractField::Hour,
+        "minute" | "minutes" => ExtractField::Minute,
+        "second" | "seconds" => ExtractField::Second,
+        "microsecond" | "microseconds" => ExtractField::Microsecond,
+        "epoch" => ExtractField::Epoch,
+        "dow" => ExtractField::Dow,
+        "isodow" => ExtractField::Isodow,
+        "doy" => ExtractField::Doy,
+        "week" | "weeks" => ExtractField::Week,
+        "isoyear" => ExtractField::Isoyear,
+        "quarter" => ExtractField::Quarter,
+        "decade" | "decades" => ExtractField::Decade,
+        "century" | "centuries" => ExtractField::Century,
+        "millennium" | "millenniums" | "millennia" => ExtractField::Millennium,
+        "julian" => ExtractField::Julian,
+        "millisecond" | "milliseconds" => ExtractField::Millisecond,
+        "timezone" => ExtractField::Timezone,
+        "timezone_hour" => ExtractField::TimezoneHour,
+        "timezone_minute" => ExtractField::TimezoneMinute,
+        // v7.39 (round 253) — PG resolves EXTRACT fields at runtime and
+        // reports an unknown one with the source type (22023); carry the
+        // raw name so eval can word it.
+        other => ExtractField::Other(alloc::string::String::from(other)),
+    }
 }
 
 #[cfg(test)]

@@ -1017,6 +1017,19 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
         // single Function step that pops them. `fully_compilable`
         // gates the whitelist + recurses into args, so this branch
         // only fires when the entire subtree is compilable.
+        // a timestamptz argument is read in the session's zone, which the
+        // interpreter's call does from the argument's type
+        Expr::FunctionCall { name, args, .. }
+            if (is_session_deterministic_function(name)
+                || name.eq_ignore_ascii_case("concat")
+                || name.eq_ignore_ascii_case("concat_ws"))
+                && args.iter().any(|a| {
+                    crate::describe::describe_expr(a, ctx.columns)
+                        .is_some_and(|s| s.ty == spg_storage::DataType::Timestamptz)
+                }) =>
+        {
+            steps.push(Step::Subtree(e.clone()));
+        }
         Expr::FunctionCall { name, args, .. } if is_pure_scalar_function(name) => {
             // v7.36 — specialise `LENGTH(<column>)` /
             // `OCTET_LENGTH(<column>)` so the column's `Value::Text`
@@ -1527,28 +1540,13 @@ pub(crate) fn fully_compilable(e: &Expr) -> bool {
     }
 }
 
-/// v7.39 (round 595) — functions that are NOT context-free but ARE fixed for
-/// the whole statement: they read the session's time zone, DateStyle or
-/// lc_time out of the `EvalContext`, and `Step::Function` hands that context
-/// to `apply_function_lower` exactly as the interpreter would.
-///
-/// Keeping them off the compiled path cost the whole predicate, not just the
-/// call: one non-compilable node disqualifies the entire WHERE, so
-/// `WHERE date_trunc('day', t) = TIMESTAMP '…'` interpreted the column read
-/// and the comparison too — 153.8 ms over 500k rows against PG18's 9.7,
-/// where a compiled comparison on the same column is 13.1.
-///
-/// `now` / `random` / sequence accessors stay off: they are not fixed for
-/// the statement in the way these are.
+/// Functions fixed for the statement though they read the session's time
+/// zone, DateStyle or lc_time, which `Step::Function` hands them. `now`,
+/// `random` and the sequence accessors are not fixed for a statement.
 fn is_session_deterministic_function(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
-        // v7.39 (round 717) — `format` belongs here, not on the pure
-        // list: it renders arguments through the SESSION's RenderStyle
-        // (datestyle / extra_float_digits / bytea_output), exactly the
-        // dependency class to_char carries. Its absence from BOTH lists
-        // was the round-716 panel's 4.89× cell — the only remaining
-        // text-shape loss that was pure fallback tax.
+        // `format` renders through the session's style, as to_char does
         "date_trunc" | "date_part" | "to_char" | "age" | "format"
     )
 }

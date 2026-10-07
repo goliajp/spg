@@ -12,7 +12,7 @@ use spg_storage::{DataType, Value};
 
 mod calls;
 use calls::call;
-pub(crate) use calls::typed_unknown_args;
+pub(crate) use calls::{overload_types, typed_unknown_args};
 
 /// The name PostgreSQL prints for `ty`, `character varying` or `name`.
 pub(super) fn type_name(ty: DataType) -> String {

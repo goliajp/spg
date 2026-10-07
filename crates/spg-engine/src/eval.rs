@@ -50,6 +50,7 @@ mod regexp;
 pub(crate) mod relative_dates;
 mod resolve;
 mod sequence_fns;
+mod session_calls;
 pub(crate) mod strings;
 pub(crate) mod textsearch;
 pub(crate) mod values;
@@ -1751,11 +1752,7 @@ pub(crate) fn regclass_name_to_oid(cat: &spg_storage::Catalog, bare: &str) -> Op
     {
         return Some(oid);
     }
-    // v7.39 (round 337, V62) — an INDEX and a SEQUENCE are relations too:
-    // both have a `pg_class` row, so both answer to `::regclass` in PG.
-    // v7.39 (round 338, V64) — and the bands live in ONE allocator now,
-    // shared with the catalog synths, so `pg_class.oid = 'x'::regclass`
-    // holds for every kind rather than only for tables.
+    // an index or a sequence is a relation too, with the pg_class oid
     if let Some(oid) = crate::system_catalog::relation_oid_on_path(cat, bare) {
         return Some(oid);
     }
@@ -3817,6 +3814,9 @@ fn eval_function_call_arm(
         && let Some(row_type) = crate::row_typeof::answer(args, ctx)
     {
         return Ok(row_type);
+    }
+    if let Some(answer) = session_calls::zoned_call(name, args, row, ctx) {
+        return answer;
     }
     if let Some(texts) = timestamptz_args_as_text(name, args, ctx) {
         return eval_function_call_arm(name, &texts, row, ctx);

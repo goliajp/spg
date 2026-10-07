@@ -8,12 +8,13 @@ use spg_sql::ast::{Expr, Literal};
 
 use super::{nested, quoted, type_name};
 
-/// The type an untyped literal takes as argument `i` of `name` with `n`
-/// arguments, as PostgreSQL resolves an unknown one; none for `any` and
-/// for a choice PostgreSQL itself refuses as not unique. Without an overload of `n`
-/// arguments, a shorter one's last argument is the variadic one.
-pub(crate) fn argument_type(name: &str, n: usize, i: usize) -> Option<&'static str> {
-    let n = i32::try_from(n).ok()?;
+/// The type oids the overloads of `name` with `n` arguments take at
+/// position `i`; without an overload of `n` arguments, a shorter one's
+/// last argument is the variadic one.
+pub(crate) fn overload_types(name: &str, n: usize, i: usize) -> Vec<u32> {
+    let Ok(n) = i32::try_from(n) else {
+        return Vec::new();
+    };
     let overloads = |exact: bool| -> Vec<u32> {
         crate::system_catalog::PG_PROC_FUNCS
             .iter()
@@ -29,10 +30,19 @@ pub(crate) fn argument_type(name: &str, n: usize, i: usize) -> Option<&'static s
             .filter_map(|args| args.get(i.min(args.len().saturating_sub(1))).copied())
             .collect()
     };
-    let mut types = overloads(true);
-    if types.is_empty() {
-        types = overloads(false);
+    let exact = overloads(true);
+    if exact.is_empty() {
+        overloads(false)
+    } else {
+        exact
     }
+}
+
+/// The type an untyped literal takes as argument `i` of `name` with `n`
+/// arguments, as PostgreSQL resolves an unknown one; none for `any` and
+/// for a choice PostgreSQL itself refuses as not unique.
+pub(crate) fn argument_type(name: &str, n: usize, i: usize) -> Option<&'static str> {
+    let types = overload_types(name, n, i);
     if types.is_empty() || types.contains(&2276) {
         return None;
     }
