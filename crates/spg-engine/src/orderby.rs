@@ -1004,7 +1004,8 @@ pub(crate) fn resolve_order_by_position(s: &mut SelectStatement) {
     let has_unions = !s.unions.is_empty();
     for order in &mut s.order_by {
         match &order.expr {
-            Expr::Literal(Literal::Integer(n)) if *n >= 1 => {
+            // `1 COLLATE "C"` is an integer expression, not a position
+            Expr::Literal(Literal::Integer(n)) if *n >= 1 && order.collation.is_none() => {
                 if let Ok(idx_one_based) = usize::try_from(*n) {
                     let idx = idx_one_based - 1;
                     if idx < s.items.len()
@@ -2852,9 +2853,8 @@ pub(crate) fn check_order_by_positions(
     stmt: &spg_sql::ast::SelectStatement,
 ) -> Result<(), crate::EngineError> {
     use spg_sql::ast::{Expr, Literal, SelectItem};
-    // A wildcard makes the output width unknown here (it expands against
-    // the scanned schema), so the bound is only checked when every item is
-    // explicit.
+    // a wildcard's width is unknown until it expands, so the bound is
+    // checked only when every item is explicit
     let Some(width) = stmt
         .items
         .iter()

@@ -140,8 +140,13 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                 // A malformed reg* literal: the caret is under the literal.
                 let bare = crate::strip_internal_error_prefixes(&msg);
                 // an operator no types match: at the operator
+                if bare.starts_with("collations are not supported by type ") {
+                    let pg = spg_sql::lexer::Dialect::PG;
+                    return spg_sql::element_position::word_position(sql, pg, "collate");
+                }
                 if let Some(op) = bare
                     .strip_prefix("operator does not exist: ")
+                    .or_else(|| bare.strip_prefix("operator is not unique: "))
                     .and_then(|r| r.lines().next())
                     .and_then(|r| {
                         r.split(' ').find(|w| {

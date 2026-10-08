@@ -141,6 +141,7 @@ mod mysql_vars;
 mod notify;
 mod numeric;
 mod opclass;
+mod operand_types;
 mod orderby;
 mod owned_by;
 mod owned_drop;
@@ -222,14 +223,9 @@ pub const PG_VERSION_STRING: &str = "PostgreSQL 18.6 (spg)";
 /// splits on `-` reads `9.7.2`; the suffix says which server answered.
 pub const MYSQL_SERVER_VERSION: &str = "9.7.2-spg";
 
-/// v7.40.11 — `@@authentication_policy`, the 9.x replacement for
-/// `default_authentication_plugin`.
-///
-/// MySQL removed the old variable and answers `*,,` here on a stock
-/// `mysql:9.7.2`: three comma-separated factors, empty meaning "the
-/// compiled-in default", which is `caching_sha2_password` — the plugin
-/// SPG's own password verification implements. A client that asks 9.x
-/// which plugin a new account gets reads THIS name.
+/// `@@authentication_policy`, which replaced `default_authentication_plugin`
+/// in MySQL 9.x: `*,,` on a stock `mysql:9.7.2`, three factors where empty
+/// means the compiled-in `caching_sha2_password`, the plugin SPG verifies.
 pub const MYSQL_AUTHENTICATION_POLICY: &str = "*,,";
 
 /// The directory MySQL 9.7.2 reports its charset definitions in, answered

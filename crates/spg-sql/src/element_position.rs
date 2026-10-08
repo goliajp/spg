@@ -190,6 +190,21 @@ pub fn cast_call_position(input: &str, dialect: lexer::Dialect) -> Option<usize>
     text.position(i)
 }
 
+/// The 1-based position of the first word `w`, any case, outside quotes.
+#[must_use]
+pub fn word_position(input: &str, dialect: lexer::Dialect, w: &str) -> Option<usize> {
+    let text = Text::of(input, dialect)?;
+    let i = (0..text.tokens.len()).find(|&i| {
+        !matches!(text.tokens[i], Token::String(_) | Token::QuotedIdent(_))
+            && text
+                .offsets
+                .get(i)
+                .and_then(|&o| input.get(o..o + w.len()))
+                .is_some_and(|s| s.eq_ignore_ascii_case(w))
+    })?;
+    text.position(i)
+}
+
 /// The 1-based position of the first operator token spelled `op`.
 #[must_use]
 pub fn operator_position(input: &str, dialect: lexer::Dialect, op: &str) -> Option<usize> {

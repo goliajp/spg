@@ -416,13 +416,7 @@ impl Engine {
         // subqueries, etc.) — the caller's `Vec<Row<'static>>` round-trip
         // still wins because Engine::execute path keeps materialising.
         // v7.39.2 — before the shortcut, for the reason above.
-        self.validate_clause_columns(&s)?;
-        self.validate_function_names(&s)?;
-        self.validate_literal_coercions(&s)?;
-        self.validate_function_arity(&s)?;
-        self.validate_cast_targets(&s)?;
-        self.validate_predicate_is_boolean(&s)?;
-        self.validate_subquery_qualified_columns(&s)?;
+        self.validate_before_scan(&s)?;
         if !crate::expr_tree_has_subquery(&s)
             && let Some(n) = self.try_exec_joined_streaming(&s, cancel, &mut emit)?
         {
