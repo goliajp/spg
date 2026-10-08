@@ -221,9 +221,9 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     } else if msg.contains("cannot use special role specifier in") {
         "22023"
     } else if msg.contains("database \"") && msg.ends_with("does not exist") {
-        // PG 18.4, measured: 3D000 INVALID_CATALOG_NAME, not the 42P01
-        // an unknown table gets
-        "3D000"
+        "3D000" // INVALID_CATALOG_NAME, not an unknown table's 42P01
+    } else if msg.contains("database with OID ") {
+        "42704"
     } else if let Some(code) = object_sqlstate(&msg) {
         code
     } else if msg.contains("in a read-only transaction") {

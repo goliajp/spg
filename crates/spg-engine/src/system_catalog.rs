@@ -18951,7 +18951,7 @@ pub(crate) fn pg_db_role_setting_schema() -> Vec<ColumnSchema> {
 
 /// The databases `pg_database` lists, in the order of their oids from
 /// [`CONNECTED_DATABASE_OID`]: the session's own, then the created ones.
-fn database_names(engine: &Engine) -> alloc::vec::Vec<alloc::string::String> {
+pub(crate) fn database_names(engine: &Engine) -> alloc::vec::Vec<alloc::string::String> {
     let connected = engine.session_param("spg.database").unwrap_or("spg");
     let mut names = alloc::vec![alloc::string::String::from(connected)];
     for n in engine.world.catalog.created_databases() {

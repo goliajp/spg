@@ -164,6 +164,7 @@ mod e2e_cursor_isolation_round321;
 mod e2e_cursor_lazy_round792;
 mod e2e_cursor_wire_round219;
 mod e2e_database_listing_900;
+mod e2e_database_size_920;
 mod e2e_declared_types_binary_900;
 mod e2e_default_privileges_920;
 mod e2e_default_text_920;

@@ -10,18 +10,20 @@
 //! monitor's `WHERE pid <> pg_backend_pid()` kept its own rows.
 
 use crate::sync::Lock;
-use crate::{BackendPidFn, BackendSignalFn, WalLsnFn};
+use crate::{BackendPidFn, BackendSignalFn, DiskBytesFn, WalLsnFn};
 
 struct Hooks {
     backend_pid: Option<BackendPidFn>,
     backend_signal: Option<BackendSignalFn>,
     wal_lsn: Option<WalLsnFn>,
+    disk_bytes: Option<DiskBytesFn>,
 }
 
 static HOOKS: Lock<Hooks> = Lock::new(Hooks {
     backend_pid: None,
     backend_signal: None,
     wal_lsn: None,
+    disk_bytes: None,
 });
 
 pub(crate) fn set_backend_pid(f: BackendPidFn) {
@@ -34,6 +36,16 @@ pub(crate) fn set_backend_signal(f: BackendSignalFn) {
 
 pub(crate) fn set_wal_lsn(f: WalLsnFn) {
     HOOKS.lock().wal_lsn = Some(f);
+}
+
+pub(crate) fn set_disk_bytes(f: DiskBytesFn) {
+    HOOKS.lock().disk_bytes = Some(f);
+}
+
+/// The bytes the database occupies on disk; `None` with no host files.
+pub(crate) fn disk_bytes() -> Option<u64> {
+    let f = HOOKS.lock().disk_bytes;
+    f.map(|f| f())
 }
 
 /// The calling connection's id; 1 with no host (one logical connection).

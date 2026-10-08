@@ -16417,14 +16417,10 @@ fn apply_function_dispatch(
                 _ => heap + idx, // pg_total_relation_size
             }))
         }
-        // pg_database_size — the whole hot tier (same meter the
-        // SPG_HOT_TIER_BYTES freezer budget reads).
-        "pg_database_size" => {
-            let Some(cat) = ctx.catalog else {
-                return Ok(Value::BigInt(0));
-            };
-            Ok(Value::BigInt(cat.hot_tier_bytes() as i64))
-        }
+        "pg_database_size" => match (ctx.engine, args.first()) {
+            (Some(engine), Some(arg)) => crate::database_size::database_size(engine, arg),
+            _ => Ok(Value::Null),
+        },
         // pg_encoding_to_char / pg_char_to_encoding — the encoding
         // lookup pair. SPG always speaks UTF8 (encoding id 6).
         // v7.39 (round 518) — these answered UTF8 and 6 for every input.

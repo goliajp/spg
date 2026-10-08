@@ -59,6 +59,7 @@ mod conversions;
 pub mod copy;
 pub mod copy_from;
 mod cursor;
+mod database_size;
 mod ddl;
 mod default_privileges;
 mod default_text;
@@ -661,6 +662,8 @@ pub type BackendPidFn = fn() -> u32;
 /// monotonic and byte-denominated, so `pg_wal_lsn_diff` gives real bytes.
 /// Without a WAL (embedded) it stays `0/0`: nothing is being written.
 pub type WalLsnFn = fn() -> u64;
+/// The bytes the database occupies on disk (`pg_database_size`).
+pub type DiskBytesFn = fn() -> u64;
 
 /// v7.39 (round 318, V51) — host-provided connection control. `terminate`
 /// false = cancel the target's running statement (PG `pg_cancel_backend`,
@@ -989,31 +992,9 @@ pub struct CatalogSnapshot {
     max_query_rows: Option<usize>,
 }
 
-/// CoW-1 (v7.34) — frozen view of the *persisted* committed engine
-/// state. Carries every field the `snapshot()` envelope serializes;
-/// v7.39 (round 279) — the per-CONNECTION state, parked while another
-/// connection holds the engine.
-///
-/// The server runs ONE shared `Engine` behind a `RwLock`
-/// (`ServerState.engine`, built once at startup), so everything the
-/// engine called "session state" was in fact process-wide and leaked
-/// between clients: two connections saw each other's prepared
-/// statements, and one client's `SET sql_mode` re-dialected another's
-/// string literals. PG scopes all of this per session.
-///
-/// Rather than thread a session handle through every call site, the
-/// engine keeps the ACTIVE session's state in its own fields — so the
-/// ~40 existing `self.sess().session_params` / `self.sess().backslash_escapes` uses
-/// are untouched — and swaps the whole bag when the caller announces a
-/// different session. Embedded hosts never announce one and stay on
-/// session 0 forever, exactly as before.
-/// v7.38.18 (C12) — one row of MySQL's diagnostics area.
-///
-/// The three columns `SHOW WARNINGS` returns, and the numbers are
-/// MySQL's own: `1265` for a truncated value, `1366` for an integer
-/// column given something that is not one. Measured on 9.7.2 rather
-/// than looked up, because an errno a client switches on has to be
-/// the errno it would have seen.
+/// One row of MySQL's diagnostics area, as `SHOW WARNINGS` returns it, with
+/// MySQL 9.7.2's own errnos (`1265` a truncated value, `1366` a non-integer
+/// for an integer column).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MysqlWarning {
     /// `Warning`, `Error` or `Note` — the `Level` column.
@@ -2327,6 +2308,10 @@ impl Engine {
     /// 9.2.0 — for the process, not this handle (see `host`).
     pub fn set_wal_lsn_fn(&mut self, f: WalLsnFn) {
         crate::host::set_wal_lsn(f);
+    }
+
+    pub fn set_disk_bytes_fn(&mut self, f: DiskBytesFn) {
+        crate::host::set_disk_bytes(f);
     }
 
     pub fn set_backend_pid_fn(&mut self, f: BackendPidFn) {

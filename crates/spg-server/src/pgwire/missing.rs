@@ -21,6 +21,10 @@ pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> 
     if carried || !msg.contains("does not exist") {
         return found;
     }
+    // a database PostgreSQL does not find is pointed at nowhere
+    if msg.starts_with("database ") {
+        return None;
+    }
     let found = found.or_else(|| {
         // quoted, or bare as in `type notype does not exist`
         let name = msg

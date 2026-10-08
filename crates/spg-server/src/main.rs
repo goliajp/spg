@@ -42,6 +42,7 @@ thread_local! {
     static PREFETCH_HITS_BOOT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 mod commands;
+mod disk_size;
 mod hba;
 mod logical;
 mod login_limits;
@@ -199,21 +200,9 @@ struct ChaosKnobs {
     disable_wal_preflight: bool,
 }
 
-/// Run one auto-commit write through the commit barrier (enqueue, lead if
-/// this caller won the baton, wait for the ack), so the native and PG
-/// wires share one group fsync. Callers must NOT hold the engine lock.
-/// 7.38.1 (S2.4 rider) — the lock-wait loops' pacing. A flat 5 ms nap
-/// per retry taxed every conflicted statement half a commit's worth of
-/// idle time; measured on pgbench tellers c4/c8 the flat nap held SPG
-/// to ~350-580 tps against PG18's 1000+. Exponential from 100 µs
-/// (most conflicts resolve within the holder's current statement) up
-/// to a 5 ms ceiling keeps the retry cheap when the wait is short and
-/// polite when it is long.
-/// v7.38.2 (R2 S3.1) — always-on lock-wait retry counter, round-438
-/// style: two relaxed adds on a path that is about to SLEEP cost
-/// nothing, and a counter you must remember to enable is a counter
-/// you do not have when you need it. `RETRIES` counts backoff sleeps;
-/// `RETRY_SLEEP_US` the time spent asleep.
+/// Lock-wait retry counters, always on: `RETRIES` counts backoff sleeps
+/// (exponential from 100 µs to a 5 ms ceiling; a flat 5 ms nap held pgbench
+/// tellers to ~350-580 tps against PG18's 1000+), `RETRY_SLEEP_US` their time.
 pub(crate) static LOCK_WAIT_RETRIES: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 pub(crate) static LOCK_WAIT_SLEEP_US: std::sync::atomic::AtomicU64 =
@@ -2459,6 +2448,11 @@ fn run(
         boot_gucs,
         root: Mutex::new({
             let mut root = configure_root(engine, wal.as_ref().and(wal_path.as_ref()));
+            let files: Vec<PathBuf> = db_path.iter().chain(&wal_path).cloned().collect();
+            if !files.is_empty() {
+                disk_size::watch(files);
+                root.set_disk_bytes_fn(disk_size::bytes);
+            }
             root.detach_world();
             root
         }),
