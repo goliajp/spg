@@ -48,7 +48,7 @@ fn seeded() -> Engine {
 fn relacl(e: &mut Engine) -> String {
     r1(
         e,
-        "SELECT coalesce(relacl, 'NULL') FROM pg_class WHERE relname='ac'",
+        "SELECT coalesce(relacl::text, 'NULL') FROM pg_class WHERE relname='ac'",
     )
 }
 

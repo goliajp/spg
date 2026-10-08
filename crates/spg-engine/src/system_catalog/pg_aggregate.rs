@@ -190,7 +190,7 @@ pub(super) fn proc_rows<'a>(
             u32::try_from(oid_of(cat, &def.key()))
                 .ok()
                 .and_then(|oid| crate::acl::list::render(cat.object_acl_of(b'a', oid)))
-                .map_or(Value::Null, Value::text),
+                .map_or(Value::Null, crate::acl::list::acl_value),
         ])
     })
 }

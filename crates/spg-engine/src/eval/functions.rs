@@ -4060,14 +4060,12 @@ fn apply_function_dispatch(
                 }),
             }
         }
-        // v7.39 (round 510) — the two-POINT spellings. PG carries both:
-        // `isvertical(lseg)` and `isvertical(point, point)`, and likewise for
-        // horizontal, parallel and perpendicular over two lsegs. Only the
-        // one-argument forms existed here. Comparisons use PG's geometric
-        // EPSILON, as the one-argument forms and `slope` do.
-        // v7.39 (round 517) — `pg_is_other_temp_schema(oid)`. True only for
-        // ANOTHER session's temp schema; SPG reaches no such thing by oid,
-        // and PG answers false for every ordinary namespace.
+        // the session's temporary namespace, 0 while it holds no temp relation
+        "pg_my_temp_schema" if args.is_empty() => {
+            let oid = ctx.catalog.map_or(0, crate::schema_acl::pg_namespace::my_temp_schema_oid);
+            Ok(Value::BigInt(oid))
+        }
+        // another session's temp schema, which no oid here reaches
         "pg_is_other_temp_schema" if args.len() == 1 => match &args[0] {
             Value::Null => Ok(Value::Null),
             _ => Ok(Value::Bool(false)),

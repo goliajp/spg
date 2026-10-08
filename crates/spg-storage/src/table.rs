@@ -4788,11 +4788,11 @@ fn column_accepts(actual: DataType, declared: DataType) -> bool {
         )
             // a `bpchar` column without a length takes any blank-padded value
             | (DataType::Char(_), DataType::Char(0))
-            // 9.0.0 — four types the catalogs announce whose CELL is the
-            // text rendering PostgreSQL prints: `pg_node_tree` (a parsed
-            // expression), `anyarray`, `aclitem[]` and `"char"[]`. Only
-            // the declaration is theirs; the value shape they still owe
-            // is recorded, not claimed.
+            // four types the catalogs announce whose cell is the text
+            // PostgreSQL prints (`pg_node_tree`, `anyarray`, `"char"[]`), or
+            // for `aclitem[]` an array of that text
+            | (DataType::TextArray, DataType::AclItemArray)
+            | (DataType::AclItemArray, DataType::TextArray)
             | (
                 DataType::Text,
                 DataType::PgNodeTree

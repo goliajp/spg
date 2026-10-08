@@ -56,14 +56,14 @@ fn a_column_grant_lands_in_attacl_and_leaves_relacl_alone() {
     assert_eq!(
         r1(
             &mut e,
-            "SELECT coalesce(relacl,'NULL') FROM pg_class WHERE relname='ct'"
+            "SELECT coalesce(relacl::text,'NULL') FROM pg_class WHERE relname='ct'"
         ),
         "NULL"
     );
     assert_eq!(
         col(
             &mut e,
-            "SELECT attname||'='||coalesce(attacl,'NULL') FROM pg_attribute \
+            "SELECT attname||'='||coalesce(attacl::text,'NULL') FROM pg_attribute \
              WHERE attrelid='ct'::regclass AND attnum>0 ORDER BY attnum"
         ),
         ["id={dan=r/admin}", "secret=NULL", "pub={dan=r/admin}"]
@@ -73,7 +73,7 @@ fn a_column_grant_lands_in_attacl_and_leaves_relacl_alone() {
     assert_eq!(
         col(
             &mut e,
-            "SELECT coalesce(attacl,'NULL') FROM pg_attribute \
+            "SELECT coalesce(attacl::text,'NULL') FROM pg_attribute \
              WHERE attrelid='ct'::regclass AND attnum>0 ORDER BY attnum"
         ),
         ["{dan=r/admin}", "NULL", "NULL"]

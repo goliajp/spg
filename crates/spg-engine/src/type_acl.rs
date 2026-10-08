@@ -274,7 +274,7 @@ pub(crate) fn fill_typacl(
             _ => None,
         };
         if let Some(text) = list::render(acl) {
-            r.values[at] = spg_storage::Value::text(text);
+            r.values[at] = list::acl_value(text);
         }
     }
 }

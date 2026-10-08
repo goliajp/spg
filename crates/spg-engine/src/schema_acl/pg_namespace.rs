@@ -31,7 +31,8 @@ pub(crate) fn synth_pg_namespace(
     // 9.2.0 — owners and ACLs are recorded per schema.
     let owner = |name: &str| Value::BigInt(crate::schema_acl::schema_owner_oid(cat, dir, name));
     let acl = |name: &str| {
-        crate::schema_acl::render_nspacl(cat, dir, name).map_or(Value::Null, Value::text)
+        crate::schema_acl::render_nspacl(cat, dir, name)
+            .map_or(Value::Null, crate::acl::list::acl_value)
     };
     // v7.38.14 — every session that owns a temporary relation also owns a
     // `pg_temp_N` namespace, and `pg_class.relnamespace` now points at it.
@@ -158,5 +159,22 @@ pub(crate) fn synth(engine: &crate::Engine, view: &str) -> (Vec<ColumnSchema>, V
         synth_pg_namespace(cat, &dir)
     } else {
         synth_pg_init_privs(cat, &dir)
+    }
+}
+
+/// `pg_my_temp_schema()`: the oid of this session's `pg_temp_N`, or 0
+/// while it holds no temporary relation (as PostgreSQL has none yet).
+pub(crate) fn my_temp_schema_oid(cat: &spg_storage::Catalog) -> i64 {
+    let Some(prefix) = cat.temp_name_for("") else {
+        return 0;
+    };
+    let held = cat.iter_tables().any(|t| {
+        spg_sql::namespace::split_key(&t.schema().name)
+            .1
+            .starts_with(&prefix)
+    });
+    match crate::Engine::temp_session_of(&prefix) {
+        Some(sid) if held => crate::system_catalog::TEMP_NS_OID_BASE + i64::from(sid),
+        _ => 0,
     }
 }

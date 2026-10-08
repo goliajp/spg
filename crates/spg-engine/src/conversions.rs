@@ -298,19 +298,9 @@ fn discriminant_eq(a: UniformArrayKind, b: UniformArrayKind) -> bool {
     )
 }
 
-/// v7.10.11 — decode a PG TEXT[] external array form
-/// (`{a,b,NULL}` with optional double-quoted elements). The
-/// engine takes a leading/trailing `{`/`}` and splits at commas.
-/// Quoted elements (`"hello, world"`) preserve embedded commas;
-/// `\\` and `\"` decode to literal backslash / quote. Plain
-/// unquoted `NULL` (case-insensitive) maps to `None`.
-/// v7.11.13 — pick the array type for `ARRAY[lit, …]` from the
-/// element values. Single-element-type rules:
-///   - all NULL / all Text → TextArray
-///   - all Int (or Int+NULL) → IntArray
-///   - any BigInt without Text → BigIntArray (widening)
-///   - any Text → TextArray (fallback; non-string elements
-///     render as text)
+/// The array type for `ARRAY[lit, …]` from its element values: all NULL or
+/// text is `text[]`, all int `int[]`, any bigint without text `bigint[]`,
+/// anything with text `text[]`.
 pub(crate) fn array_literal_widen(items: alloc::vec::Vec<Value<'static>>) -> Value<'static> {
     // Elements of one scalar shape build that typed array directly; rows
     // that are themselves arrays build a 2-D array.
@@ -5735,7 +5725,13 @@ pub(crate) fn coerce_value(
         (Value::TextArray(items), DataType::VarcharArray) => Some(Value::VarcharArray(items)),
         (Value::TextArray(items), DataType::CharArray) => Some(Value::CharArray(items)),
         // PG's external array form `'{a,b,NULL}'`
-        (Value::Text(s), DataType::TextArray | DataType::VarcharArray | DataType::CharArray) => {
+        (
+            Value::Text(s),
+            DataType::TextArray
+            | DataType::VarcharArray
+            | DataType::CharArray
+            | DataType::AclItemArray,
+        ) => {
             // v7.39 (round 325, V57) — PG's wording (and the same message
             // the CAST path gives for the identical input; this one used to
             // name TEXT[] whatever the column's element type was).
@@ -6566,19 +6562,14 @@ pub(crate) fn coerce_value(
         // v7.39 (round 291) — `name` is text truncated to NAMEDATALEN-1
         // (63) bytes. PG truncates silently rather than erroring, which
         // is the behaviour a catalog identifier column needs.
-        // 9.0.0 — four types the catalogs announce whose cell is the
-        // text rendering PostgreSQL prints: `pg_node_tree`, `anyarray`,
-        // `aclitem[]` and `"char"[]`. `coalesce(relacl, 'NULL')` resolves
-        // to the column's declared type and coerces the other branch into
-        // it, so the coercion table has to know the declaration even
-        // though the value shape stays the text it has always been.
-        (
-            Value::Text(s),
-            DataType::PgNodeTree
-            | DataType::AnyArray
-            | DataType::AclItemArray
-            | DataType::Char1Array,
-        ) => Some(Value::text(s)),
+        // `anyarray` and `"char"[]` catalog cells are the text PG prints
+        (Value::Text(s), DataType::AnyArray | DataType::Char1Array) => Some(Value::text(s)),
+        // a parsed expression is only ever written by the server
+        (Value::Text(_), DataType::PgNodeTree) => {
+            return Err(EngineError::Unsupported(alloc::string::String::from(
+                "cannot accept a value of type pg_node_tree",
+            )));
+        }
         (Value::Text(s), DataType::Name) => {
             let mut cut = s.into_owned();
             if cut.len() > 63 {

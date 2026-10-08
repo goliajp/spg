@@ -249,7 +249,7 @@ fn an_old_bare_column_key_recorded_as_an_expression_reads_back_as_the_column() {
     assert_eq!(
         texts(
             &mut r,
-            "SELECT indkey::text, coalesce(indexprs, '-') FROM pg_index \
+            "SELECT indkey::text, coalesce(indexprs::text, '-') FROM pg_index \
              WHERE indexrelid = 'old_ab'::regclass"
         ),
         vec!["1 2|-"]

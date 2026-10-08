@@ -1265,25 +1265,9 @@ pub(crate) fn synth_information_schema_views(
     (schema, rows)
 }
 
-/// v7.37.22 (22.20) — synthesise `pg_catalog.pg_stat_progress_vacuum`.
-/// PG's per-VACUUM-in-progress view that monitoring dashboards
-/// poll while a long-running vacuum is active. SPG's vacuum
-/// daemon lands with v7.37.15 (Phase D); the view ships
-/// shape-stable empty so monitoring queries don't break.
-///
-/// PG-canonical columns:
-///   * pid (Int)
-///   * datid (BigInt) — database OID
-///   * datname (Text)
-///   * relid (BigInt) — table being vacuumed
-///   * phase (Text) — 'initializing' / 'scanning heap' / etc.
-///   * heap_blks_total / heap_blks_scanned / heap_blks_vacuumed (BigInt)
-///   * index_vacuum_count (BigInt)
-///   * max_dead_tuples / num_dead_tuples (BigInt)
-/// 9.0.0 (N19) — the shape alone, so the catalog can list this
-/// relation's columns without building its rows. The rows and the
-/// columns come from one place, so `pg_attribute` cannot describe
-/// a relation differently from how it answers.
+/// `pg_stat_progress_vacuum`'s columns (the view is empty: no vacuum is
+/// ever in progress where a query can see it), from the one place its
+/// rows and `pg_attribute` both read.
 pub(crate) fn pg_stat_progress_vacuum_schema() -> Vec<ColumnSchema> {
     alloc::vec![
         ColumnSchema::new("pid", DataType::Int, false),
@@ -4464,7 +4448,7 @@ pub(crate) fn synth_pg_class(
             Value::Bool(is_partition),
             // v7.39 (read01 round 57) — relacl for real: NULL while no GRANT
             // has ever run, then the aclitem array PG prints.
-            crate::acl::render_relacl(schema_ref).map_or(Value::Null, Value::text),
+            crate::acl::render_relacl(schema_ref).map_or(Value::Null, crate::acl::list::acl_value),
         ]));
     }
     // v7.39 (round 338, V64) — a row PER VIEW (relkind 'v'). pg_class had
@@ -4538,7 +4522,7 @@ pub(crate) fn synth_pg_class(
                     .ok()
                     .and_then(|o| cat.object_acl_of(b'v', o)),
             )
-            .map_or(Value::Null, Value::text), // relacl
+            .map_or(Value::Null, crate::acl::list::acl_value), // relacl
         ]));
     }
     // 7.38.1 S5.2 — a row PER COMPOSITE TYPE (relkind 'c'): PG models
@@ -4697,7 +4681,8 @@ pub(crate) fn synth_pg_class(
             Value::Bool(true),
             char1("n"), // relreplident
             Value::Bool(false),
-            crate::acl::list::render(def.acl.as_deref()).map_or(Value::Null, Value::text),
+            crate::acl::list::render(def.acl.as_deref())
+                .map_or(Value::Null, crate::acl::list::acl_value),
         ]));
     }
     // The built-in relations, each in its own namespace (pg_catalog or
@@ -5099,7 +5084,8 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
                     (None, Some(declared)) => pg_attr_collation_named(col.ty, Some(declared)),
                     (None, None) => type_collation_of_oid(cat, atttypid),
                 }), // attcollation
-                crate::acl::render_acl_list(&col.acl).map_or(Value::Null, Value::text),
+                crate::acl::render_acl_list(&col.acl)
+                    .map_or(Value::Null, crate::acl::list::acl_value),
                 // v7.39 (round 543) — PG18's tail, measured on a plain
                 // table: attcompression empty, atthasmissing false,
                 // the rest NULL.
@@ -15744,7 +15730,8 @@ pub(crate) fn synth_pg_proc(
             Value::Null,                   // probin
             Value::Null,                   // prosqlbody
             Value::Null,                   // proconfig
-            crate::acl::list::render(def.acl.as_deref()).map_or(Value::Null, Value::text),
+            crate::acl::list::render(def.acl.as_deref())
+                .map_or(Value::Null, crate::acl::list::acl_value),
         ]));
     }
     rows.extend(pg_conversion::proc_rows());
@@ -18279,7 +18266,7 @@ pub(crate) fn synth_pg_database(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
                 Value::Null, // datcollversion
                 // 9.2.0 — it read NULL whatever had been granted.
                 crate::acl::list::render(engine.active_catalog().database_acl())
-                    .map_or(Value::Null, Value::text),
+                    .map_or(Value::Null, crate::acl::list::acl_value),
             ])
         })
         .collect();

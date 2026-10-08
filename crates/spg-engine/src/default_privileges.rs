@@ -252,7 +252,7 @@ pub(crate) fn synth_pg_default_acl(engine: &Engine) -> (Vec<ColumnSchema>, Vec<R
                 Value::BigInt(dir.oid_of(role).unwrap_or(0)),
                 Value::BigInt(ns_oid),
                 Value::Char1(*kind),
-                list::render(Some(acl)).map_or(Value::Null, Value::text),
+                list::render(Some(acl)).map_or(Value::Null, list::acl_value),
             ])
         })
         .collect();

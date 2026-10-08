@@ -733,6 +733,7 @@ pub(crate) static KNOWN_FUNCTION_NAMES: &[&str] = &[
     "pg_lsn_larger",
     "pg_lsn_smaller",
     "pg_mcv_list_items",
+    "pg_my_temp_schema",
     "pg_nextoid",
     "pg_notification_queue_usage",
     "pg_notify",

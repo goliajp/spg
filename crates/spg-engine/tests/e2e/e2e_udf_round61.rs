@@ -116,7 +116,7 @@ fn execute_is_granted_to_public_by_default() {
     assert_eq!(
         r1(
             &mut e,
-            "SELECT coalesce(proacl,'NULL') FROM pg_proc WHERE proname='f1'"
+            "SELECT coalesce(proacl::text,'NULL') FROM pg_proc WHERE proname='f1'"
         ),
         "NULL"
     );

@@ -102,6 +102,15 @@ pub(crate) fn render(acl: Option<&[AclItem]>) -> Option<String> {
     acl.map(|a| crate::acl::render_acl_list(a).unwrap_or_else(|| String::from("{}")))
 }
 
+/// A rendered `aclitem[]` as an array value, so the array functions and
+/// subscripts work on it as they do on PostgreSQL's.
+pub(crate) fn acl_value(rendered: String) -> spg_storage::Value<'static> {
+    match crate::conversions::decode_text_array_literal(&rendered) {
+        Ok(items) => spg_storage::Value::TextArray(items),
+        Err(_) => spg_storage::Value::text(rendered),
+    }
+}
+
 /// Apply a GRANT or REVOKE of `mask` to a written-out list.
 pub(crate) fn edit(
     acl: &mut Vec<AclItem>,

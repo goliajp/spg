@@ -11,10 +11,9 @@
 //!
 //! Declaring them broke three things that had never been asked:
 //!
-//!   * `coalesce(relacl, 'NULL')` — how a query asks for an ACL without
-//!     a NULL — resolves to the column's declared type and coerces the
-//!     other branch into it. The coercion table did not know the type,
-//!     so the query failed outright rather than answering.
+//!   * `coalesce(relacl, '{}')` resolves to the column's declared type
+//!     and coerces the other branch into it, which the coercion table
+//!     did not know how to do.
 //!   * Twelve `pg_attribute` rows named a type `pg_type` did not carry
 //!     (194), which is exactly the defect round 640 closed for `xid`.
 //!   * `oid` reached the type-name table's catch-all, so it read
@@ -99,27 +98,27 @@ fn the_columns_of_pg_s_own_types_announce_them() {
 }
 
 #[test]
-fn an_acl_column_coalesces_with_a_text_literal() {
+fn an_acl_column_coalesces_as_postgresql_coalesces_it() {
     let mut e = Engine::new();
     e.execute("CREATE TABLE ac9 (id int)").unwrap();
-    // The shape a query uses to read an ACL without a NULL. Before the
-    // coercion table knew `aclitem[]` this failed with "storage: type
-    // mismatch in column \"\" (position 0): expected ACLITEM[], got TEXT".
-    assert_eq!(
-        col(
-            &mut e,
-            "SELECT coalesce(relacl, 'NULL') FROM pg_class WHERE relname='ac9'"
+    // an `aclitem[]` takes an array literal and refuses anything else; a
+    // `pg_node_tree` takes nothing a client writes
+    let sql = "SELECT coalesce(relacl, '{}') FROM pg_class WHERE relname='ac9'";
+    assert_eq!(col(&mut e, sql), ["{}"]);
+    let sql = "SELECT coalesce(relacl::text, 'NULL') FROM pg_class WHERE relname='ac9'";
+    assert_eq!(col(&mut e, sql), ["NULL"]);
+    for (sql, want) in [
+        (
+            "SELECT coalesce(relacl, 'NULL') FROM pg_class WHERE relname='ac9'",
+            "malformed array literal",
         ),
-        vec!["NULL".to_string()]
-    );
-    // And the same for a `pg_node_tree` column.
-    assert_eq!(
-        col(
-            &mut e,
-            "SELECT coalesce(relpartbound, '-') FROM pg_class WHERE relname='ac9'"
+        (
+            "SELECT coalesce(relpartbound, '-') FROM pg_class WHERE relname='ac9'",
+            "cannot accept a value of type pg_node_tree",
         ),
-        vec!["-".to_string()]
-    );
+    ] {
+        assert!(err(&mut e, sql).contains(want), "{sql}");
+    }
 }
 
 #[test]
