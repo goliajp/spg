@@ -10046,12 +10046,9 @@ impl Engine {
         if self.select_reads_policy_subject_table(stmt) {
             return Ok(None);
         }
-        // r1058 — a WITH list this path never materialises: the CTE
-        // name would be resolved as a physical relation and error
-        // ("relation \"big\" does not exist" over the extended
-        // protocol, caught by the perm-runner's wire legs). The
-        // materialising fallback owns CTE execution.
-        if !stmt.ctes.is_empty() {
+        // a CTE name would be read as a relation here; the fallback runs
+        // CTEs. Only that path's scan appends the system columns, too.
+        if !stmt.ctes.is_empty() || references_ctid(stmt) {
             return Ok(None);
         }
         // r1058 — rewritten system catalogs (`__spg_pg_stat_user_

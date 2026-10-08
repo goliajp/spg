@@ -83,7 +83,7 @@ impl crate::Engine {
     /// under writer version `v`. `Ok(None)` when a row is no longer the
     /// version this statement read: nothing was written, and the statement
     /// runs again in a row section. Otherwise the (old, new) row ids of
-    /// each replacement.
+    /// each replacement, and where each new version was written.
     ///
     /// # Errors
     /// What writing a row version or its expression-index keys fails with;
@@ -95,7 +95,7 @@ impl crate::Engine {
         v: u64,
         prune_horizon: u64,
         key_functions: Option<&spg_storage::Catalog>,
-    ) -> Result<Option<Vec<(RowId, RowId)>>, EngineError> {
+    ) -> Result<Option<Written>, EngineError> {
         let positions: Vec<usize> = rows.iter().map(|(pos, _, _)| *pos).collect();
         let Some(targets) = self.read_targets(key, &positions) else {
             return Ok(None);
@@ -276,11 +276,11 @@ fn write_rows(
     v: u64,
     prune_horizon: u64,
     key_functions: Option<&spg_storage::Catalog>,
-) -> Result<Vec<(RowId, RowId)>, EngineError> {
+) -> Result<Written, EngineError> {
     table.set_prune_horizon(prune_horizon);
     let expr_plan = crate::expr_index::ExprKeyPlan::for_table(table)?;
     let columns = expr_plan.as_ref().map(|_| table.schema_shared());
-    let mut pairs = Vec::with_capacity(rows.len());
+    let (mut pairs, mut versions) = (Vec::new(), Vec::new());
     for (pos, _old, new) in rows {
         let old_rid = table.rowids().get(*pos).copied();
         table
@@ -293,16 +293,15 @@ fn write_rows(
         table
             .insert_with_xmin_keyed(Row::new(new.clone()), v, keys.as_deref())
             .map_err(EngineError::Storage)?;
-        let new_rid = table
-            .rowids()
-            .get(table.rowids().len().wrapping_sub(1))
-            .copied();
-        if let (Some(o), Some(n)) = (old_rid, new_rid) {
+        versions.push(crate::dml::returning::Version::last(table));
+        if let (Some(o), Some(&n)) = (old_rid, table.rowids().get(table.rowids().len() - 1)) {
             pairs.push((o, n));
         }
     }
     if !table.stale_expression_indices().is_empty() || !table.stale_collated_indices().is_empty() {
         crate::expr_index::refresh(table, key_functions)?;
     }
-    Ok(pairs)
+    Ok((pairs, versions))
 }
+
+type Written = (Vec<(RowId, RowId)>, Vec<crate::dml::returning::Version>);

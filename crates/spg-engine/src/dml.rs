@@ -9,6 +9,8 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{Expr, InsertStatement, SelectItem};
 
+pub(crate) mod returning;
+
 /// v7.37.19 (19.13) — view auto-updatable redirect.
 ///
 /// PG calls a view "simple-query" auto-updatable when its body has
@@ -1042,23 +1044,31 @@ impl Engine {
                 columns_seen = Some(pre_cols.clone());
             }
         }
+        // A system column is the new version's, which only the reinsert
+        // that writes it can answer, in the partition it lands in.
+        let sys_returning = stmt.returning.as_ref().filter(|r| {
+            r.iter().any(|i| {
+                matches!(i, SelectItem::Expr { expr, .. } if crate::select::expr_references_ctid(expr))
+            })
+        });
         let outcome = match result {
             Ok(()) if !all_post.is_empty() => self
                 .exec_insert(InsertStatement {
                     table_qualified: false,
                     ctes: Vec::new(),
                     table: parent.clone(),
-                    alias: None,
+                    alias: sys_returning
+                        .map(|_| stmt.alias.clone().unwrap_or_else(|| parent.clone())),
                     columns: Some(post_col_names),
                     rows: all_post,
                     select_source: None,
                     on_conflict: None,
-                    returning: None,
+                    returning: sys_returning.cloned(),
                     overriding: Overriding::None,
                     mysql_ignore: false,
                 })
-                .map(|_| ()),
-            other => other,
+                .map(Some),
+            other => other.map(|()| None),
         };
         if let Err(e) = outcome {
             for (child, names, tuples) in all_pre {
@@ -1080,6 +1090,9 @@ impl Engine {
                 });
             }
             return Err(e);
+        }
+        if let Ok(Some(rows @ QueryResult::Rows { .. })) = outcome {
+            return Ok(rows);
         }
         if let (Some(ret), Some(cols)) = (&stmt.returning, columns_seen) {
             let ctx = self.ev_ctx(&cols, Some(&parent));
@@ -2319,7 +2332,7 @@ impl Engine {
             } else {
                 None
             };
-            let Some(pairs) = pairs else {
+            let Some((pairs, versions)) = pairs else {
                 return Err(EngineError::NeedsRowSection(alloc::vec![key]));
             };
             self.record_update_pairs(&stmt.table, pairs);
@@ -2329,14 +2342,18 @@ impl Engine {
                     .into_iter()
                     .map(|(_pos, old, new)| (old, new))
                     .unzip();
-                return self.build_returning_rows_old_new(
+                let images = returning::Images {
+                    old: Some(old),
+                    new: Some(new.clone()),
+                    xmax: alloc::vec![0i64; affected],
+                    versions,
+                };
+                return self.build_returning(
                     &stmt.table,
                     stmt.alias.as_deref(),
                     items,
-                    new.clone(),
-                    Some(old),
-                    Some(new),
-                    Some(alloc::vec![0i64; affected]),
+                    new,
+                    images,
                 );
             }
             return Ok(QueryResult::CommandOk {
@@ -2474,6 +2491,7 @@ impl Engine {
             spg_storage::row_header::RowId,
             spg_storage::row_header::RowId,
         )> = Vec::new();
+        let mut versions: Vec<returning::Version> = Vec::new();
         for (pos, new_row, old_row) in applied_after_before {
             if inplace {
                 // MVCC: tombstone the old version (xmax = v) + append the
@@ -2504,6 +2522,10 @@ impl Engine {
                 }
             } else {
                 table.update_row(pos, new_row.values.clone())?;
+            }
+            if stmt.returning.is_some() {
+                let at = if inplace { table.rows().len() - 1 } else { pos };
+                versions.push(returning::Version::at(table, at));
             }
             for (fd, filter, when, tgname) in &after_update_triggers {
                 if !filter.is_empty()
@@ -2565,18 +2587,20 @@ impl Engine {
         // v7.9.4 — RETURNING projection. v7.39 (round 126) — UPDATE exposes both
         // OLD (pre-update) and NEW (post-update = the default row).
         if let Some(items) = &stmt.returning {
-            let new_for_returning = updated_for_returning.clone();
             // PG18 anchor: UPDATE RETURNING projects the NEW tuple, whose
             // xmax is 0.
-            let xmax_rows = alloc::vec![0i64; updated_for_returning.len()];
-            return self.build_returning_rows_old_new(
+            let images = returning::Images {
+                old: Some(old_for_returning),
+                new: Some(updated_for_returning.clone()),
+                xmax: alloc::vec![0i64; updated_for_returning.len()],
+                versions,
+            };
+            return self.build_returning(
                 &stmt.table,
                 stmt.alias.as_deref(),
                 items,
                 updated_for_returning,
-                Some(old_for_returning),
-                Some(new_for_returning),
-                Some(xmax_rows),
+                images,
             );
         }
         Ok(QueryResult::CommandOk {
@@ -4476,6 +4500,20 @@ impl Engine {
             positions = filtered_positions;
             to_delete_rows = filtered_old_rows;
         }
+        // where each victim is, before the delete can move anything
+        let versions: Vec<returning::Version> = match &stmt.returning {
+            Some(_) => self
+                .active_catalog()
+                .get_written(&stmt.table, stmt.table_qualified)
+                .map(|t| {
+                    positions
+                        .iter()
+                        .map(|&p| returning::Version::at(t, p))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
         // 9.2.0 — released before the table is written. The copy shares
         // every table with the catalog it came from, so while it lived the
         // write below found the table shared and copied all of it — schema
@@ -4675,19 +4713,21 @@ impl Engine {
         if let Some(items) = &stmt.returning {
             // v7.39 (round 126) — DELETE: OLD = the deleted row (= default),
             // NEW = NULL (the row no longer exists).
-            let old_for_returning = to_delete_rows.clone();
             // PG18 anchor: DELETE RETURNING projects the OLD tuple, whose
             // xmax is the deleting transaction — nonzero.
             let del_xmax = self.writer_version_for_current_stmt() as i64;
-            let xmax_rows = alloc::vec![del_xmax; to_delete_rows.len()];
-            return self.build_returning_rows_old_new(
+            let images = returning::Images {
+                old: Some(to_delete_rows.clone()),
+                new: None,
+                xmax: alloc::vec![del_xmax; to_delete_rows.len()],
+                versions,
+            };
+            return self.build_returning(
                 &stmt.table,
                 stmt.alias.as_deref(),
                 items,
                 to_delete_rows,
-                Some(old_for_returning),
-                None,
-                Some(xmax_rows),
+                images,
             );
         }
         Ok(QueryResult::CommandOk {
@@ -6102,8 +6142,15 @@ impl Engine {
         raised_notices: Vec<(crate::NoticeSeverity, alloc::string::String)>,
         applied: InsertApplied,
     ) -> Result<QueryResult, EngineError> {
-        let (returning_rows, deferred_embedded, affected, oc_pairs, oc_old_images, oc_xmax) =
-            applied;
+        let (
+            returning_rows,
+            deferred_embedded,
+            affected,
+            oc_pairs,
+            oc_old_images,
+            oc_xmax,
+            versions,
+        ) = applied;
         // v7.37.17 (E4 r3) — persist ON CONFLICT update pairs on the tx
         // (after the table borrow drops).
         self.record_update_pairs(stmt.table, oc_pairs);
@@ -6126,16 +6173,13 @@ impl Engine {
             // (= default). OLD is all-NULL for a plain insert and the pre-update
             // conflicting row for an ON CONFLICT DO UPDATE (r129 threads the
             // per-row OLD image out of insert_parsed_rows).
-            let new_for_returning = returning_rows.clone();
-            return self.build_returning_rows_old_new(
-                stmt.table,
-                stmt.alias,
-                items,
-                returning_rows,
-                Some(oc_old_images),
-                Some(new_for_returning),
-                Some(oc_xmax),
-            );
+            let images = returning::Images {
+                old: Some(oc_old_images),
+                new: Some(returning_rows.clone()),
+                xmax: oc_xmax,
+                versions,
+            };
+            return self.build_returning(stmt.table, stmt.alias, items, returning_rows, images);
         }
         // v6.2.1 — auto-analyze: track per-table modified-row
         // counter so the background sweep can decide when to
@@ -7226,205 +7270,6 @@ impl Engine {
     }
 }
 
-impl Engine {
-    /// v7.9.4 — INSERT / UPDATE / DELETE RETURNING projector.
-    /// Given the table name, the user-supplied projection items,
-    /// and the mutated rows (post-insert / post-update values, or
-    /// pre-delete snapshot), build a `QueryResult::Rows` whose
-    /// schema describes the projected columns. Mailrs migration
-    /// blocker #1.
-    fn build_returning_rows(
-        &self,
-        table_name: &str,
-        items: &[SelectItem],
-        mutated_rows: Vec<Vec<Value<'static>>>,
-    ) -> Result<QueryResult, EngineError> {
-        self.build_returning_rows_old_new(table_name, None, items, mutated_rows, None, None, None)
-    }
-
-    /// v7.39 (read01 round 126) — RETURNING with optional `OLD.col` / `NEW.col`
-    /// references (PG18). `default_rows` are the bare-column source (NEW for
-    /// INSERT/UPDATE, OLD for DELETE); `old_rows` / `new_rows` back the `OLD.`
-    /// / `NEW.` qualifiers (`None` = the row didn't exist on that side, so those
-    /// columns read NULL — OLD for INSERT, NEW for DELETE). When no OLD/NEW
-    /// reference is present this is the plain single-row projection.
-    fn build_returning_rows_old_new(
-        &self,
-        table_name: &str,
-        // v7.39 (round 241) — the target alias when the statement gave one:
-        // the catalog lookup needs the real name, the expression qualifier
-        // (and `alias.*` wildcards) the alias.
-        alias: Option<&str>,
-        items: &[SelectItem],
-        default_rows: Vec<Vec<Value<'static>>>,
-        old_rows: Option<Vec<Vec<Value<'static>>>>,
-        new_rows: Option<Vec<Vec<Value<'static>>>>,
-        // v7.38.2 (sentori report 5) — per-row value for a `xmax` reference in
-        // the RETURNING list, PG's "was this row new" idiom:
-        // `INSERT … ON CONFLICT DO UPDATE … RETURNING (xmax = 0) AS is_new`.
-        // PG18 anchors (differential 2026-08-19): plain INSERT → 0, the
-        // conflict-updated row → nonzero, UPDATE's new tuple → 0, DELETE's
-        // old tuple → nonzero. SPG's in-place MVCC keeps live headers at
-        // xmax = 0, so the caller synthesises the per-statement answer
-        // (writer version for the nonzero cases). `None` = path without an
-        // xmax context; a reference then reads 0, the fresh-row answer.
-        xmax_per_row: Option<Vec<i64>>,
-    ) -> Result<QueryResult, EngineError> {
-        let table = self.active_catalog().get(table_name).ok_or_else(|| {
-            EngineError::Storage(StorageError::TableNotFound {
-                name: table_name.into(),
-            })
-        })?;
-        let schema_cols = table.schema().columns.clone();
-        // Output columns come from the ORIGINAL items: `derive_output_columns`
-        // resolves `OLD.v` / `NEW.v` by name (ignoring the qualifier) to v's
-        // name + type, matching PG.
-        let qualifier = alias.unwrap_or(table_name);
-        let mut columns = self.derive_output_columns(items, &schema_cols, qualifier);
-
-        // Rewrite OLD./NEW. qualifiers to synthetic bare columns for value
-        // resolution. If none appear, take the plain fast path.
-        let mut items_rw = items.to_vec();
-        let mut uses_old_new = false;
-        for it in &mut items_rw {
-            match it {
-                SelectItem::Expr { expr, .. } => uses_old_new |= rewrite_returning_old_new(expr),
-                // v7.39 (round 128) — `OLD.*` / `NEW.*` also need the synthetic
-                // path (a plain `t.*` / `*` stays on the fast path).
-                SelectItem::QualifiedWildcard(q) => {
-                    let ql = q.to_ascii_lowercase();
-                    uses_old_new |= ql == "old" || ql == "new";
-                }
-                SelectItem::Wildcard => {}
-            }
-        }
-        // v7.38.2 (sentori report 5) — a `xmax` reference resolves to the
-        // synthetic `__ret_xmax` column, unless the table really has a column
-        // of that name (PG reserves it; if a user claimed it here, the user
-        // column wins, matching the scan path's rule).
-        let has_real_xmax = schema_cols
-            .iter()
-            .any(|c| c.name.eq_ignore_ascii_case("xmax"));
-        let mut uses_xmax = false;
-        if !has_real_xmax {
-            for it in &mut items_rw {
-                if let SelectItem::Expr { expr, .. } = it {
-                    uses_xmax |= rewrite_returning_xmax(expr, qualifier);
-                }
-            }
-            if uses_xmax {
-                // PG names the bare system column "xmax" and types it as a
-                // number; `derive_output_columns` couldn't (it isn't in the
-                // schema), so re-name/re-type those output slots here.
-                let mut out_i = 0usize;
-                for it in items {
-                    match it {
-                        SelectItem::Wildcard | SelectItem::QualifiedWildcard(_) => {
-                            out_i += schema_cols.len();
-                        }
-                        SelectItem::Expr { expr, alias } => {
-                            if let Expr::Column(c) = expr
-                                && c.name.eq_ignore_ascii_case("xmax")
-                                && c.qualifier
-                                    .as_deref()
-                                    .is_none_or(|q| q.eq_ignore_ascii_case(qualifier))
-                                && let Some(col) = columns.get_mut(out_i)
-                            {
-                                *col = ColumnSchema::new(
-                                    alias.clone().unwrap_or_else(|| String::from("xmax")),
-                                    spg_storage::DataType::BigInt,
-                                    false,
-                                );
-                            }
-                            out_i += 1;
-                        }
-                    }
-                }
-            }
-        }
-        if !uses_old_new && !uses_xmax {
-            let mut out_rows: Vec<Row<'static>> = Vec::with_capacity(default_rows.len());
-            for values in default_rows {
-                let row = Row::new(values);
-                let projected = self.project_row_simple(&row, items, &schema_cols, qualifier)?;
-                out_rows.push(projected);
-            }
-            return Ok(QueryResult::Rows {
-                columns,
-                rows: out_rows,
-            });
-        }
-
-        // Synthetic schema: [table cols | __ret_old_<c> | __ret_new_<c>].
-        let arity = schema_cols.len();
-        let mut syn_schema = schema_cols.clone();
-        for c in &schema_cols {
-            let mut oc = c.clone();
-            oc.name = alloc::format!("__ret_old_{}", c.name);
-            syn_schema.push(oc);
-        }
-        for c in &schema_cols {
-            let mut nc = c.clone();
-            nc.name = alloc::format!("__ret_new_{}", c.name);
-            syn_schema.push(nc);
-        }
-        if uses_xmax {
-            syn_schema.push(ColumnSchema::new(
-                String::from("__ret_xmax"),
-                spg_storage::DataType::BigInt,
-                false,
-            ));
-        }
-        let n = default_rows.len();
-        let null_block = || alloc::vec![alloc::vec![Value::Null; arity]; n];
-        let old_rows = old_rows.unwrap_or_else(null_block);
-        let new_rows = new_rows.unwrap_or_else(null_block);
-        let ctx = self.ev_ctx(&syn_schema, Some(qualifier));
-        let cancel = CancelToken::none();
-        let mut out_rows: Vec<Row<'static>> = Vec::with_capacity(n);
-        for i in 0..n {
-            let mut syn_vals = default_rows[i].clone();
-            syn_vals.extend(old_rows[i].iter().cloned());
-            syn_vals.extend(new_rows[i].iter().cloned());
-            if uses_xmax {
-                syn_vals.push(Value::BigInt(
-                    xmax_per_row
-                        .as_ref()
-                        .and_then(|v| v.get(i))
-                        .copied()
-                        .unwrap_or(0),
-                ));
-            }
-            let syn_row = Row::new(syn_vals);
-            let mut vals: Vec<Value<'static>> = Vec::with_capacity(items_rw.len());
-            for it in &items_rw {
-                match it {
-                    // A bare wildcard expands to the default (table) columns
-                    // only, never the synthetic OLD/NEW blocks.
-                    SelectItem::Wildcard => vals.extend(default_rows[i].iter().cloned()),
-                    // `OLD.*` / `NEW.*` expand the pre-image / post-image block;
-                    // a table-qualified `t.*` expands the default columns.
-                    SelectItem::QualifiedWildcard(q) => match q.to_ascii_lowercase().as_str() {
-                        "old" => vals.extend(old_rows[i].iter().cloned()),
-                        "new" => vals.extend(new_rows[i].iter().cloned()),
-                        _ => vals.extend(default_rows[i].iter().cloned()),
-                    },
-                    SelectItem::Expr { expr, .. } => {
-                        vals.push(
-                            self.eval_expr_with_correlated(expr, &syn_row, &ctx, cancel, None)?,
-                        );
-                    }
-                }
-            }
-            out_rows.push(Row::new(vals));
-        }
-        Ok(QueryResult::Rows {
-            columns,
-            rows: out_rows,
-        })
-    }
-}
-
 /// v7.39 (read01 round 126) — rewrite `OLD.col` / `NEW.col` references in a
 /// RETURNING expression to synthetic bare columns (`__ret_old_col` /
 /// `__ret_new_col`) so they resolve against the OLD/NEW blocks of the synthetic
@@ -7472,59 +7317,6 @@ fn rewrite_returning_old_new(expr: &mut Expr) -> bool {
             }
             if let Some(x) = else_branch {
                 found |= rewrite_returning_old_new(x);
-            }
-            found
-        }
-        _ => false,
-    }
-}
-
-/// v7.38.2 (sentori report 5) — rewrite `xmax` / `<target>.xmax` references in
-/// a RETURNING expression to the synthetic `__ret_xmax` column. Mirrors
-/// `rewrite_returning_old_new`'s tree walk. Returns whether any was found.
-fn rewrite_returning_xmax(expr: &mut Expr, qualifier: &str) -> bool {
-    match expr {
-        Expr::Column(c) => {
-            let q_ok = match &c.qualifier {
-                None => true,
-                Some(q) => q.eq_ignore_ascii_case(qualifier),
-            };
-            if q_ok && c.name.eq_ignore_ascii_case("xmax") {
-                c.name = String::from("__ret_xmax");
-                c.qualifier = None;
-                return true;
-            }
-            false
-        }
-        Expr::Binary { lhs, rhs, .. } => {
-            let a = rewrite_returning_xmax(lhs, qualifier);
-            rewrite_returning_xmax(rhs, qualifier) || a
-        }
-        Expr::Unary { expr, .. } | Expr::Cast { expr, .. } | Expr::IsNull { expr, .. } => {
-            rewrite_returning_xmax(expr, qualifier)
-        }
-        Expr::FunctionCall { args, .. } => {
-            let mut found = false;
-            for a in args {
-                found |= rewrite_returning_xmax(a, qualifier);
-            }
-            found
-        }
-        Expr::Case {
-            operand,
-            branches,
-            else_branch,
-        } => {
-            let mut found = false;
-            if let Some(o) = operand {
-                found |= rewrite_returning_xmax(o, qualifier);
-            }
-            for (c, v) in branches {
-                found |= rewrite_returning_xmax(c, qualifier);
-                found |= rewrite_returning_xmax(v, qualifier);
-            }
-            if let Some(x) = else_branch {
-                found |= rewrite_returning_xmax(x, qualifier);
             }
             found
         }
@@ -8623,8 +8415,11 @@ struct InsertTarget<'a> {
 }
 
 /// What [`insert_parsed_rows`] hands back: the RETURNING rows, trigger SQL
-/// to run, the affected count, the ON CONFLICT update pairs, the OLD image
-/// and `xmax` of each RETURNING row.
+/// to run, the affected count, the ON CONFLICT (old, new) row ids, and the
+/// OLD image, `xmax` and version of each RETURNING row (empty without
+/// RETURNING). OLD is a NULL block for a plain insert, the pre-update row
+/// for a DO UPDATE; `xmax` is 0 for a plain insert, nonzero for a DO
+/// UPDATE, PG18's split behind `RETURNING (xmax = 0) AS is_new`.
 type InsertApplied = (
     Vec<Vec<Value<'static>>>,
     Vec<triggers::DeferredEmbeddedStmt>,
@@ -8635,6 +8430,7 @@ type InsertApplied = (
     )>,
     Vec<Vec<Value<'static>>>,
     Vec<i64>,
+    Vec<returning::Version>,
 );
 
 /// 9.2.0 (L1c) — what an INSERT worked out next to readers takes into the
@@ -8813,30 +8609,7 @@ fn insert_parsed_rows(
     raised_notices: &mut Vec<(crate::NoticeSeverity, alloc::string::String)>,
     // v7.39.2 — for the stored generated columns applied per row below.
     mysql_dialect: bool,
-) -> Result<
-    (
-        Vec<Vec<Value<'static>>>,
-        Vec<triggers::DeferredEmbeddedStmt>,
-        usize,
-        // v7.37.17 (E4 r3) — (old, new) RowId pairs from the
-        // ON CONFLICT DO UPDATE tombstone+insert branch, for the
-        // RC rebase's pair-atomic conflict handling.
-        Vec<(
-            spg_storage::row_header::RowId,
-            spg_storage::row_header::RowId,
-        )>,
-        // v7.39 (r129) — per-returning-row OLD image, aligned 1:1 with the
-        // returning rows: a NULL block for a plain insert, the pre-update row
-        // for an ON CONFLICT DO UPDATE. Empty when RETURNING is off.
-        Vec<Vec<Value<'static>>>,
-        // v7.38.2 (sentori report 5) — per-returning-row xmax for the
-        // `RETURNING (xmax = 0) AS is_new` idiom: 0 for a plain insert, the
-        // writer version (nonzero) for an ON CONFLICT DO UPDATE row, matching
-        // PG18's observable split. Empty when RETURNING is off.
-        Vec<i64>,
-    ),
-    EngineError,
-> {
+) -> Result<InsertApplied, EngineError> {
     let arity = column_meta.len();
     // v7.38.16 — an index keyed on an expression takes its key from here:
     // storage has no evaluator, so an insert that does not carry the keys
@@ -8857,6 +8630,7 @@ fn insert_parsed_rows(
     let mut old_images: Vec<Vec<Value<'static>>> = Vec::new();
     // v7.38.2 — per-returning-row xmax (see return type).
     let mut ret_xmax: Vec<i64> = Vec::new();
+    let mut ret_versions: Vec<returning::Version> = Vec::new();
     // v7.12.7 — collect embedded SQL emitted by any trigger
     // fire across the row loop; engine drains the queue after
     // the table mut borrow drops.
@@ -8933,6 +8707,9 @@ fn insert_parsed_rows(
             None => None,
         };
         table.insert_with_xmin_keyed(row, xmin, expr_keys.as_deref())?;
+        if returning_enabled {
+            ret_versions.push(returning::Version::last(table));
+        }
         affected += 1;
         // v7.12.4 — AFTER INSERT row-level triggers fire post-
         // write. Return value is ignored (PG semantics); we
@@ -9012,6 +8789,10 @@ fn insert_parsed_rows(
         } else {
             table.update_row(pos, new_row)?;
         }
+        if returning_enabled {
+            let at = if inplace { table.rows().len() - 1 } else { pos };
+            ret_versions.push(returning::Version::at(table, at));
+        }
         affected += match (mysql_upsert, row_changed) {
             (Some(_), true) => 2,
             (Some(MysqlUpsertCount::OnDuplicate), false) => 0,
@@ -9026,6 +8807,7 @@ fn insert_parsed_rows(
         oc_pairs,
         old_images,
         ret_xmax,
+        ret_versions,
     ))
 }
 
