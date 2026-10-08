@@ -10,15 +10,13 @@ use spg_storage::{StorageError, Value};
 use crate::{CancelToken, Engine, EngineError, QueryResult, eval, triggers};
 
 impl Engine {
-    /// v7.16.2 — top-level DO block executor. Walks the
-    /// PlPgSqlBlock via [`triggers::execute_do_block_top_level`],
-    /// then runs each collected EmbeddedSql statement through
-    /// the engine's regular execute path (NOT deferred — DO is
-    /// outside any row-write borrow). Errors from any step
-    /// abort the block and propagate verbatim.
+    /// A DO block, or a procedure's body, run as one statement: its SQL
+    /// goes through the regular execute path, and an error leaves nothing
+    /// behind. `routine` is the name an error's CONTEXT line gives it.
     pub(crate) fn exec_do_block(
         &mut self,
         body: spg_sql::ast::PlPgSqlBlock,
+        routine: &str,
     ) -> Result<QueryResult, EngineError> {
         // v7.16.2 — pre-resolve every subquery the body's
         // expressions reach. `eval::eval_expr` errors on
@@ -180,13 +178,11 @@ impl Engine {
         engine_cell.borrow_mut().drain_raise_sink(raise_sink);
         if let Err(e) = outcome {
             *engine_cell.borrow_mut().active_catalog_mut() = before;
-            // 9.0.0 (A4b) — PostgreSQL's CONTEXT line, from the
-            // statement the walker was on. `inline_code_block` is the
-            // name PG gives a DO block's anonymous function.
+            // PostgreSQL's CONTEXT line, from the statement the walker was on
             let (line, kind) = at.get();
             if line > 0 {
                 engine_cell.borrow_mut().set_error_context(alloc::format!(
-                    "PL/pgSQL function inline_code_block line {line} at {kind}"
+                    "PL/pgSQL function {routine} line {line} at {kind}"
                 ));
             }
             if let Some(engine_err) = failed_with.into_inner() {

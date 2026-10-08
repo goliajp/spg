@@ -59,6 +59,21 @@ pub(crate) fn declared_arg_oids(cat: &Catalog, args_repr: &str) -> alloc::vec::V
         .collect()
 }
 
+/// `pg_proc.prorettype`: a procedure returns void, `SETOF t` is t, and
+/// `TABLE (…)` is record.
+pub(crate) fn declared_return_oid(cat: &Catalog, returns: &str) -> i64 {
+    let r = returns.trim();
+    if crate::procedure::PROCEDURE == r {
+        return 2278;
+    }
+    let r = r.strip_prefix("SETOF ").unwrap_or(r).trim();
+    if r.get(..5).is_some_and(|w| w.eq_ignore_ascii_case("table")) {
+        return 2249;
+    }
+    let oids = declared_arg_oids(cat, &alloc::format!("(r {r})"));
+    oids.first().map_or(0, |o| i64::from(*o))
+}
+
 /// Bring a catalog read from an image up to what this binary reports: the
 /// index OIDs an image from before 108 numbered the way its binary did (the
 /// engine is what knows that rule), and the size estimates of indexes an

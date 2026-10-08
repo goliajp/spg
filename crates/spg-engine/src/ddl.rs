@@ -5654,11 +5654,8 @@ impl Engine {
         })
     }
 
-    /// v7.12.4 — `CREATE [OR REPLACE] FUNCTION`. Stores the
-    /// function metadata in the catalog. PL/pgSQL bodies are
-    /// already parsed by the SQL parser; we re-canonicalise the
-    /// body to source text for storage (the executor re-parses
-    /// it at trigger fire time — see the trigger fire path).
+    /// `CREATE [OR REPLACE] {FUNCTION | PROCEDURE}`: the body is stored as
+    /// written and parsed again when the routine runs.
     pub(crate) fn exec_create_function(
         &mut self,
         s: spg_sql::ast::CreateFunctionStatement,
@@ -5681,6 +5678,7 @@ impl Engine {
             spg_sql::ast::FunctionReturn::Void => alloc::string::String::from("VOID"),
             spg_sql::ast::FunctionReturn::Type(t) => alloc::format!("{t}"),
             spg_sql::ast::FunctionReturn::Other(s) => s.clone(),
+            spg_sql::ast::FunctionReturn::Procedure => crate::procedure::PROCEDURE.into(),
         };
         let body_text = match &s.body {
             // 9.0.0 — verbatim, as PostgreSQL stores it.
@@ -5713,6 +5711,7 @@ impl Engine {
             cost: s.attrs.cost,
             rows: s.attrs.rows,
         };
+        crate::procedure::refuse_replacing(self.active_catalog(), &def, s.or_replace)?;
         self.active_catalog_mut()
             .create_function(def, s.or_replace)
             .map_err(EngineError::Storage)?;

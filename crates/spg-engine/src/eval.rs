@@ -3866,12 +3866,13 @@ fn name_the_call_pg_s_way(
     let ours = detail
         .split_once(", got ")
         .filter(|(head, _)| head.split(['(', ' ']).next() == Some(name));
-    let already_named = detail.starts_with("function ");
+    let procedure = detail.contains(") is a procedure\n");
+    let already_named = detail.starts_with("function ") || procedure;
     if !already_named && ours.is_none() {
         return err;
     }
     // the same literal that does not read as a number reports its input error
-    if args.len() == 1 && is_unknown_string_literal(&args[0]) {
+    if !procedure && args.len() == 1 && is_unknown_string_literal(&args[0]) {
         let needs_numeric = ours.is_some_and(|(head, _)| head.contains("needs numeric"))
             || detail.contains("needs numeric");
         if needs_numeric && let Expr::Literal(spg_sql::ast::Literal::String(text)) = &args[0] {
@@ -3904,12 +3905,17 @@ fn name_the_call_pg_s_way(
             None => return err,
         }
     }
+    let written = written_function_name(name);
     EvalError::TypeMismatch {
-        detail: alloc::format!(
-            "function {}({}) does not exist{NO_FUNCTION_HINT}",
-            written_function_name(name),
-            types.join(", ")
-        ),
+        detail: if procedure {
+            let types: alloc::vec::Vec<&str> = types.iter().map(String::as_str).collect();
+            crate::procedure::called_as_function(written, &types)
+        } else {
+            alloc::format!(
+                "function {written}({}) does not exist{NO_FUNCTION_HINT}",
+                types.join(", ")
+            )
+        },
     }
 }
 
@@ -6604,6 +6610,7 @@ pub(crate) fn bind_user_fn_args(
     let params = crate::substitute::Params {
         values: args,
         oids: &[],
+        routine: &[],
     };
     crate::substitute::substitute_select(&mut bound, params).map_err(|e| {
         EvalError::TypeMismatch {
@@ -6718,21 +6725,9 @@ fn substitute_arg_refs_in_select(
     }
 }
 
-/// v7.38.4 (sentori step 54) — the cast target for a function's DECLARED
-/// return type.
-///
-/// `def.returns` holds the type as the user wrote it, so an array is
-/// `bigint[]`; a `CastTarget::Named` spells the same type `bigint_array`.
-/// The coercion therefore could not resolve `RETURNS bigint[]`, and the
-/// `or_else(NULL)` under every call site turned "I could not coerce this"
-/// into a NULL answer: the body computed `{1,2}` and the caller got
-/// nothing, with no error anywhere. Their version keys compare through one
-/// of these, so every version-targeted push reached zero devices while
-/// reporting success.
-///
-/// Shared by both coercion sites — the pure-expression body and the one
-/// with its own FROM — because they had the same line written twice and
-/// fixing one would have left the other.
+/// The cast target for a type a routine declares as written: `bigint[]`
+/// is the `CastTarget::Named` spelling `bigint_array`, which a cast to
+/// `bigint[]` would not resolve (and a failed coercion must not become NULL).
 pub(crate) fn declared_return_cast_target(declared: &str) -> spg_sql::ast::CastTarget {
     let name = declared.trim().strip_suffix("[]").map_or_else(
         || alloc::string::String::from(declared.trim()),

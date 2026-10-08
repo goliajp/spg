@@ -678,12 +678,11 @@ pub enum Statement {
         if_exists: bool,
         target: Option<i64>,
     },
-    /// v7.39 (round 278) — `CALL <proc>(…)`. Parses; the engine
-    /// reports that the procedure does not exist, because SPG has no
-    /// procedure catalog. Carried as a statement rather than raised at
-    /// parse time so the failure is a missing OBJECT (42883), not a
-    /// syntax error.
-    Call(String),
+    /// `CALL <proc>(…)`.
+    Call {
+        name: String,
+        args: Vec<Expr>,
+    },
     /// v7.39 (round 278) — `PREPARE TRANSACTION '<gid>'`. Same shape:
     /// 2PC is unavailable, which PG itself reports when
     /// `max_prepared_transactions` is 0.
@@ -2154,31 +2153,16 @@ fn render_attr_number(v: f64) -> alloc::string::String {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateFunctionStatement {
     pub name: String,
-    /// `OR REPLACE` was present; an existing function with the
-    /// same name is overwritten instead of erroring.
+    /// `OR REPLACE`: an existing routine of this signature is overwritten.
     pub or_replace: bool,
-    /// `(arg1 type1, ...)` — v7.12.4 only accepts the empty arg
-    /// list `()` (sufficient for trigger functions). Other shapes
-    /// parse and store the args but the executor refuses to call
-    /// them.
     pub args: Vec<FunctionArg>,
-    /// `RETURNS <type>` — `trigger` is the supported shape for
-    /// v7.12.4; arbitrary return types parse to
-    /// [`FunctionReturn::Other`].
+    /// `RETURNS …`, or [`FunctionReturn::Procedure`] for a procedure.
     pub returns: FunctionReturn,
-    /// `LANGUAGE <lang>` clause. PG accepts the clause on either
-    /// side of `AS $$...$$`; the parser canonicalises to one slot.
-    /// `plpgsql` and `sql` are the two interesting values.
+    /// `LANGUAGE`, written before or after the body.
     pub language: String,
-    /// `AS $$ ... $$` body. v7.12.4 parses PL/pgSQL bodies into
-    /// a structured AST; non-trigger / non-plpgsql bodies stay as
-    /// the raw source text so the v7.12.5+ executor can pick them
-    /// up without a parser rev.
     pub body: FunctionBody,
-    /// v7.39 (round 322, V46) — `IMMUTABLE` / `STRICT` / `PARALLEL SAFE` /
-    /// `SECURITY DEFINER` / `LEAKPROOF` / `COST` / `ROWS`. PG accepts them
-    /// on either side of the body; before this they were a parse error, so
-    /// PG's own `pg_dump` output would not restore.
+    /// `IMMUTABLE` / `STRICT` / `PARALLEL SAFE` / `SECURITY DEFINER` /
+    /// `LEAKPROOF` / `COST` / `ROWS`, on either side of the body.
     pub attrs: FunctionAttrs,
 }
 
@@ -4180,6 +4164,9 @@ impl Statement {
             Self::DropDomain { .. } => Some("DROP DOMAIN"),
             Self::CreateSchema(_) => Some("CREATE SCHEMA"),
             Self::DropSchema { .. } => Some("DROP SCHEMA"),
+            Self::CreateFunction(s) if s.returns == FunctionReturn::Procedure => {
+                Some("CREATE PROCEDURE")
+            }
             Self::CreateFunction { .. } => Some("CREATE FUNCTION"),
             Self::DropFunction { kind, .. } => Some(match kind {
                 RoutineKind::Function => "DROP FUNCTION",
@@ -6398,7 +6385,7 @@ impl Statement {
             Statement::Prepare { .. }
             | Statement::Execute { .. }
             | Statement::Deallocate(_)
-            | Statement::Call(_)
+            | Statement::Call { .. }
             | Statement::PrepareTransaction(_)
             | Statement::CreateStatistics { .. }
             | Statement::AlterStatisticsTarget { .. }
@@ -6869,7 +6856,14 @@ impl fmt::Display for Statement {
                 }
                 Ok(())
             }
-            Self::Call(n) => write!(f, "CALL {}()", quote_ident(n)),
+            Self::Call { name, args } => {
+                write!(f, "CALL {}(", quote_ident(name))?;
+                for (i, a) in args.iter().enumerate() {
+                    f.write_str(if i > 0 { ", " } else { "" })?;
+                    write!(f, "{a}")?;
+                }
+                f.write_str(")")
+            }
             Self::PrepareTransaction(gid) => write!(f, "PREPARE TRANSACTION '{gid}'"),
             Self::Deallocate(None) => f.write_str("DEALLOCATE ALL"),
             Self::Deallocate(Some(n)) => write!(f, "DEALLOCATE {}", quote_ident(n)),
@@ -7829,7 +7823,9 @@ impl fmt::Display for CreateFunctionStatement {
         if self.or_replace {
             f.write_str("OR REPLACE ")?;
         }
-        write!(f, "FUNCTION {}(", quote_ident(&self.name))?;
+        let procedure = self.returns == FunctionReturn::Procedure;
+        let kind = if procedure { "PROCEDURE" } else { "FUNCTION" };
+        write!(f, "{kind} {}(", quote_ident(&self.name))?;
         for (i, arg) in self.args.iter().enumerate() {
             if i > 0 {
                 f.write_str(", ")?;
@@ -7847,12 +7843,13 @@ impl fmt::Display for CreateFunctionStatement {
                 FunctionArgType::Raw(s) => f.write_str(s)?,
             }
         }
-        f.write_str(") RETURNS ")?;
+        f.write_str(")")?;
         match &self.returns {
-            FunctionReturn::Trigger => f.write_str("TRIGGER")?,
-            FunctionReturn::Void => f.write_str("VOID")?,
-            FunctionReturn::Type(t) => write!(f, "{t}")?,
-            FunctionReturn::Other(s) => f.write_str(s)?,
+            FunctionReturn::Trigger => f.write_str(" RETURNS TRIGGER")?,
+            FunctionReturn::Void => f.write_str(" RETURNS VOID")?,
+            FunctionReturn::Type(t) => write!(f, " RETURNS {t}")?,
+            FunctionReturn::Other(s) => write!(f, " RETURNS {s}")?,
+            FunctionReturn::Procedure => {}
         }
         write!(f, " LANGUAGE {} AS $$", self.language)?;
         match &self.body {

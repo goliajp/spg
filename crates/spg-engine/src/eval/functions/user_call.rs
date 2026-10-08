@@ -24,6 +24,19 @@ pub(super) fn call(
     if let Some(cat) = ctx.catalog
         && let Some(def) = resolve_overload(cat, name, args)?
     {
+        if crate::procedure::is_procedure(def) {
+            let types: Vec<&str> = args
+                .iter()
+                .map(|v| {
+                    v.data_type()
+                        .and_then(crate::eval::pg_typeof_name_for_datatype)
+                })
+                .map(|t| t.unwrap_or("unknown"))
+                .collect();
+            let shown = spg_sql::namespace::bare_of(name);
+            let detail = crate::procedure::called_as_function(shown, &types);
+            return Err(EvalError::TypeMismatch { detail });
+        }
         if let Some(detail) = ctx.engine.and_then(|e| e.usage_denied(&def.name)) {
             return Err(EvalError::TypeMismatch { detail });
         }

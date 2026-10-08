@@ -2691,10 +2691,7 @@ impl Engine {
                 kind: spg_sql::ast::AlterObjectKind::Statistics,
                 ..
             }) => self.exec_statistics_statement(s),
-            Statement::Call(name) => Err(EngineError::Unsupported(alloc::format!(
-                "procedure {name}() does not exist HINT: No procedure matches the given name \
-                 and argument types. You might need to add explicit type casts."
-            ))),
+            Statement::Call { name, args } => self.exec_call(&name, &args),
             Statement::PrepareTransaction(_) => Err(EngineError::Unsupported(String::from(
                 "prepared transactions are disabled HINT: Set \"max_prepared_transactions\" \
                  to a nonzero value.",
@@ -2743,7 +2740,7 @@ impl Engine {
             // execute_stmts machinery the trigger executor
             // uses (NEW=None, OLD=None — DO blocks have no
             // row context).
-            Statement::DoBlock(body) => self.exec_do_block(body),
+            Statement::DoBlock(body) => self.exec_do_block(body, "inline_code_block"),
             // v7.14.0 — empty-statement no-op for pg_dump /
             // mysqldump preamble lines that collapse to nothing
             // after comment-stripping.

@@ -57,33 +57,40 @@ impl Engine {
         for (name, args) in items {
             let shown = spg_sql::namespace::display_key(name);
             self.refuse_aggregate_as_function(name, args.as_deref())?;
-            // A bare PROCEDURE name looks for procedures only, and SPG has
-            // none; with a signature PostgreSQL says what it found instead.
-            let key = if kind == RoutineKind::Procedure && args.is_none() {
-                None
-            } else {
-                match self.routine_key(name, args.as_deref()) {
-                    // a schema or a type the signature names is missing
-                    Err(EngineError::Unsupported(msg))
-                        if if_exists && msg.ends_with("does not exist") =>
-                    {
-                        self.notice(alloc::format!("{msg}, skipping"));
-                        continue;
-                    }
-                    other => other?,
+            let key = match self.routine_key(name, args.as_deref()) {
+                // a schema or a type the signature names is missing
+                Err(EngineError::Unsupported(msg))
+                    if if_exists && msg.ends_with("does not exist") =>
+                {
+                    self.notice(alloc::format!("{msg}, skipping"));
+                    continue;
                 }
+                other => other?,
+            };
+            // FUNCTION and PROCEDURE each name only their own kind: a bare
+            // name of the other is not found, a signature of it refused
+            let other_kind = key.as_deref().and_then(|k| {
+                let procedure =
+                    crate::procedure::is_procedure(self.active_catalog().function_by_key(k)?);
+                match kind {
+                    RoutineKind::Function if procedure => Some("function"),
+                    RoutineKind::Procedure if !procedure => Some("procedure"),
+                    _ => None,
+                }
+            });
+            let key = match (other_kind, args) {
+                (Some(not), Some(sig)) => {
+                    let sig: Vec<String> = sig.iter().map(|t| shown_type(t)).collect();
+                    return Err(EngineError::Unsupported(alloc::format!(
+                        "{shown}({}) is not a {not}",
+                        sig.join(", ")
+                    )));
+                }
+                (Some(_), None) => None,
+                (None, _) => key,
             };
             match key {
                 Some(key) => {
-                    // SPG makes functions only, so no routine is a procedure.
-                    if kind == RoutineKind::Procedure {
-                        let sig = args.as_deref().unwrap_or_default();
-                        let sig: Vec<String> = sig.iter().map(|t| shown_type(t)).collect();
-                        return Err(EngineError::Unsupported(alloc::format!(
-                            "{shown}({}) is not a procedure",
-                            sig.join(", ")
-                        )));
-                    }
                     self.require_function_owner(&key, || alloc::format!("function {shown}"))?;
                     doomed.push(key);
                 }

@@ -31,44 +31,14 @@ pub(crate) fn value_to_literal_expr(v: Value) -> Result<Expr, EngineError> {
 /// wherever a `Value` cannot carry its own type (timestamptz, jsonb, text,
 /// the integer arrays, a narrowed bigint, `char(n)`, `bit(n)`), so an
 /// instant is not read back as a wall clock in the session's zone.
-/// 8.0.2 — the declared type a CORRELATED scalar subquery hands to
-/// [`value_to_literal_expr_typed`], which is every type except `text`.
-///
-/// §3.9 asked for the zone: `Value::Timestamp` is what both `timestamp`
-/// and `timestamptz` hold, so without the declaration a correlated
-/// subquery rendered `2026-01-01 00:00:00` and the re-parse read it as
-/// a wall clock. `Value::Json` and the integer arrays are ambiguous the
-/// same way. Those arms change what is RENDERED, and the correlated
-/// path needs every one of them.
-///
-/// The `text` arm does not. A text value in a text column renders the
-/// same either way; all `::text` adds is a static type CLAIM that
-/// `check_branch_types` then reads. Passing it here widened a defect
-/// that has nothing to do with subqueries:
-///
-/// ```text
-///   CASE WHEN typrelid = 0 THEN ' '::"char"
-///        ELSE (SELECT relkind FROM pg_class WHERE oid = typrelid) END
-/// ```
-///
-/// which is pg_dump's, and which SPG answers
-/// `CASE types text and "char" cannot be matched` — PostgreSQL's own
-/// wording, correctly raised, about a type only SPG believes. PG's
-/// `pg_class.relkind` is `"char"`; SPG's catalog declares it `text`,
-/// along with 33 more columns PostgreSQL declares `"char"`. 8.0.1 had
-/// that defect on the uncorrelated path and `pgdump-roundtrip` was
-/// green because pg_dump's query is correlated.
-///
-/// Fixing the catalog is the real answer and it is three gaps deep, all
-/// of them measured: `pg_type_oid` has no `Char1` arm, the type's name
-/// is spelled two ways in this crate, and the parser drops the quotes
-/// that separate PostgreSQL's `"char"` from `char` (which is
-/// `bpchar(1)`). That is a minor's worth of work, not a patch's, and it
-/// is filed with those measurements. What belongs in a patch is not
-/// carrying a claim onto a second path while the claim is still wrong.
-///
-/// So `text` here keeps 8.0.1's behaviour exactly, and every arm §3.9
-/// measured keeps the fix.
+/// The declared type a correlated scalar subquery hands to
+/// [`value_to_literal_expr_typed`]: every type except `text`. The other
+/// arms change what is rendered (a `timestamptz` read back as a wall clock
+/// otherwise), and the correlated path needs each of them. A `text` value
+/// renders the same either way, and `::text` would only add a static type
+/// claim that `check_branch_types` reads: pg_dump's `CASE … ' '::"char"
+/// ELSE (SELECT relkind …) END` would then be refused, because SPG's
+/// catalog declares 34 columns `text` that PostgreSQL declares `"char"`.
 pub(crate) fn correlated_declared_type(
     declared: Option<spg_storage::DataType>,
 ) -> Option<spg_storage::DataType> {
@@ -646,16 +616,6 @@ pub(crate) fn format_numeric(scaled: i128, scale: u16) -> String {
     alloc::format!("{sign}{whole}.{frac:0width$}", width = usize::from(scale))
 }
 
-/// v6.1.1 — walk the prepared `Statement` AST and replace every
-/// `Expr::Placeholder(n)` with `Expr::Literal(value_to_literal(
-/// params[n-1]))`. The dispatch downstream sees a `Statement`
-/// indistinguishable from a simple-query parse, so the exec path
-/// stays unchanged.
-///
-/// Errors fall into one shape: a `$N` references past the bound
-/// `params.len()`. Out-of-range happens when the Bind didn't
-/// supply enough values; pgwire surfaces this as a protocol error
-/// to the client.
 /// v7.15.0 — rewrite every (potentially-qualified) column
 /// identifier matching `old` to `new` in a stored SQL source
 /// string. Used by `ALTER TABLE … RENAME COLUMN` to patch
@@ -820,6 +780,10 @@ pub fn substitute_placeholders(
 pub(crate) struct Params<'a> {
     pub(crate) values: &'a [Value<'static>],
     pub(crate) oids: &'a [u32],
+    /// a routine's parameters, name and declared type: a bare column
+    /// reference spelling a name is that parameter (an empty name is
+    /// matched by `$n` only), and its value is of the declared type
+    pub(crate) routine: &'a [(String, String)],
 }
 
 impl Params<'_> {
@@ -843,7 +807,29 @@ pub fn substitute_placeholders_typed(
     let params = Params {
         values: params,
         oids,
+        routine: &[],
     };
+    substitute_params(stmt, params)
+}
+
+/// A routine body's statement with its arguments bound, by name and by `$n`.
+pub(crate) fn substitute_arguments(
+    stmt: &mut Statement,
+    values: &[Value<'static>],
+    routine: &[(String, String)],
+) -> Result<(), EngineError> {
+    let oids = &[];
+    substitute_params(
+        stmt,
+        Params {
+            values,
+            oids,
+            routine,
+        },
+    )
+}
+
+fn substitute_params(stmt: &mut Statement, params: Params<'_>) -> Result<(), EngineError> {
     match stmt {
         Statement::Select(s) => substitute_select(s, params)?,
         Statement::Insert(ins) => {
@@ -892,9 +878,7 @@ pub fn substitute_placeholders_typed(
         }
         // v7.39 (round 225) — the EXPLAIN body is a whole Statement now
         // (SELECT or DML); recurse through the generic walker.
-        Statement::Explain(e) => {
-            substitute_placeholders_typed(&mut e.inner, params.values, params.oids)?
-        }
+        Statement::Explain(e) => substitute_params(&mut e.inner, params)?,
         // v7.39 (round 149) — prepared MERGE: `$N` may appear in the ON
         // condition, WHEN filters, action exprs, and RETURNING.
         Statement::Merge(m) => walk_merge_exprs_mut(m, &mut |e| substitute_expr(e, params))?,
@@ -914,24 +898,8 @@ pub fn substitute_placeholders_typed(
 /// through here so a new AST slot only needs adding once.
 /// Expression-INTERNAL recursion (into subquery nodes inside an
 /// Expr) stays the visitor's own responsibility.
-/// v7.40.8 — every Expr slot a FROM item carries, not just its LATERAL
-/// subquery.
-///
-/// A `TableRef` holds three: the LATERAL subquery, `unnest_expr` and
-/// `generate_series_args`. The walk visited the first, so a `$N` inside
-/// `unnest($1)` or `generate_series($1, $2)` was never substituted and
-/// reached evaluation as a bare placeholder against an empty parameter
-/// buffer — `parameter $1 referenced but only 0 bound by client`, on a
-/// statement whose parameter had plainly arrived, because `= ANY($1)`
-/// in the same shape read it.
-///
-/// Reported by a customer against 7.40.7 as a live 500. Every fixture
-/// in the tree used a literal array in that position, which is what let
-/// it survive; `generate_series` had the same hole and nobody had hit
-/// it yet.
-///
-/// One function so a fourth slot added to `TableRef` has one place to
-/// be added to, rather than two call sites that have to agree.
+/// Every Expr slot a FROM item carries: the LATERAL subquery, `unnest_expr`
+/// and `generate_series_args`, so `unnest($1)` is bound too.
 fn walk_table_ref_exprs_mut(
     tref: &mut spg_sql::ast::TableRef,
     f: &mut impl FnMut(&mut Expr) -> Result<(), EngineError>,
@@ -1298,6 +1266,15 @@ fn resolve_limit_placeholder(
 }
 
 fn substitute_expr(e: &mut Expr, params: Params<'_>) -> Result<(), EngineError> {
+    if let Expr::Column(c) = e
+        && c.qualifier.is_none()
+        && let Some(i) = params
+            .routine
+            .iter()
+            .position(|(n, _)| n.eq_ignore_ascii_case(&c.name))
+    {
+        *e = Expr::Placeholder(u16::try_from(i + 1).unwrap_or(u16::MAX));
+    }
     if let Expr::Placeholder(n) = e {
         let idx = usize::from(*n).saturating_sub(1);
         let v = params.get(idx).ok_or_else(|| {
@@ -1317,6 +1294,11 @@ fn substitute_expr(e: &mut Expr, params: Params<'_>) -> Result<(), EngineError> 
             }),
             _ => value_to_literal_expr_permissive(v.clone())?,
         };
+        if let Some((_, ty)) = params.routine.get(idx) {
+            let expr = alloc::boxed::Box::new(core::mem::replace(e, Expr::Placeholder(0)));
+            let target = crate::eval::declared_return_cast_target(ty);
+            *e = Expr::Cast { expr, target };
+        }
         return Ok(());
     }
     match e {

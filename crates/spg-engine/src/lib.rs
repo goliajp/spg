@@ -94,6 +94,7 @@ mod index_access;
 mod index_def;
 mod info_schema;
 mod info_schema_columns;
+mod procedure;
 mod role_deps;
 mod schema_acl;
 mod session_scope;
@@ -660,16 +661,9 @@ pub type BackendCountFn = fn() -> u32;
 /// no_std engine just calls through. `None` (embedded) → pid 1.
 pub type BackendPidFn = fn() -> u32;
 
-/// v7.39 (round 476) — the WAL's current byte position, as a PG LSN.
-///
-/// `pg_current_wal_lsn()` answered the literal `0/0` forever, so every
-/// monitor watching WAL progress or replication lag saw an instance that
-/// had never written anything. SPG's WAL is a file and its length IS an
-/// LSN in every sense a monitor uses one: monotonic, byte-denominated, and
-/// comparable — `pg_wal_lsn_diff` over two samples gives real bytes.
-///
-/// `None` (embedded, or a server started without a WAL) keeps `0/0`, which
-/// is the honest answer there: nothing is being written.
+/// The WAL's current byte position, as a PG LSN: the file's length, which is
+/// monotonic and byte-denominated, so `pg_wal_lsn_diff` gives real bytes.
+/// Without a WAL (embedded) it stays `0/0`: nothing is being written.
 pub type WalLsnFn = fn() -> u64;
 
 /// v7.39 (round 318, V51) — host-provided connection control. `terminate`

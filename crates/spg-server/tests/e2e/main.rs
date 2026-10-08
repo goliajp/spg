@@ -499,6 +499,7 @@ mod e2e_ping;
 mod e2e_prefetch;
 mod e2e_prepared_wal_durability;
 mod e2e_prevent_in_transaction_round794;
+mod e2e_procedures_920;
 mod e2e_public_off_path_920;
 mod e2e_publication_ddl;
 mod e2e_query;

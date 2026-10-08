@@ -51,6 +51,8 @@ pub enum FunctionReturn {
     /// `RETURNS <ident>` for types SPG doesn't know — extension
     /// types, RETURNS SETOF rows, RETURNS TABLE(...), etc.
     Other(String),
+    /// `CREATE PROCEDURE`: nothing is returned, and only `CALL` runs it.
+    Procedure,
 }
 
 #[derive(Debug, Clone, PartialEq)]

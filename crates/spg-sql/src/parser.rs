@@ -1772,9 +1772,15 @@ impl Parser {
 
     fn parse_call(&mut self) -> Result<Statement, ParseError> {
         self.advance(); // CALL
-        let name = self.expect_ident_like()?;
-        self.consume_until_statement_boundary();
-        Ok(Statement::Call(name))
+        match self.parse_expr(0)? {
+            Expr::FunctionCall { name, args, .. } => Ok(Statement::Call { name, args }),
+            // MySQL may leave the parentheses off
+            Expr::Column(c) if self.mysql_dialect => Ok(Statement::Call {
+                name: c.name,
+                args: Vec::new(),
+            }),
+            _ => Err(self.err(String::from("expected a procedure call after CALL"))),
+        }
     }
 
     fn parse_deallocate(&mut self) -> Result<Statement, ParseError> {
@@ -4845,7 +4851,7 @@ impl Parser {
             }
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("function") => {
                 self.advance();
-                self.parse_create_function_after_keyword(false)
+                self.parse_create_function_after_keyword(false, false)
             }
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("trigger") => {
                 self.advance();
@@ -5007,15 +5013,14 @@ impl Parser {
                     }
                 }
             }
-            // v7.17.0 Phase 4.2 — MySQL `CREATE PROCEDURE name (…)
-            // BEGIN <body> END`. The body may reference `@var`
-            // session variables, SET statements, internal `;`
-            // terminators, etc. SPG has no procedure runtime, so
-            // consume the whole `CREATE PROCEDURE … END` block as
-            // a no-op so mysqldump scripts that include stored
-            // routines load through. The matching-END consumer
-            // tracks BEGIN/END nesting depth to handle nested
-            // BEGIN blocks correctly.
+            Token::Ident(s) | Token::QuotedIdent(s)
+                if s.eq_ignore_ascii_case("procedure") && !self.mysql_dialect =>
+            {
+                self.advance();
+                self.parse_create_function_after_keyword(false, true)
+            }
+            // MySQL `CREATE PROCEDURE … BEGIN … END` is consumed whole: SPG
+            // runs no MySQL routine, and a mysqldump script must still load
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("procedure") => {
                 self.consume_mysql_routine_body();
                 Ok(Statement::Empty)
@@ -5086,10 +5091,7 @@ impl Parser {
         }
     }
 
-    /// v7.12.4 — `CREATE OR REPLACE` already consumed; the next
-    /// keyword decides whether we parse a function or trigger
-    /// body. PG accepts other `OR REPLACE`-able objects (VIEW,
-    /// PROCEDURE) — those land in later releases.
+    /// What follows `CREATE OR REPLACE`.
     fn parse_create_function_or_trigger_after_or_replace(
         &mut self,
         or_replace: bool,
@@ -5102,7 +5104,10 @@ impl Parser {
         };
         if s.eq_ignore_ascii_case("function") {
             self.advance();
-            self.parse_create_function_after_keyword(or_replace)
+            self.parse_create_function_after_keyword(or_replace, false)
+        } else if s.eq_ignore_ascii_case("procedure") && !self.mysql_dialect {
+            self.advance();
+            self.parse_create_function_after_keyword(or_replace, true)
         } else if s.eq_ignore_ascii_case("aggregate") {
             self.parse_create_aggregate(or_replace)
         } else if s.eq_ignore_ascii_case("trigger") {
@@ -5192,20 +5197,13 @@ impl Parser {
         })
     }
 
-    /// v7.12.4 — body of `CREATE [OR REPLACE] FUNCTION`. The
-    /// `[OR REPLACE]` flag (and the `FUNCTION` keyword) have
-    /// already been consumed by the caller. Grammar accepted:
-    ///
-    ///   name `(` arg-list `)`
-    ///   `RETURNS` return-type
-    ///   [ `LANGUAGE` ident ]
-    ///   `AS` $$ body $$
-    ///   [ `LANGUAGE` ident ]
-    ///
-    /// Either `LANGUAGE` position is allowed; PG accepts both.
+    /// `CREATE [OR REPLACE] FUNCTION` (or `PROCEDURE`, which has no
+    /// RETURNS), after the keyword: name, arguments, RETURNS, then LANGUAGE,
+    /// attributes and `AS $$ body $$` in any order.
     fn parse_create_function_after_keyword(
         &mut self,
         or_replace: bool,
+        procedure: bool,
     ) -> Result<Statement, ParseError> {
         let name = self.expect_routine_name()?;
         // Argument list. v7.12.4 commonly sees the empty `()`
@@ -5223,8 +5221,9 @@ impl Parser {
             .iter()
             .filter(|a| !matches!(a.mode, crate::ast::FunctionArgMode::In))
             .collect();
-        let returns = if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("returns"))
-        {
+        let returns = if procedure {
+            FunctionReturn::Procedure
+        } else if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("returns")) {
             self.advance();
             self.parse_function_return()?
         } else {
@@ -6525,23 +6524,8 @@ impl Parser {
         }
     }
 
-    /// v7.17.0 Phase 4.2 — consume a MySQL `CREATE PROCEDURE` body
-    /// in its entirety so the parser returns Empty without
-    /// touching the runtime. The CREATE+PROCEDURE keywords are
-    /// already consumed; this swallows everything from the
-    /// procedure name through the matching `END`, including
-    /// nested `BEGIN`/`END` blocks, internal `;` terminators
-    /// (DELIMITER `//` makes the script splitter forward the
-    /// whole block as one statement), `@var` session-variable
-    /// references, and the trailing terminator.
-    ///
-    /// Tracks nesting depth so:
-    ///   BEGIN
-    ///     IF cond THEN
-    ///       BEGIN ... END;
-    ///     END IF;
-    ///   END
-    /// terminates at the outer END.
+    /// A MySQL `CREATE PROCEDURE`, after its keywords, through the `END`
+    /// matching its outer `BEGIN` (nested blocks and `;` included).
     fn consume_mysql_routine_body(&mut self) {
         // Outer skeleton: name, (...), optional clauses, BEGIN
         // <body> END [;]. Scan for the first BEGIN — anything

@@ -673,7 +673,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         && (msg.contains("does not exist") || msg.contains("could not find a "))
     {
         "42883"
-    } else if msg.contains(" is not a procedure") {
+    } else if crate::procedure::names_the_wrong_kind(&msg) {
         "42809"
     // v7.39 (round 622, S05a) — a value of the wrong type reaching a
     // function, an operator or a cast was classified 42000, which is the

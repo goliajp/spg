@@ -15712,15 +15712,16 @@ pub(crate) fn synth_pg_proc(
             } else {
                 14
             }),
-            // v7.39 (round 322, V46) — the DECLARED attributes, not a row
-            // of PG defaults: `CREATE FUNCTION … IMMUTABLE STRICT` was a
-            // parse error until this round, so there was nothing else to
-            // report; now there is.
+            // the declared attributes
             Value::Real(def.cost.unwrap_or(100.0) as f32), // procost
             Value::Real(def.rows.unwrap_or(0.0) as f32),   // prorows
             Value::BigInt(0),
             Value::RegProc(0, "-".into()), // prosupport
-            char1("f"),                    // prokind — a normal function
+            char1(if crate::procedure::is_procedure(def) {
+                "p"
+            } else {
+                "f"
+            }),
             Value::Bool(def.security_definer),
             Value::Bool(def.leakproof),
             Value::Bool(def.strict),
@@ -15729,7 +15730,7 @@ pub(crate) fn synth_pg_proc(
             Value::Char1(def.parallel),   // proparallel
             Value::SmallInt(i16::try_from(nargs).unwrap_or(i16::MAX)),
             Value::SmallInt(0),
-            Value::BigInt(0),
+            Value::BigInt(function_oids::declared_return_oid(cat, &def.returns)),
             Value::OidVector(function_oids::declared_arg_oids(cat, &def.args_repr)),
             Value::Null, // proallargtypes
             Value::Null, // proargmodes
@@ -19461,12 +19462,7 @@ const EXTENSION_COMMENTS: &[(&str, &str)] = &[
     ),
 ];
 
-/// v7.39 (round 312, V33) — `pg_get_functiondef`'s output: a complete,
-/// re-runnable CREATE statement.
-///
-/// PG's layout, measured byte-for-byte against 18.4 — the continuation
-/// lines carry a single leading space, the body is delimited by
-/// `$function$`, and there is a trailing newline:
+/// `pg_get_functiondef`'s output, PostgreSQL's layout byte for byte:
 ///
 /// ```text
 /// CREATE OR REPLACE FUNCTION public.f(a integer, b integer)
@@ -19492,6 +19488,9 @@ pub(crate) fn render_function_def(f: &spg_storage::FunctionDef) -> alloc::string
     } else {
         alloc::format!(" {}\n", attrs.join(" "))
     };
+    if crate::procedure::is_procedure(f) {
+        return crate::procedure::render_procedure_def(f, &args, &attr_line);
+    }
     alloc::format!(
         "CREATE OR REPLACE FUNCTION {}.{}({args})\n RETURNS {returns}\n LANGUAGE {}\n{attr_line}AS $function${}$function$\n",
         f.schema(),
