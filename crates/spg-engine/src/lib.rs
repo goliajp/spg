@@ -189,6 +189,7 @@ pub mod subquery;
 pub mod subscriptions;
 mod substitute;
 mod system_catalog;
+mod system_columns;
 pub use system_catalog::{column_atttypmod, pg_atttypmod};
 mod table_access;
 mod table_locks;
@@ -228,8 +229,7 @@ pub const MYSQL_SERVER_VERSION: &str = "9.7.2-spg";
 /// means the compiled-in `caching_sha2_password`, the plugin SPG verifies.
 pub const MYSQL_AUTHENTICATION_POLICY: &str = "*,,";
 
-/// The directory MySQL 9.7.2 reports its charset definitions in, answered
-/// rather than omitted; SPG's charsets are compiled in.
+/// Where MySQL 9.7.2 says its charsets live; SPG's are compiled in.
 pub const MYSQL_CHARACTER_SETS_DIR: &str = "/usr/share/mysql-9.7/charsets/";
 
 /// The engine names MySQL 9.7.2 accepts (its `information_schema.ENGINES`

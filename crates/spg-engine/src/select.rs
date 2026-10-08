@@ -3426,12 +3426,12 @@ impl Engine {
                 return self.exec_select_cancel_as(&rewritten, cancel, as_role);
             }
         }
-        // v7.37.6-B(sentori Epic 2 P0)— `SELECT … FROM <partition-parent>`
-        // gets rewritten to a UNION-ALL over the children that overlap
-        // the WHERE-derived key range. Uses the same CTE-injection
-        // trick as VIEW expansion above so downstream resolution
-        // doesn't need a partition-aware code path.
+        // a partition parent becomes a UNION ALL of the children the WHERE
+        // can reach, injected as a CTE as a view is
         if let Some(rewritten) = self.expand_partition_parents_in_select(stmt)? {
+            return self.exec_select_cancel_as(&rewritten, cancel, as_role);
+        }
+        if let Some(rewritten) = self.expand_system_columns_in_joins(stmt)? {
             return self.exec_select_cancel_as(&rewritten, cancel, as_role);
         }
         // v7.16.2 — information_schema / pg_catalog virtual
@@ -12165,7 +12165,7 @@ pub(crate) fn expr_references_ctid(e: &Expr) -> bool {
     found
 }
 
-fn references_ctid(stmt: &SelectStatement) -> bool {
+pub(crate) fn references_ctid(stmt: &SelectStatement) -> bool {
     let in_expr = expr_references_ctid;
     stmt.items.iter().any(|i| match i {
         SelectItem::Expr { expr, .. } => in_expr(expr),
@@ -14490,7 +14490,7 @@ fn quote_ident_for_sql(name: &str) -> alloc::string::String {
     out
 }
 
-fn parse_select_or_corrupt(sql: &str) -> Result<SelectStatement, EngineError> {
+pub(crate) fn parse_select_or_corrupt(sql: &str) -> Result<SelectStatement, EngineError> {
     let parsed = spg_sql::parser::parse_statement(sql).map_err(|e| {
         EngineError::Unsupported(alloc::format!(
             "partition expansion: generated SQL {sql:?} failed to re-parse: {e}"

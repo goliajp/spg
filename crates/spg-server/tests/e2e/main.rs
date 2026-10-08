@@ -588,6 +588,7 @@ mod e2e_subqueries;
 #[allow(unused_mut, unused_variables, clippy::uninlined_format_args)]
 mod e2e_subscription;
 mod e2e_subscription_pgwire_920;
+mod e2e_system_columns_in_joins_920;
 mod e2e_table_locks_920;
 #[allow(
     clippy::cast_lossless,

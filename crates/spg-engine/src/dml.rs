@@ -1926,24 +1926,16 @@ impl Engine {
         // (Arc bumps) and sidesteps the &mut self borrow; it is dropped
         // before the write, which would otherwise copy the shared table.
         let cat_for_ctx = self.active_catalog().clone();
-        // v7.39 (round 512) — `UPDATE … WHERE ctid …`, the same hook the
-        // DELETE path takes: the value is the candidate's own position, and
-        // the column joins the schema only when the predicate names it.
+        // the system columns join the schema only when the predicate, or a
+        // subquery in it, names one
         let wants_ctid = stmt
             .where_
             .as_ref()
-            .is_some_and(crate::select::expr_references_ctid);
+            .is_some_and(crate::system_columns::mentions_system_column);
+        let table_oid = crate::system_catalog::relation_oid(&cat_for_ctx, &stmt.table).unwrap_or(0);
         let with_ctid: Vec<ColumnSchema>;
         let schema_cols: &[ColumnSchema] = if wants_ctid {
-            with_ctid = schema_cols
-                .iter()
-                .cloned()
-                .chain([ColumnSchema::new(
-                    alloc::string::String::from(crate::select::CTID_COLUMN),
-                    spg_storage::DataType::Text,
-                    false,
-                )])
-                .collect();
+            with_ctid = crate::system_columns::with_system_columns(schema_cols);
             &with_ctid
         } else {
             schema_cols
@@ -2054,16 +2046,12 @@ impl Engine {
             let Some(row) = table.rows().get(i) else {
                 continue;
             };
-            // The extended row is for the PREDICATE only. The SET
-            // expressions and the new-row construction below build a row of
-            // the table's own arity, and handing them a row with an extra
-            // column made an `UPDATE … WHERE ctid = …` die on "row arity
-            // mismatch: expected 1 columns, got 2".
+            // the extended row is for the predicate only: SET and the new row
+            // are built at the table's own arity
             let with_ctid;
             let where_row = if wants_ctid {
-                let mut vals = row.values.clone();
-                vals.push(Value::Tid(0, i as u32 + 1));
-                with_ctid = spg_storage::Row::new(vals);
+                with_ctid =
+                    crate::system_columns::row_with_system_columns(table, i, row, table_oid);
                 &with_ctid
             } else {
                 row
@@ -4142,7 +4130,15 @@ impl Engine {
                         name: stmt.table.clone(),
                     })
                 })?;
-            let schema_cols: Vec<ColumnSchema> = table.schema().columns.clone();
+            // a correlated subquery may read the row's system columns
+            let wants_sys = crate::system_columns::mentions_system_column(w);
+            let schema_cols = if wants_sys {
+                crate::system_columns::with_system_columns(&table.schema().columns)
+            } else {
+                table.schema().columns.clone()
+            };
+            let table_oid = crate::system_catalog::relation_oid(self.active_catalog(), &stmt.table)
+                .unwrap_or(0);
             // v7.39 (read01 round 54) — carry the catalog (see above).
             let cat_for_ctx = self.active_catalog().clone();
             // v7.39 (round 524) — with the session, like UPDATE's.
@@ -4168,6 +4164,14 @@ impl Engine {
                 }
                 let Some(row) = table.rows().get(i) else {
                     continue;
+                };
+                let extended;
+                let row = if wants_sys {
+                    extended =
+                        crate::system_columns::row_with_system_columns(table, i, row, table_oid);
+                    &extended
+                } else {
+                    row
                 };
                 let cond = self.eval_expr_with_correlated(w, row, &ctx, cancel, None)?;
                 if crate::eval::predicate_is_true(&cond, "WHERE", ctx.mysql_dialect)? {
@@ -4219,23 +4223,18 @@ impl Engine {
                     name: stmt.table.clone(),
                 })
             })?;
-        // v7.39 (round 512) — `DELETE … WHERE ctid …`, the half of the dedup
-        // idiom round 511 left out. The value comes from the candidate's own
-        // position, which this loop already has; the column joins the schema
-        // only when the predicate names it.
+        // the system columns join the schema only when the predicate, or a
+        // subquery in it, names one
         let wants_ctid = stmt
             .where_
             .as_ref()
-            .is_some_and(crate::select::expr_references_ctid);
-        let mut schema_cols: Vec<ColumnSchema> = table.schema().columns.clone();
-        if wants_ctid {
-            schema_cols.push(ColumnSchema::new(
-                alloc::string::String::from(crate::select::CTID_COLUMN),
-                spg_storage::DataType::Text,
-                false,
-            ));
-        }
-        let schema_cols = schema_cols;
+            .is_some_and(crate::system_columns::mentions_system_column);
+        let table_oid = crate::system_catalog::relation_oid(&cat_for_ctx, &stmt.table).unwrap_or(0);
+        let schema_cols = if wants_ctid {
+            crate::system_columns::with_system_columns(&table.schema().columns)
+        } else {
+            table.schema().columns.clone()
+        };
         let ctx = EvalContext::new(
             &schema_cols,
             Some(stmt.alias.as_deref().unwrap_or(stmt.table.as_str())),
@@ -4313,9 +4312,8 @@ impl Engine {
             // table's own arity.
             let with_ctid;
             let where_row = if wants_ctid {
-                let mut vals = row.values.clone();
-                vals.push(Value::Tid(0, i as u32 + 1));
-                with_ctid = spg_storage::Row::new(vals);
+                with_ctid =
+                    crate::system_columns::row_with_system_columns(table, i, row, table_oid);
                 &with_ctid
             } else {
                 row
