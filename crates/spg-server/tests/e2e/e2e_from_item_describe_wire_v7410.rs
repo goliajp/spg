@@ -64,7 +64,7 @@ fn unique_db() -> PathBuf {
     p.join("d.spgdb")
 }
 
-fn pg_msg(s: &mut TcpStream) -> (u8, Vec<u8>) {
+pub(crate) fn pg_msg(s: &mut TcpStream) -> (u8, Vec<u8>) {
     let mut header = [0u8; 5];
     s.read_exact(&mut header).expect("pg header");
     let ty = header[0];
@@ -99,6 +99,7 @@ fn pg_connect(addr: &str) -> TcpStream {
 /// server described, and the first field of every row it then sent.
 pub(crate) struct Described {
     pub(crate) columns: Vec<String>,
+    pub(crate) oids: Vec<u32>,
     pub(crate) rows: Vec<String>,
 }
 
@@ -145,6 +146,7 @@ pub(crate) fn describe_and_run(s: &mut TcpStream, sql: &str, params: &[&str]) ->
 
     let mut got = Described {
         columns: Vec::new(),
+        oids: Vec::new(),
         rows: Vec::new(),
     };
     let mut saw_t = false;
@@ -159,7 +161,14 @@ pub(crate) fn describe_and_run(s: &mut TcpStream, sql: &str, params: &[&str]) ->
                     let end = body[pos..].iter().position(|&c| c == 0).unwrap() + pos;
                     got.columns
                         .push(String::from_utf8_lossy(&body[pos..end]).into_owned());
-                    // name, then 18 bytes of oids/lengths/format.
+                    // name, table oid (4), attnum (2), then the type oid
+                    let t = end + 1 + 6;
+                    got.oids.push(u32::from_be_bytes([
+                        body[t],
+                        body[t + 1],
+                        body[t + 2],
+                        body[t + 3],
+                    ]));
                     pos = end + 1 + 18;
                 }
             }

@@ -113,3 +113,30 @@ pub(super) fn type_dependencies(
     }
     out
 }
+
+impl crate::Engine {
+    /// The type OID each result column's RowDescription names when the
+    /// column is of an enum, which only the catalog knows; 0 where the
+    /// base type's OID stands. Empty when no column is of one. A driver
+    /// that decodes an enum into its own type checks this OID: `text` there
+    /// is a mismatch.
+    #[must_use]
+    pub fn enum_type_oids(&self, cols: &[spg_storage::ColumnSchema]) -> alloc::vec::Vec<u32> {
+        let is_enum = |c: &spg_storage::ColumnSchema| {
+            c.user_enum_type.is_some() && matches!(c.ty, spg_storage::DataType::Text)
+        };
+        if !cols.iter().any(is_enum) {
+            return alloc::vec::Vec::new();
+        }
+        let cat = self.active_catalog();
+        cols.iter()
+            .map(|c| {
+                c.user_enum_type
+                    .as_deref()
+                    .filter(|_| is_enum(c))
+                    .and_then(|k| cat.oid_of(spg_storage::OidClass::Type, k))
+                    .unwrap_or(0)
+            })
+            .collect()
+    }
+}

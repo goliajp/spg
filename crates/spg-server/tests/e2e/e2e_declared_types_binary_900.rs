@@ -209,7 +209,7 @@ fn reference_and_system_types_are_announced_and_encoded_as_pg_does() {
 }
 
 /// The announced oid of a one-column statement, via Describe alone.
-fn describe_oid(s: &mut TcpStream, sql: &str) -> u32 {
+pub(crate) fn describe_oid(s: &mut TcpStream, sql: &str) -> u32 {
     let mut parse = vec![0u8];
     parse.extend_from_slice(sql.as_bytes());
     parse.push(0);

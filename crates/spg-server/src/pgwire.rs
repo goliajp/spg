@@ -823,7 +823,7 @@ fn handle_pg_simple_query(
             match item {
                 spg_engine::StreamItem::Header(cols) => {
                     cols_storage.extend_from_slice(cols);
-                    let r = send_row_description(wbuf, cols);
+                    let r = send_row_description(wbuf, cols, &engine_lock.enum_type_oids(cols));
                     if r.is_ok() {
                         wrote_header = true;
                     }
@@ -862,41 +862,12 @@ fn handle_pg_simple_query(
                 }
             }
         };
-        // v7.37.x (docker-fair SCALARSQ wire-overhead attack) — for
-        // shapes the engine materialises internally anyway (anything
-        // with a subquery — including the SCALARSQ `(SELECT … FROM
-        // …)`-in-projection shape — and all aggregates), the streaming
-        // wrapper's emit closure + cell_refs Vec management adds
-        // ~25-50 µs of pure overhead for zero benefit. Take the
-        // materialised path directly: call
-        // `execute_readonly_select_prepared`, then iterate the
-        // resulting `Vec<Row>` straight into `encode_data_row`. The
-        // streaming wrapper still runs for prepared SELECTs without
-        // subqueries (joined non-aggregate projection — the original
-        // PROJ-shape consumer).
-        // v7.37.x (docker-fair SCALARSQ wire-overhead attack) —
-        // shapes the engine materialises internally anyway (anything
-        // with a subquery — including the SCALARSQ shape — and all
-        // aggregates) take the direct materialised path: call the
-        // prepared SELECT and iterate `Vec<Row>` straight into
-        // `encode_data_row`, skipping the streaming wrapper's emit
-        // closure + cell_refs Vec management. The streaming wrapper
-        // still runs for prepared SELECTs without subqueries (joined
-        // non-aggregate projection — the original PROJ consumer).
-        // v7.37.42-arena Phase 2 — SCALARSQ streaming-shape dispatch.
-        // For the narrow SCALARSQ shape (single-table SELECT with at
-        // least one scalar subquery in projection + no ORDER BY /
-        // GROUP BY / DISTINCT / window / UNION / CTE — see
-        // `spg_engine::scalarsq_streaming::is_scalarsq_streaming_shape`),
-        // call the slim arena-aware streaming executor that emits
-        // each projected row straight into `wbuf` via the encode
-        // closure below. Skips the engine-side `Vec<Row>`
-        // materialise the `execute_readonly_select_prepared` path
-        // pays for shape-forced materialisation; the per-row
-        // projection scratch lives in a bumpalo arena that bulk-
-        // resets at end of `Bump::new` scope. The wire-side encoded
-        // bytes accumulate in `wbuf` so the final write_all is still
-        // a single TCP syscall.
+        // Three ways to run a prepared SELECT. A shape the engine
+        // materialises anyway (a subquery, an aggregate) runs straight into
+        // `encode_data_row`, skipping the streaming wrapper's closure. The
+        // narrow scalar-subquery shape (`scalarsq_streaming`) streams rows
+        // into `wbuf` with its projection scratch in a per-query arena.
+        // Everything else takes the streaming wrapper.
         let take_scalarsq_streaming = prepared_stmt.as_ref().is_some_and(|s| {
             spg_engine::scalarsq_streaming::is_scalarsq_streaming_shape(s.as_ref())
         });
@@ -932,7 +903,7 @@ fn handle_pg_simple_query(
                  -> Result<(), spg_engine::EngineError> {
                     if !header_written {
                         cols_storage.extend_from_slice(columns);
-                        send_row_description(wbuf, columns)
+                        send_row_description(wbuf, columns, &engine_lock.enum_type_oids(columns))
                             .map_err(|e| spg_engine::EngineError::Unsupported(e.to_string()))?;
                         header_written = true;
                         // Tell the outer error match that bytes for
@@ -980,7 +951,7 @@ fn handle_pg_simple_query(
                 )?;
                 if !header_written {
                     cols_storage.extend_from_slice(&columns);
-                    send_row_description(wbuf, &columns)
+                    send_row_description(wbuf, &columns, &engine_lock.enum_type_oids(&columns))
                         .map_err(|e| spg_engine::EngineError::Unsupported(e.to_string()))?;
                 }
                 wrote_header = true;
@@ -994,7 +965,7 @@ fn handle_pg_simple_query(
                 match engine_lock.execute_readonly_select_prepared(s.as_ref(), cancel)? {
                     spg_engine::QueryResult::Rows { columns, rows } => {
                         cols_storage.extend_from_slice(&columns);
-                        send_row_description(wbuf, &columns)
+                        send_row_description(wbuf, &columns, &engine_lock.enum_type_oids(&columns))
                             .map_err(|e| spg_engine::EngineError::Unsupported(e.to_string()))?;
                         wrote_header = true;
                         for (i, row) in rows.iter().enumerate() {
@@ -1153,7 +1124,7 @@ fn handle_pg_simple_query(
     let result = settle(state, result, logged);
     match result {
         Ok(QueryResult::Rows { columns, rows }) => {
-            send_row_description(wbuf, &columns)?;
+            send_row_description(wbuf, &columns, &enum_oids(state, &columns))?;
             let n = rows.len();
             // v7.37.x (SPGS PROJ wire encode tax) — calibrate the
             // per-row reservation against the first encoded row so a
@@ -1425,7 +1396,7 @@ fn handle_pg_simple_query_one_into_wbuf(
     let result = settle(state, result, logged);
     match result {
         Ok(QueryResult::Rows { columns, rows }) => {
-            send_row_description(wbuf, &columns)?;
+            send_row_description(wbuf, &columns, &enum_oids(state, &columns))?;
             let mat_arena = bumpalo::Bump::new();
             let (wire_style, wire_tz) = crate::handles::local(state)
                 .map(|e| (e.render_style(), e.session_tz()))
@@ -2323,7 +2294,7 @@ fn run_pg_session(
             msg_type != b'E' || cstring_at(body, 0).as_deref() != Some(p.portal.as_str())
         }) {
             let columns = describe_portal(state, &portals, &prepared, &p.portal)?;
-            write_portal_description(&mut wbuf, &columns, &p.formats)?;
+            write_portal_description(&mut wbuf, &columns, &p.formats, &enum_oids(state, &columns))?;
         }
         // 8.0.2 — while the extended sequence is in its error state,
         // every message but `Sync` is skipped, which is PostgreSQL's
@@ -2464,7 +2435,13 @@ fn run_pg_session(
                     if columns.is_empty() {
                         send_msg(&mut wbuf, b'n', &[])?; // NoData
                     } else {
-                        send_row_description_with_formats(&mut wbuf, &columns, &desc_formats)?;
+                        let oids = enum_oids(state, &columns);
+                        send_row_description_with_formats(
+                            &mut wbuf,
+                            &columns,
+                            &desc_formats,
+                            &oids,
+                        )?;
                     }
                 }
             }
@@ -2497,7 +2474,8 @@ fn run_pg_session(
                         None => describe_portal(state, &portals, &prepared, &p.portal)?,
                     };
                     let mut answer = Vec::new();
-                    write_portal_description(&mut answer, &columns, &p.formats)?;
+                    let oids = enum_oids(state, &columns);
+                    write_portal_description(&mut answer, &columns, &p.formats, &oids)?;
                     wbuf.splice(mark..mark, answer);
                 }
                 if let Err((sqlstate, msg)) = executed {
@@ -3994,7 +3972,7 @@ impl CannedResponse {
 fn send_canned(stream: &mut dyn Write, c: &CannedResponse) -> std::io::Result<()> {
     match c {
         CannedResponse::Rows { columns, rows } => {
-            send_row_description(stream, columns)?;
+            send_row_description(stream, columns, &[])?;
             for row in rows {
                 send_data_row(stream, columns, row)?;
             }
@@ -4234,7 +4212,7 @@ fn handle_parse(
     let row_desc_body: Option<Vec<u8>> = if columns.is_empty() {
         None
     } else {
-        Some(encode_row_description_body(&columns, &[]))
+        Some(encode_row_description_body(&columns, &[], &[]))
     };
     // r1058 — a PREPARE statement's `$n` belong to the INNER
     // statement, not to this Parse message: live PG18 accepts
@@ -8026,8 +8004,21 @@ fn send_error_full(
     send_msg(stream, b'E', &body)
 }
 
-fn send_row_description(stream: &mut dyn Write, cols: &[ColumnSchema]) -> std::io::Result<()> {
-    send_row_description_with_formats(stream, cols, &[])
+fn send_row_description(
+    stream: &mut dyn Write,
+    cols: &[ColumnSchema],
+    enum_oids: &[u32],
+) -> std::io::Result<()> {
+    send_row_description_with_formats(stream, cols, &[], enum_oids)
+}
+
+/// The enum type OIDs `cols` name (see `Engine::enum_type_oids`), asking
+/// the engine only when a column is of an enum.
+fn enum_oids(state: &ServerState, cols: &[ColumnSchema]) -> Vec<u32> {
+    if cols.iter().all(|c| c.user_enum_type.is_none()) {
+        return Vec::new();
+    }
+    crate::handles::read(state).map_or_else(|_| Vec::new(), |e| e.enum_type_oids(cols))
 }
 
 /// The same, for a caller that knows what Bind asked for — Describe
@@ -8066,11 +8057,12 @@ fn write_portal_description(
     buf: &mut Vec<u8>,
     columns: &[ColumnSchema],
     formats: &[i16],
+    enum_oids: &[u32],
 ) -> std::io::Result<()> {
     if columns.is_empty() {
         send_msg(buf, b'n', &[])
     } else {
-        send_row_description_with_formats(buf, columns, formats)
+        send_row_description_with_formats(buf, columns, formats, enum_oids)
     }
 }
 
@@ -8078,8 +8070,9 @@ fn send_row_description_with_formats(
     stream: &mut dyn Write,
     cols: &[ColumnSchema],
     formats: &[i16],
+    enum_oids: &[u32],
 ) -> std::io::Result<()> {
-    let body = encode_row_description_body(cols, formats);
+    let body = encode_row_description_body(cols, formats, enum_oids);
     send_msg(stream, b'T', &body)
 }
 
@@ -8109,7 +8102,11 @@ fn send_row_description_cached(out: &mut Vec<u8>, body: &[u8]) -> std::io::Resul
 /// text — the simple query protocol, and Describe on a prepared
 /// STATEMENT, which PostgreSQL also answers all-text because the
 /// formats are not known until Bind.
-fn encode_row_description_body(cols: &[ColumnSchema], formats: &[i16]) -> Vec<u8> {
+fn encode_row_description_body(
+    cols: &[ColumnSchema],
+    formats: &[i16],
+    enum_oids: &[u32],
+) -> Vec<u8> {
     let n = u16::try_from(cols.len()).unwrap_or(u16::MAX);
     let mut body = Vec::with_capacity(2 + cols.len() * 24);
     body.extend_from_slice(&n.to_be_bytes());
@@ -8118,7 +8115,8 @@ fn encode_row_description_body(cols: &[ColumnSchema], formats: &[i16]) -> Vec<u8
         body.push(0);
         body.extend_from_slice(&0u32.to_be_bytes()); // table OID (unknown)
         body.extend_from_slice(&0u16.to_be_bytes()); // attribute number
-        body.extend_from_slice(&pg_type_oid(c.ty).to_be_bytes()); // type OID
+        let oid = enum_oids.get(i).copied().filter(|o| *o != 0);
+        body.extend_from_slice(&oid.unwrap_or_else(|| pg_type_oid(c.ty)).to_be_bytes());
         body.extend_from_slice(&pg_type_len(c.ty).to_be_bytes()); // type len (i16)
         body.extend_from_slice(&spg_engine::column_atttypmod(c).to_be_bytes());
         body.extend_from_slice(&u16::from(col_is_binary(formats, i)).to_be_bytes());
