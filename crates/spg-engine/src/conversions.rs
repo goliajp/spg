@@ -930,20 +930,9 @@ pub fn format_bool_2d_text_pub(rows: &[Vec<Option<bool>>]) -> alloc::string::Str
     out
 }
 
-/// v7.17.0 Phase 3.P0-38 — parse a PG range literal of the form
-/// `'[lo,up)'` / `'(lo,up]'` / `'[lo,up]'` / `'(lo,up)'` /
-/// `'empty'`. Lower / upper may be empty (unbounded). Returns
-/// `None` on any parse failure; caller surfaces as hard error.
-/// v7.38 (read01 U26) — PG range canonicalization, shared by the
-/// `int4range(...)` constructors and the `'...'::int4range` text-input
-/// path so both agree. PG forces an infinite (missing) bound to be
-/// exclusive, then for DISCRETE element kinds (int4/int8/date) rewrites
-/// to the `[)` form: an exclusive lower bumps to inclusive lower+1, an
-/// inclusive upper bumps to exclusive upper+1 — so `[1,3]` becomes
-/// `[1,4)`. Continuous kinds (num/ts/tstz) keep their bounds. Returns
-/// the canonical `(lower, upper, lower_inc, upper_inc, empty)`, or
-/// v7.38 — the canonical `[)` form of a range's bounds:
-/// `(lower, upper, lower_inc, upper_inc, empty)`.
+/// A range's bounds in canonical `[)` form, as `(lower, upper, lower_inc,
+/// upper_inc, empty)`: a missing bound is exclusive, and a discrete kind
+/// (int4, int8, date) moves `(lo` to `[lo+1` and `up]` to `up+1)`.
 pub(crate) type CanonRangeBounds = (
     Option<Value<'static>>,
     Option<Value<'static>>,
@@ -5762,11 +5751,11 @@ pub(crate) fn coerce_value(
             Some(Value::text(format_bigint_2d_text(&rows)))
         }
         (Value::TextArray2D(rows), DataType::Text) => Some(Value::text(format_text_2d_text(&rows))),
-        // v7.10.11 — Text → TEXT[]. Decode PG's external array
-        // form `'{a,b,NULL}'`. NULL element token (case-insensitive)
-        // is the literal `NULL`; everything else is a quoted or
-        // unquoted text element. mailrs `'{label1,label2}'::TEXT[]`.
-        (Value::Text(s), DataType::TextArray) => {
+        // a text array is a varchar[] or char[] column's value as it is
+        (Value::TextArray(items), DataType::VarcharArray) => Some(Value::VarcharArray(items)),
+        (Value::TextArray(items), DataType::CharArray) => Some(Value::CharArray(items)),
+        // PG's external array form `'{a,b,NULL}'`
+        (Value::Text(s), DataType::TextArray | DataType::VarcharArray | DataType::CharArray) => {
             // v7.39 (round 325, V57) — PG's wording (and the same message
             // the CAST path gives for the identical input; this one used to
             // name TEXT[] whatever the column's element type was).
@@ -5775,7 +5764,11 @@ pub(crate) fn coerce_value(
                     detail: malformed_array_literal(&s),
                 })
             })?;
-            Some(Value::TextArray(arr))
+            Some(match expected {
+                DataType::VarcharArray => Value::VarcharArray(arr),
+                DataType::CharArray => Value::CharArray(arr),
+                _ => Value::TextArray(arr),
+            })
         }
         // v7.16.0 — Text → IntArray / BigIntArray for the
         // spg-sqlx Bind path. Decode the PG external form

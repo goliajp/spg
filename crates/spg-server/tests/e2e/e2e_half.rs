@@ -22,7 +22,7 @@ use crate::common::{ChildGuard, ServerBuilder, connect_to};
 
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 
-fn send_query(s: &mut TcpStream, sql: &str) {
+pub(crate) fn send_query(s: &mut TcpStream, sql: &str) {
     let mut out = Vec::new();
     encode(&build_query(sql), &mut out).unwrap();
     s.write_all(&out).unwrap();
@@ -40,7 +40,7 @@ fn read_frame(s: &mut TcpStream) -> Frame {
     Frame { op, payload }
 }
 
-fn expect_cc(s: &mut TcpStream) {
+pub(crate) fn expect_cc(s: &mut TcpStream) {
     let f = read_frame(s);
     if f.op != Op::CommandComplete {
         let msg = spg_wire::parse_error_response(&f).unwrap_or("<undecodable>");
@@ -49,7 +49,7 @@ fn expect_cc(s: &mut TcpStream) {
     parse_command_complete(&f).unwrap();
 }
 
-fn run_select(s: &mut TcpStream, sql: &str) -> Vec<Vec<WireValue>> {
+pub(crate) fn run_select(s: &mut TcpStream, sql: &str) -> Vec<Vec<WireValue>> {
     send_query(s, sql);
     let rd = read_frame(s);
     if rd.op != Op::RowDescription {

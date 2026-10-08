@@ -394,8 +394,8 @@ fn value_to_wire(v: &Value) -> WireValue {
         // form. RowDescription OIDs 3614 / 3615 via `pg_type_oid`.
         Value::TsVector(lexs) => WireValue::Text(spg_engine::eval::format_tsvector(lexs)),
         Value::TsQuery(ast) => WireValue::Text(spg_engine::eval::format_tsquery(ast)),
-        // v7.5.0 — Value is #[non_exhaustive].
-        _ => WireValue::Text(format!("{v:?}")),
+        // every other type as its text output
+        _ => WireValue::Text(spg_engine::eval::value_to_text(v)),
     }
 }
 

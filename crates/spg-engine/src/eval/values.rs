@@ -407,7 +407,9 @@ pub fn value_to_text_styled(v: &Value, style: &crate::eval::RenderStyle) -> Stri
             }
         }
         // v7.10.9 — TEXT[] / INT[] / BIGINT[] render PG external form.
-        Value::TextArray(items) => format_text_array(items),
+        Value::TextArray(items) | Value::VarcharArray(items) | Value::CharArray(items) => {
+            format_text_array(items)
+        }
         Value::IntArray(items) => format_int_array(items),
         Value::BigIntArray(items) => format_bigint_array(items),
         // v7.12.0 — tsvector / tsquery render PG external form.
@@ -786,19 +788,10 @@ pub(super) fn array_rebuild(model: &Value<'_>, elems: &[Value<'static>]) -> Opti
     }
 }
 
-/// v7.39 (read01 round 73) — build an array Value from a list of element values,
-/// choosing the element type PG would choose. ONE place, used by the `ARRAY[…]`
-/// literal, by `array_agg`, and by the ordered-set aggregates.
-///
-/// This is the fifth site that had been written variant by variant with a text
-/// fallback for everything it did not know (rounds 71/72 killed the first four).
-/// The rule: a homogeneous non-numeric, non-text list keeps its type; the numeric
-/// ladder unifies (float > numeric > bigint > int); anything mixed or unknown is
-/// `text[]`, which is a DECISION. v7.39 (round 779 audit, I1) — PG does NOT
-/// make the same one for the EMPTY case: bare `ARRAY[]` refuses there
-/// (`cannot determine type of empty array`) while SPG answers `text[]`.
-/// A deliberate superset, §9-ledgered: `ARRAY[]::t[]`, `'{}'::t[]` and every
-/// non-empty list agree with PG exactly.
+/// An array Value from its element values, of the element type PG would
+/// choose: a homogeneous non-numeric list keeps its type, numbers unify
+/// (float > numeric > bigint > int), and a mixed list is `text[]`. Unlike
+/// PG, a bare empty `ARRAY[]` is `text[]` rather than refused.
 pub(crate) fn build_array_from_values(vals: &[Value<'static>]) -> Value<'static> {
     if let Some(v) = homogeneous_typed_array(vals) {
         return v;
