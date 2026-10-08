@@ -69,3 +69,41 @@ pub(super) fn zoned_call(
         _ => None,
     }
 }
+
+/// A call whose every argument is an untyped literal: a position its
+/// overloads leave undecided is `function f(unknown, …) is not unique`, as
+/// PostgreSQL 18.6 says of `age('2024-01-01')` or `to_char('2024-01-02',
+/// 'YYYY')`. Polymorphic parameters, and overloads this table does not
+/// list, keep the ordinary path.
+#[inline(never)]
+pub(super) fn unknown_call(name: &str, args: &[Expr]) -> Option<EvalError> {
+    if args.is_empty()
+        || !args
+            .iter()
+            .all(|a| matches!(a, Expr::Literal(Literal::String(_))))
+    {
+        return None;
+    }
+    let n = args.len();
+    // a polymorphic or `any` parameter is resolved by other rules
+    let pseudo = |t: &u32| {
+        matches!(
+            t,
+            2276 | 2277 | 2283 | 2776 | 3500 | 3831 | 4537 | 4538 | 5077..=5080
+        )
+    };
+    (0..n).find_map(|i| {
+        let types = crate::default_text::overload_types(name, n, i);
+        let undecided = !types.is_empty()
+            && !types.iter().any(pseudo)
+            && crate::default_text::argument_type(name, n, i).is_none()
+            && types.iter().any(|t| *t != types[0]);
+        undecided.then(|| EvalError::TypeMismatch {
+            detail: alloc::format!(
+                "function {name}({}) is not unique\nHINT:  Could not choose a best candidate \
+                 function. You might need to add explicit type casts.",
+                alloc::vec!["unknown"; n].join(", ")
+            ),
+        })
+    })
+}

@@ -203,11 +203,11 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     && (msg.contains("does not exist") || msg.contains("is not unique"))
                     && let Some((fname, _)) = rest.split_once('(')
                 {
-                    return spg_sql::parser::identifier_position(
-                        sql,
-                        spg_sql::lexer::Dialect::PG,
-                        fname.trim(),
-                    );
+                    // `pg_catalog.extract` is written `extract`
+                    let fname = fname.trim().rsplit('.').next().unwrap_or(fname);
+                    let pg = spg_sql::lexer::Dialect::PG;
+                    return spg_sql::parser::identifier_position(sql, pg, fname)
+                        .or_else(|| spg_sql::element_position::word_position(sql, pg, fname));
                 }
                 let positioned = msg.contains("does not exist")
                     || msg.contains("is ambiguous")

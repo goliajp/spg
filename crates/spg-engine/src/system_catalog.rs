@@ -15897,11 +15897,11 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (1368, "power", "f", 2, 701),
     (2169, "power", "f", 2, 1700),
     (1598, "random", "f", 0, 701),
-    // Date / time. (current_date / current_timestamp /
-    // current_time are parser keywords in PG, not pg_proc rows.)
+    // Date / time (current_date and its kin are keywords, not pg_proc rows)
     (1299, "now", "f", 0, 1184),
     (2020, "date_trunc", "f", 2, 1114),
     (2021, "date_part", "f", 2, 701),
+    (1181, "age", "f", 1, 23),
     (2059, "age", "f", 1, 1186),
     (2058, "age", "f", 2, 1186),
     (2049, "to_char", "f", 2, 25),

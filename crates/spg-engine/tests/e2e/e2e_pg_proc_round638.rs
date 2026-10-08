@@ -64,8 +64,9 @@ fn round638_pg_proc_lists_what_the_engine_has() {
     // which the engine answers and the catalog had left out.
     // 9.2.0 — 1110 to 1194: the 84 functions the built-in encoding
     // conversions name; then 1343, the 149 functions the built-in types
-    // name in `pg_type` once every built-in type is listed.
-    assert_eq!(vals(&mut e, "SELECT count(*) FROM pg_proc"), vec!["1343"]);
+    // name in `pg_type` once every built-in type is listed; then 1344,
+    // `age(xid)`, which the engine answered and the catalog left out.
+    assert_eq!(vals(&mut e, "SELECT count(*) FROM pg_proc"), vec!["1344"]);
     assert_eq!(
         vals(&mut e, "SELECT count(DISTINCT proname) FROM pg_proc"),
         // 9.0.0 — 574 to 807: the 233 I/O and access-method-handler
@@ -108,7 +109,7 @@ fn round638_no_row_is_orphaned_by_the_join() {
             &mut e,
             "SELECT count(*) FROM pg_proc p JOIN pg_type t ON t.oid = p.prorettype"
         ),
-        vec!["1343"],
+        vec!["1344"],
         "as many as pg_proc has — nothing points at a type pg_type omits"
     );
 }

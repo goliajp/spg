@@ -396,14 +396,11 @@ fn rewrite_expr_clock(e: &mut Expr, cx: &ClockFold) {
             // what let `age(12345)` be described as "the xid overload" in two
             // tests. What this really decides is whether to inject a clock.
             //
-            // Integer CASTS join it: they are not xids either, but they must
-            // reach the refusal in `datetime::age` to be told so in PG's
-            // words. Injecting a clock first turned `age(12345::bigint)` into
-            // the two-timestamp form, which answered "age() needs DATE or
-            // TIMESTAMP, got bigint" where PG says
-            // "function age(bigint) does not exist".
+            // Integer casts join it, to reach PG's refusal
+            // (`function age(bigint) does not exist`) rather than the clock's.
             let takes_no_clock = args.first().is_some_and(|a| {
-                matches!(a, Expr::Literal(Literal::Integer(_)))
+                // an untyped string is `age(unknown)`, which is not unique
+                matches!(a, Expr::Literal(Literal::Integer(_) | Literal::String(_)))
                     // `Int` and `BigInt` are their own CastTarget variants,
                     // so the name list below never sees them. Measured: with
                     // only the names, `12345::smallint` reached the refusal

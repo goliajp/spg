@@ -496,14 +496,8 @@ fn describe_select_items(
                 }
             }
             SelectItem::Expr { expr, alias } => {
-                // r1053 — a subquery in the SELECT list describes.
-                // Any one of these made the WHOLE describe answer
-                // empty, and sqlx sizes rows by Describe:
-                // `SELECT (SELECT 1) AS one` came back as a zero-column
-                // row (sentori report 4, their third Describe wall —
-                // steps 30/86). EXISTS is a non-null boolean; a scalar
-                // subquery carries its inner column's name and type,
-                // nullable because an empty inner answer is NULL.
+                // a subquery in the list describes too: EXISTS a non-null
+                // boolean, a scalar subquery its inner column, nullable
                 let shape = match expr {
                     Expr::Exists { .. } => Some(ExprShape {
                         name: "exists".to_string(),
@@ -1594,17 +1588,21 @@ fn function_return_shape(
         // when called with a format-string second arg — handled
         // below via arity check.
         "make_timestamp" => (DataType::Timestamp, true),
-        // v7.39 (read01 round 77) — date_trunc / date_bin return the type of
-        // the timestamp they were HANDED (PG has a timestamptz overload of
-        // each), so a truncated timestamptz keeps its `+00` on the way out.
-        // Pinning them to Timestamp silently dropped the offset.
-        // v7.39 (read01 round 114) — a `date` argument resolves to PG's
-        // *timestamptz* overload (timestamptz is date's preferred implicit
-        // cast), so `date_trunc('q', date '…')` is timestamptz (`…+00`), not a
-        // plain timestamp. Only a bare `timestamp` stays timestamp.
+        // date_trunc / date_bin answer the overload their timestamp picks:
+        // timestamptz for a timestamptz or a date (date's preferred cast);
+        // an untyped literal takes the other timestamp's type, or, with
+        // none typed, timestamptz, as PostgreSQL picks it
         "date_trunc" | "date_bin" => {
-            let src = args.get(1)?;
-            let ty = describe_expr(src, schema_cols).map_or(DataType::Timestamp, |s| match s.ty {
+            let unknown = |e: &Expr| matches!(e, Expr::Literal(spg_sql::ast::Literal::String(_)));
+            let src = match (args.get(1)?, args.get(2)) {
+                (s, Some(origin)) if unknown(s) && !unknown(origin) => Some(origin),
+                (s, _) if unknown(s) => None,
+                (s, _) => Some(s),
+            };
+            let ty = src.map_or(Some(DataType::Timestamptz), |src| {
+                describe_expr(src, schema_cols).map(|s| s.ty)
+            });
+            let ty = ty.map_or(DataType::Timestamp, |t| match t {
                 DataType::Timestamptz | DataType::Date => DataType::Timestamptz,
                 _ => DataType::Timestamp,
             });

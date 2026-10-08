@@ -3807,6 +3807,9 @@ fn eval_function_call_arm(
     if let Some(answer) = session_calls::zoned_call(name, args, row, ctx) {
         return answer;
     }
+    if let Some(refused) = session_calls::unknown_call(name, args) {
+        return Err(refused);
+    }
     if let Some(texts) = timestamptz_args_as_text(name, args, ctx) {
         return eval_function_call_arm(name, &texts, row, ctx);
     }
@@ -5263,6 +5266,15 @@ fn eval_extract_arm(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
+    // MySQL reads the string as a datetime
+    if !ctx.mysql_dialect && matches!(source, Expr::Literal(spg_sql::ast::Literal::String(_))) {
+        return Err(EvalError::TypeMismatch {
+            detail: "function pg_catalog.extract(unknown, unknown) is not unique\nHINT:  Could \
+                     not choose a best candidate function. You might need to add explicit type \
+                     casts."
+                .into(),
+        });
+    }
     let v = eval_expr(source, row, ctx)?;
     extract_from_value(field, v, source, ctx)
 }
@@ -7294,32 +7306,13 @@ fn json_timestamptz_text(us: i64, ctx: &EvalContext<'_>) -> alloc::string::Strin
     txt
 }
 
-/// v7.40.11 — `timestamptz ± interval`: the months and days fields are
-/// CALENDAR steps taken in the session zone; only the time part is an
-/// absolute duration.
-///
-/// SPG applied the duration reading to both, so in a zone with daylight
-/// saving a day-or-larger interval came out an hour off — twice a year,
-/// silently, in the direction that depends on which edge you cross.
-/// Reported by sentori against 7.40.9 (§3.19). Measured on the PG 18.6
-/// oracle under `America/Denver`, from `'2026-03-07 12:00-07'`:
-///
-/// ```text
-///                          PG 18.6 delta      SPG 7.40.10
-///   + interval '1 day'     +82800  (23 h)     +86400
-///   + interval '24 hours'  +86400  (24 h)     +86400
-/// ```
-///
-/// That pair is the whole rule: PostgreSQL disagrees with ITSELF
-/// between the two, which is the entire distinction between a duration
-/// and a calendar step. Across the November edge the day is 25 hours.
-///
-/// A `timestamp` WITHOUT a zone has no zone to step in and keeps the
-/// naive arithmetic, which is why `Value::Timestamp` alone cannot decide
-/// this — the value is the same for both types and only the EXPRESSION's
-/// declared type says which one it is. The tests below are ordered
-/// cheapest first, so an ordinary `timestamp + interval` pays one match
-/// and two integer comparisons.
+/// `timestamptz ± interval`: the months and days fields are calendar
+/// steps taken in the session zone, only the time part an absolute
+/// duration, so across a daylight-saving edge `+ interval '1 day'` is 23 or
+/// 25 hours where `+ interval '24 hours'` is 24 (PostgreSQL 18.6,
+/// `America/Denver`). A `timestamp` has no zone and keeps the naive sum;
+/// the value is the same for both types, so the expression's declared
+/// type decides, tested cheapest first.
 ///
 /// # Errors
 /// Whatever the calendar arithmetic reports (overflow).
