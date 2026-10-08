@@ -251,6 +251,7 @@ mod e2e_grant_sequence_as_table_920;
 mod e2e_group_commit;
 mod e2e_group_commit_920;
 mod e2e_half;
+mod e2e_identifier_truncation_920;
 mod e2e_implicit_tx_multi_round803;
 mod e2e_index;
 mod e2e_index_only_stream_round564;

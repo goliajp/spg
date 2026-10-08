@@ -767,22 +767,20 @@ pub fn tokenize_with_merges(
                 out.push(tok);
                 i += consumed;
             }
-            b if b.is_ascii_alphabetic() || b == b'_' => {
+            // PG's name characters: any byte of a non-ASCII character,
+            // and `$` after the first (`顧客`, `a$b`)
+            b if b.is_ascii_alphabetic() || b == b'_' || b >= 0x80 => {
                 let start = i;
                 i += 1;
                 while i < bytes.len() {
                     let c = bytes[i];
-                    if c.is_ascii_alphanumeric() || c == b'_' {
+                    if c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || c >= 0x80 {
                         i += 1;
                     } else {
                         break;
                     }
                 }
-                let raw = &input[start..i];
-                // v3.0.5: try the keyword table case-insensitively
-                // without allocating; only the ident fall-through
-                // pays for a lowercase String.
-                out.push(keyword_or_ident_raw(raw));
+                out.push(keyword_or_ident_raw(&input[start..i]));
             }
             b if b.is_ascii_digit() => {
                 let (tok, consumed) = lex_number(&input[i..], speaks_mysql)

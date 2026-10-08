@@ -1783,9 +1783,9 @@ pub struct Engine {
     /// log record cannot be written or made durable
     /// (`take_statement_undo`).
     statement_undo: Option<StatementUndo>,
-    /// 9.2.0 (N3) — a statement parsed by `row_section_targets`, reused by
-    /// the run of the same text.
-    preparsed: Option<(String, spg_sql::ast::Statement)>,
+    /// 9.2.0 (N3) — a statement parsed by `row_section_targets`, and the
+    /// NOTICEs its parse raised, reused by the run of the same text.
+    preparsed: Option<(String, spg_sql::ast::Statement, Vec<String>)>,
     /// 9.2.0 (N3) — the tables a row section that holds the world alone
     /// may write (`Engine::begin_rows`).
     alone_rows: Option<alloc::vec::Vec<String>>,

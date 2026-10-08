@@ -537,15 +537,21 @@ pub fn parse_copy_options(tail: &str) -> Result<crate::ast::CopyOptions, ParseEr
     Ok(opts)
 }
 
-/// v7.22 (round-13 T3) — dialect-aware entry: `backslash_escapes`
-/// selects MySQL-style string lexing (see `lexer::tokenize_with`).
-/// The engine threads its session flag through here.
+/// The dialect-aware entry; the engine threads its session's dialect here.
 pub fn parse_statement_with(input: &str, dialect: lexer::Dialect) -> Result<Statement, ParseError> {
-    let (tokens, offsets, merges) =
+    parse_statement_noting(input, dialect).map(|(stmt, _)| stmt)
+}
+
+/// [`parse_statement_with`], and the NOTICE each name cut to 63 bytes
+/// raises (`identifier "…" will be truncated to "…"`), in order.
+pub fn parse_statement_noting(
+    input: &str,
+    dialect: lexer::Dialect,
+) -> Result<(Statement, Vec<String>), ParseError> {
+    let (mut tokens, offsets, merges) =
         lexer::tokenize_with_merges(input, dialect).map_err(|e| shape_lex_error(&e, input))?;
-    // v7.39.2 — the grammar follows "is this MySQL", the lexer follows
-    // "does backslash escape". They used to be one flag, and a session
-    // that turned escapes off lost the grammar with them.
+    let notices = truncate::identifiers(&mut tokens, dialect.speaks_mysql);
+    // the grammar follows "is this MySQL", the lexer "does backslash escape"
     let mut p = Parser::new_with_dialect(tokens, dialect.speaks_mysql)
         .with_source(input, &offsets)
         .with_merges(merges);
@@ -558,22 +564,13 @@ pub fn parse_statement_with(input: &str, dialect: lexer::Dialect) -> Result<Stat
         Ok(stmt)
     })()
     .map_err(|e: ParseError| shape_syntax_error(e, input, &offsets))?;
-    Ok(stmt)
+    Ok((stmt, notices))
 }
 
-/// v7.39 (round 340, V56) — PG has exactly two syntax-error wordings:
-/// `syntax error at or near "<token>"` and `syntax error at end of input`
-/// (measured on 18.4 across a dozen shapes). SPG wrote its own per-site
-/// prose — `expected identifier, got Eof`, `unexpected token From in
-/// expression`, `expected end of input, got Ident("with")` — which named
-/// internal token types and, in the Debug forms, leaked the parser's own
-/// enum into a message clients read.
-///
-/// Applied once on the way out, so every construction site is covered and
-/// the token named is the one the error itself points at. Messages whose
-/// bodies are already PG's verbatim (`LIMIT must not be negative`,
-/// `invalid input syntax for type bigint: "abc"`) are left alone — those
-/// are PG's own errors, not its syntax error.
+/// PG has two syntax-error wordings, `syntax error at or near "<token>"`
+/// and `syntax error at end of input`; the parser's own `expected …` and
+/// `unexpected token …` messages become them here, once, naming the token
+/// the error points at. Messages already in PG's words are left alone.
 fn shape_syntax_error(e: ParseError, input: &str, offsets: &[usize]) -> ParseError {
     // 9.0.0 (N17) — an error from inside a PL/pgSQL body was already
     // shaped against the BODY's own text; the outer token it now points
@@ -793,6 +790,8 @@ mod script;
 mod sequence_options;
 mod signature;
 mod statistics;
+mod truncate;
+pub use truncate::may_name_long_identifier;
 mod ts_config;
 mod vacuum;
 mod views;

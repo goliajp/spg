@@ -12,6 +12,9 @@ pub fn notice_sqlstate(severity: NoticeSeverity, msg: &str) -> &'static str {
         NoticeSeverity::Notice | NoticeSeverity::Info => {
             if msg.contains("\" already exists, skipping") {
                 already_exists(msg)
+            } else if msg.starts_with("identifier \"") && msg.contains("\" will be truncated to \"")
+            {
+                "42622"
             } else {
                 "00000"
             }

@@ -466,9 +466,25 @@ impl Engine {
     /// calls stay so the statement reads the clock when it runs.
     /// Pgwire's `Parse` (P) message lands here.
     pub fn prepare(&self, sql: &str) -> Result<Statement, ParseError> {
-        let mut stmt = parser::parse_statement_with(sql, self.sql_dialect())?;
+        self.prepare_noting(sql).map(|(stmt, _)| stmt)
+    }
+
+    /// [`Self::prepare`], and the NOTICEs its parse raised.
+    pub(crate) fn prepare_noting(&self, sql: &str) -> Result<(Statement, Vec<String>), ParseError> {
+        let (mut stmt, notices) = parser::parse_statement_noting(sql, self.sql_dialect())?;
         self.preprocess_rest(&mut stmt);
-        Ok(stmt)
+        Ok((stmt, notices))
+    }
+
+    fn queue_parse_notices(&mut self, notices: Vec<String>) {
+        if !notices.is_empty() {
+            self.queue_raised(
+                notices
+                    .into_iter()
+                    .map(|m| (crate::NoticeSeverity::Notice, m))
+                    .collect(),
+            );
+        }
     }
 
     /// 9.2.0 — whether the statement just run was a COMMIT that its
@@ -1749,33 +1765,11 @@ impl Engine {
         })
     }
 
-    /// v7.39 (round 277) — `EXECUTE`. The arguments evaluate as
-    /// constants and splice into the body's `$N` placeholders through
-    /// the same `execute_prepared_with_cancel` the extended-query path
-    /// uses, so a SQL EXECUTE and a wire Bind take the identical route.
-    /// 8.0.2 — the tag verb the statement prepared under `name` would
-    /// answer with, for the wire's `CommandComplete`.
-    ///
-    /// `EXECUTE p` was tagged from the first word of the SQL TEXT, so
-    /// it answered `EXECUTE`. PostgreSQL answers with the PREPARED
-    /// statement's own tag, which is where a driver reads its row
-    /// count from. Measured on PG 18.6 with a raw protocol client:
-    ///
-    /// ```text
-    ///   EXECUTE <prepared INSERT>   PG `INSERT 0 1`   SPG `EXECUTE`
-    ///   EXECUTE <prepared UPDATE>   PG `UPDATE 1`     SPG `EXECUTE`
-    ///   EXECUTE <prepared DELETE>   PG `DELETE 1`     SPG `EXECUTE`
-    ///   EXECUTE <prepared SELECT>   PG `SELECT 1`     SPG `SELECT 1`
-    /// ```
-    ///
-    /// SELECT was already right because a row-returning result is
-    /// tagged from its ROWS rather than from the text. So the gap was
-    /// exactly the DML shapes, and exactly the ones whose tag carries a
-    /// count: `cursor.rowcount` was unavailable for every prepared
-    /// INSERT / UPDATE / DELETE. Reported by sentori as §3.25.
-    ///
-    /// Returns the VERB, not the whole tag: the count belongs to the
-    /// caller, which is the only side that knows it.
+    /// The tag verb of the statement prepared under `name`, for the
+    /// wire's `CommandComplete`: `EXECUTE p` answers with the prepared
+    /// statement's own tag, as PostgreSQL 18.6 does (`INSERT 0 1`, not
+    /// `EXECUTE`), which is where a driver reads its row count. The verb
+    /// only; the count belongs to the caller.
     #[must_use]
     pub fn prepared_statement_verb(&self, name: &str) -> Option<&'static str> {
         use spg_sql::ast::Statement as S;
@@ -1973,41 +1967,17 @@ impl Engine {
         result
     }
 
-    /// v7.38 Epic P (panic isolation) — shared `catch_unwind` firewall
-    /// (hosted `std` builds) used by every engine statement entry path: the
-    /// simple-query ([`Self::execute_inner_catching`]), the prepared /
-    /// extended-query ([`Self::execute_stmt_catching`]), and the read-only
-    /// prepared-SELECT hot paths ([`Self::execute_prepared_select_no_params`]
-    /// / [`Self::execute_prepared_select_streaming`]). Runs `run` under
-    /// `catch_unwind`; a panic that unwinds out of statement execution is
-    /// caught here and converted to [`EngineError::Internal`] after
-    /// discarding the in-flight tx's shadow, so the caller sees a normal SQL
-    /// error and the engine stays alive. This is the single place the
-    /// rollback-on-panic policy lives — neither entry path reimplements it.
+    /// The `catch_unwind` firewall (hosted `std` builds) every statement
+    /// entry path runs under: a panic out of statement execution becomes
+    /// [`EngineError::Internal`] after the in-flight transaction's shadow is
+    /// discarded, so the caller sees an SQL error and the engine stays up.
     ///
-    /// **Why the post-catch engine state is consistent (COW shadow argument):**
-    /// every uncommitted write of the panicked statement lives in
-    /// `tx_catalogs[current_tx].catalog` — a per-tx *shadow* catalog that is
-    /// only merged into the committed `self.world.catalog` at COMMIT (see
-    /// `exec_commit`). The committed catalog is therefore never touched
-    /// mid-statement, so dropping the shadow (mirroring `exec_rollback`)
-    /// discards all half-applied work and leaves `self.world.catalog` exactly as it
-    /// was before the statement. Redo-capture buffers live inside the
-    /// shadow's tables and die with it, so no partial `RowChange` leaks into
-    /// `last_redo` either (the caller publishes `last_redo` only on `Ok`).
-    ///
-    /// The `catch_unwind` closure holds `&mut self`; wrapping it in
-    /// `AssertUnwindSafe` is sound precisely because of the above — the only
-    /// caller-visible state a caught panic can leave behind is the discarded
-    /// shadow, which is the correct rollback outcome, not a torn invariant.
-    ///
-    /// Generic over the closure's success type `T` so the read-only
-    /// prepared-SELECT paths (which return a row count `usize`, not a
-    /// `QueryResult`) reuse the *same* firewall — no second `catch_unwind`
-    /// site. On those read-only paths `discard_tx_on_panic` is a no-op (a
-    /// SELECT opens no shadow / writer version), which is the correct outcome:
-    /// nothing to roll back, the point is purely to catch the unwind, return
-    /// `Internal`, and leave the caller's write guard un-poisoned.
+    /// Sound because every uncommitted write lives in the transaction's
+    /// shadow catalog, merged into `self.world.catalog` only at COMMIT:
+    /// dropping the shadow discards all half-applied work, redo buffers
+    /// included, which is why `AssertUnwindSafe` over `&mut self` is safe.
+    /// Generic over `T` so the read-only prepared-SELECT paths, which open
+    /// no shadow, share the same firewall.
     #[cfg(feature = "std")]
     fn catch_stmt_panic<T>(
         &mut self,
@@ -2146,10 +2116,11 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         cancel.check()?;
         // 9.2.0 (N3) — the parse `row_section_targets` already did.
-        let stmt = match self.preparsed.take() {
-            Some((text, stmt)) if text == sql => stmt,
-            _ => self.prepare(sql)?,
+        let (stmt, notices) = match self.preparsed.take() {
+            Some((text, stmt, notices)) if text == sql => (stmt, notices),
+            _ => self.prepare_noting(sql)?,
         };
+        self.queue_parse_notices(notices);
         // v6.5.1 — wrap the executor with a wall-clock window so we
         // can record into spg_stat_query. Skip when the engine has
         // no clock attached (no_std embedded callers).

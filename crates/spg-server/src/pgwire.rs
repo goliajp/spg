@@ -713,7 +713,12 @@ fn handle_pg_simple_query(
             // requires a write lock`, which is at least loud; the
             // sequence case was silent.
             let writes_into = ci_contains(b, b" into ");
-            if !sql_has_sequence_mutator(b) && !wants_locks && !writes_into {
+            // a name cut to 63 bytes raises a NOTICE this path cannot send
+            if !sql_has_sequence_mutator(b)
+                && !wants_locks
+                && !writes_into
+                && !spg_sql::parser::may_name_long_identifier(b)
+            {
                 Some(())
             } else {
                 None
@@ -2820,18 +2825,11 @@ fn execute_with_role(
             || ci_contains(b, b" for share")
             || ci_contains(b, b" for no key update")
             || ci_contains(b, b" for key share")
-            // v7.38.19 — `SELECT … INTO t` CREATES A TABLE. Third member
-            // of the family this list already holds, and found the same
-            // way as the other two: by something being wrong, not by the
-            // list being reviewed. The sequence calls answered from a
-            // stub; `FOR UPDATE` was silently ignored; this one at least
-            // failed loudly, with an internal message about a write
-            // lock, for a statement PostgreSQL answers `SELECT 3`.
-            //
-            // Only from `SELECT`, and only as a whole word: `SHOW` has
-            // no INTO form, `SELECT into_col FROM t` is a read, and so
-            // is `SELECT x FROM points_into`.
+            // `SELECT … INTO t` creates a table; only from `SELECT`, and
+            // only as a whole word (`SELECT into_col FROM t` is a read)
             || (lower_first == "select" && contains_word_into(b))
+            // a name cut to 63 bytes raises a NOTICE the read path cannot send
+            || spg_sql::parser::may_name_long_identifier(b)
         {
             is_read = false;
         }

@@ -316,9 +316,9 @@ impl crate::Engine {
     /// # Errors
     /// What parsing `sql` raises.
     pub fn row_section_targets(&mut self, sql: &str) -> Result<Option<Vec<String>>, EngineError> {
-        let mut stmt = self.prepare(sql)?;
+        let (mut stmt, notices) = self.prepare_noting(sql)?;
         let keys = self.row_section_keys(&mut stmt);
-        self.preparsed = Some((String::from(sql), stmt));
+        self.preparsed = Some((String::from(sql), stmt, notices));
         Ok(keys)
     }
 
