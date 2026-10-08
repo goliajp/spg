@@ -221,6 +221,7 @@ mod e2e_follower_920;
 )]
 mod e2e_freezer;
 mod e2e_from_item_describe_wire_v7410;
+mod e2e_fromless_correlated_subquery_920;
 mod e2e_fsync_fail_round190;
 mod e2e_function_signature_920;
 mod e2e_function_visible_same_query;

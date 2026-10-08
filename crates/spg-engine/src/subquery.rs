@@ -565,33 +565,9 @@ impl Engine {
                 if let (Some(cache), Some(k)) = (memo.as_deref_mut(), cache_key) {
                     cache.insert(k, value.clone());
                 }
-                // 8.0.2 — the CORRELATED path, told what the subquery
-                // declared, which v7.39.12 taught the uncorrelated one
-                // and stopped there.
-                //
-                // A scalar subquery materialises through a literal
-                // expression, and `Value::Timestamp` is what both
-                // `timestamp` and `timestamptz` hold — so a value that
-                // went round through the untyped conversion came back
-                // as a naive timestamp. Measured against PG 18.6:
-                //
-                //   SELECT (SELECT max(e.at) FROM ev e WHERE e.id = i.id) FROM iss i
-                //     PG 18.6    2026-01-01 00:00:00+00   timestamp with time zone
-                //     SPG 8.0.1  2026-01-01 00:00:00      timestamp WITHOUT time zone
-                //
-                // The uncorrelated form of the same query has been
-                // right since 7.39.12, which is what made this look
-                // closed from the outside — and is why sentori's ledger
-                // still carried it open while ours said closed. Their
-                // measurement was the correct one.
-                //
-                // Narrower than they reported: the discriminator is
-                // CORRELATION, not the aggregate. `(SELECT e.at FROM ev
-                // e WHERE e.id = i.id LIMIT 1)` loses the zone too.
-                //
-                // `columns` is the inner SELECT's own answer about its
-                // shape, taken from the result that just came back
-                // rather than inferred a second time.
+                // typed by what the subquery declared: `Value::Timestamp`
+                // holds both timestamp and timestamptz, so an untyped
+                // round trip lost the zone of a correlated `max(e.at)`
                 let declared = columns.first().map(|c| c.ty);
                 *e = crate::substitute::value_to_literal_expr_typed(
                     value,
@@ -4254,7 +4230,22 @@ fn inner_scope_column_names(
             if body.items.is_empty() {
                 return false;
             }
-            for item in &body.items {
+            // `( … ) s(q)` renames the first columns
+            let renamed = t.unnest_column_aliases.len();
+            if body
+                .items
+                .iter()
+                .take(renamed)
+                .any(|i| !matches!(i, SelectItem::Expr { .. }))
+            {
+                return false;
+            }
+            names.extend(
+                t.unnest_column_aliases
+                    .iter()
+                    .map(|c| c.to_ascii_lowercase()),
+            );
+            for item in body.items.iter().skip(renamed) {
                 match item {
                     SelectItem::Expr { alias: Some(a), .. } => {
                         names.insert(a.to_ascii_lowercase());
@@ -4309,13 +4300,12 @@ fn inner_scope_column_names(
     }
     let mut names: alloc::collections::BTreeSet<alloc::string::String> =
         alloc::collections::BTreeSet::new();
-    let from = s.from.as_ref()?;
-    if !add_table(&from.primary, cat, &mut names) {
-        return None;
-    }
-    for j in &from.joins {
-        if !add_table(&j.table, cat, &mut names) {
-            return None;
+    // with no FROM, the statement supplies no column at all
+    if let Some(from) = &s.from {
+        for t in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
+            if !add_table(t, cat, &mut names) {
+                return None;
+            }
         }
     }
     // The statement's own output aliases are in scope for ORDER BY /
@@ -4341,23 +4331,24 @@ fn is_synthetic_column_name(n: &str) -> bool {
 pub(crate) fn select_is_correlated(s: &SelectStatement) -> bool {
     use spg_sql::ast::SelectItem;
     let Some(from) = &s.from else {
-        // No FROM: correlated iff some projected column is qualified
-        // (a qualifier with nothing to bind to is necessarily outer).
-        let mut qualified = false;
-        for item in &s.items {
-            if let SelectItem::Expr { expr, .. } = item {
-                visit_expr_columns_and_subqueries(
-                    expr,
-                    &mut |c| {
-                        if c.qualifier.is_some() {
-                            qualified = true;
-                        }
-                    },
-                    &mut |_| {},
-                );
-            }
+        // No FROM supplies no column, so any column named, qualified or
+        // not, is an outer one, and so is any a nested subquery reaches
+        // (a nameless one is the walk's marker for a node it cannot read)
+        let (mut named, mut nested) = (false, false);
+        let exprs = s.items.iter().filter_map(|i| match i {
+            SelectItem::Expr { expr, .. } => Some(expr),
+            _ => None,
+        });
+        for expr in exprs.chain(s.where_.as_ref()) {
+            visit_expr_columns_and_subqueries(
+                expr,
+                &mut |c| named |= !c.name.is_empty(),
+                &mut |sub| {
+                    nested |= select_is_correlated(sub);
+                },
+            );
         }
-        return qualified;
+        return named || nested;
     };
     // v7.39 (round 530) — a derived-table FROM entry used to answer "not
     // correlated" for the WHOLE subquery, on the grounds that its scope
@@ -5131,23 +5122,9 @@ fn substitute_in_select(
     for (_, peer) in &mut stmt.unions {
         substitute_in_select(peer, row, ctx, outer_alias, cat);
     }
-    // v7.39 (round 532) — and the FROM clause. A correlated subquery is
-    // run by splicing the outer row's values into it, and that walk
-    // covered every clause EXCEPT this one — so an outer reference
-    // inside a JOIN's ON, or inside a LATERAL body, survived
-    // unsubstituted and died resolving:
-    //
-    //   SELECT (SELECT l.k FROM b, LATERAL (SELECT b.d + a.id AS k) l
-    //           WHERE b.id = a.id) FROM a
-    //   PG18  101, NULL      SPG  missing FROM-clause entry for "a"
-    //
-    // The same reference one clause over — in the subquery's own WHERE
-    // — always worked, which is what made this look like a LATERAL
-    // problem rather than a missing branch of the walk.
-    //
-    // A sibling name inside the FROM (`b.d` above) is not in the outer
-    // schema, so it is left alone; only genuinely outer references are
-    // spliced.
+    // the FROM clause too: an outer reference in a JOIN's ON or a LATERAL
+    // body is spliced like one in WHERE; a sibling name inside the FROM is
+    // not in the outer schema and is left alone
     if let Some(from) = &mut stmt.from {
         if let Some(body) = &mut from.primary.lateral_subquery {
             substitute_in_select(body, row, ctx, outer_alias, cat);

@@ -1074,28 +1074,28 @@ pub(crate) fn resolve_order_by_position(s: &mut SelectStatement) {
                 // which invalidates the `c` borrow.
                 let target = c.name.clone();
                 let mut bound = false;
-                for item in &s.items {
+                // an integer item is named by its position: put in place,
+                // the literal would read as one
+                let at = |i: usize, expr: &Expr| match expr {
+                    Expr::Literal(Literal::Integer(_)) => {
+                        Expr::Literal(Literal::Integer(i as i64 + 1))
+                    }
+                    _ => expr.clone(),
+                };
+                for (i, item) in s.items.iter().enumerate() {
                     if let SelectItem::Expr {
                         expr,
                         alias: Some(a),
                     } = item
                         && a == &target
                     {
-                        // v7.37 (round 1000) — a set-returning item is left
-                        // named, not substituted, for the reason round 80
-                        // gave the positional branch above: the alias stands
-                        // for the Nth OUTPUT column, which after expansion
-                        // holds one value per row, while the expression is
-                        // the whole set and evaluates once. Substituting it
-                        // made `SELECT unnest(...) AS u … GROUP BY g ORDER BY
-                        // u` answer `function unnest(integer[]) does not
-                        // exist`, where the same query spelled `ORDER BY 1`
-                        // worked — two spellings of one thing disagreeing.
+                        // a set-returning item stays named: the alias is the
+                        // output column, one value per row, not the whole set
                         if crate::select::expr_contains_builtin_srf(expr) {
                             bound = true;
                             break;
                         }
-                        order.expr = expr.clone();
+                        order.expr = at(i, expr);
                         bound = true;
                         break;
                     }
@@ -1104,13 +1104,13 @@ pub(crate) fn resolve_order_by_position(s: &mut SelectStatement) {
                 // cast keeps the inner name, a call takes the function's); a bare column
                 // and a set-returning expression keep the name path
                 if !bound {
-                    for item in &s.items {
+                    for (i, item) in s.items.iter().enumerate() {
                         if let SelectItem::Expr { expr, alias: None } = item
                             && !matches!(expr, Expr::Column(_))
                             && implicit_output_label(expr) == Some(target.as_str())
                             && !crate::select::expr_contains_builtin_srf(expr)
                         {
-                            order.expr = expr.clone();
+                            order.expr = at(i, expr);
                             break;
                         }
                     }
