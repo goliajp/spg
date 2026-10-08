@@ -3508,7 +3508,7 @@ fn format_value_as_text(v: &Value) -> String {
         Value::BigInt(n) => alloc::format!("{n}"),
         Value::Float(x) => alloc::format!("{x}"),
         Value::Bool(b) => alloc::format!("{b}"),
-        other => alloc::format!("{other:?}"),
+        other => crate::eval::value_to_text(other),
     }
 }
 

@@ -439,6 +439,8 @@ fn plpgsql_stmt_kind_name(kind: &PlPgSqlStmtKind) -> &'static str {
         | PlPgSqlStmtKind::While { .. } => "loop",
         PlPgSqlStmtKind::Exit { .. } => "EXIT",
         PlPgSqlStmtKind::Continue { .. } => "CONTINUE",
+        PlPgSqlStmtKind::Assert { .. } => "ASSERT",
+        PlPgSqlStmtKind::ExecuteDynamic { .. } => "EXECUTE",
         _ => "statement",
     }
 }
@@ -844,6 +846,13 @@ fn execute_stmts(
                         function: ctx.function.into(),
                         cause,
                     })?;
+                    if matches!(v, Value::Null) {
+                        return Err(TriggerError::Sql {
+                            function: ctx.function.into(),
+                            sqlstate: alloc::borrow::Cow::Borrowed("22004"),
+                            message: String::from("RAISE statement option cannot be null"),
+                        });
+                    }
                     Ok(Some(value_to_display_string(&v)))
                 };
                 if let Some(d) = eval_opt(detail)? {
@@ -1485,7 +1494,10 @@ fn execute_stmts(
                             function: ctx.function.into(),
                             cause,
                         })?;
-                        value_to_display_string(&mv)
+                        match mv {
+                            Value::Null => alloc::string::String::from("assertion failed"),
+                            mv => value_to_display_string(&mv),
+                        }
                     } else {
                         alloc::string::String::from("assertion failed")
                     };
@@ -1906,26 +1918,10 @@ fn condition_code(name: &str) -> Option<&'static str> {
         .map(|(_, c)| *c)
 }
 
-/// v7.16.2 — execute a DO block's PlPgSqlBlock at top level.
-/// Different from `fire_row_trigger` in three ways:
-///   1. No NEW/OLD row context — DO blocks aren't row-scoped.
-///   2. EmbeddedSql statements collected into the returned vec
-///      so the caller (`Engine::exec_do_block`) can dispatch
-///      them via `Engine::execute_in_with_cancel` IMMEDIATELY,
-///      not defer. Triggers defer because they fire inside a
-///      row-write `&mut Catalog` borrow; DO has no such borrow.
-///   3. Embedded condition Expr (e.g. `IF EXISTS (SELECT ...)`)
-///      evaluation happens inline against the engine's
-///      current state — the caller resolves the subquery
-///      result before walking the body. We do that by
-///      collecting the IF / Assign / RAISE statements and
-///      letting the caller-side evaluator decide; v7.16.2's
-///      simple path lets `eval_with_new_old_and_locals` do
-///      it inline, falling back to the embedded sub-engine
-///      for SELECT subqueries via the regular eval path.
-///
-/// Returns the deferred SQL list in execution order. Errors
-/// from the walk propagate verbatim (parse / eval / engine).
+/// Execute a DO block's body at top level. Unlike a trigger it has no
+/// NEW/OLD row, and its embedded SQL is returned in execution order for
+/// the caller to run at once (a trigger defers its SQL because it fires
+/// inside a row write). Errors propagate as they are.
 pub fn execute_do_block_top_level<'a>(
     block: &spg_sql::ast::PlPgSqlBlock,
     default_text_search_config: Option<&'a str>,
@@ -2307,20 +2303,13 @@ fn format_raise_message(fmt: &str, args: &[String]) -> String {
     out
 }
 
-/// v7.12.6 — Display rendering for a [`Value`] inside a RAISE
-/// message arg. Booleans / ints / floats render naturally;
-/// strings render unquoted; other types fall back to Debug.
+/// A RAISE argument as PostgreSQL writes it into the message: the value's
+/// text output, and `<NULL>` for a NULL.
 fn value_to_display_string(v: &Value) -> String {
-    use alloc::string::ToString;
     match v {
-        Value::Null => String::new(),
-        Value::Bool(b) => b.to_string(),
-        Value::SmallInt(n) => n.to_string(),
-        Value::Int(n) => n.to_string(),
-        Value::BigInt(n) => n.to_string(),
-        Value::Float(x) => x.to_string(),
-        Value::Text(s) | Value::Json(s) => s.to_string(),
-        other => format!("{other:?}"),
+        Value::Null => String::from("<NULL>"),
+        Value::Bool(b) => String::from(if *b { "t" } else { "f" }),
+        v => crate::eval::value_to_text(v),
     }
 }
 

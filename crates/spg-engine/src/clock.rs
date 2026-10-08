@@ -80,10 +80,8 @@ pub(crate) fn value_to_literal(v: Value) -> Literal {
         // substitute walker; pgwire's Bind path handles that.
         Value::Sq8Vector(q) => Literal::Vector(spg_storage::quantize::dequantize(&q)),
         Value::HalfVector(h) => Literal::Vector(h.to_f32_vec()),
-        // v7.5.0 — Value is #[non_exhaustive]; future variants
-        // render as Debug-form String literal until explicit
-        // mapping is added.
-        v => Literal::String(alloc::format!("{v:?}")),
+        // any other type as its text output, which converts back to it
+        v => Literal::String(eval::value_to_text(&v)),
     }
 }
 
