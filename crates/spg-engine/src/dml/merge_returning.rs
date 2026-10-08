@@ -1,13 +1,15 @@
 //! MERGE … RETURNING: what each action leaves, and its projection.
 
-use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{Expr, SelectItem};
-use spg_storage::{ColumnSchema, DataType, Row, Value};
+use spg_sql::ast::SelectItem;
+use spg_storage::{ColumnSchema, Row, Value};
 
-use super::{returning, rewrite_returning_old_new};
-use crate::{CancelToken, Engine, EngineError, QueryResult, build_projection};
+use super::returning;
+use crate::{CancelToken, Engine, EngineError, QueryResult};
+
+mod projection;
+pub(crate) use projection::{merge_returning_columns, merge_returning_projection};
 
 /// v7.39 (round 130) — one per action a MERGE actually took, captured so a
 /// trailing `RETURNING` can project `merge_action()` / `OLD.*` / `NEW.*` / the
@@ -49,75 +51,18 @@ impl Engine {
         items: &[SelectItem],
     ) -> Result<QueryResult, EngineError> {
         let t_arity = target_cols.len();
-        // Synthetic schema: [t.col…] [s.col…] [bare target col…]
-        //                   [__ret_old_col…] [__ret_new_col…] [__merge_action]
-        let mut syn: Vec<ColumnSchema> = Vec::new();
-        for c in target_cols {
-            syn.push(ColumnSchema::new(
-                alloc::format!("{target_alias}.{}", c.name),
-                c.ty,
-                c.nullable,
-            ));
-        }
-        // the system columns of the row each action leaves, right after the
-        // target's own, which is where `t.*` knows to skip them; bare ones,
-        // and OLD's and NEW's, at the end
-        let sys = crate::select::SYSTEM_COLUMNS
-            .iter()
-            .zip(crate::select::SYSTEM_COLUMN_TYPES);
-        for (name, ty) in sys.clone() {
-            syn.push(ColumnSchema::new(
-                alloc::format!("{target_alias}.{name}"),
-                ty,
-                true,
-            ));
-        }
-        for c in source_cols {
-            syn.push(ColumnSchema::new(
-                alloc::format!("{source_alias}.{}", c.name),
-                c.ty,
-                c.nullable,
-            ));
-        }
-        for c in target_cols {
-            syn.push(ColumnSchema::new(c.name.clone(), c.ty, true));
-        }
-        for c in target_cols {
-            syn.push(ColumnSchema::new(
-                alloc::format!("__ret_old_{}", c.name),
-                c.ty,
-                true,
-            ));
-        }
-        for c in target_cols {
-            syn.push(ColumnSchema::new(
-                alloc::format!("__ret_new_{}", c.name),
-                c.ty,
-                true,
-            ));
-        }
-        syn.push(ColumnSchema::new(
-            alloc::string::String::from("__merge_action"),
-            DataType::Text,
-            false,
-        ));
-        for (name, ty) in sys {
-            syn.push(ColumnSchema::new(String::from(*name), ty, true));
-        }
-        returning::image_columns(&mut syn);
+        let (syn, projection) = merge_returning_projection(
+            target_alias,
+            source_alias,
+            target_cols,
+            source_cols,
+            items,
+            self.sess().speaks_mysql,
+            self.active_catalog(),
+        )?;
         let table_oid =
             crate::system_catalog::relation_oid(self.active_catalog(), target).unwrap_or(0);
 
-        // Expand + rewrite the projection into flat (output_name, ty, expr)
-        // triples against the synthetic schema.
-        let expanded = expand_merge_returning_items(items, target_alias, source_alias, target_cols);
-        let projection = build_projection(
-            &expanded,
-            &syn,
-            "",
-            self.sess().speaks_mysql,
-            Some(self.active_catalog()),
-        )?;
         let columns: Vec<ColumnSchema> = projection
             .iter()
             .map(crate::select::ProjectedItem::to_column_schema)
@@ -169,127 +114,4 @@ impl Engine {
             rows: out_rows,
         })
     }
-}
-
-/// v7.39 (round 130) — is `e` a bare `merge_action()` call?
-fn is_merge_action_call(e: &Expr) -> bool {
-    matches!(e, Expr::FunctionCall { name, args, ..}
-        if name.eq_ignore_ascii_case("merge_action") && args.is_empty())
-}
-
-/// v7.39 (round 130) — replace `merge_action()` calls anywhere in `expr` with a
-/// reference to the synthetic `__merge_action` column (the per-row action
-/// string). Mirrors `rewrite_returning_old_new`'s tree walk.
-pub(super) fn rewrite_merge_action(expr: &mut Expr) {
-    match expr {
-        Expr::FunctionCall { name, args, .. }
-            if name.eq_ignore_ascii_case("merge_action") && args.is_empty() =>
-        {
-            *expr = Expr::Column(spg_sql::ast::ColumnName {
-                token: spg_sql::ast::SrcToken::NONE,
-                qualifier: None,
-                name: String::from("__merge_action"),
-            });
-        }
-        Expr::Binary { lhs, rhs, .. } => {
-            rewrite_merge_action(lhs);
-            rewrite_merge_action(rhs);
-        }
-        Expr::Unary { expr, .. } | Expr::Cast { expr, .. } | Expr::IsNull { expr, .. } => {
-            rewrite_merge_action(expr)
-        }
-        Expr::FunctionCall { args, .. } => {
-            for a in args {
-                rewrite_merge_action(a);
-            }
-        }
-        Expr::Case {
-            operand,
-            branches,
-            else_branch,
-        } => {
-            if let Some(o) = operand {
-                rewrite_merge_action(o);
-            }
-            for (c, v) in branches {
-                rewrite_merge_action(c);
-                rewrite_merge_action(v);
-            }
-            if let Some(x) = else_branch {
-                rewrite_merge_action(x);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// v7.39 (round 130) — expand a MERGE RETURNING list against the synthetic
-/// schema `build_merge_returning` builds. `*` → bare target columns; `OLD.*` /
-/// `NEW.*` → the pre/post-image blocks (aliased back to the bare column name);
-/// `t.*` / `s.*` are left for `build_projection`'s prefix expansion. Scalar
-/// expressions have `merge_action()` and `OLD.`/`NEW.` qualifiers rewritten onto
-/// the synthetic column names.
-fn expand_merge_returning_items(
-    items: &[SelectItem],
-    target_alias: &str,
-    source_alias: &str,
-    target_cols: &[ColumnSchema],
-) -> Vec<SelectItem> {
-    let mut out: Vec<SelectItem> = Vec::new();
-    for it in items {
-        match it {
-            // PG expands a bare `*` in MERGE RETURNING to the source columns
-            // first, then the target columns (the MERGE range-table order).
-            SelectItem::Wildcard => {
-                out.push(SelectItem::QualifiedWildcard(source_alias.into()));
-                out.push(SelectItem::QualifiedWildcard(target_alias.into()));
-            }
-            SelectItem::QualifiedWildcard(q) => {
-                let ql = q.to_ascii_lowercase();
-                if ql == "old" || ql == "new" {
-                    let prefix = if ql == "old" {
-                        "__ret_old_"
-                    } else {
-                        "__ret_new_"
-                    };
-                    for c in target_cols {
-                        out.push(SelectItem::Expr {
-                            expr: Expr::Column(spg_sql::ast::ColumnName {
-                                token: spg_sql::ast::SrcToken::NONE,
-                                qualifier: None,
-                                name: alloc::format!("{prefix}{}", c.name),
-                            }),
-                            alias: Some(c.name.clone()),
-                        });
-                    }
-                } else {
-                    out.push(SelectItem::QualifiedWildcard(q.clone()));
-                }
-            }
-            SelectItem::Expr { expr, alias } => {
-                let mut e = expr.clone();
-                // PG labels an unaliased column by its bare name (dropping the
-                // qualifier) and a bare `merge_action()` "merge_action". Capture
-                // that from the ORIGINAL expr, before the OLD./NEW. rewrite
-                // mangles the name into `__ret_old_*`.
-                let out_alias = if alias.is_some() {
-                    alias.clone()
-                } else if is_merge_action_call(&e) {
-                    Some(String::from("merge_action"))
-                } else if let Expr::Column(c) = &e {
-                    Some(c.name.clone())
-                } else {
-                    None
-                };
-                rewrite_merge_action(&mut e);
-                returning::rename_whole_rows(&mut e, target_cols);
-                rewrite_returning_old_new(&mut e);
-                out.push(SelectItem::Expr {
-                    expr: e,
-                    alias: out_alias,
-                });
-            }
-        }
-    }
-    out
 }

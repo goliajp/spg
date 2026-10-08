@@ -97,16 +97,16 @@ fn pg_connect(addr: &str) -> TcpStream {
 
 /// What one extended-protocol round trip produced: the column names the
 /// server described, and the first field of every row it then sent.
-struct Described {
-    columns: Vec<String>,
-    rows: Vec<String>,
+pub(crate) struct Described {
+    pub(crate) columns: Vec<String>,
+    pub(crate) rows: Vec<String>,
 }
 
 /// Parse, Bind (text parameters), Describe the PORTAL, Execute, Sync.
 ///
 /// The Describe is the point. A client will not accept a DataRow it has
 /// no RowDescription for, and that is asserted here rather than assumed.
-fn describe_and_run(s: &mut TcpStream, sql: &str, params: &[&str]) -> Described {
+pub(crate) fn describe_and_run(s: &mut TcpStream, sql: &str, params: &[&str]) -> Described {
     let mut out: Vec<u8> = Vec::new();
     let mut p: Vec<u8> = vec![0];
     p.extend_from_slice(sql.as_bytes());
@@ -195,7 +195,7 @@ fn describe_and_run(s: &mut TcpStream, sql: &str, params: &[&str]) -> Described 
     }
 }
 
-fn server() -> (std::process::Child, TcpStream) {
+pub(crate) fn server() -> (std::process::Child, TcpStream) {
     let (raw, addrs) = common::ServerBuilder::new()
         .arg_path(&unique_db())
         .with_pgwire()

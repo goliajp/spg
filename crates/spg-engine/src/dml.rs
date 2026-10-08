@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{Expr, InsertStatement, SelectItem};
 
-mod merge_returning;
+pub(crate) mod merge_returning;
 pub(crate) mod returning;
 
 use merge_returning::MergeRetRecord;

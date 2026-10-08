@@ -80,11 +80,8 @@ fn describe_output_columns(
     catalog: &Catalog,
     typing: Typing,
 ) -> Vec<ColumnSchema> {
-    // r1049 — DML with RETURNING produces a result set, and a driver
-    // sizes its rows by THIS answer. Describing it as NoData made
-    // `INSERT … RETURNING id` through sqlx come back as a zero-column
-    // row (ColumnIndexOutOfBounds), a defect the sqlx suite had pinned
-    // since v7.9 — in a test that had never run.
+    // DML with RETURNING produces rows, and a driver sizes them by this
+    // answer: NoData put DataRows on the wire with no RowDescription.
     let (table, items) = match stmt {
         Statement::Select(s) => return describe_select_columns(s, catalog, typing, &[], 0),
         Statement::Insert(i) => (&i.table, i.returning.as_ref()),
@@ -100,6 +97,9 @@ fn describe_output_columns(
             return crate::system_catalog::show_parameter_columns(name);
         }
         Statement::Explain(e) => return crate::explain::explain_columns(e),
+        Statement::Merge(m) => {
+            return crate::dml::merge_returning::merge_returning_columns(m, catalog, typing);
+        }
         _ => return Vec::new(),
     };
     let Some(items) = items else {
