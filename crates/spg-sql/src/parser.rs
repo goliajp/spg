@@ -5463,34 +5463,37 @@ impl Parser {
         }
     }
 
-    /// Closing `)`-terminated argument list. v7.12.4 commonly
-    /// sees the empty `()`; typed args round-trip but the
-    /// executor (yet) doesn't invoke them.
-    /// v7.39 (round 344) — consume a `( n [, m] )` type modifier and throw
-    /// it away, which is what PG does with one on a function parameter.
+    /// Consume a `( n [, m] )` type modifier and throw it away, which is
+    /// what PG does with one on a function parameter.
     fn skip_type_modifier(&mut self) {
+        let _ = self.take_type_modifier();
+    }
+
+    /// A `( n [, m] )` type modifier as written (`(10,2)`), consumed, or
+    /// empty when none follows. Only a numeric modifier is one: eating
+    /// anything else would swallow real grammar.
+    fn take_type_modifier(&mut self) -> String {
         if !matches!(self.peek(), Token::LParen) {
-            return;
+            return String::new();
         }
-        // Only a numeric modifier — anything else is not one, and eating
-        // it would swallow real grammar.
         let mut i = self.pos + 1;
-        let mut seen_number = false;
+        let mut numbers: Vec<String> = Vec::new();
         loop {
             match self.tokens.get(i) {
-                Some(Token::Integer(_)) => seen_number = true,
+                Some(Token::Integer(n)) => numbers.push(alloc::format!("{n}")),
                 Some(Token::Comma) => {}
                 Some(Token::RParen) => break,
-                _ => return,
+                _ => return String::new(),
             }
             i += 1;
         }
-        if !seen_number {
-            return;
+        if numbers.is_empty() {
+            return String::new();
         }
         while self.pos <= i {
             self.advance();
         }
+        alloc::format!("({})", numbers.join(","))
     }
 
     fn parse_function_arg_list(&mut self) -> Result<Vec<FunctionArg>, ParseError> {
@@ -7268,17 +7271,8 @@ impl Parser {
                 return Ok(out);
             }
             let name = self.expect_plpgsql_ident()?;
-            // v7.37.20 (20.7) — type inference: if the next token is
-            // `:=` or `=` (no explicit type), infer from the default
-            // expression. Otherwise the ident that follows is the
-            // declared type.
-            //
-            // v7.37.20 (20.8) — `<table>.<col>%TYPE` / `<table>%ROWTYPE`
-            // (PG-standard). SPG parse-accepts and treats identically
-            // to inference — the eventual runtime value determines
-            // the local's type, which is faithful to how SPG handles
-            // untyped locals today (see 20.7). Full compile-time
-            // catalog lookup queues with v7.40 PL/pgSQL epic.
+            // no type (`x := …`), or `t.col%TYPE` / `t%ROWTYPE`: the local
+            // takes the type of the value it is given
             let ty = if matches!(self.peek(), Token::ColonEq | Token::Eq) {
                 // Sentinel: `FunctionArgType::Raw("_infer_")` tells the
                 // downstream declaration walker to type the local by
@@ -7299,21 +7293,20 @@ impl Parser {
                     let _ = self.expect_ident_like()?;
                     FunctionArgType::Raw("_infer_".into())
                 } else {
+                    // `numeric(10,2)`, `int[]`
+                    let modifier = self.take_type_modifier();
+                    let dims = self.consume_array_suffix();
                     match map_type_ident_to_column_type_name(&ty_token) {
-                        Some(t) => FunctionArgType::Typed(t),
-                        None => FunctionArgType::Raw(ty_token),
+                        Some(t) if modifier.is_empty() && dims.is_empty() => {
+                            FunctionArgType::Typed(t)
+                        }
+                        _ => FunctionArgType::Raw(alloc::format!("{ty_token}{modifier}{dims}")),
                     }
                 }
             };
+            // `:=`, `=` and DEFAULT all give the initial value
             let default = match self.peek() {
-                Token::ColonEq => {
-                    self.advance();
-                    Some(self.parse_expr(0)?)
-                }
-                Token::Eq => {
-                    // PL/pgSQL also accepts `=` for the
-                    // DECLARE default (PG treats them the same
-                    // in this position).
+                Token::ColonEq | Token::Eq | Token::Default => {
                     self.advance();
                     Some(self.parse_expr(0)?)
                 }

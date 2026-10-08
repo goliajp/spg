@@ -180,7 +180,7 @@ impl Engine {
         let names =
             spg_storage::function_arg_names(&spg_storage::signature::input_args(&def.args_repr));
         if def.language.eq_ignore_ascii_case("plpgsql") {
-            return self.call_plpgsql_procedure(&def, &names, &declared, values, &types);
+            return self.call_plpgsql_procedure(&def, &names, &declared, values);
         }
         self.call_sql_procedure(&def, &names, &declared, &values)
     }
@@ -252,21 +252,22 @@ impl Engine {
         names: &[String],
         declared: &[String],
         values: Vec<Value<'static>>,
-        types: &[String],
     ) -> Result<QueryResult, EngineError> {
         use spg_sql::ast::{FunctionArgType, PlPgSqlBlock, PlPgSqlDeclare, PlPgSqlStmt};
         let body = spg_sql::parse_function_body(def.body.trim())
             .map_err(|e| EngineError::Unsupported(alloc::format!("{e}")))?;
         let mut declarations = Vec::new();
-        for ((name, ty), v) in names.iter().zip(declared).zip(values) {
-            if name.is_empty() {
-                continue;
+        // each argument is the local `$n`, and the local it is named too
+        for (i, ((name, ty), v)) in names.iter().zip(declared).zip(values).enumerate() {
+            let value = crate::substitute::value_to_literal_expr_permissive(v)?;
+            let named = (!name.is_empty()).then(|| name.to_ascii_lowercase());
+            for name in core::iter::once(alloc::format!("${}", i + 1)).chain(named) {
+                declarations.push(PlPgSqlDeclare {
+                    name,
+                    ty: FunctionArgType::Raw(ty.clone()),
+                    default: Some(value.clone()),
+                });
             }
-            declarations.push(PlPgSqlDeclare {
-                name: name.to_ascii_lowercase(),
-                ty: FunctionArgType::Raw(ty.clone()),
-                default: Some(crate::substitute::value_to_literal_expr_permissive(v)?),
-            });
         }
         let outer = PlPgSqlBlock {
             label: None,
@@ -279,7 +280,9 @@ impl Engine {
         let routine = alloc::format!(
             "{}({})",
             spg_sql::namespace::bare_of(&def.name),
-            types.join(", ")
+            crate::system_catalog::canonical_arg_types(&spg_storage::signature::input_args(
+                &def.args_repr
+            ))
         );
         self.exec_do_block(outer, &routine)
     }

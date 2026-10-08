@@ -1,31 +1,7 @@
-//! v7.12.4 — PL/pgSQL row-level trigger executor.
-//!
-//! The catalogued [`spg_storage::FunctionDef`] carries the trigger
-//! function's source body as raw text (between the original
-//! `$$ ... $$`). Each time a trigger fires we re-parse the body
-//! via `spg_sql::parse_function_body` and walk the resulting
-//! [`spg_sql::ast::PlPgSqlBlock`] against a NEW / OLD row context.
-//!
-//! v7.12.4 surface (the minimum that lets a mailrs-shape
-//! `update_search_vector` trigger run end-to-end):
-//!
-//!   * `NEW.col := <expr>;`     — mutate a NEW cell. BEFORE only.
-//!   * `RETURN NEW;`            — pass the (possibly-mutated) row
-//!                                back to the row writer.
-//!   * `RETURN OLD;`            — return the pre-change row.
-//!   * `RETURN NULL;` / `RETURN;` — skip the write (BEFORE) or
-//!                                no-op the notification (AFTER).
-//!   * sub-expression eval recurses through the regular
-//!     [`crate::eval::eval_expr`] so anything the SELECT executor
-//!     can compute is fair game inside a trigger body.
-//!
-//! Out of scope for v7.12.4 (land in v7.12.5+):
-//!
-//!   * `DECLARE`'d local variables
-//!   * `IF / ELSIF / ELSE / END IF;` control flow
-//!   * Embedded SQL statements (`UPDATE … WHERE …`, `SELECT … INTO var`)
-//!   * `RAISE NOTICE / RAISE EXCEPTION`
-//!   * Loop constructs
+//! The PL/pgSQL interpreter: trigger functions, DO blocks and routine
+//! bodies. A body is the source text a routine stores, parsed again each
+//! time it runs and walked against its NEW / OLD row and its variables;
+//! expressions go through [`crate::eval::eval_expr`].
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -2278,6 +2254,23 @@ fn init_locals_from_declarations(
         } else {
             Value::Null
         };
+        // a local of a built-in type holds a value of that type
+        let declared = match &d.ty {
+            spg_sql::ast::FunctionArgType::Typed(t) => format!("{t}"),
+            spg_sql::ast::FunctionArgType::Raw(r) => r.clone(),
+        };
+        let builtin = crate::conversions::type_name_to_data_type(&declared).is_some();
+        let target = crate::eval::declared_return_cast_target(&declared);
+        let v = match v {
+            Value::Null => v,
+            v if !builtin => v,
+            v => crate::eval::cast::cast_value(v, target).map_err(|cause| {
+                TriggerError::EvalFailed {
+                    function: function_name.into(),
+                    cause,
+                }
+            })?,
+        };
         locals.insert(d.name.clone(), v);
     }
     Ok(())
@@ -2419,6 +2412,13 @@ fn substitute_locals_visiting(
     visit: &mut dyn FnMut(&mut Expr),
 ) {
     visit(expr);
+    // a routine's `$n` is its n-th argument, declared as the local `$n`
+    if let Expr::Placeholder(n) = expr
+        && let Some(v) = locals.get(&format!("${n}"))
+    {
+        *expr = value_to_literal_expr(&[], 0, v.clone());
+        return;
+    }
     if let Expr::Column(c) = expr {
         if c.qualifier.is_none()
             && let Some(v) = locals.get(&c.name)
@@ -2698,26 +2698,17 @@ pub(crate) fn substitute_new_old(
     Ok(())
 }
 
-/// Turn a [`Value`] back into an [`Expr::Literal`]. Necessary
-/// because [`substitute_new_old`] inlines NEW/OLD cell values
-/// into the expression tree.
-fn value_to_literal_expr(_columns: &[ColumnSchema], _pos: usize, v: Value) -> Expr {
-    use spg_sql::ast::Literal;
-    let lit = match v {
-        Value::Null => Literal::Null,
-        Value::Bool(b) => Literal::Bool(b),
-        Value::SmallInt(n) => Literal::Integer(i64::from(n)),
-        Value::Int(n) => Literal::Integer(i64::from(n)),
-        Value::BigInt(n) => Literal::Integer(n),
-        Value::Float(x) => Literal::Float(x),
-        Value::Text(s) | Value::Json(s) => Literal::String(s.into_owned()),
-        // Other values (Vector, Date, Timestamp, TsVector, etc.)
-        // round-trip through the Display form back into a string
-        // literal. v7.12.5 will add typed-literal variants here
-        // so the cast layer doesn't need to re-parse from text.
-        other => Literal::String(format!("{other:?}")),
-    };
-    Expr::Literal(lit)
+/// A NEW/OLD cell or a local, inlined into an expression as a literal of
+/// its type: the column's, else the value's own (a `bigint` stays one, a
+/// `numeric` keeps its digits). A value of a type with no SQL name to cast
+/// to goes as its text.
+fn value_to_literal_expr(columns: &[ColumnSchema], pos: usize, v: Value) -> Expr {
+    let declared = columns.get(pos).map(|c| c.ty).or_else(|| v.data_type());
+    crate::substitute::value_to_literal_expr_typed(v.clone(), declared).unwrap_or_else(|_| {
+        Expr::Literal(spg_sql::ast::Literal::String(crate::eval::value_to_text(
+            &v,
+        )))
+    })
 }
 
 /// v7.12.7 — substitute NEW / OLD / DECLARE-local references in

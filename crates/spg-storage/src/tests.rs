@@ -6,18 +6,12 @@ use crate::nsw::*;
 use alloc::string::ToString;
 use alloc::vec;
 
-/// v7.37.16 (Epic W) — the v53 catalog snapshot now persists each row's
-/// stable `RowId` (+ MVCC header). `RowId` allocation is path-dependent by
-/// design: redo replay's `set_rows_and_rebuild_indices` assigns FRESH ids
-/// rather than reproducing the exact ids a direct mutation sequence would
-/// hand out (see its doc: "fresh monotonic ids … so a post-replay id never
-/// collides with a pre-replay one"). So a direct-ops catalog and a
-/// redo-replayed one — logically identical rows, all frozen headers on the
-/// gate-off paths the redo tests exercise — legitimately differ ONLY in the
-/// MVCC appendix's rowid bookkeeping. Normalising both to dense ids before
-/// a byte-level `serialize()` comparison keeps the differential covering
-/// schema + rows + indices + headers without over-asserting on the
-/// intentionally path-dependent id allocation.
+/// Row ids are path-dependent by design: redo replay assigns fresh ones
+/// rather than the ids a direct mutation sequence hands out. A direct-ops
+/// catalog and a replayed one therefore differ only in the MVCC appendix's
+/// row ids, and both are normalised to dense ids before a byte comparison
+/// of their `serialize()`, which still covers schema, rows, indices and
+/// headers.
 #[cfg(test)]
 fn normalize_rowids_dense(c: &mut Catalog, tables: &[&str]) {
     for name in tables {
