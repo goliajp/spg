@@ -2004,6 +2004,7 @@ fn collect_cell(
         };
         a.items.push(item);
     } else {
+        crate::array_stack::stackable(&a.items, v)?;
         a.items.push(v.clone().into_owned());
     }
     a.num.count += 1;
@@ -5815,6 +5816,7 @@ pub(crate) fn update_state(
         // is locked from the first row's value type; subsequent
         // rows must match (PG also rejects mixed-type array_agg).
         AggKind::ArrayAgg => {
+            crate::array_stack::stackable(&st.items, v)?;
             st.items.push(v.clone().into_owned());
             if let Some(k) = order_keys {
                 st.item_keys.extend(k);
@@ -6319,17 +6321,13 @@ pub(crate) fn finalize(name: &str, st: &AggState, mysql: bool) -> Value<'static>
         // when the whole group is NULL — PG would surface the
         // declared input type, but SPG hasn't yet wired the
         // aggregate's static input-type from `describe`).
-        // v7.39 (read01 round 73) — ONE builder, shared with the `ARRAY[…]`
-        // literal. This finalize used to dispatch on the first non-NULL element
-        // with arms for int and bigint and a text fallback for everything else,
-        // so `array_agg(bool_col)` came back as text[] — the same fallback-in-
-        // place-of-a-decision that rounds 71/72 dug out of the literal path and
-        // the array functions. Fifth site; now there is only one.
+        // one builder, shared with the `ARRAY[…]` literal; arrays stack
         "array_agg" => {
             if st.items.is_empty() {
                 return Value::Null;
             }
-            crate::eval::values::build_array_from_values(&st.items)
+            crate::array_stack::stacked(&st.items)
+                .unwrap_or_else(|| crate::eval::values::build_array_from_values(&st.items))
         }
         "bool_and" | "bool_or" => st.bool_acc.map_or(Value::Null, Value::Bool),
         // v7.32 (round-29) — variance / stddev. PG: `variance` ==
@@ -6936,9 +6934,12 @@ fn infer_agg_type(spec: &AggSpec, schema_cols: &[ColumnSchema]) -> DataType {
             Some(DataType::Bytes) => DataType::Bytes,
             _ => DataType::Text,
         },
-        // v7.39 (read01 round 73) — the STATIC type follows the same rule the
-        // finalize does, so `pg_typeof(array_agg(b))` is `boolean[]`.
+        // the finalize's own rule, arrays stacking into one more dimension
         "array_agg" => match arg_ty {
+            Some(DataType::IntArray) => DataType::IntArray2D,
+            Some(DataType::BigIntArray) => DataType::BigIntArray2D,
+            Some(DataType::BoolArray) => DataType::BoolArray2D,
+            Some(t) if crate::conversions::array_element_type(t).is_some() => DataType::TextArray2D,
             Some(DataType::Int | DataType::SmallInt) => DataType::IntArray,
             Some(DataType::BigInt) => DataType::BigIntArray,
             Some(DataType::Bool) => DataType::BoolArray,
@@ -6947,7 +6948,6 @@ fn infer_agg_type(spec: &AggSpec, schema_cols: &[ColumnSchema]) -> DataType {
             Some(DataType::Timestamptz) => DataType::TimestamptzArray,
             Some(DataType::Uuid) => DataType::UuidArray,
             Some(DataType::Float) => DataType::FloatArray,
-            // v7.40.0 — five element types whose array now exists.
             Some(DataType::Real) => DataType::RealArray,
             Some(DataType::Time) => DataType::TimeArray,
             Some(DataType::TimeTz) => DataType::TimeTzArray,

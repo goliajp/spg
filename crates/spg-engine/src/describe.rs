@@ -496,8 +496,7 @@ fn describe_select_items(
                 }
             }
             SelectItem::Expr { expr, alias } => {
-                // a subquery in the list describes too: EXISTS a non-null
-                // boolean, a scalar subquery its inner column, nullable
+                // EXISTS is a non-null boolean, a scalar subquery its column
                 let shape = match expr {
                     Expr::Exists { .. } => Some(ExprShape {
                         name: "exists".to_string(),
@@ -1653,12 +1652,8 @@ fn function_return_shape(
                 .first()
                 .and_then(|a| describe_expr(a, schema_cols))
                 .map(|s| s.ty);
-            // v7.38.3 — every element type this build has an array type
-            // for, not just the two integer widths. `array_agg(uuid_col)`
-            // described as TEXT[] where PG says UUID[] (measured), so a
-            // typed decode into Vec<Uuid> met the wrong OID and failed at
-            // the client. TEXT[] stays the answer only for element types
-            // with no array of their own here.
+            // the element type's own array, which a typed client decodes by
+            // its OID; text[] only for a type with no array here
             let ty = match elem {
                 Some(DataType::Int) => DataType::IntArray,
                 Some(DataType::SmallInt) => DataType::SmallIntArray,
@@ -1681,6 +1676,11 @@ fn function_return_shape(
                 Some(DataType::Jsonb) => DataType::JsonbArray,
                 Some(DataType::Bytes) => DataType::BytesArray,
                 Some(DataType::Interval) => DataType::IntervalArray,
+                // arrays stack into one more dimension
+                Some(DataType::IntArray) => DataType::IntArray2D,
+                Some(DataType::BigIntArray) => DataType::BigIntArray2D,
+                Some(DataType::BoolArray) => DataType::BoolArray2D,
+                Some(t) if crate::conversions::array_element_type(t).is_some() => DataType::TextArray2D,
                 _ => DataType::TextArray,
             };
             (ty, true)

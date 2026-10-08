@@ -37,6 +37,7 @@ pub mod aggregate;
 mod aggregate_acl;
 pub(crate) mod amcheck;
 mod array_order;
+mod array_stack;
 mod assignment;
 mod auto_counter;
 mod baregroup;
@@ -208,8 +209,7 @@ mod window;
 /// `current_setting` are one GUC in PostgreSQL and must not differ.
 pub const PG_SERVER_VERSION: &str = "18.6 (spg)";
 
-/// `server_version_num` for [`PG_SERVER_VERSION`]. Keep the two in step:
-/// `18.6` is `180006`.
+/// `server_version_num` for [`PG_SERVER_VERSION`], in step: `18.6` is `180006`.
 pub const PG_SERVER_VERSION_NUM: &str = "180006";
 
 /// What `version()` answers. PostgreSQL adds the platform and the compiler;
