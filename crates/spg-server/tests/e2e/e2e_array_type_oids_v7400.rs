@@ -73,6 +73,15 @@ pub(crate) fn handshake(addr: &str) -> TcpStream {
 /// Run a simple query and return the type OID of each column in the
 /// `RowDescription`, or an empty vec when the server sent none.
 pub(crate) fn column_type_oids(s: &mut TcpStream, sql: &str) -> Vec<u32> {
+    row_description(s, sql)
+        .into_iter()
+        .map(|(_, oid)| oid)
+        .collect()
+}
+
+/// Each column's name and type OID in the `RowDescription` of a simple
+/// query, or an empty vec when the server sent none.
+pub(crate) fn row_description(s: &mut TcpStream, sql: &str) -> Vec<(String, u32)> {
     let mut q = Vec::new();
     q.push(b'Q');
     let mut body = sql.as_bytes().to_vec();
@@ -81,7 +90,7 @@ pub(crate) fn column_type_oids(s: &mut TcpStream, sql: &str) -> Vec<u32> {
     q.extend_from_slice(&body);
     s.write_all(&q).unwrap();
 
-    let mut oids = Vec::new();
+    let mut cols = Vec::new();
     loop {
         let m = read_message(s);
         match m.ty {
@@ -92,19 +101,21 @@ pub(crate) fn column_type_oids(s: &mut TcpStream, sql: &str) -> Vec<u32> {
                     // name (NUL-terminated), then table OID (4) + column
                     // attnum (2), then the type OID.
                     let end = m.body[at..].iter().position(|b| *b == 0).unwrap() + at;
+                    let name = String::from_utf8_lossy(&m.body[at..end]).into_owned();
                     at = end + 1 + 6;
-                    oids.push(u32::from_be_bytes([
+                    let oid = u32::from_be_bytes([
                         m.body[at],
                         m.body[at + 1],
                         m.body[at + 2],
                         m.body[at + 3],
-                    ]));
+                    ]);
+                    cols.push((name, oid));
                     // type OID (4) + typlen (2) + typmod (4) + format (2).
                     at += 12;
                 }
             }
             b'E' => panic!("{sql}: server returned an error"),
-            b'Z' => return oids,
+            b'Z' => return cols,
             _ => {}
         }
     }

@@ -782,6 +782,7 @@ mod collation;
 mod conversion;
 mod default_privileges;
 mod reg_type_names;
+mod returning;
 mod role;
 mod role_grant;
 mod routine;
@@ -10481,16 +10482,7 @@ impl Parser {
             return Ok(None);
         }
         self.advance();
-        let mut items = Vec::new();
-        loop {
-            items.push(self.parse_select_item()?);
-            if matches!(self.peek(), Token::Comma) {
-                self.advance();
-                continue;
-            }
-            break;
-        }
-        Ok(Some(items))
+        self.parse_returning_list().map(Some)
     }
 
     /// v6.0.4 — parse the tail of an ALTER statement after the

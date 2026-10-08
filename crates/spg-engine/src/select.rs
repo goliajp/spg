@@ -12194,7 +12194,7 @@ fn references_ctid(stmt: &SelectStatement) -> bool {
 /// `(7,z)` form. SPG has no catalog entry for a table's implicit row type,
 /// so the marker names the alias and no rehydration keys off it — the
 /// value arrives already built.
-fn whole_row_projection_schema(alias: &str) -> ColumnSchema {
+pub(crate) fn whole_row_projection_schema(alias: &str) -> ColumnSchema {
     let mut s = ColumnSchema::new(
         alloc::string::String::from(alias),
         spg_storage::DataType::Jsonb,

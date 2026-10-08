@@ -2346,7 +2346,8 @@ impl Engine {
                     old: Some(old),
                     new: Some(new.clone()),
                     xmax: alloc::vec![0i64; affected],
-                    versions,
+                    old_versions: versions.iter().map(|(was, _)| Some((*was, v))).collect(),
+                    versions: versions.into_iter().map(|(_, now)| now).collect(),
                 };
                 return self.build_returning(
                     &stmt.table,
@@ -2491,8 +2492,12 @@ impl Engine {
             spg_storage::row_header::RowId,
             spg_storage::row_header::RowId,
         )> = Vec::new();
-        let mut versions: Vec<returning::Version> = Vec::new();
+        let (mut versions, mut old_versions) = (Vec::new(), Vec::new());
         for (pos, new_row, old_row) in applied_after_before {
+            let was = stmt
+                .returning
+                .is_some()
+                .then(|| (returning::Version::at(table, pos), v));
             if inplace {
                 // MVCC: tombstone the old version (xmax = v) + append the
                 // new version (xmin = v). Appending does not shift earlier
@@ -2526,6 +2531,7 @@ impl Engine {
             if stmt.returning.is_some() {
                 let at = if inplace { table.rows().len() - 1 } else { pos };
                 versions.push(returning::Version::at(table, at));
+                old_versions.push(was);
             }
             for (fd, filter, when, tgname) in &after_update_triggers {
                 if !filter.is_empty()
@@ -2584,16 +2590,14 @@ impl Engine {
         if affected > 0 {
             self.maybe_autovacuum(&stmt.table);
         }
-        // v7.9.4 — RETURNING projection. v7.39 (round 126) — UPDATE exposes both
-        // OLD (pre-update) and NEW (post-update = the default row).
+        // the NEW row is the default; its xmax is 0
         if let Some(items) = &stmt.returning {
-            // PG18 anchor: UPDATE RETURNING projects the NEW tuple, whose
-            // xmax is 0.
             let images = returning::Images {
                 old: Some(old_for_returning),
                 new: Some(updated_for_returning.clone()),
                 xmax: alloc::vec![0i64; updated_for_returning.len()],
                 versions,
+                old_versions,
             };
             return self.build_returning(
                 &stmt.table,
@@ -4705,21 +4709,18 @@ impl Engine {
         if affected > 0 {
             self.maybe_autovacuum(&stmt.table);
         }
-        // v7.9.4 — RETURNING projection over the soon-to-be-gone
-        // rows. `to_delete_rows` was snapshotted in stage 1 before
-        // mutation, so the projection sees the pre-delete state
-        // (matches PG semantics: DELETE RETURNING returns the row
-        // as it was just before removal).
+        // the OLD row, as it was before removal, is the default; NEW is
+        // NULL, and the removed version's xmax is this writer, nonzero
         if let Some(items) = &stmt.returning {
-            // v7.39 (round 126) — DELETE: OLD = the deleted row (= default),
-            // NEW = NULL (the row no longer exists).
-            // PG18 anchor: DELETE RETURNING projects the OLD tuple, whose
-            // xmax is the deleting transaction — nonzero.
             let del_xmax = self.writer_version_for_current_stmt() as i64;
             let images = returning::Images {
                 old: Some(to_delete_rows.clone()),
                 new: None,
                 xmax: alloc::vec![del_xmax; to_delete_rows.len()],
+                old_versions: versions
+                    .iter()
+                    .map(|w| Some((*w, del_xmax as u64)))
+                    .collect(),
                 versions,
             };
             return self.build_returning(
@@ -6149,8 +6150,9 @@ impl Engine {
             oc_pairs,
             oc_old_images,
             oc_xmax,
-            versions,
+            written,
         ) = applied;
+        let (versions, old_versions) = written.into_iter().unzip();
         // v7.37.17 (E4 r3) — persist ON CONFLICT update pairs on the tx
         // (after the table borrow drops).
         self.record_update_pairs(stmt.table, oc_pairs);
@@ -6165,19 +6167,15 @@ impl Engine {
                 .collect();
             self.run_also_rules(also_ins, column_meta, &rows, CancelToken::none())?;
         }
-        // v7.9.4/v7.9.9 — RETURNING streams the rows that ended
-        // up in the table after this statement (insert or
-        // post-update on conflict).
+        // the row written (inserted, or updated on conflict) is the
+        // default; OLD is the conflicting row, or NULL for a plain insert
         if let Some(items) = stmt.returning {
-            // v7.39 (round 126/129) — INSERT: NEW = the inserted-or-updated row
-            // (= default). OLD is all-NULL for a plain insert and the pre-update
-            // conflicting row for an ON CONFLICT DO UPDATE (r129 threads the
-            // per-row OLD image out of insert_parsed_rows).
             let images = returning::Images {
                 old: Some(oc_old_images),
                 new: Some(returning_rows.clone()),
                 xmax: oc_xmax,
                 versions,
+                old_versions,
             };
             return self.build_returning(stmt.table, stmt.alias, items, returning_rows, images);
         }
@@ -8430,7 +8428,7 @@ type InsertApplied = (
     )>,
     Vec<Vec<Value<'static>>>,
     Vec<i64>,
-    Vec<returning::Version>,
+    Vec<(returning::Version, Option<(returning::Version, u64)>)>,
 );
 
 /// 9.2.0 (L1c) — what an INSERT worked out next to readers takes into the
@@ -8630,7 +8628,7 @@ fn insert_parsed_rows(
     let mut old_images: Vec<Vec<Value<'static>>> = Vec::new();
     // v7.38.2 — per-returning-row xmax (see return type).
     let mut ret_xmax: Vec<i64> = Vec::new();
-    let mut ret_versions: Vec<returning::Version> = Vec::new();
+    let mut ret_versions = Vec::new();
     // v7.12.7 — collect embedded SQL emitted by any trigger
     // fire across the row loop; engine drains the queue after
     // the table mut borrow drops.
@@ -8708,7 +8706,7 @@ fn insert_parsed_rows(
         };
         table.insert_with_xmin_keyed(row, xmin, expr_keys.as_deref())?;
         if returning_enabled {
-            ret_versions.push(returning::Version::last(table));
+            ret_versions.push((returning::Version::last(table), None));
         }
         affected += 1;
         // v7.12.4 — AFTER INSERT row-level triggers fire post-
@@ -8746,6 +8744,7 @@ fn insert_parsed_rows(
     // in the conflict-resolution pass. update_row handles
     // index maintenance + body re-encoding.
     for (pos, new_row, old_row) in pending_updates {
+        let was = returning_enabled.then(|| (returning::Version::at(table, pos), xmin));
         // v7.39 (round 427) — MySQL charges an upsert-resolved-by-update as
         // delete+insert (2) only when the row really changed; an ON
         // DUPLICATE that rewrote identical values counts 0, while a REPLACE
@@ -8791,7 +8790,7 @@ fn insert_parsed_rows(
         }
         if returning_enabled {
             let at = if inplace { table.rows().len() - 1 } else { pos };
-            ret_versions.push(returning::Version::at(table, at));
+            ret_versions.push((returning::Version::at(table, at), was));
         }
         affected += match (mysql_upsert, row_changed) {
             (Some(_), true) => 2,

@@ -9,6 +9,9 @@ use spg_storage::{ColumnSchema, Row, StorageError, Value};
 use crate::select::{SYSTEM_COLUMN_TYPES, SYSTEM_COLUMNS};
 use crate::{CancelToken, Engine, EngineError, QueryResult};
 
+mod cells;
+use cells::{image_cells, name_system_outputs};
+
 /// Where the row version a RETURNING item reads lives, and the version
 /// that wrote it: its `ctid` and `xmin`. Taken when the row is written,
 /// because a vacuum before the projection may move it.
@@ -46,6 +49,10 @@ pub(super) struct Images {
     /// keep xmax at 0, so the caller supplies the answer.
     pub(super) xmax: Vec<i64>,
     pub(super) versions: Vec<Version>,
+    /// The version each row replaced or removed and the writer that did
+    /// (its xmax), `None` for a row that had none (a plain insert): what
+    /// `OLD` and its system columns read.
+    pub(super) old_versions: Vec<Option<(Version, u64)>>,
 }
 
 impl Engine {
@@ -54,8 +61,10 @@ impl Engine {
     ///
     /// The statement's `alias`, when it gave one, qualifies expressions and
     /// `alias.*`; the catalog lookup takes the real name. `OLD.col` and
-    /// `NEW.col` (PG18) and the system columns are served from a synthetic
-    /// row: `[table | __ret_old_<c> | __ret_new_<c> | system columns]`.
+    /// `NEW.col` (PG18), the system columns and the whole `OLD` / `NEW`
+    /// rows are served from a synthetic row: `[table | __ret_old_<c> |
+    /// __ret_new_<c> | system columns | old's and new's system columns and
+    /// rows]`. A side with no row reads NULL throughout.
     pub(super) fn build_returning(
         &self,
         table_name: &str,
@@ -78,9 +87,28 @@ impl Engine {
 
         let mut items_rw = items.to_vec();
         let mut uses_old_new = false;
+        // a bare `old` / `new` is the whole row, unless the table has a
+        // column of that name, which wins
+        let shadowed = |n: &str| schema_cols.iter().any(|c| c.name.eq_ignore_ascii_case(n));
         for it in &mut items_rw {
             match it {
                 SelectItem::Expr { expr, .. } => {
+                    let _ = expr.for_each_node_mut::<()>(
+                        &mut |e| {
+                            if let Expr::Column(c) = e
+                                && c.qualifier.is_none()
+                                && (c.name.eq_ignore_ascii_case("old")
+                                    || c.name.eq_ignore_ascii_case("new"))
+                                && !shadowed(&c.name)
+                            {
+                                c.name =
+                                    alloc::format!("__ret_{}_row", c.name.to_ascii_lowercase());
+                                uses_old_new = true;
+                            }
+                            Ok(())
+                        },
+                        &mut |_| Ok(()),
+                    );
                     uses_old_new |= super::rewrite_returning_old_new(expr);
                 }
                 SelectItem::QualifiedWildcard(q) => {
@@ -97,7 +125,7 @@ impl Engine {
             SelectItem::Expr { expr, .. } => crate::select::expr_references_ctid(expr),
             _ => false,
         }) && system.contains(&true);
-        if uses_system {
+        if uses_system || uses_old_new {
             name_system_outputs(items, &schema_cols, qualifier, &system, &mut columns);
         }
         if !uses_old_new && !uses_system {
@@ -137,9 +165,20 @@ impl Engine {
                 syn_schema.push(ColumnSchema::new(String::from(*name), ty, false));
             }
         }
+        if uses_old_new {
+            for side in ["old", "new"] {
+                for (name, ty) in SYSTEM_COLUMNS.iter().zip(SYSTEM_COLUMN_TYPES) {
+                    let name = alloc::format!("__ret_{side}_{name}");
+                    syn_schema.push(ColumnSchema::new(name, ty, true));
+                }
+                let row = alloc::format!("__ret_{side}_row");
+                syn_schema.push(crate::select::whole_row_projection_schema(&row));
+            }
+        }
         let n = default_rows.len();
         let null_block = || alloc::vec![alloc::vec![Value::Null; arity]; n];
         let old_rows = images.old.unwrap_or_else(null_block);
+        let has_new = images.new.is_some();
         let new_rows = images.new.unwrap_or_else(null_block);
         let ctx = self.ev_ctx(&syn_schema, Some(qualifier));
         let cancel = CancelToken::none();
@@ -167,6 +206,13 @@ impl Engine {
                         .filter_map(|(c, on)| on.then_some(c)),
                 );
             }
+            if uses_old_new {
+                let old = images.old_versions.get(i).copied().flatten();
+                let new = has_new.then(|| (images.versions[i], images.xmax[i] as u64));
+                for (v, row) in [(old, &old_rows[i]), (new, &new_rows[i])] {
+                    syn_vals.extend(image_cells(v, table_oid, &schema_cols, row));
+                }
+            }
             let syn_row = Row::new(syn_vals);
             let mut vals: Vec<Value<'static>> = Vec::with_capacity(items_rw.len());
             for it in &items_rw {
@@ -192,46 +238,5 @@ impl Engine {
             columns,
             rows: out_rows,
         })
-    }
-}
-
-/// A bare system column in the list is named and typed as PG describes
-/// it — `ctid` a tid, `xmax` an xid — which `derive_output_columns`
-/// cannot do, the name not being in the table's schema.
-fn name_system_outputs(
-    items: &[SelectItem],
-    schema_cols: &[ColumnSchema],
-    qualifier: &str,
-    system: &[bool; 6],
-    columns: &mut [ColumnSchema],
-) {
-    let mut out_i = 0usize;
-    for it in items {
-        match it {
-            SelectItem::Wildcard | SelectItem::QualifiedWildcard(_) => {
-                out_i += schema_cols.len();
-            }
-            SelectItem::Expr { expr, alias } => {
-                if let Expr::Column(c) = expr
-                    && c.qualifier
-                        .as_deref()
-                        .is_none_or(|q| q.eq_ignore_ascii_case(qualifier))
-                    && let Some(k) = SYSTEM_COLUMNS
-                        .iter()
-                        .position(|s| c.name.eq_ignore_ascii_case(s))
-                    && system[k]
-                    && let Some(col) = columns.get_mut(out_i)
-                {
-                    *col = ColumnSchema::new(
-                        alias
-                            .clone()
-                            .unwrap_or_else(|| String::from(SYSTEM_COLUMNS[k])),
-                        SYSTEM_COLUMN_TYPES[k],
-                        false,
-                    );
-                }
-                out_i += 1;
-            }
-        }
     }
 }

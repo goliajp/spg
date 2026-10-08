@@ -25,6 +25,7 @@ use spg_storage::row_header::{RowId, XMAX_ALIVE};
 use spg_storage::{Row, Table, Value};
 
 use crate::EngineError;
+use crate::dml::returning::Version;
 
 /// One row an UPDATE replaces: its position, the old values and the new.
 pub(crate) type UpdatedRow = (usize, Vec<Value<'static>>, Vec<Value<'static>>);
@@ -267,9 +268,8 @@ impl Drop for Latch<'_> {
     }
 }
 
-/// Replace each row with its new version: the old one's `xmax` and the new
-/// one's `xmin` are `v`. Then refill any expression index the writes
-/// retired, as the statement's end does for a write section.
+/// Replace each row with its new version, both stamped `v`, then refill
+/// any expression index the writes retired, as a write section's end does.
 fn write_rows(
     table: &mut Table,
     rows: &[UpdatedRow],
@@ -282,7 +282,7 @@ fn write_rows(
     let columns = expr_plan.as_ref().map(|_| table.schema_shared());
     let (mut pairs, mut versions) = (Vec::new(), Vec::new());
     for (pos, _old, new) in rows {
-        let old_rid = table.rowids().get(*pos).copied();
+        let (old_rid, was) = (table.rowids().get(*pos).copied(), Version::at(table, *pos));
         table
             .mark_row_deleted(*pos, v)
             .map_err(EngineError::Storage)?;
@@ -293,7 +293,7 @@ fn write_rows(
         table
             .insert_with_xmin_keyed(Row::new(new.clone()), v, keys.as_deref())
             .map_err(EngineError::Storage)?;
-        versions.push(crate::dml::returning::Version::last(table));
+        versions.push((was, Version::last(table)));
         if let (Some(o), Some(&n)) = (old_rid, table.rowids().get(table.rowids().len() - 1)) {
             pairs.push((o, n));
         }
@@ -304,4 +304,4 @@ fn write_rows(
     Ok((pairs, versions))
 }
 
-type Written = (Vec<(RowId, RowId)>, Vec<crate::dml::returning::Version>);
+type Written = (Vec<(RowId, RowId)>, Vec<(Version, Version)>);
