@@ -360,24 +360,8 @@ impl Engine {
                     owned_rows = owned;
                     rows_are_owned = true;
                 } else {
-                    // v7.39 (round 975) — ask the indices first, the way
-                    // the streaming walk has since round 970. This walk had
-                    // the same hole and it is reached by any statement
-                    // carrying a window function, so a WHERE that names an
-                    // indexed column read the whole table: measured on 400k
-                    // rows, `row_number() OVER () … WHERE id = 500` — a
-                    // ONE-row answer on a primary key — took 13.762 ms
-                    // against PG18.4's 0.151, while the same predicate
-                    // without the window took 0.091. The cost was
-                    // independent of how many rows survived (999 survivors
-                    // cost 13.312 ms) and of row width (13.312 narrow vs
-                    // 13.327 wide), which is what a full table walk looks
-                    // like and what a result-shaped cost does not.
-                    // The seek only NARROWS — `passes` still applies the
-                    // whole WHERE — so no answer can change. Positions
-                    // arrive visibility-filtered by the same predicate the
-                    // scan applies and capped at a quarter of the table,
-                    // and `None` walks the table exactly as before.
+                    // ask the indices first, as the streaming walk does: the seek only
+                    // narrows (`passes` still applies the whole WHERE), and None walks the table
                     let seek_positions: Option<Vec<usize>> = stmt.where_.as_ref().and_then(|w| {
                         crate::index_access::try_index_seek_positions(
                             w,
@@ -8847,7 +8831,8 @@ impl Engine {
         let sess = self.dml_session();
         let ctx = EvalContext::new(&cols, Some(alias))
             .with_catalog(self.active_catalog())
-            .with_session(&sess);
+            .with_session(&sess)
+            .with_engine_session(self);
         let projection = build_projection(
             &stmt.items,
             &cols,
@@ -9554,7 +9539,8 @@ impl Engine {
         let sess = self.dml_session();
         let ctx = EvalContext::new(&cols, Some(alias))
             .with_catalog(self.active_catalog())
-            .with_session(&sess);
+            .with_session(&sess)
+            .with_engine_session(self);
         let projection = build_projection(
             &stmt.items,
             &cols,
@@ -9850,7 +9836,8 @@ impl Engine {
         let sess = self.dml_session();
         let ctx = EvalContext::new(&cols, Some(alias))
             .with_catalog(self.active_catalog())
-            .with_session(&sess);
+            .with_session(&sess)
+            .with_engine_session(self);
         let projection = build_projection(
             &stmt.items,
             &cols,
