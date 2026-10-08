@@ -8,6 +8,7 @@ extern crate alloc;
 extern crate std;
 
 mod aggregates;
+mod arg_defaults;
 mod array_types;
 mod attnums;
 pub mod bignum;
@@ -2008,40 +2009,13 @@ pub fn mysql_ci_fold(s: &str) -> String {
 }
 
 /// The fold used to COMPARE / GROUP / de-dup text on the MySQL dialect:
-/// case- and accent-insensitive, and **trailing spaces significant**.
-///
-/// v7.38.17 — this used to strip trailing spaces first, and its comment
-/// said why: "measured on MariaDB 11". MariaDB's default collation is
-/// PAD SPACE, so that measurement was right about MariaDB. SPG
-/// advertises `9.7.2-spg` on the MySQL wire (v7.40.11 — this said
-/// `8.0.0-spg-v…`, which SPG stopped saying in v7.39), and MySQL's
-/// default `utf8mb4_0900_ai_ci` is **NO PAD** — measured on stock
-/// `mysql:9.7.2`, unchanged from the 8.0 line. The rule had been
-/// calibrated against the engine we do not claim to be.
-///
-/// Measured today, MySQL 9.7.2 against MariaDB 12.3.2, each in its own
-/// default collation, over rows `'alpha'` and `'alpha  '`:
-///
-/// | | MySQL | MariaDB |
-/// |---|---|---|
-/// | `WHERE s = 'alpha'` | 1 | 1,2 |
-/// | `s IN ('alpha','beta')` | 1,3,4 | 1,2,3,4 |
-/// | `COUNT(DISTINCT s)` | 3 | 2 |
-/// | `GROUP BY s` groups | 3 | 2 |
-/// | `JOIN ON v.s = r.s` | 1/10, 2/20 | all four pairs |
-///
-/// SPG answered MariaDB's four and MySQL's join — the same question
-/// decided differently by two paths, which is the shape v7.38.13,
-/// v7.38.14 and v7.38.16 were each spent on.
-///
-/// `CHAR(n)` is a separate question and keeps its old answer: BOTH
-/// engines ignore a CHAR's trailing spaces, because that is a property
-/// of the TYPE rather than of the collation. Use
-/// [`mysql_compare_fold_char`] for a `BpChar` cell.
-///
-/// Only literal spaces ever padded — a tab is significant either way —
-/// and neither function is used by `LIKE`, whose pattern treats a
-/// trailing space literally.
+/// case- and accent-insensitive, and trailing spaces significant, because
+/// MySQL's default `utf8mb4_0900_ai_ci` is NO PAD (MariaDB's PAD SPACE
+/// default answers otherwise; SPG speaks as MySQL 9.7.2). Measured over
+/// `'alpha'` and `'alpha  '`: `=`, `IN`, `COUNT(DISTINCT)`, `GROUP BY` and
+/// a join all keep them apart. `CHAR(n)` ignores its trailing spaces in
+/// both engines, a property of the type: see [`mysql_compare_fold_char`].
+/// Only spaces pad (a tab is significant), and `LIKE` uses neither fold.
 /// Whether a collation of this NAME orders by bytes.
 ///
 /// v7.38.18 (S0) — pure string classification, and it lives here because
@@ -5871,6 +5845,9 @@ pub struct FunctionDef {
     pub parallel: u8,
     pub cost: Option<f64>,
     pub rows: Option<f64>,
+    /// The defaults of the trailing input arguments, as `pg_get_expr`
+    /// prints them (`10`, `'z'::text`); empty when none has one.
+    pub arg_defaults: Vec<String>,
 }
 
 /// v7.39 (round 322, V46) — `FunctionDef.volatility` codes: PG's
@@ -9917,8 +9894,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// their PostgreSQL signature; v112 what a table declares beyond what it
 /// inherits; v113 types' and views' ACLs (and database owners); v114 an
 /// extended statistics object's owner and target; v115 the precision a
-/// time type declares.
-const FILE_VERSION: u8 = 115;
+/// time type declares; v116 routine argument defaults.
+const FILE_VERSION: u8 = 116;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -11545,6 +11522,9 @@ impl Catalog {
         if version >= 113 {
             self.write_object_acls(&mut out);
         }
+        if version >= 116 {
+            self.write_arg_defaults(&mut out);
+        }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
         out
@@ -11637,6 +11617,7 @@ impl Catalog {
                         parallel: FN_PARALLEL_UNSAFE,
                         cost: None,
                         rows: None,
+                        arg_defaults: alloc::vec::Vec::new(),
                     },
                 );
             }
@@ -12160,6 +12141,9 @@ impl Catalog {
         }
         if version >= 113 {
             cat.read_object_acls(&mut cur)?;
+        }
+        if version >= 116 {
+            cat.read_arg_defaults(&mut cur)?;
         }
         // v7.38.18 (S2) — and every table read back learns it, because a
         // table decides for itself which of its indexes key under a

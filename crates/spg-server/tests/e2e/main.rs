@@ -543,6 +543,7 @@ mod e2e_role_oids_920;
 mod e2e_role_rename_920;
 mod e2e_role_tx_round828;
 mod e2e_roles_without_tier_920;
+mod e2e_routine_defaults_920;
 mod e2e_row_locks_round297;
 mod e2e_row_redo_920;
 mod e2e_row_types_920;

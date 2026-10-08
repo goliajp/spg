@@ -196,6 +196,7 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
     if bare.starts_with("aggregate stype must be specified")
         || bare.starts_with("aggregate sfunc must be specified")
         || bare.starts_with("must not omit initial value when transition function is strict")
+        || bare.starts_with("input parameters after one with a default value")
     {
         return Some("42P13");
     }

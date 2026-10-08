@@ -1345,13 +1345,8 @@ pub enum SetValue {
     Null,
 }
 
-/// v7.38 轴 4 — PG-standard isolation levels. SPG accepts all four
-/// at parse time and tracks the selected value on the engine. The
-/// actual semantic differentiation (REPEATABLE READ snapshot,
-/// SERIALIZABLE SSI) lands in the v7.38 isolation framework train;
-/// today every level reads as effective READ COMMITTED (which is
-/// also how PG treats READ UNCOMMITTED — it silently upgrades to
-/// READ COMMITTED). Default = `ReadCommitted`.
+/// The four isolation levels PostgreSQL accepts; `ReadCommitted` is the
+/// default, and READ UNCOMMITTED behaves as it, as in PostgreSQL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum IsolationLevel {
     ReadUncommitted,
@@ -7841,6 +7836,9 @@ impl fmt::Display for CreateFunctionStatement {
             match &arg.ty {
                 FunctionArgType::Typed(t) => write!(f, "{t}")?,
                 FunctionArgType::Raw(s) => f.write_str(s)?,
+            }
+            if let Some(d) = &arg.default {
+                write!(f, " DEFAULT {d}")?;
             }
         }
         f.write_str(")")?;

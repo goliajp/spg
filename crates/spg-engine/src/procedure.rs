@@ -81,7 +81,7 @@ pub(crate) fn render_procedure_def(f: &FunctionDef, args: &str, attr_line: &str)
         "CREATE OR REPLACE PROCEDURE {}.{}({})\n LANGUAGE {}\n{attr_line}AS $procedure${}$procedure$\n",
         f.schema(),
         f.bare_name(),
-        args.join(", "),
+        crate::routine_defaults::listed_with_defaults(f, &args.join(", ")),
         f.language,
         f.body,
     )
@@ -105,7 +105,7 @@ fn input_types(f: &FunctionDef) -> Vec<String> {
 fn pick<'f>(routines: &'f [FunctionDef], values: &[Value<'static>]) -> Option<&'f FunctionDef> {
     let fits: Vec<&FunctionDef> = routines
         .iter()
-        .filter(|f| input_types(f).len() == values.len())
+        .filter(|f| crate::routine_defaults::takes(f, values.len()))
         .collect();
     if let [one] = fits.as_slice() {
         return Some(one);
@@ -140,7 +140,7 @@ impl Engine {
             .into_iter()
             .cloned()
             .collect();
-        let args = in_declared_order(&routines, args)?;
+        let args = crate::routine_defaults::in_declared_order(&routines, args);
         let values = self.argument_values(&args)?;
         let shown = spg_sql::namespace::display_key(name);
         let types: Vec<String> = args
@@ -163,6 +163,10 @@ impl Engine {
         }
         let def = def.clone();
         let declared = input_types(&def);
+        let mut args = args;
+        while let Some(d) = crate::routine_defaults::default_of(&def, args.len()) {
+            args.push(d);
+        }
         // the arguments as the declared types: `CALL p('5')` into an integer
         let cast: Vec<Expr> = args
             .into_iter()
@@ -279,39 +283,4 @@ impl Engine {
         );
         self.exec_do_block(outer, &routine)
     }
-}
-
-/// A call's arguments in declared order: `name => value` goes to the slot
-/// of the parameter it names, in whichever routine of that name declares
-/// it.
-fn in_declared_order(routines: &[FunctionDef], args: &[Expr]) -> Result<Vec<Expr>, EngineError> {
-    if !args.iter().any(|a| matches!(a, Expr::NamedArg { .. })) {
-        return Ok(args.to_vec());
-    }
-    let named = |f: &FunctionDef| {
-        spg_storage::function_arg_names(&spg_storage::signature::input_args(&f.args_repr))
-    };
-    let Some(params) = routines.iter().map(named).find(|ps| {
-        args.iter().all(|a| match a {
-            Expr::NamedArg { name, .. } => ps.iter().any(|p| p.eq_ignore_ascii_case(name)),
-            _ => true,
-        })
-    }) else {
-        return Ok(args.to_vec());
-    };
-    let mut slots: Vec<Option<Expr>> = alloc::vec![None; params.len()];
-    for (i, a) in args.iter().enumerate() {
-        let (slot, e) = match a {
-            Expr::NamedArg { name, expr } => (
-                params.iter().position(|p| p.eq_ignore_ascii_case(name)),
-                (**expr).clone(),
-            ),
-            other => (Some(i), other.clone()),
-        };
-        match slot.and_then(|s| slots.get_mut(s)) {
-            Some(cell @ None) => *cell = Some(e),
-            _ => return Ok(args.to_vec()),
-        }
-    }
-    Ok(slots.into_iter().flatten().collect())
 }

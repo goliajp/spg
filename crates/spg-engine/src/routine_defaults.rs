@@ -1,0 +1,119 @@
+//! Routine argument defaults: kept as PostgreSQL prints them
+//! (`pg_get_function_arguments`), and given to a call that leaves an
+//! argument out.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_sql::ast::{Expr, FunctionArg, FunctionArgMode, FunctionArgType};
+use spg_storage::FunctionDef;
+
+use crate::EngineError;
+
+/// The defaults `args` declare, for the trailing input arguments. An input
+/// argument without one after one with one is refused, as PostgreSQL 18.6
+/// refuses it.
+pub(crate) fn declared(args: &[FunctionArg]) -> Result<Vec<String>, EngineError> {
+    let mut out = Vec::new();
+    for a in args.iter().filter(|a| a.mode != FunctionArgMode::Out) {
+        match &a.default {
+            Some(d) => out.push(shown(d, &a.ty)),
+            None if !out.is_empty() => {
+                return Err(EngineError::Unsupported(String::from(
+                    "input parameters after one with a default value must also have defaults",
+                )));
+            }
+            None => {}
+        }
+    }
+    Ok(out)
+}
+
+fn shown(e: &Expr, ty: &FunctionArgType) -> String {
+    let written = match ty {
+        FunctionArgType::Typed(t) => alloc::format!("{t}"),
+        FunctionArgType::Raw(r) => r.clone(),
+    };
+    match crate::conversions::type_name_to_data_type(&written) {
+        Some(t) => crate::default_text::deparse_default(e, t)
+            .unwrap_or_else(|| alloc::format!("NULL::{}", crate::default_text::type_name(t))),
+        None => alloc::format!("{e}"),
+    }
+}
+
+/// The default of input argument `i` of `f`, as an expression to evaluate.
+pub(crate) fn default_of(f: &FunctionDef, i: usize) -> Option<Expr> {
+    let n =
+        spg_storage::function_arg_types(&spg_storage::signature::input_args(&f.args_repr)).len();
+    let first = n.checked_sub(f.arg_defaults.len())?;
+    let text = f.arg_defaults.get(i.checked_sub(first)?)?;
+    spg_sql::parser::parse_expression(text).ok()
+}
+
+/// Can `f` take a call with `given` arguments?
+pub(crate) fn takes(f: &FunctionDef, given: usize) -> bool {
+    let n =
+        spg_storage::function_arg_types(&spg_storage::signature::input_args(&f.args_repr)).len();
+    (n.saturating_sub(f.arg_defaults.len())..=n).contains(&given)
+}
+
+/// `f`'s argument list as `pg_get_function_arguments` prints it: each
+/// input argument that has a default followed by `DEFAULT <expr>`.
+pub(crate) fn listed_with_defaults(f: &FunctionDef, list: &str) -> String {
+    let parts: Vec<&str> = list.split(", ").filter(|p| !p.is_empty()).collect();
+    let inputs: Vec<usize> = (0..parts.len())
+        .filter(|i| !parts[*i].starts_with("OUT "))
+        .collect();
+    let first = inputs.len().saturating_sub(f.arg_defaults.len());
+    let shown: Vec<String> = parts
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let nth = inputs.iter().position(|j| *j == i);
+            match nth.and_then(|n| f.arg_defaults.get(n.checked_sub(first)?)) {
+                Some(d) => alloc::format!("{p} DEFAULT {d}"),
+                None => String::from(*p),
+            }
+        })
+        .collect();
+    shown.join(", ")
+}
+
+/// A call's arguments in declared order: `name => value` goes to the slot
+/// of the parameter it names, in whichever routine of that name declares
+/// it, and a slot left empty takes its default.
+pub(crate) fn in_declared_order(routines: &[FunctionDef], args: &[Expr]) -> Vec<Expr> {
+    if !args.iter().any(|a| matches!(a, Expr::NamedArg { .. })) {
+        return args.to_vec();
+    }
+    let named = |f: &FunctionDef| {
+        spg_storage::function_arg_names(&spg_storage::signature::input_args(&f.args_repr))
+    };
+    let Some((f, params)) = routines.iter().map(|f| (f, named(f))).find(|(_, ps)| {
+        args.iter().all(|a| match a {
+            Expr::NamedArg { name, .. } => ps.iter().any(|p| p.eq_ignore_ascii_case(name)),
+            _ => true,
+        })
+    }) else {
+        return args.to_vec();
+    };
+    let mut slots: Vec<Option<Expr>> = alloc::vec![None; params.len()];
+    for (i, a) in args.iter().enumerate() {
+        let (slot, e) = match a {
+            Expr::NamedArg { name, expr } => (
+                params.iter().position(|p| p.eq_ignore_ascii_case(name)),
+                (**expr).clone(),
+            ),
+            other => (Some(i), other.clone()),
+        };
+        match slot.and_then(|s| slots.get_mut(s)) {
+            Some(cell @ None) => *cell = Some(e),
+            _ => return args.to_vec(),
+        }
+    }
+    // an argument left out takes its default
+    let filled = slots.into_iter().enumerate();
+    filled
+        .filter_map(|(i, s)| s.or_else(|| default_of(f, i)))
+        .collect()
+}

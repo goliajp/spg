@@ -19,6 +19,9 @@ pub struct FunctionArg {
     /// where one exists. Unknown / extension types parse as a
     /// raw string under [`FunctionArgType::Raw`].
     pub ty: FunctionArgType,
+    /// `DEFAULT expr` (or `= expr`): the value a call that leaves the
+    /// argument out passes.
+    pub default: Option<super::Expr>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

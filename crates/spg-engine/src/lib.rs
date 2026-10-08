@@ -96,6 +96,7 @@ mod info_schema;
 mod info_schema_columns;
 mod procedure;
 mod role_deps;
+mod routine_defaults;
 mod schema_acl;
 mod session_scope;
 mod type_acl;
@@ -631,13 +632,8 @@ impl From<EvalError> for EngineError {
     }
 }
 
-/// The execution engine. Holds the catalog and (later) other server-scope
-/// state. `Engine::new()` is intentionally cheap so callers can construct one
-/// per database, per test.
-/// Function pointer that returns "now" as microseconds since Unix
-/// epoch. The engine is `no_std`, so it can't reach for `std::time`
-/// itself — callers (`spg-server`, the sqllogictest runner) inject a
-/// concrete implementation. `None` means `NOW()` / `CURRENT_*` raise
+/// "Now" in microseconds since the Unix epoch, injected by the caller
+/// because the engine is `no_std`; without one `NOW()` / `CURRENT_*` raise
 /// `Unsupported`.
 pub type ClockFn = fn() -> i64;
 

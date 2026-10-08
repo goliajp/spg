@@ -181,7 +181,7 @@ fn functions_an_older_release_made_keep_their_numbers() {
             ),
             "400001:f(double precision):c-ffloat ; \
              400002:f(integer):{postgres=X/postgres,r1=X/postgres} ; \
-             400003:f(int[]) ; 400004:n(bigint) ; 400005:n(integer) ; \
+             400003:f(integer[]) ; 400004:n(bigint) ; 400005:n(integer) ; \
              400006:v(character varying):c-v",
             "{case}"
         );
@@ -224,7 +224,7 @@ fn functions_an_older_release_logged_keep_their_numbers() {
              FROM pg_proc p WHERE p.proname IN ('f', 'v', 'n')"
         ),
         "400001:f(double precision):c-ffloat ; 400002:f(integer) ; \
-         400003:f(int[]):{admin=X/admin,r1=X/admin} ; 400004:n(bigint) ; \
+         400003:f(integer[]):{admin=X/admin,r1=X/admin} ; 400004:n(bigint) ; \
          400005:n(integer) ; 400006:v(character varying):c-v"
     );
     child.kill().unwrap();

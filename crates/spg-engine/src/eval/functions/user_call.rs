@@ -67,7 +67,12 @@ pub(super) fn call(
                 ),
             });
         }
-        return call_user_function(def, args, ctx).map(Some);
+        let mut given: Vec<Value<'_>> = args.to_vec();
+        let empty = spg_storage::Row::new(Vec::new());
+        while let Some(d) = crate::routine_defaults::default_of(def, given.len()) {
+            given.push(crate::eval::eval_expr(&d, &empty, ctx)?);
+        }
+        return call_user_function(def, &given, ctx).map(Some);
     }
     // A qualified call no function in that schema answers is a built-in's
     // when the schema is one built-ins are reached through: `public`, or
@@ -106,42 +111,53 @@ pub(super) fn resolve_overload<'c>(
     let by_arity: Vec<&spg_storage::FunctionDef> = all
         .iter()
         .copied()
-        .filter(|f| {
-            let input = spg_storage::signature::input_args(&f.args_repr);
-            spg_storage::function_arg_types(&input).len() == args.len()
-        })
+        .filter(|f| crate::routine_defaults::takes(f, args.len()))
         .collect();
     if by_arity.len() == 1 {
         return Ok(Some(by_arity[0]));
     }
-    if !by_arity.is_empty() {
-        // An exact type match decides between same-arity overloads.
-        for f in &by_arity {
+    // An exact type match decides between overloads; two that both take
+    // the call (one by its defaults) leave it undecided.
+    let exact: Vec<&spg_storage::FunctionDef> = by_arity
+        .into_iter()
+        .filter(|f| {
             let declared =
                 spg_storage::function_arg_types(&spg_storage::signature::input_args(&f.args_repr));
-            let exact = declared.iter().zip(args).all(|(d, v)| {
+            declared.iter().zip(args).all(|(d, v)| {
                 crate::conversions::type_name_to_data_type(d)
                     .is_some_and(|dt| v.data_type() == Some(dt))
+            })
+        })
+        .collect();
+    let sig = || -> Vec<&str> {
+        args.iter()
+            .map(|v| {
+                v.data_type()
+                    .and_then(crate::eval::pg_typeof_name_for_datatype)
+            })
+            .map(|t| t.unwrap_or("unknown"))
+            .collect()
+    };
+    match exact.as_slice() {
+        [one] => return Ok(Some(one)),
+        [] => {}
+        _ => {
+            return Err(EvalError::TypeMismatch {
+                detail: format!(
+                    "function {}({}) is not unique\nHINT:  Could not choose a best candidate \
+                     function. You might need to add explicit type casts.",
+                    spg_sql::namespace::display_key(name),
+                    sig().join(", ")
+                ),
             });
-            if exact {
-                return Ok(Some(f));
-            }
         }
     }
     // No overload of that name accepts these arguments — PG's wording.
-    let sig: Vec<&str> = args
-        .iter()
-        .map(|v| {
-            v.data_type()
-                .and_then(crate::eval::pg_typeof_name_for_datatype)
-                .unwrap_or("unknown")
-        })
-        .collect();
     Err(EvalError::TypeMismatch {
         detail: format!(
             "function {}({}) does not exist{NO_FUNCTION_HINT}",
             spg_sql::namespace::display_key(name),
-            sig.join(", ")
+            sig().join(", ")
         ),
     })
 }

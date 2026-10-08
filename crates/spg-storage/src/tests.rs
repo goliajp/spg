@@ -211,10 +211,8 @@ fn catalog_drain_redo_replays_multi_table() {
     assert_eq!(c1.drain_redo().len(), 0);
 }
 
-/// 9.1.0 — a catalog clone shares its tables, and a write copies only
-/// the table it writes.
-///
-/// A catalog is cloned on every write — the commit round's pre-image,
+/// A catalog clone shares its tables, and a write copies only the table
+/// it writes. A catalog is cloned on every write — the commit round's pre-image,
 /// a statement's own undo point — and each clone deep-copied every
 /// table's schema and index definitions. On sentori's 26 tables that
 /// was the largest thing a single-row UPDATE did: ~280 µs a statement,
@@ -1099,7 +1097,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
     // 9.2.0 — schema ACLs and default privileges (FILE_VERSION 106): two
     // `u32` counts of 0. SIXTEENTH.
     const EMPTY_SCHEMA_ACLS_APPENDIX: usize = 8;
-    // 9.2.0 — the appendices of 108, 109, 110, 112 and 113 come off.
+    // 9.2.0 — the appendices of 108, 109, 110, 112, 113 and 116 come off.
     let oids_appendix = {
         let mut buf = Vec::new();
         c.write_oids(&mut buf);
@@ -1112,6 +1110,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
         c.write_aggregates(&mut buf);
         c.write_hidden_builtins(&mut buf);
         c.write_object_acls(&mut buf);
+        c.write_arg_defaults(&mut buf);
         buf.len()
     };
     let tail_v60plus = EMPTY_CONSTRAINT_NAME_APPENDIX
@@ -1208,6 +1207,7 @@ fn v68_overloads_are_separate_functions_with_separate_acls() {
         parallel: crate::FN_PARALLEL_UNSAFE,
         cost: None,
         rows: None,
+        arg_defaults: Vec::new(),
         acl: Some(alloc::vec![AclItem {
             grantee: grantee.into(),
             privs: priv_bits::EXECUTE,
@@ -1262,6 +1262,7 @@ fn v67_roundtrip_preserves_function_owner_and_acl() {
             parallel: crate::FN_PARALLEL_UNSAFE,
             cost: None,
             rows: None,
+            arg_defaults: Vec::new(),
             acl: Some(alloc::vec![AclItem {
                 grantee: "fred".into(),
                 privs: priv_bits::EXECUTE,

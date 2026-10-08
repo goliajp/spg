@@ -127,10 +127,8 @@ fn split_args(args_repr: &str) -> Vec<&str> {
     parts
 }
 
-/// v7.39 (round 315, V19) — which catalogued function does a persisted
-/// ACL key refer to?
-///
-/// The key was computed by whichever formula was current when the image
+/// Which catalogued function does a persisted ACL key refer to? The key
+/// was computed by whichever formula was current when the image
 /// was written, and the multi-word fix changed that formula for bare
 /// types like `double precision`. A miss therefore does NOT mean "no
 /// such function": an older image's key would land nowhere and its owner
@@ -300,6 +298,7 @@ mod tests {
             parallel: crate::FN_PARALLEL_UNSAFE,
             cost: None,
             rows: None,
+            arg_defaults: alloc::vec::Vec::new(),
         };
         c.create_function(def, false).unwrap();
         let now = crate::function_signature_key("f", "(a varchar, OUT b int)");

@@ -609,15 +609,9 @@ fn random_in_range(lo: &Value<'_>, hi: &Value<'_>) -> Result<Value<'static>, Eva
     }
 }
 
-/// v7.39.2 — does the dispatch REFUSE this argument count?
-///
-/// The wrong-arity check lives inside the row-time dispatch, so a query
-/// over an EMPTY table never reaches it: `SELECT lower(t, n) FROM t`
-/// answers zero rows and no error while `t` is empty, and raises the
-/// moment it has one row — the same shape as the unknown-column defect
-/// closed earlier in this release.
-///
-/// Refusing before the scan needs the accepted counts as DATA. This is
+/// Does the dispatch REFUSE this argument count? The row-time check never
+/// runs over an empty table, so `SELECT lower(t, n) FROM t` answered no
+/// error until `t` had a row. Refusing before the scan needs the accepted counts as DATA. This is
 /// how that data is derived: ask the dispatch itself, with NULL
 /// arguments, and record only the counts it answers `WrongArity` to.
 /// Anything else — a value error, a type refusal, success — counts as
@@ -16171,9 +16165,7 @@ fn apply_function_dispatch(
             };
             Ok(Value::text(crate::system_catalog::render_function_def(def)))
         }
-        // the pieces `pg_dump` builds a CREATE FUNCTION / AGGREGATE from, as
-        // `pg_get_functiondef` spells them (an OUT argument stays in the
-        // identity list, as on PG 18.6)
+        // pg_dump's pieces, spelled as pg_get_functiondef (OUT stays listed)
         "pg_get_function_arguments" | "pg_get_function_identity_arguments" => {
             let (Some(cat), Some(oid)) = (ctx.catalog, oid_arg(args.first())) else {
                 return Ok(Value::Null);
@@ -16182,7 +16174,12 @@ fn apply_function_dispatch(
                 return Ok(Value::text(crate::system_catalog::aggregate_arguments(a)));
             }
             Ok(crate::system_catalog::user_function_for_oid(cat, oid).map_or(Value::Null, |f| {
-                Value::text(crate::system_catalog::function_argument_list(f))
+                let list = crate::system_catalog::function_argument_list(f);
+                Value::text(if name == "pg_get_function_arguments" {
+                    crate::routine_defaults::listed_with_defaults(f, &list)
+                } else {
+                    list
+                })
             }))
         }
         "pg_get_function_result" => {

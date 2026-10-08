@@ -4219,9 +4219,8 @@ fn expand_variadic_args(
     Ok(out)
 }
 
-/// The declared parameter names of `fname`, or `None` when it takes none:
-/// the builtins PG names from the table, a user function from its catalog
-/// entry's input arguments.
+/// The declared parameter names of `fname` (a `make_*` builtin's, or a
+/// user function's inputs), or `None` when it has none.
 fn declared_param_names(fname: &str, ctx: &EvalContext<'_>) -> Option<alloc::vec::Vec<String>> {
     let lower = fname.to_ascii_lowercase();
     let builtin: &[&str] = match lower.as_str() {
@@ -4244,11 +4243,9 @@ fn declared_param_names(fname: &str, ctx: &EvalContext<'_>) -> Option<alloc::vec
     Some(names)
 }
 
-/// Rewrite a call's arguments into positional order. Positional arguments fill
-/// slots left to right; a named one goes to its declared slot. Slots nobody
-/// filled stay absent for a user function (arity is checked at the call) and
-/// become integer 0 for the `make_*` builtins, whose trailing fields PG
-/// defaults that way.
+/// A call's arguments in positional order: a named one goes to its declared
+/// slot, and an empty slot takes the user function's default (or 0 for the
+/// `make_*` builtins).
 fn resolve_named_args(
     fname: &str,
     args: &[Expr],
@@ -4291,16 +4288,19 @@ fn resolve_named_args(
         slots[idx] = Some(val);
     }
     let make_family = fname.to_ascii_lowercase().starts_with("make_");
+    let user = ctx
+        .catalog
+        .and_then(|c| c.functions_on_path(fname).first().copied());
     let mut out = alloc::vec::Vec::with_capacity(slots.len());
-    for slot in slots {
+    for (i, slot) in slots.into_iter().enumerate() {
         match slot {
             Some(e) => out.push(e),
             None if make_family => {
                 out.push(Expr::Literal(spg_sql::ast::Literal::Integer(0)));
             }
-            // A user function's unfilled slot is simply not passed; the call's
-            // own arity check phrases the error.
-            None => {}
+            // a user function's argument left out takes its default; without
+            // one it is not passed, and the call's arity check says so
+            None => out.extend(user.and_then(|f| crate::routine_defaults::default_of(f, i))),
         }
     }
     Ok(out)

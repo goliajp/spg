@@ -15,7 +15,7 @@ use calls::call;
 pub(crate) use calls::{argument_type, overload_types, typed_unknown_args};
 
 /// The name PostgreSQL prints for `ty`, `character varying` or `name`.
-pub(super) fn type_name(ty: DataType) -> String {
+pub(crate) fn type_name(ty: DataType) -> String {
     crate::conversions::regtype_oid_to_name(crate::system_catalog::pg_type_oid(ty)).map_or_else(
         || crate::conversions::pg_type_name_for_error(ty),
         String::from,

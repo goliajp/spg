@@ -181,9 +181,8 @@ fn cmp_rows(a: &[Value<'static>], b: &[Value<'static>]) -> core::cmp::Ordering {
         .unwrap_or(core::cmp::Ordering::Equal)
 }
 
-/// Fold `rows` through the transition function, then the final one.
-///
-/// A strict transition function is never called with a NULL: a row with
+/// Fold `rows` through the transition function, then the final one. A
+/// strict transition function is never called with a NULL: a row with
 /// one is skipped, and with no initial state the first such row's value
 /// becomes the state (a strict call on a NULL state stays NULL). A
 /// non-strict one sees every row.
@@ -313,5 +312,6 @@ pub(crate) fn builtin_support(bare: &str, types: &[&str]) -> Option<FunctionDef>
         parallel: spg_storage::FN_PARALLEL_SAFE,
         cost: None,
         rows: None,
+        arg_defaults: alloc::vec::Vec::new(),
     })
 }

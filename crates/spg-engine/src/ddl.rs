@@ -117,9 +117,7 @@ fn tsvector_source_column(e: &spg_sql::ast::Expr) -> Option<String> {
     }
 }
 
-/// The first name that appears twice, or `None`.
-///
-/// Whether case matters is the dialect's answer:
+/// The first name that appears twice, or `None`. Whether case matters is the dialect's answer:
 ///
 /// * PostgreSQL 18.6 accepts `CREATE TABLE t ("a" int, "A" int)` —
 ///   quoting preserves case there, so those are two columns. Unquoted
@@ -5710,6 +5708,7 @@ impl Engine {
             },
             cost: s.attrs.cost,
             rows: s.attrs.rows,
+            arg_defaults: crate::routine_defaults::declared(&s.args)?,
         };
         crate::procedure::refuse_replacing(self.active_catalog(), &def, s.or_replace)?;
         self.active_catalog_mut()

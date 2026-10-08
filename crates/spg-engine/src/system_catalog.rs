@@ -15729,7 +15729,7 @@ pub(crate) fn synth_pg_proc(
             Value::Char1(def.volatility), // provolatile
             Value::Char1(def.parallel),   // proparallel
             Value::SmallInt(i16::try_from(nargs).unwrap_or(i16::MAX)),
-            Value::SmallInt(0),
+            Value::SmallInt(i16::try_from(def.arg_defaults.len()).unwrap_or(i16::MAX)),
             Value::BigInt(function_oids::declared_return_oid(cat, &def.returns)),
             Value::OidVector(function_oids::declared_arg_oids(cat, &def.args_repr)),
             Value::Null, // proallargtypes
@@ -19470,12 +19470,10 @@ const EXTENSION_COMMENTS: &[(&str, &str)] = &[
 ///  LANGUAGE sql
 /// AS $function$ SELECT a + b $function$
 /// ```
-///
-/// Argument and return types are canonicalised to PG's spelling
-/// (`int` → `integer`), because that is what PG prints regardless of how
-/// the function was declared.
+/// with types in PG's spelling (`int` → `integer`) however declared.
 pub(crate) fn render_function_def(f: &spg_storage::FunctionDef) -> alloc::string::String {
-    let args = function_argument_list(f);
+    let list = function_argument_list(f);
+    let args = crate::routine_defaults::listed_with_defaults(f, &list);
     let returns = function_result_type(f);
     // v7.39 (round 322, V46) — the attribute line, when anything was
     // declared away from PG's defaults. Measured on PG 18.4, the order is
@@ -19489,7 +19487,7 @@ pub(crate) fn render_function_def(f: &spg_storage::FunctionDef) -> alloc::string
         alloc::format!(" {}\n", attrs.join(" "))
     };
     if crate::procedure::is_procedure(f) {
-        return crate::procedure::render_procedure_def(f, &args, &attr_line);
+        return crate::procedure::render_procedure_def(f, &list, &attr_line);
     }
     alloc::format!(
         "CREATE OR REPLACE FUNCTION {}.{}({args})\n RETURNS {returns}\n LANGUAGE {}\n{attr_line}AS $function${}$function$\n",
@@ -19534,9 +19532,7 @@ pub(crate) fn function_result_type(f: &spg_storage::FunctionDef) -> alloc::strin
     canonical_type_word(f.returns.trim())
 }
 
-/// v7.39 (round 322, V46) — the declared attribute words in PG's print
-/// order. Shared by `pg_get_functiondef`; empty when everything is at its
-/// default.
+/// The declared attribute words in PG's print order; empty at the defaults.
 pub(crate) fn function_attr_words(
     f: &spg_storage::FunctionDef,
 ) -> alloc::vec::Vec<alloc::string::String> {
@@ -19661,6 +19657,9 @@ pub(crate) fn canonical_arg_types(args_repr: &str) -> alloc::string::String {
 /// original when the word is not a type this engine knows, which keeps
 /// user-defined types readable instead of mangling them.
 fn canonical_type_word(word: &str) -> alloc::string::String {
+    if let Some(base) = word.trim_end().strip_suffix("[]") {
+        return alloc::format!("{}[]", canonical_type_word(base));
+    }
     crate::conversions::type_name_to_data_type(word)
         .map_or_else(|| word.to_ascii_lowercase(), pg_type_word)
 }
