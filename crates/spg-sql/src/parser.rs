@@ -10103,15 +10103,9 @@ impl Parser {
         }))
     }
 
-    /// v7.17.0 Phase 3.P0-42 — parse `MERGE INTO <target> [alias]
-    /// USING <source> [alias] ON <expr> WHEN [NOT] MATCHED [AND
-    /// <expr>] THEN <action> [WHEN …]` after the leading `MERGE`
-    /// keyword. v7.17 surface:
-    ///   * source: table reference (subquery source is a follow-up)
-    ///   * actions: UPDATE SET / DELETE / DO NOTHING (matched);
-    ///     INSERT (cols) VALUES (vals) / DO NOTHING (not matched)
-    ///   * AND-conditioned WHEN clauses; clauses tried in declaration
-    ///     order
+    /// `MERGE INTO <target> [[AS] alias] USING <source> [alias] ON <expr>
+    /// WHEN [NOT] MATCHED [AND <expr>] THEN <action> …` after `MERGE`; the
+    /// clauses are tried in the order written.
     fn parse_merge_after_keyword(&mut self) -> Result<Statement, ParseError> {
         // INTO
         let is_into_kw = matches!(self.peek(), Token::Into)
@@ -10121,7 +10115,10 @@ impl Parser {
         }
         self.advance();
         let target = self.expect_relation_name()?;
-        // Optional alias — bare ident before USING.
+        // Optional alias before USING, `AS` or not.
+        if matches!(self.peek(), Token::As) {
+            self.advance();
+        }
         let target_alias = match self.peek() {
             Token::Ident(s) | Token::QuotedIdent(s) if !s.eq_ignore_ascii_case("using") => {
                 Some(self.expect_ident_like()?)

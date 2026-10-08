@@ -2,14 +2,67 @@
 
 use alloc::string::String;
 
+use alloc::vec::Vec;
 use spg_sql::ast::{Expr, SelectItem};
 use spg_storage::{ColumnSchema, Value};
 
 use super::Version;
 use crate::select::{SYSTEM_COLUMN_TYPES, SYSTEM_COLUMNS};
 
+/// A version's system columns, in `SYSTEM_COLUMNS` order. One block,
+/// offsets from 1, as a scan numbers them; there are no per-statement
+/// command ids, so cmin and cmax read 0.
+pub(crate) fn version_cells(v: Version, xmax: u64, table_oid: i64) -> [Value<'static>; 6] {
+    [
+        Value::Tid(0, v.pos as u32 + 1),
+        Value::Xid(v.xmin as u32),
+        Value::Xid(xmax as u32),
+        Value::Cid(0),
+        Value::Cid(0),
+        Value::BigInt(table_oid),
+    ]
+}
+
+/// The synthetic columns `old.<system column>`, `OLD`, `new.<…>` and
+/// `NEW` read, in the order [`image_cells`] fills them.
+pub(crate) fn image_columns(syn: &mut Vec<ColumnSchema>) {
+    for side in ["old", "new"] {
+        for (name, ty) in SYSTEM_COLUMNS.iter().zip(SYSTEM_COLUMN_TYPES) {
+            syn.push(ColumnSchema::new(
+                alloc::format!("__ret_{side}_{name}"),
+                ty,
+                true,
+            ));
+        }
+        let row = alloc::format!("__ret_{side}_row");
+        syn.push(crate::select::whole_row_projection_schema(&row));
+    }
+}
+
+/// Point a bare `old` / `new` at the whole row it names, unless the table
+/// has a column of that name, which wins. Whether one was found.
+pub(crate) fn rename_whole_rows(expr: &mut Expr, cols: &[ColumnSchema]) -> bool {
+    let shadowed = |n: &str| cols.iter().any(|c| c.name.eq_ignore_ascii_case(n));
+    let mut found = false;
+    let _ = expr.for_each_node_mut::<()>(
+        &mut |e| {
+            if let Expr::Column(c) = e
+                && c.qualifier.is_none()
+                && (c.name.eq_ignore_ascii_case("old") || c.name.eq_ignore_ascii_case("new"))
+                && !shadowed(&c.name)
+            {
+                c.name = alloc::format!("__ret_{}_row", c.name.to_ascii_lowercase());
+                found = true;
+            }
+            Ok(())
+        },
+        &mut |_| Ok(()),
+    );
+    found
+}
+
 /// One side's system columns and whole row, or NULLs when it has no row.
-pub(super) fn image_cells(
+pub(crate) fn image_cells(
     v: Option<(Version, u64)>,
     table_oid: i64,
     cols: &[ColumnSchema],
@@ -19,15 +72,8 @@ pub(super) fn image_cells(
         return core::array::from_fn(|_| Value::Null);
     };
     let fields = cols.iter().map(|c| c.name.clone()).zip(row.iter().cloned());
-    [
-        Value::Tid(0, v.pos as u32 + 1),
-        Value::Xid(v.xmin as u32),
-        Value::Xid(xmax as u32),
-        Value::Cid(0),
-        Value::Cid(0),
-        Value::BigInt(table_oid),
-        Value::Composite(fields.collect()),
-    ]
+    let [a, b, c, d, e, f] = version_cells(v, xmax, table_oid);
+    [a, b, c, d, e, f, Value::Composite(fields.collect())]
 }
 
 /// A bare system column in the list is named and typed as PG describes

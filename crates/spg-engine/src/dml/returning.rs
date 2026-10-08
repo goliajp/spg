@@ -3,14 +3,15 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{Expr, SelectItem};
+use spg_sql::ast::SelectItem;
 use spg_storage::{ColumnSchema, Row, StorageError, Value};
 
 use crate::select::{SYSTEM_COLUMN_TYPES, SYSTEM_COLUMNS};
 use crate::{CancelToken, Engine, EngineError, QueryResult};
 
 mod cells;
-use cells::{image_cells, name_system_outputs};
+use cells::name_system_outputs;
+pub(super) use cells::{image_cells, image_columns, rename_whole_rows, version_cells};
 
 /// Where the row version a RETURNING item reads lives, and the version
 /// that wrote it: its `ctid` and `xmin`. Taken when the row is written,
@@ -22,6 +23,15 @@ pub(crate) struct Version {
 }
 
 impl Version {
+    /// From a `ctid` offset (1-based) and an `xmin`, as a RETURNING of the
+    /// row reports them.
+    pub(crate) const fn from_cells(offset: u32, xmin: u32) -> Self {
+        Self {
+            pos: offset as usize - 1,
+            xmin: xmin as u64,
+        }
+    }
+
     pub(crate) fn at(table: &spg_storage::Table, pos: usize) -> Self {
         Self {
             pos,
@@ -87,28 +97,10 @@ impl Engine {
 
         let mut items_rw = items.to_vec();
         let mut uses_old_new = false;
-        // a bare `old` / `new` is the whole row, unless the table has a
-        // column of that name, which wins
-        let shadowed = |n: &str| schema_cols.iter().any(|c| c.name.eq_ignore_ascii_case(n));
         for it in &mut items_rw {
             match it {
                 SelectItem::Expr { expr, .. } => {
-                    let _ = expr.for_each_node_mut::<()>(
-                        &mut |e| {
-                            if let Expr::Column(c) = e
-                                && c.qualifier.is_none()
-                                && (c.name.eq_ignore_ascii_case("old")
-                                    || c.name.eq_ignore_ascii_case("new"))
-                                && !shadowed(&c.name)
-                            {
-                                c.name =
-                                    alloc::format!("__ret_{}_row", c.name.to_ascii_lowercase());
-                                uses_old_new = true;
-                            }
-                            Ok(())
-                        },
-                        &mut |_| Ok(()),
-                    );
+                    uses_old_new |= rename_whole_rows(expr, &schema_cols);
                     uses_old_new |= super::rewrite_returning_old_new(expr);
                 }
                 SelectItem::QualifiedWildcard(q) => {
@@ -166,14 +158,7 @@ impl Engine {
             }
         }
         if uses_old_new {
-            for side in ["old", "new"] {
-                for (name, ty) in SYSTEM_COLUMNS.iter().zip(SYSTEM_COLUMN_TYPES) {
-                    let name = alloc::format!("__ret_{side}_{name}");
-                    syn_schema.push(ColumnSchema::new(name, ty, true));
-                }
-                let row = alloc::format!("__ret_{side}_row");
-                syn_schema.push(crate::select::whole_row_projection_schema(&row));
-            }
+            image_columns(&mut syn_schema);
         }
         let n = default_rows.len();
         let null_block = || alloc::vec![alloc::vec![Value::Null; arity]; n];
@@ -189,18 +174,8 @@ impl Engine {
             syn_vals.extend(new_rows[i].iter().cloned());
             if uses_system {
                 let v = images.versions[i];
-                // One block, offsets from 1, as a scan numbers them; no
-                // per-statement command ids, so cmin and cmax read 0.
-                let cells = [
-                    Value::Tid(0, v.pos as u32 + 1),
-                    Value::Xid(v.xmin as u32),
-                    Value::Xid(images.xmax[i] as u32),
-                    Value::Cid(0),
-                    Value::Cid(0),
-                    Value::BigInt(table_oid),
-                ];
                 syn_vals.extend(
-                    cells
+                    version_cells(v, images.xmax[i] as u64, table_oid)
                         .into_iter()
                         .zip(system)
                         .filter_map(|(c, on)| on.then_some(c)),

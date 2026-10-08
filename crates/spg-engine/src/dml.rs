@@ -9,7 +9,10 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{Expr, InsertStatement, SelectItem};
 
+mod merge_returning;
 pub(crate) mod returning;
+
+use merge_returning::MergeRetRecord;
 
 /// v7.37.19 (19.13) — view auto-updatable redirect.
 ///
@@ -770,13 +773,12 @@ use crate::auto_counter::{SeqCounter, auto_cursor_seed, column_counter_sequence,
 use crate::eval::{EvalContext, EvalError};
 use crate::{
     CancelToken, Engine, EngineError, QueryResult, any_column_changed, apply_fk_child_step,
-    apply_on_conflict_assignments, build_projection, canonicalize_set_value, check_unsigned_range,
-    coerce_value, enforce_check_constraints, enforce_enum_label, enforce_fk_inserts,
-    enforce_not_null, enforce_unique_index_inserts, enforce_unique_updates,
-    enforce_uniqueness_inserts, eval, eval_runtime_default_free, expr_has_subquery,
-    literal_expr_to_value, literal_expr_to_value_in, lookup_row_position_by_keys,
-    plan_fk_parent_deletions, plan_fk_parent_updates, resolve_column_default_free, triggers,
-    try_index_seek_positions, try_pk_predicate,
+    apply_on_conflict_assignments, canonicalize_set_value, check_unsigned_range, coerce_value,
+    enforce_check_constraints, enforce_enum_label, enforce_fk_inserts, enforce_not_null,
+    enforce_unique_index_inserts, enforce_unique_updates, enforce_uniqueness_inserts, eval,
+    eval_runtime_default_free, expr_has_subquery, literal_expr_to_value, literal_expr_to_value_in,
+    lookup_row_position_by_keys, plan_fk_parent_deletions, plan_fk_parent_updates,
+    resolve_column_default_free, triggers, try_index_seek_positions, try_pk_predicate,
 };
 
 /// Pre-borrow snapshots gathered by `prepare_insert_snapshots` for the
@@ -3201,6 +3203,9 @@ impl Engine {
                                     old: Some(t_row.values.clone()),
                                     new: None,
                                     source: src_row.values.clone(),
+                                    old_pos: Some(pos),
+                                    old_version: None,
+                                    new_version: None,
                                 });
                             }
                         }
@@ -3246,6 +3251,9 @@ impl Engine {
                                 old: Some(t_row.values.clone()),
                                 new: Some(new_values.clone()),
                                 source: src_row.values.clone(),
+                                old_pos: Some(*t_pos),
+                                old_version: None,
+                                new_version: None,
                             });
                         }
                         updates.push((*t_pos, new_values));
@@ -3310,6 +3318,9 @@ impl Engine {
                             old: None,
                             new: Some(new_row_values.clone()),
                             source: src_row.values.clone(),
+                            old_pos: None,
+                            old_version: None,
+                            new_version: None,
                         });
                     }
                     let ret_slot = want_returning.then(|| ret_records.len() - 1);
@@ -3382,6 +3393,9 @@ impl Engine {
                                     old: Some(t_row.values.clone()),
                                     new: None,
                                     source: null_source,
+                                    old_pos: Some(*t_pos),
+                                    old_version: None,
+                                    new_version: None,
                                 });
                             }
                         }
@@ -3413,6 +3427,9 @@ impl Engine {
                                 old: Some(t_row.values.clone()),
                                 new: Some(new_values.clone()),
                                 source: null_source,
+                                old_pos: Some(*t_pos),
+                                old_version: None,
+                                new_version: None,
                             });
                         }
                         updates.push((*t_pos, new_values));
@@ -3600,6 +3617,14 @@ impl Engine {
                     _ => Ok(None),
                 }
             };
+        // the versions RETURNING's system columns read, before any moves
+        for rec in &mut ret_records {
+            rec.old_version = rec
+                .old_pos
+                .map(|p| (returning::Version::at(table, p), xmin));
+        }
+        let mut written_at: alloc::collections::BTreeMap<usize, returning::Version> =
+            alloc::collections::BTreeMap::new();
         // Apply updates first (in-place), then deletes (one batch),
         // then inserts. The storage API uses `update_row(pos,
         // new_values)`, `delete_rows(&[positions])`, and `insert(row)`.
@@ -3619,6 +3644,15 @@ impl Engine {
                     .update_row(*idx, new_vals.clone())
                     .map_err(EngineError::Storage)?;
             }
+            let at = if inplace {
+                table.rows().len() - 1
+            } else {
+                *idx
+            };
+            written_at.insert(*idx, returning::Version::at(table, at));
+        }
+        for rec in ret_records.iter_mut().filter(|r| r.action == "UPDATE") {
+            rec.new_version = rec.old_pos.and_then(|p| written_at.get(&p).copied());
         }
         if !delete_indices.is_empty() {
             if inplace {
@@ -3701,8 +3735,19 @@ impl Engine {
                 rows: alloc::vec![row],
                 select_source: None,
                 on_conflict: None,
-                // Its RETURNING is the record MERGE's own RETURNING reads.
-                returning: ret_slot.map(|_| alloc::vec![spg_sql::ast::SelectItem::Wildcard]),
+                // Its RETURNING is the record MERGE's own RETURNING reads,
+                // and where it wrote the row.
+                returning: ret_slot.map(|_| {
+                    let sys = |n: &str| spg_sql::ast::SelectItem::Expr {
+                        expr: Expr::Column(spg_sql::ast::ColumnName {
+                            token: spg_sql::ast::SrcToken::NONE,
+                            qualifier: None,
+                            name: String::from(n),
+                        }),
+                        alias: None,
+                    };
+                    alloc::vec![spg_sql::ast::SelectItem::Wildcard, sys("ctid"), sys("xmin")]
+                }),
                 overriding: spg_sql::ast::Overriding::None,
                 mysql_ignore: false,
             };
@@ -3712,13 +3757,17 @@ impl Engine {
             if let Some(slot) = ret_slot
                 && let QueryResult::Rows { rows, .. } = done
                 && let Some(stored) = rows.first()
+                && let [stored @ .., Value::Tid(_, off), Value::Xid(xmin)] =
+                    stored.values.as_slice()
             {
-                ret_records[slot].target_final = stored.values.clone();
-                ret_records[slot].new = Some(stored.values.clone());
+                ret_records[slot].target_final = stored.to_vec();
+                ret_records[slot].new = Some(stored.to_vec());
+                ret_records[slot].new_version = Some(returning::Version::from_cells(*off, *xmin));
             }
         }
         if let Some(items) = &stmt.returning {
             return self.build_merge_returning(
+                &stmt.target,
                 &target_alias,
                 &source_alias,
                 &target_cols,
@@ -3730,103 +3779,6 @@ impl Engine {
         Ok(QueryResult::CommandOk {
             affected,
             modified_catalog: affected > 0,
-        })
-    }
-
-    /// v7.39 (round 130) — project a MERGE's `RETURNING` list over the actions
-    /// it took. Each `MergeRetRecord` is flattened into a synthetic row whose
-    /// columns cover the target alias (`t.col` = post-image), the source alias
-    /// (`s.col`), the bare target names, `OLD.*`/`NEW.*` blocks, and a
-    /// `__merge_action` cell; RETURNING expressions are rewritten onto those
-    /// names (`merge_action()` → `__merge_action`, `OLD.c`/`NEW.c` → the block
-    /// cells) and evaluated. Matches PG18 byte-identical.
-    fn build_merge_returning(
-        &self,
-        target_alias: &str,
-        source_alias: &str,
-        target_cols: &[ColumnSchema],
-        source_cols: &[ColumnSchema],
-        records: Vec<MergeRetRecord>,
-        items: &[SelectItem],
-    ) -> Result<QueryResult, EngineError> {
-        let t_arity = target_cols.len();
-        // Synthetic schema: [t.col…] [s.col…] [bare target col…]
-        //                   [__ret_old_col…] [__ret_new_col…] [__merge_action]
-        let mut syn: Vec<ColumnSchema> = Vec::new();
-        for c in target_cols {
-            syn.push(ColumnSchema::new(
-                alloc::format!("{target_alias}.{}", c.name),
-                c.ty,
-                c.nullable,
-            ));
-        }
-        for c in source_cols {
-            syn.push(ColumnSchema::new(
-                alloc::format!("{source_alias}.{}", c.name),
-                c.ty,
-                c.nullable,
-            ));
-        }
-        for c in target_cols {
-            syn.push(ColumnSchema::new(c.name.clone(), c.ty, true));
-        }
-        for c in target_cols {
-            syn.push(ColumnSchema::new(
-                alloc::format!("__ret_old_{}", c.name),
-                c.ty,
-                true,
-            ));
-        }
-        for c in target_cols {
-            syn.push(ColumnSchema::new(
-                alloc::format!("__ret_new_{}", c.name),
-                c.ty,
-                true,
-            ));
-        }
-        syn.push(ColumnSchema::new(
-            alloc::string::String::from("__merge_action"),
-            DataType::Text,
-            false,
-        ));
-
-        // Expand + rewrite the projection into flat (output_name, ty, expr)
-        // triples against the synthetic schema.
-        let expanded = expand_merge_returning_items(items, target_alias, source_alias, target_cols);
-        let projection = build_projection(
-            &expanded,
-            &syn,
-            "",
-            self.sess().speaks_mysql,
-            Some(self.active_catalog()),
-        )?;
-        let columns: Vec<ColumnSchema> = projection
-            .iter()
-            .map(crate::select::ProjectedItem::to_column_schema)
-            .collect();
-
-        let ctx = self.ev_ctx(&syn, None);
-        let cancel = CancelToken::none();
-        let mut out_rows: Vec<Row<'static>> = Vec::with_capacity(records.len());
-        for rec in &records {
-            let null_block = || alloc::vec![Value::Null; t_arity];
-            let mut vals: Vec<Value<'static>> = Vec::with_capacity(syn.len());
-            vals.extend(rec.target_final.iter().cloned()); // t.col
-            vals.extend(rec.source.iter().cloned()); // s.col
-            vals.extend(rec.target_final.iter().cloned()); // bare target col
-            vals.extend(rec.old.clone().unwrap_or_else(null_block)); // __ret_old_
-            vals.extend(rec.new.clone().unwrap_or_else(null_block)); // __ret_new_
-            vals.push(Value::Text(rec.action.into())); // __merge_action
-            let syn_row = Row::new(vals);
-            let mut proj: Vec<Value<'static>> = Vec::with_capacity(projection.len());
-            for p in &projection {
-                proj.push(self.eval_expr_with_correlated(&p.expr, &syn_row, &ctx, cancel, None)?);
-            }
-            out_rows.push(Row::new(proj));
-        }
-        Ok(QueryResult::Rows {
-            columns,
-            rows: out_rows,
         })
     }
 
@@ -7322,128 +7274,6 @@ fn rewrite_returning_old_new(expr: &mut Expr) -> bool {
     }
 }
 
-/// v7.39 (round 130) — is `e` a bare `merge_action()` call?
-fn is_merge_action_call(e: &Expr) -> bool {
-    matches!(e, Expr::FunctionCall { name, args, ..}
-        if name.eq_ignore_ascii_case("merge_action") && args.is_empty())
-}
-
-/// v7.39 (round 130) — replace `merge_action()` calls anywhere in `expr` with a
-/// reference to the synthetic `__merge_action` column (the per-row action
-/// string). Mirrors `rewrite_returning_old_new`'s tree walk.
-fn rewrite_merge_action(expr: &mut Expr) {
-    match expr {
-        Expr::FunctionCall { name, args, .. }
-            if name.eq_ignore_ascii_case("merge_action") && args.is_empty() =>
-        {
-            *expr = Expr::Column(spg_sql::ast::ColumnName {
-                token: spg_sql::ast::SrcToken::NONE,
-                qualifier: None,
-                name: String::from("__merge_action"),
-            });
-        }
-        Expr::Binary { lhs, rhs, .. } => {
-            rewrite_merge_action(lhs);
-            rewrite_merge_action(rhs);
-        }
-        Expr::Unary { expr, .. } | Expr::Cast { expr, .. } | Expr::IsNull { expr, .. } => {
-            rewrite_merge_action(expr)
-        }
-        Expr::FunctionCall { args, .. } => {
-            for a in args {
-                rewrite_merge_action(a);
-            }
-        }
-        Expr::Case {
-            operand,
-            branches,
-            else_branch,
-        } => {
-            if let Some(o) = operand {
-                rewrite_merge_action(o);
-            }
-            for (c, v) in branches {
-                rewrite_merge_action(c);
-                rewrite_merge_action(v);
-            }
-            if let Some(x) = else_branch {
-                rewrite_merge_action(x);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// v7.39 (round 130) — expand a MERGE RETURNING list against the synthetic
-/// schema `build_merge_returning` builds. `*` → bare target columns; `OLD.*` /
-/// `NEW.*` → the pre/post-image blocks (aliased back to the bare column name);
-/// `t.*` / `s.*` are left for `build_projection`'s prefix expansion. Scalar
-/// expressions have `merge_action()` and `OLD.`/`NEW.` qualifiers rewritten onto
-/// the synthetic column names.
-fn expand_merge_returning_items(
-    items: &[SelectItem],
-    target_alias: &str,
-    source_alias: &str,
-    target_cols: &[ColumnSchema],
-) -> Vec<SelectItem> {
-    let mut out: Vec<SelectItem> = Vec::new();
-    for it in items {
-        match it {
-            // PG expands a bare `*` in MERGE RETURNING to the source columns
-            // first, then the target columns (the MERGE range-table order).
-            SelectItem::Wildcard => {
-                out.push(SelectItem::QualifiedWildcard(source_alias.into()));
-                out.push(SelectItem::QualifiedWildcard(target_alias.into()));
-            }
-            SelectItem::QualifiedWildcard(q) => {
-                let ql = q.to_ascii_lowercase();
-                if ql == "old" || ql == "new" {
-                    let prefix = if ql == "old" {
-                        "__ret_old_"
-                    } else {
-                        "__ret_new_"
-                    };
-                    for c in target_cols {
-                        out.push(SelectItem::Expr {
-                            expr: Expr::Column(spg_sql::ast::ColumnName {
-                                token: spg_sql::ast::SrcToken::NONE,
-                                qualifier: None,
-                                name: alloc::format!("{prefix}{}", c.name),
-                            }),
-                            alias: Some(c.name.clone()),
-                        });
-                    }
-                } else {
-                    out.push(SelectItem::QualifiedWildcard(q.clone()));
-                }
-            }
-            SelectItem::Expr { expr, alias } => {
-                let mut e = expr.clone();
-                // PG labels an unaliased column by its bare name (dropping the
-                // qualifier) and a bare `merge_action()` "merge_action". Capture
-                // that from the ORIGINAL expr, before the OLD./NEW. rewrite
-                // mangles the name into `__ret_old_*`.
-                let out_alias = if alias.is_some() {
-                    alias.clone()
-                } else if is_merge_action_call(&e) {
-                    Some(String::from("merge_action"))
-                } else if let Expr::Column(c) = &e {
-                    Some(c.name.clone())
-                } else {
-                    None
-                };
-                rewrite_merge_action(&mut e);
-                rewrite_returning_old_new(&mut e);
-                out.push(SelectItem::Expr {
-                    expr: e,
-                    alias: out_alias,
-                });
-            }
-        }
-    }
-    out
-}
-
 /// Build the INSERT column permutation `tuple_pos[c] = Some(j)` (schema
 /// column `c` is filled from the `j`-th tuple slot; `None` = fill with
 /// NULL / DEFAULT). `None` overall means the 1-1 fast path. Validates
@@ -8528,32 +8358,6 @@ impl crate::Engine {
     }
 }
 
-/// Stage 3 — insert the surviving rows under a mutable table borrow,
-/// firing BEFORE / AFTER row triggers (which may rewrite or skip a row
-/// and emit deferred embedded SQL), then apply the queued ON CONFLICT
-/// DO UPDATE rewrites. Returns the RETURNING projection rows, the
-/// deferred trigger statements, and the affected-row count.
-// v7.37.15 Phase C — the `xmin` parameter below carries the writer
-// version every row in this batch stamps on its `xmin`. The caller
-// pre-fetches it via `Engine::writer_version_for_current_stmt` so
-// all rows in the same statement share xmin (atomic commit at the
-// tx boundary).
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-/// v7.39 (round 130) — one per action a MERGE actually took, captured so a
-/// trailing `RETURNING` can project `merge_action()` / `OLD.*` / `NEW.*` / the
-/// target+source aliases after the plan applies.
-struct MergeRetRecord {
-    action: &'static str,
-    /// The row as `t.*` sees it: NEW for UPDATE/INSERT, the deleted row for DELETE.
-    target_final: Vec<Value<'static>>,
-    /// Pre-image (UPDATE/DELETE); `None` (→ NULL block) for INSERT.
-    old: Option<Vec<Value<'static>>>,
-    /// Post-image (UPDATE/INSERT); `None` (→ NULL block) for DELETE.
-    new: Option<Vec<Value<'static>>>,
-    /// The source row that drove this action (for `s.*` references).
-    source: Vec<Value<'static>>,
-}
-
 /// v7.39 (round 427) — how MySQL counts a row an upsert resolved by
 /// UPDATING an existing one. Measured on MariaDB 11, per row:
 ///
@@ -8572,6 +8376,17 @@ pub(crate) enum MysqlUpsertCount {
     Replace,
 }
 
+/// Stage 3 — insert the surviving rows under a mutable table borrow,
+/// firing BEFORE / AFTER row triggers (which may rewrite or skip a row
+/// and emit deferred embedded SQL), then apply the queued ON CONFLICT
+/// DO UPDATE rewrites. Returns the RETURNING projection rows, the
+/// deferred trigger statements, and the affected-row count.
+// v7.37.15 Phase C — the `xmin` parameter below carries the writer
+// version every row in this batch stamps on its `xmin`. The caller
+// pre-fetches it via `Engine::writer_version_for_current_stmt` so
+// all rows in the same statement share xmin (atomic commit at the
+// tx boundary).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn insert_parsed_rows(
     table: &mut spg_storage::Table,
     // 8.0.3 — the user functions an expression index may call; see

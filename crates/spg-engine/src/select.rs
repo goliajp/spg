@@ -12410,20 +12410,10 @@ pub(crate) fn build_projection(
     build_projection_hiding_tail(items, schema_cols, table_alias, mysql, 0, cat)
 }
 
-/// v7.39 (round 592) — `build_projection` with the last `hidden_tail` columns
-/// invisible to `*`.
-///
-/// The windowed-SELECT path appends a synthetic `__win_N` column per window
-/// function so the rewritten projection can reference the computed values as
-/// ordinary columns. `*` then expanded them too, and
-/// `SELECT wr.*, row_number() OVER (ORDER BY id) FROM wr` came back with an
-/// EXTRA column — the internal name's value, repeated. A wrong answer, and a
-/// silent one: the row simply had one more field than the client asked for.
-///
-/// Hidden by POSITION rather than by name, for the reason round 512 recorded
-/// about the system columns: a name test looks safe until a real column
-/// happens to carry the name. These are appended last, so the count is what
-/// identifies them.
+/// `build_projection` with the last `hidden_tail` columns invisible to `*`:
+/// the `__win_N` columns a windowed SELECT appends for its window functions,
+/// which `wr.*` would otherwise return as extra fields. Hidden by position,
+/// as the system columns are, so a real column of such a name is not lost.
 pub(crate) fn build_projection_hiding_tail(
     items: &[SelectItem],
     schema_cols: &[ColumnSchema],
@@ -12516,10 +12506,12 @@ pub(crate) fn build_projection_hiding_tail(
                 let prefix = alloc::format!("{q}.");
                 let single_table = !table_alias.is_empty() && q == table_alias;
                 let mut matched = 0usize;
-                for col in &schema_cols[..visible] {
+                // `q.*` skips the system columns too, as `*` does
+                let sys_skip = synthetic_system_positions(schema_cols);
+                for (idx, col) in schema_cols[..visible].iter().enumerate() {
                     let belongs =
                         col.name.starts_with(&prefix) || (single_table && !col.name.contains('.'));
-                    if !belongs {
+                    if !belongs || sys_skip[idx] {
                         continue;
                     }
                     matched += 1;
