@@ -3007,25 +3007,10 @@ pub(crate) fn truncate_to_column_fsp(v: Value<'static>, schema: &ColumnSchema) -
     }
 }
 
-/// v7.39.3 — apply a MySQL `FLOAT(m,d)` / `DOUBLE(m,d)`'s declared pair
-/// to a value on its way in.
-///
-/// The digits are NOT a display hint, which is what SPG's comment
-/// claimed: measured on MySQL 9.7.2, `3.14159265358979` into either
-/// `FLOAT(10,2)` or `DOUBLE(10,2)` stores `3.14`, and a value wider than
-/// `m` is refused with errno 1264 rather than stored. SPG accepted the
-/// syntax and kept the full double, so a column declared for money held
-/// more precision than its schema said.
-///
-/// The tie rule is measured, not reasoned. At `d >= 1` it is
-/// round-half-to-EVEN — eleven exactly-representable ties agree
-/// (`0.25 -> 0.2`, `0.75 -> 0.8`, `1.25 -> 1.2`, `1.75 -> 1.8`, and the
-/// negatives). At `d = 0` the ties go toward NEGATIVE INFINITY instead
-/// (`0.5 -> 0`, `1.5 -> 1`, `2.5 -> 2`, `-0.5 -> -1`), which is a
-/// different rule; non-ties round normally there (`1.6 -> 2`). Why MySQL
-/// differs between the two is not explained here — this matches the
-/// behaviour, which is what the rule about learning from PG and MySQL
-/// asks for.
+/// A MySQL `FLOAT(m,d)` / `DOUBLE(m,d)` pair applied on the way in: MySQL
+/// 9.7.2 stores `3.14` for `3.14159…` and refuses (1264) a value wider than
+/// `m`. Ties round half to even at `d >= 1` (`0.25 -> 0.2`) but toward
+/// negative infinity at `d = 0` (`0.5 -> 0`, `-0.5 -> -1`), as measured.
 pub(crate) fn round_to_column_float_md(
     v: Value<'static>,
     schema: &ColumnSchema,
@@ -3106,24 +3091,10 @@ fn column_int_bounds(schema: &ColumnSchema) -> Option<(i128, i128)> {
     })
 }
 
-/// v7.39 — what MySQL calls a value that does not fit, in the STRICT
-/// case where it refuses rather than bends.
-///
-/// Derived from `mysql_fit_warning`, so the two describe one failure the
-/// same way. The codes are NOT simply the warning's. Measured on MySQL 9.7.2,
-/// `sql_mode='STRICT_TRANS_TABLES'` versus `sql_mode=''`:
-///
-/// ```text
-///                     non-strict (warning)          strict (error)
-///   TINYINT <- 999    1264 Out of range value…      1264 (22003) same wording
-///   VARCHAR(3) <- …   1265 Data truncated…          1406 (22001) Data too long…
-///   INT <- 'abc'      1366 Incorrect integer value  1366 (HY000) same wording
-///   INT <- '12xy'     1265 Data truncated…          1265 (01000) same wording
-///   omitted NOT NULL  1364 Field … no default       1364 (HY000) same wording
-/// ```
-///
-/// The string case changes both the code and the wording. Returns the errno, the SQLSTATE MySQL pairs with it, and the message.
-/// `None` when the value fits and there is nothing to refuse.
+/// What strict MySQL 9.7.2 says of a value that does not fit: the errno,
+/// its SQLSTATE and the message, or `None` when it fits. The codes are not
+/// always the warning's: a too-long string warns 1265 but errors 1406
+/// (22001) `Data too long…`; 1264, 1366, 1265 and 1364 keep their wording.
 pub(crate) fn mysql_fit_error(
     before: &Value<'_>,
     after: &Value<'_>,
@@ -3518,6 +3489,10 @@ fn coerce_text_array_to(
         DataType::TimeTzArray => DataType::TimeTz,
         DataType::InetArray => DataType::Inet,
         DataType::XmlArray => DataType::Xml,
+        DataType::BytesArray => DataType::Bytes,
+        DataType::JsonArray => DataType::Json,
+        DataType::JsonbArray => DataType::Jsonb,
+        DataType::MoneyArray => DataType::Money,
         _ => return Ok(None),
     };
     let mut scal: alloc::vec::Vec<Option<Value<'static>>> =
@@ -3649,6 +3624,39 @@ fn coerce_text_array_to(
                 .map(|o| {
                     o.and_then(|v| match v {
                         Value::Xml(x) => Some(x.into_owned()),
+                        _ => None,
+                    })
+                })
+                .collect(),
+        ),
+        DataType::BytesArray => Value::BytesArray(
+            scal.into_iter()
+                .map(|o| {
+                    o.and_then(|v| match v {
+                        Value::Bytes(b) => Some(b.into_owned()),
+                        _ => None,
+                    })
+                })
+                .collect(),
+        ),
+        DataType::JsonArray | DataType::JsonbArray => {
+            let items = scal.into_iter().map(|o| {
+                o.and_then(|v| match v {
+                    Value::Json(j) | Value::Text(j) => Some(j.into_owned()),
+                    _ => None,
+                })
+            });
+            if target == DataType::JsonArray {
+                Value::JsonArray(items.collect())
+            } else {
+                Value::JsonbArray(items.collect())
+            }
+        }
+        DataType::MoneyArray => Value::MoneyArray(
+            scal.into_iter()
+                .map(|o| {
+                    o.and_then(|v| match v {
+                        Value::Money(m) => Some(m),
                         _ => None,
                     })
                 })
@@ -4302,23 +4310,10 @@ pub(crate) fn jsonb_scalar_for_cast(s: &str, target: &str) -> Result<JsonbScalar
         Err(_) => Err(jsonb_cast_type_error("value", target)),
     }
 }
-/// v7.39 (round 263) — normalise a value being written into a COMPOSITE
-/// column before the generic coercion runs.
-///
-/// A composite column stores JSON keyed by FIELD NAME, and the field
-/// names are PG-observable (`row_to_json(col)` keys by them, probed).
-/// Two inputs reached the column without ever being labelled by the
-/// target type:
-///   * `ROW('elm', 999)` carries the constructor's placeholder names
-///     `f1`/`f2`, so the stored object had the wrong keys and the read
-///     side — which looks fields up BY NAME — rebuilt an all-NULL
-///     record: silent data loss, `(elm,999)` came back as `(,)`.
-///   * a record TEXT literal (`'("oak ave",111)'`) was stored verbatim,
-///     which is not JSON at all, so the read side's parse failed and
-///     field access errored.
-/// Relabelling through the declared type also COERCES each field to its
-/// declared type, which is what refuses `ROW('x','notanint')::addr`.
-/// Returns the value untouched for a non-composite column.
+/// A value written into a composite column, relabelled by the declared
+/// type's field names (a `ROW(…)` carries `f1`, `f2`) and each field coerced
+/// to its type; a record text literal is parsed. Without it the stored JSON
+/// had the wrong keys and read back as all NULL. Other columns: untouched.
 pub(crate) fn normalize_composite_for_column(
     v: Value<'static>,
     col: &ColumnSchema,
@@ -4430,24 +4425,9 @@ pub(crate) fn mysql_bytes_for_column(
     }
 }
 
-/// v7.39 (round 544) — `timetz → time` and `interval → time`.
-///
-/// Measured on PG18:
-///
-/// ```text
-///     '10:20:30.5'::timetz::time      10:20:30.5   (the zone is dropped,
-///                                                   the wall clock kept)
-///     '25:00:00'::interval::time      01:00:00     (modulo 24 hours)
-///     '-1 hour'::interval::time       23:00:00     (and negatives wrap)
-///     '1 day 02:00:00'::interval::time 02:00:00    (days do not count)
-/// ```
-///
-/// `time → timetz` and `timestamp(tz) → time` are NOT here: the first
-/// needs the session zone to attach, and the second needs to know which
-/// of the two timestamp types the source was — `Value::Timestamp` is
-/// the same variant for both, so answering from the value would be
-/// right for `timestamp` and off by the session offset for
-/// `timestamptz`. An error beats a silent wrong answer.
+/// `timetz → time` (the zone dropped) and `interval → time` (modulo 24
+/// hours, negatives wrap, days ignored), as PG18. `timestamp(tz) → time` is
+/// not here: `Value::Timestamp` holds both, and the zone cannot be told.
 fn try_coerce_time_family(
     v: &Value<'static>,
     expected: DataType,
@@ -6250,7 +6230,11 @@ pub(crate) fn coerce_value(
             | DataType::TimeTzArray
             | DataType::InetArray
             | DataType::XmlArray
-            | DataType::UuidArray),
+            | DataType::UuidArray
+            | DataType::BytesArray
+            | DataType::JsonArray
+            | DataType::JsonbArray
+            | DataType::MoneyArray),
         ) => coerce_text_array_to(items, dt, col_name)?,
         // v7.39 (round 326, V43) — the same targets from a STRING LITERAL.
         // `'{1,2}'::int[]` had a Text arm and worked; `'{…}'::timestamp[]`,
@@ -6266,7 +6250,11 @@ pub(crate) fn coerce_value(
             | DataType::TimeArray
             | DataType::TimeTzArray
             | DataType::InetArray
-            | DataType::XmlArray),
+            | DataType::XmlArray
+            | DataType::BytesArray
+            | DataType::JsonArray
+            | DataType::JsonbArray
+            | DataType::MoneyArray),
         ) => {
             let items = decode_text_array_literal(&s).map_err(|_| {
                 EngineError::Eval(EvalError::TypeMismatch {
@@ -6274,9 +6262,6 @@ pub(crate) fn coerce_value(
                 })
             })?;
             coerce_text_array_to(items, dt, col_name)?
-        }
-        (Value::TextArray(items), DataType::MoneyArray) if items.is_empty() => {
-            Some(Value::MoneyArray(alloc::vec::Vec::new()))
         }
         // v7.37.5 ship triage — IntArray(empty) widens to
         // SmallIntArray for the `INSERT INTO t (xs) VALUES

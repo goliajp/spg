@@ -9220,10 +9220,7 @@ fn value_to_pg_text<'a>(
         Value::IntArray2D(rows) => into_arena(&spg_engine::format_int_2d_text_pub(rows)),
         Value::BigIntArray2D(rows) => into_arena(&spg_engine::format_bigint_2d_text_pub(rows)),
         Value::TextArray2D(rows) => into_arena(&spg_engine::format_text_2d_text_pub(rows)),
-        // v7.39 — the 1-D array family was MISSING here entirely and
-        // fell through to the Debug placeholder (found when
-        // array_agg over the wire printed `IntArray([Some(5), …])`).
-        // Canonical PG array text via the shared eval formatters.
+        // one-dimensional arrays as PG's array text
         Value::TextArray(items) => into_arena(&spg_engine::eval::format_text_array(items)),
         Value::IntArray(items) => into_arena(&spg_engine::eval::format_int_array(items)),
         Value::BigIntArray(items) => into_arena(&spg_engine::eval::format_bigint_array(items)),
@@ -9250,12 +9247,13 @@ fn value_to_pg_text<'a>(
                     None => out.push_str("NULL"),
                     Some(t) => {
                         let abbr = tz.abbrev_at(*t);
-                        out.push_str(&spg_engine::eval::format_timestamptz_tz(
+                        let text = spg_engine::eval::format_timestamptz_tz(
                             *t,
                             style,
                             tz.offset_at(*t),
                             abbr.as_deref(),
-                        ));
+                        );
+                        spg_engine::eval::push_array_element(&mut out, &text);
                     }
                 }
             }

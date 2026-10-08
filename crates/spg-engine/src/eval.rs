@@ -112,7 +112,7 @@ pub use format::{
     format_interval_array_styled, format_interval_styled, format_real_mysql, format_real_styled,
     format_timestamp_array_styled, format_timestamp_styled, format_timestamptz_styled,
     format_timestamptz_tz, parse_date_literal_ordered, parse_timestamp_literal_ordered,
-    parse_timestamp_literal_tz_ordered,
+    parse_timestamp_literal_tz_ordered, push_array_element,
 };
 use functions::apply_function;
 use inet::{inet_host, inet_masklen, inet_network, inet_op_bool_result};

@@ -491,7 +491,7 @@ fn array_styled<T>(items: &[Option<T>], mut f: impl FnMut(&T) -> String) -> Stri
 /// which never quoted, because none of the types it rendered had ever produced a
 /// space. `array_agg(interval)` does — and the differential caught it the moment
 /// round 73 gave that aggregate its real element type.
-fn push_array_element(out: &mut String, s: &str) {
+pub fn push_array_element(out: &mut String, s: &str) {
     let needs_quote = s.is_empty()
         || s.eq_ignore_ascii_case("null")
         || s.chars()
