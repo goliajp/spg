@@ -21,8 +21,20 @@ pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> 
     if carried || !msg.contains("does not exist") {
         return found;
     }
-    // a database PostgreSQL does not find is pointed at nowhere
-    if msg.starts_with("database ") {
+    // a database or a role PostgreSQL does not find is pointed at nowhere,
+    // and a type named only in a string argument (`has_type_privilege`)
+    let in_a_string_only = |name: &str| identifier_position(sql, Dialect::PG, name).is_none();
+    let cast_to_regrole = msg.split('"').nth(1).is_some_and(|name| {
+        let spelled = format!("'{name}'::regrole");
+        sql.to_ascii_lowercase()
+            .contains(&spelled.to_ascii_lowercase())
+    });
+    if msg.starts_with("database ")
+        || (msg.starts_with("role ") && !cast_to_regrole)
+        || (found.is_none()
+            && msg.starts_with("type ")
+            && msg.split('"').nth(1).is_some_and(in_a_string_only))
+    {
         return None;
     }
     let found = found.or_else(|| {

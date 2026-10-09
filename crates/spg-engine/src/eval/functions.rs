@@ -12,6 +12,7 @@ use crate::eval::NO_FUNCTION_HINT;
 
 mod object_privilege_fns;
 mod operator_call;
+mod privilege_roles;
 mod type_privilege_fns;
 mod user_call;
 pub(crate) mod user_first;
@@ -16452,6 +16453,13 @@ fn apply_function_dispatch(
         // word must be a real table privilege (22023). SPG's single-role model
         // then always grants it. The other members of the family keep the
         // unconditional `true`.
+        // a role named that does not exist is refused before anything else
+        n if n.starts_with("has_")
+            && n.ends_with("_privilege")
+            && let Some(e) = privilege_roles::missing_role(n, args, ctx) =>
+        {
+            Err(e)
+        }
         "has_table_privilege" => {
             if let Some(answer) = object_privilege_fns::by_oid(name, args, ctx) {
                 return answer;
@@ -16468,14 +16476,25 @@ fn apply_function_dispatch(
                 return Ok(Value::Null);
             }
             object_privilege_fns::written_usage(tbl_arg, ctx)?;
+            // a relation the catalog does not store may be a system one
+            let mut system = false;
             if let Some(name) = regclass_name_of(tbl_arg)
                 && let Some(cat) = ctx.catalog
                 && cat.get(&spg_sql::namespace::key_from_text(&name)).is_none()
                 && cat.view(&spg_sql::namespace::key_from_text(&name)).is_none()
             {
-                return Err(EvalError::TypeMismatch {
-                    detail: alloc::format!("relation \"{name}\" does not exist"),
-                });
+                let key = spg_sql::namespace::key_from_text(&name);
+                let info_schema = name
+                    .strip_prefix("information_schema.")
+                    .and_then(spg_sql::catalog_registry::information_schema_relation_oid);
+                if info_schema.is_none()
+                    && crate::eval::regclass_oid_for(cat, &key, name.contains('.')).is_none()
+                {
+                    return Err(EvalError::TypeMismatch {
+                        detail: alloc::format!("relation \"{name}\" does not exist"),
+                    });
+                }
+                system = true;
             }
             if let Value::Text(p) = priv_arg {
                 // A trailing " WITH GRANT OPTION" is legal on every word.
@@ -16509,6 +16528,13 @@ fn apply_function_dispatch(
             let (Some(name), Some(cat)) = (regclass_name_of(tbl_arg), ctx.catalog) else {
                 return Ok(Value::Bool(true));
             };
+            if let (true, Value::Text(p)) = (system, priv_arg)
+                && let Some(bit) = crate::acl::priv_from_word(p.as_ref())
+            {
+                return Ok(Value::Bool(privilege_roles::system_relation_privilege(
+                    args, bit, ctx,
+                )));
+            }
             let key = spg_sql::namespace::key_from_text(&name);
             let (owner, acl) = match cat.get(&key) {
                 Some(t) => (t.schema().owner.clone(), None),
@@ -16523,6 +16549,7 @@ fn apply_function_dispatch(
             let Some(bit) = crate::acl::priv_from_word(p.as_ref()) else {
                 return Ok(Value::Bool(true));
             };
+
             let role = if args.len() == 3 {
                 match &args[0] {
                     Value::Text(r) => alloc::string::String::from(r.as_ref()),
@@ -16695,12 +16722,7 @@ fn apply_function_dispatch(
             // an embedded engine's user store can be empty while `pg_roles`
             // lists the bootstrap superuser.
             let directory = ctx.engine.map(crate::role_directory::RoleDirectory::of);
-            let known = |name: &str| -> bool {
-                directory.as_ref().is_some_and(|d| {
-                    d.entries().iter().any(|e| e.name.eq_ignore_ascii_case(name))
-                }) || ctx.users.is_some_and(|u| u.contains(name))
-                    || crate::role_directory::predefined_role(name)
-            };
+            let known = |name: &str| privilege_roles::role_known(name, ctx);
             let by_name: Option<alloc::string::String> = match role_arg {
                 Value::Null => return Ok(Value::Null),
                 Value::Text(r) => Some(alloc::string::String::from(r.as_ref())),
@@ -18638,34 +18660,9 @@ fn apply_function_dispatch(
         // don't get "unknown function" errors.
         "current_catalog" => Ok(Value::text("spg")),
         "current_role" => Ok(Value::text(current_role_from_ctx(ctx))),
-        // v7.37.43-T4 — PG advisory locks. SPG is single-writer +
-        // single-process; the engine holds its own exclusive RwLock
-        // on the write path, so there's no concurrent-writer race
-        // for advisory locks to mediate. `sqlx::migrate!()` issues
-        // `pg_advisory_lock($1)` / `pg_advisory_unlock($1)` around
-        // its migration set so two parallel migrators don't double-
-        // apply; under SPG semantics those calls become no-ops that
-        // return `void` / `bool true` per PG's signatures, so the
-        // sqlx migration pipeline runs end-to-end. Same applies to
-        // every drop-in customer (mailrs, sentori, any sqlx-shaped
-        // app) — they get advisory-lock acceptance for free without
-        // a customer-side code change. Reservation-level functions
-        // (`pg_try_advisory_lock` / `_unlock_all`) match the same
-        // contract — true on lock attempt, true on unlock, void on
-        // unlock_all — because under single-writer there's nothing
-        // a real lock would block.
-        // v7.39 (round 279) — REAL advisory locks, keyed in the shared
-        // engine by the announcing session.
-        //
-        // The stub they replace returned `true` unconditionally, on the
-        // reasoning that "SPG is single-writer, so there is no
-        // concurrent-writer race for advisory locks to mediate". That
-        // holds for a single STATEMENT. An advisory lock guards a
-        // logical section spanning several — sqlx::migrate!(), the
-        // example the old comment named, does check-then-apply — and
-        // SPG's per-statement write lock does not stop two connections
-        // interleaving between statements. Both migrators got `true`
-        // and both applied.
+        // real advisory locks, keyed in the shared engine by the session:
+        // they guard sections spanning several statements (a migrator's
+        // check-then-apply), which the per-statement write lock does not
         "pg_advisory_lock" | "pg_advisory_xact_lock" | "pg_advisory_lock_shared"
         | "pg_advisory_xact_lock_shared" => {
             // Reached only if the statement-level pre-pass did not
