@@ -43,6 +43,7 @@ mod encodings;
 mod format;
 pub(crate) mod functions;
 mod inet;
+mod json_concat;
 pub(crate) mod math;
 pub(crate) mod reg_arrays;
 pub(crate) mod reg_types;
@@ -3732,8 +3733,10 @@ fn eval_concat_arm(
     if ctx.mysql_dialect {
         return apply_binary_mysql_unsigned(BinOp::Concat, lhs, rhs, l, r, ctx);
     }
-    // a refused `||` names an untyped literal `unknown`, which only the
-    // expression can tell from `'x'::text`
+    if let Some(v) = json_concat::as_text(lhs, rhs, &l, &r, ctx) {
+        return v;
+    }
+    // a refused `||` names an untyped `unknown` literal
     let untyped = is_unknown_string_literal(lhs) || is_unknown_string_literal(rhs);
     binop::apply_binary(BinOp::Concat, l, r).map_err(|e| {
         if untyped {
@@ -3994,13 +3997,8 @@ fn eval_function_call_inner(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
-    // 9.0.0 — the populate-record family in a SELECT LIST. In a FROM it
-    // is a table function and the executor resolves its row shape from
-    // the catalog; as a scalar it answers the composite itself, which
-    // PostgreSQL 18.6 prints as `(1,,)`. SPG had no scalar arm at all,
-    // so the select-list spelling said the function does not exist.
-    // The shape comes from the first argument's CAST target, which only
-    // the AST carries — hence here rather than in the value dispatch.
+    // the populate-record family as a scalar answers the composite, shaped
+    // by its first argument's cast target, which only the AST carries
     if matches!(
         name.to_ascii_lowercase().as_str(),
         "json_populate_record" | "jsonb_populate_record"

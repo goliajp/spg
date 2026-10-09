@@ -733,6 +733,7 @@ mod e2e_statement_atomicity_903;
 mod e2e_statistics_ext_920;
 mod e2e_table_rename_refs_920;
 mod e2e_table_set_schema_920;
+mod e2e_text_jsonb_concat_920;
 mod e2e_text_key_writes_903;
 mod e2e_user_type_arrays_920;
 mod e2e_volatile_inputs_survive_restart_904;
