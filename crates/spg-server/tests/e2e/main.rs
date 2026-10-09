@@ -203,6 +203,7 @@ mod e2e_enum_type_oid_920;
 mod e2e_error_caret_900;
 mod e2e_error_position_900;
 mod e2e_error_position_round95;
+mod e2e_error_wording_920;
 mod e2e_exclude_wire_round217;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_explain;

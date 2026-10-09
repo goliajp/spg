@@ -800,15 +800,9 @@ fn try_pure_count_star_short_circuit(
     })
 }
 
-/// v7.39 (round 528) — a GROUP BY name that names an output column.
-///
-/// `SELECT date_trunc('day', ts) AS d, count(*) FROM t GROUP BY d` is the
-/// canonical daily rollup, and it answered `column "d" does not exist`.
-/// Both PG and MySQL take a GROUP BY identifier that matches an output
-/// alias and group by the expression behind it; only grouping by a real
-/// column or an ordinal worked here.
-///
-/// Precedence is PG's, measured: an INPUT column of that name WINS.
+/// A GROUP BY name that names an output column groups by the expression
+/// behind it (`GROUP BY d` for `date_trunc('day', ts) AS d`), and an
+/// aggregate key is refused. An INPUT column of that name wins, as in PG:
 /// `SELECT v AS ts … GROUP BY ts` on a table that has a `ts` column
 /// groups by the column, which is why PG then rejects the ungrouped `v` —
 /// so the alias is consulted only when nothing else answers to the name.
@@ -818,7 +812,15 @@ fn resolve_group_by_aliases(
     schema_cols: &[ColumnSchema],
 ) -> Result<Vec<Expr>, EvalError> {
     let mut out = Vec::with_capacity(keys.len());
+    let refused = || EvalError::TypeMismatch {
+        detail: alloc::string::String::from("aggregate functions are not allowed in GROUP BY"),
+    };
     for key in keys {
+        // an aggregate key, written or reached by ordinal (the parser put
+        // the item's expression in its place)
+        if contains_aggregate(&key) {
+            return Err(refused());
+        }
         let Expr::Column(c) = &key else {
             out.push(key);
             continue;
@@ -840,13 +842,7 @@ fn resolve_group_by_aliases(
         });
         match target {
             // PG's wording for the one alias that cannot be grouped by.
-            Some(e) if contains_aggregate(e) => {
-                return Err(EvalError::TypeMismatch {
-                    detail: alloc::string::String::from(
-                        "aggregate functions are not allowed in GROUP BY",
-                    ),
-                });
-            }
+            Some(e) if contains_aggregate(e) => return Err(refused()),
             Some(e) => out.push(e.clone()),
             // Not an alias either — leave it, so the resolver reports the
             // missing column as it always did.

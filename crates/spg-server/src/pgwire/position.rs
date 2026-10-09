@@ -117,6 +117,7 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     .strip_prefix("invalid input syntax for type ")
                     .filter(|_| !initcond)
                     .or_else(|| msg.strip_prefix("invalid input value for enum "))
+                    .or_else(|| bare_msg.strip_prefix("malformed array literal: "))
                     .and_then(|rest| rest.split('"').nth(1))
                 {
                     return spg_sql::parser::string_literal_position(
@@ -139,6 +140,14 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                 }
                 // A malformed reg* literal: the caret is under the literal.
                 let bare = crate::strip_internal_error_prefixes(&msg);
+                // an aggregate grouped by: at the aggregate call
+                if bare == "aggregate functions are not allowed in GROUP BY" {
+                    return spg_sql::element_position::call_position_preferring_group_by(
+                        sql,
+                        spg_sql::lexer::Dialect::PG,
+                        spg_engine::aggregate::is_aggregate_name,
+                    );
+                }
                 // an operator no types match: at the operator
                 if bare.starts_with("collations are not supported by type ") {
                     let pg = spg_sql::lexer::Dialect::PG;

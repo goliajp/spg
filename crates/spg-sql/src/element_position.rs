@@ -221,3 +221,23 @@ pub fn operator_position(input: &str, dialect: lexer::Dialect, op: &str) -> Opti
     })?;
     text.position(i)
 }
+
+/// The 1-based position of the first call `name(` whose name `is_name`
+/// accepts, looked for after the first `GROUP` and else from the start.
+#[must_use]
+pub fn call_position_preferring_group_by(
+    input: &str,
+    dialect: lexer::Dialect,
+    is_name: impl Fn(&str) -> bool,
+) -> Option<usize> {
+    let text = Text::of(input, dialect)?;
+    let call = |i: usize| {
+        matches!(&text.tokens[i], Token::Ident(n) if is_name(n))
+            && matches!(text.tokens.get(i + 1), Some(Token::LParen))
+    };
+    let group = text.tokens.iter().position(|t| matches!(t, Token::Group));
+    let i = group
+        .and_then(|g| (g..text.tokens.len()).find(|&i| call(i)))
+        .or_else(|| (0..text.tokens.len()).find(|&i| call(i)))?;
+    text.position(i)
+}

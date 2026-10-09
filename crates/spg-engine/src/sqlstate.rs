@@ -133,11 +133,10 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         if msg.contains("arguments to GROUPING must be grouping expressions") {
             return (alloc::borrow::Cow::Borrowed("42803"), msg);
         }
-        // v7.39 (round 620) — an ungrouped column is the same class. It used
-        // to reach the wire as 42703 UNDEFINED_COLUMN, because the engine
-        // reported it as a column that does not exist; now it says what it is,
-        // and the code says so too.
-        if msg.contains("must appear in the GROUP BY clause") {
+        // an ungrouped column, and an aggregate grouped by, are the same class
+        if msg.contains("must appear in the GROUP BY clause")
+            || msg.contains("aggregate functions are not allowed in GROUP BY")
+        {
             return (alloc::borrow::Cow::Borrowed("42803"), msg);
         }
         // A cast target or a function argument (named unquoted) that names
@@ -282,6 +281,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         || msg.contains("invalid input value for enum ")
         || msg.contains("invalid Roman numeral")
         || msg.contains("invalid cidr value")
+        || msg.contains("malformed array literal")
     {
         "22P02"
     // v7.39 (read01 utils/adt, float.c) — inverse-trig domain

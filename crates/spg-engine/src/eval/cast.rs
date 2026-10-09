@@ -2465,7 +2465,7 @@ fn cast_numeric_to_float(v: Value) -> Result<Value, EvalError> {
             // with the Named-cast coerce path so `::float` and `::float8` agree.
             if t.parse::<f64>().is_err() {
                 return Err(EvalError::TypeMismatch {
-                    detail: format!("cannot parse {s:?} as float"),
+                    detail: format!("invalid input syntax for type double precision: \"{s}\""),
                 });
             }
             crate::conversions::parse_float8(t)
