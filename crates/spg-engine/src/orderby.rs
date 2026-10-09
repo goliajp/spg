@@ -186,43 +186,13 @@ pub(crate) fn numeric_bignum_cmp(a: &Value, b: &Value) -> Option<core::cmp::Orde
     }
 }
 
-/// v7.39 (round 643, F32) — there are FOUR value comparators in the
-/// engine: this one, `eval::values::value_cmp` (GREATEST / LEAST),
-/// `aggregate::value_cmp` (min / max) and the ordering match inside
-/// `eval::binop::compare` (the operators). They cover different variant
-/// sets and that looks like drift, but converging them is not a
-/// mechanical merge: **each has a different fallback**, and the
-/// fallback is what covers the variants the arm list omits.
-///
-/// This one falls back to comparing `format!("{:?}")` of the two
-/// values. `eval::values::value_cmp` delegates to the operator
-/// comparison instead. `aggregate::value_cmp` has its own.
-///
-/// Round 643 probed the difference — UUID / bytea / macaddr / time /
-/// money / inet under both ORDER BY and min/max, plus a TIME pair
-/// constructed specifically to break a Debug-string ordering
-/// (3_600_000_000 against 32_400_000_000, where string order and
-/// numeric order disagree) — and SPG matched PG18 on every one. ORDER
-/// BY extracts a numeric key before reaching here, which is why.
-///
-/// So the drift is latent, and a union would CHANGE behaviour on the
-/// paths where a fallback currently answers. If this is converged, the
-/// shape is a shared `Option<Ordering>` core with each caller keeping
-/// its own fallback — not one function with the union of the arms.
-/// Order two strings, deciding on the first differing byte in the loop
-/// rather than in a call to `memcmp`.
-///
-/// v7.38.19 — a 400,000-row sort over 192-byte distinct text spent 43%
-/// of its working samples inside `_platform_memcmp` (609 leaf samples
-/// plus 258 in its stub), which is what `str`'s own `Ord` reaches. It
-/// is not that comparing the bytes is expensive: two unrelated strings
-/// differ in their FIRST byte fifteen times out of sixteen, so the
-/// comparison is over immediately and the call around it is the whole
-/// cost, ~7.4 M times.
-///
-/// The bounded loop answers those in the caller. The tail hands the
-/// rare equal-prefix pair back to `[u8]`'s comparison, which re-reads
-/// the sixteen bytes -- correct, and rare enough not to matter.
+/// One of four value comparators (with `eval::values::value_cmp`,
+/// `aggregate::value_cmp` and `eval::binop::compare`); each keeps its own
+/// fallback for the variants its arms omit, so merging them would change
+/// answers. ORDER BY extracts a key before reaching here.
+/// Order two strings, deciding on the first differing byte in a loop: two
+/// unrelated strings differ in their first byte almost always, and the
+/// `memcmp` call around that comparison was 43% of a 400,000-row sort.
 #[inline]
 pub(crate) fn str_cmp_prefix_first(a: &str, b: &str) -> core::cmp::Ordering {
     let (x, y) = (a.as_bytes(), b.as_bytes());
@@ -2203,7 +2173,14 @@ pub(crate) fn cmp_multi_key_in(
 /// to an enum, and the value is one of the type's labels, return its 0-based ordinal in the
 /// enum's declaration order — the key PG sorts by (enumsortorder). Else
 /// `None`, so the caller falls back to the normal value key.
-pub(crate) fn enum_order_ordinal(expr: &Expr, v: &Value, ctx: &EvalContext) -> Option<f64> {
+pub(crate) fn enum_order_value(
+    expr: &Expr,
+    v: &Value,
+    ctx: &EvalContext,
+) -> Option<Value<'static>> {
+    if matches!(v, Value::TextArray(_)) {
+        return crate::enum_arrays::order_value(crate::enum_arrays::array_labels(expr, ctx)?, v);
+    }
     let Value::Text(label) = v else { return None };
     // a cast to an enum, or to a domain over one, sorts by that enum
     if let Expr::Cast {
@@ -2223,7 +2200,7 @@ pub(crate) fn enum_order_ordinal(expr: &Expr, v: &Value, ctx: &EvalContext) -> O
             .iter()
             .position(|l| l.as_str() == label.as_ref())?;
         #[allow(clippy::cast_precision_loss)]
-        return Some(ord as f64);
+        return Some(Value::Float(ord as f64));
     }
     let Expr::Column(c) = expr else { return None };
     let pos = eval::find_column_pos(c, ctx)?;
@@ -2249,7 +2226,7 @@ pub(crate) fn enum_order_ordinal(expr: &Expr, v: &Value, ctx: &EvalContext) -> O
             .position(|l| l.as_str() == label.as_ref())?
     };
     #[allow(clippy::cast_precision_loss)]
-    Some(ord as f64)
+    Some(Value::Float(ord as f64))
 }
 
 pub(crate) fn build_order_keys(
@@ -2581,11 +2558,9 @@ fn build_order_keys_in(
             } else {
                 OrderKey::NullSmall
             });
-        } else if let Some(ord) = enum_order_ordinal(&o.expr, v, ctx) {
-            // Enum columns sort by declaration order (enumsortorder), not
-            // the label text: `ORDER BY mood` puts 'sad' < 'ok' < 'happy'
-            // when that is the CREATE TYPE order, not alphabetical.
-            keys.push(OrderKey::Num(ord));
+        } else if let Some(ranked) = enum_order_value(&o.expr, v, ctx) {
+            // an enum (or an array of one) sorts by declaration order
+            keys.push(crate::select::value_to_order_key(&ranked)?);
         } else if ctx.mysql_dialect
             && matches!(v, Value::Text(_) | Value::BpChar(_))
             && collations.get(i).is_none_or(Option::is_none)

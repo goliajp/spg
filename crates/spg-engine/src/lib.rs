@@ -70,6 +70,7 @@ mod dml;
 mod drop_routine;
 mod dump;
 mod encodings;
+mod enum_arrays;
 mod envelope;
 pub mod eval;
 mod execute;
@@ -971,19 +972,10 @@ struct TxState {
     deferred_uc_tables: alloc::collections::BTreeSet<String>,
 }
 
-/// v7.11.0 — frozen read-only view of the engine's committed state.
-/// Constructed via [`Engine::clone_snapshot`]. Holds clones of the
-/// catalog, statistics, clock function, and row-cap config — the
-/// four fields the `execute_readonly` path actually reads. Cheap to
-/// `Clone` (each clone shares the underlying `PersistentVec` row
-/// storage; only the trie root pointers copy). Send + Sync so a
-/// snapshot can be moved across `tokio::task::spawn_blocking`
-/// boundaries without coordination.
-///
-/// The contract: a snapshot reflects the engine's state at the
-/// moment `clone_snapshot()` returned. Subsequent writes to the
-/// engine are NOT visible. Callers who need fresher data take a
-/// new snapshot.
+/// A frozen read-only view of the engine's committed state, from
+/// [`Engine::clone_snapshot`]: the catalog, statistics, clock and row cap
+/// the read path uses, cheap to clone and `Send + Sync`. Writes after it
+/// was taken are not visible in it.
 #[derive(Debug, Clone)]
 pub struct CatalogSnapshot {
     catalog: Catalog,

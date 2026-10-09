@@ -643,8 +643,8 @@ impl Engine {
                                 Some(v) => v.clone(),
                                 None => eval::eval_expr(e, row, &ctx)?,
                             };
-                            let v = match crate::orderby::enum_order_ordinal(e, &v, &ctx) {
-                                Some(ord) => Value::Float(ord),
+                            let v = match crate::orderby::enum_order_value(e, &v, &ctx) {
+                                Some(ranked) => ranked,
                                 None => v,
                             };
                             Ok((v, *desc, *nf))
@@ -836,8 +836,8 @@ impl Engine {
                     // `ORDER BY <enum col>` of a windowed query sorted by the
                     // label's TEXT, not by member order. The window values were
                     // right and only the row order was wrong — silently.
-                    match crate::orderby::enum_order_ordinal(&e, &key, &ext_ctx) {
-                        Some(ord) => keys.push(value_to_order_key(&Value::Float(ord))?),
+                    match crate::orderby::enum_order_value(&e, &key, &ext_ctx) {
+                        Some(ranked) => keys.push(value_to_order_key(&ranked)?),
                         None => keys.push(value_to_order_key(&key)?),
                     }
                 }
@@ -5921,8 +5921,8 @@ impl Engine {
                             // member order. Silently wrong rows, not an error.
                             let v = srf_order_key(ob, *oc, out, r, &scan_ctx)?;
                             Ok(
-                                match crate::orderby::enum_order_ordinal(&ob.expr, &v, &scan_ctx) {
-                                    Some(ord) => Value::Float(ord),
+                                match crate::orderby::enum_order_value(&ob.expr, &v, &scan_ctx) {
+                                    Some(ranked) => ranked,
                                     None => v,
                                 },
                             )

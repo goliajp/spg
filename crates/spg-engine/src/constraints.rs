@@ -201,25 +201,10 @@ fn pick_pk_index_column(
     })
 }
 
-/// The arbiter column sets an ON CONFLICT clause watches, by PG's rules:
-///
-///   * a BARE `ON CONFLICT` (no target) arbitrates on EVERY unique
-///     constraint and unique index — SPG used to pick the FIRST one, so a
-///     row conflicting on any other raised a duplicate-key error straight
-///     through the DO NOTHING;
-///   * an EXPLICIT `(cols)` target must match a unique constraint or a
-///     unique index; a column set nothing enforces is 42P10 "there is no
-///     unique or exclusion constraint matching the ON CONFLICT
-///     specification" — SPG accepted any column list and quietly
-///     arbitrated on values nothing guarantees unique;
-///   * a table with no unique anything still accepts the bare form (no
-///     arbiter simply means no conflict is possible).
-///
-/// Each entry is (column positions, nulls_not_distinct).
-/// v7.38.5 — one arbiter an `ON CONFLICT` clause watches: the key
-/// columns, whether its NULLs compare equal, and the partial index's
-/// predicate when it has one (rows the predicate rejects are not in
-/// the index and so cannot conflict on it).
+/// One arbiter an `ON CONFLICT` clause watches: its key columns, whether
+/// NULLs compare equal, and a partial index's predicate. A bare `ON
+/// CONFLICT` watches every unique constraint and index; an explicit target
+/// must match one (else 42P10); a table with none takes the bare form.
 pub(crate) struct Arbiter {
     pub(crate) key: ArbiterKey,
     /// Whether NULLs in the key compare equal (`NULLS NOT DISTINCT`).
@@ -3561,13 +3546,19 @@ pub(crate) fn enforce_check_constraints(
             domain_checks_per_col.push((idx, dname.clone(), parsed_for_col));
         }
     }
-    // a domain over an enum takes only the enum's labels
+    // a domain over an enum takes only the enum's labels (an array of the
+    // domain had each element checked as it was assigned)
     let domain_enums: alloc::vec::Vec<(usize, &str, &spg_storage::EnumDef)> = schema
         .columns
         .iter()
         .enumerate()
         .filter_map(|(i, c)| {
-            let e = catalog.domain_enum_base(c.user_domain_type.as_deref()?)?;
+            let d = c.user_domain_type.as_deref()?;
+            catalog
+                .domain_types()
+                .get(d)
+                .filter(|dom| dom.base_type == c.ty)?;
+            let e = catalog.domain_enum_base(d)?;
             Some((i, e, catalog.enum_types().get(e)?))
         })
         .collect();

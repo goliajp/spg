@@ -1478,29 +1478,12 @@ fn non_boolean_literal_type(e: &Expr) -> Option<&'static str> {
     }
 }
 
-/// v7.39 (round 621) — `AND` / `OR`, evaluated the way PG evaluates them.
-///
-/// Round 620 handled the unknown literal here; round 621 adds the part that
-/// makes `WHERE x <> 0 AND 1/x > 0` work at all. SPG evaluated both sides
-/// always, so the guard idiom — the whole reason that predicate is written
-/// that way — raised on the very rows the guard exists to exclude. Measured
-/// against PG: `false AND (1/0 = 0)` answers `f`, `true OR (1/0 = 0)` answers
-/// `t`, and a filter guarded that way returns its rows.
-///
-/// PG affords that AND still refuses `false AND 1`, because the two happen at
-/// different times: the operand types are checked during ANALYSIS, before any
-/// evaluation, and the short circuit is a RUN-TIME decision. Both parts are
-/// here — the right-hand operand's type is read statically (it is the side
-/// that may go unevaluated), and only a type that is definitively known and
-/// definitively not boolean is refused. An unknown type is left alone, so a
-/// shape the describer cannot type keeps the old behaviour rather than
-/// earning a spurious error.
-///
-/// Order is PG's too, and it is strictly left-first: `(1/0 = 0) AND false`
-/// raises on both, because the left is evaluated before anything can decide
-/// that it did not need to be.
-///
-/// Out-of-line so it costs `eval_expr` no frame (the round-305 frame cliff).
+/// `AND` / `OR` as PG evaluates them: left first, and the right side only
+/// when it can still decide, so `WHERE x <> 0 AND 1/x > 0` works and
+/// `false AND (1/0 = 0)` is `f`. The right side's type is still checked
+/// up front (PG checks types before running): `false AND 1` is refused,
+/// while a type the describer cannot name is left alone. Out of line so it
+/// costs `eval_expr` no stack frame.
 #[inline(never)]
 fn eval_connective(
     lhs: &Expr,
@@ -2208,6 +2191,8 @@ fn mysql_int_operand(v: &Value<'_>) -> Option<i128> {
 
 fn expr_enum_type_name<'e>(e: &'e Expr, columns: &'e [ColumnSchema]) -> Option<&'e str> {
     match e {
+        // an element of an array of the enum is the enum
+        Expr::ArraySubscript { target, .. } => expr_enum_type_name(target, columns),
         Expr::Cast {
             target: CastTarget::Named(n),
             ..
@@ -2252,6 +2237,9 @@ pub(crate) fn enum_ord_cmp(
     a: &Value<'_>,
     b: &Value<'_>,
 ) -> Option<core::cmp::Ordering> {
+    if matches!(a, Value::TextArray(_)) || matches!(b, Value::TextArray(_)) {
+        return crate::enum_arrays::cmp(labels, a, b);
+    }
     let pos = |v: &Value<'_>| -> Option<usize> {
         match v {
             Value::Text(s) => labels.iter().position(|l| l.as_str() == s.as_ref()),
@@ -5803,6 +5791,12 @@ pub fn eval_expr(
             ) {
                 let lc = eval_expr_cow(lhs, row, ctx)?;
                 let rc = eval_expr_cow(rhs, row, ctx)?;
+                if (matches!(lc.as_ref(), Value::TextArray(_))
+                    || matches!(rc.as_ref(), Value::TextArray(_)))
+                    && let Some(r) = crate::enum_arrays::compare(*op, lhs, rhs, &lc, &rc, ctx)
+                {
+                    return r;
+                }
                 // v7.39 (enum order knife) — enum-typed operands compare by
                 // member order, not label text. Cold unless both sides are
                 // Text and the catalog has enum types at all.
