@@ -6658,18 +6658,18 @@ impl Engine {
             };
             let target = match parent_kind {
                 spg_storage::PartitionKind::Range => {
-                    // v7.37 D.45 — route by the key's actual type (int-family /
-                    // DATE / TIMESTAMPTZ / TEXT), not a forced TIMESTAMPTZ coercion.
-                    let key_bound =
-                        crate::partition::value_to_bound(&key_value).ok_or_else(|| {
-                            EngineError::Unsupported(alloc::format!(
-                                "INSERT INTO {parent_name:?}: partition key value \
+                    // the key read as each partition's bounds are
+                    if crate::partition::value_to_bound(&key_value).is_none() {
+                        return Err(EngineError::Unsupported(alloc::format!(
+                            "INSERT INTO {parent_name:?}: partition key value \
                              {key_value:?} is not a supported RANGE key type"
-                            ))
-                        })?;
+                        )));
+                    }
                     range_children
                         .iter()
-                        .find(|(_, lo, hi)| crate::partition::value_in_range(&key_bound, lo, hi))
+                        .find(|(_, lo, hi)| {
+                            crate::partition_prune::key_in_range(&key_value, lo, hi)
+                        })
                         .map(|(name, _, _)| name.clone())
                         .or_else(|| default_child.clone())
                         .ok_or_else(|| no_partition())?

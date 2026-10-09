@@ -106,7 +106,10 @@ pub(crate) fn children_of_parent(catalog: &Catalog, parent: &str) -> Vec<String>
 
 /// Evaluate a `PARTITION OF … FOR VALUES FROM (expr) TO (expr)`
 /// boundary: `MINVALUE` / `MAXVALUE`, or a literal of the key's type.
-pub(crate) fn evaluate_partition_bound(expr: Expr) -> Result<PartitionBound, EngineError> {
+pub(crate) fn evaluate_partition_bound(
+    expr: Expr,
+    textual: bool,
+) -> Result<PartitionBound, EngineError> {
     if let Expr::FunctionCall { name, args, .. } = &expr
         && args.is_empty()
     {
@@ -127,6 +130,8 @@ pub(crate) fn evaluate_partition_bound(expr: Expr) -> Result<PartitionBound, Eng
         Value::BigInt(n) => Ok(PartitionBound::BigInt(n)),
         Value::Int(n) => Ok(PartitionBound::Int(n)),
         Value::SmallInt(n) => Ok(PartitionBound::SmallInt(n)),
+        // a text key's bound is text, whatever it reads as
+        Value::Text(s) if textual => Ok(PartitionBound::Text(s.into_owned())),
         Value::Text(s) => {
             // Text literal: ambiguous — could be a TIMESTAMPTZ
             // string-folded literal (Range tail), or a literal TEXT
@@ -144,20 +149,14 @@ pub(crate) fn evaluate_partition_bound(expr: Expr) -> Result<PartitionBound, Eng
     }
 }
 
-/// The i64-comparable payload of an ordered bound, or `None` for the
-/// sentinels / TEXT (handled separately). All integer-family, DATE and
-/// TIMESTAMPTZ bounds share one i64 ordering space; a partition's key
-/// column has a single type, so its bounds are homogeneous and the shared
-/// space never mixes e.g. DATE-vs-TIMESTAMPTZ. Int-literal-into-BIGINT-key
-/// (Int vs BigInt) is the one legitimate cross-variant compare, and both
-/// widen to the same i64.
+/// The i64 an ordered bound compares by, a date as its midnight's
+/// microseconds; `None` for the sentinels and text.
 fn bound_i64(b: &PartitionBound) -> Option<i64> {
     match b {
         PartitionBound::TimestampTz(m) => Some(*m),
         PartitionBound::BigInt(n) => Some(*n),
         PartitionBound::Int(n) => Some(i64::from(*n)),
         PartitionBound::SmallInt(n) => Some(i64::from(*n)),
-        // a date as its midnight, so it orders against a timestamp bound
         PartitionBound::Date(d) => Some(i64::from(*d) * 86_400_000_000),
         PartitionBound::MinValue | PartitionBound::MaxValue | PartitionBound::Text(_) => None,
     }
@@ -181,7 +180,7 @@ pub(crate) fn value_to_bound(v: &spg_storage::Value) -> Option<PartitionBound> {
     }
 }
 
-fn bound_cmp(a: &PartitionBound, b: &PartitionBound) -> core::cmp::Ordering {
+pub(crate) fn bound_cmp(a: &PartitionBound, b: &PartitionBound) -> core::cmp::Ordering {
     use PartitionBound::{MaxValue, MinValue, Text};
     use core::cmp::Ordering;
     match (a, b) {
@@ -216,11 +215,7 @@ pub(crate) fn ranges_overlap(
     bound_cmp(a_lo, b_hi) == Ordering::Less && bound_cmp(b_lo, a_hi) == Ordering::Less
 }
 
-/// v7.37 D.45 — a routed key (as a [`PartitionBound`] built by
-/// [`value_to_bound`]) falls in `[lower, upper)`: PG's inclusive-lower /
-/// exclusive-upper rule. Works for every ordered bound type (int-family /
-/// DATE / TIMESTAMPTZ / TEXT), not just TIMESTAMPTZ; MINVALUE/MAXVALUE
-/// sentinels are handled by `bound_cmp`.
+/// A key bound falls in `[lower, upper)`.
 pub(crate) fn value_in_range(
     key: &PartitionBound,
     lower: &PartitionBound,

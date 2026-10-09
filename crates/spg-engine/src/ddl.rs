@@ -903,8 +903,10 @@ impl Engine {
                          parent (parent {parent_name:?} is {parent_kind:?})"
                     )));
                 }
-                let lower_b = crate::partition::evaluate_partition_bound(*lower)?;
-                let upper_b = crate::partition::evaluate_partition_bound(*upper)?;
+                let textual =
+                    crate::partition_prune::textual_key(self.active_catalog(), parent_name);
+                let lower_b = crate::partition::evaluate_partition_bound(*lower, textual)?;
+                let upper_b = crate::partition::evaluate_partition_bound(*upper, textual)?;
                 if !crate::partition::ranges_overlap(&lower_b, &upper_b, &lower_b, &upper_b) {
                     return Err(EngineError::Unsupported(alloc::format!(
                         "ATTACH PARTITION: FROM ({}) TO ({}) is empty (lower must be < upper)",
@@ -942,6 +944,8 @@ impl Engine {
                 }
             }
             PartitionOfBoundsAst::List { values } => {
+                let textual =
+                    crate::partition_prune::textual_key(self.active_catalog(), parent_name);
                 if !matches!(parent_kind, PartitionKind::List) {
                     return Err(EngineError::Unsupported(alloc::format!(
                         "ATTACH PARTITION: FOR VALUES IN only valid for a LIST-partitioned \
@@ -950,7 +954,7 @@ impl Engine {
                 }
                 let mut bounds_v = Vec::with_capacity(values.len());
                 for v in values {
-                    bounds_v.push(crate::partition::evaluate_partition_bound(v)?);
+                    bounds_v.push(crate::partition::evaluate_partition_bound(v, textual)?);
                 }
                 for sib in crate::partition::children_of_parent(self.active_catalog(), parent_name)
                 {
@@ -1049,8 +1053,7 @@ impl Engine {
                 let key = row.values.get(key_pos).cloned().unwrap_or(Value::Null);
                 let fits = match &role {
                     PartitionRole::Range { lower, upper, .. } => {
-                        crate::partition::value_to_bound(&key)
-                            .is_some_and(|b| crate::partition::value_in_range(&b, lower, upper))
+                        crate::partition_prune::key_in_range(&key, lower, upper)
                     }
                     PartitionRole::List { values, .. } => {
                         values.iter().any(|b| b.equals_value(&key))
@@ -4110,23 +4113,8 @@ impl Engine {
                 "Unknown storage engine '{engine}'"
             )));
         }
-        // v7.39.2 — a column named twice is refused, which it was not.
-        //
-        // `CREATE TABLE t (a int, a int)` built the table. Measured:
-        // `information_schema.columns` then carried TWO rows named `a`,
-        // every later reference to that name was ambiguous, and a dump
-        // of it restores into neither engine. PostgreSQL 18.6 answers
-        // `column "a" specified more than once`; MySQL 9.7.2 answers
-        // `ERROR 1060 (42S21) Duplicate column name 'a'`. Six places
-        // could produce this table and exactly one — ALTER TABLE ADD
-        // COLUMN — refused it.
-        //
-        // Compared case-INSENSITIVELY, which is both engines' answer:
-        // PG folds an unquoted name, and MySQL's column names never
-        // distinguish case. Measured on both, `(a int, A int)` is the
-        // same refusal.
-        //
-        // Before anything is created, like the ENGINE check above.
+        // a column named twice (case-insensitively, as in both engines) is
+        // refused before anything is created
         if let Some(dup) = first_duplicate(
             stmt.columns.iter().map(|c| c.name.as_str()),
             self.sess().speaks_mysql,
@@ -4333,8 +4321,10 @@ impl Engine {
                 parent_name: spec.parent_name.clone(),
             },
             PartitionOfBoundsAst::Range { lower, upper } => {
-                let lower_b = crate::partition::evaluate_partition_bound(*lower)?;
-                let upper_b = crate::partition::evaluate_partition_bound(*upper)?;
+                let textual =
+                    crate::partition_prune::textual_key(self.active_catalog(), &spec.parent_name);
+                let lower_b = crate::partition::evaluate_partition_bound(*lower, textual)?;
+                let upper_b = crate::partition::evaluate_partition_bound(*upper, textual)?;
                 // Half-open: lower must be < upper. Same-bound or
                 // inverted ranges accept no rows in PG; SPG raises
                 // because every sentori migration shapes intentional
@@ -4403,10 +4393,7 @@ impl Engine {
                                 if v.is_null() {
                                     continue;
                                 }
-                                let Some(kb) = crate::partition::value_to_bound(v) else {
-                                    continue;
-                                };
-                                if crate::partition::value_in_range(&kb, &lower_b, &upper_b) {
+                                if crate::partition_prune::key_in_range(v, &lower_b, &upper_b) {
                                     return Err(EngineError::Unsupported(alloc::format!(
                                         "updated partition constraint for default partition \
                                          {sib:?} would be violated by some row"
@@ -4425,6 +4412,8 @@ impl Engine {
             }
             // v7.37.16 (16.1) — LIST child create.
             PartitionOfBoundsAst::List { values } => {
+                let textual =
+                    crate::partition_prune::textual_key(self.active_catalog(), &spec.parent_name);
                 if !matches!(parent_kind, PartitionKind::List) {
                     return Err(EngineError::Unsupported(alloc::format!(
                         "PARTITION OF: FOR VALUES IN (...) only valid for \
@@ -4435,7 +4424,7 @@ impl Engine {
                 }
                 let mut bounds = Vec::with_capacity(values.len());
                 for v in values {
-                    bounds.push(crate::partition::evaluate_partition_bound(v)?);
+                    bounds.push(crate::partition::evaluate_partition_bound(v, textual)?);
                 }
                 // Reject duplicate values across siblings (PG raises
                 // "is already specified in partition X" at create
