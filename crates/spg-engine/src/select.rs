@@ -5235,6 +5235,16 @@ impl Engine {
             // (option_name, option_value) row per element. NULL or an
             // empty array yields zero rows (PG); an element without
             // '=' carries a NULL option_value, matching PG's split.
+            "aclexplode" => {
+                let items = match arg0 {
+                    Some(Value::TextArray(items)) => items,
+                    _ => alloc::vec::Vec::new(),
+                };
+                Ok((
+                    crate::acl::explode::rows(self, &items)?,
+                    crate::acl::explode::schema(),
+                ))
+            }
             "pg_options_to_table" => {
                 let schema = alloc::vec![
                     ColumnSchema::new("option_name", DataType::Text, true),
@@ -16030,23 +16040,8 @@ fn byte_order_answers_the_collation(
 
 /// An eight-byte key for each row's sort column, paired with the row's
 /// index — or `None` when the column cannot give one on every row.
-///
-/// v7.38.19 — the pair is what the sort array holds instead of the row.
-/// Two kinds of column can supply it:
-///
-///   * an INTEGER, whose whole value fits. Flipping the sign bit maps
-///     the signed order onto the unsigned one, so the key is EXACT and
-///     a comparison never has to look at the row at all.
-///   * TEXT, as the first eight bytes big-endian, zero-padded. That
-///     orders the same as the string — two that differ inside those
-///     bytes differ at the same index either way, and one shorter than
-///     eight pads with zeros exactly where `[u8]`'s own comparison runs
-///     out — but it is a PREFIX, so equal keys must still ask the full
-///     comparator.
-///
-/// The `None` is the safety of it: a NULL or any other type has no
-/// faithful eight-byte key, so such a column takes the ordinary path
-/// rather than being given a made-up one.
+/// An integer gives an exact key (sign bit flipped); text its first eight
+/// bytes, a prefix, so equal keys still ask the full comparator.
 /// The prefix keys for a sort, at the width the DATA asks for.
 ///
 /// v7.40.1 — the width used to be eight bytes for every text column, and

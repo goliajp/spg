@@ -3148,6 +3148,9 @@ impl Engine {
                             ColumnSchema::new("is_called", DataType::Bool, false),
                         ]);
                     }
+                    if fn_name.eq_ignore_ascii_case("aclexplode") {
+                        return Ok(crate::acl::explode::schema());
+                    }
                     if fn_name.eq_ignore_ascii_case("pg_options_to_table") {
                         return Ok(alloc::vec![
                             ColumnSchema::new("option_name", DataType::Text, true),
@@ -3235,14 +3238,9 @@ impl Engine {
     ///   SELECT … FROM big b JOIN small s ON b.k = s.k
     ///   WHERE … ORDER BY … LIMIT n
     ///
-    /// The general join path materialises the FULL join+filter result
-    /// (≈2× the table's fat columns on a fresh backfill scan) before
-    /// LIMIT truncates to n rows. Here the primary streams row-by-row
-    /// against a hash of the materialised peer, and accepted rows feed
-    /// a keep = LIMIT+OFFSET bounded top-N heap — peak memory scales
-    /// with the answer, not the table. Returns Ok(None) when the shape
-    /// doesn't qualify; the caller falls through to the general path,
-    /// which the byte budget guards.
+    /// The primary streams against a hash of the peer into a LIMIT+OFFSET
+    /// bounded heap, so memory scales with the answer; `None` when the
+    /// shape does not qualify.
     /// v7.34.5 (mailrs prod #5 / `content_worker` 250 k) — walker-
     /// driven sibling of `try_streamed_inner_join_topn`. When the
     /// outer ORDER BY is on an indexed primary column, drive the

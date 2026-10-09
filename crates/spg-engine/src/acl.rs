@@ -3,14 +3,13 @@
 //!
 //! - Every table has an OWNER — whoever ran CREATE TABLE. The owner holds every
 //!   privilege implicitly and is the only role that may ALTER / DROP it.
-//! - `relacl` is EMPTY until the first GRANT. PG leaves it NULL while only the
-//!   owner's implicit privileges apply, then materialises the whole list —
-//!   owner's own default entry included — on the first GRANT, and keeps it
-//!   thereafter even if every grant is later revoked.
+//! - `relacl` is NULL until the first GRANT writes the whole list (the
+//!   owner's entry included), and stays after every grant is revoked.
 //! - A superuser bypasses every check.
 
 mod all_in_schema;
 mod columns;
+pub(crate) mod explode;
 mod function_calls;
 pub(crate) mod list;
 mod relation_owner;

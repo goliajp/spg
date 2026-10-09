@@ -3,6 +3,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 mod e2e_aborted_commit_920;
+mod e2e_aclexplode_920;
 mod e2e_add_column_default_920;
 mod e2e_aggregate_acl_920;
 mod e2e_alter_function_overloads_920;
