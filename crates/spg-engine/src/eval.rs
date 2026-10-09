@@ -1443,7 +1443,7 @@ fn text_as_temporal(t: &str) -> Option<Value<'static>> {
 /// v7.39 (round 620) — an unadorned string literal, which is what PG calls
 /// `unknown`: a value whose type the context gets to choose. `''::TEXT` is
 /// not one, and neither is a text column.
-fn is_unknown_string_literal(e: &Expr) -> bool {
+pub(crate) fn is_unknown_string_literal(e: &Expr) -> bool {
     matches!(e, Expr::Literal(spg_sql::ast::Literal::String(_)))
 }
 
@@ -4299,10 +4299,8 @@ fn eval_function_call_positional(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
-    // v7.39 (round 237) — COALESCE / GREATEST / LEAST resolve their
-    // arguments to one type the way CASE and ARRAY do. Checked statically:
-    // an argument may have side effects (`COALESCE(nextval('s'), 1)`), so
-    // its declared type is read rather than its value.
+    // COALESCE / GREATEST / LEAST unify their arguments' declared types
+    // (not values: an argument may have side effects)
     if matches!(args.len(), 2..) {
         let construct = if name.eq_ignore_ascii_case("coalesce") {
             Some("COALESCE")
@@ -5874,7 +5872,9 @@ pub fn eval_expr(
             value,
             negated,
         } => eval_bool_test_arm(expr, *value, *negated, row, ctx),
-        Expr::FunctionCall { name, args, .. } => eval_function_call_arm(name, args, row, ctx),
+        Expr::FunctionCall { name, args, syntax } => {
+            functions::user_first::eval(name, *syntax, args, row, ctx)
+        }
         // v7.39 (read01 round 100) — VARIADIC is spliced into its enclosing
         // call before the args are evaluated (see eval_function_call_arm); a
         // bare one reaching here was written outside a function call.

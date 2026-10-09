@@ -6,6 +6,9 @@
 //! `value_to_literal` (runtime `Value` → AST `Literal`) lives here too, for
 //! the substitution and view-expansion paths.
 
+use alloc::string::String;
+use alloc::vec::Vec;
+
 use spg_sql::ast::{Expr, Literal, SelectStatement, Statement};
 use spg_storage::Value;
 
@@ -165,6 +168,8 @@ pub(crate) struct ClockFold {
     mysql: bool,
     tz_offset: i64,
     folded: core::cell::Cell<bool>,
+    /// names a user function answers instead of the clock
+    taken: Vec<String>,
 }
 
 /// Fold every clock call in `stmt` to `now`. Returns whether it folded
@@ -176,11 +181,23 @@ pub(crate) fn rewrite_clock_calls_at(
     mysql: bool,
     tz_offset: i64,
 ) -> bool {
+    rewrite_clock_calls_but(stmt, now, mysql, tz_offset, Vec::new())
+}
+
+/// [`rewrite_clock_calls_at`], leaving a call of a `taken` name alone.
+pub(crate) fn rewrite_clock_calls_but(
+    stmt: &mut Statement,
+    now: ClockAt,
+    mysql: bool,
+    tz_offset: i64,
+    taken: Vec<String>,
+) -> bool {
     let cx = &ClockFold {
         at: now,
         mysql,
         tz_offset,
         folded: core::cell::Cell::new(false),
+        taken,
     };
     rewrite_stmt_clock(stmt, cx);
     cx.folded.get()
@@ -208,6 +225,7 @@ pub(crate) fn folds_clock_call(e: &Expr, mysql: bool) -> bool {
         mysql,
         tz_offset: 0,
         folded: core::cell::Cell::new(false),
+        taken: Vec::new(),
     };
     clock_replacement_for(e, &cx).is_some()
 }
@@ -532,23 +550,14 @@ fn rewrite_expr_clock(e: &mut Expr, cx: &ClockFold) {
 /// (`CURRENT_TIMESTAMP` / `CURRENT_DATE` as unqualified column refs,
 /// which is how PG accepts them without parens).
 fn clock_replacement_for(e: &Expr, cx: &ClockFold) -> Option<Expr> {
-    // v7.39 (round 349, M6) — the fractional-seconds precision argument:
-    // `NOW(3)`, `CURRENT_TIMESTAMP(3)`, `CURTIME(3)`. MariaDB 11 renders
-    // `NOW(3)` as `2026-07-22 12:46:41.541` and `NOW(6)` with six digits;
-    // PG spells it `current_timestamp(3)` / `localtimestamp(3)` /
-    // `current_time(3)`. EVERY parenthesised form was
-    // `function now(integer) does not exist` here — a PG-line gap as much
-    // as a MySQL one. (PG really has no `now(integer)`, and that one
-    // error was right; it stays.)
+    // the fractional-seconds precision argument, `current_timestamp(3)`;
+    // PG has no `now(integer)`, MySQL's `NOW(3)` does
     let precision = match e {
         Expr::FunctionCall { name, args, .. }
             if args.len() == 1 && (cx.mysql || !name.eq_ignore_ascii_case("now")) =>
         {
             match args.first() {
-                // Out of range: leave the call alone so the ordinary
-                // dispatcher reports it (MariaDB 11: `Too big precision
-                // specified for 'current_timestamp'. Maximum is 6`), rather
-                // than silently handing back full microseconds.
+                // out of range: left for the dispatcher to refuse
                 Some(Expr::Literal(spg_sql::ast::Literal::Integer(n))) if (0..=6).contains(n) => {
                     Some(*n)
                 }
@@ -558,41 +567,31 @@ fn clock_replacement_for(e: &Expr, cx: &ClockFold) -> Option<Expr> {
         _ => None,
     };
     let (kind, name) = match e {
+        Expr::FunctionCall { name, syntax, .. }
+            if *syntax != spg_sql::ast::CallSyntax::Catalog
+                && cx.taken.iter().any(|t| t.eq_ignore_ascii_case(name)) =>
+        {
+            return None;
+        }
         Expr::FunctionCall { name, args, .. } if args.is_empty() => (ClockSite::Fn, name.as_str()),
         Expr::FunctionCall { name, .. } if precision.is_some() => (ClockSite::Fn, name.as_str()),
         Expr::Column(c) if c.qualifier.is_none() => (ClockSite::BareIdent, c.name.as_str()),
         _ => return None,
     };
-    // ASCII case-insensitive name match. Each entry decides what
-    // synthetic literal the call expands to.
-    //
-    // v7.17.0 Phase 3.P0-29 — `unix_timestamp` (no args) joins this
-    // table as MySQL's epoch-seconds equivalent of `now()`. Folded
-    // to a BigInt literal here so apply_function never needs a
-    // clock dependency.
+    // each name decides the literal the call folds to
     enum ClockShape {
         Timestamp,
-        /// v7.38 (T-tstz Phase 1) — `now()` / `current_timestamp` /
-        /// `clock_timestamp` / `statement_timestamp` / `transaction_timestamp`
-        /// are `timestamp with time zone` in PG. Same instant as `Timestamp`,
-        /// but the folded literal must carry the tz type so the projected
-        /// column type and `pg_typeof` report it. `localtimestamp` stays
-        /// `Timestamp` (PG types it without time zone).
+        /// `now()` and its timestamptz siblings; `localtimestamp` is
+        /// `Timestamp`
         TimestampTz,
         Date,
         UnixSeconds,
         /// v7.37.17 (17.6 siblings) — curtime / utc_time render the
         /// time-of-day as 'HH:MM:SS' text (the MySQL spellings).
         TimeText,
-        /// v7.39 (round 755, F31-B6) — PG's `localtime`: a true TIME
-        /// value. The old fold to `current_timestamp` made
-        /// `pg_typeof(localtime)` answer `timestamp without time
-        /// zone`; PG18-measured it is `time without time zone`.
+        /// `localtime`, a `time without time zone`
         TimeOfDay,
-        /// v7.39 (round 755, F31-B6) — PG's `current_time`: a true
-        /// TIMETZ value with the session offset and microseconds
-        /// (PG18-measured `11:14:20.658952+00`); the old text shape
-        /// answered `11:14:20` typed unknown.
+        /// `current_time`, a timetz at the session offset
         TimeOfDayTz,
     }
     let shape = match name.len() {

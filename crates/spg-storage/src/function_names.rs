@@ -45,6 +45,20 @@ impl Catalog {
         found
     }
 
+    /// Whether a bare name reaches any user function on the path; a range
+    /// probe per schema, for a check made on every call.
+    #[must_use]
+    pub fn path_has_function(&self, bare: &str) -> bool {
+        !self.functions.is_empty()
+            && self.names().search_path.iter().any(|schema| {
+                let head = format!("{}(", qualified_key(schema, bare)).to_ascii_lowercase();
+                self.functions
+                    .range(head.clone()..)
+                    .next()
+                    .is_some_and(|(k, _)| k.starts_with(&head))
+            })
+    }
+
     /// The overload `written(types)` names on the path, or every overload
     /// `written` reaches when no argument list was given.
     #[must_use]

@@ -26475,18 +26475,10 @@ impl Parser {
                 // `N'…'` is the national character set, which MySQL
                 // documents as utf8 — utf8mb3 in 9.7.2's spelling.
                 //
-                // utf8mb3 and utf8mb4 both fold case in their default
-                // collations, so nothing SPG can be asked distinguishes
-                // the two here: an ablation swapping this to utf8mb4
-                // reddens no pin. Recorded rather than implied — the
-                // spelling follows MySQL's documentation, not a
-                // measurement.
+                // (MySQL's documentation; utf8mb4 would answer the same)
                 Some("utf8mb3")
             } else {
-                // No filter here: the lookup below IS the test for
-                // "is this a charset". An ablation that removed a filter
-                // in this spot reddened nothing, which is how the two
-                // were found to be one check written twice.
+                // the lookup below is the "is this a charset" test
                 lower.strip_prefix('_')
             };
             if let Some(cs) = charset
@@ -26505,17 +26497,20 @@ impl Parser {
             self.advance();
             // one identifier: `expect_ident_like` would strip a qualifier
             let name = self.expect_one_ident()?;
-            // `<schema>.<fn>(args)`. A `pg_catalog.` call is a built-in
-            // (pg_dump's preamble writes `pg_catalog.set_config(...)`);
-            // any other schema is kept, so the call reaches that schema's
-            // function and no other. A MySQL qualifier names a database.
+            // `<schema>.<fn>(args)` keeps its schema; `pg_catalog.` marks a
+            // built-in, and a MySQL qualifier names a database
             if matches!(self.peek(), Token::LParen) {
-                let called = if self.mysql_dialect || first.eq_ignore_ascii_case("pg_catalog") {
+                let catalog = !self.mysql_dialect && first.eq_ignore_ascii_case("pg_catalog");
+                let called = if self.mysql_dialect || catalog {
                     name
                 } else {
                     alloc::format!("{first}{}{name}", crate::namespace::SEP)
                 };
-                return self.finish_ident_atom(called, token);
+                let mut call = self.finish_ident_atom(called, token)?;
+                if let (true, Expr::FunctionCall { syntax, .. }) = (catalog, &mut call) {
+                    *syntax = CallSyntax::Catalog;
+                }
+                return Ok(call);
             }
             // `schema.table.column`: the relation is the middle part.
             if matches!(self.peek(), Token::Dot)

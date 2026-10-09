@@ -647,20 +647,9 @@ impl Engine {
     /// r1043 — every pre-pass a parsed statement gets before execution,
     /// in one place.
     ///
-    /// There were two copies. `prepare` had clock rewrites, `GROUP BY
-    /// ALL` expansion, ORDER BY position resolution and the JOIN reorder;
-    /// `execute_readonly_with_cancel` — the path EVERY autocommit SELECT
-    /// takes over the wire — had the same list minus the `GROUP BY ALL`
-    /// expansion, and then r1042 added constant folding to one of them.
-    ///
-    /// The result was a plan that `EXPLAIN` described and the wire did not
-    /// run: `WHERE b = decode(lpad(to_hex(7),16,'0'),'hex')` planned as an
-    /// index scan and took 194 ms, against 0.009 ms for the same statement
-    /// through the embedded API, on the same build and the same 400,000
-    /// rows. EXPLAIN went through `prepare`; the query did not.
-    ///
-    /// One function, both callers. A pass added here reaches every route
-    /// by construction rather than by remembering.
+    /// The one pre-pass list for `prepare` and the read-only wire path: two
+    /// copies once drifted, and EXPLAIN described a plan the wire did not
+    /// run.
     ///
     /// Returns whether it folded a clock call — a statement that did
     /// now holds an instant, which is why the plan cache may not keep
@@ -678,11 +667,16 @@ impl Engine {
         let Some(at) = self.clock_at() else {
             return false;
         };
-        crate::clock::rewrite_clock_calls_at(
+        let taken = crate::eval::functions::user_first::clock_names_taken(
+            self.active_catalog(),
+            self.session_param("search_path"),
+        );
+        crate::clock::rewrite_clock_calls_but(
             stmt,
             at,
             self.sess().speaks_mysql,
             self.session_tz_offset_at(at.xact),
+            taken,
         )
     }
 

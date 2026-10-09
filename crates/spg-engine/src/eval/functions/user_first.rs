@@ -1,0 +1,177 @@
+//! A call whose name is both a built-in's and a user function's: whether
+//! the user function runs first.
+//!
+//! Candidates taking the call's argument count compete on how well their
+//! declared types fit, and between two of the same types the schema
+//! earlier on the search path wins, `pg_catalog` counting as first unless
+//! the path lists it later. Only exact fits are judged here (a built-in's
+//! `VARIADIC "any"` is never one); anything else is left to the built-in.
+
+use super::*;
+use spg_storage::FunctionDef;
+
+const UNKNOWN: i64 = 705;
+const TEXT: i64 = 25;
+
+/// A call's value: the user function's when it is the one the call
+/// resolves to ahead of a built-in of that name, else the dispatch's.
+#[inline(never)]
+pub(crate) fn eval(
+    name: &str,
+    syntax: spg_sql::ast::CallSyntax,
+    args: &[Expr],
+    row: &Row<'static>,
+    ctx: &EvalContext<'_>,
+) -> Result<Value<'static>, EvalError> {
+    match call(name, syntax, args, row, ctx)? {
+        Some(v) => Ok(v),
+        None => crate::eval::eval_function_call_arm(name, args, row, ctx),
+    }
+}
+
+fn call(
+    name: &str,
+    syntax: spg_sql::ast::CallSyntax,
+    args: &[Expr],
+    row: &Row<'static>,
+    ctx: &EvalContext<'_>,
+) -> Result<Option<Value<'static>>, EvalError> {
+    if !picks_user(name, syntax, args, ctx) {
+        return Ok(None);
+    }
+    let mut vals = Vec::with_capacity(args.len());
+    for a in args {
+        vals.push(crate::eval::eval_expr(a, row, ctx)?);
+    }
+    user_call::call(name, &vals, ctx)
+}
+
+/// Whether the call resolves to a user function ahead of the built-in.
+pub(crate) fn picks_user(
+    name: &str,
+    syntax: spg_sql::ast::CallSyntax,
+    args: &[Expr],
+    ctx: &EvalContext<'_>,
+) -> bool {
+    ctx.catalog.is_some_and(|cat| {
+        syntax != spg_sql::ast::CallSyntax::Catalog
+            && !spg_sql::namespace::is_qualified(name)
+            && cat.path_has_function(name)
+            && user_first(cat, name, args, ctx)
+    })
+}
+
+fn user_first(
+    cat: &spg_storage::Catalog,
+    name: &str,
+    args: &[Expr],
+    ctx: &EvalContext<'_>,
+) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let builtins: Vec<&[u32]> = crate::system_catalog::PG_PROC_FUNCS
+        .iter()
+        .filter(|p| p.1 == lower)
+        .filter_map(|p| crate::system_catalog::builtin_argtypes(p.0))
+        .collect();
+    if builtins.is_empty() {
+        return false;
+    }
+    let n = args.len();
+    let users: Vec<(&FunctionDef, Vec<Option<i64>>)> = cat
+        .functions_on_path(name)
+        .into_iter()
+        .map(|f| (f, param_oids(f)))
+        .filter(|(_, p)| p.len() == n)
+        .collect();
+    if users.is_empty() {
+        return false;
+    }
+    if !builtins.iter().any(|b| b.len() == n) {
+        return true;
+    }
+    let Some(types) = arg_oids(args, ctx) else {
+        return false;
+    };
+    let fits =
+        |declared: i64, given: i64| declared == given || (given == UNKNOWN && declared == TEXT);
+    let Some((f, _)) = users.iter().find(|(_, p)| {
+        p.iter()
+            .zip(&types)
+            .all(|(p, t)| p.is_some_and(|p| fits(p, *t)))
+    }) else {
+        return false;
+    };
+    let builtin_fits = builtins
+        .iter()
+        .any(|b| b.len() == n && b.iter().zip(&types).all(|(b, t)| fits(i64::from(*b), *t)));
+    !builtin_fits || before_catalog(spg_sql::namespace::schema_of(&f.name), ctx)
+}
+
+/// A user function's parameter types as type OIDs; none for a type that
+/// is not a built-in one.
+fn param_oids(f: &FunctionDef) -> Vec<Option<i64>> {
+    spg_storage::signature::identity_types(&f.args_repr)
+        .iter()
+        .map(|t| {
+            crate::conversions::type_name_to_data_type(t).map(crate::system_catalog::pg_type_oid)
+        })
+        .collect()
+}
+
+/// The call's argument types as type OIDs, `unknown` for a bare string
+/// literal; none when one cannot be told without evaluating it.
+fn arg_oids(args: &[Expr], ctx: &EvalContext<'_>) -> Option<Vec<i64>> {
+    args.iter()
+        .map(|a| {
+            if crate::eval::is_unknown_string_literal(a) {
+                Some(UNKNOWN)
+            } else {
+                crate::describe::describe_expr(a, ctx.columns)
+                    .map(|s| crate::system_catalog::pg_type_oid(s.ty))
+            }
+        })
+        .collect()
+}
+
+/// Whether `schema` comes before a `pg_catalog` the session's search path
+/// lists; a path that does not list it searches it first.
+fn before_catalog(schema: &str, ctx: &EvalContext<'_>) -> bool {
+    let raw = ctx.engine.and_then(|e| e.session_param("search_path"));
+    ahead_of_catalog(raw)
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(schema))
+}
+
+/// The schemas a search path lists before an explicit `pg_catalog`.
+fn ahead_of_catalog(raw: Option<&str>) -> Vec<&str> {
+    let entries: Vec<&str> = raw
+        .unwrap_or_default()
+        .split(',')
+        .map(|e| e.trim().trim_matches('"'))
+        .collect();
+    match entries
+        .iter()
+        .position(|e| e.eq_ignore_ascii_case("pg_catalog"))
+    {
+        Some(c) => entries[..c].to_vec(),
+        None => Vec::new(),
+    }
+}
+
+/// The names of the argument-less user functions a search path puts ahead
+/// of `pg_catalog`: a `now()` among them is the user's, not the clock's.
+pub(crate) fn clock_names_taken(cat: &spg_storage::Catalog, raw: Option<&str>) -> Vec<String> {
+    let ahead = ahead_of_catalog(raw);
+    if ahead.is_empty() {
+        return Vec::new();
+    }
+    cat.functions()
+        .values()
+        .filter(|f| {
+            let schema = spg_sql::namespace::schema_of(&f.name);
+            ahead.iter().any(|s| s.eq_ignore_ascii_case(schema))
+                && spg_storage::signature::identity_types(&f.args_repr).is_empty()
+        })
+        .map(|f| String::from(spg_sql::namespace::bare_of(&f.name)))
+        .collect()
+}

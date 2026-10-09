@@ -987,6 +987,12 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
                 _ => steps.push(Step::Subtree(e.clone())),
             }
         }
+        // a call a user function answers is the interpreter's
+        Expr::FunctionCall { name, args, syntax }
+            if super::functions::user_first::picks_user(name, *syntax, args, ctx) =>
+        {
+            steps.push(Step::Subtree(e.clone()));
+        }
         // v7.39 (round 594) — a literal-pattern regex compiles here instead
         // of once per row. `s ~ 'p'` and `s ~* 'p'` both lower to
         // `regexp_like`, so this one shape covers the operators too. A
@@ -1471,17 +1477,9 @@ pub(crate) fn fully_compilable(e: &Expr) -> bool {
         Expr::Like { expr, pattern, .. } => {
             fully_compilable(expr) && literal_text_pattern(pattern).is_some()
         }
-        // v7.36 (perf — mailrs Ask 1) — PURE scalar functions over
-        // compilable args go to `Step::Function`. The whitelist
-        // covers the high-traffic / non-volatile cases; anything
-        // outside (NOW, RANDOM, sequence accessors, EXTRACT-with-
-        // context-dependent fields, etc.) stays on Subtree where
-        // the interpreter has the full ctx.
-        // v7.39 (round 594) — a `regexp_like` with a LITERAL pattern is
-        // compilable even though the function is not on the pure list: the
-        // pattern becomes a compile product (`Step::Regex`) rather than an
-        // argument the step would have to re-parse per row. A non-literal
-        // pattern stays off, because then it really can differ row to row.
+        // pure scalar functions over compilable args, and a `regexp_like`
+        // whose pattern is a literal (compiled once); anything else stays
+        // with the interpreter
         Expr::FunctionCall { name, args, .. }
             if name.eq_ignore_ascii_case("regexp_like")
                 && matches!(args.len(), 2 | 3)

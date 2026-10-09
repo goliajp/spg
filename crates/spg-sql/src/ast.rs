@@ -4833,8 +4833,7 @@ pub enum UnionKind {
     Distinct,
     /// `UNION ALL` — concatenates without dedup.
     All,
-    /// v7.37.17 (17.6 siblings) — `INTERSECT`: distinct rows
-    /// present on both sides.
+    /// `INTERSECT` — distinct rows present on both sides.
     Intersect,
     /// `INTERSECT ALL` — multiset intersection (min per-row count).
     IntersectAll,
@@ -4844,14 +4843,15 @@ pub enum UnionKind {
     ExceptAll,
 }
 
-/// 9.0.0 — whether a [`Expr::FunctionCall`] was written as a call or
-/// arrived from an operator the parser lowers onto one.
+/// How a [`Expr::FunctionCall`] was written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallSyntax {
     /// `lower(a)` — reports the function's name.
     Written,
     /// `a ~ b` — reports `?column?`, as every operator does.
     Operator,
+    /// `pg_catalog.lower(a)` — the built-in, whatever the search path holds.
+    Catalog,
 }
 
 #[derive(Debug, Clone, PartialEq)]

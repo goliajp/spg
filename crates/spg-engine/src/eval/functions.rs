@@ -14,10 +14,10 @@ mod object_privilege_fns;
 mod operator_call;
 mod type_privilege_fns;
 mod user_call;
+pub(crate) mod user_first;
 mod visibility;
 
-/// Dispatch on lowercased function name. v1.4 implements only a handful of
-/// scalar functions; aggregates land in v1.5 alongside GROUP BY.
+/// Dispatch on lowercased function name.
 /// v7.36 (perf) — Step VM entry. Caller has already lowercased
 /// the function name at compile time (`Step::Function { name_lower
 /// }`), so dispatch skips the per-call `to_ascii_lowercase()`
