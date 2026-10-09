@@ -99,7 +99,7 @@ fn array_concat_array_array() {
 #[test]
 fn array_concat_array_text_appends() {
     let mut eng = Engine::new();
-    let v = select_value(&mut eng, "SELECT ARRAY['a', 'b'] || 'c'");
+    let v = select_value(&mut eng, "SELECT ARRAY['a', 'b'] || 'c'::text");
     let Value::TextArray(items) = v else {
         panic!();
     };
@@ -116,7 +116,7 @@ fn array_concat_array_text_appends() {
 #[test]
 fn array_concat_text_array_prepends() {
     let mut eng = Engine::new();
-    let v = select_value(&mut eng, "SELECT 'head' || ARRAY['mid', 'tail']");
+    let v = select_value(&mut eng, "SELECT 'head'::text || ARRAY['mid', 'tail']");
     let Value::TextArray(items) = v else {
         panic!();
     };

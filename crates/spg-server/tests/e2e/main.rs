@@ -373,6 +373,7 @@ mod e2e_oid_and_json_casts_920;
 mod e2e_oid_comparison_900;
 mod e2e_oid_numbering_920;
 mod e2e_operator_functions_920;
+mod e2e_operator_operand_types_920;
 mod e2e_owner_checks_920;
 mod e2e_panel_collation_v7395;
 mod e2e_parallel_freezer;

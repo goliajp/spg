@@ -21,6 +21,10 @@ pub(super) fn as_text(
     r: &Value<'static>,
     ctx: &EvalContext<'_>,
 ) -> Option<Result<Value<'static>, EvalError>> {
+    // only a json value can make this pair text; ask no types otherwise
+    if !matches!(l, Value::Json(_)) && !matches!(r, Value::Json(_)) {
+        return None;
+    }
     let ty = |e: &Expr| crate::describe::describe_expr(e, ctx.columns).map(|s| s.ty);
     let untyped = |e: &Expr| super::is_unknown_string_literal(e);
     for (json, other, v) in [(lhs, rhs, r), (rhs, lhs, l)] {
@@ -54,4 +58,32 @@ pub(super) fn as_text(
         super::value_to_text(l),
         super::value_to_text(r)
     ))))
+}
+
+/// An untyped literal beside an array is read as that array, as PG
+/// resolves `anycompatiblearray || anycompatiblearray`; any other pair
+/// comes back as it went in.
+pub(super) fn literal_as_array(
+    lhs: &Expr,
+    rhs: &Expr,
+    l: Value<'static>,
+    r: Value<'static>,
+    ctx: &EvalContext<'_>,
+) -> Result<(Value<'static>, Value<'static>), EvalError> {
+    let untyped = |e: &Expr| super::is_unknown_string_literal(e);
+    if !untyped(lhs) && !untyped(rhs) {
+        return Ok((l, r));
+    }
+    let ty = |e: &Expr| crate::describe::describe_expr(e, ctx.columns).map(|s| s.ty);
+    let array = |e: &Expr| ty(e).filter(|t| crate::conversions::array_element_type(*t).is_some());
+    let read = |v: Value<'static>, t: DataType| {
+        crate::conversions::coerce_value(v, t, "", 0).map_err(|e| EvalError::TypeMismatch {
+            detail: alloc::format!("{e}"),
+        })
+    };
+    match (array(lhs), array(rhs)) {
+        (None, Some(t)) if untyped(lhs) => Ok((read(l, t)?, r)),
+        (Some(t), None) if untyped(rhs) => Ok((l, read(r, t)?)),
+        _ => Ok((l, r)),
+    }
 }

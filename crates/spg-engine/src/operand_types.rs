@@ -54,6 +54,10 @@ fn visit(e: &Expr, cols: &[ColumnSchema]) -> Result<(), EngineError> {
         Expr::Binary { lhs, op, rhs } => {
             if matches!(op, BinOp::Concat) {
                 char_concat(lhs, rhs, cols)?;
+                text_array_concat(lhs, rhs, cols)?;
+            }
+            if matches!(op, BinOp::Add) {
+                date_plus_unknown(lhs, rhs, cols)?;
             }
             visit(lhs, cols)?;
             visit(rhs, cols)
@@ -66,9 +70,9 @@ fn visit(e: &Expr, cols: &[ColumnSchema]) -> Result<(), EngineError> {
     }
 }
 
-/// The declared type of `e`; an untyped string literal has none yet.
+/// The declared type of `e`; an untyped string literal or NULL has none yet.
 fn typed(e: &Expr, cols: &[ColumnSchema]) -> Option<DataType> {
-    if matches!(e, Expr::Literal(Literal::String(_))) {
+    if matches!(e, Expr::Literal(Literal::String(_) | Literal::Null)) {
         return None;
     }
     crate::describe::describe_expr_type(e, cols)
@@ -100,6 +104,61 @@ fn char_concat(lhs: &Expr, rhs: &Expr, cols: &[ColumnSchema]) -> Result<(), Engi
     Err(EngineError::Eval(EvalError::TypeMismatch {
         detail: alloc::format!(
             "operator is not unique: {l} || {r}\nHINT:  Could not choose a best candidate \
+             operator. You might need to add explicit type casts."
+        ),
+    }))
+}
+
+fn is_text(t: DataType) -> bool {
+    matches!(
+        t,
+        DataType::Text | DataType::Varchar(_) | DataType::Char(_) | DataType::Name
+    )
+}
+
+/// Typed text beside an array of anything but text matches neither
+/// `text || anynonarray` nor `anycompatible || anycompatiblearray`.
+fn text_array_concat(lhs: &Expr, rhs: &Expr, cols: &[ColumnSchema]) -> Result<(), EngineError> {
+    let (Some(l), Some(r)) = (typed(lhs, cols), typed(rhs, cols)) else {
+        return Ok(());
+    };
+    let elem = |t: DataType| crate::conversions::array_element_type(t);
+    let refused = match (elem(l), elem(r)) {
+        (None, Some(e)) | (Some(e), None) => {
+            let scalar = if elem(l).is_none() { l } else { r };
+            is_text(scalar) && !is_text(e)
+        }
+        _ => false,
+    };
+    if !refused {
+        return Ok(());
+    }
+    let name = |t: DataType| crate::eval::pg_typeof_name_for_datatype(t).unwrap_or("unknown");
+    Err(EngineError::Eval(EvalError::TypeMismatch {
+        detail: alloc::format!(
+            "operator does not exist: {} || {}\nHINT:  No operator matches the given name and \
+             argument types. You might need to add explicit type casts.",
+            name(l),
+            name(r)
+        ),
+    }))
+}
+
+/// `date + 'x'`: an untyped literal could be an integer, an interval or a
+/// time, so PostgreSQL cannot choose.
+fn date_plus_unknown(lhs: &Expr, rhs: &Expr, cols: &[ColumnSchema]) -> Result<(), EngineError> {
+    let unknown = |e: &Expr| matches!(e, Expr::Literal(Literal::String(_)));
+    let date = |e: &Expr| typed(e, cols) == Some(DataType::Date);
+    let (l, r) = if date(lhs) && unknown(rhs) {
+        ("date", "unknown")
+    } else if unknown(lhs) && date(rhs) {
+        ("unknown", "date")
+    } else {
+        return Ok(());
+    };
+    Err(EngineError::Eval(EvalError::TypeMismatch {
+        detail: alloc::format!(
+            "operator is not unique: {l} + {r}\nHINT:  Could not choose a best candidate \
              operator. You might need to add explicit type casts."
         ),
     }))

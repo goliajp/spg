@@ -318,25 +318,9 @@ fn relation_columns(
         }
         return Some(cols);
     }
-    // v7.40.10 — the remaining FROM-item slots, on evidence.
-    // `TableRef` carries seven slots that produce rows and this
-    // function knew two of them: `unnest_expr` (v7.38.3) and
-    // `generate_series_args` (v7.40.9). Measured on the published
-    // 7.40.9 image through the extended protocol, with LITERAL
-    // arguments so no parameter is involved:
-    // ```text
-    //   jsonb_each_text('{"a":1}'::jsonb)   D message without prior T
-    //   ROWS FROM (generate_series(1,3))    D message without prior T
-    //   json_table('[1,2]'::jsonb, …)       D message without prior T
-    // ```
-    // A Describe that answers no columns while Execute sends rows is a
-    // protocol error, not a wrong answer: every driver that prepares
-    // statements fails on the shape. Same failure `generate_series` had
-    // until 7.40.9, at the four slots that fix did not reach.
-    // Column NAMES and COUNT are what a driver breaks on and they are
-    // exact here. Types follow what the executor produces for the
-    // functions it knows; `srf_column_type` is the one place that
-    // mapping lives.
+    // Every row-producing FROM slot describes its columns (a Describe with
+    // none while Execute sends rows breaks every preparing driver); types
+    // come from `srf_column_type`.
     if let Some((fname, _)) = &t.jsonb_each_text_arg {
         // The executor's own pair: `key text`, and `value` as text for
         // the `_text` spelling and json otherwise. PG 18.6 agrees on
@@ -1330,6 +1314,18 @@ pub(crate) fn describe_expr_in(
         }
         // arr[lo:hi] — slice keeps the array type.
         Expr::ArraySlice { target, .. } => describe_expr_in(target, schema_cols, cat),
+        // ARRAY[…] is the array of its first typed element's type
+        Expr::Array(items) => {
+            let elem = items
+                .iter()
+                .filter(|e| !matches!(e, Expr::Literal(spg_sql::ast::Literal::Null)))
+                .find_map(|e| describe_expr_in(e, schema_cols, cat))?;
+            Some(ExprShape {
+                name: String::from("array"),
+                ty: crate::user_type_arrays::array_of(elem.ty)?,
+                nullable: true,
+            })
+        }
         // v7.37.43-T4 — a `$N` in the projection describes as a text column
         // named `?column?`. Describing none sent NoData, then RowDescription and
         // rows at Execute, which libpq, sqlx and JDBC refuse (sqlx overflowed its
