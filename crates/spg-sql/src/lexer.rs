@@ -179,6 +179,9 @@ pub enum Token {
     TsMatchOld,
     /// v7.39 (round 508) — `@-@`, "length of" (lseg, path).
     AtMinusAt,
+    /// Prefix `|/` (square root) and `||/` (cube root) of a float8.
+    SquareRoot,
+    CubeRoot,
     /// v7.39 (round 508) — `?#`, "do these intersect" (box / line / lseg /
     /// path, in every combination PG defines).
     Intersects,
@@ -1066,6 +1069,18 @@ pub fn tokenize_with_merges(
                 out.push(Token::Colon);
                 i += 1;
             }
+            // `|/` and `||/`, unless the `/` opens a comment
+            b'|' if peek_eq(bytes, i + 1, b'/') && !peek_eq(bytes, i + 2, b'*') => {
+                out.push(Token::SquareRoot);
+                i += 2;
+            }
+            b'|' if peek_eq(bytes, i + 1, b'|')
+                && peek_eq(bytes, i + 2, b'/')
+                && !peek_eq(bytes, i + 3, b'*') =>
+            {
+                out.push(Token::CubeRoot);
+                i += 3;
+            }
             b'|' if peek_eq(bytes, i + 1, b'|') => {
                 out.push(Token::Concat);
                 i += 2;
@@ -1774,36 +1789,11 @@ fn lex_quoted(
     Ok((tok, i - start))
 }
 
-/// v7.18 — Lex a PG escape-string literal `E'...'`. `start` points
-/// at the opening single quote (the `E` was matched by the caller
-/// and is NOT part of `start`'s offset semantics — the consumed
-/// count returned excludes the `E`, which the caller adds).
-///
-/// Recognised escape sequences:
-///   \\ \' \" — literal backslash / quote
-///   \n \r \t \b \f — standard whitespace controls
-///   \0 — NUL
-///   \xHH — single hex byte (1–2 hex digits)
-///   \NNN — octal byte (1–3 octal digits)
-/// Any other `\X` decodes to the literal byte `X` (PG warns; SPG
-/// follows the lenient behaviour pg_dump output relies on).
-///
-/// Doubled `''` is still a literal `'` (same as the non-E form).
-/// v7.39 (round 332, V35) — `mysql` selects MySQL's escape table instead
-/// of PG's `E'…'` one. Measured on MariaDB 11 vs PG 18.4, the two agree on
-/// everything except three points:
-///
-/// | escape | PG `E'…'` | MySQL |
-/// |---|---|---|
-/// | `\Z` | `Z` | **0x1A** (ctrl-Z) |
-/// | `\%` / `\_` | `%` / `_` | **both characters kept** — the backslash is
-///   what makes LIKE treat the wildcard literally |
-/// | `\xHH` / `\NNN` | decoded | **not special**: the backslash is dropped
-///   and the rest is literal text |
-///
-/// Sharing one table meant a MySQL client's `'\Z'` arrived as the letter
-/// `Z`, and `'a\%b'` lost the escape LIKE needed — silently wrong bytes,
-/// not an error.
+/// Lex an escape-string literal from its opening quote (`start` excludes the
+/// `E`). PG's table: `\\ \' \" \n \r \t \b \f \0`, `\xHH`, `\NNN`, any
+/// other `\X` is `X`, and `''` is a quote. `mysql` selects MySQL's table,
+/// which differs in three places: `\Z` is 0x1A, `\%` / `\_` keep their
+/// backslash (LIKE needs it), and `\x` / `\NNN` are not special.
 fn lex_escape_string(
     input: &str,
     start: usize,

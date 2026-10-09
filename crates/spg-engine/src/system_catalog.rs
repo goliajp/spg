@@ -3733,35 +3733,8 @@ pub(crate) fn synth_pg_publication(eng: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
     (schema, rows)
 }
 
-/// v7.37.21 (21.13) — synthesise `pg_catalog.pg_replication_slots`.
-/// PG's slot table tracks each physical/logical replication
-/// stream's persistent LSN/restart-LSN position so a subscriber
-/// reconnecting after a network drop can resume rather than
-/// restart from the snapshot.
-///
-/// SPG's logical replication via MAGIC_SUB doesn't yet persist
-/// slot state across engine restarts — every subscriber connects
-/// fresh and walks the change-stream from the current LSN. The
-/// view ships the PG-canonical columns shape-stable (zero rows)
-/// so monitoring queries / dashboards (`SELECT * FROM
-/// pg_replication_slots WHERE active = true`) keep parsing
-/// against SPG.
-///
-/// PG-canonical columns:
-///   * slot_name (Text)
-///   * plugin (Text) — output-plugin name (`pgoutput` etc.)
-///   * slot_type (Text) — `physical` / `logical`
-///   * datoid (BigInt) — owning database OID
-///   * database (Text)
-///   * temporary (Bool)
-///   * active (Bool)
-///   * active_pid (Int)
-///   * xmin (BigInt) — oldest tx the slot needs
-///   * catalog_xmin (BigInt)
-///   * restart_lsn (Text) — PG LSN format ("X/YYYYYYYY")
-///   * confirmed_flush_lsn (Text)
-///   * wal_status (Text) — `reserved` / `extended` / `unreserved` / `lost`
-///   * safe_wal_size (BigInt) — bytes before the slot's WAL is reclaimed
+/// `pg_catalog.pg_replication_slots`: PostgreSQL's columns and no rows (slot
+/// state is not persisted), so monitoring queries keep working.
 /// 9.0.0 (N19) — the shape alone, so the catalog can list this
 /// relation's columns without building its rows. The rows and the
 /// columns come from one place, so `pg_attribute` cannot describe
@@ -7203,6 +7176,12 @@ const PG_OPERATORS: &[(
         "float8abs",
         "-",
         "-",
+    ),
+    (
+        596, "|/", "l", false, false, 0, 701, 701, 0, 0, "dsqrt", "-", "-",
+    ),
+    (
+        597, "||/", "l", false, false, 0, 701, 701, 0, 0, "dcbrt", "-", "-",
     ),
     (
         606, "<->", "b", false, false, 603, 600, 701, 615, 0, "dist_bp", "-", "-",

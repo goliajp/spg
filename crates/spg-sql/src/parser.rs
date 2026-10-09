@@ -19703,12 +19703,7 @@ impl Parser {
     /// The third is why this lives in the parser at all: the label is the
     /// text the client WROTE, down to the spacing, so it cannot be printed
     /// back out of the parsed shape. `COUNT( * )` names itself `COUNT( * )`.
-    ///
-    /// Comments survive, and that is right: through a `mariadb` CLI both
-    /// servers answer `a  + b` for `SELECT a /* c */ + b`, but that is the
-    /// CLIENT stripping the comment before it sends. Asked over the raw
-    /// protocol, MariaDB answers `a /* c */ + b` — byte for byte what this
-    /// produces.
+    /// Comments survive: over the raw protocol MariaDB keeps them too.
     fn mysql_item_label(&self, expr: &Expr, start_tok: usize, end_tok: usize) -> Option<String> {
         if !self.mysql_dialect {
             return None;
@@ -22780,6 +22775,22 @@ impl Parser {
         Ok(build_center_call(e))
     }
 
+    /// `|/ x` and `||/ x`: float8 only, and binding below `+` and `*` as
+    /// every prefix operator outside the arithmetic ones does on PG.
+    #[inline(never)]
+    fn parse_prefix_root(&mut self, name: &str) -> Result<Expr, ParseError> {
+        self.advance();
+        let e = self.parse_expr(7)?;
+        Ok(Expr::FunctionCall {
+            syntax: CallSyntax::Written,
+            name: alloc::string::String::from(name),
+            args: alloc::vec![Expr::Cast {
+                expr: alloc::boxed::Box::new(e),
+                target: CastTarget::Float,
+            }],
+        })
+    }
+
     /// v7.39 (round 508) — a prefix operator that IS a function: `@ x` is
     /// `abs(x)`, `# p` is `npoints(p)`, `@-@ p` is `length(p)`. Binds like
     /// unary minus.
@@ -22937,6 +22948,8 @@ impl Parser {
             Token::At => self.parse_prefix_call("abs"),
             Token::Hash => self.parse_prefix_call("npoints"),
             Token::AtMinusAt => self.parse_prefix_call("length"),
+            Token::SquareRoot => self.parse_prefix_root("sqrt"),
+            Token::CubeRoot => self.parse_prefix_root("cbrt"),
             // v7.39 (read01 geo_ops.c) — prefix `?|` / `?-`: "is vertical" /
             // "is horizontal" (lseg / line); desugars to the existing
             // isvertical()/ishorizontal() functions. Out-of-line for the
@@ -27909,28 +27922,11 @@ pub(crate) enum IntervalField {
     Second,
 }
 
-/// Recognise an interval field keyword (bare ident, case-insensitive). Plural
-/// spellings aren't standard for the qualifier position, so only the singular
-/// forms are accepted.
-/// v7.39 (round 350, M7) — MySQL's interval units, measured against
-/// MariaDB 11. QUARTER is three months and WEEK seven days; MICROSECOND
-/// is the finest. (The compound spellings — `DAY_HOUR` and friends, which
-/// take a `'1 2'` style literal — are not read here; they stay a parse
-/// error rather than being silently misread.)
-/// v7.39 (round 430) — lower a `@name` / `@@name` reference to its call.
-///
-/// ONE `@` is a MySQL USER variable: its own per-session namespace, nothing
-/// to do with a `@@` engine setting, and an unset one reads NULL rather
-/// than raising. (The parser used to strip every `@`, so `@x` and `@@x`
-/// were the same node and `SELECT @x` answered "Unknown system variable".)
-/// For `@@`, the `session.` / `global.` scope is KEPT: a global read must
-/// not see a session override — measured, after `SET autocommit=0`,
-/// `@@global.autocommit` is still 1.
-///
-/// Out-of-line and NOT a method: `parse_atom` is the giant recursive frame
-/// the parser's nesting budget is tuned against, and building these
-/// `String` + `Vec` locals inside it overflowed the guard's stack (the same
-/// wall `parse_left_right_atom` and friends were factored out for).
+/// Lower a `@name` / `@@name` reference to its call. One `@` is a MySQL user
+/// variable (its own namespace; unset reads NULL); `@@` keeps a `session.` /
+/// `global.` scope, since a global read must not see a session override.
+/// Out-of-line: `parse_atom` is the recursive frame the nesting budget is
+/// tuned against.
 #[inline(never)]
 fn variable_ref_atom(raw: &str) -> Expr {
     let user_var = !raw.starts_with("@@");

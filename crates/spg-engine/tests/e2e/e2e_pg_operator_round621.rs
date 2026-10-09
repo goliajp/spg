@@ -107,7 +107,7 @@ fn round621_the_columns_carry_their_meaning() {
     // row now.
     assert_eq!(
         vals(&mut e, "SELECT count(DISTINCT oprcode) FROM pg_operator"),
-        vec!["687"],
+        vec!["689"],
         "oprcode names the function, so near enough one per row"
     );
     assert_eq!(

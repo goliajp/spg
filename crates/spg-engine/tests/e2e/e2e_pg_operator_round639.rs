@@ -42,7 +42,7 @@ fn vals(e: &mut Engine, sql: &str) -> Vec<String> {
 #[test]
 fn round639_pg_operator_lists_what_the_engine_evaluates() {
     let mut e = Engine::new();
-    // 9.0.0 (N22) — 330 to 690. The table was generated (same-type
+    // 9.0.0 (N22) — 330 to 690 (692 with `|/` and `||/`). The table was generated (same-type
     // comparisons over one type list, arithmetic over another, oids
     // from 70,000 up); it carries PostgreSQL 18.6's own rows now, for
     // every operator a NON-NULL probe showed SPG evaluates. The first
@@ -55,7 +55,7 @@ fn round639_pg_operator_lists_what_the_engine_evaluates() {
     // `&&` over arrays and the whole range family.
     assert_eq!(
         vals(&mut e, "SELECT count(*) FROM pg_operator"),
-        vec!["690"]
+        vec!["692"]
     );
     // Cross-type arithmetic, which the same-type loops never produced.
     assert_eq!(
@@ -97,8 +97,8 @@ fn round639_only_the_unary_rows_have_no_left_type() {
     );
     assert_eq!(
         vals(&mut e, "SELECT count(*) FROM pg_operator WHERE oprleft = 0"),
-        vec!["36"],
-        "the unary operators — 690 - 654 whose three type ends all resolve"
+        vec!["38"],
+        "the unary operators — 692 - 654 whose three type ends all resolve"
     );
     assert_eq!(
         vals(
@@ -107,7 +107,8 @@ fn round639_only_the_unary_rows_have_no_left_type() {
              ORDER BY oprname"
         ),
         vec![
-            "!!|l", "#|l", "+|l", "-|l", "?-|l", "?||l", "@|l", "@-@|l", "@@|l", "~|l"
+            "!!|l", "#|l", "+|l", "-|l", "?-|l", "?||l", "@|l", "@-@|l", "@@|l", "|/|l", "||/|l",
+            "~|l"
         ]
     );
 }
