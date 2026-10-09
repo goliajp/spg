@@ -7844,26 +7844,24 @@ pub(crate) fn column_def_to_schema(c: ColumnDef, mysql: bool) -> Result<ColumnSc
             let display = alloc::format!("{default_expr}");
             schema = schema.with_runtime_default(display);
         } else {
-            // 8.0.3 — `DEFAULT 'ok'::mood` on a column OF that user type is
-            // the constant `'ok'`: the cast names the column's own type,
-            // which this function cannot resolve (it has no catalog) and
-            // the binding below coerces to anyway. Every dump writes enum
-            // defaults this way, and CREATE TABLE refused them — `type
-            // "mood" does not exist` — so no such dump restored.
+            // `DEFAULT 'ok'::mood` (or `::public.mood`, as dumps write it) on
+            // a column of that enum is the constant `'ok'`
             let default_expr = match default_expr {
                 Expr::Cast {
                     expr,
                     target: spg_sql::ast::CastTarget::Named(n),
-                } if schema.user_enum_type.as_deref() == Some(n.as_str()) => *expr,
+                } if schema
+                    .user_enum_type
+                    .as_deref()
+                    .is_some_and(|t| spg_sql::namespace::same_key(t, &n)) =>
+                {
+                    *expr
+                }
                 other => other,
             };
             let raw = literal_expr_to_value(default_expr)?;
-            // v7.39 (round 259) — a column whose type is a user type is
-            // still typed with the parser's Text placeholder here; the
-            // real type only arrives when the domain binding is resolved
-            // (exec_create_table). Coercing now made `w wd DEFAULT 7`
-            // fail outright — a hard error on valid SQL — so the domain
-            // case keeps the raw value and is coerced there instead.
+            // a user-typed column is still the parser's Text placeholder
+            // here; its default is coerced once the type is bound
             let coerced = if schema.user_enum_type.is_some() {
                 raw
             } else {

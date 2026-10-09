@@ -56,11 +56,9 @@ impl Parser {
         };
         let target = self.parse_cast_target_bare()?;
         Ok(match (schema, target) {
-            // `public`'s key is the bare name; a cast evaluated with no
-            // catalog at hand (a column default) reads that too.
-            (Some(s), CastTarget::Named(n))
-                if !s.eq_ignore_ascii_case("pg_catalog") && !s.eq_ignore_ascii_case("public") =>
-            {
+            // a written `public` is kept too: it names public's type even
+            // where the search path reaches another of the same name
+            (Some(s), CastTarget::Named(n)) if !s.eq_ignore_ascii_case("pg_catalog") => {
                 CastTarget::Named(alloc::format!("{s}{}{n}", crate::namespace::SEP))
             }
             (_, target) => target,

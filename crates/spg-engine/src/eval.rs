@@ -1980,19 +1980,8 @@ pub(crate) fn expr_enum_type_name_pub<'e>(
     expr_enum_type_name(e, columns)
 }
 
-/// v7.39 (round 425) — the fractional-seconds precision a projected
-/// expression should RENDER with: the widest declared precision among the
-/// MySQL temporal columns it reads. `MAX(d3)` and `d3 + INTERVAL 1 SECOND`
-/// both keep `d3`'s three digits, as MariaDB does. `None` when the
-/// expression touches no such column, which leaves PG rendering untouched.
-///
-/// Residual (recorded, not modelled): MariaDB also WIDENS the precision from
-/// some operands — `DATE_ADD(d3, INTERVAL 1 MICROSECOND)` prints six digits
-/// there. Taking the max over referenced columns covers the common shapes
-/// and never narrows below the source column.
-/// 9.0.0 — the fractional-seconds digits a cast target declares, as in
-/// `CAST(x AS DATETIME(3))`. The parser carries the precision through the
-/// `Named` spelling (`timestamp(3)`), which is the only place it survives.
+/// The fractional-seconds digits a cast target declares, as in `CAST(x AS
+/// DATETIME(3))`: the parser carries them in the `Named` spelling.
 fn cast_target_fsp(target: &spg_sql::ast::CastTarget) -> Option<u8> {
     let spg_sql::ast::CastTarget::Named(n) = target else {
         return None;
@@ -2069,23 +2058,10 @@ pub(crate) fn expr_mysql_fsp(e: &Expr, columns: &[ColumnSchema]) -> Option<u8> {
     best
 }
 
-/// v7.39 (round 467) — is this expression MySQL-UNSIGNED?
-///
-/// MySQL decides unsignedness statically, from the expression's type, not
-/// from the value it happens to produce. Measured on MariaDB 11: `SUM(a) -
-/// 100` answers -99 even though `a` is `INT UNSIGNED`, because SUM's result
-/// type is not unsigned; `a - 5` on the same column raises 1690. So this
-/// walks the expression the way MySQL's type resolution does.
-///
-/// A cast names its target `unsigned` (the parser lowercases MySQL's
-/// `CAST(x AS UNSIGNED)` into `CastTarget::Named`). Arithmetic is unsigned
-/// when EITHER operand is — that is MySQL's rule, and it is why `1 - b`
-/// raises while `5 - a` does not: both are unsigned expressions, but only
-/// the first has a negative result.
-///
-/// Deliberately NOT unsigned: unary minus (MariaDB answers -1 for
-/// `-CAST(1 AS UNSIGNED)`), and every function result including the
-/// aggregates. Both measured.
+/// Is this expression MySQL-UNSIGNED? MySQL decides from the type, not the
+/// value: a cast to `unsigned`, or arithmetic with either operand unsigned
+/// (`a - 5` raises 1690 on an unsigned `a`), but never unary minus or a
+/// function result (`SUM(a) - 100` answers -99), as measured on MariaDB 11.
 pub(crate) fn expr_is_mysql_unsigned(e: &Expr, columns: &[ColumnSchema]) -> bool {
     match e {
         Expr::Column(c) => columns
@@ -2222,10 +2198,25 @@ pub(crate) fn expr_enum_labels<'c>(
     columns: &[ColumnSchema],
     catalog: Option<&'c spg_storage::Catalog>,
 ) -> Option<&'c [String]> {
-    let name = expr_enum_type_name(e, columns)?;
     let cat = catalog?;
-    let name = cat.domain_enum_base(name).unwrap_or(name);
+    let name = user_type_key_of(e, columns, cat)?;
+    let name = cat.domain_enum_base(&name).unwrap_or(&name);
     cat.enum_types().get(name).map(|en| en.labels.as_slice())
+}
+
+/// The stored key of the user type an expression is of: a cast's written
+/// name as the search path (or a written schema) reaches it, a column's
+/// type as the column stored it.
+pub(crate) fn user_type_key_of(
+    e: &Expr,
+    columns: &[ColumnSchema],
+    cat: &spg_storage::Catalog,
+) -> Option<String> {
+    let name = expr_enum_type_name(e, columns)?;
+    match e {
+        Expr::Cast { .. } => cat.user_type_key(name),
+        _ => Some(String::from(name)),
+    }
 }
 
 /// v7.39 (enum order knife) — compare two enum labels by member order.
@@ -4112,22 +4103,18 @@ fn eval_function_call_inner(
         // returns any cast's target verbatim, so it is gated on the catalog
         // or `x::float8` would report SPG's internal spelling
         let is_user_type = |e: &Expr| {
-            expr_enum_type_name(e, ctx.columns)
-                .filter(|n| {
-                    // v7.39 (round 330, V48) — the information_schema
-                    // domains are built into the server rather than
-                    // catalog objects (a catalog domain is user data and
-                    // would be dumped), so they are recognised here too.
-                    crate::system_catalog::is_information_schema_domain(n)
-                        || ctx.catalog.is_some_and(|cat| {
-                            cat.enum_types().contains_key(*n)
-                                || cat.domain_types().contains_key(*n)
-                                // v7.39 (round 263) — composites too: a cast
-                                // to one reported the generic `record`.
-                                || cat.composite_types().contains_key(*n)
-                        })
-                })
-                .map(alloc::string::String::from)
+            // the information_schema domains are built into the server
+            // rather than catalog objects, so they are recognised by name
+            let n = expr_enum_type_name(e, ctx.columns)?;
+            if crate::system_catalog::is_information_schema_domain(n) {
+                return Some(alloc::string::String::from(n));
+            }
+            let cat = ctx.catalog?;
+            let key = user_type_key_of(e, ctx.columns, cat)?;
+            (cat.enum_types().contains_key(&key)
+                || cat.domain_types().contains_key(&key)
+                || cat.composite_types().contains_key(&key))
+            .then_some(key)
         };
         // a cast to a pseudo-type reports what PG 18.4 reports (measured):
         // `cstring`/`void` themselves, polymorphic placeholders `unknown`;
@@ -4148,11 +4135,9 @@ fn eval_function_call_inner(
         // bare when the name finds this type, as `format_type` shows it
         let is_enum = |e: &Expr| {
             let key = is_user_type(e)?;
-            let bare = spg_sql::namespace::bare_of(&key);
-            let found = ctx.catalog.and_then(|c| c.user_type_key(bare));
-            Some(match found {
-                Some(k) if k == key => alloc::string::String::from(bare),
-                _ => spg_sql::namespace::display_key(&key),
+            Some(match ctx.catalog {
+                Some(cat) => crate::user_type_arrays::typeof_shown(cat, &key),
+                None => spg_sql::namespace::display_key(&key),
             })
         };
         if let Some(cat) = ctx.catalog

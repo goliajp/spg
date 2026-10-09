@@ -109,7 +109,14 @@ fn sized_type(target: &CastTarget, ty: DataType) -> Option<String> {
 fn cast(e: &Expr, inner: &Expr, target: &CastTarget) -> String {
     let Some(ty) = crate::describe::describe_expr_type(e, &[]) else {
         return match inner {
-            Expr::Literal(Literal::String(s)) => alloc::format!("{}::{target}", quoted(s)),
+            // a written `public` is shown bare, as the default search path
+            // finds it
+            Expr::Literal(Literal::String(s)) => match target {
+                CastTarget::Named(n) if spg_sql::namespace::schema_of(n) == "public" => {
+                    alloc::format!("{}::{}", quoted(s), spg_sql::namespace::bare_of(n))
+                }
+                _ => alloc::format!("{}::{target}", quoted(s)),
+            },
             _ => alloc::format!("{e}"),
         };
     };

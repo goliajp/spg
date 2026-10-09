@@ -17284,11 +17284,9 @@ fn apply_function_dispatch(
                             .chain(c)
                             .chain(d)
                             .find(|(_, o)| *o == oid)
-                            // 8.0.3 — qualified when the search path
-                            // would not find it bare; see `qualify`.
-                            .map(|(n, _)| {
-                                crate::qualify::user_object_name(&n, public_hidden_in(ctx))
-                            })
+                            // qualified when the search path would not find
+                            // this type by its bare name
+                            .map(|(n, _)| crate::user_type_arrays::typeof_shown(cat, &n))
                     })
                 })
                 .or_else(|| crate::system_catalog::row_types::row_type_name(ctx.catalog?, oid))

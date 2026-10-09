@@ -26,6 +26,24 @@ impl Parser {
         Ok(alloc::format!("{first}{}{name}", crate::namespace::SEP))
     }
 
+    /// A routine's return type as written, `schema.name` kept (a written
+    /// `public` included) and `pg_catalog.` dropped.
+    pub(super) fn expect_type_name_keeping_schema(&mut self) -> Result<String, ParseError> {
+        let qualified = matches!(self.peek(), Token::Ident(_) | Token::QuotedIdent(_))
+            && matches!(self.tokens.get(self.pos + 1), Some(Token::Dot));
+        if !qualified {
+            return self.expect_ident_like();
+        }
+        let schema = self.expect_one_ident()?;
+        self.advance(); // .
+        let name = self.expect_one_ident()?;
+        Ok(if schema.eq_ignore_ascii_case("pg_catalog") {
+            name
+        } else {
+            alloc::format!("{schema}.{name}")
+        })
+    }
+
     /// `[IF EXISTS] name [(types)] [, …] [CASCADE | RESTRICT]`, after the
     /// keyword.
     pub(super) fn parse_drop_routines(

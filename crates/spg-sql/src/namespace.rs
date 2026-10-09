@@ -193,6 +193,13 @@ pub fn key_from_text(text: &str) -> String {
     }
 }
 
+/// Do two keys name the same object, a written `public` aside?
+#[must_use]
+pub fn same_key(a: &str, b: &str) -> bool {
+    let stored = |k: &str| qualified_key(schema_of(k), bare_of(k));
+    stored(a) == stored(b)
+}
+
 /// [`key_from_text`] keeping a written `public.`, for a lookup that must
 /// not go along the search path.
 #[must_use]

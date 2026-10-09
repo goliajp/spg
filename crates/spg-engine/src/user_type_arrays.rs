@@ -75,7 +75,8 @@ pub(crate) fn array_of(elem: DataType) -> Option<DataType> {
 /// is its array's: `mood[]`, `_mood`, or `mood_array`, the parser's
 /// spelling of `mood[]`. A type of the exact name wins.
 pub(crate) fn resolve_type_name(cat: &Catalog, written: &str) -> Option<(String, bool)> {
-    let key = |name: &str| cat.user_type_key(&spg_sql::namespace::key_from_text(name));
+    // a written `public.` names public's type, not the search path's
+    let key = |name: &str| cat.user_type_key(&spg_sql::namespace::written_key_from_text(name));
     if let Some(k) = key(written) {
         return Some((k, false));
     }
@@ -181,13 +182,20 @@ pub(crate) fn typeof_name(e: &Expr, columns: &[ColumnSchema], cat: &Catalog) -> 
     Some(alloc::format!("{}[]", typeof_shown(cat, &key)))
 }
 
-/// A type as `pg_typeof` names it: bare when the search path finds it bare.
-fn typeof_shown(cat: &Catalog, key: &str) -> String {
+/// A type as `pg_typeof` and `format_type` name it: bare when the search
+/// path finds this type by its bare name, else with its schema, `public`
+/// included.
+pub(crate) fn typeof_shown(cat: &Catalog, key: &str) -> String {
     let bare = spg_sql::namespace::bare_of(key);
-    if cat.user_type_key(bare).as_deref() == Some(key) {
-        String::from(bare)
+    let held = cat
+        .user_type_key(&spg_sql::namespace::written_key(key))
+        .is_some();
+    if !held || cat.user_type_key(bare).as_deref() == Some(key) {
+        // a name the catalog does not hold (information_schema's own
+        // domains) is shown as it is
+        String::from(if held { bare } else { key })
     } else {
-        spg_sql::namespace::display_key(key)
+        alloc::format!("{}.{bare}", spg_sql::namespace::schema_of(key))
     }
 }
 

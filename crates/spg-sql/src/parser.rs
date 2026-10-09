@@ -5579,10 +5579,10 @@ impl Parser {
                 cols.join(", ")
             )));
         }
-        let ident = self.expect_ident_like()?;
+        let ident = self.expect_type_name_keeping_schema()?;
         // v7.39 (read01 round 65) — `RETURNS SETOF <type>`.
         if ident.eq_ignore_ascii_case("setof") {
-            let inner = self.expect_ident_like()?;
+            let inner = self.expect_type_name_keeping_schema()?;
             let inner = alloc::format!("{inner}{}", self.consume_array_suffix());
             return Ok(FunctionReturn::Other(alloc::format!("SETOF {inner}")));
         }
