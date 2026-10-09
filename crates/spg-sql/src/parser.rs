@@ -15137,6 +15137,17 @@ impl Parser {
             self.advance(); // PARTITION
             self.advance(); // of
             let partition_of = self.parse_partition_of_tail()?;
+            // a partition partitioned in turn
+            let next = self.tokens.get(self.pos + 1);
+            let partition_by = if matches!(self.peek(), Token::Partition)
+                && (matches!(next, Some(Token::By)) || Self::tokens_match_ident_ci(next, "by"))
+            {
+                self.advance();
+                self.advance();
+                Some(self.parse_partition_by_tail()?)
+            } else {
+                None
+            };
             return Ok(Statement::CreateTable(CreateTableStatement {
                 name_qualified,
                 temporary: false,
@@ -15149,7 +15160,7 @@ impl Parser {
                 if_not_exists,
                 foreign_keys: Vec::new(),
                 table_constraints: Vec::new(),
-                partition_by: None,
+                partition_by,
                 partition_of: Some(partition_of),
             }));
         }
@@ -17410,26 +17421,8 @@ impl Parser {
                     && matches!(self.peek(), Token::LParen)
                     && self.peek_paren_has_comma()
                 {
-                    // v7.39 (round 360) — MySQL's `FLOAT(m,d)` / `DOUBLE(m,d)`
-                    // display form (`FLOAT(10,2)`), which PG has no
-                    // equivalent of. It was `syntax error at or near ","`,
-                    // so the whole CREATE failed.
-                    //
-                    // v7.39.2 — the guard said `float` while the comment
-                    // said both, so `DOUBLE(10,2)` — which every legacy
-                    // MySQL schema uses for money — still failed the
-                    // whole CREATE with `syntax error at or near "("`.
-                    // Measured on 9.7.2: both forms are accepted, and the
-                    // digits are NOT a display hint, they round on write
-                    // (3.14159265358979 into either stores 3.14). The
-                    // rounding is recorded as a residual; accepting the
-                    // syntax and keeping the width is the half this
-                    // change makes.
-                    // v7.39.3 — keep the pair. The digits are not a
-                    // display hint: MySQL 9.7.2 ROUNDS on write and
-                    // refuses a value wider than `m` (errno 1264), so a
-                    // column declared for money held more precision here
-                    // than its schema said.
+                    // MySQL's `FLOAT(m,d)` / `DOUBLE(m,d)`: the pair is kept,
+                    // as MySQL rounds on write and refuses a wider value
                     let (m, d) = self.parse_optional_numeric_params()?;
                     mysql_float_md = Some((
                         u8::try_from(m).unwrap_or(u8::MAX),

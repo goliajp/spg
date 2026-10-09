@@ -299,6 +299,7 @@ mod e2e_merge_returning_system_columns_920;
 mod e2e_midstream_error_round791;
 mod e2e_missing_names_920;
 mod e2e_missing_position_920;
+mod e2e_multi_level_partitions_920;
 mod e2e_mysql_statement_rollback_920;
 mod e2e_mysql_variable_surfaces_v7411;
 #[allow(

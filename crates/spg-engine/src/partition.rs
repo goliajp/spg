@@ -68,12 +68,7 @@ pub(crate) fn fanout_members(catalog: &Catalog, table: &str, inheritance: bool) 
 pub(crate) fn is_partition_parent(catalog: &Catalog, table_name: &str) -> bool {
     catalog
         .get(table_name)
-        .map(|t| {
-            matches!(
-                t.schema().partition_role,
-                Some(PartitionRole::Parent { .. })
-            )
-        })
+        .map(|t| t.schema().partitioned_as().is_some())
         .unwrap_or(false)
 }
 
@@ -162,7 +157,8 @@ fn bound_i64(b: &PartitionBound) -> Option<i64> {
         PartitionBound::BigInt(n) => Some(*n),
         PartitionBound::Int(n) => Some(i64::from(*n)),
         PartitionBound::SmallInt(n) => Some(i64::from(*n)),
-        PartitionBound::Date(d) => Some(i64::from(*d)),
+        // a date as its midnight, so it orders against a timestamp bound
+        PartitionBound::Date(d) => Some(i64::from(*d) * 86_400_000_000),
         PartitionBound::MinValue | PartitionBound::MaxValue | PartitionBound::Text(_) => None,
     }
 }

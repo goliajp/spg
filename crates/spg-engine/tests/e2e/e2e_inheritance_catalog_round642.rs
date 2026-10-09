@@ -138,26 +138,25 @@ fn round642_dropping_a_partition_parent_takes_its_partitions() {
 }
 
 /// The drop walks depth-first, because a partition may itself be
-/// partitioned and its children have to go before it does. SPG cannot
-/// build that shape yet — writing this test is how the gap was found —
-/// so what is pinned is the gap, and it flips when the feature lands.
-///
-/// Measured on PG18: `CREATE TABLE mid PARTITION OF top FOR VALUES FROM
-/// (0) TO (10) PARTITION BY RANGE (j)` is accepted, `leaf` hangs off
-/// `mid`, and `DROP TABLE top` removes all three.
+/// partitioned and its children have to go before it does. Measured on
+/// PG18: `DROP TABLE top` removes all three.
 #[test]
-fn round642_sub_partitioning_is_still_a_parse_error() {
+fn round642_dropping_a_sub_partitioned_tree_drops_every_level() {
     let mut e = Engine::new();
-    e.execute("CREATE TABLE top (k INT, j INT) PARTITION BY RANGE (k)")
-        .unwrap();
-    let err = e
-        .execute(
-            "CREATE TABLE mid PARTITION OF top FOR VALUES FROM (0) TO (10) PARTITION BY RANGE (j)",
-        )
-        .expect_err("sub-partitioning parses on PG; when it parses here, fix this test");
-    assert!(
-        err.to_string().contains("syntax error"),
-        "unexpected message: {err}"
+    for sql in [
+        "CREATE TABLE top (k INT, j INT) PARTITION BY RANGE (k)",
+        "CREATE TABLE mid PARTITION OF top FOR VALUES FROM (0) TO (10) PARTITION BY RANGE (j)",
+        "CREATE TABLE leaf PARTITION OF mid FOR VALUES FROM (0) TO (10)",
+        "DROP TABLE top",
+    ] {
+        e.execute(sql).unwrap();
+    }
+    assert_eq!(
+        rows(
+            &mut e,
+            "SELECT relname FROM pg_class WHERE relname IN ('top','mid','leaf')"
+        ),
+        Vec::<String>::new()
     );
 }
 

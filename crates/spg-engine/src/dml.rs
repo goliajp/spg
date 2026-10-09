@@ -1631,7 +1631,7 @@ impl Engine {
                             name: stmt.table.clone(),
                         })
                     })?;
-                match &parent.schema().partition_role {
+                match parent.schema().partitioned_as() {
                     Some(spg_storage::PartitionRole::Parent {
                         key_column_positions,
                         ..
@@ -1954,22 +1954,8 @@ impl Engine {
         //   UPDATE a SET v = shared FROM b …
         //   PG18  ERROR: column reference "shared" is ambiguous
         //   SPG   wrote the target's own value
-        // v7.39 (round 524) — with the SESSION. This context was bare, so
-        // every expression in an UPDATE's SET and WHERE was evaluated by
-        // an engine that knew nothing about the connection:
-        //
-        //   SELECT current_user                        -> unmei
-        //   UPDATE w SET a = current_user              -> writes `admin`
-        //   UPDATE w SET b = current_setting('app…')   -> writes empty
-        //   UPDATE w SET … WHERE current_setting(…)=x  -> matches nothing
-        //
-        // The last one is the worst: an update gated on a request-context
-        // GUC — the shape RLS policies and multi-tenant code are written
-        // in — silently updated zero rows. Nothing errored in any of them.
-        //
-        // Cloned rather than borrowed because the row loop below needs
-        // `self` mutably; a session bag is small and this is once per
-        // statement.
+        // SET and WHERE see the session (current_user, current_setting);
+        // cloned, as the row loop below needs `self` mutably
         let sess = self.dml_session_for(&stmt.table, stmt.table_qualified);
         let ctx = EvalContext::new(
             schema_cols,
@@ -6493,7 +6479,7 @@ impl Engine {
                 })
             })?;
             let cols = parent.schema().columns.clone();
-            let (key_position, kind) = match &parent.schema().partition_role {
+            let (key_position, kind) = match parent.schema().partitioned_as() {
                 Some(PartitionRole::Parent {
                     key_column_positions,
                     kind,
@@ -6641,7 +6627,20 @@ impl Engine {
                 )));
             }
             let key_expr = tuple[tuple_key_index].clone();
-            let key_value = literal_expr_to_value(key_expr)?;
+            // COPY writes every value quoted: a quoted integer key is read as
+            // the integer column's
+            let key_col = &parent_columns[key_position];
+            let key_value = match literal_expr_to_value(key_expr)? {
+                v @ Value::Text(_)
+                    if matches!(
+                        key_col.ty,
+                        DataType::Int | DataType::BigInt | DataType::SmallInt
+                    ) =>
+                {
+                    coerce_value(v, key_col.ty, &key_col.name, 0)?
+                }
+                v => v,
+            };
             if matches!(key_value, Value::Null) {
                 return Err(EngineError::Unsupported(alloc::format!(
                     "INSERT INTO {parent_name:?}: partition key value is \

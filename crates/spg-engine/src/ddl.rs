@@ -20,6 +20,7 @@ mod drop_schema;
 mod function_deps;
 pub(crate) mod inherited_columns;
 pub(crate) mod owner_checks;
+mod partition_key;
 mod schema_dependents;
 mod schema_rename;
 pub(crate) mod sequence_checks;
@@ -40,8 +41,8 @@ use alloc::vec::Vec;
 use spg_sql::namespace::bare_of;
 
 use spg_sql::ast::{
-    ColumnDef, CreateIndexStatement, CreateTableStatement, Expr, IndexMethod, PartitionKindAst,
-    PartitionOfBoundsAst, Statement, VecEncoding as SqlVecEncoding,
+    ColumnDef, CreateIndexStatement, CreateTableStatement, Expr, IndexMethod, PartitionOfBoundsAst,
+    Statement, VecEncoding as SqlVecEncoding,
 };
 use spg_storage::{
     ColumnSchema, DataType, ExclusionConstraint, PartitionKind, PartitionRole, RangeKind,
@@ -830,7 +831,7 @@ impl Engine {
                     name: parent_name.into(),
                 })
             })?;
-            match &parent.schema().partition_role {
+            match parent.schema().partitioned_as() {
                 Some(PartitionRole::Parent {
                     kind,
                     index_template_sources,
@@ -856,7 +857,13 @@ impl Engine {
                     name: child_name.clone(),
                 })
             })?;
-            if child.schema().partition_role.is_some() {
+            // a partitioned table attaches as a partition partitioned in turn
+            if child
+                .schema()
+                .partition_role
+                .as_ref()
+                .is_some_and(|r| !matches!(r, PartitionRole::Parent { .. }))
+            {
                 return Err(EngineError::Unsupported(alloc::format!(
                     "ALTER TABLE … ATTACH PARTITION: {child_name:?} is already a partition; \
                      DETACH it first"
@@ -1028,7 +1035,7 @@ impl Engine {
         // changes nothing.
         let key_pos = {
             let parent = self.active_catalog().get(parent_name);
-            match parent.and_then(|p| p.schema().partition_role.as_ref()) {
+            match parent.and_then(|p| p.schema().partitioned_as()) {
                 Some(spg_storage::PartitionRole::Parent {
                     key_column_positions,
                     ..
@@ -1108,7 +1115,11 @@ impl Engine {
             .active_catalog_mut()
             .get_mut(&child_name)
             .expect("child existed above");
-        child.schema_mut().partition_role = Some(role);
+        let schema = child.schema_mut();
+        if let Some(own @ PartitionRole::Parent { .. }) = schema.partition_role.take() {
+            schema.sub_partition = Some(own);
+        }
+        schema.partition_role = Some(role);
         // a partition declares no column of its own
         let cols = &mut child.schema_mut().columns;
         cols.iter_mut().for_each(|c| c.declared_locally = false);
@@ -1151,10 +1162,7 @@ impl Engine {
                     name: parent_name.into(),
                 })
             })?;
-            if !matches!(
-                parent.schema().partition_role,
-                Some(PartitionRole::Parent { .. })
-            ) {
+            if parent.schema().partitioned_as().is_none() {
                 return Err(EngineError::Unsupported(alloc::format!(
                     "ALTER TABLE … DETACH PARTITION: {parent_name:?} is not a partition parent"
                 )));
@@ -2700,7 +2708,7 @@ impl Engine {
         let Some(PartitionRole::Parent {
             key_column_positions,
             ..
-        }) = &schema.partition_role
+        }) = schema.partitioned_as()
         else {
             return Ok(());
         };
@@ -3692,7 +3700,7 @@ impl Engine {
             if let Some(PartitionRole::Parent {
                 index_template_sources,
                 ..
-            }) = parent.schema_mut().partition_role.as_mut()
+            }) = parent.schema_mut().partitioned_as_mut()
             {
                 index_template_sources.push(template_source.clone());
             }
@@ -4237,65 +4245,9 @@ impl Engine {
         // it lands in the catalog. Key column must be TIMESTAMPTZ
         // at v7.37.6-B (the only sentori shape); other key types are
         // a phase-2 carve-out.
-        if let Some(by) = stmt.partition_by {
-            let kind = match by.kind {
-                PartitionKindAst::Range => PartitionKind::Range,
-                PartitionKindAst::List => PartitionKind::List,
-                PartitionKindAst::Hash => PartitionKind::Hash,
-            };
-            let mut key_column_positions = Vec::with_capacity(by.key_columns.len());
-            for col_name in &by.key_columns {
-                let pos = schema
-                    .columns
-                    .iter()
-                    .position(|c| c.name.eq_ignore_ascii_case(col_name))
-                    .ok_or_else(|| {
-                        EngineError::Unsupported(alloc::format!(
-                            "PARTITION BY: key column {col_name:?} not in column list"
-                        ))
-                    })?;
-                // v7.37.16 (16.1/16.2/16.6) — accept the typed PG
-                // builtins per partition strategy:
-                //   RANGE → TIMESTAMPTZ / TIMESTAMP / DATE / BIGINT
-                //           / INTEGER / SMALLINT
-                //   LIST  → BIGINT / INTEGER / SMALLINT / DATE / TEXT
-                //   HASH  → BIGINT / INTEGER / SMALLINT / TEXT / DATE
-                //           / TIMESTAMPTZ
-                let key_ty = &schema.columns[pos].ty;
-                let key_ok = matches!(
-                    key_ty,
-                    DataType::Timestamptz
-                        | DataType::Timestamp
-                        | DataType::Date
-                        | DataType::BigInt
-                        | DataType::Int
-                        | DataType::SmallInt
-                        | DataType::Text
-                        | DataType::Varchar(_)
-                );
-                if !key_ok {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "PARTITION BY {:?}: key column {col_name:?} type {key_ty:?} \
-                         is not yet supported (16.1/16.2/16.6 accept TIMESTAMPTZ, \
-                         TIMESTAMP, DATE, BIGINT, INTEGER, SMALLINT, TEXT/VARCHAR)",
-                        kind,
-                    )));
-                }
-                key_column_positions.push(pos);
-            }
-            schema.partition_role = Some(PartitionRole::Parent {
-                kind,
-                key_column_positions,
-                index_template_sources: Vec::new(),
-            });
-            for uc in &schema.uniqueness_constraints {
-                let kind = if uc.is_primary_key {
-                    "PRIMARY KEY"
-                } else {
-                    "UNIQUE"
-                };
-                Self::check_partition_unique_covers_key(&schema, &table_name, kind, &uc.columns)?;
-            }
+        if let Some(by) = &stmt.partition_by {
+            let role = Self::partition_parent_role(&schema, &table_name, by)?;
+            schema.partition_role = Some(role);
         }
         for (e, place) in &stored_exprs {
             self.check_expr_names(e, &schema.columns, *place)?;
@@ -4350,7 +4302,7 @@ impl Engine {
                         name: spec.parent_name.clone(),
                     })
                 })?;
-            match &parent.schema().partition_role {
+            match parent.schema().partitioned_as() {
                 Some(PartitionRole::Parent {
                     kind,
                     index_template_sources,
@@ -4403,7 +4355,7 @@ impl Engine {
                 let key_pos = match &self
                     .active_catalog()
                     .get(&spec.parent_name)
-                    .and_then(|p| p.schema().partition_role.clone())
+                    .and_then(|p| p.schema().partitioned_as().cloned())
                 {
                     Some(PartitionRole::Parent {
                         key_column_positions,
@@ -4607,6 +4559,9 @@ impl Engine {
             })
             .collect();
         schema.partition_role = Some(role);
+        if let Some(by) = &stmt.partition_by {
+            schema.sub_partition = Some(Self::partition_parent_role(&schema, &stmt.name, by)?);
+        }
         self.active_catalog_mut().create_table(schema)?;
         self.install_partition_constraint_indexes(&stmt.name)?;
         // Replay parent's CREATE INDEX templates against the new

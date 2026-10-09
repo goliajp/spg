@@ -60,12 +60,10 @@ impl Engine {
         };
         self.refuse_structural_drop(&key, &name, pos, reach == Reach::FromParent)?;
         let children = crate::partition::children_of_parent(self.active_catalog(), &key);
-        let partitioned = self.active_catalog().get_by_key(&key).is_some_and(|t| {
-            matches!(
-                t.schema().partition_role,
-                Some(PartitionRole::Parent { .. })
-            )
-        });
+        let partitioned = self
+            .active_catalog()
+            .get_by_key(&key)
+            .is_some_and(|t| t.schema().partitioned_as().is_some());
         if reach == Reach::Only && partitioned && !children.is_empty() {
             return Err(EngineError::Unsupported(String::from(
                 "cannot drop column from only the partitioned table when partitions exist\n\
@@ -136,14 +134,18 @@ impl Engine {
             return Ok(());
         };
         let refuse = |msg: String| Err(EngineError::Unsupported(msg));
-        match &t.schema().partition_role {
-            Some(PartitionRole::Parent {
-                key_column_positions,
-                ..
-            }) if key_column_positions.contains(&pos) => refuse(alloc::format!(
+        if let Some(PartitionRole::Parent {
+            key_column_positions,
+            ..
+        }) = t.schema().partitioned_as()
+            && key_column_positions.contains(&pos)
+        {
+            return refuse(alloc::format!(
                 "cannot drop column \"{name}\" because it is part of the partition key of relation \"{}\"",
                 bare_of(key)
-            )),
+            ));
+        }
+        match &t.schema().partition_role {
             Some(
                 PartitionRole::Range { .. }
                 | PartitionRole::List { .. }

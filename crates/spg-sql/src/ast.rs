@@ -8306,7 +8306,7 @@ impl fmt::Display for CreateTableStatement {
         // columns from the parent at engine-DDL time.
         if let Some(spec) = &self.partition_of {
             write!(f, " PARTITION OF {} ", quote_ident(&spec.parent_name))?;
-            return match &spec.bounds {
+            match &spec.bounds {
                 PartitionOfBoundsAst::Range { lower, upper } => {
                     write!(f, "FOR VALUES FROM ({}) TO ({})", *lower, *upper)
                 }
@@ -8328,7 +8328,8 @@ impl fmt::Display for CreateTableStatement {
                     )
                 }
                 PartitionOfBoundsAst::Default => f.write_str("DEFAULT"),
-            };
+            }?;
+            return write_partition_by(f, self.partition_by.as_ref());
         }
         f.write_str(" (")?;
         for (i, col) in self.columns.iter().enumerate() {
@@ -8354,27 +8355,30 @@ impl fmt::Display for CreateTableStatement {
             write!(f, "{tc}")?;
         }
         f.write_str(")")?;
-        // v7.37.6-B — partition-parent suffix renders after the
-        // closing column-list paren, before the optional MySQL
-        // table-options tail (which Display doesn't currently emit).
-        if let Some(spec) = &self.partition_by {
-            f.write_str(" PARTITION BY ")?;
-            match spec.kind {
-                PartitionKindAst::Range => f.write_str("RANGE ")?,
-                PartitionKindAst::List => f.write_str("LIST ")?,
-                PartitionKindAst::Hash => f.write_str("HASH ")?,
-            }
-            f.write_str("(")?;
-            for (i, col) in spec.key_columns.iter().enumerate() {
-                if i > 0 {
-                    f.write_str(", ")?;
-                }
-                f.write_str(&quote_ident(col))?;
-            }
-            f.write_str(")")?;
-        }
-        Ok(())
+        write_partition_by(f, self.partition_by.as_ref())
     }
+}
+
+/// The ` PARTITION BY …` suffix of a partitioned table, after its columns
+/// or its bounds; nothing for any other table.
+fn write_partition_by(f: &mut fmt::Formatter<'_>, spec: Option<&PartitionBySpec>) -> fmt::Result {
+    let Some(spec) = spec else {
+        return Ok(());
+    };
+    f.write_str(" PARTITION BY ")?;
+    match spec.kind {
+        PartitionKindAst::Range => f.write_str("RANGE ")?,
+        PartitionKindAst::List => f.write_str("LIST ")?,
+        PartitionKindAst::Hash => f.write_str("HASH ")?,
+    }
+    f.write_str("(")?;
+    for (i, col) in spec.key_columns.iter().enumerate() {
+        if i > 0 {
+            f.write_str(", ")?;
+        }
+        f.write_str(&quote_ident(col))?;
+    }
+    f.write_str(")")
 }
 
 fn fmt_alter_target(f: &mut fmt::Formatter<'_>, t: &AlterTableTarget) -> fmt::Result {
@@ -9458,13 +9462,8 @@ fn fmt_json_table_columns(f: &mut fmt::Formatter<'_>, cols: &[JsonTableColumn]) 
 
 impl fmt::Display for TableRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // v7.30.1 (mailrs round-24 class audit) — the dynamic
-        // table-ref shapes must round-trip: rendering only the
-        // (synthetic) name turned LATERAL / unnest() /
-        // generate_series() into references to nonexistent tables
-        // on re-parse.
-        // v7.39 (round 205) — JSON_TABLE round-trips through Display
-        // (view bodies, WAL replay of `INSERT … SELECT FROM JSON_TABLE`).
+        // the dynamic table-ref shapes (LATERAL, table functions,
+        // JSON_TABLE) render whole, so a view body or WAL replay re-parses
         if let Some(jt) = &self.json_table {
             write!(f, "JSON_TABLE({}, '{}'", jt.doc, jt.row_path)?;
             if !jt.passing.is_empty() {

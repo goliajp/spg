@@ -12126,16 +12126,18 @@ pub(crate) fn synthetic_system_positions(cols: &[ColumnSchema]) -> alloc::vec::V
         while end < cols.len() && qualifier(&cols[end].name) == q {
             end += 1;
         }
-        if let Some(start) = (end - i)
-            .checked_sub(SYSTEM_COLUMNS.len())
-            .map(|off| i + off)
-            && cols[start..end]
+        // every run of the six in order: a partition's carried six sit
+        // before the scan's own (no user column takes a system name)
+        let n = SYSTEM_COLUMNS.len();
+        for start in i..end.saturating_sub(n - 1) {
+            if cols[start..start + n]
                 .iter()
                 .zip(SYSTEM_COLUMNS)
                 .all(|(c, name)| bare(&c.name).eq_ignore_ascii_case(name))
-        {
-            for s in skip.iter_mut().take(end).skip(start) {
-                *s = true;
+            {
+                for s in skip.iter_mut().skip(start).take(n) {
+                    *s = true;
+                }
             }
         }
         i = end;
@@ -13824,71 +13826,11 @@ impl Engine {
         parent_name: &str,
         outer: &SelectStatement,
     ) -> Option<Vec<alloc::string::String>> {
-        use spg_storage::PartitionRole;
-        let cat = self.active_catalog();
-        let parent = cat.get(parent_name)?;
-        let (key_position, parent_kind) = match &parent.schema().partition_role {
-            Some(PartitionRole::Parent {
-                key_column_positions,
-                kind,
-                ..
-            }) => (*key_column_positions.first().unwrap_or(&0), *kind),
-            _ => return None,
-        };
-        let key_col_name = parent.schema().columns[key_position].name.clone();
-        let (lo_bound, hi_bound) = match outer.where_.as_ref() {
-            Some(expr) => extract_key_range(expr, &key_col_name),
-            None => (None, None),
-        };
-        let eq_value: Option<spg_storage::Value<'static>> = match outer.where_.as_ref() {
-            Some(expr) => extract_key_eq_value(expr, &key_col_name),
-            None => None,
-        };
-        let children = crate::partition::children_of_parent(cat, parent_name);
-        let mut kept: Vec<alloc::string::String> = Vec::new();
-        let mut default_child: Option<alloc::string::String> = None;
-        for child_name in &children {
-            let Some(child) = cat.get(child_name) else {
-                continue;
-            };
-            match &child.schema().partition_role {
-                Some(PartitionRole::Range { lower, upper, .. }) => {
-                    if range_satisfies_filter(lower, upper, lo_bound.as_ref(), hi_bound.as_ref()) {
-                        kept.push(child_name.clone());
-                    }
-                }
-                Some(PartitionRole::List { values, .. }) => match &eq_value {
-                    Some(v) => {
-                        if values.iter().any(|b| b.equals_value(v)) {
-                            kept.push(child_name.clone());
-                        }
-                    }
-                    None => kept.push(child_name.clone()),
-                },
-                Some(PartitionRole::Hash {
-                    modulus, remainder, ..
-                }) => match &eq_value {
-                    Some(v) => {
-                        let h = crate::partition::pg_compatible_hash(v);
-                        if h.rem_euclid(u64::from(*modulus)) == u64::from(*remainder) {
-                            kept.push(child_name.clone());
-                        }
-                    }
-                    None => kept.push(child_name.clone()),
-                },
-                Some(PartitionRole::Default { .. }) => {
-                    default_child = Some(child_name.clone());
-                }
-                _ => {}
-            }
-        }
-        let _ = parent_kind;
-        if let Some(d) = default_child {
-            if kept.is_empty() || eq_value.is_none() {
-                kept.push(d);
-            }
-        }
-        Some(kept)
+        crate::partition_prune::kept_leaves(
+            self.active_catalog(),
+            parent_name,
+            outer.where_.as_ref(),
+        )
     }
 
     fn build_partition_parent_union_body(
@@ -13903,12 +13845,8 @@ impl Engine {
                 "partition parent {parent_name:?} disappeared mid-expansion"
             )))
         })?;
-        let (key_position, parent_kind) = match &parent.schema().partition_role {
-            Some(PartitionRole::Parent {
-                key_column_positions,
-                kind,
-                ..
-            }) => (*key_column_positions.first().unwrap_or(&0), *kind),
+        match parent.schema().partitioned_as() {
+            Some(PartitionRole::Parent { .. }) => {}
             // v7.39 (round 645) — an INHERITANCE parent, which has no
             // role of its own: the relationship is recorded only in the
             // children. Three things differ from a partition parent and
@@ -13963,87 +13901,9 @@ impl Engine {
                     "partition expansion: {parent_name:?} is not a parent"
                 )));
             }
-        };
-        let key_col_name = parent.schema().columns[key_position].name.clone();
-        // v7.37.16 (16.7) — for RANGE we extract a (lo, hi) interval
-        // off the WHERE; for LIST / HASH we extract a single `=`
-        // literal (and the rest of the planner falls back to "keep
-        // every child" — same conservative path as 16.1/16.2).
-        let (lo_bound, hi_bound) = match outer.where_.as_ref() {
-            Some(expr) => extract_key_range(expr, &key_col_name),
-            None => (None, None),
-        };
-        let eq_value: Option<spg_storage::Value<'static>> = match outer.where_.as_ref() {
-            Some(expr) => extract_key_eq_value(expr, &key_col_name),
-            None => None,
-        };
-        let children = crate::partition::children_of_parent(cat, parent_name);
-        let mut kept: Vec<String> = Vec::new();
-        let mut default_child: Option<String> = None;
-        // First pass — apply per-strategy gates, defer DEFAULT until
-        // we know whether some non-DEFAULT child matched.
-        for child_name in &children {
-            let Some(child) = cat.get(child_name) else {
-                continue;
-            };
-            match &child.schema().partition_role {
-                Some(PartitionRole::Range { lower, upper, .. }) => {
-                    if range_satisfies_filter(lower, upper, lo_bound.as_ref(), hi_bound.as_ref()) {
-                        kept.push(child_name.clone());
-                    }
-                }
-                // v7.37.16 (16.7) — LIST pruning: if WHERE has `key
-                // = <lit>`, only the child whose values contain that
-                // literal survives. Otherwise (no equality predicate
-                // or planner couldn't extract one) keep the child
-                // conservatively.
-                Some(PartitionRole::List { values, .. }) => match &eq_value {
-                    Some(v) => {
-                        if values.iter().any(|b| b.equals_value(v)) {
-                            kept.push(child_name.clone());
-                        }
-                    }
-                    None => kept.push(child_name.clone()),
-                },
-                // v7.37.16 (16.7) — HASH pruning: with `key = <lit>`
-                // we know the residue class deterministically, so
-                // only the matching REMAINDER child survives.
-                Some(PartitionRole::Hash {
-                    modulus, remainder, ..
-                }) => match &eq_value {
-                    Some(v) => {
-                        let h = crate::partition::pg_compatible_hash(v);
-                        if h.rem_euclid(u64::from(*modulus)) == u64::from(*remainder) {
-                            kept.push(child_name.clone());
-                        }
-                    }
-                    None => kept.push(child_name.clone()),
-                },
-                Some(PartitionRole::Default { .. }) => {
-                    default_child = Some(child_name.clone());
-                }
-                _ => {}
-            }
         }
-        // PG-style DEFAULT semantics: the DEFAULT child must be
-        // scanned iff some row could fall outside every concrete
-        // child's bound predicate. We approximate that as "no
-        // concrete child matched" (== full prune) — strictly
-        // conservative for LIST / HASH (DEFAULT also catches rows
-        // outside the union of value-sets / residues), and matches
-        // PG for the equality case where we *do* know the routing
-        // outcome.
-        let _ = parent_kind; // used to silence dead-code lint while 16.8-9 lands.
-        if let Some(d) = default_child {
-            if kept.is_empty() {
-                kept.push(d);
-            } else if eq_value.is_none() {
-                // Without an equality literal, the DEFAULT child may
-                // still hold matching rows (e.g. LIKE on TEXT keys
-                // for which a LIST partition exists). Keep it.
-                kept.push(d);
-            }
-        }
+        let kept = crate::partition_prune::kept_leaves(cat, parent_name, outer.where_.as_ref())
+            .unwrap_or_default();
         // Build the UNION ALL body text and re-parse — keeps the
         // rewrite expressible in surface SQL so the engine's existing
         // parser path handles the AST shape uniformly.
@@ -14189,7 +14049,7 @@ pub(crate) struct PartitionFilterBound {
 /// shapes; tighten the running lo / hi as we go. Anything outside that
 /// (OR / nested calls / non-key columns)is ignored — caller treats
 /// `None` as "no constraint on that side."
-fn extract_key_range(
+pub(crate) fn extract_key_range(
     expr: &spg_sql::ast::Expr,
     key_col: &str,
 ) -> (Option<PartitionFilterBound>, Option<PartitionFilterBound>) {
@@ -14413,7 +14273,7 @@ fn literal_to_micros(e: &spg_sql::ast::Expr) -> Option<i64> {
 /// `[range_lo, range_hi)` of a child is kept iff it can hold any row
 /// satisfying the WHERE-derived filter range. PG-style half-open:
 /// child upper exclusive. Filter inclusivity is honoured per-bound.
-fn range_satisfies_filter(
+pub(crate) fn range_satisfies_filter(
     range_lo: &spg_storage::PartitionBound,
     range_hi: &spg_storage::PartitionBound,
     filter_lo: Option<&PartitionFilterBound>,

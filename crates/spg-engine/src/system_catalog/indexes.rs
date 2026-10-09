@@ -333,7 +333,7 @@ fn enumerate_indexes(
         if let Some(spg_storage::PartitionRole::Parent {
             index_template_sources,
             ..
-        }) = &t.schema().partition_role
+        }) = t.schema().partitioned_as()
         {
             for src in index_template_sources {
                 let Ok(spg_sql::ast::Statement::CreateIndex(ci)) =

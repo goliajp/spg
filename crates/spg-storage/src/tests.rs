@@ -1089,6 +1089,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
     // 9.2.0 — the time-precision appendix (FILE_VERSION 115): a u16 0.
     const EMPTY_TIME_PRECISION_APPENDIX: usize = 2;
     const EMPTY_ELEM_LEN_APPENDIX: usize = 2;
+    const EMPTY_SUB_PARTITION_APPENDIX: usize = 1;
     // 9.2.0 — schema ACLs and default privileges (FILE_VERSION 106): two
     // `u32` counts of 0. SIXTEENTH.
     const EMPTY_SCHEMA_ACLS_APPENDIX: usize = 8;
@@ -1125,6 +1126,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
         + EMPTY_IDENTITY_BY_DEFAULT_APPENDIX
         + EMPTY_TIME_PRECISION_APPENDIX
         + EMPTY_ELEM_LEN_APPENDIX
+        + EMPTY_SUB_PARTITION_APPENDIX
         + EMPTY_SCHEMA_ACLS_APPENDIX;
     let mut v52 = Vec::with_capacity(v53.len() - appendix.len() - trailing_v53plus - tail_v60plus);
     v52.extend_from_slice(&v53[..start - trailing_v53plus]);
@@ -5040,9 +5042,8 @@ fn promote_then_refreeze_does_not_leave_orphan_locators() {
     assert_eq!(entries_after_promote.len(), 1);
     assert!(entries_after_promote[0].is_hot());
 
-    // Cycle 2: freeze the front rows again. PK 0 is now at
-    // position 2 (after the survivors); it could still go cold
-    // again on a future freeze depending on policy, but the
+    // Cycle 2: freeze the front rows again. PK 0 is now at position 2
+    // (after the survivors); it could go cold again on a future freeze, but the
     // current "first N positions" policy leaves it alone here.
     // What matters: prior cold locators for PKs 0..1 are gone,
     // PKs 2..3 still resolve through their original segments.
@@ -5494,9 +5495,8 @@ mod tx_writeset {
         // full scan to a binary search over the ascending rowids. A replay
         // restores an ORIGINAL (older) id into the newest slot, which is
         // exactly the case the search cannot answer: the fallback must.
-        // Built in the engine's real shape — a shadow forked from a base
-        // and a live table that committed rows meanwhile — so the ids come
-        // from the ONE lineage-shared counter and stay unique.
+        // A shadow forked from a base and a live table that committed
+        // rows meanwhile, so the ids come from one shared counter.
         let mut base = table();
         base.insert(row(1)).unwrap();
         base.insert(row(2)).unwrap();

@@ -10,7 +10,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_storage::{Catalog, DataType, IndexKind, OidClass, PartitionRole, RelSize, Table, Value};
+use spg_storage::{Catalog, DataType, IndexKind, OidClass, RelSize, Table, Value};
 
 use crate::Engine;
 use crate::system_catalog::indexes::{CatalogIndex, estimated_index_names};
@@ -255,10 +255,7 @@ pub(crate) fn index_estimate(cat: &Catalog, ci: &CatalogIndex) -> RelSize {
 }
 
 fn is_parent(t: &Table) -> bool {
-    matches!(
-        t.schema().partition_role,
-        Some(PartitionRole::Parent { .. })
-    )
+    t.schema().partitioned_as().is_some()
 }
 
 fn all_indexes(t: &Table, built: bool) -> Vec<(String, RelSize)> {

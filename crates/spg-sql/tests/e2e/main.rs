@@ -5,6 +5,7 @@
 mod corpus;
 mod e2e_fk_parser;
 mod e2e_on_conflict_parser;
+mod e2e_partition_display;
 mod e2e_table_constraints;
 #[allow(
     clippy::cast_lossless,

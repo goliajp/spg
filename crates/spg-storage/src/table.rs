@@ -3547,7 +3547,7 @@ impl Table {
         if let Some(crate::PartitionRole::Parent {
             key_column_positions,
             ..
-        }) = &mut schema.partition_role
+        }) = schema.partitioned_as_mut()
         {
             key_column_positions.iter_mut().for_each(shift);
         }

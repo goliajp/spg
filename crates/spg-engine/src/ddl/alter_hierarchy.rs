@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{AlterTableTarget as T, SrcToken, TableConstraint};
 use spg_sql::namespace::bare_of;
-use spg_storage::{PartitionRole, Table};
+use spg_storage::Table;
 
 use super::Reach;
 use super::inherited_columns::{
@@ -144,10 +144,7 @@ impl Engine {
                 .any(|c| column(c, name).is_some())
         };
         let inherited = |name: &str| inherit_count(cat, t, name, None) > 0;
-        let partitioned = matches!(
-            t.schema().partition_role,
-            Some(PartitionRole::Parent { .. })
-        );
+        let partitioned = t.schema().partitioned_as().is_some();
         match target {
             T::AddColumn { .. } if only => {
                 refuse(String::from("column must be added to child tables too"))

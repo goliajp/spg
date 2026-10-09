@@ -153,6 +153,7 @@ mod owned_by;
 mod owned_drop;
 mod parsort;
 mod partition;
+mod partition_prune;
 mod partition_serials;
 pub(crate) mod partition_walks;
 pub mod plan_cache;
@@ -572,13 +573,8 @@ impl fmt::Display for EngineError {
                 f.write_str("more than one row returned by a subquery used as an expression")
             }
             Self::SerializationFailure(detail) => {
-                // v7.39 (round 552) — PG has TWO wordings under 40001 and
-                // they mean different things: "concurrent update" for a
-                // write-write conflict, "read/write dependencies among
-                // transactions" for the antidependency a SERIALIZABLE
-                // transaction hits. A detail that already carries PG's
-                // own sentence is passed through rather than nested
-                // inside the other one.
+                // a detail already in PG's words (40001 has two) passes
+                // through
                 if detail.starts_with("could not serialize access") {
                     f.write_str(detail)
                 } else {

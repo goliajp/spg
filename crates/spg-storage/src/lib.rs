@@ -35,6 +35,7 @@ mod nsw;
 mod object_acls;
 mod oids;
 mod owner_acls;
+mod partitioned;
 pub mod persistent;
 pub mod persistent_btree;
 pub mod posting;
@@ -2275,6 +2276,10 @@ pub struct TableSchema {
     /// `Some(Default { … })` = `CREATE TABLE c PARTITION OF p DEFAULT` 兜底子表。
     /// 持久化于 FILE_VERSION 49+。
     pub partition_role: Option<PartitionRole>,
+    /// How a partition that is itself partitioned is partitioned: always a
+    /// `PartitionRole::Parent`, beside its own bound in `partition_role`
+    /// (FILE_VERSION 117+).
+    pub sub_partition: Option<PartitionRole>,
     /// v7.39 (RLS) — `CREATE POLICY` objects on this table, independent of the
     /// `row_security` flag (PG stores policies even on non-RLS tables; they
     /// only take effect once RLS is enabled). Persisted in the policy appendix
@@ -9659,6 +9664,7 @@ impl TableSchema {
             exclusion_constraints: Vec::new(),
             checks: Vec::new(),
             partition_role: None,
+            sub_partition: None,
             policies: Vec::new(),
             row_security: false,
             force_row_security: false,
@@ -10372,11 +10378,7 @@ impl Catalog {
                     }
                 }
             }
-            // v6.7.2 — per-table hot_tier_bytes Option<u64>.
-            // Layout: [u8 has_value][u64 LE value (if has_value)].
-            // v10 readers stop before this byte (deserialise loop
-            // gated on version >= 11); v11+ readers always
-            // consume it.
+            // hot_tier_bytes: [u8 has_value][u64 LE value] (v11+)
             match t.schema.hot_tier_bytes {
                 None => out.push(0),
                 Some(n) => {
@@ -11070,13 +11072,10 @@ impl Catalog {
             }
             if version >= 117 {
                 elem_lens::write(&t.schema.columns, &mut out);
+                codec::write_partition_role(&mut out, t.schema.sub_partition.as_ref());
             }
         }
-        // v7.12.4 — catalog-wide appendix: user-defined functions
-        // then triggers. FILE_VERSION 22+ only. v21 and earlier
-        // readers stop after the last table; v22 readers always
-        // consume two `u32` counts (possibly zero).
-        //
+        // the catalog-wide functions then triggers (FILE_VERSION 22+).
         // Function entry layout:
         //   [str name] [str args_repr] [str returns]
         //   [str language] [str body]

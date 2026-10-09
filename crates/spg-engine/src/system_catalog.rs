@@ -4365,7 +4365,7 @@ pub(crate) fn synth_pg_class(
         let relkind: &'static str = if cat.materialized_views().contains_key(&stored) {
             "m"
         } else {
-            match &schema_ref.partition_role {
+            match schema_ref.partitioned_as() {
                 Some(PartitionRole::Parent { .. }) => "p", // partitioned table
                 _ => "r",                                  // regular table
             }
@@ -4386,7 +4386,7 @@ pub(crate) fn synth_pg_class(
         // never written and a restore lost it.
         let has_index = !t.indices().is_empty()
             || matches!(
-                &schema_ref.partition_role,
+                schema_ref.partitioned_as(),
                 Some(PartitionRole::Parent {
                     index_template_sources,
                     ..
@@ -19194,7 +19194,7 @@ pub(crate) fn synth_pg_partitioned_table(cat: &Catalog) -> (Vec<ColumnSchema>, V
             kind,
             key_column_positions,
             ..
-        }) = &t.schema().partition_role
+        }) = t.schema().partitioned_as()
         else {
             continue;
         };
@@ -22260,7 +22260,7 @@ pub(crate) fn partkey_def_text(cat: &Catalog, oid: i64) -> Option<String> {
         kind,
         key_column_positions,
         ..
-    } = t.schema().partition_role.as_ref()?
+    } = t.schema().partitioned_as()?
     else {
         return None;
     };

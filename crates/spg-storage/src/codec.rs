@@ -709,6 +709,7 @@ pub(crate) fn deserialize_table(
     }
     if version >= 117 {
         crate::elem_lens::read(cur, &mut t.schema_mut().columns, &table_name)?;
+        t.schema_mut().sub_partition = read_partition_role(cur)?;
     }
     let _ = table_name;
     Ok(())
@@ -3088,12 +3089,8 @@ pub(crate) fn write_value(out: &mut Vec<u8>, v: &Value<'_>) {
             out.push(10);
             out.extend_from_slice(&t.to_le_bytes());
         }
-        // v7.37.5 β-P2 — schema-less Interval: tag 30 + the same
-        // 16-byte body the schema-aware `write_value_body` emits
-        // (i64 micros + i32 days + i32 months, LE). Schema-less
-        // tag space is independent of the catalog DataType tag
-        // space (which uses 34 for INTERVAL); 30 was the next free
-        // schema-less slot.
+        // schema-less Interval: tag 30 + the 16-byte body (i64 micros,
+        // i32 days, i32 months, LE)
         Value::Interval {
             months,
             days,

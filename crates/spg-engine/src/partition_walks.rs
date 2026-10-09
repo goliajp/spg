@@ -94,10 +94,9 @@ pub fn tree_of(catalog: &Catalog, name: &str) -> Vec<(String, Option<String>, bo
         }
     };
     let is_leaf = |n: &str| -> bool {
-        !matches!(
-            catalog.get(n).map(|t| t.schema().partition_role.clone()),
-            Some(Some(PartitionRole::Parent { .. }))
-        )
+        catalog
+            .get(n)
+            .is_none_or(|t| t.schema().partitioned_as().is_none())
     };
     let all = catalog.table_names();
     let mut out: Vec<(String, Option<String>, bool, i64)> =
