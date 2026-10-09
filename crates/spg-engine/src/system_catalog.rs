@@ -401,6 +401,7 @@ pub(crate) fn pg_data_type_text(ty: DataType) -> alloc::string::String {
         DataType::TimeArray => "time without time zone[]",
         DataType::TimeTzArray => "time with time zone[]",
         DataType::InetArray => "inet[]",
+        DataType::ElemArray(e) => e.array_pg_name(),
         DataType::XmlArray => "xml[]",
         DataType::Vector { .. } => "USER-DEFINED",
         // v7.39.11 — PG's catalog vectors have names, and an error that
@@ -869,6 +870,13 @@ pub(crate) fn udt_name_for(col: &ColumnSchema) -> &'static str {
         DataType::TimeArray => "_time",
         DataType::TimeTzArray => "_timetz",
         DataType::InetArray => "_inet",
+        DataType::ElemArray(e) => match e {
+            spg_storage::ArrayElem::Cidr => "_cidr",
+            spg_storage::ArrayElem::Macaddr => "_macaddr",
+            spg_storage::ArrayElem::Macaddr8 => "_macaddr8",
+            spg_storage::ArrayElem::Bit => "_bit",
+            spg_storage::ArrayElem::Varbit => "_varbit",
+        },
         DataType::XmlArray => "_xml",
         DataType::UuidArray => "_uuid",
         // v7.39 (round 620) — two more element types whose arrays fell
@@ -3618,20 +3626,7 @@ pub(crate) fn pg_subscription_schema() -> Vec<ColumnSchema> {
         ColumnSchema::new("subpublications", DataType::Text, false),
         ColumnSchema::new("subbinary", DataType::Bool, false),
         ColumnSchema::new("substream", DataType::Bool, false),
-        // 8.0.2 — the eight PostgreSQL 18.6 also has, because pg_dump
-        // asks for seven of them BY NAME.
-        // It asks only when it believes the connected role is a
-        // superuser, and it learns that from the `is_superuser`
-        // ParameterStatus — one of the ten this release added to the
-        // startup packet for the timezone crash. So a dump that had
-        // never issued this query began issuing it, and
-        // `column s.subsynccommit does not exist` took `pg_dump` to
-        // exit 1 against a server it had dumped a release earlier.
-        // Nothing here is a subscription feature: this catalog is a
-        // stub with a row per `CREATE SUBSCRIPTION` and the defaults
-        // below are PostgreSQL's own for a freshly created one. What
-        // was missing was the SHAPE, and a tool reading a catalog reads
-        // the shape whether or not there are rows in it.
+        // the columns pg_dump asks for by name, with PG's defaults
         ColumnSchema::new("subskiplsn", DataType::Text, false),
         ColumnSchema::new("subtwophasestate", DataType::Char1, false),
         ColumnSchema::new("subdisableonerr", DataType::Bool, false),
@@ -5396,7 +5391,13 @@ const PG_SCALAR_TYPES: &[(i64, &str, i16, &str, &str, i64, i64)] = &[
 #[must_use]
 pub fn column_atttypmod(col: &ColumnSchema) -> i32 {
     if let Some(n) = col.elem_len {
-        return i32::try_from(n).map_or(-1, |n| n + 4);
+        // a bit length is the typmod itself, a character one is offset by 4
+        let offset = if matches!(col.ty, spg_storage::DataType::ElemArray(_)) {
+            0
+        } else {
+            4
+        };
+        return i32::try_from(n).map_or(-1, |n| n + offset);
     }
     col.time_precision
         .map_or_else(|| pg_atttypmod(col.ty), i32::from)
@@ -5515,6 +5516,7 @@ pub(crate) fn pg_type_oid(ty: DataType) -> i64 {
         DataType::TimeArray => 1183,
         DataType::TimeTzArray => 1270,
         DataType::InetArray => 1041,
+        DataType::ElemArray(e) => i64::from(e.array_oid()),
         DataType::XmlArray => 143,
         DataType::UuidArray => 2951,
         DataType::BytesArray => 1001,
@@ -17914,19 +17916,8 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
                 Value::Null, /* conbin */
             ]));
         }
-        // v7.39.11 — a bare `CREATE UNIQUE INDEX` is an INDEX, and
-        // PostgreSQL creates no constraint for it. This loop used to
-        // synthesise one.
-        // Reported by sentori against 7.39.10: a schema-diff tool
-        // comparing the two sides sees a constraint on ours that does
-        // not exist on PostgreSQL's — in their own dump that was
-        // `users_email_ci_idx`, an expression index, appearing as a
-        // constraint. Measured: `CREATE UNIQUE INDEX m6_ab ON m6 (a,b)`
-        // gives PostgreSQL no `pg_constraint` row and gave us one with
-        // `contype = 'u'`.
-        // An index that BACKS a constraint still gets its row from the
-        // uniqueness-constraint loop above, which is where the
-        // constraint actually lives.
+        // a bare unique index has no constraint row (one backing a
+        // constraint has it from the loop above)
         // Foreign keys.
         for fk in t.schema().foreign_keys.iter() {
             let conname = fk

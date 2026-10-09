@@ -70,6 +70,7 @@ mod distinct;
 mod dml;
 mod drop_routine;
 mod dump;
+mod elem_arrays;
 mod encodings;
 mod enum_arrays;
 mod envelope;
@@ -2887,24 +2888,8 @@ impl Engine {
         alloc::format!("{}{logical}", Self::temp_prefix_for(self.session_id()))
     }
 
-    /// v7.39 (round 436) — point every catalog this session can reach at its
-    /// temp namespace, or at none when it owns no temporary tables (so a
-    /// session that never made one pays a single `Option` check per lookup).
-    /// Both the committed catalog and any open transaction's shadow are set:
-    /// a temp table created inside a transaction must resolve there too.
-    /// v7.39.2 — install this session's relation-name comparison into
-    /// the catalog, which is shared while the dialect is not.
-    ///
-    /// Same shape as [`Engine::refresh_temp_prefix`] and for the same
-    /// reason: one catalog serves every connection, so the per-session
-    /// answer has to be re-installed on each switch — into the main
-    /// catalog AND into every open transaction's shadow.
-    ///
-    /// MySQL compares relation names without case (this is its
-    /// `lower_case_table_names = 1`, which is what SPG reports now).
-    /// PostgreSQL does not: `"MyTable"` and `mytable` are two relations
-    /// there, so a PG session leaves it off.
-    /// Does this session compare relation names without case?
+    /// Does this session compare relation names without case (MySQL's
+    /// `lower_case_table_names = 1`; a PG session does not)?
     ///
     /// v7.39.2 — what `@@lower_case_table_names` reports, live rather
     /// than as a constant. It answered `0` — "names are case-sensitive

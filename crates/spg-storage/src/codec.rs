@@ -1427,6 +1427,10 @@ pub(crate) fn write_data_type(out: &mut Vec<u8>, t: DataType) {
         DataType::JsonbArray => out.push(45),
         DataType::BytesArray => out.push(46),
         DataType::VarcharArray => out.push(47),
+        DataType::ElemArray(e) => {
+            out.push(96);
+            out.push(e.tag());
+        }
         DataType::CharArray => out.push(48),
         // v7.37.5 δ: tag 49 + 1-byte RangeKind — multirange.
         // Catalog FILE_VERSION 48+.
@@ -1667,6 +1671,12 @@ impl Cursor<'_> {
             45 => Ok(DataType::JsonbArray),
             46 => Ok(DataType::BytesArray),
             47 => Ok(DataType::VarcharArray),
+            96 => {
+                let t = self.read_u8()?;
+                crate::ArrayElem::from_tag(t)
+                    .map(DataType::ElemArray)
+                    .ok_or_else(|| StorageError::Corrupt(format!("element array tag {t}")))
+            }
             48 => Ok(DataType::CharArray),
             // v7.37.5 δ: tag 49 + 1-byte RangeKind — multirange.
             49 => {
@@ -1899,6 +1909,7 @@ fn value_body_encoded_len(v: &Value<'_>, _ty: DataType) -> usize {
         // v7.40.0 — `xml[]` is a string array on the wire and on
         // disk; its validation is at parse, not in the codec.
         | Value::XmlArray(items)
+        | Value::ElemArray(_, items)
         | Value::CharArray(items) => {
             let mut n = 2;
             for it in items {
@@ -2092,28 +2103,15 @@ pub fn encode_row_body_dense(row: &Row<'_>, schema: &TableSchema) -> Vec<u8> {
     out
 }
 
-/// v7.37 (round 883) — [`encode_row_body_dense`] appending to a buffer
-/// the caller owns.
-///
-/// The body was always written relative to `out.len()`, so this is the
-/// same encoding, not a variant of it. What it buys is a caller that
-/// encodes many rows back to back into ONE growing buffer: the sorter
-/// holds its batch that way, which is what lets it stop cloning each
-/// row into an owned `Row` first. Measured on a 400k-row spilled sort,
-/// that clone was ~62 ms of a ~240 ms query — the largest single item on
-/// the endpoint, and the step PG does not have, writing its tuple
-/// straight into sort memory instead.
+/// [`encode_row_body_dense`] appending to a caller's buffer, so many rows
+/// encode back to back (the sorter's batch) without cloning each row.
 pub fn encode_row_body_dense_into(row: &Row<'_>, schema: &TableSchema, out: &mut Vec<u8>) {
     encode_row_body_dense_masked_into(row, schema, &[], out);
 }
 
-/// v7.37 (round 995) — [`encode_row_body_dense_into`] that stores the
-/// columns the caller will not read as null (zero body bytes; the decoder
-/// hands back `Value::Null`), so a sort of `SELECT id … ORDER BY k` no longer
-/// carries every row's payload to the spill file (215 -> 13 bytes a row on
-/// 400k rows). `&[]` stores everything. A wrong mask is a silent wrong
-/// answer, so the only caller takes it from `sort_record_columns_needed`,
-/// which answers empty for anything it cannot prove, and decodes with it.
+/// [`encode_row_body_dense_into`] storing the columns the caller will not
+/// read as null (`&[]` stores all); the mask must come from
+/// `sort_record_columns_needed`, as a wrong one is a wrong answer.
 pub fn encode_row_body_dense_masked_into(
     row: &Row<'_>,
     schema: &TableSchema,
@@ -2214,14 +2212,8 @@ pub fn decode_row_body_dense(
     Ok((Row { values }, cur.pos))
 }
 
-/// Schema-driven dense value encoding (`FILE_VERSION` 8). Caller already
-/// knows the column type and has decided this cell is non-NULL, so we
-/// skip the per-cell type tag the v7 `write_value` was writing. NULL
-/// is encoded via the per-row bitmap before this function runs, never
-/// reaches here. Used only inside the row-encoding hot loop; the
-/// schema-default path still goes through the legacy `write_value` so
-/// DEFAULT values keep their self-describing tag and remain decodable
-/// without consulting a column type.
+/// A non-NULL cell's body by its column's type, with no type tag (NULL is
+/// in the row bitmap); defaults keep the tagged `write_value`.
 fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
     match (v, ty) {
         (Value::SmallInt(n), DataType::SmallInt) => out.extend_from_slice(&n.to_le_bytes()),
@@ -2617,6 +2609,7 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
         | (Value::JsonbArray(items), DataType::JsonbArray)
         | (Value::VarcharArray(items), DataType::VarcharArray)
         | (Value::XmlArray(items), DataType::XmlArray)
+        | (Value::ElemArray(_, items), DataType::ElemArray(_))
         | (Value::CharArray(items), DataType::CharArray) => {
             let count = u16::try_from(items.len()).expect("string-array ≤ 65k elements");
             out.extend_from_slice(&count.to_le_bytes());
@@ -2931,6 +2924,7 @@ macro_rules! tagless_values {
             | Value::JsonbArray(_)
             | Value::BytesArray(_)
             | Value::VarcharArray(_)
+            | Value::ElemArray(..)
             | Value::RealArray(_)
             | Value::TimeArray(_)
             | Value::TimeTzArray(_)
@@ -4497,6 +4491,7 @@ impl<'a> Cursor<'a> {
             | DataType::JsonbArray
             | DataType::VarcharArray
             | DataType::XmlArray
+            | DataType::ElemArray(_)
             | DataType::CharArray => {
                 let kind = ty;
                 let count = self.read_u16()? as usize;
@@ -4518,6 +4513,7 @@ impl<'a> Cursor<'a> {
                     DataType::VarcharArray => Value::VarcharArray(items),
                     DataType::XmlArray => Value::XmlArray(items),
                     DataType::CharArray => Value::CharArray(items),
+                    DataType::ElemArray(e) => Value::ElemArray(e, items),
                     _ => unreachable!(),
                 })
             }

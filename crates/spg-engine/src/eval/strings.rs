@@ -899,6 +899,7 @@ pub(super) fn pg_typeof_name(v: &Value) -> &'static str {
         Value::JsonbArray(_) => "jsonb[]",
         Value::BytesArray(_) => "bytea[]",
         Value::VarcharArray(_) => "character varying[]",
+        Value::ElemArray(e, _) => e.array_pg_name(),
         Value::CharArray(_) => "character[]",
         Value::MoneyArray(_) => "money[]",
         Value::Null => "unknown",
@@ -1385,24 +1386,9 @@ fn to_char_numeric(n: f64, exact: Option<(i128, u16)>, fmt: &str) -> Result<Stri
     // Peel a leading / trailing run of letters outside the template
     // alphabet and re-attach it around the rendered body. (Literals in the
     // MIDDLE of the picture remain a recorded residual.)
-    // v7.39 (round 627/628, F33) — whether a letter is part of the picture
-    // is a question about the POSITION, not the character.
-    //
-    // The predicate this replaces asked it per character, with `E R N T H P
-    // M I F` in the template alphabet because they appear inside `EEEE`
-    // `RN` `TH` `PL`/`PR` `MI` `FM`. But PG matches keywords left to right,
-    // longest first: a lone `M` is a literal and `MI` is the minus column,
-    // a lone `P` is a literal and `PL` is the plus column. Asking per
-    // character cannot tell them apart, so every one of those letters was
-    // swallowed on its own — `to_char(1,'MON')` answered a single space
-    // where PG answers `MON`, and `to_char(1,'HH')` likewise. Measured over
-    // the alphabet in both placements, 56 of 104 shapes differed.
-    //
-    // Recorded and still open: `B` and `C` are picture elements in PG
-    // (consumed, producing nothing) and are literals here, so
-    // `to_char(1,'abc')` is `abc` where PG says `a`. Adding them to the
-    // scanner without teaching the body renderer what they mean would move
-    // the wrong answer rather than remove it.
+    // Whether a letter belongs to the picture depends on its position:
+    // keywords match left to right, longest first (`MI` is the minus
+    // column, a lone `M` a literal). Still open: PG consumes `B` and `C`.
     let keyword_len_at = |rest: &str| -> Option<usize> {
         const KW4: [&str; 1] = ["EEEE"];
         const KW2: [&str; 7] = ["FM", "PL", "PR", "RN", "TH", "SG", "MI"];

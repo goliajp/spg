@@ -3798,29 +3798,9 @@ fn canned_response(sql: &str, state: &Arc<ServerState>, tx_state: u8) -> Option<
             });
         }
     }
-    // v7.39 — the version() canned response ("spg 4.6") is gone: it
-    // predated the engine's PG-compatible version() ("PostgreSQL 18.4
-    // (SPG-compat)"), and its starts_with match hijacked compound
-    // selects like `SELECT version(), now()`.
-    // v7.39 (read01 round 118, B3) — `SHOW transaction_isolation` is NO LONGER
-    // canned here: a hard-coded "read committed" shadowed the engine handler,
-    // so `BEGIN ISOLATION LEVEL REPEATABLE READ; SHOW transaction_isolation`
-    // wrongly reported "read committed". Let it fall through to the engine,
-    // which reads the live `current_isolation_level`.
-    // v7.39 (round 320, V53) — `SHOW search_path`, `SHOW
-    // standard_conforming_strings` and `SELECT current_schema()` are NO
-    // LONGER canned, for the reason round 118 un-canned `SHOW
-    // transaction_isolation` and round 319 un-canned `SELECT current_user`:
-    // each answered a fixed value that ignored the client's own `SET`.
-    // Measured on PG 18.4: `SET search_path TO app` makes both
-    // `SHOW search_path` and `current_schema()` report `app`, and
-    // `SET standard_conforming_strings = off` is visible in SHOW. The
-    // engine tracks all three.
-    // v7.39 (round 319, V52) — `SELECT current_user` is NO LONGER canned
-    // here, for the same reason round 118 un-canned `SHOW
-    // transaction_isolation`: a hardcoded "admin" shadowed the engine
-    // handler, so it reported neither the identity the client connected as
-    // nor the effect of a `SET ROLE`. The engine resolves both.
+    // version(), SHOW transaction_isolation / search_path /
+    // standard_conforming_strings, current_schema() and current_user are
+    // the engine's: a canned answer here ignored the session's own SET.
     // v7.39 (round 320, V53) — DISCARD is NO LONGER canned. pgbouncer
     // issues it between pooled client sessions to wipe per-connection
     // state, and the claim that SPG "doesn't have per-connection settings
@@ -8965,7 +8945,8 @@ const fn pg_type_oid(ty: DataType) -> u32 {
         DataType::TimeArray => 1183,   // _time
         DataType::TimeTzArray => 1270, // _timetz
         DataType::InetArray => 1041,   // _inet
-        DataType::XmlArray => 143,     // _xml
+        DataType::ElemArray(e) => e.array_oid(),
+        DataType::XmlArray => 143, // _xml
         // v7.37.5 ε — PG geometry OIDs (pg_type.dat).
         DataType::Point => 600,
         DataType::Lseg => 601,

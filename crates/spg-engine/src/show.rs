@@ -264,34 +264,10 @@ impl Engine {
 
     /// v7.17.0 Phase 3.P0-60 — `SHOW INDEXES FROM <t>`.
     ///
-    /// v7.39.10 — the whole row, and the primary key told apart.
-    ///
-    /// Three things were wrong, measured against MySQL 9.7.2 on the
-    /// published 7.39.9 image, same table, same client:
-    ///
-    /// ```text
-    ///                              MySQL 9.7.2      spg 7.39.9
-    ///   Key_name of the PK           PRIMARY          f1_pkey
-    ///   Non_unique of the PK           0                1
-    ///   columns returned              15                7
-    /// ```
-    ///
-    /// `Non_unique = 1` on a PRIMARY KEY is a wrong VALUE, not a
-    /// spelling: a tool reading it concludes the key is not unique.
-    /// It came from `!idx.is_unique`, and SPG does not carry the
-    /// primary key's uniqueness on the index — it lives in the table's
-    /// uniqueness constraints, where `is_primary_key` says so.
-    ///
-    /// MySQL names every primary key `PRIMARY`, so a migration tool
-    /// looking for that name found nothing; and `SHOW INDEX` has a
-    /// fixed fifteen-column shape that clients read BY POSITION, so
-    /// seven columns is not a subset, it is a different result.
-    ///
-    /// The values SPG has no answer for are MySQL's own for a table it
-    /// has not analysed: `Cardinality = 0`, `Sub_part` and `Packed`
-    /// NULL, empty `Comment` / `Index_comment`, `Visible = YES`,
-    /// `Expression` NULL — all copied from a 9.7.2 run rather than
-    /// invented.
+    /// MySQL's fifteen columns, read by position; the primary key is
+    /// `PRIMARY` with `Non_unique = 0` (its uniqueness lives in the table's
+    /// constraints, not on the index), and what SPG does not measure takes
+    /// MySQL's own values for an unanalysed table.
     pub(crate) fn exec_show_indexes(&self, name: &str) -> Result<QueryResult, EngineError> {
         let t = self.active_catalog().get(name).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: name.into() })
@@ -1138,6 +1114,7 @@ fn render_data_type(ty: DataType) -> String {
         DataType::TimeArray => "TIME[]".into(),
         DataType::TimeTzArray => "TIMETZ[]".into(),
         DataType::InetArray => "INET[]".into(),
+        DataType::ElemArray(e) => alloc::format!("{}[]", e.pg_name().to_ascii_uppercase()),
         DataType::XmlArray => "XML[]".into(),
         DataType::Point => "POINT".into(),
         DataType::Lseg => "LSEG".into(),

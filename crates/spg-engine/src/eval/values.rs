@@ -208,12 +208,7 @@ pub(super) fn values_equal_for_nullif(a: &Value, b: &Value) -> bool {
     false
 }
 
-/// v7.17.0 — generate a RFC 4122 v4 (random) UUID. Layout: 16
-/// random bytes with the version nibble (high nibble of byte 6)
-/// pinned to `0100` (= 4) and the variant top bits (high two bits
-/// of byte 8) pinned to `10` — exactly what PG's
-/// `gen_random_uuid()` and the historical uuid-ossp
-/// `uuid_generate_v4()` produce.
+/// An RFC 4122 v4 UUID: 16 random bytes, version nibble 4, variant `10`.
 pub fn gen_random_uuid_bytes() -> [u8; 16] {
     let mut out = [0u8; 16];
     let hi = prng_next_u64().to_be_bytes();
@@ -232,11 +227,7 @@ pub fn gen_random_uuid_bytes() -> [u8; 16] {
 /// `fsp` fractional digits, zero-padded (`DATETIME(3)` shows `.250`, and
 /// `.000` for a whole second), or none at all at precision 0. PG's renderer
 /// trims trailing zeros, which is right for PG and wrong for MySQL — the
-/// stored instant is identical either way.
-///
-/// `fsp` is `ColumnSchema.mysql_fsp`, which is `None` for every PG column
-/// and for any expression that reads no MySQL temporal column; those fall
-/// straight through to [`value_to_text`].
+/// stored instant is identical either way. `None` is [`value_to_text`].
 #[must_use]
 pub fn value_to_text_with_fsp(v: &Value, fsp: Option<u8>) -> String {
     let Some(fsp) = fsp else {
@@ -400,9 +391,10 @@ pub fn value_to_text_styled(v: &Value, style: &crate::eval::RenderStyle) -> Stri
             }
         }
         // v7.10.9 — TEXT[] / INT[] / BIGINT[] render PG external form.
-        Value::TextArray(items) | Value::VarcharArray(items) | Value::CharArray(items) => {
-            format_text_array(items)
-        }
+        Value::TextArray(items)
+        | Value::VarcharArray(items)
+        | Value::CharArray(items)
+        | Value::ElemArray(_, items) => format_text_array(items),
         Value::IntArray(items) => format_int_array(items),
         Value::BigIntArray(items) => format_bigint_array(items),
         // v7.12.0 — tsvector / tsquery render PG external form.
@@ -521,6 +513,7 @@ pub(crate) fn array_len(v: &Value) -> Option<usize> {
         Value::TextArray(items)
         | Value::VarcharArray(items)
         | Value::CharArray(items)
+        | Value::ElemArray(_, items)
         | Value::JsonArray(items)
         | Value::JsonbArray(items) => Some(items.len()),
         Value::IntArray(items) => Some(items.len()),
@@ -553,12 +546,7 @@ pub(crate) fn array_len(v: &Value) -> Option<usize> {
 /// or `None` when `v` is not an array at all. A 2-D matrix yields one 1-D
 /// array `Value` per row, so a caller that recurses (JSON encoding) gets the
 /// nesting for free.
-///
-/// This is the *iteration* half of the element menu whose *indexing* half is
-/// `array_element_at`: without it, every consumer that WALKS an array was
-/// written variant by variant, and the variants nobody had needed yet fell
-/// into a `_ =>` that quietly did the wrong thing — `to_jsonb(ARRAY[[1,2]])`
-/// rendered the *text* `"{{1,2}}"` as a JSON string instead of `[[1, 2]]`.
+/// The iteration half of `array_element_at`.
 pub(crate) fn array_elements(v: &Value) -> Option<alloc::vec::Vec<Value<'static>>> {
     if let Some(n) = array_len(v) {
         let mut out = alloc::vec::Vec::with_capacity(n);
@@ -611,6 +599,7 @@ pub(crate) fn array_element_at(v: &Value, pos: usize) -> Option<Value<'static>> 
             nth!(items, |s| Value::Text(Cow::Owned(s.clone())))
         }
         Value::CharArray(items) => nth!(items, |s| Value::BpChar(Cow::Owned(s.clone()))),
+        Value::ElemArray(e, items) => nth!(items, |s| crate::elem_arrays::element(*e, s)),
         Value::JsonArray(items) | Value::JsonbArray(items) => {
             nth!(items, |s| Value::Json(Cow::Owned(s.clone())))
         }
@@ -931,8 +920,16 @@ pub(crate) fn homogeneous_typed_array(vals: &[Value<'static>]) -> Option<Value<'
         Value::TimeTz { .. } => {
             collect!(TimeTzArray, Value::TimeTz { us, offset_secs } => (*us, *offset_secs))
         }
-        // PG unifies `inet` and `cidr` to `inet[]` (measured on 18.6),
-        // and the two share a body, so one arm takes both.
+        // all cidr is cidr[]; with any inet among them, PG unifies to inet[]
+        Value::Cidr { .. }
+            if vals
+                .iter()
+                .all(|v| matches!(v, Value::Cidr { .. } | Value::Null)) =>
+        {
+            Some(text_elements(spg_storage::ArrayElem::Cidr, vals))
+        }
+        Value::Macaddr(_) => Some(text_elements(spg_storage::ArrayElem::Macaddr, vals)),
+        Value::Macaddr8(_) => Some(text_elements(spg_storage::ArrayElem::Macaddr8, vals)),
         Value::Inet { .. } | Value::Cidr { .. } => {
             let mut out = alloc::vec::Vec::with_capacity(vals.len());
             for v in vals {
@@ -972,19 +969,9 @@ pub(crate) fn homogeneous_typed_array(vals: &[Value<'static>]) -> Option<Value<'
     }
 }
 
-/// v7.39 (read01 round 75) — build a 2-D array from rows that are themselves
-/// arrays. `None` when the list is not all-arrays (the caller then treats it as
-/// a 1-D list).
-///
-/// SEVENTH site of the per-variant pattern this campaign has been unpicking: the
-/// INSERT literal path had its OWN array builder, and it did not know 2-D at all
-/// — an `ARRAY[ARRAY[…]]` in a VALUES list collapsed to text[]. One builder now.
-/// v7.39 (read01 round 92) — a 2-D array literal like `{{1,2},{3,4}}`. If the
-/// brace-stripped inner opens with `{`, split it into the top-level `{…}` rows
-/// (depth-aware, respecting nesting and double-quoted strings), else return None
-/// so the caller runs its 1-D path. The `ARRAY[[…]]` constructor already made
-/// 2-D values (round 75); the text-literal cast — the form pg_dump emits —
-/// never learned nested braces and split the whole thing on the first comma.
+/// A 2-D array from rows that are arrays, or from a nested literal
+/// `{{1,2},{3,4}}` split into its top-level rows (nesting and quotes
+/// respected); `None` for a 1-D list.
 pub(crate) fn split_2d_rows(s: &str) -> Option<Vec<alloc::string::String>> {
     let trimmed = s.trim();
     let inner = trimmed
@@ -1102,4 +1089,13 @@ pub(crate) fn flatten_2d(v: &Value<'_>) -> Option<Value<'static>> {
         Value::TextArray2D(rows) => Value::TextArray(rows.iter().flatten().cloned().collect()),
         _ => return None,
     })
+}
+
+/// `vals` as an array kept as element text.
+fn text_elements(e: spg_storage::ArrayElem, vals: &[Value<'_>]) -> Value<'static> {
+    let items = vals
+        .iter()
+        .map(|v| (!matches!(v, Value::Null)).then(|| value_to_text(v)))
+        .collect();
+    Value::ElemArray(e, items)
 }

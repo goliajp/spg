@@ -21,6 +21,7 @@ mod comments;
 mod conversions;
 mod databases;
 mod declared_columns;
+mod elem_array;
 mod elem_lens;
 mod estimates;
 pub mod fts_simple;
@@ -393,7 +394,9 @@ pub enum DataType {
     TimeArray,        // PG `_time`        OID 1183, tag 80
     TimeTzArray,      // PG `_timetz`      OID 1270, tag 81
     InetArray,        // PG `_inet`        OID 1041, tag 82
-    XmlArray,         // PG `_xml`         OID 143,  tag 83
+    /// An array whose elements are kept as their type's text; tag 96.
+    ElemArray(ArrayElem),
+    XmlArray, // PG `_xml`         OID 143,  tag 83
     /// PG 14+ multiranges: ordered non-overlapping ranges of one element
     /// kind, `RangeKind` naming which. Wire OIDs: int4multirange=4451, int8multirange=4537,
     /// nummultirange=4536, tsmultirange=4533, tstzmultirange=4534,
@@ -671,6 +674,7 @@ impl fmt::Display for DataType {
             Self::JsonbArray => f.write_str("JSONB[]"),
             Self::BytesArray => f.write_str("BYTEA[]"),
             Self::VarcharArray => f.write_str("VARCHAR[]"),
+            Self::ElemArray(e) => write!(f, "{}[]", e.pg_name().to_ascii_uppercase()),
             Self::CharArray => f.write_str("CHAR[]"),
             Self::RealArray => f.write_str("REAL[]"),
             Self::TimeArray => f.write_str("TIME[]"),
@@ -1008,6 +1012,8 @@ pub enum Value<'arena> {
     TimeTzArray(Vec<Option<(i64, i32)>>),
     /// `(family, bits, addr)` per element — [`Value::Inet`]'s shape.
     InetArray(Vec<Option<(u8, u8, [u8; 16])>>),
+    /// See [`DataType::ElemArray`]: each element its type's output text.
+    ElemArray(ArrayElem, Vec<Option<String>>),
     XmlArray(Vec<Option<String>>),
     /// v7.37.5 δ — PG 14+ multirange. `ranges` is a Vec of
     /// non-overlapping bounds spans of the shared `kind`. PG's
@@ -1344,6 +1350,7 @@ impl<'arena> Value<'arena> {
             Self::JsonbArray(_) => Some(DataType::JsonbArray),
             Self::BytesArray(_) => Some(DataType::BytesArray),
             Self::VarcharArray(_) => Some(DataType::VarcharArray),
+            Self::ElemArray(e, _) => Some(DataType::ElemArray(*e)),
             Self::CharArray(_) => Some(DataType::CharArray),
             Self::Multirange { kind, .. } => Some(DataType::Multirange(*kind)),
             Self::Point(_) => Some(DataType::Point),
@@ -1474,6 +1481,7 @@ impl<'arena> Value<'arena> {
             Value::JsonbArray(v) => Value::JsonbArray(v),
             Value::BytesArray(v) => Value::BytesArray(v),
             Value::VarcharArray(v) => Value::VarcharArray(v),
+            Value::ElemArray(e, v) => Value::ElemArray(e, v),
             Value::CharArray(v) => Value::CharArray(v),
             Value::RealArray(v) => Value::RealArray(v),
             Value::TimeArray(v) => Value::TimeArray(v),
@@ -3246,6 +3254,7 @@ impl IndexKey {
             | Value::JsonbArray(_)
             | Value::BytesArray(_)
             | Value::VarcharArray(_)
+            | Value::ElemArray(..)
             | Value::CharArray(_)
             // v7.40.0 — and the five this version adds. Same reason:
             // an array is not a B-tree key.
@@ -3959,6 +3968,7 @@ pub(crate) fn multi_component_type_ok(ty: DataType) -> bool {
         | DataType::JsonbArray
         | DataType::BytesArray
         | DataType::VarcharArray
+        | DataType::ElemArray(_)
         | DataType::CharArray
         // v7.40.0 — the five array spellings this version adds. Same
         // answer as every other array: PostgreSQL answers containment
@@ -5877,6 +5887,7 @@ pub const FN_PARALLEL_SAFE: u8 = b's';
 /// order already puts it first. One list, one place to keep it right.
 pub use spg_sql::parser::is_multiword_type_phrase;
 
+pub use elem_array::ArrayElem;
 pub use signature::{
     function_signature_key, function_signature_key_legacy, function_signature_key_v110,
     resolve_stored_function_key,
@@ -8528,21 +8539,9 @@ impl Catalog {
     ///    `segment_id`). New `Cold` locators are registered on the
     ///    named index — one per frozen row.
     ///
-    /// **v5.2.2 limits** (relaxed in later sub-versions):
-    /// - INSERT-only flow: subsequent UPDATE/DELETE on a frozen row
-    ///   returns a stale-locator error (no promote-on-write until
-    ///   v5.2.3).
-    /// - Single-table scope: callers iterate tables themselves.
-    /// - All-or-nothing: returns `Err` and leaves catalog unchanged
-    ///   if any step fails before the atomic swap point.
-    ///
-    /// Errors:
-    /// - [`StorageError::Corrupt`] for missing table/index, non-`BTree`
-    ///   index, non-integer PK column, `max_rows == 0`, or
-    ///   `max_rows > row_count`.
-    /// - The encoder's [`SegmentError`] surfaces as `Corrupt` (the
-    ///   only realistic source is "a single row is larger than the
-    ///   page size"; SPG schemas don't hit it in practice).
+    /// All-or-nothing; a missing table / index, a non-integer key,
+    /// `max_rows` 0 or past the row count, and an encoder error are
+    /// [`StorageError::Corrupt`].
     pub fn freeze_oldest_to_cold(
         &mut self,
         table_name: &str,

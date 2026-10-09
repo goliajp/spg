@@ -170,6 +170,7 @@ const fn data_type_to_wire(t: DataType) -> WireType {
         | DataType::TimeArray
         | DataType::TimeTzArray
         | DataType::InetArray
+        | DataType::ElemArray(_)
         | DataType::XmlArray
         // v7.37.5 ε — geometry collapses to PG external text
         // forms ((x,y) / [(x1,y1),(x2,y2)] / etc). RowDescription
@@ -281,11 +282,8 @@ fn value_to_wire(v: &Value) -> WireValue {
         Value::Text(s) | Value::Json(s) => WireValue::Text(s.to_string()),
         Value::Bool(b) => WireValue::Bool(*b),
         Value::Vector(v) => WireValue::Vector(v.to_vec()),
-        // v6.0.1: SQ8 cells dequantise to f32 on the wire so
-        // pgwire clients (psql, drivers, the conformance corpora)
-        // see the same `WireValue::Vector` shape regardless of
-        // the column's storage encoding. Recall envelope absorbs
-        // the ≤ (max-min)/255/2 dequantisation error.
+        // SQ8 cells dequantise to f32, the same vector shape whatever
+        // the column's storage encoding
         Value::Sq8Vector(q) => WireValue::Vector(spg_storage::quantize::dequantize(q)),
         // v6.0.3: HalfVector cells decode bit-exactly back to f32.
         Value::HalfVector(h) => WireValue::Vector(h.to_f32_vec()),

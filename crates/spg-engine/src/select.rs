@@ -8274,16 +8274,8 @@ impl Engine {
     /// r1025 — `ORDER BY <indexed NOT NULL column>` walks the index instead
     /// of sorting.
     ///
-    /// PG serves such an ordering from the index and never sorts. We sorted:
-    /// measured at 400,000 rows, `SELECT pad FROM t ORDER BY id` costs
-    /// 138-144 ms against PG18's 64-75, and the call tree puts the cost in
-    /// the sorter's own round trip — `ExternalSorter::finish_each` →
-    /// `next_row` → `decode_row_body_dense_pruned` → `read_value_body`.
-    /// Every row is encoded into the sorter's arena and decoded back out,
-    /// for an order the index already holds.
-    ///
-    /// The walk exists — `try_pk_walk_top_n` — and requires a `LIMIT`,
-    /// because it was built for top-N. This is the unbounded sibling.
+    /// The unbounded sibling of `try_pk_walk_top_n`: PG never sorts an
+    /// order the index already holds.
     ///
     /// NOT NULL is a hard gate, not a simplification: a NULL key is absent
     /// from a btree, so walking one would silently drop those rows. That is
@@ -11803,7 +11795,10 @@ pub(crate) fn value_to_order_key(v: &Value) -> Result<OrderKey, EngineError> {
                 .map(|o| o.map_or_else(inf, |b| OrderKey::Int(i128::from(b))))
                 .collect(),
         ),
-        Value::TextArray(a) | Value::VarcharArray(a) | Value::CharArray(a) => Some(
+        Value::TextArray(a)
+        | Value::VarcharArray(a)
+        | Value::CharArray(a)
+        | Value::ElemArray(_, a) => Some(
             a.iter()
                 .map(|o| {
                     o.as_ref()

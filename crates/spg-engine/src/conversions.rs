@@ -2604,6 +2604,11 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
         "hstore" => DataType::Hstore,
         "numeric_array" | "decimal_array" => DataType::NumericArray,
         "varchar_array" | "character varying_array" => DataType::VarcharArray,
+        "cidr_array" => DataType::ElemArray(spg_storage::ArrayElem::Cidr),
+        "macaddr_array" => DataType::ElemArray(spg_storage::ArrayElem::Macaddr),
+        "macaddr8_array" => DataType::ElemArray(spg_storage::ArrayElem::Macaddr8),
+        "bit_array" => DataType::ElemArray(spg_storage::ArrayElem::Bit),
+        "varbit_array" | "bit varying_array" => DataType::ElemArray(spg_storage::ArrayElem::Varbit),
         "char_array" | "bpchar_array" | "character_array" => DataType::CharArray,
         "text_array" => DataType::TextArray,
         "date_array" => DataType::DateArray,
@@ -2731,6 +2736,11 @@ pub(crate) fn column_type_to_data_type(t: ColumnTypeName) -> DataType {
         ColumnTypeName::TimeArray => DataType::TimeArray,
         ColumnTypeName::TimeTzArray => DataType::TimeTzArray,
         ColumnTypeName::InetArray => DataType::InetArray,
+        ColumnTypeName::CidrArray => DataType::ElemArray(spg_storage::ArrayElem::Cidr),
+        ColumnTypeName::MacaddrArray => DataType::ElemArray(spg_storage::ArrayElem::Macaddr),
+        ColumnTypeName::Macaddr8Array => DataType::ElemArray(spg_storage::ArrayElem::Macaddr8),
+        ColumnTypeName::BitArray => DataType::ElemArray(spg_storage::ArrayElem::Bit),
+        ColumnTypeName::VarbitArray => DataType::ElemArray(spg_storage::ArrayElem::Varbit),
         ColumnTypeName::XmlArray => DataType::XmlArray,
         ColumnTypeName::Multirange(k) => DataType::Multirange(match k {
             spg_sql::ast::RangeKindAst::Int4 => spg_storage::RangeKind::Int4,
@@ -3477,6 +3487,7 @@ fn coerce_text_array_to(
         DataType::TimeArray => DataType::Time,
         DataType::TimeTzArray => DataType::TimeTz,
         DataType::InetArray => DataType::Inet,
+        DataType::ElemArray(e) => e.scalar(),
         DataType::XmlArray => DataType::Xml,
         DataType::BytesArray => DataType::Bytes,
         DataType::JsonArray => DataType::Json,
@@ -3596,6 +3607,12 @@ fn coerce_text_array_to(
                         _ => None,
                     })
                 })
+                .collect(),
+        ),
+        DataType::ElemArray(e) => Value::ElemArray(
+            e,
+            scal.into_iter()
+                .map(|o| o.map(|v| crate::eval::value_to_text(&v)))
                 .collect(),
         ),
         DataType::InetArray => Value::InetArray(
@@ -4534,21 +4551,9 @@ pub(crate) fn coerce_value(
     if let Some(res) = try_coerce_time_family(&v, expected) {
         return res;
     }
-    // v7.39 (read01 round 54) — `data_type()` is None for the eval-only
-    // variants that carry no DataType (RegClass, Composite): they are NOT
-    // NULL, so the old `.expect("non-null")` PANICKED on them. A regclass
-    // reaching a coercion (e.g. `EXISTS (SELECT 1 WHERE oid_col = 't'::regclass)`,
-    // which coerces the subquery's row) crashed the query with an
-    // "internal error" instead of comparing by oid. Fall through to the
-    // coercion table, which handles the shapes it knows and errors cleanly
-    // on the rest.
-    // v7.39 (round 254) — a NUMERIC special (NaN / ±Infinity) crossing a
-    // cast: every arm below rebuilds its result from `scaled`/`scale`
-    // with `kind: Finite`, which silently turned a special into 0
-    // (`'Infinity'::numeric::float8` = 0). PG's table, probed live:
-    // float8 / real pass the special through; the integer targets refuse
-    // it; an unconstrained numeric keeps it, and a typmod'd numeric takes
-    // NaN but overflows on an infinity.
+    // A NUMERIC special (NaN / ±Infinity): float8 / real pass it, integer
+    // targets refuse it, an unconstrained numeric keeps it, a typmod'd one
+    // takes NaN and overflows on an infinity (the arms below would make 0).
     if let Value::Numeric { kind, .. } = v
         && kind != spg_storage::NumericKind::Finite
     {
@@ -4991,26 +4996,8 @@ pub(crate) fn coerce_value(
         (Value::Int(n), DataType::Bool) => Some(Value::Bool(n != 0)),
         (Value::SmallInt(n), DataType::Bool) => Some(Value::Bool(n != 0)),
         (Value::BigInt(n), DataType::Bool) => Some(Value::Bool(n != 0)),
-        // v7.38.8 — text reaching a json/jsonb column is validated, the
-        // way PG validates at its own input boundary.
-        // It was not, and the comment here said so: "no structural
-        // validation — the responsibility for valid JSON lies with the
-        // producer". The jsonb arm went further and swallowed the parse
-        // error, storing the raw text when canonicalisation failed. So
-        // `INSERT INTO t VALUES ('{bad')` into a jsonb column was
-        // accepted (PG18: `invalid input syntax for type json`), and
-        // every later read of that row raised instead — including, in
-        // v7.38.7, one on the checkpoint thread, which is the worst
-        // place for it because writes keep being acknowledged while
-        // nothing reaches disk.
-        //
-        // Rejecting here is also what lets the accessors trust a
-        // `Value::Json`: with the column boundary enforced, a value
-        // that came out of storage IS valid, and `->>` no longer has
-        // to parse the whole document per row to find that out.
-        // Text → json/jsonb is handled before this match, so that a
-        // document that will not parse reports PG's own message
-        // instead of a type mismatch that misnames the problem.
+        // Text → json/jsonb is validated before this match (PG's message),
+        // so a stored json value is always valid
         (Value::Json(s), DataType::Text) => Some(Value::text(s)),
         // v7.13.3 — mailrs round-7 S10. SPG's storage represents
         // both JSON and JSONB on-disk as `Value::json(String)` —
@@ -5723,6 +5710,20 @@ pub(crate) fn coerce_value(
         // a text array is a varchar[] or char[] column's value as it is
         (Value::TextArray(items), DataType::VarcharArray) => Some(Value::VarcharArray(items)),
         (Value::TextArray(items), DataType::CharArray) => Some(Value::CharArray(items)),
+        (Value::TextArray(items), DataType::ElemArray(e)) => {
+            Some(crate::elem_arrays::from_items(e, items)?)
+        }
+        (Value::ElemArray(have, items), DataType::ElemArray(e)) if have == e => {
+            Some(Value::ElemArray(e, items))
+        }
+        (Value::Text(s), DataType::ElemArray(e)) => {
+            let arr = decode_text_array_literal(&s).map_err(|_| {
+                EngineError::Eval(EvalError::TypeMismatch {
+                    detail: malformed_array_literal(&s),
+                })
+            })?;
+            Some(crate::elem_arrays::from_items(e, arr)?)
+        }
         // PG's external array form `'{a,b,NULL}'`
         (
             Value::Text(s),
@@ -6717,22 +6718,9 @@ pub(crate) fn types_unify(a: DataType, b: DataType) -> bool {
             _ => return None,
         })
     }
-    // 9.0.0 — `oid` and the reg types are their own family, and it is
-    // not a category because the relation is not transitive: measured on
-    // PostgreSQL 18.6, `1::oid = 1::int` is `t` and `1::int = 1::numeric`
-    // is `t`, but `1::oid = 1::numeric` is `operator does not exist: oid
-    // = numeric` (and `UNION` says `could not convert type numeric to
-    // oid`). `oid` shares its family with the three integer widths and
-    // with `regclass` / `regtype` / `regproc`, and with nothing else —
-    // `1::oid = 1::real` and `1::oid = 1::text` are both refused there.
-    //
-    // `oid` was in no family at all, so `WHERE atttypid IN (194)` — how a
-    // catalog query names a type — raised `operator does not exist: oid =
-    // integer` on the plan shapes where the column's type is known, while
-    // the identical `atttypid = 194` answered.
-    //
-    // `xid` / `xid8` / `tid` / `cid` are deliberately NOT here: PG refuses
-    // them against an integer outright (`cannot cast type integer to xid`).
+    // `oid` pairs with the integer widths and the reg types and nothing
+    // else (`1::oid = 1::numeric` is refused, so it is not a category);
+    // xid / xid8 / tid / cid pair with no integer at all
     fn oidish(t: DataType) -> bool {
         matches!(
             t,
@@ -6814,6 +6802,7 @@ pub(crate) fn array_element_type(t: DataType) -> Option<DataType> {
         D::TimeArray => D::Time,
         D::TimeTzArray => D::TimeTz,
         D::InetArray => D::Inet,
+        D::ElemArray(e) => e.scalar(),
         D::XmlArray => D::Xml,
         _ => return None,
     })

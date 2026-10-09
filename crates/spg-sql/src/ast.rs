@@ -3545,6 +3545,11 @@ pub enum ColumnTypeName {
     TimeArray,
     TimeTzArray,
     InetArray,
+    CidrArray,
+    MacaddrArray,
+    Macaddr8Array,
+    BitArray,
+    VarbitArray,
     XmlArray,
     /// v7.37.5 δ — PG 14+ multirange types. Same wrapper pattern
     /// as `Range(RangeKindAst)` — one column type variant covers
@@ -3663,6 +3668,11 @@ impl fmt::Display for ColumnTypeName {
             Self::TimeArray => f.write_str("TIME[]"),
             Self::TimeTzArray => f.write_str("TIMETZ[]"),
             Self::InetArray => f.write_str("INET[]"),
+            Self::CidrArray => f.write_str("CIDR[]"),
+            Self::MacaddrArray => f.write_str("MACADDR[]"),
+            Self::Macaddr8Array => f.write_str("MACADDR8[]"),
+            Self::BitArray => f.write_str("BIT[]"),
+            Self::VarbitArray => f.write_str("BIT VARYING[]"),
             Self::XmlArray => f.write_str("XML[]"),
             Self::Multirange(k) => f.write_str(match k {
                 RangeKindAst::Int4 => "INT4MULTIRANGE",
@@ -5040,25 +5050,9 @@ impl TableRef {
     /// Whether this FROM item NAMES A RELATION — a table, view or CTE —
     /// rather than producing its own rows.
     ///
-    /// **A total destructure, no `..`.** A field added to `TableRef` is a
-    /// compile error here.
-    ///
-    /// v7.40.10, on evidence. This question is asked in 56 places across
-    /// the engine and every one of them wrote its own list of fields.
-    /// Exactly one was complete. The others were missing between one and
-    /// five slots each, and each gap is a defect waiting for the shape
-    /// that reaches it:
-    ///
-    /// ```text
-    ///   try_stream_single_table's guard named four of seven, so
-    ///   SELECT * FROM jsonb_each_text('{"a":1}'::jsonb)
-    ///     ERROR:  relation "jsonb_each_text" does not exist
-    ///   over the extended protocol, while count(*) over the same item
-    ///   answered and the simple query protocol answered.
-    /// ```
-    ///
-    /// `scalar_fn_item` counts as not-a-relation for the same reason the
-    /// rest do: the row comes from the item, not from the catalog.
+    /// A total destructure (no `..`), so a field added to `TableRef` is a
+    /// compile error here rather than a gap in one of the callers' own
+    /// lists; `scalar_fn_item` produces its own row too.
     #[must_use]
     pub fn names_a_relation(&self) -> bool {
         self.kind() == FromItemKind::Relation

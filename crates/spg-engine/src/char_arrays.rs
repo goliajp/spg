@@ -32,6 +32,7 @@ pub(crate) fn assign(
     let elem = match ty {
         DataType::CharArray => DataType::Char(n),
         DataType::VarcharArray => DataType::Varchar(n),
+        DataType::ElemArray(_) => return crate::elem_arrays::bits_of_length(v, n, false),
         _ => return Ok(v),
     };
     map_elements(v, |s| {

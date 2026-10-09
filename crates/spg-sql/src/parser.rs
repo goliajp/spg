@@ -18057,6 +18057,17 @@ impl Parser {
                 ColumnTypeName::Time => ColumnTypeName::TimeArray,
                 ColumnTypeName::TimeTz => ColumnTypeName::TimeTzArray,
                 ColumnTypeName::Inet => ColumnTypeName::InetArray,
+                ColumnTypeName::Cidr => ColumnTypeName::CidrArray,
+                ColumnTypeName::Macaddr => ColumnTypeName::MacaddrArray,
+                ColumnTypeName::Macaddr8 => ColumnTypeName::Macaddr8Array,
+                ColumnTypeName::Bit(n) => {
+                    self.elem_len = (n > 0).then_some(n);
+                    ColumnTypeName::BitArray
+                }
+                ColumnTypeName::BitVarying(n) => {
+                    self.elem_len = (n > 0).then_some(n);
+                    ColumnTypeName::VarbitArray
+                }
                 ColumnTypeName::Xml => ColumnTypeName::XmlArray,
                 // v7.37.5 ζ-A — MONEY[] (OID 791) ship-triage
                 // follow-up.
@@ -28352,29 +28363,9 @@ fn typed_literal_cast_target(ident: &str) -> Option<CastTarget> {
     })
 }
 
-/// v7.12.4 — map a bare type-name identifier (the form that
-/// appears in a function arg list or RETURNS clause) to a
-/// [`ColumnTypeName`]. Returns `None` for unknown / extension
-/// types so the caller can preserve them as
-/// [`FunctionArgType::Raw`] / [`FunctionReturn::Other`].
-///
-/// Subset of the full column-type grammar — we deliberately
-/// don't parse parameterised forms (`VARCHAR(n)`, `NUMERIC(p,s)`)
-/// here because function-arg types in v7.12.4 are mostly the
-/// bare form (`text`, `int`, `bytea`, …).
-/// v7.39 (round 315, V19) — does this whole phrase name a type, rather
-/// than being `name TYPE`?
-///
-/// The multi-word spellings SQL allows for a bare argument type, each
-/// verified accepted by PG 18.4 as `CREATE FUNCTION f(<phrase>)`.
-///
-/// NOTE this list also exists in `spg-storage`, which computes the
-/// signature key from the rendered argument text and has to reach the
-/// same verdict. The two crates are siblings — neither depends on the
-/// other — and each already carries its own table of type spellings
-/// (`map_type_ident_to_column_type_name` here, `normalize_type_name`
-/// there), so this follows the structure rather than inventing new
-/// duplication. Recorded as V49.
+/// Does this whole phrase name a type (a multi-word argument type PG
+/// accepts), rather than being `name TYPE`? `spg-storage` keeps the same
+/// list for its signature keys.
 pub fn is_multiword_type_phrase(phrase: &str) -> bool {
     let t = phrase.trim().to_ascii_lowercase();
     let base = t.split_once('(').map_or(t.as_str(), |(h, _)| h).trim();

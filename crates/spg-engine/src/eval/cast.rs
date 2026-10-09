@@ -453,22 +453,9 @@ pub fn cast_value_ref_in(
         // an INSERT is `ERROR 1292` under STRICT_TRANS_TABLES, and that
         // is a different path. PostgreSQL raises for both.
         CastTarget::Date => mysql_null_on_bad_temporal(cast_to_date(v), mysql),
-        // TIMESTAMP and TIMESTAMPTZ share a runtime representation
-        // (i64 microseconds UTC) but NOT an input rule, and conflating
-        // the two silently stored the wrong instant. `::timestamp`
-        // keeps the wall clock a literal's offset was written against
-        // (round 289); `::timestamptz` CONVERTS by it. The evaluator's
-        // context-aware arm intercepts timestamptz before this point,
-        // so the difference only showed on the paths that reach here
-        // directly — INSERT VALUES folds its literals through
-        // `literal_expr_to_value_in`, and stored 10:00 for
-        // `'2020-01-01 10:00:00+02'::timestamptz` where PG stores
-        // 08:00 (round 310).
-        // v7.39 (round 423) — `CAST(x AS DATETIME)` / `AS TIMESTAMP` reach
-        // here as the dedicated variant rather than `Named`, so the MySQL
-        // "bare temporal type has fractional precision 0" rule has to be
-        // applied here too: MariaDB drops the fraction, PG keeps every
-        // microsecond.
+        // `::timestamp` keeps a literal's wall clock, `::timestamptz`
+        // converts by its offset; under MySQL a bare DATETIME drops the
+        // fraction
         CastTarget::Timestamp => {
             let out = mysql_null_on_bad_temporal(cast_to_timestamp(v), mysql)?;
             Ok(if mysql && !matches!(out, Value::Null) {
@@ -812,6 +799,19 @@ pub fn cast_value_ref_in(
                         }
                         Ok(Value::NumericArray(out))
                     }
+                    arr @ Value::ElemArray(..) => {
+                        let n = base_paren[popen + 1..base_paren.len() - 1].trim().parse();
+                        match n {
+                            Ok(n) => {
+                                crate::elem_arrays::bits_of_length(arr, n, true).map_err(|e| {
+                                    EvalError::TypeMismatch {
+                                        detail: alloc::format!("{e}"),
+                                    }
+                                })
+                            }
+                            Err(_) => Ok(arr),
+                        }
+                    }
                     // each element cut to the length, and blank-padded for char
                     arr @ (Value::CharArray(_) | Value::VarcharArray(_)) => {
                         let n = base_paren[popen + 1..base_paren.len() - 1].trim().parse();
@@ -1057,25 +1057,8 @@ pub fn cast_value_ref_in(
             if name.eq_ignore_ascii_case("xid") || name.eq_ignore_ascii_case("xid8") {
                 return Ok(match v {
                     Value::Null => Value::Null,
-                    // v7.38.19 (RD-11) — PostgreSQL refuses EVERY integer
-                    // type here, for both names, and SPG accepted them.
-                    // Measured on PG 18.4:
-                    //
-                    //   SELECT 1::xid8            cannot cast type integer to xid8
-                    //   SELECT 1::bigint::xid8    cannot cast type bigint to xid8
-                    //   SELECT 1::bigint::xid     cannot cast type bigint to xid
-                    //   SELECT '1'::text::xid8    1
-                    //
-                    // Only the text form is a cast; the integer form is
-                    // not, because a transaction id is not a number you
-                    // may arrive at by arithmetic.
-                    //
-                    // This is the direction that matters most: SPG
-                    // accepting what PG rejects means code PG would have
-                    // stopped runs here, and the difference surfaces
-                    // somewhere else, later. It was found by re-measuring
-                    // the recorded delta two lines above -- which had
-                    // never mentioned it.
+                    // (RD-11) no integer type casts to xid / xid8, only
+                    // text does: `1::bigint::xid8` is refused
                     Value::SmallInt(_) | Value::Int(_) | Value::BigInt(_) => {
                         return Err(EvalError::TypeMismatch {
                             detail: alloc::format!(
