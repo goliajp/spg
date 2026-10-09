@@ -1700,6 +1700,8 @@ pub enum AlterTableTarget {
         collation: Option<(Collation, String)>,
         /// The `(n)` of a time type; None for full microseconds.
         time_precision: Option<u8>,
+        /// The element length of a `char(n)[]` / `varchar(n)[]`.
+        elem_len: Option<u32>,
     },
     /// v7.13.3 — `ALTER TABLE t DROP [COLUMN] [IF EXISTS] <col>
     /// [CASCADE | RESTRICT]` (mailrs round-7 S8). The column +
@@ -3181,6 +3183,8 @@ pub struct ColumnDef {
     /// The `(n)` written after a PG time / timetz / timestamp / timestamptz
     /// column type; None for full microseconds.
     pub time_precision: Option<u8>,
+    /// The element length of a `char(n)[]` / `varchar(n)[]` column.
+    pub elem_len: Option<u32>,
     /// v7.39.2 — the column was written `TIMESTAMP` rather than
     /// `DATETIME` in a MySQL session. The engine copies it to
     /// `ColumnSchema.mysql_declared_timestamp` at CREATE TABLE.
@@ -9780,12 +9784,7 @@ fn figure_name_inner(expr: &Expr) -> (Option<String>, NameStrength) {
         Expr::ArraySubscript { target, .. } => (figure_name_inner(target).0, NameStrength::Weak),
         // A cast prefers its argument's name and settles for the type:
         // `upper(s)::text` is `upper`, `(a+b)::text` is `text`.
-        // 9.0.0 — `B'101'` parses as a cast onto an INTERNAL target, and
-        // the target's name was the column's: a client reading `\gdesc`
-        // saw a column called `__bit_literal`, which is a spelling of
-        // SPG's own. PostgreSQL has no cast there at all and names it
-        // `?column?`, the answer the `count_star` leak was given in
-        // v7.39.13.
+        // `B'101'` is a cast onto an internal target, named `?column?`
         Expr::Cast {
             target: CastTarget::Named(n),
             ..
@@ -10000,13 +9999,8 @@ impl fmt::Display for Expr {
             Self::Collate { expr, collation } => {
                 write!(f, "({expr} COLLATE {})", quote_ident(collation))
             }
-            // v7.39 (round 311) — an AND / OR chain that nests to the
-            // LEFT is one chain, and renders flat: `(a) AND (b) AND (c)`,
-            // not `((a) AND (b)) AND (c)`. Explicit right nesting keeps
-            // its parentheses, because that is a different grouping as
-            // written. Both halves measured against PG 18.4's deparse,
-            // which flattens a same-operator left chain at parse time and
-            // leaves `a AND (b AND c)` alone.
+            // a left-nested AND / OR chain renders flat; right nesting
+            // keeps its parentheses, as PG's deparse does
             Self::Binary { lhs, op, rhs } if matches!(op, BinOp::And | BinOp::Or) => {
                 f.write_str("(")?;
                 write_bool_chain(f, lhs, *op)?;

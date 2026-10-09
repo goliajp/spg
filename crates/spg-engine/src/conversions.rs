@@ -2603,9 +2603,8 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
         // 'type "hstore" does not exist'.
         "hstore" => DataType::Hstore,
         "numeric_array" | "decimal_array" => DataType::NumericArray,
-        "varchar_array" | "character varying_array" | "char_array" | "bpchar_array" => {
-            DataType::TextArray
-        }
+        "varchar_array" | "character varying_array" => DataType::VarcharArray,
+        "char_array" | "bpchar_array" | "character_array" => DataType::CharArray,
         "text_array" => DataType::TextArray,
         "date_array" => DataType::DateArray,
         "timestamp_array" => DataType::TimestampArray,

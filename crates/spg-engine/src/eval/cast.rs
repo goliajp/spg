@@ -762,13 +762,9 @@ pub fn cast_value_ref_in(
             }),
         },
         CastTarget::Named(name) => {
-            // v7.39 (round 777, F31-E1) — a typmod'd ARRAY cast:
-            // `::numeric(3,1)[]` arrives as Named("numeric(3,1)_array")
-            // and fell through to the user-type lookup ('type
-            // "numeric(3,1)_array" does not exist'). PG applies the
-            // modifier per element ({1.5, 2.3}, measured). Cast to the
-            // bare base array first, then run every element through the
-            // scalar typmod cast.
+            // a typmod'd array cast, `::numeric(3,1)[]` (Named
+            // "numeric(3,1)_array"): the base array, then the modifier per
+            // element
             if let Some(base_paren) = name.strip_suffix("_array")
                 && base_paren.ends_with(')')
                 && let Some(popen) = base_paren.find('(')
@@ -815,6 +811,15 @@ pub fn cast_value_ref_in(
                             });
                         }
                         Ok(Value::NumericArray(out))
+                    }
+                    // each element cut to the length, and blank-padded for char
+                    arr @ (Value::CharArray(_) | Value::VarcharArray(_)) => {
+                        let n = base_paren[popen + 1..base_paren.len() - 1].trim().parse();
+                        let pad = matches!(arr, Value::CharArray(_));
+                        Ok(match n {
+                            Ok(n) if n > 0 => crate::char_arrays::cast(arr, n, pad),
+                            _ => arr,
+                        })
                     }
                     other => Ok(other),
                 };
@@ -1323,28 +1328,9 @@ fn finish_named_cast(
             // — visible now that jsonb → numeric casts error with PG's
             // exact "cannot cast jsonb string to type numeric" wording.
             crate::EngineError::Eval(ev) => ev,
-            // v7.39 (round 622, S05a) — `coerce_value` is the INSERT-time
-            // COLUMN coercion, and a cast borrows it. Its rejection is
-            // phrased for a column, so `SELECT 1::INET` answered
-            //
-            //   type mismatch in column "inet" (position 0): expected INET,
-            //   got INT
-            //
-            // naming a column that does not exist, at a position that means
-            // nothing, in the storage layer's own vocabulary. PG says
-            // `cannot cast type integer to inet`. The column phrasing stays
-            // where it belongs — an INSERT still says which column — and a
-            // failed cast now says what it failed to cast, like every other
-            // arm in this file already did.
-            //
-            // The two type names come off the error itself, which already
-            // carries them as `DataType`. Naming them BEFORE the call — the
-            // obvious way to write this, since the value and the target both
-            // move into it — costs two `String`s on every SUCCESSFUL cast,
-            // and the panel caught exactly that: `id::NUMERIC` 23.75 ->
-            // 55.48 ms, `id::REAL` 21.55 -> 50.48. This is the same eager
-            // error construction round 614 removed from 28 call sites,
-            // rebuilt by hand a round later.
+            // the column coercion's refusal reworded as a cast's (`cannot
+            // cast type integer to inet`), its type names taken off the error
+            // so a successful cast builds no strings
             crate::EngineError::Storage(spg_storage::StorageError::TypeMismatch {
                 expected,
                 actual,

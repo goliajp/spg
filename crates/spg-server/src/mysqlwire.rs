@@ -1482,11 +1482,8 @@ fn mysql_error_parts_inner(
         //   Data truncated for column 'i' at row 1       1265 (01000)
         //   Field 'i' doesn't have a default value       1364 (HY000)
         //
-        // Derived from the message rather than from a PG SQLSTATE
-        // because PostgreSQL draws the lines elsewhere: it has one
-        // `22003` where MySQL distinguishes a column that will not hold
-        // the value (1264) from an arithmetic result that overflowed
-        // (1690), and it says nothing at all about which COLUMN failed.
+        // From the message, not the SQLSTATE: PG's one 22003 is two
+        // MySQL errnos (1264, 1690).
         spg_engine::EngineError::Unsupported(m)
             if m.starts_with("Out of range value for column") =>
         {
@@ -2037,6 +2034,7 @@ fn handle_com_stmt_prepare(
                 mysql_int_width: None,
                 mysql_fsp: None,
                 time_precision: None,
+                elem_len: None,
             };
             let buf = encode_column_def_41(&placeholder);
             write_packet(stream, seq, &buf)?;

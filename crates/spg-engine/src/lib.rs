@@ -48,6 +48,7 @@ mod cancel;
 mod casts;
 mod catalog_deparse;
 mod catalog_views;
+mod char_arrays;
 mod clock;
 mod collate;
 mod collate_derive;
@@ -2084,14 +2085,8 @@ impl Engine {
             s.own_also = self.own_savepoint_versions();
             return s;
         }
-        // v7.37.15 (Phase C.3, step 1) — carry the current tx's writer
-        // version as the snapshot's `tx_id` so the visibility gate's
-        // self-write branch (`visible` step 1) recognises rows this
-        // transaction stamped (`xmin == v`, with `v` in
-        // `active_writer_versions`). Without this the tx's own
-        // uncommitted rows fall to the in-progress step and become
-        // invisible to itself on the gated read paths. Autocommit reads
-        // (no `tx_writer_versions` entry) keep `tx_id = 0`.
+        // the transaction's writer version, so it sees its own uncommitted
+        // rows; an autocommit read keeps 0
         let reader_tx_id = self
             .current_tx
             .and_then(|t| self.tx_writer_versions.get(&t).copied())

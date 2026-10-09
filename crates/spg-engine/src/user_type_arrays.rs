@@ -117,6 +117,7 @@ pub(crate) fn conform(
     col: &ColumnSchema,
     v: Value<'static>,
 ) -> Result<Value<'static>, EngineError> {
+    let v = crate::char_arrays::conform(col, v)?;
     match cat.and_then(|c| Some((c, column_user_type(c, col)?))) {
         Some((cat, (key, true))) => conform_elements(cat, key, v).map_err(EngineError::Eval),
         _ => Ok(v),

@@ -21,6 +21,7 @@ mod comments;
 mod conversions;
 mod databases;
 mod declared_columns;
+mod elem_lens;
 mod estimates;
 pub mod fts_simple;
 mod function_names;
@@ -1895,6 +1896,8 @@ pub struct ColumnSchema {
     /// timestamptz column declares, which a written value is rounded to;
     /// None for full microseconds. FILE_VERSION 115 appendix.
     pub time_precision: Option<u8>,
+    /// The element length a `char(n)[]` / `varchar(n)[]` column declares.
+    pub elem_len: Option<u32>,
     /// v7.39.2 — this column was DECLARED `TIMESTAMP` in a MySQL session.
     /// MySQL keeps `timestamp` and `datetime` apart in `SHOW CREATE TABLE`,
     /// `SHOW COLUMNS` and `information_schema`; SPG stores both as
@@ -9575,6 +9578,7 @@ impl ColumnSchema {
             mysql_int_width: None,
             mysql_fsp: None,
             time_precision: None,
+            elem_len: None,
             mysql_declared_timestamp: false,
             mysql_float_md: None,
             declared_locally: false,
@@ -9894,8 +9898,9 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// their PostgreSQL signature; v112 what a table declares beyond what it
 /// inherits; v113 types' and views' ACLs (and database owners); v114 an
 /// extended statistics object's owner and target; v115 the precision a
-/// time type declares; v116 routine argument defaults.
-const FILE_VERSION: u8 = 116;
+/// time type declares; v116 routine argument defaults; v117 the element
+/// length a `char(n)[]` / `varchar(n)[]` column declares.
+const FILE_VERSION: u8 = 117;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -10701,18 +10706,9 @@ impl Catalog {
                     None => out.push(0),
                 }
             }
-            // v7.37.16 (Epic W) — per-row MVCC header + stable RowId
-            // appendix (FILE_VERSION 53+). Persists xmin/xmax/flags +
-            // RowId for every row so a tombstone naming a pre-checkpoint
-            // row survives a serialize→deserialize base restore
-            // (cross-checkpoint tombstone durability). `headers` /
-            // `rowids` are lock-step parallel to `rows` (invariant held
-            // at every mutation boundary), so the count is `rows.len()`
-            // and the zipped walk visits them in physical row order —
-            // the same order the rows block above was written in. v52
-            // readers never reach this block (the writer also moves to
-            // v53 in lock-step); a v53 reader restores headers + ids
-            // verbatim instead of freezing + dense-assigning.
+            // per-row MVCC header and RowId (FILE_VERSION 53+), so a
+            // tombstone naming a pre-checkpoint row survives a restore;
+            // `headers` / `rowids` run parallel to `rows`
             debug_assert_eq!(
                 t.rows.len(),
                 t.headers.len(),
@@ -11071,6 +11067,9 @@ impl Catalog {
                     write_u16(&mut out, u16::try_from(pos).expect("≤ 65k columns/table"));
                     out.push(p);
                 }
+            }
+            if version >= 117 {
+                elem_lens::write(&t.schema.columns, &mut out);
             }
         }
         // v7.12.4 — catalog-wide appendix: user-defined functions

@@ -5395,6 +5395,9 @@ const PG_SCALAR_TYPES: &[(i64, &str, i16, &str, &str, i64, i64)] = &[
 /// declared precision.
 #[must_use]
 pub fn column_atttypmod(col: &ColumnSchema) -> i32 {
+    if let Some(n) = col.elem_len {
+        return i32::try_from(n).map_or(-1, |n| n + 4);
+    }
     col.time_precision
         .map_or_else(|| pg_atttypmod(col.ty), i32::from)
 }
@@ -20538,20 +20541,9 @@ pub(crate) fn synth_pg_settings(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
     for &(name, val, cat, vartype, context) in defaults {
         push(name, val, cat, vartype, context);
     }
-    // v7.38.18 (C5) — and every other parameter PG 18.4 has. Until now
-    // this list stopped at the ones SPG reads, so `pg_settings` held 31
-    // rows against PG's 398 and a client that enumerated settings saw a
-    // server that looked unconfigured.
-    // The row is not a new claim. `SHOW archive_command` already
-    // answered `''` and `SET archive_command = 'x'` already answered
-    // "cannot be changed now" — only `pg_settings` said the parameter
-    // did not exist, which made it the one surface out of three that
-    // disagreed. `source` is what separates the two groups: a parameter
-    // SPG reads and a session has set reads `session`, everything else
-    // reads `default`, exactly as in PG.
-    // Metadata (context, boot value, vartype, category, unit) comes from
-    // a live PG 18.4; `canonical_gucs` above wins wherever the two
-    // overlap, because SPG's own value for `work_mem` is the true one.
+    // and every other parameter PG has, with its metadata; a parameter a
+    // session set reads `session`, any other `default`, and
+    // `canonical_gucs` above wins where the two overlap
     for &(name, context, _human, vartype, cat, unit, boot, desc) in
         crate::guc_catalog::PG_GUC_CONTEXTS
     {

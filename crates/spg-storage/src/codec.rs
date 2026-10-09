@@ -68,6 +68,7 @@ pub(crate) fn deserialize_table(
             mysql_int_width: None,
             mysql_fsp: None,
             time_precision: None,
+            elem_len: None,
             mysql_declared_timestamp: false,
             mysql_float_md: None,
             declared_locally: false,
@@ -706,6 +707,9 @@ pub(crate) fn deserialize_table(
             }
         }
     }
+    if version >= 117 {
+        crate::elem_lens::read(cur, &mut t.schema_mut().columns, &table_name)?;
+    }
     let _ = table_name;
     Ok(())
 }
@@ -884,13 +888,8 @@ fn deserialize_indices(
                 }
                 let map = read_gin_map(cur)?;
                 if version < 103 {
-                    // 9.0.0 — the trigrams in a pre-v103 image were
-                    // extracted the old way: a non-ASCII word produced
-                    // none at all, and an apostrophe joined two words
-                    // into one. Restoring that map would answer today's
-                    // lookups with an empty posting list, so the index is
-                    // rebuilt from the rows instead. The same shape the
-                    // BTree tag uses when its payload is absent.
+                    // a pre-v103 image's trigrams were extracted the old
+                    // way, so the index is rebuilt from the rows
                     drop(map);
                     t.add_gin_trgm_index(idx_name, &column_name)?;
                 } else {
@@ -1927,13 +1926,8 @@ fn value_body_encoded_len(v: &Value<'_>, _ty: DataType) -> usize {
             }
             n
         }
-        // v7.37.5 δ — Multirange: [u16 count][per range: u8 flags
-        // + (opt) lower body + (opt) upper body]. Bound bodies
-        // recurse through `value_body_encoded_len` against the
-        // element type of the range's kind. Rough estimate uses
-        // 16 B per non-empty bound (covers i64/f64/i128 scalars);
-        // the freezer's hot-bytes budget tolerates a moderate
-        // overcount on this rarely-used type.
+        // Multirange: [u16 count][per range: u8 flags + bounds], estimated
+        // at 16 B per non-empty bound
         Value::Multirange { ranges, .. } => {
             let mut n = 2;
             for r in ranges {

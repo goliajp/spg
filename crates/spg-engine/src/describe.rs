@@ -576,6 +576,7 @@ fn describe_select_items(
                     mysql_int_width: None,
                     mysql_fsp: None,
                     time_precision: None,
+                    elem_len: None,
                 });
             }
         }
@@ -1811,33 +1812,10 @@ fn collect_parameter_oids(stmt: &Statement, catalog: &Catalog) -> Vec<u32> {
     }
     // PG ParameterDescription is one OID per declared $N.
     //
-    // v7.37.43-T4 — return TEXT (oid 25) instead of "unknown"
-    // (oid 0) for placeholders SPG can't statically type. sqlx-
-    // postgres 0.8 treats OID 0 as "user-defined type, fetch
-    // metadata from pg_catalog.pg_type", which routes through
-    // `maybe_fetch_type_info_by_oid` → `fetch_type_by_oid`'s
-    // `SELECT … FROM pg_catalog.pg_type WHERE oid = $1`. That
-    // inner query also has a placeholder typed OID 0, recursing
-    // through ParameterDescription handling until the calling
-    // thread's stack overflows. Affected `sqlx::migrate!()`
-    // (every drop-in user) and `sqlx::query("…").bind(…)`
-    // (every parameterised SELECT) on the very first Execute.
-    //
-    // OID 25 is the TEXT built-in. sqlx's `PgTypeInfo::try_from_oid(25)`
-    // returns `Some(Text)` synchronously and skips the catalog
-    // round-trip. The actual data type comes from the bound
-    // value at Execute time; the text wire format makes the
-    // type advisory rather than load-bearing.
-    //
-    // v7.39 (binary results) — but binary-first clients
-    // (tokio-postgres, JDBC binary mode) VALIDATE the declared OID
-    // against the Rust/Java value they bind, so TEXT-for-everything
-    // rejects `WHERE i = $1` with an i32. Infer the real type where
-    // the context makes it unambiguous — `col <op> $N` picks the
-    // column's type, `INSERT INTO t (…) VALUES ($1, …)` / `UPDATE t
-    // SET col = $N` pick the target column — and keep TEXT for
-    // anything the walk can't pin (sqx's oid-0 recursion stays
-    // fixed because 25 remains the fallback, never 0).
+    // A placeholder the context types (`col <op> $N`, an INSERT / UPDATE
+    // target) gets that column's type, which binary clients check; any
+    // other is TEXT, never 0: sqlx answers oid 0 with a pg_type query whose
+    // own placeholder is oid 0, recursing until the stack overflows.
     let mut oids = alloc::vec![25u32; max as usize];
     infer_placeholder_oids(stmt, catalog, &mut oids);
     oids

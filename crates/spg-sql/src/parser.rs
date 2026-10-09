@@ -858,6 +858,8 @@ struct Parser {
     merges: Vec<(usize, usize)>,
     /// The `(n)` of the time type the last type parse read, for its column.
     time_precision: Option<u8>,
+    /// The element length of the `char(n)[]` / `varchar(n)[]` it read.
+    elem_len: Option<u32>,
 }
 
 /// 9.0.0 (N19) — the catalogs SPG answers for, from the ONE list.
@@ -981,6 +983,7 @@ impl Parser {
             src: None,
             merges: Vec::new(),
             time_precision: None,
+            elem_len: None,
             body_lines: Vec::new(),
         }
     }
@@ -11910,6 +11913,7 @@ impl Parser {
                 let (new_type, _, _, user_type, coll, coll_explicit, coll_name, _, _, _, _, _, _, _) =
                     self.parse_type_with_implied_flags()?;
                 let time_precision = self.time_precision.take();
+                let elem_len = self.elem_len.take();
                 let collation = if coll_explicit {
                     coll_name.map(|n| (coll, n))
                 } else {
@@ -11930,6 +11934,7 @@ impl Parser {
                     using,
                     collation,
                     time_precision,
+                    elem_len,
                 }])
             }
             // v7.15.0 — `ALTER TABLE t RENAME [COLUMN] old TO new`.
@@ -13869,27 +13874,9 @@ impl Parser {
         // SELECT list uses; anything without child expressions is
         // left alone.
         match expr {
-            // v7.40.0 — an AGGREGATE's argument is NOT nullified.
-            //
-            // A grouping column is NULL in the OUTPUT of a set that
-            // drops it, and an aggregate over it still aggregates the
-            // real values. Measured, over 0,1,2,3:
-            //
-            // ```text
-            //   SELECT qty, SUM(qty) … GROUP BY ROLLUP(qty)
-            //     PostgreSQL 18.6   the total row is  NULL | 6
-            //     MySQL 9.7.2       the total row is  NULL | 6
-            //     SPG 7.39.13                         NULL | NULL
-            // ```
-            //
-            // The round that made this walk descend "at any depth" was
-            // right about `COALESCE(g,'TOTAL')` and wrong about
-            // `SUM(g)`: it turned the aggregate's own input into a NULL
-            // literal, so the grand total of a rollup keyed on the
-            // summed column answered nothing. Wrong on BOTH faces.
-            //
-            // `grouping(…)` is settled above, before this, so it keeps
-            // reading the dropped set.
+            // an aggregate's argument is not nullified: `SUM(qty)` over a
+            // `ROLLUP(qty)` total row still sums the real values
+            // (`grouping(…)` is settled above)
             Expr::FunctionCall { name, args, .. } => {
                 if is_aggregate_function_name(name) {
                     return;
@@ -17317,6 +17304,7 @@ impl Parser {
         // for PG (whose temporal columns keep full microseconds).
         let mut mysql_fsp: Option<u8> = None;
         self.time_precision = None;
+        self.elem_len = None;
         let mut mysql_declared_timestamp = false;
         let mut mysql_float_md: Option<(u8, u8)> = None;
         let mut ty = match ty_ident.as_str() {
@@ -18062,11 +18050,14 @@ impl Parser {
                 ColumnTypeName::Json => ColumnTypeName::JsonArray,
                 ColumnTypeName::Jsonb => ColumnTypeName::JsonbArray,
                 ColumnTypeName::Bytes => ColumnTypeName::BytesArray,
-                // VARCHAR(n)[] / CHAR(n)[] drop the length cap at
-                // the array level (matches PG semantics where the
-                // element precision is per-row, not column-wide).
-                ColumnTypeName::Varchar(_) => ColumnTypeName::VarcharArray,
-                ColumnTypeName::Char(_) => ColumnTypeName::CharArray,
+                ColumnTypeName::Varchar(n) => {
+                    self.elem_len = (n > 0).then_some(n);
+                    ColumnTypeName::VarcharArray
+                }
+                ColumnTypeName::Char(n) => {
+                    self.elem_len = (n > 0).then_some(n);
+                    ColumnTypeName::CharArray
+                }
                 // v7.40.0 — TIME(p)[] / TIMETZ(p)[] drop the
                 // precision the same way NUMERIC[] does.
                 ColumnTypeName::Real => ColumnTypeName::RealArray,
@@ -18190,6 +18181,7 @@ impl Parser {
             mysql_float_md,
         ) = self.parse_type_with_implied_flags()?;
         let time_precision = self.time_precision.take();
+        let elem_len = self.elem_len.take();
         // Column constraints: `DEFAULT <expr>`, `NOT NULL`, and the
         // MySQL-flavoured `AUTO_INCREMENT` may appear in any order;
         // each at most once.
@@ -18630,6 +18622,7 @@ impl Parser {
             mysql_int_width,
             mysql_fsp,
             time_precision,
+            elem_len,
             mysql_declared_timestamp,
             mysql_float_md,
         })

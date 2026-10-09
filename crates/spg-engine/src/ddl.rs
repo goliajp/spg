@@ -383,11 +383,12 @@ impl Engine {
                 using,
                 collation,
                 time_precision,
+                elem_len,
                 ..
             } => self.alter_column_type(
                 tbl,
                 column,
-                (new_type, user_type, time_precision),
+                (new_type, user_type, time_precision, elem_len),
                 using,
                 collation,
             ),
@@ -1480,6 +1481,7 @@ impl Engine {
                 definition.ty,
                 definition.user_type_ref.clone(),
                 definition.time_precision,
+                definition.elem_len,
             ),
             None,
             None,
@@ -1829,28 +1831,10 @@ impl Engine {
                 Some((stored, names))
             }
         };
-        // 9.0.4 — the rows that are ALREADY there have to satisfy the
-        // constraint before it is installed.
-        //
-        // Measured on PostgreSQL 18.6, adding a UNIQUE or a PRIMARY KEY
-        // over a column that already repeats is refused —
-        //
-        // ```text
-        //   PG 18.6    ERROR: could not create unique index "mu"
-        //              DETAIL: Key (v)=(2) is duplicated.
-        //   SPG 9.0.3  ALTER TABLE  -- and both rows stay
-        // ```
-        //
-        // — and a PRIMARY KEY over a column holding a NULL is refused
-        // with `column "v" of relation "b" contains null values`. SPG
-        // installed both silently, so an application was told it had a
-        // key it did not have: the duplicates it was written to rely on
-        // being impossible were sitting in the table.
-        //
-        // The detector is the one `ATTACH PARTITION` already asks, so
-        // the NULL rule cannot drift between the two. It runs here,
-        // before the mutable borrow below, because it reads the whole
-        // table.
+        // the rows already there must satisfy the constraint first: a
+        // duplicate refuses UNIQUE / PRIMARY KEY, a NULL refuses PRIMARY KEY
+        // (the detector `ATTACH PARTITION` asks; it reads the whole table,
+        // so before the mutable borrow below)
         if let Some(t) = self.active_catalog().get(tbl) {
             let cols_for_check: Vec<String> = match &tc {
                 spg_sql::ast::TableConstraint::PrimaryKey { columns, .. }
@@ -7772,6 +7756,7 @@ pub(crate) fn column_def_to_schema(c: ColumnDef, mysql: bool) -> Result<ColumnSc
     // and render padding; None keeps PG's full-microsecond behaviour.
     schema.mysql_fsp = c.mysql_fsp;
     schema.time_precision = c.time_precision;
+    schema.elem_len = c.elem_len;
     schema.mysql_declared_timestamp = c.mysql_declared_timestamp;
     schema.mysql_float_md = c.mysql_float_md;
     // v7.39 (round 389, type-fidelity epic P4a) — a "real" SMALLINT /

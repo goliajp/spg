@@ -7620,9 +7620,7 @@ impl Engine {
                 // full comparator, so nothing rests on the padding being
                 // clever.
                 //
-                // The tail-break on the index is what keeps the sort
-                // STABLE, which `sort_by` was giving for free and an
-                // unstable sort over a permutation would not.
+                // The tail-break on the index keeps the sort stable.
                 // v7.38.19 — three ways to sort these rows, and which
                 // one is right turns on the values, which is why it is
                 // decided here rather than at plan time.
@@ -7635,9 +7633,6 @@ impl Engine {
                 //     the projected value instead of during the scan
                 //   * no collation at all -- the eight-byte key again
                 //
-                // The middle case is the one a draft got wrong by
-                // leaving the rows to a key path whose keys it had just
-                // skipped building.
                 let mut keep_sorted = false;
                 let bytes_answer = byte_order_answers_the_collation(&tagged, &terms, &order_colls);
                 if !bytes_answer && let Some(coll) = order_colls.first().and_then(Option::as_ref) {
@@ -10841,6 +10836,7 @@ pub(crate) struct ProjectedItem {
     /// A PG time column's declared precision, which a table made from the
     /// result keeps.
     pub(crate) time_precision: Option<u8>,
+    pub(crate) elem_len: Option<u32>,
     /// v7.39 (round 688) — and its declared collation, the third thing to
     /// live outside the DataType lattice and the third to be lost the same
     /// way. Measured: `SELECT a.loc FROM a JOIN b … ORDER BY a.loc` over a
@@ -10881,11 +10877,9 @@ impl ProjectedItem {
         c.collation_name.clone_from(&self.collation_name);
         c.mysql_fsp = self.mysql_fsp;
         c.time_precision = self.time_precision;
-        // `fold_exempt` is the projection's answer to the same question
-        // `ColumnSchema::collation` answers downstream, and it was computed
-        // from the source column. Keeping the two in step here is what stops
-        // a de-duplication site further on from asking the schema and being
-        // told the opposite of what the projection knew.
+        c.elem_len = self.elem_len;
+        // `fold_exempt` and the schema's collation must agree, or a later
+        // de-duplication reads the opposite of what the projection knew
         c.collation = if self.fold_exempt {
             spg_storage::Collation::Binary
         } else {
@@ -11809,7 +11803,7 @@ pub(crate) fn value_to_order_key(v: &Value) -> Result<OrderKey, EngineError> {
                 .map(|o| o.map_or_else(inf, |b| OrderKey::Int(i128::from(b))))
                 .collect(),
         ),
-        Value::TextArray(a) => Some(
+        Value::TextArray(a) | Value::VarcharArray(a) | Value::CharArray(a) => Some(
             a.iter()
                 .map(|o| {
                     o.as_ref()
@@ -12490,6 +12484,7 @@ pub(crate) fn build_projection_hiding_tail(
                         user_composite_type: col.user_composite_type.clone(),
                         mysql_fsp: col.mysql_fsp,
                         time_precision: col.time_precision,
+                        elem_len: col.elem_len,
                         collation_name: col.collation_name.clone(),
                         fold_exempt: matches!(col.collation, spg_storage::Collation::Binary),
                         pads: crate::collate::pads_space(col.collation_name.as_deref()),
@@ -12534,6 +12529,7 @@ pub(crate) fn build_projection_hiding_tail(
                         user_composite_type: col.user_composite_type.clone(),
                         mysql_fsp: col.mysql_fsp,
                         time_precision: col.time_precision,
+                        elem_len: col.elem_len,
                         collation_name: col.collation_name.clone(),
                         fold_exempt: matches!(col.collation, spg_storage::Collation::Binary),
                         pads: crate::collate::pads_space(col.collation_name.as_deref()),
@@ -12568,6 +12564,7 @@ pub(crate) fn build_projection_hiding_tail(
                         user_composite_type: sch.user_composite_type.clone(),
                         mysql_fsp: sch.mysql_fsp,
                         time_precision: sch.time_precision,
+                        elem_len: sch.elem_len,
                         collation_name: sch.collation_name.clone(),
                         // v7.38.13 — and its byte-wise-ness. This is the
                         // site `SELECT DISTINCT t FROM t` arrives at.
@@ -12598,6 +12595,7 @@ pub(crate) fn build_projection_hiding_tail(
                         user_composite_type: user.composite_type,
                         mysql_fsp: crate::eval::expr_mysql_fsp(expr, schema_cols),
                         time_precision: None,
+                        elem_len: None,
                         // A bare column reference keeps its collation; any
                         // other expression produces a new value and has none.
                         collation_name: match expr {
@@ -12641,6 +12639,7 @@ pub(crate) fn build_projection_hiding_tail(
                         user_composite_type: user.composite_type,
                         mysql_fsp: crate::eval::expr_mysql_fsp(expr, schema_cols),
                         time_precision: None,
+                        elem_len: None,
                         collation_name: match expr {
                             Expr::Column(c) => schema_cols
                                 .iter()

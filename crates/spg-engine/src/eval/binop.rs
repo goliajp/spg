@@ -1763,14 +1763,8 @@ fn apply_binary_calendar(
             });
         }
         (Value::Timestamp(a), Value::Timestamp(b)) if op == BinOp::Sub => {
-            // v7.39 (read01 timestamp.c) — like-signed infinities cannot
-            // subtract: PG answers `interval out of range`.
-            //
-            // 9.0.0 — and when they differ, the answer is the infinity of
-            // the side that has one, which SPG's `IntervalKind` has
-            // carried since it was added. It was recorded as RD-2 on the
-            // reading that it could not, and that reading was wrong.
-            // Measured on PG 18.6:
+            // like-signed infinities cannot subtract; otherwise the
+            // answer is the infinity of the side that has one:
             //
             //   'infinity' - '-infinity'    infinity
             //   '-infinity' - 'infinity'    -infinity
@@ -6334,7 +6328,8 @@ pub(super) fn compare(
             cmp_array(a, &bw)
         }
         (Value::TextArray(a), Value::TextArray(b)) => cmp_array(a, b),
-        (Value::VarcharArray(a), Value::VarcharArray(b)) => cmp_array(a, b),
+        (Value::VarcharArray(a), Value::VarcharArray(b))
+        | (Value::CharArray(a), Value::CharArray(b)) => cmp_array(a, b),
         (Value::BoolArray(a), Value::BoolArray(b)) => cmp_array(a, b),
         (Value::DateArray(a), Value::DateArray(b)) => cmp_array(a, b),
         (Value::TimestampArray(a), Value::TimestampArray(b)) => cmp_array(a, b),

@@ -123,15 +123,8 @@ pub(super) fn value_cmp_for_min_max(a: &Value, b: &Value, mysql: bool) -> core::
         (Value::Tid(b1, o1), Value::Tid(b2, o2)) => b1.cmp(b2).then(o1.cmp(o2)),
         (Value::Xid(a), Value::Xid(b)) => a.cmp(b),
         (Value::Cid(a), Value::Cid(b)) => a.cmp(b),
-        // v7.39 (round 516) — anything with no arm here asks the comparison
-        // the OPERATORS use instead of answering Equal.
-        //
-        // `_ => Equal` is not a neutral default in a min/max comparator: it
-        // silently keeps whichever value arrived first. That is how round
-        // 511's `max(ctid)` answered `(0,1)`, and how `network_larger`
-        // answered the SMALLER address here — inet has a `network_cmp` in
-        // the operator path and had no arm in this one. Delegating means a
-        // type only has to teach the engine its order once.
+        // anything else asks the operators' comparison: `Equal` here would
+        // keep whichever value came first
         _ => crate::eval::binop::compare(spg_sql::ast::BinOp::Lt, a, b)
             .ok()
             .and_then(|v| match v {
@@ -614,9 +607,10 @@ pub(crate) fn array_element_at(v: &Value, pos: usize) -> Option<Value<'static>> 
         };
     }
     match v {
-        Value::TextArray(items) | Value::VarcharArray(items) | Value::CharArray(items) => {
+        Value::TextArray(items) | Value::VarcharArray(items) => {
             nth!(items, |s| Value::Text(Cow::Owned(s.clone())))
         }
+        Value::CharArray(items) => nth!(items, |s| Value::BpChar(Cow::Owned(s.clone()))),
         Value::JsonArray(items) | Value::JsonbArray(items) => {
             nth!(items, |s| Value::Json(Cow::Owned(s.clone())))
         }

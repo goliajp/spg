@@ -7,17 +7,17 @@ impl Engine {
         &mut self,
         tbl: &str,
         column: String,
-        (new_type, user_type, time_precision): (
+        (new_type, user_type, time_precision, elem_len): (
             spg_sql::ast::ColumnTypeName,
             Option<String>,
             Option<u8>,
+            Option<u32>,
         ),
         using: Option<Expr>,
         collation: Option<(spg_sql::ast::Collation, alloc::string::String)>,
     ) -> Result<(), EngineError> {
-        // Each row's value goes through USING (or a cast of itself) to the
-        // new type. Not while a view reads the column, as PostgreSQL refuses;
-        // the readers are the ones DROP COLUMN's refusal uses.
+        // each row's value goes through USING (or a cast of itself); not
+        // while a view reads the column, as PostgreSQL refuses
         {
             let readers = self.views_reading_column(tbl, &column);
             if let Some(v) = readers.first() {
@@ -27,8 +27,7 @@ impl Engine {
                 )));
             }
         }
-        // An enum, domain or composite target resolves as a declared
-        // column's type does; `target` then carries what the column records.
+        // a user type target resolves as a declared column's type does
         let target = match user_type {
             Some(name) => {
                 let mut c = ColumnSchema::new(column.clone(), DataType::Text, true);
@@ -59,11 +58,8 @@ impl Engine {
                  HINT:  You might need to specify \"USING {column}::{target_name}\"."
             ))
         };
-        // v7.39 (round 713) — `TYPE <ty> COLLATE <name>`. PG refuses a
-        // collation on a non-collatable type; on a collatable one it
-        // re-collates, and NO clause resets to the type default (both
-        // measured round 713). The clause parsed here all along and was
-        // dropped — the statement succeeded, the ordering never changed.
+        // `TYPE <ty> COLLATE <name>`: refused on a non-collatable type;
+        // otherwise it re-collates, and no clause resets to the default
         let is_collatable = matches!(
             new_data_type,
             DataType::Text | DataType::Varchar(_) | DataType::Char(_)
@@ -204,9 +200,10 @@ impl Engine {
                     return Err(e);
                 }
             };
-            let coerced = match time_precision {
-                Some(p) => crate::eval::cast::round_temporal_to_precision(coerced, p, false),
-                None => coerced,
+            let coerced = match (time_precision, elem_len) {
+                (Some(p), _) => crate::eval::cast::round_temporal_to_precision(coerced, p, false),
+                (_, Some(n)) => crate::char_arrays::assign(new_data_type, n, &column, coerced)?,
+                _ => coerced,
             };
             new_values.push(Some(coerced));
         }
@@ -249,6 +246,7 @@ impl Engine {
             let sc = &mut table.schema_mut().columns[col_pos];
             sc.ty = new_data_type;
             sc.time_precision = time_precision;
+            sc.elem_len = elem_len;
             spg_storage::note_reg_type(new_data_type);
             sc.user_enum_type = target.as_ref().and_then(|c| c.user_enum_type.clone());
             sc.user_domain_type = target.as_ref().and_then(|c| c.user_domain_type.clone());

@@ -1088,6 +1088,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
     const EMPTY_IDENTITY_BY_DEFAULT_APPENDIX: usize = 2;
     // 9.2.0 — the time-precision appendix (FILE_VERSION 115): a u16 0.
     const EMPTY_TIME_PRECISION_APPENDIX: usize = 2;
+    const EMPTY_ELEM_LEN_APPENDIX: usize = 2;
     // 9.2.0 — schema ACLs and default privileges (FILE_VERSION 106): two
     // `u32` counts of 0. SIXTEENTH.
     const EMPTY_SCHEMA_ACLS_APPENDIX: usize = 8;
@@ -1123,6 +1124,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
         + EMPTY_IDENTITY_ALWAYS_APPENDIX
         + EMPTY_IDENTITY_BY_DEFAULT_APPENDIX
         + EMPTY_TIME_PRECISION_APPENDIX
+        + EMPTY_ELEM_LEN_APPENDIX
         + EMPTY_SCHEMA_ACLS_APPENDIX;
     let mut v52 = Vec::with_capacity(v53.len() - appendix.len() - trailing_v53plus - tail_v60plus);
     v52.extend_from_slice(&v53[..start - trailing_v53plus]);
@@ -2284,14 +2286,9 @@ fn serialize_single_empty_table_round_trips() {
 
 #[test]
 fn nsw_clone_is_o1() {
-    // v5.5.0: NswGraph::clone must be O(1) structural sharing, not the
-    // pre-v5.5 O(N) element copy — it rides on Catalog::clone for every
-    // group-commit write on a vector table. Build a non-trivial multi-
-    // layer graph, clone it, and prove the clone shares the very same PV
-    // storage (root+tail Arc) for `levels` and every `layers[l]`. Sharing
-    // ⇒ no per-node element copy ⇒ clone cost independent of N (node
-    // count); only the outer layer Vec (len ≤ 8) is copied, O(1) in
-    // practice.
+    // NswGraph::clone shares its storage (it rides on every group-commit
+    // write to a vector table): the clone's `levels` and `layers[l]` are
+    // the very same Arcs
     let mut cat = Catalog::new();
     cat.create_table(TableSchema::new(
         "docs",
