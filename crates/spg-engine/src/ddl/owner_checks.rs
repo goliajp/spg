@@ -36,9 +36,8 @@ pub(crate) fn type_owner<'a>(cat: &'a spg_storage::Catalog, key: &str) -> Option
 }
 
 impl Engine {
-    /// `ALTER <kind> … RENAME TO` / `OWNER TO` / `SET SCHEMA`: refuse unless
-    /// the current role may act as the object's owner; `Ok(Some(schema))` is
-    /// the object's schema, and a missing one is left to the statement.
+    /// `ALTER <kind> … RENAME TO` / `OWNER TO` / `SET SCHEMA` by the owner;
+    /// `Ok(Some(schema))` is its schema, a missing one left to the statement.
     pub(crate) fn require_alter_owner(
         &self,
         kind: AlterObjectKind,
@@ -171,8 +170,7 @@ impl Engine {
     }
 
     /// Refuse unless the current role may act as the owner of the object
-    /// filed under `key`; no key is a built-in one, the bootstrap
-    /// superuser's.
+    /// filed under `key`; no key is a built-in, the bootstrap superuser's.
     pub(crate) fn require_key_owner(
         &self,
         owned: Owned,
@@ -235,9 +233,8 @@ impl Engine {
         self.require_owner(owner, what)
     }
 
-    /// `COMMENT ON <kind> <name>` on a catalog object, a type, a function
-    /// or a schema, each named as written. A missing object is left to the
-    /// statement's own error; relations are checked where they resolve.
+    /// `COMMENT ON <kind> <name>`, named as written; a missing object is left
+    /// to the statement's own error, relations checked where they resolve.
     pub(crate) fn require_comment_owner(
         &self,
         kind: &str,
@@ -277,6 +274,9 @@ impl Engine {
                 Ok(Some(k)) => {
                     self.require_function_owner(&k, || format!("function {}", written(name)))
                 }
+                Ok(None) if crate::system_catalog::is_builtin_function(name, args) => {
+                    self.require_owner(None, || format!("function {}", written(name)))
+                }
                 _ => Ok(()),
             },
             "type" | "domain" => match cat.user_type_key(name) {
@@ -302,9 +302,8 @@ impl Engine {
         self.require_owner(owner, || format!("type {}", written(name)))
     }
 
-    /// `ALTER {VIEW|MATERIALIZED VIEW|FUNCTION} … <a form SPG does not
-    /// perform>`: nothing changes, but the object must exist and the
-    /// current role must be able to act as its owner.
+    /// `ALTER {VIEW|MATERIALIZED VIEW|FUNCTION} …` in a form SPG does not
+    /// perform: nothing changes, but the owner must be the one asking.
     pub(crate) fn exec_alter_object_other(
         &mut self,
         kind: AlterObjectKind,

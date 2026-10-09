@@ -137,3 +137,52 @@ impl crate::Engine {
         self.sync_index_estimates();
     }
 }
+
+/// The built-in function `name(args)` names, as its oid and its signature
+/// in canonical type names (`lower(text)`). A bare name with several
+/// overloads is refused, as PostgreSQL refuses it.
+pub(crate) fn builtin_function(
+    name: &str,
+    args: Option<&[alloc::string::String]>,
+) -> Result<Option<(i64, alloc::string::String)>, crate::EngineError> {
+    let bare = match name.split_once(spg_sql::namespace::SEP) {
+        Some((schema, bare)) if schema.eq_ignore_ascii_case("pg_catalog") => bare,
+        Some(_) => return Ok(None),
+        None => name,
+    };
+    let wanted: Option<alloc::vec::Vec<u32>> = args.map(|types| {
+        let canonical = canonical_arg_types(&types.join(","));
+        canonical
+            .split(',')
+            .filter(|t| !t.is_empty())
+            .map(|t| {
+                crate::conversions::regtype_name_to_oid(t)
+                    .and_then(|o| u32::try_from(o).ok())
+                    .unwrap_or(0)
+            })
+            .collect()
+    });
+    let mut found = PG_PROC_FUNCS
+        .iter()
+        .filter(|(_, n, kind, ..)| *n == bare && matches!(*kind, "f" | "w"))
+        .filter_map(|(oid, ..)| Some((*oid, super::proc_argtypes::proc_argtypes(*oid)?)))
+        .filter(|(_, types)| wanted.as_deref().is_none_or(|w| w == *types));
+    let Some((oid, types)) = found.next() else {
+        return Ok(None);
+    };
+    if found.next().is_some() {
+        return Err(crate::EngineError::Unsupported(alloc::format!(
+            "function name \"{bare}\" is not unique\nHINT:  Specify the argument list to select the function unambiguously."
+        )));
+    }
+    let shown: alloc::vec::Vec<&str> = types
+        .iter()
+        .map(|t| crate::conversions::regtype_oid_to_name(i64::from(*t)).unwrap_or("-"))
+        .collect();
+    Ok(Some((oid, alloc::format!("{bare}({})", shown.join(", ")))))
+}
+
+/// Whether `name(args)` names one built-in function.
+pub(crate) fn is_builtin_function(name: &str, args: Option<&[alloc::string::String]>) -> bool {
+    matches!(builtin_function(name, args), Ok(Some(_)))
+}

@@ -54,6 +54,8 @@ impl Engine {
         // Every name is found before any is dropped: PostgreSQL drops all
         // of a list or none.
         let mut doomed: Vec<String> = Vec::new();
+        // a built-in is refused only once every name is found
+        let mut pinned: Option<String> = None;
         for (name, args) in items {
             let shown = spg_sql::namespace::display_key(name);
             self.refuse_aggregate_as_function(name, args.as_deref())?;
@@ -89,6 +91,20 @@ impl Engine {
                 (Some(_), None) => None,
                 (None, _) => key,
             };
+            if key.is_none()
+                && (args.is_some() || kind != RoutineKind::Procedure)
+                && let Some((_, sig)) =
+                    crate::system_catalog::builtin_function(name, args.as_deref())?
+            {
+                if kind == RoutineKind::Procedure {
+                    return Err(EngineError::Unsupported(alloc::format!(
+                        "{sig} is not a procedure"
+                    )));
+                }
+                self.require_owner(None, || alloc::format!("function {shown}"))?;
+                pinned.get_or_insert(sig);
+                continue;
+            }
             match key {
                 Some(key) => {
                     self.require_function_owner(&key, || alloc::format!("function {shown}"))?;
@@ -129,6 +145,11 @@ impl Engine {
                     }));
                 }
             }
+        }
+        if let Some(sig) = pinned {
+            return Err(EngineError::Unsupported(alloc::format!(
+                "cannot drop function {sig} because it is required by the database system"
+            )));
         }
         for key in &doomed {
             self.drop_function_dependents(key, cascade)?;

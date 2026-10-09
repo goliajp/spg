@@ -185,10 +185,14 @@ impl Engine {
                 object(PG_TYPE, oid)
             }
             "function" => {
-                let key = self
-                    .routine_key(name, args)?
-                    .ok_or_else(|| crate::drop_routine::function_missing(name, args))?;
-                let oid = crate::system_catalog::function_oid_of_key(cat, &key);
+                let oid = match self.routine_key(name, args)? {
+                    Some(key) => crate::system_catalog::function_oid_of_key(cat, &key),
+                    None => {
+                        crate::system_catalog::builtin_function(name, args)?
+                            .ok_or_else(|| crate::drop_routine::function_missing(name, args))?
+                            .0
+                    }
+                };
                 object(PG_PROC, u32::try_from(oid).unwrap_or(0))
             }
             "schema" => {
