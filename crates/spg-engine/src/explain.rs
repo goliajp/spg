@@ -678,6 +678,11 @@ fn scan_node(
     // pruning, an inheritance parent over itself and every descendant;
     // one member left is scanned alone, under the parent's alias.
     let cat = engine.active_catalog();
+    let cols = cat
+        .get(name)
+        .map(|t| t.schema().columns.clone())
+        .unwrap_or_default();
+    let typed = |w: &Expr| crate::explain_typed::cond(engine, &cols, w);
     let members = if crate::partition::is_partition_parent(cat, name) {
         where_
             .and_then(|_| engine.explain_partition_kept_children_by_where(name, where_))
@@ -694,7 +699,7 @@ fn scan_node(
         let scan = |m: &str, a: &str| {
             let mut sc = PlanNode::new(alloc::format!("Seq Scan on {m} {a}"));
             if let Some(w) = where_ {
-                sc.attrs.push(alloc::format!("Filter: {}", pg_cond(w)));
+                sc.attrs.push(alloc::format!("Filter: {}", typed(w)));
             }
             sc
         };
@@ -715,23 +720,8 @@ fn scan_node(
             }
         }
     }
-    // v7.38.14 — ask what the EXECUTOR asks, which is more than one
-    // question.
-    //
-    // `try_index_seek` is the btree/hash door and it is the only one this
-    // node used to knock on. A jsonb containment or a full-text match goes
-    // through `try_gin_jsonb_seek` / `try_gin_seek` instead, so a query
-    // that really did use a GIN index printed `Seq Scan`.
-    //
-    // That is not a cosmetic gap. A read-only survey of this engine
-    // reported, from these plans, that no GIN index is ever chosen by the
-    // planner -- and it was wrong: timed at 10k against 100k rows, the
-    // containment is FLAT (0.003 ms both) while a real sequential scan is
-    // linear (0.105 -> 1.222). The index was working the whole time and
-    // the plan said otherwise, which sent a real investigation to a wrong
-    // conclusion. Round 565 left the rule on this same function -- "the
-    // node has to follow the executor, not the gate" -- and this is that
-    // rule applied to the doors it did not yet know about.
+    // ask every seek the executor asks (btree / hash, then the GIN ones
+    // for containment and full-text), so the node is the scan that runs
     let seek = where_.and_then(|w| {
         let table = engine.active_catalog().get(name)?;
         let cols = &table.schema().columns;
@@ -846,7 +836,7 @@ fn scan_node(
         let mut n = PlanNode::new(alloc::format!("Seq Scan on {shown}{alias_sfx}"));
         let filtered = where_.is_some();
         if let Some(w) = where_ {
-            n.attrs.push(alloc::format!("Filter: {}", pg_cond(w)));
+            n.attrs.push(alloc::format!("Filter: {}", typed(w)));
         }
         let rows = real_range_rows(engine, name, alias, where_)
             .unwrap_or_else(|| est_scan_rows(table_rows, where_, false));

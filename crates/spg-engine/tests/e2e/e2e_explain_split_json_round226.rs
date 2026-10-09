@@ -71,7 +71,7 @@ fn index_cond_and_filter_split_like_pg() {
             &mut e,
             "EXPLAIN (COSTS OFF) SELECT * FROM p1 WHERE v > 3 AND s = 'a'"
         ),
-        vec!["Seq Scan on p1", "  Filter: ((v > 3) AND (s = 'a'))"]
+        vec!["Seq Scan on p1", "  Filter: ((v > 3) AND (s = 'a'::text))"]
     );
 }
 

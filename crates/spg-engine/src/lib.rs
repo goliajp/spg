@@ -76,6 +76,7 @@ mod envelope;
 pub mod eval;
 mod execute;
 mod explain;
+mod explain_typed;
 mod expr_analysis;
 mod expr_index;
 mod expr_names;
@@ -3993,12 +3994,7 @@ impl Engine {
     /// `SET TRANSACTION ISOLATION LEVEL …`. Read by
     /// `SHOW transaction_isolation` and any future MVCC/SSI gate.
     pub fn current_isolation_level(&self) -> spg_sql::ast::IsolationLevel {
-        // v7.39 — `current_tx` is the session's SLOT, which a connected
-        // session always has; it is not the witness for "a transaction
-        // block is open". `tx_catalogs` is. Using the slot made this
-        // report the block's level forever, so the first version of this
-        // fix answered `read committed` for a MySQL session that should
-        // default to REPEATABLE READ — the pin caught it.
+        // `tx_catalogs`, not the session's slot, says a block is open
         if self
             .current_tx
             .is_some_and(|id| self.tx_catalogs.contains_key(&id))
