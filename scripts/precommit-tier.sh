@@ -105,10 +105,11 @@ try_testbed() {
         return 1
     fi
     echo "precommit: on ${host}, tree ${local_tree} — the same bytes this commit carries"
+    # under the machine's bench lock: a benchmark measuring there is not disturbed
     ssh -n "$host" "cd ${path} && export PATH=\$HOME/.orbstack/bin:\$PATH \
         && { [ ! -f \$HOME/.cargo/env ] || . \$HOME/.cargo/env; } \
         && export SPG_CHANGED_FILES=$(printf '%q' "$changed") \
-        && bash scripts/suite.sh precommit"
+        && /usr/local/bin/bench-lock heavy bash scripts/suite.sh precommit"
     exit $?
 }
 
