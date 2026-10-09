@@ -231,6 +231,7 @@ mod e2e_follower_920;
     unused_variables
 )]
 mod e2e_freezer;
+mod e2e_from_call_subquery_args_920;
 mod e2e_from_item_describe_wire_v7410;
 mod e2e_fromless_correlated_subquery_920;
 mod e2e_fsync_fail_round190;

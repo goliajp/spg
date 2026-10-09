@@ -2209,9 +2209,11 @@ impl Engine {
         if let Some(w) = &mut stmt.where_ {
             self.resolve_expr_subqueries(w, cancel)?;
         }
-        // v7.24.1 — JOIN ON conditions can carry subqueries too;
-        // they were never walked, so even an UNCORRELATED subquery
-        // in ON hit "subquery reached row eval".
+        // JOIN ON conditions and FROM-position function arguments carry
+        // subqueries too (unwalked, they reached the row evaluator)
+        for a in crate::from_call_args::all_mut(stmt) {
+            self.resolve_expr_subqueries(a, cancel)?;
+        }
         if let Some(from) = &mut stmt.from {
             for j in &mut from.joins {
                 if let Some(on) = &mut j.on {
@@ -15915,26 +15917,9 @@ fn expand_srf_row_with(
 /// v7.38.19 — the output column an ORDER BY term reads, when reading it
 /// is provably the same as building a key from the input row.
 ///
-/// A sort key is a COPY of the sort column, made because the source row
-/// is gone by the time the sort runs — only the projection survives. On
-/// `SELECT s_long FROM t ORDER BY s_long` that copy is of data the
-/// projected row already holds, and on 400,000 rows of 192-character
-/// text it is 400,000 allocations, 400,000 frees and 77 MB of copying.
-/// A profile of that cell put the allocator at 2,025 leaf samples of the
-/// working set, second only to the comparison chain.
-///
-/// The condition is narrow on purpose. `srf_order_output_cols` resolves
-/// an ORDER BY term the way SQL does — a positional ordinal, or a name
-/// matching the select list — and SQL resolves against the select list
-/// BEFORE the input columns. The key path resolves against the INPUT
-/// columns. For `SELECT g AS id … ORDER BY id` on a table that also has
-/// an `id`, those are different columns, and swapping one for the other
-/// would change answers rather than timings.
-///
-/// So this takes only the case where the two cannot disagree: a bare
-/// unqualified column name, matching exactly one output item, whose own
-/// expression is that same column. The projected cell then IS the input
-/// cell, and the key would have been its copy.
+/// Only a bare column name matching exactly one output item that is that
+/// same column qualifies: SQL resolves ORDER BY against the select list
+/// first, so any other shape may name a different column.
 /// True when comparing two of this column's VALUES gives the same order
 /// as comparing the sort KEYS built from them.
 ///

@@ -5391,7 +5391,7 @@ pub fn expr_tree_has_subquery(stmt: &SelectStatement) -> bool {
     for (_, peer) in &stmt.unions {
         any = any || expr_tree_has_subquery(peer);
     }
-    any
+    any || crate::from_call_args::have_subquery(stmt)
 }
 
 pub(crate) fn expr_has_subquery(e: &Expr) -> bool {

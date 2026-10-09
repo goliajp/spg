@@ -85,6 +85,7 @@ mod extension;
 pub(crate) mod extsort;
 mod fk_claims;
 mod fn_body;
+mod from_call_args;
 pub mod fts;
 mod fts_de;
 mod fts_es;
@@ -3995,26 +3996,6 @@ impl Engine {
         }
     }
 
-    /// v7.39 — the level a transaction gets when it does not name one,
-    /// and the level the session returns to when one ends. This used to
-    /// be the constant `ReadCommitted`, written out at four separate
-    /// sites, and two things were wrong with that.
-    ///
-    /// First, `SET default_transaction_isolation = 'repeatable read'`
-    /// did nothing. SPG accepted it and read it back — so a connection
-    /// pool or ORM that sets it at connect time was told it had the
-    /// level it asked for — while every transaction still ran read
-    /// committed. The engine HAS repeatable read (measured against PG
-    /// 18.6: a concurrent commit is invisible to an open RR transaction
-    /// and visible to a READ COMMITTED one); the setting simply never
-    /// reached it. Reporting a guarantee the session does not hold is
-    /// the worst shape this defect can take, because the client's whole
-    /// reason for asking is to decide what it may assume.
-    ///
-    /// Second, the MySQL dialect inherited PG's default. MySQL 9.7.2
-    /// defaults to REPEATABLE READ (measured: a fresh connection
-    /// answers `REPEATABLE-READ`), so a MySQL application that relies
-    /// on its own engine's default was silently given a weaker one.
     /// v7.39 — whether a transaction that does not say defaults to
     /// read-only. Measured on PG 18.6: `SET default_transaction_read_only
     /// = on` makes the next plain `BEGIN` refuse writes, exactly as
@@ -4084,6 +4065,9 @@ impl Engine {
         }
     }
 
+    /// The level a transaction gets when it names none, and the session
+    /// returns to: `default_transaction_isolation`, or the dialect's own
+    /// default (MySQL's is REPEATABLE READ).
     #[must_use]
     pub fn default_isolation_level(&self) -> spg_sql::ast::IsolationLevel {
         if let Some(v) = self

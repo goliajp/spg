@@ -1,0 +1,64 @@
+//! The argument expressions a FROM item's function call carries: a table
+//! function, `unnest`, `generate_series`, `ROWS FROM`, the `json_each`
+//! family and `JSON_TABLE`.
+
+use alloc::vec::Vec;
+
+use spg_sql::ast::{Expr, SelectStatement, TableRef};
+
+fn items(stmt: &SelectStatement) -> impl Iterator<Item = &TableRef> {
+    stmt.from
+        .iter()
+        .flat_map(|f| core::iter::once(&f.primary).chain(f.joins.iter().map(|j| &j.table)))
+}
+
+fn args(t: &TableRef) -> impl Iterator<Item = &Expr> {
+    let calls = t.table_fn_call.iter().flat_map(|c| c.1.iter());
+    let series = t.generate_series_args.iter().flatten();
+    let rows_from = t.rows_from.iter().flatten().flat_map(|(_, a)| a.iter());
+    let json_table = t
+        .json_table
+        .iter()
+        .flat_map(|j| core::iter::once(&*j.doc).chain(j.passing.iter().map(|(_, e)| e)));
+    calls
+        .chain(series)
+        .chain(rows_from)
+        .chain(t.unnest_expr.as_deref())
+        .chain(t.jsonb_each_text_arg.as_ref().map(|(_, e)| &**e))
+        .chain(json_table)
+}
+
+/// Whether any FROM-position call's argument holds a subquery.
+pub(crate) fn have_subquery(stmt: &SelectStatement) -> bool {
+    items(stmt)
+        .flat_map(args)
+        .any(crate::subquery::expr_has_subquery)
+}
+
+/// Every FROM-position call argument, to resolve in place.
+pub(crate) fn all_mut(stmt: &mut SelectStatement) -> Vec<&mut Expr> {
+    let mut out = Vec::new();
+    let Some(from) = stmt.from.as_mut() else {
+        return out;
+    };
+    for t in core::iter::once(&mut from.primary).chain(from.joins.iter_mut().map(|j| &mut j.table))
+    {
+        if let Some(c) = t.table_fn_call.as_mut() {
+            out.extend(c.1.iter_mut());
+        }
+        out.extend(t.generate_series_args.iter_mut().flatten());
+        out.extend(
+            t.rows_from
+                .iter_mut()
+                .flatten()
+                .flat_map(|(_, a)| a.iter_mut()),
+        );
+        out.extend(t.unnest_expr.as_deref_mut());
+        out.extend(t.jsonb_each_text_arg.as_mut().map(|(_, e)| &mut **e));
+        if let Some(j) = t.json_table.as_mut() {
+            out.push(&mut j.doc);
+            out.extend(j.passing.iter_mut().map(|(_, e)| e));
+        }
+    }
+    out
+}
