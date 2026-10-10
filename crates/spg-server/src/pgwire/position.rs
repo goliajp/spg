@@ -219,6 +219,17 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     return spg_sql::parser::identifier_position(sql, pg, fname)
                         .or_else(|| spg_sql::element_position::word_position(sql, pg, fname));
                 }
+                // a CALL that names no procedure: at the procedure's name
+                if let Some(name) = bare
+                    .strip_prefix("procedure ")
+                    .filter(|r| r.contains(") does not exist"))
+                    .or_else(|| bare.contains(") is not a procedure").then_some(bare))
+                    .and_then(|r| r.split('(').next())
+                {
+                    let pg = spg_sql::lexer::Dialect::PG;
+                    let first = name.split('.').next().unwrap_or(name);
+                    return spg_sql::parser::identifier_position(sql, pg, first);
+                }
                 let positioned = msg.contains("does not exist")
                     || msg.contains("is ambiguous")
                     || msg.contains("missing FROM-clause entry")

@@ -1,8 +1,5 @@
-//! `CALL`, and what tells a procedure from a function.
-//!
-//! A procedure is a [`FunctionDef`] whose return type is `PROCEDURE`:
-//! `CALL` runs it and discards what its body answers, and a call from an
-//! expression is refused, as PostgreSQL 18.6 refuses it.
+//! `CALL`, and what tells a procedure from a function: a [`FunctionDef`]
+//! returning `PROCEDURE`, which `CALL` runs and an expression may not call.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -31,9 +28,8 @@ pub(crate) fn names_the_wrong_kind(msg: &str) -> bool {
     .any(|w| msg.contains(w))
 }
 
-/// What `CREATE [OR REPLACE]` may not do to a routine already there: make
-/// a second one with the same signature, or turn a function into a
-/// procedure, or back.
+/// What `CREATE [OR REPLACE]` may not do to a routine already there: make a
+/// second of the same signature, or turn a function into a procedure.
 pub(crate) fn refuse_replacing(
     cat: &spg_storage::Catalog,
     def: &FunctionDef,
@@ -141,14 +137,27 @@ impl Engine {
             .cloned()
             .collect();
         let args = crate::routine_defaults::in_declared_order(&routines, args);
-        let values = self.argument_values(&args)?;
+        // a name no parameter has stays named: no procedure matches it
+        let unnamed: Vec<Expr> = args
+            .iter()
+            .map(|a| match a {
+                Expr::NamedArg { expr, .. } => (**expr).clone(),
+                a => a.clone(),
+            })
+            .collect();
+        let values = self.argument_values(&unnamed)?;
         let shown = spg_sql::namespace::display_key(name);
         let types: Vec<String> = args
             .iter()
+            .zip(&unnamed)
             .zip(&values)
-            .map(|(a, v)| shown_type(a, v))
+            .map(|((a, u), v)| match a {
+                Expr::NamedArg { name, .. } => alloc::format!("{name} => {}", shown_type(u, v)),
+                _ => shown_type(u, v),
+            })
             .collect();
-        let Some(def) = pick(&routines, &values) else {
+        let named_left = args.iter().any(|a| matches!(a, Expr::NamedArg { .. }));
+        let Some(def) = pick(&routines, &values).filter(|_| !named_left) else {
             return Err(EngineError::Unsupported(alloc::format!(
                 "procedure {shown}({}) does not exist\nHINT:  No procedure matches the given \
                  name and argument types. You might need to add explicit type casts.",

@@ -60,6 +60,7 @@ pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> 
     let second = words.next().unwrap_or_default();
     let query = [
         "select", "insert", "update", "delete", "with", "values", "table", "explain", "merge",
+        "call",
     ];
     if query.contains(&first.as_str()) {
         return Some(found);

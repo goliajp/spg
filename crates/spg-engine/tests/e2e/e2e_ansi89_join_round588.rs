@@ -326,7 +326,6 @@ fn round588_explain_follows_the_executor() {
         "and is not repeated as a scan filter: {comma:?}"
     );
     assert!(
-        // a scan's own filter prints unqualified, as on PostgreSQL 18.6
         comma.iter().any(|l| l.contains("Filter: (k = 10)")),
         "the side predicate stays on the scan: {comma:?}"
     );
