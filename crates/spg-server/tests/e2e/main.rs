@@ -79,6 +79,7 @@ mod e2e_call_refusals_920;
 mod e2e_canned_audit_round320;
 mod e2e_cascade;
 mod e2e_cast_exists_920;
+mod e2e_catalog_acls_920;
 mod e2e_catalog_commit_witness_round795;
 mod e2e_catalog_views_920;
 #[allow(

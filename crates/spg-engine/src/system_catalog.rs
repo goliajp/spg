@@ -6,6 +6,7 @@
 
 mod builtin_relations;
 mod builtin_types;
+mod catalog_acls;
 pub(crate) use builtin_types::{name as builtin_type_name, oid_of as builtin_type_oid};
 mod conversions;
 mod dropped_attributes;
@@ -4588,10 +4589,7 @@ pub(crate) fn synth_pg_class(
             ]));
         }
     }
-    // v7.39 (read01 round 60) — and a row PER SEQUENCE (relkind 'S'). Sequences
-    // were missing from pg_class entirely, so `SELECT relacl FROM pg_class WHERE
-    // relname = '<seq>'` — the canonical way to read a sequence's privileges —
-    // came back empty.
+    // a row per sequence (relkind 'S'), where its privileges are read
     for (stored, def) in crate::sequence::catalog_sequences(cat) {
         let (stored, def) = (stored.as_str(), def.as_ref());
         let Some(name) = cat.listed_name(stored) else {
@@ -4685,7 +4683,9 @@ pub(crate) fn synth_pg_class(
             Value::Bool(true),  // relispopulated
             char1("n"),         // relreplident
             Value::Bool(false), // relispartition
-            Value::Null,        // relacl
+            // PostgreSQL's own grants on its catalog
+            catalog_acls::relacl(r.namespace, r.name, roles.owner_name(None))
+                .map_or(Value::Null, crate::acl::list::acl_value),
         ]));
     }
     for row in &mut rows {
