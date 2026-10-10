@@ -3735,7 +3735,7 @@ fn rename_qualifier(e: &mut Expr, from: &str, to: &str) {
 /// materialisation and let row-eval handle it instead.
 fn is_correlation_error(e: &EngineError) -> bool {
     matches!(
-        e,
+        e.unhinted(),
         EngineError::Eval(
             eval::EvalError::ColumnNotFound { .. } | eval::EvalError::UnknownQualifier { .. }
         )

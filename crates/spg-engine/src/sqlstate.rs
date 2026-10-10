@@ -81,13 +81,9 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             return (alloc::borrow::Cow::Borrowed("55P03"), msg);
         }
     }
-    // v7.39 (round 297, E3 Phase 1b) — `FOR UPDATE NOWAIT` on a row
-    // another transaction holds is PG's 55P03 LOCK_NOT_AVAILABLE.
-    // Clients catch that code specifically to back off and retry, so
-    // reporting the generic 42000 would be caught by nothing.
+    // NOWAIT on a row or table another holds is 55P03, which clients retry on
     {
         let msg = e.to_string();
-        // 9.2.0 — and `LOCK TABLE … NOWAIT` on a table another holds.
         if msg.contains("could not obtain lock on row in relation")
             || msg.contains("could not obtain lock on relation")
         {

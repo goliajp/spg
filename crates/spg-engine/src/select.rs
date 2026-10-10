@@ -15144,11 +15144,7 @@ impl crate::Engine {
                         detail: alloc::format!("Unknown column '{shown}' in '{ctx}'"),
                     }));
                 }
-                // PostgreSQL 18.6 names the missing TABLE when the
-                // qualifier is the part that resolves to nothing
-                // (`missing FROM-clause entry for table "pg_cast"`) and
-                // the COLUMN otherwise. Raising the column error for both
-                // dropped the table name a caller matches on.
+                // a qualifier naming nothing is the missing TABLE, as on PG
                 if let Some(q) = &c.qualifier
                     && !sources.iter().any(|(a, _)| a == q)
                 {
@@ -15164,17 +15160,18 @@ impl crate::Engine {
                 // 18.6). The bare `column "no_such" does not exist` drops
                 // the alias a caller matches on, which is what the
                 // sqlx round-20 pin says.
-                if let Some(q) = &c.qualifier {
-                    return Err(EngineError::Eval(EvalError::QualifiedColumnNotFound {
+                let e = EngineError::Eval(match &c.qualifier {
+                    Some(q) => EvalError::QualifiedColumnNotFound {
                         qualifier: q.clone(),
                         column: c.name.clone(),
                         token: c.token,
-                    }));
-                }
-                return Err(EngineError::Eval(EvalError::ColumnNotFound {
-                    name: c.name.clone(),
-                    token: c.token,
-                }));
+                    },
+                    None => EvalError::ColumnNotFound {
+                        name: c.name.clone(),
+                        token: c.token,
+                    },
+                });
+                return Err(crate::column_hint::hinted(e, &sources, c));
             }
         }
         Ok(())

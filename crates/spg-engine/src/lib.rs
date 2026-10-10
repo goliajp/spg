@@ -53,6 +53,7 @@ mod clock;
 mod collate;
 mod collate_derive;
 mod collation_catalog;
+mod column_hint;
 mod column_type;
 mod constfold;
 mod constraints;
@@ -379,9 +380,7 @@ use crate::eval::EvalError;
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum QueryResult {
-    /// DDL or DML succeeded.
-    ///
-    /// `affected` is the row count for `INSERT` and 0 elsewhere.
+    /// DDL or DML succeeded; `affected` is the row count for `INSERT`, else 0.
     /// `modified_catalog` tells the server whether this statement
     /// caused the *committed* catalog to change — it's the signal to
     /// snapshot/audit. False for `BEGIN`/`ROLLBACK`, false for writeful
@@ -398,11 +397,7 @@ pub enum QueryResult {
     },
 }
 
-/// All errors the engine can return.
-///
-/// Marked `#[non_exhaustive]` from v7.5.0 onward: external `match`
-/// must include a `_` arm so new variants in subsequent v7.x releases
-/// are not breaking changes.
+/// All errors the engine can return; a new variant is not a breaking change.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum EngineError {
@@ -411,10 +406,8 @@ pub enum EngineError {
     Eval(EvalError),
     /// Front-end accepted a construct that the v0.x executor doesn't support.
     Unsupported(String),
-    /// An error with the token PostgreSQL points at, for one raised where
-    /// the text is out of reach and the message does not name that token
-    /// (`ADD CONSTRAINT c UNIQUE USING INDEX i`: the caret is on
-    /// `CONSTRAINT`). The SQLSTATE and the message are the inner error's.
+    /// The inner error at the token PostgreSQL points at, when the message
+    /// does not name it (`ADD CONSTRAINT c UNIQUE USING INDEX i`)
     At {
         token: spg_sql::ast::SrcToken,
         inner: alloc::boxed::Box<EngineError>,
@@ -427,6 +420,11 @@ pub enum EngineError {
     /// A constraint violation, with the key of the table it is reported on.
     OnTable {
         table: String,
+        inner: alloc::boxed::Box<EngineError>,
+    },
+    /// The inner error, with a HINT line after its message.
+    Hinted {
+        hint: String,
         inner: alloc::boxed::Box<EngineError>,
     },
     /// `BEGIN` while another transaction is already open.
@@ -547,7 +545,7 @@ impl EngineError {
                 | eval::EvalError::NotBoolean { token, .. },
             ) => token.index(),
             Self::At { token, inner } => token.index().or_else(|| inner.error_token()),
-            Self::OnTable { inner, .. } => inner.error_token(),
+            Self::OnTable { inner, .. } | Self::Hinted { inner, .. } => inner.error_token(),
             _ => None,
         }
     }
@@ -559,6 +557,7 @@ impl fmt::Display for EngineError {
             Self::At { inner, .. } | Self::Located { inner, .. } | Self::OnTable { inner, .. } => {
                 inner.fmt(f)
             }
+            Self::Hinted { hint, inner } => write!(f, "{inner}\nHINT:  {hint}"),
             Self::Parse(e) => write!(f, "parse: {e}"),
             Self::Storage(e) => write!(f, "storage: {e}"),
             Self::Eval(e) => write!(f, "eval: {e}"),
