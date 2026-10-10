@@ -595,6 +595,7 @@ mod e2e_mysql_date_fns;
 mod e2e_mysql_date_fns2;
 mod e2e_mysql_datetime_compose_round418;
 mod e2e_mysql_delete_order_limit_round432;
+mod e2e_mysql_derived_names_920;
 mod e2e_mysql_div_scale_round393;
 mod e2e_mysql_enum_order_round401;
 mod e2e_mysql_enum_ordinal_round402;

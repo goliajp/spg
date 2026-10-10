@@ -71,11 +71,6 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     if let EngineError::SerializationFailure(_) = e {
         return (alloc::borrow::Cow::Borrowed("40001"), e.to_string());
     }
-    // v7.39 (read01 round 232) — the ORDER BY legality rules are PG's
-    // 42P10 INVALID_COLUMN_REFERENCE, and a set-operation arity mismatch is
-    // 42601. Ahead of the variant short-circuits for the same reason the
-    // window arm below is: these arrive as `Unsupported`, whose Display
-    // prefixes the message.
     // a `lock_timeout` wait is 55P03 like NOWAIT; a deadlock is 40P01
     if let EngineError::LockDeadlock = e {
         return (alloc::borrow::Cow::Borrowed("40P01"), e.to_string());
@@ -110,7 +105,9 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     }
     {
         let msg = e.to_string();
+        // PG's 42P10 INVALID_COLUMN_REFERENCE, raised here as `Unsupported`
         if msg.contains("is not in select list")
+            || msg.contains("columns available but")
             || msg.contains("must appear in select list")
             || msg.contains("must match initial ORDER BY expressions")
         {

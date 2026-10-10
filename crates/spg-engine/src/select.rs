@@ -14222,7 +14222,7 @@ impl crate::Engine {
     /// candidate oracles were refuted.
     /// v7.39.3 — MySQL's column names are case-insensitive; PostgreSQL's
     /// quoted ones are not. See `EvalContext::col_eq`.
-    fn col_name_eq(&self, a: &str, b: &str) -> bool {
+    pub(crate) fn col_name_eq(&self, a: &str, b: &str) -> bool {
         if self.sess().speaks_mysql {
             a.eq_ignore_ascii_case(b)
         } else {
@@ -15011,15 +15011,20 @@ impl crate::Engine {
         // complete one in the engine. It moved to the type so the other
         // fifty-five sites can ask the same question.
         let plain = |t: &spg_sql::ast::TableRef| -> bool { t.names_a_relation() };
-        let mut sources: Vec<(String, &spg_storage::Table)> = Vec::new();
+        let mut sources: Vec<(String, crate::derived_qualifiers::Source<'_>)> = Vec::new();
         for t in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
-            if !plain(t) {
-                return crate::derived_qualifiers::check(stmt);
-            }
-            let Some(table) = cat.get_written(&t.name, t.qualified) else {
-                return Ok(());
+            let src = if plain(t) {
+                let Some(table) = cat.get_written(&t.name, t.qualified) else {
+                    return Ok(());
+                };
+                crate::derived_qualifiers::Source::Table(table)
+            } else {
+                match self.derived_columns(t) {
+                    Some(cols) => crate::derived_qualifiers::Source::Derived(cols),
+                    None => return crate::derived_qualifiers::check(stmt),
+                }
             };
-            sources.push((t.alias.clone().unwrap_or_else(|| t.name.clone()), table));
+            sources.push((t.alias.clone().unwrap_or_else(|| t.name.clone()), src));
         }
         let known = |c: &spg_sql::ast::ColumnName, ctx: &str| -> bool {
             // A system column is not in a table's list and is a perfectly
@@ -15050,23 +15055,14 @@ impl crate::Engine {
                 // REPLACES the written name, which is PostgreSQL's rule
                 // and MySQL's: `FROM pg_cast c WHERE pg_cast.oid <> 0`
                 // is an error on both.
-                return match sources.iter().find(|(a, _)| a == q) {
-                    Some((_, t)) => t
-                        .schema()
-                        .columns
-                        .iter()
-                        .any(|sc| self.col_name_eq(&sc.name, &c.name)),
-                    None => false,
-                };
+                return sources
+                    .iter()
+                    .find(|(a, _)| a == q)
+                    .is_some_and(|(_, t)| self.source_has(t, &c.name));
             }
             sources
                 .iter()
-                .any(|(_, t)| {
-                    t.schema()
-                        .columns
-                        .iter()
-                        .any(|sc| self.col_name_eq(&sc.name, &c.name))
-                })
+                .any(|(_, t)| self.source_has(t, &c.name))
                 // An output name the statement itself defines: ORDER BY,
                 // GROUP BY and HAVING may all name one.
                 //
@@ -15157,7 +15153,7 @@ impl crate::Engine {
                     && !sources.iter().any(|(a, _)| a == q)
                 {
                     return Err(EngineError::Eval(EvalError::UnknownQualifier {
-                        token: spg_sql::ast::SrcToken::NONE,
+                        token: c.token,
                         qualifier: q.clone(),
                         column: c.name.clone(),
                     }));
