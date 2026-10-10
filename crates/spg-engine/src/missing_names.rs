@@ -149,10 +149,8 @@ impl Engine {
         Err(EngineError::Unsupported(msg))
     }
 
-    /// `DROP {TRIGGER | RULE | POLICY} name ON table` found nothing: the
-    /// table's schema, the table, then the object is what is missing. An
-    /// error spells a trigger's and a policy's table `table`; every skip,
-    /// and a rule's error, spells it `relation`.
+    /// `{DROP | ALTER} {TRIGGER | RULE | POLICY} name ON table` found
+    /// nothing: the schema, the table, then the object is missing.
     pub(crate) fn dependent_missing(
         &mut self,
         kind: &str,

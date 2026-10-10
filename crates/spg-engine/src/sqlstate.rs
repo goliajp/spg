@@ -421,7 +421,9 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     // constraint errors come before the table patterns, which their
     // `for table "t"` would match; the duplicate-key 23505 message names a
     // constraint too, so a duplicate one is keyed on "for relation/table"
-    } else if msg.contains("constraint \"")
+    } else if ["constraint \"", "trigger \"", "rule \"", "policy \""]
+        .iter()
+        .any(|w| msg.contains(w))
         && (msg.contains("\" for relation \"") || msg.contains("\" for table \""))
         && msg.contains("already exists")
     {
@@ -675,22 +677,10 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         "42883"
     } else if crate::procedure::names_the_wrong_kind(&msg) {
         "42809"
-    // v7.39 (round 622, S05a) — a value of the wrong type reaching a
-    // function, an operator or a cast was classified 42000, which is the
-    // CLASS code and carries no information: a client dispatching on
-    // SQLSTATE — which is the entire point of SQLSTATE — could not tell
-    // "no such function" from a syntax error. Only the handful of
-    // messages that happen to spell PG's own sentence (the arm above)
-    // ever reached 42883.
-    //
-    // Measured against PG18 over 37 wrong-type shapes — calls,
-    // aggregates, operators, subscripts, json accessors and casts — PG
-    // answers exactly three codes: 42846 CANNOT_COERCE for a cast with
-    // no path, 22023 for a jsonb value that cannot become the target,
-    // and 42883 UNDEFINED_FUNCTION for everything else, since to PG
-    // every one of them is "no candidate matches this call". The
-    // input-syntax family (22P02 / 22007) is already answered by its
-    // own rules above and does not reach here.
+    // A value of the wrong type reaching a call, operator or cast: PG 18
+    // answers 42846 for a cast with no path, 22023 for a jsonb value that
+    // cannot become the target, 42883 for everything else (measured over
+    // 37 shapes); the input-syntax family is matched above.
     // v7.37 (round 823) — a bare column name that matches more than one
     // relation in a join. SPG raised it through TypeMismatch, so it landed
     // on 42883 UNDEFINED_FUNCTION below — a client dispatching on SQLSTATE

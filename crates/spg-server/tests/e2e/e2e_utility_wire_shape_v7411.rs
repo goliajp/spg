@@ -79,7 +79,7 @@ fn pg_connect(addr: &str) -> TcpStream {
     s
 }
 
-fn simple(s: &mut TcpStream, sql: &str) {
+pub(crate) fn simple(s: &mut TcpStream, sql: &str) {
     let mut q: Vec<u8> = vec![b'Q'];
     let mut b = sql.as_bytes().to_vec();
     b.push(0);
@@ -94,17 +94,17 @@ fn simple(s: &mut TcpStream, sql: &str) {
 }
 
 /// What one Parse / Describe(S) / Bind / Execute / Sync produced.
-struct Run {
+pub(crate) struct Run {
     /// Column names from the RowDescription, if one arrived.
     described: Option<Vec<String>>,
     /// True if a DataRow arrived before any RowDescription.
     data_without_header: bool,
     rows: usize,
-    tag: String,
-    error: Option<String>,
+    pub(crate) tag: String,
+    pub(crate) error: Option<String>,
 }
 
-fn parse_describe_execute(s: &mut TcpStream, sql: &str) -> Run {
+pub(crate) fn parse_describe_execute(s: &mut TcpStream, sql: &str) -> Run {
     let mut out: Vec<u8> = Vec::new();
     let mut p: Vec<u8> = vec![0];
     p.extend_from_slice(sql.as_bytes());
@@ -183,7 +183,7 @@ fn parse_describe_execute(s: &mut TcpStream, sql: &str) -> Run {
     }
 }
 
-fn server() -> (std::process::Child, TcpStream) {
+pub(crate) fn server() -> (std::process::Child, TcpStream) {
     let (raw, addrs) = common::ServerBuilder::new()
         .arg_path(&unique_db())
         .with_pgwire()

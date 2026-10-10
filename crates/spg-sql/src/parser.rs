@@ -10740,6 +10740,23 @@ impl Parser {
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("conversion") => {
                 return self.parse_alter_conversion();
             }
+            Token::Ident(s) | Token::QuotedIdent(s)
+                if s.eq_ignore_ascii_case("trigger") || s.eq_ignore_ascii_case("rule") =>
+            {
+                let rule = s.eq_ignore_ascii_case("rule");
+                return self.parse_alter_rename_on_table(rule);
+            }
+            // IF EXISTS is no part of ALTER FUNCTION / PROCEDURE / ROUTINE
+            Token::Ident(s) | Token::QuotedIdent(s)
+                if matches!(
+                    s.to_ascii_lowercase().as_str(),
+                    "function" | "procedure" | "routine"
+                ) && matches!(self.peek(), Token::Ident(k) if k.eq_ignore_ascii_case("if"))
+                    && matches!(self.tokens.get(self.pos + 1),
+                        Some(Token::Ident(k)) if k.eq_ignore_ascii_case("exists")) =>
+            {
+                return Err(self.err_at(self.pos + 1, "unexpected token EXISTS".into()));
+            }
             // `ALTER {VIEW|MATERIALIZED VIEW|FUNCTION|SCHEMA} <name> … OWNER TO
             // / RENAME TO`; their other forms are `parse_alter_other`'s.
             Token::Ident(s) | Token::QuotedIdent(s)
@@ -25485,26 +25502,9 @@ impl Parser {
         })
     }
 
-    /// Parse a pgvector array literal `[ x1, x2, ... ]`. The opening `[` is
-    /// already consumed by the caller. Elements must be numeric literals
-    /// (with optional unary `-`); any compound expression is rejected at
-    /// parse time so the runtime never needs to evaluate inside a vector.
-    /// `EXTRACT(<field> FROM <source>)`. The dispatching `parse_atom`
-    /// has already consumed the `EXTRACT` token before calling us —
-    /// we pick up at the opening `(`.
-    /// v7.17.0 Phase 2.2 — MySQL `MATCH(col [, col ...]) AGAINST
-    /// (expr [IN BOOLEAN MODE | IN NATURAL LANGUAGE MODE
-    /// [WITH QUERY EXPANSION]])`. Rewritten in-place to a
-    /// per-column OR-fold of
-    /// `to_tsvector('simple', col) @@ plainto_tsquery('simple',
-    /// term)` so the existing FTS evaluator handles semantics.
-    ///
-    /// The mode modifier is accepted-and-ignored at v7.17 — all
-    /// modes map to the same `plainto_tsquery` rewrite. Boolean-
-    /// mode operators (`+foo -bar`) would need their own parser
-    /// (Phase 2.2c); customers who hit them today already get a
-    /// correct lexeme-match against the bare term, only without
-    /// the +/- precedence the customer asked for.
+    /// MySQL `MATCH(col, …) AGAINST (expr [mode])`, rewritten to an OR of
+    /// `to_tsvector('simple', col) @@ plainto_tsquery('simple', term)`;
+    /// every mode maps to that rewrite (boolean `+`/`-` are not read).
     fn parse_match_against_atom(&mut self) -> Result<Expr, ParseError> {
         // Already at `MATCH`-consumed position; the dispatcher
         // confirmed the next token is `(`.
@@ -27359,25 +27359,10 @@ impl Parser {
                     filter,
                 });
             }
-            // v7.39 (round 522) — PG declares `date_add` / `date_subtract`
-            // over TIMESTAMPTZ and has no timestamp overload, so a
-            // timestamp argument is coerced on the way in and the answer
-            // is timestamptz — measured: `pg_typeof(date_add(TIMESTAMP
-            // '2020-01-01', INTERVAL '1 hour'))` is `timestamp with time
-            // zone`. SPG answered `timestamp without time zone`, dropping
-            // the offset from every rendering.
-            //
-            // Writing the coercion PG performs makes the existing
-            // argument-driven typing (the one `date_trunc` uses) reach the
-            // right answer, rather than teaching the type layer a second
-            // rule. MySQL's DATE_ADD is a different function that returns
-            // DATE or DATETIME, so this is PG-dialect only.
-            //
-            // Out-of-line because this sits on the RECURSIVE descent
-            // frame: an inline block with locals here costs every nesting
-            // level, and the suite's deep-nesting sentinel overflowed the
-            // 512 KiB parser stack the moment one was added (round 430's
-            // lesson, in the same shape).
+            // PG's date_add / date_subtract take timestamptz, so a timestamp
+            // argument is coerced and the answer is timestamptz (MySQL's
+            // DATE_ADD is another function). Out-of-line: this frame is on
+            // the recursive descent the parser's stack budget is tuned to.
             if !self.mysql_dialect {
                 lift_date_add_arg_to_timestamptz(&first, &mut args);
             }

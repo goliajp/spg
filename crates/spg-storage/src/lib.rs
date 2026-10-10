@@ -7192,8 +7192,9 @@ impl Catalog {
             .position(|t| t.name == def.name && t.table == def.table);
         match (dup, or_replace) {
             (Some(_), false) => Err(StorageError::Corrupt(format!(
-                "trigger \"{}\" already exists on table \"{}\"",
-                def.name, def.table
+                "trigger \"{}\" for relation \"{}\" already exists",
+                def.name,
+                spg_sql::namespace::bare_of(&def.table)
             ))),
             (Some(i), true) => {
                 self.triggers.make_mut()[i] = def;
@@ -7206,8 +7207,7 @@ impl Catalog {
         }
     }
 
-    /// v7.12.4 — remove a trigger by `(name, table)`. Returns
-    /// `true` if one was removed.
+    /// Remove a trigger by `(name, table)`; `true` if one was removed.
     pub fn drop_trigger(&mut self, name: &str, table: &str) -> bool {
         let before = self.triggers.len();
         self.triggers
@@ -7219,6 +7219,10 @@ impl Catalog {
     /// v7.39 (round 139) — the catalogued query-rewrite RULEs.
     pub fn rules(&self) -> &[RuleDef] {
         &self.rules
+    }
+
+    pub fn rules_mut(&mut self) -> &mut Vec<RuleDef> {
+        self.rules.make_mut()
     }
 
     /// v7.39 (round 287) — every large object, ascending by OID.
@@ -9129,13 +9133,9 @@ impl Catalog {
         })
     }
 
-    /// v6.7.3 — compact every cold segment on `(table, index)` whose
-    /// `OwnedSegment::bytes().len()` is below `target_segment_bytes`
-    /// into a single larger merged segment. Rows present in source
-    /// segment payloads but no longer referenced by any
-    /// `RowLocator::Cold` on the index (DELETE'd + frozen rows
-    /// retired via [`Catalog::shadow_cold_row`]) are GC'd in the
-    /// merge.
+    /// Merge every cold segment on `(table, index)` smaller than
+    /// `target_segment_bytes` into one, dropping rows no Cold locator on
+    /// the index still references.
     ///
     /// **Semantics**:
     /// 1. Walk the BTree index to collect every Cold locator that

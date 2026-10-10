@@ -126,4 +126,37 @@ impl Parser {
             })
         })())
     }
+
+    /// `ALTER {TRIGGER | RULE} name ON table RENAME TO new_name`, after the
+    /// object keyword.
+    pub(super) fn parse_alter_rename_on_table(
+        &mut self,
+        rule: bool,
+    ) -> Result<Statement, ParseError> {
+        let name = self.expect_ident_like()?;
+        if !matches!(self.peek(), Token::On) {
+            return Err(self.err(alloc::format!("expected ON, got {:?}", self.peek())));
+        }
+        self.advance();
+        let table = self.expect_relation_name()?;
+        self.expect_keyword_ident("rename")?;
+        if !matches!(self.peek(), Token::To) {
+            return Err(self.err(alloc::format!("expected TO, got {:?}", self.peek())));
+        }
+        self.advance();
+        let new_name = self.expect_ident_like()?;
+        Ok(if rule {
+            Statement::RenameRule {
+                name,
+                table,
+                new_name,
+            }
+        } else {
+            Statement::RenameTrigger {
+                name,
+                table,
+                new_name,
+            }
+        })
+    }
 }

@@ -1,10 +1,8 @@
 //! 9.2.0 — table-level locks, as PostgreSQL takes them.
 //!
-//! Without them DDL ran as soon as it had the database to itself, so it
-//! could fall between another transaction's writes and its COMMIT, and the
-//! log held the COMMIT's rows after the DDL that changed their table
-//! (measured: `ALTER COLUMN … TYPE bigint` beside an open transaction lost
-//! that transaction at the next recovery). PostgreSQL makes the DDL wait.
+//! DDL waits for the transactions that hold its tables, as on PostgreSQL;
+//! without that it could land between another transaction's writes and its
+//! COMMIT, and recovery lost that transaction.
 //!
 //! Each statement takes PostgreSQL's mode on each table it names (a read
 //! `AccessShare`, a locking read `RowShare`, a write `RowExclusive`, DDL
@@ -67,7 +65,9 @@ fn statement_table_locks(stmt: &Statement, read_tables: &[String]) -> Vec<(Targe
             },
         ),
         Statement::CreateTrigger(c) => tables(&mut out, [&c.table], M::ShareRowExclusive),
-        Statement::DropTrigger { table, .. } => tables(&mut out, [table], M::AccessExclusive),
+        Statement::DropTrigger { table, .. }
+        | Statement::RenameTrigger { table, .. }
+        | Statement::RenameRule { table, .. } => tables(&mut out, [table], M::AccessExclusive),
         Statement::RefreshMaterializedView { name, .. } => {
             tables(&mut out, [name], M::AccessExclusive);
         }
@@ -108,12 +108,10 @@ fn statement_table_locks(stmt: &Statement, read_tables: &[String]) -> Vec<(Targe
     out
 }
 
-/// The modes PostgreSQL 18 takes for each `ALTER TABLE` subaction
-/// (measured): mostly `AccessExclusive`; `VALIDATE CONSTRAINT` and `CLUSTER
-/// ON` `ShareUpdateExclusive`; `ADD FOREIGN KEY` `ShareRowExclusive` on the
-/// table and on the one it references, without which a referenced row could
-/// be deleted and committed under a constraint being added. A subaction
-/// accepted without effect keeps `AccessExclusive`.
+/// PostgreSQL 18's mode per `ALTER TABLE` subaction (measured): mostly
+/// `AccessExclusive`; `VALIDATE CONSTRAINT` / `CLUSTER ON`
+/// `ShareUpdateExclusive`; `ADD FOREIGN KEY` `ShareRowExclusive` on both
+/// tables, or a referenced row could be deleted under the new constraint.
 fn alter_table_locks(
     out: &mut Vec<(Target, TableLockMode)>,
     a: &spg_sql::ast::AlterTableStatement,
@@ -146,6 +144,8 @@ const fn takes_a_strong_lock(stmt: &Statement) -> bool {
             | Statement::CreateIndex(_)
             | Statement::CreateTrigger(_)
             | Statement::DropTrigger { .. }
+            | Statement::RenameTrigger { .. }
+            | Statement::RenameRule { .. }
             | Statement::RefreshMaterializedView { .. }
             | Statement::RenameTables(_)
             | Statement::Vacuum { .. }

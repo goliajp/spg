@@ -1049,25 +1049,10 @@ pub enum Statement {
     /// MySQL's `SET a = 1, b = 2, …`, applied pair by pair in order; a
     /// `@VAR` / `@@VAR` keeps its raw name.
     SetParameterList(Vec<(String, SetValue)>),
-    /// v7.39 (round 430) — MySQL's USER-defined variables:
-    /// `SET @x = 5, @s := CONCAT('a','b')`. Distinct from
-    /// [`Self::SetParameter`] (a `@@`-style engine/session setting) in
-    /// every way that matters: the value is an arbitrary EXPRESSION, the
-    /// name lives in its own per-session namespace, and reading an unset
-    /// one answers NULL rather than raising. `:=` and `=` are the same
-    /// assignment here.
-    ///
-    /// Before this the parser stripped every `@`, so `@x` and `@@x` were
-    /// the same node: `SET @x = 5` silently landed in the session-parameter
-    /// store where nothing could read it back, and `SELECT @x` failed with
-    /// "Unknown system variable".
-    /// v7.39 (round 554) — `SET @a = …, SETTING = …`.
-    ///
-    /// `settings` is the trailing half a mysqldump preamble writes:
-    /// `SET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='NO_AUTO_VALUE_ON_ZERO'`
-    /// saves a value and changes it in one statement. The parser used
-    /// to refuse the mixture outright, so no mysqldump could be
-    /// restored past its preamble.
+    /// MySQL user variables, `SET @x = 5, @s := …`: an expression per name
+    /// in a per-session namespace (unset reads NULL), apart from `@@`
+    /// settings. The second list is a mysqldump preamble's trailing
+    /// settings (`SET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='…'`).
     SetUserVars(Vec<(String, Expr)>, Vec<(String, Expr)>),
     /// v7.38 轴 4 — `SET [SESSION] TRANSACTION ISOLATION LEVEL …`
     /// (plus optional READ ONLY / READ WRITE / DEFERRABLE clauses
@@ -1110,6 +1095,18 @@ pub enum Statement {
         name: String,
         table: String,
         if_exists: bool,
+    },
+    /// `ALTER RULE name ON table RENAME TO new_name`.
+    RenameRule {
+        name: String,
+        table: String,
+        new_name: String,
+    },
+    /// `ALTER TRIGGER name ON table RENAME TO new_name`.
+    RenameTrigger {
+        name: String,
+        table: String,
+        new_name: String,
     },
     /// v7.12.4 — `DROP TRIGGER [IF EXISTS] name ON tbl`. Silent
     /// no-op when missing if `IF EXISTS` is set.
@@ -4092,16 +4089,8 @@ pub struct TransactionModes {
 /// `Some(tag)` means refuse with PG's message, `cannot execute {tag} in
 /// a read-only transaction` (SQLSTATE 25006), each tag as PostgreSQL
 /// 18.6 answers it inside `BEGIN READ ONLY`.
-///
-/// Several answers were not what one would guess, which is why they were
-/// measured rather than reasoned:
-///
-///   * `CREATE TEMP TABLE` is REFUSED, tagged `CREATE TABLE`.
-///   * `NOTIFY`, `LISTEN` and `REINDEX` are ALLOWED.
-///   * `PREPARE` of an INSERT is ALLOWED — only the EXECUTE writes.
-///   * `UPDATE … WHERE false`, which changes nothing, is still REFUSED:
-///     the verb decides, not the row count.
-///   * `GRANT`, `COMMENT ON` and `SELECT … FOR SHARE` are all REFUSED.
+/// (measured, not guessed: CREATE TEMP TABLE is refused, NOTIFY / LISTEN /
+/// REINDEX and PREPARE are allowed, a WHERE false UPDATE is refused).
 ///
 /// The match is exhaustive on purpose: a new statement must decide here
 /// whether it writes.
@@ -4186,6 +4175,8 @@ impl Statement {
             Self::DropTrigger { .. } => Some("DROP TRIGGER"),
             Self::CreateRule { .. } => Some("CREATE RULE"),
             Self::DropRule { .. } => Some("DROP RULE"),
+            Self::RenameRule { .. } => Some("ALTER RULE"),
+            Self::RenameTrigger { .. } => Some("ALTER TRIGGER"),
             Self::CreateExtension { .. } => Some("CREATE EXTENSION"),
             Self::CreateStatistics { .. } => Some("CREATE STATISTICS"),
             Self::AlterStatisticsTarget { .. } => Some("ALTER STATISTICS"),
@@ -6301,6 +6292,8 @@ impl Statement {
             | Self::DropTrigger { .. }
             | Self::CreateRule(_)
             | Self::DropRule { .. }
+            | Self::RenameRule { .. }
+            | Self::RenameTrigger { .. }
             | Self::CreateType(_)
             | Self::DropType { .. }
             | Self::AlterTypeAddValue { .. }
@@ -6470,6 +6463,8 @@ impl Statement {
             | Statement::DropTrigger { .. }
             | Statement::CreateRule(_)
             | Statement::DropRule { .. }
+            | Statement::RenameRule { .. }
+            | Statement::RenameTrigger { .. }
             | Statement::DropFunction { .. }
             | Statement::CreateSequence(_)
             | Statement::AlterSequence(_)
@@ -7613,6 +7608,27 @@ impl fmt::Display for Statement {
                 }
                 write!(f, "{} ON {}", quote_ident(name), quote_ident(table))
             }
+            Self::RenameRule {
+                name,
+                table,
+                new_name,
+            }
+            | Self::RenameTrigger {
+                name,
+                table,
+                new_name,
+            } => write!(
+                f,
+                "ALTER {} {} ON {} RENAME TO {}",
+                if matches!(self, Self::RenameRule { .. }) {
+                    "RULE"
+                } else {
+                    "TRIGGER"
+                },
+                quote_ident(name),
+                quote_ident(table),
+                quote_ident(new_name)
+            ),
         }
     }
 }
@@ -9620,30 +9636,11 @@ fn write_bool_chain(f: &mut fmt::Formatter<'_>, e: &Expr, op: BinOp) -> fmt::Res
     write!(f, "{e}")
 }
 
-/// v7.39 (round 311, V32) — PG's PRETTY deparse of an expression, the
-/// form `pg_get_constraintdef(oid, true)` and friends return.
-///
-/// The default [`fmt::Display`] parenthesises every operator node, which
-/// is what PG's non-pretty deparse does and what makes the text
-/// round-trip. Pretty drops the pairs the grammar can put back, and the
-/// rule is NOT plain precedence minimisation — measured against PG 18.4
-/// across 37 shapes:
-///
-///   * the boolean layer follows precedence (NOT > AND > OR): an OR
-///     under an AND keeps its parens, an AND under an OR does not, and a
-///     comparison under any of them does not (`NOT a > 1`);
-///   * an associative chain flattens completely, even where the source
-///     nested it to the right (`a AND (b AND c)` prints as one chain);
-///   * but an operand of a comparison or arithmetic operator keeps its
-///     parens whenever it is itself an operator expression — so
-///     `(a + b) > 10` and `(- a) + b`, even though precedence alone
-///     would not require either. A cast, function call, column or
-///     literal in that position does not (`a::text = t`,
-///     `length(code) > 2`); a cast counts as compound exactly when the
-///     thing it casts is (`((a + b)::text) = t`).
-///
-/// Anything outside that layer defers to `Display`, which is never
-/// wrong — only more parenthesised than PG would print.
+/// PG's pretty deparse of an expression (`pg_get_constraintdef(oid,
+/// true)`): the boolean layer follows precedence, associative chains
+/// flatten, and an operand of a comparison or arithmetic operator keeps its
+/// parens whenever it is itself an operator expression. Anything else
+/// defers to `Display`, which is never wrong, only more parenthesised.
 #[must_use]
 pub fn pretty_expr(e: &Expr) -> String {
     let mut out = String::new();

@@ -3596,6 +3596,7 @@ fn command_tag_with_execute_verb(sql: &str, affected: usize, execute_verb: Optio
         // on PG 18.6: `START TRANSACTION` and `START TRANSACTION READ
         // ONLY` both answer `START TRANSACTION`.
         "START" => "START TRANSACTION".to_string(),
+        "LOCK" => "LOCK TABLE".to_string(),
         // v7.39 (round 320, V53) — PG tags DISCARD with the target it
         // named: `DISCARD ALL` / `DISCARD PLANS` / …
         "DISCARD" => {
@@ -3801,54 +3802,9 @@ fn canned_response(sql: &str, state: &Arc<ServerState>, tx_state: u8) -> Option<
     // version(), SHOW transaction_isolation / search_path /
     // standard_conforming_strings, current_schema() and current_user are
     // the engine's: a canned answer here ignored the session's own SET.
-    // v7.39 (round 320, V53) — DISCARD is NO LONGER canned. pgbouncer
-    // issues it between pooled client sessions to wipe per-connection
-    // state, and the claim that SPG "doesn't have per-connection settings
-    // worth wiping" stopped being true when round 279 gave every
-    // connection its own session bag — so one pooled client's GUCs and
-    // prepared statements survived into the next client's session. The
-    // engine implements it. (The old tag for the non-ALL forms was wrong
-    // too: PG answers `DISCARD PLANS` / `DISCARD TEMP` / `DISCARD
-    // SEQUENCES`, not a bare `DISCARD`.)
-    // v4.18: CLUSTER / REINDEX — BI clients (Metabase, DBeaver) run
-    // these defensively after schema changes. SPG's parser accepts and
-    // ignores both, so the canned tag matches what the engine would do;
-    // it is here only to name the command correctly.
-    //
-    // v7.39 (round 320, V53) — VACUUM and ANALYZE are NOT here any more.
-    // Both do real work in the engine (VACUUM reclaims tombstoned
-    // versions since round 169, under the in-place MVCC gate; ANALYZE
-    // refreshes the planner's statistics), and this short-circuit meant
-    // no client reaching SPG over the wire ever got either — the round
-    // 169 fix for "a customer's manual reclaim is silently ignored"
-    // never actually shipped past pgwire.
-    // v7.39 (round 535) — CLUSTER and REINDEX are NOT answered here any
-    // more. Returning the tag from the wire meant the statement never
-    // reached the engine, so `REINDEX TABLE typo` reported success where
-    // PG reports that the relation does not exist. They validate their
-    // target now, which only the engine can do.
-    // BEGIN ISOLATION LEVEL READ COMMITTED / SERIALIZABLE etc. —
-    // pgbouncer + ORMs often prefix transactions with a level.
-    // SPG only has one isolation level; accept the syntactic
-    // variants without disturbing the engine. Real BEGIN dispatch
-    // happens through the normal engine path when it's a bare
-    // BEGIN / START TRANSACTION (no isolation specifier).
-    // v7.39 (round 320, V53) — `SET TRANSACTION …` is NO LONGER a no-op
-    // tag here. It used to be dismissed as "purely informational", which
-    // stopped being true once the engine grew real isolation levels: a
-    // client asking for SERIALIZABLE was answered `SET` and left on READ
-    // COMMITTED. The engine applies the level (and raises PG's 25001 when
-    // the transaction has already run a query). BEGIN-ish variants always
-    // fell through to the engine and still do.
-    // v7.39 — the v4.6 canned pg_catalog subset (pg_class /
-    // pg_namespace / pg_database / pg_user / pg_roles / pg_tables) is
-    // GONE: it hijacked any SQL that merely mentioned those names and
-    // returned a fixed whole table, silently ignoring projections,
-    // WHERE clauses and JOINs (found when `SELECT oid, nspname FROM
-    // pg_namespace` came back with three columns). The engine has
-    // synthesised all six as real meta views for a while, so the
-    // regular parse/execute path now serves them with full query
-    // semantics.
+    // DISCARD, VACUUM, ANALYZE, CLUSTER, REINDEX, SET TRANSACTION and the
+    // pg_catalog relations are not answered here: each does real work or
+    // validates its target in the engine, which a canned reply skipped.
     None
 }
 
@@ -5538,8 +5494,10 @@ fn command_tag_for_ast(stmt: &spg_sql::ast::Statement, affected: usize) -> Strin
         Statement::Revoke(_) => "REVOKE".to_string(),
         Statement::Prepare { .. } => "PREPARE".to_string(),
         Statement::Deallocate(_) => "DEALLOCATE".to_string(),
-        // Select / Show / Explain go through the Rows path above.
-        _ => "OK".to_string(),
+        Statement::LockTable { .. } => "LOCK TABLE".to_string(),
+        // Select / Show / Explain go through the Rows path above; any other
+        // statement that writes is tagged as a read-only refusal names it
+        other => other.read_only_violation_tag().unwrap_or("OK").to_string(),
     }
 }
 

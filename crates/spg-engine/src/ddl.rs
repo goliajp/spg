@@ -21,6 +21,7 @@ mod function_deps;
 pub(crate) mod inherited_columns;
 pub(crate) mod owner_checks;
 mod partition_key;
+mod rename_on_table;
 mod schema_dependents;
 mod schema_rename;
 pub(crate) mod sequence_checks;
@@ -2582,27 +2583,9 @@ impl Engine {
         found
     }
 
-    /// 9.0.4 — the foreign keys on OTHER tables that point at `target`.
-    ///
-    /// `DROP TABLE mp` succeeded while another table's FOREIGN KEY
-    /// referenced it, and `TRUNCATE mp` emptied it while rows referenced
-    /// its keys — in both cases leaving a constraint that no longer
-    /// means anything and rows that no longer satisfy it, with nothing
-    /// said. Measured on PostgreSQL 18.6:
-    ///
-    /// ```text
-    ///   DROP TABLE mp
-    ///     ERROR: cannot drop table mp because other objects depend on it
-    ///     DETAIL: constraint m_v_fkey on table m depends on table mp
-    ///   TRUNCATE mp
-    ///     ERROR: cannot truncate a table referenced in a foreign key constraint
-    ///     DETAIL: Table "m" references "mp".
-    /// ```
-    ///
-    /// A table's own self-reference is left out: dropping or emptying it
-    /// takes the referencing rows with it.
-    ///
-    /// Returns `(child table, constraint name)`, in catalog order.
+    /// The foreign keys on other tables that point at `target`, as
+    /// `(child table, constraint name)` in catalog order: DROP TABLE and
+    /// TRUNCATE refuse while one exists. A self-reference is left out.
     pub(crate) fn referencing_foreign_keys(
         &self,
         target: &str,
@@ -6690,7 +6673,18 @@ impl Engine {
         if !self.active_catalog().schema_exists(target) {
             return Err(crate::schema_acl::schema_missing(target));
         }
-        let moved = spg_sql::namespace::qualified_key(target, spg_sql::namespace::bare_of(tbl));
+        let bare = spg_sql::namespace::bare_of(tbl);
+        let moved = spg_sql::namespace::qualified_key(target, bare);
+        let cat = self.active_catalog();
+        if moved != tbl
+            && (cat.get(&moved).is_some()
+                || cat.view(&moved).is_some()
+                || cat.sequences_all().contains_key(&moved))
+        {
+            return Err(EngineError::Unsupported(alloc::format!(
+                "relation \"{bare}\" already exists in schema \"{target}\""
+            )));
+        }
         self.active_catalog_mut()
             .rename_table(tbl, &moved)
             .map_err(EngineError::Storage)?;

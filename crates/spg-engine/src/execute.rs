@@ -3333,33 +3333,10 @@ impl Engine {
                 if self.current_tx.is_some_and(|t| self.is_tx_open(t))
                     && !self.sess_mut().speaks_mysql =>
             {
-                // v7.40.12 — the BEGIN is a no-op for the transaction's
-                // ROWS, which is what the measurement above established;
-                // it is NOT a no-op for its MODES, which this dropped.
-                // Measured on PG 18.6, one statement per round trip:
-                //
-                //   BEGIN; SELECT 1;
-                //   SHOW transaction_read_only        -> off
-                //   BEGIN READ ONLY                   -> WARNING …
-                //   SHOW transaction_read_only        -> on
-                //
-                // and the refusals come with it: `SELECT 1; BEGIN
-                // ISOLATION LEVEL SERIALIZABLE` reports `SET TRANSACTION
-                // ISOLATION LEVEL must be called before any query` —
-                // PG's words for a statement the user spelled `BEGIN`.
-                //
-                // The pgwire multi-statement path wraps every script in
-                // a transaction, so EVERY leading `BEGIN` in a script is
-                // a nested one: dropping the modes there made
-                // `BEGIN READ ONLY; INSERT …; COMMIT;` sent as one
-                // script accept the write and commit it. A read-only
-                // transaction is a safety mechanism; accepting the write
-                // is the worst available answer.
-                //
-                // No warning when the open transaction is the host's own
-                // implicit script wrap: PG does not warn there either
-                // (measured — `SELECT 1; BEGIN READ ONLY; …` is silent,
-                // while the same thing inside an explicit block warns).
+                // A nested BEGIN keeps the transaction's rows but applies
+                // its modes (`BEGIN READ ONLY` inside a script's implicit
+                // wrap must still refuse writes), warning only when the
+                // open transaction is an explicit one, as on PG.
                 if !self.current_tx_is_implicit() {
                     self.warning(alloc::string::String::from(
                         "there is already a transaction in progress",
@@ -3747,6 +3724,16 @@ impl Engine {
                 table,
                 if_exists,
             } => self.exec_drop_rule(&name, &table, if_exists),
+            Statement::RenameRule {
+                name,
+                table,
+                new_name,
+            } => self.exec_rename_on_table(true, &name, &table, &new_name),
+            Statement::RenameTrigger {
+                name,
+                table,
+                new_name,
+            } => self.exec_rename_on_table(false, &name, &table, &new_name),
             Statement::DropFunction {
                 kind,
                 items,

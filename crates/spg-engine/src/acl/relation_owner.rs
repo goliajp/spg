@@ -65,6 +65,9 @@ impl Engine {
             Statement::DropTrigger { table, .. } | Statement::DropRule { table, .. } => {
                 self.require_found(self.table_found("relation", table))
             }
+            Statement::RenameTrigger { table, .. } | Statement::RenameRule { table, .. } => {
+                self.require_found(self.table_found("table", table))
+            }
             Statement::DropPolicy(p) => self.require_found(self.table_found("relation", &p.table)),
             Statement::AlterPolicy(p) => self.require_found(self.table_found("table", &p.table)),
             Statement::CommentOn { kind, name, .. } => self.require_found(match kind.as_str() {

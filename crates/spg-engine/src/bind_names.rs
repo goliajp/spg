@@ -122,6 +122,8 @@ fn written_names<'a>(
         Statement::RefreshMaterializedView { name, .. }
         | Statement::DropTrigger { table: name, .. }
         | Statement::DropRule { table: name, .. }
+        | Statement::RenameTrigger { table: name, .. }
+        | Statement::RenameRule { table: name, .. }
         | Statement::Vacuum {
             table: Some(name), ..
         }
