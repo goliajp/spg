@@ -56,6 +56,9 @@ fn visit(e: &Expr, cols: &[ColumnSchema]) -> Result<(), EngineError> {
                 char_concat(lhs, rhs, cols)?;
                 text_array_concat(lhs, rhs, cols)?;
             }
+            if matches!(op, BinOp::Sub) {
+                date_minus_unknown(lhs, rhs, cols)?;
+            }
             if matches!(op, BinOp::Add) {
                 date_plus_unknown(lhs, rhs, cols)?;
             }
@@ -162,4 +165,23 @@ fn date_plus_unknown(lhs: &Expr, rhs: &Expr, cols: &[ColumnSchema]) -> Result<()
              operator. You might need to add explicit type casts."
         ),
     }))
+}
+
+/// `date - 'x'`: the untyped literal is read as a date (`date - date` is
+/// the only candidate of its own type), so text that is no date fails as
+/// date input.
+fn date_minus_unknown(lhs: &Expr, rhs: &Expr, cols: &[ColumnSchema]) -> Result<(), EngineError> {
+    let date = |e: &Expr| typed(e, cols) == Some(DataType::Date);
+    let text = match (lhs, rhs) {
+        (l, Expr::Literal(Literal::String(s))) if date(l) => s,
+        (Expr::Literal(Literal::String(s)), r) if date(r) => s,
+        _ => return Ok(()),
+    };
+    crate::eval::cast::cast_value_ref_in(
+        spg_storage::Value::text(text.clone()),
+        &spg_sql::ast::CastTarget::Date,
+        false,
+    )
+    .map(|_| ())
+    .map_err(EngineError::Eval)
 }

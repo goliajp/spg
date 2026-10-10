@@ -5985,25 +5985,9 @@ fn no_such_operator(op: BinOp, a: &Value<'_>, b: &Value<'_>) -> EvalError {
     }
 }
 
-/// v7.39 (round 641) — a transaction id has EQUALITY and nothing else.
-///
-/// Measured on PG18: `xid = xid`, `xid <> xid`, `xid = integer` and
-/// `xid <> integer` all answer; `xid < xid`, `<=`, `>`, `>=` and
-/// `xid < integer` are all "operator does not exist". The counter wraps,
-/// so `<` between two ids does not mean what it reads like — PG declines
-/// rather than answer wrongly, and SPG answered all four.
-///
-/// The integer pair is asymmetric, deliberately: PG has `xideqint4` and
-/// no commutator, so `1 = '1'::xid` is an error there too. Matching that
-/// is not pedantry — a query written the reversed way works here and
-/// breaks on the database SPG stands in for.
-///
-/// An unknown-typed literal reads through the type's input function on
-/// either side: `'1'::xid = '1'` and `'1' = '1'::xid` both answer on PG,
-/// so a Text operand coerces rather than being refused. SPG models an
-/// unknown literal as Text and cannot tell it from a real `::text`,
-/// which PG DOES refuse; that gap is the unknown-type model's, not this
-/// rule's.
+/// A transaction id has equality and nothing else, as on PG18: the counter
+/// wraps, so `<` is refused; `xid = integer` but not `integer = xid` (PG has
+/// no commutator); an unknown-typed literal reads as an xid on either side.
 ///
 /// `#[cold]` and out of line on purpose — see the call site.
 #[cold]
@@ -6255,15 +6239,11 @@ pub(super) fn compare(
         // parse … for comparison" described the same fact in SPG's words,
         // which nothing matching PG's shape recognises.
         (Value::Date(a), Value::Text(b)) => {
-            let bd = parse_date_literal(b).ok_or_else(|| EvalError::TypeMismatch {
-                detail: format!("invalid input syntax for type date: \"{b}\""),
-            })?;
+            let bd = parse_date_literal(b).ok_or_else(|| date_input_error(b))?;
             a.cmp(&bd)
         }
         (Value::Text(a), Value::Date(b)) => {
-            let ad = parse_date_literal(a).ok_or_else(|| EvalError::TypeMismatch {
-                detail: format!("invalid input syntax for type date: \"{a}\""),
-            })?;
+            let ad = parse_date_literal(a).ok_or_else(|| date_input_error(a))?;
             ad.cmp(b)
         }
         (Value::Timestamp(a), Value::Text(b)) => {
@@ -6918,6 +6898,19 @@ fn range_type_name(kind: spg_storage::RangeKind) -> &'static str {
         K::TsTz => "tstzrange",
         K::Date => "daterange",
     }
+}
+
+/// Why `s` is no date, in the words of date input.
+fn date_input_error(s: &str) -> EvalError {
+    super::cast::cast_value_ref_in(
+        Value::text(alloc::string::String::from(s)),
+        &spg_sql::ast::CastTarget::Date,
+        false,
+    )
+    .err()
+    .unwrap_or_else(|| EvalError::TypeMismatch {
+        detail: format!("invalid input syntax for type date: \"{s}\""),
+    })
 }
 
 #[cfg(test)]
