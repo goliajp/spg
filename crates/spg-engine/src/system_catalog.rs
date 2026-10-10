@@ -15410,38 +15410,9 @@ fn type_collation(oid: i64) -> i64 {
 /// information_schema domains. Kept clear of PG's built-in type OIDs.
 pub(crate) const INFORMATION_SCHEMA_DOMAIN_OID_BASE: i64 = 13_500;
 
-/// v7.17.0 Phase 3.P0-51 — synthesise `pg_catalog.pg_proc`. ORM /
-/// pgAdmin probes look up functions by name; SPG synthesises rows
-/// for the built-in scalar functions / aggregates / window funcs
-/// the engine actually dispatches. SPG has no user-defined
-/// functions yet so the table is a stable static list.
-///
-/// Schema columns exposed:
-///   * oid (BigInt) — function OID from PG's pg_proc.dat
-///   * proname (Text) — function name (lowercase)
-///   * pronamespace (BigInt) — 11 (`pg_catalog`)
-///   * prokind (Text) — 'f' function, 'a' aggregate, 'w' window
-///   * pronargs (SmallInt) — declared arg count (-1 for variadic)
-///   * prorettype (BigInt) — return type OID (matches synth_pg_type)
-/// v7.24 (round-16 D) — synthesise `pg_catalog.pg_trigger` from the
-/// live catalog. PG-shaped core columns (tgname, tgenabled with
-/// 'O'/'D') plus pragmatic text columns PG keeps relational
-/// (relname, timing, events, function) so health checks don't need
-/// oid joins.
-/// v7.39 (round 542) — PG18's nineteen columns.
-///
-/// This published `relname`, `timing`, `events` and `function` — the
-/// column names of `information_schema.triggers`, not pg_catalog's. So
-/// the catalog existed under the right name with somebody else's
-/// columns, and every pg_catalog trigger query failed with "column
-/// does not exist" rather than returning nothing: the author reads
-/// that as their SQL being wrong.
-///
-/// `tgtype` is PG's bitmask, and the whole point of the column — it is
-/// how a tool learns BEFORE-vs-AFTER and which events fire without
-/// parsing text. Measured on PG18: 1 ROW, 2 BEFORE, 4 INSERT,
-/// 8 DELETE, 16 UPDATE, 32 TRUNCATE, 64 INSTEAD OF; a
-/// `BEFORE INSERT … FOR EACH ROW` reads 7.
+/// `pg_catalog.pg_trigger`: PostgreSQL 18's nineteen columns. `tgtype` is
+/// PG's bitmask (1 ROW, 2 BEFORE, 4 INSERT, 8 DELETE, 16 UPDATE, 32
+/// TRUNCATE, 64 INSTEAD OF), how a tool learns timing and events.
 pub(crate) fn synth_pg_trigger(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = alloc::vec![
         ColumnSchema::new("oid", DataType::Oid, false),
@@ -19893,7 +19864,12 @@ pub(crate) fn synth_pg_views(
             Value::text(nsp),
             Value::text(name.to_string()),
             Value::text(String::from(roles.owner_name(owner))),
-            Value::text(def.body.clone()),
+            Value::text(crate::eval::functions::pg_viewdef_render_in(
+                &def.body,
+                false,
+                None,
+                Some(cat),
+            )),
         ]));
     }
     (schema, rows)
@@ -19953,7 +19929,12 @@ pub(crate) fn synth_pg_matviews(
             Value::Null,
             Value::Bool(!t.indices().is_empty()),
             Value::Bool(true),
-            Value::text(body.clone()),
+            Value::text(crate::eval::functions::pg_viewdef_render_in(
+                body,
+                false,
+                None,
+                Some(cat),
+            )),
         ]));
     }
     (schema, rows)

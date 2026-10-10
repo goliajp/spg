@@ -217,6 +217,33 @@ pub(crate) fn pg_viewdef_render(body: &str, pretty: bool) -> String {
 /// bare, and `pg_dump` — which drops the definition's last character,
 /// taking it to be that `;` — cut the closing parenthesis off every view
 /// over a join, a CTE or a set operation, so the dump did not restore.
+/// Drop every column's qualifier in `stmt`'s own clauses (a subquery's
+/// are its own business).
+fn viewdef_unqualify(stmt: &mut spg_sql::ast::SelectStatement) {
+    let mut exprs: Vec<&mut spg_sql::ast::Expr> = stmt
+        .items
+        .iter_mut()
+        .filter_map(|i| match i {
+            spg_sql::ast::SelectItem::Expr { expr, .. } => Some(expr),
+            _ => None,
+        })
+        .collect();
+    exprs.extend(stmt.where_.iter_mut().chain(stmt.having.iter_mut()));
+    exprs.extend(stmt.group_by.iter_mut().flatten());
+    exprs.extend(stmt.order_by.iter_mut().map(|o| &mut o.expr));
+    for e in exprs {
+        let _: Result<(), ()> = e.for_each_node_mut(
+            &mut |n| {
+                if let spg_sql::ast::Expr::Column(c) = n {
+                    c.qualifier = None;
+                }
+                Ok(())
+            },
+            &mut |_| Ok(()),
+        );
+    }
+}
+
 fn viewdef_fallback(body: &str) -> String {
     alloc::format!(" {};", body.trim().trim_end_matches(';'))
 }
@@ -252,6 +279,10 @@ pub(crate) fn pg_viewdef_render_in(
         }
         (None, None) => body,
     };
+    // one relation: its columns print bare, as PostgreSQL writes them
+    if stmt.from.as_ref().is_some_and(|f| f.joins.is_empty()) {
+        viewdef_unqualify(&mut stmt);
+    }
     // v7.39 (round 336, V58) — GROUP BY / HAVING / ORDER BY are laid out
     // now, each on its own line at PG's own indent (measured on 18.4:
     // two spaces for GROUP BY / ORDER BY / WHERE, one for HAVING). CTEs,
@@ -10052,43 +10083,10 @@ fn apply_function_dispatch(
                 .collect();
             Ok(Value::Composite(fields))
         }
-        // PG `concat_ws(sep, val1 [, val2 ...])` — like concat but
-        // with a separator inserted between each pair of NON-NULL
-        // arguments. Critical semantic subtleties:
-        //   * NULL separator → NULL result (the sep position is
-        //     mandatory and poison-prone; this is the ONLY way
-        //     concat_ws can return NULL).
-        //   * NULL data args silently SKIPPED — the separator is
-        //     NOT inserted around them. `concat_ws(',', 'a', NULL,
-        //     'b')` → `'a,b'`, not `'a,,b'`.
-        //   * Empty-string data args are KEPT (separator placed
-        //     around them). `concat_ws(',', 'a', '', 'b')` →
-        //     `'a,,b'`. Distinction with NULL matters for code
-        //     like `concat_ws(', ', first_name, middle_name,
-        //     last_name)`.
-        //   * 0 args → arity error (sep is mandatory).
-        //   * Only sep (no data) → '' (NOT NULL — distinct from
-        //     the all-NULL data case which also returns '').
-        //
-        // Reference:
-        //   https://www.postgresql.org/docs/current/functions-string.html
-        // PG `trim` / `ltrim` / `rtrim` / `btrim`.
-        //
-        // Semantic anchors (PG-canonical):
-        //   * Default chars set is the ASCII SPACE only (NOT the
-        //     POSIX whitespace class — tab / newline / form-feed
-        //     stay put unless explicitly listed in `chars`).
-        //   * `chars` arg is a UTF-8 codepoint SET — any char in
-        //     the set is stripped, not the substring.
-        //   * `trim(s)` == `btrim(s)` == strip both ends.
-        //   * `ltrim(s, c)` / `rtrim(s, c)` strip only the named
-        //     side; inner occurrences are preserved.
-        //   * NULL on EITHER arg → NULL result.
-        //   * Non-text input is coerced via `value_to_format_text`
-        //     so trim(42) returns '42'.
-        //
-        // Reference:
-        //   https://www.postgresql.org/docs/current/functions-string.html
+        // `concat_ws(sep, …)`: a NULL separator gives NULL; NULL arguments
+        // are skipped (no separator around them), empty strings kept.
+        // `trim` / `ltrim` / `rtrim` / `btrim`: by default only the ASCII
+        // space; `chars` is a set of characters, not a substring.
         // PG `replace(string, from, to)` — substring substitution
         // for every (non-overlapping, greedy left-to-right)
         // occurrence. Empty `from` passes input through unchanged

@@ -660,6 +660,7 @@ mod e2e_varchar_arrays_920;
 mod e2e_vector;
 mod e2e_view_acls_920;
 mod e2e_view_star_920;
+mod e2e_viewdef_single_relation_920;
 mod e2e_violation_fields_920;
 mod e2e_volatile_replay_920;
 #[allow(
