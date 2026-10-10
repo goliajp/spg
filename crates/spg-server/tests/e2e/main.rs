@@ -189,6 +189,7 @@ mod e2e_derived_text_case_920;
 mod e2e_disk_watermark;
 mod e2e_dml_kill_restart_matrix_round179;
 mod e2e_domain_over_enum_920;
+mod e2e_domain_violations_920;
 mod e2e_drop_column_920;
 mod e2e_drop_column_cascade_920;
 mod e2e_drop_function_deps_920;

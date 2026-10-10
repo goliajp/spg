@@ -681,15 +681,11 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     // answers 42846 for a cast with no path, 22023 for a jsonb value that
     // cannot become the target, 42883 for everything else (measured over
     // 37 shapes); the input-syntax family is matched above.
-    // v7.37 (round 823) — a bare column name that matches more than one
-    // relation in a join. SPG raised it through TypeMismatch, so it landed
-    // on 42883 UNDEFINED_FUNCTION below — a client dispatching on SQLSTATE
-    // was told "no such function" for what is a name-resolution problem.
-    // PG18, measured over `SELECT v FROM a x JOIN b y ON x.id=y.id` where
-    // both relations have `v`, answers 42702 AMBIGUOUS_COLUMN. The message
-    // is PG's own sentence now, so this keys on it.
+    // a bare name more than one joined relation has: 42702, as on PG18
     } else if msg.contains("column reference") && msg.contains("is ambiguous") {
         "42702"
+    } else if msg.contains("does not allow null values") {
+        "23502"
     // 9.0.0 — `argument of WHERE must be type boolean` is PostgreSQL's
     // 42804 DATATYPE_MISMATCH, measured on 18.6. It reached the client
     // as 42883 UNDEFINED_FUNCTION, from the blanket arm below.

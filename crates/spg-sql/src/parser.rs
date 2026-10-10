@@ -5657,6 +5657,8 @@ impl Parser {
         let (base_type, _, _, base_user_ref, _, _, _, _, _, _, _, _, _, _) =
             self.parse_type_with_implied_flags()?;
         let mut default: Option<Expr> = None;
+        let mut check_names: Vec<Option<String>> = Vec::new();
+        let mut pending_name: Option<String> = None;
         let mut not_null = false;
         let mut checks: Vec<Expr> = Vec::new();
         loop {
@@ -5710,13 +5712,12 @@ impl Parser {
                     }
                     self.advance();
                     checks.push(expr);
+                    check_names.push(pending_name.take());
                 }
-                // CONSTRAINT <name> CHECK (…) — PG accepts a name
-                // prefix on the constraint; we drop the name and
-                // recurse into the constraint parsing.
+                // CONSTRAINT <name>: the name of the constraint that follows
                 Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("constraint") => {
                     self.advance();
-                    let _ = self.expect_ident_like()?;
+                    pending_name = Some(self.expect_ident_like()?);
                 }
                 _ => break,
             }
@@ -5728,6 +5729,7 @@ impl Parser {
             default,
             not_null,
             checks,
+            check_names,
         }))
     }
 
@@ -23913,25 +23915,10 @@ impl Parser {
                 // nothing. An unknown name now falls through to the
                 // node, and the engine refuses it.
                 let real = crate::charset::is_mysql_collation(&lc);
-                // v7.40.0 — `binary` lowers; a `_bin` COLLATION does not.
-                //
-                // They are not the same thing, and folding them together
-                // lost a bit. Measured on MySQL 9.7.2 with the connection
-                // on utf8mb4:
-                //
-                // ```text
-                //   'a ' = 'a' COLLATE utf8mb4_bin        1   PAD SPACE
-                //   'a ' = 'a' COLLATE utf8mb4_0900_bin   0   NO PAD
-                //   'AB' = 'ab' COLLATE utf8mb4_bin       0   byte-wise
-                // ```
-                //
-                // The BINARY cast carries "byte-wise" and, with it,
-                // "no pad" — so `utf8mb4_bin`, which pads, answered 0 to
-                // the first line. Keeping the node lets `text_compare_of`
-                // read the NAME and settle the two bits separately: it
-                // does not fold (`folds_case` says so) and it does pad
-                // (`pads_space` says so), while `is_byte_wise` still
-                // keeps the ORDERING off the locale.
+                // `binary` lowers; a `_bin` COLLATION does not: on MySQL
+                // 9.7.2 `utf8mb4_bin` pads trailing spaces and the BINARY cast
+                // does not, so the node keeps the name for `text_compare_of`
+                // to read padding and case folding apart.
                 if self.mysql_dialect && real && lc == "binary" {
                     expr = Expr::Cast {
                         expr: alloc::boxed::Box::new(expr),

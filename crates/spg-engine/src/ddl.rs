@@ -3862,23 +3862,9 @@ impl Engine {
                     }
                 }
             }
-            // v7.39 (round 642) — dropping a partition parent drops its
-            // partitions with it.
-            //
-            // v7.37.6-B refused instead, on the premise that PG needs an
-            // explicit CASCADE here. Measured on PG18, it does not: a
-            // plain `DROP TABLE pp` takes pp and every partition, and so
-            // does the CASCADE spelling. The refusal made the parent
-            // undroppable by either spelling — `DROP TABLE IF EXISTS pp
-            // CASCADE` at the head of a script failed, and every
-            // statement after it failed on the leftovers.
-            //
-            // v7.39 (round 645) — inheritance is the other way round.
-            // Measured on PG18: `DROP TABLE <inheritance parent>` with a
-            // child is "cannot drop table par because other objects
-            // depend on it / table ch depends on table par", and the
-            // child survives. Only a PARTITION parent takes its children
-            // with it.
+            // A partition parent's DROP takes its partitions (with or
+            // without CASCADE); an inheritance parent with a child is
+            // refused and the child survives, as on PG18.
             if crate::partition::has_inheritance_children(self.active_catalog(), &name) {
                 let kids = crate::partition::children_of_parent(self.active_catalog(), &name);
                 return Err(EngineError::Unsupported(alloc::format!(
@@ -6634,17 +6620,21 @@ impl Engine {
             }
         }
         let default = s.default.as_ref().map(|e| alloc::format!("{e}"));
-        // an unnamed CHECK is `<domain>_check`, then `_check1`, `_check2`, …
+        // a CHECK keeps the name it was given; an unnamed one is
+        // `<domain>_check`, then `_check1`, `_check2`, … among the unnamed
+        let mut unnamed = 0;
         let checks = s
             .checks
             .iter()
-            .enumerate()
-            .map(|(i, e)| spg_storage::DomainCheck {
-                name: if i == 0 {
-                    alloc::format!("{}_check", bare_of(&s.name))
-                } else {
-                    alloc::format!("{}_check{i}", bare_of(&s.name))
-                },
+            .zip(&s.check_names)
+            .map(|(e, given)| spg_storage::DomainCheck {
+                name: given.clone().unwrap_or_else(|| {
+                    unnamed += 1;
+                    match unnamed {
+                        1 => alloc::format!("{}_check", bare_of(&s.name)),
+                        n => alloc::format!("{}_check{}", bare_of(&s.name), n - 1),
+                    }
+                }),
                 expr: alloc::format!("{e}"),
             })
             .collect::<Vec<_>>();

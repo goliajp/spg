@@ -37,6 +37,23 @@ pub(super) fn push_table(body: &mut Vec<u8>, sqlstate: &str, main: &str) {
     if !sqlstate.starts_with("23") {
         return;
     }
+    // a domain's own constraint names the domain, not a table
+    let domain = main
+        .strip_prefix("value for domain ")
+        .and_then(|r| r.split(" violates ").next())
+        .or_else(|| {
+            main.strip_prefix("domain ")?
+                .strip_suffix(" does not allow null values")
+        });
+    if let Some(d) = domain {
+        let (schema, name) = d.split_once('.').unwrap_or(("public", d));
+        for (code, value) in [(b's', schema), (b'd', name)] {
+            body.push(code);
+            body.extend_from_slice(value.as_bytes());
+            body.push(0);
+        }
+        return;
+    }
     let quoted_after = |marker: &str| -> Option<&str> {
         let rest = &main[main.find(marker)? + marker.len()..];
         rest.strip_prefix('"')?.split('"').next()

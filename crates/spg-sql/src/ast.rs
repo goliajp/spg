@@ -1295,6 +1295,8 @@ pub struct CreateDomainStatement {
     /// UPDATE time, with `VALUE` substituted for the column's
     /// current cell value.
     pub checks: Vec<Expr>,
+    /// Each check's `CONSTRAINT <name>`, when it was given one.
+    pub check_names: Vec<Option<String>>,
 }
 
 /// v7.17.0 Phase 1.4 — `CREATE TYPE` AST.
@@ -7647,7 +7649,10 @@ impl fmt::Display for CreateDomainStatement {
         if self.not_null {
             f.write_str(" NOT NULL")?;
         }
-        for c in &self.checks {
+        for (c, n) in self.checks.iter().zip(&self.check_names) {
+            if let Some(n) = n {
+                write!(f, " CONSTRAINT {}", quote_ident(n))?;
+            }
             write!(f, " CHECK ({c})")?;
         }
         Ok(())
@@ -9682,16 +9687,6 @@ enum NameStrength {
 
 /// v7.39 (round 505) — the column name PG18 gives a projected expression
 /// that carries no `AS` alias. `None` means `?column?`.
-///
-/// SPG used to print the parsed expression back out, which matched neither
-/// oracle and made name-keyed row access miss on both wires:
-///
-/// | query        | PG18       | SPG (before) |
-/// |--------------|------------|--------------|
-/// | `upper(s)`   | `upper`    | `upper(s)`   |
-/// | `a+b`        | `?column?` | `(a + b)`    |
-/// | `'lit'`      | `?column?` | `'lit'`      |
-/// | `CASE …`     | `case`     | `CASE WHEN (a = 1) THEN …` |
 ///
 /// Every rule below is one of those measurements, taken with `\gdesc`
 /// against PG18: a call is named for its function, a cast recurses into its
