@@ -48,6 +48,7 @@ pub(crate) mod math;
 pub(crate) mod reg_arrays;
 pub(crate) mod reg_types;
 mod regexp;
+mod regtype_input;
 pub(crate) mod relative_dates;
 mod resolve;
 mod sequence_fns;
@@ -2255,22 +2256,10 @@ fn enum_compare_hook(
     Some(Ok(Value::Bool(b)))
 }
 
-/// v7.39 (round 693) — Binary-comparison hook for a declared collation, the
-/// last shape F36 left open: `loc BETWEEN 'a' AND 'd'` returns a different
-/// ROW SET under `en_US.utf8` than under byte order, not merely a different
-/// order.
-///
-/// It sits beside [`enum_compare_hook`] because it is the same kind of fact
-/// — something about the operand COLUMNS that `compare` cannot look up from
-/// two values — and takes the same two protections: `#[inline(never)]`, so
-/// `eval_expr`'s recursion frame does not grow (the comment at the call site
-/// records a fourth `||` there tipping the 768 KiB guard on its own), and
-/// the caller's Text/Text gate, so no integer comparison reaches it.
-///
-/// EQUALITY is deliberately not handled. PG18's `en_US.utf8` is
-/// deterministic, so `=`, `<>`, `LIKE`, `IN` and `count(DISTINCT …)` give
-/// byte-equality's answer — measured, all five. Only the ordering operators
-/// change, and `least`/`greatest` follow them through their own comparator.
+/// The comparison a declared collation gives two text operands, for the
+/// ordering operators only (PG18's `en_US.utf8` is deterministic, so
+/// equality keeps byte-equality's answer). Out of line, like
+/// [`enum_compare_hook`], so `eval_expr`'s recursion frame does not grow.
 #[inline(never)]
 fn collate_compare_hook(
     op: BinOp,

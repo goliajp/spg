@@ -17636,66 +17636,20 @@ fn apply_function_dispatch(
         }
         // to_regtype(name) — REAL for the builtin scalar map (the
         // same 38 names format_type renders); NULL for unknown.
-        "to_regtype" => {
-            let name_arg = match args.first() {
-                None | Some(Value::Null) => return Ok(Value::Null),
-                Some(Value::Text(s)) => s.to_lowercase(),
-                Some(_) => return Ok(Value::Null),
-            };
-            let oid: Option<i64> = match name_arg.trim() {
-                "bool" | "boolean" => Some(16),
-                "bytea" => Some(17),
-                "name" => Some(19),
-                "int8" | "bigint" => Some(20),
-                "int2" | "smallint" => Some(21),
-                "int4" | "int" | "integer" => Some(23),
-                "text" => Some(25),
-                "oid" => Some(26),
-                "json" => Some(114),
-                "xml" => Some(142),
-                "float4" | "real" => Some(700),
-                "float8" | "double precision" => Some(701),
-                "cidr" => Some(650),
-                "inet" => Some(869),
-                "macaddr" => Some(829),
-                "macaddr8" => Some(774),
-                "money" => Some(790),
-                "bpchar" | "char" | "character" => Some(1042),
-                "varchar" | "character varying" => Some(1043),
-                "date" => Some(1082),
-                "time" | "time without time zone" => Some(1083),
-                "timestamp" | "timestamp without time zone" => Some(1114),
-                "timestamptz" | "timestamp with time zone" => Some(1184),
-                "interval" => Some(1186),
-                "timetz" | "time with time zone" => Some(1266),
-                "numeric" | "decimal" => Some(1700),
-                "uuid" => Some(2950),
-                "jsonb" => Some(3802),
-                "tsvector" => Some(3614),
-                "tsquery" => Some(3615),
-                _ => None,
-            };
-            // v7.39 (read01 regproc.c) — to_regtype returns a regtype,
-            // which renders as the CANONICAL type name (PG); NULL for
-            // unknown names. A user type is found by the catalog.
-            if let Some(canonical) = crate::conversions::regtype_canonical_name(&name_arg) {
-                return Ok(match oid {
-                    Some(oid) => Value::RegType(oid, canonical.into_boxed_str()),
-                    None => Value::text(canonical),
-                });
+        // the `::regtype` cast, NULL where it says the type does not exist
+        "to_regtype" => match args.first() {
+            Some(Value::Text(s)) => {
+                let lit = Expr::Literal(spg_sql::ast::Literal::String(s.to_string()));
+                let empty = Row::new(Vec::new());
+                match super::eval_cast_arm(&lit, &CastTarget::RegType, &empty, ctx) {
+                    Err(EvalError::TypeMismatch { detail }) if detail.ends_with("does not exist") => {
+                        Ok(Value::Null)
+                    }
+                    other => other,
+                }
             }
-            let Some(cat) = ctx.catalog else {
-                return Ok(Value::Null);
-            };
-            Ok(cat
-                .user_type_key(&spg_sql::namespace::key_from_text(&name_arg))
-                .map_or(Value::Null, |key| {
-                    Value::RegType(
-                        crate::system_catalog::user_types::type_oid(cat, &key),
-                        spg_sql::namespace::display_key(&key).into(),
-                    )
-                }))
-        }
+            _ => Ok(Value::Null),
+        },
         // to_regnamespace — 'public' and 'pg_catalog' exist.
         // v7.39 (read01 regproc.c) — to_regnamespace returns a
         // regnamespace, rendering as the schema NAME.

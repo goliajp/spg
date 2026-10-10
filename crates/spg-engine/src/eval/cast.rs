@@ -542,6 +542,18 @@ pub fn cast_value_ref_in(
                 // v7.39 (read01 regproc.c) — regtype canonicalizes the
                 // name ('int4' → 'integer') and rejects unknown types
                 // (PG 42704).
+                // a type modifier names no other type; a quoted name is a
+                // catalog type name as written
+                let bare = if matches!(target, CastTarget::RegType) {
+                    super::regtype_input::without_typmods(&bare)
+                } else {
+                    bare
+                };
+                if matches!(target, CastTarget::RegType)
+                    && let Some(found) = super::regtype_input::quoted(bare.trim())
+                {
+                    return found;
+                }
                 if matches!(target, CastTarget::RegType) {
                     // the OID as well as the name, as `::regclass` carries
                     // a built-in type the canonical table lacks, by its own name
@@ -1442,26 +1454,7 @@ fn is_known_scalar_name(lower: &str) -> bool {
         )
 }
 
-/// v7.39 (round 509) — does this name a type at all?
-///
-/// PG validates the cast TARGET whatever the operand is: `NULL::nosuchtype`
-/// is an error there, not NULL. `cast_value_in` short-circuits a NULL before
-/// it ever looks at the target, so the check has to happen in the caller —
-/// and `eval_cast_arm` is the caller that has a catalog, which is what
-/// enums, domains, composites and table row types need.
-///
-/// This lists what the `Named` arm below resolves WITHOUT a catalog. Keeping
-/// the two in step is a real hazard: a first cut of this check missed three
-/// live spellings — `::binary` (the MySQL prefix's desugar), a table's row
-/// type, and the pseudotypes — and the e2e suite caught every one. It is the
-/// check on this function.
-/// v7.39 (round 620) — PG's wording for a cast target that names no type.
-///
-/// SPG said ``unsupported cast target `::nosuchtype` ``, which reads as "SPG
-/// has not got round to that one" when what happened is that no such type
-/// exists anywhere. PG says `type "nosuchtype" does not exist`, and because
-/// the wire classifies by message text, saying it also moves the code off the
-/// generic 42000 onto 42704 UNDEFINED_OBJECT.
+/// PG's wording for a cast target that names no type (42704 on the wire).
 pub(crate) fn unknown_type_error_text(name: &str) -> alloc::string::String {
     alloc::format!("type \"{name}\" does not exist")
 }
