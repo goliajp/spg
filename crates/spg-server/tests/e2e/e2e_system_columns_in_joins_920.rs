@@ -7,7 +7,7 @@
 //! outside a subquery, and then only `ctid`. Expected values are
 //! PostgreSQL 18.6's.
 
-use crate::e2e_drop_column_920::{one, start};
+use crate::e2e_drop_column_920::{err, one, start};
 use crate::e2e_table_locks_920::{ok, unique_dir};
 
 #[test]
@@ -48,9 +48,25 @@ fn system_columns_reach_joins_and_correlated_writes() {
             "SELECT p.tableoid::regclass, a.ctid FROM p JOIN a ON p.k = a.id",
             "p1|(0,1)",
         ),
+        // named only in ON, and a string literal read as a tid on either side
+        (
+            "SELECT b.id FROM b JOIN a ON true WHERE a.ctid = '(0,1)'",
+            "1",
+        ),
+        ("SELECT b.id FROM b JOIN a ON a.ctid = '(0,1)'", "1"),
+        (
+            "SELECT x.id FROM (SELECT 1 id) x JOIN a ON a.ctid = '(0,1)'",
+            "1",
+        ),
+        ("SELECT y.ctid = '(0,1)' FROM (SELECT ctid FROM a) y", "t"),
+        ("SELECT '(0,1)' > y.ctid FROM (SELECT ctid FROM a) y", "f"),
     ] {
         assert_eq!(one(&mut s, sql), want, "{sql}");
     }
+    assert_eq!(
+        err(&mut s, "SELECT y.ctid = 'abc' FROM (SELECT ctid FROM a) y"),
+        "22P02 invalid input syntax for type tid: \"abc\""
+    );
     // the deduplication idiom, past nine rows so a tid is not compared as text
     ok(&mut s, "CREATE TABLE d (k int, v int)");
     ok(

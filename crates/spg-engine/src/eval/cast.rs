@@ -1517,7 +1517,7 @@ fn builtin_target_resolves_lower(name: &str, lower: &str, mysql: bool) -> bool {
 }
 
 /// v7.39 (round 511) — PG's `(block,offset)` text form for a tid.
-fn parse_tid_text(t: &str) -> Option<Value<'static>> {
+pub(super) fn parse_tid_text(t: &str) -> Option<Value<'static>> {
     let inner = t.trim().strip_prefix('(')?.strip_suffix(')')?;
     let (b, o) = inner.split_once(',')?;
     Some(Value::Tid(

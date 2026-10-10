@@ -12114,34 +12114,34 @@ pub(crate) fn synthetic_system_positions(cols: &[ColumnSchema]) -> alloc::vec::V
     skip
 }
 
-/// v7.39 (round 511) — does this statement name `ctid` anywhere it would be
-/// read? Only then is the column materialised.
+/// does `e` name a system column? Only then are the six materialised
 pub(crate) fn expr_references_ctid(e: &Expr) -> bool {
     let mut found = false;
     crate::expr_analysis::visit_expr_columns_and_subqueries(
         e,
-        &mut |c| {
-            if is_system_column(&c.name) {
-                found = true;
-            }
-        },
+        &mut |c| found |= is_system_column(&c.name),
         &mut |_| {},
     );
     found
 }
 
 pub(crate) fn references_ctid(stmt: &SelectStatement) -> bool {
-    let in_expr = expr_references_ctid;
-    stmt.items.iter().any(|i| match i {
-        SelectItem::Expr { expr, .. } => in_expr(expr),
-        _ => false,
-    }) || stmt.where_.as_ref().is_some_and(in_expr)
-        || stmt.order_by.iter().any(|o| in_expr(&o.expr))
-        || stmt
-            .group_by
-            .as_ref()
-            .is_some_and(|g| g.iter().any(in_expr))
-        || stmt.having.as_ref().is_some_and(in_expr)
+    let items = stmt.items.iter().filter_map(|i| match i {
+        SelectItem::Expr { expr, .. } => Some(expr),
+        _ => None,
+    });
+    let on = stmt
+        .from
+        .iter()
+        .flat_map(|f| &f.joins)
+        .filter_map(|j| j.on.as_ref());
+    items
+        .chain(&stmt.where_)
+        .chain(&stmt.having)
+        .chain(stmt.order_by.iter().map(|o| &o.expr))
+        .chain(stmt.group_by.iter().flatten())
+        .chain(on)
+        .any(expr_references_ctid)
 }
 
 /// v7.39 (round 961) — the whole-row schema for `SELECT t FROM t`, which

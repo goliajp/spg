@@ -6014,23 +6014,27 @@ fn xid_compare(op: BinOp, l: &Value<'_>, r: &Value<'_>) -> Result<Value<'static>
     }
 }
 
+/// A tid against a string literal reads the literal as a tid, as
+/// `'(0,1)'::tid` does; cold for the reason `xid_compare` is.
+#[cold]
+#[inline(never)]
+fn tid_text_compare(op: BinOp, l: &Value<'_>, r: &Value<'_>) -> Result<Value<'static>, EvalError> {
+    let as_tid = |v: &Value<'_>| match v {
+        Value::Text(s) => super::cast::parse_tid_text(s).ok_or_else(|| EvalError::TypeMismatch {
+            detail: format!("invalid input syntax for type tid: \"{s}\""),
+        }),
+        other => Ok(other.clone().into_owned()),
+    };
+    compare(op, &as_tid(l)?, &as_tid(r)?)
+}
+
 pub(super) fn compare(
     op: BinOp,
     l: &Value<'_>,
     r: &Value<'_>,
 ) -> Result<Value<'static>, EvalError> {
-    // v7.39 (round 483) — same-variant scalars compare straight away.
-    //
-    // Round 482 removed the per-row `Value` churn and `compare` became the
-    // dominant cost: 35.6 % of self time on `g = 5`, with `Value::data_type`
-    // another 4.5 % — both spent on the pre-checks below before reaching
-    // the ordering match at the bottom.
-    //
-    // None of those pre-checks can fire for these pairs. Each is gated on
-    // one side being Text against a TYPED other (Text-vs-Text is explicitly
-    // left alone), on `NumericBig`, or on `BpChar` — all different variants
-    // from the ones matched here. So this is the same answer by the same
-    // arms, reached without walking past four guards that cannot apply.
+    // same-variant scalars first: none of the text, bignum or bpchar
+    // pre-checks below can fire for them, and they dominate `compare`
     match (l, r) {
         (Value::Int(a), Value::Int(b)) => {
             return cmp_result(op, a.cmp(b));
@@ -6050,14 +6054,8 @@ pub(super) fn compare(
         (Value::Text(a), Value::Text(b)) => {
             return cmp_result(op, a.cmp(b));
         }
-        // v7.38.8 — the same argument as the arms above, for the
-        // variants the customer profile put on the hot path. A
-        // timestamp column against a timestamp value walked the whole
-        // guard chain below to reach the ordering match at the bottom,
-        // because the list here was drawn when integers and text were
-        // the shapes being measured. Each of these is a scalar whose
-        // ordering IS the ordering the bottom of this function gives
-        // it, so the answer is the same by the same arms.
+        // the hot scalar pairs too, ordered as the bottom of this
+        // function would order them
         (Value::Timestamp(a), Value::Timestamp(b)) => {
             return cmp_result(op, a.cmp(b));
         }
@@ -6067,19 +6065,13 @@ pub(super) fn compare(
         (Value::Bool(a), Value::Bool(b)) => {
             return cmp_result(op, a.cmp(b));
         }
-        // v7.39 (round 641) — a transaction id has equality and no
-        // ordering; `xid_compare` holds the rule and the reasons.
-        //
-        // It is dispatched from THIS match rather than a test of its
-        // own below, and that is a measured decision, not tidiness.
-        // Written as `if matches!(l, Xid) || matches!(r, Xid)` after
-        // the match, `count(DISTINCT g)` — which has no xid anywhere —
-        // went 6.9 ms to 8.7 ms: two extra discriminant tests on every
-        // one of 500 000 rows. Here the switch is already happening
-        // and the arm is free. An even earlier version put the whole
-        // rule inline and cost `WHERE g BETWEEN 10 AND 20` 17x, by
-        // growing `compare` past what the row loop can inline.
+        // xid and tid dispatch from this match, where the switch is already
+        // paid for: a test of their own after it cost `count(DISTINCT g)`
+        // 26%, and the rules inline cost `BETWEEN` 17x by blocking inlining
         (Value::Xid(_), _) | (_, Value::Xid(_)) => return xid_compare(op, l, r),
+        (Value::Tid(..), Value::Text(_)) | (Value::Text(_), Value::Tid(..)) => {
+            return tid_text_compare(op, l, r);
+        }
         _ => {}
     }
     // v7.39 (round 641) — a transaction id has equality and nothing else (it
