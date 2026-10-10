@@ -61,6 +61,12 @@ fn pg_namespace_lists_the_schemas_that_exist() {
         .collect();
     assert_eq!(
         got,
-        vec!["pg_catalog", "public", "information_schema", "pg_spg"]
+        vec![
+            "pg_catalog",
+            "pg_toast",
+            "public",
+            "information_schema",
+            "pg_spg"
+        ]
     );
 }

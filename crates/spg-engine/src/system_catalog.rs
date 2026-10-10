@@ -4147,17 +4147,8 @@ pub(crate) fn schema_name_for_oid(cat: &Catalog, oid: i64) -> Option<alloc::stri
     {
         return Some(name.into());
     }
-    // v7.38.14 — a session's temporary namespace, which PG publishes as
-    // `pg_temp_N` and SPG reported as `public`.
-    // The objects themselves have been session-scoped since round 469 --
-    // they carry a per-session name prefix, and another connection cannot
-    // see or use them -- so the LIFETIME was never the defect the ledger
-    // recorded. What was wrong is what the catalog SAYS: a schema-diff or
-    // migration tool reading `pg_class`/`pg_namespace` saw a temporary
-    // object sitting in `public` and had no way to tell it apart from a
-    // permanent one.
-    // (only while that session has a temporary relation: an oid in the
-    // band that names none is just a number, as on PG)
+    // a session's temporary namespace, `pg_temp_N`, while that session
+    // holds a temporary relation (an oid naming none is just a number)
     if let Some(sid) = oid.checked_sub(TEMP_NS_OID_BASE)
         && (0..TEMP_NS_OID_SPAN).contains(&sid)
     {
@@ -4172,8 +4163,10 @@ pub(crate) fn schema_name_for_oid(cat: &Catalog, oid: i64) -> Option<alloc::stri
     }
     let name = match oid {
         11 => "pg_catalog",
+        99 => "pg_toast",
         2200 => "public",
         spg_sql::catalog_registry::INFORMATION_SCHEMA_OID => "information_schema",
+        13500 => "pg_spg",
         _ => return None,
     };
     Some(alloc::string::String::from(name))
@@ -20904,8 +20897,10 @@ pub(crate) fn synth_pg_description(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row
 pub(crate) fn builtin_schema_oid(name: &str) -> Option<i32> {
     match name {
         "pg_catalog" => Some(11),
+        "pg_toast" => Some(99),
         "public" => Some(2200),
         "information_schema" => Some(13293),
+        "pg_spg" => Some(13500),
         _ => None,
     }
 }

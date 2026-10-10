@@ -7,10 +7,8 @@ use spg_storage::{Catalog, ColumnSchema, DataType, Row, Value};
 
 use crate::system_catalog::{TEMP_NS_OID_BASE, user_schema_oid};
 
-/// v7.17.0 Phase 3.P0-52 — synthesise `pg_catalog.pg_namespace`.
-/// SPG is single-schema so we expose the canonical PG schemas:
-/// `public` (user-facing), `pg_catalog` (built-in), and
-/// `information_schema` (PG meta).
+/// `pg_catalog.pg_namespace`: PostgreSQL's own schemas, `pg_spg`, every
+/// schema made here and each session's `pg_temp_N`.
 pub(crate) fn synth_pg_namespace(
     cat: &Catalog,
     dir: &crate::role_directory::RoleDirectory,
@@ -63,6 +61,12 @@ pub(crate) fn synth_pg_namespace(
             Value::text("pg_catalog"),
             owner("pg_catalog"),
             acl("pg_catalog"),
+        ]),
+        Row::new(alloc::vec![
+            Value::BigInt(99),
+            Value::text("pg_toast"),
+            Value::BigInt(10),
+            Value::Null,
         ]),
         Row::new(alloc::vec![
             Value::BigInt(2200),

@@ -158,8 +158,8 @@ fn pg_namespace_returns_public() {
     // `pg_catalog`, i.e. PostgreSQL provenance.
     let (_msgs, n) = run_query_count_rows(&mut s, "SELECT * FROM pg_catalog.pg_namespace");
     assert_eq!(
-        n, 4,
-        "expected pg_catalog / public / information_schema / spg_catalog"
+        n, 5,
+        "expected pg_catalog / pg_toast / public / information_schema / pg_spg"
     );
 }
 

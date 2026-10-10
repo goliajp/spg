@@ -98,7 +98,9 @@ pub(super) fn apply(
         let Value::Text(schema) = obj_arg else {
             return Ok(Value::Bool(true));
         };
-        if !cat.schema_exists(schema.as_ref()) {
+        if !cat.schema_exists(schema.as_ref())
+            && crate::system_catalog::builtin_schema_oid(schema.as_ref()).is_none()
+        {
             return Err(EvalError::TypeMismatch {
                 detail: alloc::format!("schema \"{}\" does not exist", schema.as_ref()),
             });

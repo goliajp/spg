@@ -119,7 +119,7 @@ fn round661_the_namespace_is_registered() {
     e.execute("CREATE EXTENSION pg_trgm").unwrap();
     assert_eq!(
         one(&mut e, "SELECT nspname FROM pg_namespace ORDER BY oid"),
-        "pg_catalog,public,information_schema,pg_spg"
+        "pg_catalog,pg_toast,public,information_schema,pg_spg"
     );
     assert_eq!(
         one(
