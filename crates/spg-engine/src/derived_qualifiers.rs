@@ -22,6 +22,12 @@ pub(crate) enum Source<'a> {
     Derived(Vec<String>),
 }
 
+impl Source<'_> {
+    pub(crate) fn is_table(&self) -> bool {
+        matches!(self, Source::Table(_))
+    }
+}
+
 impl Engine {
     pub(crate) fn source_has(&self, src: &Source<'_>, name: &str) -> bool {
         match src {
@@ -35,8 +41,28 @@ impl Engine {
     }
 
     /// The output names of an aliased derived table, its `x(a, b)` list
-    /// over the leading ones. `None` when one is not knowable here.
-    pub(crate) fn derived_columns(&self, t: &TableRef) -> Option<Vec<String>> {
+    /// over the leading ones. `None` when one is not knowable here; a list
+    /// longer than the item is PG's 42P10 whether or not it is read.
+    pub(crate) fn derived_columns(&self, t: &TableRef) -> Result<Option<Vec<String>>, EngineError> {
+        let Some(mut names) = self.inner_columns(t) else {
+            return Ok(None);
+        };
+        let aliases = &t.unnest_column_aliases;
+        if aliases.len() > names.len() {
+            return Err(EngineError::Unsupported(alloc::format!(
+                "table \"{}\" has {} columns available but {} columns specified",
+                t.alias.as_deref().unwrap_or_default(),
+                names.len(),
+                aliases.len()
+            )));
+        }
+        for (n, a) in names.iter_mut().zip(aliases) {
+            n.clone_from(a);
+        }
+        Ok(Some(names))
+    }
+
+    fn inner_columns(&self, t: &TableRef) -> Option<Vec<String>> {
         t.alias.as_ref()?;
         let inner = t.lateral_subquery.as_deref()?;
         if !inner.ctes.is_empty() || t.with_ordinality {
@@ -78,15 +104,9 @@ impl Engine {
                     let table = self.active_catalog().get_written(&u.name, u.qualified)?;
                     names.extend(table.schema().columns.iter().map(|c| c.name.clone()));
                 } else {
-                    names.extend(self.derived_columns(u)?);
+                    names.extend(self.derived_columns(u).ok()??);
                 }
             }
-        }
-        if t.unnest_column_aliases.len() > names.len() {
-            return None;
-        }
-        for (n, a) in names.iter_mut().zip(&t.unnest_column_aliases) {
-            n.clone_from(a);
         }
         Some(names)
     }

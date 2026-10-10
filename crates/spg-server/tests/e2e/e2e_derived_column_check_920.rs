@@ -56,6 +56,26 @@ fn a_derived_tables_columns_are_known_before_any_row() {
             "42703 column x.z does not exist",
         ),
         (
+            "SELECT x.ctid FROM (SELECT * FROM lj) x",
+            "42703 column x.ctid does not exist",
+        ),
+        (
+            "SELECT ctid FROM (SELECT * FROM lj) x",
+            "42703 column \"ctid\" does not exist",
+        ),
+        (
+            "SELECT x.id FROM (SELECT * FROM lj) x WHERE x.xmin IS NULL",
+            "42703 column x.xmin does not exist",
+        ),
+        (
+            "SELECT x.id FROM (SELECT * FROM lj) x JOIN lj ON x.ctid = lj.ctid",
+            "42703 column x.ctid does not exist",
+        ),
+        (
+            "SELECT x.c FROM (SELECT 1 a) x(c, d)",
+            "42P10 table \"x\" has 1 columns available but 2 columns specified",
+        ),
+        (
             "SELECT x.d FROM (SELECT 1 a) x(c, d)",
             "42P10 table \"x\" has 1 columns available but 2 columns specified",
         ),
@@ -93,6 +113,10 @@ fn a_derived_tables_columns_are_known_before_any_row() {
             &["1|20", "2|40"],
         ),
         ("SELECT v.column1 FROM (VALUES (7)) v", &["7"]),
+        (
+            "SELECT x.id FROM (SELECT tableoid, id FROM lj) x WHERE x.tableoid <> 0 ORDER BY 1",
+            &["1", "2"],
+        ),
         (
             "SELECT m.ordinality FROM regexp_matches('ab', 'a') WITH ORDINALITY m",
             &["1"],

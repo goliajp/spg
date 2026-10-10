@@ -15019,7 +15019,7 @@ impl crate::Engine {
                 };
                 crate::derived_qualifiers::Source::Table(table)
             } else {
-                match self.derived_columns(t) {
+                match self.derived_columns(t)? {
                     Some(cols) => crate::derived_qualifiers::Source::Derived(cols),
                     None => return crate::derived_qualifiers::check(stmt),
                 }
@@ -15027,13 +15027,13 @@ impl crate::Engine {
             sources.push((t.alias.clone().unwrap_or_else(|| t.name.clone()), src));
         }
         let known = |c: &spg_sql::ast::ColumnName, ctx: &str| -> bool {
-            // A system column is not in a table's list and is a perfectly
-            // good predicate: `WHERE ctid = '(0,4)'::tid` and `WHERE
-            // tableoid::regclass::text = 'pm_a'` are both real, and the
-            // first draft of this check refused them. The e2e suite said
-            // so immediately, which is what it is for.
+            // a table has the system columns without listing them; a derived
+            // table has one only when its select list does
             if is_system_column(&c.name) {
-                return true;
+                return sources.iter().any(|(a, t)| {
+                    c.qualifier.as_ref().is_none_or(|q| q == a)
+                        && (t.is_table() || self.source_has(t, &c.name))
+                });
             }
             // v7.40.11 — a bare name that IS one of the sources is a
             // WHOLE-ROW reference, not a column: `SELECT to_jsonb(x)
