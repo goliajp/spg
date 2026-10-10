@@ -2804,12 +2804,16 @@ fn eval_cast_arm(
             return Ok(Value::RegType(oid, name.into()));
         }
     }
+    // a bare built-in name is the built-in type: `pg_catalog` comes first
     if matches!(target, CastTarget::RegType)
         && let (Some(cat), Value::Text(name)) = (ctx.catalog, &v)
+        && (name.contains('.')
+            || crate::conversions::regtype_name_to_oid(name.trim().trim_matches('"')).is_none())
     {
         if let Some((oid, shown)) = crate::user_type_arrays::resolve_type_name(cat, name)
             .and_then(|(key, array)| crate::user_type_arrays::type_identity(cat, &key, array))
         {
+            let shown = crate::reg_names::user_type(cat, oid).unwrap_or(shown);
             return Ok(Value::RegType(oid, shown.into()));
         }
     }
@@ -4053,14 +4057,8 @@ fn eval_function_call_inner(
             ),
         });
     }
-    // v7.40.0 — MySQL's `COERCIBILITY(expr)`.
-    //
-    // It reports the collation DERIVATION of the expression, which is a
-    // property of the SYNTAX and not of the value: `COERCIBILITY(s)` and
-    // `COERCIBILITY(s COLLATE utf8mb4_bin)` are 2 and 0 for the same
-    // column, and no evaluated value can tell them apart. So it is
-    // answered here, where the argument is still an expression.
-    //
+    // MySQL's `COERCIBILITY(expr)`: the collation derivation, a property of
+    // the syntax, so answered while the argument is still an expression.
     // The ranks are MySQL 9.7.2's own, measured:
     //
     // ```text

@@ -140,12 +140,28 @@ pub(crate) fn cmp_text(reg: &Value<'_>, text: &str) -> core::cmp::Ordering {
 pub(crate) fn user_type(cat: &Catalog, oid: i64) -> Option<String> {
     let named = |class| cat.object_for_oid(class, u32::try_from(oid).ok()?);
     if let Some(key) = named(spg_storage::OidClass::Type) {
-        return Some(spg_sql::namespace::display_key(key));
+        return Some(visible_type(cat, key));
     }
     if let Some(key) = named(spg_storage::OidClass::ArrayType) {
-        return Some(alloc::format!("{}[]", spg_sql::namespace::display_key(key)));
+        return Some(alloc::format!("{}[]", visible_type(cat, key)));
     }
     crate::system_catalog::row_types::row_type_name(cat, oid)
+}
+
+/// A user type's name, bare when the search path finds this type under it
+/// (a built-in type of that name comes first, as `pg_catalog` does).
+fn visible_type(cat: &Catalog, key: &str) -> String {
+    let bare = spg_sql::namespace::bare_of(key);
+    let visible = crate::conversions::regtype_name_to_oid(bare).is_none()
+        && cat.user_type_key(bare).as_deref() == Some(key);
+    if visible {
+        spg_sql::namespace::display_key(bare)
+    } else if spg_sql::namespace::is_qualified(key) {
+        spg_sql::namespace::display_key(key)
+    } else {
+        // `public`'s key is the bare name
+        alloc::format!("public.{}", spg_sql::namespace::display_key(key))
+    }
 }
 
 /// `<oid>::regproc` of a user function or aggregate: its name.
