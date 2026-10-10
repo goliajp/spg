@@ -2863,7 +2863,12 @@ impl Engine {
 
     /// Put this session's name context on the calling thread, so the
     /// catalog resolves names the way the session would.
-    fn install_thread_names(&self) {
+    fn install_thread_names(&mut self) {
+        // `$user` is the current role: read the path again once it changed,
+        // not on every lookup
+        if self.sess().path_role != self.current_role() {
+            self.refresh_search_path();
+        }
         #[cfg(feature = "std")]
         spg_storage::name_context::install_for_thread(Some(self.usable_names()));
     }
@@ -3066,24 +3071,6 @@ impl Engine {
         }
     }
 
-    /// v7.39 (round 302, V15) — force the current session's string-literal
-    /// dialect. A MySQL-protocol connection defaults to MySQL semantics
-    /// (backslash is an escape: `'\n'` is a newline), which PG's own
-    /// default (`standard_conforming_strings = on`) does not do. The
-    /// mysql-wire shim calls this once, right after installing its
-    /// session, so a client that never sends `SET sql_mode` still gets
-    /// MySQL string handling; a later `SET sql_mode='NO_BACKSLASH_ESCAPES'`
-    /// flips it back through the normal SET path. Clearing the plan cache
-    /// mirrors [`set_current_session`] — the same SQL text lexes
-    /// differently once the flag moves.
-    /// Is this session in MySQL dialect right now?
-    ///
-    /// v7.38.17 — a test harness cannot take a file's word for which
-    /// dialect it runs in. `SET sql_mode = 'STRICT_TRANS_TABLES'` puts a
-    /// session into MySQL semantics mid-file, so six corpus files were
-    /// entering MySQL through a door no directive named, and a harness
-    /// that read the directive reported them as PostgreSQL. Ask the
-    /// session, do not parse the script.
     /// How this session's SQL text is to be read.
     ///
     /// v7.39 — the parser used to be handed `backslash_escapes` alone,

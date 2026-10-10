@@ -7378,6 +7378,11 @@ impl Catalog {
         }
         // …and an unqualified one along the search path, as PostgreSQL does.
         for schema in &names.search_path {
+            // a schema that does not exist holds nothing (`$user` usually
+            // names none): skip it before building a key for it
+            if !self.schema_exists(schema) {
+                continue;
+            }
             // the implicit schema's key is the bare name, looked up without
             // allocating: a one-row write resolves its table several times
             let qualified;
@@ -9150,17 +9155,11 @@ impl Catalog {
     ///    are no longer reachable through the catalog; the on-disk
     ///    files are the caller's concern.
     ///
-    /// On fewer than 2 candidate segments the catalog is **not**
-    /// mutated and a no-op report (`merged_segment_id: None`,
-    /// `sources: []`) is returned. This is the routine case — a
-    /// freshly-frozen table has at most 1 small segment, no merge
-    /// possible.
+    /// Fewer than 2 candidates (the routine case) change nothing and report
+    /// `merged_segment_id: None`.
     ///
-    /// Atomicity: every mutating step runs after the read-only
-    /// gather phase, so a panic before the merge encode leaves the
-    /// catalog unchanged. The mutation block itself (load + rewrite +
-    /// tombstone) takes only `&mut self` — callers serialise the
-    /// engine write lock outside this function.
+    /// Every mutation follows the read-only gather, so a panic before the
+    /// merge encode leaves the catalog unchanged.
     ///
     /// Errors when the table / index doesn't exist, the index isn't
     /// `BTree`, the index column type isn't u64-coercible (cold-tier

@@ -5533,8 +5533,7 @@ impl Engine {
             seq_floors,
         } = self.prepare_insert_snapshots(&stmt.table)?;
         // v7.39 (read01 round 55) — the catalog for user-named casts in VALUES.
-        // Taken BEFORE the &mut borrow below (Catalog::clone is an Arc bump).
-        let cat_for_insert = self.active_catalog().clone();
+        let cat_for_insert = self.active_catalog();
         let insert_mysql = self.sess().speaks_mysql;
         // v7.39 (round 470) — read before the &mut borrow below, same
         // reason `cat_for_insert` is.
@@ -5583,7 +5582,7 @@ impl Engine {
         let mut all_values = parse_insert_rows(
             Some(&*self),
             table,
-            Some(&cat_for_insert),
+            Some(cat_for_insert),
             stmt.rows,
             column_meta,
             &tuple_pos,
