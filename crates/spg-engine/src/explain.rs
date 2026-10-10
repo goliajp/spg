@@ -670,7 +670,8 @@ fn scan_node(
     if cte_names.iter().any(|c| c == name) {
         let mut n = PlanNode::new(alloc::format!("CTE Scan on {name}{alias_sfx}"));
         if let Some(w) = where_ {
-            n.attrs.push(alloc::format!("Filter: {}", pg_cond(w)));
+            n.attrs
+                .push(alloc::format!("Filter: {}", pg_cond(&unqualified(w))));
         }
         return n;
     }
@@ -697,9 +698,15 @@ fn scan_node(
     if let Some(members) = members {
         let label = alias.unwrap_or(name);
         let scan = |m: &str, a: &str| {
-            let mut sc = PlanNode::new(alloc::format!("Seq Scan on {m} {a}"));
+            let named = if a == m {
+                alloc::format!("Seq Scan on {m}")
+            } else {
+                alloc::format!("Seq Scan on {m} {a}")
+            };
+            let mut sc = PlanNode::new(named);
             if let Some(w) = where_ {
-                sc.attrs.push(alloc::format!("Filter: {}", typed(w)));
+                sc.attrs
+                    .push(alloc::format!("Filter: {}", typed(&unqualified(w))));
             }
             sc
         };
@@ -806,10 +813,13 @@ fn scan_node(
             let (cond, residual) = split.expect("computed alongside where_");
             match cond {
                 Some(c) => {
-                    n.attrs.push(alloc::format!("Index Cond: {}", pg_cond(c)));
+                    n.attrs
+                        .push(alloc::format!("Index Cond: {}", pg_cond(&unqualified(c))));
                     if !residual.is_empty() {
+                        let owned: Vec<Expr> = residual.iter().map(|e| unqualified(e)).collect();
+                        let shown: Vec<&Expr> = owned.iter().collect();
                         n.attrs
-                            .push(alloc::format!("Filter: {}", pg_conjuncts(&residual)));
+                            .push(alloc::format!("Filter: {}", pg_conjuncts(&shown)));
                     }
                 }
                 // v7.39 (round 551) — the seek took the WHOLE predicate
@@ -836,7 +846,8 @@ fn scan_node(
         let mut n = PlanNode::new(alloc::format!("Seq Scan on {shown}{alias_sfx}"));
         let filtered = where_.is_some();
         if let Some(w) = where_ {
-            n.attrs.push(alloc::format!("Filter: {}", typed(w)));
+            n.attrs
+                .push(alloc::format!("Filter: {}", typed(&unqualified(w))));
         }
         let rows = real_range_rows(engine, name, alias, where_)
             .unwrap_or_else(|| est_scan_rows(table_rows, where_, false));
@@ -861,60 +872,12 @@ fn child_cost(n: &PlanNode) -> (f64, f64, u64, u64) {
         .unwrap_or((0.0, 0.0, 1, 8))
 }
 
-/// v7.39 (round 227, Phase 3) — fill the tree's ANALYZE blocks from
-/// GENUINELY MEASURED numbers only. The top node takes the real elapsed
-/// (its elapsed IS the query's) plus the real result-row count; leaf scan
-/// nodes take the per-table scan-counter delta the executor really bumped
-/// (`idx_tup_fetch` for an Index Scan, `seq_tup_read` for a Seq Scan).
-/// Any node whose actual row count SPG cannot derive from a real counter
-/// is left un-annotated rather than given a fabricated figure — SPG has
-/// no per-node timer and this renderer will not invent one. Documented
-/// divergence from PG, which instruments every node.
-/// v7.39 (round 555) — which sort SPG really runs, under ANALYZE only.
-///
-/// `ORDER BY … LIMIT k` takes the streaming top-N trim, which bounds
-/// live memory to O(k) instead of materialising every projected row.
-/// Measured on a 600k-row table: the LIMIT 5 sort added 0 MB of
-/// residency where the same sort without a LIMIT added 28. The bound
-/// was real and INVISIBLE — the node said only "Sort", so a reader
-/// could not tell it from the unbounded one, and EXPLAIN is where they
-/// would look.
-///
-/// PG prints this line under ANALYZE and not under a plain EXPLAIN,
-/// because it is a measured runtime fact rather than a plan property;
-/// this follows it. No Memory figure beside it: PG measures its sort's
-/// peak and SPG does not meter one, and a number that was not measured
-/// is worse than none.
-///
-/// v7.37 (round 884) recorded a KNOWN DIVERGENCE here (RD-5): a
-/// single-table `ORDER BY` over the wire goes through the bounded sorter
-/// and can spill, ANALYZE re-ran the statement through the materialising
-/// executor where the spilling walk is not hooked, and so this line said
-/// `quicksort` for a sort that had gone to disk. That note ended by
-/// saying the honest fix was to make ANALYZE execute the path the query
-/// actually takes, and that it must not be smuggled in under a
-/// `Sort Method` change.
-///
-/// v7.40.5 — round 903 made ANALYZE run
-/// `execute_readonly_select_streaming_prepared`, which IS the path a
-/// client's SELECT takes, and the obstacle went with it. The sorter on
-/// that path reports every run it writes into the engine's `spill_stats`,
-/// so the caller reads those counters either side of the run and hands
-/// the delta here. This reports a spill that HAPPENED; it still predicts
-/// nothing.
-///
-/// The wording is PG 18.6's, differenced on this testbed over 200,000
-/// rows of 64-byte text at `work_mem = '4MB'`:
-///
-/// ```text
-///   PG18.6   Sort Method: external merge  Disk: 13504kB
-///   SPG      Sort Method: quicksort            <- before this change
-/// ```
-///
-/// One caveat, stated rather than hidden: the counters are per ENGINE and
-/// the delta is per STATEMENT, so a plan with two Sort nodes attributes
-/// the same spill to both. PG attributes per node. A plan that sorts
-/// twice is the shape to fix that on, and it is not this one.
+/// Under ANALYZE, which sort really ran: a bounded top-N (`ORDER BY …
+/// LIMIT k`) or a spill to disk, the latter read from the engine's
+/// `spill_stats` delta around the statement, in PG 18.6's wording (`Sort
+/// Method: external merge  Disk: …kB`). No memory figure (RD-5): SPG does
+/// not meter a sort's peak. The counters are per engine, so a plan with two
+/// Sort nodes attributes one spill to both.
 fn annotate_sort_method(
     node: &mut PlanNode,
     has_limit: bool,
@@ -2314,4 +2277,20 @@ pub(crate) fn explain_columns(e: &spg_sql::ast::ExplainStatement) -> Vec<ColumnS
         spg_sql::ast::ExplainFormat::Text | spg_sql::ast::ExplainFormat::Yaml => DataType::Text,
     };
     alloc::vec![ColumnSchema::new("QUERY PLAN", ty, false)]
+}
+
+/// `w` with every column's qualifier dropped, as a scan's own conditions
+/// print (a subquery's names are left as they are).
+fn unqualified(w: &Expr) -> Expr {
+    let mut e = w.clone();
+    let _: Result<(), ()> = e.for_each_node_mut(
+        &mut |n| {
+            if let Expr::Column(c) = n {
+                c.qualifier = None;
+            }
+            Ok(())
+        },
+        &mut |_| Ok(()),
+    );
+    e
 }
