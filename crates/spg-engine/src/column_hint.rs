@@ -45,8 +45,12 @@ fn hint(sources: &[(String, Source<'_>)], qualifier: Option<&str>, name: &str) -
     let mut best = MAX_DISTANCE + 1;
     let mut found: Vec<(&str, &str)> = Vec::new();
     let mut crowded = false;
-    for (alias, src) in sources {
+    for (i, (alias, src)) in sources.iter().enumerate() {
         let alias = spg_sql::namespace::bare_of(alias);
+        // a DML statement's `old` and `new` are its target again
+        if i > 0 && matches!(alias, "old" | "new") && same_table(src, &sources[0].1) {
+            continue;
+        }
         let penalty = qualifier.map_or(0, |q| distance(q, alias));
         for col in columns(src) {
             let d = distance(name, col);
@@ -75,6 +79,10 @@ fn hint(sources: &[(String, Source<'_>)], qualifier: Option<&str>, name: &str) -
         Some(second) => alloc::format!("Perhaps you meant to reference {first} or {second}."),
         None => alloc::format!("Perhaps you meant to reference {first}."),
     })
+}
+
+fn same_table(a: &Source<'_>, b: &Source<'_>) -> bool {
+    matches!((a, b), (Source::Table(x), Source::Table(y)) if core::ptr::eq(*x, *y))
 }
 
 fn columns<'a>(src: &'a Source<'_>) -> Vec<&'a str> {

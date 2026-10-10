@@ -14739,10 +14739,7 @@ impl crate::Engine {
                     upd.table_qualified,
                     upd.assignments.iter().map(|(c, _)| c.as_str()),
                 )?;
-                // An extra source (UPDATE … FROM) or a CTE puts names in
-                // scope this synthetic one-source SELECT does not know
-                // about, and refusing one of those would break a working
-                // statement. The target check above still applies.
+                // a FROM source or a CTE puts names in scope this one does not have
                 if upd.from_sources.is_none() && upd.ctes.is_empty() {
                     self.validate_clause_columns_in(
                         &dml_shaped_select(
@@ -14750,6 +14747,7 @@ impl crate::Engine {
                             upd.alias.as_deref(),
                             upd.where_.as_ref(),
                             upd.returning.as_deref(),
+                            &upd.assignments,
                         ),
                         cat,
                     )?;
@@ -14769,10 +14767,7 @@ impl crate::Engine {
                 self.require_relation(cat, &del.table)?;
                 self.check_rule_recursion(&del.table, "DELETE")?;
                 self.check_dml_ctes(&del.ctes, cat)?;
-                // `DELETE … USING` is lowered at parse into an EXISTS
-                // subquery inside the WHERE, and the reference walk does
-                // not descend into a subquery — so the extra source's
-                // columns are never mistaken for the target's.
+                // `DELETE … USING` is an EXISTS in the WHERE by now, unwalked
                 if del.ctes.is_empty() {
                     self.validate_clause_columns_in(
                         &dml_shaped_select(
@@ -14780,6 +14775,7 @@ impl crate::Engine {
                             del.alias.as_deref(),
                             del.where_.as_ref(),
                             del.returning.as_deref(),
+                            &[],
                         ),
                         cat,
                     )?;
@@ -17217,13 +17213,17 @@ fn dml_shaped_select(
     alias: Option<&str>,
     where_: Option<&Expr>,
     returning: Option<&[SelectItem]>,
+    set: &[(String, Expr)],
 ) -> SelectStatement {
     let mut primary = crate::acl::bare_table_ref(table.to_string());
     primary.alias = alias.map(alloc::string::ToString::to_string);
-    // PG 18's `RETURNING OLD.col / NEW.col` names the target row before
-    // and after the change. Both carry the target's own columns, so
-    // staging them as two more sources of the SAME table is what makes
-    // the reference walk accept them without teaching it a special case.
+    // RETURNING's `old` and `new` are the target again, as two more sources;
+    // an UPDATE's SET values are read like a select list
+    let mut items = returning.map(<[SelectItem]>::to_vec).unwrap_or_default();
+    items.extend(set.iter().map(|(_, e)| SelectItem::Expr {
+        expr: e.clone(),
+        alias: None,
+    }));
     let pseudo = |a: &str| spg_sql::ast::FromJoin {
         kind: spg_sql::ast::JoinKind::Cross,
         table: {
@@ -17241,7 +17241,7 @@ fn dml_shaped_select(
             primary,
             joins: alloc::vec![pseudo("old"), pseudo("new")],
         }),
-        items: returning.map(<[SelectItem]>::to_vec).unwrap_or_default(),
+        items,
         where_: where_.cloned(),
         ..SelectStatement::default()
     }

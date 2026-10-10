@@ -32,6 +32,7 @@ fn a_misspelt_column_is_answered_with_a_hint() {
             Some(one("lj.name")),
         ),
         ("SELECT ctid FROM (SELECT * FROM lj) x", Some(one("x.id"))),
+        ("SELECT nme FROM lk, lj old", Some(one("old.name"))),
         (
             "SELECT abcd FROM (SELECT 1 abce, 2 abcf) x",
             Some(two("x.abce", "x.abcf")),
