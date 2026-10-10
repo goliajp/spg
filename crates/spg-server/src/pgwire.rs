@@ -5474,8 +5474,7 @@ fn command_tag_for_ast(stmt: &spg_sql::ast::Statement, affected: usize) -> Strin
         //   DISCARD ALL               DISCARD ALL  DEALLOCATE p   DEALLOCATE
         //   ANALYZE / VACUUM / CHECKPOINT   their own verb
         //
-        // psycopg and JDBC read the tag to decide whether a statement
-        // returned rows; pgbouncer reads it to track transaction state.
+        // (psycopg and JDBC read the tag; pgbouncer tracks transactions by it)
         Statement::SetParameter { .. } | Statement::SetParameterList(_) => "SET".to_string(),
         Statement::ResetParameter(_) => "RESET".to_string(),
         Statement::Discard(target) => format!("DISCARD {target}"),

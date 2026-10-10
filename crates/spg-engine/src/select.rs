@@ -8283,51 +8283,13 @@ impl Engine {
         mask
     }
 
-    /// r1025 — `ORDER BY <indexed NOT NULL column>` walks the index instead
-    /// of sorting.
-    ///
-    /// The unbounded sibling of `try_pk_walk_top_n`: PG never sorts an
-    /// order the index already holds.
-    ///
-    /// NOT NULL is a hard gate, not a simplification: a NULL key is absent
-    /// from a btree, so walking one would silently drop those rows. That is
-    /// exactly the defect r1020 fixed on the top-N path, where it had
-    /// shipped.
-    /// r1044 — the index this statement's ORDER BY can be WALKED on,
-    /// instead of sorted, or `None`.
-    ///
-    /// Extracted so `EXPLAIN` can ask the same question the executor
-    /// answers. It could not, and said so: `SELECT pad FROM t ORDER BY
-    /// id` on a 400,000-row table planned as `Sort` over `Seq Scan`
-    /// while the executor walked the primary key — 34.9 ms against
-    /// 147.0 for the same query ordered by an unindexed column, so the
-    /// walk was plainly running. Round 551 fixed a different case of
-    /// this and wrote the reason down: EXPLAIN is the first thing any
-    /// performance question opens, and an instrument that misnames the
-    /// access path is worse than one that says nothing.
-    ///
-    /// The gate is here once. Two copies of it is how the plan and the
-    /// executor come to disagree again.
-    /// v7.39.13 — the shape refusals both ordered-walk gates make.
-    ///
-    /// One list, because two of them would be two answers to "can this
-    /// statement walk an index", and a walk that runs where EXPLAIN says
-    /// it does not is the defect r1044 exists to prevent.
     /// v7.39.13 — `WHERE lead = <literal> ORDER BY next [DESC] LIMIT n`
     /// behind an index on `(lead, next, …)`: one seek to the key prefix,
     /// then n steps inside it.
     ///
-    /// Sentori's busiest read, and the one shape they have reported
-    /// unchanged for three versions: `WHERE project_id = ? ORDER BY
-    /// received_at DESC LIMIT 20`. PostgreSQL 18 answers it with
-    /// `Limit -> Index Scan`; SPG planned `Sort -> Seq Scan` and sorted
-    /// the table to return twenty rows, roughly 250x behind.
-    ///
-    /// The ordered walk that existed could only start at an index's
-    /// LEADING column, so an index on `(project_id, received_at)` could
-    /// serve `ORDER BY project_id` and nothing else. What was missing is
-    /// below it: a tree walk bounded by a key prefix, which
-    /// `Index::iter_prefix_desc` now provides.
+    /// The walk is bounded by the key prefix (`Index::iter_prefix_desc`),
+    /// so an index on `(project_id, received_at)` serves `WHERE project_id
+    /// = ? ORDER BY received_at DESC LIMIT 20` with one seek.
     ///
     /// The equality conjunct only NARROWS the walk — the statement's own
     /// `WHERE` still runs per row — so picking the wrong conjunct can
@@ -15031,6 +14993,8 @@ impl crate::Engine {
         stmt: &SelectStatement,
         cat: &spg_storage::Catalog,
     ) -> Result<(), EngineError> {
+        // a refused qualifier is refused before any row is read
+        refuse_marked_qualifier(stmt)?;
         let Some(from) = &stmt.from else {
             return Ok(());
         };
@@ -15050,7 +15014,7 @@ impl crate::Engine {
         let mut sources: Vec<(String, &spg_storage::Table)> = Vec::new();
         for t in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
             if !plain(t) {
-                return Ok(());
+                return crate::derived_qualifiers::check(stmt);
             }
             let Some(table) = cat.get_written(&t.name, t.qualified) else {
                 return Ok(());
@@ -15473,18 +15437,41 @@ fn collect_function_calls(e: &Expr, out: &mut Vec<(alloc::string::String, Vec<Ex
     }
 }
 
-fn collect_plain_column_refs(e: &Expr, out: &mut Vec<spg_sql::ast::ColumnName>) {
+/// A qualifier the alias rewrite marked as refused, raised before any row
+/// is read.
+fn refuse_marked_qualifier(stmt: &SelectStatement) -> Result<(), EngineError> {
+    match crate::implicit_alias::first_refused(stmt) {
+        Some(c) => Err(EngineError::Eval(EvalError::UnknownQualifier {
+            qualifier: c.qualifier.unwrap_or_default(),
+            column: c.name,
+            token: c.token,
+        })),
+        None => Ok(()),
+    }
+}
+
+pub(crate) fn collect_plain_column_refs(e: &Expr, out: &mut Vec<spg_sql::ast::ColumnName>) {
     match e {
         Expr::Column(c) => out.push(c.clone()),
         Expr::Binary { lhs, rhs, .. } => {
             collect_plain_column_refs(lhs, out);
             collect_plain_column_refs(rhs, out);
         }
-        Expr::Unary { expr, .. } | Expr::Collate { expr, .. } | Expr::Cast { expr, .. } => {
+        Expr::Unary { expr, .. }
+        | Expr::Collate { expr, .. }
+        | Expr::Cast { expr, .. }
+        | Expr::IsNull { expr, .. }
+        | Expr::BoolTest { expr, .. } => {
             collect_plain_column_refs(expr, out);
         }
         Expr::FunctionCall { args, .. } => {
             for a in args {
+                collect_plain_column_refs(a, out);
+            }
+        }
+        Expr::InList { expr, list, .. } => {
+            collect_plain_column_refs(expr, out);
+            for a in list {
                 collect_plain_column_refs(a, out);
             }
         }

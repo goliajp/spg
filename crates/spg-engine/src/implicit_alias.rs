@@ -10,12 +10,12 @@ use spg_sql::ast::{
     TableRef,
 };
 use spg_sql::namespace::{bare_of, is_qualified};
-use spg_storage::ColumnSchema;
 
-/// A qualifier the statement may not use, marked with why: an entry named by
-/// a schema it is not in, and a bare name two entries share.
-pub(crate) const INVALID_REFERENCE: char = '\u{1}';
-pub(crate) const AMBIGUOUS_REFERENCE: char = '\u{2}';
+mod refused;
+mod whole_row;
+use refused::{ALIASED_REFERENCE, AMBIGUOUS_REFERENCE, INVALID_REFERENCE};
+pub(crate) use refused::{first_refused, refused_reference};
+pub(crate) use whole_row::whole_row_item;
 
 /// A name a level's FROM item is reached by.
 #[derive(Clone)]
@@ -25,6 +25,8 @@ struct Entry {
     key: Option<String>,
     /// The relation as written, for a relation item without an alias.
     relation: Option<String>,
+    /// The relation an alias stands for.
+    aliased: Option<String>,
     ambiguous: bool,
 }
 
@@ -42,13 +44,23 @@ fn add(scope: &mut Scope, name: String, key: Option<String>, relation: Option<St
             name,
             key,
             relation,
+            aliased: None,
             ambiguous: false,
         }),
     }
 }
 
+/// An alias, remembering the relation it stands for.
+fn add_alias(scope: &mut Scope, alias: &str, relation: &str) {
+    add(scope, String::from(alias), None, None);
+    if let Some(e) = scope.iter_mut().find(|e| e.name == alias) {
+        e.aliased = Some(String::from(relation));
+    }
+}
+
 fn add_item(scope: &mut Scope, t: &TableRef) {
     match &t.alias {
+        Some(a) if t.names_a_relation() => add_alias(scope, a, &t.name),
         Some(a) => add(scope, a.clone(), None, None),
         None if t.names_a_relation() => add_target(scope, &t.name, None),
         None => add(scope, t.name.clone(), None, None),
@@ -58,7 +70,7 @@ fn add_item(scope: &mut Scope, t: &TableRef) {
 fn add_target(scope: &mut Scope, table: &str, alias: Option<&String>) {
     let relation = Some(String::from(table));
     match alias {
-        Some(a) => add(scope, a.clone(), None, None),
+        Some(a) => add_alias(scope, a, table),
         None if is_qualified(table) => {
             add(
                 scope,
@@ -92,9 +104,22 @@ fn rewrite(q: &mut String, scopes: &[Scope]) {
         .rev()
         .find_map(|s| s.iter().find(|e| e.name == name))
     else {
-        if schema_written {
-            *q = name;
-        }
+        // the table's own name, when it is in FROM under an alias
+        let alias = scopes.iter().rev().find_map(|s| {
+            s.iter().find(|e| {
+                e.aliased.as_deref().is_some_and(|r| {
+                    if schema_written {
+                        r == q.as_str()
+                    } else {
+                        r == name
+                    }
+                })
+            })
+        });
+        *q = match alias {
+            Some(e) => alloc::format!("{ALIASED_REFERENCE}{name}{ALIASED_REFERENCE}{}", e.name),
+            None => name,
+        };
         return;
     };
     if e.ambiguous {
@@ -264,34 +289,4 @@ pub(crate) fn bind_implicit_aliases(stmt: &mut Statement) {
         Statement::Explain(e) => bind_implicit_aliases(&mut e.inner),
         _ => {}
     }
-}
-
-/// The FROM item a bare name refers to as a whole row: one named so, or an
-/// unaliased `schema.table`. A single item is the scan's alias; a join
-/// qualifies each column with its item's name.
-pub(crate) fn whole_row_item<'a>(
-    alias: Option<&'a str>,
-    columns: &'a [ColumnSchema],
-    name: &str,
-) -> Option<&'a str> {
-    let named = |item: &str| item == name || (is_qualified(item) && bare_of(item) == name);
-    if let Some(alias) = alias.filter(|a| named(a)) {
-        return Some(alias);
-    }
-    columns
-        .iter()
-        .filter_map(|s| s.name.rsplit_once('.').map(|(item, _)| item))
-        .find(|item| named(item))
-}
-
-/// The sentence for a qualifier `rewrite` marked as refused.
-pub(crate) fn refused_reference(q: &str) -> Option<String> {
-    if let Some(t) = q.strip_prefix(INVALID_REFERENCE) {
-        return Some(alloc::format!(
-            "invalid reference to FROM-clause entry for table \"{t}\" DETAIL: There is an entry \
-             for table \"{t}\", but it cannot be referenced from this part of the query."
-        ));
-    }
-    let t = q.strip_prefix(AMBIGUOUS_REFERENCE)?;
-    Some(alloc::format!("table reference \"{t}\" is ambiguous"))
 }

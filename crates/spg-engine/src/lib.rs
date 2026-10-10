@@ -64,6 +64,7 @@ mod database_size;
 mod ddl;
 mod default_privileges;
 mod default_text;
+mod derived_qualifiers;
 pub mod describe;
 mod describe_sample;
 mod distinct;
@@ -2397,16 +2398,8 @@ impl Engine {
     /// explicit-tx semantics where every row produced by the tx
     /// shares one xmin and concurrent readers don't see partial
     /// state until COMMIT.
-    ///
-    /// v7.37.15 (Epic W slice 2) — takes `&mut self` so the autocommit
-    /// branch can **memoize** its freshly-minted version in
-    /// `stmt_writer_version`. `next_writer_version()` is a `fetch_add`,
-    /// so without memoization a second call within one statement (the
-    /// redo drain post-stamps the captured `RowChange`s) would allocate
-    /// a *different* version than the writes used. Memoizing makes the
-    /// value stable for the statement's lifetime; it is reset per
-    /// `execute_in_with_cancel`, so the counter still advances exactly
-    /// once per autocommit statement — identical to before.
+    /// The autocommit version is memoized for the statement, so a second
+    /// call (the redo drain) stamps the same one.
     pub fn writer_version_for_current_stmt(&mut self) -> u64 {
         if let Some(tx_id) = self.current_tx
             && let Some(&v) = self.tx_writer_versions.get(&tx_id)
