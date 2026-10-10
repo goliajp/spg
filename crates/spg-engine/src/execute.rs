@@ -2286,27 +2286,9 @@ impl Engine {
         {
             return Err(EngineError::DeferrableWouldBlock);
         }
-        // 9.0.3 — a statement is all-or-nothing, in autocommit too.
-        //
-        // A statement that failed AFTER writing left what it had written.
-        // Measured on the published 9.0.3 against PostgreSQL 18.6, with an
-        // AFTER trigger that raises on the second row:
-        //
-        //   INSERT INTO t VALUES (1, 10), (2, 20)   SPG: both rows stay
-        //                                           PG:  no row
-        //   UPDATE t SET v = v + 1                  SPG: every row changed
-        //                                           PG:  none
-        //
-        // And the halves disagreed with the log: a failed statement's redo
-        // is discarded, so the rows a running server showed were not in the
-        // WAL and vanished on restart.
-        //
-        // Inside an explicit transaction the failure aborts the block and
-        // its ROLLBACK undoes the writes, which is PostgreSQL's rule and was
-        // already SPG's. This is the autocommit half of the same rule: the
-        // catalog before the statement is kept (a clone is structural
-        // sharing, which is what BEGIN already relies on) and put back if
-        // the statement returns an error.
+        // A statement is all-or-nothing in autocommit too, as on PG 18.6:
+        // the catalog from before it is put back when it fails (a clone
+        // shares structure, as BEGIN relies on).
         // 9.2.0 (N1) — a write that only stamps rows is taken back by its
         // version (`undo_version_in_world`), not by a copy of the whole
         // database from before it: the copy shared every table with the
@@ -3957,7 +3939,8 @@ impl Engine {
     }
 
     /// The first cell its column's type cannot read, as (column, value).
-    fn copy_input_failure(
+    #[must_use]
+    pub fn copy_input_failure(
         &self,
         tx_id: TxId,
         target: &crate::copy_from::CopyTarget,

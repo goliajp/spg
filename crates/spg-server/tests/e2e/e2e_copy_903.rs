@@ -1,23 +1,8 @@
 //! 9.0.3 — COPY, re-measured on the published 9.0.2 image against
 //! PostgreSQL 18.6. Every expected value below is PostgreSQL's answer
 //! to the same statement.
-//!
-//! The head of a COPY was read by hand from lowercased text and its
-//! options by searching for the word `with`. That is where most of these
-//! came from:
-//!
-//! ```text
-//!   COPY t TO STDOUT (FORMAT csv, HEADER)      9.0.2: text, no header (WITH is optional)
-//!   COPY t TO STDOUT CSV HEADER                every build: text, no header
-//!   search_path sa,public; COPY public.t …     9.0.0+: read AND WROTE sa.t
-//!   COPY "MixedCase" …                         relation "mixedcase" does not exist
-//!   an empty line in the data                  skipped; PostgreSQL reads it as a row
-//!   '1.5' into an integer column               stored 2; PostgreSQL refuses it
-//!   '+5' into a text column                    refused; PostgreSQL stores +5
-//!   ON_ERROR ignore                            accepted, then behaved as stop
-//!   BEGIN; CREATE TABLE x; COPY x FROM STDIN   relation "x" does not exist —
-//!                                              `psql -1` restored no COPY at all
-//! ```
+//! (The head and options were read by hand; mixed case, CSV HEADER, empty
+//! lines, '1.5' into an integer and ON_ERROR ignore all differed.)
 
 use crate::common;
 use std::io::{Read, Write};
@@ -98,6 +83,8 @@ pub(crate) struct Copied {
     pub(crate) data: String,
     /// `SQLSTATE: message` of the error, if any.
     pub(crate) error: Option<String>,
+    /// The error's CONTEXT field.
+    pub(crate) context: Option<String>,
     pub(crate) notices: Vec<String>,
     pub(crate) tag: Option<String>,
     /// DataRows, columns joined by `|`, NULL as empty, one per line.
@@ -151,6 +138,7 @@ pub(crate) fn run(s: &mut TcpStream, sql: &str, input: &str) -> Copied {
                     field(&m.body, b'C').unwrap_or_default(),
                     field(&m.body, b'M').unwrap_or_default()
                 ));
+                out.context = field(&m.body, b'W');
             }
             b'N' => out.notices.push(field(&m.body, b'M').unwrap_or_default()),
             b'C' => {

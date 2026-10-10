@@ -37,6 +37,7 @@
 //! docker-compose intra-network deployments (matches our
 //! out-of-scope decision to never ship TLS).
 
+mod copy_context;
 mod missing;
 mod position;
 mod tags;
@@ -3035,36 +3036,8 @@ fn lock_wait_deadline(
     (ms > 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(ms))
 }
 
-/// v7.33 (A1) — persist a successful pgwire write to the durability
-/// surface (WAL, else the no-WAL snapshot) and audit, BEFORE the client
-/// is told the command completed. Both pgwire entry points — the
-/// simple-query path (`execute_with_role`) and the extended-query path
-/// (`execute_prepared`) — plus the mysql-wire `COM_QUERY` /
-/// `COM_STMT_EXECUTE` handlers — route every write through here so one
-/// path can't silently skip durability. Pre-7.33 NONE of the pgwire /
-/// mysql-wire paths persisted (only native-wire did): server-mode
-/// writes from psql / sqlx / mysql clients were lost on crash. `sql` is
-/// the statement text to replay — bind-final (params substituted to
-/// literals) on the prepared paths so replay reproduces the effect.
-/// v7.39 (round 443) — one stderr line per frontend message when
-/// `SPG_PGWIRE_TRACE=1`. Off by default (one `OnceLock<bool>` load per
-/// message), and the only way to answer "what does this client actually send
-/// between statements?" without guessing. Round 442 needed exactly that: a
-/// transaction driven through a sqlx pool commits into the WAL but not into
-/// live state, and the difference from the working dedicated-connection case
-/// is whatever the pool does around each statement.
-/// v7.39 (round 703-SW) — env-gated handling-time aggregate, the same
-/// pattern as `trace_frontend_message` beside it. `SPG_PGWIRE_TIMING=1`
-/// prints one stderr line per 1000 messages with the mean SERVER-side
-/// handling time — from "full message in hand" to "match arm done (response
-/// flushed)". The read wait is deliberately outside the bracket: it is the
-/// client thinking, not the server working.
-///
-/// Exists to split the per-statement wire floor (S-W ⑤): the interleaved
-/// probes put SPG at ~0.73 ms per trivial statement over the NAT against
-/// PG's ~0.58, and WHERE those 150 µs live — server handling vs syscall
-/// pattern vs client — is a measurement, not a guess. Off = one cached
-/// bool load per message.
+/// `SPG_PGWIRE_TIMING=1`: one stderr line per 1000 messages with the mean
+/// server-side handling time (message in hand to response flushed).
 fn timing_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -6310,7 +6283,7 @@ fn handle_copy_from_file(
             &target,
             &mut errors,
             conn_state,
-            (*line, values),
+            (*line, values, None),
             &mut notices,
             &mut inserted,
         ) {
@@ -6494,17 +6467,28 @@ fn copy_in_row(
     target: &spg_engine::copy_from::CopyTarget,
     errors: &mut spg_engine::copy_from::CopyRowErrors,
     conn_state: &crate::ConnState,
-    (line, values): (u64, &[Option<String>]),
+    (line, values, raw): (u64, &[Option<String>], Option<&str>),
     notices: &mut Vec<String>,
     inserted: &mut u64,
 ) -> Result<(), CopyInFailure> {
     let tx_id = conn_state.tx_id;
+    let in_context = |e: EngineError| {
+        let engine = crate::handles::read(state).ok();
+        CopyInFailure::Engine(copy_context::with_row_context(
+            e,
+            engine.as_deref(),
+            tx_id,
+            target,
+            (line, values),
+            raw,
+        ))
+    };
     let action = crate::handles::read(state)
         .map_err(|_| {
             CopyInFailure::Engine(EngineError::Unsupported("engine rwlock poisoned".into()))
         })?
         .copy_row(tx_id, target, errors, line, values)
-        .map_err(CopyInFailure::Engine)?;
+        .map_err(in_context)?;
     let sql = match action {
         spg_engine::copy_from::CopyRowAction::Insert(sql) => sql,
         spg_engine::copy_from::CopyRowAction::Skip(notice) => {
@@ -6518,6 +6502,7 @@ fn copy_in_row(
         Ok(()) => {}
         // SPG's `ON_ERROR set_null`: the row is dropped, the COPY goes on.
         Err(CopyInFailure::Engine(_)) if errors.drops_any_failure() => return Ok(()),
+        Err(CopyInFailure::Engine(e)) => return Err(in_context(e)),
         Err(e) => return Err(e),
     }
     conn_state
@@ -6668,7 +6653,7 @@ fn handle_copy_from_stdin(
                 &target,
                 &mut errors,
                 conn_state,
-                (line, &values),
+                (line, &values, Some(text)),
                 notices,
                 inserted,
             ),
