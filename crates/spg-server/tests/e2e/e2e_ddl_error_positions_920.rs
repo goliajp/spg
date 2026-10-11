@@ -16,6 +16,7 @@ fn a_ddl_expression_points_at_what_it_cannot_find() {
     ok(&mut s, "CREATE TABLE dne_t (a int UNIQUE)");
     let col = "column \"nosuchcol\" does not exist";
     let key = "column \"nosuchcol\" named in key does not exist";
+    let defcol = "cannot use column reference in DEFAULT expression";
     for (sql, msg, at) in [
         (
             "CREATE TABLE x1 (a int CHECK (nosuchcol > 0))",
@@ -90,6 +91,21 @@ fn a_ddl_expression_points_at_what_it_cannot_find() {
         ),
         ("ALTER TABLE dne_t ADD CHECK (nosuchcol > 0)", col, None),
         ("ALTER TABLE dne_t ADD UNIQUE (nosuchcol)", key, None),
+        (
+            "CREATE TABLE d1 (a int DEFAULT nosuchcol)",
+            defcol,
+            Some("nosuchcol"),
+        ),
+        (
+            "CREATE TABLE d4 (a int DEFAULT dne_t.a)",
+            defcol,
+            Some("dne_t.a"),
+        ),
+        (
+            "ALTER TABLE dne_t ALTER COLUMN a SET DEFAULT a",
+            defcol,
+            None,
+        ),
         (
             "SELECT * FROM dne_t FOR UPDATE OF zz",
             "relation \"zz\" in FOR UPDATE clause not found in FROM clause",

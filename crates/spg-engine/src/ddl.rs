@@ -3450,17 +3450,9 @@ impl Engine {
         // predicate" pass is STABILITY carve-out).
         if let Some(pred_expr) = &stmt.partial_predicate {
             let canonical = pred_expr.to_string();
-            // v7.13.2 — mailrs round-6 S2. PG's `pg_trgm` uses
-            // `CREATE INDEX … USING gin(col gin_trgm_ops) WHERE …`
-            // routinely to slim trigram indexes. SPG now persists
-            // the predicate for GIN / BRIN / HNSW the same way it
-            // already does for BTree — same v6.8.1 "over-maintain
-            // is safe; planner-side partial routing is STABILITY
-            // carve-out" semantics. HNSW carries an additional
-            // caveat: the predicate isn't applied at index build
-            // time (would require per-row eval inside the NSW
-            // construction loop), so the index oversamples; query
-            // time the WHERE clause still filters correctly.
+            // a GIN / BRIN / HNSW predicate is kept as a BTree's is (over-
+            // maintaining is safe); HNSW does not apply it at build, so it
+            // oversamples and the query's WHERE still filters
             if let Some(idx) = table.indices_mut().iter_mut().find(|i| i.name == stmt.name) {
                 idx.partial_predicate = Some(canonical);
             }
@@ -3494,16 +3486,9 @@ impl Engine {
         // (`Table::index_on` declines an incomplete one), and cost
         // maintenance for nothing.
         crate::expr_index::refresh(table, functions.as_ref())?;
-        // v7.9.29 — persist `is_unique` flag on the storage Index.
-        // Combined with `partial_predicate`, INSERT enforcement
-        // checks that no other row whose predicate evaluates true
-        // shares the same indexed key. Parser already rejected
-        // `UNIQUE` on HNSW / BRIN, so plain BTree here.
-        // Resolve the trailing index columns to positions and persist
-        // them on EVERY index, unique or not — the BTree keys on the
-        // leading column, but the extras drive uniqueness enforcement
-        // (unique) and the catalog / pg_get_indexdef column list
-        // (both), so a plain `CREATE INDEX t (a, b)` reports (a, b).
+        // `is_unique` with the predicate drives INSERT enforcement (a BTree:
+        // the parser refuses UNIQUE on HNSW / BRIN); every index keeps all
+        // its columns, for uniqueness and for pg_get_indexdef's list
         {
             let mut extra_positions: alloc::vec::Vec<usize> = alloc::vec::Vec::new();
             for col_name in &stmt.extra_columns {
@@ -4165,6 +4150,23 @@ impl Engine {
         let like_specs = core::mem::take(&mut stmt.like_specs);
         let stored_exprs =
             crate::expr_names::stored_exprs_of(&stmt.columns, &stmt.table_constraints);
+        // a DEFAULT reads no column, refused at it before the column list is
+        // built (an ALTER TABLE's carries no position, as on PG)
+        for (e, _) in stored_exprs
+            .iter()
+            .filter(|(_, p)| *p == crate::expr_names::Place::Default)
+        {
+            let mut refs = Vec::new();
+            crate::select::collect_plain_column_refs(e, &mut refs);
+            if let Some(c) = refs.into_iter().find(|c| !c.name.is_empty()) {
+                return Err(EngineError::At {
+                    token: c.token,
+                    inner: alloc::boxed::Box::new(EngineError::Unsupported(String::from(
+                        "cannot use column reference in DEFAULT expression",
+                    ))),
+                });
+            }
+        }
         let identity_specs: Vec<(String, spg_sql::ast::SequenceOptions)> = stmt
             .columns
             .iter()
@@ -5247,17 +5249,9 @@ impl Engine {
                 // later perf phase.
                 spg_sql::ast::TableConstraint::Exclude { .. } => continue,
             };
-            // 7.38.1 S7 (tpcc decomposition finding) — a composite
-            // PRIMARY KEY / UNIQUE built a BTree on the LEADING column
-            // only, and TPC-C's keys all lead with the warehouse id:
-            // at scale=1 every "index scan" selected the WHOLE table
-            // (customer point lookup measured 19.9 ms over 30k rows).
-            // SPG's BTree keys one column, so until composite-keyed
-            // BTrees land (ledgered), the constraint builds one BTree
-            // PER KEY COLUMN — the planner can then pick the selective
-            // one (c_id: 10 rows) instead of the degenerate leading
-            // one (c_w_id: all 30k). Mirrors what the inline-PK loop
-            // above has always done.
+            // a composite key builds one BTree per key column, as the inline
+            // PK loop above does: on its leading column alone (TPC-C's
+            // warehouse id) every lookup scanned the whole table
             let mut lead_added: Option<alloc::string::String> = None;
             for (k, col_name) in names.iter().enumerate() {
                 // v7.40.0 — a DECLARED index is built even when the
