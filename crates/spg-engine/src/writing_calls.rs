@@ -39,7 +39,35 @@ pub(crate) fn body_writes(block: &spg_sql::ast::PlPgSqlBlock) -> bool {
     any(&block.statements) || block.exception_handlers.iter().any(|h| any(&h.body))
 }
 
+/// A function that moves a sequence, or a PL/pgSQL one that writes: only a statement
+/// that can write those back may run it.
+fn changes_state(f: &FunctionDef) -> bool {
+    crate::stmt_sequences::names_sequences(&f.body)
+        || f.language.eq_ignore_ascii_case("plpgsql")
+            && spg_sql::parse_function_body(f.body.trim()).is_ok_and(|b| body_writes(&b))
+}
+
 impl Engine {
+    /// Whether `s` calls a function [`changes_state`] says may change it,
+    /// where nothing could write the change back: a read streams its rows
+    /// before it evaluates them, too late to go elsewhere.
+    pub(crate) fn read_calls_changing_function(&self, s: &spg_sql::ast::SelectStatement) -> bool {
+        let cat = self.active_catalog();
+        if cat.functions().is_empty() || crate::stmt_sequences::open() {
+            return false;
+        }
+        let Ok(tokens) = spg_sql::lexer::tokenize(&alloc::string::ToString::to_string(s)) else {
+            return false;
+        };
+        tokens.windows(2).any(|w| match w {
+            [
+                spg_sql::lexer::Token::Ident(f),
+                spg_sql::lexer::Token::LParen,
+            ] => cat.functions_on_path(f).iter().any(|d| changes_state(d)),
+            _ => false,
+        })
+    }
+
     /// Each call in a no-FROM SELECT's list to a function whose body
     /// writes, run now and read as its value.
     pub(crate) fn pre_resolve_writing_calls(

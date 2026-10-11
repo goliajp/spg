@@ -3,7 +3,7 @@
 //! expression slots, then drives the block through the shared
 //! `triggers` interpreter. Split out of `lib.rs` (cut 22).
 
-use alloc::string::String;
+use alloc::string::{String, ToString};
 
 use spg_storage::{StorageError, Value};
 
@@ -40,6 +40,7 @@ impl Engine {
         // information_schema.columns WHERE …) THEN …`.
         let mut body = body;
         self.resolve_plpgsql_block_subqueries(&mut body, CancelToken::none())?;
+        self.hold_named_sequences(&body.to_string());
         self.run_plpgsql_live(routine, |h| {
             triggers::execute_do_block_live(
                 &body,

@@ -249,8 +249,7 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         cancel.check()?;
         self.install_statement_names();
-        // 9.0.0 — one clock reading for this statement; see
-        // `Engine::begin_statement`.
+        // one clock reading for this statement (`Engine::begin_statement`)
         let _stmt_clock = self.begin_statement();
         self.exec_select_cancel(s, cancel)
     }
@@ -288,8 +287,7 @@ impl Engine {
     {
         cancel.check()?;
         self.install_statement_names();
-        // 9.0.0 — one clock reading for this statement; see
-        // `Engine::begin_statement`.
+        // one clock reading for this statement (`Engine::begin_statement`)
         let _stmt_clock = self.begin_statement();
         // v7.39 (read01 round 57) — this path can short-circuit STRAIGHT into
         // the scalarsq streaming executor, below `exec_select_cancel` and its
@@ -347,19 +345,17 @@ impl Engine {
     {
         cancel.check()?;
         self.install_statement_names();
-        // 9.0.0 — one clock reading for this statement; see
-        // `Engine::begin_statement`.
+        // one clock reading for this statement (`Engine::begin_statement`)
         let _stmt_clock = self.begin_statement();
+        if self.read_calls_changing_function(s) {
+            return Err(EngineError::NeedsWriteSection);
+        }
         // v7.39 (read01 round 57) — same story: the joined-streaming shortcut
         // runs below `exec_select_cancel`.
         self.take_select_locks(s)?;
         self.acl_check_select(s)?;
-        // v7.39.2 — and the unknown-column check, same story again. THIS is
-        // the route an autocommit SELECT takes over the PostgreSQL wire,
-        // which is why `WHERE nosuch = 1` over an empty table answered
-        // zero rows there while raising in-process, on the MySQL wire, and
-        // for `GROUP BY` / `HAVING` — shapes this shortcut declines.
-        // 9.0.0 (N14) — the ONE list; see `Engine::validate_before_scan`.
+        // the unknown-column checks too: this is how an autocommit SELECT
+        // comes over the PostgreSQL wire (`Engine::validate_before_scan`)
         self.validate_before_scan(s)?;
         if !crate::expr_tree_has_subquery(s)
             && let Some(n) = self.try_exec_joined_streaming(s, cancel, &mut emit)?
@@ -393,8 +389,7 @@ impl Engine {
     {
         cancel.check()?;
         self.install_statement_names();
-        // 9.0.0 — one clock reading for this statement; see
-        // `Engine::begin_statement`.
+        // one clock reading for this statement (`Engine::begin_statement`)
         let _stmt_clock = self.begin_statement();
         let mut stmt = parser::parse_statement_with(sql, self.sql_dialect())?;
         // r1043 — the shared pre-pass. THIS is the route every autocommit
@@ -444,8 +439,7 @@ impl Engine {
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
         cancel.check()?;
-        // 9.0.0 — one clock reading for this statement; see
-        // `Engine::begin_statement`.
+        // one clock reading for this statement (`Engine::begin_statement`)
         let _stmt_clock = self.begin_statement();
         let mut stmt = parser::parse_statement_with(sql, self.sql_dialect())?;
         // the same pre-pass `prepare` runs: every autocommit SELECT over

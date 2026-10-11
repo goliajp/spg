@@ -19380,8 +19380,7 @@ pub(crate) fn call_user_function<'v>(
     }
     let names = user_fn_arg_names(&spg_storage::signature::input_args(&def.args_repr));
     if names.len() != args.len() {
-        // PG reports an arity mismatch as "no such function with THIS
-        // signature", naming the types it was called with.
+        // PG names the types it was called with: no function of this signature
         let sig: Vec<&str> = args
             .iter()
             .map(|v| {
@@ -19398,29 +19397,33 @@ pub(crate) fn call_user_function<'v>(
             ),
         });
     }
-    // v7.39 (round 322, V46) — `STRICT` / `RETURNS NULL ON NULL INPUT`:
-    // a call with any NULL argument is NULL, and the body never runs.
-    // Measured on PG 18.4 — a strict `f(a int)` whose body is
-    // `SELECT coalesce(a,-1)` answers NULL for `f(NULL)`, not -1.
+    // `STRICT`: a call with any NULL argument is NULL, the body never run
     if def.strict && args.iter().any(|v| matches!(v, Value::Null)) {
         return Ok(Value::Null);
     }
-    // The arguments become the columns of a synthetic one-row table, so the
-    // body's `x` resolves through the ordinary column path.
+    // the arguments as the columns of a one-row table the body reads
     let owned = user_call::as_declared(def, args, ctx.catalog)?;
     // `$1`, `$2` in the body are the arguments by position
     let positional = owned.clone();
     let columns = user_call::parameter_columns(def, &names, &owned, ctx.catalog);
     let row = spg_storage::Row::new(owned);
 
-    // v7.39 (read01 round 63) — a body with its own FROM is a QUERY, not an
-    // expression: it runs through the real executor, with the arguments
-    // substituted in as literals. Reading the catalog's rows from here would
-    // bypass the visibility filter and hand back dead rows under MVCC.
-    // v7.39 (read01 round 64) — a plpgsql body is a PROGRAM: locals, IF, loops,
-    // SELECT … INTO, EXCEPTION. It runs on the interpreter the DO block and
-    // triggers already use. The single-`RETURN <expr>` shape stays on the pure
-    // expression path below (no interpreter, no engine needed).
+    // A body with its own FROM runs through the executor (the catalog's rows
+    // read from here would include dead ones); a plpgsql body other than one
+    // `RETURN <expr>` runs on the interpreter. One that moves a sequence draws
+    // from the statement's copy, which only a statement that writes it back
+    // holds: a read is turned back, as for a body that writes.
+    let moves = crate::stmt_sequences::names_sequences(&def.body);
+    if moves && !crate::stmt_sequences::open() {
+        let def = alloc::boxed::Box::new(def.clone());
+        return Err(EvalError::WritingCall {
+            def,
+            args: row.values,
+        });
+    }
+    if moves && let Some(engine) = ctx.engine {
+        engine.hold_named_sequences(&def.body);
+    }
     if def.language.eq_ignore_ascii_case("plpgsql") && !plpgsql_is_single_return(def) {
         let Some(engine) = ctx.engine else {
             return Err(EvalError::TypeMismatch {
@@ -19451,9 +19454,7 @@ pub(crate) fn call_user_function<'v>(
     let mut child = EvalContext::new(&columns, None);
     child.params = &positional;
     child.catalog = ctx.catalog;
-    // v7.39 (round 334, V55) — inside a SECURITY DEFINER body PG reports
-    // the function's OWNER as `current_user` (session_user stays the
-    // login). Swap the role the GUC map answers with, for the body only.
+    // a SECURITY DEFINER body's `current_user` is the function's owner
     let definer_gucs;
     child.session_gucs = match (def.security_definer, def.owner.as_deref(), ctx.session_gucs) {
         (true, Some(owner), Some(gucs)) => {
@@ -19475,11 +19476,8 @@ pub(crate) fn call_user_function<'v>(
     child.fn_depth = ctx.fn_depth + 1;
     child.engine = ctx.engine;
 
-    // v7.39 (round 335, V61) — a body expression may contain a scalar
-    // subquery (`RETURN (SELECT count(*) FROM t)`, `RETURN a + (SELECT …)`).
-    // The row evaluator cannot run one — it answered "subquery reached row
-    // eval — engine resolver bug", an internal message — so route through
-    // the engine's subquery-aware evaluator when there is one to route to.
+    // a body expression with a subquery (`RETURN (SELECT count(*) FROM t)`)
+    // goes through the engine's evaluator: the row evaluator cannot run one
     let out = if crate::subquery::expr_has_subquery(&body_expr) {
         let Some(engine) = ctx.engine else {
             return Err(EvalError::TypeMismatch {

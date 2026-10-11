@@ -9,6 +9,9 @@ use alloc::vec::Vec;
 
 use spg_storage::{SequenceDef, StorageError};
 
+mod named;
+pub(crate) use named::{held_key, names_sequences, open};
+
 #[cfg(not(feature = "std"))]
 use crate::sync::Lock;
 
@@ -31,8 +34,10 @@ pub(crate) struct Slot {
 
 pub(crate) struct Draws {
     slots: BTreeMap<String, Slot>,
-    /// The key a sequence a column default names is held under.
+    /// The key each name a routine's body writes a sequence as is held under.
     written: BTreeMap<String, String>,
+    /// A statement that can write the sequences back is running.
+    open: bool,
     clock: u64,
     /// The session's `lastval` when the statement began.
     session_lastval: Option<i64>,
@@ -43,6 +48,7 @@ impl Draws {
         Self {
             slots: BTreeMap::new(),
             written: BTreeMap::new(),
+            open: false,
             clock: 0,
             session_lastval: None,
         }
@@ -74,7 +80,10 @@ fn with<R>(f: impl FnOnce(&mut Draws) -> R) -> R {
 
 /// Whatever a statement that ended without handing back left behind.
 pub(crate) fn clear() {
-    with(|d| *d = Draws::new());
+    with(|d| {
+        *d = Draws::new();
+        d.open = true;
+    });
 }
 
 /// Hold `def` for this statement, unless it already is.
@@ -266,7 +275,7 @@ impl crate::Engine {
     ) -> Result<(), crate::EngineError> {
         use crate::substitute as w;
         if let Statement::Select(s) = stmt {
-            name_draw_columns(s);
+            named::name_draw_columns(s);
         }
         let found = RefCell::new(Vec::new());
         let cat = self.active_catalog();
@@ -375,23 +384,6 @@ impl crate::Engine {
         }
         if let Some((_, key)) = last {
             self.sess_mut().last_sequence_used = Some(key);
-        }
-    }
-}
-
-/// `SELECT nextval('s')` names its column `nextval`, as PostgreSQL does
-/// (and `setval`, `currval`, `lastval` likewise);
-/// the rewritten call would otherwise name it after the draw.
-fn name_draw_columns(s: &mut spg_sql::ast::SelectStatement) {
-    for item in &mut s.items {
-        if let spg_sql::ast::SelectItem::Expr { expr, alias } = item
-            && alias.is_none()
-            && let Some(n) = spg_sql::ast::figure_column_name(expr)
-            && ["nextval", "currval", "setval", "lastval"]
-                .iter()
-                .any(|f| n.eq_ignore_ascii_case(f))
-        {
-            *alias = Some(n);
         }
     }
 }

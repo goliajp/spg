@@ -110,6 +110,15 @@ pub(super) fn apply(
                     });
                 }
             };
+            // a routine's body draws from the copy its statement holds
+            if let Some(key) = crate::stmt_sequences::held_key(&seq_name) {
+                let v = if ctx.typing_only {
+                    Ok(0)
+                } else {
+                    crate::stmt_sequences::draw(&key)
+                };
+                return v.map(Value::BigInt).map_err(storage_error);
+            }
             let resolver = ctx
                 .sequence_resolver
                 .ok_or_else(|| EvalError::TypeMismatch {
@@ -137,6 +146,16 @@ pub(super) fn apply(
                     });
                 }
             };
+            if let Some(key) = crate::stmt_sequences::held_key(&seq_name) {
+                return crate::stmt_sequences::current(&key)
+                    .map(Value::BigInt)
+                    .ok_or_else(|| EvalError::TypeMismatch {
+                        detail: alloc::format!(
+                            "currval of sequence \"{}\" is not yet defined in this session",
+                            spg_sql::namespace::bare_of(&key)
+                        ),
+                    });
+            }
             let resolver = ctx
                 .sequence_resolver
                 .ok_or_else(|| EvalError::TypeMismatch {
@@ -195,6 +214,14 @@ pub(super) fn apply(
             } else {
                 true
             };
+            if let Some(key) = crate::stmt_sequences::held_key(&seq_name) {
+                let v = if ctx.typing_only {
+                    Ok(value)
+                } else {
+                    crate::stmt_sequences::set(&key, value, is_called)
+                };
+                return v.map(Value::BigInt).map_err(storage_error);
+            }
             let resolver = ctx
                 .sequence_resolver
                 .ok_or_else(|| EvalError::TypeMismatch {
