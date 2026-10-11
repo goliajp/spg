@@ -5311,18 +5311,15 @@ impl Engine {
         if !stmt.ctes.is_empty() {
             return self.exec_insert_with_ctes(stmt);
         }
-        // v7.17.0 Phase 1.1 — pre-resolve any nextval / currval /
-        // setval calls against the catalog before the row loop. We
-        // walk each tuple expression and replace matching
-        // FunctionCall nodes with their concrete Literal. This
-        // keeps `literal_expr_to_value` free of `&mut self` and
-        // lets multi-row INSERT VALUES (… nextval('seq') …)
-        // mint a separate sequence value per row.
+        // The sequence calls and user function calls in VALUES, as their
+        // values before the row loop, which reads the cells with no engine
+        // at hand: a separate sequence value per row.
         for tuple in &mut stmt.rows {
             for cell in tuple.iter_mut() {
                 self.resolve_sequence_calls_in_expr(cell)?;
             }
         }
+        self.pre_resolve_values_calls(&mut stmt.rows)?;
         // v7.39 (round 139) — unconditional DO INSTEAD NOTHING rule blocks the
         // INSERT. PG rejects a RETURNING on a suppressed statement; otherwise
         // drop every source row so the normal path inserts nothing (the

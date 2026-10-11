@@ -80,46 +80,94 @@ impl Engine {
         if s.from.is_some() || !s.unions.is_empty() || !s.ctes.is_empty() {
             return Ok(());
         }
-        let mut failed: Option<EngineError> = None;
         for item in &mut s.items {
             let SelectItem::Expr { expr, alias } = item else {
                 continue;
             };
             let named = spg_sql::ast::figure_column_name(expr);
-            let mut replaced = false;
-            crate::expr_analysis::rewrite_nodes_mut(expr, &mut |n| {
-                let Expr::FunctionCall { name, .. } = n else {
-                    return false;
-                };
-                // only a name a writing body answers to is probed: the probe
-                // runs any other call once more
-                let writes = |f: &&FunctionDef| {
-                    f.language.eq_ignore_ascii_case("plpgsql")
-                        && spg_sql::parse_function_body(f.body.trim())
-                            .is_ok_and(|b| body_writes(&b))
-                };
-                let fns = self.active_catalog().functions_on_path(name);
-                if failed.is_some() || !fns.iter().any(writes) {
-                    return false;
-                }
-                match self.writing_call_value(n) {
-                    Ok(Some(e)) => {
-                        *n = e;
-                        replaced = true;
-                        true
-                    }
-                    Ok(None) => false,
-                    Err(e) => {
-                        failed = Some(e);
-                        true
-                    }
-                }
-            });
-            if replaced && alias.is_none() {
+            if self.resolve_writing_calls_in(expr)? && alias.is_none() {
                 *alias = named;
             }
         }
-        failed.map_or(Ok(()), Err)
+        Ok(())
+    }
+
+    /// An INSERT's VALUES cells that call a user function, as their values:
+    /// the cells are read later with no engine at hand, where a body of more
+    /// than one statement cannot run.
+    pub(crate) fn pre_resolve_values_calls(
+        &mut self,
+        rows: &mut [Vec<Expr>],
+    ) -> Result<(), EngineError> {
+        if self.active_catalog().functions().is_empty() {
+            return Ok(());
+        }
+        for cell in rows.iter_mut().flatten() {
+            let mut calls = false;
+            let mut probe = cell.clone();
+            crate::expr_analysis::rewrite_nodes_mut(&mut probe, &mut |n| {
+                let user = |name: &str| !self.active_catalog().functions_on_path(name).is_empty();
+                calls |= matches!(n, Expr::FunctionCall { name, .. } if user(name));
+                false
+            });
+            if !calls {
+                continue;
+            }
+            self.resolve_writing_calls_in(cell)?;
+            let probe = spg_sql::ast::SelectStatement {
+                items: alloc::vec![SelectItem::Expr {
+                    expr: cell.clone(),
+                    alias: None
+                }],
+                ..spg_sql::ast::SelectStatement::default()
+            };
+            if let crate::QueryResult::Rows { rows, .. } =
+                self.exec_select_cancel(&probe, CancelToken::none())?
+            {
+                let v = rows
+                    .into_iter()
+                    .next()
+                    .and_then(|r| r.values.into_iter().next());
+                *cell =
+                    crate::substitute::value_to_literal_expr_permissive(v.unwrap_or(Value::Null))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Each call in `e` to a function whose body writes, run now and read
+    /// as its value; whether there was one.
+    fn resolve_writing_calls_in(&mut self, e: &mut Expr) -> Result<bool, EngineError> {
+        let mut failed: Option<EngineError> = None;
+        let mut replaced = false;
+        crate::expr_analysis::rewrite_nodes_mut(e, &mut |n| {
+            let Expr::FunctionCall { name, .. } = n else {
+                return false;
+            };
+            // only a name a writing body answers to is probed: the probe
+            // runs any other call once more
+            let writes = |f: &&FunctionDef| {
+                f.language.eq_ignore_ascii_case("plpgsql")
+                    && spg_sql::parse_function_body(f.body.trim()).is_ok_and(|b| body_writes(&b))
+            };
+            let fns = self.active_catalog().functions_on_path(name);
+            if failed.is_some() || !fns.iter().any(writes) {
+                return false;
+            }
+            match self.writing_call_value(n) {
+                Ok(Some(e)) => {
+                    *n = e;
+                    replaced = true;
+                    true
+                }
+                Ok(None) => false,
+                Err(e) => {
+                    failed = Some(e);
+                    true
+                }
+            }
+        });
+        failed.map_or(Ok(replaced), Err)
     }
 
     /// The call `e` as its value, when evaluating it reaches a body that
