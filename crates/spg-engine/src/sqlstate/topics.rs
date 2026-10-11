@@ -138,7 +138,6 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
     if on_table && msg.contains("\" for ") && msg.ends_with("\" does not exist") {
         return Some("42704");
     }
-    // collations
     const COLLATION_42P17: [&str; 4] = [
         "parameter \"lc_collate\" must be specified",
         "parameter \"lc_ctype\" must be specified",
@@ -147,6 +146,7 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
     ];
     if COLLATION_42P17.iter().any(|m| bare.starts_with(m))
         || bare == "collation \"default\" cannot be copied"
+        || bare.contains("WHEN condition cannot reference")
     {
         return Some("42P17");
     }

@@ -110,6 +110,7 @@ mod role_deps;
 mod routine_defaults;
 mod schema_acl;
 mod session_scope;
+mod trigger_when;
 mod type_acl;
 mod user_type_arrays;
 mod view_acl;

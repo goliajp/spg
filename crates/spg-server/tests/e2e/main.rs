@@ -654,6 +654,7 @@ mod e2e_timeouts;
 mod e2e_timestamptz_text_920;
 mod e2e_toast_namespace_920;
 mod e2e_tombstones_across_checkpoint_920;
+mod e2e_trigger_when_920;
 mod e2e_ts_configs_920;
 #[allow(unused_mut, unused_variables)]
 mod e2e_two_tier_server;

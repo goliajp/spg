@@ -5640,6 +5640,7 @@ impl Engine {
         // the table or view the name reaches, not the name as written
         let mut s = s;
         s.table = self.trigger_target(&s.table)?;
+        self.check_trigger_when(&s)?;
         // v7.39 (round 137) — INSTEAD OF triggers may only target views; BEFORE /
         // AFTER row triggers may only target base tables. PG's exact wording.
         let target_is_view = self.active_catalog().has_view(&s.table);
@@ -5680,8 +5681,7 @@ impl Engine {
             update_columns: s.update_columns.clone(),
             // born enabled; ALTER TABLE … ENABLE / DISABLE TRIGGER toggles
             enabled: true,
-            // v7.39 (round 138) — deparse the WHEN predicate to text; re-parsed
-            // at fire time. Empty when there is no WHEN.
+            // the WHEN as text, re-parsed at fire time; empty without one
             when_condition: s
                 .when_condition
                 .as_ref()
