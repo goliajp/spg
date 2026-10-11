@@ -1848,21 +1848,10 @@ impl Engine {
         let schema = table.schema_shared();
         let schema_cols: &[ColumnSchema] = &schema.columns;
         // v7.39 (round 533) — finish the `UPDATE … FROM` lowering the
-        // parser could only start. It classifies a QUALIFIED leaf and
-        // leaves everything else in the target's scope, because deciding
-        // an unqualified name needs both column lists:
-        //
-        //   UPDATE a SET v = v + d FROM b WHERE a.id = b.id
-        //   PG18  110, 20      SPG  column "d" does not exist
-        //
-        // And where the name is in BOTH, PG refuses it while SPG quietly
-        // took the target's:
-        //
-        //   UPDATE a SET v = shared FROM b …
-        //   PG18  ERROR: column reference "shared" is ambiguous
-        //   SPG   wrote the target's own value
-        //
-        // Before `targets` below, which borrows the assignments.
+        // parser could only start: it classifies a QUALIFIED leaf, and an
+        // unqualified one needs both column lists (`SET v = v + d FROM b`
+        // reads b's `d`; a name in both is ambiguous, as on PG18). Before
+        // `targets` below, which borrows the assignments.
         let resolved = self.resolve_update_from_leaves(stmt, schema_cols)?;
         let stmt = resolved.as_ref().unwrap_or(stmt);
         let table = self
@@ -1943,13 +1932,15 @@ impl Engine {
         // SET and WHERE see the session (current_user, current_setting);
         // cloned, as the row loop below needs `self` mutably
         let sess = self.dml_session_for(&stmt.table, stmt.table_qualified);
-        let ctx = EvalContext::new(
+        let mut ctx = EvalContext::new(
             schema_cols,
             Some(stmt.alias.as_deref().unwrap_or(stmt.table.as_str())),
         )
         .with_default_text_search_config(ts_cfg.as_deref())
         .with_catalog(&cat_for_ctx)
         .with_session(&sess);
+        // SET and WHERE may call a function that only the engine runs
+        ctx.engine = Some(&*self);
         // Walk candidate rows, evaluate WHERE then SET
         // expressions. We gather (position, new_values) tuples
         // first and apply them afterwards so the WHERE/RHS
@@ -4200,8 +4191,8 @@ impl Engine {
         let sess = self.dml_session_for(&stmt.table, stmt.table_qualified);
         let mysql_dialect = self.sess().speaks_mysql;
         let table = self
-            .active_catalog_mut()
-            .get_written_mut(&stmt.table, stmt.table_qualified)
+            .active_catalog()
+            .get_written(&stmt.table, stmt.table_qualified)
             .ok_or_else(|| {
                 EngineError::Storage(StorageError::TableNotFound {
                     name: stmt.table.clone(),
@@ -4219,13 +4210,15 @@ impl Engine {
         } else {
             table.schema().columns.clone()
         };
-        let ctx = EvalContext::new(
+        let mut ctx = EvalContext::new(
             &schema_cols,
             Some(stmt.alias.as_deref().unwrap_or(stmt.table.as_str())),
         )
         .with_default_text_search_config(ts_cfg.as_deref())
         .with_catalog(&cat_for_ctx)
         .with_session(&sess);
+        // a WHERE may call a function that only the engine runs
+        ctx.engine = Some(&*self);
         let mut positions: Vec<usize> = Vec::new();
         // v7.6.3 — collect every to-delete row's full Value tuple
         // alongside its position, so the FK enforcement pass can
@@ -4377,7 +4370,7 @@ impl Engine {
             }
         }
         // v7.6.3 / v7.6.4 — Stage 2: FK enforcement on the immutable
-        // catalog. Release the mut borrow and run reverse-scan
+        // catalog. Release the borrow and run reverse-scan
         // against every child table whose FK targets this table.
         // RESTRICT / NoAction raise an error; CASCADE returns a
         // cascade plan that stage 3 applies after the primary delete.
