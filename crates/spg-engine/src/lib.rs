@@ -35,6 +35,7 @@ macro_rules! bump_counter {
 mod acl;
 pub mod aggregate;
 mod aggregate_acl;
+mod ambiguity;
 pub(crate) mod amcheck;
 mod array_order;
 mod array_stack;

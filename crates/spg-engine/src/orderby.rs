@@ -735,15 +735,9 @@ pub(crate) fn value_to_f64(v: &Value) -> Option<f64> {
     }
 }
 
-/// v6.2.0 — total ordering on `Value`s used by ANALYZE to sort a
-/// column's non-NULL sample before histogram building. Cross-type
-/// pairs (Int vs Float, Date vs Timestamp, …) compare via the
-/// same widening the eval-side `compare` operator uses; everything
-/// else (the genuinely-incompatible pairs) falls back to ordering
-/// by canonical string form so the sort is still total + stable.
-/// Vector / SQ8 / Half / Json / Numeric / Interval values reach
-/// here only via the string-fallback path because vector columns
-/// are filtered out upstream.
+/// The total order ANALYZE sorts a sample by: cross-type pairs widen as
+/// the eval-side `compare` does, and incompatible ones fall back to the
+/// canonical text so the sort stays total and stable.
 pub(crate) fn sort_values_for_histogram(a: &Value, b: &Value) -> core::cmp::Ordering {
     use core::cmp::Ordering;
     match (a, b) {
@@ -829,15 +823,9 @@ pub(crate) fn render_histogram_bounds(bounds: &[alloc::string::String]) -> alloc
     out
 }
 
-/// v6.2.0 — canonical textual form of a `Value` for histogram
-/// bound storage. Strings used by ANALYZE for sort + bound output.
-/// INT / BIGINT → decimal; FLOAT → shortest-round-trip via
-/// `{:?}`; TEXT pass-through; BOOL → `t` / `f`; DATE / TIMESTAMP →
-/// the same form `format_date` / `format_timestamp` produce for
-/// SQL Display. Vector / SQ8 / Half / Json / Numeric / Interval
-/// reach this only via a non-Vector column (vector columns are
-/// skipped upstream); they fall back to a Debug-derived form so
-/// stats still serialise without crashing.
+/// The text ANALYZE stores a histogram bound as: SQL Display's form for
+/// numbers, text, booleans and dates; a Debug-derived one for the rest
+/// (vector columns never reach here).
 pub(crate) fn canonical_value_repr(v: &Value) -> alloc::string::String {
     match v {
         Value::Null => "NULL".to_string(),
@@ -928,11 +916,12 @@ pub(crate) fn expand_group_by_all(s: &mut SelectStatement) {
 /// a function call is named after the function, a bare column keeps
 /// its name. Anything else (PG's `?column?` family) returns None so
 /// it never accidentally matches an ORDER BY identifier.
-fn implicit_output_label(e: &Expr) -> Option<&str> {
+fn implicit_output_label(e: &Expr) -> Option<alloc::string::String> {
     match e {
         Expr::Cast { expr, .. } => implicit_output_label(expr),
-        Expr::FunctionCall { name, .. } => Some(name.as_str()),
-        Expr::Column(c) => Some(c.name.as_str()),
+        // `count(*)` is held as `count_star` and labelled `count`
+        Expr::FunctionCall { name, .. } => Some(spg_sql::ast::canonical_function_name(name)),
+        Expr::Column(c) => Some(c.name.clone()),
         _ => None,
     }
 }
@@ -981,16 +970,9 @@ pub(crate) fn resolve_order_by_position(s: &mut SelectStatement) {
                     if idx < s.items.len()
                         && let SelectItem::Expr { expr, alias } = &s.items[idx]
                     {
-                        // v7.39 (read01 round 80) — a SET-returning item cannot be
-                        // copied into ORDER BY. Substituting the expression makes
-                        // the sort key "the whole set", evaluated once against the
-                        // INPUT row — the same value for every row the set expands
-                        // to, so the sort silently became a no-op:
-                        // `SELECT unnest(ARRAY['B','a','A','b']) ORDER BY 1` came
-                        // back in input order. The positional key means the Nth
-                        // OUTPUT column, which after expansion is a real column;
-                        // name it instead. (Same reasoning the UNION branch below
-                        // already used, for the same reason.)
+                        // a set-returning item is named, not copied: copied, the
+                        // key is the whole set, one value for every row it
+                        // expands to, and `ORDER BY 1` sorted nothing
                         if crate::select::expr_contains_builtin_srf(expr) {
                             if let Some(name) = alias.clone() {
                                 order.expr = Expr::Column(ColumnName {
@@ -1070,7 +1052,8 @@ pub(crate) fn resolve_order_by_position(s: &mut SelectStatement) {
                 // (`lj.id` over a join is the output `id`, while bare `id` is
                 // ambiguous there); two outputs of the name bind neither
                 if !bound {
-                    let named = |e: &Expr| implicit_output_label(e) == Some(target.as_str());
+                    let named =
+                        |e: &Expr| implicit_output_label(e).as_deref() == Some(target.as_str());
                     let mut hits = s.items.iter().enumerate().filter(|(_, item)| {
                         matches!(item, SelectItem::Expr { expr, alias: None }
                             if !matches!(expr, Expr::Column(c) if c.qualifier.is_none())
@@ -1574,15 +1557,10 @@ pub(crate) fn partial_sort_tagged(
 /// outside `[0, 2^64)`, where every text prefix lands, and outside the
 /// 64-bit-and-narrower range every integer key lands in.
 ///
-/// Why it is worth having: `ORDER BY s_long` over 400,000 distinct
-/// 192-character strings, projecting a different column so the key
-/// cannot be read off the output, profiles at 41% of its working
-/// samples in comparison — `cmp_multi_key_in` 17%, `CompactText::cmp`
-/// 14%, `order_key_elem_cmp` 4%, `memcmp` 6% — plus 22% in the sort
-/// machinery around them. Against PostgreSQL 18.4 that shape measured
-/// 308.9 ms to 107.6 ms. PostgreSQL sorts it on an abbreviated key: the
-/// first bytes packed into a machine word, compared inline, with the
-/// full string consulted only on a tie. This is that.
+/// An abbreviated key, as PostgreSQL sorts on: the first bytes in a word,
+/// compared inline, the full string only on a tie. `ORDER BY` over 400,000
+/// 192-character strings spent 41% in comparison and took 308.9 ms to
+/// PostgreSQL 18.4's 107.6 ms without it.
 pub(crate) fn inline_sort_key(k: &OrderKey) -> Option<(i128, bool, bool)> {
     match k {
         OrderKey::Int(n) if *n != i128::MIN && *n != i128::MAX => Some((*n, true, true)),
@@ -2745,6 +2723,26 @@ pub(crate) fn named_item(
     }
 }
 
+/// An ORDER BY name two different output columns carry, which PostgreSQL
+/// refuses as `ORDER BY "id" is ambiguous`.
+pub(crate) fn ambiguous_output_name(stmt: &SelectStatement) -> Option<&ColumnName> {
+    stmt.order_by.iter().find_map(|o| {
+        let Expr::Column(c) = &o.expr else {
+            return None;
+        };
+        let mut hits = stmt.items.iter().filter_map(|i| match i {
+            SelectItem::Expr { expr, alias } => alias
+                .clone()
+                .or_else(|| implicit_output_label(expr))
+                .filter(|l| c.qualifier.is_none() && l.eq_ignore_ascii_case(&c.name))
+                .map(|_| expr),
+            _ => None,
+        });
+        let first = hits.next()?;
+        hits.any(|e| e != first).then_some(c)
+    })
+}
+
 pub(crate) fn check_order_by_legality(
     stmt: &spg_sql::ast::SelectStatement,
 ) -> Result<(), crate::EngineError> {
@@ -2863,15 +2861,9 @@ pub(crate) fn check_order_by_positions(
 
 #[cfg(test)]
 mod value_cmp_mixed_numeric_tests {
-    //! v7.37.16 Slice A — direct coverage of the mixed NUMERIC↔int/float
-    //! `value_cmp` arms. These pairs previously fell through the `_`
-    //! debug-string arm (which sorted by the `Value` debug rendering,
-    //! e.g. `Numeric { scaled: 1000, .. }` before `SmallInt(9)`), so an
-    //! ORDER BY / min / max / window / mode over a key that mixes a
-    //! NUMERIC with an integer or float was silently mis-ordered. The
-    //! arms now promote int→NUMERIC (exact, mirroring binop.rs
-    //! `numeric_or_widen`) and demote NUMERIC→f64 against a float (PG
-    //! `numeric op float8`), matching arithmetic + WHERE comparison.
+    //! The mixed NUMERIC↔int/float `value_cmp` arms: int promotes to
+    //! NUMERIC exactly and NUMERIC demotes to f64 against a float, as
+    //! arithmetic and WHERE compare; they once sorted by Debug text.
     use super::value_cmp;
     use core::cmp::Ordering;
     use spg_storage::Value;

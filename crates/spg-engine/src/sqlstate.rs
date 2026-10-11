@@ -597,13 +597,9 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             || msg.contains("contains null values")
     {
         "23502"
-    // v7.39 (SQLSTATE fidelity) — file-access failures map like
-    // PG's errcode_for_file_access(): ENOSPC/EDQUOT -> 53100
-    // disk_full, ENOMEM -> 53200 out_of_memory, EACCES/EPERM ->
-    // 42501 insufficient_privilege, ENOENT -> 58P01
-    // undefined_file, anything else on the durability path ->
-    // 58030 io_error. Matched on the OS message the io::Error
-    // Display carries.
+    // file-access failures map as PG's errcode_for_file_access(), on the
+    // OS message: ENOSPC 53100, ENOMEM 53200, EACCES 42501, ENOENT 58P01,
+    // anything else on the durability path 58030
     } else if msg.contains("durability append failed") || msg.contains("could not write") {
         let lower = msg.to_ascii_lowercase();
         if lower.contains("no space left")
@@ -673,7 +669,9 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     // cannot become the target, 42883 for everything else (measured over
     // 37 shapes); the input-syntax family is matched above.
     // a bare name more than one joined relation has: 42702, as on PG18
-    } else if msg.contains("column reference") && msg.contains("is ambiguous") {
+    } else if (msg.contains("column reference") || msg.contains("ORDER BY \""))
+        && msg.contains("is ambiguous")
+    {
         "42702"
     } else if msg.contains("does not allow null values") {
         "23502"
