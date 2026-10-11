@@ -884,6 +884,37 @@ impl Engine {
         let Some(src) = stmt.from_sources.as_deref() else {
             return Ok(None);
         };
+        let mut out = stmt.clone();
+        let exprs = out.assignments.iter_mut().map(|(_, e)| e);
+        let changed = self.resolve_source_leaves(src, target_cols, exprs, &mut out.returning)?;
+        Ok(changed.then_some(out))
+    }
+
+    /// The same for `DELETE … USING`, whose RETURNING may name a USING
+    /// column bare.
+    fn resolve_delete_using_leaves(
+        &self,
+        stmt: &spg_sql::ast::DeleteStatement,
+        target_cols: &[ColumnSchema],
+    ) -> Result<Option<spg_sql::ast::DeleteStatement>, EngineError> {
+        let Some(src) = stmt.using.as_deref() else {
+            return Ok(None);
+        };
+        let mut out = stmt.clone();
+        let changed =
+            self.resolve_source_leaves(src, target_cols, core::iter::empty(), &mut out.returning)?;
+        Ok(changed.then_some(out))
+    }
+
+    /// Rewrites `exprs` and RETURNING's leaves that only a source has;
+    /// a RETURNING column keeps its name.
+    fn resolve_source_leaves<'e>(
+        &self,
+        src: &spg_sql::ast::UpdateFromSources,
+        target_cols: &[ColumnSchema],
+        exprs: impl Iterator<Item = &'e mut Expr>,
+        returning: &'e mut Option<Vec<spg_sql::ast::SelectItem>>,
+    ) -> Result<bool, EngineError> {
         // The source relations' columns, by the names they are known by.
         let mut source_cols: Vec<alloc::string::String> = Vec::new();
         for t in core::iter::once(&src.from.primary).chain(src.from.joins.iter().map(|j| &j.table))
@@ -895,23 +926,25 @@ impl Engine {
             }
         }
         if source_cols.is_empty() {
-            return Ok(None);
+            return Ok(false);
         }
         let in_target = |n: &str| target_cols.iter().any(|c| c.name.eq_ignore_ascii_case(n));
         let in_source = |n: &str| source_cols.iter().any(|c| c.eq_ignore_ascii_case(n));
-        let mut out = stmt.clone();
         let mut changed = false;
-        for (_, expr) in &mut out.assignments {
-            resolve_unqualified_source_leaf(
-                expr,
-                &in_target,
-                &in_source,
-                &src.from,
-                src.sub_where.as_ref(),
-                &mut changed,
-            )?;
+        let items = returning.iter_mut().flatten().filter_map(|i| match i {
+            spg_sql::ast::SelectItem::Expr { expr, alias } => {
+                if let (Expr::Column(c), None) = (&*expr, &*alias) {
+                    *alias = Some(c.name.clone());
+                }
+                Some(expr)
+            }
+            _ => None,
+        });
+        for expr in exprs.chain(items) {
+            let (w, f) = (src.sub_where.as_ref(), &src.from);
+            resolve_unqualified_source_leaf(expr, &in_target, &in_source, f, w, &mut changed)?;
         }
-        Ok(changed.then_some(out))
+        Ok(changed)
     }
 
     /// v7.39 (round 621) — a partition-parent UPDATE that touches the key
@@ -1714,17 +1747,10 @@ impl Engine {
             .session_params
             .get("default_text_search_config")
             .cloned();
-        // v5.2.3: if the WHERE is a PK equality and matches a cold-
-        // tier row, promote it back to the hot tier *before* the
-        // hot-row walk. The promote pushes the row to the end of
-        // `table.rows`, where the upcoming SET-evaluation loop will
-        // pick it up and apply the assignments. Lookups for the key
-        // never observe a gap because `promote_cold_row` inserts the
-        // hot row before retiring the cold locator.
-        // 9.2.0 — only a table that has cold rows: the promote finds
-        // nothing in any other, and asking cost the table's mutable
-        // borrow (a copy of it when shared, and a write a statement next
-        // to readers may not make).
+        // a PK-equality WHERE matching a cold row promotes it to the end of
+        // `rows` first, for the SET loop to find (the hot row lands before
+        // the cold locator retires, so no lookup sees a gap); only a table
+        // with cold rows asks, as asking takes the table's mutable borrow
         let has_cold_rows = self
             .active_catalog()
             .get_written(&stmt.table, stmt.table_qualified)
@@ -3785,6 +3811,18 @@ impl Engine {
             return self.exec_delete_with_ctes(stmt.clone(), cancel);
         }
         self.bump_table_change(&stmt.table);
+        let resolved = match (
+            &stmt.using,
+            self.active_catalog()
+                .get_written(&stmt.table, stmt.table_qualified),
+        ) {
+            (Some(_), Some(t)) => {
+                let cols = t.schema().columns.clone();
+                self.resolve_delete_using_leaves(stmt, &cols)?
+            }
+            _ => None,
+        };
+        let stmt = resolved.as_ref().unwrap_or(stmt);
         // v7.39 (RLS) Phase 2 — DELETE USING visibility: only delete rows the
         // policy-subject session can see (a hidden row is silently skipped).
         let rls_del;
@@ -4572,18 +4610,10 @@ impl Engine {
                 })
             })?;
         let affected = if inplace {
-            // v7.37.15 (Epic W durable-tombstone slice) — stamp xmax
-            // ONLY on the in-place path; the gate-off path below removes
-            // the rows via `delete_rows` (which records
-            // `RowChange::Delete`), so tombstoning there too would
-            // double-log the deletion.
-            // v7.37.16 — BATCH tombstone: one pass, ONE multi-rowid
-            // `RowChange::Tombstone` redo record instead of one per row
-            // (~800 ns/row on a 10k-row DELETE). The return value counts
-            // rows NEWLY tombstoned — positions come from the
-            // visibility-gated WHERE scan above, so every entry is a
-            // live, visible row and the count equals the distinct
-            // position count the per-row loop used to compute.
+            // xmax is stamped only on the in-place path (the other path's
+            // `delete_rows` logs the delete itself), in one multi-row redo
+            // record; the positions come from the visibility-gated scan, so
+            // the count of rows newly tombstoned is the rows deleted.
             for &pos in &positions {
                 not_updated_concurrently(table, pos, xmax)?;
             }
@@ -5799,22 +5829,11 @@ impl Engine {
         if let Some(check) = &view_check {
             self.enforce_view_check(check, &all_values, column_meta, &stmt.table)?;
         }
-        // NOTE (mailrs embed round-12): UNIQUE / PRIMARY KEY and
-        // UNIQUE INDEX enforcement moved BELOW the ON CONFLICT
-        // resolution pass. Running them first made every
-        // `ON CONFLICT … DO UPDATE` upsert fail with a uniqueness
-        // violation before the conflict handler could route the row
-        // to an UPDATE — PG resolves the conflict action first and
-        // only errors on rows no arbiter matched.
-        // v7.9.8 / v7.9.9 — ON CONFLICT handling.
-        //   - `DO NOTHING` filters `all_values` to non-conflicting
-        //     rows + drops within-batch duplicates.
-        //   - `DO UPDATE SET …` ALSO filters, but for each
-        //     conflicting row it queues an UPDATE on the existing
-        //     row using the incoming row's values as `EXCLUDED.*`.
-        // 8.0.3 — before arbitrating, wait out any other transaction that
-        // holds one of these keys uncommitted. PG gives a key to its first
-        // writer; see `unique_wait`.
+        // ON CONFLICT resolves before uniqueness is enforced, as on PG, or
+        // every upsert would fail first: DO NOTHING drops conflicting and
+        // in-batch duplicate rows, DO UPDATE also queues an UPDATE of the
+        // existing row with the incoming one as EXCLUDED. A key another
+        // transaction holds uncommitted is waited out first (`unique_wait`).
         self.wait_for_uncommitted_unique_keys(&stmt.table, &all_values, None)?;
         let (pending_updates, skipped_count) = match &stmt.on_conflict {
             Some(clause) => {
@@ -8016,19 +8035,10 @@ fn parse_insert_rows(
                     catalog,
                 )?;
                 let raw = crate::conversions::mysql_bytes_for_column(raw, col.ty, mysql);
-                // v7.39 (round 434) — `INSERT IGNORE` bends a value that
-                // would otherwise raise, so a MySQL bulk load never stops
-                // mid-file. Values the ordinary path accepts are untouched.
-                // v7.39 (round 470) — a non-strict `sql_mode` bends the same
-                // values `INSERT IGNORE` bends. Same conversion, different
-                // trigger: one is per-statement, the other per-session.
-                // v7.39 (round 470) — a strict MySQL session refuses an
-                // OMITTED NOT NULL column with its own error, not the
-                // not-null one: MariaDB says `Field 'n' doesn't have a
-                // default value` (1364), which is what a migration tool
-                // branches on, where an explicit NULL is 1048. The generic
-                // not-null check downstream cannot tell the two apart —
-                // only here is it known that the column was never named.
+                // `INSERT IGNORE` and a non-strict `sql_mode` bend a value
+                // that would raise. A strict session refuses an OMITTED NOT
+                // NULL column as `doesn't have a default value` (1364, not
+                // the 1048 of an explicit NULL): only here is omission known.
                 if mysql && !non_strict && !ignore && omitted && raw.is_null() && !col.nullable {
                     return Err(EngineError::Unsupported(alloc::format!(
                         "Field '{}' doesn't have a default value",
@@ -8171,21 +8181,9 @@ fn parse_insert_rows(
                 }
                 let raw = crate::conversions::normalize_composite_for_column(raw, col, catalog)?;
                 let raw = crate::conversions::mysql_bytes_for_column(raw, col.ty, mysql);
-                // v7.39 (round 434) — `INSERT IGNORE` bends a value that
-                // would otherwise raise, so a MySQL bulk load never stops
-                // mid-file. Values the ordinary path accepts are untouched.
-                // v7.39 (round 470) — a non-strict `sql_mode` bends the same
-                // values `INSERT IGNORE` bends. Same conversion, different
-                // trigger: one is per-statement, the other per-session.
-                // v7.39 (round 470) — the positional path names every column,
-                // so nothing here is omitted and an explicit NULL stays an
-                // explicit NULL.
-                // The positional path asks the SAME question the named
-                // path does. The first cut of this fix only guarded the
-                // named one, so `INSERT INTO t VALUES (999)` — the shape
-                // every probe here uses — still answered in PostgreSQL's
-                // words. One decision, two call sites, one of them missed:
-                // the exact shape this release is about.
+                // `INSERT IGNORE` and a non-strict `sql_mode` bend a value
+                // that would raise, as the named path below does; a position
+                // names every column, so an explicit NULL stays one
                 mysql_strict_refuse(
                     FitMode {
                         mysql,
