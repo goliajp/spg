@@ -535,6 +535,7 @@ mod e2e_pgwire_ssl;
 mod e2e_ping;
 mod e2e_plpgsql_known_variables_920;
 mod e2e_plpgsql_locals_920;
+mod e2e_plpgsql_record_fields_920;
 mod e2e_plpgsql_record_targets_920;
 #[allow(clippy::uninlined_format_args)]
 mod e2e_prefetch;

@@ -9,6 +9,7 @@ use spg_storage::{StorageError, Value};
 
 use crate::{CancelToken, Engine, EngineError, QueryResult, eval, triggers};
 
+pub(crate) mod records;
 mod routine;
 mod subqueries;
 

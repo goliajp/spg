@@ -15,6 +15,7 @@ use spg_sql::ast::{
 use spg_storage::{ColumnSchema, FunctionDef, Row, StorageError, TriggerDef, Value};
 
 use crate::eval::{self, EvalContext, EvalError};
+use crate::plpgsql::{alias_key, records, set_local};
 use crate::{CancelToken, Engine, EngineError, MAX_TRIGGER_RECURSION};
 
 /// v7.12.7 — embedded SQL statement collected during a trigger
@@ -476,28 +477,6 @@ pub type ForQueryResolver<'a> = dyn Fn(
         TriggerError,
     > + 'a;
 
-/// Bind one row to the loop or INTO variable `var`: `var` holds the first
-/// cell (what a scalar variable means) and each column also lands as
-/// `var.<col>`, so a record variable's fields resolve. Fields of the
-/// previous row are dropped first. An empty `row` reads as all NULL.
-fn bind_row(
-    locals: &mut BTreeMap<String, Value<'static>>,
-    var: &str,
-    col_names: &[String],
-    row: alloc::vec::Vec<Value<'static>>,
-) {
-    let prefix = alloc::format!("{}.", var.to_ascii_lowercase());
-    locals.retain(|k, _| !k.starts_with(&prefix));
-    let mut cells = row.into_iter();
-    let first = cells.next();
-    for (i, cname) in col_names.iter().enumerate() {
-        let v = if i == 0 { first.clone() } else { cells.next() };
-        let key = alloc::format!("{prefix}{}", cname.to_ascii_lowercase());
-        locals.insert(key, v.unwrap_or(Value::Null));
-    }
-    crate::plpgsql::set_local(locals, var, first.unwrap_or(Value::Null));
-}
-
 /// 9.0.0 — run a nested block: its own variable scope, and its own
 /// EXCEPTION clause.
 ///
@@ -518,7 +497,10 @@ fn execute_nested_block(
     let shadowed: Vec<(String, Option<Value<'static>>)> = block
         .declarations
         .iter()
-        .flat_map(|d| [d.name.clone(), crate::plpgsql::alias_key(&d.name)])
+        .flat_map(|d| {
+            let names = [d.name.clone(), alias_key(&d.name)];
+            names.into_iter().chain(records::keys(locals, &d.name))
+        })
         .map(|n| (n.clone(), locals.get(&n).cloned()))
         .collect();
     let mut result = run_nested_block_body(block, current_new, old_row, locals, ctx, deferred);
@@ -550,6 +532,9 @@ fn execute_nested_block(
                         })?;
                     Ok(BodyOutcome::Return(spg_sql::ast::ReturnTarget::Expr(lit)))
                 });
+    }
+    for d in &block.declarations {
+        records::clear(locals, &d.name);
     }
     for (name, prior) in shadowed {
         match prior {
@@ -730,9 +715,16 @@ fn execute_stmts(
                         let _ = evaluated;
                     }
                     AssignTarget::Local(name) => {
+                        let field = name.split_once('.');
+                        if let Some(cause) =
+                            field.and_then(|(r, f)| records::field_error(locals, r, f))
+                        {
+                            let function = ctx.function.into();
+                            return Err(TriggerError::EvalFailed { function, cause });
+                        }
                         // stored as evaluated: the declared type is not
                         // enforced here
-                        crate::plpgsql::set_local(locals, name, evaluated);
+                        set_local(locals, name, evaluated);
                     }
                 }
             }
@@ -1004,7 +996,7 @@ fn execute_stmts(
                     let (col_names, rows) = rows_of(&substituted)?;
                     let found = !rows.is_empty();
                     let row = rows.into_iter().next().unwrap_or_default();
-                    bind_row(locals, var, &col_names, row);
+                    records::bind_row(locals, var, &col_names, row);
                     locals.insert("found".into(), spg_storage::Value::Bool(found));
                     continue;
                 }
@@ -1015,7 +1007,7 @@ fn execute_stmts(
                     "found".into(),
                     spg_storage::Value::Bool(found_after_select_into),
                 );
-                crate::plpgsql::set_local(locals, var, value);
+                set_local(locals, var, value);
             }
             PlPgSqlStmtKind::ForRange {
                 var,
@@ -1216,7 +1208,7 @@ fn execute_stmts(
                 })?;
                 let (col_names, rows) = resolver(&stmt)?;
                 for row_values in rows {
-                    bind_row(locals, var, &col_names, row_values);
+                    records::bind_row(locals, var, &col_names, row_values);
                     match execute_stmts(body, current_new, old_row, locals, ctx, deferred)? {
                         BodyOutcome::FellThrough => {}
                         BodyOutcome::Continue(t)
@@ -1262,7 +1254,7 @@ fn execute_stmts(
                 })?;
                 let (col_names, rows) = resolver(&stmt)?;
                 for row_values in rows {
-                    bind_row(locals, var, &col_names, row_values);
+                    records::bind_row(locals, var, &col_names, row_values);
                     match execute_stmts(body, current_new, old_row, locals, ctx, deferred)? {
                         BodyOutcome::FellThrough => {}
                         BodyOutcome::Continue(t)
@@ -2137,7 +2129,8 @@ fn init_locals_from_declarations(
                 }
             })?,
         };
-        locals.remove(&crate::plpgsql::alias_key(&d.name));
+        locals.remove(&alias_key(&d.name));
+        records::declare(locals, &d.name, &declared);
         locals.insert(d.name.clone(), v);
     }
     Ok(())
@@ -2207,6 +2200,7 @@ fn eval_with_new_old_and_locals(
     default_text_search_config: Option<&str>,
     subquery_resolver: Option<&SelectIntoResolver<'_>>,
 ) -> Result<Value<'static>, EvalError> {
+    records::check_fields(expr, locals)?;
     let mut rewritten = expr.clone();
     substitute_locals(&mut rewritten, locals);
     substitute_new_old(&mut rewritten, new_row, old_row, columns)?;
@@ -2585,6 +2579,7 @@ pub(crate) fn substitute_trigger_context_in_statement(
 ) -> Result<(), EvalError> {
     use spg_sql::ast::Statement;
     let mut walk = |e: &mut Expr| -> Result<(), EvalError> {
+        records::check_fields(e, locals)?;
         substitute_locals(e, locals);
         substitute_new_old(e, new_row, old_row, columns)?;
         Ok(())
@@ -2632,6 +2627,7 @@ fn substitute_trigger_context_in_select(
 ) -> Result<(), EvalError> {
     use spg_sql::ast::SelectItem;
     let mut walk = |e: &mut Expr| -> Result<(), EvalError> {
+        records::check_fields(e, locals)?;
         substitute_locals(e, locals);
         substitute_new_old(e, new_row, old_row, columns)?;
         Ok(())

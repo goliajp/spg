@@ -205,6 +205,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         "55006"
     } else if msg.contains("sequence must be in same schema as table it is linked to")
         || msg.contains("ON CONFLICT does not support deferrable")
+        || msg.contains("\" is not assigned yet")
     {
         "55000"
     } else if msg.contains("current database cannot be renamed") {
@@ -447,16 +448,15 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     {
         "22039"
     } else if msg.contains("is not an existing enum label")
-            // v7.39 (read01 round 234) — the jsonb modification family's
-            // refusals are PG's 22023 INVALID_PARAMETER_VALUE too.
+            // the jsonb modification family's refusals are 22023 too
             || msg.contains("cannot delete from scalar")
             || msg.contains("cannot delete path in scalar")
             || msg.contains("cannot set path in scalar")
             || msg.contains("cannot delete from object using integer index")
     {
         "22023"
-    // DROP IDENTITY on a plain column.
-    } else if msg.contains("is not an identity column") {
+    // DROP IDENTITY on a plain column; a PL/pgSQL record's missing field
+    } else if msg.contains("is not an identity column") || msg.contains("\" has no field \"") {
         "42703"
     // A duplicate relation (table / index / view / sequence) is 42P07.
     } else if msg.contains("relation \"") && msg.contains("already exists") {
