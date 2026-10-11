@@ -129,19 +129,22 @@ fn an_exception_handler_survives_being_stored() {
 }
 
 #[test]
-fn a_body_that_writes_is_refused_not_silently_dropped() {
-    // The call arrives through expression evaluation, which holds the engine
-    // immutably. Silently discarding the write would be the worst answer.
+fn a_body_that_writes_runs_once_or_is_refused_not_silently_dropped() {
+    // 9.2.0 — a SELECT with no FROM runs it once, its write kept, as PG18
+    // does. Called once per row it is still refused: silently discarding
+    // the write would be the worst answer.
     let mut e = seeded();
     ok(
         &mut e,
         "CREATE FUNCTION writes(x int) RETURNS int AS $$ \
          BEGIN INSERT INTO t VALUES (x, 'w'); RETURN x; END; $$ LANGUAGE plpgsql",
     );
-    let msg = err(&mut e, "SELECT writes(9)");
-    assert!(msg.contains("cannot be called from an expression"), "{msg}");
+    assert_eq!(r1(&mut e, "SELECT writes(9)"), "9");
+    assert_eq!(r1(&mut e, "SELECT count(*) FROM t"), "4");
+    let msg = err(&mut e, "SELECT writes(id) FROM t");
+    assert!(msg.contains("writes (INSERT / UPDATE / DELETE)"), "{msg}");
     // And nothing was written.
-    assert_eq!(r1(&mut e, "SELECT count(*) FROM t"), "3");
+    assert_eq!(r1(&mut e, "SELECT count(*) FROM t"), "4");
 }
 
 #[test]

@@ -91,7 +91,7 @@ pub(crate) fn called_as_function(name: &str, types: &[&str]) -> String {
     )
 }
 
-fn input_types(f: &FunctionDef) -> Vec<String> {
+pub(crate) fn input_types(f: &FunctionDef) -> Vec<String> {
     spg_storage::function_arg_types(&spg_storage::signature::input_args(&f.args_repr))
 }
 
@@ -189,7 +189,7 @@ impl Engine {
         let names =
             spg_storage::function_arg_names(&spg_storage::signature::input_args(&def.args_repr));
         if def.language.eq_ignore_ascii_case("plpgsql") {
-            return self.call_plpgsql_procedure(&def, &names, &declared, values);
+            return self.call_plpgsql_procedure(&def, values);
         }
         self.call_sql_procedure(&def, &names, &declared, &values)
     }
@@ -258,41 +258,9 @@ impl Engine {
     fn call_plpgsql_procedure(
         &mut self,
         def: &FunctionDef,
-        names: &[String],
-        declared: &[String],
         values: Vec<Value<'static>>,
     ) -> Result<QueryResult, EngineError> {
-        use spg_sql::ast::{FunctionArgType, PlPgSqlBlock, PlPgSqlDeclare, PlPgSqlStmt};
-        let body = spg_sql::parse_function_body(def.body.trim())
-            .map_err(|e| EngineError::Unsupported(alloc::format!("{e}")))?;
-        let mut declarations = Vec::new();
-        // each argument is the local `$n`, and the local it is named too
-        for (i, ((name, ty), v)) in names.iter().zip(declared).zip(values).enumerate() {
-            let value = crate::substitute::value_to_literal_expr_permissive(v)?;
-            let named = (!name.is_empty()).then(|| name.to_ascii_lowercase());
-            for name in core::iter::once(alloc::format!("${}", i + 1)).chain(named) {
-                declarations.push(PlPgSqlDeclare {
-                    name,
-                    ty: FunctionArgType::Raw(ty.clone()),
-                    default: Some(value.clone()),
-                });
-            }
-        }
-        let outer = PlPgSqlBlock {
-            label: None,
-            declarations,
-            statements: alloc::vec![PlPgSqlStmt::new(spg_sql::ast::PlPgSqlStmtKind::Block(
-                alloc::boxed::Box::new(body)
-            ))],
-            exception_handlers: Vec::new(),
-        };
-        let routine = alloc::format!(
-            "{}({})",
-            spg_sql::namespace::bare_of(&def.name),
-            crate::system_catalog::canonical_arg_types(&spg_storage::signature::input_args(
-                &def.args_repr
-            ))
-        );
-        self.exec_do_block(outer, &routine)
+        let outer = crate::plpgsql::with_arguments(def, values)?;
+        self.exec_do_block(outer, &crate::plpgsql::routine_label(def))
     }
 }

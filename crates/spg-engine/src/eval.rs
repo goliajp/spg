@@ -827,6 +827,13 @@ pub enum EvalError {
     /// threaten a native stack overflow; we bail out with an error the way
     /// PG's `check_stack_depth()` does instead of aborting the process.
     StackDepthExceeded,
+    /// 9.2.0 — a call reached a plpgsql body that writes, which only a
+    /// caller holding the engine writably can run: the function, and the
+    /// arguments as its parameters declare them.
+    WritingCall {
+        def: alloc::boxed::Box<spg_storage::FunctionDef>,
+        args: Vec<Value<'static>>,
+    },
 }
 
 impl core::fmt::Display for EvalError {
@@ -877,6 +884,12 @@ impl core::fmt::Display for EvalError {
             Self::StackDepthExceeded => {
                 f.write_str("stack depth limit exceeded (expression nested too deeply)")
             }
+            Self::WritingCall { def, .. } => write!(
+                f,
+                "function {} writes (INSERT / UPDATE / DELETE), which is supported only when a \
+                 SELECT with no FROM calls it",
+                spg_sql::namespace::bare_of(&def.name)
+            ),
         }
     }
 }
@@ -6703,6 +6716,15 @@ impl crate::Engine {
             spg_sql::parse_function_body(def.body.trim()).map_err(|e| EvalError::TypeMismatch {
                 detail: alloc::format!("function {:?} body does not parse: {e}", def.name),
             })?;
+        // a body that writes is left to the caller that can let it, before
+        // any of it runs
+        if crate::writing_calls::body_writes(&block) {
+            let def = alloc::boxed::Box::new(def.clone());
+            return Err(EvalError::WritingCall {
+                def,
+                args: args.values.clone(),
+            });
+        }
         let dts = self
             .session_param("default_text_search_config")
             .map(alloc::string::String::from);
@@ -6777,37 +6799,15 @@ impl crate::Engine {
             dts.as_deref(),
             Some(&select_into),
             Some(&for_query),
-            // A scalar call has no set to build; RETURN NEXT / RETURN QUERY are
-            // errors here, as in PG.
-            // (second None below: the read path holds the engine immutably, so
-            // RAISE messages have nowhere session-bound to go — B3 residual.)
+            // no set to build, and no session for RAISE: the engine is held
+            // immutably here
             None,
             None,
         )
         .map_err(|e| EvalError::TypeMismatch {
             detail: alloc::format!("{e}"),
         })?;
-        let declared = def.returns.trim();
-        let Some(v) = out else {
-            if declared.eq_ignore_ascii_case("VOID") {
-                return Ok(Value::Null);
-            }
-            // PG: a non-void function that falls out of the bottom.
-            return Err(EvalError::TypeMismatch {
-                detail: alloc::format!(
-                    "control reached end of function {:?} without RETURN",
-                    def.name
-                ),
-            });
-        };
-        if declared.eq_ignore_ascii_case("VOID") {
-            return Ok(Value::Null);
-        }
-        crate::eval::cast::cast_value(
-            v.into_owned(),
-            spg_sql::ast::CastTarget::Named(alloc::string::String::from(declared)),
-        )
-        .or_else(|_| Ok(Value::Null))
+        crate::writing_calls::scalar_result(def, out)
     }
 }
 
@@ -6885,7 +6885,6 @@ impl crate::Engine {
             Some(&select_into),
             Some(&for_query),
             Some(&sink),
-            // Read path — immutable engine borrow; B3 residual.
             None,
         )
         .map_err(|e| EvalError::TypeMismatch {

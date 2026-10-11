@@ -120,6 +120,7 @@ mod view_options;
 mod violations;
 mod volatile_order;
 mod wildcard_positions;
+mod writing_calls;
 #[cfg(feature = "std")]
 pub use handle::{Section, SectionToken};
 #[cfg(feature = "std")]

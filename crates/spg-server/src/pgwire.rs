@@ -2830,22 +2830,15 @@ fn execute_with_role(
         ));
     }
     // v7.39 (read01 round 84) — the read-only `&self` executor reads the
-    // COMMITTED base tables; it does not consult an open transaction's
-    // uncommitted working set (that lives in the `&mut` executor's transaction
-    // buffer). So inside a `BEGIN … ` block a SELECT routed to the read path
-    // could not see the transaction's own INSERT / UPDATE / DELETE —
-    // read-your-own-writes was broken over the wire, while the embedded API
-    // (which always uses the `&mut` execute path) saw them and passed its tests.
-    // In a transaction, take the write lock so the SELECT runs through the
-    // executor that threads the transaction snapshot. Autocommit reads keep the
-    // shared read lock (correct: they see committed data, and stay parallel).
+    // COMMITTED tables, not an open transaction's own writes, so in a
+    // transaction a SELECT takes the write path, which threads the
+    // transaction's snapshot. Autocommit reads keep the shared read lock.
     if is_read && !conn_in_tx {
-        // 9.2.0 — a read waits while a table it reads is locked against
-        // it (`LOCK TABLE`, a DDL statement waiting): retried outside the
-        // engine lock, as every other wait is.
+        // 9.2.0 — a read waits out a lock on a table it reads (`LOCK
+        // TABLE`, a DDL waiting), retried outside the engine lock
         let deadline = lock_wait_deadline(settings);
         let mut waits = 0u32;
-        loop {
+        let r = loop {
             let r = {
                 let engine = crate::handles::read(state)
                     .map_err(|_| EngineError::Unsupported("engine rwlock poisoned".into()))?;
@@ -2868,118 +2861,125 @@ fn execute_with_role(
             }
             crate::lock_wait_backoff(waits);
             waits += 1;
-        }
-    } else {
-        // v7.39 (round 299, E3 Phase 2) — the blocking `FOR UPDATE`
-        // wait lives HERE, outside the engine lock.
-        //
-        // PG blocks until the holder commits, then proceeds. SPG cannot
-        // block inside the engine write lock: that would stop every
-        // connection, including the one whose COMMIT releases the row —
-        // the wait would deadlock the server against itself. So the
-        // engine reports `LockWouldBlock` and the retry happens after
-        // the guard drops.
-        //
-        // Re-attempting also re-registers the wait edge, which is what
-        // lets the lock manager's cycle detector fire: two transactions
-        // waiting on each other resolve to 40P01 instead of spinning.
-        let deadline = lock_wait_deadline(settings);
-        let mut waits = 0u32;
-        // 9.2.0 — a statement first runs next to other connections' (a
-        // read section); the engine sends back, before it does anything,
-        // one that writes the committed database, and it runs again alone.
-        // 9.2.0 (N4c) — a COMMIT too, when this host logs its rows.
-        let splits = state.wal.is_some() && crate::statement_commits(sql);
-        let mut section = crate::handles::Section::first(
-            crate::statement_starts_alone(sql, conn_in_tx) && !splits,
+        };
+        // a PL/pgSQL body that writes runs on the write path below
+        let writes = matches!(
+            &r,
+            Err(EngineError::Eval(
+                spg_engine::eval::EvalError::WritingCall { .. }
+            ))
         );
-        loop {
-            let attempt = {
-                let mut engine = section
-                    .enter(state)
-                    .map_err(|_| EngineError::Unsupported("engine rwlock poisoned".into()))?;
-                if state.wal.is_some() {
-                    engine.request_row_redo();
-                    engine.request_split_commit();
-                }
-                let r = engine.execute_in_with_cancel(sql, tx_id, cancel);
-                if let Some(next) = crate::handles::Section::retry(&r) {
-                    section = next;
-                    continue;
-                }
-                // v7.39 (round 740) — matview delta ground-truth trace,
-                // opt-in; reads the engine's public counters.
-                if std::env::var("SPG_MATVIEW_TRACE").is_ok() {
-                    use core::sync::atomic::Ordering;
-                    eprintln!(
-                        "spg-server: matview-trace sql={:?} fanout={} applied={} bailed={}",
-                        &sql[..sql.len().min(60)],
-                        spg_engine::MATVIEW_FANOUT_BUFFERED.load(Ordering::Relaxed),
-                        spg_engine::MATVIEW_DELTA_APPLIED.load(Ordering::Relaxed),
-                        spg_engine::MATVIEW_DELTA_BAILED.load(Ordering::Relaxed),
-                    );
-                }
-                // v7.40.12 — how long `pg_sleep` asked the host to
-                // sleep. Read while the guard is still held so no other
-                // connection's request can be picked up; the sleep
-                // itself happens below, with the guard gone.
-                let sleep_us = engine.take_pending_sleep_us();
-                if !matches!(
-                    r,
-                    Err(EngineError::LockWouldBlock | EngineError::DeferrableWouldBlock)
-                ) {
-                    log(&mut engine, &r);
-                }
-                (r, sleep_us)
-            }; // guard drops here — the holder can now commit
-            let (attempt, sleep_us) = attempt;
-            // v7.40.12 — serve the sleep out here. PG's `pg_sleep`
-            // stalls nobody, so this must not hold the engine lock;
-            // measured, PG takes 2,082 ms for `pg_sleep(2)` and answers
-            // `canceling statement due to statement timeout` at 579 ms
-            // when `statement_timeout` is 500 ms, while `lock_timeout`
-            // does not touch it.
-            if sleep_us > 0 && attempt.is_ok() {
-                serve_pg_sleep(sleep_us, cancel)?;
+        if !writes || !role.can_write() {
+            return r;
+        }
+    }
+
+    // v7.39 (round 299, E3 Phase 2) — the blocking `FOR UPDATE`
+    // wait lives HERE, outside the engine lock.
+    //
+    // PG blocks until the holder commits, then proceeds. SPG cannot
+    // block inside the engine write lock: that would stop every
+    // connection, including the one whose COMMIT releases the row —
+    // the wait would deadlock the server against itself. So the
+    // engine reports `LockWouldBlock` and the retry happens after
+    // the guard drops.
+    //
+    // Re-attempting also re-registers the wait edge, which is what
+    // lets the lock manager's cycle detector fire: two transactions
+    // waiting on each other resolve to 40P01 instead of spinning.
+    let deadline = lock_wait_deadline(settings);
+    let mut waits = 0u32;
+    // 9.2.0 — a statement first runs next to other connections' (a
+    // read section); the engine sends back, before it does anything,
+    // one that writes the committed database, and it runs again alone.
+    // 9.2.0 (N4c) — a COMMIT too, when this host logs its rows.
+    let splits = state.wal.is_some() && crate::statement_commits(sql);
+    let mut section =
+        crate::handles::Section::first(crate::statement_starts_alone(sql, conn_in_tx) && !splits);
+    loop {
+        let attempt = {
+            let mut engine = section
+                .enter(state)
+                .map_err(|_| EngineError::Unsupported("engine rwlock poisoned".into()))?;
+            if state.wal.is_some() {
+                engine.request_row_redo();
+                engine.request_split_commit();
             }
-            match attempt {
-                // v7.40.12 — a deferrable reader waiting for a safe
-                // snapshot. Same shape as a row lock: retry with the
-                // guard dropped, so the transaction it waits for can
-                // commit. Different DEADLINE, though — measured on
-                // PG 18.6, `statement_timeout` cancels this wait and
-                // `lock_timeout` does not, so the cancel token (which
-                // carries statement_timeout) is the judge here.
-                Err(EngineError::DeferrableWouldBlock) => {
-                    if cancel.is_cancelled() {
-                        // 9.0.4 — `Cancelled`, not a message. The token
-                        // trips for two reasons, and only the variant
-                        // reaches the mapping that tells them apart: a
-                        // spelled-out message lands on the catch-all
-                        // 42000, so a client waiting for 57014 sees a
-                        // class it reads as a programming error.
-                        return Err(crate::failed_wait(state, tx_id, EngineError::Cancelled));
-                    }
-                    crate::lock_wait_backoff(waits);
-                    waits += 1;
-                }
-                Err(EngineError::LockWouldBlock) => {
-                    if let Some(d) = deadline
-                        && std::time::Instant::now() >= d
-                    {
-                        return Err(crate::failed_wait(
-                            state,
-                            tx_id,
-                            EngineError::Unsupported(
-                                "canceling statement due to lock timeout".into(),
-                            ),
-                        ));
-                    }
-                    crate::lock_wait_backoff(waits);
-                    waits += 1;
-                }
-                other => return other,
+            let r = engine.execute_in_with_cancel(sql, tx_id, cancel);
+            if let Some(next) = crate::handles::Section::retry(&r) {
+                section = next;
+                continue;
             }
+            // v7.39 (round 740) — matview delta ground-truth trace,
+            // opt-in; reads the engine's public counters.
+            if std::env::var("SPG_MATVIEW_TRACE").is_ok() {
+                use core::sync::atomic::Ordering;
+                eprintln!(
+                    "spg-server: matview-trace sql={:?} fanout={} applied={} bailed={}",
+                    &sql[..sql.len().min(60)],
+                    spg_engine::MATVIEW_FANOUT_BUFFERED.load(Ordering::Relaxed),
+                    spg_engine::MATVIEW_DELTA_APPLIED.load(Ordering::Relaxed),
+                    spg_engine::MATVIEW_DELTA_BAILED.load(Ordering::Relaxed),
+                );
+            }
+            // v7.40.12 — how long `pg_sleep` asked the host to
+            // sleep. Read while the guard is still held so no other
+            // connection's request can be picked up; the sleep
+            // itself happens below, with the guard gone.
+            let sleep_us = engine.take_pending_sleep_us();
+            if !matches!(
+                r,
+                Err(EngineError::LockWouldBlock | EngineError::DeferrableWouldBlock)
+            ) {
+                log(&mut engine, &r);
+            }
+            (r, sleep_us)
+        }; // guard drops here — the holder can now commit
+        let (attempt, sleep_us) = attempt;
+        // v7.40.12 — serve the sleep out here. PG's `pg_sleep`
+        // stalls nobody, so this must not hold the engine lock;
+        // measured, PG takes 2,082 ms for `pg_sleep(2)` and answers
+        // `canceling statement due to statement timeout` at 579 ms
+        // when `statement_timeout` is 500 ms, while `lock_timeout`
+        // does not touch it.
+        if sleep_us > 0 && attempt.is_ok() {
+            serve_pg_sleep(sleep_us, cancel)?;
+        }
+        match attempt {
+            // v7.40.12 — a deferrable reader waiting for a safe
+            // snapshot. Same shape as a row lock: retry with the
+            // guard dropped, so the transaction it waits for can
+            // commit. Different DEADLINE, though — measured on
+            // PG 18.6, `statement_timeout` cancels this wait and
+            // `lock_timeout` does not, so the cancel token (which
+            // carries statement_timeout) is the judge here.
+            Err(EngineError::DeferrableWouldBlock) => {
+                if cancel.is_cancelled() {
+                    // 9.0.4 — `Cancelled`, not a message. The token
+                    // trips for two reasons, and only the variant
+                    // reaches the mapping that tells them apart: a
+                    // spelled-out message lands on the catch-all
+                    // 42000, so a client waiting for 57014 sees a
+                    // class it reads as a programming error.
+                    return Err(crate::failed_wait(state, tx_id, EngineError::Cancelled));
+                }
+                crate::lock_wait_backoff(waits);
+                waits += 1;
+            }
+            Err(EngineError::LockWouldBlock) => {
+                if let Some(d) = deadline
+                    && std::time::Instant::now() >= d
+                {
+                    return Err(crate::failed_wait(
+                        state,
+                        tx_id,
+                        EngineError::Unsupported("canceling statement due to lock timeout".into()),
+                    ));
+                }
+                crate::lock_wait_backoff(waits);
+                waits += 1;
+            }
+            other => return other,
         }
     }
 }

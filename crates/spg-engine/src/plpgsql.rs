@@ -9,6 +9,22 @@ use spg_storage::{StorageError, Value};
 
 use crate::{CancelToken, Engine, EngineError, QueryResult, eval, triggers};
 
+mod routine;
+mod subqueries;
+
+pub(crate) use routine::{routine_label, with_arguments};
+
+/// The callbacks a body run with the engine writable reaches it through.
+pub(crate) struct LiveHooks<'h> {
+    pub(crate) dts: Option<&'h str>,
+    pub(crate) select_into: &'h triggers::SelectIntoResolver<'h>,
+    pub(crate) for_query: &'h triggers::ForQueryResolver<'h>,
+    pub(crate) notices: &'h triggers::NoticeSink,
+    pub(crate) write: &'h triggers::WriteResolver<'h>,
+    pub(crate) savepoint: &'h dyn Fn(triggers::BlockSavepoint),
+    pub(crate) at: &'h core::cell::Cell<(u32, &'static str)>,
+}
+
 impl Engine {
     /// A DO block, or a procedure's body, run as one statement: its SQL
     /// goes through the regular execute path, and an error leaves nothing
@@ -18,16 +34,38 @@ impl Engine {
         body: spg_sql::ast::PlPgSqlBlock,
         routine: &str,
     ) -> Result<QueryResult, EngineError> {
-        // v7.16.2 — pre-resolve every subquery the body's
-        // expressions reach. `eval::eval_expr` errors on
-        // unresolved Exists/ScalarSubquery/InSubquery; the
-        // top-level SELECT path runs `resolve_select_subqueries`
-        // for the caller — for plpgsql we have to do the
-        // equivalent before the body walker runs. Catches the
-        // mailrs idiom `IF EXISTS (SELECT 1 FROM
+        // v7.16.2 — pre-resolve every subquery the body's expressions
+        // reach; the interpreter's evaluator errors on unresolved ones.
+        // Catches the mailrs idiom `IF EXISTS (SELECT 1 FROM
         // information_schema.columns WHERE …) THEN …`.
         let mut body = body;
         self.resolve_plpgsql_block_subqueries(&mut body, CancelToken::none())?;
+        self.run_plpgsql_live(routine, |h| {
+            triggers::execute_do_block_live(
+                &body,
+                h.dts,
+                Some(h.select_into),
+                Some(h.for_query),
+                Some(h.notices),
+                h.write,
+                h.savepoint,
+                Some(h.at),
+            )
+        })?;
+        Ok(QueryResult::CommandOk {
+            affected: 0,
+            modified_catalog: self.catalog_change_is_committed(),
+        })
+    }
+
+    /// Run a PL/pgSQL body with the engine writable, through `run`: its
+    /// SQL goes through the regular execute path, and an error leaves
+    /// nothing behind.
+    pub(crate) fn run_plpgsql_live<R>(
+        &mut self,
+        routine: &str,
+        run: impl FnOnce(&LiveHooks<'_>) -> Result<R, triggers::TriggerError>,
+    ) -> Result<R, EngineError> {
         let dts = self
             .session_param("default_text_search_config")
             .map(String::from);
@@ -162,183 +200,50 @@ impl Engine {
         // so an error can end with PostgreSQL's `CONTEXT:  PL/pgSQL
         // function inline_code_block line N at <KIND>`.
         let at: core::cell::Cell<(u32, &'static str)> = core::cell::Cell::new((0, ""));
-        let outcome = triggers::execute_do_block_live(
-            &body,
-            dts.as_deref(),
-            Some(&resolver_fn),
-            Some(&for_query_fn),
-            Some(&raise_sink),
-            &write_fn,
-            &savepoint_fn,
-            Some(&at),
-        );
+        let hooks = LiveHooks {
+            dts: dts.as_deref(),
+            select_into: &resolver_fn,
+            for_query: &for_query_fn,
+            notices: &raise_sink,
+            write: &write_fn,
+            savepoint: &savepoint_fn,
+            at: &at,
+        };
+        let outcome = run(&hooks);
         // v7.39 (round 757, F31-B3) — deliver the body's RAISE messages
         // even when it errored afterwards (PG sends the notices raised
         // before the failure, then the error).
         engine_cell.borrow_mut().drain_raise_sink(raise_sink);
-        if let Err(e) = outcome {
-            *engine_cell.borrow_mut().active_catalog_mut() = before;
-            // PostgreSQL's CONTEXT line, from the statement the walker was on
-            let (line, kind) = at.get();
-            if line > 0 {
-                engine_cell.borrow_mut().set_error_context(alloc::format!(
-                    "PL/pgSQL function {routine} line {line} at {kind}"
-                ));
-            }
-            if let Some(engine_err) = failed_with.into_inner() {
-                return Err(engine_err);
-            }
-            return Err(match e {
-                triggers::TriggerError::RaiseException {
-                    message, sqlstate, ..
-                } => EngineError::Raised {
-                    // 9.0.0 — the block may name its own, through
-                    // `SQLSTATE '…'`, a condition name, or
-                    // `USING ERRCODE`. P0001 is PG's default for a
-                    // `RAISE EXCEPTION` that names none.
-                    sqlstate: sqlstate.map_or(alloc::borrow::Cow::Borrowed("P0001"), Into::into),
-                    message,
-                },
-                triggers::TriggerError::Sql {
-                    sqlstate, message, ..
-                } => EngineError::Raised { sqlstate, message },
-                triggers::TriggerError::EvalFailed { cause, .. } => EngineError::Eval(cause),
-                other => EngineError::Storage(StorageError::Corrupt(alloc::format!("DO: {other}"))),
-            });
+        let e = match outcome {
+            Ok(r) => return Ok(r),
+            Err(e) => e,
+        };
+        *engine_cell.borrow_mut().active_catalog_mut() = before;
+        // PostgreSQL's CONTEXT line, from the statement the walker was on
+        let (line, kind) = at.get();
+        if line > 0 {
+            engine_cell.borrow_mut().set_error_context(alloc::format!(
+                "PL/pgSQL function {routine} line {line} at {kind}"
+            ));
         }
-        Ok(QueryResult::CommandOk {
-            affected: 0,
-            modified_catalog: self.catalog_change_is_committed(),
+        if let Some(engine_err) = failed_with.into_inner() {
+            return Err(engine_err);
+        }
+        Err(match e {
+            triggers::TriggerError::RaiseException {
+                message, sqlstate, ..
+            } => EngineError::Raised {
+                // 9.0.0 — the block may name its own, through `SQLSTATE
+                // '…'`, a condition name, or `USING ERRCODE`. P0001 is
+                // PG's default for a `RAISE EXCEPTION` that names none.
+                sqlstate: sqlstate.map_or(alloc::borrow::Cow::Borrowed("P0001"), Into::into),
+                message,
+            },
+            triggers::TriggerError::Sql {
+                sqlstate, message, ..
+            } => EngineError::Raised { sqlstate, message },
+            triggers::TriggerError::EvalFailed { cause, .. } => EngineError::Eval(cause),
+            other => EngineError::Storage(StorageError::Corrupt(alloc::format!("DO: {other}"))),
         })
-    }
-
-    /// v7.16.2 — resolve every subquery inside a PlPgSqlBlock's
-    /// expression slots so the downstream trigger-flavoured
-    /// evaluator (which expects pre-resolved Expr::Literal /
-    /// Binary chains) doesn't trip on raw Exists/ScalarSubquery
-    /// nodes. Walks IF conditions, Assign values, RAISE args.
-    /// EmbeddedSql statements re-enter the engine for execution
-    /// later so their subqueries get the normal SELECT-side
-    /// resolution.
-    fn resolve_plpgsql_block_subqueries(
-        &self,
-        block: &mut spg_sql::ast::PlPgSqlBlock,
-        cancel: CancelToken<'_>,
-    ) -> Result<(), EngineError> {
-        for d in &mut block.declarations {
-            if let Some(e) = &mut d.default {
-                self.resolve_expr_subqueries(e, cancel)?;
-            }
-        }
-        self.resolve_plpgsql_stmts_subqueries(&mut block.statements, cancel)?;
-        // 9.0.0 — and the handler bodies, which this walker skipped: a
-        // subquery inside `EXCEPTION WHEN others THEN x := (SELECT …)`
-        // reached the trigger-flavoured evaluator unresolved.
-        for h in &mut block.exception_handlers {
-            self.resolve_plpgsql_stmts_subqueries(&mut h.body, cancel)?;
-        }
-        Ok(())
-    }
-
-    fn resolve_plpgsql_stmts_subqueries(
-        &self,
-        stmts: &mut [spg_sql::ast::PlPgSqlStmt],
-        cancel: CancelToken<'_>,
-    ) -> Result<(), EngineError> {
-        use spg_sql::ast::PlPgSqlStmtKind;
-        for stmt in stmts {
-            match &mut stmt.kind {
-                PlPgSqlStmtKind::Block(b) => {
-                    self.resolve_plpgsql_block_subqueries(b, cancel)?;
-                }
-                PlPgSqlStmtKind::Assign { value, .. } => {
-                    self.resolve_expr_subqueries(value, cancel)?;
-                }
-                PlPgSqlStmtKind::Return(spg_sql::ast::ReturnTarget::Expr(e)) => {
-                    self.resolve_expr_subqueries(e, cancel)?;
-                }
-                PlPgSqlStmtKind::Return(_) => {}
-                // v7.39 (read01 round 66) — the set-building statements.
-                PlPgSqlStmtKind::ReturnNext(e) => {
-                    self.resolve_expr_subqueries(e, cancel)?;
-                }
-                PlPgSqlStmtKind::ReturnQuery(_) => {}
-                PlPgSqlStmtKind::ReturnQueryExecute { sql } => {
-                    self.resolve_expr_subqueries(sql, cancel)?;
-                }
-                PlPgSqlStmtKind::If {
-                    branches,
-                    else_branch,
-                } => {
-                    for (cond, body) in branches.iter_mut() {
-                        self.resolve_expr_subqueries(cond, cancel)?;
-                        self.resolve_plpgsql_stmts_subqueries(body, cancel)?;
-                    }
-                    self.resolve_plpgsql_stmts_subqueries(else_branch, cancel)?;
-                }
-                PlPgSqlStmtKind::Raise { args, .. } => {
-                    for a in args {
-                        self.resolve_expr_subqueries(a, cancel)?;
-                    }
-                }
-                PlPgSqlStmtKind::Assert { condition, message } => {
-                    self.resolve_expr_subqueries(condition, cancel)?;
-                    if let Some(m) = message {
-                        self.resolve_expr_subqueries(m, cancel)?;
-                    }
-                }
-                PlPgSqlStmtKind::While {
-                    condition, body, ..
-                } => {
-                    self.resolve_expr_subqueries(condition, cancel)?;
-                    self.resolve_plpgsql_stmts_subqueries(body, cancel)?;
-                }
-                PlPgSqlStmtKind::ForRange {
-                    start, end, body, ..
-                } => {
-                    self.resolve_expr_subqueries(start, cancel)?;
-                    self.resolve_expr_subqueries(end, cancel)?;
-                    self.resolve_plpgsql_stmts_subqueries(body, cancel)?;
-                }
-                PlPgSqlStmtKind::Loop { body, .. } => {
-                    self.resolve_plpgsql_stmts_subqueries(body, cancel)?;
-                }
-                PlPgSqlStmtKind::Exit { when, label } => {
-                    if let Some(cond) = when {
-                        self.resolve_expr_subqueries(cond, cancel)?;
-                    }
-                }
-                PlPgSqlStmtKind::Continue { when, label } => {
-                    if let Some(cond) = when {
-                        self.resolve_expr_subqueries(cond, cancel)?;
-                    }
-                }
-                PlPgSqlStmtKind::ExecuteDynamic { sql } => {
-                    self.resolve_expr_subqueries(sql, cancel)?;
-                }
-                PlPgSqlStmtKind::ForQuery { query, body, .. } => {
-                    self.resolve_select_subqueries(query, cancel)?;
-                    self.resolve_plpgsql_stmts_subqueries(body, cancel)?;
-                }
-                PlPgSqlStmtKind::ForExecute { sql_expr, body, .. } => {
-                    self.resolve_expr_subqueries(sql_expr, cancel)?;
-                    self.resolve_plpgsql_stmts_subqueries(body, cancel)?;
-                }
-                PlPgSqlStmtKind::EmbeddedSql(_) => {
-                    // Embedded SQL goes back through execute_stmt
-                    // _with_cancel which runs the SELECT-side
-                    // resolver itself; nothing to do here.
-                }
-                PlPgSqlStmtKind::SelectInto { body, .. } => {
-                    // SELECT INTO runs through Engine::execute
-                    // when reached, so subquery resolution
-                    // happens via the normal SELECT-side path.
-                    // Still walk for nested subqueries inside
-                    // the SELECT body so eval doesn't trip.
-                    self.resolve_select_subqueries(body, cancel)?;
-                }
-            }
-        }
-        Ok(())
     }
 }

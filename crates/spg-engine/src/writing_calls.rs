@@ -1,0 +1,172 @@
+//! A PL/pgSQL function whose body writes, called from a SELECT with no
+//! FROM: `SELECT add_user('x')`. Expression evaluation holds the engine
+//! immutably, so the body cannot write there; such a SELECT has one row,
+//! so the call runs once, before the statement, where the engine is
+//! writable, and the statement reads its value. PostgreSQL 18.6 runs it.
+
+use alloc::vec::Vec;
+
+use spg_sql::ast::{Expr, PlPgSqlStmt, PlPgSqlStmtKind, SelectItem, Statement};
+use spg_storage::{FunctionDef, Value};
+
+use crate::eval::EvalError;
+use crate::{CancelToken, Engine, EngineError, triggers};
+
+/// Whether a body writes: an INSERT, UPDATE, DELETE or MERGE it runs.
+pub(crate) fn body_writes(block: &spg_sql::ast::PlPgSqlBlock) -> bool {
+    fn any(stmts: &[PlPgSqlStmt]) -> bool {
+        stmts.iter().any(|s| match &s.kind {
+            PlPgSqlStmtKind::EmbeddedSql(st) => matches!(
+                **st,
+                Statement::Insert(_)
+                    | Statement::Update(_)
+                    | Statement::Delete(_)
+                    | Statement::Merge(_)
+            ),
+            PlPgSqlStmtKind::Block(b) => body_writes(b),
+            PlPgSqlStmtKind::If {
+                branches,
+                else_branch,
+            } => branches.iter().any(|(_, b)| any(b)) || any(else_branch),
+            PlPgSqlStmtKind::While { body, .. }
+            | PlPgSqlStmtKind::ForRange { body, .. }
+            | PlPgSqlStmtKind::Loop { body, .. }
+            | PlPgSqlStmtKind::ForQuery { body, .. }
+            | PlPgSqlStmtKind::ForExecute { body, .. } => any(body),
+            _ => false,
+        })
+    }
+    any(&block.statements) || block.exception_handlers.iter().any(|h| any(&h.body))
+}
+
+impl Engine {
+    /// Each call in a no-FROM SELECT's list to a function whose body
+    /// writes, run now and read as its value.
+    pub(crate) fn pre_resolve_writing_calls(
+        &mut self,
+        stmt: &mut Statement,
+    ) -> Result<(), EngineError> {
+        let Statement::Select(s) = stmt else {
+            return Ok(());
+        };
+        if s.from.is_some() || !s.unions.is_empty() || !s.ctes.is_empty() {
+            return Ok(());
+        }
+        let mut failed: Option<EngineError> = None;
+        for item in &mut s.items {
+            let SelectItem::Expr { expr, alias } = item else {
+                continue;
+            };
+            let named = spg_sql::ast::figure_column_name(expr);
+            let mut replaced = false;
+            crate::expr_analysis::rewrite_nodes_mut(expr, &mut |n| {
+                let Expr::FunctionCall { name, .. } = n else {
+                    return false;
+                };
+                // only a name a writing body answers to is probed: the probe
+                // runs any other call once more
+                let writes = |f: &&FunctionDef| {
+                    f.language.eq_ignore_ascii_case("plpgsql")
+                        && spg_sql::parse_function_body(f.body.trim())
+                            .is_ok_and(|b| body_writes(&b))
+                };
+                let fns = self.active_catalog().functions_on_path(name);
+                if failed.is_some() || !fns.iter().any(writes) {
+                    return false;
+                }
+                match self.writing_call_value(n) {
+                    Ok(Some(e)) => {
+                        *n = e;
+                        replaced = true;
+                        true
+                    }
+                    Ok(None) => false,
+                    Err(e) => {
+                        failed = Some(e);
+                        true
+                    }
+                }
+            });
+            if replaced && alias.is_none() {
+                *alias = named;
+            }
+        }
+        failed.map_or(Ok(()), Err)
+    }
+
+    /// The call `e` as its value, when evaluating it reaches a body that
+    /// writes; `None` for any other call, which evaluation answers itself.
+    fn writing_call_value(&mut self, e: &Expr) -> Result<Option<Expr>, EngineError> {
+        let probe = spg_sql::ast::SelectStatement {
+            items: alloc::vec![SelectItem::Expr {
+                expr: e.clone(),
+                alias: None
+            }],
+            ..spg_sql::ast::SelectStatement::default()
+        };
+        let (def, args) = match self.exec_select_cancel(&probe, CancelToken::none()) {
+            Err(EngineError::Eval(EvalError::WritingCall { def, args })) => (def, args),
+            _ => return Ok(None),
+        };
+        let v = self.call_writing_function(&def, args)?;
+        let literal = crate::substitute::value_to_literal_expr_permissive(v)?;
+        Ok(Some(Expr::Cast {
+            expr: alloc::boxed::Box::new(literal),
+            target: crate::eval::declared_return_cast_target(def.returns.trim()),
+        }))
+    }
+
+    /// Run a writing body with the engine writable, as a DO block runs.
+    fn call_writing_function(
+        &mut self,
+        def: &FunctionDef,
+        values: Vec<Value<'static>>,
+    ) -> Result<Value<'static>, EngineError> {
+        let mut block = crate::plpgsql::with_arguments(def, values.clone())?;
+        self.resolve_plpgsql_block_subqueries(&mut block, CancelToken::none())?;
+        let routine = crate::plpgsql::routine_label(def);
+        let out = self.run_plpgsql_live(&routine, |h| {
+            triggers::call_plpgsql_scalar_live(
+                &def.name,
+                &block,
+                (&[], &values),
+                h.dts,
+                Some(h.select_into),
+                Some(h.for_query),
+                None,
+                Some(h.notices),
+                Some((h.write, h.savepoint, h.at)),
+            )
+        })?;
+        scalar_result(def, out).map_err(EngineError::Eval)
+    }
+}
+
+/// A scalar plpgsql call's value: NULL for a VOID function, an error for
+/// a body that fell out of the bottom, else the declared return type's.
+pub(crate) fn scalar_result(
+    def: &spg_storage::FunctionDef,
+    out: Option<Value<'static>>,
+) -> Result<Value<'static>, EvalError> {
+    let declared = def.returns.trim();
+    let Some(v) = out else {
+        if declared.eq_ignore_ascii_case("VOID") {
+            return Ok(Value::Null);
+        }
+        // PG: a non-void function that falls out of the bottom.
+        return Err(EvalError::TypeMismatch {
+            detail: alloc::format!(
+                "control reached end of function {:?} without RETURN",
+                def.name
+            ),
+        });
+    };
+    if declared.eq_ignore_ascii_case("VOID") {
+        return Ok(Value::Null);
+    }
+    crate::eval::cast::cast_value(
+        v.into_owned(),
+        spg_sql::ast::CastTarget::Named(alloc::string::String::from(declared)),
+    )
+    .or_else(|_| Ok(Value::Null))
+}

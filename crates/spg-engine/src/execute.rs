@@ -2508,12 +2508,12 @@ impl Engine {
                 "cannot execute {tag} in a read-only transaction"
             )));
         }
-        // The calls that change engine state — sequences, advisory locks,
-        // `pg_sleep`, large objects — resolved before the statement runs;
-        // `nextval` / `currval` outside VALUES become per-row draws (see
-        // `stmt_sequences`). Always run: the committed and the
-        // transaction's catalog can disagree about which sequences exist.
+        // The calls that change engine state — writing functions, sequences,
+        // advisory locks, `pg_sleep`, large objects — resolved before every
+        // statement, since the committed catalog and the transaction's can
+        // differ; `nextval` / `currval` outside VALUES become per-row draws.
         let mut stmt = stmt;
+        self.pre_resolve_writing_calls(&mut stmt)?;
         self.pre_resolve_sequence_calls_in_statement(&mut stmt)?;
         // v7.39 (round 305, V23) — evaluate any non-constant LIMIT /
         // OFFSET down to a literal row count. It belongs here, at the
