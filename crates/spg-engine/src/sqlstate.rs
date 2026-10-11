@@ -192,12 +192,10 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         return (alloc::borrow::Cow::Borrowed(code), msg);
     }
     let msg = e.to_string();
-    // Map constraint violations to their PG SQLSTATE class-23 codes so
-    // clients can branch on them (23505 for a duplicate key, 23502 for a
-    // NOT NULL, 23503 for a foreign key, 23514 for a CHECK) instead of the
-    // generic 42000. Match the engine's violation phrasings; the
-    // "violation" / "NOT NULL column" qualifiers keep DDL errors that merely
-    // mention a constraint kind from being misclassified.
+    // Constraint violations take their class-23 codes (23505, 23502, 23503,
+    // 23514) so clients can branch on them; the "violation" / "NOT NULL
+    // column" qualifiers keep DDL errors that merely mention a constraint
+    // kind from being misclassified.
     let code = if msg.contains("cannot drop the currently open database")
         || msg.contains("current user cannot be dropped")
         || msg.contains("session user cannot be dropped")
@@ -205,7 +203,9 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     {
         // PG 18.4, measured: 55006 OBJECT_IN_USE.
         "55006"
-    } else if msg.contains("sequence must be in same schema as table it is linked to") {
+    } else if msg.contains("sequence must be in same schema as table it is linked to")
+        || msg.contains("ON CONFLICT does not support deferrable")
+    {
         "55000"
     } else if msg.contains("current database cannot be renamed") {
         "0A000"

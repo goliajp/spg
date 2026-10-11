@@ -37,6 +37,7 @@ pub mod aggregate;
 mod aggregate_acl;
 mod ambiguity;
 pub(crate) mod amcheck;
+mod arbiter_deferrable;
 mod array_order;
 mod array_stack;
 mod assignment;

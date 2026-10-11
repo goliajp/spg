@@ -6136,11 +6136,8 @@ impl Engine {
         let mut pending_updates: Vec<(usize, Vec<Value<'static>>, Vec<Value<'static>>)> =
             Vec::new();
         let mut skipped_count = 0usize;
-        // v7.37.17 (17.6 siblings) — `ON CONFLICT ON CONSTRAINT
-        // <name>` resolves the name to the constraint's columns via
-        // the same synthetic naming convention pg_constraint
-        // synthesises ({t}_pkey for the primary key, {t}_uniq{i}
-        // for the i-th non-PK unique).
+        // `ON CONFLICT ON CONSTRAINT <name>` is that constraint's columns,
+        // named as pg_constraint names it
         let named_columns: Option<Vec<usize>> = if let Some(cname) = &clause.constraint_name {
             let table = self.active_catalog().get(table_name).ok_or_else(|| {
                 spg_storage::StorageError::TableNotFound {
@@ -6191,6 +6188,7 @@ impl Engine {
                 .ok_or_else(|| spg_storage::StorageError::TableNotFound {
                     name: alloc::string::String::from(table_name),
                 })?;
+        crate::arbiter_deferrable::refuse(table, &arbiters, all_values.len())?;
         let mysql = self.in_mysql_dialect();
         // 9.0.0 — an expression-index arbiter reads its key through the
         // uniqueness check's own keyer, parsed once per statement.
