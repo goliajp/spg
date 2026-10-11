@@ -132,11 +132,9 @@ impl Engine {
             } else {
                 let body = t.lateral_subquery.as_deref()?;
                 let names: Vec<String> = self.outputs(body)?.into_iter().map(|(_, n)| n).collect();
-                // a name it lacks or shares cannot read its column back
-                let readable = |n: &String| {
-                    n != "?column?"
-                        && names.iter().filter(|m| m.eq_ignore_ascii_case(n)).count() == 1
-                };
+                // a name it shares cannot read its column back
+                let readable =
+                    |n: &String| names.iter().filter(|m| m.eq_ignore_ascii_case(n)).count() == 1;
                 let columns = names
                     .iter()
                     .map(|n| readable(n).then(|| n.clone()))

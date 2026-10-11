@@ -28,15 +28,30 @@ pub(crate) fn refuse_ambiguous_output_name(
 }
 
 impl Engine {
-    /// A bare name two of this statement's own items have. A USING or
-    /// NATURAL join merges its name, and a DML statement's `old` and `new`
-    /// are its target again.
+    /// A name two columns of this statement's own items have, or two of
+    /// the item it is qualified by (a derived table's `(SELECT 1 AS a, 2 AS
+    /// a)`). A USING or NATURAL join merges its name, and a DML
+    /// statement's `old` and `new` are its target again.
     pub(crate) fn ambiguous(
         &self,
         from: &spg_sql::ast::FromClause,
         sources: &[(String, Source<'_>)],
         c: &spg_sql::ast::ColumnName,
     ) -> bool {
+        let count = |t: &Source<'_>| match t {
+            Source::Derived(cols) => cols.iter().filter(|n| self.col_name_eq(n, &c.name)).count(),
+            // a CTE's repeated names were kept apart when it was stored
+            Source::Table(t) => (t.schema().columns.iter())
+                .filter(|k| self.col_name_eq(crate::derived_names::shown(&k.name), &c.name))
+                .count(),
+        };
+        if let Some(q) = &c.qualifier {
+            // a system column a join's rewrite appends is that item's own again
+            let named = sources.iter().filter(|(a, _)| a == q);
+            return !crate::select::is_system_column(&c.name)
+                && !self.sess().speaks_mysql
+                && named.map(|(_, t)| count(t)).sum::<usize>() > 1;
+        }
         let merged = from.joins.iter().any(|j| {
             j.natural
                 || j.using_cols
@@ -47,12 +62,12 @@ impl Engine {
             return false;
         }
         let target = &sources[0].1;
-        let mut owners = sources.iter().enumerate().filter(|(i, (a, t))| {
+        let owners = sources.iter().enumerate().filter(|(i, (a, t))| {
             let again = *i > 0
                 && matches!(a.as_str(), "old" | "new")
                 && crate::column_hint::same_table(t, target);
-            !again && self.source_has(t, &c.name)
+            !again
         });
-        owners.next().is_some() && owners.next().is_some()
+        owners.map(|(_, (_, t))| count(t)).sum::<usize>() > 1
     }
 }

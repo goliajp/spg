@@ -177,12 +177,13 @@ impl Engine {
         cancel: CancelToken<'_>,
     ) -> Result<(Vec<ColumnSchema>, Vec<Row<'static>>), EngineError> {
         if inner.order_by.is_empty() {
-            let QueryResult::Rows { columns, rows } = self.exec_select_cancel(inner, cancel)?
+            let QueryResult::Rows { mut columns, rows } = self.exec_select_cancel(inner, cancel)?
             else {
                 return Err(EngineError::Unsupported(
                     "derived table subquery must return rows".into(),
                 ));
             };
+            crate::derived_names::make_unique(&mut columns);
             return Ok((columns, rows));
         }
         let mut cols: Vec<ColumnSchema> = Vec::new();
@@ -200,6 +201,7 @@ impl Engine {
             }
             Ok(())
         })?;
+        crate::derived_names::make_unique(&mut cols);
         Ok((cols, out))
     }
 }
@@ -1790,6 +1792,7 @@ impl Engine {
                     col.name.clone_from(name);
                 }
             }
+            crate::derived_names::make_unique(&mut columns);
             let schema = TableSchema::new(cte.name.clone(), columns);
             // v7.39 (round 156) — the body ran against the untouched clone;
             // from here on the CTE name resolves to the temp (PG scoping).
@@ -12445,7 +12448,7 @@ pub(crate) fn build_projection_hiding_tail(
                             qualifier: None,
                             name: col.name.clone(),
                         }),
-                        output_name: bare_name(&col.name),
+                        output_name: crate::derived_names::shown(&bare_name(&col.name)).into(),
                         ty: col.ty,
                         nullable: col.nullable,
                         user_enum_type: col.user_enum_type.clone(),
@@ -12479,11 +12482,8 @@ pub(crate) fn build_projection_hiding_tail(
                         continue;
                     }
                     matched += 1;
-                    let output_name = col
-                        .name
-                        .strip_prefix(&prefix)
-                        .unwrap_or(&col.name)
-                        .to_string();
+                    let output_name = col.name.strip_prefix(&prefix).unwrap_or(&col.name);
+                    let output_name = crate::derived_names::shown(output_name).to_string();
                     out.push(ProjectedItem {
                         expr: Expr::Column(ColumnName {
                             token: spg_sql::ast::SrcToken::NONE,

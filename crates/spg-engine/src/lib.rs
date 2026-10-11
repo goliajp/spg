@@ -67,6 +67,7 @@ mod database_size;
 mod ddl;
 mod default_privileges;
 mod default_text;
+mod derived_names;
 mod derived_qualifiers;
 pub mod describe;
 mod describe_sample;

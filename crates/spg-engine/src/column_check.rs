@@ -238,7 +238,7 @@ impl Engine {
                 scope.extend_from_slice(outer);
                 return Err(crate::column_hint::hinted(e, &scope, c));
             }
-            if c.qualifier.is_none() && self.ambiguous(from, &sources, c) {
+            if self.ambiguous(from, &sources, c) {
                 let detail = alloc::format!("column reference \"{}\" is ambiguous", c.name);
                 return Err(EngineError::At {
                     token: c.token,
