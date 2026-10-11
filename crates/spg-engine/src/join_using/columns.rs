@@ -11,7 +11,7 @@ impl Engine {
     /// The qualifier a column reference would use for this table (alias if
     /// present, else the table name) plus its ordered column-name list
     /// (`None` for a non-catalog source).
-    pub(super) fn table_qual_and_columns(&self, tref: &TableRef) -> (String, Option<Vec<String>>) {
+    pub(crate) fn table_qual_and_columns(&self, tref: &TableRef) -> (String, Option<Vec<String>>) {
         let qual = tref.alias.clone().unwrap_or_else(|| tref.name.clone());
         // v7.39 (round 778, F31-F1) — a derived table / VALUES source
         // has a resolvable schema too: the `x(id, v)` alias list wins,

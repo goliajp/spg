@@ -11,6 +11,7 @@ use spg_sql::ast::{Expr, InsertStatement, SelectItem};
 
 pub(crate) mod merge_returning;
 pub(crate) mod returning;
+mod source_leaves;
 
 use merge_returning::MergeRetRecord;
 
@@ -904,47 +905,6 @@ impl Engine {
         let changed =
             self.resolve_source_leaves(src, target_cols, core::iter::empty(), &mut out.returning)?;
         Ok(changed.then_some(out))
-    }
-
-    /// Rewrites `exprs` and RETURNING's leaves that only a source has;
-    /// a RETURNING column keeps its name.
-    fn resolve_source_leaves<'e>(
-        &self,
-        src: &spg_sql::ast::UpdateFromSources,
-        target_cols: &[ColumnSchema],
-        exprs: impl Iterator<Item = &'e mut Expr>,
-        returning: &'e mut Option<Vec<spg_sql::ast::SelectItem>>,
-    ) -> Result<bool, EngineError> {
-        // The source relations' columns, by the names they are known by.
-        let mut source_cols: Vec<alloc::string::String> = Vec::new();
-        for t in core::iter::once(&src.from.primary).chain(src.from.joins.iter().map(|j| &j.table))
-        {
-            if let Some(tbl) = self.active_catalog().get_written(&t.name, t.qualified) {
-                for c in &tbl.schema().columns {
-                    source_cols.push(c.name.clone());
-                }
-            }
-        }
-        if source_cols.is_empty() {
-            return Ok(false);
-        }
-        let in_target = |n: &str| target_cols.iter().any(|c| c.name.eq_ignore_ascii_case(n));
-        let in_source = |n: &str| source_cols.iter().any(|c| c.eq_ignore_ascii_case(n));
-        let mut changed = false;
-        let items = returning.iter_mut().flatten().filter_map(|i| match i {
-            spg_sql::ast::SelectItem::Expr { expr, alias } => {
-                if let (Expr::Column(c), None) = (&*expr, &*alias) {
-                    *alias = Some(c.name.clone());
-                }
-                Some(expr)
-            }
-            _ => None,
-        });
-        for expr in exprs.chain(items) {
-            let (w, f) = (src.sub_where.as_ref(), &src.from);
-            resolve_unqualified_source_leaf(expr, &in_target, &in_source, f, w, &mut changed)?;
-        }
-        Ok(changed)
     }
 
     /// v7.39 (round 621) — a partition-parent UPDATE that touches the key
@@ -8998,74 +8958,6 @@ pub(crate) fn rename_rel_in_cte_body(body: &mut spg_sql::ast::CteBody, old: &str
         spg_sql::ast::CteBody::Update(b) => rename_rel_in_update(b, old, new),
         spg_sql::ast::CteBody::Delete(b) => rename_rel_in_delete(b, old, new),
         spg_sql::ast::CteBody::Merge(b) => rename_rel_in_merge(b, old, new),
-    }
-}
-
-/// v7.39 (round 533) — rewrite an unqualified leaf that names a source
-/// column into the correlated subquery the parser builds for a
-/// qualified one.
-fn resolve_unqualified_source_leaf(
-    e: &mut Expr,
-    in_target: &dyn Fn(&str) -> bool,
-    in_source: &dyn Fn(&str) -> bool,
-    from: &spg_sql::ast::FromClause,
-    sub_where: Option<&Expr>,
-    changed: &mut bool,
-) -> Result<(), EngineError> {
-    match e {
-        Expr::Column(c) if c.qualifier.is_none() => {
-            let target = in_target(&c.name);
-            let source = in_source(&c.name);
-            if target && source {
-                return Err(EngineError::Unsupported(alloc::format!(
-                    "column reference \"{}\" is ambiguous",
-                    c.name
-                )));
-            }
-            if source {
-                *e = Expr::ScalarSubquery(alloc::boxed::Box::new(spg_sql::ast::SelectStatement {
-                    where_token: spg_sql::ast::SrcToken::NONE,
-                    having_token: spg_sql::ast::SrcToken::NONE,
-                    locking: None,
-                    ctes: Vec::new(),
-                    distinct: false,
-                    distinct_on: Vec::new(),
-                    items: alloc::vec![spg_sql::ast::SelectItem::Expr {
-                        expr: e.clone(),
-                        alias: None,
-                    }],
-                    from: Some(from.clone()),
-                    where_: sub_where.cloned(),
-                    group_by: None,
-                    group_by_all: false,
-                    having: None,
-                    unions: Vec::new(),
-                    order_by: Vec::new(),
-                    limit: None,
-                    offset: None,
-                    limit_with_ties: false,
-                    window_check_exprs: Vec::new(),
-                }));
-                *changed = true;
-            }
-            Ok(())
-        }
-        Expr::Binary { lhs, rhs, .. } => {
-            resolve_unqualified_source_leaf(lhs, in_target, in_source, from, sub_where, changed)?;
-            resolve_unqualified_source_leaf(rhs, in_target, in_source, from, sub_where, changed)
-        }
-        Expr::Unary { expr, .. } | Expr::Cast { expr, .. } => {
-            resolve_unqualified_source_leaf(expr, in_target, in_source, from, sub_where, changed)
-        }
-        Expr::FunctionCall { args, .. } => {
-            for a in args {
-                resolve_unqualified_source_leaf(a, in_target, in_source, from, sub_where, changed)?;
-            }
-            Ok(())
-        }
-        // Anything else keeps the scope it had; a subquery brings its
-        // own FROM and is not this walk's business.
-        _ => Ok(()),
     }
 }
 
