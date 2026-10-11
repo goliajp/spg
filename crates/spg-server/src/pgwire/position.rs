@@ -4,33 +4,6 @@
 use super::engine_error_to_wire;
 use spg_engine::EngineError;
 
-/// 9.0.0 (N17) — PostgreSQL's 1-based character position for an error
-/// raised while parsing a PL/pgSQL body.
-///
-/// `body_token` indexes the dollar-quoted token in `sql`; `body_off` is
-/// a byte offset inside the body's TEXT, which starts after the opening
-/// `$…$` tag.
-pub(super) fn plpgsql_body_position(
-    sql: &str,
-    body_token: usize,
-    body_off: usize,
-) -> Option<usize> {
-    let (_, offsets) =
-        spg_sql::lexer::tokenize_with_offsets(sql, spg_sql::lexer::Dialect::PG).ok()?;
-    let tag_start = *offsets.get(body_token)?;
-    let rest = sql.get(tag_start..)?;
-    if !rest.starts_with('$') {
-        return None;
-    }
-    // `$$` or `$tag$`: the text begins after the second `$`.
-    let tag_len = rest.get(1..)?.find('$')? + 2;
-    let byte = tag_start + tag_len + body_off;
-    if byte > sql.len() || !sql.is_char_boundary(byte) {
-        return None;
-    }
-    Some(sql[..byte].chars().count() + 1)
-}
-
 pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
     // An error that states its own code (RAISE, a setting's check) carries
     // no position in PostgreSQL.
@@ -48,7 +21,7 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
     if let EngineError::Parse(pe) = e
         && let Some(body_off) = pe.body_pos
     {
-        return plpgsql_body_position(sql, pe.token_pos, body_off as usize);
+        return super::missing::plpgsql_body_position(sql, pe.token_pos, body_off as usize);
     }
     // 9.0.0 — a name the engine could not resolve carries the token of the
     // reference that named it, so it gets a `Position`, as on PostgreSQL.

@@ -41,6 +41,12 @@ impl Engine {
                 "RETURN cannot have a parameter in function returning void",
             )));
         }
+        // a PL/pgSQL body that does not parse is refused here, as PG does
+        if let (false, FunctionBody::Raw(body)) = (off, &s.body)
+            && s.language.eq_ignore_ascii_case("plpgsql")
+        {
+            spg_sql::parse_function_body(body).map_err(EngineError::Parse)?;
+        }
         if off || !s.language.eq_ignore_ascii_case("sql") {
             return Ok(());
         }

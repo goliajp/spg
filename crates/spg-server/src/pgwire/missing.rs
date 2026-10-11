@@ -222,6 +222,40 @@ pub(crate) fn void_return_position(sql: &str) -> Option<usize> {
             |t: &Token| matches!(t, Token::Ident(w) if w.eq_ignore_ascii_case("return"));
         let value =
             (1..inner.len()).find(|&k| is_return(&inner[k - 1]) && inner[k] != Token::Semicolon)?;
-        super::position::plpgsql_body_position(sql, i, *at.get(value)?)
+        plpgsql_body_position(sql, i, *at.get(value)?)
     })
+}
+
+/// 9.0.0 (N17) — PostgreSQL's 1-based character position for an error
+/// raised while parsing a PL/pgSQL body.
+///
+/// `body_token` indexes the dollar-quoted token in `sql`; `body_off` is
+/// a byte offset inside the body's TEXT, which starts after the opening
+/// `$…$` tag.
+pub(super) fn plpgsql_body_position(
+    sql: &str,
+    body_token: usize,
+    body_off: usize,
+) -> Option<usize> {
+    let (_, offsets) =
+        spg_sql::lexer::tokenize_with_offsets(sql, spg_sql::lexer::Dialect::PG).ok()?;
+    // the body token, or the statement's first dollar-quoted one when the
+    // error could not say which (CREATE FUNCTION's check of its body)
+    let quoted = |o: &usize| {
+        let r = sql.get(*o..).unwrap_or("");
+        r.starts_with("$$")
+            || r.get(1..)
+                .is_some_and(|t| t.starts_with(char::is_alphabetic))
+                && r.starts_with('$')
+    };
+    let given = offsets.get(body_token).copied().filter(quoted);
+    let tag_start = given.or_else(|| offsets.iter().copied().find(quoted))?;
+    let rest = sql.get(tag_start..)?;
+    // `$$` or `$tag$`: the text begins after the second `$`.
+    let tag_len = rest.get(1..)?.find('$')? + 2;
+    let byte = tag_start + tag_len + body_off;
+    if byte > sql.len() || !sql.is_char_boundary(byte) {
+        return None;
+    }
+    Some(sql[..byte].chars().count() + 1)
 }

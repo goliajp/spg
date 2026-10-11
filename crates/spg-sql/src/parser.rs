@@ -786,6 +786,7 @@ mod returning;
 mod role;
 mod role_grant;
 mod routine;
+mod routine_body;
 mod schema;
 mod script;
 mod sequence_options;
@@ -5264,28 +5265,7 @@ impl Parser {
                 break;
             }
         }
-        // `AS` followed by a $$-quoted body (lexer already
-        // collapses both `$$…$$` and `$tag$…$tag$` to a single
-        // Token::String). AS is a reserved keyword (Token::As).
-        if !matches!(self.peek(), Token::As) {
-            return Err(self.err(alloc::format!(
-                "expected AS before function body, got {:?}",
-                self.peek()
-            )));
-        }
-        self.advance();
-        let body_text = match self.peek() {
-            Token::String(s) => {
-                let body = s.clone();
-                self.advance();
-                body
-            }
-            other => {
-                return Err(self.err(alloc::format!(
-                    "expected $$-quoted function body after AS, got {other:?}"
-                )));
-            }
-        };
+        let body_text = self.parse_routine_body_text()?;
         // Trailing clauses — PG's other accepted position for both the
         // LANGUAGE and the attributes.
         loop {
@@ -7806,7 +7786,9 @@ impl Parser {
             return Ok(PlPgSqlStmtKind::EmbeddedSql(Box::new(stmt)));
         }
         // Otherwise: assignment. `NEW.col` / `OLD.col` / `var`
-        // followed by `:=` and an expression.
+        // followed by `:=` and an expression; anything else is SQL, as
+        // in PG, whose parser then says where it is wrong (`RETRN 1`).
+        let start = self.pos;
         let target = self.parse_plpgsql_assign_target()?;
         // PL/pgSQL assignment uses `:=`. The lexer represents
         // this as a colon followed by `=`; check both shapes.
@@ -7824,10 +7806,10 @@ impl Parser {
                 }
                 self.advance();
             }
-            other => {
-                return Err(self.err(alloc::format!(
-                    "expected := after plpgsql assign target, got {other:?}"
-                )));
+            _ => {
+                self.pos = start;
+                let stmt = self.parse_one_statement()?;
+                return Ok(PlPgSqlStmtKind::EmbeddedSql(Box::new(stmt)));
             }
         }
         let value = self.parse_expr(0)?;
@@ -7841,6 +7823,9 @@ impl Parser {
         let mut else_branch: Vec<PlPgSqlStmt> = Vec::new();
         loop {
             // <expr> THEN
+            if matches!(self.peek(), Token::Ident(w) if w.eq_ignore_ascii_case("then")) {
+                return Err(self.err(String::from("missing expression at or near \"THEN\"")));
+            }
             let cond = self.parse_expr(0)?;
             let then_kw = self.expect_ident_like()?;
             if !then_kw.eq_ignore_ascii_case("then") {
