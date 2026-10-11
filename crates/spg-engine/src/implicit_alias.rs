@@ -94,11 +94,7 @@ fn add_from(scope: &mut Scope, from: &FromClause) {
 /// when it is that relation, marked invalid when another schema's or aliased.
 fn rewrite(q: &mut String, scopes: &[Scope]) {
     let schema_written = is_qualified(q);
-    let name = if schema_written {
-        String::from(bare_of(q))
-    } else {
-        q.clone()
-    };
+    let name = String::from(bare_of(q));
     let Some(e) = scopes
         .iter()
         .rev()
@@ -126,10 +122,18 @@ fn rewrite(q: &mut String, scopes: &[Scope]) {
         *q = alloc::format!("{AMBIGUOUS_REFERENCE}{name}");
         return;
     }
+    // a key without a schema is an implicit schema's, so `s.lj` cannot name
+    // it; a catalog relation's written name is the alias it was given
+    let implicit = spg_sql::namespace::qualifier_is_implicit(spg_sql::namespace::schema_of(q));
+    let catalog = e
+        .aliased
+        .as_deref()
+        .is_some_and(|r| r.starts_with("__spg_"));
     let invalid = schema_written
+        && !(implicit && catalog)
         && e.relation
             .as_ref()
-            .is_none_or(|r| is_qualified(r) && r != q);
+            .is_none_or(|r| if is_qualified(r) { r != q } else { !implicit });
     *q = match (&e.key, invalid) {
         (_, true) => alloc::format!("{INVALID_REFERENCE}{name}"),
         (Some(key), false) => key.clone(),

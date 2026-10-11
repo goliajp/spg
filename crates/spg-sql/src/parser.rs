@@ -26518,11 +26518,11 @@ impl Parser {
             {
                 self.advance();
                 let column = self.expect_ident_like()?;
-                // the schema stays, so a FROM item of another one is refused
+                // the schema stays, `public` too: the engine binds or refuses it
                 let qualifier = if self.mysql_dialect {
                     name
                 } else {
-                    crate::namespace::qualified_key(&first, &name)
+                    alloc::format!("{first}{}{name}", crate::namespace::SEP)
                 };
                 return Ok(Expr::Column(ColumnName {
                     qualifier: Some(qualifier),
