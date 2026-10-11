@@ -675,6 +675,7 @@ mod e2e_update_set_columns_920;
 mod e2e_user_aggregates_920;
 mod e2e_user_fn_in_select_920;
 mod e2e_user_function_over_builtin_920;
+mod e2e_using_join_star_920;
 mod e2e_utility_wire_shape_v7411;
 mod e2e_values_as_text_920;
 mod e2e_values_session_zone_920;

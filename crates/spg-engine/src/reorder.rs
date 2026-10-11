@@ -159,11 +159,11 @@ pub fn reorder_joins_with(
     let Some(from) = stmt.from.as_mut() else {
         return;
     };
-    if from.joins.is_empty() {
+    // a USING or NATURAL join merges its columns in the order written
+    if from.joins.is_empty() || crate::join_using::merges(from) {
         return;
     }
-    // v7.38 — the LEFT/CROSS "disable reorder" rule is too coarse.
-    // Only the *leading run* of INNER joins is reorderable; LEFT /
+    // v7.38 — only the *leading run* of INNER joins is reorderable; LEFT /
     // CROSS joins must stay at their original positions (their
     // outer side is the prefix produced so far, so promoting a
     // later table across them would change semantics). The leading
@@ -178,8 +178,7 @@ pub fn reorder_joins_with(
         .unwrap_or(from.joins.len());
     if split == 0 {
         // First join is LEFT/CROSS — `from.primary` is its outer
-        // side, swapping would change semantics. v6.2.3 conservative
-        // bail still applies.
+        // side, swapping would change semantics.
         return;
     }
     // v6.2.3 — reorder is gated on having statistics. PG's

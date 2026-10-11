@@ -9972,16 +9972,12 @@ impl Engine {
         };
         // v7.40.10 — the FROM kinds this path produces rows for, with NO
         // wildcard arm: a new `FromItemKind` must be placed here, not fall
-        // through to the table lookup (`relation "<fn>" does not exist`).
-        //
-        // Which is what `SELECT * FROM jsonb_each_text('{"a":1}'::jsonb)`
+        // through to the table lookup (`relation "<fn>" does not exist`),
+        // which is what `SELECT * FROM jsonb_each_text('{"a":1}'::jsonb)`
         // did over the extended protocol, while `count(*)` over the same
         // item answered — the aggregate gate below sends that one to the
-        // materialising executor, which handles every kind. The simple
-        // query protocol answered too, and so did all three of the
-        // embedded engine's own entry points. Present on the published
-        // 7.40.9; the guard that let it through named four of the seven
-        // slots a FROM item can carry.
+        // materialising executor, which handles every kind. The guard that
+        // let it through named four of the seven slots a FROM item carries.
         const fn streaming_can_produce(k: spg_sql::ast::FromItemKind) -> bool {
             use spg_sql::ast::FromItemKind as K;
             match k {
@@ -9989,7 +9985,9 @@ impl Engine {
                 K::JsonbEach | K::TableFn | K::RowsFrom | K::JsonTable | K::ScalarFn => false,
             }
         }
+        // a USING or NATURAL join's merge is a rewrite this path never sees
         if !streaming_can_produce(from.primary.kind())
+            || crate::join_using::merges(from)
             || from
                 .joins
                 .iter()

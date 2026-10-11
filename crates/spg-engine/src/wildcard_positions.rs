@@ -91,7 +91,7 @@ impl Engine {
                 SelectItem::Wildcard => out.extend(star.iter().cloned()),
                 SelectItem::QualifiedWildcard(w) => {
                     let (q, cols) = sources.iter().find(|(n, _)| n.eq_ignore_ascii_case(w))?;
-                    out.extend(cols.iter().map(|c| column(Some(q), c)));
+                    out.extend(cols.iter().map(|c| column(q, c)));
                 }
                 SelectItem::Expr { expr, alias } => {
                     let int = |e: &Expr| matches!(e, Expr::Literal(Literal::Integer(_)));
@@ -111,6 +111,10 @@ impl Engine {
     /// Each FROM item's name and its columns, for a table or a subquery
     /// whose columns have names of their own, and the columns `*` reads.
     fn source_columns(&self, from: &spg_sql::ast::FromClause) -> Option<(Vec<Source>, Vec<Out>)> {
+        // a USING or NATURAL join's `*` is shaped by its own rewrite
+        if crate::join_using::merges(from) {
+            return None;
+        }
         let cat = self.active_catalog();
         let mut sources: Vec<Source> = Vec::new();
         for t in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
@@ -143,41 +147,20 @@ impl Engine {
             };
             sources.push((name, columns));
         }
-        // a USING or NATURAL join's shared columns come first, once, read
-        // by their bare names; then the rest of each side
-        let (q, cols) = &sources[0];
-        let mut star: Vec<Out> = cols.iter().map(|c| column(Some(q), c)).collect();
-        for (j, (q, cols)) in from.joins.iter().zip(&sources[1..]) {
-            let shared: Vec<String> = match &j.using_cols {
-                Some(u) => u.clone(),
-                None if j.natural => cols
-                    .iter()
-                    .flatten()
-                    .filter(|c| star.iter().any(|o| o.1.eq_ignore_ascii_case(c)))
-                    .cloned()
-                    .collect(),
-                None => Vec::new(),
-            };
-            let is_shared = |n: &str| shared.iter().any(|c| c.eq_ignore_ascii_case(n));
-            let right = cols.iter().filter(|c| !c.as_deref().is_some_and(is_shared));
-            let right: Vec<Out> = right.map(|c| column(Some(q), c)).collect();
-            star = shared
-                .iter()
-                .map(|c| column(None, &Some(c.clone())))
-                .chain(star.into_iter().filter(|o| !is_shared(&o.1)))
-                .chain(right)
-                .collect();
-        }
+        let each = sources
+            .iter()
+            .map(|(q, cols)| cols.iter().map(|c| column(q, c)));
+        let star = each.flatten().collect();
         Some((sources, star))
     }
 }
 
-fn column(q: Option<&str>, c: &Option<String>) -> Out {
+fn column(q: &str, c: &Option<String>) -> Out {
     match c {
         Some(c) => {
             let e = Expr::Column(ColumnName {
                 token: SrcToken::NONE,
-                qualifier: q.map(String::from),
+                qualifier: Some(String::from(q)),
                 name: c.clone(),
             });
             (Some(e), c.clone())
