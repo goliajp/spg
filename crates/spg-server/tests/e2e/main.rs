@@ -378,6 +378,7 @@ mod e2e_mysqlwire_returning_durability_round181;
 mod e2e_mysqlwire_server_defaults_v7411;
 mod e2e_mysqlwire_ssl;
 mod e2e_mysqlwire_stmt;
+mod e2e_native_error_text_920;
 mod e2e_native_sections_920;
 mod e2e_native_sessions_920;
 mod e2e_network_bit_arrays_920;

@@ -63,7 +63,11 @@ pub(crate) fn emit_result(
             encode(&cc, &mut out).map_err(|e| std::io::Error::other(e.to_string()))?;
             stream.write_all(&out)
         }
-        Err(e) => write_frame(stream, &build_error_response(&e.to_string())),
+        // the message as pgwire sends it, without the engine's class prefix
+        Err(e) => {
+            let (_, msg) = spg_engine::sqlstate::error_to_wire(&e);
+            write_frame(stream, &build_error_response(&msg))
+        }
         // v7.5.0 — QueryResult is #[non_exhaustive].
         Ok(_) => write_frame(
             stream,
