@@ -533,6 +533,7 @@ mod e2e_pgwire_open_mode_round548;
 mod e2e_pgwire_pipelined;
 mod e2e_pgwire_ssl;
 mod e2e_ping;
+mod e2e_plpgsql_known_variables_920;
 mod e2e_plpgsql_locals_920;
 #[allow(clippy::uninlined_format_args)]
 mod e2e_prefetch;
