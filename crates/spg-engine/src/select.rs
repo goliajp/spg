@@ -5797,11 +5797,7 @@ impl Engine {
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
         let scan_ctx = self.ev_ctx(&schema_cols, Some(alias));
-        // v7.37 D.21 — correlated subqueries in the WHERE / projection may
-        // reference this derived table's columns (`… WHERE u.gg = t.g` where t
-        // is `(VALUES …) t`). Resolve them per-row via eval_expr_with_correlated
-        // (the same path the aggregate branch uses); the old plain eval_expr let
-        // a ScalarSubquery reach row-eval unresolved ("engine resolver bug").
+        // a correlated subquery reads these rows: evaluate through the correlated path
         let corr_memo = core::cell::RefCell::new(memoize::MemoizeCache::default());
         // WHERE.
         let filtered: alloc::vec::Vec<Row<'static>> = if let Some(w) = &stmt.where_ {
@@ -5931,7 +5927,16 @@ impl Engine {
                             // substitution: an OUTER `ORDER BY <enum col>` over
                             // a DERIVED TABLE sorted by the label TEXT, not by
                             // member order. Silently wrong rows, not an error.
-                            let v = srf_order_key(ob, *oc, out, r, &scan_ctx)?;
+                            let v = match oc {
+                                Some(i) => out.values.get(*i).cloned().unwrap_or(Value::Null),
+                                None => self.eval_expr_with_correlated(
+                                    &ob.expr,
+                                    r,
+                                    &scan_ctx,
+                                    cancel,
+                                    Some(&mut corr_memo.borrow_mut()),
+                                )?,
+                            };
                             Ok(
                                 match crate::orderby::enum_order_value(&ob.expr, &v, &scan_ctx) {
                                     Some(ranked) => ranked,
@@ -12116,13 +12121,8 @@ pub(crate) fn synthetic_system_positions(cols: &[ColumnSchema]) -> alloc::vec::V
 
 /// does `e` name a system column? Only then are the six materialised
 pub(crate) fn expr_references_ctid(e: &Expr) -> bool {
-    let mut found = false;
-    crate::expr_analysis::visit_expr_columns_and_subqueries(
-        e,
-        &mut |c| found |= is_system_column(&c.name),
-        &mut |_| {},
-    );
-    found
+    // a correlated subquery reads the outer row's
+    crate::system_columns::mentions_system_column(e)
 }
 
 pub(crate) fn references_ctid(stmt: &SelectStatement) -> bool {

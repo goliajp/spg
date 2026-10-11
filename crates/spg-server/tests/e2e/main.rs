@@ -166,6 +166,7 @@ mod e2e_copy_options;
 mod e2e_copy_query_to_stdout_round94;
 mod e2e_copy_row_context_920;
 mod e2e_correlated;
+mod e2e_correlated_system_columns_920;
 mod e2e_cte;
 mod e2e_cte_session_920;
 mod e2e_cursor_isolation_round321;
