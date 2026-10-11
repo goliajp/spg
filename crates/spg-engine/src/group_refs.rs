@@ -15,12 +15,15 @@ use spg_sql::ast::{Expr, SelectItem, SelectStatement};
 use crate::EngineError;
 
 /// `stmt` and its grouping keys with every reference spelt as a key is, or
-/// `None` for the statement when nothing changed. A single table's own
-/// qualifier is dropped from its columns first, as `lj.val` and `val` name
-/// the same column there; the subqueries' outer references follow.
+/// `None` for the statement when nothing changed. Over a single table its
+/// own qualifier is dropped, as `lj.val` and `val` name one column there;
+/// over a join a bare name only one item has takes that item's qualifier,
+/// as the join's own columns are qualified. The subqueries' outer
+/// references follow.
 pub(crate) fn align(
     stmt: &SelectStatement,
     mut group_exprs: Vec<Expr>,
+    columns: &[spg_storage::ColumnSchema],
 ) -> (Option<SelectStatement>, Vec<Expr>) {
     let Some(from) = stmt.from.as_ref() else {
         return (None, group_exprs);
@@ -31,10 +34,20 @@ pub(crate) fn align(
         .collect();
     // over a join the qualifier is what tells two `id`s apart
     let own = from.joins.is_empty().then(|| quals[0].as_str());
+    let owner = |c: &spg_sql::ast::ColumnName| -> Option<String> {
+        if own.is_some() || c.qualifier.is_some() {
+            return None;
+        }
+        let mut it = columns
+            .iter()
+            .filter_map(|sc| sc.name.strip_suffix(c.name.as_str())?.strip_suffix('.'));
+        let q = it.next()?;
+        it.next().is_none().then(|| String::from(q))
+    };
     let names_own = |e: &Expr| {
         let mut hit = false;
         let on_col = &mut |c: &spg_sql::ast::ColumnName| {
-            hit |= own.is_some() && c.qualifier.as_deref() == own
+            hit |= (own.is_some() && c.qualifier.as_deref() == own) || owner(c).is_some()
         };
         crate::expr_analysis::visit_expr_columns_and_subqueries(e, on_col, &mut |_| {});
         hit
@@ -43,11 +56,12 @@ pub(crate) fn align(
         return (None, group_exprs);
     }
     let strip = |n: &mut Expr| {
-        if let Expr::Column(c) = n
-            && own.is_some()
-            && c.qualifier.as_deref() == own
-        {
-            c.qualifier = None;
+        if let Expr::Column(c) = n {
+            if own.is_some() && c.qualifier.as_deref() == own {
+                c.qualifier = None;
+            } else if let Some(q) = owner(c) {
+                c.qualifier = Some(q);
+            }
         }
     };
     for g in &mut group_exprs {

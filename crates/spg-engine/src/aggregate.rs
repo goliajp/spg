@@ -885,7 +885,7 @@ pub(crate) fn run(
     let group_exprs: Vec<Expr> = stmt.group_by.clone().unwrap_or_default();
     // v7.39 (round 528) — a GROUP BY name that is only an output ALIAS.
     let group_exprs = resolve_group_by_aliases(group_exprs, stmt, schema_cols)?;
-    let (aligned, group_exprs) = crate::group_refs::align(stmt, group_exprs);
+    let (aligned, group_exprs) = crate::group_refs::align(stmt, group_exprs, schema_cols);
     let stmt = aligned.as_ref().unwrap_or(stmt);
 
     // v7.39 (round 620) — PG's strict rule, checked BEFORE the pipeline so the
