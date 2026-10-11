@@ -14,29 +14,38 @@ use crate::{CancelToken, Engine, EngineError, triggers};
 
 /// Whether a body writes: an INSERT, UPDATE, DELETE or MERGE it runs.
 pub(crate) fn body_writes(block: &spg_sql::ast::PlPgSqlBlock) -> bool {
-    fn any(stmts: &[PlPgSqlStmt]) -> bool {
-        stmts.iter().any(|s| match &s.kind {
-            PlPgSqlStmtKind::EmbeddedSql(st) => matches!(
-                **st,
-                Statement::Insert(_)
-                    | Statement::Update(_)
-                    | Statement::Delete(_)
-                    | Statement::Merge(_)
-            ),
-            PlPgSqlStmtKind::Block(b) => body_writes(b),
-            PlPgSqlStmtKind::If {
-                branches,
-                else_branch,
-            } => branches.iter().any(|(_, b)| any(b)) || any(else_branch),
-            PlPgSqlStmtKind::While { body, .. }
-            | PlPgSqlStmtKind::ForRange { body, .. }
-            | PlPgSqlStmtKind::Loop { body, .. }
-            | PlPgSqlStmtKind::ForQuery { body, .. }
-            | PlPgSqlStmtKind::ForExecute { body, .. } => any(body),
-            _ => false,
+    block_any(block, &|k| {
+        matches!(k, PlPgSqlStmtKind::EmbeddedSql(st) if matches!(
+            **st,
+            Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_) | Statement::Merge(_)
+        ))
+    })
+}
+
+/// Whether any statement of `block`, at any depth, is one `f` names.
+pub(crate) fn block_any(
+    block: &spg_sql::ast::PlPgSqlBlock,
+    f: &dyn Fn(&PlPgSqlStmtKind) -> bool,
+) -> bool {
+    fn any(stmts: &[PlPgSqlStmt], f: &dyn Fn(&PlPgSqlStmtKind) -> bool) -> bool {
+        stmts.iter().any(|s| {
+            f(&s.kind)
+                || match &s.kind {
+                    PlPgSqlStmtKind::Block(b) => block_any(b, f),
+                    PlPgSqlStmtKind::If {
+                        branches,
+                        else_branch,
+                    } => branches.iter().any(|(_, b)| any(b, f)) || any(else_branch, f),
+                    PlPgSqlStmtKind::While { body, .. }
+                    | PlPgSqlStmtKind::ForRange { body, .. }
+                    | PlPgSqlStmtKind::Loop { body, .. }
+                    | PlPgSqlStmtKind::ForQuery { body, .. }
+                    | PlPgSqlStmtKind::ForExecute { body, .. } => any(body, f),
+                    _ => false,
+                }
         })
     }
-    any(&block.statements) || block.exception_handlers.iter().any(|h| any(&h.body))
+    any(&block.statements, f) || block.exception_handlers.iter().any(|h| any(&h.body, f))
 }
 
 /// A function that moves a sequence, or a PL/pgSQL one that writes: only a statement

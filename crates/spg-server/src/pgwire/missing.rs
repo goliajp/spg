@@ -205,3 +205,23 @@ pub(crate) fn order_position(sql: &str, n: i64) -> Option<usize> {
     })?;
     Some(sql[..*offsets.get(key)?].chars().count() + 1)
 }
+
+/// Where a dollar-quoted body's first `RETURN <value>` has its value: the
+/// caret PostgreSQL draws for a void function's RETURN.
+pub(crate) fn void_return_position(sql: &str) -> Option<usize> {
+    let (tokens, offsets) = lexer::tokenize_with_offsets(sql, Dialect::PG).ok()?;
+    tokens.iter().enumerate().find_map(|(i, t)| {
+        let Token::String(body) = t else {
+            return None;
+        };
+        if !sql.get(*offsets.get(i)?..)?.starts_with('$') {
+            return None;
+        }
+        let (inner, at) = lexer::tokenize_with_offsets(body, Dialect::PG).ok()?;
+        let is_return =
+            |t: &Token| matches!(t, Token::Ident(w) if w.eq_ignore_ascii_case("return"));
+        let value =
+            (1..inner.len()).find(|&k| is_return(&inner[k - 1]) && inner[k] != Token::Semicolon)?;
+        super::position::plpgsql_body_position(sql, i, *at.get(value)?)
+    })
+}

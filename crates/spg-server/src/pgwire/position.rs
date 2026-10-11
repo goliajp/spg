@@ -10,7 +10,11 @@ use spg_engine::EngineError;
 /// `body_token` indexes the dollar-quoted token in `sql`; `body_off` is
 /// a byte offset inside the body's TEXT, which starts after the opening
 /// `$…$` tag.
-fn plpgsql_body_position(sql: &str, body_token: usize, body_off: usize) -> Option<usize> {
+pub(super) fn plpgsql_body_position(
+    sql: &str,
+    body_token: usize,
+    body_off: usize,
+) -> Option<usize> {
     let (_, offsets) =
         spg_sql::lexer::tokenize_with_offsets(sql, spg_sql::lexer::Dialect::PG).ok()?;
     let tag_start = *offsets.get(body_token)?;
@@ -47,9 +51,7 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
         return plpgsql_body_position(sql, pe.token_pos, body_off as usize);
     }
     // 9.0.0 — a name the engine could not resolve carries the token of the
-    // reference that named it, so it gets a `Position` too. PostgreSQL
-    // reports one for every such error and psql draws its caret there;
-    // sentori's §3.27 is that SPG reported none.
+    // reference that named it, so it gets a `Position`, as on PostgreSQL.
     let token = match e {
         EngineError::Parse(pe) => pe.token_pos,
         other => match other.error_token() {
@@ -87,10 +89,8 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                 // later a caret by default; this way a new message has to
                 // ask for one.
                 let (_, msg) = engine_error_to_wire(other);
-                // 9.0.0 — `invalid input syntax for type T: "v"` points at
-                // the LITERAL, not at the call: measured on PG 18.6,
-                // `SELECT abs('x')` and `SELECT 1 + 'x'` both draw their
-                // caret under `'x'`.
+                // `invalid input syntax for type T: "v"` points at the
+                // LITERAL, not the call (`SELECT abs('x')`, PG 18.6).
                 // an INITCOND is an attribute, not an expression: no caret
                 let initcond = sql
                     .split_whitespace()
@@ -229,6 +229,9 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     let pg = spg_sql::lexer::Dialect::PG;
                     let first = name.split('.').next().unwrap_or(name);
                     return spg_sql::parser::identifier_position(sql, pg, first);
+                }
+                if bare == "RETURN cannot have a parameter in function returning void" {
+                    return super::missing::void_return_position(sql);
                 }
                 if let Some(n) = bare.strip_prefix("ORDER BY position ") {
                     let n = n.strip_suffix(" is not in select list")?.parse().ok()?;

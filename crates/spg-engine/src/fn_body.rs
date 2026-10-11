@@ -3,14 +3,17 @@
 //! PostgreSQL 18.6 parses the body and analyses each statement at CREATE
 //! FUNCTION unless `check_function_bodies` is off, which pg_dump sets. SPG
 //! stored the text unread: `SELECT nosuchcol FROM t` and `SELEC 1` were
-//! accepted and failed at the first call.
+//! accepted and failed at the first call. A PL/pgSQL body's RETURN is
+//! checked against a void result there too.
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{
-    CastTarget, CreateFunctionStatement, Expr, FunctionArgType, FunctionBody, Literal, Statement,
+    CastTarget, CreateFunctionStatement, Expr, FunctionArgType, FunctionBody, FunctionReturn,
+    Literal, Statement,
 };
+use spg_sql::lexer::Token;
 
 use crate::{Engine, EngineError};
 
@@ -29,6 +32,15 @@ impl Engine {
                     "off" | "false" | "0" | "no"
                 )
             });
+        // a VOID function's RETURN carries nothing, as its parse says
+        if let (false, FunctionReturn::Void, FunctionBody::PlPgSql { src, .. }) =
+            (off, &s.returns, &s.body)
+            && returns_a_value(src)
+        {
+            return Err(EngineError::Unsupported(String::from(
+                "RETURN cannot have a parameter in function returning void",
+            )));
+        }
         if off || !s.language.eq_ignore_ascii_case("sql") {
             return Ok(());
         }
@@ -130,4 +142,18 @@ fn bind_args(
             })
         },
     )
+}
+
+/// Whether a PL/pgSQL body's text has a `RETURN` with a value: `RETURN
+/// NULL` and `RETURN;` parse alike, and only the text tells them apart.
+fn returns_a_value(src: &str) -> bool {
+    let word = |t: &Token, w: &str| matches!(t, Token::Ident(s) if s.eq_ignore_ascii_case(w));
+    spg_sql::lexer::tokenize(src).is_ok_and(|tokens| {
+        tokens.windows(2).any(|p| {
+            word(&p[0], "return")
+                && p[1] != Token::Semicolon
+                && !word(&p[1], "next")
+                && !word(&p[1], "query")
+        })
+    })
 }

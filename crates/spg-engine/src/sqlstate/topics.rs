@@ -24,8 +24,7 @@ pub(super) fn window_sqlstate(msg: &str) -> Option<&'static str> {
     if msg.contains("window \"") && msg.contains("\" does not exist") {
         return Some("42704");
     }
-    // v7.39 (round 230) — PG implements neither modifier for a windowed
-    // call and reports the gap as 0A000 FEATURE_NOT_SUPPORTED.
+    // PG implements neither modifier for a windowed call: 0A000
     if msg.contains("is not implemented for window functions")
         || msg.contains("cannot move an owned sequence into another schema")
     {
@@ -118,8 +117,9 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
     if HIERARCHY.iter().any(|m| msg.contains(m)) {
         return Some("42P16");
     }
-    // a table that cannot take a parent as it stands, or a column a value
-    const ADOPTION: [&str; 6] = [
+    // a table that cannot take a parent, a column a value, a void RETURN
+    const ADOPTION: [&str; 7] = [
+        "RETURN cannot have a parameter in function returning void",
         " expression is of type ",
         "child table is missing column",
         "child table is missing constraint",
