@@ -2184,13 +2184,7 @@ impl Engine {
     ) -> Result<(), EngineError> {
         for item in &mut stmt.items {
             if let SelectItem::Expr { expr, alias } = item {
-                // An UNCORRELATED subquery is replaced by its value right
-                // here, and the shape the column was named for goes with
-                // it: by projection time `SELECT EXISTS(SELECT 1)` is a
-                // boolean literal, so SPG answered `?column?` where PG18
-                // answers `exists`. Only a subquery at the TOP of the item
-                // loses its name this way — one nested inside a call still
-                // reports the call.
+                // a subquery becomes its value here: name it first (`exists`)
                 if alias.is_none()
                     && matches!(
                         expr,
@@ -2230,7 +2224,13 @@ impl Engine {
             self.resolve_expr_subqueries(h, cancel)?;
         }
         for o in &mut stmt.order_by {
+            // a written integer is a position (a subquery binds its own
+            // later); one a subquery became is a constant, which orders nothing
+            let written = matches!(o.expr, Expr::Literal(_));
             self.resolve_expr_subqueries(&mut o.expr, cancel)?;
+            if !written && matches!(o.expr, Expr::Literal(spg_sql::ast::Literal::Integer(_))) {
+                o.expr = Expr::Literal(spg_sql::ast::Literal::Null);
+            }
         }
         for (_, peer) in &mut stmt.unions {
             self.resolve_select_subqueries(peer, cancel)?;
