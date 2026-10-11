@@ -168,3 +168,22 @@ fn column(q: &str, c: &Option<String>) -> Out {
         None => (None, String::from("?column?")),
     }
 }
+
+/// Each `ORDER BY <n>` as the select-list item it names, once the list is
+/// all items: what a statement's preparation does at its top level only.
+/// An integer item stays a position, as a copy would read as one.
+pub(crate) fn positions_to_items(s: &mut SelectStatement) {
+    if !s.items.iter().all(|i| matches!(i, SelectItem::Expr { .. })) || !s.unions.is_empty() {
+        return;
+    }
+    for o in &mut s.order_by {
+        let Some(n) = position(o) else {
+            continue;
+        };
+        if let Some(SelectItem::Expr { expr, .. }) = s.items.get(n - 1)
+            && !matches!(expr, Expr::Literal(Literal::Integer(_)))
+        {
+            o.expr = expr.clone();
+        }
+    }
+}

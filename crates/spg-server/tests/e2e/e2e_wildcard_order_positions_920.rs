@@ -45,6 +45,20 @@ fn a_position_counts_the_columns_a_star_expands_to() {
             "SELECT * FROM (SELECT * FROM w) q, z ORDER BY 2 DESC",
             "4|3|1,3|2|1,8|1|1",
         ),
+        // a subquery's own positions, which its sort reads before the rows
+        // are kept, with or without a `*`
+        (
+            "SELECT * FROM (SELECT id, b FROM w ORDER BY 2 DESC) q",
+            "4|3,3|2,8|1",
+        ),
+        (
+            "SELECT * FROM (SELECT * FROM w ORDER BY 2 DESC) q",
+            "4|3,3|2,8|1",
+        ),
+        (
+            "SELECT * FROM (SELECT id, 5 FROM w ORDER BY 2, 1 DESC) q",
+            "8|5,4|5,3|5",
+        ),
         // a USING or NATURAL join's shared column is counted once, first
         (
             "SELECT * FROM w JOIN y USING (id) ORDER BY 3 DESC",

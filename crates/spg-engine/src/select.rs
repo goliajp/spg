@@ -152,17 +152,13 @@ fn plan_recursive_term<'t>(
 ///   SELECT t FROM s ORDER BY t                             +5 runs
 ///   SELECT count(*) FROM (SELECT t FROM s ORDER BY t) z     +0
 /// ```
-///
-/// Not `EXPLAIN ANALYZE` for that measurement: that road spills on its
-/// own and moved the counter by 5 for the derived form while the plain
-/// statement moved it by 0.
-///
-/// Only a SORTED inner takes the streaming entry, because a sort is the
-/// only shape whose memory the budget bounds; for everything else the
-/// streaming entry would fall back anyway and the round trip would cost
-/// a Vec built, walked and rebuilt. The rows still land in a Vec — a
-/// derived table IS a materialised relation — but the sort no longer
-/// holds the whole input in its own scratch on top of that.
+/// (Not `EXPLAIN ANALYZE`: that road spills on its own.) Only a SORTED
+/// inner takes the streaming entry, because a sort is the only shape
+/// whose memory the budget bounds; for everything else the streaming
+/// entry would fall back anyway and the round trip would cost a Vec
+/// built, walked and rebuilt. The rows still land in a Vec — a derived
+/// table IS a materialised relation — but the sort no longer holds the
+/// whole input in its own scratch on top of that.
 ///
 /// ONE function, because there are three materialisers and the first
 /// cut of this fixed one: `FROM ( … ) z` spilled and the same subquery
@@ -186,9 +182,12 @@ impl Engine {
             crate::derived_names::make_unique(&mut columns);
             return Ok((columns, rows));
         }
+        let mut inner = inner.clone();
+        self.resolve_wildcard_positions(&mut inner);
+        crate::wildcard_positions::positions_to_items(&mut inner);
         let mut cols: Vec<ColumnSchema> = Vec::new();
         let mut out: Vec<Row<'static>> = Vec::new();
-        self.execute_readonly_select_streaming_prepared(inner, cancel, |item| {
+        self.execute_readonly_select_streaming_prepared(&inner, cancel, |item| {
             match item {
                 crate::StreamItem::Header(c) => cols = c.to_vec(),
                 crate::StreamItem::Row(cells) => {

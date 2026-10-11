@@ -234,27 +234,8 @@ impl Engine {
                 other => alloc::vec![other],
             })
             .collect();
-        let explicit = new_stmt
-            .items
-            .iter()
-            .all(|i| matches!(i, SelectItem::Expr { .. }));
-        // a position counts the columns `*` became, which the statement's
-        // preparation could not
-        for o in new_stmt
-            .order_by
-            .iter_mut()
-            .filter(|o| explicit && o.collation.is_none())
-        {
-            let Expr::Literal(Literal::Integer(n)) = o.expr else {
-                continue;
-            };
-            let at = usize::try_from(n).ok().and_then(|n| n.checked_sub(1));
-            if let Some(SelectItem::Expr { expr, .. }) = at.and_then(|i| new_stmt.items.get(i))
-                && !matches!(expr, Expr::Literal(Literal::Integer(_)))
-            {
-                o.expr = expr.clone();
-            }
-        }
+        // a position counts the columns `*` became
+        crate::wildcard_positions::positions_to_items(&mut new_stmt);
         Ok(Some(new_stmt))
     }
 }
