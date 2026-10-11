@@ -4776,7 +4776,7 @@ impl Engine {
 
     /// 9.2.0 — for each PK/UNIQUE constraint of `table`, in order: is it
     /// deferred right now? A statement writing the table then leaves it to
-    /// COMMIT, which is told the table.
+    /// COMMIT, which checks every table the transaction wrote.
     pub(crate) fn uniques_deferred_now(&mut self, table: &str) -> alloc::vec::Vec<bool> {
         let deferred: alloc::vec::Vec<bool> = {
             let Some(t) = self.active_catalog().get(table) else {
@@ -4798,12 +4798,6 @@ impl Engine {
                 None => alloc::vec![false; ucs.len()],
             }
         };
-        if deferred.iter().any(|d| *d)
-            && let Some(st) = self.current_tx.and_then(|tx| self.tx_catalogs.get_mut(&tx))
-        {
-            st.deferred_uc_tables
-                .insert(alloc::string::String::from(table));
-        }
         deferred
     }
 
@@ -4934,12 +4928,7 @@ impl Engine {
         // through the whole-table validator (the rows are already in the
         // table at this point; see its doc for why the insert-time probe
         // cannot be reused).
-        let uc_tables: alloc::collections::BTreeSet<String> = tables
-            .iter()
-            .cloned()
-            .chain(st.deferred_uc_tables.iter().cloned())
-            .collect();
-        for tname in &uc_tables {
+        for tname in &tables {
             let Some(t) = cat.get(tname) else {
                 continue;
             };

@@ -972,9 +972,6 @@ struct TxState {
     /// and only those, as PostgreSQL does.
     deferred_fk_keys:
         alloc::collections::BTreeMap<(String, Vec<usize>), alloc::collections::BTreeSet<String>>,
-    /// 9.2.0 — tables a statement wrote while a PK/UNIQUE constraint of theirs
-    /// was deferred: COMMIT checks those (`touched_tables` leaves MERGE out).
-    deferred_uc_tables: alloc::collections::BTreeSet<String>,
 }
 
 /// A frozen read-only view of the engine's committed state, from
