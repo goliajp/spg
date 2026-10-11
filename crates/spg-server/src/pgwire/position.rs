@@ -230,6 +230,10 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     let first = name.split('.').next().unwrap_or(name);
                     return spg_sql::parser::identifier_position(sql, pg, first);
                 }
+                if let Some(n) = bare.strip_prefix("ORDER BY position ") {
+                    let n = n.strip_suffix(" is not in select list")?.parse().ok()?;
+                    return super::missing::order_position(sql, n);
+                }
                 let positioned = msg.contains("does not exist")
                     || msg.contains("is ambiguous")
                     || msg.contains("missing FROM-clause entry")

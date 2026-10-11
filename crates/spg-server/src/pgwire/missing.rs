@@ -181,3 +181,27 @@ pub(crate) fn position_in_copy(e: &EngineError, source: &super::CopyToSource<'_>
     let before = whole[..whole.find(query)?].chars().count();
     parse_error_position(e, query).map(|p| p + before)
 }
+
+/// Where the last ORDER BY names position `n`: a top-level key that is
+/// that integer alone, which is where PostgreSQL's caret sits.
+pub(crate) fn order_position(sql: &str, n: i64) -> Option<usize> {
+    let (tokens, offsets) = lexer::tokenize_with_offsets(sql, Dialect::PG).ok()?;
+    let is_by = |t: &Token| {
+        matches!(t, Token::By) || matches!(t, Token::Ident(w) if w.eq_ignore_ascii_case("by"))
+    };
+    let by = (1..tokens.len())
+        .rev()
+        .find(|&i| is_by(&tokens[i]) && tokens[i - 1] == Token::Order)?;
+    let mut depth = 0i32;
+    let key = (by + 1..tokens.len()).find(|&i| {
+        match tokens[i] {
+            Token::LParen => depth += 1,
+            Token::RParen => depth -= 1,
+            _ => {}
+        }
+        depth == 0
+            && tokens[i] == Token::Integer(n)
+            && (is_by(&tokens[i - 1]) || tokens[i - 1] == Token::Comma)
+    })?;
+    Some(sql[..*offsets.get(key)?].chars().count() + 1)
+}

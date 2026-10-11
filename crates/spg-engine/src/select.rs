@@ -3417,8 +3417,7 @@ impl Engine {
             return self.exec_select_cancel_inner(&lowered, cancel, as_role);
         }
         crate::row_typeof::note_from(stmt);
-        // a view's body is prepended as a CTE, views in it through the CTE
-        // dispatch below; the walk is skipped when there are no views
+        // a view's body is prepended as a CTE (the walk skipped without views)
         if !self.active_catalog().views_all().is_empty() {
             if let Some(rewritten) = self.expand_views_in_select(stmt)? {
                 return self.exec_select_cancel_as(&rewritten, cancel, as_role);
@@ -14352,6 +14351,7 @@ impl crate::Engine {
         self.validate_cast_targets(stmt)?;
         self.validate_predicate_is_boolean(stmt)?;
         self.validate_oid_comparisons(stmt)?;
+        self.check_wildcard_positions(stmt)?;
         crate::operand_types::check(stmt, &from_columns(self.active_catalog(), stmt))?;
         self.validate_subquery_qualified_columns(stmt)
     }

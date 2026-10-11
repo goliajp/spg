@@ -691,10 +691,9 @@ impl Engine {
         crate::constfold::fold_statement(stmt);
         crate::implicit_alias::bind_implicit_aliases(stmt);
         if let Statement::Select(s) = stmt {
-            // v6.4.1 — expand `GROUP BY ALL` to every non-aggregate
-            // SELECT-list item BEFORE position / alias resolution so
-            // downstream passes see the explicit list.
+            // `GROUP BY ALL` and `*` widened before positions resolve
             expand_group_by_all(s);
+            self.resolve_wildcard_positions(s);
             resolve_order_by_position(s);
             // cost-based JOIN reorder; none for one table or non-INNER joins
             // v7.38 元机制 D — `SPG_TEST_PLAN_DETERMINISTIC=1` gates
