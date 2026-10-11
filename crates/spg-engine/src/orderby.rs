@@ -1001,15 +1001,8 @@ pub(crate) fn resolve_order_by_position(s: &mut SelectStatement) {
                             }
                             continue;
                         }
-                        // 7.38.1 S6.1 (gendiff fourth leg) — an item
-                        // that is itself an integer LITERAL cannot be
-                        // substituted textually: `SELECT 10 … ORDER BY
-                        // 1` would turn into `ORDER BY 10`, which the
-                        // position check then reads as an out-of-range
-                        // ordinal — where PG returns the rows (ordering
-                        // by a constant orders nothing). Leave the
-                        // ordinal in place; every executor sorts a
-                        // constant key into a no-op anyway.
+                        // an integer item stays an ordinal: put in place,
+                        // `SELECT 10 … ORDER BY 1` would read as position 10
                         let is_const_int = matches!(expr, Expr::Literal(Literal::Integer(_)))
                             || matches!(expr, Expr::Unary {
                                 op: spg_sql::ast::UnOp::Neg,
@@ -1074,16 +1067,20 @@ pub(crate) fn resolve_order_by_position(s: &mut SelectStatement) {
                 // `ORDER BY <name>` binds the output column, implicit label included (a
                 // cast keeps the inner name, a call takes the function's); a bare column
                 // and a set-returning expression keep the name path
+                // (`lj.id` over a join is the output `id`, while bare `id` is
+                // ambiguous there); two outputs of the name bind neither
                 if !bound {
-                    for (i, item) in s.items.iter().enumerate() {
-                        if let SelectItem::Expr { expr, alias: None } = item
-                            && !matches!(expr, Expr::Column(_))
-                            && implicit_output_label(expr) == Some(target.as_str())
-                            && !crate::select::expr_contains_builtin_srf(expr)
-                        {
-                            order.expr = at(i, expr);
-                            break;
-                        }
+                    let named = |e: &Expr| implicit_output_label(e) == Some(target.as_str());
+                    let mut hits = s.items.iter().enumerate().filter(|(_, item)| {
+                        matches!(item, SelectItem::Expr { expr, alias: None }
+                            if !matches!(expr, Expr::Column(c) if c.qualifier.is_none())
+                                && named(expr)
+                                && !crate::select::expr_contains_builtin_srf(expr))
+                    });
+                    if let (Some((i, SelectItem::Expr { expr, .. })), None) =
+                        (hits.next(), hits.next())
+                    {
+                        order.expr = at(i, expr);
                     }
                 }
             }
