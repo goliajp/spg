@@ -318,6 +318,7 @@ mod e2e_manifest;
 mod e2e_materialised_cancel_round824;
 mod e2e_merge_returning_describe_920;
 mod e2e_merge_returning_system_columns_920;
+mod e2e_merge_source_spellings_920;
 mod e2e_midstream_error_round791;
 mod e2e_missing_names_920;
 mod e2e_missing_position_920;

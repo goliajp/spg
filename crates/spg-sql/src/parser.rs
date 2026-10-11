@@ -10131,7 +10131,7 @@ impl Parser {
         }
         self.advance();
         // v7.37 D.44 — `USING (SELECT …) alias` subquery source, or `USING
-        // <table> [alias]`. PG requires an alias after a subquery source.
+        // <table> [alias]`; since PG 16 a subquery needs no alias.
         let (source, source_select) = if matches!(self.peek(), Token::LParen) {
             self.advance(); // (
             // v7.39 (round 768, F31-D5) — `USING (VALUES …)`: the same
@@ -10164,8 +10164,8 @@ impl Parser {
             {
                 Some(self.expect_ident_like()?)
             }
-            Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("as") => {
-                self.advance(); // AS
+            Token::As => {
+                self.advance();
                 Some(self.expect_ident_like()?)
             }
             _ => None,
@@ -10192,9 +10192,6 @@ impl Parser {
                     }
                 }
             }
-        }
-        if source_select.is_some() && source_alias.is_none() {
-            return Err(self.err("MERGE USING (subquery) requires an alias".into()));
         }
         // ON
         if !matches!(self.peek(), Token::On) {
