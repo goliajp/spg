@@ -690,6 +690,7 @@ mod e2e_view_acls_920;
 mod e2e_view_star_920;
 mod e2e_viewdef_single_relation_920;
 mod e2e_violation_fields_920;
+mod e2e_void_function_value_920;
 mod e2e_volatile_replay_920;
 #[allow(
     clippy::cast_lossless,

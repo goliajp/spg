@@ -128,8 +128,7 @@ impl Engine {
                     .into_iter()
                     .next()
                     .and_then(|r| r.values.into_iter().next());
-                *cell =
-                    crate::substitute::value_to_literal_expr_permissive(v.unwrap_or(Value::Null))?;
+                *cell = value_expr(v.unwrap_or(Value::Null))?;
             }
         }
         Ok(())
@@ -185,7 +184,10 @@ impl Engine {
             _ => return Ok(None),
         };
         let v = self.call_writing_function(&def, args)?;
-        let literal = crate::substitute::value_to_literal_expr_permissive(v)?;
+        let literal = value_expr(v)?;
+        if def.returns.trim().eq_ignore_ascii_case("void") {
+            return Ok(Some(literal));
+        }
         Ok(Some(Expr::Cast {
             expr: alloc::boxed::Box::new(literal),
             target: crate::eval::declared_return_cast_target(def.returns.trim()),
@@ -218,8 +220,9 @@ impl Engine {
     }
 }
 
-/// A scalar plpgsql call's value: NULL for a VOID function, an error for
-/// a body that fell out of the bottom, else the declared return type's.
+/// A scalar plpgsql call's value: a void value, not NULL, for a VOID
+/// function (PostgreSQL 18.6's; a SQL function's is NULL), an error for a
+/// body that fell out of the bottom, else the declared return type's.
 pub(crate) fn scalar_result(
     def: &spg_storage::FunctionDef,
     out: Option<Value<'static>>,
@@ -227,7 +230,7 @@ pub(crate) fn scalar_result(
     let declared = def.returns.trim();
     let Some(v) = out else {
         if declared.eq_ignore_ascii_case("VOID") {
-            return Ok(Value::Null);
+            return Ok(Value::Void);
         }
         // PG: a non-void function that falls out of the bottom.
         return Err(EvalError::TypeMismatch {
@@ -237,12 +240,22 @@ pub(crate) fn scalar_result(
             ),
         });
     };
-    if declared.eq_ignore_ascii_case("VOID") {
-        return Ok(Value::Null);
-    }
     crate::eval::cast::cast_value(
         v.into_owned(),
         spg_sql::ast::CastTarget::Named(alloc::string::String::from(declared)),
     )
     .or_else(|_| Ok(Value::Null))
+}
+
+/// A value as an expression that reads it back. A literal cannot be void,
+/// so a void value is a call that answers one and does nothing else.
+fn value_expr(v: Value<'static>) -> Result<Expr, EngineError> {
+    if matches!(v, Value::Void) {
+        return Ok(Expr::FunctionCall {
+            syntax: spg_sql::ast::CallSyntax::Catalog,
+            name: alloc::string::String::from("pg_sleep"),
+            args: alloc::vec![Expr::Literal(spg_sql::ast::Literal::Integer(0))],
+        });
+    }
+    crate::substitute::value_to_literal_expr_permissive(v)
 }
