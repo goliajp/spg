@@ -49,6 +49,11 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     if let EngineError::At { inner, .. } | EngineError::OnTable { inner, .. } = e {
         return classify(inner);
     }
+    // the inner error decides the code: a DETAIL's words could match another
+    if let EngineError::Hinted { hint, inner } = e {
+        let (code, msg) = classify(inner);
+        return (code, alloc::format!("{msg}\n{hint}"));
+    }
     if let EngineError::Raised { sqlstate, message } = e {
         return (sqlstate.clone(), message.clone());
     }
@@ -153,10 +158,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         if msg.contains("query must have the same number of columns") {
             return (alloc::borrow::Cow::Borrowed("42601"), msg);
         }
-        // v7.39 (round 239) — the row-count clause errors come from the
-        // parser, so they must be classified ahead of the Parse
-        // short-circuit below: a negative LIMIT is PG's 2201W, a negative
-        // OFFSET 2201X, and a literal that won't coerce to bigint 22P02.
+        // LIMIT / OFFSET errors come from the parser: ahead of Parse→42601
         if msg.contains("LIMIT must not be negative") {
             return (alloc::borrow::Cow::Borrowed("2201W"), msg);
         }
@@ -219,11 +221,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     } else if let Some(code) = object_sqlstate(&msg) {
         code
     } else if msg.contains("in a read-only transaction") {
-        // v7.39 — PG's 25006 READ_ONLY_SQL_TRANSACTION, taken from
-        // `\set VERBOSITY verbose` on PG 18.6. Covers the statement
-        // form (`cannot execute INSERT in a read-only transaction`)
-        // and the sequence-function form (`cannot execute nextval()
-        // in a read-only transaction`), which PG spells the same way.
+        // a statement or nextval() in a read-only transaction, as PG words both
         "25006"
     } else if msg.contains("must be called before any query")
             // v7.40.12 — PG spells the read-write half of the same rule

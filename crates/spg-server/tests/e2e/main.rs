@@ -617,6 +617,7 @@ mod e2e_statement_timeout;
 mod e2e_statistics_920;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_subqueries;
+mod e2e_subquery_columns_920;
 #[allow(unused_mut, unused_variables, clippy::uninlined_format_args)]
 mod e2e_subscription;
 mod e2e_subscription_pgwire_920;

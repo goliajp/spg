@@ -17,6 +17,7 @@ use crate::eval::EvalError;
 use crate::{Engine, EngineError};
 
 /// A FROM item as the column check sees it.
+#[derive(Clone)]
 pub(crate) enum Source<'a> {
     Table(&'a spg_storage::Table),
     Derived(Vec<String>),
@@ -112,11 +113,15 @@ impl Engine {
     }
 }
 
-pub(crate) fn check(stmt: &SelectStatement) -> Result<(), EngineError> {
+/// `outer` are the items of the statements this one is a subquery of.
+pub(crate) fn check(
+    stmt: &SelectStatement,
+    outer: &[(String, Source<'_>)],
+) -> Result<(), EngineError> {
     let Some(from) = &stmt.from else {
         return Ok(());
     };
-    let mut names: Vec<&str> = Vec::new();
+    let mut names: Vec<&str> = outer.iter().map(|(a, _)| a.as_str()).collect();
     for t in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
         match &t.alias {
             Some(a) => names.push(a),

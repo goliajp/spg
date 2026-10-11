@@ -53,6 +53,7 @@ mod clock;
 mod collate;
 mod collate_derive;
 mod collation_catalog;
+mod column_check;
 mod column_hint;
 mod column_type;
 mod constfold;
@@ -422,7 +423,7 @@ pub enum EngineError {
         table: String,
         inner: alloc::boxed::Box<EngineError>,
     },
-    /// The inner error, with a HINT line after its message.
+    /// The inner error, with a `HINT:` or `DETAIL:` line after its message.
     Hinted {
         hint: String,
         inner: alloc::boxed::Box<EngineError>,
@@ -431,11 +432,10 @@ pub enum EngineError {
     TransactionAlreadyOpen,
     /// `COMMIT` / `ROLLBACK` with no active transaction.
     NoActiveTransaction,
-    /// v7.38 (read01 P3.26) — a statement other than COMMIT / ROLLBACK /
-    /// ROLLBACK TO SAVEPOINT was issued after an earlier statement in the
-    /// same transaction failed. PG aborts the whole transaction on the
-    /// first error and rejects everything until it is ended (SQLSTATE
-    /// 25P02); this mirrors that so partial work can't slip through.
+    /// A statement other than COMMIT / ROLLBACK / ROLLBACK TO SAVEPOINT
+    /// after an earlier one in the same transaction failed: PG rejects
+    /// everything until the transaction ends (25P02), so no partial work
+    /// slips through.
     InFailedTransaction,
     /// v7.39 (round 299, E3 Phase 2) — a row lock is held by another
     /// transaction and the policy is `Wait`.
@@ -557,7 +557,7 @@ impl fmt::Display for EngineError {
             Self::At { inner, .. } | Self::Located { inner, .. } | Self::OnTable { inner, .. } => {
                 inner.fmt(f)
             }
-            Self::Hinted { hint, inner } => write!(f, "{inner}\nHINT:  {hint}"),
+            Self::Hinted { hint, inner } => write!(f, "{inner}\n{hint}"),
             Self::Parse(e) => write!(f, "parse: {e}"),
             Self::Storage(e) => write!(f, "storage: {e}"),
             Self::Eval(e) => write!(f, "eval: {e}"),

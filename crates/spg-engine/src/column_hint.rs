@@ -32,7 +32,7 @@ pub(crate) fn hinted(
     sources: &[(String, Source<'_>)],
     c: &spg_sql::ast::ColumnName,
 ) -> EngineError {
-    match hint(sources, c.qualifier.as_deref(), &c.name) {
+    match shadowed(sources, c).or_else(|| hint(sources, c.qualifier.as_deref(), &c.name)) {
         Some(hint) => EngineError::Hinted {
             hint,
             inner: alloc::boxed::Box::new(e),
@@ -62,6 +62,10 @@ fn hint(sources: &[(String, Source<'_>)], qualifier: Option<&str>, name: &str) -
                 found.clear();
                 crowded = false;
             }
+            // the same column reached twice (a correlated scope) is one
+            if found.contains(&(alias, col)) {
+                continue;
+            }
             if found.len() == 2 {
                 crowded = true;
             } else if !crowded {
@@ -76,9 +80,28 @@ fn hint(sources: &[(String, Source<'_>)], qualifier: Option<&str>, name: &str) -
     let mut it = found.into_iter().map(shown);
     let first = it.next()?;
     Some(match it.next() {
-        Some(second) => alloc::format!("Perhaps you meant to reference {first} or {second}."),
-        None => alloc::format!("Perhaps you meant to reference {first}."),
+        Some(second) => {
+            alloc::format!("HINT:  Perhaps you meant to reference {first} or {second}.")
+        }
+        None => alloc::format!("HINT:  Perhaps you meant to reference {first}."),
     })
+}
+
+/// A qualified name an outer item of the same name has, which the
+/// nearer item hides: PostgreSQL says so instead of guessing.
+fn shadowed(sources: &[(String, Source<'_>)], c: &spg_sql::ast::ColumnName) -> Option<String> {
+    let q = c.qualifier.as_deref()?;
+    let mut named = sources.iter().filter(|(a, _)| a == q).skip(1);
+    named
+        .any(|(_, t)| columns(t).contains(&c.name.as_str()))
+        .then(|| {
+            alloc::format!(
+                "DETAIL:  There is a column named \"{}\" in table \"{}\", but it cannot be \
+             referenced from this part of the query.",
+                c.name,
+                spg_sql::namespace::bare_of(q)
+            )
+        })
 }
 
 fn same_table(a: &Source<'_>, b: &Source<'_>) -> bool {
