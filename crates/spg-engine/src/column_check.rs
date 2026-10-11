@@ -237,6 +237,15 @@ impl Engine {
                 scope.extend_from_slice(outer);
                 return Err(crate::column_hint::hinted(e, &scope, c));
             }
+            if c.qualifier.is_none() && self.ambiguous(from, &sources, c) {
+                let detail = alloc::format!("column reference \"{}\" is ambiguous", c.name);
+                return Err(EngineError::At {
+                    token: c.token,
+                    inner: alloc::boxed::Box::new(EngineError::Eval(EvalError::TypeMismatch {
+                        detail,
+                    })),
+                });
+            }
         }
         // each subquery sees this statement's sources, then the outer ones
         let items = stmt.items.iter().filter_map(|i| match i {
@@ -265,5 +274,33 @@ impl Engine {
             self.columns_in_scope(sub, cat, &scope)?;
         }
         Ok(())
+    }
+
+    /// A bare name two of this statement's own items have. A USING or
+    /// NATURAL join merges its name, and a DML statement's `old` and `new`
+    /// are its target again.
+    fn ambiguous(
+        &self,
+        from: &spg_sql::ast::FromClause,
+        sources: &[(String, Source<'_>)],
+        c: &spg_sql::ast::ColumnName,
+    ) -> bool {
+        let merged = from.joins.iter().any(|j| {
+            j.natural
+                || j.using_cols
+                    .as_ref()
+                    .is_some_and(|u| u.iter().any(|n| self.col_name_eq(n, &c.name)))
+        });
+        if self.sess().speaks_mysql || merged {
+            return false;
+        }
+        let target = &sources[0].1;
+        let mut owners = sources.iter().enumerate().filter(|(i, (a, t))| {
+            let again = *i > 0
+                && matches!(a.as_str(), "old" | "new")
+                && crate::column_hint::same_table(t, target);
+            !again && self.source_has(t, &c.name)
+        });
+        owners.next().is_some() && owners.next().is_some()
     }
 }

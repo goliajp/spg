@@ -104,7 +104,7 @@ fn shadowed(sources: &[(String, Source<'_>)], c: &spg_sql::ast::ColumnName) -> O
         })
 }
 
-fn same_table(a: &Source<'_>, b: &Source<'_>) -> bool {
+pub(crate) fn same_table(a: &Source<'_>, b: &Source<'_>) -> bool {
     matches!((a, b), (Source::Table(x), Source::Table(y)) if core::ptr::eq(*x, *y))
 }
 

@@ -14739,13 +14739,24 @@ impl crate::Engine {
                     upd.table_qualified,
                     upd.assignments.iter().map(|(c, _)| c.as_str()),
                 )?;
-                // a CTE puts names in scope this one does not have
+                // a CTE puts names in scope this one does not have; with
+                // FROM, the WHERE as written is the source filter, which the
+                // parser also folded into an EXISTS
+                let sub = upd.from_sources.as_ref().and_then(|f| f.sub_where.clone());
+                let both = match (sub, upd.where_.clone()) {
+                    (Some(a), Some(b)) => Some(Expr::Binary {
+                        lhs: alloc::boxed::Box::new(a),
+                        op: spg_sql::ast::BinOp::And,
+                        rhs: alloc::boxed::Box::new(b),
+                    }),
+                    (a, b) => a.or(b),
+                };
                 if upd.ctes.is_empty() {
                     self.validate_clause_columns_in(
                         &dml_shaped_select(
                             &upd.table,
                             upd.alias.as_deref(),
-                            upd.where_.as_ref(),
+                            both.as_ref(),
                             upd.returning.as_deref(),
                             &upd.assignments,
                             upd.from_sources.as_ref().map(|f| &f.from),
