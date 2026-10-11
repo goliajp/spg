@@ -8056,11 +8056,10 @@ impl Parser {
         let Some(into_at) = into_pos else {
             return Ok(None);
         };
-        // The token immediately after INTO must be the target
-        // var ident; anything else (e.g. INSERT INTO table)
-        // ruled out by the depth-0 check above. Capture it.
+        // the target variable, or a routine's `$n`
         let var = match self.tokens.get(into_at + 1) {
             Some(Token::Ident(s) | Token::QuotedIdent(s)) => s.clone(),
+            Some(Token::Placeholder(n)) => alloc::format!("${n}"),
             other => {
                 return Err(self.err(alloc::format!(
                     "expected variable name after SELECT … INTO, got {other:?}"
@@ -8122,21 +8121,12 @@ impl Parser {
     }
 
     fn parse_plpgsql_assign_target(&mut self) -> Result<AssignTarget, ParseError> {
-        // v7.16.1 — read the head token DIRECTLY rather than
-        // via `expect_ident_like`. The v7.14.0 schema-qualifier
-        // strip (`public.t` → `t`) inside `expect_ident_like`
-        // greedily consumes any `ident . ident` pair, which
-        // silently turned every `NEW.col := …` /
-        // `OLD.col := …` plpgsql assignment into a Local("col")
-        // assignment — the head "new"/"old" was eaten as if it
-        // were a schema name and the Dot was consumed too, so
-        // this function's own `peek() == Token::Dot` check
-        // below never fired. Every BEFORE trigger that rewrote
-        // a NEW cell was a silent no-op for two major releases
-        // (v7.14.0 + v7.15.0) until the e2e_trigger workspace-
-        // gate failures were investigated as v7.16.1 backlog.
+        // read the head token directly: `expect_ident_like` would eat
+        // `new.` as a schema qualifier and turn `NEW.col` into `col`
         let head = match self.advance() {
             Token::Ident(s) | Token::QuotedIdent(s) => s,
+            // a routine's `$n`, which the body may overwrite
+            Token::Placeholder(n) => return Ok(AssignTarget::Local(alloc::format!("${n}"))),
             other => {
                 return Err(self.err(alloc::format!(
                     "expected NEW / OLD / <local_var> as plpgsql assign target, got {other:?}"
@@ -8152,9 +8142,11 @@ impl Parser {
             if head.eq_ignore_ascii_case("old") {
                 return Ok(AssignTarget::OldColumn(col));
             }
-            return Err(self.err(alloc::format!(
-                "plpgsql assign target must be NEW.<col> / OLD.<col> / <local_var>; \
-                 got {head:?}.<col>"
+            // a record variable's field, held as the local `rec.field`
+            return Ok(AssignTarget::Local(alloc::format!(
+                "{}.{}",
+                head.to_ascii_lowercase(),
+                col.to_ascii_lowercase()
             )));
         }
         Ok(AssignTarget::Local(head))

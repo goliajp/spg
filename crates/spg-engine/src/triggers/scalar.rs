@@ -66,6 +66,12 @@ pub(crate) fn call_plpgsql_scalar_live<'a>(
         .filter(|(n, _)| !n.is_empty())
         .map(|(n, v)| (n.to_ascii_lowercase(), v.clone()))
         .collect();
+    for (i, n) in arg_names.iter().enumerate() {
+        let named = (!n.is_empty()).then(|| n.to_ascii_lowercase());
+        for (k, other) in crate::plpgsql::alias_pairs(i, named.as_deref()) {
+            locals.insert(k, Value::text(other));
+        }
+    }
     let empty_cols: &[ColumnSchema] = &[];
     // The DECLARE block runs AFTER the arguments are bound, so an initialiser
     // may reference them (`DECLARE y int := x * 2;`).

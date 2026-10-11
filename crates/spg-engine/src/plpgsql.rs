@@ -12,7 +12,7 @@ use crate::{CancelToken, Engine, EngineError, QueryResult, eval, triggers};
 mod routine;
 mod subqueries;
 
-pub(crate) use routine::{routine_label, with_arguments};
+pub(crate) use routine::{alias_key, alias_pairs, routine_label, set_local, with_arguments};
 
 /// The callbacks a body run with the engine writable reaches it through.
 pub(crate) struct LiveHooks<'h> {

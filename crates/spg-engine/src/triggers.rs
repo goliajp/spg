@@ -476,6 +476,28 @@ pub type ForQueryResolver<'a> = dyn Fn(
         TriggerError,
     > + 'a;
 
+/// Bind one row to the loop or INTO variable `var`: `var` holds the first
+/// cell (what a scalar variable means) and each column also lands as
+/// `var.<col>`, so a record variable's fields resolve. Fields of the
+/// previous row are dropped first. An empty `row` reads as all NULL.
+fn bind_row(
+    locals: &mut BTreeMap<String, Value<'static>>,
+    var: &str,
+    col_names: &[String],
+    row: alloc::vec::Vec<Value<'static>>,
+) {
+    let prefix = alloc::format!("{}.", var.to_ascii_lowercase());
+    locals.retain(|k, _| !k.starts_with(&prefix));
+    let mut cells = row.into_iter();
+    let first = cells.next();
+    for (i, cname) in col_names.iter().enumerate() {
+        let v = if i == 0 { first.clone() } else { cells.next() };
+        let key = alloc::format!("{prefix}{}", cname.to_ascii_lowercase());
+        locals.insert(key, v.unwrap_or(Value::Null));
+    }
+    crate::plpgsql::set_local(locals, var, first.unwrap_or(Value::Null));
+}
+
 /// 9.0.0 — run a nested block: its own variable scope, and its own
 /// EXCEPTION clause.
 ///
@@ -496,7 +518,8 @@ fn execute_nested_block(
     let shadowed: Vec<(String, Option<Value<'static>>)> = block
         .declarations
         .iter()
-        .map(|d| (d.name.clone(), locals.get(&d.name).cloned()))
+        .flat_map(|d| [d.name.clone(), crate::plpgsql::alias_key(&d.name)])
+        .map(|n| (n.clone(), locals.get(&n).cloned()))
         .collect();
     let mut result = run_nested_block_body(block, current_new, old_row, locals, ctx, deferred);
     // a RETURN of what this block declared is read before its scope ends
@@ -707,13 +730,9 @@ fn execute_stmts(
                         let _ = evaluated;
                     }
                     AssignTarget::Local(name) => {
-                        // v7.12.6 — write into the DECLARE scope.
-                        // Loose-typing: we don't enforce the
-                        // declared type at runtime (PG's INTO
-                        // coerces; v7.12.6 just stores the
-                        // evaluated Value as-is). Type coercion
-                        // tightens in a later release.
-                        locals.insert(name.clone(), evaluated);
+                        // stored as evaluated: the declared type is not
+                        // enforced here
+                        crate::plpgsql::set_local(locals, name, evaluated);
                     }
                 }
             }
@@ -979,20 +998,24 @@ fn execute_stmts(
                             "SELECT … INTO {var}: only supported inside DO blocks (not trigger bodies) in v7.16.2"
                         ),
                     })?;
+                // the first row lands whole, so a record target's fields
+                // (`rec.f`) resolve, as in FOR … IN <SELECT>
+                if let Some(rows_of) = ctx.for_query_resolver {
+                    let (col_names, rows) = rows_of(&substituted)?;
+                    let found = !rows.is_empty();
+                    let row = rows.into_iter().next().unwrap_or_default();
+                    bind_row(locals, var, &col_names, row);
+                    locals.insert("found".into(), spg_storage::Value::Bool(found));
+                    continue;
+                }
                 let value = resolver(&substituted)?;
-                // v7.37.20 (20.15) — the PL/pgSQL FOUND special
-                // variable is auto-set after each SQL-executing
-                // statement. For SELECT INTO: `true` when the query
-                // returned a row (value != Null), `false` otherwise.
-                // The variable name is spelled lower-case per PG
-                // convention; SPG's local map is case-preserving,
-                // so callers reading `found` see this update.
+                // FOUND: whether the query returned a row
                 let found_after_select_into = !matches!(value, spg_storage::Value::Null);
                 locals.insert(
                     "found".into(),
                     spg_storage::Value::Bool(found_after_select_into),
                 );
-                locals.insert(var.clone(), value);
+                crate::plpgsql::set_local(locals, var, value);
             }
             PlPgSqlStmtKind::ForRange {
                 var,
@@ -1193,28 +1216,7 @@ fn execute_stmts(
                 })?;
                 let (col_names, rows) = resolver(&stmt)?;
                 for row_values in rows {
-                    // v7.39 (read01 round 64) — bind the whole ROW: `rec` still
-                    // carries the first cell (what a scalar loop variable
-                    // means), and each column also lands as `rec.<col>` so a
-                    // record variable's fields resolve.
-                    for (i, cname) in col_names.iter().enumerate() {
-                        locals.insert(
-                            alloc::format!(
-                                "{}.{}",
-                                var.to_ascii_lowercase(),
-                                cname.to_ascii_lowercase()
-                            ),
-                            row_values
-                                .get(i)
-                                .cloned()
-                                .unwrap_or(spg_storage::Value::Null),
-                        );
-                    }
-                    let first_cell = row_values
-                        .into_iter()
-                        .next()
-                        .unwrap_or(spg_storage::Value::Null);
-                    locals.insert(var.clone(), first_cell);
+                    bind_row(locals, var, &col_names, row_values);
                     match execute_stmts(body, current_new, old_row, locals, ctx, deferred)? {
                         BodyOutcome::FellThrough => {}
                         BodyOutcome::Continue(t)
@@ -1260,25 +1262,7 @@ fn execute_stmts(
                 })?;
                 let (col_names, rows) = resolver(&stmt)?;
                 for row_values in rows {
-                    // Same record binding as FOR … IN <SELECT>.
-                    for (i, cname) in col_names.iter().enumerate() {
-                        locals.insert(
-                            alloc::format!(
-                                "{}.{}",
-                                var.to_ascii_lowercase(),
-                                cname.to_ascii_lowercase()
-                            ),
-                            row_values
-                                .get(i)
-                                .cloned()
-                                .unwrap_or(spg_storage::Value::Null),
-                        );
-                    }
-                    let first_cell = row_values
-                        .into_iter()
-                        .next()
-                        .unwrap_or(spg_storage::Value::Null);
-                    locals.insert(var.clone(), first_cell);
+                    bind_row(locals, var, &col_names, row_values);
                     match execute_stmts(body, current_new, old_row, locals, ctx, deferred)? {
                         BodyOutcome::FellThrough => {}
                         BodyOutcome::Continue(t)
@@ -2153,6 +2137,7 @@ fn init_locals_from_declarations(
                 }
             })?,
         };
+        locals.remove(&crate::plpgsql::alias_key(&d.name));
         locals.insert(d.name.clone(), v);
     }
     Ok(())

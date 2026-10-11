@@ -19,6 +19,7 @@ pub(crate) fn with_arguments(
     let names =
         spg_storage::function_arg_names(&spg_storage::signature::input_args(&def.args_repr));
     let mut declarations = Vec::new();
+    let mut aliases = Vec::new();
     for (i, ((name, ty), v)) in names
         .iter()
         .zip(crate::procedure::input_types(def))
@@ -27,6 +28,15 @@ pub(crate) fn with_arguments(
     {
         let value = crate::substitute::value_to_literal_expr_permissive(v)?;
         let named = (!name.is_empty()).then(|| name.to_ascii_lowercase());
+        for (k, other) in alias_pairs(i, named.as_deref()) {
+            aliases.push(PlPgSqlDeclare {
+                name: k,
+                ty: FunctionArgType::Raw("text".into()),
+                default: Some(spg_sql::ast::Expr::Literal(spg_sql::ast::Literal::String(
+                    other,
+                ))),
+            });
+        }
         for name in core::iter::once(alloc::format!("${}", i + 1)).chain(named) {
             declarations.push(PlPgSqlDeclare {
                 name,
@@ -35,6 +45,7 @@ pub(crate) fn with_arguments(
             });
         }
     }
+    declarations.extend(aliases);
     Ok(PlPgSqlBlock {
         label: None,
         declarations,
@@ -54,4 +65,35 @@ pub(crate) fn routine_label(def: &FunctionDef) -> String {
             &def.args_repr
         ))
     )
+}
+
+/// The local naming the other spelling of a variable: argument n is both
+/// `$n` and its name, one variable under two names.
+pub(crate) fn alias_key(name: &str) -> String {
+    alloc::format!("\0alias {name}")
+}
+
+/// The alias locals of the `i`-th argument (from 0), when it has a name.
+pub(crate) fn alias_pairs(i: usize, name: Option<&str>) -> Vec<(String, String)> {
+    let Some(name) = name else {
+        return Vec::new();
+    };
+    let positional = alloc::format!("${}", i + 1);
+    alloc::vec![
+        (alias_key(&positional), name.into()),
+        (alias_key(name), positional),
+    ]
+}
+
+/// Assign the local `name`, and its other spelling when it has one.
+pub(crate) fn set_local(
+    locals: &mut alloc::collections::BTreeMap<String, Value<'static>>,
+    name: &str,
+    v: Value<'static>,
+) {
+    if let Some(Value::Text(other)) = locals.get(&alias_key(name)) {
+        let other = String::from(&**other);
+        locals.insert(other, v.clone());
+    }
+    locals.insert(name.into(), v);
 }
