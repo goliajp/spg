@@ -14661,11 +14661,9 @@ impl crate::Engine {
         Ok(())
     }
 
-    /// v7.40.11 — the DML half of [`Self::validate_from_relations`].
-    ///
-    /// PostgreSQL analyses an INSERT / UPDATE / DELETE at PREPARE the
-    /// same way it analyses a SELECT, and measured on 18.6 it refuses
-    /// all of these:
+    /// The DML half of [`Self::validate_from_relations`]. PostgreSQL analyses
+    /// an INSERT / UPDATE / DELETE at PREPARE the same way it analyses a
+    /// SELECT, and measured on 18.6 it refuses all of these:
     ///
     /// ```text
     ///   INSERT INTO no_such_table VALUES (1)      relation … does not exist
@@ -14676,11 +14674,8 @@ impl crate::Engine {
     ///   DELETE FROM dr WHERE nosuchcol = 1        column "nosuchcol" does not exist
     /// ```
     ///
-    /// The last row was worse than a Describe defect: SPG ran that DELETE,
-    /// matched nothing on the missing column, and reported success.
-    ///
-    /// Called from the execute path as well as from Describe, so the
-    /// wording cannot depend on which protocol carried the statement.
+    /// SPG ran the last one and reported success. Called by execution and by
+    /// Describe alike, so the wording does not depend on the protocol.
     ///
     /// # Errors
     /// The relation or the column, in PostgreSQL 18.6's words.
@@ -14739,18 +14734,8 @@ impl crate::Engine {
                     upd.table_qualified,
                     upd.assignments.iter().map(|(c, _)| c.as_str()),
                 )?;
-                // a CTE puts names in scope this one does not have; with
-                // FROM, the WHERE as written is the source filter, which the
-                // parser also folded into an EXISTS
-                let sub = upd.from_sources.as_ref().and_then(|f| f.sub_where.clone());
-                let both = match (sub, upd.where_.clone()) {
-                    (Some(a), Some(b)) => Some(Expr::Binary {
-                        lhs: alloc::boxed::Box::new(a),
-                        op: spg_sql::ast::BinOp::And,
-                        rhs: alloc::boxed::Box::new(b),
-                    }),
-                    (a, b) => a.or(b),
-                };
+                // a CTE puts names in scope this one does not have
+                let both = written_where(upd.from_sources.as_deref(), upd.where_.as_ref());
                 if upd.ctes.is_empty() {
                     self.validate_clause_columns_in(
                         &dml_shaped_select(
@@ -14779,16 +14764,16 @@ impl crate::Engine {
                 self.require_relation(cat, &del.table)?;
                 self.check_rule_recursion(&del.table, "DELETE")?;
                 self.check_dml_ctes(&del.ctes, cat)?;
-                // `DELETE … USING` is an EXISTS in the WHERE by now, unwalked
+                let both = written_where(del.using.as_deref(), del.where_.as_ref());
                 if del.ctes.is_empty() {
                     self.validate_clause_columns_in(
                         &dml_shaped_select(
                             &del.table,
                             del.alias.as_deref(),
-                            del.where_.as_ref(),
+                            both.as_ref(),
                             del.returning.as_deref(),
                             &[],
-                            None,
+                            del.using.as_ref().map(|f| &f.from),
                         ),
                         cat,
                     )?;
@@ -17022,6 +17007,21 @@ fn collect_nested_selects_of_table<'a>(
 /// A one-source SELECT with a DML statement's WHERE and RETURNING, so
 /// the column check written for SELECT can read them. Nothing executes
 /// it; only the reference walk looks at it.
+/// The written WHERE of UPDATE … FROM / DELETE … USING beside its EXISTS
+fn written_where(
+    sources: Option<&spg_sql::ast::UpdateFromSources>,
+    lowered: Option<&Expr>,
+) -> Option<Expr> {
+    match (sources.and_then(|f| f.sub_where.clone()), lowered.cloned()) {
+        (Some(a), Some(b)) => Some(Expr::Binary {
+            lhs: alloc::boxed::Box::new(a),
+            op: spg_sql::ast::BinOp::And,
+            rhs: alloc::boxed::Box::new(b),
+        }),
+        (a, b) => a.or(b),
+    }
+}
+
 fn dml_shaped_select(
     table: &str,
     alias: Option<&str>,

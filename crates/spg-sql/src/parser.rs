@@ -9943,10 +9943,8 @@ impl Parser {
                 )));
             }
         }
-        // `DELETE FROM t USING src [, …] WHERE cond` — PG's joined
-        // delete. Same lowering as UPDATE … FROM: the WHERE
-        // becomes EXISTS(SELECT 1 FROM src WHERE cond), driven per
-        // target row by the correlated machinery.
+        // `DELETE FROM t USING src WHERE cond` lowers as UPDATE … FROM does:
+        // the WHERE becomes EXISTS(SELECT 1 FROM src WHERE cond)
         let using_clause = if let Some(fc) = mysql_using {
             Some(fc)
         } else if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("using")) {
@@ -9981,10 +9979,14 @@ impl Parser {
         // read before RETURNING (MariaDB's own extension trails the LIMIT).
         let delete_order_limit = self.parse_mysql_dml_order_limit("DELETE")?;
         let mut returning = self.parse_optional_returning()?;
+        let using = using_clause.as_ref().map(|fc| {
+            alloc::boxed::Box::new(crate::ast::UpdateFromSources {
+                from: fc.clone(),
+                sub_where: where_.clone(),
+            })
+        });
         let where_ = if let Some(fc) = using_clause {
-            // v7.39 (round 241) — same RETURNING lowering as UPDATE…FROM:
-            // a USING-table reference in RETURNING becomes a correlated
-            // scalar subquery over the USING list.
+            // a USING-table reference in RETURNING becomes a correlated subquery
             let names: Vec<String> = core::iter::once(&fc.primary)
                 .chain(fc.joins.iter().map(|j| &j.table))
                 .flat_map(|t| {
@@ -9994,11 +9996,8 @@ impl Parser {
                         .chain(core::iter::once(t.name.clone()))
                 })
                 .collect();
-            // v7.39 (round 421) — same ON / WHERE split as UPDATE: a LEFT
-            // join filters the SOURCE subquery on the ON predicate alone and
-            // leaves the WHERE filtering TARGET rows (so the anti-join idiom
-            // `LEFT JOIN b ON … WHERE b.id IS NULL` deletes the unmatched
-            // rows); every other form folds ON and WHERE into one EXISTS.
+            // ON and WHERE fold into one EXISTS, except that a LEFT join's WHERE
+            // keeps filtering the target (`LEFT JOIN b ON … WHERE b.id IS NULL`)
             let sub_where = match (mysql_on.clone(), where_.clone()) {
                 _ if mysql_outer => mysql_on.clone(),
                 (Some(on), Some(w)) => Some(Expr::Binary {
@@ -10093,6 +10092,7 @@ impl Parser {
             where_,
             order_limit: delete_order_limit,
             returning,
+            using,
         }))
     }
 

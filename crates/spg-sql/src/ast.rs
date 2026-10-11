@@ -3818,14 +3818,14 @@ pub struct DeleteStatement {
     /// the WHERE / RETURNING expressions refer to the target row by.
     pub alias: Option<String>,
     pub where_: Option<Expr>,
-    /// v7.39 (round 432) — MySQL's `DELETE … [ORDER BY … [LIMIT n]]`, the
-    /// batched-cleanup idiom. Same clause and same meaning as the UPDATE
-    /// form (round 413), so it shares that payload — and it is boxed for
-    /// the same reason: a naked `Vec<OrderBy> + Option<u32>` on a DML
-    /// statement tipped the parser's 512 KiB nesting stack.
+    /// MySQL's `DELETE … [ORDER BY … [LIMIT n]]`, boxed as UPDATE's is: a
+    /// naked one tipped the parser's 512 KiB nesting stack.
     pub order_limit: Option<alloc::boxed::Box<DmlOrderLimit>>,
     /// v7.9.4 — `RETURNING <projection>`.
     pub returning: Option<Vec<SelectItem>>,
+    /// The `USING` list and the WHERE as written, beside the EXISTS they were
+    /// folded into, so names resolve in the written scope; boxed as above.
+    pub using: Option<alloc::boxed::Box<UpdateFromSources>>,
 }
 
 /// v7.17.0 Phase 3.P0-42 — SQL:2003 / PG 15+ MERGE statement.

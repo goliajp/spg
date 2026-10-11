@@ -926,10 +926,9 @@ impl Engine {
         use spg_sql::ast::{DeleteStatement, InsertStatement, Overriding, SelectItem};
         let parent = stmt.table.clone();
         let children = crate::partition::children_of_parent(self.active_catalog(), &parent);
-        // Phase 1 — capture EVERY child's victims before reinserting any.
-        // Interleaving the two was the first cut, and it double-moved rows: a
-        // child processed later saw the rows an earlier child had just routed
-        // into it, deleted them again, and RETURNING reported the row twice.
+        // capture every child's victims before reinserting any: interleaved, a
+        // later child deleted rows an earlier one had just routed into it, and
+        // RETURNING reported them twice
         let mut captured: Vec<(String, Vec<ColumnSchema>, Vec<Row<'static>>)> = Vec::new();
         let mut total: usize = 0;
         for child in children {
@@ -942,6 +941,7 @@ impl Engine {
                 where_: stmt.where_.clone(),
                 order_limit: None,
                 returning: Some(alloc::vec![SelectItem::Wildcard]),
+                using: None,
             };
             let (pre_cols, pre_rows) = match self.exec_delete_cancel(&del, cancel)? {
                 QueryResult::Rows { columns, rows } => (columns, rows),
