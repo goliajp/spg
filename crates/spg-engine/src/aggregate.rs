@@ -1051,6 +1051,8 @@ pub(crate) fn run(
         stmt
     };
 
+    let aligned = crate::group_refs::align_outer_group_refs(stmt, &group_exprs);
+    let stmt = aligned.as_ref().unwrap_or(stmt);
     // Collect aggregate sub-expressions across items + order_by.
     let mut agg_specs: Vec<AggSpec> = Vec::new();
     for item in &stmt.items {
@@ -2652,11 +2654,8 @@ fn accumulate_groups(
     // to probe the group map; hits — the overwhelming case — now
     // touch the allocator zero times.
     let mut keybuf_s = String::new();
-    // v7.36 — reused Step VM eval stack for compiled aggregate args.
-    // v7.37.9 T3 S2 — elided lifetime so the Vec's `'val` binds to the
-    // row-borrow lifetime per call (`eval_compiled_ref<'row, 'val>` now
-    // requires `'row: 'val`). Caller-side Vec<Value<'_>> lets compiler
-    // infer the shortest lifetime that covers all calls.
+    // one eval stack for the compiled aggregate args, its lifetime elided
+    // so each call binds `'val` to that row's borrow (`'row: 'val`)
     let mut eval_stack: Vec<Value<'_>> = Vec::new();
     let mut dkeybuf = String::new();
     let mut refs: Vec<&Value> = Vec::with_capacity(group_pos.len());

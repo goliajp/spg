@@ -274,6 +274,7 @@ mod e2e_grant_sequence_as_table_920;
 )]
 mod e2e_group_commit;
 mod e2e_group_commit_920;
+mod e2e_grouped_outer_refs_920;
 mod e2e_half;
 mod e2e_identifier_truncation_920;
 mod e2e_implicit_tx_multi_round803;

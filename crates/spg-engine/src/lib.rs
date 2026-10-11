@@ -94,6 +94,7 @@ mod fts_de;
 mod fts_es;
 mod fts_fr;
 mod fts_stop;
+mod group_refs;
 mod guc_catalog;
 #[cfg(feature = "std")]
 mod handle;
@@ -432,10 +433,9 @@ pub enum EngineError {
     TransactionAlreadyOpen,
     /// `COMMIT` / `ROLLBACK` with no active transaction.
     NoActiveTransaction,
-    /// A statement other than COMMIT / ROLLBACK / ROLLBACK TO SAVEPOINT
-    /// after an earlier one in the same transaction failed: PG rejects
-    /// everything until the transaction ends (25P02), so no partial work
-    /// slips through.
+    /// A statement other than COMMIT / ROLLBACK / ROLLBACK TO SAVEPOINT after
+    /// an earlier one in the same transaction failed: PG rejects everything
+    /// until the transaction ends (25P02), so no partial work slips through.
     InFailedTransaction,
     /// v7.39 (round 299, E3 Phase 2) — a row lock is held by another
     /// transaction and the policy is `Wait`.
