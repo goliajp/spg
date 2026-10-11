@@ -3417,12 +3417,8 @@ impl Engine {
             return self.exec_select_cancel_inner(&lowered, cancel, as_role);
         }
         crate::row_typeof::note_from(stmt);
-        // v7.17.0 Phase 1.2 — user-defined VIEW expansion. If the
-        // FROM / JOIN graph references any catalogued view name,
-        // re-parse the view body and prepend it as a synthetic
-        // CTE. Recurses on views-in-views via the regular CTE
-        // dispatch below. Fast-path: skip the walker entirely when
-        // the catalog has no views (the typical OLTP load).
+        // a view's body is prepended as a CTE, views in it through the CTE
+        // dispatch below; the walk is skipped when there are no views
         if !self.active_catalog().views_all().is_empty() {
             if let Some(rewritten) = self.expand_views_in_select(stmt)? {
                 return self.exec_select_cancel_as(&rewritten, cancel, as_role);
@@ -3434,6 +3430,9 @@ impl Engine {
             return self.exec_select_cancel_as(&rewritten, cancel, as_role);
         }
         if let Some(rewritten) = self.expand_system_columns_in_joins(stmt)? {
+            return self.exec_select_cancel_as(&rewritten, cancel, as_role);
+        }
+        if let Some(rewritten) = self.postpone_drawing_items(stmt) {
             return self.exec_select_cancel_as(&rewritten, cancel, as_role);
         }
         // v7.16.2 — information_schema / pg_catalog virtual

@@ -116,6 +116,7 @@ mod user_type_arrays;
 mod view_acl;
 mod view_options;
 mod violations;
+mod volatile_order;
 #[cfg(feature = "std")]
 pub use handle::{Section, SectionToken};
 #[cfg(feature = "std")]
