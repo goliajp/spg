@@ -49,7 +49,7 @@ pub(crate) fn resolve_foreign_key(
             .position(|c| c.name == *name)
             .ok_or_else(|| {
                 EngineError::Unsupported(alloc::format!(
-                    "FOREIGN KEY references unknown local column {name:?}"
+                    "column \"{name}\" referenced in foreign key constraint does not exist"
                 ))
             })?;
         local_columns.push(pos);
@@ -98,8 +98,7 @@ pub(crate) fn resolve_foreign_key(
                 .position(|c| c.name == *name)
                 .ok_or_else(|| {
                     EngineError::Unsupported(alloc::format!(
-                        "FOREIGN KEY references unknown parent column \
-                         {name:?} on table {parent_table_str:?}"
+                        "column \"{name}\" referenced in foreign key constraint does not exist"
                     ))
                 })?;
             out.push(pos);
@@ -107,11 +106,9 @@ pub(crate) fn resolve_foreign_key(
         out
     };
     if parent_columns.len() != local_columns.len() {
-        return Err(EngineError::Unsupported(alloc::format!(
-            "FOREIGN KEY arity mismatch: {} local columns vs {} parent columns",
-            local_columns.len(),
-            parent_columns.len()
-        )));
+        return Err(EngineError::Unsupported(
+            "number of referencing and referenced columns for foreign key disagree".into(),
+        ));
     }
     // a non-self-referencing FK's parent columns must be covered by a
     // BTree index whose first column is the first parent column

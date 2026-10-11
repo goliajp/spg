@@ -233,6 +233,7 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                 let positioned = msg.contains("does not exist")
                     || msg.contains("is ambiguous")
                     || msg.contains("missing FROM-clause entry")
+                    || msg.contains("clause not found in FROM clause")
                     || msg.contains("must appear in the GROUP BY clause")
                     || bare.starts_with("collation attribute \"");
                 if !positioned {

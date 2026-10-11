@@ -111,12 +111,13 @@ fn composite_fk_multiple_columns() {
 }
 
 #[test]
-fn arity_mismatch_is_rejected() {
-    let r = parse_statement(
+fn arity_mismatch_parses_for_the_engine_to_refuse() {
+    // PostgreSQL refuses it after parsing (42830), not as a syntax error
+    let fks = parse_create_table(
         "CREATE TABLE child (a INT NOT NULL, b INT NOT NULL, \
          FOREIGN KEY (a, b) REFERENCES parent(x))",
     );
-    assert!(r.is_err(), "arity mismatch must be a parse error");
+    assert_eq!(fks[0].parent_columns, vec!["x"]);
 }
 
 #[test]

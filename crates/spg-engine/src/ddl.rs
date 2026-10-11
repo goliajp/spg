@@ -1929,8 +1929,7 @@ impl Engine {
                             .position(|sc| sc.name.eq_ignore_ascii_case(c))
                             .ok_or_else(|| {
                                 EngineError::Unsupported(alloc::format!(
-                                    "ALTER TABLE ADD CONSTRAINT: column {c:?} not found on {:?}",
-                                    tbl
+                                    "column \"{c}\" named in key does not exist"
                                 ))
                             })
                     })
@@ -4984,7 +4983,7 @@ impl Engine {
                     .position(|c| c.name == *n)
                     .ok_or_else(|| {
                         EngineError::Unsupported(alloc::format!(
-                            "table constraint references unknown column {n:?}"
+                            "column \"{n}\" named in key does not exist"
                         ))
                     })?;
                 positions.push(pos);

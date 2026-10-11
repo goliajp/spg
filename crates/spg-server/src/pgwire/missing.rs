@@ -76,6 +76,30 @@ pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> 
         return (first == "create" && created_table_at(&tokens, &offsets) == Some(found - 1))
             .then_some(found);
     }
+    // CREATE TABLE and CREATE INDEX point at a name an expression of
+    // theirs uses: a CHECK, a DEFAULT, a generated column, an index
+    // expression or predicate, a LIKE source
+    let creates = ["table", "index", "unique", "temp", "temporary", "unlogged"];
+    if first == "create" && creates.contains(&second.as_str()) {
+        let at = offsets
+            .iter()
+            .position(|&o| sql[..o].chars().count() + 1 == found)?;
+        // a key's missing column is pointed at its UNIQUE / PRIMARY KEY
+        if msg.contains("named in key") {
+            let open = (0..at)
+                .rev()
+                .find(|&j| matches!(tokens[j], Token::LParen))?;
+            let lead = if word(&tokens[open - 1]) == "key" {
+                open - 2
+            } else {
+                open - 1
+            };
+            return Some(sql[..*offsets.get(lead)?].chars().count() + 1);
+        }
+        if msg.contains("named in partition key") || in_an_expression(&tokens, at, &word) {
+            return Some(found);
+        }
+    }
     // a utility statement's own target has none; a query inside it does
     // (`CREATE VIEW v AS SELECT`, `COPY (SELECT`), not a privilege's name
     let query_starts = (1..tokens.len())
@@ -85,6 +109,47 @@ pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> 
         })
         .and_then(|i| offsets.get(i).copied());
     query_starts.is_some_and(|at| found >= at).then_some(found)
+}
+
+/// Whether token `at` sits in an expression of a CREATE TABLE or CREATE
+/// INDEX, rather than naming a column of a list or a table the statement
+/// acts on: the parenthesis around it follows `CHECK`, `AS`, a call's
+/// name or another parenthesis, or a `DEFAULT`, `WHERE` or `LIKE` leads.
+fn in_an_expression(tokens: &[Token], at: usize, word: &dyn Fn(&Token) -> String) -> bool {
+    // a call, wherever it stands, not a table the statement names
+    let after = tokens.get(at + 1);
+    let before = at.checked_sub(1).map(|i| word(&tokens[i]));
+    let table = |w: &str| matches!(w, "references" | "on" | "table" | "exists" | "dot");
+    if matches!(after, Some(Token::LParen)) && !before.as_deref().is_some_and(table) {
+        return true;
+    }
+    let mut depth = 0usize;
+    for j in (0..at).rev() {
+        match &tokens[j] {
+            Token::RParen => depth += 1,
+            Token::LParen if depth > 0 => depth -= 1,
+            Token::LParen => {
+                let Some(before) = j.checked_sub(1).map(|i| &tokens[i]) else {
+                    return false;
+                };
+                let named = |w: &str| word(before) == w;
+                if named("check") || named("as") || matches!(before, Token::LParen) {
+                    return true;
+                }
+                if named("inherits") {
+                    return false;
+                }
+                // a call's name, not the table or a REFERENCES target
+                let lead = j.checked_sub(2).map(|i| word(&tokens[i]));
+                return matches!(before, Token::Ident(_)) && !lead.as_deref().is_some_and(table);
+            }
+            t if depth == 0 && matches!(word(t).as_str(), "default" | "where" | "like") => {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Where the name of the table `CREATE [TEMP | UNLOGGED] TABLE name (…)`

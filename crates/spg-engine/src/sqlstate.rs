@@ -71,8 +71,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     if let EngineError::CardinalityViolation = e {
         return (alloc::borrow::Cow::Borrowed("21000"), e.to_string());
     }
-    // v7.37.17 (Phase E3) — a RR/SER commit that hit a write-write
-    // conflict is PG's 40001 SERIALIZATION_FAILURE (clients retry).
+    // a write-write conflict at a RR/SER commit is 40001, which clients retry
     if let EngineError::SerializationFailure(_) = e {
         return (alloc::borrow::Cow::Borrowed("40001"), e.to_string());
     }
@@ -569,14 +568,15 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     // exclusion_violation).
     } else if msg.contains("violates exclusion constraint") {
         "23P01"
-    // v7.39 (round 220) — a CYCLE-less sequence past its bound
-    // (PG 2200H sequence_generator_limit_exceeded).
+    // a CYCLE-less sequence past its bound
     } else if msg.contains("nextval: reached") {
         "2200H"
     } else if msg.contains("violates foreign key constraint")
         || msg.contains("FOREIGN KEY violation")
     {
         "23503"
+    } else if msg.contains("referencing and referenced columns for foreign key disagree") {
+        "42830"
     } else if msg.contains("violates check option") {
         // v7.39 (round 132) — WITH CHECK OPTION violation.
         "44000"

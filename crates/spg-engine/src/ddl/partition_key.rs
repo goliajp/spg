@@ -29,7 +29,7 @@ impl Engine {
                 .position(|c| c.name.eq_ignore_ascii_case(col_name))
                 .ok_or_else(|| {
                     EngineError::Unsupported(alloc::format!(
-                        "PARTITION BY: key column {col_name:?} not in column list"
+                        "column \"{col_name}\" named in partition key does not exist"
                     ))
                 })?;
             let key_ty = &schema.columns[pos].ty;

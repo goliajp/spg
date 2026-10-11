@@ -176,6 +176,7 @@ mod e2e_cursor_wire_round219;
 mod e2e_database_listing_900;
 mod e2e_database_size_920;
 mod e2e_date_minus_literal_920;
+mod e2e_ddl_error_positions_920;
 mod e2e_declared_types_binary_900;
 mod e2e_default_privileges_920;
 mod e2e_default_text_920;

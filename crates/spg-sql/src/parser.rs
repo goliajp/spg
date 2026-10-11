@@ -16509,7 +16509,7 @@ impl Parser {
             match_type,
             deferrable,
             initially_deferred,
-        ) = self.parse_references_tail(columns.len())?;
+        ) = self.parse_references_tail()?;
         Ok(ForeignKeyConstraint {
             name,
             columns,
@@ -16524,13 +16524,11 @@ impl Parser {
         })
     }
 
-    /// v7.6.0 — parse the tail `REFERENCES <tbl> [(<pcol>...)] [ON
-    /// DELETE <action>] [ON UPDATE <action>]`. `expected_arity` is
-    /// the local column count, used to default the parent column
-    /// list when omitted (SQL spec: parent's PK is implied).
+    /// The tail `REFERENCES <tbl> [(<pcol>...)] [ON DELETE <action>] [ON
+    /// UPDATE <action>]`; a column count that differs is the engine's to
+    /// refuse, in PostgreSQL's words.
     fn parse_references_tail(
         &mut self,
-        expected_arity: usize,
     ) -> Result<
         (
             String,
@@ -16569,13 +16567,6 @@ impl Parser {
                     }
                 }
             }
-        }
-        if !parent_columns.is_empty() && parent_columns.len() != expected_arity {
-            return Err(self.err(format!(
-                "FK arity mismatch: {} local column(s) vs {} parent column(s)",
-                expected_arity,
-                parent_columns.len()
-            )));
         }
         // Optional `MATCH {SIMPLE | FULL | PARTIAL}`. PG's grammar puts
         // it between the referenced column list and the ON / DEFERRABLE
@@ -17209,7 +17200,7 @@ impl Parser {
             match_type,
             deferrable,
             initially_deferred,
-        ) = self.parse_references_tail(1)?;
+        ) = self.parse_references_tail()?;
         let fk = ForeignKeyConstraint {
             name: declared_name,
             columns: vec![col.name.clone()],
