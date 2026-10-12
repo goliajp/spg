@@ -2427,28 +2427,9 @@ impl Engine {
         stmt: Statement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
-        // v7.38.18 (C12) — MySQL's diagnostics area belongs to ONE
-        // statement, and a read returns the PREVIOUS statement's.
-        // Measured on MySQL 9, after an INSERT that bends two values:
-        //
-        //   SELECT @@warning_count      -> 2   (the INSERT's)
-        //   SELECT @@warning_count      -> 0   (the first SELECT's own)
-        //   SHOW COUNT(*) WARNINGS      -> unchanged; reads do not publish
-        //
-        // So the visible set is replaced when a statement ENDS, not
-        // when it starts — clearing on entry would make the first read
-        // answer 0 and lose the warning entirely. Readers publish
-        // nothing, which is why two reads in a row agree.
-        //
-        // Without any of this the warnings never expire, and a client
-        // that checks after the wrong statement is told its data was
-        // bent when it was not — worse than silence, because it is a
-        // claim. I shipped exactly that a few hours ago; it took
-        // writing `SHOW COUNT(*) WARNINGS` to notice.
-        //
-        // Same place as the NOTICE clear below, and for the same
-        // reason: the one point the simple-query and prepared paths
-        // both pass through.
+        // MySQL's warnings belong to one statement and are published when
+        // it ends, so a read sees the previous statement's; SHOW WARNINGS
+        // publishes nothing. Here, the point both query paths pass.
         let publishes_warnings = !matches!(&stmt, Statement::ShowParameter(n)
             if n.eq_ignore_ascii_case("warnings")
                 || n.eq_ignore_ascii_case("count(*) warnings"));
@@ -2492,6 +2473,9 @@ impl Engine {
         // advisory locks, `pg_sleep`, large objects — resolved before every
         // statement, since the committed catalog and the transaction's can
         // differ; `nextval` / `currval` outside VALUES become per-row draws.
+        if let Some(done) = self.writing_dml_per_row(&stmt)? {
+            return Ok(done);
+        }
         let mut stmt = stmt;
         self.pre_resolve_writing_calls(&mut stmt)?;
         self.pre_resolve_sequence_calls_in_statement(&mut stmt)?;

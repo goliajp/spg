@@ -17,7 +17,7 @@ fn quoted(name: &str) -> String {
 }
 
 /// `e` with each column of the row (`alias`, `names`) read as its value.
-fn bind_row(
+pub(super) fn bind_row(
     e: &mut Expr,
     alias: &str,
     names: &[String],
@@ -47,7 +47,7 @@ fn bind_row(
 
 impl Engine {
     /// Whether `n` calls a function whose body writes.
-    fn is_writing_call(&self, n: &Expr) -> bool {
+    pub(super) fn is_writing_call(&self, n: &Expr) -> bool {
         let Expr::FunctionCall { name, .. } = n else {
             return false;
         };
@@ -233,7 +233,7 @@ impl Engine {
     }
 
     /// The value of `e`, which reads no column.
-    fn value_of(&self, e: Expr) -> Result<Value<'static>, EngineError> {
+    pub(super) fn value_of(&self, e: Expr) -> Result<Value<'static>, EngineError> {
         let probe = SelectStatement {
             items: alloc::vec![SelectItem::Expr {
                 expr: e,

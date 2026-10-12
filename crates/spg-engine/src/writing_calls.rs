@@ -11,6 +11,7 @@ use crate::eval::EvalError;
 use crate::{CancelToken, Engine, EngineError, triggers};
 
 mod per_row;
+mod per_row_dml;
 
 /// Whether a body writes: an INSERT, UPDATE, DELETE, MERGE or TRUNCATE it
 /// runs, or a CALL, whose procedure may.
