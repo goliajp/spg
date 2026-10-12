@@ -6644,7 +6644,7 @@ impl crate::Engine {
         def: &spg_storage::FunctionDef,
         args: &spg_storage::Row<'static>,
     ) -> Result<Value<'static>, EvalError> {
-        let block = plpgsql_block(self.active_catalog(), def, &args.values)?;
+        let block = plpgsql_block(self, def, &args.values)?;
         // a body that writes is left to the caller that can let it, before
         // any of it runs
         if crate::writing_calls::body_writes(&block) {
@@ -6739,7 +6739,7 @@ impl crate::Engine {
         def: &spg_storage::FunctionDef,
         args: &[Value<'static>],
     ) -> Result<alloc::vec::Vec<alloc::vec::Vec<Value<'static>>>, EvalError> {
-        let block = plpgsql_block(self.active_catalog(), def, args)?;
+        let block = plpgsql_block(self, def, args)?;
         let dts = self
             .session_param("default_text_search_config")
             .map(alloc::string::String::from);
@@ -6809,7 +6809,7 @@ impl crate::Engine {
 /// A plpgsql function's body, inside a block declaring its arguments with
 /// their types.
 fn plpgsql_block(
-    cat: &spg_storage::Catalog,
+    engine: &crate::Engine,
     def: &spg_storage::FunctionDef,
     args: &[Value<'static>],
 ) -> Result<spg_sql::ast::PlPgSqlBlock, EvalError> {
@@ -6817,7 +6817,7 @@ fn plpgsql_block(
         let detail = alloc::format!("function {:?} body does not parse: {e}", def.name);
         EvalError::TypeMismatch { detail }
     })?;
-    crate::plpgsql::with_catalog_facts(cat, Some(def), &mut block);
+    engine.with_session_facts(Some(def), &mut block);
     Ok(block)
 }
 

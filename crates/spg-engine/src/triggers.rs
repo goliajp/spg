@@ -18,11 +18,8 @@ use crate::eval::{self, EvalContext, EvalError};
 use crate::plpgsql::{alias_key, errors, labels, records, set_local, types};
 use crate::{CancelToken, Engine, EngineError, MAX_TRIGGER_RECURSION};
 
-/// v7.12.7 — embedded SQL statement collected during a trigger
-/// fire, queued for execution after the firing DML completes.
-/// NEW / OLD / DECLARE-local references inside the statement's
-/// Expr tree have already been substituted with literals; the
-/// engine just feeds it to `execute_stmt_with_cancel`.
+/// An SQL statement a trigger ran, with NEW, OLD and its variables as
+/// literals, queued to run once the firing write completes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeferredEmbeddedStmt {
     /// Trigger function the embedded SQL came from. Used to
@@ -37,11 +34,8 @@ pub struct DeferredEmbeddedStmt {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum TriggerOutcome {
-    /// `RETURN NEW;` (or `RETURN OLD;`) — write this row.
-    /// For BEFORE triggers, the row may differ from the input
-    /// (e.g. `NEW.search_vector := …` rewrote a cell). For AFTER
-    /// triggers, the value is currently ignored — but we still
-    /// surface it for symmetric callers / future v7.12.5 use.
+    /// `RETURN NEW` / `RETURN OLD`: the row to write, as a BEFORE trigger
+    /// may have changed it; an AFTER trigger's is ignored.
     Row(Row<'static>),
     /// `RETURN NULL;` or trigger fell off the end. For a BEFORE
     /// trigger, the row writer must skip the affected row. For
@@ -201,11 +195,7 @@ pub fn fire_row_trigger(
     params: &[Value<'static>],
     default_text_search_config: Option<&str>,
     is_after: bool,
-    // v7.39 (read01 round 82) — the firing trigger's identity, for the TG_*
-    // magic variables (`TG_OP`, `TG_NAME`, `TG_WHEN`, `TG_LEVEL`,
-    // `TG_TABLE_NAME`, `TG_NARGS`). PG exposes these to every trigger function;
-    // SPG bound none, so any function that read `TG_OP` died on
-    // "column tg_op does not exist" — most audit / dispatch triggers do.
+    // the firing trigger, for the TG_* variables (`TG_OP`, `TG_NAME` …)
     tg: &TgMeta<'_>,
     // v7.39 (round 757, F31-B3) — see [`NoticeSink`].
     notice_sink: Option<&NoticeSink>,
@@ -325,11 +315,7 @@ enum BodyOutcome {
     /// `EXIT [<label>] [WHEN …]`, up to the loop or block it names; `None`
     /// is the innermost loop.
     Break(Option<String>),
-    /// v7.37.20 (20.2) — `CONTINUE [WHEN <cond>];` bubbled up
-    /// through the current loop body. WHILE / FOR / bare LOOP
-    /// catch this and jump to the next iteration.
-    ///
-    /// 9.0.0 — carries the label of `CONTINUE <label>`.
+    /// `CONTINUE [<label>] [WHEN …]`, to the next iteration of its loop.
     Continue(Option<String>),
 }
 
@@ -863,8 +849,11 @@ fn execute_stmts(
                 // each arg expression and rendering its Value.
                 let mut rendered_args: Vec<String> = Vec::with_capacity(args.len());
                 for a in args {
+                    // a timestamptz variable prints in the session's zone,
+                    // which its value alone cannot say
+                    let shown = types::shown_as_text(a, locals);
                     let v = eval_with_new_old_and_locals(
-                        a,
+                        shown.as_ref().unwrap_or(a),
                         current_new.as_ref(),
                         old_row,
                         locals,
@@ -1369,10 +1358,7 @@ fn execute_stmts(
                 }
             }
             PlPgSqlStmtKind::Assert { condition, message } => {
-                // v7.37.20 (20.14) — ASSERT <cond> [, <msg>]. If
-                // the condition evaluates to a falsy Value (NULL or
-                // BOOL(false)), raise the same EngineError shape as
-                // RAISE EXCEPTION. Otherwise no-op.
+                // ASSERT <cond> [, <msg>]: NULL or false raises
                 let v = eval_with_new_old_and_locals(
                     condition,
                     current_new.as_ref(),
@@ -2132,6 +2118,16 @@ fn eval_with_new_old_and_locals(
     if let Some(Value::Text(c)) = locals.get(crate::plpgsql::DB_COLLATION) {
         ctx.db_collation = Some(c);
     }
+    // the session's zone, which a timestamptz is read and shown in
+    let zone = types::zone_gucs(locals);
+    if let Some(gucs) = &zone {
+        let (o, l, a) = (
+            crate::host_tz::OFFSET,
+            crate::host_tz::LOCALIZE,
+            crate::host_tz::ABBREV,
+        );
+        ctx = ctx.with_session_gucs(gucs).with_tz_fns(o, l, a);
+    }
     let empty = Row::new(Vec::new());
     eval::eval_expr(&rewritten, &empty, &ctx)
 }
@@ -2161,7 +2157,9 @@ fn substitute_locals_visiting(
         if c.qualifier.is_none()
             && let Some(v) = locals.get(&c.name)
         {
-            *expr = types::collated(locals, &c.name, value_to_literal_expr(&[], 0, v.clone()));
+            let lit = types::literal(locals, &c.name, v.clone().into_owned())
+                .unwrap_or_else(|| value_to_literal_expr(&[], 0, v.clone()));
+            *expr = types::collated(locals, &c.name, lit);
             return;
         }
         // a record's field, held as the local `rec.<col>`
@@ -2533,10 +2531,8 @@ fn substitute_trigger_context_in_select(
     Ok(())
 }
 
-/// v7.12.4 — find the triggers that should fire for a given
-/// `(table, event, timing)` tuple. Returns names so the caller
-/// can iterate without holding a borrow on the catalog while it
-/// mutates rows.
+/// The triggers that fire for `(table, event, timing)`, by name, so the
+/// caller holds no borrow of the catalog while it writes.
 pub fn matching_trigger_names<'a>(
     triggers: &'a [TriggerDef],
     table: &str,
@@ -2598,10 +2594,7 @@ impl Engine {
             .collect()
     }
 
-    /// v7.13.0 — UPDATE-side snapshot that pairs each trigger's
-    /// function with its `UPDATE OF cols` filter (mailrs round-5
-    /// G7). Empty filter Vec means "fire unconditionally", matching
-    /// the v7.12 behaviour.
+    /// The UPDATE triggers with their `UPDATE OF cols` filter (empty: any).
     pub(crate) fn snapshot_update_row_triggers(
         &self,
         table: &str,

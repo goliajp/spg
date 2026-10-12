@@ -152,3 +152,59 @@ pub(crate) fn declared<'a>(locals: &'a BTreeMap<String, Value<'_>>, name: &str) 
         _ => None,
     }
 }
+
+/// The variable `name`'s value `v` as an expression of the type it was
+/// declared with, where the value alone cannot say it: a timestamptz is an
+/// instant (a timestamp is a wall clock), jsonb is not json, varchar not
+/// text. `None` for any other type, whose plain literal reads the same.
+pub(crate) fn literal(
+    locals: &BTreeMap<String, Value<'_>>,
+    name: &str,
+    v: Value<'static>,
+) -> Option<spg_sql::ast::Expr> {
+    use spg_storage::DataType as D;
+    let ty = declared(locals, name)?;
+    let dt = crate::conversions::type_name_to_data_type(ty)?;
+    if !matches!(
+        dt,
+        D::Timestamptz | D::Json | D::Jsonb | D::Varchar(_) | D::Char(_) | D::Name
+    ) {
+        return None;
+    }
+    let lit = crate::substitute::value_to_literal_expr_typed(v, Some(dt)).ok()?;
+    Some(spg_sql::ast::Expr::Cast {
+        expr: alloc::boxed::Box::new(lit),
+        target: crate::eval::declared_return_cast_target(ty),
+    })
+}
+
+/// A RAISE argument that is a timestamptz variable, as text: it prints in
+/// the session's zone, which its value alone cannot say.
+pub(crate) fn shown_as_text(
+    arg: &spg_sql::ast::Expr,
+    locals: &BTreeMap<String, Value<'_>>,
+) -> Option<spg_sql::ast::Expr> {
+    let spg_sql::ast::Expr::Column(c) = arg else {
+        return None;
+    };
+    let ty = declared(locals, &c.name).filter(|_| c.qualifier.is_none())?;
+    matches!(
+        crate::conversions::type_name_to_data_type(ty),
+        Some(spg_storage::DataType::Timestamptz)
+    )
+    .then(|| spg_sql::ast::Expr::Cast {
+        expr: alloc::boxed::Box::new(arg.clone()),
+        target: spg_sql::ast::CastTarget::Text,
+    })
+}
+
+/// The session settings a body's expressions read: its time zone.
+pub(crate) fn zone_gucs(locals: &BTreeMap<String, Value<'_>>) -> Option<BTreeMap<String, String>> {
+    match locals.get(super::TIME_ZONE) {
+        Some(Value::Text(z)) => Some(BTreeMap::from([(
+            String::from("timezone"),
+            String::from(&**z),
+        )])),
+        _ => None,
+    }
+}

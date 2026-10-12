@@ -29,12 +29,17 @@ pub(crate) const DB_COLLATION: &str = "\0db collation";
 /// The local holding the running routine's oid, 0 for a DO block.
 pub(crate) const ROUTINE_OID: &str = "\0routine oid";
 
+/// The local holding the session's time zone, which a body's timestamptz
+/// values are read and written in.
+pub(crate) const TIME_ZONE: &str = "\0timezone";
+
 /// `body` with what it needs of the catalog declared first: the database's
 /// collation, the oid of the `routine` it is the body of, the fields of the
 /// composite types it names, and the OUT parameters of what it CALLs.
 pub(crate) fn with_catalog_facts(
     cat: &spg_storage::Catalog,
     routine: Option<&spg_storage::FunctionDef>,
+    zone: Option<&str>,
     body: &mut spg_sql::ast::PlPgSqlBlock,
 ) {
     use spg_sql::ast::{Expr, FunctionArgType, Literal, PlPgSqlDeclare};
@@ -57,9 +62,22 @@ pub(crate) fn with_catalog_facts(
         hidden_text(DB_COLLATION, cat.db_collation().into()),
         hidden_text(ROUTINE_OID, alloc::format!("{}", oid.unwrap_or(0))),
     ];
+    hidden.extend(zone.map(|z| hidden_text(TIME_ZONE, String::from(z))));
     hidden.extend(row_types::composite_types(cat, body));
     hidden.extend(crate::procedure::call_slot_decls(cat, body));
     body.declarations.splice(0..0, hidden);
+}
+
+impl Engine {
+    /// [`with_catalog_facts`] from this session: its catalog and time zone.
+    pub(crate) fn with_session_facts(
+        &self,
+        routine: Option<&spg_storage::FunctionDef>,
+        body: &mut spg_sql::ast::PlPgSqlBlock,
+    ) {
+        let zone = self.session_param("timezone");
+        with_catalog_facts(self.active_catalog(), routine, zone, body);
+    }
 }
 
 /// The callbacks a body run with the engine writable reaches it through.
@@ -83,7 +101,7 @@ impl Engine {
         routine: &str,
     ) -> Result<QueryResult, EngineError> {
         self.hold_named_sequences(&body.to_string());
-        with_catalog_facts(self.active_catalog(), None, &mut body);
+        self.with_session_facts(None, &mut body);
         self.run_plpgsql_live(routine, |h| {
             triggers::execute_do_block_live(
                 &body,

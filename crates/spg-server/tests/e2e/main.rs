@@ -551,6 +551,7 @@ mod e2e_plpgsql_get_diagnostics_920;
 mod e2e_plpgsql_jumps_920;
 mod e2e_plpgsql_known_variables_920;
 mod e2e_plpgsql_label_variables_920;
+mod e2e_plpgsql_local_types_920;
 mod e2e_plpgsql_locals_920;
 mod e2e_plpgsql_out_params_920;
 mod e2e_plpgsql_query_errors_920;

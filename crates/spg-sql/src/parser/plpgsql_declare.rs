@@ -45,6 +45,20 @@ impl Parser {
                         FunctionArgType::Raw("_infer_".into())
                     }
                 } else {
+                    // `double precision`, `time with time zone`: a name PG
+                    // spells in several words reads on to its last
+                    let mut ty_token = ty_token;
+                    while let Token::Ident(w) = self.peek() {
+                        let next = w.to_ascii_lowercase();
+                        let longer = alloc::format!("{} {next}", ty_token.to_ascii_lowercase());
+                        let goes_on =
+                            |p: &&str| *p == longer || p.starts_with(&alloc::format!("{longer} "));
+                        if !super::MULTIWORD_TYPES.iter().any(goes_on) {
+                            break;
+                        }
+                        self.advance();
+                        ty_token = longer;
+                    }
                     // `numeric(10,2)`, `int[]`
                     let modifier = self.take_type_modifier();
                     let dims = self.consume_array_suffix();

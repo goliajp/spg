@@ -27300,23 +27300,9 @@ fn lift_date_add_arg_to_timestamptz(name: &str, args: &mut alloc::vec::Vec<Expr>
     );
 }
 
-/// v6.8.2 — walk an expression tree and return the first column
-/// reference's bare name. Used by `parse_create_index_stmt_after_create`
-/// to derive `CreateIndexStatement.column` from an expression
-/// key (so downstream planner code resolving a primary column
-/// position keeps working with expression indexes). Returns
-/// `None` when the expression has no column ref at all — caller
-/// surfaces that as a parse error.
-/// The first column an index key's expression reads, in source order —
-/// which is the column SPG files the key under.
-///
-/// 9.0.0 — exhaustive. It used to list six node kinds and answer `None`
-/// for the rest, so `CREATE INDEX … ((a LIKE 'p%'))`, `((a IS NULL))`,
-/// `((a IN ('p','q')))` and `(CASE WHEN a = 'x' …)` — all ordinary
-/// PostgreSQL — were refused with "expression index key must reference
-/// at least one column", naming a column that is right there. The
-/// catch-all is what let each new node kind arrive already broken; there
-/// is none now, so the next one will not compile until it is answered.
+/// The first column an index key's expression reads, in source order,
+/// which SPG files the key under; `None` when it reads none. The match
+/// has no catch-all, so a new node kind must say how it is read.
 fn extract_first_column(expr: &Expr) -> Option<String> {
     let first = |es: &[Expr]| es.iter().find_map(extract_first_column);
     match expr {
@@ -28199,19 +28185,21 @@ fn typed_literal_cast_target(ident: &str) -> Option<CastTarget> {
 pub fn is_multiword_type_phrase(phrase: &str) -> bool {
     let t = phrase.trim().to_ascii_lowercase();
     let base = t.split_once('(').map_or(t.as_str(), |(h, _)| h).trim();
-    matches!(
-        base,
-        "double precision"
-            | "character varying"
-            | "bit varying"
-            | "timestamp with time zone"
-            | "timestamp without time zone"
-            | "time with time zone"
-            | "time without time zone"
-            | "national character"
-            | "national character varying"
-    )
+    MULTIWORD_TYPES.contains(&base)
 }
+
+/// The type names PG spells in more than one word.
+pub(crate) const MULTIWORD_TYPES: [&str; 9] = [
+    "double precision",
+    "character varying",
+    "bit varying",
+    "timestamp with time zone",
+    "timestamp without time zone",
+    "time with time zone",
+    "time without time zone",
+    "national character",
+    "national character varying",
+];
 
 fn map_type_ident_to_column_type_name(ident: &str) -> Option<ColumnTypeName> {
     Some(match ident.to_ascii_lowercase().as_str() {
