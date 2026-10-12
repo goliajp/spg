@@ -67,6 +67,24 @@ impl Engine {
             return Ok(());
         };
         let stmts = spg_sql::parser::parse_statements(body).map_err(EngineError::Parse)?;
+        // OUT parameters are the row its last statement answers
+        let answers = |st: &Statement| match st {
+            Statement::Select(_) => true,
+            Statement::Insert(i) => i.returning.is_some(),
+            Statement::Update(u) => u.returning.is_some(),
+            Statement::Delete(d) => d.returning.is_some(),
+            Statement::Merge(m) => m.returning.is_some(),
+            _ => false,
+        };
+        if outs && !stmts.last().is_some_and(answers) {
+            return Err(EngineError::Raised {
+                sqlstate: alloc::borrow::Cow::Borrowed("42P13"),
+                message: String::from(
+                    "return type mismatch in function declared to return record\nDETAIL:  \
+                     Function's final statement must be SELECT or INSERT/UPDATE/DELETE/MERGE RETURNING.",
+                ),
+            });
+        }
         // Each argument as a typed NULL: its name (unless a column of the
         // statement's tables has it, which wins, as in PostgreSQL) and `$n`.
         let args: Vec<(Option<String>, Expr)> = s

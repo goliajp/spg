@@ -327,14 +327,8 @@ pub fn fire_row_trigger(
 enum BodyOutcome {
     Return(ReturnTarget),
     FellThrough,
-    /// v7.37.20 (20.2) — `EXIT [WHEN <cond>];` bubbled up through
-    /// the current loop body's execute_stmts. WHILE / FOR / bare
-    /// LOOP catch this at their iteration point and break; any
-    /// non-loop caller treats it as a benign no-op.
-    ///
-    /// 9.0.0 — carries the label of `EXIT <label>`, which names the
-    /// loop OR the enclosing block to leave. `None` is the unlabelled
-    /// form, which the innermost loop catches.
+    /// `EXIT [<label>] [WHEN …]`, up to the loop or block it names; `None`
+    /// is the innermost loop.
     Break(Option<String>),
     /// v7.37.20 (20.2) — `CONTINUE [WHEN <cond>];` bubbled up
     /// through the current loop body. WHILE / FOR / bare LOOP
@@ -450,6 +444,7 @@ fn plpgsql_stmt_kind_name(kind: &PlPgSqlStmtKind) -> &'static str {
 /// 8.0.3 — callback a DO block registers so its writes run in place.
 /// Running them after the walk put every write outside the block's
 /// `EXCEPTION` clause, which could therefore catch nothing a write raised.
+mod call_stmt;
 mod case_stmt;
 mod diagnostics;
 mod foreach_stmt;
@@ -1464,6 +1459,9 @@ fn execute_stmts(
                     substituted,
                     S::Select(_) | S::Insert(_) | S::Update(_) | S::Delete(_) | S::Merge(_)
                 );
+                if call_stmt::run_with_outputs(&substituted, boxed_stmt, locals, ctx)? {
+                    continue;
+                }
                 if let Some(write) = ctx.write_resolver {
                     write(&substituted)?;
                     ctx.took_rows();
@@ -2481,11 +2479,12 @@ pub(crate) fn substitute_trigger_context_in_statement(
         Statement::Select(s) => {
             substitute_trigger_context_in_select(s, new_row, old_row, locals, columns)?
         }
-        // Other statement kinds (DDL, SHOW, etc.) inside a
-        // trigger body would only meaningfully reference NEW/OLD
-        // in error-message position; v7.12.7 doesn't recursively
-        // substitute their Expr fields. Future surfaces (e.g.
-        // RAISE ... USING) can add cases here.
+        Statement::Call { args, .. } => {
+            for e in args {
+                walk(e)?;
+            }
+        }
+        // other statements take no NEW, OLD or variables here
         _ => {}
     }
     Ok(())
@@ -2650,14 +2649,9 @@ impl Engine {
             .collect()
     }
 
-    /// v7.12.7 — drain the trigger-emitted embedded SQL queue.
-    /// Called by the INSERT / UPDATE / DELETE executors after
-    /// their main row-write loop returns. Each statement runs
-    /// inside the same cancel scope as the firing DML and bumps
-    /// the recursion counter; nested embedded SQL beyond
-    /// [`MAX_TRIGGER_RECURSION`] errors with a clear message so
-    /// a trigger-graph cycle surfaces as a query failure instead
-    /// of stack-blowing the engine.
+    /// Run the SQL triggers queued during a write, after its row loop, in
+    /// its cancel scope; nesting beyond [`MAX_TRIGGER_RECURSION`] is an
+    /// error, so a trigger cycle fails the query.
     pub(crate) fn execute_deferred_trigger_stmts(
         &mut self,
         deferred: Vec<DeferredEmbeddedStmt>,

@@ -137,7 +137,7 @@ const OUTS: &str = "\0outs";
 
 /// The OUT and INOUT parameters of `def`, in order: name, type, and
 /// whether it is INOUT.
-fn out_params(def: &FunctionDef) -> Vec<(String, String, bool)> {
+pub(crate) fn out_params(def: &FunctionDef) -> Vec<(String, String, bool)> {
     let inner = def.args_repr.trim();
     let inner = inner
         .strip_prefix('(')

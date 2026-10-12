@@ -9,6 +9,10 @@ use spg_storage::{FunctionDef, Value};
 
 use crate::{CancelToken, Engine, EngineError, QueryResult};
 
+mod outputs;
+
+pub(crate) use outputs::{call_slot_decls, call_slots, out_slots, writable_targets};
+
 pub(crate) const PROCEDURE: &str = "PROCEDURE";
 
 pub(crate) fn is_procedure(f: &FunctionDef) -> bool {
@@ -124,6 +128,15 @@ fn shown_type(arg: &Expr, v: &Value<'static>) -> String {
     }
 }
 
+/// PG's refusal of a CALL whose SQL body answered no row for its OUT
+/// parameters.
+fn null_record() -> EngineError {
+    EngineError::Raised {
+        sqlstate: alloc::borrow::Cow::Borrowed("XX000"),
+        message: String::from("procedure returned null record"),
+    }
+}
+
 impl Engine {
     pub(crate) fn exec_call(
         &mut self,
@@ -137,6 +150,7 @@ impl Engine {
             .cloned()
             .collect();
         let args = crate::routine_defaults::in_declared_order(&routines, args);
+        let args = outputs::without_out_arguments(&routines, args);
         // a name no parameter has stays named: no procedure matches it
         let unnamed: Vec<Expr> = args
             .iter()
@@ -230,6 +244,7 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         let body = spg_sql::parser::parse_statements(&def.body)
             .map_err(|e| EngineError::Unsupported(alloc::format!("{e}")))?;
+        let mut last = None;
         let routine: Vec<(String, String)> = names
             .iter()
             .cloned()
@@ -238,6 +253,9 @@ impl Engine {
         for (i, mut stmt) in body.into_iter().enumerate() {
             let ran = crate::substitute::substitute_arguments(&mut stmt, values, &routine)
                 .and_then(|()| self.execute_stmt_with_cancel(stmt, CancelToken::none()));
+            if let Ok(r) = &ran {
+                last = Some(r.clone());
+            }
             if let Err(e) = ran {
                 self.set_error_context(alloc::format!(
                     "SQL function \"{}\" statement {}",
@@ -246,6 +264,14 @@ impl Engine {
                 ));
                 return Err(e);
             }
+        }
+        // the OUT values are the last statement's row
+        if !out_slots(def).is_empty() {
+            let Some(QueryResult::Rows { rows, .. }) = last else {
+                return Err(null_record());
+            };
+            let row = rows.into_iter().next().ok_or_else(null_record)?;
+            return self.out_row(def, row.values);
         }
         Ok(QueryResult::CommandOk {
             affected: 0,
@@ -260,7 +286,11 @@ impl Engine {
         def: &FunctionDef,
         values: Vec<Value<'static>>,
     ) -> Result<QueryResult, EngineError> {
-        let outer = crate::plpgsql::with_arguments(def, values)?;
-        self.exec_do_block(outer, &crate::plpgsql::routine_label(def))
+        let outer = crate::plpgsql::with_arguments(def, values.clone())?;
+        let label = crate::plpgsql::routine_label(def);
+        if out_slots(def).is_empty() {
+            return self.exec_do_block(outer, &label);
+        }
+        self.call_plpgsql_with_outputs(def, &values, outer, &label)
     }
 }

@@ -6827,7 +6827,7 @@ fn plpgsql_block(
         let detail = alloc::format!("function {:?} body does not parse: {e}", def.name);
         EvalError::TypeMismatch { detail }
     })?;
-    crate::plpgsql::with_composite_types(cat, &mut block);
+    crate::plpgsql::with_catalog_facts(cat, &mut block);
     Ok(block)
 }
 

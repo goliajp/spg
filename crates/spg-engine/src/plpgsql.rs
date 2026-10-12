@@ -15,16 +15,18 @@ mod routine;
 pub(crate) mod types;
 
 pub(crate) use routine::{
-    alias_key, alias_pairs, as_composite, out_value, routine_label, row_value, set_local,
-    with_arguments,
+    alias_key, alias_pairs, as_composite, out_params, out_value, routine_label, row_value,
+    set_local, with_arguments,
 };
 
-/// `body` with the fields of the composite types it names declared first.
-pub(crate) fn with_composite_types(
+/// `body` with what it needs of the catalog declared first: the fields of
+/// the composite types it names, and the OUT parameters of what it CALLs.
+pub(crate) fn with_catalog_facts(
     cat: &spg_storage::Catalog,
     body: &mut spg_sql::ast::PlPgSqlBlock,
 ) {
-    let hidden = records::composite_types(cat, body);
+    let mut hidden = records::composite_types(cat, body);
+    hidden.extend(crate::procedure::call_slot_decls(cat, body));
     body.declarations.splice(0..0, hidden);
 }
 
@@ -49,7 +51,7 @@ impl Engine {
         routine: &str,
     ) -> Result<QueryResult, EngineError> {
         self.hold_named_sequences(&body.to_string());
-        with_composite_types(self.active_catalog(), &mut body);
+        with_catalog_facts(self.active_catalog(), &mut body);
         self.run_plpgsql_live(routine, |h| {
             triggers::execute_do_block_live(
                 &body,
