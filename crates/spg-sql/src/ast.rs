@@ -2242,11 +2242,7 @@ impl PlPgSqlStmt {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlPgSqlStmtKind {
-    /// 9.0.0 — a nested `[<<label>>] [DECLARE …] BEGIN … END` block.
-    /// Any statement position in PL/pgSQL may hold one, which is how a
-    /// body scopes a variable or catches an exception around part of
-    /// itself. It was a syntax error: `DO $$ BEGIN BEGIN NULL; END;
-    /// END; $$` did not parse, with or without an EXCEPTION clause.
+    /// a nested `[<<label>>] [DECLARE …] BEGIN … END` block
     Block(Box<PlPgSqlBlock>),
     /// `NEW.col := expr;` or `OLD.col := expr;`. OLD is parsed
     /// for clarity in error reporting (PG also forbids it) — the
@@ -2258,25 +2254,17 @@ pub enum PlPgSqlStmtKind {
         var: String,
         body: Box<SelectStatement>,
     },
-    /// `RETURN <target>;` — trigger functions canonically return
-    /// `NEW` / `OLD` / `NULL`; v7.12.4 also accepts a bare
-    /// expression for forward compatibility with scalar UDFs.
+    /// `RETURN <target>`: NEW / OLD / NULL in a trigger, or an expression
     Return(ReturnTarget),
     /// v7.39 (read01 round 66) — `RETURN NEXT <expr>;`: append one row to the
     /// set a SETOF function is building, and KEEP GOING. Not a return.
     ReturnNext(Expr),
-    /// v7.39 (read01 round 66) — `RETURN QUERY <select>;`: append every row the
-    /// query yields, and keep going. It used to desugar to a side-effect
-    /// statement whose result was DISCARDED — in a SETOF function that is the
-    /// whole answer thrown away.
+    /// `RETURN QUERY <select>`: append every row it yields, and keep going
     ReturnQuery(Box<SelectStatement>),
     /// v7.39 (read01 round 68) — `RETURN QUERY EXECUTE <sql expr>`: the dynamic
     /// twin. Its rows go to the set too; it used to run and discard them.
     ReturnQueryExecute { sql: Expr },
-    /// v7.12.6 — `IF cond THEN body [ELSIF cond THEN body]*
-    /// [ELSE body] END IF;`. Branches are tried in order; first
-    /// truthy condition wins; the optional ELSE runs when no
-    /// condition matched.
+    /// `IF cond THEN … [ELSIF cond THEN …]* [ELSE …] END IF`
     If {
         branches: Vec<(Expr, Vec<PlPgSqlStmt>)>,
         else_branch: Vec<PlPgSqlStmt>,
@@ -2315,34 +2303,33 @@ pub enum PlPgSqlStmtKind {
     While {
         condition: Expr,
         body: Vec<PlPgSqlStmt>,
-        /// 9.0.0 — the optional `<<label>>` this loop carries, which
-        /// `EXIT <label>` / `CONTINUE <label>` name and `END LOOP <label>`
-        /// must agree with.
+        /// the `<<label>>` EXIT, CONTINUE and END LOOP may name
         label: Option<String>,
     },
-    /// v7.37.20 (20.4) — `FOR <var> IN [REVERSE] <start>..<end> LOOP
-    /// <body> END LOOP;`. Integer iteration; `var` is BigInt-valued;
-    /// bounds inclusive on both sides. REVERSE walks backward.
-    /// Iteration budget guards runaway.
+    /// `FOR <var> IN [REVERSE] <start>..<end> LOOP <body> END LOOP`, both
+    /// bounds inclusive
     ForRange {
         var: String,
         start: Expr,
         end: Expr,
         reverse: bool,
         body: Vec<PlPgSqlStmt>,
-        /// 9.0.0 — the optional `<<label>>` this loop carries, which
-        /// `EXIT <label>` / `CONTINUE <label>` name and `END LOOP <label>`
-        /// must agree with.
+        /// the `<<label>>` EXIT, CONTINUE and END LOOP may name
         label: Option<String>,
     },
-    /// v7.37.20 (20.2) — bare `LOOP <body> END LOOP;`. Runs the body
-    /// repeatedly; only `EXIT [WHEN <cond>]` breaks out. Iteration
-    /// budget guards runaway.
+    /// 9.2.0 — `FOREACH <var> [SLICE n] IN ARRAY <expr> LOOP … END LOOP`:
+    /// each element, or each n-dimensional slice, of the array in turn
+    ForEach {
+        var: String,
+        slice: u32,
+        array: Expr,
+        body: Vec<PlPgSqlStmt>,
+        label: Option<String>,
+    },
+    /// `LOOP <body> END LOOP`, left only by EXIT
     Loop {
         body: Vec<PlPgSqlStmt>,
-        /// 9.0.0 — the optional `<<label>>` this loop carries, which
-        /// `EXIT <label>` / `CONTINUE <label>` name and `END LOOP <label>`
-        /// must agree with.
+        /// the `<<label>>` EXIT, CONTINUE and END LOOP may name
         label: Option<String>,
     },
     /// `EXIT [WHEN <condition>]`: leaves the enclosing loop
@@ -2352,20 +2339,13 @@ pub enum PlPgSqlStmtKind {
         /// that label, not merely the innermost loop.
         label: Option<String>,
     },
-    /// v7.37.20 (20.2) — `CONTINUE [WHEN <condition>];` inside a
-    /// loop. Same shape as EXIT but bubbles up as BodyOutcome::Continue
-    /// which the enclosing loop catches, skipping the remainder of
-    /// the body and jumping to the next iteration.
+    /// `CONTINUE [WHEN <condition>]`: the next iteration of the enclosing loop
     Continue {
         when: Option<Expr>,
         /// 9.0.0 — `CONTINUE <label>` resumes the loop that carries it.
         label: Option<String>,
     },
-    /// v7.37.20 (20.13) — `EXECUTE <string_expr>;` runs a runtime-
-    /// computed SQL statement. The expression is evaluated to a
-    /// text value, the resulting string is parsed and dispatched
-    /// through the engine like an EmbeddedSql. USING <param_list>
-    /// for placeholder binding queues with v7.40 PL/pgSQL epic.
+    /// `EXECUTE <string_expr>`: the text is parsed and run as a statement
     ExecuteDynamic { sql: Expr },
     /// `FOR <var> IN <select> LOOP <body> END LOOP`: each row binds `var`
     /// as SELECT … INTO does
@@ -2373,9 +2353,7 @@ pub enum PlPgSqlStmtKind {
         var: String,
         query: Box<SelectStatement>,
         body: Vec<PlPgSqlStmt>,
-        /// 9.0.0 — the optional `<<label>>` this loop carries, which
-        /// `EXIT <label>` / `CONTINUE <label>` name and `END LOOP <label>`
-        /// must agree with.
+        /// the `<<label>>` EXIT, CONTINUE and END LOOP may name
         label: Option<String>,
     },
     /// v7.37.20 (20.6) — `FOR <var> IN EXECUTE <string_expr> LOOP
@@ -2387,9 +2365,7 @@ pub enum PlPgSqlStmtKind {
         var: String,
         sql_expr: Expr,
         body: Vec<PlPgSqlStmt>,
-        /// 9.0.0 — the optional `<<label>>` this loop carries, which
-        /// `EXIT <label>` / `CONTINUE <label>` name and `END LOOP <label>`
-        /// must agree with.
+        /// the `<<label>>` EXIT, CONTINUE and END LOOP may name
         label: Option<String>,
     },
 }
@@ -8067,6 +8043,25 @@ impl fmt::Display for PlPgSqlStmtKind {
             } => {
                 write_loop_label(f, label.as_deref())?;
                 writeln!(f, "WHILE {condition} LOOP")?;
+                for s in body {
+                    writeln!(f, "  {s};")?;
+                }
+                write_end_loop(f, label.as_deref())
+            }
+            Self::ForEach {
+                var,
+                slice,
+                array,
+                body,
+                label,
+            } => {
+                write_loop_label(f, label.as_deref())?;
+                f.write_str("FOREACH ")?;
+                f.write_str(var)?;
+                if *slice > 0 {
+                    write!(f, " SLICE {slice}")?;
+                }
+                writeln!(f, " IN ARRAY {array} LOOP")?;
                 for s in body {
                     writeln!(f, "  {s};")?;
                 }

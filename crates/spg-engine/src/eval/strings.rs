@@ -755,7 +755,7 @@ pub(super) fn format_string(
 /// v7.17.0 Phase 3.P0-31 — map a `Value` to the canonical PG
 /// type-name string returned by `pg_typeof`. Lowercase, matches
 /// what real PostgreSQL emits (NOT SPG's UPPERCASE Display shape).
-pub(super) fn pg_typeof_name(v: &Value) -> &'static str {
+pub(crate) fn pg_typeof_name(v: &Value) -> &'static str {
     match v {
         // v8.0 — measured on PG 18.6: `pg_typeof(pg_sleep(0.001))` is
         // `void`. It fell to the "unknown" arm while the value was NULL.

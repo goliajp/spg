@@ -1,0 +1,94 @@
+//! PL/pgSQL's FOREACH loop over an array.
+
+use alloc::borrow::Cow;
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_sql::ast::{Expr, PlPgSqlStmt};
+use spg_storage::{Row, Value};
+
+use super::{
+    BodyCtx, BodyOutcome, DeferredEmbeddedStmt, TriggerError, eval_with_new_old_and_locals,
+    execute_stmts, jump_is_mine,
+};
+use crate::eval::values::{array_elements, array_len};
+
+/// What one FOREACH statement names: its variable, slice, array, body and
+/// label.
+pub(super) type ForEach<'s> = (&'s str, u32, &'s Expr, &'s [PlPgSqlStmt], Option<&'s str>);
+
+/// Bind each element of the array, or each `slice`-dimensional slice of
+/// it, to the variable in turn and run the body.
+pub(super) fn execute_foreach(
+    (var, slice, array, body, label): ForEach<'_>,
+    (current_new, old_row, locals, ctx): (
+        &mut Option<Row<'static>>,
+        Option<&Row<'static>>,
+        &mut BTreeMap<String, Value<'static>>,
+        &BodyCtx<'_>,
+    ),
+    deferred: &mut Vec<DeferredEmbeddedStmt>,
+) -> Result<BodyOutcome, TriggerError> {
+    let fail = |sqlstate: &'static str, message: String| TriggerError::Sql {
+        function: ctx.function.into(),
+        sqlstate: Cow::Borrowed(sqlstate),
+        message,
+    };
+    let (cols, table, params) = (ctx.columns, ctx.table_name, ctx.params);
+    let (dts, into) = (ctx.default_text_search_config, ctx.select_into_resolver);
+    let v = eval_with_new_old_and_locals(
+        array,
+        current_new.as_ref(),
+        old_row,
+        locals,
+        cols,
+        table,
+        params,
+        dts,
+        into,
+    )
+    .map_err(|c| ctx.failed(c))?;
+    if matches!(v, Value::Null) {
+        return Err(fail("22004", "FOREACH expression must not be null".into()));
+    }
+    // a 1-D array has a length; a 2-D one only its rows
+    let dims = match (array_len(&v), array_elements(&v)) {
+        (Some(_), _) => 1,
+        (None, Some(_)) => 2,
+        (None, None) => {
+            let ty = crate::eval::strings::pg_typeof_name(&v);
+            let msg = alloc::format!("FOREACH expression must yield an array, not type {ty}");
+            return Err(fail("42804", msg));
+        }
+    };
+    if slice > dims {
+        let msg = alloc::format!("slice dimension ({slice}) is out of the valid range 0..{dims}");
+        return Err(fail("2202E", msg));
+    }
+    let array_var = crate::plpgsql::types::declared(locals, var)
+        .is_none_or(|t| t.trim_end().ends_with("[]") || t.starts_with('_'));
+    if slice > 0 && !array_var {
+        let msg = "FOREACH ... SLICE loop variable must be of an array type".into();
+        return Err(fail("42804", msg));
+    }
+    let items: Vec<Value<'static>> = match (dims, slice) {
+        (_, s) if s == dims => alloc::vec![v],
+        (2, 0) => array_elements(&v)
+            .unwrap_or_default()
+            .iter()
+            .flat_map(|row| array_elements(row).unwrap_or_default())
+            .collect(),
+        _ => array_elements(&v).unwrap_or_default(),
+    };
+    for item in items {
+        crate::plpgsql::set_local(locals, var, item).map_err(|c| ctx.failed(c))?;
+        match execute_stmts(body, current_new, old_row, locals, ctx, deferred)? {
+            BodyOutcome::FellThrough => {}
+            BodyOutcome::Continue(t) if jump_is_mine(label, t.as_deref()) => {}
+            BodyOutcome::Break(t) if jump_is_mine(label, t.as_deref()) => break,
+            early => return Ok(early),
+        }
+    }
+    Ok(BodyOutcome::FellThrough)
+}

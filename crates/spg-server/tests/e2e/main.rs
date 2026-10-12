@@ -535,6 +535,7 @@ mod e2e_pgwire_ssl;
 mod e2e_ping;
 mod e2e_plpgsql_assignment_types_920;
 mod e2e_plpgsql_case_920;
+mod e2e_plpgsql_foreach_920;
 mod e2e_plpgsql_fresh_subqueries_920;
 mod e2e_plpgsql_known_variables_920;
 mod e2e_plpgsql_locals_920;

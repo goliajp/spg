@@ -35,7 +35,10 @@ pub(crate) fn coerce(declared: &str, v: Value<'static>) -> Result<Value<'static>
     let Some(dt) = crate::conversions::type_name_to_data_type(declared) else {
         return Ok(v);
     };
-    if matches!(v, Value::Null) {
+    // an array type holds any number of dimensions; SPG casts only 1-D ones
+    let two_d = crate::eval::values::array_len(&v).is_none()
+        && crate::eval::values::array_elements(&v).is_some();
+    if matches!(v, Value::Null) || two_d && declared.trim_end().ends_with("[]") {
         return Ok(v);
     }
     // a cast to varchar(n) or char(n) would cut the text; assignment
@@ -60,5 +63,13 @@ pub(crate) fn coerce_for(
     match locals.get(&type_key(name)) {
         Some(Value::Text(ty)) => coerce(ty, v),
         _ => Ok(v),
+    }
+}
+
+/// The type `name` was declared with, when SPG knows it as a built-in.
+pub(crate) fn declared<'a>(locals: &'a BTreeMap<String, Value<'_>>, name: &str) -> Option<&'a str> {
+    match locals.get(&type_key(name)) {
+        Some(Value::Text(ty)) => Some(ty),
+        _ => None,
     }
 }

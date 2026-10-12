@@ -433,6 +433,7 @@ fn plpgsql_stmt_kind_name(kind: &PlPgSqlStmtKind) -> &'static str {
         PlPgSqlStmtKind::ForQuery { .. } => "FOR over SELECT rows",
         PlPgSqlStmtKind::ForExecute { .. } => "FOR over EXECUTE statement",
         PlPgSqlStmtKind::While { .. } => "WHILE",
+        PlPgSqlStmtKind::ForEach { .. } => "FOREACH over array",
         PlPgSqlStmtKind::Exit { .. } => "EXIT",
         PlPgSqlStmtKind::Continue { .. } => "CONTINUE",
         PlPgSqlStmtKind::Assert { .. } => "ASSERT",
@@ -445,6 +446,7 @@ fn plpgsql_stmt_kind_name(kind: &PlPgSqlStmtKind) -> &'static str {
 /// Running them after the walk put every write outside the block's
 /// `EXCEPTION` clause, which could therefore catch nothing a write raised.
 mod case_stmt;
+mod foreach_stmt;
 mod scalar;
 mod subquery_nodes;
 
@@ -823,6 +825,26 @@ fn execute_stmts(
                         BodyOutcome::FellThrough => {}
                         early => return Ok(early),
                     }
+                }
+            }
+            PlPgSqlStmtKind::ForEach {
+                var,
+                slice,
+                array,
+                body,
+                label,
+            } => {
+                let each = (
+                    var.as_str(),
+                    *slice,
+                    array,
+                    body.as_slice(),
+                    label.as_deref(),
+                );
+                let at = (&mut *current_new, old_row, &mut *locals, ctx);
+                match foreach_stmt::execute_foreach(each, at, deferred)? {
+                    BodyOutcome::FellThrough => {}
+                    early => return Ok(early),
                 }
             }
             PlPgSqlStmtKind::Case {
@@ -1314,12 +1336,8 @@ fn execute_stmts(
                 sink.borrow_mut().extend(rows);
             }
             PlPgSqlStmtKind::ExecuteDynamic { sql } => {
-                // v7.37.20 (20.13) — EXECUTE <string_expr>. Evaluate
-                // the expression at runtime to obtain a SQL string,
-                // parse it, and queue for post-body execution the
-                // same way EmbeddedSql does. USING <params> for
-                // placeholder binding queues with v7.40 PL/pgSQL
-                // epic.
+                // EXECUTE <string_expr>: the text is parsed and run like an embedded
+                // statement
                 let v = eval_with_new_old_and_locals(
                     sql,
                     current_new.as_ref(),
@@ -1397,11 +1415,7 @@ fn execute_stmts(
                 body,
                 label,
             } => {
-                // v7.37.20 (20.3) — WHILE <cond> LOOP iteration.
-                // Iteration count bounded by a generous budget so a
-                // mis-spelled condition can't lock the engine. The
-                // budget matches the v7.12.6 trigger-recursion cap
-                // shape (~1M iterations).
+                // WHILE <cond> LOOP, bounded by an iteration budget
                 const WHILE_LOOP_BUDGET: u64 = 1_000_000;
                 let mut iter: u64 = 0;
                 loop {
@@ -1432,12 +1446,7 @@ fn execute_stmts(
                     if !matches!(v, spg_storage::Value::Bool(true)) {
                         break;
                     }
-                    // Re-enter the trigger body interpreter on `body`.
-                    // Recursive call shares the same `ctx`,
-                    // `current_new`, `old_row`, `locals`, `deferred`
-                    // so any Assign / RAISE / EmbeddedSql side effect
-                    // inside the loop propagates back the same way
-                    // the IF / ELSE arms do.
+                    // the body shares the walk's state, as an IF branch does
                     match execute_stmts(body, current_new, old_row, locals, ctx, deferred)? {
                         BodyOutcome::FellThrough => {}
                         BodyOutcome::Continue(t)
@@ -1508,13 +1517,8 @@ fn execute_stmts(
                 }
             }
             PlPgSqlStmtKind::EmbeddedSql(boxed_stmt) => {
-                // v7.12.7 — substitute NEW/OLD/locals into every
-                // Expr field of the statement, then queue for
-                // post-DML execution. The trigger interpreter
-                // doesn't call back into Engine::execute directly
-                // (that would deadlock the row-write mut borrow);
-                // the engine drains `deferred` after the firing
-                // INSERT/UPDATE/DELETE completes its main work.
+                // NEW / OLD / locals substituted; a trigger's statement runs after the
+                // firing row write, which holds the engine
                 let mut substituted = (**boxed_stmt).clone();
                 substitute_trigger_context_in_statement(
                     &mut substituted,
@@ -2166,17 +2170,8 @@ fn value_to_display_string(v: &Value) -> String {
     }
 }
 
-/// Evaluate a sub-expression against the NEW / OLD row context.
-/// Pre-walks the AST replacing every `NEW.col` / `OLD.col`
-/// reference with a literal of the actual value, then dispatches
-/// to the regular [`eval::eval_expr`]. Pre-walk strategy mirrors
-/// the existing [`substitute_in_expr`] used by correlated
-/// subqueries.
-/// v7.12.6 — same as [`eval_with_new_old`] but also substitutes
-/// qualifier-less `Column(<name>)` references whose name matches
-/// a `DECLARE`'d local variable. Locals shadow table-column refs
-/// (PG semantics — though a careful trigger function avoids the
-/// collision via naming convention).
+/// Evaluate an expression of the body: NEW / OLD cells and locals are
+/// inlined as literals first, and subqueries run now
 #[allow(clippy::too_many_arguments)]
 fn eval_with_new_old_and_locals(
     expr: &Expr,

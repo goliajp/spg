@@ -782,6 +782,7 @@ mod collation;
 mod conversion;
 mod default_privileges;
 mod plpgsql_case;
+mod plpgsql_foreach;
 mod reg_type_names;
 mod returning;
 mod role;
@@ -7396,10 +7397,11 @@ impl Parser {
         if label.is_some()
             && !matches!(self.peek(), Token::For)
             && !matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s)
-                if s.eq_ignore_ascii_case("loop") || s.eq_ignore_ascii_case("while"))
+                if s.eq_ignore_ascii_case("loop") || s.eq_ignore_ascii_case("while")
+                    || s.eq_ignore_ascii_case("foreach"))
         {
             return Err(self.err(alloc::format!(
-                "expected BEGIN, DECLARE, LOOP, WHILE or FOR after a label, got {:?}",
+                "expected BEGIN, DECLARE, LOOP, WHILE, FOR or FOREACH after a label, got {:?}",
                 self.peek()
             )));
         }
@@ -7489,20 +7491,8 @@ impl Parser {
                 label,
             });
         }
-        // v7.37.20 (20.5) — FOR <var> IN <SELECT> LOOP.
-        //
-        // Two syntactic forms:
-        //   FOR var IN SELECT ... ORDER BY ... LOOP ...
-        //   FOR var IN (SELECT ...) LOOP ...
-        //
-        // Bare-SELECT form: to keep parse_select_stmt from swallowing
-        // the trailing `LOOP` keyword as a table alias, we prescan
-        // forward to find LOOP at paren depth 0, splice a fake
-        // Semicolon at that position (so SELECT parses cleanly),
-        // then re-splice LOOP back in.
-        //
-        // Paren-wrapped form: parse `(` `SELECT ...` `)` then expect
-        // LOOP directly — no scan required.
+        // FOR <var> IN SELECT … LOOP, or IN (SELECT …) LOOP. The bare form is
+        // cut at the LOOP at paren depth 0, which SELECT would read as an alias
         if matches!(self.peek(), Token::For)
             && matches!(
                 self.tokens.get(self.pos + 1),
@@ -7588,8 +7578,7 @@ impl Parser {
                 label,
             });
         }
-        // v7.37.20 (20.4) — FOR <var> IN [REVERSE] <start>..<end> LOOP.
-        // FOR is a reserved keyword token (Token::For).
+        // `FOR <var> IN [REVERSE] <start>..<end> LOOP`
         if matches!(self.peek(), Token::For)
             && matches!(
                 self.tokens.get(self.pos + 1),
@@ -7658,12 +7647,7 @@ impl Parser {
                 label: target,
             });
         }
-        // v7.37.20 (20.13) — `EXECUTE <string_expr>`. Dispatches an
-        // already-parsed Statement or a runtime-computed SQL string.
-        // The disambiguator vs the extended-query-protocol `EXECUTE
-        // <stmt_name>` (which is a top-level Statement, not a
-        // plpgsql line) is that inside a DO block / trigger body the
-        // EXECUTE keyword ALWAYS refers to dynamic SQL.
+        // `EXECUTE <string_expr>`: in a body, EXECUTE is always dynamic SQL
         if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("execute"))
         {
             self.advance();
@@ -7681,7 +7665,10 @@ impl Parser {
                 label: target,
             });
         }
-        // v7.37.20 (20.3) — WHILE <cond> LOOP <body> END LOOP.
+        if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("foreach")) {
+            self.advance();
+            return self.parse_plpgsql_foreach(label);
+        }
         if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("while"))
         {
             self.advance();

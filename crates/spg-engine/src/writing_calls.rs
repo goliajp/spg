@@ -47,6 +47,7 @@ pub(crate) fn block_any(
                     PlPgSqlStmtKind::While { body, .. }
                     | PlPgSqlStmtKind::ForRange { body, .. }
                     | PlPgSqlStmtKind::Loop { body, .. }
+                    | PlPgSqlStmtKind::ForEach { body, .. }
                     | PlPgSqlStmtKind::ForQuery { body, .. }
                     | PlPgSqlStmtKind::ForExecute { body, .. } => any(body, f),
                     _ => false,

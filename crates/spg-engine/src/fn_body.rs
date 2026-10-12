@@ -1,10 +1,8 @@
 //! A `LANGUAGE sql` function's body, checked when the function is made.
 //!
 //! PostgreSQL 18.6 parses the body and analyses each statement at CREATE
-//! FUNCTION unless `check_function_bodies` is off, which pg_dump sets. SPG
-//! stored the text unread: `SELECT nosuchcol FROM t` and `SELEC 1` were
-//! accepted and failed at the first call. A PL/pgSQL body's RETURN is
-//! checked against a void result there too.
+//! FUNCTION unless `check_function_bodies` is off, which pg_dump sets. A
+//! PL/pgSQL body is checked there too: its RETURNs and its variables.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -169,8 +167,8 @@ fn returns_a_value(src: &str) -> bool {
     })
 }
 
-/// The first assignment (`x := …`, `SELECT … INTO x`) to a name no scope
-/// around it declares: PostgreSQL 18.6's `"x" is not a known variable`,
+/// The first assignment (`x := …`, `SELECT … INTO x`, `FOREACH x`) to a
+/// name no scope around it declares, as PostgreSQL 18.6 refuses it,
 /// pointing at that assignment of it.
 fn unknown_variable(
     block: &spg_sql::ast::PlPgSqlBlock,
@@ -181,30 +179,37 @@ fn unknown_variable(
     fn walk(
         stmts: &[PlPgSqlStmt],
         scope: &mut Vec<String>,
-        seen: &mut Vec<String>,
-    ) -> Option<(String, usize)> {
+        seen: &mut Vec<(String, bool)>,
+    ) -> Option<(String, usize, bool)> {
         for st in stmts {
-            let mut targets: Vec<String> = Vec::new();
+            // each name the statement assigns, and whether FOREACH names it
+            let mut targets: Vec<(String, bool)> = Vec::new();
             match &st.kind {
                 K::Assign {
                     target: AssignTarget::Local(n),
                     ..
-                } => targets.push(n.clone()),
-                K::SelectInto { var, .. } => targets.extend(var.split(',').map(String::from)),
+                } => targets.push((n.clone(), false)),
+                K::SelectInto { var, .. } => {
+                    targets.extend(var.split(',').map(|v| (v.into(), false)))
+                }
+                K::ForEach { var, .. } => targets.push((var.clone(), true)),
                 _ => {}
             }
-            for t in targets {
+            for (t, foreach) in targets {
                 let name = t
                     .trim()
                     .split('.')
                     .next()
                     .unwrap_or("")
                     .to_ascii_lowercase();
-                seen.push(name.clone());
+                seen.push((name.clone(), foreach));
                 let known = name.starts_with('$') || scope.iter().any(|v| *v == name);
                 if !known {
-                    let nth = seen.iter().filter(|n| **n == name).count();
-                    return Some((name, nth));
+                    let nth = seen
+                        .iter()
+                        .filter(|n| n.0 == name && n.1 == foreach)
+                        .count();
+                    return Some((name, nth, foreach));
                 }
             }
             let mark = scope.len();
@@ -225,7 +230,9 @@ fn unknown_variable(
                     .iter()
                     .find_map(|(_, b)| walk(b, scope, seen))
                     .or_else(|| walk(else_branch.as_deref()?, scope, seen)),
-                K::While { body, .. } | K::Loop { body, .. } => walk(body, scope, seen),
+                K::While { body, .. } | K::Loop { body, .. } | K::ForEach { body, .. } => {
+                    walk(body, scope, seen)
+                }
                 K::ForRange { var, body, .. }
                 | K::ForQuery { var, body, .. }
                 | K::ForExecute { var, body, .. } => {
@@ -244,8 +251,8 @@ fn unknown_variable(
     fn block_scope(
         b: &spg_sql::ast::PlPgSqlBlock,
         scope: &mut Vec<String>,
-        seen: &mut Vec<String>,
-    ) -> Option<(String, usize)> {
+        seen: &mut Vec<(String, bool)>,
+    ) -> Option<(String, usize, bool)> {
         // the caller takes them back when the block's statement ends
         scope.extend(b.declarations.iter().map(|d| d.name.to_ascii_lowercase()));
         walk(&b.statements, scope, seen).or_else(|| {
@@ -256,7 +263,7 @@ fn unknown_variable(
     }
     let mut scope: Vec<String> = params.iter().map(|p| p.to_ascii_lowercase()).collect();
     scope.push(String::from("found"));
-    let Some((name, nth)) = block_scope(block, &mut scope, &mut Vec::new()) else {
+    let Some((name, nth, foreach)) = block_scope(block, &mut scope, &mut Vec::new()) else {
         return Ok(());
     };
     // the nth time the body's text assigns to that name
@@ -265,7 +272,13 @@ fn unknown_variable(
         .and_then(|(t, o)| {
             let named =
                 |k: usize| matches!(&t[k], Token::Ident(w) if w.eq_ignore_ascii_case(&name));
+            let after_foreach = |k: usize| {
+                k > 0 && matches!(&t[k - 1], Token::Ident(w) if w.eq_ignore_ascii_case("foreach"))
+            };
             let assigned = |k: usize| {
+                if foreach {
+                    return after_foreach(k);
+                }
                 matches!(t.get(k + 1), Some(Token::ColonEq | Token::Dot))
                     || k > 0 && matches!(&t[k - 1], Token::Into)
             };
@@ -275,7 +288,11 @@ fn unknown_variable(
                 .map(|k| o[k])
         });
     Err(EngineError::Parse(spg_sql::parser::ParseError {
-        message: alloc::format!("\"{name}\" is not a known variable"),
+        message: if foreach {
+            "loop variable of FOREACH must be a known variable or list of variables".into()
+        } else {
+            alloc::format!("\"{name}\" is not a known variable")
+        },
         token_pos: 0,
         body_pos: at.and_then(|b| u32::try_from(b).ok()),
     }))
