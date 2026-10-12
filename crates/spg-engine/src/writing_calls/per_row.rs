@@ -12,6 +12,18 @@ use spg_storage::Value;
 
 use crate::{CancelToken, Engine, EngineError, QueryResult};
 
+/// How many rows a LIMIT reads, the OFFSET ones it passes over included:
+/// PostgreSQL evaluates an output the sort does not need on each of them,
+/// after the sort.
+pub(super) fn rows_read(s: &SelectStatement) -> Option<spg_sql::ast::LimitExpr> {
+    use spg_sql::ast::LimitExpr::Literal;
+    match (&s.limit, &s.offset) {
+        (Some(Literal(l)), None) => Some(Literal(*l)),
+        (Some(Literal(l)), Some(Literal(o))) => Some(Literal(l.saturating_add(*o))),
+        _ => None,
+    }
+}
+
 fn quoted(name: &str) -> String {
     alloc::format!("\"{}\"", name.replace('"', "\"\""))
 }
@@ -66,8 +78,11 @@ impl Engine {
         let Some(from) = &s.from else {
             return Ok(());
         };
-        if !from.joins.is_empty() || !s.unions.is_empty() || !s.ctes.is_empty() {
+        if !s.unions.is_empty() || !s.ctes.is_empty() {
             return Ok(());
+        }
+        if !from.joins.is_empty() {
+            return self.resolve_writing_calls_joined(s);
         }
         let mut calls: Vec<Expr> = Vec::new();
         for item in &mut s.items {
@@ -107,8 +122,8 @@ impl Engine {
             .clone()
             .unwrap_or_else(|| String::from(spg_sql::namespace::bare_of(&from.primary.name)));
         // the rows the scan yields, filtered; a filter that itself writes is
-        // run row by row, before the row's other calls. A LIMIT with nothing
-        // to order or fold stops the calls too
+        // run row by row, before the row's other calls. A LIMIT stops the
+        // calls after the sort, unless the sort or a fold needs them
         let writes_filter = s.where_.as_ref().is_some_and(|w| {
             let mut found = false;
             let mut probe = w.clone();
@@ -132,15 +147,24 @@ impl Engine {
             SelectItem::Expr { expr, .. } => crate::aggregate::contains_aggregate(expr),
             _ => false,
         });
+        let sorts_by_call = s.order_by.iter().any(|o| {
+            let mut found = false;
+            let mut probe = o.expr.clone();
+            crate::expr_analysis::rewrite_nodes_mut(&mut probe, &mut |n| {
+                found |= matches!(n, Expr::Column(c) if c.name.starts_with("__w"));
+                found
+            });
+            found
+        });
         if filter.is_none()
-            && s.order_by.is_empty()
+            && !sorts_by_call
             && s.group_by.is_none()
             && s.having.is_none()
             && !s.distinct
             && !folds
         {
-            source.limit = s.limit.take();
-            source.offset = s.offset.take();
+            source.order_by = s.order_by.clone();
+            source.limit = rows_read(s);
         }
         let QueryResult::Rows { columns, rows } =
             self.exec_select_cancel(&source, CancelToken::none())?
@@ -202,7 +226,7 @@ impl Engine {
 
     /// Each row as a VALUES tuple, its calls run in turn: the filter's
     /// first, and the rest only for a row the filter keeps.
-    fn call_rows(
+    pub(super) fn call_rows(
         &mut self,
         run: &Rows<'_>,
         rows: &[spg_storage::Row<'static>],
@@ -253,9 +277,9 @@ impl Engine {
 }
 
 /// What each row of a per-row run is read and called with.
-struct Rows<'a> {
-    alias: &'a str,
-    names: &'a [String],
-    calls: &'a [Expr],
-    filter: Option<&'a Expr>,
+pub(super) struct Rows<'a> {
+    pub(super) alias: &'a str,
+    pub(super) names: &'a [String],
+    pub(super) calls: &'a [Expr],
+    pub(super) filter: Option<&'a Expr>,
 }

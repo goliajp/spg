@@ -1,6 +1,5 @@
-//! A PL/pgSQL function whose body writes, called from a SELECT. Evaluation
-//! holds the engine immutably, so each call runs before the statement, with
-//! the engine writable, and the statement reads its value (see `per_row`).
+//! A PL/pgSQL function whose body writes, called from a SELECT: each call
+//! runs before the statement, writable, and the statement reads its value.
 
 use alloc::vec::Vec;
 
@@ -12,6 +11,7 @@ use crate::{CancelToken, Engine, EngineError, triggers};
 
 mod per_row;
 mod per_row_dml;
+mod per_row_join;
 
 /// Whether a body writes: an INSERT, UPDATE, DELETE, MERGE or TRUNCATE it
 /// runs, or a CALL, whose procedure may.
