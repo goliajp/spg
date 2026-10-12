@@ -206,16 +206,5 @@ pub(crate) fn row_value(
         .map(|(i, v)| (alloc::format!("f{}", i + 1), v))
         .collect();
     let row = Value::Composite(fields);
-    as_composite(cat, &def.returns, row.clone()).unwrap_or(Ok(row))
-}
-
-/// `v` cast to `declared` when that names a composite type.
-pub(crate) fn as_composite(
-    cat: &spg_storage::Catalog,
-    declared: &str,
-    v: Value<'static>,
-) -> Option<Result<Value<'static>, crate::eval::EvalError>> {
-    let (key, array) = crate::user_type_arrays::resolve_type_name(cat, declared.trim())?;
-    let comp = cat.composite_types().get(&key).filter(|_| !array)?;
-    Some(crate::eval::apply_composite_cast_pub(v, comp, Some(cat)))
+    super::as_composite(cat, &def.returns, row.clone()).unwrap_or(Ok(row))
 }

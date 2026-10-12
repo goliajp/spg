@@ -24,8 +24,8 @@ fn row_key(name: &str) -> String {
     alloc::format!("\0row {}", name.to_ascii_lowercase())
 }
 
-fn composite_key(ty: &str) -> String {
-    let bare = spg_sql::namespace::bare_of(ty.trim());
+pub(super) fn composite_key(ty: &str) -> String {
+    let bare = spg_sql::namespace::bare_of(crate::plpgsql::row_type_name(ty));
     alloc::format!("\0composite {}", bare.to_ascii_lowercase())
 }
 
@@ -45,43 +45,6 @@ pub(crate) fn declare(locals: &mut BTreeMap<String, Value<'_>>, name: &str, ty: 
         }
         locals.insert(row_key(name), Value::text(String::from(ty.trim())));
     }
-}
-
-/// Hidden declarations naming the fields of each composite type `body`
-/// mentions, which the interpreter has no catalog to look up.
-pub(crate) fn composite_types(
-    cat: &spg_storage::Catalog,
-    body: &spg_sql::ast::PlPgSqlBlock,
-) -> Vec<spg_sql::ast::PlPgSqlDeclare> {
-    use spg_sql::ast::{FunctionArgType, Literal, PlPgSqlDeclare};
-    let text = alloc::string::ToString::to_string(body).to_ascii_lowercase();
-    let mut out = Vec::new();
-    for (key, comp) in cat.composite_types() {
-        if !text.contains(&spg_sql::namespace::bare_of(key).to_ascii_lowercase()) {
-            continue;
-        }
-        let fields: Vec<String> = comp
-            .fields
-            .iter()
-            .enumerate()
-            .map(|(i, (n, t))| match comp.field_user_types.get(i) {
-                Some(Some(_)) => n.to_ascii_lowercase(),
-                _ => alloc::format!(
-                    "{} {}",
-                    n.to_ascii_lowercase(),
-                    crate::conversions::pg_type_name_for_error(*t)
-                ),
-            })
-            .collect();
-        out.push(PlPgSqlDeclare {
-            name: composite_key(key),
-            ty: FunctionArgType::Raw("text".into()),
-            default: Some(Expr::Literal(Literal::String(fields.join("\n")))),
-            constant: false,
-            not_null: false,
-        });
-    }
-    out
 }
 
 /// The fields of the composite-typed variable `name`, with their types.
@@ -139,6 +102,24 @@ pub(crate) fn assign_row(
         return Ok(None);
     }
     Ok(Some(v))
+}
+
+/// A row variable's initial value, which unlike an assignment's must
+/// already be a row: PG refuses anything else, a record literal too.
+pub(crate) fn init_row(
+    locals: &mut BTreeMap<String, Value<'static>>,
+    name: &str,
+    v: Value<'static>,
+) -> Result<Option<Value<'static>>, EvalError> {
+    if row_fields(locals, &name.to_ascii_lowercase()).is_some()
+        && !matches!(v, Value::Null | Value::Composite(_))
+    {
+        return Err(EvalError::Raised {
+            sqlstate: alloc::borrow::Cow::Borrowed("42804"),
+            message: String::from("cannot assign non-composite value to a record variable"),
+        });
+    }
+    assign_row(locals, name, v)
 }
 
 fn compose(
@@ -245,12 +226,19 @@ pub(crate) fn field_error(
     rec: &str,
     field: &str,
 ) -> Option<EvalError> {
-    let bound = locals.get(&record_key(rec))?;
+    // a row variable's shape is its type's, known before it holds a row
+    let bound = match locals.get(&record_key(rec)) {
+        Some(b) => matches!(b, Value::Bool(true)),
+        None => locals.contains_key(&row_key(rec)),
+    };
+    if !bound && !locals.contains_key(&record_key(rec)) {
+        return None;
+    }
     let (rec, field) = (rec.to_ascii_lowercase(), field.to_ascii_lowercase());
     if locals.contains_key(&alloc::format!("{rec}.{field}")) {
         return None;
     }
-    let detail = if matches!(bound, Value::Bool(true)) {
+    let detail = if bound {
         alloc::format!("record \"{rec}\" has no field \"{field}\"")
     } else {
         alloc::format!(

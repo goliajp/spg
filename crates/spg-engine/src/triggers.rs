@@ -2035,7 +2035,7 @@ fn init_locals_from_declarations(
         locals.remove(&alias_key(&d.name));
         records::declare(locals, &d.name, &declared);
         types::declare(locals, &d.name, &declared, d.not_null);
-        let v = records::assign_row(locals, &d.name, v).map_err(|cause| {
+        let v = records::init_row(locals, &d.name, v).map_err(|cause| {
             let function = function_name.into();
             TriggerError::EvalFailed { function, cause }
         })?;

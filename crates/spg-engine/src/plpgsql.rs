@@ -13,12 +13,14 @@ pub(crate) mod errors;
 pub(crate) mod labels;
 pub(crate) mod records;
 mod routine;
+mod row_types;
 pub(crate) mod types;
 
 pub(crate) use routine::{
-    alias_key, alias_pairs, as_composite, out_params, out_value, routine_label, row_value,
-    set_local, with_arguments,
+    alias_key, alias_pairs, out_params, out_value, routine_label, row_value, set_local,
+    with_arguments,
 };
+pub(crate) use row_types::{as_composite, row_type, row_type_name};
 
 /// `body` with what it needs of the catalog declared first: the fields of
 /// the composite types it names, and the OUT parameters of what it CALLs.
@@ -26,7 +28,7 @@ pub(crate) fn with_catalog_facts(
     cat: &spg_storage::Catalog,
     body: &mut spg_sql::ast::PlPgSqlBlock,
 ) {
-    let mut hidden = records::composite_types(cat, body);
+    let mut hidden = row_types::composite_types(cat, body);
     hidden.extend(crate::procedure::call_slot_decls(cat, body));
     body.declarations.splice(0..0, hidden);
 }

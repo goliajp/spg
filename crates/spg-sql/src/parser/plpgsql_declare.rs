@@ -22,8 +22,8 @@ impl Parser {
             if constant {
                 self.advance();
             }
-            // no type (`x := …`), or `t.col%TYPE` / `t%ROWTYPE`: the local
-            // takes the type of the value it is given
+            // no type (`x := …`) or `t.col%TYPE`: the local takes the type
+            // of the value it is given; `t%ROWTYPE` is the table's row type
             let ty = if matches!(self.peek(), Token::ColonEq | Token::Eq) {
                 // Sentinel: `FunctionArgType::Raw("_infer_")` tells the
                 // downstream declaration walker to type the local by
@@ -31,18 +31,19 @@ impl Parser {
                 FunctionArgType::Raw("_infer_".into())
             } else {
                 let ty_token = self.expect_ident_like()?;
-                // Detect `<ident>[.<ident>][%TYPE | %ROWTYPE]`:
-                // consume optional `.<ident>` qualifier + `%<KW>`
-                // suffix. Both qualifier and suffix map to _infer_.
+                let mut named = ty_token.clone();
                 if matches!(self.peek(), Token::Dot) {
                     self.advance();
-                    let _ = self.expect_ident_like()?;
+                    named = alloc::format!("{named}.{}", self.expect_ident_like()?);
                 }
                 if matches!(self.peek(), Token::Percent) {
                     self.advance();
-                    // Consume the trailing TYPE / ROWTYPE ident.
-                    let _ = self.expect_ident_like()?;
-                    FunctionArgType::Raw("_infer_".into())
+                    let kw = self.expect_ident_like()?;
+                    if kw.eq_ignore_ascii_case("rowtype") {
+                        FunctionArgType::Raw(alloc::format!("{named}%ROWTYPE"))
+                    } else {
+                        FunctionArgType::Raw("_infer_".into())
+                    }
                 } else {
                     // `numeric(10,2)`, `int[]`
                     let modifier = self.take_type_modifier();

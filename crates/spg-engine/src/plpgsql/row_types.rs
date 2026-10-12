@@ -1,0 +1,106 @@
+//! Row types a PL/pgSQL variable or result may have: a composite type, or
+//! a table's columns (`t`, `t%ROWTYPE`).
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_storage::Value;
+
+/// `v` cast to `declared` when that names a composite type.
+pub(crate) fn as_composite(
+    cat: &spg_storage::Catalog,
+    declared: &str,
+    v: Value<'static>,
+) -> Option<Result<Value<'static>, crate::eval::EvalError>> {
+    let comp = row_type(cat, declared)?;
+    Some(crate::eval::apply_composite_cast_pub(v, &comp, Some(cat)))
+}
+
+/// A type name without `%ROWTYPE`, which names a table's row type.
+pub(crate) fn row_type_name(ty: &str) -> &str {
+    let ty = ty.trim();
+    let n = ty.len().saturating_sub("%rowtype".len());
+    match ty.get(n..) {
+        Some(tail) if tail.eq_ignore_ascii_case("%rowtype") => ty[..n].trim_end(),
+        _ => ty,
+    }
+}
+
+/// The row type `ty` names: a composite type, or a table's columns.
+pub(crate) fn row_type(cat: &spg_storage::Catalog, ty: &str) -> Option<spg_storage::CompositeDef> {
+    let ty = row_type_name(ty);
+    if let Some((key, false)) = crate::user_type_arrays::resolve_type_name(cat, ty)
+        && let Some(comp) = cat.composite_types().get(&key)
+    {
+        return Some(comp.clone());
+    }
+    if crate::conversions::type_name_to_data_type(ty).is_some() {
+        return None;
+    }
+    let cols = &cat.get(ty)?.schema().columns;
+    Some(spg_storage::CompositeDef {
+        name: String::from(ty),
+        fields: cols.iter().map(|c| (c.name.clone(), c.ty)).collect(),
+        field_user_types: cols.iter().map(|c| c.user_composite_type.clone()).collect(),
+    })
+}
+
+/// Hidden declarations naming the fields of each composite type or table
+/// a variable of `body` is declared as, which the interpreter has no
+/// catalog to look up.
+pub(crate) fn composite_types(
+    cat: &spg_storage::Catalog,
+    body: &spg_sql::ast::PlPgSqlBlock,
+) -> Vec<spg_sql::ast::PlPgSqlDeclare> {
+    use spg_sql::ast::{FunctionArgType, Literal, PlPgSqlDeclare, PlPgSqlStmtKind};
+    let declared = core::cell::RefCell::new(
+        body.declarations
+            .iter()
+            .map(|d| d.ty.clone())
+            .collect::<Vec<_>>(),
+    );
+    crate::writing_calls::block_any(body, &|k| {
+        if let PlPgSqlStmtKind::Block(b) = k {
+            declared
+                .borrow_mut()
+                .extend(b.declarations.iter().map(|d| d.ty.clone()));
+        }
+        false
+    });
+    let mut out: Vec<PlPgSqlDeclare> = Vec::new();
+    for ty in declared.into_inner() {
+        let ty = match ty {
+            FunctionArgType::Typed(t) => alloc::format!("{t}"),
+            FunctionArgType::Raw(r) => r,
+        };
+        let name = super::records::composite_key(&ty);
+        let Some(comp) =
+            crate::plpgsql::row_type(cat, &ty).filter(|_| out.iter().all(|d| d.name != name))
+        else {
+            continue;
+        };
+        let fields: Vec<String> = comp
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(i, (n, t))| match comp.field_user_types.get(i) {
+                Some(Some(_)) => n.to_ascii_lowercase(),
+                _ => alloc::format!(
+                    "{} {}",
+                    n.to_ascii_lowercase(),
+                    crate::conversions::pg_type_name_for_error(*t)
+                ),
+            })
+            .collect();
+        out.push(PlPgSqlDeclare {
+            name,
+            ty: FunctionArgType::Raw("text".into()),
+            default: Some(spg_sql::ast::Expr::Literal(Literal::String(
+                fields.join("\n"),
+            ))),
+            constant: false,
+            not_null: false,
+        });
+    }
+    out
+}

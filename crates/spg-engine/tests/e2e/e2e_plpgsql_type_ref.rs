@@ -1,4 +1,4 @@
-//! v7.37.20 (20.8) — DECLARE with %TYPE / %ROWTYPE parse-accept.
+//! DECLARE with %TYPE / %ROWTYPE.
 
 use spg_engine::Engine;
 
@@ -31,15 +31,20 @@ fn declare_percent_type_text_column_with_default() {
 
 #[test]
 fn declare_percent_rowtype_with_default() {
-    // %ROWTYPE without a default is queued behind proper composite
-    // type tracking (v7.40). With a default expression that IS a
-    // scalar (not a row) the value drives the inferred type, so the
-    // %ROWTYPE annotation is effectively a comment for the reader.
+    // a row variable starts as a row, never a scalar
     let mut e = Engine::new();
     ddl(&mut e, "CREATE TABLE r (id INT)");
     ddl(
         &mut e,
-        "DO $$ DECLARE row r%ROWTYPE := 1; \
-         BEGIN ASSERT row = 1; END $$;",
+        "DO $$ DECLARE row r%ROWTYPE := ROW(1); \
+         BEGIN ASSERT row.id = 1; END $$;",
+    );
+    let err = e
+        .execute("DO $$ DECLARE row r%ROWTYPE := 1; BEGIN NULL; END $$;")
+        .unwrap_err();
+    let msg = format!("{err}");
+    assert!(
+        msg.contains("cannot assign non-composite value to a record variable"),
+        "{msg}"
     );
 }
