@@ -16,6 +16,7 @@ mod pg_aggregate;
 mod pg_conversion;
 pub(crate) mod pg_statistic_ext;
 mod pg_ts_config;
+mod proc_args;
 pub(crate) mod proc_argtypes;
 pub(crate) mod proc_strict;
 mod relation_oids;
@@ -15631,7 +15632,9 @@ pub(crate) fn synth_pg_proc(
     // one row per user function (two overloads: two rows sharing a name)
     for (key, def) in cat.functions().iter() {
         let user_oid = function_oid_of_key(cat, key);
-        let nargs = crate::acl::function_arg_count(&def.args_repr);
+        let inputs = proc_args::input_repr(&def.args_repr);
+        let nargs = crate::acl::function_arg_count(&inputs);
+        let (all_types, modes) = proc_args::all_types_and_modes(cat, &def.args_repr);
         rows.push(Row::new(alloc::vec![
             Value::BigInt(user_oid),
             Value::text(alloc::string::String::from(def.bare_name())),
@@ -15665,13 +15668,10 @@ pub(crate) fn synth_pg_proc(
             Value::SmallInt(i16::try_from(nargs).unwrap_or(i16::MAX)),
             Value::SmallInt(i16::try_from(def.arg_defaults.len()).unwrap_or(i16::MAX)),
             Value::BigInt(function_oids::declared_return_oid(cat, &def.returns)),
-            Value::OidVector(function_oids::declared_arg_oids(cat, &def.args_repr)),
-            Value::Null, // proallargtypes
-            Value::Null, // proargmodes
-            // v7.39 (round 543) — the declared parameter NAMES, which
-            // CREATE FUNCTION records and every named-argument caller
-            // reads from here.
-            declared_arg_names(&def.args_repr),
+            Value::OidVector(function_oids::declared_arg_oids(cat, &inputs)),
+            all_types,
+            modes,
+            proc_args::names(&def.args_repr),
             Value::Null,                   // proargdefaults
             Value::Null,                   // protrftypes
             Value::text(def.body.clone()), // prosrc — the real body
@@ -19437,7 +19437,7 @@ pub(crate) fn domain_constraint_def(
 /// 8.0.3 — a user function's argument list as PG prints it
 /// (`pg_get_function_arguments`).
 pub(crate) fn function_argument_list(f: &spg_storage::FunctionDef) -> alloc::string::String {
-    canonical_arg_list(&f.args_repr)
+    proc_args::argument_list(&f.args_repr)
 }
 
 /// 8.0.3 — a user function's result type as PG prints it
@@ -19491,61 +19491,10 @@ fn render_fn_number(v: f64) -> alloc::string::String {
     }
 }
 
-/// Re-spell a stored argument list (`"(a INT, b INT)"`) the way PG
-/// prints it (`"a integer, b integer"`). A name is kept as written; only
-/// the type word is canonicalised, and anything unrecognised is left
-/// alone rather than guessed at.
-fn canonical_arg_list(args_repr: &str) -> alloc::string::String {
-    let inner = args_repr
-        .trim()
-        .trim_start_matches('(')
-        .trim_end_matches(')');
-    if inner.trim().is_empty() {
-        return alloc::string::String::new();
-    }
-    inner
-        .split(',')
-        .map(|part| {
-            let part = part.trim();
-            match part.split_once(char::is_whitespace) {
-                Some((name, ty)) => alloc::format!("{name} {}", canonical_type_word(ty.trim())),
-                None => canonical_type_word(part),
-            }
-        })
-        .collect::<alloc::vec::Vec<_>>()
-        .join(", ")
-}
-
 /// v7.39 (round 339, V63) — the same list with the parameter NAMES
 /// dropped: `"(a INT, b TEXT)"` → `"integer,text"`. That is the form
 /// `regprocedure` renders and compares by, and PG prints it without a
 /// space after the comma (`g(integer,text)`, measured on 18.4).
-/// v7.39 (round 543) — the parameter NAMES out of the stored display
-/// form, for `pg_proc.proargnames`. NULL when the function takes none,
-/// as PG's is.
-fn declared_arg_names(args_repr: &str) -> Value<'static> {
-    let inner = args_repr
-        .trim()
-        .trim_start_matches('(')
-        .trim_end_matches(')');
-    if inner.trim().is_empty() {
-        return Value::Null;
-    }
-    let names: Vec<Option<alloc::string::String>> = inner
-        .split(',')
-        .map(|part| {
-            let part = part.trim();
-            part.split_once(char::is_whitespace)
-                .map(|(n, _)| alloc::string::String::from(n))
-        })
-        .collect();
-    if names.iter().any(Option::is_none) {
-        // A positional signature (`(integer, text)`) names nothing.
-        return Value::Null;
-    }
-    Value::TextArray(names)
-}
-
 pub(crate) fn canonical_arg_types(args_repr: &str) -> alloc::string::String {
     let inner = args_repr
         .trim()
@@ -19556,12 +19505,24 @@ pub(crate) fn canonical_arg_types(args_repr: &str) -> alloc::string::String {
     }
     inner
         .split(',')
-        .map(|part| {
+        .filter_map(|part| {
+            // an OUT parameter is no part of the signature; a mode word is
+            // not either
             let part = part.trim();
-            let ty = part
-                .split_once(char::is_whitespace)
-                .map_or(part, |(_, t)| t);
-            canonical_type_word(ty.trim())
+            let (mode, rest) = part.split_once(char::is_whitespace).unwrap_or((part, ""));
+            let rest = match mode.to_ascii_lowercase().as_str() {
+                "out" => return None,
+                "in" | "inout" | "variadic" => rest.trim(),
+                _ => part,
+            };
+            // a nameless type of two words (`double precision`) keeps both
+            let ty = match crate::conversions::type_name_to_data_type(rest) {
+                Some(_) => rest,
+                None => rest
+                    .split_once(char::is_whitespace)
+                    .map_or(rest, |(_, t)| t),
+            };
+            Some(canonical_type_word(ty.trim()))
         })
         .collect::<alloc::vec::Vec<_>>()
         .join(",")

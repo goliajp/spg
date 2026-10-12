@@ -9,7 +9,9 @@ use alloc::vec::Vec;
 
 use spg_sql::lexer::Token;
 
-use super::{Op, seed, with};
+use spg_storage::SequenceDef;
+
+use super::{Op, Slot, with};
 
 /// A statement that can write the sequences back is running.
 pub(crate) fn open() -> bool {
@@ -26,6 +28,19 @@ pub(crate) fn held_key(name: &str) -> Option<String> {
             .unwrap_or_else(|| String::from(name));
         d.slots.contains_key(&key).then_some(key)
     })
+}
+
+/// Hold `def` for this statement, unless it already is.
+pub(super) fn seed(key: &str, def: SequenceDef, session_currval: Option<i64>) {
+    with(|d| {
+        d.slots.entry(String::from(key)).or_insert(Slot {
+            def,
+            drawn: None,
+            session_currval,
+            order: 0,
+            touched: false,
+        });
+    });
 }
 
 /// Why `call` (`nextval`, `currval`, `setval`) on `name` was left unheld

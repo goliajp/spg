@@ -1,0 +1,120 @@
+//! A user function's parameters as `pg_proc` lists them, read from its
+//! stored argument list (`(a integer, OUT o integer, text)`).
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_storage::{Catalog, Value};
+
+/// One parameter: its `proargmodes` letter (`i`, `o`, `b`), its name if
+/// it has one, and its type as written.
+struct Param {
+    mode: char,
+    name: Option<String>,
+    ty: String,
+}
+
+fn params(args_repr: &str) -> Vec<Param> {
+    let inner = args_repr.trim();
+    let inner = inner
+        .strip_prefix('(')
+        .and_then(|i| i.strip_suffix(')'))
+        .unwrap_or(inner);
+    if inner.trim().is_empty() {
+        return Vec::new();
+    }
+    inner
+        .split(',')
+        .map(|part| {
+            let part = part.trim();
+            let (mode, rest) = match part.split_once(char::is_whitespace) {
+                Some((m, rest)) if m.eq_ignore_ascii_case("out") => ('o', rest.trim()),
+                Some((m, rest)) if m.eq_ignore_ascii_case("inout") => ('b', rest.trim()),
+                _ => ('i', part),
+            };
+            // a nameless parameter of a type of two words (`double
+            // precision`) has no name to split off
+            let typed = crate::conversions::type_name_to_data_type(rest).is_some();
+            match rest.split_once(char::is_whitespace).filter(|_| !typed) {
+                Some((name, ty)) => Param {
+                    mode,
+                    name: Some(name.into()),
+                    ty: ty.trim().into(),
+                },
+                None => Param {
+                    mode,
+                    name: None,
+                    ty: rest.into(),
+                },
+            }
+        })
+        .collect()
+}
+
+fn listed(ps: &[&Param]) -> String {
+    let each: Vec<String> = ps
+        .iter()
+        .map(|p| match &p.name {
+            Some(n) => alloc::format!("{n} {}", p.ty),
+            None => p.ty.clone(),
+        })
+        .collect();
+    alloc::format!("({})", each.join(", "))
+}
+
+/// The argument list a call passes, OUT parameters left out.
+pub(super) fn input_repr(args_repr: &str) -> String {
+    let ps = params(args_repr);
+    listed(&ps.iter().filter(|p| p.mode != 'o').collect::<Vec<_>>())
+}
+
+/// `pg_get_function_arguments`: each parameter as PG prints it, with its
+/// mode when not IN.
+pub(super) fn argument_list(args_repr: &str) -> String {
+    let each: Vec<String> = params(args_repr)
+        .iter()
+        .map(|p| {
+            let mode = match p.mode {
+                'o' => "OUT ",
+                'b' => "INOUT ",
+                _ => "",
+            };
+            let ty = super::canonical_type_word(&p.ty);
+            match &p.name {
+                Some(n) => alloc::format!("{mode}{n} {ty}"),
+                None => alloc::format!("{mode}{ty}"),
+            }
+        })
+        .collect();
+    each.join(", ")
+}
+
+/// `proallargtypes` and `proargmodes`: NULL when every parameter is IN.
+pub(super) fn all_types_and_modes(
+    cat: &Catalog,
+    args_repr: &str,
+) -> (Value<'static>, Value<'static>) {
+    let ps = params(args_repr);
+    if ps.iter().all(|p| p.mode == 'i') {
+        return (Value::Null, Value::Null);
+    }
+    let all = super::function_oids::declared_arg_oids(cat, &listed(&ps.iter().collect::<Vec<_>>()));
+    let all = all.into_iter().map(|o| Some(i64::from(o))).collect();
+    let modes: Vec<String> = ps.iter().map(|p| String::from(p.mode)).collect();
+    let modes = Value::text(alloc::format!("{{{}}}", modes.join(",")));
+    (Value::BigIntArray(all), modes)
+}
+
+/// `proargnames`: each parameter's name, `""` for one without; NULL when
+/// none has a name.
+pub(super) fn names(args_repr: &str) -> Value<'static> {
+    let ps = params(args_repr);
+    if ps.iter().all(|p| p.name.is_none()) {
+        return Value::Null;
+    }
+    Value::TextArray(
+        ps.into_iter()
+            .map(|p| Some(p.name.unwrap_or_default()))
+            .collect(),
+    )
+}

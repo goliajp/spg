@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 use spg_storage::{SequenceDef, StorageError};
 
 mod named;
+use named::seed;
 pub(crate) use named::{held_key, names_sequences, open, refusal};
 
 #[cfg(not(feature = "std"))]
@@ -86,19 +87,6 @@ pub(crate) fn clear() {
     with(|d| {
         *d = Draws::new();
         d.open = true;
-    });
-}
-
-/// Hold `def` for this statement, unless it already is.
-pub(crate) fn seed(key: &str, def: SequenceDef, session_currval: Option<i64>) {
-    with(|d| {
-        d.slots.entry(String::from(key)).or_insert(Slot {
-            def,
-            drawn: None,
-            session_currval,
-            order: 0,
-            touched: false,
-        });
     });
 }
 

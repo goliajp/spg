@@ -553,6 +553,7 @@ mod e2e_prefetch;
 mod e2e_prepared_wal_durability;
 mod e2e_prevent_in_transaction_round794;
 mod e2e_privilege_function_roles_920;
+mod e2e_proc_out_args_920;
 mod e2e_procedures_920;
 mod e2e_public_off_path_920;
 mod e2e_publication_ddl;
