@@ -40,11 +40,8 @@ type WindowDef = (
     Option<WindowFrame>,
 );
 
-/// v7.14.0 — true when the leading keyword of a top-level
-/// statement is one of the dump-emitted DDL forms SPG accepts
-/// as a no-op (no behavioural effect on the single-schema /
-/// single-database model). These statements are consumed up to
-/// the next `;` / EOF and returned as `Statement::Empty`.
+/// Whether a statement's leading keyword is a dump-emitted form SPG accepts
+/// as a no-op: it is read to the next `;` as `Statement::Empty`.
 /// v7.39 (read01 round 57) — wrap a parsed GRANT body in the right statement.
 fn finish_grant(grant: bool, g: GrantStatement) -> Statement {
     if grant {
@@ -71,14 +68,7 @@ fn is_dump_noise_statement(lc: &str) -> bool {
             // PG-wire sees them as raw text.
             | "\\restrict"
             | "\\unrestrict"
-            // v7.17.0 Phase 4.1 — MySQL `DELIMITER //` and
-            // `DELIMITER ;` directives. Technically client-side
-            // (the `mysql` CLI uses them to set the statement
-            // terminator), not SQL — but mysqldump and stored-
-            // procedure scripts emit them inline. SPG's parser
-            // sees one statement at a time and doesn't care
-            // about the terminator, so consume DELIMITER lines
-            // as Empty.
+            // MySQL's `DELIMITER` lines, a client directive mysqldump emits inline
             | "delimiter"
             // Maintenance and session statements pg_dump, pg_dumpall and
             // startup scripts emit that have nothing to act on here (no
@@ -782,6 +772,7 @@ mod collation;
 mod conversion;
 mod default_privileges;
 mod plpgsql_case;
+mod plpgsql_diagnostics;
 mod plpgsql_foreach;
 mod reg_type_names;
 mod returning;
@@ -7662,6 +7653,12 @@ impl Parser {
                 when,
                 label: target,
             });
+        }
+        if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("get"))
+            && matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(w))
+                if ["diagnostics", "current", "stacked"].iter().any(|k| w.eq_ignore_ascii_case(k)))
+        {
+            return self.parse_plpgsql_get_diagnostics();
         }
         if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("foreach")) {
             self.advance();

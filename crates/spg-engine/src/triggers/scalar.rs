@@ -32,7 +32,7 @@ pub fn call_plpgsql_scalar<'a>(
         query,
         set_sink,
         notice_sink,
-        None,
+        (None, None),
     )
 }
 
@@ -52,12 +52,12 @@ pub(crate) fn call_plpgsql_scalar_live<'a>(
     set_sink: Option<&'a core::cell::RefCell<Vec<Vec<Value<'static>>>>>,
     // see [`NoticeSink`]; the SELECT path passes `None` (immutable engine)
     notice_sink: Option<&'a NoticeSink>,
-    // the engine writable: writes run as the body reaches them
-    live: Option<(
-        &'a WriteResolver<'a>,
-        &'a dyn Fn(BlockSavepoint),
-        &'a core::cell::Cell<(u32, &'static str)>,
-    )>,
+    // the engine writable, so writes run as the body reaches them; and
+    // where the body is, for CONTEXT and GET DIAGNOSTICS
+    (live, trace): (
+        Option<(&'a WriteResolver<'a>, &'a dyn Fn(BlockSavepoint))>,
+        Option<&'a super::Trace<'a>>,
+    ),
 ) -> Result<Option<Value<'static>>, TriggerError> {
     check_exception_conditions(function, block)?;
     let mut locals: BTreeMap<String, Value<'static>> = arg_names
@@ -100,7 +100,8 @@ pub(crate) fn call_plpgsql_scalar_live<'a>(
         set_sink,
         write_resolver: live.map(|l| l.0),
         savepoint: live.map(|l| l.1),
-        at: live.map(|l| l.2),
+        trace,
+        rows: core::cell::Cell::new(0),
     };
     let mut current_new: Option<Row> = None;
     let mut deferred: Vec<DeferredEmbeddedStmt> = Vec::new();
@@ -116,18 +117,14 @@ pub(crate) fn call_plpgsql_scalar_live<'a>(
     if let Err(err) = outcome {
         let mut handled = None;
         if !block.exception_handlers.is_empty() {
-            let (sqlstate, message) = error_state(&err);
+            let sqlstate = error_state(&err);
             for handler in &block.exception_handlers {
                 let matches = handler
                     .conditions
                     .iter()
                     .any(|c| condition_matches(c, &sqlstate));
                 if matches {
-                    locals.insert("sqlerrm".into(), Value::text(message.clone()));
-                    locals.insert(
-                        "sqlstate".into(),
-                        Value::text(alloc::string::String::from(sqlstate)),
-                    );
+                    super::diagnostics::enter_handler(&mut locals, &err, ctx.trace);
                     handled = Some(execute_stmts(
                         &handler.body,
                         &mut current_new,

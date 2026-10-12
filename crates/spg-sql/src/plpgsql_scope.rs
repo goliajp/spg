@@ -7,6 +7,15 @@ use alloc::vec::Vec;
 use crate::lexer::Token;
 use crate::parser::ParseError;
 
+/// How a statement assigns a variable, which decides PG's message for an
+/// unknown one and where its name stands in the text.
+#[derive(Clone, Copy, PartialEq)]
+enum Via {
+    Assign,
+    ForEach,
+    Diagnostics,
+}
+
 /// The first assignment (`x := …`, `SELECT … INTO x`, `FOREACH x`) to a
 /// name no scope around it declares, as PostgreSQL 18.6 refuses it,
 /// pointing at that assignment of it.
@@ -19,34 +28,34 @@ pub fn unknown_variable(
     fn walk(
         stmts: &[PlPgSqlStmt],
         scope: &mut Vec<String>,
-        seen: &mut Vec<(String, bool)>,
-    ) -> Option<(String, usize, bool)> {
+        seen: &mut Vec<(String, Via)>,
+    ) -> Option<(String, usize, Via)> {
         for st in stmts {
-            // each name the statement assigns, and whether FOREACH names it
-            let mut targets: Vec<(String, bool)> = Vec::new();
+            // each name the statement assigns, and how
+            let mut targets: Vec<(String, Via)> = Vec::new();
             match &st.kind {
                 K::Assign {
                     target: AssignTarget::Local(n),
                     ..
-                } => targets.push((n.clone(), false)),
+                } => targets.push((n.clone(), Via::Assign)),
                 K::SelectInto { var, .. } => {
-                    targets.extend(var.split(',').map(|v| (v.into(), false)))
+                    targets.extend(var.split(',').map(|v| (v.into(), Via::Assign)))
                 }
-                K::ForEach { var, .. } => targets.push((var.clone(), true)),
+                K::ForEach { var, .. } => targets.push((var.clone(), Via::ForEach)),
+                K::GetDiagnostics { items, .. } => {
+                    targets.extend(items.iter().map(|(v, _)| (v.clone(), Via::Diagnostics)))
+                }
                 _ => {}
             }
-            for (t, foreach) in targets {
+            for (t, via) in targets {
                 // `rec.f` or `label.x` is known when its first part is
                 let full = t.trim().to_ascii_lowercase();
                 let name = String::from(full.split('.').next().unwrap_or(""));
-                seen.push((name.clone(), foreach));
+                seen.push((name.clone(), via));
                 let known = name.starts_with('$') || scope.iter().any(|v| *v == name);
                 if !known {
-                    let nth = seen
-                        .iter()
-                        .filter(|n| n.0 == name && n.1 == foreach)
-                        .count();
-                    return Some((full, nth, foreach));
+                    let nth = seen.iter().filter(|n| n.0 == name && n.1 == via).count();
+                    return Some((full, nth, via));
                 }
             }
             let mark = scope.len();
@@ -98,8 +107,8 @@ pub fn unknown_variable(
     fn block_scope(
         b: &crate::ast::PlPgSqlBlock,
         scope: &mut Vec<String>,
-        seen: &mut Vec<(String, bool)>,
-    ) -> Option<(String, usize, bool)> {
+        seen: &mut Vec<(String, Via)>,
+    ) -> Option<(String, usize, Via)> {
         // the caller takes them back when the block's statement ends
         scope.extend(b.declarations.iter().map(|d| d.name.to_ascii_lowercase()));
         scope.extend(b.label.as_ref().map(|l| l.to_ascii_lowercase()));
@@ -111,7 +120,7 @@ pub fn unknown_variable(
     }
     let mut scope: Vec<String> = params.iter().map(|p| p.to_ascii_lowercase()).collect();
     scope.push(String::from("found"));
-    let Some((full, nth, foreach)) = block_scope(block, &mut scope, &mut Vec::new()) else {
+    let Some((full, nth, via)) = block_scope(block, &mut scope, &mut Vec::new()) else {
         return Ok(());
     };
     let name = full.split('.').next().unwrap_or("");
@@ -120,15 +129,19 @@ pub fn unknown_variable(
         .ok()
         .and_then(|(t, o)| {
             let named = |k: usize| matches!(&t[k], Token::Ident(w) if w.eq_ignore_ascii_case(name));
-            let after_foreach = |k: usize| {
-                k > 0 && matches!(&t[k - 1], Token::Ident(w) if w.eq_ignore_ascii_case("foreach"))
+            let after = |k: usize, w: &str| {
+                k > 0 && matches!(&t[k - 1], Token::Ident(x) if x.eq_ignore_ascii_case(w))
             };
-            let assigned = |k: usize| {
-                if foreach {
-                    return after_foreach(k);
+            let assigned = |k: usize| match via {
+                Via::ForEach => after(k, "foreach"),
+                Via::Diagnostics => {
+                    (after(k, "diagnostics") || k > 0 && matches!(&t[k - 1], Token::Comma))
+                        && matches!(t.get(k + 1), Some(Token::Eq | Token::ColonEq))
                 }
-                matches!(t.get(k + 1), Some(Token::ColonEq | Token::Dot))
-                    || k > 0 && matches!(&t[k - 1], Token::Into)
+                Via::Assign => {
+                    matches!(t.get(k + 1), Some(Token::ColonEq | Token::Dot))
+                        || k > 0 && matches!(&t[k - 1], Token::Into)
+                }
             };
             (0..t.len())
                 .filter(|&k| named(k) && assigned(k))
@@ -136,7 +149,7 @@ pub fn unknown_variable(
                 .map(|k| o[k])
         });
     Err(ParseError {
-        message: if foreach {
+        message: if via == Via::ForEach {
             "loop variable of FOREACH must be a known variable or list of variables".into()
         } else {
             alloc::format!("\"{full}\" is not a known variable")

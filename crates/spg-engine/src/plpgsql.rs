@@ -24,7 +24,7 @@ pub(crate) struct LiveHooks<'h> {
     pub(crate) notices: &'h triggers::NoticeSink,
     pub(crate) write: &'h triggers::WriteResolver<'h>,
     pub(crate) savepoint: &'h dyn Fn(triggers::BlockSavepoint),
-    pub(crate) at: &'h core::cell::Cell<(u32, &'static str)>,
+    pub(crate) trace: &'h triggers::Trace<'h>,
 }
 
 impl Engine {
@@ -46,7 +46,7 @@ impl Engine {
                 Some(h.notices),
                 h.write,
                 h.savepoint,
-                Some(h.at),
+                Some(h.trace),
             )
         })?;
         Ok(QueryResult::CommandOk {
@@ -79,6 +79,7 @@ impl Engine {
         // for interior mutability since the closure is
         // Fn-shaped.
         let engine_cell = core::cell::RefCell::new(&mut *self);
+        let trace = triggers::Trace::new(routine);
         // the engine error a statement failed with: an error no handler
         // caught leaves the DO with the SQLSTATE and message the statement
         // itself would have had, and a wait (`LockWouldBlock`) reaches the
@@ -139,9 +140,13 @@ impl Engine {
         // what they raise; see `triggers::execute_do_block_live`.
         let write_fn = |stmt: &spg_sql::ast::Statement| -> Result<(), triggers::TriggerError> {
             let mut eng = engine_cell.borrow_mut();
-            eng.execute_stmt_with_cancel(stmt.clone(), CancelToken::none())
-                .map(|_| ())
-                .map_err(failed)
+            let r = eng.execute_stmt_with_cancel(stmt.clone(), CancelToken::none());
+            let rows = match r.map_err(failed)? {
+                QueryResult::CommandOk { affected, .. } => affected,
+                QueryResult::Rows { rows, .. } => rows.len(),
+            };
+            trace.rows.set(rows as u64);
+            Ok(())
         };
         // The block savepoint. The catalog is persistent, so the snapshot is
         // O(1), and putting it back puts the tables' redo buffers back with
@@ -166,10 +171,6 @@ impl Engine {
         // nothing behind. See the CHANGELOG for the measurement: a body whose
         // second INSERT failed kept its first, in memory and not in the WAL.
         let before = engine_cell.borrow().active_catalog().clone();
-        // 9.0.0 (A4b) — where the walker leaves the statement it is on,
-        // so an error can end with PostgreSQL's `CONTEXT:  PL/pgSQL
-        // function inline_code_block line N at <KIND>`.
-        let at: core::cell::Cell<(u32, &'static str)> = core::cell::Cell::new((0, ""));
         let hooks = LiveHooks {
             dts: dts.as_deref(),
             select_into: &resolver_fn,
@@ -177,7 +178,7 @@ impl Engine {
             notices: &raise_sink,
             write: &write_fn,
             savepoint: &savepoint_fn,
-            at: &at,
+            trace: &trace,
         };
         let outcome = run(&hooks);
         // v7.39 (round 757, F31-B3) — deliver the body's RAISE messages
@@ -190,7 +191,7 @@ impl Engine {
         };
         *engine_cell.borrow_mut().active_catalog_mut() = before;
         // PostgreSQL's CONTEXT line, from the statement the walker was on
-        let (line, kind) = at.get();
+        let (line, kind) = trace.at.get();
         if line > 0 {
             engine_cell.borrow_mut().set_error_context(alloc::format!(
                 "PL/pgSQL function {routine} line {line} at {kind}"

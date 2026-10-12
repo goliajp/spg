@@ -999,36 +999,16 @@ pub enum Statement {
         /// `None` for the whole-database forms, which name nothing.
         target: Option<String>,
     },
-    /// v7.37.17 (17.6 sibling) — `TRUNCATE [TABLE] [ONLY] <name>
-    /// [, ...] [RESTART IDENTITY | CONTINUE IDENTITY] [CASCADE |
-    /// RESTRICT]`. Clears every row from each named table. SPG's
-    /// SEQUENCE identity is per-table; RESTART IDENTITY reinitializes
-    /// the associated sequence to its starting value. CASCADE
-    /// currently walks direct FK-referring tables and truncates
-    /// them too (PG's semantics). The ONLY modifier (skip partitions)
-    /// and RESTRICT (default) are accepted with no effect since
-    /// SPG's declarative partitions are always truncated together.
+    /// `TRUNCATE [TABLE] [ONLY] <name> [, …] [RESTART | CONTINUE IDENTITY]
+    /// [CASCADE | RESTRICT]`
     Truncate {
         tables: Vec<String>,
         restart_identity: bool,
         cascade: bool,
-        /// v7.39 (round 647) — `TRUNCATE ONLY t`. Absorbed as a no-op
-        /// since v7.14 on the reasoning that SPG's children are separate
-        /// relations a truncate does not descend into. Same reasoning
-        /// round 621 applied to `FROM ONLY`, and it stopped being true
-        /// for the same reason: measured, `TRUNCATE <inheritance parent>`
-        /// leaves the children's rows where PG empties them, and
-        /// `TRUNCATE ONLY <partitioned parent>` is silently accepted
-        /// where PG refuses it outright.
+        /// `TRUNCATE ONLY t`: the named table without its children
         only: bool,
     },
-    /// v6.7.3 — `COMPACT COLD SEGMENTS`. Walks every user table's
-    /// BTree-cold indices and merges small cold-tier segments
-    /// (size below `SPG_COMPACTION_TARGET_SEGMENT_BYTES`, default
-    /// 4 MiB) into a single larger segment per (table, index).
-    /// `WHERE` predicate filtering on which tables to compact is
-    /// carved out of v6.7.3 (per V6_7_DESIGN.md STABILITY entry);
-    /// v6.7.3 only supports the bare form.
+    /// `COMPACT COLD SEGMENTS`: merge each index's small cold-tier segments
     CompactColdSegments,
     /// v7.12.1 — `SET <name> [TO|=] <value>`. Records a session
     /// parameter on the engine; v7.12.1 honours
@@ -2294,6 +2274,12 @@ pub enum PlPgSqlStmtKind {
     /// an SQL statement in the body, NEW / OLD / locals substituted before
     /// it runs
     EmbeddedSql(Box<Statement>),
+    /// 9.2.0 — `GET [CURRENT | STACKED] DIAGNOSTICS var = ITEM [, …]`: each
+    /// variable takes the named item, upper-cased (`ROW_COUNT`)
+    GetDiagnostics {
+        stacked: bool,
+        items: Vec<(String, String)>,
+    },
     /// `ASSERT <condition> [, <message>]`: a false condition raises
     Assert {
         condition: Expr,
@@ -8029,6 +8015,11 @@ impl fmt::Display for PlPgSqlStmtKind {
                 Ok(())
             }
             Self::EmbeddedSql(s) => write!(f, "{s}"),
+            Self::GetDiagnostics { stacked, items } => {
+                let kind = if *stacked { "STACKED" } else { "CURRENT" };
+                let items: Vec<String> = items.iter().map(|(v, i)| format!("{v} = {i}")).collect();
+                write!(f, "GET {kind} DIAGNOSTICS {}", items.join(", "))
+            }
             Self::Assert { condition, message } => {
                 write!(f, "ASSERT {condition}")?;
                 if let Some(m) = message {

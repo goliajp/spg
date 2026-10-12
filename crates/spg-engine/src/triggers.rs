@@ -305,7 +305,8 @@ pub fn fire_row_trigger(
         set_sink: None,
         write_resolver: None,
         savepoint: None,
-        at: None,
+        trace: None,
+        rows: core::cell::Cell::new(0),
     };
     let mut deferred: Vec<DeferredEmbeddedStmt> = Vec::new();
     let outcome = match execute_stmts(
@@ -368,12 +369,7 @@ struct BodyCtx<'a> {
     params: &'a [Value<'static>],
     default_text_search_config: Option<&'a str>,
     is_after: bool,
-    /// v7.16.2 — synchronous SELECT … INTO resolver. Provided
-    /// by `Engine::exec_do_block` so the walker can run a
-    /// SELECT against the engine right when SelectInto is
-    /// reached (so subsequent IF reads of the local see the
-    /// fresh value). `None` for trigger paths where SelectInto
-    /// isn't yet supported.
+    /// runs a SELECT … INTO when the walker reaches it; `None` in a trigger
     select_into_resolver: Option<&'a SelectIntoResolver<'a>>,
     /// v7.39 (round 757, F31-B3) — see [`NoticeSink`].
     notice_sink: Option<&'a NoticeSink>,
@@ -394,14 +390,29 @@ struct BodyCtx<'a> {
     /// way the outermost one already did. `None` on the trigger and
     /// scalar-function paths, which have no savepoint of their own.
     savepoint: Option<&'a dyn Fn(BlockSavepoint)>,
-    /// 9.0.0 (A4b) — where the walker records the statement it is on, so
-    /// an error can end with PostgreSQL's `CONTEXT:  PL/pgSQL function
-    /// <name> line N at <KIND>`. The innermost statement wins, which is
-    /// what PostgreSQL names; recursion gives that for free.
-    at: Option<&'a core::cell::Cell<(u32, &'static str)>>,
+    /// where a live body is, for CONTEXT lines and GET DIAGNOSTICS
+    trace: Option<&'a Trace<'a>>,
+    /// the rows the last SQL statement processed: GET DIAGNOSTICS ROW_COUNT
+    rows: core::cell::Cell<u64>,
+}
+
+/// Where a live body is: the statement it is on (the innermost wins, so an
+/// error's CONTEXT names it), the rows its last write processed, and its
+/// name in a CONTEXT line.
+pub(crate) struct Trace<'a> {
+    pub(crate) at: core::cell::Cell<(u32, &'static str)>,
+    pub(crate) rows: core::cell::Cell<u64>,
+    pub(crate) routine: &'a str,
 }
 
 impl BodyCtx<'_> {
+    /// a write ran: its row count is what ROW_COUNT now reads
+    fn took_rows(&self) {
+        if let Some(t) = self.trace {
+            self.rows.set(t.rows.get());
+        }
+    }
+
     fn failed(&self, cause: EvalError) -> TriggerError {
         let function = self.function.into();
         TriggerError::EvalFailed { function, cause }
@@ -409,8 +420,8 @@ impl BodyCtx<'_> {
 
     /// 9.0.0 (A4b) — record the statement about to run.
     fn note_statement(&self, stmt: &PlPgSqlStmt) {
-        if let Some(cell) = self.at {
-            cell.set((stmt.line, plpgsql_stmt_kind_name(&stmt.kind)));
+        if let Some(t) = self.trace {
+            t.at.set((stmt.line, plpgsql_stmt_kind_name(&stmt.kind)));
         }
     }
 }
@@ -437,6 +448,8 @@ fn plpgsql_stmt_kind_name(kind: &PlPgSqlStmtKind) -> &'static str {
         PlPgSqlStmtKind::Exit { .. } => "EXIT",
         PlPgSqlStmtKind::Continue { .. } => "CONTINUE",
         PlPgSqlStmtKind::Assert { .. } => "ASSERT",
+        PlPgSqlStmtKind::GetDiagnostics { stacked: false, .. } => "GET DIAGNOSTICS",
+        PlPgSqlStmtKind::GetDiagnostics { stacked: true, .. } => "GET STACKED DIAGNOSTICS",
         PlPgSqlStmtKind::ExecuteDynamic { .. } => "EXECUTE",
         _ => "statement",
     }
@@ -446,6 +459,7 @@ fn plpgsql_stmt_kind_name(kind: &PlPgSqlStmtKind) -> &'static str {
 /// Running them after the walk put every write outside the block's
 /// `EXCEPTION` clause, which could therefore catch nothing a write raised.
 mod case_stmt;
+mod diagnostics;
 mod foreach_stmt;
 mod scalar;
 mod subquery_nodes;
@@ -610,7 +624,7 @@ fn run_nested_block_body(
     let Err(err) = body else {
         unreachable!("the Ok arm returned above");
     };
-    let (sqlstate, message) = error_state(&err);
+    let sqlstate = error_state(&err);
     let Some(handler) = block
         .exception_handlers
         .iter()
@@ -622,12 +636,10 @@ fn run_nested_block_body(
         sp(BlockSavepoint::RollBack);
     }
     deferred.truncate(deferred_mark);
-    locals.insert("sqlerrm".into(), Value::text(message));
-    locals.insert(
-        "sqlstate".into(),
-        Value::text(alloc::string::String::from(sqlstate)),
-    );
-    execute_stmts(&handler.body, current_new, old_row, locals, ctx, deferred)
+    let saved = diagnostics::enter_handler(locals, &err, ctx.trace);
+    let r = execute_stmts(&handler.body, current_new, old_row, locals, ctx, deferred);
+    diagnostics::leave_handler(locals, saved);
+    r
 }
 
 /// 9.0.0 — does a loop carrying `label` answer this `EXIT` / `CONTINUE`?
@@ -847,6 +859,9 @@ fn execute_stmts(
                     early => return Ok(early),
                 }
             }
+            PlPgSqlStmtKind::GetDiagnostics { stacked, items } => {
+                diagnostics::get(*stacked, items, stmt.line, locals, ctx)?;
+            }
             PlPgSqlStmtKind::Case {
                 selector,
                 branches,
@@ -1016,6 +1031,7 @@ fn execute_stmts(
                 if let Some(rows_of) = ctx.for_query_resolver {
                     let (col_names, rows) = rows_of(&substituted)?;
                     let found = !rows.is_empty();
+                    ctx.rows.set(u64::from(found));
                     let row = rows.into_iter().next().unwrap_or_default();
                     records::bind_row(locals, var, &col_names, row).map_err(|c| ctx.failed(c))?;
                     locals.insert("found".into(), spg_storage::Value::Bool(found));
@@ -1024,6 +1040,7 @@ fn execute_stmts(
                 let value = resolver(&substituted)?;
                 // FOUND: whether the query returned a row
                 let found_after_select_into = !matches!(value, spg_storage::Value::Null);
+                ctx.rows.set(u64::from(found_after_select_into));
                 locals.insert(
                     "found".into(),
                     spg_storage::Value::Bool(found_after_select_into),
@@ -1375,6 +1392,7 @@ fn execute_stmts(
                     // 8.0.3 — dynamic SQL runs in place too, inside the
                     // block's EXCEPTION clause, like every embedded statement.
                     write(&parsed)?;
+                    ctx.took_rows();
                 } else {
                     deferred.push(DeferredEmbeddedStmt {
                         function: ctx.function.into(),
@@ -1533,6 +1551,7 @@ fn execute_stmts(
                 })?;
                 if let Some(write) = ctx.write_resolver {
                     write(&substituted)?;
+                    ctx.took_rows();
                 } else {
                     deferred.push(DeferredEmbeddedStmt {
                         function: ctx.function.into(),
@@ -1545,32 +1564,10 @@ fn execute_stmts(
     Ok(BodyOutcome::FellThrough)
 }
 
-/// 8.0.3 — the SQLSTATE and the `SQLERRM` text of an error a PL/pgSQL
-/// block raised, from the same classification the wire uses.
-pub(crate) fn error_state(err: &TriggerError) -> (alloc::borrow::Cow<'static, str>, String) {
-    match err {
-        // 9.0.0 — a RAISE may name its own code.
-        TriggerError::RaiseException {
-            message, sqlstate, ..
-        } => (
-            sqlstate
-                .clone()
-                .map_or(alloc::borrow::Cow::Borrowed("P0001"), Into::into),
-            message.clone(),
-        ),
-        TriggerError::Sql {
-            sqlstate, message, ..
-        } => (
-            sqlstate.clone(),
-            crate::sqlstate::split_detail_and_hint(message).0.into(),
-        ),
-        TriggerError::EvalFailed { cause, .. } => {
-            crate::sqlstate::error_to_wire(&crate::EngineError::Eval(cause.clone()))
-        }
-        other => crate::sqlstate::error_to_wire(&crate::EngineError::Unsupported(alloc::format!(
-            "{other}"
-        ))),
-    }
+/// The SQLSTATE of an error a PL/pgSQL block raised, from the same
+/// classification the wire uses.
+pub(crate) fn error_state(err: &TriggerError) -> alloc::borrow::Cow<'static, str> {
+    diagnostics::full_error(err).0
 }
 
 /// 8.0.3 — PG refuses a block naming a condition it does not know, before
@@ -1953,7 +1950,7 @@ pub(crate) fn execute_do_block_live<'a>(
     notice_sink: Option<&'a NoticeSink>,
     write_resolver: &'a WriteResolver<'a>,
     savepoint: &'a dyn Fn(BlockSavepoint),
-    at: Option<&'a core::cell::Cell<(u32, &'static str)>>,
+    at: Option<&'a Trace<'a>>,
 ) -> Result<(), TriggerError> {
     do_block(
         block,
@@ -1977,7 +1974,7 @@ fn do_block<'a>(
     notice_sink: Option<&'a NoticeSink>,
     write_resolver: Option<&'a WriteResolver<'a>>,
     savepoint: Option<&'a dyn Fn(BlockSavepoint)>,
-    at: Option<&'a core::cell::Cell<(u32, &'static str)>>,
+    at: Option<&'a Trace<'a>>,
 ) -> Result<Vec<spg_sql::ast::Statement>, TriggerError> {
     // A DO block returns nothing, so RETURN NEXT / RETURN QUERY have nowhere to
     // go — PG rejects them there too.
@@ -2010,7 +2007,8 @@ fn do_block<'a>(
         set_sink,
         write_resolver,
         savepoint,
-        at,
+        trace: at,
+        rows: core::cell::Cell::new(0),
     };
     let mut current_new: Option<Row> = None;
     let mut deferred: Vec<DeferredEmbeddedStmt> = Vec::new();
@@ -2032,7 +2030,7 @@ fn do_block<'a>(
         // 8.0.3 — any error the block raised, matched by SQLSTATE. PG
         // rolls the block back to where it began before the handler runs,
         // and keeps the variables as they stood at the error.
-        let (sqlstate, message) = error_state(&err);
+        let sqlstate = error_state(&err);
         let handler = block
             .exception_handlers
             .iter()
@@ -2044,11 +2042,7 @@ fn do_block<'a>(
             sp(BlockSavepoint::RollBack);
         }
         deferred.clear();
-        locals.insert("sqlerrm".into(), Value::text(message));
-        locals.insert(
-            "sqlstate".into(),
-            Value::text(alloc::string::String::from(sqlstate)),
-        );
+        diagnostics::enter_handler(&mut locals, &err, ctx.trace);
         // A handler that itself raises propagates as the new error.
         execute_stmts(
             &handler.body,

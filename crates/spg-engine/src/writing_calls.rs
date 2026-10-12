@@ -230,7 +230,7 @@ impl Engine {
                 Some(h.for_query),
                 None,
                 Some(h.notices),
-                Some((h.write, h.savepoint, h.at)),
+                (Some((h.write, h.savepoint)), Some(h.trace)),
             )
         })?;
         scalar_result(def, out).map_err(EngineError::Eval)

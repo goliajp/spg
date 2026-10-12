@@ -1,0 +1,143 @@
+//! PL/pgSQL's GET DIAGNOSTICS, and what an exception handler knows of the
+//! error it caught.
+
+use alloc::borrow::Cow;
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_storage::Value;
+
+use super::{BodyCtx, Trace, TriggerError};
+
+/// The items a handler records of the error it caught.
+const CAUGHT: [&str; 5] = [
+    "RETURNED_SQLSTATE",
+    "MESSAGE_TEXT",
+    "PG_EXCEPTION_DETAIL",
+    "PG_EXCEPTION_HINT",
+    "PG_EXCEPTION_CONTEXT",
+];
+
+impl<'a> Trace<'a> {
+    /// A body named `routine` in CONTEXT lines, before its first statement.
+    pub(crate) fn new(routine: &'a str) -> Self {
+        let (at, rows) = (core::cell::Cell::new((0, "")), core::cell::Cell::new(0));
+        Self { at, rows, routine }
+    }
+}
+
+fn caught_key(item: &str) -> String {
+    alloc::format!("\0caught {item}")
+}
+
+/// An error's SQLSTATE and its whole text, DETAIL and HINT lines included.
+pub(crate) fn full_error(err: &TriggerError) -> (Cow<'static, str>, String) {
+    match err {
+        // a RAISE may name its own code
+        TriggerError::RaiseException {
+            message, sqlstate, ..
+        } => (
+            sqlstate.clone().map_or(Cow::Borrowed("P0001"), Into::into),
+            message.clone(),
+        ),
+        TriggerError::Sql {
+            sqlstate, message, ..
+        } => (sqlstate.clone(), message.clone()),
+        TriggerError::EvalFailed { cause, .. } => {
+            crate::sqlstate::error_to_wire(&crate::EngineError::Eval(cause.clone()))
+        }
+        other => crate::sqlstate::error_to_wire(&crate::EngineError::Unsupported(alloc::format!(
+            "{other}"
+        ))),
+    }
+}
+
+/// `PL/pgSQL function f(integer) line 3 at RAISE`, for where `trace` is.
+fn context_line(trace: Option<&Trace<'_>>) -> String {
+    trace.map_or_else(String::new, |t| {
+        let (line, kind) = t.at.get();
+        alloc::format!("PL/pgSQL function {} line {line} at {kind}", t.routine)
+    })
+}
+
+/// A handler starts on `err`: SQLSTATE and SQLERRM, and what GET STACKED
+/// DIAGNOSTICS reads. Returns what the handler's end puts back.
+pub(crate) fn enter_handler(
+    locals: &mut BTreeMap<String, Value<'static>>,
+    err: &TriggerError,
+    trace: Option<&Trace<'_>>,
+) -> Vec<(String, Option<Value<'static>>)> {
+    let (code, full) = full_error(err);
+    let (main, detail, hint) = crate::sqlstate::split_detail_and_hint(&full);
+    let main = crate::sqlstate::without_table_suffix(&code, main);
+    locals.insert("sqlerrm".into(), Value::text(String::from(main)));
+    locals.insert("sqlstate".into(), Value::text(String::from(&*code)));
+    let values = [
+        String::from(&*code),
+        String::from(main),
+        String::from(detail.unwrap_or("")),
+        String::from(hint.unwrap_or("")),
+        context_line(trace),
+    ];
+    CAUGHT
+        .iter()
+        .zip(values)
+        .map(|(item, v)| {
+            let key = caught_key(item);
+            let before = locals.insert(key.clone(), Value::text(v));
+            (key, before)
+        })
+        .collect()
+}
+
+/// The handler ended: what an enclosing one caught is back.
+pub(crate) fn leave_handler(
+    locals: &mut BTreeMap<String, Value<'static>>,
+    saved: Vec<(String, Option<Value<'static>>)>,
+) {
+    for (key, before) in saved {
+        match before {
+            Some(v) => locals.insert(key, v),
+            None => locals.remove(&key),
+        };
+    }
+}
+
+/// `GET [STACKED] DIAGNOSTICS var = ITEM, …` on `line` of the body.
+pub(crate) fn get(
+    stacked: bool,
+    items: &[(String, String)],
+    line: u32,
+    locals: &mut BTreeMap<String, Value<'static>>,
+    ctx: &BodyCtx<'_>,
+) -> Result<(), TriggerError> {
+    let fail = |sqlstate: &'static str, message: String| TriggerError::Sql {
+        function: ctx.function.into(),
+        sqlstate: Cow::Borrowed(sqlstate),
+        message,
+    };
+    if stacked && !locals.contains_key(&caught_key(CAUGHT[0])) {
+        let msg = "GET STACKED DIAGNOSTICS cannot be used outside an exception handler";
+        return Err(fail("0Z002", msg.into()));
+    }
+    for (var, item) in items {
+        let v = match item.as_str() {
+            "ROW_COUNT" => Value::BigInt(i64::try_from(ctx.rows.get()).unwrap_or(i64::MAX)),
+            "PG_CONTEXT" => {
+                let here = ctx.trace.map(|t| Trace::new(t.routine));
+                if let Some(h) = &here {
+                    h.at.set((line, "GET DIAGNOSTICS"));
+                }
+                Value::text(context_line(here.as_ref()))
+            }
+            i if stacked && CAUGHT.contains(&i) => locals[&caught_key(i)].clone(),
+            other => {
+                let msg = alloc::format!("GET DIAGNOSTICS item {other} is not supported");
+                return Err(fail("0A000", msg));
+            }
+        };
+        crate::plpgsql::set_local(locals, var, v).map_err(|c| ctx.failed(c))?;
+    }
+    Ok(())
+}

@@ -188,15 +188,8 @@ pub struct EvalContext<'a> {
     /// eval owning a catalog reference. When `None`, sequence
     /// functions return an error (read-only contexts).
     pub sequence_resolver: Option<&'a SequenceResolver<'a>>,
-    /// v7.37.16 (16.12) — read-only catalog reference for
-    /// builtins that need catalog walks (e.g. `pg_partition_root`,
-    /// `pg_partition_ancestors`). `None` falls through to the
-    /// "no catalog available" branch which returns NULL — same
-    /// shape PG returns for a non-existent OID. Most evaluation
-    /// sites don't need catalog access (row scans, projections);
-    /// they construct contexts with `catalog: None` and the
-    /// engine populates `Some(&self.world.catalog)` only at the engine's
-    /// top-level entry points where the borrow is unambiguous.
+    /// the catalog, for builtins that walk it (`pg_partition_root`); `None`
+    /// where evaluation needs none, and such a builtin answers NULL
     pub catalog: Option<&'a spg_storage::Catalog>,
     /// v7.39 (round 346, M1) — is this a MySQL-dialect session? The two
     /// dialects disagree about what counts as a truth value: MariaDB
@@ -231,13 +224,8 @@ pub struct EvalContext<'a> {
     pub engine: Option<&'a crate::Engine>,
     /// With no engine, the roles a reg* value written by a statement names.
     pub(crate) roles: Option<&'a crate::role_directory::RoleDirectory>,
-    /// v7.38 (read01 U15) — per-scan deterministic sampler state for
-    /// `TABLESAMPLE … REPEATABLE(seed)`. A fresh cell is created before a
-    /// scan whose predicate may draw `__tsm_fract(seed)`; the cell holds
-    /// `None` until the first draw seeds it from that literal, then a
-    /// scan-local xorshift sequence (isolated from the process-global
-    /// `random()` PRNG, so it's deterministic and rescan-stable). `None`
-    /// here means no sampler is attached.
+    /// `TABLESAMPLE … REPEATABLE(seed)`: the scan's own deterministic
+    /// sequence, seeded at the first draw
     pub sample_rng: Option<&'a core::cell::Cell<Option<u64>>>,
     /// v7.38 (read01 P3.25) — native-stack-overflow guard. Lazily seeded
     /// with the stack pointer of the outermost `eval_expr` call; deeper
@@ -6773,7 +6761,9 @@ impl crate::Engine {
             }
         };
 
-        let out = crate::triggers::call_plpgsql_scalar(
+        let label = crate::plpgsql::routine_label(def);
+        let trace = crate::triggers::Trace::new(&label);
+        let out = crate::triggers::call_plpgsql_scalar_live(
             &def.name,
             &block,
             (&[], &args.values),
@@ -6784,6 +6774,7 @@ impl crate::Engine {
             // immutably here
             None,
             None,
+            (None, Some(&trace)),
         )
         .map_err(crate::plpgsql::errors::into_eval_error)?;
         crate::writing_calls::scalar_result(def, out)
@@ -6847,7 +6838,9 @@ impl crate::Engine {
         };
         let sink: core::cell::RefCell<alloc::vec::Vec<alloc::vec::Vec<Value<'static>>>> =
             core::cell::RefCell::new(alloc::vec::Vec::new());
-        crate::triggers::call_plpgsql_scalar(
+        let label = crate::plpgsql::routine_label(def);
+        let trace = crate::triggers::Trace::new(&label);
+        crate::triggers::call_plpgsql_scalar_live(
             &def.name,
             &block,
             (&[], args),
@@ -6856,6 +6849,7 @@ impl crate::Engine {
             Some(&for_query),
             Some(&sink),
             None,
+            (None, Some(&trace)),
         )
         .map_err(crate::plpgsql::errors::into_eval_error)?;
         Ok(sink.into_inner())
