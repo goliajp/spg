@@ -1888,7 +1888,7 @@ fn apply_composite_cast_typed(
 /// (None = empty field = NULL). Double quotes wrap fields containing
 /// metacharacters; `""` inside is a literal quote; a backslash escapes
 /// the next character.
-fn parse_record_text(s: &str) -> Option<alloc::vec::Vec<Option<alloc::string::String>>> {
+pub(crate) fn parse_record_text(s: &str) -> Option<alloc::vec::Vec<Option<alloc::string::String>>> {
     let t = s.trim();
     let inner = t.strip_prefix('(')?.strip_suffix(')')?;
     let mut out: alloc::vec::Vec<Option<alloc::string::String>> = alloc::vec::Vec::new();
@@ -2069,22 +2069,10 @@ pub(crate) fn expr_is_mysql_unsigned(e: &Expr, columns: &[ColumnSchema]) -> bool
     }
 }
 
-/// v7.39 (round 467) — MySQL arithmetic over an UNSIGNED operand, with
-/// MySQL's range check.
-///
-/// `INT UNSIGNED` columns holding 1 and 5 made `a - b` answer **-4** in a
-/// MySQL session. MariaDB raises `ERROR 1690 (22003): BIGINT UNSIGNED value
-/// is out of range`. A negative answer where the server promises a
-/// non-negative one is the kind of thing an application stores back into
-/// the same column, so it was silent and wrong in the worst direction.
-///
-/// The check runs in i128 so the subtraction that underflows is observed
-/// rather than wrapped, and it only fires when the expression is unsigned
-/// AND both operands are integers — a NUMERIC or float operand takes the
-/// ordinary path, as it does in MySQL.
-///
-/// `#[inline(never)]`: this is called from the recursive evaluator's
-/// hottest frame, which already sits against the stack guard.
+/// MySQL arithmetic over an UNSIGNED integer operand: computed in i128 so an
+/// underflow is seen, and refused with MySQL's `BIGINT UNSIGNED value is out
+/// of range` (1690 / 22003). A NUMERIC or float operand takes the ordinary
+/// path. Not inlined: the evaluator's hottest frame sits near the stack guard.
 #[inline(never)]
 fn apply_binary_mysql_unsigned(
     op: BinOp,
@@ -4521,21 +4509,9 @@ fn eval_function_call_positional(
         {
             return Ok(Value::text(n));
         }
-        // v7.39 (round 640) — a NON-null cell normally answers from the
-        // value, which is right for every type whose identity the value
-        // carries. `xid8` has no value of its own — a cell is a
-        // `Value::BigInt` — so it can only ever say "bigint" unless the
-        // schema is asked. `xid` is listed with it because a cell that
-        // reached here as a plain integer (a synthesised catalog row
-        // that has not been converted) should still name its column's
-        // type rather than the storage it arrived in.
-        //
-        // v7.39 (round 667) — `oid` joins them for the same reason and no
-        // other: its cell is a `Value::BigInt` too, so `pg_typeof(1::oid)`
-        // answered `bigint`. Still not a general switch — where the value
-        // knows its own identity it is the better witness, because an
-        // expression's static shape is an approximation and its result is
-        // the fact.
+        // a non-null value names its own type, except where it is stored as
+        // another: an `xid8`, `xid` or `oid` cell is a `Value::BigInt`, so
+        // the expression's shape names it (`pg_typeof(1::oid)` is oid)
         if !matches!(v, Value::Null)
             && let Some(shape) = crate::describe::describe_expr(&args[0], ctx.columns)
             && matches!(
@@ -6507,6 +6483,14 @@ impl crate::Engine {
             // No row: PG's scalar SQL function returns NULL.
             return Ok(Value::Null);
         };
+        if first.values.len() > 1 {
+            let values = first
+                .values
+                .iter()
+                .map(|v| v.clone().into_owned())
+                .collect();
+            return crate::plpgsql::row_value(def, self.active_catalog(), values);
+        }
         let v = first.values.first().cloned().unwrap_or(Value::Null);
         let declared = def.returns.trim();
         if declared.eq_ignore_ascii_case("VOID") {
@@ -6670,7 +6654,7 @@ impl crate::Engine {
         def: &spg_storage::FunctionDef,
         args: &spg_storage::Row<'static>,
     ) -> Result<Value<'static>, EvalError> {
-        let block = plpgsql_block(def, &args.values)?;
+        let block = plpgsql_block(self.active_catalog(), def, &args.values)?;
         // a body that writes is left to the caller that can let it, before
         // any of it runs
         if crate::writing_calls::body_writes(&block) {
@@ -6753,7 +6737,7 @@ impl crate::Engine {
             (None, Some(&trace)),
         )
         .map_err(crate::plpgsql::errors::into_eval_error)?;
-        crate::writing_calls::scalar_result(def, out)
+        crate::writing_calls::scalar_result(self.active_catalog(), def, out)
     }
 }
 
@@ -6765,7 +6749,7 @@ impl crate::Engine {
         def: &spg_storage::FunctionDef,
         args: &[Value<'static>],
     ) -> Result<alloc::vec::Vec<alloc::vec::Vec<Value<'static>>>, EvalError> {
-        let block = plpgsql_block(def, args)?;
+        let block = plpgsql_block(self.active_catalog(), def, args)?;
         let dts = self
             .session_param("default_text_search_config")
             .map(alloc::string::String::from);
@@ -6835,12 +6819,16 @@ impl crate::Engine {
 /// A plpgsql function's body, inside a block declaring its arguments with
 /// their types.
 fn plpgsql_block(
+    cat: &spg_storage::Catalog,
     def: &spg_storage::FunctionDef,
     args: &[Value<'static>],
 ) -> Result<spg_sql::ast::PlPgSqlBlock, EvalError> {
-    crate::plpgsql::with_arguments(def, args.to_vec()).map_err(|e| EvalError::TypeMismatch {
-        detail: alloc::format!("function {:?} body does not parse: {e}", def.name),
-    })
+    let mut block = crate::plpgsql::with_arguments(def, args.to_vec()).map_err(|e| {
+        let detail = alloc::format!("function {:?} body does not parse: {e}", def.name);
+        EvalError::TypeMismatch { detail }
+    })?;
+    crate::plpgsql::with_composite_types(cat, &mut block);
+    Ok(block)
 }
 
 /// `stmt` from a plpgsql body with `$n` read as the function's n-th

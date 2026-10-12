@@ -120,6 +120,9 @@ pub(crate) fn set_local(
     name: &str,
     v: Value<'static>,
 ) -> Result<(), crate::eval::EvalError> {
+    let Some(v) = super::records::assign_row(locals, name, v)? else {
+        return Ok(());
+    };
     let v = super::types::coerce_for(locals, name, v)?;
     if let Some(Value::Text(other)) = locals.get(&alias_key(name)) {
         let other = String::from(&**other);
@@ -173,4 +176,40 @@ pub(crate) fn out_value(
         [one] => value(one),
         many => Value::Composite(many.iter().map(|n| (String::from(*n), value(n))).collect()),
     })
+}
+
+/// A body's row as the routine returns it: named after its OUT parameters
+/// and cast to their types, or cast to the composite type it returns.
+pub(crate) fn row_value(
+    def: &FunctionDef,
+    cat: &spg_storage::Catalog,
+    values: Vec<Value<'static>>,
+) -> Result<Value<'static>, crate::eval::EvalError> {
+    let outs = out_params(def);
+    if !outs.is_empty() {
+        let mut fields = Vec::with_capacity(outs.len());
+        for ((name, ty, _), v) in outs.into_iter().zip(values) {
+            let target = crate::eval::declared_return_cast_target(&ty);
+            fields.push((name, crate::eval::cast::cast_value(v, target)?));
+        }
+        return Ok(Value::Composite(fields));
+    }
+    let fields = values
+        .into_iter()
+        .enumerate()
+        .map(|(i, v)| (alloc::format!("f{}", i + 1), v))
+        .collect();
+    let row = Value::Composite(fields);
+    as_composite(cat, &def.returns, row.clone()).unwrap_or(Ok(row))
+}
+
+/// `v` cast to `declared` when that names a composite type.
+pub(crate) fn as_composite(
+    cat: &spg_storage::Catalog,
+    declared: &str,
+    v: Value<'static>,
+) -> Option<Result<Value<'static>, crate::eval::EvalError>> {
+    let (key, array) = crate::user_type_arrays::resolve_type_name(cat, declared.trim())?;
+    let comp = cat.composite_types().get(&key).filter(|_| !array)?;
+    Some(crate::eval::apply_composite_cast_pub(v, comp, Some(cat)))
 }

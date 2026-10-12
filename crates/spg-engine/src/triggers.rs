@@ -1995,7 +1995,7 @@ fn resolve_return(
 #[allow(clippy::too_many_arguments)]
 fn init_locals_from_declarations(
     decls: &[PlPgSqlDeclare],
-    locals: &mut BTreeMap<String, Value>,
+    locals: &mut BTreeMap<String, Value<'static>>,
     new_row: Option<&Row<'static>>,
     old_row: Option<&Row<'static>>,
     columns: &[ColumnSchema],
@@ -2041,7 +2041,13 @@ fn init_locals_from_declarations(
         locals.remove(&alias_key(&d.name));
         records::declare(locals, &d.name, &declared);
         types::declare(locals, &d.name, &declared, d.not_null);
-        locals.insert(d.name.clone(), v);
+        let v = records::assign_row(locals, &d.name, v).map_err(|cause| {
+            let function = function_name.into();
+            TriggerError::EvalFailed { function, cause }
+        })?;
+        if let Some(v) = v {
+            locals.insert(d.name.clone(), v);
+        }
     }
     Ok(())
 }
@@ -2279,17 +2285,9 @@ fn eval_with_new_old(
     eval::eval_expr(&rewritten, &empty, &ctx)
 }
 
-/// In-place walk: replace every `Column{qualifier=NEW|OLD,name=c}`
-/// reference with the corresponding row value, materialised as
-/// an `Expr::Literal`. Recurses through every Expr variant so
-/// `to_tsvector('english', NEW.subject || ' ' || NEW.sender)`
-/// substitutes cleanly even though the references nest inside
-/// function calls + binary operators.
-/// v7.39 (round 138) — does a row trigger's `WHEN ( condition )` hold for the
-/// NEW / OLD row? Empty text = no condition (always fires). After NEW/OLD are
-/// substituted to literals the predicate is constant, so a minimal eval context
-/// suffices — this is a free fn callable from the borrow-constrained INSERT row
-/// loop. Only a definite TRUE fires (NULL / FALSE skip), matching PG.
+/// Whether a row trigger's `WHEN (condition)` holds for the NEW / OLD row:
+/// empty text always fires, and only a definite TRUE fires, as on PG. With
+/// NEW and OLD as literals the predicate is constant.
 pub(crate) fn trigger_when_holds(
     when_text: &str,
     new_row: Option<&Row<'static>>,

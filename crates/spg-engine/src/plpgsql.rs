@@ -15,8 +15,18 @@ mod routine;
 pub(crate) mod types;
 
 pub(crate) use routine::{
-    alias_key, alias_pairs, out_value, routine_label, set_local, with_arguments,
+    alias_key, alias_pairs, as_composite, out_value, routine_label, row_value, set_local,
+    with_arguments,
 };
+
+/// `body` with the fields of the composite types it names declared first.
+pub(crate) fn with_composite_types(
+    cat: &spg_storage::Catalog,
+    body: &mut spg_sql::ast::PlPgSqlBlock,
+) {
+    let hidden = records::composite_types(cat, body);
+    body.declarations.splice(0..0, hidden);
+}
 
 /// The callbacks a body run with the engine writable reaches it through.
 pub(crate) struct LiveHooks<'h> {
@@ -35,10 +45,11 @@ impl Engine {
     /// behind. `routine` is the name an error's CONTEXT line gives it.
     pub(crate) fn exec_do_block(
         &mut self,
-        body: spg_sql::ast::PlPgSqlBlock,
+        mut body: spg_sql::ast::PlPgSqlBlock,
         routine: &str,
     ) -> Result<QueryResult, EngineError> {
         self.hold_named_sequences(&body.to_string());
+        with_composite_types(self.active_catalog(), &mut body);
         self.run_plpgsql_live(routine, |h| {
             triggers::execute_do_block_live(
                 &body,

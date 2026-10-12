@@ -19495,8 +19495,7 @@ fn plpgsql_is_single_return(def: &spg_storage::FunctionDef) -> bool {
         )
 }
 
-/// v7.39 (read01 round 63) — the body as a QUERY, when it has its own FROM.
-/// `None` for the single-expression shape, which stays on the pure-eval path.
+/// The body as a query: one with its own FROM, or selecting several values.
 fn user_fn_body_query(
     def: &spg_storage::FunctionDef,
 ) -> Result<Option<spg_sql::ast::SelectStatement>, EvalError> {
@@ -19507,7 +19506,7 @@ fn user_fn_body_query(
     let Ok(spg_sql::ast::Statement::Select(s)) = spg_sql::parser::parse_statement(body) else {
         return Ok(None);
     };
-    if s.from.is_none() {
+    if s.from.is_none() && s.items.len() == 1 {
         return Ok(None);
     }
     Ok(Some(s))

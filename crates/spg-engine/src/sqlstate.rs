@@ -277,6 +277,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         || msg.contains("invalid Roman numeral")
         || msg.contains("invalid cidr value")
         || msg.contains("malformed array literal")
+        || msg.contains("malformed record literal")
     {
         "22P02"
     // v7.39 (read01 utils/adt, float.c) — inverse-trig domain
@@ -372,13 +373,8 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         "42883"
     // v7.39 (read01 round 45, commands/) — DDL object errors.
     // A second PRIMARY KEY is PG's 42P16 INVALID_TABLE_DEFINITION.
-    // v7.38.22 — a COLLATE on a type that cannot carry one is PG's
-    // 42804 DATATYPE_MISMATCH, not a syntax or feature class:
-    //
-    //     ERROR:  42804: collations are not supported by type integer
-    //
-    // Measured on PostgreSQL 18.4 for `ORDER BY … COLLATE` and for the
-    // column declaration; both raise the same code, so both map here.
+    // a COLLATE on a type that cannot carry one is 42804, in ORDER BY and
+    // in a column declaration alike
     } else if msg.contains("collations are not supported by type") {
         "42804"
     // 9.0.0 — an index that cannot back a PRIMARY KEY / UNIQUE

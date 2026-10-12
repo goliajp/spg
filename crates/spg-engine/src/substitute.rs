@@ -332,40 +332,6 @@ pub(crate) fn value_to_literal_expr_typed(
     Ok(Expr::Literal(lit))
 }
 
-/// v7.13.0 — wider helper used by `INSERT … SELECT` (mailrs
-/// round-5 G4). Covers the most common `Value` variants. Types
-/// v7.39 (round 621) — an array's elements as expressions, so the value can
-/// go back as the `ARRAY[…]` it came from.
-///
-/// Going through the TEXT form and a cast — the road UUID and BYTEA take —
-/// does not work here, and two cuts of it proved so: neither the internal
-/// spelling (`'{1,2}'::int4[]`) nor the SQL one (`::integer[]`) resolves when
-/// the target is CONSTRUCTED as `CastTarget::Named`, even though
-/// `SELECT '{1,2}'::integer[]` typed by hand is fine — the parser does not
-/// produce a `Named` for those. Rebuilding the literal sidesteps the question:
-/// `ARRAY[1,2]` is what the row was written with in the first place.
-///
-/// Each element goes back through this same file, so a NULL element stays
-/// NULL and an element type that cannot be materialised still says so rather
-/// than being quietly dropped.
-///
-/// v7.40.11 — through `eval::values::array_elements`, the per-type element
-/// menu the rest of the engine already uses, instead of a second list that
-/// named ten of the twenty-three array variants and ended in a wildcard.
-///
-/// The two it was missing are exactly the two sentori reported against
-/// 7.40.9 (§3.8): a `PREPARE`-declared `uuid[]` or `timestamptz[]`
-/// parameter reached `unnest()` as TEXT —
-/// `unnest() expects an array argument, got text` — because the value fell
-/// past this to the generic text-and-cast arm, whose own comment says a
-/// constructed `CastTarget::Named` does not resolve for an array. `bigint[]`
-/// and `text[]` had arms, so they worked; the wire path was fixed in
-/// 7.39.12 and this one was not.
-///
-/// The ELEMENT type is carried into each element, because
-/// `array_element_at` gives a `timestamptz[]`'s elements as
-/// `Value::Timestamp` — the same value a `timestamp[]` has — and only the
-/// declared type says which one it is.
 /// A reg* value as its oid cast back to its type `ty`, so the outer query
 /// reads the same name; a bare integer answered `1259` for `(SELECT
 /// 'pg_class'::regclass)`.
@@ -382,6 +348,10 @@ fn reg_cast(oid: i64, ty: Option<spg_storage::DataType>) -> Expr {
     }
 }
 
+/// An array's elements as expressions, so the value goes back as the
+/// `ARRAY[…]` it came from: a constructed cast to an array type does not
+/// resolve. Each element carries the declared element type, which a
+/// `timestamptz[]`'s `Value::Timestamp` elements cannot say themselves.
 fn array_elements(v: &Value) -> Option<alloc::vec::Vec<Expr>> {
     let items = crate::eval::values::array_elements(v)?;
     let elem_ty = v.data_type().and_then(crate::describe::array_element_type);
@@ -529,16 +499,18 @@ pub(crate) fn value_to_literal_expr_permissive(v: Value) -> Result<Expr, EngineE
             scale,
             kind,
         } => Literal::String(crate::eval::format_numeric_kind(kind, scaled, scale)),
-        // v7.37.43-T4 — UUID round-trips through its canonical
-        // 8-4-4-4-12 hex text form. `coerce_value` against a UUID
-        // target column re-parses the literal back to `Value::Uuid`.
-        // Sentori migration 0009_quotas.sql backfills `org_quotas`
-        // from `orgs.id` (UUID PK), which exercises this materialise
-        // shape on every sqlx-migrate user porting a UUID-keyed
-        // schema. Pre-T4 this failed with "INSERT … SELECT cannot
-        // materialise value of type Some(Uuid)" and broke the
-        // backfill in 0009 plus every analogous DDL+backfill pair.
+        // a uuid through its 8-4-4-4-12 text, which a uuid column parses back
         Value::Uuid(bytes) => Literal::String(spg_storage::format_uuid(&bytes)),
+        // a row as its constructor; the type it is cast or returned to names
+        // the fields
+        Value::Composite(fields) => {
+            let args = fields.into_iter().map(|(_, v)| value_to_literal_expr(v));
+            return Ok(Expr::FunctionCall {
+                name: alloc::string::String::from("row"),
+                args: args.collect::<Result<_, _>>()?,
+                syntax: spg_sql::ast::CallSyntax::Written,
+            });
+        }
         // BYTEA: hex-encode through `\x…` literal so re-parse
         // recognises bytea. PG's text form for bytea is `\\xHEX`
         // (single backslash on the wire, escaped here for Rust).

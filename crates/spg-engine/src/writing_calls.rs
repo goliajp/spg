@@ -218,7 +218,8 @@ impl Engine {
         def: &FunctionDef,
         values: Vec<Value<'static>>,
     ) -> Result<Value<'static>, EngineError> {
-        let block = crate::plpgsql::with_arguments(def, values.clone())?;
+        let mut block = crate::plpgsql::with_arguments(def, values.clone())?;
+        crate::plpgsql::with_composite_types(self.active_catalog(), &mut block);
         let routine = crate::plpgsql::routine_label(def);
         let out = self.run_plpgsql_live(&routine, |h| {
             triggers::call_plpgsql_scalar_live(
@@ -233,7 +234,7 @@ impl Engine {
                 (Some((h.write, h.savepoint)), Some(h.trace)),
             )
         })?;
-        scalar_result(def, out).map_err(EngineError::Eval)
+        scalar_result(self.active_catalog(), def, out).map_err(EngineError::Eval)
     }
 }
 
@@ -241,6 +242,7 @@ impl Engine {
 /// function (PostgreSQL 18.6's; a SQL function's is NULL), an error for a
 /// body that fell out of the bottom, else the declared return type's.
 pub(crate) fn scalar_result(
+    cat: &spg_storage::Catalog,
     def: &spg_storage::FunctionDef,
     out: Option<Value<'static>>,
 ) -> Result<Value<'static>, EvalError> {
@@ -260,6 +262,9 @@ pub(crate) fn scalar_result(
     // a row of OUT parameters is already the result
     if declared.eq_ignore_ascii_case("record") {
         return Ok(v);
+    }
+    if let Some(row) = crate::plpgsql::as_composite(cat, declared, v.clone()) {
+        return row;
     }
     crate::eval::cast::cast_value(
         v.into_owned(),
