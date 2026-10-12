@@ -5,7 +5,7 @@
 //! rows; a cast between the two in WHERE ignored the zone as well. In UTC
 //! the answers happened to agree.
 
-use crate::e2e_copy_903::{ok, rows};
+use crate::e2e_copy_903::{ok, rows, run};
 use crate::e2e_drop_column_920::start;
 use crate::e2e_table_locks_920::unique_dir;
 
@@ -79,6 +79,42 @@ fn a_timestamp_meets_a_timestamptz_in_the_session_zone() {
     assert_eq!(rows(&mut s, "SELECT id, d FROM tz ORDER BY id"), "1|\n");
     ok(&mut s, "SET TimeZone = 'UTC'");
     assert_eq!(rows(&mut s, "SELECT id FROM tz WHERE a = b"), "");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// The same reading inside a CTE, a derived table, `= ANY (ARRAY[…])` and
+/// a PL/pgSQL condition.
+#[test]
+fn the_reading_holds_in_every_scope() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    ok(&mut s, "SET TimeZone = 'Asia/Tokyo'");
+    ok(
+        &mut s,
+        "CREATE TABLE tz (id int, a timestamptz, b timestamp)",
+    );
+    ok(
+        &mut s,
+        "INSERT INTO tz VALUES (1, '2020-01-01 00:00:00+00', '2020-01-01 09:00:00'), \
+         (2, '2020-01-01 00:00:00+00', '2020-01-01 00:00:00')",
+    );
+    for sql in [
+        "WITH c AS (SELECT * FROM tz) SELECT id FROM c WHERE a = b ORDER BY id",
+        "SELECT id FROM (SELECT * FROM tz) s WHERE a = b ORDER BY id",
+        "SELECT id FROM tz WHERE a = ANY (ARRAY[b]) ORDER BY id",
+        "WITH c AS (SELECT id FROM tz WHERE a = b) SELECT id FROM c",
+        "SELECT id FROM (SELECT id FROM tz WHERE a = b) s",
+    ] {
+        assert_eq!(rows(&mut s, sql), "1\n", "{sql}");
+    }
+    let sql = "DO $$ DECLARE x timestamptz := '2020-01-01 00:00:00+00'; \
+               y timestamp := '2020-01-01 09:00:00'; BEGIN \
+               IF x = y THEN RAISE NOTICE 'same'; ELSE RAISE NOTICE 'diff'; END IF; \
+               RAISE NOTICE '%', x - y; END $$";
+    let r = run(&mut s, sql, "");
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(r.notices, ["same", "00:00:00"]);
     child.kill().unwrap();
     child.wait().unwrap();
 }

@@ -7,8 +7,8 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{BinOp, CastTarget, Expr, SelectItem, SelectStatement, Statement};
-use spg_storage::{ColumnSchema, DataType};
+use spg_sql::ast::{BinOp, CastTarget, Cte, CteBody, Expr, SelectItem, SelectStatement, Statement};
+use spg_storage::{Catalog, ColumnSchema, DataType};
 
 use crate::Engine;
 
@@ -40,7 +40,17 @@ fn widen(ops: Vec<&mut Expr>, cols: &[ColumnSchema]) {
     }
 }
 
-fn rewrite(e: &mut Expr, cols: &[ColumnSchema], cat: &spg_storage::Catalog) {
+/// What a subquery needs to see its own FROM: the catalog and the CTEs
+/// in scope. Without it subqueries are left alone.
+type Scope<'a> = Option<(&'a Catalog, &'a [Cte])>;
+
+/// The casts for one expression, outside any statement (a PL/pgSQL
+/// condition), with `cols` in scope.
+pub(crate) fn widen_expr(e: &mut Expr, cols: &[ColumnSchema]) {
+    rewrite(e, cols, None);
+}
+
+fn rewrite(e: &mut Expr, cols: &[ColumnSchema], scope: Scope<'_>) {
     crate::expr_analysis::rewrite_nodes_mut(e, &mut |n| {
         match n {
             Expr::Binary {
@@ -74,10 +84,26 @@ fn rewrite(e: &mut Expr, cols: &[ColumnSchema], cat: &spg_storage::Catalog) {
             {
                 widen(args.iter_mut().collect(), cols);
             }
-            Expr::ScalarSubquery(s) | Expr::Exists { subquery: s, .. } => select(s, cols, cat),
+            Expr::AnyAll { expr, array, .. } => {
+                if let Expr::Array(items) = &mut **array {
+                    widen(
+                        core::iter::once(&mut **expr)
+                            .chain(items.iter_mut())
+                            .collect(),
+                        cols,
+                    );
+                }
+            }
+            Expr::ScalarSubquery(s) | Expr::Exists { subquery: s, .. } => {
+                if let Some((cat, ctes)) = scope {
+                    select(s, cols, cat, ctes);
+                }
+            }
             Expr::InSubquery { expr, subquery, .. } => {
-                rewrite(expr, cols, cat);
-                select(subquery, cols, cat);
+                rewrite(expr, cols, scope);
+                if let Some((cat, ctes)) = scope {
+                    select(subquery, cols, cat, ctes);
+                }
                 return true;
             }
             _ => {}
@@ -87,12 +113,35 @@ fn rewrite(e: &mut Expr, cols: &[ColumnSchema], cat: &spg_storage::Catalog) {
 }
 
 /// `s` with the columns of its FROM in scope, then those of `outer`.
-fn select(s: &mut SelectStatement, outer: &[ColumnSchema], cat: &spg_storage::Catalog) {
-    let mut cols = crate::select::from_columns(cat, s).into_owned();
+fn select(s: &mut SelectStatement, outer: &[ColumnSchema], cat: &Catalog, outer_ctes: &[Cte]) {
+    let ctes: Vec<Cte> = s.ctes.iter().chain(outer_ctes).cloned().collect();
+    let refs: Vec<&Cte> = ctes.iter().collect();
+    let mut cols: Vec<ColumnSchema> = s
+        .from
+        .iter()
+        .flat_map(|f| core::iter::once(&f.primary).chain(f.joins.iter().map(|j| &j.table)))
+        .filter_map(|t| {
+            let typing = crate::describe_sample::Typing::Static;
+            crate::describe::relation_columns(t, cat, typing, &refs, 0)
+        })
+        .flatten()
+        .collect();
     cols.extend(outer.iter().cloned());
+    for c in &mut s.ctes {
+        if let CteBody::Select(body) = &mut c.body {
+            select(body, outer, cat, outer_ctes);
+        }
+    }
+    let from = s.from.iter_mut().flat_map(|f| {
+        core::iter::once(&mut f.primary).chain(f.joins.iter_mut().map(|j| &mut j.table))
+    });
+    for sub in from.filter_map(|t| t.lateral_subquery.as_deref_mut()) {
+        select(sub, outer, cat, &ctes);
+    }
+    let scope = Some((cat, ctes.as_slice()));
     for item in &mut s.items {
         if let SelectItem::Expr { expr, .. } = item {
-            rewrite(expr, &cols, cat);
+            rewrite(expr, &cols, scope);
         }
     }
     let joins = s
@@ -101,13 +150,13 @@ fn select(s: &mut SelectStatement, outer: &[ColumnSchema], cat: &spg_storage::Ca
         .flat_map(|f| f.joins.iter_mut())
         .filter_map(|j| j.on.as_mut());
     for e in joins.chain(s.where_.as_mut()).chain(s.having.as_mut()) {
-        rewrite(e, &cols, cat);
+        rewrite(e, &cols, scope);
     }
     for o in &mut s.order_by {
-        rewrite(&mut o.expr, &cols, cat);
+        rewrite(&mut o.expr, &cols, scope);
     }
     for (_, u) in &mut s.unions {
-        select(u, outer, cat);
+        select(u, outer, cat, outer_ctes);
     }
 }
 
@@ -117,7 +166,7 @@ impl Engine {
     pub(crate) fn cast_zone_free_operands(&self, stmt: &mut Statement) {
         let cat = &self.world.catalog;
         let (table, qualified, exprs): (_, _, Vec<&mut Expr>) = match stmt {
-            Statement::Select(s) => return select(s, &[], cat),
+            Statement::Select(s) => return select(s, &[], cat, &[]),
             Statement::Update(u) => (
                 &u.table,
                 u.table_qualified,
@@ -135,7 +184,7 @@ impl Engine {
         };
         let cols = &t.schema().columns;
         for e in exprs {
-            rewrite(e, cols, cat);
+            rewrite(e, cols, Some((cat, &[])));
         }
     }
 }

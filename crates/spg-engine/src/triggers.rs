@@ -1029,8 +1029,7 @@ fn execute_stmts(
                 }
             }
             PlPgSqlStmtKind::Loop { body, label } => {
-                // v7.37.20 (20.2) — bare LOOP: iterate body until an
-                // EXIT bubbles up, or the budget is exhausted.
+                // iterate until an EXIT bubbles up or the budget runs out
                 const LOOP_BUDGET: u64 = 1_000_000;
                 let mut iter: u64 = 0;
                 loop {
@@ -1054,8 +1053,6 @@ fn execute_stmts(
                 }
             }
             PlPgSqlStmtKind::Exit { when, label } => {
-                // v7.37.20 (20.2) — EXIT [WHEN <cond>]. Unconditional
-                // exit or conditional (only breaks when truthy).
                 let should_break = match when {
                     None => true,
                     Some(cond) => {
@@ -1280,8 +1277,6 @@ fn execute_stmts(
                 }
             }
             PlPgSqlStmtKind::Continue { when, label } => {
-                // v7.37.20 (20.2) — CONTINUE [WHEN <cond>]. Same shape
-                // as EXIT but signals BodyOutcome::Continue.
                 let should_continue = match when {
                     None => true,
                     Some(cond) => {
@@ -2093,6 +2088,7 @@ fn eval_with_new_old_and_locals(
     let mut rewritten = expr.clone();
     substitute_locals(&mut rewritten, locals);
     substitute_new_old(&mut rewritten, new_row, old_row, columns)?;
+    crate::zone_casts::widen_expr(&mut rewritten, columns);
     // the row evaluator cannot run a subquery: each runs here, now
     if let Some(resolver) = subquery_resolver {
         let mut failure: Option<EvalError> = None;

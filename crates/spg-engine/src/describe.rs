@@ -189,7 +189,7 @@ pub(crate) fn describe_select_columns(
 /// Columns one FROM entry contributes to the namespace, or `None` when
 /// the relation cannot be resolved (the caller then reports NoData
 /// rather than describing a partial namespace).
-fn relation_columns(
+pub(crate) fn relation_columns(
     t: &spg_sql::ast::TableRef,
     catalog: &Catalog,
     typing: Typing,
