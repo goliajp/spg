@@ -2261,14 +2261,15 @@ pub enum PlPgSqlStmtKind {
         level: RaiseLevel,
         message: String,
         args: Vec<Expr>,
-        /// 9.0.0 — where the statement's SQLSTATE comes from:
-        /// `RAISE SQLSTATE '22012'`, `RAISE division_by_zero`, or
-        /// `USING ERRCODE = …`. `None` is PG's default for the level
-        /// (`P0001` for EXCEPTION).
+        /// `RAISE SQLSTATE '22012'`, `RAISE division_by_zero` or `USING
+        /// ERRCODE = …`; `None` is the level's default (`P0001`)
         errcode: Option<RaiseErrcode>,
-        /// 9.0.0 — `USING DETAIL = …` and `USING HINT = …`.
         detail: Option<Expr>,
         hint: Option<Expr>,
+        /// the other `USING` options (MESSAGE, TABLE, COLUMN, CONSTRAINT,
+        /// SCHEMA, DATATYPE), lowercase, in written order, and any option
+        /// written twice, which PostgreSQL refuses when the statement runs
+        options: Vec<(String, Expr)>,
     },
     /// an SQL statement in the body, NEW / OLD / locals substituted before
     /// it runs
@@ -3015,17 +3016,8 @@ pub struct ColumnDef {
     /// constrained for domains); otherwise the CREATE TABLE
     /// errors with "unknown type".
     pub user_type_ref: Option<String>,
-    /// v7.17.0 Phase 2.1 — MySQL-style `ON UPDATE
-    /// CURRENT_TIMESTAMP` column attribute. When set, an
-    /// UPDATE that does NOT explicitly bind this column
-    /// overrides the new value with `now()` (engine clock).
-    /// Pre-v7.17 SPG silently accepted the syntax and never
-    /// fired the override — `updated_at` columns from mysqldump
-    /// stayed pinned at their initial DEFAULT forever, an
-    /// audit Tier-S silent-failure. Generalised as a stored
-    /// expression source so future shapes (`ON UPDATE
-    /// CURRENT_TIMESTAMP(6)`, `ON UPDATE LOCALTIMESTAMP`) reuse
-    /// the same field; v7.17 only accepts CURRENT_TIMESTAMP.
+    /// MySQL's `ON UPDATE CURRENT_TIMESTAMP`: an UPDATE that does not
+    /// set this column sets it to the statement's clock.
     pub on_update_runtime: Option<Expr>,
     /// v7.17.0 Phase 2.5 — text collation derived from the
     /// post-fix `COLLATE <name>` clause (and / or the table-level
@@ -7949,6 +7941,7 @@ impl fmt::Display for PlPgSqlStmtKind {
                 errcode,
                 detail,
                 hint,
+                options,
             } => {
                 let lvl = match level {
                     RaiseLevel::Notice => "NOTICE",
@@ -7991,6 +7984,9 @@ impl fmt::Display for PlPgSqlStmtKind {
                 }
                 if let Some(h) = hint {
                     write!(f, ", HINT = {h}")?;
+                }
+                for (name, e) in options {
+                    write!(f, ", {} = {e}", name.to_ascii_uppercase())?;
                 }
                 Ok(())
             }

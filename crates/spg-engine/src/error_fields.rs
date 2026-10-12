@@ -78,3 +78,52 @@ pub fn error_fields(sqlstate: &str, main: &str, table: Option<&str>) -> ErrorFie
     }
     f
 }
+
+/// Fields a statement named itself (`RAISE … USING TABLE = …`) ride after
+/// the message text, each as a unit separator (U+001F), its wire code
+/// (`s t c d n`) and the value. NUL would be safer from user text but
+/// already separates schema from name in relation keys, which messages
+/// show with a dot.
+pub const NAMED: char = '\u{1f}';
+
+pub fn write_named(msg: &mut String, code: u8, value: &str) {
+    msg.push(NAMED);
+    msg.push(char::from(code));
+    msg.push_str(value);
+}
+
+/// `main` without the fields [`write_named`] put there, and those fields.
+#[must_use]
+pub fn take_named(main: &str) -> (&str, ErrorFields) {
+    let mut f = ErrorFields::default();
+    let Some((text, rest)) = main.split_once(NAMED) else {
+        return (main, f);
+    };
+    for part in rest.split(NAMED) {
+        let mut chars = part.chars();
+        let slot = match chars.next() {
+            Some('s') => &mut f.schema,
+            Some('t') => &mut f.table,
+            Some('c') => &mut f.column,
+            Some('d') => &mut f.datatype,
+            Some('n') => &mut f.constraint,
+            _ => continue,
+        };
+        *slot = Some(String::from(chars.as_str()));
+    }
+    (text, f)
+}
+
+impl ErrorFields {
+    /// These fields, each one missing taken from `other`.
+    #[must_use]
+    pub fn or(self, other: Self) -> Self {
+        Self {
+            schema: self.schema.or(other.schema),
+            table: self.table.or(other.table),
+            column: self.column.or(other.column),
+            constraint: self.constraint.or(other.constraint),
+            datatype: self.datatype.or(other.datatype),
+        }
+    }
+}

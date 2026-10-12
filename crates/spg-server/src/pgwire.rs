@@ -7551,6 +7551,23 @@ fn send_queued_notifications(
 
 /// NoticeResponse ('N'): an ErrorResponse's fields with the engine's
 /// severity and the notice's SQLSTATE, as PG sends a notice or a warning.
+/// The object fields of an error or notice, each under its wire code.
+fn send_fields(body: &mut Vec<u8>, f: &spg_engine::error_fields::ErrorFields) {
+    for (code, value) in [
+        (b's', &f.schema),
+        (b't', &f.table),
+        (b'c', &f.column),
+        (b'd', &f.datatype),
+        (b'n', &f.constraint),
+    ] {
+        if let Some(v) = value {
+            body.push(code);
+            body.extend_from_slice(v.as_bytes());
+            body.push(0);
+        }
+    }
+}
+
 fn send_notice(
     stream: &mut dyn Write,
     severity: spg_engine::NoticeSeverity,
@@ -7568,6 +7585,7 @@ fn send_notice(
     body.push(0);
     // a DETAIL / HINT goes in its own field, as on an error
     let (main, detail, hint) = spg_engine::sqlstate::split_detail_and_hint(msg);
+    let (main, named) = spg_engine::error_fields::take_named(main);
     for (code, text) in [(b'M', Some(main)), (b'D', detail), (b'H', hint)] {
         if let Some(text) = text {
             body.push(code);
@@ -7575,6 +7593,7 @@ fn send_notice(
             body.push(0);
         }
     }
+    send_fields(&mut body, &named);
     body.push(0);
     stream.write_all(b"N")?;
     stream.write_all(
@@ -7700,6 +7719,7 @@ fn send_error_full(
     };
     let context = context.or(written_context);
     let (main, detail, hint) = spg_engine::sqlstate::split_detail_and_hint(msg);
+    let (main, named) = spg_engine::error_fields::take_named(main);
     // v7.39 — engine constraint errors ride EngineError::Unsupported,
     // whose Display prefixes "unsupported: ". That prefix is only
     // truthful for the generic 42000 class; a typed SQLSTATE means we
@@ -7739,21 +7759,9 @@ fn send_error_full(
         body.push(0);
     }
     // the objects the error concerns: schema, table, column, type, constraint
-    let fields =
+    let found =
         spg_engine::error_fields::error_fields(sqlstate, main, violation::take().as_deref());
-    for (code, value) in [
-        (b's', &fields.schema),
-        (b't', &fields.table),
-        (b'c', &fields.column),
-        (b'd', &fields.datatype),
-        (b'n', &fields.constraint),
-    ] {
-        if let Some(v) = value {
-            body.push(code);
-            body.extend_from_slice(v.as_bytes());
-            body.push(0);
-        }
-    }
+    send_fields(&mut body, &named.or(found));
     // v7.39 (read01 round 95) — the P (position) field, when the error carries
     // one. PG numbers characters from 1; psql draws the `LINE n: … ^` caret at
     // this offset.
@@ -8796,25 +8804,9 @@ const fn pg_type_len(ty: DataType) -> i16 {
     }
 }
 
-/// v7.37.42-arena Phase 3 — fallback text renderer for the rare
-/// cell types (Float / Numeric / Interval / Vector / Uuid / arrays /
-/// hstore / range / etc.) the type-dispatched fast path in
-/// `encode_pg_text_cell` doesn't handle directly. Pre-Phase 3 this
-/// returned an owned `String` per cell, burning a heap alloc + drop
-/// for every fallback-type cell on the wire. Now it allocates the
-/// formatted text into the per-query `bumpalo::Bump` and yields a
-/// `&'a str` whose lifetime is tied to the arena; the caller writes
-/// the slice straight into the DataRow body and the arena bulk-drops
-/// all per-cell payloads in O(1) at query-close. For inline-format
-/// branches (Float / Numeric / Interval / Year / Vector / array
-/// shapes) `bumpalo::format!` writes the formatted bytes directly
-/// into the arena with no transient heap `String`. For
-/// helper-returning-`String` branches (Uuid / Time / Money / Range /
-/// Hstore / 2D arrays) we still allocate the helper's owned `String`,
-/// then copy its bytes into the arena and drop the heap copy — these
-/// types are sub-1% of fallback traffic so the helper churn doesn't
-/// move the bench needle; the arena gives us a single uniform return
-/// shape across all variants.
+/// The text of a cell type `encode_pg_text_cell` does not render itself,
+/// written into the per-query arena so no cell pays a heap `String`
+/// (helpers that return one are copied in; those types are rare).
 fn value_to_pg_text<'a>(
     v: &Value<'_>,
     ty: Option<DataType>,

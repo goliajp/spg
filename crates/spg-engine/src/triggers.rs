@@ -432,6 +432,7 @@ mod context_text;
 mod diagnostics;
 mod foreach_stmt;
 mod loops;
+mod raise_options;
 mod scalar;
 mod subquery_nodes;
 
@@ -843,6 +844,7 @@ fn execute_stmts(
                 errcode,
                 detail,
                 hint,
+                options,
             } => {
                 // Resolve every %-format placeholder by evaluating
                 // each arg expression and rendering its Value.
@@ -898,6 +900,10 @@ fn execute_stmts(
                     }
                     Ok(Some(value_to_display_string(&v)))
                 };
+                let format = raise_options::has_format(message, errcode.as_ref());
+                raise_options::apply(options, format, ctx.function, &mut eval_opt, &mut resolved)?;
+                // with no message at all, PG's is the SQLSTATE itself
+                let bare = resolved.is_empty() || resolved.starts_with(crate::error_fields::NAMED);
                 if let Some(d) = eval_opt(detail)? {
                     resolved.push_str(" DETAIL: ");
                     resolved.push_str(&d);
@@ -951,6 +957,9 @@ fn execute_stmts(
                             }
                         }
                     };
+                    if bare {
+                        resolved.insert_str(0, sqlstate.as_deref().unwrap_or("P0001"));
+                    }
                     return Err(TriggerError::RaiseException {
                         sqlstate,
                         function: ctx.function.into(),
@@ -1393,11 +1402,7 @@ fn execute_stmts(
                     } else {
                         alloc::string::String::from("assertion failed")
                     };
-                    // 8.0.3 — P0004 ASSERT_FAILURE, not P0001: PG gives a
-                    // failed ASSERT its own code, and deliberately keeps
-                    // `EXCEPTION WHEN OTHERS` from catching it — an assert
-                    // is a statement about the program, not a runtime
-                    // condition to recover from.
+                    // P0004, which `WHEN OTHERS` does not catch
                     return Err(TriggerError::Sql {
                         function: ctx.function.into(),
                         sqlstate: alloc::borrow::Cow::Borrowed("P0004"),
@@ -1507,11 +1512,8 @@ fn check_nested_exception_conditions(
     Ok(())
 }
 
-/// 8.0.3 — the code an embedded write reports when it has to WAIT for
-/// another transaction. Not a PostgreSQL error at all but the engine's
-/// signal to the host to retry the statement, so no handler — `OTHERS`
-/// included — may swallow it; swallowing it would turn a wait into a
-/// write that silently did not happen.
+/// An embedded write that must wait for another transaction: the host's
+/// cue to retry, which no handler may swallow.
 pub(crate) const INTERNAL_WAIT_SQLSTATE: &str = "SPGWT";
 
 /// Whether an `EXCEPTION WHEN <condition>` arm catches `sqlstate`: a
@@ -1538,11 +1540,8 @@ pub(crate) fn condition_matches(condition: &str, sqlstate: &str) -> bool {
 }
 
 fn condition_code(name: &str) -> Option<&'static str> {
-    // Every condition name PostgreSQL 18.6 accepts, with the code it
-    // stands for — 247 of them. Not transcribed: each pair was
-    // MEASURED, by `RAISE <name>` inside a block whose handler reports
-    // `SQLSTATE`. A partial list would refuse a name PG accepts, which is
-    // why the unrecognized-name check below needs the whole of it.
+    // every condition name PostgreSQL 18.6 accepts (247), each measured
+    // by `RAISE <name>`; a partial list would refuse a name PG accepts
     const NAMES: &[(&str, &str)] = &[
         ("active_sql_transaction", "25001"),
         ("admin_shutdown", "57P01"),

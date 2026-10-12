@@ -555,6 +555,10 @@ pub fn parse_statement_noting(
 /// and `syntax error at end of input`; the parser's own `expected …` and
 /// `unexpected token …` messages become them here, once, naming the token
 /// the error points at. Messages already in PG's words are left alone.
+/// Where a message names the offending token as the client wrote it; the
+/// lexer has lowercased it by then.
+const WRITTEN_TOKEN: &str = "\u{1a}";
+
 fn shape_syntax_error(e: ParseError, input: &str, offsets: &[usize]) -> ParseError {
     // 9.0.0 (N17) — an error from inside a PL/pgSQL body was already
     // shaped against the BODY's own text; the outer token it now points
@@ -562,6 +566,12 @@ fn shape_syntax_error(e: ParseError, input: &str, offsets: &[usize]) -> ParseErr
     // `syntax error at or near "$$"` for a fault four lines inside it.
     if e.body_pos.is_some() {
         return e;
+    }
+    // a message that quotes the token as written leaves WRITTEN_TOKEN for it
+    if e.message.contains(WRITTEN_TOKEN) {
+        let tok = offending_lexeme(input, offsets, e.token_pos).unwrap_or_default();
+        let message = e.message.replace(WRITTEN_TOKEN, tok);
+        return ParseError { message, ..e };
     }
     if !(e.message.starts_with("expected ") || e.message.starts_with("unexpected token ")) {
         return e;
@@ -3042,22 +3052,9 @@ impl Parser {
                         let table = self.expect_ident_like()?;
                         Ok(Statement::ShowColumns(table))
                     }
-                    // v7.38 轴 4 surface — `SHOW <param>` for any
-                    // remaining session / preset parameter name
-                    // (server_version, search_path, client_encoding,
-                    // …). The engine's ShowParameter handler does the
-                    // dispatch; unrecognised names error there with
-                    // a pointer to pg_settings, not at parse time —
-                    // so a driver that issues `SHOW spam_setting`
-                    // gets a clear runtime error instead of a
-                    // confusing "unknown SHOW target".
-                    // v7.40.11 — PG's own spelling of the isolation
-                    // probe, which is what every driver sends and what
-                    // its own documentation writes. `transaction` is a
-                    // bare ident here, so the target matched and the two
-                    // words after it did not: the statement ended at
-                    // `transaction` and the parser reported
-                    // `syntax error at or near "ISOLATION"`.
+                    // `SHOW <param>` for any other name is resolved, or
+                    // refused, by the engine; `SHOW transaction isolation
+                    // level` is the probe every driver sends
                     "transaction"
                         if matches!(self.peek(), Token::Ident(w) if w.eq_ignore_ascii_case("isolation"))
                             && matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(w)) if w.eq_ignore_ascii_case("level")) =>
@@ -3482,21 +3479,8 @@ impl Parser {
                         self.advance();
                         self.parse_drop_policy_after_keyword()
                     }
-                    // v7.37.17 (17.6 siblings) — DROP <target> for
-                    // targets SPG doesn't natively track. pg_dump
-                    // emits DROP EXTENSION / DROP TYPE / DROP DOMAIN
-                    // / DROP AGGREGATE / DROP OPERATOR / DROP CAST /
-                    // DROP COLLATION / DROP LANGUAGE / DROP CONVERSION
-                    // / DROP TEXT SEARCH / DROP FOREIGN * / DROP
-                    // SERVER / DROP MATERIALIZED VIEW / DROP EVENT
-                    // TRIGGER / DROP TABLESPACE / DROP RULE / DROP
-                    // POLICY / DROP LARGE OBJECT / DROP ROLE / DROP
-                    // ACCESS METHOD / DROP OPERATOR CLASS/FAMILY /
-                    // etc. — accept + Empty-return so pg_dump tails
-                    // load through. Materialized-view drop dispatches
-                    // to the existing DropTable path when the token
-                    // is Materialized-View-shaped (elsewhere in
-                    // this parser).
+                    // DROP of an object kind SPG does not track is
+                    // accepted as a no-op, so pg_dump's tails load
                     Token::Ident(_) if self.at_ts_configuration() => self.parse_drop_ts_config(),
                     Token::Ident(s) | Token::QuotedIdent(s)
                         if matches!(
@@ -7849,6 +7833,8 @@ impl Parser {
         let mut errcode: Option<crate::ast::RaiseErrcode> = None;
         let mut args: Vec<Expr> = Vec::new();
         let message = match self.peek().clone() {
+            // `RAISE [level] USING …` — the message is an option
+            Token::Ident(s) if s.eq_ignore_ascii_case("using") => String::new(),
             // `RAISE [level] 'format' [, expr…]`
             Token::String(msg) => {
                 self.advance();
@@ -7891,16 +7877,22 @@ impl Parser {
             }
         };
 
-        // `USING option = expr [, …]`. PG names nine options; the three
-        // that reach a client through the wire are here and the rest
-        // parse and are dropped, which is what SPG does with every
-        // other diagnostic field it does not carry.
+        // `USING option = expr [, …]`
         let mut detail: Option<Expr> = None;
         let mut hint: Option<Expr> = None;
+        let mut options: Vec<(String, Expr)> = Vec::new();
         if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("using")) {
             self.advance();
             loop {
-                let opt = self.expect_ident_like()?.to_ascii_lowercase();
+                // TABLE, COLUMN, CONSTRAINT and SCHEMA are keywords
+                let at = self.pos;
+                let opt = match crate::lexer::keyword_text(self.peek()) {
+                    Some(k) => {
+                        self.advance();
+                        String::from(k)
+                    }
+                    None => self.expect_ident_like()?.to_ascii_lowercase(),
+                };
                 if !matches!(self.peek(), Token::Eq) {
                     return Err(self.err(alloc::format!(
                         "expected `=` after RAISE USING {opt}, got {:?}",
@@ -7912,13 +7904,22 @@ impl Parser {
                     // PG evaluates this one and classifies its TEXT, so
                     // a bare identifier here is a column reference and
                     // errors as one — measured.
-                    "errcode" => {
+                    "errcode" if errcode.is_none() => {
                         errcode = Some(crate::ast::RaiseErrcode::Value(self.parse_expr(0)?));
                     }
-                    "detail" => detail = Some(self.parse_expr(0)?),
-                    "hint" => hint = Some(self.parse_expr(0)?),
+                    "detail" if detail.is_none() => detail = Some(self.parse_expr(0)?),
+                    "hint" if hint.is_none() => hint = Some(self.parse_expr(0)?),
+                    "errcode" | "detail" | "hint" | "message" | "table" | "column"
+                    | "constraint" | "schema" | "datatype" => {
+                        options.push((opt, self.parse_expr(0)?));
+                    }
                     _ => {
-                        let _ = self.parse_expr(0)?;
+                        return Err(self.err_at(
+                            at,
+                            alloc::format!(
+                                "unrecognized RAISE statement option at or near \"{WRITTEN_TOKEN}\""
+                            ),
+                        ));
                     }
                 }
                 if matches!(self.peek(), Token::Comma) {
@@ -7936,6 +7937,7 @@ impl Parser {
             errcode,
             detail,
             hint,
+            options,
         })
     }
 
@@ -20476,22 +20478,10 @@ impl Parser {
                 tref
             });
         }
-        // v7.39 (read01 partitionfuncs.c) — generic FROM-position table
-        // functions dispatched by name (`pg_partition_tree('t')`,
-        // `pg_partition_ancestors('t')`). Same head-detection shape as
-        // unnest; the engine executor owns the row shape per function.
-        // v7.39 (read01 round 65) — and a USER function in FROM position
-        // (`FROM rows_of(2)`). The SRFs with their own FROM pipeline
-        // (generate_series / unnest / the json_each family) keep it — their arms
-        // sit further down, so they are excluded here by name rather than by
-        // ordering. Anything else that is an ident followed by `(` is a table
-        // function; the engine executor decides whether it is a builtin, a
-        // set-returning user function, or an error.
-        // 7.38.1 S5.1 — pg_dump spells its table functions
-        // schema-qualified (`pg_catalog.pg_options_to_table(...)`);
-        // strip the pg_catalog prefix here so the same head-detection
-        // fires. Only pg_catalog: a user schema's `s.f(x)` keeps its
-        // meaning.
+        // a function in FROM position (`pg_partition_tree('t')`, a user
+        // `rows_of(2)`) is a table function the executor resolves; the SRFs
+        // with their own FROM pipeline are excluded by name below. pg_dump's
+        // `pg_catalog.` prefix is stripped; a user schema's `s.f(x)` is kept
         if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("pg_catalog"))
             && matches!(self.tokens.get(self.pos + 1), Some(Token::Dot))
             && matches!(

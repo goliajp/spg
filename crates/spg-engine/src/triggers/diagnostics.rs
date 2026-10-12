@@ -102,7 +102,8 @@ pub(crate) fn enter_handler(
 ) -> Vec<(String, Option<Value<'static>>)> {
     let (code, full) = full_error(err);
     let (main, detail, hint) = crate::sqlstate::split_detail_and_hint(&full);
-    let fields = crate::error_fields::error_fields(&code, main, None);
+    let (main, named) = crate::error_fields::take_named(main);
+    let fields = named.or(crate::error_fields::error_fields(&code, main, None));
     let main = crate::sqlstate::without_table_suffix(&code, main);
     locals.insert("sqlerrm".into(), Value::text(String::from(main)));
     locals.insert("sqlstate".into(), Value::text(String::from(&*code)));
