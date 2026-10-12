@@ -12,6 +12,7 @@ use crate::{CancelToken, Engine, EngineError, triggers};
 mod per_row;
 mod per_row_dml;
 mod per_row_join;
+mod returning;
 
 /// Whether a body writes: an INSERT, UPDATE, DELETE, MERGE or TRUNCATE it
 /// runs, or a CALL, whose procedure may.
@@ -79,9 +80,8 @@ fn writes(f: &FunctionDef) -> bool {
 }
 
 impl Engine {
-    /// Whether `s` calls a function [`changes_state`] says may change it,
-    /// where nothing could write the change back: a read streams its rows
-    /// before it evaluates them, too late to go elsewhere.
+    /// Whether `s` calls a function [`changes_state`] says may change it: a
+    /// read streams its rows before it evaluates them, too late to write.
     pub(crate) fn read_calls_changing_function(&self, s: &spg_sql::ast::SelectStatement) -> bool {
         let cat = self.active_catalog();
         if cat.functions().is_empty() || crate::stmt_sequences::open() {
