@@ -2303,8 +2303,7 @@ impl Parser {
                     self.advance();
                     let _ = self.expect_ident_like()?;
                 }
-                // the body parses as a function's does, and its variables are
-                // checked; an error's offset is from where the body starts
+                // parsed and checked as a function's body; offsets from its start
                 let at_body = |mut e: ParseError| {
                     if e.body_pos.is_some() {
                         e.token_pos = body_token;

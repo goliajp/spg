@@ -303,6 +303,7 @@ mod e2e_ledger_red_l3_v7381;
 mod e2e_limits;
 mod e2e_logical_tx_920;
 mod e2e_login_limits_920;
+mod e2e_lone_literal_call_920;
 #[allow(
     clippy::cast_lossless,
     clippy::cast_possible_truncation,

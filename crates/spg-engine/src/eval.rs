@@ -3803,11 +3803,10 @@ fn eval_function_call_arm(
     Ok(v)
 }
 
-/// A built-in called with argument types no overload accepts is
-/// `function <name>(<argtypes>) does not exist` on PostgreSQL, a bare
-/// string literal typed `unknown`. Rewritten only when every argument can
-/// be typed; a call with a bare string literal keeps the `needs` path,
-/// where PostgreSQL reports the literal's input error (`abs('x')`).
+/// A call no overload accepts is `function <name>(<argtypes>) does not
+/// exist` on PostgreSQL, a bare string literal typed `unknown`; a
+/// built-in's `needs` sentence with one literal keeps PG's input error
+/// for it (`abs('x')`).
 #[cold]
 #[inline(never)]
 fn name_the_call_pg_s_way(
@@ -3819,12 +3818,8 @@ fn name_the_call_pg_s_way(
     let EvalError::TypeMismatch { detail } = &err else {
         return err;
     };
-    // The evaluator's own sentence, in the three spellings it uses:
-    // `<fn>() needs <what>, got <type>`, `<fn> requires …, got <type>`
-    // and `<fn>() expects …, got <type>`. The tail names the offending
-    // argument's type, which is the whole signature when there is one
-    // argument — and that is the case `describe_expr` cannot always
-    // type (an `ARRAY[…]` constructor, for one).
+    // the evaluator's own sentence (`<fn>() needs …, got <type>`, `requires`,
+    // `expects`): its tail types a lone argument `describe_expr` may not
     let ours = detail
         .split_once(", got ")
         .filter(|(head, _)| head.split(['(', ' ']).next() == Some(name));
@@ -3843,7 +3838,10 @@ fn name_the_call_pg_s_way(
                 ),
             };
         }
-        return err;
+        // a sentence of ours stands; PG's own is renamed below
+        if !already_named {
+            return err;
+        }
     }
     if already_named && !args.iter().any(is_unknown_string_literal) {
         // Already PostgreSQL's sentence and no literal to rename.
