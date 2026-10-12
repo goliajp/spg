@@ -537,6 +537,7 @@ mod e2e_plpgsql_assignment_types_920;
 mod e2e_plpgsql_case_920;
 mod e2e_plpgsql_do_variables_920;
 mod e2e_plpgsql_foreach_920;
+mod e2e_plpgsql_found_920;
 mod e2e_plpgsql_fresh_subqueries_920;
 mod e2e_plpgsql_get_diagnostics_920;
 mod e2e_plpgsql_known_variables_920;

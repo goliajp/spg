@@ -72,6 +72,7 @@ pub(crate) fn call_plpgsql_scalar_live<'a>(
             locals.insert(k, Value::text(other));
         }
     }
+    super::diagnostics::set_found(&mut locals, false);
     let empty_cols: &[ColumnSchema] = &[];
     // The DECLARE block runs AFTER the arguments are bound, so an initialiser
     // may reference them (`DECLARE y int := x * 2;`).

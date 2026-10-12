@@ -81,6 +81,7 @@ pub(super) fn execute_foreach(
             .collect(),
         _ => array_elements(&v).unwrap_or_default(),
     };
+    let any = !items.is_empty();
     for item in items {
         crate::plpgsql::set_local(locals, var, item).map_err(|c| ctx.failed(c))?;
         match execute_stmts(body, current_new, old_row, locals, ctx, deferred)? {
@@ -90,5 +91,6 @@ pub(super) fn execute_foreach(
             early => return Ok(early),
         }
     }
+    super::diagnostics::set_found(locals, any);
     Ok(BodyOutcome::FellThrough)
 }

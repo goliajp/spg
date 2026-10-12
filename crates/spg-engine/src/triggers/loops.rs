@@ -1,0 +1,106 @@
+//! PL/pgSQL's FOR loops over an integer range and over a query's rows.
+
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_sql::ast::{Expr, PlPgSqlStmt};
+use spg_storage::{Row, Value};
+
+use super::{
+    BodyCtx, BodyOutcome, DeferredEmbeddedStmt, TriggerError, diagnostics,
+    eval_with_new_old_and_locals, execute_stmts, jump_is_mine,
+};
+
+/// The walk's state a loop runs its body in.
+type At<'a, 'c> = (
+    &'a mut Option<Row<'static>>,
+    Option<&'a Row<'static>>,
+    &'a mut BTreeMap<String, Value<'static>>,
+    &'a BodyCtx<'c>,
+);
+
+/// `FOR var IN [REVERSE] start..end LOOP`: both bounds inclusive, REVERSE
+/// counting down from the first; FOUND says, at the end, whether it ran.
+pub(super) fn for_range(
+    ((var, start, end, reverse), body, label): (
+        (&str, &Expr, &Expr, bool),
+        &[PlPgSqlStmt],
+        Option<&str>,
+    ),
+    (current_new, old_row, locals, ctx): At<'_, '_>,
+    deferred: &mut Vec<DeferredEmbeddedStmt>,
+) -> Result<BodyOutcome, TriggerError> {
+    const FOR_RANGE_BUDGET: i64 = 1_000_000;
+    let bound = |e: &Expr, locals: &BTreeMap<String, Value<'static>>| {
+        let (cols, table, params) = (ctx.columns, ctx.table_name, ctx.params);
+        let (dts, into) = (ctx.default_text_search_config, ctx.select_into_resolver);
+        let new = current_new.as_ref();
+        let v =
+            eval_with_new_old_and_locals(e, new, old_row, locals, cols, table, params, dts, into)
+                .map_err(|c| ctx.failed(c))?;
+        match v {
+            Value::Int(n) => Ok(i64::from(n)),
+            Value::BigInt(n) => Ok(n),
+            Value::SmallInt(n) => Ok(i64::from(n)),
+            other => Err(TriggerError::UnsupportedConstruct {
+                function: ctx.function.into(),
+                detail: alloc::format!(
+                    "FOR <var> IN start..end: bounds must be integer, got {}",
+                    crate::conversions::pg_type_name_for_error_opt(other.data_type())
+                ),
+            }),
+        }
+    };
+    let (lo, hi) = (bound(start, locals)?, bound(end, locals)?);
+    let step: i64 = if reverse { -1 } else { 1 };
+    let ran = if reverse { lo >= hi } else { lo <= hi };
+    let mut i = lo;
+    let mut iter: i64 = 0;
+    loop {
+        if iter >= FOR_RANGE_BUDGET {
+            return Err(TriggerError::RaiseException {
+                sqlstate: None,
+                function: ctx.function.into(),
+                message: alloc::format!("FOR loop iteration budget {FOR_RANGE_BUDGET} reached"),
+            });
+        }
+        if if reverse { i < hi } else { i > hi } {
+            break;
+        }
+        locals.insert(var.into(), Value::BigInt(i));
+        match execute_stmts(body, current_new, old_row, locals, ctx, deferred)? {
+            BodyOutcome::FellThrough => {}
+            BodyOutcome::Continue(t) if jump_is_mine(label, t.as_deref()) => {}
+            BodyOutcome::Break(t) if jump_is_mine(label, t.as_deref()) => break,
+            early => return Ok(early),
+        }
+        i = i.saturating_add(step);
+        iter += 1;
+    }
+    diagnostics::set_found(locals, ran);
+    Ok(BodyOutcome::FellThrough)
+}
+
+/// A FOR loop over a query's rows: each binds `var` and runs the body.
+/// FOUND says, once the loop is done, whether there was a row.
+pub(super) fn for_rows(
+    (var, label, body): (&str, Option<&str>, &[PlPgSqlStmt]),
+    (col_names, rows): (Vec<String>, Vec<Vec<Value<'static>>>),
+    (current_new, old_row, locals, ctx): At<'_, '_>,
+    deferred: &mut Vec<DeferredEmbeddedStmt>,
+) -> Result<BodyOutcome, TriggerError> {
+    let any = !rows.is_empty();
+    for row in rows {
+        crate::plpgsql::records::bind_row(locals, var, &col_names, row)
+            .map_err(|c| ctx.failed(c))?;
+        match execute_stmts(body, current_new, old_row, locals, ctx, deferred)? {
+            BodyOutcome::FellThrough => {}
+            BodyOutcome::Continue(t) if jump_is_mine(label, t.as_deref()) => {}
+            BodyOutcome::Break(t) if jump_is_mine(label, t.as_deref()) => break,
+            early => return Ok(early),
+        }
+    }
+    diagnostics::set_found(locals, any);
+    Ok(BodyOutcome::FellThrough)
+}

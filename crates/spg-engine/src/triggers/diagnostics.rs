@@ -27,6 +27,12 @@ impl<'a> Trace<'a> {
     }
 }
 
+/// FOUND: whether the last SQL statement or FOR loop met a row; a body
+/// starts with it false.
+pub(crate) fn set_found(locals: &mut BTreeMap<String, Value<'static>>, found: bool) {
+    locals.insert("found".into(), Value::Bool(found));
+}
+
 fn caught_key(item: &str) -> String {
     alloc::format!("\0caught {item}")
 }

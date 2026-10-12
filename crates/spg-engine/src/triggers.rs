@@ -245,6 +245,7 @@ pub fn fire_row_trigger(
     // so-far-bound scope + the NEW/OLD context, so later DECLAREs
     // can reference earlier ones.
     let mut locals: BTreeMap<String, Value<'static>> = BTreeMap::new();
+    diagnostics::set_found(&mut locals, false);
     // v7.39 (read01 round 82) — the TG_* magic variables, bound before the
     // DECLARE block so an initialiser may reference them. PG names them
     // case-insensitively; the interpreter lowercases identifiers, so lowercase
@@ -461,6 +462,7 @@ fn plpgsql_stmt_kind_name(kind: &PlPgSqlStmtKind) -> &'static str {
 mod case_stmt;
 mod diagnostics;
 mod foreach_stmt;
+mod loops;
 mod scalar;
 mod subquery_nodes;
 
@@ -800,6 +802,7 @@ fn execute_stmts(
                     cause,
                 })?;
                 let (_cols, rows) = resolver(&stmt)?;
+                diagnostics::set_found(locals, !rows.is_empty());
                 sink.borrow_mut().extend(rows);
             }
             PlPgSqlStmtKind::If {
@@ -1055,86 +1058,12 @@ fn execute_stmts(
                 body,
                 label,
             } => {
-                // v7.37.20 (20.4) — FOR <var> IN [REVERSE] <s>..<e> LOOP.
-                const FOR_RANGE_BUDGET: i64 = 1_000_000;
-                let s_v = eval_with_new_old_and_locals(
-                    start,
-                    current_new.as_ref(),
-                    old_row,
-                    locals,
-                    ctx.columns,
-                    ctx.table_name,
-                    ctx.params,
-                    ctx.default_text_search_config,
-                    ctx.select_into_resolver,
-                )
-                .map_err(|cause| TriggerError::EvalFailed {
-                    function: ctx.function.into(),
-                    cause,
-                })?;
-                let e_v = eval_with_new_old_and_locals(
-                    end,
-                    current_new.as_ref(),
-                    old_row,
-                    locals,
-                    ctx.columns,
-                    ctx.table_name,
-                    ctx.params,
-                    ctx.default_text_search_config,
-                    ctx.select_into_resolver,
-                )
-                .map_err(|cause| TriggerError::EvalFailed {
-                    function: ctx.function.into(),
-                    cause,
-                })?;
-                let to_i64 = |v: &spg_storage::Value<'static>| -> Result<i64, TriggerError> {
-                    match v {
-                        spg_storage::Value::Int(n) => Ok(i64::from(*n)),
-                        spg_storage::Value::BigInt(n) => Ok(*n),
-                        spg_storage::Value::SmallInt(n) => Ok(i64::from(*n)),
-                        other => Err(TriggerError::UnsupportedConstruct {
-                            function: ctx.function.into(),
-                            detail: alloc::format!(
-                                "FOR <var> IN start..end: bounds must be integer, got {}",
-                                crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                            ),
-                        }),
-                    }
-                };
-                let s = to_i64(&s_v)?;
-                let e = to_i64(&e_v)?;
-                // PG's `FOR i IN REVERSE 5..1` iterates 5, 4, 3, 2, 1 —
-                // the first bound is the start, the second is the end,
-                // step is -1.
-                let (lo, hi, step): (i64, i64, i64) = if *reverse { (s, e, -1) } else { (s, e, 1) };
-                let mut i = lo;
-                let mut iter: i64 = 0;
-                loop {
-                    if iter >= FOR_RANGE_BUDGET {
-                        return Err(TriggerError::RaiseException {
-                            sqlstate: None,
-                            function: ctx.function.into(),
-                            message: alloc::format!(
-                                "FOR loop iteration budget {FOR_RANGE_BUDGET} reached"
-                            ),
-                        });
-                    }
-                    let cont = if *reverse { i >= hi } else { i <= hi };
-                    if !cont {
-                        break;
-                    }
-                    locals.insert(var.clone(), spg_storage::Value::BigInt(i));
-                    match execute_stmts(body, current_new, old_row, locals, ctx, deferred)? {
-                        BodyOutcome::FellThrough => {}
-                        BodyOutcome::Continue(t)
-                            if jump_is_mine(label.as_deref(), t.as_deref()) => {}
-                        BodyOutcome::Break(t) if jump_is_mine(label.as_deref(), t.as_deref()) => {
-                            break;
-                        }
-                        early => return Ok(early),
-                    }
-                    i = i.saturating_add(step);
-                    iter += 1;
+                let range = (var.as_str(), start, end, *reverse);
+                let each = (range, body.as_slice(), label.as_deref());
+                let at = (&mut *current_new, old_row, &mut *locals, ctx);
+                match loops::for_range(each, at, deferred)? {
+                    BodyOutcome::FellThrough => {}
+                    early => return Ok(early),
                 }
             }
             PlPgSqlStmtKind::Loop { body, label } => {
@@ -1241,19 +1170,11 @@ fn execute_stmts(
                         ),
                     }
                 })?;
-                let (col_names, rows) = resolver(&stmt)?;
-                for row_values in rows {
-                    let bound = records::bind_row(locals, var, &col_names, row_values);
-                    bound.map_err(|c| ctx.failed(c))?;
-                    match execute_stmts(body, current_new, old_row, locals, ctx, deferred)? {
-                        BodyOutcome::FellThrough => {}
-                        BodyOutcome::Continue(t)
-                            if jump_is_mine(label.as_deref(), t.as_deref()) => {}
-                        BodyOutcome::Break(t) if jump_is_mine(label.as_deref(), t.as_deref()) => {
-                            break;
-                        }
-                        early => return Ok(early),
-                    }
+                let each = (var.as_str(), label.as_deref(), body.as_slice());
+                let at = (&mut *current_new, old_row, &mut *locals, ctx);
+                match loops::for_rows(each, resolver(&stmt)?, at, deferred)? {
+                    BodyOutcome::FellThrough => {}
+                    early => return Ok(early),
                 }
             }
             PlPgSqlStmtKind::ForQuery {
@@ -1283,19 +1204,11 @@ fn execute_stmts(
                     function: ctx.function.into(),
                     cause,
                 })?;
-                let (col_names, rows) = resolver(&stmt)?;
-                for row_values in rows {
-                    let bound = records::bind_row(locals, var, &col_names, row_values);
-                    bound.map_err(|c| ctx.failed(c))?;
-                    match execute_stmts(body, current_new, old_row, locals, ctx, deferred)? {
-                        BodyOutcome::FellThrough => {}
-                        BodyOutcome::Continue(t)
-                            if jump_is_mine(label.as_deref(), t.as_deref()) => {}
-                        BodyOutcome::Break(t) if jump_is_mine(label.as_deref(), t.as_deref()) => {
-                            break;
-                        }
-                        early => return Ok(early),
-                    }
+                let each = (var.as_str(), label.as_deref(), body.as_slice());
+                let at = (&mut *current_new, old_row, &mut *locals, ctx);
+                match loops::for_rows(each, resolver(&stmt)?, at, deferred)? {
+                    BodyOutcome::FellThrough => {}
+                    early => return Ok(early),
                 }
             }
             // v7.39 (read01 round 68) — `RETURN QUERY EXECUTE <sql>`: evaluate
@@ -1350,6 +1263,7 @@ fn execute_stmts(
                     }
                 })?;
                 let (_cols, rows) = resolver(&stmt)?;
+                diagnostics::set_found(locals, !rows.is_empty());
                 sink.borrow_mut().extend(rows);
             }
             PlPgSqlStmtKind::ExecuteDynamic { sql } => {
@@ -1549,14 +1463,26 @@ fn execute_stmts(
                     function: ctx.function.into(),
                     cause,
                 })?;
+                use spg_sql::ast::Statement as S;
+                let counts = matches!(
+                    substituted,
+                    S::Select(_) | S::Insert(_) | S::Update(_) | S::Delete(_) | S::Merge(_)
+                );
                 if let Some(write) = ctx.write_resolver {
                     write(&substituted)?;
                     ctx.took_rows();
+                } else if let (S::Select(_), Some(run)) = (&substituted, ctx.for_query_resolver) {
+                    // PERFORM where nothing may write: the query only reads
+                    ctx.rows.set(run(&substituted)?.1.len() as u64);
                 } else {
                     deferred.push(DeferredEmbeddedStmt {
                         function: ctx.function.into(),
                         stmt: substituted,
                     });
+                    continue;
+                }
+                if counts {
+                    diagnostics::set_found(locals, ctx.rows.get() > 0);
                 }
             }
         }
@@ -1981,6 +1907,7 @@ fn do_block<'a>(
     check_exception_conditions("DO", block)?;
     let set_sink: Option<&core::cell::RefCell<Vec<Vec<Value<'static>>>>> = None;
     let mut locals: BTreeMap<String, Value<'static>> = BTreeMap::new();
+    diagnostics::set_found(&mut locals, false);
     let empty_cols: &[ColumnSchema] = &[];
     init_locals_from_declarations(
         &block.declarations,
