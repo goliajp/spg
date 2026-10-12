@@ -26,22 +26,37 @@ pub(crate) use row_types::{as_composite, row_type, row_type_name};
 /// of text use.
 pub(crate) const DB_COLLATION: &str = "\0db collation";
 
+/// The local holding the running routine's oid, 0 for a DO block.
+pub(crate) const ROUTINE_OID: &str = "\0routine oid";
+
 /// `body` with what it needs of the catalog declared first: the database's
-/// collation, the fields of the composite types it names, and the OUT
-/// parameters of what it CALLs.
+/// collation, the oid of the `routine` it is the body of, the fields of the
+/// composite types it names, and the OUT parameters of what it CALLs.
 pub(crate) fn with_catalog_facts(
     cat: &spg_storage::Catalog,
+    routine: Option<&spg_storage::FunctionDef>,
     body: &mut spg_sql::ast::PlPgSqlBlock,
 ) {
     use spg_sql::ast::{Expr, FunctionArgType, Literal, PlPgSqlDeclare};
-    let mut hidden = alloc::vec![PlPgSqlDeclare {
-        name: String::from(DB_COLLATION),
+    let hidden_text = |name: &str, value: String| PlPgSqlDeclare {
+        name: String::from(name),
         ty: FunctionArgType::Raw("text".into()),
-        default: Some(Expr::Literal(Literal::String(cat.db_collation().into()))),
+        default: Some(Expr::Literal(Literal::String(value))),
         constant: false,
         not_null: false,
         collation: None,
-    }];
+    };
+    let oid = routine.and_then(|def| {
+        let mine = |(_, d): &(&String, &spg_storage::FunctionDef)| {
+            d.name == def.name && d.args_repr == def.args_repr
+        };
+        let (key, _) = cat.functions().iter().find(mine)?;
+        Some(crate::system_catalog::function_oid_of_key(cat, key))
+    });
+    let mut hidden = alloc::vec![
+        hidden_text(DB_COLLATION, cat.db_collation().into()),
+        hidden_text(ROUTINE_OID, alloc::format!("{}", oid.unwrap_or(0))),
+    ];
     hidden.extend(row_types::composite_types(cat, body));
     hidden.extend(crate::procedure::call_slot_decls(cat, body));
     body.declarations.splice(0..0, hidden);
@@ -68,7 +83,7 @@ impl Engine {
         routine: &str,
     ) -> Result<QueryResult, EngineError> {
         self.hold_named_sequences(&body.to_string());
-        with_catalog_facts(self.active_catalog(), &mut body);
+        with_catalog_facts(self.active_catalog(), None, &mut body);
         self.run_plpgsql_live(routine, |h| {
             triggers::execute_do_block_live(
                 &body,

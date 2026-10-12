@@ -8,20 +8,15 @@ use crate::eval::EvalError;
 use crate::triggers::TriggerError;
 
 /// A statement of the body failed with `e`. `message` keeps its DETAIL
-/// and HINT lines; SQLERRM shows the primary message alone.
+/// and HINT lines, and the table a violation names, which a handler's
+/// TABLE_NAME reads; SQLERRM and the wire show the primary message alone.
 pub(crate) fn sql_error(function: &str, e: &EngineError) -> TriggerError {
     let (sqlstate, message) = match e {
         EngineError::LockWouldBlock | EngineError::Cancelled => (
             Cow::Borrowed(crate::triggers::INTERNAL_WAIT_SQLSTATE),
             alloc::format!("{e}"),
         ),
-        other => {
-            let (code, full) = crate::sqlstate::error_to_wire(other);
-            let (main, _, _) = crate::sqlstate::split_detail_and_hint(&full);
-            let rest = &full[main.len()..];
-            let main = crate::sqlstate::without_table_suffix(&code, main);
-            (code, alloc::format!("{main}{rest}"))
-        }
+        other => crate::sqlstate::error_to_wire(other),
     };
     TriggerError::Sql {
         function: function.into(),

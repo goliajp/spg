@@ -53,17 +53,26 @@ pub(super) fn resolve(
 }
 
 /// Whether `e` casts to a type only the catalog knows (a composite, enum
-/// or domain), which the row evaluator cannot.
+/// or domain) or to a name it looks up (`'f'::regproc`), which the row
+/// evaluator cannot.
 pub(super) fn needs_catalog(e: &Expr) -> bool {
+    use spg_sql::ast::CastTarget;
     let mut found = false;
     crate::describe::walk_expr(e, &mut |n| {
-        if let Expr::Cast {
-            target: spg_sql::ast::CastTarget::Named(name),
-            ..
-        } = n
-        {
-            found |= !crate::eval::cast::builtin_target_resolves(name, false);
-        }
+        found |= match n {
+            Expr::Cast {
+                target: CastTarget::Named(name),
+                ..
+            } => {
+                !crate::eval::cast::builtin_target_resolves(name, false)
+                    || name.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("reg"))
+            }
+            Expr::Cast {
+                target: CastTarget::RegType | CastTarget::RegClass,
+                ..
+            } => true,
+            _ => false,
+        };
     });
     found
 }

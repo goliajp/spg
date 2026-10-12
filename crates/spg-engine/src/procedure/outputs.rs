@@ -196,7 +196,7 @@ impl Engine {
         mut body: spg_sql::ast::PlPgSqlBlock,
         label: &str,
     ) -> Result<QueryResult, EngineError> {
-        crate::plpgsql::with_catalog_facts(self.active_catalog(), &mut body);
+        crate::plpgsql::with_catalog_facts(self.active_catalog(), Some(def), &mut body);
         let out = self.run_plpgsql_live(label, |h| {
             crate::triggers::call_plpgsql_scalar_live(
                 &def.name,

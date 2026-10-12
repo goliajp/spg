@@ -81,6 +81,7 @@ mod elem_arrays;
 mod encodings;
 mod enum_arrays;
 mod envelope;
+pub mod error_fields;
 pub mod eval;
 mod execute;
 mod explain;
@@ -1023,25 +1024,9 @@ pub(crate) struct SessionBag {
     /// false — and unlike [`SessionBag::mysql_strict`], false IS the
     /// zero value.
     pub(crate) mysql_ansi_quotes: bool,
-    /// v7.39 — does this session speak MySQL at all?
-    ///
-    /// `backslash_escapes` was carrying this too, and the two come
-    /// apart: `SET sql_mode='NO_BACKSLASH_ESCAPES'` turns the escapes
-    /// off, which by that test stopped the session being MySQL. Harmless
-    /// until something else asked — and `"…"` asks, so a MySQL session
-    /// that had turned escapes off got PostgreSQL's identifier rule
-    /// back. Set once by the mysql-wire on connect, and by any
-    /// `SET sql_mode`, which only a MySQL client or a mysqldump preamble
-    /// sends.
-    ///
-    /// v7.39.2 — the wider conflation is gone: every "is this session
-    /// MySQL" question in the engine reads THIS flag now, and only the
-    /// lexer reads `backslash_escapes`. Measured on MySQL 9.7.2, the
-    /// conflation turned `SET sql_mode='NO_BACKSLASH_ESCAPES'` — which
-    /// is what you set to make a dump portable — into a full exit from
-    /// the dialect: `LENGTH('中')` answered 1 instead of 3, `'A'='a'`
-    /// answered 0 instead of 1, `1/0` raised instead of answering NULL,
-    /// `DIV` stopped parsing, and `VERSION()` began with 'P'.
+    /// Whether this session speaks MySQL, set by the mysql-wire on connect
+    /// and by `SET sql_mode`. Every dialect question reads this, not
+    /// `backslash_escapes`, which `NO_BACKSLASH_ESCAPES` turns off alone.
     pub(crate) speaks_mysql: bool,
     /// v7.39.2 — is `ONLY_FULL_GROUP_BY` in this session's `sql_mode`?
     ///

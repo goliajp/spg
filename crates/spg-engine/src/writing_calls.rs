@@ -231,7 +231,7 @@ impl Engine {
         values: Vec<Value<'static>>,
     ) -> Result<Value<'static>, EngineError> {
         let mut block = crate::plpgsql::with_arguments(def, values.clone())?;
-        crate::plpgsql::with_catalog_facts(self.active_catalog(), &mut block);
+        crate::plpgsql::with_catalog_facts(self.active_catalog(), Some(def), &mut block);
         let routine = crate::plpgsql::routine_label(def);
         let out = self.run_plpgsql_live(&routine, |h| {
             triggers::call_plpgsql_scalar_live(

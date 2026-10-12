@@ -7738,37 +7738,21 @@ fn send_error_full(
         body.extend_from_slice(h.as_bytes());
         body.push(0);
     }
-    let quoted_after = |marker: &str| -> Option<&str> {
-        let rest = &main[main.find(marker)? + marker.len()..];
-        rest.strip_prefix('"')?.split('"').next()
-    };
-    if let Some(con) = quoted_after("violates unique constraint ")
-        .or_else(|| quoted_after("violates foreign key constraint "))
-        .or_else(|| quoted_after("violates check constraint "))
-        .or_else(|| quoted_after("violates exclusion constraint "))
-        // 9.0.4 — the DDL-time wordings. PostgreSQL fills `n` for
-        // these too: `check constraint "kc" of relation "k" is
-        // violated by some row`, and `could not create unique index
-        // "mu"` when a constraint is added over rows that repeat.
-        // Tried last, so the `violates …` forms above keep their
-        // longer, more specific match.
-        .or_else(|| quoted_after("check constraint "))
-        .or_else(|| quoted_after("could not create unique index "))
-    {
-        body.push(b'n');
-        body.extend_from_slice(con.as_bytes());
-        body.push(0);
-    }
-    violation::push_table(&mut body, sqlstate, main);
-    let null_column = quoted_after("null value in column ").or_else(|| {
-        main.contains("contains null values")
-            .then(|| quoted_after("column "))
-            .flatten()
-    });
-    if let Some(c) = null_column {
-        body.push(b'c');
-        body.extend_from_slice(c.as_bytes());
-        body.push(0);
+    // the objects the error concerns: schema, table, column, type, constraint
+    let fields =
+        spg_engine::error_fields::error_fields(sqlstate, main, violation::take().as_deref());
+    for (code, value) in [
+        (b's', &fields.schema),
+        (b't', &fields.table),
+        (b'c', &fields.column),
+        (b'd', &fields.datatype),
+        (b'n', &fields.constraint),
+    ] {
+        if let Some(v) = value {
+            body.push(code);
+            body.extend_from_slice(v.as_bytes());
+            body.push(0);
+        }
     }
     // v7.39 (read01 round 95) — the P (position) field, when the error carries
     // one. PG numbers characters from 1; psql draws the `LINE n: … ^` caret at

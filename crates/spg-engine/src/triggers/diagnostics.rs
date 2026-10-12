@@ -11,12 +11,17 @@ use spg_storage::Value;
 use super::{BodyCtx, Trace, TriggerError};
 
 /// The items a handler records of the error it caught.
-const CAUGHT: [&str; 5] = [
+const CAUGHT: [&str; 10] = [
     "RETURNED_SQLSTATE",
     "MESSAGE_TEXT",
     "PG_EXCEPTION_DETAIL",
     "PG_EXCEPTION_HINT",
     "PG_EXCEPTION_CONTEXT",
+    "SCHEMA_NAME",
+    "TABLE_NAME",
+    "COLUMN_NAME",
+    "CONSTRAINT_NAME",
+    "PG_DATATYPE_NAME",
 ];
 
 impl<'a> Trace<'a> {
@@ -76,15 +81,22 @@ pub(crate) fn enter_handler(
 ) -> Vec<(String, Option<Value<'static>>)> {
     let (code, full) = full_error(err);
     let (main, detail, hint) = crate::sqlstate::split_detail_and_hint(&full);
+    let fields = crate::error_fields::error_fields(&code, main, None);
     let main = crate::sqlstate::without_table_suffix(&code, main);
     locals.insert("sqlerrm".into(), Value::text(String::from(main)));
     locals.insert("sqlstate".into(), Value::text(String::from(&*code)));
+    let field = |f: Option<String>| f.unwrap_or_default();
     let values = [
         String::from(&*code),
         String::from(main),
         String::from(detail.unwrap_or("")),
         String::from(hint.unwrap_or("")),
         context_line(trace),
+        field(fields.schema),
+        field(fields.table),
+        field(fields.column),
+        field(fields.constraint),
+        field(fields.datatype),
     ];
     CAUGHT
         .iter()
@@ -130,6 +142,10 @@ pub(crate) fn get(
     for (var, item) in items {
         let v = match item.as_str() {
             "ROW_COUNT" => Value::BigInt(i64::try_from(ctx.rows.get()).unwrap_or(i64::MAX)),
+            "PG_ROUTINE_OID" => match locals.get(crate::plpgsql::ROUTINE_OID) {
+                Some(Value::Text(o)) => Value::BigInt(o.parse().unwrap_or(0)),
+                _ => Value::BigInt(0),
+            },
             "PG_CONTEXT" => {
                 let here = ctx.trace.map(|t| Trace::new(t.routine));
                 if let Some(h) = &here {
