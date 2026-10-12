@@ -35,6 +35,8 @@ pub(crate) fn with_arguments(
                 default: Some(spg_sql::ast::Expr::Literal(spg_sql::ast::Literal::String(
                     other,
                 ))),
+                constant: false,
+                not_null: false,
             });
         }
         for name in core::iter::once(alloc::format!("${}", i + 1)).chain(named) {
@@ -42,6 +44,8 @@ pub(crate) fn with_arguments(
                 name,
                 ty: FunctionArgType::Raw(ty.clone()),
                 default: Some(value.clone()),
+                constant: false,
+                not_null: false,
             });
         }
     }

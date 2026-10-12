@@ -25,10 +25,9 @@ use crate::ast::{
     FromClause, FromJoin, FunctionArg, FunctionArgType, FunctionAttrs, FunctionBody,
     FunctionParallel, FunctionReturn, FunctionVolatility, GrantObject, GrantStatement, IndexMethod,
     InsertStatement, IsolationLevel, JoinKind, Literal, MysqlIntWidth, NullTreatment, OrderBy,
-    Overriding, PlPgSqlBlock, PlPgSqlDeclare, PlPgSqlStmt, PlPgSqlStmtKind, PublicationScope,
-    RaiseLevel, RangeKindAst, ReturnTarget, SelectItem, SelectStatement, SrcToken, Statement,
-    TableRef, TriggerEvent, TriggerForEach, TriggerTiming, UnOp, UnionKind, VecEncoding,
-    WindowFrame,
+    Overriding, PlPgSqlBlock, PlPgSqlStmt, PlPgSqlStmtKind, PublicationScope, RaiseLevel,
+    RangeKindAst, ReturnTarget, SelectItem, SelectStatement, SrcToken, Statement, TableRef,
+    TriggerEvent, TriggerForEach, TriggerTiming, UnOp, UnionKind, VecEncoding, WindowFrame,
 };
 use crate::lexer::{self, LexError, Token};
 
@@ -772,6 +771,7 @@ mod collation;
 mod conversion;
 mod default_privileges;
 mod plpgsql_case;
+mod plpgsql_declare;
 mod plpgsql_diagnostics;
 mod plpgsql_foreach;
 mod reg_type_names;
@@ -7234,69 +7234,6 @@ impl Parser {
             }
             let body = self.parse_plpgsql_stmt_list_until_end()?;
             out.push(crate::ast::ExceptionHandler { conditions, body });
-        }
-    }
-
-    /// v7.12.6 — parse the `DECLARE ... [var TYPE [:= init];]+`
-    /// prelude. Caller has already consumed `DECLARE`. We stop
-    /// reading entries when we hit `BEGIN`.
-    fn parse_plpgsql_declare_block(&mut self) -> Result<Vec<PlPgSqlDeclare>, ParseError> {
-        let mut out: Vec<PlPgSqlDeclare> = Vec::new();
-        loop {
-            if matches!(self.peek(), Token::Begin) {
-                return Ok(out);
-            }
-            let name = self.expect_plpgsql_ident()?;
-            // no type (`x := …`), or `t.col%TYPE` / `t%ROWTYPE`: the local
-            // takes the type of the value it is given
-            let ty = if matches!(self.peek(), Token::ColonEq | Token::Eq) {
-                // Sentinel: `FunctionArgType::Raw("_infer_")` tells the
-                // downstream declaration walker to type the local by
-                // the runtime type of the default expression.
-                FunctionArgType::Raw("_infer_".into())
-            } else {
-                let ty_token = self.expect_ident_like()?;
-                // Detect `<ident>[.<ident>][%TYPE | %ROWTYPE]`:
-                // consume optional `.<ident>` qualifier + `%<KW>`
-                // suffix. Both qualifier and suffix map to _infer_.
-                if matches!(self.peek(), Token::Dot) {
-                    self.advance();
-                    let _ = self.expect_ident_like()?;
-                }
-                if matches!(self.peek(), Token::Percent) {
-                    self.advance();
-                    // Consume the trailing TYPE / ROWTYPE ident.
-                    let _ = self.expect_ident_like()?;
-                    FunctionArgType::Raw("_infer_".into())
-                } else {
-                    // `numeric(10,2)`, `int[]`
-                    let modifier = self.take_type_modifier();
-                    let dims = self.consume_array_suffix();
-                    match map_type_ident_to_column_type_name(&ty_token) {
-                        Some(t) if modifier.is_empty() && dims.is_empty() => {
-                            FunctionArgType::Typed(t)
-                        }
-                        _ => FunctionArgType::Raw(alloc::format!("{ty_token}{modifier}{dims}")),
-                    }
-                }
-            };
-            // `:=`, `=` and DEFAULT all give the initial value
-            let default = match self.peek() {
-                Token::ColonEq | Token::Eq | Token::Default => {
-                    self.advance();
-                    Some(self.parse_expr(0)?)
-                }
-                _ => None,
-            };
-            // Mandatory `;` between declarations.
-            if !matches!(self.peek(), Token::Semicolon) {
-                return Err(self.err(alloc::format!(
-                    "expected ; after DECLARE entry for {name:?}, got {:?}",
-                    self.peek()
-                )));
-            }
-            self.advance();
-            out.push(PlPgSqlDeclare { name, ty, default });
         }
     }
 

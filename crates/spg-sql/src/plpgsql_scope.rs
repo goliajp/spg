@@ -27,9 +27,9 @@ pub fn unknown_variable(
     use crate::ast::{AssignTarget, PlPgSqlStmt, PlPgSqlStmtKind as K};
     fn walk(
         stmts: &[PlPgSqlStmt],
-        scope: &mut Vec<String>,
+        scope: &mut Vec<(String, bool)>,
         seen: &mut Vec<(String, Via)>,
-    ) -> Option<(String, usize, Via)> {
+    ) -> Option<(String, usize, Via, bool)> {
         for st in stmts {
             // each name the statement assigns, and how
             let mut targets: Vec<(String, Via)> = Vec::new();
@@ -52,10 +52,12 @@ pub fn unknown_variable(
                 let full = t.trim().to_ascii_lowercase();
                 let name = String::from(full.split('.').next().unwrap_or(""));
                 seen.push((name.clone(), via));
-                let known = name.starts_with('$') || scope.iter().any(|v| *v == name);
-                if !known {
+                // the innermost declaration of the name decides
+                let declared = scope.iter().rev().find(|v| v.0 == name).map(|v| v.1);
+                let constant = declared == Some(true);
+                if !name.starts_with('$') && declared.is_none() || constant {
                     let nth = seen.iter().filter(|n| n.0 == name && n.1 == via).count();
-                    return Some((full, nth, via));
+                    return Some((full, nth, via, constant));
                 }
             }
             let mark = scope.len();
@@ -79,7 +81,7 @@ pub fn unknown_variable(
                 K::While { body, label, .. }
                 | K::Loop { body, label }
                 | K::ForEach { body, label, .. } => {
-                    scope.extend(label.as_ref().map(|l| l.to_ascii_lowercase()));
+                    scope.extend(label.as_ref().map(|l| (l.to_ascii_lowercase(), false)));
                     walk(body, scope, seen)
                 }
                 K::ForRange {
@@ -91,8 +93,8 @@ pub fn unknown_variable(
                 | K::ForExecute {
                     var, body, label, ..
                 } => {
-                    scope.push(var.to_ascii_lowercase());
-                    scope.extend(label.as_ref().map(|l| l.to_ascii_lowercase()));
+                    scope.push((var.to_ascii_lowercase(), false));
+                    scope.extend(label.as_ref().map(|l| (l.to_ascii_lowercase(), false)));
                     walk(body, scope, seen)
                 }
                 _ => None,
@@ -106,21 +108,33 @@ pub fn unknown_variable(
     }
     fn block_scope(
         b: &crate::ast::PlPgSqlBlock,
-        scope: &mut Vec<String>,
+        scope: &mut Vec<(String, bool)>,
         seen: &mut Vec<(String, Via)>,
-    ) -> Option<(String, usize, Via)> {
+    ) -> Option<(String, usize, Via, bool)> {
         // the caller takes them back when the block's statement ends
-        scope.extend(b.declarations.iter().map(|d| d.name.to_ascii_lowercase()));
-        scope.extend(b.label.as_ref().map(|l| l.to_ascii_lowercase()));
+        let names = b
+            .declarations
+            .iter()
+            .map(|d| (d.name.to_ascii_lowercase(), d.constant));
+        scope.extend(names);
+        scope.extend(b.label.as_ref().map(|l| (l.to_ascii_lowercase(), false)));
         walk(&b.statements, scope, seen).or_else(|| {
-            b.exception_handlers
-                .iter()
-                .find_map(|h| walk(&h.body, scope, seen))
+            // a handler reads SQLSTATE and SQLERRM, which it may not assign
+            b.exception_handlers.iter().find_map(|h| {
+                let mark = scope.len();
+                scope.extend([("sqlstate".into(), true), ("sqlerrm".into(), true)]);
+                let found = walk(&h.body, scope, seen);
+                scope.truncate(mark);
+                found
+            })
         })
     }
-    let mut scope: Vec<String> = params.iter().map(|p| p.to_ascii_lowercase()).collect();
-    scope.push(String::from("found"));
-    let Some((full, nth, via)) = block_scope(block, &mut scope, &mut Vec::new()) else {
+    let mut scope: Vec<(String, bool)> = params
+        .iter()
+        .map(|p| (p.to_ascii_lowercase(), false))
+        .collect();
+    scope.push((String::from("found"), false));
+    let Some((full, nth, via, constant)) = block_scope(block, &mut scope, &mut Vec::new()) else {
         return Ok(());
     };
     let name = full.split('.').next().unwrap_or("");
@@ -149,7 +163,9 @@ pub fn unknown_variable(
                 .map(|k| o[k])
         });
     Err(ParseError {
-        message: if via == Via::ForEach {
+        message: if constant {
+            alloc::format!("variable \"{name}\" is declared CONSTANT")
+        } else if via == Via::ForEach {
             "loop variable of FOREACH must be a known variable or list of variables".into()
         } else {
             alloc::format!("\"{full}\" is not a known variable")

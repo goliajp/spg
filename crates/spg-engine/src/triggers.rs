@@ -84,13 +84,8 @@ pub enum TriggerError {
     /// wrapped [`EvalError`] explains the underlying cause
     /// (`ColumnNotFound`, `TypeMismatch`, …).
     EvalFailed { function: String, cause: EvalError },
-    /// v7.12.6 — `RAISE EXCEPTION '<message>' [, args]*` in the
-    /// trigger body. The interpreter formats the args into the
-    /// message via PG-style `%` substitution and surfaces the
-    /// resolved text up to the caller.
-    /// 9.0.0 — `sqlstate` carries what the RAISE named, if it named
-    /// one: a literal `SQLSTATE '…'`, a condition name already resolved
-    /// to its code, or `USING ERRCODE`.
+    /// `RAISE EXCEPTION`, its `%` arguments filled in; `sqlstate` is the code
+    /// it named (`SQLSTATE '…'`, a condition name, `USING ERRCODE`), if any
     RaiseException {
         function: String,
         message: String,
@@ -160,12 +155,8 @@ impl fmt::Display for TriggerError {
 
 /// 9.0.3 — what a trigger's failure looks like to a client.
 ///
-/// Every call site wrapped this in `EngineError::Storage(Corrupt(…))`,
-/// whose Display is this error's, so a `RAISE EXCEPTION 'boom on 2'` in a
-/// trigger reached the client as `42000 trigger function "boom": RAISE
-/// EXCEPTION "boom on 2"` where PostgreSQL 18.6 sends `P0001 boom on 2`.
-/// A PL/pgSQL `DO` block already answered PostgreSQL's way (8.0.3,
-/// `EngineError::Raised`); a trigger body is the same language.
+/// A `RAISE EXCEPTION 'boom'` in a trigger reaches the client as PG sends
+/// it, `P0001 boom`, as a DO block's does
 #[must_use]
 pub fn trigger_error_to_engine(e: TriggerError) -> crate::EngineError {
     match e {
@@ -522,7 +513,8 @@ fn execute_nested_block(
         .declarations
         .iter()
         .flat_map(|d| {
-            let names = [d.name.clone(), alias_key(&d.name), types::key(&d.name)];
+            let [ty, null] = types::keys(&d.name);
+            let names = [d.name.clone(), alias_key(&d.name), ty, null];
             names.into_iter().chain(records::keys(locals, &d.name))
         })
         .map(|n| (n.clone(), locals.get(&n).cloned()))
@@ -2038,13 +2030,17 @@ fn init_locals_from_declarations(
             spg_sql::ast::FunctionArgType::Typed(t) => format!("{t}"),
             spg_sql::ast::FunctionArgType::Raw(r) => r.clone(),
         };
-        let v = types::coerce(&declared, v).map_err(|cause| TriggerError::EvalFailed {
+        let v = match types::coerce(&declared, v) {
+            Ok(Value::Null) if d.not_null => Err(types::null_refused(&d.name)),
+            other => other,
+        };
+        let v = v.map_err(|cause| TriggerError::EvalFailed {
             function: function_name.into(),
             cause,
         })?;
         locals.remove(&alias_key(&d.name));
         records::declare(locals, &d.name, &declared);
-        types::declare(locals, &d.name, &declared);
+        types::declare(locals, &d.name, &declared, d.not_null);
         locals.insert(d.name.clone(), v);
     }
     Ok(())

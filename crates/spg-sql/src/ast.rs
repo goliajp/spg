@@ -598,15 +598,8 @@ pub enum Statement {
     /// sets both to None. `param` is `None` for RESET ALL. `value` is
     /// `None` for RESET of one parameter.
     SetDbRoleSetting(Box<SetDbRoleSettingStatement>),
-    /// v7.39 (round 288) — `SET CONSTRAINTS { ALL | <name>… }
-    /// { DEFERRED | IMMEDIATE }`. `deferred` carries the timing; the
-    /// name list is not yet honoured (ALL is what pg_dump emits and
-    /// what a circular-FK restore needs), so a named form applies to
-    /// all deferrable constraints too rather than silently doing
-    /// nothing.
-    /// v7.39 (round 308) — `SET CONSTRAINTS { ALL | name [, …] }
-    /// { DEFERRED | IMMEDIATE }`. An empty `names` is the ALL form;
-    /// otherwise the timing applies only to the constraints listed.
+    /// `SET CONSTRAINTS { ALL | name [, …] } { DEFERRED | IMMEDIATE }`: an
+    /// empty `names` is ALL
     SetConstraints {
         names: Vec<String>,
         deferred: bool,
@@ -2183,9 +2176,8 @@ pub struct ExceptionHandler {
     pub body: Vec<PlPgSqlStmt>,
 }
 
-/// v7.12.6 — single `DECLARE` entry: variable name + declared
-/// type + optional initialiser. Variables default to SQL NULL
-/// when no init is given (matches PG).
+/// One `DECLARE` entry: `name [CONSTANT] type [NOT NULL] [:= init]`; with
+/// no initialiser the variable starts NULL.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlPgSqlDeclare {
     pub name: String,
@@ -2193,6 +2185,10 @@ pub struct PlPgSqlDeclare {
     /// knows it; raw text otherwise).
     pub ty: FunctionArgType,
     pub default: Option<Expr>,
+    /// 9.2.0 — `CONSTANT`: nothing may assign it after its initialiser
+    pub constant: bool,
+    /// 9.2.0 — `NOT NULL`: nothing may assign it NULL
+    pub not_null: bool,
 }
 
 /// 9.0.0 (A4b) — a statement of a PL/pgSQL body, and the LINE of the

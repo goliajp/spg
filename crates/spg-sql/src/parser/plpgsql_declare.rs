@@ -1,0 +1,95 @@
+//! The DECLARE section of a PL/pgSQL block.
+
+use alloc::vec::Vec;
+
+use super::{ParseError, Parser, map_type_ident_to_column_type_name};
+use crate::ast::{FunctionArgType, PlPgSqlDeclare};
+use crate::lexer::Token;
+
+impl Parser {
+    /// A body's `DECLARE` section up to BEGIN, `DECLARE` consumed.
+    pub(super) fn parse_plpgsql_declare_block(
+        &mut self,
+    ) -> Result<Vec<PlPgSqlDeclare>, ParseError> {
+        let mut out: Vec<PlPgSqlDeclare> = Vec::new();
+        loop {
+            if matches!(self.peek(), Token::Begin) {
+                return Ok(out);
+            }
+            let name = self.expect_plpgsql_ident()?;
+            let constant =
+                matches!(self.peek(), Token::Ident(w) if w.eq_ignore_ascii_case("constant"));
+            if constant {
+                self.advance();
+            }
+            // no type (`x := …`), or `t.col%TYPE` / `t%ROWTYPE`: the local
+            // takes the type of the value it is given
+            let ty = if matches!(self.peek(), Token::ColonEq | Token::Eq) {
+                // Sentinel: `FunctionArgType::Raw("_infer_")` tells the
+                // downstream declaration walker to type the local by
+                // the runtime type of the default expression.
+                FunctionArgType::Raw("_infer_".into())
+            } else {
+                let ty_token = self.expect_ident_like()?;
+                // Detect `<ident>[.<ident>][%TYPE | %ROWTYPE]`:
+                // consume optional `.<ident>` qualifier + `%<KW>`
+                // suffix. Both qualifier and suffix map to _infer_.
+                if matches!(self.peek(), Token::Dot) {
+                    self.advance();
+                    let _ = self.expect_ident_like()?;
+                }
+                if matches!(self.peek(), Token::Percent) {
+                    self.advance();
+                    // Consume the trailing TYPE / ROWTYPE ident.
+                    let _ = self.expect_ident_like()?;
+                    FunctionArgType::Raw("_infer_".into())
+                } else {
+                    // `numeric(10,2)`, `int[]`
+                    let modifier = self.take_type_modifier();
+                    let dims = self.consume_array_suffix();
+                    match map_type_ident_to_column_type_name(&ty_token) {
+                        Some(t) if modifier.is_empty() && dims.is_empty() => {
+                            FunctionArgType::Typed(t)
+                        }
+                        _ => FunctionArgType::Raw(alloc::format!("{ty_token}{modifier}{dims}")),
+                    }
+                }
+            };
+            let not_at = self.pos;
+            let not_null = matches!(self.peek(), Token::Not)
+                && matches!(self.tokens.get(self.pos + 1), Some(Token::Null));
+            if not_null {
+                self.pos += 2;
+            }
+            // `:=`, `=` and DEFAULT all give the initial value
+            let default = match self.peek() {
+                Token::ColonEq | Token::Eq | Token::Default => {
+                    self.advance();
+                    Some(self.parse_expr(0)?)
+                }
+                _ => None,
+            };
+            if not_null && default.is_none() {
+                let msg = alloc::format!(
+                    "variable \"{name}\" must have a default value, since it's declared NOT NULL"
+                );
+                return Err(self.err_at(not_at, msg));
+            }
+            // Mandatory `;` between declarations.
+            if !matches!(self.peek(), Token::Semicolon) {
+                return Err(self.err(alloc::format!(
+                    "expected ; after DECLARE entry for {name:?}, got {:?}",
+                    self.peek()
+                )));
+            }
+            self.advance();
+            out.push(PlPgSqlDeclare {
+                name,
+                ty,
+                default,
+                constant,
+                not_null,
+            });
+        }
+    }
+}

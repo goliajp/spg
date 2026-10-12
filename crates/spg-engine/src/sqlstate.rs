@@ -188,6 +188,10 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         let code =
             if msg.contains("\" is reserved") || msg.contains("cannot be used as a role name") {
                 "42939"
+            } else if msg.contains("\" is declared CONSTANT") {
+                "22005"
+            } else if msg.contains("since it's declared NOT NULL") {
+                "22004"
             } else {
                 "42601"
             };
@@ -344,13 +348,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             // `operator class "weird_garbage" does not exist for access
             // method "gin"`, 42704.
             || msg.contains("operator class \"")
-            // v7.40.12 — and a GUC name nothing recognises. Measured on
-            // PG 18.6: `SHOW spam_x` -> 42704, `find_option, guc.c:1276`.
-            // SPG reported PG's sentence under the generic 42000, so a
-            // driver that keys on the class saw a stranger where it had
-            // just been given PG's own words. Found while removing the
-            // wire's SHOW shortcut, which used to answer this name with
-            // an empty row and never reached the error at all.
+            // and a GUC name nothing recognises: `SHOW spam_x` is 42704 on PG 18.6
             || msg.contains("unrecognized configuration parameter \"")
             // 8.0.3 — `DROP EXTENSION nosuch`, measured 42704 on 18.6.
             || (strip_error_class(&msg).starts_with("extension \"")
@@ -431,12 +429,8 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     // v7.39 (read01 round 49) — ALTER TYPE ADD VALUE / RENAME VALUE.
     } else if msg.contains("enum label \"") && msg.contains("already exists") {
         "42710"
-    // v7.39 (read01 round 235) — jsonpath strict-mode refusals each
-    // carry their own SQLSTATE in PG's SQL/JSON classes, not one
-    // shared code: a missing key / non-object accessor is 2203A
-    // SQL_JSON_MEMBER_NOT_FOUND, an out-of-range subscript 22033
-    // INVALID_SQL_JSON_SUBSCRIPT, a wildcard on a non-array 22039
-    // SQL_JSON_ARRAY_NOT_FOUND.
+    // jsonpath strict-mode refusals each carry their own code: 2203A for a
+    // missing key, 22033 a subscript out of range, 22039 a non-array
     } else if msg.contains("JSON object does not contain key")
         || msg.contains("jsonpath member accessor can only be applied")
     {
