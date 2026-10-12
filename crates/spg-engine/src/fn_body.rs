@@ -217,6 +217,14 @@ fn unknown_variable(
                     .iter()
                     .find_map(|(_, b)| walk(b, scope, seen))
                     .or_else(|| walk(else_branch, scope, seen)),
+                K::Case {
+                    branches,
+                    else_branch,
+                    ..
+                } => branches
+                    .iter()
+                    .find_map(|(_, b)| walk(b, scope, seen))
+                    .or_else(|| walk(else_branch.as_deref()?, scope, seen)),
                 K::While { body, .. } | K::Loop { body, .. } => walk(body, scope, seen),
                 K::ForRange { var, body, .. }
                 | K::ForQuery { var, body, .. }

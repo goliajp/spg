@@ -36,6 +36,14 @@ pub(crate) fn block_any(
                         branches,
                         else_branch,
                     } => branches.iter().any(|(_, b)| any(b, f)) || any(else_branch, f),
+                    PlPgSqlStmtKind::Case {
+                        branches,
+                        else_branch,
+                        ..
+                    } => {
+                        branches.iter().any(|(_, b)| any(b, f))
+                            || else_branch.as_deref().is_some_and(|b| any(b, f))
+                    }
                     PlPgSqlStmtKind::While { body, .. }
                     | PlPgSqlStmtKind::ForRange { body, .. }
                     | PlPgSqlStmtKind::Loop { body, .. }

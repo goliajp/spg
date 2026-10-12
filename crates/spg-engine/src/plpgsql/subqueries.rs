@@ -68,6 +68,7 @@ impl Engine {
                     }
                     self.resolve_plpgsql_stmts_subqueries(else_branch, cancel)?;
                 }
+                PlPgSqlStmtKind::Case { .. } => {}
                 PlPgSqlStmtKind::Raise { args, .. } => {
                     for a in args {
                         self.resolve_expr_subqueries(a, cancel)?;

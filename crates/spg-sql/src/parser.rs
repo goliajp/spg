@@ -781,6 +781,7 @@ mod alter_other;
 mod collation;
 mod conversion;
 mod default_privileges;
+mod plpgsql_case;
 mod reg_type_names;
 mod returning;
 mod role;
@@ -7402,10 +7403,7 @@ impl Parser {
                 self.peek()
             )));
         }
-        // 8.0.3 — `NULL;`, PL/pgSQL's no-op, and the body of the commonest
-        // handler there is: `EXCEPTION WHEN others THEN NULL;`. It was a
-        // syntax error. Represented as an IF with no branches, which runs
-        // nothing and renders back as `NULL`.
+        // `NULL;`, the no-op: an IF with no branches, rendered back as `NULL`
         if matches!(self.peek(), Token::Null)
             && matches!(self.tokens.get(self.pos + 1), Some(Token::Semicolon))
         {
@@ -7421,14 +7419,16 @@ impl Parser {
             self.advance();
             return self.parse_plpgsql_return();
         }
-        // v7.12.6 — IF block.
         if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("if"))
         {
             self.advance();
             return self.parse_plpgsql_if();
         }
-        // v7.37.20 (20.6) — FOR <var> IN EXECUTE <string_expr> LOOP.
-        // Detected by peeking that token pos+3 is Ident("execute").
+        if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("case")) {
+            self.advance();
+            return self.parse_plpgsql_case();
+        }
+        // FOR <var> IN EXECUTE <string_expr> LOOP
         if matches!(self.peek(), Token::For)
             && matches!(
                 self.tokens.get(self.pos + 1),

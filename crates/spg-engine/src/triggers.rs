@@ -418,6 +418,7 @@ fn plpgsql_stmt_kind_name(kind: &PlPgSqlStmtKind) -> &'static str {
         PlPgSqlStmtKind::Assign { .. } => "assignment",
         PlPgSqlStmtKind::SelectInto { .. } => "SQL statement",
         PlPgSqlStmtKind::If { .. } => "IF",
+        PlPgSqlStmtKind::Case { .. } => "CASE",
         PlPgSqlStmtKind::Raise { .. } => "RAISE",
         PlPgSqlStmtKind::Return(_) => "RETURN",
         PlPgSqlStmtKind::ReturnNext(_) => "RETURN NEXT",
@@ -439,6 +440,7 @@ fn plpgsql_stmt_kind_name(kind: &PlPgSqlStmtKind) -> &'static str {
 /// 8.0.3 — callback a DO block registers so its writes run in place.
 /// Running them after the walk put every write outside the block's
 /// `EXCEPTION` clause, which could therefore catch nothing a write raised.
+mod case_stmt;
 mod scalar;
 
 pub use scalar::call_plpgsql_scalar;
@@ -672,14 +674,8 @@ fn execute_stmts(
                 })?;
                 match target {
                     AssignTarget::NewColumn(col) => {
-                        // v7.39 (round 767, F31-D4) — PG treats NEW as a
-                        // plain plpgsql record variable: assigning to it
-                        // inside an AFTER trigger is ACCEPTED and simply
-                        // has no effect on the row (measured — the old
-                        // hard refusal broke PG-valid triggers reused
-                        // across BEFORE/AFTER). The local copy mutates
-                        // (later reads in the body see it); the AFTER
-                        // caller discards the outcome as before.
+                        // PG treats NEW as a plain record variable: an AFTER trigger may
+                        // assign it, and the row is unchanged
                         let pos = ctx
                             .columns
                             .iter()
@@ -701,15 +697,8 @@ fn execute_stmts(
                         row.values[pos] = evaluated;
                     }
                     AssignTarget::OldColumn(col) => {
-                        // v7.39 (round 767, F31-D4) — PG accepts an
-                        // assignment to OLD too (same record-variable
-                        // rule; measured: AFTER UPDATE body running
-                        // `OLD.id := 5` succeeds and the table keeps
-                        // the real update). SPG has no owned OLD copy
-                        // on this path, so the write is accepted and
-                        // discarded — a later read of OLD.<col> in the
-                        // SAME body sees the original value, a niche
-                        // divergence ledgered in the F31 audit.
+                        // PG accepts an assignment to OLD too; SPG has no copy of OLD here,
+                        // so a later read of OLD.<col> still sees the original value
                         let _ = col;
                         let _ = evaluated;
                     }
@@ -831,6 +820,18 @@ fn execute_stmts(
                     }
                 }
             }
+            PlPgSqlStmtKind::Case {
+                selector,
+                branches,
+                else_branch,
+            } => {
+                let (x, other) = (selector.as_ref(), else_branch.as_deref());
+                let at = (&mut *current_new, old_row, &mut *locals, ctx);
+                match case_stmt::execute_case(x, branches, other, at, deferred)? {
+                    BodyOutcome::FellThrough => {}
+                    early => return Ok(early),
+                }
+            }
             PlPgSqlStmtKind::Raise {
                 level,
                 message,
@@ -949,11 +950,8 @@ fn execute_stmts(
                         message: resolved,
                     });
                 }
-                // v7.39 (round 757, F31-B3) — NOTICE / WARNING /
-                // INFO reach the client (the round-753 audit found
-                // them silently discarded here since v7.12.6); LOG
-                // and DEBUG are server-log levels PG does not send
-                // at the default client_min_messages.
+                // NOTICE / WARNING / INFO reach the client; LOG and DEBUG do not at
+                // the default client_min_messages
                 let severity = match level {
                     RaiseLevel::Notice => Some(crate::NoticeSeverity::Notice),
                     RaiseLevel::Warning => Some(crate::NoticeSeverity::Warning),
@@ -965,11 +963,8 @@ fn execute_stmts(
                 }
             }
             PlPgSqlStmtKind::SelectInto { var, body } => {
-                // v7.16.2 — execute via the engine callback the
-                // caller (Engine::exec_do_block) registered on
-                // ctx, assign the result to the local. Trigger
-                // path (no callback) errors loudly: SELECT INTO
-                // doesn't fit in a row-write loop.
+                // run through the callback a DO block or function registers; a
+                // trigger has none
                 let mut substituted = spg_sql::ast::Statement::Select((**body).clone());
                 substitute_trigger_context_in_statement(
                     &mut substituted,
@@ -1157,10 +1152,7 @@ fn execute_stmts(
                 body,
                 label,
             } => {
-                // v7.37.20 (20.6) — FOR <var> IN EXECUTE <expr> LOOP.
-                // Evaluate the expression at runtime to obtain a SQL
-                // string, parse it, run through the for_query_resolver,
-                // iterate rows same way ForQuery does.
+                // FOR <var> IN EXECUTE <expr> LOOP: the text is parsed and run once
                 let resolver =
                     ctx.for_query_resolver
                         .ok_or_else(|| TriggerError::UnsupportedConstruct {
@@ -1225,12 +1217,7 @@ fn execute_stmts(
                 body,
                 label,
             } => {
-                // v7.37.20 (20.5) — FOR <var> IN <SELECT> LOOP.
-                // Runs the SELECT once via the DO block's registered
-                // resolver, iterates rows, binds the first cell of
-                // each row to `var` as a scalar Value. Full record
-                // binding (var carrying all columns) queues with
-                // v7.40 record type infrastructure.
+                // FOR <var> IN <SELECT> LOOP: the SELECT runs once
                 let resolver = ctx.for_query_resolver.ok_or_else(|| {
                     TriggerError::UnsupportedConstruct {
                         function: ctx.function.into(),

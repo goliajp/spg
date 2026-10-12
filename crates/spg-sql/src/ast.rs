@@ -2252,14 +2252,8 @@ pub enum PlPgSqlStmtKind {
     /// for clarity in error reporting (PG also forbids it) — the
     /// executor errors with a clear "OLD is read-only" message.
     Assign { target: AssignTarget, value: Expr },
-    /// v7.16.2 — plpgsql `SELECT <projection> INTO <var>
-    /// [FROM …]` (mailrs round-10 migrate-042). The `body` is
-    /// the SELECT statement with the INTO clause stripped; the
-    /// engine runs it via `Engine::execute`, takes the first
-    /// row's first column, and assigns to the local variable
-    /// in the DECLARE scope. Single-column / single-row
-    /// queries only at v7.16.2; multi-target (`INTO a, b`) is
-    /// a v7.16.x follow-up.
+    /// `SELECT … INTO var [FROM …]`: `body` is the SELECT without INTO; its
+    /// first row binds `var`, and `var.<col>` for a record
     SelectInto {
         var: String,
         body: Box<SelectStatement>,
@@ -2287,12 +2281,15 @@ pub enum PlPgSqlStmtKind {
         branches: Vec<(Expr, Vec<PlPgSqlStmt>)>,
         else_branch: Vec<PlPgSqlStmt>,
     },
-    /// v7.12.6 — `RAISE <level> '<fmt>' [, args]*;`. Level is one
-    /// of `NOTICE` / `WARNING` / `INFO` / `LOG` / `DEBUG`
-    /// (logging — observable side effect only) or `EXCEPTION`
-    /// (aborts the trigger and propagates as an error). v7.12.6
-    /// supports the basic format-string substitution PG uses
-    /// (`%` placeholders consumed positionally).
+    /// 9.2.0 — `CASE [x] WHEN a, b THEN … [ELSE …] END CASE`. With `x`,
+    /// each WHEN value is compared with it, evaluated once; without, each
+    /// WHEN is a condition. No match and no ELSE is an error.
+    Case {
+        selector: Option<Expr>,
+        branches: Vec<(Vec<Expr>, Vec<PlPgSqlStmt>)>,
+        else_branch: Option<Vec<PlPgSqlStmt>>,
+    },
+    /// `RAISE <level> '<fmt>' [, args]*`, `%` taking the args in order
     Raise {
         level: RaiseLevel,
         message: String,
@@ -2306,30 +2303,15 @@ pub enum PlPgSqlStmtKind {
         detail: Option<Expr>,
         hint: Option<Expr>,
     },
-    /// v7.12.6 — embedded SQL statement inside the trigger body
-    /// (`INSERT INTO …`, `UPDATE …`, `DELETE FROM …`, `SELECT …`).
-    /// NEW.col / OLD.col references inside the embedded
-    /// statement's expression tree are substituted with the
-    /// current trigger context before the engine re-executes the
-    /// statement. Recursion depth into nested triggers is
-    /// bounded by the engine's existing trigger-fire guard.
+    /// an SQL statement in the body, NEW / OLD / locals substituted before
+    /// it runs
     EmbeddedSql(Box<Statement>),
-    /// v7.37.20 (20.14) — `ASSERT <condition> [, <message>];`. If
-    /// the condition evaluates falsy the trigger / DO block aborts
-    /// with the message (defaulting to a generic shape when none
-    /// is provided). Same propagation shape as `RAISE EXCEPTION`
-    /// — the error reaches the caller's query path. PG's behaviour
-    /// is identical except for a `plpgsql.check_asserts` GUC that
-    /// can disable the check globally; SPG always evaluates.
+    /// `ASSERT <condition> [, <message>]`: a false condition raises
     Assert {
         condition: Expr,
         message: Option<Expr>,
     },
-    /// v7.37.20 (20.3) — `WHILE <condition> LOOP <body> END LOOP;`.
-    /// Iterate the body while condition evaluates truthy. Iteration
-    /// count is bounded by `WHILE_LOOP_BUDGET` to prevent runaway
-    /// loops; the executor errors out when reached. EXIT / CONTINUE
-    /// inside the body queue with 20.2.
+    /// `WHILE <condition> LOOP <body> END LOOP`, bounded by an iteration budget
     While {
         condition: Expr,
         body: Vec<PlPgSqlStmt>,
@@ -2363,10 +2345,7 @@ pub enum PlPgSqlStmtKind {
         /// must agree with.
         label: Option<String>,
     },
-    /// v7.37.20 (20.2) — `EXIT [WHEN <condition>];` inside a loop.
-    /// Unconditional (no WHEN) or conditional (only breaks when
-    /// condition is truthy). Bubbles up as BodyOutcome::Break which
-    /// the enclosing loop catches. Outside a loop it's a no-op.
+    /// `EXIT [WHEN <condition>]`: leaves the enclosing loop
     Exit {
         when: Option<Expr>,
         /// 9.0.0 — `EXIT <label>` leaves the loop OR block that carries
@@ -2388,15 +2367,8 @@ pub enum PlPgSqlStmtKind {
     /// through the engine like an EmbeddedSql. USING <param_list>
     /// for placeholder binding queues with v7.40 PL/pgSQL epic.
     ExecuteDynamic { sql: Expr },
-    /// v7.37.20 (20.5) — `FOR <var> IN <select_body> LOOP <body>
-    /// END LOOP;`. Runs the SELECT once, iterates the resulting
-    /// rows, binds the first column of each row to `var` as a
-    /// scalar Value, then runs the body per iteration. EXIT /
-    /// CONTINUE / ASSERT / RAISE etc. propagate through the
-    /// enclosing loop's BodyOutcome discipline the same way
-    /// FOR range and WHILE do. Full record-binding (var as
-    /// composite carrying all columns) queues with v7.40 record
-    /// type infrastructure.
+    /// `FOR <var> IN <select> LOOP <body> END LOOP`: each row binds `var`
+    /// as SELECT … INTO does
     ForQuery {
         var: String,
         query: Box<SelectStatement>,
@@ -8004,6 +7976,29 @@ impl fmt::Display for PlPgSqlStmtKind {
                     }
                 }
                 f.write_str(" END IF")
+            }
+            Self::Case {
+                selector,
+                branches,
+                else_branch,
+            } => {
+                f.write_str("CASE")?;
+                if let Some(x) = selector {
+                    write!(f, " {x}")?;
+                }
+                let stmts = |f: &mut fmt::Formatter<'_>, body: &[PlPgSqlStmt]| {
+                    body.iter().try_for_each(|s| write!(f, " {s};"))
+                };
+                for (whens, body) in branches {
+                    let whens: Vec<String> = whens.iter().map(|w| format!("{w}")).collect();
+                    write!(f, " WHEN {} THEN", whens.join(", "))?;
+                    stmts(f, body)?;
+                }
+                if let Some(body) = else_branch {
+                    f.write_str(" ELSE")?;
+                    stmts(f, body)?;
+                }
+                f.write_str(" END CASE")
             }
             Self::Raise {
                 level,
