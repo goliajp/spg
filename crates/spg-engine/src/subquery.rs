@@ -461,12 +461,9 @@ impl Engine {
                 }
             }
             Expr::ScalarSubquery(inner) => {
-                // v7.29 (round-22 phase 3) — batch path first: a
-                // correlated scalar of the `inner_col = outer_col
-                // [ORDER BY … LIMIT 1]` shape evaluates ONCE as a
-                // grouped scan; per-row resolution becomes a map
-                // lookup. 23.5k per-group executions (~900 ms) became
-                // one scan + lookups.
+                // batch path first: an `inner_col = outer_col [ORDER BY …
+                // LIMIT 1]` scalar runs once as a grouped scan, then each
+                // row is a map lookup
                 // Cached by the inner statement's address, stable for the
                 // query and free to compute, unlike its rendered text.
                 if memo.is_some() {
@@ -517,13 +514,23 @@ impl Engine {
                         return Ok(());
                     }
                 }
-                // v6.2.6 — Memoize: build the cache key from the
-                // pre-substitution subquery repr + the outer row's
-                // values. Two outer rows with identical correlated
-                // values hit the same entry.
-                let cache_key = memo.as_ref().map(|_| memoize::CacheKey {
-                    subquery_repr: alloc::format!("{}", **inner),
-                    outer_values: row.values.iter().cloned().map(Value::into_owned).collect(),
+                // keyed by the subquery and the outer row's values; one that
+                // reads nothing outside itself has one answer for every row
+                let cat = self.active_catalog();
+                let cache_key = memo.as_deref_mut().map(|m| {
+                    let repr = alloc::format!("{}", **inner);
+                    let alone = *m
+                        .uncorrelated
+                        .entry(repr.clone())
+                        .or_insert_with(|| crate::uncorrelated::provably_uncorrelated(inner, cat));
+                    memoize::CacheKey {
+                        subquery_repr: repr,
+                        outer_values: if alone {
+                            Vec::new()
+                        } else {
+                            row.values.iter().cloned().map(Value::into_owned).collect()
+                        },
+                    }
                 });
                 if let (Some(cache), Some(k)) = (memo.as_deref_mut(), cache_key.as_ref())
                     && let Some(cached) = cache.get(k)
@@ -531,17 +538,8 @@ impl Engine {
                     *e = value_to_literal_expr(cached)?;
                     return Ok(());
                 }
-                // v7.37.x (docker-fair SCALARSQ attack) — direct PK probe
-                // fast path. The shape
-                //   (SELECT COUNT(*) FROM T WHERE T.pk = outer.col)
-                // — common SCALARSQ shape and what the docker-fair
-                // SCALARSQ benchmark exercises — is a 1-bit lookup:
-                // the probe either finds 1 row or 0. Skip
-                // `exec_select_cancel`'s parse / resolve / plan /
-                // aggregate roundtrip; do an index seek on T.pk
-                // directly and return `Int(0)` or `Int(1)`. PG with a
-                // cached prepared plan does roughly this; SCALARSQ
-                // drops from per-row ~3 µs to per-row ~100 ns.
+                // `(SELECT count(*) FROM T WHERE T.pk = outer.col)` is an
+                // index probe that finds one row or none
                 if let Some(v) = self.try_scalar_count_pk_eq_probe(inner, row, ctx)? {
                     *e = value_to_literal_expr(v)?;
                     return Ok(());
@@ -4209,7 +4207,7 @@ fn relation_name_matches(qualifier: &str, relation: &str) -> bool {
 /// an inner column as outer would splice the wrong row's value in,
 /// which is silently wrong; leaving it alone is the behaviour that was
 /// already there.
-fn inner_scope_column_names(
+pub(crate) fn inner_scope_column_names(
     s: &SelectStatement,
     cat: &spg_storage::Catalog,
 ) -> Option<alloc::collections::BTreeSet<alloc::string::String>> {

@@ -206,12 +206,8 @@ pub struct MemoizeCache {
     /// (so we don't re-analyse it per row). Turns 23.5k per-group
     /// executions into one grouped scan + 23.5k lookups.
     pub group_maps: alloc::collections::BTreeMap<String, Option<alloc::rc::Rc<GroupMap>>>,
-    /// v7.37.x (docker-fair SCALARSQ attack) — fast-path cache keyed
-    /// by `SelectStatement` pointer address. The repr-stringified
-    /// `group_maps` key cost ~500 ns of `alloc::format!` per outer
-    /// row; for hundreds-of-row LIMIT shapes that's still tens of µs
-    /// of pure repr churn. Per-row hit is a HashMap probe on a usize
-    /// key (the inner AST is stable for the SELECT's lifetime).
+    /// `group_maps` keyed by the inner statement's address, which is
+    /// stable for the SELECT and spares formatting its text per row.
     pub group_maps_by_ptr: hashbrown::HashMap<usize, Option<alloc::rc::Rc<GroupMap>>>,
     /// v7.34 (mailrs conn-pool P0) - decorrelated `[NOT] EXISTS`: subquery
     /// repr -> Some(semi/anti-join key-set) or None when the shape can't
@@ -241,6 +237,9 @@ pub struct MemoizeCache {
     /// list makes the tree huge — caching it makes the per-row
     /// dispatch O(log n) instead of O(24k list elements).
     pub has_subquery: alloc::collections::BTreeMap<usize, bool>,
+    /// scalar subquery text -> whether it reads nothing from outside
+    /// itself, so one answer serves every outer row
+    pub uncorrelated: alloc::collections::BTreeMap<String, bool>,
     max_entries: usize,
     max_bytes: usize,
     current_bytes: usize,
@@ -271,6 +270,7 @@ impl MemoizeCache {
             expr_plans: alloc::collections::BTreeMap::new(),
             in_sets: alloc::collections::BTreeMap::new(),
             has_subquery: alloc::collections::BTreeMap::new(),
+            uncorrelated: alloc::collections::BTreeMap::new(),
         }
     }
 

@@ -219,6 +219,7 @@ mod table_locks;
 pub mod tempstore;
 pub mod testkit;
 mod transaction;
+mod uncorrelated;
 mod unique_wait;
 pub(crate) use transaction::{TxStmtClass, classify_stmt_for_tx};
 pub mod triggers;
@@ -502,16 +503,9 @@ pub enum EngineError {
     /// really is killed; MariaDB reports it to the victim as
     /// `ERROR 1927 (70100) Connection was killed` and closes.
     ConnectionKilled,
-    /// v7.38 Epic P (panic isolation): a panic unwound out of
-    /// statement execution and was caught at the engine's
-    /// `execute_*` boundary (see `execute_in_with_cancel`). The
-    /// in-flight transaction's shadow was discarded (rollback) and
-    /// the engine left consistent; the caller sees this ordinary
-    /// error instead of a crashed process / poisoned lock. NOTE:
-    /// under the release `panic = "abort"` profile the process
-    /// aborts before any unwind, so this variant only ever surfaces
-    /// in dev/test (`panic = "unwind"`) — and in production once a
-    /// later slice flips the release profile to unwind.
+    /// A panic caught at the `execute_*` boundary: the transaction's
+    /// shadow was discarded and the engine left consistent. Under a
+    /// `panic = "abort"` profile the process aborts before this exists.
     Internal(String),
     /// 9.2.0 — the statement writes the committed database (a sequence, a
     /// trigger, a user function, DDL…) and was started in a read section,
