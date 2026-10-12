@@ -644,6 +644,7 @@ mod e2e_spawn_control_v7398;
 mod e2e_spg_stat_activity;
 mod e2e_spg_statistic;
 mod e2e_sq8;
+mod e2e_sql_fn_args_920;
 mod e2e_ssi_write_skew_round832;
 mod e2e_stat_query_sees_prepared_910;
 mod e2e_statement_clock_900;

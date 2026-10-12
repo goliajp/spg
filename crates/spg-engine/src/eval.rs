@@ -6530,31 +6530,8 @@ pub(crate) fn bind_user_fn_args(
     args: &[Value<'static>],
 ) -> Result<spg_sql::ast::SelectStatement, EvalError> {
     let mut bound = stmt.clone();
-    let mut binds: alloc::collections::BTreeMap<alloc::string::String, spg_sql::ast::Expr> =
-        alloc::collections::BTreeMap::new();
-    for (i, name) in arg_names.iter().enumerate() {
-        if name.is_empty() {
-            continue;
-        }
-        let shadowed = body_from_tables(stmt).iter().any(|t| {
-            cat.get(t).is_some_and(|tb| {
-                tb.schema()
-                    .columns
-                    .iter()
-                    .any(|c| c.name.eq_ignore_ascii_case(name))
-            })
-        });
-        if shadowed {
-            continue;
-        }
-        let v = args.get(i).cloned().unwrap_or(Value::Null);
-        let lit =
-            crate::substitute::value_to_literal_expr(v).map_err(|e| EvalError::TypeMismatch {
-                detail: alloc::format!("argument {name} cannot be bound into the body: {e}"),
-            })?;
-        binds.insert(name.to_ascii_lowercase(), lit);
-    }
-    substitute_arg_refs_in_select(&mut bound, &binds);
+    let binds = arg_binds(arg_names, args)?;
+    substitute_arg_refs_in_select(cat, &mut bound, &binds);
     let params = crate::substitute::Params {
         values: args,
         oids: &[],
@@ -6566,6 +6543,37 @@ pub(crate) fn bind_user_fn_args(
         }
     })?;
     Ok(bound)
+}
+
+type ArgBinds = alloc::collections::BTreeMap<alloc::string::String, spg_sql::ast::Expr>;
+
+/// Each named argument as the literal its value is, by lower-cased name.
+fn arg_binds(
+    arg_names: &[alloc::string::String],
+    args: &[Value<'static>],
+) -> Result<ArgBinds, EvalError> {
+    let mut binds = ArgBinds::new();
+    for (name, v) in arg_names.iter().zip(args).filter(|(n, _)| !n.is_empty()) {
+        let lit = crate::substitute::value_to_literal_expr(v.clone()).map_err(|e| {
+            EvalError::TypeMismatch {
+                detail: alloc::format!("argument {name} cannot be bound into the body: {e}"),
+            }
+        })?;
+        binds.insert(name.to_ascii_lowercase(), lit);
+    }
+    Ok(binds)
+}
+
+/// A function body that is one expression, its arguments bound in its
+/// subqueries: a subquery's own FROM sees no outer column to read them by.
+pub(crate) fn bind_user_fn_args_expr(
+    cat: &spg_storage::Catalog,
+    e: &mut spg_sql::ast::Expr,
+    arg_names: &[alloc::string::String],
+    args: &[Value<'static>],
+) -> Result<(), EvalError> {
+    substitute_arg_refs(cat, e, &arg_binds(arg_names, args)?);
+    Ok(())
 }
 
 /// The base tables a function body's FROM names — used to decide whether an
@@ -6583,94 +6591,65 @@ fn body_from_tables(
     out
 }
 
-/// Replace every bare reference to an argument name with its literal value.
+/// Replace every bare reference to an argument name with its literal value,
+/// in `stmt` and its subqueries. A column of a SELECT's own tables hides an
+/// argument of its name, there and below, as in PG.
 fn substitute_arg_refs_in_select(
+    cat: &spg_storage::Catalog,
     stmt: &mut spg_sql::ast::SelectStatement,
-    binds: &alloc::collections::BTreeMap<alloc::string::String, spg_sql::ast::Expr>,
+    binds: &ArgBinds,
 ) {
-    use spg_sql::ast::{Expr, SelectItem};
-    fn walk(e: &mut Expr, binds: &alloc::collections::BTreeMap<alloc::string::String, Expr>) {
-        match e {
-            Expr::Column(c) => {
-                if c.qualifier.is_none()
-                    && let Some(lit) = binds.get(&c.name.to_ascii_lowercase())
-                {
-                    *e = lit.clone();
-                }
+    let tables = body_from_tables(stmt);
+    let hidden = |name: &str| {
+        tables.iter().any(|t| {
+            cat.get(t).is_some_and(|tb| {
+                tb.schema()
+                    .columns
+                    .iter()
+                    .any(|c| c.name.eq_ignore_ascii_case(name))
+            })
+        })
+    };
+    let binds: alloc::collections::BTreeMap<_, _> = binds
+        .iter()
+        .filter(|(n, _)| !hidden(n))
+        .map(|(n, e)| (n.clone(), e.clone()))
+        .collect();
+    // every slot of the statement, a FROM item's function arguments too;
+    // the visitor never fails
+    let _ = crate::substitute::walk_select_exprs_mut(stmt, &mut |e| {
+        substitute_arg_refs(cat, e, &binds);
+        Ok(())
+    });
+}
+
+fn substitute_arg_refs(cat: &spg_storage::Catalog, e: &mut spg_sql::ast::Expr, binds: &ArgBinds) {
+    use spg_sql::ast::Expr;
+    crate::expr_analysis::rewrite_nodes_mut(e, &mut |n| match n {
+        Expr::Column(c) if c.qualifier.is_none() => match binds.get(&c.name.to_ascii_lowercase()) {
+            Some(lit) => {
+                *n = lit.clone();
+                true
             }
-            Expr::Binary { lhs, rhs, .. } => {
-                walk(lhs, binds);
-                walk(rhs, binds);
-            }
-            Expr::Unary { expr, .. } | Expr::Cast { expr, .. } => walk(expr, binds),
-            Expr::FunctionCall { args, .. } => args.iter_mut().for_each(|a| walk(a, binds)),
-            Expr::Case {
-                operand,
-                branches,
-                else_branch,
-            } => {
-                if let Some(o) = operand {
-                    walk(o, binds);
-                }
-                for (c, v) in branches.iter_mut() {
-                    walk(c, binds);
-                    walk(v, binds);
-                }
-                if let Some(x) = else_branch {
-                    walk(x, binds);
-                }
-            }
-            Expr::InList { expr, list, .. } => {
-                walk(expr, binds);
-                list.iter_mut().for_each(|it| walk(it, binds));
-            }
-            Expr::AnyAll { expr, array, .. } => {
-                walk(expr, binds);
-                walk(array, binds);
-            }
-            Expr::Array(items) => items.iter_mut().for_each(|it| walk(it, binds)),
-            Expr::ArraySubscript { target, index } => {
-                walk(target, binds);
-                walk(index, binds);
-            }
-            _ => {}
+            None => false,
+        },
+        Expr::ScalarSubquery(sub) | Expr::Exists { subquery: sub, .. } => {
+            substitute_arg_refs_in_select(cat, sub, binds);
+            true
         }
-    }
-    for item in &mut stmt.items {
-        if let SelectItem::Expr { expr, .. } = item {
-            walk(expr, binds);
+        Expr::InSubquery { expr, subquery, .. } => {
+            substitute_arg_refs(cat, expr, binds);
+            substitute_arg_refs_in_select(cat, subquery, binds);
+            true
         }
-    }
-    if let Some(w) = &mut stmt.where_ {
-        walk(w, binds);
-    }
-    if let Some(h) = &mut stmt.having {
-        walk(h, binds);
-    }
-    if let Some(gs) = &mut stmt.group_by {
-        gs.iter_mut().for_each(|g| walk(g, binds));
-    }
-    for o in &mut stmt.order_by {
-        walk(&mut o.expr, binds);
-    }
-    if let Some(from) = &mut stmt.from {
-        for j in &mut from.joins {
-            if let Some(on) = &mut j.on {
-                walk(on, binds);
-            }
+        Expr::RowInSubquery { row, subquery, .. } | Expr::RowCmpSubquery { row, subquery, .. } => {
+            row.iter_mut()
+                .for_each(|r| substitute_arg_refs(cat, r, binds));
+            substitute_arg_refs_in_select(cat, subquery, binds);
+            true
         }
-    }
-    // v7.39 (read01 round 69) — the UNION peers. A body like
-    // `SELECT k UNION ALL SELECT k * 10` has its second half in `unions`, and
-    // leaving it unsubstituted made the argument look like a missing column.
-    for (_, peer) in &mut stmt.unions {
-        substitute_arg_refs_in_select(peer, binds);
-    }
-    for cte in &mut stmt.ctes {
-        if let Some(s) = cte.body.as_select_mut() {
-            substitute_arg_refs_in_select(s, binds);
-        }
-    }
+        _ => false,
+    });
 }
 
 /// The cast target for a type a routine declares as written: `bigint[]`

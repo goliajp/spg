@@ -25,12 +25,7 @@ mod visibility;
 /// }`), so dispatch skips the per-call `to_ascii_lowercase()`
 /// allocation. Equivalent to `apply_function` for any already-
 /// lowercase input.
-// v7.37.9 T3 S6 — args relaxed from `&[Value<'static>]` to
-// `&[Value<'_>]` so the Step VM's borrow-bearing stack slice can be
-// passed in directly (no per-row Vec materialise). The dispatch body
-// reads args by reference and constructs the result owned, so the
-// lifetime relaxation is a pure signature widening — no behaviour
-// change.
+// args borrow (`&[Value<'_>]`) so the Step VM passes its stack slice
 pub(super) fn apply_function_lower(
     name_lower: &str,
     args: &[Value<'_>],
@@ -19456,6 +19451,10 @@ pub(crate) fn call_user_function<'v>(
                 ),
             });
         };
+        let mut body_expr = body_expr;
+        if let Some(cat) = ctx.catalog {
+            crate::eval::bind_user_fn_args_expr(cat, &mut body_expr, &names, &row.values)?;
+        }
         engine
             .eval_expr_with_correlated(&body_expr, &row, &child, crate::CancelToken::none(), None)
             .map_err(crate::plpgsql::errors::engine_to_eval)?
