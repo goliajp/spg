@@ -26,14 +26,19 @@ fn is_bool(v: &str) -> Option<bool> {
     }
 }
 
+/// PostgreSQL's refusal of a `check_option` value.
+pub(crate) fn invalid_check_option(value: &str) -> EngineError {
+    invalid(alloc::format!(
+        "invalid value for enum option \"check_option\": {value}\nDETAIL:  Valid values are \"local\" and \"cascaded\"."
+    ))
+}
+
 /// `check_option`'s value, refused as PostgreSQL refuses it.
 fn check_option_of(value: &str) -> Result<ViewCheckOption, EngineError> {
     match value.to_ascii_lowercase().as_str() {
         "local" => Ok(ViewCheckOption::Local),
         "cascaded" => Ok(ViewCheckOption::Cascaded),
-        _ => Err(invalid(alloc::format!(
-            "invalid value for enum option \"check_option\": {value}\nDETAIL:  Valid values are \"local\" and \"cascaded\"."
-        ))),
+        _ => Err(invalid_check_option(value)),
     }
 }
 
@@ -65,13 +70,22 @@ fn checked(
 
 impl Engine {
     /// `CREATE VIEW … WITH (…)`: the options checked, `check_option` moved
-    /// into the statement's check option.
+    /// into the statement's check option. An invalid `check_option` comes
+    /// back to be refused once the view proves updatable, PG's order.
     pub(crate) fn take_view_options(
         &self,
         s: &mut spg_sql::ast::CreateViewStatement,
-    ) -> Result<Vec<RelOption>, EngineError> {
-        let opts = core::mem::take(&mut s.options);
-        checked(&opts, &mut s.check_option)
+    ) -> Result<(Vec<RelOption>, Option<String>), EngineError> {
+        let mut opts = core::mem::take(&mut s.options);
+        let bad = opts
+            .iter()
+            .find(|(n, v)| n == "check_option" && check_option_of(v).is_err())
+            .map(|(_, v)| v.clone());
+        if bad.is_some() {
+            opts.retain(|(n, _)| n != "check_option");
+            s.check_option = Some(ViewCheckOption::Cascaded);
+        }
+        Ok((checked(&opts, &mut s.check_option)?, bad))
     }
 
     /// A check option is only for a view a write can go through.

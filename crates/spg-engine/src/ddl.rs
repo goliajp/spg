@@ -5952,22 +5952,15 @@ impl Engine {
             self.refresh_temp_prefix();
             return Ok(result);
         }
-        let options = self.take_view_options(&mut s)?;
-        // v7.39 (round 151) — PG rejects data-modifying CTEs in a view
-        // body (DefineView, view.c): the definition would run the write
-        // on every reference. Read-only WITH is fine.
+        let (options, bad_check) = self.take_view_options(&mut s)?;
+        // a view body may not write: every reference would run it
         if s.body.ctes.iter().any(|c| c.body.is_modifying()) {
             return Err(EngineError::Unsupported(
                 "views must not contain data-modifying statements in WITH".into(),
             ));
         }
-        // v7.39 (read01 round 81) — CREATE OR REPLACE VIEW may only APPEND
-        // columns; PG forbids renaming, dropping, reordering or retyping an
-        // existing column ("cannot change name of view column …", "cannot drop
-        // columns from view", "cannot change data type of view column …"). SPG
-        // let every one of these through and silently swapped the view's shape,
-        // so a downstream `SELECT known_col FROM v` would start resolving to a
-        // different column, or vanish — data corruption disguised as a DDL.
+        // CREATE OR REPLACE VIEW may only append columns, as on PG: renaming,
+        // dropping, reordering or retyping one is refused
         if s.or_replace && self.active_catalog().has_view(&s.name) {
             self.check_view_replace_columns(&s)?;
         }
@@ -6028,6 +6021,9 @@ impl Engine {
         self.store_view_options(&stored, options);
         if check_option != 0 {
             self.require_check_option_target(&stored)?;
+        }
+        if let Some(v) = bad_check {
+            return Err(crate::view_options::invalid_check_option(&v));
         }
         Ok(QueryResult::CommandOk {
             affected: 0,

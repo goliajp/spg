@@ -12,6 +12,9 @@ use spg_sql::ast::{Expr, InsertStatement, SelectItem};
 pub(crate) mod merge_returning;
 pub(crate) mod returning;
 mod source_leaves;
+mod view_shape;
+
+pub(crate) use view_shape::ViewNotUpdatable;
 
 use merge_returning::MergeRetRecord;
 
@@ -103,42 +106,6 @@ fn compose_view_maps(a: &[(String, String)], b: &[(String, String)]) -> Vec<(Str
             (outer.clone(), base)
         })
         .collect()
-}
-
-/// Why a view is not auto-updatable: one reason, by PG's precedence
-/// set-op > DISTINCT > GROUP BY > WITH > LIMIT/OFFSET > not-a-single-table.
-/// `Unsupported` is a shape PG may update and SPG cannot redirect yet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ViewNotUpdatable {
-    SetOp,
-    Distinct,
-    GroupBy,
-    With,
-    LimitOffset,
-    NotSingleTable,
-    Unsupported,
-}
-
-impl ViewNotUpdatable {
-    /// PG's DETAIL line, verbatim from PG 18.4.
-    fn detail(self) -> &'static str {
-        match self {
-            Self::SetOp => {
-                "Views containing UNION, INTERSECT, or EXCEPT are not automatically updatable."
-            }
-            Self::Distinct => "Views containing DISTINCT are not automatically updatable.",
-            Self::GroupBy => "Views containing GROUP BY are not automatically updatable.",
-            Self::With => "Views containing WITH are not automatically updatable.",
-            Self::LimitOffset => {
-                "Views containing LIMIT or OFFSET are not automatically updatable."
-            }
-            Self::NotSingleTable => {
-                "Views that do not select from a single table or view are not automatically \
-                 updatable."
-            }
-            Self::Unsupported => "This view shape is not auto-updatable in SPG.",
-        }
-    }
 }
 
 /// The verb-dependent halves of PG's non-updatable-view error.
@@ -293,14 +260,20 @@ fn view_redirect_checked(
     if select.distinct {
         return Err(ViewNotUpdatable::Distinct);
     }
-    if select.group_by.is_some() || select.group_by_all || select.having.is_some() {
+    if select.group_by.is_some() || select.group_by_all {
         return Err(ViewNotUpdatable::GroupBy);
+    }
+    if select.having.is_some() {
+        return Err(ViewNotUpdatable::Having);
     }
     if !select.ctes.is_empty() {
         return Err(ViewNotUpdatable::With);
     }
     if select.limit.is_some() || select.offset.is_some() {
         return Err(ViewNotUpdatable::LimitOffset);
+    }
+    if let Some(why) = view_shape::item_reason(catalog, &select.items) {
+        return Err(why);
     }
     let from = select
         .from
@@ -344,15 +317,9 @@ fn view_redirect_checked(
                     out_cols.push((name, Some(c.name.clone()), None));
                 }
                 other => {
-                    // v7.39 (round 154) — a computed column keeps the view
-                    // auto-updatable ONLY for plain expressions at the leaf
-                    // level: an aggregate (`SELECT max(v) …`) makes the
-                    // whole view non-updatable in PG, and window / SRF /
-                    // subquery shapes stay conservatively rejected too.
-                    if !is_leaf
-                        || crate::aggregate::contains_aggregate(other)
-                        || expr_mentions_subquery_or_window(other)
-                    {
+                    // a computed column keeps the view updatable at the leaf
+                    // level; over a nested view SPG cannot redirect it yet
+                    if !is_leaf {
                         return Err(ViewNotUpdatable::Unsupported);
                     }
                     let name = alias.clone().unwrap_or_else(|| String::from("?column?"));
@@ -522,21 +489,6 @@ fn view_redirect_checked(
 /// v7.39 (round 154) — shapes that make a view non-auto-updatable even
 /// as a "computed column": subqueries and window functions (aggregates
 /// are checked separately via `contains_aggregate`).
-fn expr_mentions_subquery_or_window(e: &spg_sql::ast::Expr) -> bool {
-    if crate::subquery::expr_has_subquery(e) {
-        return true;
-    }
-    let mut found = false;
-    let mut probe = e.clone();
-    crate::expr_analysis::rewrite_nodes_mut(&mut probe, &mut |n| {
-        if matches!(n, spg_sql::ast::Expr::WindowFunction { .. }) {
-            found = true;
-        }
-        false
-    });
-    found
-}
-
 /// v7.39 (round 154) — PG's error for a write that targets a computed
 /// (expression) view column; the view stays auto-updatable otherwise.
 /// `verb` is "insert into" / "update" / "merge into" (PG varies it by
