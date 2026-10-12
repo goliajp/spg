@@ -410,9 +410,8 @@ impl BodyCtx<'_> {
     }
 }
 
-/// 9.0.0 (A4b) — the word PostgreSQL puts after `at` in a `CONTEXT`
-/// line. Measured on 18.6: `line 2 at RAISE`, `line 3 at assignment`,
-/// `line 4 at SQL statement`, `line 2 at IF`.
+/// 9.0.0 (A4b) — the word PostgreSQL 18.6 puts after `at` in a `CONTEXT`
+/// line: `line 2 at RAISE`, `line 4 at FOR over SELECT rows`.
 fn plpgsql_stmt_kind_name(kind: &PlPgSqlStmtKind) -> &'static str {
     match kind {
         PlPgSqlStmtKind::Block(_) => "block",
@@ -424,11 +423,11 @@ fn plpgsql_stmt_kind_name(kind: &PlPgSqlStmtKind) -> &'static str {
         PlPgSqlStmtKind::ReturnNext(_) => "RETURN NEXT",
         PlPgSqlStmtKind::ReturnQuery(_) => "RETURN QUERY",
         PlPgSqlStmtKind::EmbeddedSql(_) => "SQL statement",
-        PlPgSqlStmtKind::Loop { .. }
-        | PlPgSqlStmtKind::ForRange { .. }
-        | PlPgSqlStmtKind::ForQuery { .. }
-        | PlPgSqlStmtKind::ForExecute { .. }
-        | PlPgSqlStmtKind::While { .. } => "loop",
+        PlPgSqlStmtKind::Loop { .. } => "loop",
+        PlPgSqlStmtKind::ForRange { .. } => "FOR with integer loop variable",
+        PlPgSqlStmtKind::ForQuery { .. } => "FOR over SELECT rows",
+        PlPgSqlStmtKind::ForExecute { .. } => "FOR over EXECUTE statement",
+        PlPgSqlStmtKind::While { .. } => "WHILE",
         PlPgSqlStmtKind::Exit { .. } => "EXIT",
         PlPgSqlStmtKind::Continue { .. } => "CONTINUE",
         PlPgSqlStmtKind::Assert { .. } => "ASSERT",
@@ -1563,7 +1562,10 @@ pub(crate) fn error_state(err: &TriggerError) -> (alloc::borrow::Cow<'static, st
         ),
         TriggerError::Sql {
             sqlstate, message, ..
-        } => (sqlstate.clone(), message.clone()),
+        } => (
+            sqlstate.clone(),
+            crate::sqlstate::split_detail_and_hint(message).0.into(),
+        ),
         TriggerError::EvalFailed { cause, .. } => {
             crate::sqlstate::error_to_wire(&crate::EngineError::Eval(cause.clone()))
         }
@@ -2229,11 +2231,7 @@ fn eval_with_new_old_and_locals(
             }
             match resolver(&stmt) {
                 Ok(v) => *node = value_to_literal_expr(&[], 0, v),
-                Err(e) => {
-                    failure = Some(EvalError::TypeMismatch {
-                        detail: alloc::format!("{e}"),
-                    });
-                }
+                Err(e) => failure = Some(crate::plpgsql::errors::into_eval_error(e)),
             }
         });
         if let Some(e) = failure {

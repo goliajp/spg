@@ -9,6 +9,7 @@ use spg_storage::{StorageError, Value};
 
 use crate::{CancelToken, Engine, EngineError, QueryResult, eval, triggers};
 
+pub(crate) mod errors;
 pub(crate) mod records;
 mod routine;
 mod subqueries;
@@ -84,17 +85,22 @@ impl Engine {
         // for interior mutability since the closure is
         // Fn-shaped.
         let engine_cell = core::cell::RefCell::new(&mut *self);
+        // the engine error a statement failed with: an error no handler
+        // caught leaves the DO with the SQLSTATE and message the statement
+        // itself would have had, and a wait (`LockWouldBlock`) reaches the
+        // host as a wait
+        let failed_with: core::cell::RefCell<Option<EngineError>> = core::cell::RefCell::new(None);
+        let failed = |e: EngineError| {
+            let out = errors::sql_error("DO", &e);
+            *failed_with.borrow_mut() = Some(e);
+            out
+        };
         let resolver_fn =
             |stmt: &spg_sql::ast::Statement| -> Result<Value<'static>, triggers::TriggerError> {
                 let mut eng = engine_cell.borrow_mut();
                 let r = eng
                     .execute_stmt_with_cancel(stmt.clone(), CancelToken::none())
-                    .map_err(|e| triggers::TriggerError::EvalFailed {
-                        function: "DO".into(),
-                        cause: eval::EvalError::TypeMismatch {
-                            detail: alloc::format!("SELECT … INTO failed: {e}"),
-                        },
-                    })?;
+                    .map_err(failed)?;
                 match r {
                     QueryResult::Rows { rows, .. } => match rows.into_iter().next() {
                         Some(row) => Ok(row.values.into_iter().next().unwrap_or(Value::Null)),
@@ -120,12 +126,7 @@ impl Engine {
             let mut eng = engine_cell.borrow_mut();
             let r = eng
                 .execute_stmt_with_cancel(stmt.clone(), CancelToken::none())
-                .map_err(|e| triggers::TriggerError::EvalFailed {
-                    function: "DO".into(),
-                    cause: eval::EvalError::TypeMismatch {
-                        detail: alloc::format!("FOR IN SELECT failed: {e}"),
-                    },
-                })?;
+                .map_err(failed)?;
             match r {
                 QueryResult::Rows { columns, rows } => Ok((
                     columns.iter().map(|c| c.name.clone()).collect(),
@@ -142,38 +143,11 @@ impl Engine {
         let raise_sink = triggers::NoticeSink::default();
         // 8.0.3 — writes run in place, so an `EXCEPTION` clause can catch
         // what they raise; see `triggers::execute_do_block_live`.
-        //
-        // The engine error a write failed with is kept beside the walk:
-        // an error no handler caught leaves the DO with the SQLSTATE and
-        // message the statement itself would have had, and a wait
-        // (`LockWouldBlock`) reaches the host as a wait.
-        let failed_with: core::cell::RefCell<Option<EngineError>> = core::cell::RefCell::new(None);
         let write_fn = |stmt: &spg_sql::ast::Statement| -> Result<(), triggers::TriggerError> {
             let mut eng = engine_cell.borrow_mut();
-            match eng.execute_stmt_with_cancel(stmt.clone(), CancelToken::none()) {
-                Ok(_) => Ok(()),
-                Err(e) => {
-                    let (sqlstate, message) = match &e {
-                        EngineError::LockWouldBlock | EngineError::Cancelled => (
-                            alloc::borrow::Cow::Borrowed(triggers::INTERNAL_WAIT_SQLSTATE),
-                            alloc::format!("{e}"),
-                        ),
-                        other => {
-                            // SQLERRM is the primary message alone, as PG's is.
-                            let (code, full) = crate::sqlstate::error_to_wire(other);
-                            let (main, _, _) = crate::sqlstate::split_detail_and_hint(&full);
-                            let main = crate::sqlstate::without_table_suffix(&code, main);
-                            (code, alloc::string::String::from(main))
-                        }
-                    };
-                    *failed_with.borrow_mut() = Some(e);
-                    Err(triggers::TriggerError::Sql {
-                        function: "DO".into(),
-                        sqlstate,
-                        message,
-                    })
-                }
-            }
+            eng.execute_stmt_with_cancel(stmt.clone(), CancelToken::none())
+                .map(|_| ())
+                .map_err(failed)
         };
         // The block savepoint. The catalog is persistent, so the snapshot is
         // O(1), and putting it back puts the tables' redo buffers back with

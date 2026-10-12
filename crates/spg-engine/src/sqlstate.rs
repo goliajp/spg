@@ -54,7 +54,9 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         let (code, msg) = classify(inner);
         return (code, alloc::format!("{msg}\n{hint}"));
     }
-    if let EngineError::Raised { sqlstate, message } = e {
+    if let EngineError::Raised { sqlstate, message }
+    | EngineError::Eval(crate::eval::EvalError::Raised { sqlstate, message }) = e
+    {
         return (sqlstate.clone(), message.clone());
     }
     if let EngineError::Cancelled = e {
@@ -192,10 +194,8 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         return (alloc::borrow::Cow::Borrowed(code), msg);
     }
     let msg = e.to_string();
-    // Constraint violations take their class-23 codes (23505, 23502, 23503,
-    // 23514) so clients can branch on them; the "violation" / "NOT NULL
-    // column" qualifiers keep DDL errors that merely mention a constraint
-    // kind from being misclassified.
+    // constraint violations take their class-23 codes; the qualifiers keep
+    // DDL errors that merely mention a constraint kind out of them
     let code = if msg.contains("cannot drop the currently open database")
         || msg.contains("current user cannot be dropped")
         || msg.contains("session user cannot be dropped")

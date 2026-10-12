@@ -816,16 +816,12 @@ pub enum EvalError {
     TypeMismatch {
         detail: String,
     },
-    /// v6.1.1 — `$N` reference past the number of bound parameters.
-    /// Either the client sent too few in Bind, or the SQL has a
-    /// placeholder the prepared statement didn't account for.
+    /// `$N` past the number of parameters bound
     PlaceholderOutOfRange {
         n: u16,
         bound: u16,
     },
-    /// v7.38 (read01 P3.25) — the expression tree recursed deep enough to
-    /// threaten a native stack overflow; we bail out with an error the way
-    /// PG's `check_stack_depth()` does instead of aborting the process.
+    /// the expression tree recursed deep enough to threaten a stack overflow
     StackDepthExceeded,
     /// 9.2.0 — a call reached a plpgsql body that writes, which only a
     /// caller holding the engine writably can run: the function, and the
@@ -833,6 +829,12 @@ pub enum EvalError {
     WritingCall {
         def: alloc::boxed::Box<spg_storage::FunctionDef>,
         args: Vec<Value<'static>>,
+    },
+    /// 9.2.0 — an error a plpgsql body raised, or a statement in it failed
+    /// with, as its SQLSTATE and message.
+    Raised {
+        sqlstate: alloc::borrow::Cow<'static, str>,
+        message: String,
     },
 }
 
@@ -890,6 +892,7 @@ impl core::fmt::Display for EvalError {
                  SELECT with no FROM calls it",
                 spg_sql::namespace::bare_of(&def.name)
             ),
+            Self::Raised { message, .. } => f.write_str(message),
         }
     }
 }
@@ -6511,9 +6514,7 @@ impl crate::Engine {
         let as_role = def.security_definer.then(|| def.owner.as_deref()).flatten();
         let out = self
             .exec_select_cancel_as(&bound, crate::CancelToken::none(), as_role)
-            .map_err(|e| EvalError::TypeMismatch {
-                detail: alloc::format!("function {:?}: {e}", def.name),
-            })?;
+            .map_err(crate::plpgsql::errors::engine_to_eval)?;
         let crate::QueryResult::Rows { rows, .. } = out else {
             return Ok(Value::Null);
         };
@@ -6744,12 +6745,7 @@ impl crate::Engine {
             };
             let r = self
                 .exec_select_cancel(s, crate::CancelToken::none())
-                .map_err(|e| crate::triggers::TriggerError::EvalFailed {
-                    function: def.name.clone(),
-                    cause: EvalError::TypeMismatch {
-                        detail: alloc::format!("SELECT … INTO failed: {e}"),
-                    },
-                })?;
+                .map_err(|e| crate::plpgsql::errors::sql_error(&def.name, &e))?;
             match r {
                 crate::QueryResult::Rows { rows, .. } => Ok(rows
                     .into_iter()
@@ -6777,12 +6773,7 @@ impl crate::Engine {
             };
             let r = self
                 .exec_select_cancel(s, crate::CancelToken::none())
-                .map_err(|e| crate::triggers::TriggerError::EvalFailed {
-                    function: def.name.clone(),
-                    cause: EvalError::TypeMismatch {
-                        detail: alloc::format!("FOR … IN SELECT failed: {e}"),
-                    },
-                })?;
+                .map_err(|e| crate::plpgsql::errors::sql_error(&def.name, &e))?;
             match r {
                 crate::QueryResult::Rows { columns, rows } => Ok((
                     columns.iter().map(|c| c.name.clone()).collect(),
@@ -6804,9 +6795,7 @@ impl crate::Engine {
             None,
             None,
         )
-        .map_err(|e| EvalError::TypeMismatch {
-            detail: alloc::format!("{e}"),
-        })?;
+        .map_err(crate::plpgsql::errors::into_eval_error)?;
         crate::writing_calls::scalar_result(def, out)
     }
 }
@@ -6840,12 +6829,7 @@ impl crate::Engine {
                 });
             };
             self.exec_select_cancel(s, crate::CancelToken::none())
-                .map_err(|e| crate::triggers::TriggerError::EvalFailed {
-                    function: def.name.clone(),
-                    cause: EvalError::TypeMismatch {
-                        detail: alloc::format!("{what} failed: {e}"),
-                    },
-                })
+                .map_err(|e| crate::plpgsql::errors::sql_error(&def.name, &e))
         };
         let select_into = |stmt: &spg_sql::ast::Statement| -> Result<
             Value<'static>,
@@ -6887,9 +6871,7 @@ impl crate::Engine {
             Some(&sink),
             None,
         )
-        .map_err(|e| EvalError::TypeMismatch {
-            detail: alloc::format!("{e}"),
-        })?;
+        .map_err(crate::plpgsql::errors::into_eval_error)?;
         Ok(sink.into_inner())
     }
 }

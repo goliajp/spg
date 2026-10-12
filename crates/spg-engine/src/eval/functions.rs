@@ -19490,9 +19490,7 @@ pub(crate) fn call_user_function<'v>(
         };
         engine
             .eval_expr_with_correlated(&body_expr, &row, &child, crate::CancelToken::none(), None)
-            .map_err(|e| EvalError::TypeMismatch {
-                detail: format!("function {:?}: {e}", def.name),
-            })?
+            .map_err(crate::plpgsql::errors::engine_to_eval)?
     } else {
         crate::eval::eval_expr(&body_expr, &row, &child)?
     };
