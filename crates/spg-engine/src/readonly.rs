@@ -190,31 +190,10 @@ impl Engine {
         self.execute_readonly_with_cancel(sql, CancelToken::none())
     }
 
-    /// v7.37.x (SPGS PROJ wire encode tax) — read-path streaming
-    /// SELECT. Parses the SQL, applies the same statement-level
-    /// rewrites the read path does (`rewrite_clock_calls`,
-    /// `resolve_order_by_position`, `reorder::reorder_joins`), then
-    /// drives the streaming SELECT executor with the caller's emit
-    /// callback. For PROJ-shape SQLs (joined non-aggregate projection
-    /// of bound columns over thousands of rows) the engine produces
-    /// each row to the emit fn WITHOUT materialising the result into
-    /// `Vec<Row<'static>>` — the per-cell `.cloned()` and per-row
-    /// `Row::new(values)` disappear. On the 25 k-row PROJ shape
-    /// that's about 4 ms saved (one less full result allocation pass
-    /// at the engine output boundary).
-    ///
-    /// Returns the surviving row count emitted (post-WHERE,
-    /// post-LIMIT) for the `CommandComplete` tag. Non-SELECT
-    /// statements surface as `Unsupported` so the caller can fall
-    /// back to the materialising read path.
-    /// v7.37.x (docker-fair SCALARSQ wire-overhead attack) — prepared-
-    /// SelectStatement variant. Caller has already run
-    /// `parser::parse_statement_with` + `rewrite_clock_calls` +
-    /// `resolve_order_by_position` + `reorder::reorder_joins` (the
-    /// per-connection parse cache in spg-server's pgwire layer caches
-    /// the post-prepare AST and re-applies `rewrite_clock_calls` per
-    /// invocation since the clock value embedded in the AST drifts).
-    /// Otherwise identical to the SQL-string entry point.
+    /// A SELECT parsed and pre-passed for a caller's statement cache;
+    /// `clock_folded` says it holds this run's instant and may not be
+    /// cached. Constant casts to timestamptz stay unfolded here: each run
+    /// folds them in its session zone (`Engine::zone_folded`).
     pub fn prepare_select_streaming(&self, sql: &str) -> Result<PreparedSelect, EngineError> {
         let mut stmt = parser::parse_statement_with(sql, self.sql_dialect())?;
         // r1043 — the shared pre-pass. This was the third copy of the
@@ -251,6 +230,7 @@ impl Engine {
         self.install_statement_names();
         // one clock reading for this statement (`Engine::begin_statement`)
         let _stmt_clock = self.begin_statement();
+        let s = &*self.zone_folded(s);
         self.exec_select_cancel(s, cancel)
     }
 
@@ -289,6 +269,7 @@ impl Engine {
         self.install_statement_names();
         // one clock reading for this statement (`Engine::begin_statement`)
         let _stmt_clock = self.begin_statement();
+        let s = &*self.zone_folded(s);
         // v7.39 (read01 round 57) — this path can short-circuit STRAIGHT into
         // the scalarsq streaming executor, below `exec_select_cancel` and its
         // gate. Check here too.
@@ -347,6 +328,7 @@ impl Engine {
         self.install_statement_names();
         // one clock reading for this statement (`Engine::begin_statement`)
         let _stmt_clock = self.begin_statement();
+        let s = &*self.zone_folded(s);
         if self.read_calls_changing_function(s) {
             return Err(EngineError::NeedsWriteSection);
         }
@@ -399,6 +381,7 @@ impl Engine {
         // statement's `EXPLAIN ANALYZE` on the same connection, because
         // EXPLAIN went through `prepare` and the query did not.
         self.preprocess(&mut stmt);
+        self.fold_zone_casts(&mut stmt);
         let Statement::Select(s) = stmt else {
             return Err(EngineError::Unsupported(
                 "execute_readonly_select_streaming: not a SELECT".into(),
@@ -445,6 +428,7 @@ impl Engine {
         // the same pre-pass `prepare` runs: every autocommit SELECT over
         // the wire comes through here
         self.preprocess(&mut stmt);
+        self.fold_zone_casts(&mut stmt);
         self.execute_readonly_stmt_with_cancel(stmt, cancel)
             .map_err(|e| self.as_written(e, sql))
     }

@@ -1349,17 +1349,11 @@ impl Engine {
         // Three columns, named and ordered as MySQL returns them.
         // Reading does not clear: only the next warning-generating
         // statement does.
-        // MySQL-only. PostgreSQL 18.4 answers `ERROR: unrecognized
-        // configuration parameter "warnings"`, and a PG session must
-        // keep getting that: a compatibility surface that leaks into
-        // the other dialect is a divergence of its own, and I put one
-        // there for a few minutes before checking.
-        // v7.38.18 (C12) — `SHOW COUNT(*) WARNINGS`, the size of that
-        // same diagnostics area. MySQL 9 answers it with one row of one
-        // column NAMED `@@session.warning_count`, which is the name a
-        // client library keys on; the parser folds the whole phrase to
-        // this one sentinel so no GUC can collide with it. Same dialect
-        // gate as `SHOW WARNINGS` above, for the same reason.
+        // MySQL only: PostgreSQL 18 answers `unrecognized configuration
+        // parameter "warnings"`, and a PG session must keep getting that.
+        // `SHOW COUNT(*) WARNINGS` is one row of one column named
+        // `@@session.warning_count`, the name client libraries key on; the
+        // parser folds the phrase to a sentinel no GUC can collide with.
         if self.sess().speaks_mysql && name.eq_ignore_ascii_case("count(*) warnings") {
             let cols = crate::system_catalog::show_parameter_columns(&name);
             let n = i64::try_from(self.sess().mysql_warnings.len()).unwrap_or(i64::MAX);
@@ -1513,6 +1507,7 @@ impl Engine {
     {
         let start_us = self.stat_window(sql);
         self.install_statement_names();
+        let stmt = &*self.zone_folded(stmt);
         let saved = self.current_tx;
         self.current_tx = Some(IMPLICIT_TX);
         // 9.2.0 — the same question every statement entry asks; a SELECT
@@ -2213,6 +2208,7 @@ impl Engine {
         if self.fold_clock_calls(&mut stmt) {
             crate::constfold::fold_statement(&mut stmt);
         }
+        self.fold_zone_casts(&mut stmt);
         self.bind_type_names(&mut stmt);
         let is_rollback_to_savepoint = matches!(stmt, Statement::RollbackToSavepoint(_));
         // 9.2.0 — MySQL undoes a failed statement and keeps the
