@@ -1,8 +1,6 @@
-//! A PL/pgSQL function whose body writes, called from a SELECT with no
-//! FROM: `SELECT add_user('x')`. Expression evaluation holds the engine
-//! immutably, so the body cannot write there; such a SELECT has one row,
-//! so the call runs once, before the statement, where the engine is
-//! writable, and the statement reads its value. PostgreSQL 18.6 runs it.
+//! A PL/pgSQL function whose body writes, called from a SELECT. Evaluation
+//! holds the engine immutably, so each call runs before the statement, with
+//! the engine writable, and the statement reads its value (see `per_row`).
 
 use alloc::vec::Vec;
 
@@ -11,6 +9,8 @@ use spg_storage::{FunctionDef, Value};
 
 use crate::eval::EvalError;
 use crate::{CancelToken, Engine, EngineError, triggers};
+
+mod per_row;
 
 /// Whether a body writes: an INSERT, UPDATE, DELETE, MERGE or TRUNCATE it
 /// runs, or a CALL, whose procedure may.
@@ -71,6 +71,12 @@ fn changes_state(f: &FunctionDef) -> bool {
             && spg_sql::parse_function_body(f.body.trim()).is_ok_and(|b| body_writes(&b))
 }
 
+/// A PL/pgSQL function whose body writes.
+fn writes(f: &FunctionDef) -> bool {
+    f.language.eq_ignore_ascii_case("plpgsql")
+        && spg_sql::parse_function_body(f.body.trim()).is_ok_and(|b| body_writes(&b))
+}
+
 impl Engine {
     /// Whether `s` calls a function [`changes_state`] says may change it,
     /// where nothing could write the change back: a read streams its rows
@@ -92,8 +98,7 @@ impl Engine {
         })
     }
 
-    /// Each call in a no-FROM SELECT's list to a function whose body
-    /// writes, run now and read as its value.
+    /// Each call in a SELECT's list to a function whose body writes, run now.
     pub(crate) fn pre_resolve_writing_calls(
         &mut self,
         stmt: &mut Statement,
@@ -101,7 +106,13 @@ impl Engine {
         let Statement::Select(s) = stmt else {
             return Ok(());
         };
-        if s.from.is_some() || !s.unions.is_empty() || !s.ctes.is_empty() {
+        if self.active_catalog().functions().is_empty() {
+            return Ok(());
+        }
+        if s.from.is_some() {
+            return self.resolve_writing_calls_per_row(s);
+        }
+        if !s.unions.is_empty() || !s.ctes.is_empty() {
             return Ok(());
         }
         for item in &mut s.items {
@@ -117,8 +128,7 @@ impl Engine {
     }
 
     /// An INSERT's VALUES cells that call a user function, as their values:
-    /// the cells are read later with no engine at hand, where a body of more
-    /// than one statement cannot run.
+    /// they are read later with no engine to run a body with.
     pub(crate) fn pre_resolve_values_calls(
         &mut self,
         rows: &mut [Vec<Expr>],
@@ -169,12 +179,8 @@ impl Engine {
             };
             // only a name a writing body answers to is probed: the probe
             // runs any other call once more
-            let writes = |f: &&FunctionDef| {
-                f.language.eq_ignore_ascii_case("plpgsql")
-                    && spg_sql::parse_function_body(f.body.trim()).is_ok_and(|b| body_writes(&b))
-            };
             let fns = self.active_catalog().functions_on_path(name);
-            if failed.is_some() || !fns.iter().any(writes) {
+            if failed.is_some() || !fns.iter().any(|f| writes(f)) {
                 return false;
             }
             match self.writing_call_value(n) {

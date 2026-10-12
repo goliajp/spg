@@ -763,6 +763,7 @@ mod e2e_window_ext;
 #[allow(clippy::doc_markdown, clippy::float_cmp, clippy::uninlined_format_args)]
 mod e2e_window_frames;
 mod e2e_window_sqlstate_wire_round230;
+mod e2e_writing_calls_per_row_920;
 mod e2e_writing_function_calls_920;
 mod e2e_written_public_920;
 #[path = "../../src/tempstore.rs"]

@@ -1,0 +1,261 @@
+//! A SELECT over one FROM item whose output calls a function that writes:
+//! PostgreSQL 18.6 runs the call once for each row, in turn, and each call
+//! sees what the ones before it wrote. The rows are read first, each call
+//! then runs with the engine writable, and the query reads the calls'
+//! values from a VALUES table of those rows.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_sql::ast::{ColumnName, Expr, SelectItem, SelectStatement};
+use spg_storage::Value;
+
+use crate::{CancelToken, Engine, EngineError, QueryResult};
+
+fn quoted(name: &str) -> String {
+    alloc::format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// `e` with each column of the row (`alias`, `names`) read as its value.
+fn bind_row(
+    e: &mut Expr,
+    alias: &str,
+    names: &[String],
+    values: &[Value<'static>],
+) -> Result<(), EngineError> {
+    let mut failed = None;
+    crate::expr_analysis::rewrite_nodes_mut(e, &mut |n| {
+        let Expr::Column(c) = n else {
+            return false;
+        };
+        let mine = c
+            .qualifier
+            .as_deref()
+            .is_none_or(|q| q.eq_ignore_ascii_case(alias));
+        let at = names.iter().position(|m| m.eq_ignore_ascii_case(&c.name));
+        if let (true, Some(i)) = (mine, at) {
+            match super::value_expr(values[i].clone()) {
+                Ok(v) => *n = v,
+                Err(e) => failed = Some(e),
+            }
+            return true;
+        }
+        false
+    });
+    failed.map_or(Ok(()), Err)
+}
+
+impl Engine {
+    /// Whether `n` calls a function whose body writes.
+    fn is_writing_call(&self, n: &Expr) -> bool {
+        let Expr::FunctionCall { name, .. } = n else {
+            return false;
+        };
+        self.active_catalog()
+            .functions_on_path(name)
+            .iter()
+            .any(|f| super::writes(f))
+    }
+
+    /// `s`, a SELECT over one FROM item, with each call in its output to a
+    /// function that writes run row by row and read from a VALUES table.
+    pub(crate) fn resolve_writing_calls_per_row(
+        &mut self,
+        s: &mut SelectStatement,
+    ) -> Result<(), EngineError> {
+        let Some(from) = &s.from else {
+            return Ok(());
+        };
+        if !from.joins.is_empty() || !s.unions.is_empty() || !s.ctes.is_empty() {
+            return Ok(());
+        }
+        let mut calls: Vec<Expr> = Vec::new();
+        for item in &mut s.items {
+            let SelectItem::Expr { expr, alias } = item else {
+                continue;
+            };
+            let named = spg_sql::ast::figure_column_name(expr);
+            let before = calls.len();
+            crate::expr_analysis::rewrite_nodes_mut(expr, &mut |n| {
+                if !self.is_writing_call(n) {
+                    return false;
+                }
+                let column = alloc::format!("__w{}", calls.len());
+                calls.push(core::mem::replace(
+                    n,
+                    Expr::Column(ColumnName::bare(column)),
+                ));
+                true
+            });
+            if calls.len() > before && alias.is_none() {
+                *alias = named;
+            }
+        }
+        // an ORDER BY naming an output position reads that output's value
+        for o in &mut s.order_by {
+            crate::expr_analysis::rewrite_nodes_mut(&mut o.expr, &mut |n| {
+                let Some(i) = calls.iter().position(|c| c == n) else {
+                    return false;
+                };
+                *n = Expr::Column(ColumnName::bare(alloc::format!("__w{i}")));
+                true
+            });
+        }
+        let alias = from
+            .primary
+            .alias
+            .clone()
+            .unwrap_or_else(|| String::from(spg_sql::namespace::bare_of(&from.primary.name)));
+        // the rows the scan yields, filtered; a filter that itself writes is
+        // run row by row, before the row's other calls. A LIMIT with nothing
+        // to order or fold stops the calls too
+        let writes_filter = s.where_.as_ref().is_some_and(|w| {
+            let mut found = false;
+            let mut probe = w.clone();
+            crate::expr_analysis::rewrite_nodes_mut(&mut probe, &mut |n| {
+                found |= self.is_writing_call(n);
+                found
+            });
+            found
+        });
+        if calls.is_empty() && !writes_filter {
+            return Ok(());
+        }
+        let filter = if writes_filter { s.where_.take() } else { None };
+        let mut source = SelectStatement {
+            items: alloc::vec![SelectItem::Wildcard],
+            from: s.from.clone(),
+            where_: s.where_.take(),
+            ..SelectStatement::default()
+        };
+        let folds = s.items.iter().any(|i| match i {
+            SelectItem::Expr { expr, .. } => crate::aggregate::contains_aggregate(expr),
+            _ => false,
+        });
+        if filter.is_none()
+            && s.order_by.is_empty()
+            && s.group_by.is_none()
+            && s.having.is_none()
+            && !s.distinct
+            && !folds
+        {
+            source.limit = s.limit.take();
+            source.offset = s.offset.take();
+        }
+        let QueryResult::Rows { columns, rows } =
+            self.exec_select_cancel(&source, CancelToken::none())?
+        else {
+            return Ok(());
+        };
+        let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
+        // a statement that fails leaves nothing behind, the calls' writes too
+        let before = self.active_catalog().clone();
+        let run = Rows {
+            alias: &alias,
+            names: &names,
+            calls: &calls,
+            filter: filter.as_ref(),
+        };
+        let table = match self.call_rows(&run, &rows) {
+            Ok(t) => t,
+            Err(e) => {
+                *self.active_catalog_mut() = before;
+                return Err(e);
+            }
+        };
+        if table.is_empty() {
+            // no row, so no call: each reads NULL over an empty scan
+            s.where_ = Some(Expr::Literal(spg_sql::ast::Literal::Bool(false)));
+            for item in &mut s.items {
+                if let SelectItem::Expr { expr, .. } = item {
+                    crate::expr_analysis::rewrite_nodes_mut(expr, &mut |n| {
+                        let call = matches!(n, Expr::Column(c) if c.name.starts_with("__w"));
+                        if call {
+                            *n = Expr::Literal(spg_sql::ast::Literal::Null);
+                        }
+                        call
+                    });
+                }
+            }
+            return Ok(());
+        }
+        let cols: Vec<String> = names
+            .iter()
+            .cloned()
+            .chain((0..calls.len()).map(|i| alloc::format!("__w{i}")))
+            .map(|n| quoted(&n))
+            .collect();
+        let sql = alloc::format!(
+            "SELECT * FROM (VALUES {}) AS {}({})",
+            table.join(", "),
+            quoted(&alias),
+            cols.join(", ")
+        );
+        let spg_sql::ast::Statement::Select(values) =
+            spg_sql::parser::parse_statement(&sql).map_err(EngineError::Parse)?
+        else {
+            return Ok(());
+        };
+        s.from = values.from;
+        Ok(())
+    }
+
+    /// Each row as a VALUES tuple, its calls run in turn: the filter's
+    /// first, and the rest only for a row the filter keeps.
+    fn call_rows(
+        &mut self,
+        run: &Rows<'_>,
+        rows: &[spg_storage::Row<'static>],
+    ) -> Result<Vec<String>, EngineError> {
+        let mut table: Vec<String> = Vec::with_capacity(rows.len());
+        for row in rows {
+            if let Some(w) = run.filter {
+                let mut e = w.clone();
+                bind_row(&mut e, run.alias, run.names, &row.values)?;
+                self.resolve_writing_calls_in(&mut e)?;
+                if !matches!(self.value_of(e)?, Value::Bool(true)) {
+                    continue;
+                }
+            }
+            let mut cells: Vec<String> = Vec::with_capacity(run.names.len() + run.calls.len());
+            for v in &row.values {
+                cells.push(alloc::format!("{}", super::value_expr(v.clone())?));
+            }
+            for call in run.calls {
+                let mut e = call.clone();
+                bind_row(&mut e, run.alias, run.names, &row.values)?;
+                self.resolve_writing_calls_in(&mut e)?;
+                cells.push(alloc::format!("{e}"));
+            }
+            table.push(alloc::format!("({})", cells.join(", ")));
+        }
+        Ok(table)
+    }
+
+    /// The value of `e`, which reads no column.
+    fn value_of(&self, e: Expr) -> Result<Value<'static>, EngineError> {
+        let probe = SelectStatement {
+            items: alloc::vec![SelectItem::Expr {
+                expr: e,
+                alias: None
+            }],
+            ..SelectStatement::default()
+        };
+        match self.exec_select_cancel(&probe, CancelToken::none())? {
+            QueryResult::Rows { rows, .. } => Ok(rows
+                .into_iter()
+                .next()
+                .and_then(|r| r.values.into_iter().next())
+                .unwrap_or(Value::Null)),
+            QueryResult::CommandOk { .. } => Ok(Value::Null),
+        }
+    }
+}
+
+/// What each row of a per-row run is read and called with.
+struct Rows<'a> {
+    alias: &'a str,
+    names: &'a [String],
+    calls: &'a [Expr],
+    filter: Option<&'a Expr>,
+}

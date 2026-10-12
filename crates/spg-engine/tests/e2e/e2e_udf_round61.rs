@@ -196,9 +196,7 @@ fn an_unsupported_body_says_so_instead_of_answering_wrongly() {
     assert_eq!(r1(&mut e, "SELECT reads(1)"), "1");
 
     // v7.39 (read01 round 64) — a multi-statement plpgsql body runs too (see
-    // e2e_plpgsql_scalar_round64). What is still unsupported keeps saying so:
-    // a body that WRITES, called once per row, arrives with the engine held
-    // immutably. Refusing beats silently dropping the write.
+    // e2e_plpgsql_scalar_round64), and one that writes runs once per row.
     ok(
         &mut e,
         "CREATE FUNCTION multi(x int) RETURNS int AS $$ BEGIN x := x + 1; RETURN x; END; $$ LANGUAGE plpgsql",
@@ -209,6 +207,6 @@ fn an_unsupported_body_says_so_instead_of_answering_wrongly() {
         &mut e,
         "CREATE FUNCTION writes(x int) RETURNS int AS $$ BEGIN INSERT INTO t VALUES (x); RETURN x; END; $$ LANGUAGE plpgsql",
     );
-    let msg = err(&mut e, "SELECT writes(id) FROM t");
-    assert!(msg.contains("writes (INSERT / UPDATE / DELETE)"), "{msg}");
+    assert_eq!(r1(&mut e, "SELECT sum(writes(id)) FROM t"), "6");
+    assert_eq!(r1(&mut e, "SELECT count(*) FROM t"), "6");
 }
