@@ -2317,18 +2317,16 @@ impl Parser {
                     self.advance();
                     let _ = self.expect_ident_like()?;
                 }
-                // Parse the body — same shape CREATE FUNCTION
-                // uses for trigger function bodies. If the body
-                // doesn't parse cleanly we surface the error
-                // (better than silent no-op).
-                // 9.0.0 (N17) — the body token's index, so the wire can
-                // add the body's own offset to where the body starts.
-                let block = parse_plpgsql_body(&body_text).map_err(|mut e| {
+                // the body parses as a function's does, and its variables are
+                // checked; an error's offset is from where the body starts
+                let at_body = |mut e: ParseError| {
                     if e.body_pos.is_some() {
                         e.token_pos = body_token;
                     }
                     e
-                })?;
+                };
+                let block = parse_plpgsql_body(&body_text).map_err(at_body)?;
+                crate::plpgsql_scope::unknown_variable(&block, &body_text, &[]).map_err(at_body)?;
                 Ok(Statement::DoBlock(block))
             }
             // v4.11: `WITH name AS (SELECT ...) [, ...] SELECT ...`.

@@ -17,6 +17,7 @@ pub mod element_position;
 pub mod lexer;
 pub mod namespace;
 pub mod parser;
+pub mod plpgsql_scope;
 
 /// v7.12.4 — convenience re-export of the PL/pgSQL body parser.
 /// Used by the engine-side trigger executor to lazy-re-parse the
