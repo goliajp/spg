@@ -12,7 +12,6 @@ use crate::{CancelToken, Engine, EngineError, QueryResult, eval, triggers};
 pub(crate) mod errors;
 pub(crate) mod records;
 mod routine;
-mod subqueries;
 
 pub(crate) use routine::{alias_key, alias_pairs, routine_label, set_local, with_arguments};
 
@@ -36,12 +35,6 @@ impl Engine {
         body: spg_sql::ast::PlPgSqlBlock,
         routine: &str,
     ) -> Result<QueryResult, EngineError> {
-        // v7.16.2 — pre-resolve every subquery the body's expressions
-        // reach; the interpreter's evaluator errors on unresolved ones.
-        // Catches the mailrs idiom `IF EXISTS (SELECT 1 FROM
-        // information_schema.columns WHERE …) THEN …`.
-        let mut body = body;
-        self.resolve_plpgsql_block_subqueries(&mut body, CancelToken::none())?;
         self.hold_named_sequences(&body.to_string());
         self.run_plpgsql_live(routine, |h| {
             triggers::execute_do_block_live(

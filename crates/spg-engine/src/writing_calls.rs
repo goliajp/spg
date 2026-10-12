@@ -217,8 +217,7 @@ impl Engine {
         def: &FunctionDef,
         values: Vec<Value<'static>>,
     ) -> Result<Value<'static>, EngineError> {
-        let mut block = crate::plpgsql::with_arguments(def, values.clone())?;
-        self.resolve_plpgsql_block_subqueries(&mut block, CancelToken::none())?;
+        let block = crate::plpgsql::with_arguments(def, values.clone())?;
         let routine = crate::plpgsql::routine_label(def);
         let out = self.run_plpgsql_live(&routine, |h| {
             triggers::call_plpgsql_scalar_live(

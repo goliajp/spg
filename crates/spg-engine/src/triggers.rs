@@ -442,6 +442,7 @@ fn plpgsql_stmt_kind_name(kind: &PlPgSqlStmtKind) -> &'static str {
 /// `EXCEPTION` clause, which could therefore catch nothing a write raised.
 mod case_stmt;
 mod scalar;
+mod subquery_nodes;
 
 pub use scalar::call_plpgsql_scalar;
 pub(crate) use scalar::call_plpgsql_scalar_live;
@@ -2193,32 +2194,14 @@ fn eval_with_new_old_and_locals(
     let mut rewritten = expr.clone();
     substitute_locals(&mut rewritten, locals);
     substitute_new_old(&mut rewritten, new_row, old_row, columns)?;
-    // v7.39 (round 335, V61) — a scalar subquery inside a plpgsql
-    // expression is RUN here, before the row evaluator sees it. The
-    // evaluator cannot execute one — it answered "subquery reached row
-    // eval — engine resolver bug", an internal message, for
-    // `RETURN (SELECT …)`, `n := (SELECT …)` and any expression
-    // containing one. `SELECT … INTO` worked only because it had a
-    // resolver of its own; this gives expressions the same one.
+    // the row evaluator cannot run a subquery: each runs here, now
     if let Some(resolver) = subquery_resolver {
         let mut failure: Option<EvalError> = None;
         substitute_locals_visiting(&mut rewritten, locals, &mut |node| {
-            if failure.is_some() {
-                return;
-            }
-            let Expr::ScalarSubquery(sel) = node else {
-                return;
-            };
-            let mut stmt = spg_sql::ast::Statement::Select((**sel).clone());
-            if let Err(e) = substitute_trigger_context_in_statement(
-                &mut stmt, new_row, old_row, locals, columns,
-            ) {
-                failure = Some(e);
-                return;
-            }
-            match resolver(&stmt) {
-                Ok(v) => *node = value_to_literal_expr(&[], 0, v),
-                Err(e) => failure = Some(crate::plpgsql::errors::into_eval_error(e)),
+            if failure.is_none() {
+                let rows = (new_row, old_row);
+                let r = subquery_nodes::resolve(node, rows, locals, columns, resolver);
+                failure = r.err();
             }
         });
         if let Some(e) = failure {
