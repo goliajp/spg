@@ -144,23 +144,9 @@ pub(crate) enum Step {
         negated: bool,
         case_insensitive: bool,
     },
-    /// v7.39 (perf — like_filter tied 1.04×) — unanchored substring
-    /// LIKE: `%[k×_]literal[m×_]%`. Instead of the generic matcher's
-    /// try-every-suffix backtracking (per-position `_`+literal walk),
-    /// scan with `str::find` (two-way, sublinear) over the literal and
-    /// verify the `k` leading / `m` trailing wildcard chars have room.
-    /// v7.39 (round 594) — `text ~ '<literal pattern>'` and its `~*` /
-    /// `regexp_like(...)` spellings. `regexp_like` parsed the pattern into a
-    /// tree for EVERY row: 500k rows cost 350 ms against PG18's 34.5, the
-    /// same 10x whichever way the match was spelled. The pattern is a
-    /// compile product here, exactly as `Step::Like`'s is — PG solves the
-    /// same problem with a cache; a compile product cannot be forgotten.
-    /// v7.39 (round 597) — `<expr> <op> ANY/ALL (<constant array>)`. The
-    /// array is a compile PRODUCT: it used to be rebuilt for every row, and
-    /// `WHERE id = ANY (ARRAY[1..10])` cost 268 ms over 500k rows against
-    /// PG18's 8.3 — 494 at twenty elements — where the equivalent
-    /// `id IN (1..10)` took 2.3. A non-constant right-hand side keeps the
-    /// interpreter, which has to rebuild it: there it really can differ.
+    /// `<expr> <op> ANY/ALL (<constant array>)`, the array built once at
+    /// compile time rather than per row; a non-constant array stays in
+    /// the interpreter.
     AnyAll {
         op: spg_sql::ast::BinOp,
         is_any: bool,
@@ -189,19 +175,9 @@ pub(crate) enum Step {
         negated: bool,
         case_insensitive: bool,
     },
-    /// v7.36 (perf — mailrs Ask 1) — pure scalar function call
-    /// (LENGTH, COALESCE, UPPER, etc.) on already-pushed args.
-    /// Pops `n_args` values, calls `apply_function(name, args, ctx)`,
-    /// pushes the result. Replaces the Subtree fallback for the
-    /// "function over bound columns" shape that aggregate arg paths
-    /// like `SUM(LENGTH(text_body))` and `MAX(COALESCE(col, ''))`
-    /// otherwise force the row-materialise eval path. Only the
-    /// `fully_compilable` whitelist (PURE scalars — no NOW / RANDOM
-    /// / sequence accessors) is emitted; everything else stays on
-    /// `Step::Subtree`.
-    /// `name_lower` is pre-lowercased at compile time so the per-
-    /// row dispatch in `apply_function` skips an allocation on
-    /// every input row.
+    /// A pure scalar function (in the `fully_compilable` list) applied to
+    /// the `n_args` values on the stack; `name_lower` is lowercased at
+    /// compile time so no row pays for it.
     Function {
         name_lower: alloc::string::String,
         n_args: usize,
@@ -1186,14 +1162,14 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
             });
         }
         Expr::Cast { expr, target } => {
-            // v7.39 (read01 ruleutils.c) — catalog-dependent casts run
-            // through eval's pre-hook (regclass dual-shape, domain/enum/
-            // composite named types).
-            // v7.39 (round 621) — the varchar/char FAMILY is catalog-free, so
-            // it stays on the compiled path; the blanket Named -> Subtree rule
-            // sent `s::VARCHAR(20)` to the interpreter, which pays two
-            // allocations a row. Everything else Named (domains, enums,
-            // composites, regtypes) still needs the interpreter's catalog.
+            // catalog-dependent casts (regclass, domains, enums, composites)
+            // and those between timestamptz and a zone-free type, which read
+            // the session zone, run in the interpreter; the varchar/char
+            // family is catalog-free and stays compiled
+            if zone_dependent_cast(expr, target, ctx.columns) {
+                steps.push(Step::Subtree(e.clone()));
+                return;
+            }
             let named_text_family = match target {
                 spg_sql::ast::CastTarget::Named(n) => named_varchar_family(n),
                 _ => false,
@@ -1422,6 +1398,34 @@ fn varchar_limit(n: &str) -> Option<usize> {
     }
     let inner = n.split('(').nth(1)?.strip_suffix(')')?;
     inner.trim().parse().ok()
+}
+
+/// A cast into timestamptz from anything but a timestamptz, or out of one
+/// into timestamp or date.
+fn zone_dependent_cast(
+    expr: &Expr,
+    target: &spg_sql::ast::CastTarget,
+    cols: &[spg_storage::ColumnSchema],
+) -> bool {
+    use spg_sql::ast::CastTarget as T;
+    use spg_storage::DataType as D;
+    let to = match target {
+        T::Timestamptz => D::Timestamptz,
+        T::Timestamp => D::Timestamp,
+        T::Date => D::Date,
+        T::Named(n) => match super::cast::plain_named_target(n) {
+            Some(dt) => dt,
+            None => return false,
+        },
+        _ => return false,
+    };
+    let from_tz =
+        crate::describe::describe_expr(expr, cols).is_some_and(|s| matches!(s.ty, D::Timestamptz));
+    match to {
+        D::Timestamptz => !from_tz,
+        D::Timestamp | D::Date => from_tz,
+        _ => false,
+    }
 }
 
 fn cast_is_identity_for(v: &Value<'_>, target: &spg_sql::ast::CastTarget) -> bool {
@@ -2083,23 +2087,10 @@ fn recycle_stack(mut v: Vec<Value<'_>>) -> Vec<Value<'static>> {
     unsafe { core::mem::transmute::<Vec<Value<'_>>, Vec<Value<'static>>>(v) }
 }
 
-/// v7.32 (P4 borrow channel, increment 2) — the RowRef-borrowing form of
-/// `eval_compiled`. `Step::Column` borrows its cell straight from the
-/// RowRef (a join tuple resolves it via `tuple_value`, never
-/// materialising a combined Row); only the rare Subtree / InSet
-/// cross-family fallback materialises the row once. Bit-for-bit
-/// equivalent to the Owned path — `eval_compiled` above is now a thin
-/// `RowRef::Owned` wrapper, so there is a single interpreter (invariant
-/// I3); a differential test pins the equivalence.
-// v7.37.9 T3 S1 — row-lifetime stack plumbing. Two lifetimes:
-// `'row` = the RowRef's data lifetime; `'val` = stack value lifetime
-// (must outlive function return). Constraint `'row: 'val` allows the
-// step body to push `Value::Text(Cow::Borrowed(row_cell))` (S2+) while
-// the caller's stack stays at whatever lifetime it declared (often
-// `'static` for Vec<Value<'static>>). S1 keeps every step body forcing
-// `.into_owned()` so behaviour is bit-identical; later stages
-// (S2 Column, S3 Lit, S4 Binary, S6 Function, S7 Case) progressively
-// switch to borrowed push to eliminate per-row String allocs.
+/// `eval_compiled` over a `RowRef`: a column's cell is borrowed from the
+/// row (a join tuple is never materialised), and only a Subtree or InSet
+/// fallback builds the row once. `'row: 'val` lets a step push a value
+/// borrowed from the row onto a stack of the caller's lifetime.
 pub(crate) fn eval_compiled_ref<'row, 'val>(
     c: &'val CompiledExpr,
     // v7.39 (round 656) — BY VALUE. `RowRef` is `Copy` and its `get`
@@ -2239,19 +2230,10 @@ where
             }
             Step::Binary(op) => {
                 crate::bump_counter!(STEP_VM_BINARY_FIRE);
-                // v7.37.9 T3 S4 — try the by-ref fast path first
-                // (comparison + 3VL ops). For those, operand bytes are
-                // read but never stored in the result; we avoid the
-                // .into_owned() that would clone every Cow::Borrowed
-                // Text/Bytes/Json/Vector pushed by S2/S3. For ops that
-                // build owned results (arithmetic, concat, json get,
-                // etc.) apply_binary_by_ref returns None and we fall
-                // through to the owning path.
-                // v7.39 (round 346, M1) — the MySQL reading of AND / OR
-                // has to be here TOO: a compiled predicate never passes
-                // through `eval_expr`'s arm, so `WHERE a AND 1` still
-                // errored on a MySQL session while the interpreted form
-                // answered. (The pin found this, not the reading.)
+                // comparisons and 3VL ops read borrowed operands without
+                // owning them; the rest fall through to the owning path.
+                // MySQL's AND / OR is read here too, since a compiled
+                // predicate never passes through `eval_expr`
                 if ctx.mysql_dialect && matches!(op, BinOp::And | BinOp::Or) {
                     let r = super::as_mysql_truth(stack.pop().unwrap_or(Value::Null).into_owned())?;
                     let l = super::as_mysql_truth(stack.pop().unwrap_or(Value::Null).into_owned())?;

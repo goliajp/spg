@@ -685,6 +685,7 @@ impl Engine {
     /// (`execute_stmt_with_cancel`), in the transaction it runs in.
     pub(crate) fn preprocess_rest(&self, stmt: &mut Statement) {
         self.resolve_attribute_calls(stmt);
+        self.cast_zone_free_operands(stmt);
         // r1042 — evaluate the constant parts of every predicate once,
         // here, instead of once per row. A cast on a literal is the
         // common case and it was costing an index seek: `WHERE id = 7`
@@ -1525,23 +1526,10 @@ impl Engine {
         // v7.38 Epic P (panic isolation) — Slice 3: route the streaming
         // read-only SELECT hot path through the SAME `catch_unwind` firewall.
         //
-        // Catch SCOPE (verified): `exec_select_streaming` uses a *push*
-        // model — it drives the caller's `emit` callback synchronously via
-        // `?` for the header and every row (both the true-streaming
-        // `try_exec_joined_streaming` fast path and the materialising
-        // fall-back), and only returns once the whole result has been
-        // emitted. It does NOT hand a lazy iterator back to the wire layer to
-        // pull rows from later. Therefore a panic in the per-row streaming
-        // phase unwinds *inside* this call and IS caught by wrapping the one
-        // `exec_select_streaming` call — the entire streaming phase is
-        // covered, not just setup. This is a single statement-boundary catch
-        // (the `catch_unwind` landing pad is armed once, the whole emit loop
-        // runs inside it) — NOT a per-row catch, so there is no hot-path cost.
-        // Read-only, so `discard_tx_on_panic` is a no-op (correct: nothing to
-        // roll back). A panic caught mid-stream (after some rows were encoded
-        // into the wire buffer) leaves the same partial-`wbuf` + `Err` state
-        // the wire layer already handles when `emit` itself returns `Err`
-        // mid-stream, so no new torn-state concern is introduced.
+        // `exec_select_streaming` pushes every row through `emit` before it
+        // returns, so this one statement-level catch covers the whole
+        // stream at no per-row cost; a panic mid-stream leaves the same
+        // partial buffer plus `Err` the wire layer handles when `emit` fails
         #[cfg(feature = "std")]
         let inner = self.catch_stmt_panic(|s| s.exec_select_streaming(stmt, cancel, &mut emit));
         #[cfg(not(feature = "std"))]

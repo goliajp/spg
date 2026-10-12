@@ -224,6 +224,7 @@ pub(crate) use transaction::{TxStmtClass, classify_stmt_for_tx};
 pub mod triggers;
 pub mod users;
 mod window;
+mod zone_casts;
 
 /// The PostgreSQL version SPG reports, in one place.
 ///
@@ -1529,19 +1530,10 @@ pub struct Engine {
     /// [`Engine::statement_ran_as_rollback`].
     ran_as_rollback: bool,
     tx_writer_versions: BTreeMap<TxId, u64>,
-    /// v7.37.15 (Epic W slice 2) — the current statement's autocommit
-    /// writer version, memoized. In autocommit
-    /// [`Self::writer_version_for_current_stmt`] mints a fresh version
-    /// via `next_version()` (a `fetch_add`), so calling it a second
-    /// time — e.g. when the redo drain post-stamps `RowChange`s —
-    /// would allocate a *different* number than the writes actually
-    /// used. Memoizing the first allocation for the duration of one
-    /// statement makes the drain stamp read back the exact version the
-    /// rows were written with, without advancing the counter twice.
-    /// `None` outside a statement / before the first fetch; saved and
-    /// reset per `execute_in_with_cancel` so it never leaks across
-    /// statements. Explicit transactions bypass this (their version is
-    /// the deterministic `tx_writer_versions` entry).
+    /// The autocommit statement's writer version, minted once so the redo
+    /// drain stamps the version the rows were written with; `None` outside
+    /// a statement, reset per `execute_in_with_cancel`. Explicit
+    /// transactions use their `tx_writer_versions` entry instead.
     stmt_writer_version: Option<u64>,
 
     /// 9.2.0 — the default session (id 0): an embedded host's only one,

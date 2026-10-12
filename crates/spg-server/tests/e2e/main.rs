@@ -691,6 +691,7 @@ mod e2e_temp_schema_and_acl_arrays_920;
 mod e2e_tempstore_round786;
 mod e2e_three_part_references_920;
 mod e2e_timeouts;
+mod e2e_timestamptz_mixed_920;
 mod e2e_timestamptz_text_920;
 mod e2e_toast_namespace_920;
 mod e2e_tombstones_across_checkpoint_920;

@@ -3160,10 +3160,16 @@ fn eval_cast_arm(
             return Ok(Value::Timestamp(wall));
         }
     }
-    // A naive timestamp cast to timestamptz is a wall-clock reading in the
-    // session zone; an expression already timestamptz is not shifted again.
+    // A naive timestamp or a date cast to timestamptz is a wall-clock
+    // reading in the session zone; an expression already timestamptz is not
+    // shifted again.
+    let wall = match &v {
+        Value::Date(d) if *d != i32::MAX && *d != i32::MIN => Some(i64::from(*d) * 86_400_000_000),
+        Value::Timestamp(t) => Some(*t),
+        _ => None,
+    };
     if matches!(target, CastTarget::Timestamptz)
-        && let Value::Timestamp(wall) = &v
+        && let Some(wall) = &wall
         && !matches!(
             crate::describe::describe_expr(expr, ctx.columns).map(|s| s.ty),
             Some(spg_storage::DataType::Timestamptz)
@@ -5880,13 +5886,7 @@ pub fn eval_expr(
     }
 }
 
-/// v7.10.10 — best-effort text rendering for non-TEXT array
-/// elements (numbers, bools, etc.). The PG rule is that
-/// `ARRAY[1, 2]` is `int[]`, but SPG's v7.10 only models TEXT[],
-/// so we widen by stringifying. NUMERIC formatting goes through
-/// the existing canonical helpers to stay consistent with
-/// `format_numeric` / `format_date` etc.
-/// v7.37 D.1 — the COALESCE result-type hint: a sibling branch's explicit
+/// The COALESCE result-type hint: a sibling branch's explicit
 /// cast target (`NULL::time`, `col::time`), unless it is Text (Text carries no
 /// coercion). Returns the first non-Text `CastTarget` found, mirroring PG's
 /// left-to-right common-type resolution for the common single-typed-branch case.
