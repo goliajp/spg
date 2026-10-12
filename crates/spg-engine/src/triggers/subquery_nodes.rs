@@ -91,3 +91,15 @@ pub(super) fn by_engine(
     };
     resolver(&Statement::Select(select)).map_err(crate::plpgsql::errors::into_eval_error)
 }
+
+/// Whether `out` failed on a function the row evaluator, which has no
+/// catalog, does not know: it may be the user's, which the engine calls.
+pub(super) fn unknown_function(out: &Result<Value<'static>, EvalError>) -> bool {
+    match out {
+        Err(EvalError::WrongArity { .. }) => true,
+        Err(EvalError::TypeMismatch { detail }) => {
+            detail.starts_with("function ") && detail.contains(") does not exist")
+        }
+        _ => false,
+    }
+}

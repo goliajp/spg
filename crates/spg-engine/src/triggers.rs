@@ -43,10 +43,8 @@ pub enum TriggerOutcome {
     Skip,
 }
 
-/// Result type the trigger executor exposes. Wraps `EvalError`
-/// at the eval-of-expressions layer and adds trigger-specific
-/// failure modes (`OLD.col := …`, unsupported PL/pgSQL feature,
-/// body that fails to re-parse, …).
+/// How a PL/pgSQL body fails: an expression's `EvalError`, or a failure
+/// of its own (an unsupported construct, a body that does not re-parse).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum TriggerError {
@@ -54,10 +52,7 @@ pub enum TriggerError {
     /// Usually means the function was created against a newer
     /// PL/pgSQL surface than the running engine knows about.
     UnparseableBody { function: String, detail: String },
-    /// Trigger function uses a v7.12.5+ language feature
-    /// (DECLARE, IF, embedded SQL, RAISE, …). The error names
-    /// the construct so the operator can plan around it until
-    /// the feature lands.
+    /// The body uses a construct SPG does not run; the error names it.
     UnsupportedConstruct { function: String, detail: String },
     /// `OLD.col := <expr>` inside the body. PG itself rejects
     /// this; we surface a clear message rather than silently
@@ -85,10 +80,8 @@ pub enum TriggerError {
         message: String,
         sqlstate: Option<String>,
     },
-    /// 8.0.3 — an embedded SQL statement failed while the block ran. Carries
-    /// the SQLSTATE the wire would send, so an `EXCEPTION WHEN
-    /// unique_violation` handler can match it, and the client-facing
-    /// message `SQLERRM` reads.
+    /// An embedded SQL statement failed: the SQLSTATE a handler matches and
+    /// the message SQLERRM reads.
     Sql {
         function: String,
         /// 9.0.0 — owned, so a `RAISE … SQLSTATE '<code>'` inside a
@@ -2121,7 +2114,13 @@ fn eval_with_new_old_and_locals(
         ctx = ctx.with_session_gucs(gucs).with_tz_fns(o, l, a);
     }
     let empty = Row::new(Vec::new());
-    eval::eval_expr(&rewritten, &empty, &ctx)
+    let out = eval::eval_expr(&rewritten, &empty, &ctx);
+    match subquery_resolver {
+        Some(r) if subquery_nodes::unknown_function(&out) => {
+            subquery_nodes::by_engine(rewritten, r)
+        }
+        _ => out,
+    }
 }
 
 /// Each variable `expr` reads, as its value; NEW / OLD are left to

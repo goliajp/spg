@@ -564,6 +564,7 @@ mod e2e_plpgsql_sequence_refusals_920;
 mod e2e_plpgsql_stacked_fields_920;
 mod e2e_plpgsql_statement_context_920;
 mod e2e_plpgsql_table_rowtype_920;
+mod e2e_plpgsql_user_calls_920;
 mod e2e_plpgsql_user_type_casts_920;
 #[allow(clippy::uninlined_format_args)]
 mod e2e_prefetch;
