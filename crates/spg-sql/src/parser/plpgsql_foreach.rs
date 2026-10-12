@@ -15,10 +15,19 @@ impl Parser {
     ) -> Result<PlPgSqlStmtKind, ParseError> {
         let at =
             |p: &Self, w: &str| matches!(p.peek(), Token::Ident(s) if s.eq_ignore_ascii_case(w));
-        let var = match self.advance() {
-            Token::Ident(s) | Token::QuotedIdent(s) => s,
-            other => return Err(self.err(alloc::format!("syntax error at or near {other:?}"))),
-        };
+        // one variable, or a list each element's fields go to in turn
+        let mut var = alloc::string::String::new();
+        loop {
+            match self.advance() {
+                Token::Ident(s) | Token::QuotedIdent(s) => var.push_str(&s),
+                other => return Err(self.err(alloc::format!("syntax error at or near {other:?}"))),
+            }
+            if !matches!(self.peek(), Token::Comma) {
+                break;
+            }
+            self.advance();
+            var.push(',');
+        }
         let mut slice = 0;
         if at(self, "slice") {
             self.advance();

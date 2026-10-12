@@ -14,6 +14,8 @@ use crate::parser::ParseError;
 enum Via {
     Assign,
     ForEach,
+    /// one of a FOREACH's list of variables
+    ForEachList,
     Diagnostics,
 }
 
@@ -50,6 +52,9 @@ fn unknown_variable(
                 } => targets.push((n.clone(), Via::Assign)),
                 K::SelectInto { var, .. } => {
                     targets.extend(var.split(',').map(|v| (v.into(), Via::Assign)))
+                }
+                K::ForEach { var, .. } if var.contains(',') => {
+                    targets.extend(var.split(',').map(|v| (v.into(), Via::ForEachList)))
                 }
                 K::ForEach { var, .. } => targets.push((var.clone(), Via::ForEach)),
                 K::GetDiagnostics { items, .. } => {
@@ -170,6 +175,10 @@ fn unknown_variable(
             };
             let assigned = |k: usize| match via {
                 Via::ForEach => after(k, "foreach"),
+                Via::ForEachList => {
+                    (after(k, "foreach") || k > 0 && matches!(&t[k - 1], Token::Comma))
+                        && matches!(t.get(k + 1), Some(Token::Comma | Token::In))
+                }
                 Via::Diagnostics => {
                     (after(k, "diagnostics") || k > 0 && matches!(&t[k - 1], Token::Comma))
                         && matches!(t.get(k + 1), Some(Token::Eq | Token::ColonEq))

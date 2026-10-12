@@ -83,7 +83,32 @@ pub(super) fn execute_foreach(
     };
     let any = !items.is_empty();
     for item in items {
-        crate::plpgsql::set_local(locals, var, item).map_err(|c| ctx.failed(c))?;
+        if var.contains(',') {
+            // a list of variables takes the element's fields in order
+            let fields: Vec<Value<'static>> = match item {
+                Value::Null => Vec::new(),
+                Value::Composite(f) => f.into_iter().map(|(_, v)| v).collect(),
+                // an array's row elements come as their record text
+                Value::Text(t) if crate::eval::parse_record_text(&t).is_some() => {
+                    let cells = crate::eval::parse_record_text(&t).unwrap_or_default();
+                    cells
+                        .into_iter()
+                        .map(|c| c.map_or(Value::Null, Value::text))
+                        .collect()
+                }
+                _ => {
+                    let msg = "cannot assign non-composite value to a row variable".into();
+                    return Err(fail("42804", msg));
+                }
+            };
+            let mut fields = fields.into_iter();
+            for target in var.split(',') {
+                let v = fields.next().unwrap_or(Value::Null);
+                crate::plpgsql::set_local(locals, target, v).map_err(|c| ctx.failed(c))?;
+            }
+        } else {
+            crate::plpgsql::set_local(locals, var, item).map_err(|c| ctx.failed(c))?;
+        }
         match execute_stmts(body, current_new, old_row, locals, ctx, deferred)? {
             BodyOutcome::FellThrough => {}
             BodyOutcome::Continue(t) if jump_is_mine(label, t.as_deref()) => {}
