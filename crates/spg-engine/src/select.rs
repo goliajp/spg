@@ -5479,12 +5479,11 @@ impl Engine {
             // (`FROM rows_of(2)`). Its body runs through the real executor, like
             // every other function body since round 63.
             other => {
-                if !self.active_catalog().functions_on_path(other).is_empty() {
-                    return self.exec_setof_user_function(other, args, primary.alias.as_deref());
+                let alias = primary.alias.as_deref();
+                if self.returns_a_set(other) {
+                    return self.exec_setof_user_function(other, args, alias);
                 }
-                Err(EngineError::Unsupported(alloc::format!(
-                    "table function {other}() is not supported in FROM"
-                )))
+                self.scalar_fn_row(other, args, alias)
             }
         }
     }

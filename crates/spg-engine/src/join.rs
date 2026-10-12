@@ -3061,15 +3061,8 @@ impl Engine {
         &self,
         inner: &SelectStatement,
     ) -> Result<Vec<ColumnSchema>, EngineError> {
-        // Substitute every qualified column reference whose qualifier
-        // does NOT match an in-subquery FROM alias with NULL. The
-        // safest probe is to walk the inner SELECT and replace any
-        // `<qual>.<col>` whose qual isn't bound inside the subquery
-        // with a Null literal. For the v7.17 probe we just run the
-        // unmodified subquery and surface the columns; if it fails
-        // (e.g. references an outer column the probe can't resolve),
-        // we synthesise a best-effort schema from the SELECT items
-        // by inferring a single Text-typed column per projection.
+        // run the subquery as written; when an outer reference stops it,
+        // the shape comes from what the FROM item or the items declare
         match self.execute_readonly_select_for_lateral_probe(inner) {
             Ok(QueryResult::Rows { columns, .. }) => Ok(columns),
             // Best-effort fallback: each SELECT item becomes a TEXT
@@ -3174,13 +3167,15 @@ impl Engine {
                                 .collect();
                             return Ok(cols);
                         }
-                        let cname = from
-                            .primary
-                            .alias
-                            .clone()
-                            .unwrap_or_else(|| fn_name.clone());
-                        return Ok(alloc::vec![ColumnSchema::new(cname, DataType::Text, true)]);
                     }
+                    // a scalar function, built-in or the user's, is one column
+                    // named after the call's alias, else the function
+                    let cname = from
+                        .primary
+                        .alias
+                        .clone()
+                        .unwrap_or_else(|| fn_name.clone());
+                    return Ok(alloc::vec![ColumnSchema::new(cname, DataType::Text, true)]);
                 }
                 let mut out: Vec<ColumnSchema> = Vec::new();
                 for (i, item) in inner.items.iter().enumerate() {

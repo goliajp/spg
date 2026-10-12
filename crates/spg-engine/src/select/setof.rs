@@ -74,4 +74,52 @@ impl Engine {
         let cols = setof_column_shape_from(&declared, name, alias, &columns);
         Ok((rows, cols))
     }
+
+    /// Whether a user function of that name returns a set (`SETOF`, `TABLE`).
+    pub(crate) fn returns_a_set(&self, name: &str) -> bool {
+        self.active_catalog()
+            .functions_on_path(name)
+            .iter()
+            .any(|f| {
+                let r = f.returns.trim().to_ascii_uppercase();
+                r.starts_with("SETOF") || r.starts_with("TABLE(")
+            })
+    }
+
+    /// A function that returns no set, in FROM: one row of its value, named
+    /// after the function or the item's alias; a row value is its fields.
+    pub(crate) fn scalar_fn_row(
+        &self,
+        name: &str,
+        args: &[spg_sql::ast::Expr],
+        alias: Option<&str>,
+    ) -> Result<(alloc::vec::Vec<Row<'static>>, alloc::vec::Vec<ColumnSchema>), EngineError> {
+        let call = spg_sql::ast::Expr::FunctionCall {
+            name: String::from(name),
+            args: args.to_vec(),
+            syntax: spg_sql::ast::CallSyntax::Written,
+        };
+        let empty: alloc::vec::Vec<ColumnSchema> = alloc::vec::Vec::new();
+        let ctx = self.ev_ctx(&empty, None);
+        let v = eval::eval_expr(&call, &Row::new(alloc::vec::Vec::new()), &ctx)
+            .map_err(EngineError::Eval)?;
+        let column = |n: &str, v: &Value<'_>| {
+            ColumnSchema::new(
+                String::from(n),
+                v.data_type().unwrap_or(DataType::Text),
+                true,
+            )
+        };
+        let (cols, values) = match v {
+            Value::Composite(fields) => (
+                fields.iter().map(|(n, v)| column(n, v)).collect(),
+                fields.into_iter().map(|(_, v)| v).collect(),
+            ),
+            v => {
+                let n = alias.unwrap_or_else(|| spg_sql::namespace::bare_of(name));
+                (alloc::vec![column(n, &v)], alloc::vec![v])
+            }
+        };
+        Ok((alloc::vec![Row::new(values)], cols))
+    }
 }

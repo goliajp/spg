@@ -19,10 +19,6 @@ fn ok(e: &mut Engine, sql: &str) {
         .unwrap_or_else(|err| panic!("{sql}: {err:?}"));
 }
 
-fn err(e: &mut Engine, sql: &str) -> String {
-    format!("{}", e.execute(sql).unwrap_err())
-}
-
 fn r1(e: &mut Engine, sql: &str) -> String {
     match e.execute(sql).unwrap() {
         QueryResult::Rows { rows, .. } => spg_engine::eval::value_to_text(&rows[0].values[0]),
@@ -103,12 +99,11 @@ fn only_visible_rows_reach_the_caller() {
 }
 
 #[test]
-fn a_scalar_function_in_from_is_refused() {
+fn a_scalar_function_in_from_is_one_row() {
     let mut e = seeded();
     ok(
         &mut e,
         "CREATE FUNCTION scalar_one(x int) RETURNS int AS $$ SELECT x + 1 $$ LANGUAGE sql",
     );
-    let msg = err(&mut e, "SELECT * FROM scalar_one(1)");
-    assert!(msg.contains("does not return a set"), "{msg}");
+    assert_eq!(r1(&mut e, "SELECT * FROM scalar_one(1)"), "2");
 }
