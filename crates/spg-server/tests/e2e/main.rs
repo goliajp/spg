@@ -47,6 +47,7 @@ mod e2e_assignment_sources_920;
 )]
 mod e2e_async_commit;
 mod e2e_attnum_920;
+mod e2e_attribute_calls_920;
 mod e2e_audit;
 #[allow(
     clippy::cast_lossless,

@@ -5377,18 +5377,11 @@ fn eval_field_access_arm(
     }
 }
 
-/// v7.39 (round 285) — PG words a missing composite field three ways, and
-/// which one you get depends on the base expression's STATIC type, not on
-/// the value:
-///
-///   * a named composite — `column "nosuch" not found in data type rc9`
-///   * a whole-row table reference — `column rt8.nosuch does not exist`
-///     (unquoted, and qualified — the odd one out)
-///   * an anonymous ROW or `::record` — `could not identify column
-///     "nosuch" in record data type`
-///
-/// All three read off live PG 18.4. A `Value::Composite` carries its field
-/// names but not its type name, so the base expression is what decides.
+/// PG's three wordings of a missing composite field, chosen by the base's
+/// static type: a named composite (`column "nosuch" not found in data type
+/// rc9`), a whole-row table reference (`column rt8.nosuch does not exist`),
+/// an anonymous row (`could not identify column "nosuch" in record data
+/// type`).
 fn missing_field_error(base: &Expr, field: &str, ctx: &EvalContext<'_>) -> EvalError {
     // v7.39 (round 307, V25) — the named type may arrive by cast OR from
     // the schema of a column that a projection produced, so ask once and
@@ -5575,18 +5568,8 @@ fn eval_is_null_arm(
         }
         return Ok(Value::Bool(if negated { all_non_null } else { all_null }));
     }
-    // v7.39 (round 962) — the same field-wise rule for a row-valued
-    // EXPRESSION, not just the `ROW(...)` spelling. P4.11 keyed on the
-    // syntax, so every other way to hold a row got the whole-value test:
-    // measured against PG18.4, `SELECT an IS NULL FROM an` on a row whose
-    // every column is NULL answered `t` there and `f` here, and a column
-    // declared with a composite type behaved the same way. Round 961 made
-    // whole-row references reachable through a projection, which is what
-    // surfaced it.
-    //
-    // Fields are tested exactly as the `ROW(...)` arm tests its
-    // arguments, without recursing — a field that is itself a row is a
-    // non-null value.
+    // a row-valued expression is tested field by field, as `ROW(...)` is,
+    // without recursing: a field that is itself a row is a value
     let v = eval_expr(expr, row, ctx)?;
     if let Value::Composite(fields) = &v {
         let mut all_null = true;
@@ -6062,17 +6045,8 @@ pub(crate) fn pg_typeof_name_for_datatype(t: spg_storage::DataType) -> Option<&'
         D::OidArray => "oid[]",
         D::Uuid => "uuid",
         D::Interval => "interval",
-        // v7.39 (round 871) — the rest of what a NULL cast can be
-        // annotated with. This table decided which types survived
-        // `pg_typeof(NULL::t)`: the twenty above answered, everything
-        // else fell to `_ => None` and reported `unknown`. That reads
-        // as a NULL problem and is not one — `NULL::uuid` was right all
-        // along while `NULL::text` was wrong, because one was listed
-        // and the other was not.
-        //
-        // Names are PG18's own, taken from running `pg_typeof` there
-        // rather than from memory: `bit varying` not `varbit`, `bit`
-        // for any width, `character varying`, `"char"` quoted.
+        // the rest of what a NULL cast can name, as PG18's `pg_typeof`
+        // spells it (`bit varying`, `character varying`, `"char"`)
         D::Text => "text",
         D::Multirange(k) => match k {
             spg_storage::RangeKind::Int4 => "int4multirange",
@@ -6542,6 +6516,21 @@ fn arg_binds(
                 detail: alloc::format!("argument {name} cannot be bound into the body: {e}"),
             }
         })?;
+        // a row's fields read as `arg.field`
+        if let Value::Composite(fields) = v {
+            for (f, fv) in fields {
+                let key =
+                    alloc::format!("{}.{}", name.to_ascii_lowercase(), f.to_ascii_lowercase());
+                binds.insert(
+                    key,
+                    crate::substitute::value_to_literal_expr_permissive(fv.clone()).map_err(
+                        |e| EvalError::TypeMismatch {
+                            detail: alloc::format!("{e}"),
+                        },
+                    )?,
+                );
+            }
+        }
         binds.insert(name.to_ascii_lowercase(), lit);
     }
     Ok(binds)
@@ -6609,13 +6598,16 @@ fn substitute_arg_refs_in_select(
 fn substitute_arg_refs(cat: &spg_storage::Catalog, e: &mut spg_sql::ast::Expr, binds: &ArgBinds) {
     use spg_sql::ast::Expr;
     crate::expr_analysis::rewrite_nodes_mut(e, &mut |n| match n {
-        Expr::Column(c) if c.qualifier.is_none() => match binds.get(&c.name.to_ascii_lowercase()) {
-            Some(lit) => {
-                *n = lit.clone();
-                true
-            }
-            None => false,
-        },
+        Expr::Column(c) => {
+            let key = match &c.qualifier {
+                None => c.name.to_ascii_lowercase(),
+                Some(q) => {
+                    alloc::format!("{}.{}", q.to_ascii_lowercase(), c.name.to_ascii_lowercase())
+                }
+            };
+            let lit = binds.get(&key).cloned();
+            lit.map(|l| *n = l).is_some()
+        }
         Expr::ScalarSubquery(sub) | Expr::Exists { subquery: sub, .. } => {
             substitute_arg_refs_in_select(cat, sub, binds);
             true

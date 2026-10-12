@@ -41,6 +41,7 @@ mod arbiter_deferrable;
 mod array_order;
 mod array_stack;
 mod assignment;
+mod attribute_calls;
 mod auto_counter;
 mod baregroup;
 mod bind_names;
@@ -3677,25 +3678,9 @@ impl Engine {
         TxId(self.shared.alloc_tx_id())
     }
 
-    /// v4.42 — atomically replace the live catalog. Used by the
-    /// commit-barrier leader to roll back a group whose batched
-    /// fsync failed: the leader snapshots `engine.catalog().clone()`
-    /// (O(1) Arc bump after the v4.39/v4.40 persistent migration)
-    /// at group start, sequentially applies each task's BEGIN+sql+
-    /// COMMIT under the same write lock to accumulate mutations
-    /// into shared state, batches the WAL bytes, fsyncs once, and
-    /// on failure calls this with the pre-image to undo every
-    /// task in the group at once.
-    ///
-    /// **Does NOT touch `tx_catalogs` / `current_tx`.** Any
-    /// explicit-TX slot from a concurrent client (created via the
-    /// legacy `IMPLICIT_TX`-less dispatch path or via the future
-    /// MVCC-readers v5+ work) has its own snapshot baked into the
-    /// slot — restoring `self.world.catalog` to the pre-image leaves
-    /// those slots untouched, exactly as they were when the leader
-    /// took the lock. The leader's own implicit-TX slots are all
-    /// already discarded (`exec_commit` removed them as each
-    /// task's COMMIT ran) by the time this is reached.
+    /// Replace the live catalog: the commit leader puts its group's
+    /// pre-image back when the group's fsync fails. An explicit
+    /// transaction's slot keeps its own snapshot and is not touched.
     pub fn replace_catalog(&mut self, catalog: Catalog) {
         self.world.catalog = Self::shared(catalog);
     }

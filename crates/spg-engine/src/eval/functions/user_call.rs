@@ -4,9 +4,7 @@ use super::*;
 use crate::eval::NO_FUNCTION_HINT;
 
 /// The value of calling `name` when it names a user-defined function the
-/// caller may execute; `None` when it names none. It runs in eval, where
-/// the catalog is, so a body calling another function recurses through
-/// here and a per-row call needs no engine round-trip.
+/// caller may execute; `None` when it names none.
 pub(super) fn call(
     name: &str,
     args: &[Value<'_>],
@@ -230,6 +228,12 @@ pub(super) fn as_declared_one(
     };
     if matches!(v, Value::Null) {
         return Ok(v);
+    }
+    // a row goes to a row type by the cast that checks its columns
+    if let (Some(cat), Value::Composite(_)) = (cat, &v)
+        && let Some(row) = crate::plpgsql::as_composite(cat, declared, v.clone())
+    {
+        return row;
     }
     if let Some(cat) = cat
         && let Some((key, array)) = crate::user_type_arrays::resolve_type_name(cat, declared)

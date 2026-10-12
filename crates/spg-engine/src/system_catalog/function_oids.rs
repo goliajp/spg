@@ -182,6 +182,13 @@ pub(crate) fn builtin_function(
     Ok(Some((oid, alloc::format!("{bare}({})", shown.join(", ")))))
 }
 
+/// Whether some built-in function is called `name`, whatever it takes.
+pub(crate) fn has_builtin_named(name: &str) -> bool {
+    PG_PROC_FUNCS
+        .iter()
+        .any(|(_, n, kind, ..)| n.eq_ignore_ascii_case(name) && matches!(*kind, "f" | "w"))
+}
+
 /// Whether `name(args)` names one built-in function.
 pub(crate) fn is_builtin_function(name: &str, args: Option<&[alloc::string::String]>) -> bool {
     matches!(builtin_function(name, args), Ok(Some(_)))

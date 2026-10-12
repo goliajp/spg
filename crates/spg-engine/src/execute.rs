@@ -684,6 +684,7 @@ impl Engine {
     /// now and run later gets now. Its clock is read when it runs
     /// (`execute_stmt_with_cancel`), in the transaction it runs in.
     pub(crate) fn preprocess_rest(&self, stmt: &mut Statement) {
+        self.resolve_attribute_calls(stmt);
         // r1042 — evaluate the constant parts of every predicate once,
         // here, instead of once per row. A cast on a literal is the
         // common case and it was costing an index seek: `WHERE id = 7`
@@ -1118,30 +1119,9 @@ impl Engine {
                 modified_catalog: false,
             });
         }
-        // v7.37.17 (Phase E3) — PG rejects an isolation switch
-        // after the transaction's first query (SQLSTATE 25001);
-        // silently applying it to the remaining statements would
-        // give a tx that is half one level, half another.
-        //
-        // v7.40.12 — but ONLY the isolation half, and only that
-        // one plus the read-write half of a read-only block.
-        // This refusal covered the whole statement, so
-        // `BEGIN; SELECT 1; SET TRANSACTION READ ONLY` was
-        // refused where PG answers `SET`. It had been invisible
-        // over the wire because a canned `SELECT 1` never told
-        // the engine a query had run, so the refusal fired for
-        // nothing; fixing the counter is what exposed it.
-        //
-        // Measured on PostgreSQL 18.6, after a query in a block:
-        //   SET TRANSACTION READ ONLY                 -> SET
-        //   SET TRANSACTION READ WRITE (r/w block)    -> SET
-        //   SET TRANSACTION READ WRITE (r/o block)    -> 25001
-        //     "transaction read-write mode must be set before
-        //      any query"
-        //   SET TRANSACTION ISOLATION LEVEL <any>     -> 25001
-        // Tightening is allowed at any point; only LOOSENING a
-        // read-only transaction, and only changing the level,
-        // are refused once a snapshot has been taken.
+        // after a block's first query PG refuses (25001) a change of
+        // isolation level and making a read-only block read-write;
+        // READ ONLY, or READ WRITE on a read-write block, is still `SET`
         let ran_a_query = self.current_tx.is_some_and(|tx_id| {
             self.tx_catalogs
                 .get(&tx_id)

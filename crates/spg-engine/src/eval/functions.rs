@@ -15279,26 +15279,8 @@ fn apply_function_dispatch(
                 }
                 return Ok(Value::text(v.clone()));
             }
-            // v7.38.18 (C12) — `@@warning_count` is LIVE, not a constant
-            // like the rest of this table, so it returns before it. Both
-            // copies of this table get it: one would have been the same
-            // defect at the other spelling.
-            //
-            // MySQL clears the diagnostics area at the start of the next
-            // warning-generating statement; reading it here does not, so
-            // a client may ask twice.
-            // v7.39 — LIVE, and it returns before the constant table for the
-            // same reason `warning_count` does. Three surfaces answered this
-            // one question with three separate literals and two of them
-            // disagreed with the engine: this said `READ-COMMITTED` while
-            // `SHOW VARIABLES` said `REPEATABLE-READ` and the engine ran
-            // read committed. A client that trusts the wrong one assumes a
-            // snapshot it does not have. All three now ask `IsolationLevel`.
-            //
-            // `tx_isolation` is gone from the table on purpose: MySQL 8.0.3
-            // REMOVED that spelling, and 9.7.2 answers `Unknown system
-            // variable 'tx_isolation'` on `@@` and zero rows on SHOW
-            // (measured) — the same defect class as `have_ssl`.
+            // the isolation level is the engine's, asked live as SHOW
+            // VARIABLES asks it; MySQL 9 has no `tx_isolation` spelling
             if lname == "transaction_isolation"
                 && let Some(e) = ctx.engine
             {
@@ -19440,6 +19422,19 @@ pub(crate) fn call_user_function<'v>(
             .eval_expr_with_correlated(&body_expr, &row, &child, crate::CancelToken::none(), None)
             .map_err(crate::plpgsql::errors::engine_to_eval)?
     } else {
+        // a row argument's field (`r.b`) is no column the row evaluator has
+        let mut body_expr = body_expr;
+        let mut field = false;
+        crate::describe::walk_expr(&body_expr, &mut |n| {
+            if let Expr::Column(c) = n
+                && let Some(q) = &c.qualifier
+            {
+                field |= names.iter().any(|a| a.eq_ignore_ascii_case(q));
+            }
+        });
+        if let (true, Some(cat)) = (field, ctx.catalog) {
+            crate::eval::bind_user_fn_args_expr(cat, &mut body_expr, &names, &row.values)?;
+        }
         crate::eval::eval_expr(&body_expr, &row, &child)?
     };
     // PG coerces the body's value to the DECLARED return type: a function
