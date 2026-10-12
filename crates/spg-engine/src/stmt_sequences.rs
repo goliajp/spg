@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use spg_storage::{SequenceDef, StorageError};
 
 mod named;
-pub(crate) use named::{held_key, names_sequences, open};
+pub(crate) use named::{held_key, names_sequences, open, refusal};
 
 #[cfg(not(feature = "std"))]
 use crate::sync::Lock;
@@ -36,6 +36,8 @@ pub(crate) struct Draws {
     slots: BTreeMap<String, Slot>,
     /// The key each name a routine's body writes a sequence as is held under.
     written: BTreeMap<String, String>,
+    /// Why a call (`nextval:s`) was left unheld: its SQLSTATE and message.
+    refused: BTreeMap<String, (String, String)>,
     /// A statement that can write the sequences back is running.
     open: bool,
     clock: u64,
@@ -48,6 +50,7 @@ impl Draws {
         Self {
             slots: BTreeMap::new(),
             written: BTreeMap::new(),
+            refused: BTreeMap::new(),
             open: false,
             clock: 0,
             session_lastval: None,

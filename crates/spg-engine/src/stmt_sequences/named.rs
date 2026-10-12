@@ -28,6 +28,15 @@ pub(crate) fn held_key(name: &str) -> Option<String> {
     })
 }
 
+/// Why `call` (`nextval`, `currval`, `setval`) on `name` was left unheld
+/// for the running statement: the error PostgreSQL answers it with.
+pub(crate) fn refusal(call: &str, name: &str) -> Option<crate::eval::EvalError> {
+    let at = alloc::format!("{call}:{name}");
+    let (code, message) = with(|d| d.refused.get(&at).cloned())?;
+    let sqlstate = alloc::borrow::Cow::Owned(code);
+    Some(crate::eval::EvalError::Raised { sqlstate, message })
+}
+
 /// Whether `text` calls a sequence function on a sequence it names.
 pub(crate) fn names_sequences(text: &str) -> bool {
     !calls_in(text).is_empty()
@@ -58,7 +67,7 @@ pub(crate) fn calls_in(text: &str) -> Vec<(Op, String)> {
 impl crate::Engine {
     /// Hold what `text` calls on for the running statement. A name that
     /// is no sequence, or not one the caller may use so, is left unheld:
-    /// the call fails where the body reaches it.
+    /// the call fails where the body reaches it, with [`refusal`].
     pub(crate) fn hold_named_sequences(&self, text: &str) {
         use spg_storage::priv_bits as pb;
         for (op, name) in calls_in(text) {
@@ -72,10 +81,31 @@ impl crate::Engine {
                 .or_else(|| self.active_catalog().sequence(&key))
                 .cloned();
             let read_only = matches!(op, Op::Next | Op::Set) && self.sess().current_tx_read_only;
-            let Some(def) = def.filter(|_| !read_only) else {
+            let call = match op {
+                Op::Next => "nextval",
+                Op::Set => "setval",
+                _ => "currval",
+            };
+            // the call then fails as PostgreSQL refuses it
+            let refuse = |code: &str, message: String| {
+                let at = alloc::format!("{call}:{name}");
+                with(|d| d.refused.insert(at, (code.into(), message)));
+            };
+            let Some(def) = def else {
+                refuse(
+                    "42P01",
+                    alloc::format!("relation \"{name}\" does not exist"),
+                );
                 continue;
             };
-            if self.acl_require_sequence(&key, wanted).is_err() {
+            if read_only {
+                let msg = alloc::format!("cannot execute {call}() in a read-only transaction");
+                refuse("25006", msg);
+                continue;
+            }
+            if let Err(e) = self.acl_require_sequence(&key, wanted) {
+                let (code, message) = crate::sqlstate::error_to_wire(&e);
+                refuse(&code, message);
                 continue;
             }
             with(|d| d.written.insert(name.clone(), key.clone()));

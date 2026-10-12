@@ -119,6 +119,9 @@ pub(super) fn apply(
                 };
                 return v.map(Value::BigInt).map_err(storage_error);
             }
+            if let Some(e) = crate::stmt_sequences::refusal("nextval", &seq_name) {
+                return Err(e);
+            }
             let resolver = ctx
                 .sequence_resolver
                 .ok_or_else(|| EvalError::TypeMismatch {
@@ -155,6 +158,9 @@ pub(super) fn apply(
                             spg_sql::namespace::bare_of(&key)
                         ),
                     });
+            }
+            if let Some(e) = crate::stmt_sequences::refusal("currval", &seq_name) {
+                return Err(e);
             }
             let resolver = ctx
                 .sequence_resolver
@@ -221,6 +227,9 @@ pub(super) fn apply(
                     crate::stmt_sequences::set(&key, value, is_called)
                 };
                 return v.map(Value::BigInt).map_err(storage_error);
+            }
+            if let Some(e) = crate::stmt_sequences::refusal("setval", &seq_name) {
+                return Err(e);
             }
             let resolver = ctx
                 .sequence_resolver
