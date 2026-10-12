@@ -51,3 +51,34 @@ pub(super) fn resolve(
     *node = value_to_literal_expr(&[], 0, v);
     Ok(())
 }
+
+/// Whether `e` casts to a type only the catalog knows (a composite, enum
+/// or domain), which the row evaluator cannot.
+pub(super) fn needs_catalog(e: &Expr) -> bool {
+    let mut found = false;
+    crate::describe::walk_expr(e, &mut |n| {
+        if let Expr::Cast {
+            target: spg_sql::ast::CastTarget::Named(name),
+            ..
+        } = n
+        {
+            found |= !crate::eval::cast::builtin_target_resolves(name, false);
+        }
+    });
+    found
+}
+
+/// `e`, whose variables are already values, evaluated by the engine.
+pub(super) fn by_engine(
+    e: Expr,
+    resolver: &SelectIntoResolver<'_>,
+) -> Result<Value<'static>, EvalError> {
+    let select = SelectStatement {
+        items: alloc::vec![SelectItem::Expr {
+            expr: e,
+            alias: None
+        }],
+        ..SelectStatement::default()
+    };
+    resolver(&Statement::Select(select)).map_err(crate::plpgsql::errors::into_eval_error)
+}

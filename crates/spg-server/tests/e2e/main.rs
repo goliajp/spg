@@ -555,6 +555,7 @@ mod e2e_plpgsql_record_fields_920;
 mod e2e_plpgsql_record_targets_920;
 mod e2e_plpgsql_sequence_refusals_920;
 mod e2e_plpgsql_table_rowtype_920;
+mod e2e_plpgsql_user_type_casts_920;
 #[allow(clippy::uninlined_format_args)]
 mod e2e_prefetch;
 mod e2e_prepared_wal_durability;

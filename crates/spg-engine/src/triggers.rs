@@ -2119,6 +2119,10 @@ fn eval_with_new_old_and_locals(
         if let Some(e) = failure {
             return Err(e);
         }
+        // a cast to a user type needs the catalog this evaluator lacks
+        if subquery_nodes::needs_catalog(&rewritten) {
+            return subquery_nodes::by_engine(rewritten, resolver);
+        }
     }
     let mut ctx = EvalContext::new(columns, Some(table_alias))
         .with_params(params)
@@ -2139,10 +2143,8 @@ fn substitute_locals(expr: &mut Expr, locals: &BTreeMap<String, Value>) {
     substitute_locals_visiting(expr, locals, &mut |_| {});
 }
 
-/// v7.39 (round 335, V61) — the same full-tree walk, calling `visit` on
-/// every node. It exists so a scalar subquery can be found and REPLACED
-/// wherever it sits, reusing the one walker that already knows every
-/// expression shape rather than growing a second one beside it.
+/// The same walk, calling `visit` on every node, so a subquery is replaced
+/// wherever it sits.
 fn substitute_locals_visiting(
     expr: &mut Expr,
     locals: &BTreeMap<String, Value>,
@@ -2163,9 +2165,7 @@ fn substitute_locals_visiting(
             *expr = types::collated(locals, &c.name, value_to_literal_expr(&[], 0, v.clone()));
             return;
         }
-        // v7.39 (read01 round 64) — a RECORD variable's field: `rec.v` inside a
-        // `FOR rec IN SELECT … LOOP`. The loop binds each row's columns as
-        // `rec.<col>` locals, so the qualified reference resolves here.
+        // a record's field, held as the local `rec.<col>`
         if let Some(q) = &c.qualifier {
             let key = alloc::format!("{}.{}", q.to_ascii_lowercase(), c.name.to_ascii_lowercase());
             // a label's variable: `blk.x`, `lp.i`, a function's `f.arg`
