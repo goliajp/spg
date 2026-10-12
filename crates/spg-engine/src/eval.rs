@@ -2359,18 +2359,10 @@ fn greatest_least_collation(args: &[Expr], ctx: &EvalContext<'_>) -> Option<allo
         .map(alloc::string::ToString::to_string)
 }
 
-/// v7.39 (round 704) — rewrite a comparison's operator-not-found error when
-/// the operand at fault is an UNKNOWN string literal against a numeric-family
-/// value. PG commits such a literal to the other side's type before comparing,
-/// so its error is the input function's — `invalid input syntax for type
-/// integer: "abc"` — not `operator does not exist: integer = text`. An
-/// explicit `::text` operand keeps the operator error (`1 IS DISTINCT FROM
-/// 'a'::text`, measured on PG18), which is precisely the distinction two
-/// `Value`s cannot carry: the first cut of this round rewrote inside
-/// `binop::compare` and the r238 pin plus corpus 19 caught it the same day.
-///
-/// Error-path only — a comparison that succeeds never calls this — so the
-/// 35.6 %-of-self-time note on `compare` is untouched.
+/// A comparison's operator-not-found error when the operand at fault is an
+/// unknown string literal against a number: PG gives the literal the other
+/// side's type first, so the error is its input's (`invalid input syntax for
+/// type integer: "abc"`); a `::text` operand keeps the operator error.
 #[cold]
 #[inline(never)]
 /// An ambiguous `||` refusal with its operands named as PG names them: an
@@ -4485,12 +4477,7 @@ fn eval_function_call_positional(
     {
         return Ok(Value::text::<alloc::string::String>("name".into()));
     }
-    // v7.39 (read01 round 116) — a bare, uncoerced string literal is PG's
-    // `unknown` type, not text: `pg_typeof('x')` / `pg_typeof('123')` /
-    // `pg_typeof('2024-01-01')` all report `unknown`. The literal only becomes
-    // text once context coerces it — a cast (`'x'::text`), a concatenation, or
-    // a function argument — each of which is a different Expr node that falls
-    // through to the value-driven path below (which correctly says text).
+    // a bare string literal is `unknown` until a cast or a call types it
     if args.len() == 1
         && name.eq_ignore_ascii_case("pg_typeof")
         && matches!(&args[0], Expr::Literal(spg_sql::ast::Literal::String(_)))
@@ -4510,6 +4497,9 @@ fn eval_function_call_positional(
         {
             return Ok(Value::text(n));
         }
+        if let Some(n) = user_call_type(&args[0], ctx) {
+            return Ok(Value::text(n));
+        }
         // a non-null value names its own type, except where it is stored as
         // another: an `xid8`, `xid` or `oid` cell is a `Value::BigInt`, so
         // the expression's shape names it (`pg_typeof(1::oid)` is oid)
@@ -4520,13 +4510,7 @@ fn eval_function_call_positional(
                 spg_storage::DataType::Xid
                     | spg_storage::DataType::Xid8
                     | spg_storage::DataType::Oid
-                    // v7.39.13 — `jsonb` for the same reason and no
-                    // other: SPG carries JSON and JSONB in one
-                    // `Value::Json`, so the value-driven namer can only
-                    // ever say `json`. Reported by sentori against
-                    // 7.39.12 — `pg_typeof` over a `jsonb` scalar
-                    // subquery answered `json`, and an ORM branching on
-                    // the type reads that.
+                    // one `Value::Json` holds json and jsonb alike
                     | spg_storage::DataType::Jsonb
             )
             && let Some(n) = pg_typeof_name_for_datatype(shape.ty)
@@ -5377,6 +5361,27 @@ fn eval_field_access_arm(
     }
 }
 
+/// The type a call to a user function answers, as `pg_typeof` names it:
+/// the type it declares, which the value cannot always tell (`oid`,
+/// `varchar`, `timestamptz`, `name`).
+fn user_call_type(e: &Expr, ctx: &EvalContext<'_>) -> Option<alloc::string::String> {
+    let (Expr::FunctionCall { name, .. }, Some(cat)) = (e, ctx.catalog) else {
+        return None;
+    };
+    let defs = cat.functions_on_path(name);
+    let declared = defs.first()?.returns.trim();
+    if defs.iter().any(|d| d.returns.trim() != declared) {
+        return None;
+    }
+    if let Some((key, false)) = crate::user_type_arrays::resolve_type_name(cat, declared) {
+        return Some(alloc::string::String::from(spg_sql::namespace::bare_of(
+            &key,
+        )));
+    }
+    pg_typeof_name_for_datatype(crate::conversions::type_name_to_data_type(declared)?)
+        .map(alloc::string::String::from)
+}
+
 /// PG's three wordings of a missing composite field, chosen by the base's
 /// static type: a named composite (`column "nosuch" not found in data type
 /// rc9`), a whole-row table reference (`column rt8.nosuch does not exist`),
@@ -5427,17 +5432,9 @@ fn missing_field_error(base: &Expr, field: &str, ctx: &EvalContext<'_>) -> EvalE
     }
 }
 
-/// v7.39 (round 307, V25) — the user-declared type name behind a field
-/// access, if any: either written as a cast (`ROW(…)::rc9`) or carried on
-/// the column's schema.
-///
-/// All three schema slots are consulted rather than just the composite
-/// one. A projection currently files the name of a `::rc9` cast under
-/// `user_enum_type` — `expr_enum_type_name` answers for ANY named cast,
-/// without asking whether the name is an enum — so keying off one slot
-/// would answer for some shapes and not others. The caller decides what
-/// the name MEANS by asking the catalog, which is the only thing that
-/// actually knows; this function just finds it.
+/// The user type named behind a field access, written as a cast
+/// (`ROW(…)::rc9`) or carried in any of the column's user-type slots; the
+/// caller asks the catalog what it is.
 fn base_named_type<'c>(base: &'c Expr, ctx: &'c EvalContext<'_>) -> Option<&'c str> {
     match base {
         Expr::Cast {

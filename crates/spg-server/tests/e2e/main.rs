@@ -476,6 +476,7 @@ mod e2e_pg_scram;
 )]
 mod e2e_pg_session_vars;
 mod e2e_pg_tx_visibility_round84;
+mod e2e_pg_typeof_user_calls_920;
 #[allow(
     clippy::cast_lossless,
     clippy::cast_possible_truncation,
