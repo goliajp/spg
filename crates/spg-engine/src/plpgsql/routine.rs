@@ -49,6 +49,30 @@ pub(crate) fn with_arguments(
             });
         }
     }
+    // an OUT parameter is a variable the body sets, NULL until it does; an
+    // INOUT one is declared above with its argument
+    let outs = out_params(def);
+    for (name, ty, _) in outs.iter().filter(|o| !o.2) {
+        declarations.push(PlPgSqlDeclare {
+            name: name.clone(),
+            ty: FunctionArgType::Raw(ty.clone()),
+            default: None,
+            constant: false,
+            not_null: false,
+        });
+    }
+    if !outs.is_empty() {
+        let names: Vec<&str> = outs.iter().map(|o| o.0.as_str()).collect();
+        aliases.push(PlPgSqlDeclare {
+            name: String::from(OUTS),
+            ty: FunctionArgType::Raw("text".into()),
+            default: Some(spg_sql::ast::Expr::Literal(spg_sql::ast::Literal::String(
+                names.join(","),
+            ))),
+            constant: false,
+            not_null: false,
+        });
+    }
     declarations.extend(aliases);
     Ok(PlPgSqlBlock {
         label: None,
@@ -103,4 +127,50 @@ pub(crate) fn set_local(
     }
     locals.insert(name.into(), v);
     Ok(())
+}
+
+/// The local naming a routine's OUT parameters, comma-separated.
+const OUTS: &str = "\0outs";
+
+/// The OUT and INOUT parameters of `def`, in order: name, type, and
+/// whether it is INOUT.
+fn out_params(def: &FunctionDef) -> Vec<(String, String, bool)> {
+    let inner = def.args_repr.trim();
+    let inner = inner
+        .strip_prefix('(')
+        .and_then(|i| i.strip_suffix(')'))
+        .unwrap_or(inner);
+    // a stored argument list keeps no type modifiers, so no commas but
+    // the separators
+    let parts: Vec<&str> = inner.split(',').collect();
+    parts
+        .iter()
+        .filter_map(|p| {
+            let mut words = p.split_whitespace();
+            let mode = words.next()?.to_ascii_lowercase();
+            let inout = mode == "inout";
+            if mode != "out" && !inout {
+                return None;
+            }
+            let name = words.next()?.to_ascii_lowercase();
+            let ty: Vec<&str> = words.collect();
+            Some((name, ty.join(" "), inout))
+        })
+        .collect()
+}
+
+/// A routine with OUT parameters returns them, when its body ends or
+/// RETURNs nothing: one as itself, more as a row of them by name.
+pub(crate) fn out_value(
+    locals: &alloc::collections::BTreeMap<String, Value<'static>>,
+) -> Option<Value<'static>> {
+    let Some(Value::Text(names)) = locals.get(OUTS) else {
+        return None;
+    };
+    let value = |n: &str| locals.get(n).cloned().unwrap_or(Value::Null);
+    let names: Vec<&str> = names.split(',').collect();
+    Some(match names.as_slice() {
+        [one] => value(one),
+        many => Value::Composite(many.iter().map(|n| (String::from(*n), value(n))).collect()),
+    })
 }

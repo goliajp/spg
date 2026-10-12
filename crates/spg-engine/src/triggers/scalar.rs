@@ -152,7 +152,13 @@ pub(crate) fn call_plpgsql_scalar_live<'a>(
             ),
         });
     }
-    match outcome.expect("error paths returned above") {
+    let outcome = outcome.expect("error paths returned above");
+    if let (BodyOutcome::FellThrough | BodyOutcome::Return(ReturnTarget::Null), Some(v)) =
+        (&outcome, crate::plpgsql::out_value(&locals))
+    {
+        return Ok(Some(v));
+    }
+    match outcome {
         BodyOutcome::Return(ReturnTarget::Expr(e)) => {
             let v = eval_with_new_old_and_locals(
                 &e,

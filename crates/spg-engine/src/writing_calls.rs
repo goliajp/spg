@@ -257,6 +257,10 @@ pub(crate) fn scalar_result(
             ),
         });
     };
+    // a row of OUT parameters is already the result
+    if declared.eq_ignore_ascii_case("record") {
+        return Ok(v);
+    }
     crate::eval::cast::cast_value(
         v.into_owned(),
         spg_sql::ast::CastTarget::Named(alloc::string::String::from(declared)),

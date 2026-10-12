@@ -8,8 +8,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{
-    CastTarget, CreateFunctionStatement, Expr, FunctionArgType, FunctionBody, FunctionReturn,
-    Literal, Statement,
+    CastTarget, CreateFunctionStatement, Expr, FunctionArgMode, FunctionArgType, FunctionBody,
+    FunctionReturn, Literal, Statement,
 };
 use spg_sql::lexer::Token;
 
@@ -30,13 +30,23 @@ impl Engine {
                     "off" | "false" | "0" | "no"
                 )
             });
-        // a VOID function's RETURN carries nothing, as its parse says
-        if let (false, FunctionReturn::Void, FunctionBody::PlPgSql { src, .. }) =
-            (off, &s.returns, &s.body)
+        // a VOID function's RETURN carries nothing, nor one with OUT
+        // parameters, whose values are the result
+        let outs = s
+            .args
+            .iter()
+            .any(|a| !matches!(a.mode, FunctionArgMode::In));
+        if let (false, FunctionBody::PlPgSql { src, .. }) = (off, &s.body)
+            && (outs || matches!(s.returns, FunctionReturn::Void))
             && returns_a_value(src)
         {
-            return Err(EngineError::Unsupported(String::from(
-                "RETURN cannot have a parameter in function returning void",
+            let to = if outs {
+                "with OUT parameters"
+            } else {
+                "returning void"
+            };
+            return Err(EngineError::Unsupported(alloc::format!(
+                "RETURN cannot have a parameter in function {to}"
             )));
         }
         // a variable a PL/pgSQL body assigns to must be one it declares

@@ -203,7 +203,7 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     let first = name.split('.').next().unwrap_or(name);
                     return spg_sql::parser::identifier_position(sql, pg, first);
                 }
-                if bare == "RETURN cannot have a parameter in function returning void" {
+                if bare.starts_with("RETURN cannot have a parameter in function ") {
                     return super::missing::void_return_position(sql);
                 }
                 if let Some(n) = bare.strip_prefix("ORDER BY position ") {

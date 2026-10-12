@@ -119,7 +119,7 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
     }
     // a table that cannot take a parent, a column a value, a void RETURN
     const ADOPTION: [&str; 7] = [
-        "RETURN cannot have a parameter in function returning void",
+        "RETURN cannot have a parameter in function ",
         " expression is of type ",
         "child table is missing column",
         "child table is missing constraint",

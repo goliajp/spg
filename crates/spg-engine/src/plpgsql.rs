@@ -14,7 +14,9 @@ pub(crate) mod records;
 mod routine;
 pub(crate) mod types;
 
-pub(crate) use routine::{alias_key, alias_pairs, routine_label, set_local, with_arguments};
+pub(crate) use routine::{
+    alias_key, alias_pairs, out_value, routine_label, set_local, with_arguments,
+};
 
 /// The callbacks a body run with the engine writable reaches it through.
 pub(crate) struct LiveHooks<'h> {
