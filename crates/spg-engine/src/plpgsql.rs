@@ -12,6 +12,7 @@ use crate::{CancelToken, Engine, EngineError, QueryResult, eval, triggers};
 pub(crate) mod errors;
 pub(crate) mod records;
 mod routine;
+pub(crate) mod types;
 
 pub(crate) use routine::{alias_key, alias_pairs, routine_label, set_local, with_arguments};
 

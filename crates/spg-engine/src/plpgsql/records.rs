@@ -63,7 +63,7 @@ pub(crate) fn bind_row(
     var: &str,
     col_names: &[String],
     row: alloc::vec::Vec<Value<'static>>,
-) {
+) -> Result<(), EvalError> {
     let prefix = field_prefix(var);
     locals.retain(|k, _| !k.starts_with(&prefix));
     let mut cells = row.into_iter();
@@ -73,8 +73,9 @@ pub(crate) fn bind_row(
         let key = alloc::format!("{prefix}{}", cname.to_ascii_lowercase());
         locals.insert(key, v.unwrap_or(Value::Null));
     }
-    crate::plpgsql::set_local(locals, var, first.unwrap_or(Value::Null));
+    crate::plpgsql::set_local(locals, var, first.unwrap_or(Value::Null))?;
     assigned(locals, var);
+    Ok(())
 }
 
 /// Why `rec.field` cannot be read or assigned, when `rec` is a record.

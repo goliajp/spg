@@ -19434,7 +19434,7 @@ pub(crate) fn call_user_function<'v>(
                 ),
             });
         };
-        return engine.call_plpgsql_scalar_fn(def, &names, &row);
+        return engine.call_plpgsql_scalar_fn(def, &row);
     }
     if let Some(stmt) = user_fn_body_query(def)? {
         let Some(engine) = ctx.engine else {

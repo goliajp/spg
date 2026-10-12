@@ -37,13 +37,11 @@ impl Engine {
             )));
         }
 
-        let arg_names_pl =
-            spg_storage::function_arg_names(&spg_storage::signature::input_args(&def.args_repr));
         // v7.39 (read01 round 66) — a plpgsql SETOF body builds its rows with
         // RETURN NEXT / RETURN QUERY; the interpreter collects them.
         if def.language.eq_ignore_ascii_case("plpgsql") {
             let out_rows = self
-                .call_plpgsql_setof_fn(def, &arg_names_pl, arg_values)
+                .call_plpgsql_setof_fn(def, arg_values)
                 .map_err(EngineError::Eval)?;
             let cols = setof_column_shape(&declared, name, alias, out_rows.first());
             let rows = out_rows.into_iter().map(Row::new).collect();

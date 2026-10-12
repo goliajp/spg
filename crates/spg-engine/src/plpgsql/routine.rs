@@ -85,15 +85,18 @@ pub(crate) fn alias_pairs(i: usize, name: Option<&str>) -> Vec<(String, String)>
     ]
 }
 
-/// Assign the local `name`, and its other spelling when it has one.
+/// Assign the local `name`, converted to its declared type, and its other
+/// spelling when it has one.
 pub(crate) fn set_local(
     locals: &mut alloc::collections::BTreeMap<String, Value<'static>>,
     name: &str,
     v: Value<'static>,
-) {
+) -> Result<(), crate::eval::EvalError> {
+    let v = super::types::coerce_for(locals, name, v)?;
     if let Some(Value::Text(other)) = locals.get(&alias_key(name)) {
         let other = String::from(&**other);
         locals.insert(other, v.clone());
     }
     locals.insert(name.into(), v);
+    Ok(())
 }

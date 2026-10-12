@@ -6698,25 +6698,15 @@ pub(crate) fn declared_return_cast_target(declared: &str) -> spg_sql::ast::CastT
 }
 
 impl crate::Engine {
-    /// v7.39 (read01 round 64) — call a plpgsql function as a scalar. The body
-    /// runs on the interpreter the DO block and triggers already use, with the
-    /// arguments bound as locals; its `SELECT … INTO` and `FOR … IN SELECT`
-    /// resolvers go through the READ path, so what the body sees is what a
-    /// hand-written query would see (visibility filter and all).
-    ///
-    /// A body that writes is refused — the call arrives through expression
-    /// evaluation, which holds the engine immutably. Refusing is the honest
-    /// answer; silently dropping the write would be the worst one.
+    /// Call a plpgsql function as a scalar on the interpreter, its queries
+    /// through the read path. A body that writes goes back to the caller as
+    /// `WritingCall`: the engine is held immutably here.
     pub(crate) fn call_plpgsql_scalar_fn(
         &self,
         def: &spg_storage::FunctionDef,
-        arg_names: &[alloc::string::String],
         args: &spg_storage::Row<'static>,
     ) -> Result<Value<'static>, EvalError> {
-        let block =
-            spg_sql::parse_function_body(def.body.trim()).map_err(|e| EvalError::TypeMismatch {
-                detail: alloc::format!("function {:?} body does not parse: {e}", def.name),
-            })?;
+        let block = plpgsql_block(def, &args.values)?;
         // a body that writes is left to the caller that can let it, before
         // any of it runs
         if crate::writing_calls::body_writes(&block) {
@@ -6786,7 +6776,7 @@ impl crate::Engine {
         let out = crate::triggers::call_plpgsql_scalar(
             &def.name,
             &block,
-            (arg_names, &args.values),
+            (&[], &args.values),
             dts.as_deref(),
             Some(&select_into),
             Some(&for_query),
@@ -6806,13 +6796,9 @@ impl crate::Engine {
     pub(crate) fn call_plpgsql_setof_fn(
         &self,
         def: &spg_storage::FunctionDef,
-        arg_names: &[alloc::string::String],
         args: &[Value<'static>],
     ) -> Result<alloc::vec::Vec<alloc::vec::Vec<Value<'static>>>, EvalError> {
-        let block =
-            spg_sql::parse_function_body(def.body.trim()).map_err(|e| EvalError::TypeMismatch {
-                detail: alloc::format!("function {:?} body does not parse: {e}", def.name),
-            })?;
+        let block = plpgsql_block(def, args)?;
         let dts = self
             .session_param("default_text_search_config")
             .map(alloc::string::String::from);
@@ -6864,7 +6850,7 @@ impl crate::Engine {
         crate::triggers::call_plpgsql_scalar(
             &def.name,
             &block,
-            (arg_names, args),
+            (&[], args),
             dts.as_deref(),
             Some(&select_into),
             Some(&for_query),
@@ -6874,6 +6860,17 @@ impl crate::Engine {
         .map_err(crate::plpgsql::errors::into_eval_error)?;
         Ok(sink.into_inner())
     }
+}
+
+/// A plpgsql function's body, inside a block declaring its arguments with
+/// their types.
+fn plpgsql_block(
+    def: &spg_storage::FunctionDef,
+    args: &[Value<'static>],
+) -> Result<spg_sql::ast::PlPgSqlBlock, EvalError> {
+    crate::plpgsql::with_arguments(def, args.to_vec()).map_err(|e| EvalError::TypeMismatch {
+        detail: alloc::format!("function {:?} body does not parse: {e}", def.name),
+    })
 }
 
 /// `stmt` from a plpgsql body with `$n` read as the function's n-th

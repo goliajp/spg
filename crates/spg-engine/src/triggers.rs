@@ -15,7 +15,7 @@ use spg_sql::ast::{
 use spg_storage::{ColumnSchema, FunctionDef, Row, StorageError, TriggerDef, Value};
 
 use crate::eval::{self, EvalContext, EvalError};
-use crate::plpgsql::{alias_key, records, set_local};
+use crate::plpgsql::{alias_key, records, set_local, types};
 use crate::{CancelToken, Engine, EngineError, MAX_TRIGGER_RECURSION};
 
 /// v7.12.7 — embedded SQL statement collected during a trigger
@@ -402,6 +402,11 @@ struct BodyCtx<'a> {
 }
 
 impl BodyCtx<'_> {
+    fn failed(&self, cause: EvalError) -> TriggerError {
+        let function = self.function.into();
+        TriggerError::EvalFailed { function, cause }
+    }
+
     /// 9.0.0 (A4b) — record the statement about to run.
     fn note_statement(&self, stmt: &PlPgSqlStmt) {
         if let Some(cell) = self.at {
@@ -410,8 +415,7 @@ impl BodyCtx<'_> {
     }
 }
 
-/// 9.0.0 (A4b) — the word PostgreSQL 18.6 puts after `at` in a `CONTEXT`
-/// line: `line 2 at RAISE`, `line 4 at FOR over SELECT rows`.
+/// The word PostgreSQL 18.6 puts after `at` in a `CONTEXT` line
 fn plpgsql_stmt_kind_name(kind: &PlPgSqlStmtKind) -> &'static str {
     match kind {
         PlPgSqlStmtKind::Block(_) => "block",
@@ -500,7 +504,7 @@ fn execute_nested_block(
         .declarations
         .iter()
         .flat_map(|d| {
-            let names = [d.name.clone(), alias_key(&d.name)];
+            let names = [d.name.clone(), alias_key(&d.name), types::key(&d.name)];
             names.into_iter().chain(records::keys(locals, &d.name))
         })
         .map(|n| (n.clone(), locals.get(&n).cloned()))
@@ -713,7 +717,7 @@ fn execute_stmts(
                         }
                         // stored as evaluated: the declared type is not
                         // enforced here
-                        set_local(locals, name, evaluated);
+                        set_local(locals, name, evaluated).map_err(|c| ctx.failed(c))?;
                     }
                 }
             }
@@ -991,7 +995,7 @@ fn execute_stmts(
                     let (col_names, rows) = rows_of(&substituted)?;
                     let found = !rows.is_empty();
                     let row = rows.into_iter().next().unwrap_or_default();
-                    records::bind_row(locals, var, &col_names, row);
+                    records::bind_row(locals, var, &col_names, row).map_err(|c| ctx.failed(c))?;
                     locals.insert("found".into(), spg_storage::Value::Bool(found));
                     continue;
                 }
@@ -1002,7 +1006,7 @@ fn execute_stmts(
                     "found".into(),
                     spg_storage::Value::Bool(found_after_select_into),
                 );
-                set_local(locals, var, value);
+                set_local(locals, var, value).map_err(|c| ctx.failed(c))?;
             }
             PlPgSqlStmtKind::ForRange {
                 var,
@@ -1200,7 +1204,8 @@ fn execute_stmts(
                 })?;
                 let (col_names, rows) = resolver(&stmt)?;
                 for row_values in rows {
-                    records::bind_row(locals, var, &col_names, row_values);
+                    let bound = records::bind_row(locals, var, &col_names, row_values);
+                    bound.map_err(|c| ctx.failed(c))?;
                     match execute_stmts(body, current_new, old_row, locals, ctx, deferred)? {
                         BodyOutcome::FellThrough => {}
                         BodyOutcome::Continue(t)
@@ -1241,7 +1246,8 @@ fn execute_stmts(
                 })?;
                 let (col_names, rows) = resolver(&stmt)?;
                 for row_values in rows {
-                    records::bind_row(locals, var, &col_names, row_values);
+                    let bound = records::bind_row(locals, var, &col_names, row_values);
+                    bound.map_err(|c| ctx.failed(c))?;
                     match execute_stmts(body, current_new, old_row, locals, ctx, deferred)? {
                         BodyOutcome::FellThrough => {}
                         BodyOutcome::Continue(t)
@@ -2107,20 +2113,13 @@ fn init_locals_from_declarations(
             spg_sql::ast::FunctionArgType::Typed(t) => format!("{t}"),
             spg_sql::ast::FunctionArgType::Raw(r) => r.clone(),
         };
-        let builtin = crate::conversions::type_name_to_data_type(&declared).is_some();
-        let target = crate::eval::declared_return_cast_target(&declared);
-        let v = match v {
-            Value::Null => v,
-            v if !builtin => v,
-            v => crate::eval::cast::cast_value(v, target).map_err(|cause| {
-                TriggerError::EvalFailed {
-                    function: function_name.into(),
-                    cause,
-                }
-            })?,
-        };
+        let v = types::coerce(&declared, v).map_err(|cause| TriggerError::EvalFailed {
+            function: function_name.into(),
+            cause,
+        })?;
         locals.remove(&alias_key(&d.name));
         records::declare(locals, &d.name, &declared);
+        types::declare(locals, &d.name, &declared);
         locals.insert(d.name.clone(), v);
     }
     Ok(())
