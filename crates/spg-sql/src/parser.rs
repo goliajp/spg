@@ -794,6 +794,9 @@ struct Parser {
     /// reading a PL/pgSQL body. Empty otherwise, which is what makes
     /// [`Parser::line_of_token`] answer 0 for every other parse.
     body_lines: Vec<u32>,
+    /// a PL/pgSQL body's text and its tokens' offsets, for a statement's
+    /// source (`PlPgSqlStmt::text`)
+    body_src: Option<(String, Vec<usize>)>,
     /// v7.39 (round 274) — the session's dialect, carried by the same
     /// signal that drives string-literal escaping: `SET sql_mode` (only
     /// MySQL clients and mysqldump preambles emit it) turns it on,
@@ -974,6 +977,7 @@ impl Parser {
             time_precision: None,
             elem_len: None,
             body_lines: Vec::new(),
+            body_src: None,
         }
     }
 
@@ -1028,6 +1032,18 @@ impl Parser {
     /// The offsets are token STARTS, so the span runs to the start of the
     /// token after `end` and gives back the whitespace between them —
     /// trimming is what makes `a + b FROM t` end at `b`.
+    /// The body's text from token `start` up to token `end`, trimmed.
+    fn body_span(&self, start: usize, end: usize) -> Option<String> {
+        let (text, offsets) = self.body_src.as_ref()?;
+        let to = offsets.get(end).copied().unwrap_or(text.len());
+        // a statement that read its own `;` (PERFORM's) leaves it off
+        let t = text
+            .get(*offsets.get(start)?..to)?
+            .trim()
+            .trim_end_matches(';');
+        Some(String::from(t.trim_end()))
+    }
+
     fn source_span(&self, start: usize, end: usize) -> Option<&str> {
         let (text, offsets) = self.src.as_ref()?;
         let from = *offsets.get(start)?;
@@ -7291,9 +7307,11 @@ impl Parser {
     /// is the innermost statement's, so it is recorded per statement
     /// rather than per block.
     fn parse_plpgsql_stmt(&mut self) -> Result<PlPgSqlStmt, ParseError> {
+        let start = self.pos;
         let line = self.line_of_token(self.pos);
         let kind = self.parse_plpgsql_stmt_kind()?;
-        Ok(PlPgSqlStmt { line, kind })
+        let text = self.body_span(start, self.pos);
+        Ok(PlPgSqlStmt { line, kind, text })
     }
 
     /// The line a token sits on inside the PL/pgSQL body being parsed,
@@ -26319,24 +26337,9 @@ impl Parser {
     }
 
     fn finish_ident_atom(&mut self, first: String, token: usize) -> Result<Expr, ParseError> {
-        // v7.39.2 — MySQL's charset INTRODUCER: `_utf8mb4'x'`, `N'y'`,
-        // `_binary'z'`. All three were `ERROR 1064 syntax error` here
-        // and all three answer the literal on MySQL 9.7.2.
-        //
-        // It is not only syntax, which is why it waited for
-        // `Expr::Collate`: measured, `_binary'A' = 'a'` is 0 on MySQL
-        // because `_binary` makes the comparison byte-wise, while
-        // `_utf8mb4'A' = _utf8mb4'a'` is 1. Accepting the syntax and
-        // dropping the charset would have turned a hard error into a
-        // silently wrong comparison — worse than the error it replaced.
-        //
-        // An UNKNOWN charset is NOT an introducer: MySQL answers
-        // `Unknown column '_nosuch'`, because it parses as a column
-        // reference followed by a string. So the table decides, and it
-        // is the same table `SET NAMES` reads.
-        //
-        // A space is allowed between the two (`_utf8mb4 'x'`), which
-        // falls out of asking the token stream rather than the bytes.
+        // MySQL's charset introducer (`_utf8mb4'x'`, `N'y'`, `_binary'z'`,
+        // a space allowed): it sets the literal's collation (`_binary`
+        // compares byte-wise). An unknown charset is a column reference.
         if self.mysql_dialect
             && let Token::String(_) = self.peek()
         {
@@ -27276,24 +27279,10 @@ impl Parser {
     }
 }
 
-/// v7.39 (round 522) — write the coercion PG's `date_add` /
-/// `date_subtract` signature performs.
-///
-/// PG declares both over TIMESTAMPTZ and has no timestamp overload, so a
-/// timestamp argument is cast on the way in and the answer is
-/// timestamptz — measured: `pg_typeof(date_add(TIMESTAMP '2020-01-01',
-/// INTERVAL '1 hour'))` is `timestamp with time zone`. SPG answered
-/// `timestamp without time zone`, dropping the offset from every
-/// rendering of the result.
-///
-/// Writing the cast the signature implies lets the existing
-/// argument-driven typing (the one `date_trunc` uses) reach the right
-/// answer instead of teaching the type layer a second rule. MySQL's
-/// DATE_ADD is a different function returning DATE or DATETIME, so the
-/// caller applies this in PG dialect only.
-///
-/// A free function, and not a block at the call site, because the caller
-/// is on the recursive-descent frame chain.
+/// PG's `date_add` / `date_subtract` take timestamptz only, so a timestamp
+/// argument is cast on the way in and the answer is timestamptz (PG
+/// dialect only; MySQL's DATE_ADD is another function). Not inlined: the
+/// caller is on the recursive-descent frame chain.
 #[inline(never)]
 fn lift_date_add_arg_to_timestamptz(name: &str, args: &mut alloc::vec::Vec<Expr>) {
     if args.len() != 2
@@ -28275,6 +28264,7 @@ fn parse_plpgsql_body(body: &str) -> Result<PlPgSqlBlock, ParseError> {
             body_pos: None,
         })?;
     let mut parser = Parser::new(tokens).with_body_lines(body, &offsets);
+    parser.body_src = Some((body.to_string(), offsets.clone()));
     parser.parse_plpgsql_block().map_err(|e| {
         // Shaped against the BODY's own text, so `syntax error at or
         // near "<token>"` names a token of the body and not the

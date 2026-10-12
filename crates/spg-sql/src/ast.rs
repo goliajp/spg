@@ -2201,6 +2201,9 @@ pub struct PlPgSqlStmt {
     /// 1-based, counted in the body's own text.
     pub line: u32,
     pub kind: PlPgSqlStmtKind,
+    /// 9.2.0 — the statement as written, without its `;`, for the CONTEXT
+    /// line an error inside it starts with (`SQL statement "…"`).
+    pub text: Option<String>,
 }
 
 impl PlPgSqlStmt {
@@ -2208,7 +2211,11 @@ impl PlPgSqlStmt {
     /// rather than parsed.
     #[must_use]
     pub const fn new(kind: PlPgSqlStmtKind) -> Self {
-        Self { line: 0, kind }
+        Self {
+            line: 0,
+            kind,
+            text: None,
+        }
     }
 }
 
@@ -6154,20 +6161,9 @@ pub enum UnOp {
 // --- Display impls (round-trip-safe) --------------------------------------
 
 impl Statement {
-    /// v7.39 (round 435) — does this statement implicitly COMMIT an open
-    /// transaction under MySQL?
-    ///
-    /// PG runs DDL inside the transaction; MySQL commits before (and after)
-    /// it, so `START TRANSACTION; INSERT …; CREATE TABLE …; ROLLBACK` keeps
-    /// the INSERT on MySQL and loses it on PG. Measured on MariaDB 11 for
-    /// CREATE TABLE, ALTER TABLE, DROP TABLE, TRUNCATE, CREATE INDEX and a
-    /// nested START TRANSACTION; and measured NOT to fire for `CREATE
-    /// TEMPORARY TABLE`, `SET`, or a SELECT.
-    ///
-    /// A positive list, not "everything that is not DML": a statement
-    /// wrongly listed here commits a client's data early, which is as bad as
-    /// the divergence it fixes. SPG-only maintenance verbs (VACUUM, DISCARD,
-    /// COMPACT) are left out — a MySQL session never sends them.
+    /// Does this statement implicitly COMMIT an open transaction under MySQL,
+    /// as DDL and a nested START TRANSACTION do (not CREATE TEMPORARY TABLE,
+    /// SET or SELECT)? A positive list: one listed wrongly commits early.
     #[must_use]
     pub fn mysql_implicit_commit(&self) -> bool {
         match self {

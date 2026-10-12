@@ -240,11 +240,17 @@ impl Engine {
         };
         *engine_cell.borrow_mut().active_catalog_mut() = before;
         // PostgreSQL's CONTEXT line, from the statement the walker was on
-        let (line, kind) = trace.at.get();
-        if line > 0 {
-            engine_cell.borrow_mut().set_error_context(alloc::format!(
-                "PL/pgSQL function {routine} line {line} at {kind}"
-            ));
+        if trace.at.get().0 > 0 {
+            // an error of analysing the statement (class 42: a relation that
+            // does not exist) PG quotes as QUERY, not as the first line
+            let analysis = failed_with
+                .borrow()
+                .as_ref()
+                .is_some_and(|e| crate::sqlstate::error_to_wire(e).0.starts_with("42"));
+            if analysis {
+                *trace.text.borrow_mut() = None;
+            }
+            engine_cell.borrow_mut().set_error_context(trace.context());
         }
         if let Some(engine_err) = failed_with.into_inner() {
             return Err(engine_err);

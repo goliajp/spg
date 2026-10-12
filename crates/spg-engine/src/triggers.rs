@@ -333,11 +333,8 @@ enum BodyOutcome {
     Continue(Option<String>),
 }
 
-/// v7.39 (round 757, F31-B3) — where `RAISE NOTICE / WARNING / INFO`
-/// deliver their rendered messages. The caller drains it into the
-/// session's pending notices, and pgwire ships one NoticeResponse per
-/// entry; `None` (the SELECT-path scalar-function caller, which holds
-/// the engine immutably) drops them — ledgered as the B3 residual.
+/// Where RAISE NOTICE / WARNING / INFO messages go, for the caller to send;
+/// a call from a SELECT has none and drops them.
 pub type NoticeSink = core::cell::RefCell<Vec<(crate::NoticeSeverity, String)>>;
 
 /// Shared parameters every body-stmt evaluation needs. Bundled so
@@ -382,6 +379,8 @@ struct BodyCtx<'a> {
 /// name in a CONTEXT line.
 pub(crate) struct Trace<'a> {
     pub(crate) at: core::cell::Cell<(u32, &'static str)>,
+    /// what the statement there ran, for the CONTEXT line it starts with
+    pub(crate) text: core::cell::RefCell<Option<String>>,
     pub(crate) rows: core::cell::Cell<u64>,
     pub(crate) routine: &'a str,
 }
@@ -402,7 +401,9 @@ impl BodyCtx<'_> {
     /// 9.0.0 (A4b) — record the statement about to run.
     fn note_statement(&self, stmt: &PlPgSqlStmt) {
         if let Some(t) = self.trace {
-            t.at.set((stmt.line, plpgsql_stmt_kind_name(&stmt.kind)));
+            let (text, kind) = context_text::describe(stmt, plpgsql_stmt_kind_name(&stmt.kind));
+            t.at.set((stmt.line, kind));
+            *t.text.borrow_mut() = text;
         }
     }
 }
@@ -441,6 +442,7 @@ fn plpgsql_stmt_kind_name(kind: &PlPgSqlStmtKind) -> &'static str {
 /// `EXCEPTION` clause, which could therefore catch nothing a write raised.
 mod call_stmt;
 mod case_stmt;
+mod context_text;
 mod diagnostics;
 mod foreach_stmt;
 mod loops;
@@ -467,11 +469,8 @@ pub(crate) enum BlockSavepoint {
 pub type SelectIntoResolver<'a> =
     dyn Fn(&spg_sql::ast::Statement) -> Result<Value<'static>, TriggerError> + 'a;
 
-/// v7.37.20 (20.5) — callback shape the DO-block executor registers
-/// on `BodyCtx` for FOR-IN-SELECT loops. Runs the supplied SELECT
-/// statement against the engine and returns every row's values.
-/// v7.39 (read01 round 64) — the COLUMN NAMES ride along now, so the loop can
-/// bind a record variable's fields (`rec.v`), not just its first cell.
+/// Runs a query against the engine for a FOR loop: its column names, so a
+/// record variable's fields bind, and every row's values.
 pub type ForQueryResolver<'a> = dyn Fn(
         &spg_sql::ast::Statement,
     ) -> Result<
@@ -1271,6 +1270,9 @@ fn execute_stmts(
                         });
                     }
                 };
+                if let Some(t) = ctx.trace {
+                    *t.text.borrow_mut() = Some(alloc::format!("SQL statement \"{sql_text}\""));
+                }
                 let parsed = spg_sql::parser::parse_statement(&sql_text).map_err(|e| {
                     TriggerError::UnparseableBody {
                         function: ctx.function.into(),
@@ -2134,11 +2136,8 @@ fn eval_with_new_old_and_locals(
     eval::eval_expr(&rewritten, &empty, &ctx)
 }
 
-/// v7.12.6 — in-place substitute every qualifier-less
-/// `Column(<name>)` whose name is in `locals` with that local's
-/// current Value as a literal. Runs before [`substitute_new_old`]
-/// so NEW.col / OLD.col references (which have a qualifier) take
-/// the NEW/OLD path normally.
+/// Each variable `expr` reads, as its value; NEW / OLD are left to
+/// [`substitute_new_old`].
 fn substitute_locals(expr: &mut Expr, locals: &BTreeMap<String, Value>) {
     substitute_locals_visiting(expr, locals, &mut |_| {});
 }

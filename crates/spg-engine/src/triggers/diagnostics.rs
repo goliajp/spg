@@ -28,7 +28,13 @@ impl<'a> Trace<'a> {
     /// A body named `routine` in CONTEXT lines, before its first statement.
     pub(crate) fn new(routine: &'a str) -> Self {
         let (at, rows) = (core::cell::Cell::new((0, "")), core::cell::Cell::new(0));
-        Self { at, rows, routine }
+        let text = core::cell::RefCell::new(None);
+        Self {
+            at,
+            text,
+            rows,
+            routine,
+        }
     }
 }
 
@@ -66,10 +72,25 @@ pub(crate) fn full_error(err: &TriggerError) -> (Cow<'static, str>, String) {
 
 /// `PL/pgSQL function f(integer) line 3 at RAISE`, for where `trace` is.
 fn context_line(trace: Option<&Trace<'_>>) -> String {
-    trace.map_or_else(String::new, |t| {
-        let (line, kind) = t.at.get();
-        alloc::format!("PL/pgSQL function {} line {line} at {kind}", t.routine)
-    })
+    trace.map_or_else(String::new, Trace::context)
+}
+
+impl Trace<'_> {
+    /// PostgreSQL's CONTEXT for where the body is: what the statement ran,
+    /// then `PL/pgSQL function f(integer) line 3 at RAISE`.
+    pub(crate) fn context(&self) -> String {
+        let (line, kind) = self.at.get();
+        let first = self
+            .text
+            .borrow()
+            .clone()
+            .map(|t| t + "\n")
+            .unwrap_or_default();
+        alloc::format!(
+            "{first}PL/pgSQL function {} line {line} at {kind}",
+            self.routine
+        )
+    }
 }
 
 /// A handler starts on `err`: SQLSTATE and SQLERRM, and what GET STACKED
