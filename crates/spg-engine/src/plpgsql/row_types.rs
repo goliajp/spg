@@ -100,6 +100,7 @@ pub(crate) fn composite_types(
             ))),
             constant: false,
             not_null: false,
+            collation: None,
         });
     }
     out

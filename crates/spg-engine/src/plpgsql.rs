@@ -22,13 +22,27 @@ pub(crate) use routine::{
 };
 pub(crate) use row_types::{as_composite, row_type, row_type_name};
 
-/// `body` with what it needs of the catalog declared first: the fields of
-/// the composite types it names, and the OUT parameters of what it CALLs.
+/// The local naming the database's collation, which a body's comparisons
+/// of text use.
+pub(crate) const DB_COLLATION: &str = "\0db collation";
+
+/// `body` with what it needs of the catalog declared first: the database's
+/// collation, the fields of the composite types it names, and the OUT
+/// parameters of what it CALLs.
 pub(crate) fn with_catalog_facts(
     cat: &spg_storage::Catalog,
     body: &mut spg_sql::ast::PlPgSqlBlock,
 ) {
-    let mut hidden = row_types::composite_types(cat, body);
+    use spg_sql::ast::{Expr, FunctionArgType, Literal, PlPgSqlDeclare};
+    let mut hidden = alloc::vec![PlPgSqlDeclare {
+        name: String::from(DB_COLLATION),
+        ty: FunctionArgType::Raw("text".into()),
+        default: Some(Expr::Literal(Literal::String(cat.db_collation().into()))),
+        constant: false,
+        not_null: false,
+        collation: None,
+    }];
+    hidden.extend(row_types::composite_types(cat, body));
     hidden.extend(crate::procedure::call_slot_decls(cat, body));
     body.declarations.splice(0..0, hidden);
 }

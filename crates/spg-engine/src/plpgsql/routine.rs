@@ -37,6 +37,7 @@ pub(crate) fn with_arguments(
                 ))),
                 constant: false,
                 not_null: false,
+                collation: None,
             });
         }
         for name in core::iter::once(alloc::format!("${}", i + 1)).chain(named) {
@@ -46,6 +47,7 @@ pub(crate) fn with_arguments(
                 default: Some(value.clone()),
                 constant: false,
                 not_null: false,
+                collation: None,
             });
         }
     }
@@ -59,6 +61,7 @@ pub(crate) fn with_arguments(
             default: None,
             constant: false,
             not_null: false,
+            collation: None,
         });
     }
     if !outs.is_empty() {
@@ -71,6 +74,7 @@ pub(crate) fn with_arguments(
             ))),
             constant: false,
             not_null: false,
+            collation: None,
         });
     }
     declarations.extend(aliases);

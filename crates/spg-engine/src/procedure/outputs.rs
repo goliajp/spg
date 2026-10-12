@@ -96,6 +96,7 @@ pub(crate) fn call_slot_decls(
                 default: Some(Expr::Literal(Literal::String(slots.join(",")))),
                 constant: false,
                 not_null: false,
+                collation: None,
             });
         }
     }

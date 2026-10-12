@@ -7408,6 +7408,7 @@ pub(crate) fn apply_generated_stored_columns(
                 default_text_search_config: None,
                 sequence_resolver: None,
                 catalog: None,
+                db_collation: None,
                 mysql_dialect,
                 session_gucs: None,
                 users: None,
@@ -7589,27 +7590,9 @@ fn expr_names_an_instant(e: &Expr, order: crate::eval::DateOrder) -> bool {
     }
 }
 
-/// v7.39 (round 523) — PG's assignment cast into a timestamptz column.
-///
-/// A no-op unless the session is on a non-UTC zone, the column is
-/// timestamptz, and the source was a wall-clock reading.
-/// v7.39.13 — the other direction, which was missing.
-///
-/// PG converts a `timestamptz` assigned into a plain `timestamp`
-/// column by rendering it in the session's zone first — the value
-/// stored is the wall clock a reader in that zone would see. SPG
-/// stored the UTC instant unchanged, so the same copy that moved an
-/// instant nine hours going one way failed to move it at all going
-/// the other. Measured under `Asia/Tokyo`, one instant copied into a
-/// `timestamp` column:
-///
-/// ```text
-///   SPG 7.39.12   1767225600
-///   PG 18.6       1767258000
-/// ```
-///
-/// A no-op unless the session is on a non-UTC zone, the column is
-/// naive, and the source was an instant.
+/// PG's assignment cast of a `timestamptz` into a plain `timestamp`
+/// column: the wall clock in the session's zone. A no-op unless that zone
+/// is not UTC, the column is naive and the source an instant.
 fn naive_assignment_from_tstz(
     v: Value<'static>,
     col: &ColumnSchema,

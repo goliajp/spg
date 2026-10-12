@@ -185,13 +185,8 @@ pub struct TgMeta<'a> {
     pub level: &'a str,
 }
 
-/// Fire a single row-level trigger.
-///
-/// `is_after` is true for AFTER triggers; the executor enforces
-/// "NEW is read-only" by rejecting NEW.col assignments in that
-/// case. AFTER trigger return values are ignored by callers; the
-/// returned [`TriggerOutcome`] just carries the (possibly
-/// untouched) NEW row for symmetry.
+/// Fire one row-level trigger; an AFTER trigger's (`is_after`) outcome
+/// carries the NEW row unchanged, and callers ignore it.
 #[allow(clippy::too_many_arguments)] // the table_name / columns / params /
 // ts-config trio are independent; folding
 // them into a struct just shuffles the
@@ -504,8 +499,8 @@ fn execute_nested_block(
         .declarations
         .iter()
         .flat_map(|d| {
-            let [ty, null] = types::keys(&d.name);
-            let names = [d.name.clone(), alias_key(&d.name), ty, null];
+            let [ty, null, collate] = types::keys(&d.name);
+            let names = [d.name.clone(), alias_key(&d.name), ty, null, collate];
             names.into_iter().chain(records::keys(locals, &d.name))
         })
         .map(|n| (n.clone(), locals.get(&n).cloned()))
@@ -2035,6 +2030,12 @@ fn init_locals_from_declarations(
         locals.remove(&alias_key(&d.name));
         records::declare(locals, &d.name, &declared);
         types::declare(locals, &d.name, &declared, d.not_null);
+        types::declare_collation(locals, &d.name, &declared, d.collation.as_deref()).map_err(
+            |cause| TriggerError::EvalFailed {
+                function: function_name.into(),
+                cause,
+            },
+        )?;
         let v = records::init_row(locals, &d.name, v).map_err(|cause| {
             let function = function_name.into();
             TriggerError::EvalFailed { function, cause }
@@ -2119,9 +2120,12 @@ fn eval_with_new_old_and_locals(
             return Err(e);
         }
     }
-    let ctx = EvalContext::new(columns, Some(table_alias))
+    let mut ctx = EvalContext::new(columns, Some(table_alias))
         .with_params(params)
         .with_default_text_search_config(default_text_search_config);
+    if let Some(Value::Text(c)) = locals.get(crate::plpgsql::DB_COLLATION) {
+        ctx.db_collation = Some(c);
+    }
     let empty = Row::new(Vec::new());
     eval::eval_expr(&rewritten, &empty, &ctx)
 }
@@ -2156,7 +2160,7 @@ fn substitute_locals_visiting(
         if c.qualifier.is_none()
             && let Some(v) = locals.get(&c.name)
         {
-            *expr = value_to_literal_expr(&[], 0, v.clone());
+            *expr = types::collated(locals, &c.name, value_to_literal_expr(&[], 0, v.clone()));
             return;
         }
         // v7.39 (read01 round 64) — a RECORD variable's field: `rec.v` inside a
@@ -2438,11 +2442,8 @@ fn value_to_literal_expr(columns: &[ColumnSchema], pos: usize, v: Value) -> Expr
     })
 }
 
-/// v7.12.7 — substitute NEW / OLD / DECLARE-local references in
-/// every `Expr` field of a [`Statement`]. Used to materialise an
-/// embedded SQL statement's NEW.col / OLD.col / local-var refs as
-/// literals so the engine can re-execute it without holding the
-/// trigger context.
+/// An embedded statement with NEW, OLD and the body's variables as
+/// literals, so the engine runs it without the trigger's context.
 pub(crate) fn substitute_trigger_context_in_statement(
     stmt: &mut spg_sql::ast::Statement,
     new_row: Option<&Row<'static>>,
@@ -2588,12 +2589,8 @@ impl Engine {
         matching.sort_by(|a, b| a.name.cmp(&b.name));
         matching
             .into_iter()
-            // v7.39 (read01 round 62) — functions are keyed by SIGNATURE now. A
-            // trigger names its function by NAME, and a trigger function takes
-            // no arguments, so there is at most one.
-            // v7.39 (read01 round 82) — carry the TRIGGER's name alongside the
-            // function, for TG_NAME (which is the trigger name, not the function
-            // name).
+            // a trigger names its function, which takes no arguments, so one
+            // matches; the trigger's own name rides along for TG_NAME
             .filter_map(|t| {
                 cat.functions_named(&t.function)
                     .first()

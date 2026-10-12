@@ -191,6 +191,8 @@ pub struct EvalContext<'a> {
     /// the catalog, for builtins that walk it (`pg_partition_root`); `None`
     /// where evaluation needs none, and such a builtin answers NULL
     pub catalog: Option<&'a spg_storage::Catalog>,
+    /// the database's collation where there is no `catalog` to ask
+    pub(crate) db_collation: Option<&'a str>,
     /// v7.39 (round 346, M1) — is this a MySQL-dialect session? The two
     /// dialects disagree about what counts as a truth value: MariaDB
     /// takes any non-zero number (and a string's leading number) as
@@ -329,6 +331,16 @@ pub enum SequenceOp {
     },
 }
 
+impl EvalContext<'_> {
+    /// The database's collation: the catalog's, or the one a PL/pgSQL body
+    /// was given in its place.
+    pub(crate) fn database_collation(&self) -> Option<&str> {
+        self.catalog
+            .map(spg_storage::Catalog::db_collation)
+            .or(self.db_collation)
+    }
+}
+
 impl<'a> EvalContext<'a> {
     /// v7.39.3 — do these two column names refer to the same column?
     ///
@@ -351,6 +363,7 @@ impl<'a> EvalContext<'a> {
             default_text_search_config: None,
             sequence_resolver: None,
             catalog: None,
+            db_collation: None,
             mysql_dialect: false,
             session_gucs: None,
             users: None,
@@ -2312,8 +2325,7 @@ fn collate_compare_hook(
         return None;
     }
     let db = ctx
-        .catalog
-        .map(spg_storage::Catalog::db_collation)
+        .database_collation()
         .filter(|d| !crate::collate::is_byte_wise(d));
     let ord = crate::collate::compare(derived.name().or(session.as_deref()).or(db)?, a, b)?;
     let b = match op {
@@ -2361,20 +2373,9 @@ fn greatest_least_collation(args: &[Expr], ctx: &EvalContext<'_>) -> Option<allo
 /// 35.6 %-of-self-time note on `compare` is untouched.
 #[cold]
 #[inline(never)]
-/// v7.39.13 — rename the operands of an ambiguous `||` refusal the way
-/// PostgreSQL names them.
-///
-/// `char1_concat_is_ambiguous` builds the message from the VALUES, and
-/// `Value::Text` is what an untyped literal and a real `text` both
-/// arrive as. PostgreSQL calls the first `unknown`:
-///
-/// ```text
-///   'x' || 'r'::"char"          unknown || "char"
-///   'x'::text || 'r'::"char"    text    || "char"
-/// ```
-///
-/// Only the expression knows which was written, so the substitution
-/// happens here, where it is in hand.
+/// An ambiguous `||` refusal with its operands named as PG names them: an
+/// untyped literal is `unknown` (`'x' || 'r'::"char"`), which only the
+/// expression, not the value, can tell from `text`.
 fn name_untyped_concat_operands(e: EvalError, lhs: &Expr, rhs: &Expr) -> EvalError {
     const PREFIX: &str = "operator is not unique: ";
     let EvalError::TypeMismatch { detail } = &e else {
@@ -7108,20 +7109,10 @@ pub(crate) fn unify_construct_values(
     Ok(())
 }
 
-/// v7.39 (round 309, V30) — split `'<timestamp> <zone name>'` into the
-/// wall-clock reading and the zone token, for the zone-less target types.
-///
-/// Returns `None` when the literal parses on its own (nothing to strip)
-/// or when the trailing token is not zone-SHAPED — those keep the
-/// ordinary "invalid input syntax" path, which is what PG answers for
-/// `'2020-01-01 10:00:00 xyz'`. Whether a zone-shaped token is a REAL
-/// zone is the caller's question; getting that wrong is a different
-/// error in PG, and conflating the two would report a malformed literal
-/// for a merely-misspelled zone.
-///
-/// Deliberately does not accept a bare time (`'10:00:00 America/New_York'`):
-/// PG refuses a named zone there, and only reaches this spelling through
-/// a full timestamp literal.
+/// `'<timestamp> <zone name>'` split into the wall clock and the zone token,
+/// for a zone-less type; `None` when the literal parses alone or the last
+/// token is not shaped like a zone (PG's input syntax error). Whether the
+/// zone exists is the caller's question; a bare time takes no zone name.
 fn split_trailing_zone_name(txt: &str, order: format::DateOrder) -> Option<(i64, &str)> {
     // Already valid without help — leave it alone.
     if format::parse_timestamp_literal_wall_ordered(txt, order).is_some() {

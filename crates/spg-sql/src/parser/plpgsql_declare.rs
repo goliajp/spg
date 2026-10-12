@@ -56,6 +56,13 @@ impl Parser {
                     }
                 }
             };
+            let collation = if matches!(self.peek(), Token::Ident(w) if w.eq_ignore_ascii_case("collate"))
+            {
+                self.advance();
+                Some(self.expect_ident_like()?)
+            } else {
+                None
+            };
             let not_at = self.pos;
             let not_null = matches!(self.peek(), Token::Not)
                 && matches!(self.tokens.get(self.pos + 1), Some(Token::Null));
@@ -90,6 +97,7 @@ impl Parser {
                 default,
                 constant,
                 not_null,
+                collation,
             });
         }
     }

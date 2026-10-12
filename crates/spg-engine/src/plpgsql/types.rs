@@ -16,10 +16,63 @@ fn not_null_key(name: &str) -> String {
     alloc::format!("\0not null {}", name.to_ascii_lowercase())
 }
 
-/// The locals holding `name`'s declared type and NOT NULL, for a block
-/// that declares `name` again to save and put back.
-pub(crate) fn keys(name: &str) -> [String; 2] {
-    [type_key(name), not_null_key(name)]
+fn collate_key(name: &str) -> String {
+    alloc::format!("\0collate {}", name.to_ascii_lowercase())
+}
+
+/// The locals holding `name`'s declared type, NOT NULL and collation, for
+/// a block that declares `name` again to save and put back.
+pub(crate) fn keys(name: &str) -> [String; 3] {
+    [type_key(name), not_null_key(name), collate_key(name)]
+}
+
+/// Record the collation `name` is declared with, refused as PG refuses
+/// one that does not exist or a type that has none.
+pub(crate) fn declare_collation(
+    locals: &mut BTreeMap<String, Value<'_>>,
+    name: &str,
+    ty: &str,
+    collation: Option<&str>,
+) -> Result<(), EvalError> {
+    let Some(c) = collation else {
+        locals.remove(&collate_key(name));
+        return Ok(());
+    };
+    let refused = |sqlstate: &'static str, message: String| EvalError::Raised {
+        sqlstate: alloc::borrow::Cow::Borrowed(sqlstate),
+        message,
+    };
+    if let Some(t) = crate::conversions::type_name_to_data_type(ty)
+        && !crate::collate::is_collatable(&t)
+    {
+        let shown = crate::conversions::pg_type_name_for_error(t);
+        let message = alloc::format!("collations are not supported by type {shown}");
+        return Err(refused("42804", message));
+    }
+    if !crate::collate::is_known(c) {
+        return Err(refused(
+            "42704",
+            crate::collate::unknown_collation_text(c, false),
+        ));
+    }
+    locals.insert(collate_key(name), Value::text(String::from(c)));
+    Ok(())
+}
+
+/// The variable `name`'s value `lit` as it compares: under the collation
+/// it was declared with, if any.
+pub(crate) fn collated(
+    locals: &BTreeMap<String, Value<'_>>,
+    name: &str,
+    lit: spg_sql::ast::Expr,
+) -> spg_sql::ast::Expr {
+    match locals.get(&collate_key(name)) {
+        Some(Value::Text(c)) => spg_sql::ast::Expr::Collate {
+            expr: alloc::boxed::Box::new(lit),
+            collation: String::from(&**c),
+        },
+        _ => lit,
+    }
 }
 
 /// Record that `name` is declared `ty`, NOT NULL or not. A type SPG does

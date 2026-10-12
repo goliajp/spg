@@ -539,6 +539,7 @@ mod e2e_plpgsql_any_statement_920;
 mod e2e_plpgsql_assignment_types_920;
 mod e2e_plpgsql_case_920;
 mod e2e_plpgsql_constant_920;
+mod e2e_plpgsql_declare_collate_920;
 mod e2e_plpgsql_do_variables_920;
 mod e2e_plpgsql_foreach_920;
 mod e2e_plpgsql_found_920;

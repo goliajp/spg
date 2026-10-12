@@ -2183,6 +2183,8 @@ pub struct PlPgSqlDeclare {
     pub constant: bool,
     /// 9.2.0 — `NOT NULL`: nothing may assign it NULL
     pub not_null: bool,
+    /// 9.2.0 — `COLLATE`: the collation its value compares under
+    pub collation: Option<String>,
 }
 
 /// 9.0.0 (A4b) — a statement of a PL/pgSQL body, and the LINE of the
@@ -4314,18 +4316,10 @@ pub struct SelectStatement {
 }
 
 impl Expr {
-    /// v7.39 (round 305, V23) — hand every `SelectStatement` nested
-    /// directly inside this expression to `f`. `f` receives each nested
-    /// statement once; descending further (into that statement's own
-    /// clauses) is the caller's job, which keeps this walk finite and
-    /// lets the caller order the recursion.
-    ///
-    /// The match is deliberately **wildcard-free**: a new `Expr` variant
-    /// does not compile until it says whether it can carry a subquery.
-    /// The row-count resolution pass is built on this, and a shape it
-    /// silently failed to visit would leave a `LimitExpr::Expr` behind —
-    /// which every row-count reader would take as "no limit", i.e. the
-    /// whole table. Compile-time exhaustiveness is what rules that out.
+    /// Hand each `SelectStatement` nested directly in this expression to `f`,
+    /// once; descending into it is the caller's. The match has no wildcard,
+    /// so a new `Expr` variant must say whether it carries a subquery: one
+    /// missed would leave a row count unresolved, read as no limit.
     /// Iterative on purpose: expression trees get deep and recursing would
     /// spend the stack every statement runs close to.
     pub fn for_each_subquery_mut<E>(
@@ -5910,21 +5904,11 @@ pub enum Literal {
     },
 }
 
-/// 9.0.0 — where a name stands in the statement: the index of its first
-/// token in the token stream, or `NONE` for a reference the engine made
-/// up.
-///
-/// PostgreSQL reports the character position of a name it cannot resolve
-/// and psql draws its caret there; SPG reported none (sentori's §3.27).
-/// The offset is recovered from this index on the error path by
-/// `parser::syntax_error_position` — the parser has the index for free,
-/// and re-tokenizing is affordable only where an error already happened.
-///
-/// **Two references to the same column are the same reference**, wherever
-/// they stand, so this compares equal to everything and hashes as
-/// nothing: the engine compares AST nodes constantly (GROUP BY matching,
-/// ORDER BY lowering, a Display round trip), and a position that took
-/// part in equality would make a re-parsed statement differ from itself.
+/// Where a name stands in the statement: its first token's index, or `NONE`
+/// for a reference the engine made up; an error's position comes from it
+/// (`parser::syntax_error_position`). It compares equal to everything and
+/// hashes as nothing: two references to one column are the same reference,
+/// and a re-parsed statement must equal itself.
 #[derive(Debug, Clone, Copy, Eq)]
 pub struct SrcToken(u32);
 
@@ -7814,9 +7798,18 @@ impl fmt::Display for PlPgSqlBlock {
             f.write_str("DECLARE\n")?;
             for d in &self.declarations {
                 write!(f, "  {} ", quote_ident(&d.name))?;
+                if d.constant {
+                    f.write_str("CONSTANT ")?;
+                }
                 match &d.ty {
                     FunctionArgType::Typed(t) => write!(f, "{t}")?,
                     FunctionArgType::Raw(s) => f.write_str(s)?,
+                }
+                if let Some(c) = &d.collation {
+                    write!(f, " COLLATE {}", quote_ident(c))?;
+                }
+                if d.not_null {
+                    f.write_str(" NOT NULL")?;
                 }
                 if let Some(e) = &d.default {
                     write!(f, " := {e}")?;
