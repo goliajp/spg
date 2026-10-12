@@ -129,6 +129,18 @@ pub(crate) fn null_refused(name: &str) -> EvalError {
     EvalError::Raised { sqlstate, message }
 }
 
+/// `cause` as the assignment reports it: PG checks NOT NULL after the
+/// expression ran, so that refusal's CONTEXT does not quote the assignment.
+pub(crate) fn refusal_context(
+    trace: Option<&crate::triggers::Trace<'_>>,
+    cause: EvalError,
+) -> EvalError {
+    if matches!(&cause, EvalError::Raised { sqlstate, .. } if sqlstate == "22004") {
+        trace.map(|t| t.text.take());
+    }
+    cause
+}
+
 /// `v` converted to the declared type of the variable `name`; NULL is
 /// refused for one declared NOT NULL.
 pub(crate) fn coerce_for(

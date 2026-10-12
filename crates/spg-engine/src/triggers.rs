@@ -691,9 +691,8 @@ fn execute_stmts(
                             let function = ctx.function.into();
                             return Err(TriggerError::EvalFailed { function, cause });
                         }
-                        // stored as evaluated: the declared type is not
-                        // enforced here
-                        set_local(locals, name, evaluated).map_err(|c| ctx.failed(c))?;
+                        let refused = |c| ctx.failed(types::refusal_context(ctx.trace, c));
+                        set_local(locals, name, evaluated).map_err(refused)?;
                     }
                 }
             }
