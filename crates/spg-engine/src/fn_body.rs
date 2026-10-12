@@ -52,8 +52,7 @@ impl Engine {
         // a variable a PL/pgSQL body assigns to must be one it declares
         if let (false, FunctionBody::PlPgSql { block, src }) = (off, &s.body) {
             let params: Vec<String> = s.args.iter().filter_map(|a| a.name.clone()).collect();
-            spg_sql::plpgsql_scope::unknown_variable(block, src, &params)
-                .map_err(EngineError::Parse)?;
+            spg_sql::plpgsql_scope::check_body(block, src, &params).map_err(EngineError::Parse)?;
         }
         // a PL/pgSQL body that does not parse is refused here, as PG does
         if let (false, FunctionBody::Raw(body)) = (off, &s.body)

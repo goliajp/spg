@@ -1,5 +1,6 @@
-//! Which variables a PL/pgSQL body may assign: those a scope around the
-//! assignment declares, as PostgreSQL 18.6 checks when it compiles a body.
+//! What PostgreSQL 18.6 refuses when it compiles a PL/pgSQL body: an
+//! assignment to a variable no scope around it declares, and an EXIT or
+//! CONTINUE no loop or label around it answers.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -19,7 +20,7 @@ enum Via {
 /// The first assignment (`x := …`, `SELECT … INTO x`, `FOREACH x`) to a
 /// name no scope around it declares, as PostgreSQL 18.6 refuses it,
 /// pointing at that assignment of it.
-pub fn unknown_variable(
+fn unknown_variable(
     block: &crate::ast::PlPgSqlBlock,
     src: &str,
     params: &[String],
@@ -173,4 +174,14 @@ pub fn unknown_variable(
         token_pos: 0,
         body_pos: at.and_then(|b| u32::try_from(b).ok()),
     })
+}
+
+/// Check a PL/pgSQL body as PostgreSQL compiles it, before any of it runs.
+pub fn check_body(
+    block: &crate::ast::PlPgSqlBlock,
+    src: &str,
+    params: &[String],
+) -> Result<(), ParseError> {
+    crate::plpgsql_jumps::misplaced_jump(block, src)?;
+    unknown_variable(block, src, params)
 }

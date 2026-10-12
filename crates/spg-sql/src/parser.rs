@@ -2312,7 +2312,7 @@ impl Parser {
                     e
                 };
                 let block = parse_plpgsql_body(&body_text).map_err(at_body)?;
-                crate::plpgsql_scope::unknown_variable(&block, &body_text, &[]).map_err(at_body)?;
+                crate::plpgsql_scope::check_body(&block, &body_text, &[]).map_err(at_body)?;
                 Ok(Statement::DoBlock(block))
             }
             // v4.11: `WITH name AS (SELECT ...) [, ...] SELECT ...`.
