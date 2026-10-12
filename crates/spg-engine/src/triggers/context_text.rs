@@ -4,7 +4,7 @@
 
 use alloc::string::String;
 
-use spg_sql::ast::{PlPgSqlStmt, PlPgSqlStmtKind, ReturnTarget};
+use spg_sql::ast::{Expr, PlPgSqlStmt, PlPgSqlStmtKind, ReturnTarget};
 
 /// `text` without its first word (`RETURN 1/0` is `1/0`), when it starts
 /// with `word`.
@@ -35,6 +35,76 @@ fn without_into(text: &str, vars: &str) -> String {
     out
 }
 
+/// `text` from just past `head` up to the first top-level `tail` (both
+/// words, matched without regard to case), trimmed.
+fn between<'t>(text: &'t str, head: &str, tail: &str) -> Option<&'t str> {
+    let rest = after_word(text, head)?;
+    let lower = rest.to_ascii_lowercase();
+    let end = lower.find(&alloc::format!(" {tail}"))?;
+    Some(rest[..end].trim())
+}
+
+/// The arguments after a RAISE's format string, split at top-level commas.
+fn raise_args(text: &str) -> alloc::vec::Vec<&str> {
+    let Some(open) = text.find('\'') else {
+        return alloc::vec::Vec::new();
+    };
+    let mut quoted = true;
+    let (mut depth, mut start, mut out) = (0usize, None, alloc::vec::Vec::new());
+    for (i, ch) in text.char_indices().skip_while(|(i, _)| *i <= open) {
+        match ch {
+            '\'' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => depth = depth.saturating_sub(1),
+            ',' if !quoted && depth == 0 => {
+                if let Some(s) = start {
+                    out.push(text[s..i].trim());
+                }
+                start = Some(i + 1);
+            }
+            _ => {}
+        }
+        if !quoted
+            && depth == 0
+            && text[i..].len() >= 6
+            && text[i..i + 6].eq_ignore_ascii_case(" using")
+        {
+            break;
+        }
+    }
+    if let Some(s) = start {
+        let end = text
+            .to_ascii_lowercase()
+            .find(" using ")
+            .filter(|e| *e > s)
+            .unwrap_or(text.len());
+        out.push(text[s..end].trim().trim_end_matches(';'));
+    }
+    out
+}
+
+/// Whether evaluating `e` fails while PostgreSQL plans it: a subexpression
+/// that reads no variable folds to a constant then, and its error is
+/// raised with the expression quoted. One that fails only when it runs is
+/// not. A literal that does not read as its type fails at parse instead,
+/// which PG reports another way.
+fn fails_when_planned(e: &Expr) -> bool {
+    let mut probe = e.clone();
+    let mut failed = false;
+    crate::expr_analysis::rewrite_nodes_mut(&mut probe, &mut |n| {
+        if failed || matches!(n, Expr::Literal(_)) || !crate::eval::compiled::constant_expr(n) {
+            return failed;
+        }
+        let ctx = crate::eval::EvalContext::new(&[], None);
+        let row = spg_storage::Row::new(alloc::vec::Vec::new());
+        if let Err(err) = crate::eval::eval_expr(n, &row, &ctx) {
+            failed = crate::sqlstate::error_to_wire(&crate::EngineError::Eval(err)).0 != "22P02";
+        }
+        true
+    });
+    failed
+}
+
 /// What a CONTEXT says of `stmt`, if anything, and the kind its own line
 /// names (`PERFORM` for a PERFORM).
 pub(super) fn describe(stmt: &PlPgSqlStmt, kind: &'static str) -> (Option<String>, &'static str) {
@@ -53,11 +123,76 @@ pub(super) fn describe(stmt: &PlPgSqlStmt, kind: &'static str) -> (Option<String
         PlPgSqlStmtKind::SelectInto { var, .. } => {
             (quote("SQL statement", &without_into(text, var)), kind)
         }
-        PlPgSqlStmtKind::Assign { .. } => (quote("PL/pgSQL assignment", text), kind),
-        PlPgSqlStmtKind::Return(ReturnTarget::Expr(_)) => (
-            after_word(text, "return").and_then(|e| quote("PL/pgSQL expression", e)),
+        PlPgSqlStmtKind::ForQuery { .. } => (
+            between(text, "for", "loop")
+                .and_then(|t| t.split_once(char::is_whitespace))
+                .and_then(|(_, t)| after_word(t.trim_start(), "in"))
+                .and_then(|q| quote("SQL statement", q)),
             kind,
         ),
-        _ => (None, kind),
+        PlPgSqlStmtKind::Assign { value, .. } => {
+            // a constant is converted to the variable's type while planned
+            // too; one that does not read as the type is dropped later
+            let constant = crate::eval::compiled::constant_expr(value);
+            let planned = constant || fails_when_planned(value);
+            (
+                planned
+                    .then(|| quote("PL/pgSQL assignment", text))
+                    .flatten(),
+                kind,
+            )
+        }
+        _ => (planned_expression(stmt, text), kind),
     }
+}
+
+/// `PL/pgSQL expression "…"` for the first of `stmt`'s expressions that
+/// fails when planned, when its text can be cut out of `text`.
+fn planned_expression(stmt: &PlPgSqlStmt, text: &str) -> Option<String> {
+    let candidates: alloc::vec::Vec<(&Expr, Option<&str>)> = match &stmt.kind {
+        PlPgSqlStmtKind::Return(ReturnTarget::Expr(e)) => {
+            alloc::vec![(
+                e,
+                after_word(text, "return").map(|t| t.trim_end_matches(';'))
+            )]
+        }
+        PlPgSqlStmtKind::If { branches, .. } => branches
+            .first()
+            .map(|(c, _)| (c, between(text, "if", "then")))
+            .into_iter()
+            .collect(),
+        PlPgSqlStmtKind::While { condition, .. } => {
+            alloc::vec![(condition, between(text, "while", "loop"))]
+        }
+        PlPgSqlStmtKind::Case {
+            selector: Some(e), ..
+        } => {
+            alloc::vec![(e, between(text, "case", "when"))]
+        }
+        PlPgSqlStmtKind::Assert { condition, .. } => {
+            let cond = after_word(text, "assert").map(|t| t.split(',').next().unwrap_or(t));
+            alloc::vec![(condition, cond.map(|t| t.trim().trim_end_matches(';')))]
+        }
+        PlPgSqlStmtKind::Raise { args, .. } => {
+            let texts = raise_args(text);
+            args.iter()
+                .enumerate()
+                .map(|(i, a)| (a, texts.get(i).copied()))
+                .collect()
+        }
+        PlPgSqlStmtKind::ForRange { start, end, .. } => {
+            let range = between(text, "for", "loop").and_then(|t| {
+                t.to_ascii_lowercase()
+                    .find(" in ")
+                    .map(|at| t[at + 4..].trim())
+            });
+            let (lo, hi) = range.and_then(|r| r.split_once("..")).unzip();
+            alloc::vec![(start, lo.map(str::trim)), (end, hi.map(str::trim))]
+        }
+        _ => return None,
+    };
+    let (_, t) = candidates
+        .into_iter()
+        .find(|(e, _)| fails_when_planned(e))?;
+    Some(alloc::format!("PL/pgSQL expression \"{}\"", t?))
 }

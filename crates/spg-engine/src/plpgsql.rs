@@ -261,10 +261,17 @@ impl Engine {
         if trace.at.get().0 > 0 {
             // an error of analysing the statement (class 42: a relation that
             // does not exist) PG quotes as QUERY, not as the first line
-            let analysis = failed_with
-                .borrow()
-                .as_ref()
-                .is_some_and(|e| crate::sqlstate::error_to_wire(e).0.starts_with("42"));
+            // and a literal that does not read as an assignment's type is
+            // a parse error there too
+            let code = |e: &EngineError| crate::sqlstate::error_to_wire(e).0;
+            let parsed = matches!(&e, triggers::TriggerError::EvalFailed { cause, .. }
+                if code(&EngineError::Eval(cause.clone())) == "22P02")
+                && trace.at.get().1 == "assignment";
+            let analysis = parsed
+                || failed_with
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|e| code(e).starts_with("42"));
             if analysis {
                 *trace.text.borrow_mut() = None;
             }
