@@ -30,6 +30,7 @@ fn params(args_repr: &str) -> Vec<Param> {
             let (mode, rest) = match part.split_once(char::is_whitespace) {
                 Some((m, rest)) if m.eq_ignore_ascii_case("out") => ('o', rest.trim()),
                 Some((m, rest)) if m.eq_ignore_ascii_case("inout") => ('b', rest.trim()),
+                Some((m, rest)) if m.eq_ignore_ascii_case("variadic") => ('v', rest.trim()),
                 _ => ('i', part),
             };
             // a nameless parameter of a type of two words (`double
@@ -77,6 +78,7 @@ pub(super) fn argument_list(args_repr: &str) -> String {
             let mode = match p.mode {
                 'o' => "OUT ",
                 'b' => "INOUT ",
+                'v' => "VARIADIC ",
                 _ => "",
             };
             let ty = super::canonical_type_word(&p.ty);
@@ -117,4 +119,14 @@ pub(super) fn names(args_repr: &str) -> Value<'static> {
             .map(|p| Some(p.name.unwrap_or_default()))
             .collect(),
     )
+}
+
+/// `provariadic`: the element type of a VARIADIC last parameter, else 0.
+pub(super) fn variadic_oid(cat: &Catalog, args_repr: &str) -> i64 {
+    let Some(p) = params(args_repr).into_iter().find(|p| p.mode == 'v') else {
+        return 0;
+    };
+    let element = p.ty.trim_end().strip_suffix("[]").unwrap_or(&p.ty);
+    let oids = super::function_oids::declared_arg_oids(cat, &alloc::format!("({element})"));
+    oids.first().map_or(0, |o| i64::from(*o))
 }

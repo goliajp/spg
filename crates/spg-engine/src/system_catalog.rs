@@ -231,14 +231,8 @@ pub(crate) fn pg_check_connames(
     out
 }
 
-/// v7.16.2 — map an SPG [`DataType`] to the PG-canonical
-/// `information_schema.columns.data_type` text. Covers the
-/// values mailrs's migrations probe (`'ARRAY'`, `'integer'`,
-/// `'text'`, …). Unknown variants fall back to the SPG name
-/// downcased — better than panicking on a future DataType.
-/// v7.39 (round 360, M18) — MariaDB's `information_schema.data_type`
-/// name (bare, no display width — that is the separate `column_type`
-/// column). Measured on MariaDB 11.
+/// MariaDB's `information_schema.data_type` name: bare, no display width
+/// (that is `column_type`). Measured on MariaDB 11.
 pub(crate) fn mysql_data_type_text_of(col: &ColumnSchema) -> alloc::string::String {
     // v7.39.2 — `timestamp` and `datetime` are two types on MySQL and
     // this reported the latter for both; the declared spelling decides.
@@ -15652,7 +15646,7 @@ pub(crate) fn synth_pg_proc(
             // the declared attributes
             Value::Real(def.cost.unwrap_or(100.0) as f32), // procost
             Value::Real(def.rows.unwrap_or(0.0) as f32),   // prorows
-            Value::BigInt(0),
+            Value::BigInt(proc_args::variadic_oid(cat, &def.args_repr)),
             Value::RegProc(0, "-".into()), // prosupport
             char1(if crate::procedure::is_procedure(def) {
                 "p"

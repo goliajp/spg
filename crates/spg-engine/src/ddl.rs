@@ -1031,13 +1031,8 @@ impl Engine {
         // Only visible rows count: a DELETE under in-place MVCC leaves a
         // tombstoned physical row behind.
         //
-        // The pessimistic "child must be empty" gate refused the ordinary
-        // migration — build a table, load it, attach it — that partitioned
-        // setups are adopted FOR. PG scans the rows; now so does this. Every
-        // visible row's key must satisfy the new bound, and one that does not
-        // raises PG's wording (`partition constraint of relation … is violated
-        // by some row`) BEFORE the role is installed, so a failed attach
-        // changes nothing.
+        // PG scans the rows of a table attached as a partition: one outside the
+        // new bound raises PG's wording before anything changes
         let key_pos = {
             let parent = self.active_catalog().get(parent_name);
             match parent.and_then(|p| p.schema().partitioned_as()) {
@@ -7804,6 +7799,7 @@ fn render_function_args(args: &[spg_sql::ast::FunctionArg]) -> alloc::string::St
             spg_sql::ast::FunctionArgMode::In => {}
             spg_sql::ast::FunctionArgMode::Out => out.push_str("OUT "),
             spg_sql::ast::FunctionArgMode::InOut => out.push_str("INOUT "),
+            spg_sql::ast::FunctionArgMode::Variadic => out.push_str("VARIADIC "),
         }
         if let Some(n) = &a.name {
             out.push_str(n);

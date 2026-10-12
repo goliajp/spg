@@ -1003,13 +1003,7 @@ pub enum Statement {
     },
     /// `COMPACT COLD SEGMENTS`: merge each index's small cold-tier segments
     CompactColdSegments,
-    /// v7.12.1 — `SET <name> [TO|=] <value>`. Records a session
-    /// parameter on the engine; v7.12.1 honours
-    /// `default_text_search_config` (consumed by `to_tsvector` /
-    /// `plainto_tsquery` family when called without an explicit
-    /// config arg). All other names are accepted as a no-op so PG
-    /// dumps with `SET client_encoding`, `SET search_path` etc.
-    /// load cleanly.
+    /// `SET <name> [TO|=] <value>`: a session parameter
     SetParameter {
         name: String,
         value: SetValue,
@@ -7778,6 +7772,7 @@ impl fmt::Display for CreateFunctionStatement {
                 FunctionArgMode::In => {}
                 FunctionArgMode::Out => f.write_str("OUT ")?,
                 FunctionArgMode::InOut => f.write_str("INOUT ")?,
+                FunctionArgMode::Variadic => f.write_str("VARIADIC ")?,
             }
             if let Some(name) = &arg.name {
                 write!(f, "{} ", quote_ident(name))?;

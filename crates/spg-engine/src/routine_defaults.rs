@@ -6,7 +6,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{Expr, FunctionArg, FunctionArgMode, FunctionArgType};
-use spg_storage::FunctionDef;
+use spg_storage::{FunctionDef, Value};
 
 use crate::EngineError;
 
@@ -54,7 +54,38 @@ pub(crate) fn default_of(f: &FunctionDef, i: usize) -> Option<Expr> {
 pub(crate) fn takes(f: &FunctionDef, given: usize) -> bool {
     let n =
         spg_storage::function_arg_types(&spg_storage::signature::input_args(&f.args_repr)).len();
+    // a VARIADIC one takes its fixed arguments and at least one more
+    if variadic(f) {
+        return given >= n;
+    }
     (n.saturating_sub(f.arg_defaults.len())..=n).contains(&given)
+}
+
+/// Whether `f`'s last input argument is VARIADIC.
+pub(crate) fn variadic(f: &FunctionDef) -> bool {
+    let inputs = spg_storage::signature::input_args(&f.args_repr);
+    let last = inputs
+        .trim_end_matches(')')
+        .rsplit(',')
+        .next()
+        .unwrap_or("");
+    let last = last.trim().trim_start_matches('(');
+    last.split_whitespace()
+        .next()
+        .is_some_and(|w| w.eq_ignore_ascii_case("variadic"))
+}
+
+/// The arguments a call of the VARIADIC `f` passes: its trailing ones
+/// gathered into the array its last parameter takes.
+pub(crate) fn gather_variadic(
+    f: &FunctionDef,
+    mut given: Vec<Value<'static>>,
+) -> Vec<Value<'static>> {
+    let n =
+        spg_storage::function_arg_types(&spg_storage::signature::input_args(&f.args_repr)).len();
+    let rest = given.split_off(n.saturating_sub(1).min(given.len()));
+    given.push(crate::conversions::array_literal_widen(rest));
+    given
 }
 
 /// `f`'s argument list as `pg_get_function_arguments` prints it: each

@@ -215,13 +215,8 @@ pub enum DataType {
     /// `pg_typeof` can name it and the wire can send OID 2278.
     Void,
     Timestamp,
-    /// v7.9.2 `TIMESTAMPTZ` — bit-identical to `Timestamp` on disk
-    /// (i64 microseconds, UTC by convention). Carried as a distinct
-    /// type tag so the PG-wire layer can advertise OID 1184 (PG's
-    /// `timestamp with time zone`) and `sqlx`/`pgx`/JDBC clients
-    /// decode into their TZ-aware datetime types. The internal
-    /// semantics are unchanged: SPG never stored per-row offsets,
-    /// and neither did PG — `TIMESTAMPTZ` in PG is also UTC i64.
+    /// `TIMESTAMPTZ`: stored as `Timestamp` is (UTC microseconds, as PG
+    /// does too), tagged so the wire advertises OID 1184
     Timestamptz,
     /// v7.39 (round 291) — PG's `name`: the type its catalogs use for
     /// identifiers. Text truncated to NAMEDATALEN-1 (63) bytes, with
@@ -5893,6 +5888,13 @@ pub use signature::{
     resolve_stored_function_key,
 };
 
+/// A parameter mode written before its name: not part of name or type.
+fn is_mode_word(w: &str) -> bool {
+    ["in", "out", "inout", "variadic"]
+        .iter()
+        .any(|m| w.eq_ignore_ascii_case(m))
+}
+
 /// The declared argument TYPES of a function, out of its `args_repr`
 /// (`"(x INT, y DOUBLE PRECISION)"` → `["int", "float"]`). An entry may be a
 /// bare type with no name (`"(INT)"`).
@@ -5909,10 +5911,8 @@ pub fn function_arg_types(args_repr: &str) -> Vec<String> {
         .split(',')
         .map(|part| {
             let mut words: Vec<&str> = part.split_whitespace().collect();
-            // `OUT x INT` / `INOUT x INT` — the mode is not part of the type.
-            if !words.is_empty()
-                && (words[0].eq_ignore_ascii_case("OUT") || words[0].eq_ignore_ascii_case("INOUT"))
-            {
+            // `OUT x INT`, `VARIADIC v INT[]` — the mode is not part of the type
+            if words.first().is_some_and(|w| is_mode_word(w)) {
                 words.remove(0);
             }
             // Two or more words is usually `name TYPE`, unless the whole
@@ -5943,9 +5943,7 @@ pub fn function_arg_names(args_repr: &str) -> Vec<String> {
         .split(',')
         .map(|part| {
             let mut words: Vec<&str> = part.split_whitespace().collect();
-            if !words.is_empty()
-                && (words[0].eq_ignore_ascii_case("OUT") || words[0].eq_ignore_ascii_case("INOUT"))
-            {
+            if words.first().is_some_and(|w| is_mode_word(w)) {
                 words.remove(0);
             }
             if words.len() >= 2 {

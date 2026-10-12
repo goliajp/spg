@@ -4,25 +4,56 @@ use super::*;
 use crate::eval::NO_FUNCTION_HINT;
 
 /// The value of calling `name` when it names a user-defined function the
-/// caller may execute; `None` when it names none.
-///
-/// v7.39 (read01 round 61) — a USER-DEFINED function. `CREATE
-/// FUNCTION` has stored one since v7.12.4, but only TRIGGERS ever
-/// invoked it: calling `f1(1)` from an expression answered "unknown
-/// function". The scalar call surface `ReturnTarget::Expr`'s own doc
-/// comment promised ("reserved for the scalar UDF surface") is here.
-///
-/// It lives in eval, not the engine, because `EvalContext` already
-/// carries the catalog — so a body that calls another function
-/// recurses through this very path, and a per-row call
-/// (`SELECT f1(a) FROM t`) works with no engine round-trip.
+/// caller may execute; `None` when it names none. It runs in eval, where
+/// the catalog is, so a body calling another function recurses through
+/// here and a per-row call needs no engine round-trip.
 pub(super) fn call(
     name: &str,
     args: &[Value<'_>],
     ctx: &EvalContext<'_>,
 ) -> Result<Option<Value<'static>>, EvalError> {
+    call_as(name, args, ctx, false)
+}
+
+/// A call written `f(…, VARIADIC arr)` of a user function whose last
+/// parameter is VARIADIC: the array passes as that argument, as it is.
+/// `None` when no such function has the name.
+pub(crate) fn user_variadic(
+    name: &str,
+    args: &[spg_sql::ast::Expr],
+    row: &spg_storage::Row<'static>,
+    ctx: &EvalContext<'_>,
+) -> Result<Option<Value<'static>>, EvalError> {
+    let Some(cat) = ctx.catalog else {
+        return Ok(None);
+    };
+    if !cat
+        .functions_on_path(name)
+        .iter()
+        .any(|f| crate::routine_defaults::variadic(f))
+    {
+        return Ok(None);
+    }
+    let mut vals = Vec::with_capacity(args.len());
+    for a in args {
+        let a = match a {
+            spg_sql::ast::Expr::Variadic(inner) => &**inner,
+            other => other,
+        };
+        vals.push(crate::eval::eval_expr(a, row, ctx)?);
+    }
+    call_as(name, &vals, ctx, true)
+}
+
+/// `gathered`: the last argument is a VARIADIC parameter's array already.
+fn call_as(
+    name: &str,
+    args: &[Value<'_>],
+    ctx: &EvalContext<'_>,
+    gathered: bool,
+) -> Result<Option<Value<'static>>, EvalError> {
     if let Some(cat) = ctx.catalog
-        && let Some(def) = resolve_overload(cat, name, args)?
+        && let Some(def) = resolve_overload(cat, name, args, gathered)?
     {
         if crate::procedure::is_procedure(def) {
             let types: Vec<&str> = args
@@ -72,6 +103,10 @@ pub(super) fn call(
         while let Some(d) = crate::routine_defaults::default_of(def, given.len()) {
             given.push(crate::eval::eval_expr(&d, &empty, ctx)?);
         }
+        if !gathered && crate::routine_defaults::variadic(def) {
+            let owned = given.into_iter().map(Value::into_owned).collect();
+            given = crate::routine_defaults::gather_variadic(def, owned);
+        }
         return call_user_function(def, &given, ctx).map(Some);
     }
     // A qualified call no function in that schema answers is a built-in's
@@ -89,20 +124,14 @@ pub(super) fn call(
     Ok(None)
 }
 
-/// v7.39 (read01 round 62) — pick the OVERLOAD a call means. PG keys a function
-/// by name + argument types; SPG used to key by name alone, so a second
-/// `CREATE FUNCTION f(text)` was an "already exists" error, and — worse — a call
-/// to `f('hi')` silently ran `f(int)` and answered `int:hi`.
-///
-/// The rule: among the overloads of that name with the right arity, an exact
-/// argument-type match wins. If there is exactly one candidate of that arity it
-/// is taken (PG would coerce the arguments to fit, and this is where SPG's
-/// implicit coercion happens too). Otherwise the call names no function that
-/// exists, and says so.
+/// The overload a call means: of those taking that many arguments, the one
+/// whose declared types the values have, or the only one (its arguments
+/// coerce to fit); else the call names no function that exists.
 pub(super) fn resolve_overload<'c>(
     cat: &'c spg_storage::Catalog,
     name: &str,
     args: &[Value<'_>],
+    gathered: bool,
 ) -> Result<Option<&'c spg_storage::FunctionDef>, EvalError> {
     let all = cat.functions_on_path(name);
     if all.is_empty() {
@@ -111,7 +140,15 @@ pub(super) fn resolve_overload<'c>(
     let by_arity: Vec<&spg_storage::FunctionDef> = all
         .iter()
         .copied()
-        .filter(|f| crate::routine_defaults::takes(f, args.len()))
+        .filter(|f| {
+            if !gathered {
+                return crate::routine_defaults::takes(f, args.len());
+            }
+            // `VARIADIC arr` passes the array as the last argument
+            let inputs = spg_storage::signature::input_args(&f.args_repr);
+            crate::routine_defaults::variadic(f)
+                && spg_storage::function_arg_types(&inputs).len() == args.len()
+        })
         .collect();
     if by_arity.len() == 1 {
         return Ok(Some(by_arity[0]));

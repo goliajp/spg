@@ -35,7 +35,7 @@ impl Engine {
         let outs = s
             .args
             .iter()
-            .any(|a| !matches!(a.mode, FunctionArgMode::In));
+            .any(|a| matches!(a.mode, FunctionArgMode::Out | FunctionArgMode::InOut));
         if let (false, FunctionBody::PlPgSql { src, .. }) = (off, &s.body)
             && (outs || matches!(s.returns, FunctionReturn::Void))
             && returns_a_value(src)

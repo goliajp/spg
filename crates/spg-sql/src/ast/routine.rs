@@ -29,6 +29,9 @@ pub enum FunctionArgMode {
     In,
     Out,
     InOut,
+    /// 9.2.0 — `VARIADIC`: the last input, an array the call's trailing
+    /// arguments are gathered into
+    Variadic,
 }
 
 #[derive(Debug, Clone, PartialEq)]

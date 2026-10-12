@@ -15,6 +15,7 @@ mod operator_call;
 mod privilege_roles;
 mod type_privilege_fns;
 mod user_call;
+pub(crate) use user_call::user_variadic;
 pub(crate) mod user_first;
 mod visibility;
 
@@ -19325,40 +19326,6 @@ fn apply_function_dispatch(
 /// bounded, and reported as an error the caller can see.
 const MAX_FN_DEPTH: u16 = 64;
 
-/// v7.39 (read01 round 61) — the argument NAMES of a stored function, out of
-/// its `args_repr` (`"(x INT, y TEXT)"`). The body refers to them as if they
-/// were columns, which is exactly how they are bound below.
-fn user_fn_arg_names(args_repr: &str) -> Vec<String> {
-    let inner = args_repr
-        .trim()
-        .trim_start_matches('(')
-        .trim_end_matches(')');
-    if inner.trim().is_empty() {
-        return Vec::new();
-    }
-    inner
-        .split(',')
-        .map(|part| {
-            let p = part.trim();
-            // `OUT x INT` / `x INT` / `INT` (unnamed).
-            let mut words = p.split_whitespace().peekable();
-            let first = words.next().unwrap_or("");
-            let first = if first.eq_ignore_ascii_case("OUT") || first.eq_ignore_ascii_case("INOUT")
-            {
-                words.next().unwrap_or("")
-            } else {
-                first
-            };
-            // A single word is a bare TYPE, not a name.
-            if words.peek().is_none() {
-                String::new()
-            } else {
-                first.to_string()
-            }
-        })
-        .collect()
-}
-
 /// Call a user-defined function: arguments bound by name and by position
 /// (`$n`), the body evaluated, the result coerced to the declared return type.
 pub(crate) fn call_user_function<'v>(
@@ -19378,7 +19345,8 @@ pub(crate) fn call_user_function<'v>(
             ),
         });
     }
-    let names = user_fn_arg_names(&spg_storage::signature::input_args(&def.args_repr));
+    let names =
+        spg_storage::function_arg_names(&spg_storage::signature::input_args(&def.args_repr));
     if names.len() != args.len() {
         // PG names the types it was called with: no function of this signature
         let sig: Vec<&str> = args

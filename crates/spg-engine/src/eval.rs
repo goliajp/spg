@@ -3833,7 +3833,6 @@ fn name_the_call_pg_s_way(
     if !already_named && ours.is_none() {
         return err;
     }
-    // the same literal that does not read as a number reports its input error
     if !procedure && args.len() == 1 && is_unknown_string_literal(&args[0]) {
         let needs_numeric = ours.is_some_and(|(head, _)| head.contains("needs numeric"))
             || detail.contains("needs numeric");
@@ -4015,12 +4014,12 @@ fn eval_function_call_inner(
     // The parser leaves them in the tree because only the catalog knows a user
     // function's parameter names; here they become positional, once, for
     // builtins and user functions alike.
-    // v7.39 (read01 round 100) — `VARIADIC <array>` splices the array's
-    // elements in as individual trailing arguments before dispatch, so a
-    // variadic builtin (concat / concat_ws / format / …) sees them exactly as
-    // if they had been written out. Done before the named-arg pass and the
-    // positional dispatch.
+    // `VARIADIC <array>`: a user function's VARIADIC parameter takes the
+    // array; a variadic builtin (concat, format) its elements, written out
     if args.iter().any(|a| matches!(a, Expr::Variadic(_))) {
+        if let Some(v) = functions::user_variadic(name, args, row, ctx)? {
+            return Ok(v);
+        }
         let expanded = expand_variadic_args(args, row, ctx)?;
         return eval_function_call_arm(name, &expanded, row, ctx);
     }

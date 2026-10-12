@@ -33,11 +33,10 @@ impl Parser {
         } else if word_is(self.peek(), "inout") {
             self.advance();
             FunctionArgMode::InOut
+        } else if word_is(self.peek(), "variadic") {
+            self.advance();
+            FunctionArgMode::Variadic
         } else {
-            // a VARIADIC argument is an input one
-            if word_is(self.peek(), "variadic") {
-                self.advance();
-            }
             FunctionArgMode::In
         };
         let mut words: Vec<String> = Vec::new();
