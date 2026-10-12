@@ -1204,6 +1204,9 @@ pub(crate) struct SessionBag {
     /// rather than on `EngineError` for the same reason the NOTICEs do:
     /// one channel per statement, read by the wire on its way out.
     pub(crate) pending_error_context: Option<String>,
+    /// How many PL/pgSQL bodies are running: their statements are inside
+    /// a transaction, and not at the top level.
+    pub(crate) routine_depth: u32,
     /// v6.3.0 — engine-level plan cache. Caches the post-`prepare()`
     /// `Statement` keyed on SQL text. In-memory only — does NOT ride
     /// the snapshot envelope (rebuilt on demand after restart).
@@ -1268,26 +1271,9 @@ impl SessionBag {
 }
 
 impl Default for SessionBag {
-    /// v7.39 — hand-written because ONE field's correct fresh value is not
-    /// its zero value, and `#[derive(Default)]` handed every new
-    /// connection the wrong one.
-    ///
-    /// `set_current_session` creates a bag on first sight with
-    /// `unwrap_or_default()`, so a fresh MySQL connection began with
-    /// `mysql_strict = false` — non-strict — while `@@sql_mode` told it
-    /// `STRICT_TRANS_TABLES`. Measured over the MySQL wire before the
-    /// fix: `VARCHAR(3) <- 'abcdef'` stored `'abc'` and `TINYINT <- 999`
-    /// stored `127`, both silently, both reported as success. Data lost,
-    /// with a receipt saying the session was strict.
-    ///
-    /// The field's own doc has said "this starts true" since round 470.
-    /// That was true of the Engine's constructors and never of the bag.
-    ///
-    /// Every other field was checked one by one: empty collections,
-    /// `false` for `backslash_escapes` (the PG dialect IS the default),
-    /// zero counters and `IsolationLevel::ReadCommitted` are all correct
-    /// as zero values. Writing this out by hand is what makes the next
-    /// field with a non-zero default land here instead of at a call site.
+    /// Hand-written: a fresh MySQL session is strict (`mysql_strict`), as
+    /// its `@@sql_mode` says, and the zero value is not. Every other field
+    /// starts at its zero value; a new field with another default goes here.
     fn default() -> Self {
         Self {
             mysql_strict: true,
@@ -1318,6 +1304,7 @@ impl Default for SessionBag {
             pending_foreign_keys: Vec::new(),
             pending_notices: Vec::new(),
             pending_error_context: None,
+            routine_depth: 0,
             plan_cache: plan_cache::PlanCache::new(),
             listen_channels: BTreeSet::new(),
             plan_epoch_seen: 0,

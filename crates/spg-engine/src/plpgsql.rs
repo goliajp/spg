@@ -193,7 +193,9 @@ impl Engine {
             savepoint: &savepoint_fn,
             trace: &trace,
         };
+        engine_cell.borrow_mut().sess_mut().routine_depth += 1;
         let outcome = run(&hooks);
+        engine_cell.borrow_mut().sess_mut().routine_depth -= 1;
         // v7.39 (round 757, F31-B3) — deliver the body's RAISE messages
         // even when it errored afterwards (PG sends the notices raised
         // before the failure, then the error).

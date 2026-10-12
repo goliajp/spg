@@ -243,7 +243,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             // PG's PreventInTransactionBlock family — VACUUM, ALTER
             // SYSTEM, CREATE DATABASE, the CONCURRENTLY index forms,
             // DISCARD ALL. All 25001, all phrased this way.
-            || msg.contains("cannot run inside a transaction block")
+            || msg.contains("cannot run inside a transaction block") || msg.contains("cannot be executed from a function")
     {
         "25001"
     // 9.2.0 — PG's RequireTransactionBlock family (LOCK TABLE,

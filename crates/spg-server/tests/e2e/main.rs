@@ -535,6 +535,7 @@ mod e2e_pgwire_open_mode_round548;
 mod e2e_pgwire_pipelined;
 mod e2e_pgwire_ssl;
 mod e2e_ping;
+mod e2e_plpgsql_any_statement_920;
 mod e2e_plpgsql_assignment_types_920;
 mod e2e_plpgsql_case_920;
 mod e2e_plpgsql_constant_920;

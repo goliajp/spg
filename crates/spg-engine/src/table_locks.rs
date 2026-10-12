@@ -28,8 +28,7 @@ use spg_storage::row_header::RelId;
 use crate::EngineError;
 use crate::locks::{LockOutcome, WaitPolicy};
 
-/// What a statement locks: a table by name, or the table an index of this
-/// name belongs to.
+/// What a statement locks: a table, or the table of an index of the name.
 #[derive(Clone, Debug)]
 pub(crate) enum Target {
     Table(String),
@@ -204,14 +203,15 @@ impl crate::Engine {
         self.take_table_locks(wanted, WaitPolicy::Wait).map(|_| ())
     }
 
-    /// `LOCK [TABLE] name [, …] [IN mode MODE] [NOWAIT]`.
+    /// `LOCK [TABLE] name [, …] [IN mode MODE] [NOWAIT]`, in a transaction or a body.
     pub(crate) fn exec_lock_table(
         &mut self,
         names: &[String],
         mode: TableLockMode,
         nowait: bool,
     ) -> Result<crate::QueryResult, EngineError> {
-        if !self.current_tx.is_some_and(|tx| self.is_tx_open(tx)) {
+        if self.sess().routine_depth == 0 && !self.current_tx.is_some_and(|tx| self.is_tx_open(tx))
+        {
             return Err(EngineError::Unsupported(String::from(
                 "LOCK TABLE can only be used in transaction blocks",
             )));

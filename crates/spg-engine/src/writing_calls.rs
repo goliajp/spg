@@ -12,12 +12,18 @@ use spg_storage::{FunctionDef, Value};
 use crate::eval::EvalError;
 use crate::{CancelToken, Engine, EngineError, triggers};
 
-/// Whether a body writes: an INSERT, UPDATE, DELETE or MERGE it runs.
+/// Whether a body writes: an INSERT, UPDATE, DELETE, MERGE or TRUNCATE it
+/// runs, or a CALL, whose procedure may.
 pub(crate) fn body_writes(block: &spg_sql::ast::PlPgSqlBlock) -> bool {
     block_any(block, &|k| {
         matches!(k, PlPgSqlStmtKind::EmbeddedSql(st) if matches!(
             **st,
-            Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_) | Statement::Merge(_)
+            Statement::Insert(_)
+                | Statement::Update(_)
+                | Statement::Delete(_)
+                | Statement::Merge(_)
+                | Statement::Truncate { .. }
+                | Statement::Call { .. }
         ))
     })
 }

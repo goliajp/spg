@@ -63,3 +63,29 @@ pub(crate) fn engine_to_eval(e: EngineError) -> EvalError {
         }
     }
 }
+
+/// The word after `at` in a CONTEXT line for an SQL statement of a body.
+pub(crate) fn embedded_kind(stmt: &spg_sql::ast::Statement) -> &'static str {
+    use spg_sql::ast::Statement as S;
+    match stmt {
+        S::Call { .. } => "CALL",
+        S::Commit => "COMMIT",
+        S::Rollback => "ROLLBACK",
+        _ => "SQL statement",
+    }
+}
+
+/// PG's refusal of a transaction command a body runs. A COMMIT or ROLLBACK
+/// is refused as from a function called inside a transaction.
+pub(crate) fn refused_transaction_command(
+    stmt: &spg_sql::ast::Statement,
+) -> Option<(&'static str, &'static str)> {
+    use spg_sql::ast::Statement as S;
+    match stmt {
+        S::Commit | S::Rollback => Some(("2D000", "invalid transaction termination")),
+        S::Begin(_) | S::Savepoint(_) | S::ReleaseSavepoint(_) | S::RollbackToSavepoint(_) => {
+            Some(("0A000", "unsupported transaction command in PL/pgSQL"))
+        }
+        _ => None,
+    }
+}

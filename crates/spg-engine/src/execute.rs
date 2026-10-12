@@ -4237,20 +4237,19 @@ impl Engine {
     ///
     /// It rides out on `QueryResult::modified_catalog`, and the server
     /// takes it as "persist and audit this now": in no-WAL mode it drives
-    /// the snapshot write, and it gates the audit append in every mode.
-    ///
-    /// The witness has to be this connection's slot. Asking the
-    /// engine-wide `in_transaction()` — true while ANY connection holds a
-    /// transaction — reported an autocommit DDL as uncommitted, and both
-    /// consequences were measured in round 795: the statement was missing
-    /// from the audit log entirely, and after `kill -9` plus a restart the
-    /// table it created was gone, having been acked to the client. A
-    /// second connection idling inside a BEGIN was the whole cause.
+    /// the snapshot write, and it gates the audit append in every mode. It
+    /// asks this connection's slot: another connection's open transaction
+    /// must not make an autocommit DDL look uncommitted.
     pub(crate) fn catalog_change_is_committed(&self) -> bool {
         !self.current_tx.is_some_and(|tx| self.is_tx_open(tx))
     }
 
     pub(crate) fn require_no_transaction_block(&self, what: &str) -> Result<(), EngineError> {
+        if self.sess().routine_depth > 0 {
+            return Err(EngineError::Unsupported(alloc::format!(
+                "{what} cannot be executed from a function"
+            )));
+        }
         if self.current_tx.is_some_and(|tx| self.is_tx_open(tx)) {
             return Err(EngineError::Unsupported(alloc::format!(
                 "{what} cannot run inside a transaction block"

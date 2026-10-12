@@ -7662,16 +7662,8 @@ impl Parser {
             };
             return Ok(PlPgSqlStmtKind::EmbeddedSql(Box::new(Statement::Select(s))));
         }
-        // v7.16.2 — `SELECT <projection> INTO <var> [FROM …]`
-        // plpgsql-specific shape (mailrs round-10 migrate-042).
-        // PG's SELECT INTO at top-level SQL would CREATE a new
-        // table; inside plpgsql it ASSIGNS the query result to
-        // a local variable. We detect the INTO at paren-depth
-        // 0 between SELECT and the statement boundary; if
-        // found, split the token stream into "pre-INTO
-        // projection" + "var" + "post-INTO FROM/WHERE…" and
-        // rebuild as a SelectInto with a regular SELECT body
-        // (no INTO clause).
+        // `SELECT <items> INTO <var> [FROM …]` assigns, inside a body: an
+        // INTO at depth 0 splits it into the variable and a plain SELECT
         if matches!(self.peek(), Token::Select)
             && let Some((select_body, var_name)) = self.try_parse_plpgsql_select_into()?
         {
@@ -7680,15 +7672,8 @@ impl Parser {
                 body: Box::new(select_body),
             });
         }
-        // v7.12.6 — embedded SQL statements. INSERT/UPDATE/DELETE/
-        // SELECT can appear directly inside a trigger body; we
-        // recurse into the regular Statement parser, which will
-        // stop at the trailing `;` (which our caller then
-        // consumes).
-        // v7.16.2 — top-level DO blocks (mailrs round-10 A.2)
-        // also embed ALTER / CREATE / DROP statements; route
-        // those through the same parser so the DO body parses
-        // cleanly.
+        // an SQL statement, through the regular statement parser, which
+        // stops at the `;` the caller consumes
         if matches!(self.peek(), Token::Insert)
             || matches!(self.peek(), Token::Select)
             || matches!(self.peek(), Token::Create)
@@ -7705,14 +7690,17 @@ impl Parser {
         // followed by `:=` and an expression; anything else is SQL, as
         // in PG, whose parser then says where it is wrong (`RETRN 1`).
         let start = self.pos;
-        let target = self.parse_plpgsql_assign_target()?;
+        // `advance` takes the tokens it reads, so the ones a target spans
+        // are kept to be read again as SQL
+        let kept = self.tokens[start..self.tokens.len().min(start + 3)].to_vec();
+        let target = self.parse_plpgsql_assign_target();
         // PL/pgSQL assignment uses `:=`. The lexer represents
         // this as a colon followed by `=`; check both shapes.
-        match self.peek() {
-            Token::ColonEq => {
+        match (target.is_ok(), self.peek()) {
+            (true, Token::ColonEq) => {
                 self.advance();
             }
-            Token::Colon => {
+            (true, Token::Colon) => {
                 self.advance();
                 if !matches!(self.peek(), Token::Eq) {
                     return Err(self.err(alloc::format!(
@@ -7723,13 +7711,17 @@ impl Parser {
                 self.advance();
             }
             _ => {
+                self.tokens[start..start + kept.len()].clone_from_slice(&kept);
                 self.pos = start;
                 let stmt = self.parse_one_statement()?;
                 return Ok(PlPgSqlStmtKind::EmbeddedSql(Box::new(stmt)));
             }
         }
         let value = self.parse_expr(0)?;
-        Ok(PlPgSqlStmtKind::Assign { target, value })
+        Ok(PlPgSqlStmtKind::Assign {
+            target: target?,
+            value,
+        })
     }
 
     /// v7.12.6 — `IF cond THEN body [ELSIF cond THEN body]*

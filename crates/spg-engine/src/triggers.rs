@@ -15,7 +15,7 @@ use spg_sql::ast::{
 use spg_storage::{ColumnSchema, FunctionDef, Row, StorageError, TriggerDef, Value};
 
 use crate::eval::{self, EvalContext, EvalError};
-use crate::plpgsql::{alias_key, records, set_local, types};
+use crate::plpgsql::{alias_key, errors, records, set_local, types};
 use crate::{CancelToken, Engine, EngineError, MAX_TRIGGER_RECURSION};
 
 /// v7.12.7 — embedded SQL statement collected during a trigger
@@ -430,7 +430,7 @@ fn plpgsql_stmt_kind_name(kind: &PlPgSqlStmtKind) -> &'static str {
         PlPgSqlStmtKind::Return(_) => "RETURN",
         PlPgSqlStmtKind::ReturnNext(_) => "RETURN NEXT",
         PlPgSqlStmtKind::ReturnQuery(_) => "RETURN QUERY",
-        PlPgSqlStmtKind::EmbeddedSql(_) => "SQL statement",
+        PlPgSqlStmtKind::EmbeddedSql(s) => crate::plpgsql::errors::embedded_kind(s),
         PlPgSqlStmtKind::Loop { .. } => "loop",
         PlPgSqlStmtKind::ForRange { .. } => "FOR with integer loop variable",
         PlPgSqlStmtKind::ForQuery { .. } => "FOR over SELECT rows",
@@ -492,15 +492,9 @@ pub type ForQueryResolver<'a> = dyn Fn(
         TriggerError,
     > + 'a;
 
-/// 9.0.0 — run a nested block: its own variable scope, and its own
-/// EXCEPTION clause.
-///
-/// PostgreSQL's scoping, measured: an inner `DECLARE x` SHADOWS the outer
-/// `x` for the length of the block and the outer value is back afterwards
-/// (`inner 2` / `outer 1`), while an assignment to a variable the inner
-/// block did NOT declare reaches the outer one and survives the block
-/// (`after 9`). So the names the block declares are saved on entry and
-/// put back on exit, and nothing else is touched.
+/// Run a nested block with its own scope and EXCEPTION clause: the names
+/// it declares shadow outer ones and are put back on exit, while an
+/// assignment to an outer variable survives it.
 fn execute_nested_block(
     block: &spg_sql::ast::PlPgSqlBlock,
     current_new: &mut Option<Row<'static>>,
@@ -1456,6 +1450,16 @@ fn execute_stmts(
                     cause,
                 })?;
                 use spg_sql::ast::Statement as S;
+                if let Some((sqlstate, message)) = errors::refused_transaction_command(&substituted)
+                {
+                    let (function, sqlstate) = (ctx.function.into(), sqlstate.into());
+                    let message = message.into();
+                    return Err(TriggerError::Sql {
+                        function,
+                        sqlstate,
+                        message,
+                    });
+                }
                 let counts = matches!(
                     substituted,
                     S::Select(_) | S::Insert(_) | S::Update(_) | S::Delete(_) | S::Merge(_)
@@ -1536,18 +1540,10 @@ fn check_nested_exception_conditions(
 /// write that silently did not happen.
 pub(crate) const INTERNAL_WAIT_SQLSTATE: &str = "SPGWT";
 
-/// 8.0.3 — does an `EXCEPTION WHEN <condition>` arm catch `sqlstate`?
-///
-/// The names are PostgreSQL's documented condition names (its manual's
-/// error-code appendix), each standing for a code; a name whose code ends
-/// in `000` names the whole class, so `integrity_constraint_violation`
-/// catches a `23505`. `SQLSTATE 'xxxxx'` names one code directly. `OTHERS`
-/// catches everything except a cancel and a failed `ASSERT`, which PG
-/// deliberately lets escape.
-///
-/// This used to match a condition against the RAISE message by substring,
-/// and only for a RAISE — so no error a statement or an expression raised
-/// could be caught at all, `OTHERS` included.
+/// Whether an `EXCEPTION WHEN <condition>` arm catches `sqlstate`: a
+/// condition name stands for its code, one ending in `000` for its class
+/// (`integrity_constraint_violation` catches 23505); `SQLSTATE 'xxxxx'`
+/// names a code; `OTHERS` catches all but a cancel and a failed ASSERT.
 pub(crate) fn condition_matches(condition: &str, sqlstate: &str) -> bool {
     if let Some(code) = condition.strip_prefix("sqlstate:") {
         return code.eq_ignore_ascii_case(sqlstate);
