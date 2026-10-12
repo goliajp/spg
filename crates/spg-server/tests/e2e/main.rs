@@ -630,6 +630,7 @@ mod e2e_schema_catalog_surfaces_901;
 mod e2e_schema_rename_920;
 mod e2e_search_path_920;
 mod e2e_segment_forward;
+mod e2e_seq_scan_counts_920;
 mod e2e_sequence_restart_920;
 mod e2e_session_per_thread_920;
 mod e2e_session_sync_commit_round172;

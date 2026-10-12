@@ -536,11 +536,8 @@ impl Engine {
         out
     }
 
-    /// v7.31 (perf campaign) — `materialise_table_ref_filtered` for
-    /// the deferred-join pipeline: same index-seek + linear-filter
-    /// logic, but returns surviving row INDICES into the stored
-    /// table instead of cloned rows. The join working set reads the
-    /// table in place; survivors clone once at output time.
+    /// `materialise_table_ref_filtered` for the deferred join: the
+    /// surviving row positions rather than cloned rows.
     pub(crate) fn filter_table_indices(
         &self,
         table: &Table,
@@ -548,6 +545,7 @@ impl Engine {
         preds: &[&Expr],
     ) -> Result<Vec<usize>, EngineError> {
         if preds.is_empty() {
+            table.note_seq_scan();
             return Ok((0..table.rows().len()).collect());
         }
         let cols = &table.schema().columns;

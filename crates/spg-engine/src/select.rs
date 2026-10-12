@@ -7535,10 +7535,9 @@ impl Engine {
                 emitted = emitted.saturating_add(1);
             }
         } else {
-            // v7.39 (round 570) — the row store is a 32-way trie, so
-            // indexing it is four dependent loads. Round 567 measured
-            // -18% on the aggregate scan from holding the leaf between
-            // rows; this is the same loop for the projecting scan.
+            // the row store is a 32-way trie: holding the leaf between
+            // rows saves the dependent loads of indexing it each time
+            table.note_seq_scan();
             let mut rows_cur = table.rows().run_cursor();
             // v7.38.11 — see the aggregate scan above: a BRIN index on a
             // column this WHERE bounds says which slots cannot match.
@@ -9245,12 +9244,10 @@ impl Engine {
             .filter(|w| crate::eval::fully_compilable(w))
             .map(|w| crate::eval::compile_expr(w, &ctx));
 
-        // The same first-observable point the materialising planner fires,
-        // placed after the gates so it fires exactly once: this lane runs
-        // BEFORE that planner and would otherwise be a hole in the
-        // panic-isolation and cancellation-race coverage rather than a
-        // faster path through it.
+        // the materialising planner's first-observable point, fired here
+        // once since this lane runs before that planner
         crate::injection_point!("planner_first_row_fetch", &stmt.from);
+        table.note_seq_scan();
 
         let mut eval_stack: Vec<Value<'static>> = Vec::new();
         let mut values: Vec<Value<'static>> = Vec::with_capacity(projection.len());

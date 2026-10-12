@@ -642,15 +642,10 @@ impl crate::Engine {
         // 9.0.3 — an autocommit `SELECT … FOR UPDATE` locks under ITS
         // statement's writer version, not under 0.
         //
-        // Version 0 is nobody: `release_autocommit_stmt_locks` frees the
-        // statement's own version and left these behind, so the SAME
-        // connection's next statement waited for a lock nothing would
-        // release (`canceling statement due to statement timeout` where
-        // PostgreSQL 18.6 answers `UPDATE 1`). And every autocommit
-        // statement shared the one version, so two connections locking
-        // the same row did not conflict with each other either.
-        // 9.2.0 — outside a transaction, a statement that waited keeps one
-        // identity for all its tries (see `lock_waits`).
+        // never version 0, which `release_autocommit_stmt_locks` would
+        // leave behind and every autocommit statement would share; outside
+        // a transaction a statement that waited keeps one identity for all
+        // its tries (see `lock_waits`)
         let version = self.lock_identity(stmt_version);
         let rel = table.rel_id();
         // Reproduce the row choice: visible rows, WHERE, ORDER BY.
@@ -716,8 +711,11 @@ impl crate::Engine {
                 }
             }
         } else {
-            for (idx, row) in table.scan_visible(&snap) {
-                push_if_match(idx, row)?;
+            // the statement's own scan is the one seq_scan counts
+            for (idx, row) in table.rows().iter().enumerate() {
+                if table.is_row_visible(idx, &snap) {
+                    push_if_match(idx, row)?;
+                }
             }
         }
         if !stmt.order_by.is_empty() {

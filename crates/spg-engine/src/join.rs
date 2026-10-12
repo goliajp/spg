@@ -1980,12 +1980,8 @@ impl Engine {
                     .as_deref()
                     .and_then(|n| self.active_catalog().get(n))
                 {
-                    // v7.36 — cold-bearing peer hashes through `Mixed`.
-                    // Unlike INL, hash build doesn't consume the
-                    // locator's key; it iterates the source via
-                    // `len()/get()` and indexes each row by its
-                    // eq_pairs values — works correctly for ANY join
-                    // column (PK or secondary). No PK constraint.
+                    // a cold-bearing peer hashes through `Mixed`, keyed by
+                    // its eq_pairs values, so any join column works
                     Some(t) if t.has_cold_rows_fast() => {
                         let (cold, map) = crate::constraints::iter_cold_rows_with_locator_map(
                             self.active_catalog(),
@@ -2006,6 +2002,10 @@ impl Engine {
                     None => (JoinSrc::Owned(Vec::new()), None),
                 },
             };
+        // the hash build reads every row of a stored peer
+        if let Some((t, _)) = build_gate {
+            t.note_seq_scan();
+        }
         let scan_snapshot = self.current_snapshot();
         let n_rights = rights_src.len();
         // v7.29 - hashbrown over BTreeMap: the ordered map paid
@@ -3422,11 +3422,9 @@ impl Engine {
                 _ => None,
             }
         };
-        // Phase C.3 step 2b — MVCC read gate for the anti-join count
-        // fast path. Both loops iterate hot-tier rows (`.rows()`) by
-        // physical index, so a row this snapshot cannot see must neither
-        // seed the antiset nor be counted. No-op today: every hot header
-        // is frozen/committed-alive.
+        // both loops walk every hot row, skipping what the snapshot cannot see
+        inner_table.note_seq_scan();
+        outer_table.note_seq_scan();
         let scan_snapshot = self.current_snapshot();
         let mut antiset: hashbrown::HashSet<i64> =
             hashbrown::HashSet::with_capacity(inner_table.row_count());

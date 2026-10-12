@@ -533,11 +533,7 @@ impl Engine {
             *emitted = emitted.saturating_add(1);
             Ok(())
         }
-        // Hot tier first, then cold tier — matches
-        // run_single_table_scan's order so result ordering is the
-        // same. Streaming shape has no ORDER BY so the order isn't
-        // semantically observable, but matching the generic path
-        // makes the differential test byte-exact for single-tier.
+        // hot tier, then cold, in run_single_table_scan's order
         if let Some(rows) = &indexed_rows {
             for (loop_idx, cow) in rows.iter().enumerate() {
                 if let Some(cap) = target
@@ -571,6 +567,7 @@ impl Engine {
                 )?;
             }
         } else {
+            table.note_seq_scan();
             for i in 0..table.row_count() {
                 if let Some(cap) = target
                     && emitted >= cap.saturating_sub(off)
