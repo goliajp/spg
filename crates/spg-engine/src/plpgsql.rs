@@ -131,18 +131,9 @@ impl Engine {
         let dts = self
             .session_param("default_text_search_config")
             .map(String::from);
-        // v7.16.2 — SELECT … INTO resolver. The walker calls
-        // this synchronously when it hits a SelectInto stmt
-        // so the IF / locals scope sees the result before the
-        // next statement. Body walks for trigger paths (no
-        // resolver) error loudly on SelectInto.
-        // SAFETY: the closure shares this engine borrow with
-        // the walker, but the walker only borrows for the
-        // duration of `execute_do_block_top_level` and doesn't
-        // reach back into the engine through any other path —
-        // so the recursive `&mut` is sound. We use a `RefCell`
-        // for interior mutability since the closure is
-        // Fn-shaped.
+        // the resolvers share this engine borrow with the walker, which
+        // reaches the engine through them alone; a `RefCell` because they
+        // are `Fn`
         let engine_cell = core::cell::RefCell::new(&mut *self);
         let trace = triggers::Trace::new(routine);
         // the engine error a statement failed with: an error no handler
@@ -275,7 +266,10 @@ impl Engine {
             if analysis {
                 *trace.text.borrow_mut() = None;
             }
-            engine_cell.borrow_mut().set_error_context(trace.context());
+            let inner = errors::inner_context(&e);
+            let own = trace.context();
+            let all = inner.map_or_else(|| own.clone(), |c| alloc::format!("{c}\n{own}"));
+            engine_cell.borrow_mut().set_error_context(all);
         }
         if let Some(engine_err) = failed_with.into_inner() {
             return Err(engine_err);

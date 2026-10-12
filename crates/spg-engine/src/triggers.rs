@@ -387,9 +387,7 @@ impl BodyCtx<'_> {
     /// 9.0.0 (A4b) — record the statement about to run.
     fn note_statement(&self, stmt: &PlPgSqlStmt) {
         if let Some(t) = self.trace {
-            let (text, kind) = context_text::describe(stmt, plpgsql_stmt_kind_name(&stmt.kind));
-            t.at.set((stmt.line, kind));
-            *t.text.borrow_mut() = text;
+            t.note(stmt);
         }
     }
 }

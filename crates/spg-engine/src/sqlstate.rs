@@ -49,6 +49,10 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     if let EngineError::At { inner, .. } | EngineError::OnTable { inner, .. } = e {
         return classify(inner);
     }
+    if let EngineError::Eval(crate::eval::EvalError::InContext { inner, context }) = e {
+        let (code, msg) = classify(&EngineError::Eval((**inner).clone()));
+        return (code, alloc::format!("{msg}\nCONTEXT:  {context}"));
+    }
     // the inner error decides the code: a DETAIL's words could match another
     if let EngineError::Hinted { hint, inner } = e {
         let (code, msg) = classify(inner);
@@ -572,12 +576,8 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         "44000"
     } else if msg.contains("violates check constraint")
             || msg.contains("CHECK constraint violation")
-            // 9.0.4 — the ALTER-time wording. PostgreSQL 18.6 answers
-            // `ALTER TABLE … ADD CONSTRAINT … CHECK` over rows that do
-            // not satisfy it with the same 23514 it uses at INSERT
-            // time; SPG produced the sentence byte for byte and left
-            // the code on the catch-all, so a client catching 23514 to
-            // say "your data does not satisfy this" caught nothing.
+            // the ALTER-time wording of a CHECK over rows that fail it is
+            // the INSERT-time 23514 too
             || msg.contains("is violated by some row")
     {
         "23514"

@@ -89,6 +89,10 @@ fn raise_args(text: &str) -> alloc::vec::Vec<&str> {
 /// not. A literal that does not read as its type fails at parse instead,
 /// which PG reports another way.
 fn fails_when_planned(e: &Expr) -> bool {
+    // one with a subquery runs as a query, quoted whenever it fails
+    if crate::subquery::expr_has_subquery(e) {
+        return true;
+    }
     let mut probe = e.clone();
     let mut failed = false;
     crate::expr_analysis::rewrite_nodes_mut(&mut probe, &mut |n| {
@@ -155,6 +159,10 @@ fn planned_expression(stmt: &PlPgSqlStmt, text: &str) -> Option<String> {
                 e,
                 after_word(text, "return").map(|t| t.trim_end_matches(';'))
             )]
+        }
+        PlPgSqlStmtKind::ReturnNext(e) => {
+            let rest = after_word(text, "return").and_then(|t| after_word(t, "next"));
+            alloc::vec![(e, rest.map(|t| t.trim_end_matches(';')))]
         }
         PlPgSqlStmtKind::If { branches, .. } => branches
             .first()

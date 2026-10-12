@@ -757,6 +757,12 @@ pub(crate) fn session_read_temporal_text(
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum EvalError {
+    /// `inner`, raised inside a PL/pgSQL routine, with the CONTEXT lines
+    /// of the routines it passed through, innermost first.
+    InContext {
+        inner: alloc::boxed::Box<EvalError>,
+        context: String,
+    },
     /// v7.39.2 — a qualified reference whose QUALIFIER resolves but
     /// whose column does not. PostgreSQL prints it unquoted and dotted;
     /// see the Display impl.
@@ -842,6 +848,7 @@ pub enum EvalError {
 impl core::fmt::Display for EvalError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            Self::InContext { inner, context } => write!(f, "{inner}\nCONTEXT:  {context}"),
             // PostgreSQL 18.6 makes no distinction between a missing
             // function and a missing overload — `nosuchfn(text, integer,
             // date)` and `lower(text, integer)` get the identical
@@ -5142,16 +5149,9 @@ fn eval_like_arm(
             });
         }
     };
-    // v7.25 (round-17) — ILIKE folds both operands (PG
-    // lowercases per the default collation).
-    // v7.39 (round 364, M4 P2) — a MySQL session's default collation is
-    // accent- and case-insensitive, so `LIKE` folds both sides the way
-    // `ILIKE` does; the wildcards `%` / `_` are not Latin letters so the
-    // fold leaves them alone.
-    // v7.39 (round 370, M4 P4a) — an explicit `COLLATE utf8mb4_bin` column
-    // matches byte-wise, so it does not fold. v7.39 (round 371, M4 P4b) —
-    // a per-expression `… COLLATE utf8mb4_bin` / `BINARY …` on either the
-    // value or the pattern forces byte-wise too.
+    // ILIKE folds both operands, and so does LIKE in a MySQL session,
+    // whose default collation ignores case and accents, unless the column
+    // or either side is `utf8mb4_bin` / `BINARY`
     let mysql = ctx.mysql_dialect
         && !resolve::operand_is_binary_column(expr, ctx)
         && !resolve::operand_is_binary_column(pattern, ctx)
@@ -5614,16 +5614,9 @@ pub fn eval_expr(
         // here. An arm rather than a traversal join, because that is a
         // decision and not a walk.
         Expr::Collate { expr, collation } => {
-            // The name is checked HERE rather than in a walk over every
-            // statement: a `COLLATE` that is never evaluated is never
-            // reached, and one that is reached is reached exactly once
-            // per evaluation. PG rejects an unknown name whether or not
-            // anything compares it — `SELECT 'a' COLLATE "nosuch"` is an
-            // error there — and evaluating the projection is that.
-            // The wire question is asked by the PARSER, which knows
-            // the session's dialect; this context does not always (the
-            // INSERT path builds one with `mysql_dialect: false`). Here
-            // it is only "does SPG have a collation by this name".
+            // an unknown name is refused when evaluated, as PG refuses
+            // `SELECT 'a' COLLATE "nosuch"`; the dialect's own question is
+            // the parser's
             if !crate::collate::is_known(collation) {
                 return Err(collations::unknown_collation(collation, ctx));
             }
@@ -6726,7 +6719,9 @@ impl crate::Engine {
             None,
             (None, Some(&trace)),
         )
-        .map_err(crate::plpgsql::errors::into_eval_error)?;
+        .map_err(|e| {
+            crate::plpgsql::errors::with_frame(crate::plpgsql::errors::into_eval_error(e), &trace)
+        })?;
         crate::writing_calls::scalar_result(self.active_catalog(), def, out)
     }
 }
@@ -6801,7 +6796,9 @@ impl crate::Engine {
             None,
             (None, Some(&trace)),
         )
-        .map_err(crate::plpgsql::errors::into_eval_error)?;
+        .map_err(|e| {
+            crate::plpgsql::errors::with_frame(crate::plpgsql::errors::into_eval_error(e), &trace)
+        })?;
         Ok(sink.into_inner())
     }
 }

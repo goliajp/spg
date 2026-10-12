@@ -84,3 +84,69 @@ pub(crate) fn refused_transaction_command(
         _ => None,
     }
 }
+
+/// `e` and the CONTEXT lines it carries, apart: as a wrapped error, or in
+/// a message a statement's failure was turned into.
+pub(crate) fn split_context(e: EvalError) -> (EvalError, Option<alloc::string::String>) {
+    match e {
+        EvalError::InContext { inner, context } => (*inner, Some(context)),
+        EvalError::Raised { sqlstate, message } => match message.split_once("\nCONTEXT:  ") {
+            Some((m, c)) => (
+                EvalError::Raised {
+                    sqlstate,
+                    message: m.into(),
+                },
+                Some(c.into()),
+            ),
+            None => (EvalError::Raised { sqlstate, message }, None),
+        },
+        other => (other, None),
+    }
+}
+
+/// `e`, raised in a routine whose walk `trace` followed, with that
+/// routine's CONTEXT line after any the error carries already.
+pub(crate) fn with_frame(e: EvalError, trace: &crate::triggers::Trace<'_>) -> EvalError {
+    if trace.at.get().0 == 0 {
+        return e;
+    }
+    let (inner, before) = split_context(e);
+    // an error of analysing the statement PG quotes as QUERY, not as a line
+    let code = crate::sqlstate::error_to_wire(&EngineError::Eval(inner.clone())).0;
+    if code.starts_with("42") {
+        *trace.text.borrow_mut() = None;
+    }
+    let frame = trace.context();
+    let context = before.map_or_else(|| frame.clone(), |b| alloc::format!("{b}\n{frame}"));
+    EvalError::InContext {
+        inner: alloc::boxed::Box::new(inner),
+        context,
+    }
+}
+
+/// `e`, raised by `def`'s body of one `RETURN <expr>`, which runs as an
+/// expression with no interpreter, with the CONTEXT the interpreter gives.
+pub(crate) fn single_return_frame(def: &spg_storage::FunctionDef, e: EvalError) -> EvalError {
+    let Ok(block) = spg_sql::parse_function_body(def.body.trim()) else {
+        return e;
+    };
+    let Some(stmt) = block.statements.first() else {
+        return e;
+    };
+    let label = crate::plpgsql::routine_label(def);
+    let trace = crate::triggers::Trace::new(&label);
+    trace.note(stmt);
+    with_frame(e, &trace)
+}
+
+/// The CONTEXT lines of the routines a body's failure came up through,
+/// innermost first.
+pub(crate) fn inner_context(e: &TriggerError) -> Option<alloc::string::String> {
+    match e {
+        TriggerError::EvalFailed { cause, .. } => split_context(cause.clone()).1,
+        TriggerError::Sql { message, .. } => message
+            .split_once("\nCONTEXT:  ")
+            .map(|(_, c)| alloc::string::String::from(c)),
+        _ => None,
+    }
+}

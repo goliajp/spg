@@ -76,6 +76,14 @@ fn context_line(trace: Option<&Trace<'_>>) -> String {
 }
 
 impl Trace<'_> {
+    /// The walk is at `stmt`.
+    pub(crate) fn note(&self, stmt: &spg_sql::ast::PlPgSqlStmt) {
+        let kind = super::plpgsql_stmt_kind_name(&stmt.kind);
+        let (text, kind) = super::context_text::describe(stmt, kind);
+        self.at.set((stmt.line, kind));
+        *self.text.borrow_mut() = text;
+    }
+
     /// PostgreSQL's CONTEXT for where the body is: what the statement ran,
     /// then `PL/pgSQL function f(integer) line 3 at RAISE`.
     pub(crate) fn context(&self) -> String {
@@ -101,7 +109,9 @@ pub(crate) fn enter_handler(
     trace: Option<&Trace<'_>>,
 ) -> Vec<(String, Option<Value<'static>>)> {
     let (code, full) = full_error(err);
-    let (main, detail, hint) = crate::sqlstate::split_detail_and_hint(&full);
+    // the routines the error came up through, innermost first
+    let (full, inner) = full.split_once("\nCONTEXT:  ").unwrap_or((&full, ""));
+    let (main, detail, hint) = crate::sqlstate::split_detail_and_hint(full);
     let (main, named) = crate::error_fields::take_named(main);
     let fields = named.or(crate::error_fields::error_fields(&code, main, None));
     let main = crate::sqlstate::without_table_suffix(&code, main);
@@ -113,7 +123,12 @@ pub(crate) fn enter_handler(
         String::from(main),
         String::from(detail.unwrap_or("")),
         String::from(hint.unwrap_or("")),
-        context_line(trace),
+        [inner, &context_line(trace)]
+            .iter()
+            .filter(|c| !c.is_empty())
+            .copied()
+            .collect::<alloc::vec::Vec<_>>()
+            .join("\n"),
         field(fields.schema),
         field(fields.table),
         field(fields.column),

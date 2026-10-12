@@ -559,6 +559,7 @@ mod e2e_plpgsql_out_params_920;
 mod e2e_plpgsql_query_errors_920;
 mod e2e_plpgsql_record_fields_920;
 mod e2e_plpgsql_record_targets_920;
+mod e2e_plpgsql_routine_frames_920;
 mod e2e_plpgsql_sequence_refusals_920;
 mod e2e_plpgsql_stacked_fields_920;
 mod e2e_plpgsql_statement_context_920;

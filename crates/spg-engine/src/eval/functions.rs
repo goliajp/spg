@@ -6579,25 +6579,9 @@ fn apply_function_dispatch(
             if args.iter().any(|a| matches!(a, Value::Null)) {
                 return Ok(Value::Null);
             }
-            // v7.37 D.24 — PG `substring(string FROM pattern)` /
-            // `substring(string, pattern)`: when the 2nd arg is a TEXT pattern
-            // (not an integer position), do POSIX regex extraction. A pattern
-            // without a parenthesized subexpression → the whole match (== the
-            // first regexp_substr match). A pattern WITH a capturing group → PG
-            // returns the first group, which needs regex capture-group extraction
-            // (a regex-engine gap, per Epic Rx P3) — honest-error rather than
-            // silently returning the whole match.
-            // v7.38 (read01, T7) — `substring(string FROM pattern)` returns the
-            // first capturing group when the pattern has one (else the whole
-            // match), matching PG. NULL args pass through as NULL.
-            // v7.39 (round 468) — the regex reading belongs to PG's
-            // `substring(string, pattern)` ALONE. `substr` has no such
-            // overload there (PG coerces the literal and answers `bcdef`
-            // for `substr('abcdef','2')`), and MySQL has no regex form at
-            // all — MariaDB answers `bcdef` for `SUBSTRING('abcdef','2')`
-            // and the empty string for `SUBSTRING('abcdef','bc')`. Both
-            // measured; both used to reach the pattern matcher and answer
-            // NULL or a match.
+            // PG's `substring(string, pattern)` with a text pattern is a
+            // POSIX match, answering the first capturing group or else the
+            // whole match; `substr` and MySQL's SUBSTRING have no such form
             if name == "substring"
                 && !ctx.mysql_dialect
                 && args.len() == 2
@@ -19402,6 +19386,14 @@ pub(crate) fn call_user_function<'v>(
     child.fn_depth = ctx.fn_depth + 1;
     child.engine = ctx.engine;
 
+    let plpgsql = def.language.eq_ignore_ascii_case("plpgsql");
+    let framed = |e| {
+        if plpgsql {
+            crate::plpgsql::errors::single_return_frame(def, e)
+        } else {
+            e
+        }
+    };
     // a body expression with a subquery (`RETURN (SELECT count(*) FROM t)`)
     // goes through the engine's evaluator: the row evaluator cannot run one
     let out = if crate::subquery::expr_has_subquery(&body_expr) {
@@ -19420,7 +19412,8 @@ pub(crate) fn call_user_function<'v>(
         }
         engine
             .eval_expr_with_correlated(&body_expr, &row, &child, crate::CancelToken::none(), None)
-            .map_err(crate::plpgsql::errors::engine_to_eval)?
+            .map_err(crate::plpgsql::errors::engine_to_eval)
+            .map_err(framed)?
     } else {
         // a row argument's field (`r.b`) is no column the row evaluator has
         let mut body_expr = body_expr;
@@ -19435,7 +19428,7 @@ pub(crate) fn call_user_function<'v>(
         if let (true, Some(cat)) = (field, ctx.catalog) {
             crate::eval::bind_user_fn_args_expr(cat, &mut body_expr, &names, &row.values)?;
         }
-        crate::eval::eval_expr(&body_expr, &row, &child)?
+        crate::eval::eval_expr(&body_expr, &row, &child).map_err(framed)?
     };
     // PG coerces the body's value to the DECLARED return type: a function
     // `RETURNS text` whose body yields an int returns text.
