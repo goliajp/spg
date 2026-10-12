@@ -1157,9 +1157,16 @@ impl Engine {
             return Ok(None);
         }
         let mut s = (**inner).clone();
-        // Recurse into the inner SELECT first so nested
-        // subqueries materialise bottom-up.
+        // nested subqueries materialise bottom-up; one left over in a body
+        // with no FROM has no row loop to resolve it, so it reads further out
         self.resolve_select_subqueries(&mut s, cancel)?;
+        let own = s.items.iter().filter_map(|i| match i {
+            SelectItem::Expr { expr, .. } => Some(expr),
+            _ => None,
+        });
+        if s.from.is_none() && own.chain(s.where_.as_ref()).any(expr_has_subquery) {
+            return Ok(None);
+        }
         let r = match self.exec_select_cancel(&s, cancel) {
             Ok(r) => r,
             Err(e) if is_correlation_error(&e) => return Ok(None),
@@ -3740,25 +3747,6 @@ fn is_correlation_error(e: &EngineError) -> bool {
     )
 }
 
-/// v7.32 (R30 memory) — cheap static correlation pre-check.
-///
-/// `subquery_replacement` distinguishes a correlated subquery from an
-/// uncorrelated one by *optimistically executing* it and catching the
-/// resulting `ColumnNotFound` / `UnknownQualifier`. For a join-bodied
-/// correlated subquery that catch fires only AFTER the inner FROM is
-/// materialised — and the deferred-join pipeline clones the whole
-/// driving table to do it (the inbox `… JOIN messages m2 …` body
-/// clones 960k × 10 KB ≈ 10 GB at prod scale, once per outer query,
-/// purely to be thrown away). A correlated subquery is always handled
-/// downstream by the per-row / post-LIMIT correlated path, so spotting
-/// it up front lets us skip the wasted materialisation entirely.
-///
-/// Sound for the `true` answer: returns true only when a qualified
-/// column at the statement's own level names a qualifier that is not
-/// one of its own FROM aliases — exactly the reference the inner exec
-/// would fail to resolve. Everything it can't reason about cleanly
-/// (lateral / derived FROM entries) returns false and falls through to
-/// the existing execute-and-catch path, so behaviour is unchanged.
 /// v7.37.x (docker-fair SCALARSQ attack) — pre-analysed plan for the
 /// `(SELECT COUNT(*) FROM T WHERE T.pk = outer.col)` correlated
 /// scalar subquery shape. Computing the table + index + position
