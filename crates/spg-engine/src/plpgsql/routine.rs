@@ -75,7 +75,8 @@ pub(crate) fn with_arguments(
     }
     declarations.extend(aliases);
     Ok(PlPgSqlBlock {
-        label: None,
+        // the function's name labels its outermost block, as on PG
+        label: Some(spg_sql::namespace::bare_of(&def.name).to_ascii_lowercase()),
         declarations,
         statements: alloc::vec![PlPgSqlStmt::new(spg_sql::ast::PlPgSqlStmtKind::Block(
             alloc::boxed::Box::new(body)
@@ -120,6 +121,11 @@ pub(crate) fn set_local(
     name: &str,
     v: Value<'static>,
 ) -> Result<(), crate::eval::EvalError> {
+    if let Some((label, var)) = name.split_once('.')
+        && let Some(key) = super::labels::resolve(locals, label, var)
+    {
+        return set_local(locals, &key, v);
+    }
     let Some(v) = super::records::assign_row(locals, name, v)? else {
         return Ok(());
     };

@@ -88,6 +88,7 @@ pub(crate) fn call_plpgsql_scalar_live<'a>(
         function,
         select_into_resolver,
     )?;
+    crate::plpgsql::labels::top(&mut locals, block);
     let ctx = BodyCtx {
         function,
         table_name: "",

@@ -17,6 +17,15 @@ enum Via {
     Diagnostics,
 }
 
+/// A label in scope, and `label.x` for each name its scope declares.
+fn labelled(scope: &mut Vec<(String, bool)>, label: Option<&str>, names: &[(String, bool)]) {
+    let Some(l) = label.map(str::to_ascii_lowercase) else {
+        return;
+    };
+    scope.extend(names.iter().map(|(n, c)| (alloc::format!("{l}.{n}"), *c)));
+    scope.push((alloc::format!("\0label {l}"), false));
+}
+
 /// The first assignment (`x := …`, `SELECT … INTO x`, `FOREACH x`) to a
 /// name no scope around it declares, as PostgreSQL 18.6 refuses it,
 /// pointing at that assignment of it.
@@ -49,12 +58,19 @@ fn unknown_variable(
                 _ => {}
             }
             for (t, via) in targets {
-                // `rec.f` or `label.x` is known when its first part is
+                // `rec.f` is known when `rec` is; `label.x` when that scope
+                // declares `x`
                 let full = t.trim().to_ascii_lowercase();
                 let name = String::from(full.split('.').next().unwrap_or(""));
                 seen.push((name.clone(), via));
+                let is_label = |v: &(String, bool)| v.0 == alloc::format!("\0label {name}");
+                let known = if full.contains('.') && scope.iter().any(is_label) {
+                    &full
+                } else {
+                    &name
+                };
                 // the innermost declaration of the name decides
-                let declared = scope.iter().rev().find(|v| v.0 == name).map(|v| v.1);
+                let declared = scope.iter().rev().find(|v| v.0 == *known).map(|v| v.1);
                 let constant = declared == Some(true);
                 if !name.starts_with('$') && declared.is_none() || constant {
                     let nth = seen.iter().filter(|n| n.0 == name && n.1 == via).count();
@@ -82,7 +98,7 @@ fn unknown_variable(
                 K::While { body, label, .. }
                 | K::Loop { body, label }
                 | K::ForEach { body, label, .. } => {
-                    scope.extend(label.as_ref().map(|l| (l.to_ascii_lowercase(), false)));
+                    labelled(scope, label.as_deref(), &[]);
                     walk(body, scope, seen)
                 }
                 K::ForRange {
@@ -95,7 +111,11 @@ fn unknown_variable(
                     var, body, label, ..
                 } => {
                     scope.push((var.to_ascii_lowercase(), false));
-                    scope.extend(label.as_ref().map(|l| (l.to_ascii_lowercase(), false)));
+                    labelled(
+                        scope,
+                        label.as_deref(),
+                        &[(var.to_ascii_lowercase(), false)],
+                    );
                     walk(body, scope, seen)
                 }
                 _ => None,
@@ -113,12 +133,13 @@ fn unknown_variable(
         seen: &mut Vec<(String, Via)>,
     ) -> Option<(String, usize, Via, bool)> {
         // the caller takes them back when the block's statement ends
-        let names = b
+        let names: Vec<(String, bool)> = b
             .declarations
             .iter()
-            .map(|d| (d.name.to_ascii_lowercase(), d.constant));
-        scope.extend(names);
-        scope.extend(b.label.as_ref().map(|l| (l.to_ascii_lowercase(), false)));
+            .map(|d| (d.name.to_ascii_lowercase(), d.constant))
+            .collect();
+        scope.extend(names.iter().cloned());
+        labelled(scope, b.label.as_deref(), &names);
         walk(&b.statements, scope, seen).or_else(|| {
             // a handler reads SQLSTATE and SQLERRM, which it may not assign
             b.exception_handlers.iter().find_map(|h| {

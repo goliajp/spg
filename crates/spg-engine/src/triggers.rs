@@ -15,7 +15,7 @@ use spg_sql::ast::{
 use spg_storage::{ColumnSchema, FunctionDef, Row, StorageError, TriggerDef, Value};
 
 use crate::eval::{self, EvalContext, EvalError};
-use crate::plpgsql::{alias_key, errors, records, set_local, types};
+use crate::plpgsql::{alias_key, errors, labels, records, set_local, types};
 use crate::{CancelToken, Engine, EngineError, MAX_TRIGGER_RECURSION};
 
 /// v7.12.7 — embedded SQL statement collected during a trigger
@@ -498,6 +498,8 @@ fn execute_nested_block(
     ctx: &BodyCtx<'_>,
     deferred: &mut Vec<DeferredEmbeddedStmt>,
 ) -> Result<BodyOutcome, TriggerError> {
+    let names: Vec<String> = block.declarations.iter().map(|d| d.name.clone()).collect();
+    let scope = labels::enter(locals, block.label.as_deref(), &names, true);
     let shadowed: Vec<(String, Option<Value<'static>>)> = block
         .declarations
         .iter()
@@ -543,14 +545,11 @@ fn execute_nested_block(
     }
     for (name, prior) in shadowed {
         match prior {
-            Some(v) => {
-                locals.insert(name, v);
-            }
-            None => {
-                locals.remove(&name);
-            }
-        }
+            Some(v) => locals.insert(name, v),
+            None => locals.remove(&name),
+        };
     }
+    labels::leave(locals, scope);
     result
 }
 
@@ -1907,6 +1906,7 @@ fn do_block<'a>(
         "DO",
         select_into_resolver,
     )?;
+    labels::top(&mut locals, block);
     let ctx = BodyCtx {
         function: "DO",
         table_name: "",
@@ -2164,6 +2164,8 @@ fn substitute_locals_visiting(
         // `rec.<col>` locals, so the qualified reference resolves here.
         if let Some(q) = &c.qualifier {
             let key = alloc::format!("{}.{}", q.to_ascii_lowercase(), c.name.to_ascii_lowercase());
+            // a label's variable: `blk.x`, `lp.i`, a function's `f.arg`
+            let key = labels::resolve(locals, q, &c.name).unwrap_or(key);
             if let Some(v) = locals.get(&key) {
                 *expr = value_to_literal_expr(&[], 0, v.clone());
                 return;
@@ -2553,13 +2555,9 @@ pub fn matching_trigger_names<'a>(
 }
 
 impl Engine {
-    /// v7.12.4 — snapshot every row-level trigger on `table` that
-    /// fires for `event` (`"INSERT"` / `"UPDATE"` / `"DELETE"`) at
-    /// the given `timing` (`"BEFORE"` / `"AFTER"`), and clone its
-    /// referenced function definition. Returned as a vec of owned
-    /// `FunctionDef` so the row-write loop can fire them without
-    /// holding a borrow on the catalog (which would conflict with
-    /// the table.insert / update_row / delete mutable borrows).
+    /// The row triggers on `table` for `event` at `timing`, with their
+    /// functions, owned so the row-write loop fires them without holding
+    /// the catalog its writes borrow.
     pub(crate) fn snapshot_row_triggers(
         &self,
         table: &str,

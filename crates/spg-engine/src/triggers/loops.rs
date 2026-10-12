@@ -7,6 +7,8 @@ use alloc::vec::Vec;
 use spg_sql::ast::{Expr, PlPgSqlStmt};
 use spg_storage::{Row, Value};
 
+use crate::plpgsql::labels;
+
 use super::{
     BodyCtx, BodyOutcome, DeferredEmbeddedStmt, TriggerError, diagnostics,
     eval_with_new_old_and_locals, execute_stmts, jump_is_mine,
@@ -20,14 +22,28 @@ type At<'a, 'c> = (
     &'a BodyCtx<'c>,
 );
 
+type Range<'a> = (
+    (&'a str, &'a Expr, &'a Expr, bool),
+    &'a [PlPgSqlStmt],
+    Option<&'a str>,
+);
+
 /// `FOR var IN [REVERSE] start..end LOOP`: both bounds inclusive, REVERSE
 /// counting down from the first; FOUND says, at the end, whether it ran.
+/// Its label qualifies the loop variable.
 pub(super) fn for_range(
-    ((var, start, end, reverse), body, label): (
-        (&str, &Expr, &Expr, bool),
-        &[PlPgSqlStmt],
-        Option<&str>,
-    ),
+    loop_: Range<'_>,
+    (current_new, old_row, locals, ctx): At<'_, '_>,
+    deferred: &mut Vec<DeferredEmbeddedStmt>,
+) -> Result<BodyOutcome, TriggerError> {
+    let scope = labels::enter(locals, loop_.2, &[loop_.0.0.into()], false);
+    let r = range(loop_, (current_new, old_row, &mut *locals, ctx), deferred);
+    labels::leave(locals, scope);
+    r
+}
+
+fn range(
+    ((var, start, end, reverse), body, label): Range<'_>,
     (current_new, old_row, locals, ctx): At<'_, '_>,
     deferred: &mut Vec<DeferredEmbeddedStmt>,
 ) -> Result<BodyOutcome, TriggerError> {
@@ -85,6 +101,23 @@ pub(super) fn for_range(
 /// A FOR loop over a query's rows: each binds `var` and runs the body.
 /// FOUND says, once the loop is done, whether there was a row.
 pub(super) fn for_rows(
+    loop_: (&str, Option<&str>, &[PlPgSqlStmt]),
+    rows: (Vec<String>, Vec<Vec<Value<'static>>>),
+    (current_new, old_row, locals, ctx): At<'_, '_>,
+    deferred: &mut Vec<DeferredEmbeddedStmt>,
+) -> Result<BodyOutcome, TriggerError> {
+    let scope = labels::enter(locals, loop_.1, &[loop_.0.into()], false);
+    let r = each_row(
+        loop_,
+        rows,
+        (current_new, old_row, &mut *locals, ctx),
+        deferred,
+    );
+    labels::leave(locals, scope);
+    r
+}
+
+fn each_row(
     (var, label, body): (&str, Option<&str>, &[PlPgSqlStmt]),
     (col_names, rows): (Vec<String>, Vec<Vec<Value<'static>>>),
     (current_new, old_row, locals, ctx): At<'_, '_>,

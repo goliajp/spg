@@ -15328,29 +15328,10 @@ fn apply_function_dispatch(
                 return Ok(Value::BigInt(n as i64));
             }
             let val = match lname.as_str() {
-                // v7.40.11 — everything this arm used to spell out by
-                // hand now comes from `mysql_vars::CONSTANT`, which
-                // `SHOW VARIABLES` renders from as well. The two were
-                // separate tables and drifted every release; the reason
-                // that mattered is in `show.rs` — measured, Connector/J
-                // could not open a connection at all.
-                //
-                // What stays here is what this surface COMPUTES.
-                //
-                // v7.40.11 — one session has ONE zone, and this said
-                // otherwise. The lookup above prefers the session's own
-                // value, so `SET time_zone = 'Asia/Tokyo'` was found and
-                // answered. The PostgreSQL spelling writes the same zone
-                // under the canonical name `timezone`, which the old
-                // constant never consulted — so `-c TimeZone=Asia/Tokyo`
-                // and `SET TimeZone` moved the zone the engine actually
-                // uses while a MySQL client reading `@@time_zone` was
-                // told `SYSTEM`. Measured: `current_setting('TimeZone')`
-                // answered `Asia/Tokyo` in the same session.
-                //
-                // `SYSTEM` stays the answer when nothing has set one,
-                // which is MySQL 9.7.2's own default (measured) and what
-                // every mysqldump preamble reads back on its fifth line.
+                // constants come from `mysql_vars::CONSTANT`, which SHOW
+                // VARIABLES reads too; this computes the rest. The zone is
+                // the session's one zone, however it was set (`SET
+                // TimeZone` too), and `SYSTEM`, MySQL's default, when unset.
                 "time_zone" => {
                     return Ok(Value::text(
                         ctx.engine
@@ -19552,7 +19533,7 @@ fn user_fn_body_expr(def: &spg_storage::FunctionDef) -> Result<Expr, EvalError> 
             && let spg_sql::ast::PlPgSqlStmtKind::Return(spg_sql::ast::ReturnTarget::Expr(e)) =
                 &block.statements[0].kind
         {
-            return Ok(e.clone());
+            return Ok(crate::plpgsql::labels::unqualify_params(def, e.clone()));
         }
         return Err(unsupported(
             "a scalar plpgsql call supports a body of a single `RETURN <expr>;` so far",
