@@ -118,3 +118,25 @@ pub fn tree_of(catalog: &Catalog, name: &str) -> Vec<(String, Option<String>, bo
     }
     out
 }
+
+/// `partition::has_children` and `has_inheritance_children` of the relation
+/// whose catalog key is `key`, with no search path to resolve it along.
+pub(crate) fn key_has_children(catalog: &Catalog, key: &str) -> bool {
+    catalog
+        .get_by_key(key)
+        .is_some_and(|t| t.schema().partitioned_as().is_some())
+        || !crate::partition::children_of_parent(catalog, key).is_empty()
+}
+
+pub(crate) fn key_has_inheritance_children(catalog: &Catalog, key: &str) -> bool {
+    crate::partition::children_of_parent(catalog, key)
+        .iter()
+        .any(|c| {
+            catalog.get_by_key(c).is_some_and(|t| {
+                matches!(
+                    t.schema().partition_role,
+                    Some(PartitionRole::Inherits { .. })
+                )
+            })
+        })
+}

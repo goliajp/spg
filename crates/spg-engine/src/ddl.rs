@@ -6885,20 +6885,9 @@ impl Engine {
         name: &str,
         with_data: bool,
     ) -> Result<QueryResult, EngineError> {
-        // v7.39 (round 699) — PG18 distinguishes the two ways this fails,
-        // and SPG gave one sentence for both:
-        //
-        //   missing name        `relation "x" does not exist`
-        //   exists, wrong kind  `"x" is not a materialized view`
-        //
-        // The second is the one that matters to a caller: it says the name
-        // resolved and the OBJECT is not what the statement is for, which
-        // is a different thing to go and check.
-        //
-        // Both were `StorageError::Corrupt`, the same wrapper round 698
-        // found putting `corrupt on-disk format:` in front of a plain typo.
-        // `Unsupported` carries no banner, and the wire's classifier reads
-        // `relation "…" does not exist` for 42P01 already.
+        let key = self.relation_key(name);
+        let name = key.as_str();
+        // a missing name and one of another kind fail differently, as in PG
         let source = match self
             .active_catalog()
             .materialized_views()
@@ -7208,7 +7197,9 @@ impl Engine {
         if_exists: bool,
     ) -> Result<QueryResult, EngineError> {
         let mut removed = 0usize;
-        for name in names {
+        for written in names {
+            let key = self.relation_key(written);
+            let name = &key;
             let was_present = self
                 .active_catalog_mut()
                 .drop_materialized_view_source(name);
@@ -7224,13 +7215,21 @@ impl Engine {
                 self.world.matview_row_map.remove(name);
                 removed += 1;
             } else {
-                self.drop_target_missing("materialized view", name, if_exists)?;
+                self.drop_target_missing("materialized view", written, if_exists)?;
             }
         }
         Ok(QueryResult::CommandOk {
             affected: removed,
             modified_catalog: removed > 0 && self.catalog_change_is_committed(),
         })
+    }
+
+    /// The catalog key `name` (as bound, `\0public\0x` for a written
+    /// `public.x` the path takes elsewhere) resolves to, or `name` itself.
+    fn relation_key(&self, name: &str) -> String {
+        self.active_catalog()
+            .get(name)
+            .map_or_else(|| String::from(name), |t| t.schema().name.clone())
     }
 
     /// v7.17.0 Phase 1.2 — `DROP VIEW [IF EXISTS] name [, name…]`.

@@ -41,7 +41,7 @@ pub(crate) fn kept_leaves(
 /// DEFAULT child is kept when no other is, or when the key is not fixed
 /// by an equality.
 fn kept_children(cat: &Catalog, parent: &str, where_: Option<&Expr>) -> Option<Vec<String>> {
-    let schema = cat.get(parent)?.schema();
+    let schema = cat.get_by_key(parent).or_else(|| cat.get(parent))?.schema();
     let Some(PartitionRole::Parent {
         key_column_positions,
         ..
@@ -207,7 +207,7 @@ fn range_can_hold(
 
 /// Whether `parent` is partitioned on a text column.
 pub(crate) fn textual_key(cat: &spg_storage::Catalog, parent: &str) -> bool {
-    let Some(t) = cat.get(parent) else {
+    let Some(t) = cat.get_by_key(parent).or_else(|| cat.get(parent)) else {
         return false;
     };
     let Some(PartitionRole::Parent {

@@ -575,6 +575,7 @@ mod e2e_proc_out_args_920;
 mod e2e_procedure_out_params_920;
 mod e2e_procedures_920;
 mod e2e_public_off_path_920;
+mod e2e_public_shadowed_parent_920;
 mod e2e_publication_ddl;
 mod e2e_query;
 mod e2e_query_budget;

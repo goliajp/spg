@@ -13743,10 +13743,11 @@ impl Engine {
         }
         let mut out = stmt.clone();
         if let Some(from) = out.from.as_mut() {
-            rewrite_partition_parent_table_ref(&mut from.primary, &expanded_parents, &synth_name);
-            for j in &mut from.joins {
-                rewrite_partition_parent_table_ref(&mut j.table, &expanded_parents, &synth_name);
-            }
+            let rewrite = |t: &mut spg_sql::ast::TableRef| {
+                rewrite_partition_parent_table_ref(cat, t, &expanded_parents, &synth_name);
+            };
+            rewrite(&mut from.primary);
+            from.joins.iter_mut().for_each(|j| rewrite(&mut j.table));
         }
         new_ctes.extend(out.ctes);
         out.ctes = new_ctes;
@@ -13800,7 +13801,7 @@ impl Engine {
     ) -> Result<Option<SelectStatement>, EngineError> {
         use spg_storage::PartitionRole;
         let cat = self.active_catalog();
-        let parent = cat.get(parent_name).ok_or_else(|| {
+        let parent = cat.get_by_key(parent_name).ok_or_else(|| {
             EngineError::Storage(spg_storage::StorageError::Corrupt(alloc::format!(
                 "partition parent {parent_name:?} disappeared mid-expansion"
             )))
@@ -13823,7 +13824,7 @@ impl Engine {
             // Answered from this match rather than a branch before it —
             // round 644 measured what an extra early return beside an
             // existing test costs in this file.
-            _ if crate::partition::has_inheritance_children(cat, parent_name) => {
+            _ if crate::partition_walks::key_has_inheritance_children(cat, parent_name) => {
                 let cols = parent
                     .schema()
                     .columns
@@ -13844,14 +13845,14 @@ impl Engine {
                 };
                 let mut body = alloc::format!(
                     "SELECT {cols}{sys} FROM ONLY {}",
-                    crate::bind_names::relation_sql(cat, parent_name)
+                    crate::bind_names::key_sql(parent_name)
                 );
                 // every descendant, each once and ONLY: a child's own
                 // children are terms here, not through it
                 for child in crate::partition::inheritance_descendants(cat, parent_name) {
                     body.push_str(&alloc::format!(
                         " UNION ALL SELECT {cols}{sys} FROM ONLY {}",
-                        crate::bind_names::relation_sql(cat, &child)
+                        crate::bind_names::key_sql(&child)
                     ));
                 }
                 return parse_select_or_corrupt(&body).map(Some);
@@ -13908,7 +13909,7 @@ impl Engine {
                 }
             }
             body.push_str(" FROM ");
-            body.push_str(&crate::bind_names::relation_sql(cat, child_name));
+            body.push_str(&crate::bind_names::key_sql(child_name));
         }
         parse_select_or_corrupt(&body).map(Some)
     }
@@ -13944,6 +13945,7 @@ fn point_at_view_ctes(stmt: &mut SelectStatement, views: &[(String, bool)]) {
 }
 
 fn rewrite_partition_parent_table_ref(
+    cat: &spg_storage::Catalog,
     t: &mut spg_sql::ast::TableRef,
     parents: &[alloc::string::String],
     synth_name: &impl Fn(&str) -> alloc::string::String,
@@ -13951,20 +13953,18 @@ fn rewrite_partition_parent_table_ref(
     if t.lateral_subquery.is_some() || t.unnest_expr.is_some() || t.generate_series_args.is_some() {
         return;
     }
-    // v7.39 (round 644) — an ONLY reference stays pointed at the parent
-    // itself. The rewrite is keyed on the NAME, so in
-    // `FROM ONLY po a JOIN po b` the un-qualified `b` put `po` on the
-    // parent list and this then rewrote BOTH — including the one that
-    // asked not to descend. PG answers 0 for that join; SPG answered 2.
-    // Folded into the existing test — see the note in
-    // `collect_partition_parent_refs` for what a separate one cost.
-    if t.only || !parents.iter().any(|p| p == &t.name) {
+    // an ONLY reference stays pointed at the parent itself
+    let key = cat
+        .get_written(&t.name, t.qualified)
+        .map(|r| r.schema().name.clone());
+    let Some(key) = key.filter(|k| !t.only && parents.contains(k)) else {
         return;
-    }
+    };
     if t.alias.is_none() {
-        t.alias = Some(t.name.clone());
+        t.alias = Some(String::from(spg_sql::namespace::bare_of(&t.name)));
     }
-    t.name = synth_name(&t.name);
+    t.name = synth_name(&key);
+    t.qualified = false;
 }
 
 /// Walk a `TableRef` and push its `name` if it resolves to a partition
@@ -13978,20 +13978,13 @@ fn collect_partition_parent_refs(
     if t.lateral_subquery.is_some() || t.unnest_expr.is_some() || t.generate_series_args.is_some() {
         return;
     }
-    // v7.39 (round 644) — `FROM ONLY <parent>` scans the parent alone.
-    // The keyword used to be absorbed at parse time, so this fanned out
-    // anyway and `SELECT count(*) FROM ONLY <partitioned parent>`
-    // answered 2 where PG answers 0.
-    //
-    // Folded into the existing test rather than given an early return of
-    // its own: as two extra lines in this function's body it cost
-    // `WHERE g BETWEEN 10 AND 20` **26x**, 5.9 ms to 155 ms, measured
-    // outside the panel. Rounds 641 and 643 met the same wall from the
-    // other two directions — adding to a hot function and taking away
-    // from a cold one. What goes in a body near the row loop is a
-    // codegen decision whatever its shape.
-    if !t.only && crate::partition::has_children(cat, &t.name) {
-        out.push(t.name.clone());
+    // `FROM ONLY <parent>` scans the parent alone; the parent is found by
+    // the name as written, `public.` included, then known by its key
+    if !t.only
+        && let Some(table) = cat.get_written(&t.name, t.qualified)
+        && crate::partition_walks::key_has_children(cat, &table.schema().name)
+    {
+        out.push(table.schema().name.clone());
     }
 }
 
