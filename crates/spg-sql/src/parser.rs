@@ -5238,11 +5238,8 @@ impl Parser {
         // Optional LANGUAGE clause (PG also accepts after AS — we'll
         // re-check after the body too).
         let mut language: Option<String> = self.parse_optional_language()?;
-        // v7.39 (round 322, V46) — attribute clauses. PG allows them on
-        // either side of the body and in any order, interleaved with
-        // LANGUAGE; `CREATE FUNCTION f() RETURNS int LANGUAGE sql
-        // IMMUTABLE STRICT AS $$…$$` used to be a parse error, which meant
-        // PG's own pg_dump output did not restore.
+        // attribute clauses, which PG allows on either side of the body, in
+        // any order and interleaved with LANGUAGE
         let mut attrs = FunctionAttrs::default();
         loop {
             let before = self.pos;
@@ -5510,9 +5507,10 @@ impl Parser {
         }
     }
 
+    /// What follows RETURNS. A type modifier is read and dropped: PG does
+    /// not keep one on a function's result.
     fn parse_function_return(&mut self) -> Result<FunctionReturn, ParseError> {
-        // v7.39 (read01 round 65) — `RETURNS TABLE(col type, …)`: a set-returning
-        // function whose row shape is named inline.
+        // `RETURNS TABLE(col type, …)`: the row shape named inline
         if matches!(self.peek(), Token::Table)
             && matches!(self.tokens.get(self.pos + 1), Some(Token::LParen))
         {
@@ -5525,6 +5523,10 @@ impl Parser {
                 loop {
                     match self.peek() {
                         Token::Comma | Token::RParen | Token::Eof => break,
+                        Token::LParen => {
+                            drop(self.take_type_modifier());
+                            continue;
+                        }
                         _ => {}
                     }
                     match self.advance() {
@@ -5552,9 +5554,9 @@ impl Parser {
             )));
         }
         let ident = self.expect_type_name_keeping_schema()?;
-        // v7.39 (read01 round 65) — `RETURNS SETOF <type>`.
         if ident.eq_ignore_ascii_case("setof") {
             let inner = self.expect_type_name_keeping_schema()?;
+            drop(self.take_type_modifier());
             let inner = alloc::format!("{inner}{}", self.consume_array_suffix());
             return Ok(FunctionReturn::Other(alloc::format!("SETOF {inner}")));
         }
@@ -5564,10 +5566,7 @@ impl Parser {
         if ident.eq_ignore_ascii_case("void") {
             return Ok(FunctionReturn::Void);
         }
-        // r1038 — `RETURNS bigint[]`. An array COLUMN type parsed; the
-        // RETURN position did not, so the `[` was a syntax error and the
-        // whole migration stopped. sentori worked around it by returning
-        // zero-padded text.
+        drop(self.take_type_modifier());
         let suffix = self.consume_array_suffix();
         if !suffix.is_empty() {
             return Ok(FunctionReturn::Other(alloc::format!("{ident}{suffix}")));

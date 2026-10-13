@@ -283,7 +283,7 @@ pub(crate) fn scalar_result(
         v.into_owned(),
         spg_sql::ast::CastTarget::Named(alloc::string::String::from(declared)),
     )
-    .or_else(|_| Ok(Value::Null))
+    .map_err(|e| crate::plpgsql::errors::casting_return(def, e))
 }
 
 /// A value as an expression that reads it back. A literal cannot be void,

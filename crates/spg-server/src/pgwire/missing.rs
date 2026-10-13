@@ -12,6 +12,14 @@ use spg_sql::lexer::{self, Dialect, Token};
 use spg_sql::parser::{identifier_position, string_literal_position};
 
 pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> {
+    // one raised inside a routine the statement called points into the
+    // routine's own query, if anywhere, never into the statement
+    if matches!(
+        e,
+        EngineError::Eval(spg_engine::eval::EvalError::InContext { .. })
+    ) {
+        return None;
+    }
     let found = super::position::raw_error_position(e, sql);
     let wire = super::engine_error_to_wire(e).1;
     let msg = crate::strip_internal_error_prefixes(&wire);

@@ -19445,7 +19445,7 @@ pub(crate) fn call_user_function<'v>(
         out.into_owned(),
         crate::eval::declared_return_cast_target(declared),
     )
-    .or_else(|_| Ok(Value::Null))
+    .or_else(|e| crate::plpgsql::errors::casting_return_of(plpgsql, def, e))
 }
 
 /// v7.39 (read01 round 64) — is this plpgsql body just `BEGIN RETURN <expr>; END`?

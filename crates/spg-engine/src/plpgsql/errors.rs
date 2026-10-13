@@ -213,6 +213,32 @@ pub(crate) fn query_suffix(
     })
 }
 
+/// `e`, raised converting `def`'s return value to its declared type, with
+/// the CONTEXT PostgreSQL gives it.
+pub(crate) fn casting_return(def: &spg_storage::FunctionDef, e: EvalError) -> EvalError {
+    let routine = crate::plpgsql::routine_label(def);
+    EvalError::InContext {
+        inner: alloc::boxed::Box::new(e),
+        context: alloc::format!(
+            "PL/pgSQL function {routine} while casting return value to function's return type"
+        ),
+    }
+}
+
+/// The same for a PL/pgSQL function; a SQL function's value that does not
+/// convert is NULL, a body PG would have refused when it was created.
+pub(crate) fn casting_return_of(
+    plpgsql: bool,
+    def: &spg_storage::FunctionDef,
+    e: EvalError,
+) -> Result<spg_storage::Value<'static>, EvalError> {
+    if plpgsql {
+        Err(casting_return(def, e))
+    } else {
+        Ok(spg_storage::Value::Null)
+    }
+}
+
 /// The QUERY [`query_suffix`] gave `e`, if any.
 pub(crate) fn query_of(e: &TriggerError) -> Option<&str> {
     let message = match e {
