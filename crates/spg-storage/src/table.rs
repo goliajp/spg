@@ -3530,11 +3530,12 @@ impl Table {
             idx.extra_column_positions.iter_mut().for_each(shift);
         }
         let schema = alloc::sync::Arc::make_mut(&mut self.schema);
-        schema.uniqueness_constraints.retain_mut(|uc| {
-            uc.columns.retain(|&c| c != col_pos);
+        schema
+            .uniqueness_constraints
+            .retain(|uc| !uc.columns.contains(&col_pos));
+        for uc in &mut schema.uniqueness_constraints {
             uc.columns.iter_mut().for_each(shift);
-            !uc.columns.is_empty()
-        });
+        }
         for fk in &mut schema.foreign_keys {
             fk.local_columns.iter_mut().for_each(shift);
         }
@@ -3551,12 +3552,7 @@ impl Table {
         {
             key_column_positions.iter_mut().for_each(shift);
         }
-        // Rebuild remaining indices' payload — the column-position
-        // shift means existing IndexKey entries are still keyed by
-        // the same column data but the position numbers changed;
-        // existing key→locator maps stay valid because they're
-        // keyed by Value not position. The rebuild is conservative
-        // — same pattern delete_rows uses post-mutation.
+        // the remaining indexes are rebuilt for their shifted positions
         self.rebuild_indices();
     }
 

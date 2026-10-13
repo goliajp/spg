@@ -74,11 +74,7 @@ impl Catalog {
         Ok(())
     }
 
-    /// v7.14.0 — remove a table by name. Returns `true` when the
-    /// table existed (and is now gone), `false` when it didn't.
-    /// Used by `DROP TABLE` from pg_dump / mysqldump preambles
-    /// where the dump re-creates schema and starts with
-    /// `DROP TABLE IF EXISTS`.
+    /// Remove a table by name; `true` when it existed.
     pub fn drop_table(&mut self, name: &str) -> bool {
         // v7.39 (round 436) — resolve through the session's temp namespace
         // first, exactly as a read would: MariaDB's plain `DROP TABLE tmp`
@@ -126,6 +122,14 @@ impl Catalog {
         }
         self.forget_oid(OidClass::Table, &key);
         self.drop_statistics_on(&key, None);
+        // its triggers and rules go with it, or a table made later under the
+        // same name inherits them
+        if self.triggers.iter().any(|t| t.table == key) {
+            self.triggers.make_mut().retain(|t| t.table != key);
+        }
+        if self.rules.iter().any(|r| r.table == key) {
+            self.rules.make_mut().retain(|r| r.table != key);
+        }
         // swap_remove invalidates the trailing index → rebuild
         // by_name for affected entries.
         self.tables.swap_remove(idx);

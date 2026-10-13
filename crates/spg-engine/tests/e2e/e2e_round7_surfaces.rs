@@ -46,14 +46,15 @@ fn drop_column_without_if_exists_errors_when_missing() {
 }
 
 #[test]
-fn drop_column_with_fk_dependent_without_cascade_errors() {
+fn drop_column_takes_the_tables_own_fk_without_cascade() {
+    // PostgreSQL drops a constraint of the table involving the column
     let mut e = Engine::new();
     e.execute("CREATE TABLE p (id INT NOT NULL PRIMARY KEY)")
         .unwrap();
     e.execute("CREATE TABLE c (id INT NOT NULL, pid INT REFERENCES p(id))")
         .unwrap();
-    let r = e.execute("ALTER TABLE c DROP COLUMN pid");
-    assert!(r.is_err(), "expected dependent-FK error, got {r:?}");
+    e.execute("ALTER TABLE c DROP COLUMN pid").unwrap();
+    assert_eq!(e.catalog().get("c").unwrap().schema().foreign_keys.len(), 0);
 }
 
 #[test]

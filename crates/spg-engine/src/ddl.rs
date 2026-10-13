@@ -2256,38 +2256,12 @@ impl Engine {
                 )));
             }
         };
-        // Dependent check: FKs whose local columns include
-        // col_pos. CASCADE drops them; otherwise reject.
-        let dependent_fks: Vec<usize> = table
-            .schema()
+        // the table's own foreign keys on the column go with it, as PG drops
+        // a constraint involving the column without CASCADE
+        table
+            .schema_mut()
             .foreign_keys
-            .iter()
-            .enumerate()
-            .filter_map(|(i, fk)| {
-                if fk.local_columns.contains(&col_pos) {
-                    Some(i)
-                } else {
-                    None
-                }
-            })
-            .collect();
-        if !dependent_fks.is_empty() && !cascade {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "ALTER TABLE DROP COLUMN {column:?}: column has FK dependents; \
-                         use DROP COLUMN ... CASCADE to remove them"
-            )));
-        }
-        // CASCADE the FK removals first.
-        if cascade {
-            // Drop in reverse so indices stay valid.
-            let mut sorted = dependent_fks.clone();
-            sorted.sort();
-            sorted.reverse();
-            let fks = &mut table.schema_mut().foreign_keys;
-            for i in sorted {
-                fks.remove(i);
-            }
-        }
+            .retain(|fk| !fk.local_columns.contains(&col_pos));
         // v7.38.2 (sentori report 5) — PG's ALTER TABLE rule: "Indexes
         // and table constraints involving the column will be
         // automatically dropped as well." A CHECK left behind after its
