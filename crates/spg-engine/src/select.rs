@@ -480,6 +480,13 @@ impl Engine {
             let arg_bound = args
                 .first()
                 .and_then(|a| crate::orderby::bound_column_position(a, schema_cols, alias_opt));
+            let arg_col = arg_bound.and_then(|p| schema_cols.get(p));
+            crate::aggregate::domain_args::refuse_domain_enum(
+                &name.to_ascii_lowercase(),
+                arg_col,
+                Some(self.active_catalog()),
+            )
+            .map_err(EngineError::Eval)?;
             // v7.39 (round 690) — a window's ORDER BY over a column that
             // declares a collation sorts by it, the same as a top-level
             // ORDER BY. Resolved from the bound position, so only a bare
@@ -4727,7 +4734,7 @@ impl Engine {
         // v7.39 (round 232) — the ORDER BY legality rules (positional
         // bounds, DISTINCT, DISTINCT ON). Same placement as the window
         // check: before anything scans.
-        crate::orderby::check_order_by_legality(stmt)?;
+        crate::orderby::check_order_by_legality(stmt, &from_columns(self.active_catalog(), stmt))?;
         // v7.37.16 — resolve `USING` column-merge + `NATURAL JOIN` into an
         // equivalent statement the regular executor handles (merged join
         // columns collapse to a single unqualified output column; NATURAL
@@ -8735,7 +8742,7 @@ impl Engine {
         // `EXPLAIN` answers the same question. What stays here is the
         // part that RAISES (an illegal ORDER BY has to keep erroring
         // from where it did) and the bindings the walk needs.
-        crate::orderby::check_order_by_legality(stmt)?;
+        crate::orderby::check_order_by_legality(stmt, &from_columns(self.active_catalog(), stmt))?;
         crate::orderby::check_order_by_positions(stmt)?;
         crate::window::reject_window_in_row_clauses(stmt)?;
         // v7.39.13 — the prefix walk first: it serves a shape the
@@ -9148,7 +9155,7 @@ impl Engine {
         {
             return Ok(None);
         }
-        crate::orderby::check_order_by_legality(stmt)?;
+        crate::orderby::check_order_by_legality(stmt, &from_columns(self.active_catalog(), stmt))?;
         crate::orderby::check_order_by_positions(stmt)?;
         crate::window::reject_window_in_row_clauses(stmt)?;
         let Some(table) = self
@@ -9460,7 +9467,7 @@ impl Engine {
         // so the message and SQLSTATE are the ones the fall-back gives —
         // `select_has_window` above reads the select list and ORDER BY but
         // not WHERE, which is the case the third one covers.
-        crate::orderby::check_order_by_legality(stmt)?;
+        crate::orderby::check_order_by_legality(stmt, &from_columns(self.active_catalog(), stmt))?;
         crate::orderby::check_order_by_positions(stmt)?;
         crate::window::reject_window_in_row_clauses(stmt)?;
         // A parent's rows are its children's. These walks scan the named
@@ -15778,46 +15785,13 @@ fn byte_order_answers_the_collation(
     })
 }
 
-/// An eight-byte key for each row's sort column, paired with the row's
-/// index — or `None` when the column cannot give one on every row.
-/// An integer gives an exact key (sign bit flipped); text its first eight
-/// bytes, a prefix, so equal keys still ask the full comparator.
-/// The prefix keys for a sort, at the width the DATA asks for.
-///
-/// v7.40.1 — the width used to be eight bytes for every text column, and
-/// the panel's two text cells priced both halves of that choice against
-/// PostgreSQL 18.6, in memory on both legs, 400,000 rows:
-///
-/// ```text
-///   short text (9 bytes, shared prefix)    SPG 96.6   PG 71.0   1.36x behind
-///   long text (192 bytes, byte 0 decides)  SPG 70.9   PG 72.4   parity
-/// ```
-///
-/// `'k' || lpad(n, 8, '0')` is nine bytes, so an eight-byte prefix drops
-/// the last digit: ten rows share every key, forty thousand tie-runs
-/// each fall back to the full comparator, and each of those reads at
-/// random into a 400,000-element array. The md5 column decides on byte
-/// zero and never ties, which is why only one of the two cells lost.
-///
-/// Widened to sixteen bytes and measured -- same window, two binaries
-/// named by md5, order digests identical:
-///
-/// ```text
-///   short text   104.9 -> 56.9 ms   1.84x faster (and 0.80x of PG)
-///   long text     74.9 -> 90.7 ms   1.21x SLOWER
-/// ```
-///
-/// So a fixed width is the wrong shape either way: `(u128, u32)` is 32
-/// bytes against `(u64, u32)`'s 16, and a column that already decided on
-/// byte zero pays double the sort's memory traffic for eight bytes it
-/// never reads. That is the tax a shared hot path levies on the workload
-/// it does not help.
-///
-/// The width comes from the longest value instead, which is exact and
-/// free -- it is one pass the loop below already makes. Every value at
-/// sixteen bytes or under makes the wide key the WHOLE key, so `exact`
-/// is true and the tie fallback with its random reads disappears
-/// altogether; anything longer keeps the narrow key and pays nothing.
+/// The prefix keys for a sort, each paired with the row's index, at the
+/// width the data asks for: sixteen bytes when every value fits (so the
+/// key is the whole value and ties never fall back to the comparator),
+/// eight otherwise (a column that decides on byte zero would pay twice
+/// the memory traffic for bytes it never reads). An integer's key is
+/// exact; a longer text's a prefix, so equal keys still ask the full
+/// comparator.
 enum PrefixKeys {
     Narrow(Vec<(u64, u32)>, bool),
     Wide(Vec<(u128, u32)>, bool),

@@ -2336,40 +2336,13 @@ pub(crate) fn order_key_prefix(key: &OrderKey) -> Option<(PrefixKind, u64, bool)
 }
 
 /// The first ORDER BY key's leading eight bytes, read straight off the
-/// row — without building a key.
+/// row without building a key, so a streaming top-N rejects a row that
+/// loses the boundary decisively before it builds that row's key.
 ///
-/// v7.38.20 — `LIMIT 10` over 400,000 rows built 400,000 sort keys and
-/// kept ten. The boundary check that already stands here rejects a
-/// losing row before it is PROJECTED, which round 581 added, but the
-/// keys were built first because the comparison needs them. Profiled on
-/// `ORDER BY s_long LIMIT 10`: 30% of the working samples in
-/// `build_order_keys_bound` and `value_to_order_key`, and 25% in the
-/// allocator — a `CompactText` per row, each one a copy of a
-/// 192-character string, 77 MB moved to keep ten of them.
-///
-/// A row that loses the boundary decisively does not need a key at all.
-/// Eight bytes decide that for almost every row, and they are already
-/// in the row: `bound` names the column, so there is nothing to
-/// evaluate.
-///
-/// `None` when the shape does not permit it — an expression rather than
-/// a bare column, a type whose order is not its bytes, or a NULL, whose
-/// placement depends on the direction and the NULLS clause. Those take
-/// the ordinary path.
-/// v7.38.21 — the second half of the pair says whether those bytes may
-/// be trusted under a DECLARED collation.
-///
-/// Byte order is not collation order in general, so v7.38.20 turned this
-/// gate off whenever a collation was in play. That was the safe answer
-/// and it cost the collated leg the whole win: the release panel that
-/// compares the same binary under a collation against itself under `C`
-/// read 4.16x on this shape once `C` got faster, which is a cost CLASS
-/// difference — the thing that panel exists to refuse.
-///
-/// The judgement is [`crate::collate::is_ascii_alnum_lower`]'s, the same
-/// one [`crate::select::byte_order_answers_the_collation`] asks of a
-/// whole batch. It is asked here per row rather than per batch because a
-/// streaming top-N has no batch to ask about.
+/// `None` for an expression rather than a bare column, a type whose order
+/// is not its bytes, or a NULL. The second half says whether the bytes may
+/// be trusted under a declared collation (the per-row form of
+/// [`crate::select::byte_order_answers_the_collation`]).
 #[must_use]
 pub(crate) fn first_key_prefix(
     bound: &[Option<usize>],
@@ -2745,6 +2718,7 @@ pub(crate) fn ambiguous_output_name(stmt: &SelectStatement) -> Option<&ColumnNam
 
 pub(crate) fn check_order_by_legality(
     stmt: &spg_sql::ast::SelectStatement,
+    cols: &[ColumnSchema],
 ) -> Result<(), crate::EngineError> {
     use spg_sql::ast::{Expr, Literal, SelectItem};
     let err = |m: alloc::string::String| Err(crate::EngineError::Unsupported(m));
@@ -2783,7 +2757,17 @@ pub(crate) fn check_order_by_legality(
         // `ORDER BY b, a` is not, and running out of sort keys early
         // (`DISTINCT ON (a, b) … ORDER BY a`) is fine too.
         // both sides compared as the select-list entries they name
-        let canonical = |e: &Expr| named_item(stmt, e).unwrap_or_else(|| e.clone());
+        // and a cast to the type its operand already has is the operand
+        let canonical = |e: &Expr| {
+            let named = named_item(stmt, e).unwrap_or_else(|| e.clone());
+            let ty = |e: &Expr| crate::describe::describe_expr_type(e, cols);
+            let same = matches!(&named, Expr::Cast { expr, .. }
+                if ty(expr).is_some() && ty(expr) == ty(&named));
+            match named {
+                Expr::Cast { expr, .. } if same => *expr,
+                other => other,
+            }
+        };
         let distinct: alloc::vec::Vec<Expr> = stmt.distinct_on.iter().map(canonical).collect();
         let mut matched = alloc::vec![false; stmt.distinct_on.len()];
         for ob in &stmt.order_by {

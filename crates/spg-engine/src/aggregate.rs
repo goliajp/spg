@@ -34,6 +34,7 @@ use spg_storage::{ColumnSchema, DataType, Row, Value};
 use crate::eval::{self, EvalContext, EvalError};
 use crate::join::AggRows;
 
+pub(crate) mod domain_args;
 pub(crate) mod user;
 mod user_first;
 
@@ -1069,6 +1070,7 @@ pub(crate) fn run(
     }
     let path = engine.and_then(|e| e.session_param("search_path"));
     user_first::claim(&mut agg_specs, schema_cols, catalog, path)?;
+    domain_args::refuse_specs(&agg_specs, schema_cols, catalog)?;
     // each built-in aggregate's argument count; a user one resolves by it
     validate_agg_arities(stmt, &agg_specs, schema_cols)?;
     for spec in agg_specs.iter_mut().filter(|s| s.kind == AggKind::User) {
@@ -1218,46 +1220,11 @@ pub(crate) fn run(
         runner,
     )?;
 
-    // v7.37.x (mailrs Track A 100k attack) — defer the bound
-    // per-item SELECT projection on the synth rows until AFTER
-    // sort + LIMIT truncation. On a `GROUP BY t ORDER BY agg DESC
-    // LIMIT 50` with 20 000 groups (the mailrs minimal 100k shape)
-    // pre-defer ran 20 000 × N_items compiled-VM evals + Row
-    // allocations before discarding 99.75 % at the sort truncation
-    // step. HAVING still runs inline on every group because it
-    // filters BEFORE the LIMIT; we only skip the SELECT-list eval.
-    // v7.37 (round 998) — and so a HAVING no longer stands the deferral
-    // down. It used to, which cost the mailrs Track A query 11.9 ms of
-    // 83. Neither clause is expensive alone: HAVING costs 5.0 ms without
-    // an ORDER BY and 16.9 with one, and an ORDER BY costs MINUS 8.6 ms
-    // without a HAVING, because ORDER BY + LIMIT is what switches this
-    // deferral on. The residue of 11.9 ms belonged to neither and
-    // appeared only together.
-    //
-    // What named it: the interaction tracks what the aggregates COST
-    // rather than how many there are — one expensive aggregate
-    // reproduces it as fully as twelve cheap ones — and it does not move
-    // when the LIMIT changes. Both follow from projecting all 20 000
-    // groups instead of the 50 that survive truncation.
-    //
-    // Safe because the clause above runs first: HAVING filters into
-    // `kept_synth` BEFORE this branch, the sort truncates that survivor
-    // list, and the completion projects from it. HAVING is rewritten
-    // against the synthetic group schema, so it never reads a projected
-    // item.
-    //
-    // v7.37 (round 997) — a set-returning item must NOT defer. The
-    // deferred completion at the end of this function evaluates each item
-    // scalarly; the expansion that turns one group into one row per
-    // element lives in the branch the deferral skips. So a deferred
-    // `unnest(...)` in the select list came back as
-    // `function unnest(integer[]) does not exist` — the exact error round
-    // 621 had fixed, reintroduced for the shapes that qualify to defer.
-    // Differential against PG18.4: the same query answered correctly
-    // without LIMIT, with LIMIT >= the group count, and — at the time —
-    // with a HAVING, those being the cases where the deferral was off.
-    // Round 998 removed the HAVING one from that list, which is why this
-    // guard carries the SRF rule on its own now.
+    // Under ORDER BY + LIMIT the SELECT list is projected after the sort
+    // truncates the groups, not for every group: HAVING has already
+    // filtered them into `kept_synth` and reads the synthetic group
+    // schema, never a projected item. A set-returning item cannot defer:
+    // the deferred completion evaluates items scalarly.
     let any_srf_item = stmt.items.iter().any(|i| match i {
         SelectItem::Expr { expr, .. } => crate::select::top_level_srf_kind(expr).is_some(),
         _ => false,
