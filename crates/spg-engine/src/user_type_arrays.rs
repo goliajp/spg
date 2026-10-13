@@ -193,6 +193,7 @@ pub(crate) fn typeof_name(e: &Expr, columns: &[ColumnSchema], cat: &Catalog) -> 
 /// path finds this type by its bare name, else with its schema, `public`
 /// included.
 pub(crate) fn typeof_shown(cat: &Catalog, key: &str) -> String {
+    let q = crate::eval::strings::pg_quote_ident;
     let bare = spg_sql::namespace::bare_of(key);
     let held = cat
         .user_type_key(&spg_sql::namespace::written_key(key))
@@ -200,9 +201,9 @@ pub(crate) fn typeof_shown(cat: &Catalog, key: &str) -> String {
     if !held || cat.user_type_key(bare).as_deref() == Some(key) {
         // a name the catalog does not hold (information_schema's own
         // domains) is shown as it is
-        String::from(if held { bare } else { key })
+        if held { q(bare) } else { String::from(key) }
     } else {
-        alloc::format!("{}.{bare}", spg_sql::namespace::schema_of(key))
+        alloc::format!("{}.{}", q(spg_sql::namespace::schema_of(key)), q(bare))
     }
 }
 

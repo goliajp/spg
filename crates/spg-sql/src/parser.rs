@@ -17038,17 +17038,13 @@ impl Parser {
     > {
         let mut ty_ident = match self.advance() {
             Token::Ident(s) => s,
-            // 9.0.0 — a QUOTED type name. `"char"` is PostgreSQL's
-            // internal single-byte type (oid 18, SPG `Char1`), which the
-            // catalog declares 45 of its own columns as and which
-            // `CREATE TABLE t(k "char")` could not parse at all; other
-            // quoted names resolve like idents, the same rule `::"x"`
-            // has followed since v7.39.
+            // a quoted type name keeps its case (`"Pt"` is no `pt`); `"char"`
+            // is PostgreSQL's single-byte type (SPG `Char1`)
             Token::QuotedIdent(q) => {
-                if q.eq_ignore_ascii_case("char") {
+                if q == "char" {
                     "char1".to_string()
                 } else {
-                    q.to_ascii_lowercase()
+                    q
                 }
             }
             // v7.37.5 β-P2 — `INTERVAL` lexes as a reserved keyword
@@ -23434,14 +23430,13 @@ impl Parser {
                 }
             },
             Token::Interval => CastTarget::Interval,
-            // v7.39 — a quoted type name: `::"char"` is PG's 1-byte
-            // "char" (oid 18, SPG Char1 — distinct from bare `char`
-            // = char(1)); other quoted names resolve like idents.
+            // a quoted type name keeps its case; `::"char"` is the 1-byte
+            // "char" (SPG Char1), not char(1)
             Token::QuotedIdent(q) => {
-                if q.eq_ignore_ascii_case("char") {
+                if q == "char" {
                     CastTarget::Named("char1".into())
                 } else {
-                    CastTarget::Named(q.to_ascii_lowercase())
+                    CastTarget::Named(q)
                 }
             }
             other => {

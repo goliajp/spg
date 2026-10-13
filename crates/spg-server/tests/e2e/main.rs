@@ -606,6 +606,7 @@ mod e2e_query;
 mod e2e_query_budget;
 mod e2e_query_cancel;
 mod e2e_query_ns_budget;
+mod e2e_quoted_type_names_920;
 mod e2e_raise_object_fields_920;
 mod e2e_range_pruning_key_types_920;
 mod e2e_rbac;

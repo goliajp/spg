@@ -154,13 +154,12 @@ fn visible_type(cat: &Catalog, key: &str) -> String {
     let bare = spg_sql::namespace::bare_of(key);
     let visible = crate::conversions::regtype_name_to_oid(bare).is_none()
         && cat.user_type_key(bare).as_deref() == Some(key);
+    let q = crate::eval::strings::pg_quote_ident;
     if visible {
-        spg_sql::namespace::display_key(bare)
-    } else if spg_sql::namespace::is_qualified(key) {
-        spg_sql::namespace::display_key(key)
+        q(bare)
     } else {
         // `public`'s key is the bare name
-        alloc::format!("public.{}", spg_sql::namespace::display_key(key))
+        alloc::format!("{}.{}", q(spg_sql::namespace::schema_of(key)), q(bare))
     }
 }
 
