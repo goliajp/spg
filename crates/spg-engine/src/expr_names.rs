@@ -152,6 +152,7 @@ impl Engine {
         let bare = t.rsplit('.').next().unwrap_or(t);
         let cat = self.active_catalog();
         let known = crate::conversions::type_name_to_data_type(bare).is_some()
+            || crate::system_catalog::builtin_type_oid(&bare.to_ascii_lowercase()).is_some()
             || crate::conversions::pseudo_type(bare).is_some()
             || ["void", "trigger", "event_trigger"]
                 .iter()
