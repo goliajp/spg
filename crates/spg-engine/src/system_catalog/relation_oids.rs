@@ -163,16 +163,16 @@ fn composite_key_on_path(cat: &Catalog, listed: &str) -> Option<String> {
 /// `sa.t`, so a schema diff read two different tables as one.
 pub(crate) fn relation_display_for_oid(cat: &Catalog, oid: i64) -> Option<String> {
     let (key, listed) = relation_entry_for_oid(cat, oid)?;
+    let q = crate::eval::strings::pg_quote_ident;
     if reached_by_bare_name(cat, &key, &listed) {
-        return Some(listed);
+        return Some(q(&listed));
     }
-    // The qualifier is written even when it is `public`: a relation in
-    // `public` that another schema on the path SHADOWS can only be
-    // named `public.tz`, and PostgreSQL 18.6 writes exactly that
-    // (measured, with `q3` ahead of `public` and a `tz` in each).
+    // qualified even by `public`, when another schema on the path shadows
+    // the name (measured); each part quoted as an identifier needs
     Some(alloc::format!(
-        "{}.{listed}",
-        spg_sql::namespace::schema_of(&key)
+        "{}.{}",
+        q(spg_sql::namespace::schema_of(&key)),
+        q(&listed)
     ))
 }
 

@@ -175,11 +175,7 @@ impl Engine {
         let key = super::relation_oids::relation_key_for_oid(cat, oid)?;
         let listed = super::relation_oids::relation_name_for_oid(cat, oid)?;
         let schema = String::from(spg_sql::namespace::schema_of(&key));
-        let shown = if super::relation_oids::relation_display_for_oid(cat, oid)?.contains('.') {
-            alloc::format!("{}.{}", q(&schema), q(&listed))
-        } else {
-            q(&listed)
-        };
+        let shown = super::relation_oids::relation_display_for_oid(cat, oid)?;
         let kind = self.relation_kind_word(&key);
         let identity = alloc::format!("{}.{}", q(&schema), q(&listed));
         if sub == 0 {
