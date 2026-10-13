@@ -9,6 +9,7 @@ use spg_storage::{StorageError, Value};
 
 use crate::{CancelToken, Engine, EngineError, QueryResult, eval, triggers};
 
+pub(crate) mod conflicts;
 pub(crate) mod errors;
 pub(crate) mod labels;
 pub(crate) mod records;
@@ -133,11 +134,12 @@ impl Engine {
         let dts = self
             .session_param("default_text_search_config")
             .map(String::from);
-        // the resolvers share this engine borrow with the walker, which
-        // reaches the engine through them alone; a `RefCell` because they
-        // are `Fn`
+        // the walker reaches the engine through the resolvers alone, which
+        // are `Fn` and so share it in a `RefCell`
         let engine_cell = core::cell::RefCell::new(&mut *self);
-        let trace = triggers::Trace::new(routine);
+        let find =
+            |s: &_, v: &conflicts::IsVariable<'_>| engine_cell.borrow().variable_conflict(s, v);
+        let trace = triggers::Trace::checked(routine, &find);
         // the engine error a statement failed with: an error no handler
         // caught leaves the DO with the SQLSTATE and message the statement
         // itself would have had, and a wait (`LockWouldBlock`) reaches the
@@ -167,8 +169,7 @@ impl Engine {
                     }),
                 }
             };
-        // v7.37.20 (20.5) — FOR IN SELECT resolver: run the SELECT
-        // once, return every row's values.
+        // a query's columns and every row of it, for FOR … IN and the INTOs
         let for_query_fn = |stmt: &spg_sql::ast::Statement| -> Result<
             (
                 alloc::vec::Vec<alloc::string::String>,
@@ -241,9 +242,7 @@ impl Engine {
         engine_cell.borrow_mut().sess_mut().routine_depth += 1;
         let outcome = run(&hooks);
         engine_cell.borrow_mut().sess_mut().routine_depth -= 1;
-        // v7.39 (round 757, F31-B3) — deliver the body's RAISE messages
-        // even when it errored afterwards (PG sends the notices raised
-        // before the failure, then the error).
+        // the notices the body raised come before its error, as PG sends them
         engine_cell.borrow_mut().drain_raise_sink(raise_sink);
         let e = match outcome {
             Ok(r) => return Ok(r),

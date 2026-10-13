@@ -38,6 +38,7 @@ impl<'a> Trace<'a> {
             rows,
             routine,
             settled: core::cell::Cell::new(false),
+            conflicts: None,
         }
     }
 }
@@ -105,6 +106,20 @@ pub(crate) fn with_query(e: TriggerError, queries: &[String]) -> TriggerError {
 /// `PL/pgSQL function f(integer) line 3 at RAISE`, for where `trace` is.
 fn context_line(trace: Option<&Trace<'_>>) -> String {
     trace.map_or_else(String::new, Trace::context)
+}
+
+impl<'a> Trace<'a> {
+    /// The same, refusing a query that names a variable where a column has
+    /// its name, as `find` finds it.
+    pub(crate) fn checked(
+        routine: &'a str,
+        find: &'a crate::plpgsql::conflicts::Conflicts<'a>,
+    ) -> Self {
+        Self {
+            conflicts: Some(find),
+            ..Self::new(routine)
+        }
+    }
 }
 
 impl Trace<'_> {

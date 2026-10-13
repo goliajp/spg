@@ -203,6 +203,9 @@ pub(crate) fn queries(stmt: &PlPgSqlStmt) -> Vec<String> {
             Some(blank_into(text, var))
         }
         PlPgSqlStmtKind::ForQuery { .. } => for_query(text).map(String::from),
+        PlPgSqlStmtKind::ReturnQuery(_) => after_word(text, "return")
+            .and_then(|t| after_word(t, "query"))
+            .map(String::from),
         PlPgSqlStmtKind::Assign { .. } => Some(String::from(text)),
         _ => None,
     };
@@ -224,7 +227,10 @@ fn for_query(text: &str) -> Option<&str> {
 
 /// `stmt`'s expressions, each with its text when it can be cut out of
 /// `text`.
-fn expressions<'s>(stmt: &'s PlPgSqlStmt, text: &'s str) -> Vec<(&'s Expr, Option<&'s str>)> {
+pub(super) fn expressions<'s>(
+    stmt: &'s PlPgSqlStmt,
+    text: &'s str,
+) -> Vec<(&'s Expr, Option<&'s str>)> {
     match &stmt.kind {
         PlPgSqlStmtKind::Return(ReturnTarget::Expr(e)) => {
             alloc::vec![(

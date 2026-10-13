@@ -110,7 +110,13 @@ pub(crate) fn fire_row_trigger_reading(
     }
     locals.insert("tg_nargs".into(), Value::Int(0));
     let label = crate::plpgsql::routine_label(function);
-    let trace = Trace::new(&label);
+    use crate::plpgsql::conflicts::{Conflicts, IsVariable};
+    let find = reader.map(|r| move |s: &_, v: &IsVariable<'_>| r.conflicts(s, v));
+    let find: Option<&Conflicts<'_>> = find.as_ref().map(|f| f as _);
+    let trace = Trace {
+        conflicts: find,
+        ..Trace::new(&label)
+    };
     // the error names where in the function it happened
     let framed = |e: TriggerError| {
         let cause = crate::plpgsql::errors::into_eval_error(e);

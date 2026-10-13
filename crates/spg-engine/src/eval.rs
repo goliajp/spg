@@ -6704,8 +6704,8 @@ impl crate::Engine {
             }
         };
 
-        let label = crate::plpgsql::routine_label(def);
-        let trace = crate::triggers::Trace::new(&label);
+        let (label, find) = (crate::plpgsql::routine_label(def), self.conflict_finder());
+        let trace = crate::triggers::Trace::checked(&label, &find);
         let out = crate::triggers::call_plpgsql_scalar_live(
             &def.name,
             &block,
@@ -6783,8 +6783,8 @@ impl crate::Engine {
         };
         let sink: core::cell::RefCell<alloc::vec::Vec<alloc::vec::Vec<Value<'static>>>> =
             core::cell::RefCell::new(alloc::vec::Vec::new());
-        let label = crate::plpgsql::routine_label(def);
-        let trace = crate::triggers::Trace::new(&label);
+        let (label, find) = (crate::plpgsql::routine_label(def), self.conflict_finder());
+        let trace = crate::triggers::Trace::checked(&label, &find);
         crate::triggers::call_plpgsql_scalar_live(
             &def.name,
             &block,

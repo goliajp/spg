@@ -179,6 +179,30 @@ fn internal_position(code: &str, main: &str, query: &str) -> Option<usize> {
             PG,
             main.strip_prefix("function ")?.split('(').next()?,
         ),
+        // a reference written bare: not a qualified one's column, an alias,
+        // a name in an INSERT's column list or a column an UPDATE sets
+        "42702" => {
+            use spg_sql::lexer::Token;
+            let name = quoted?;
+            let (tokens, offsets) = spg_sql::lexer::tokenize_with_offsets(query, PG).ok()?;
+            let mut list = false;
+            let i = (0..tokens.len()).find(|&i| {
+                let before = |k: usize| i.checked_sub(k).and_then(|j| tokens.get(j));
+                list = match tokens[i] {
+                    Token::LParen => matches!(before(2), Some(Token::Into)),
+                    Token::RParen => false,
+                    _ => list,
+                };
+                let set = matches!(before(1), Some(Token::Ident(w)) if w.eq_ignore_ascii_case("set"));
+                let assigned = (set || matches!(before(1), Some(Token::Comma)))
+                    && tokens.get(i + 1) == Some(&Token::Eq);
+                matches!(&tokens[i], Token::Ident(n) | Token::QuotedIdent(n) if n.eq_ignore_ascii_case(name))
+                    && !list
+                    && !assigned
+                    && !matches!(before(1), Some(Token::Dot | Token::As))
+            })?;
+            Some(query[..*offsets.get(i)?].chars().count() + 1)
+        }
         "42P02" => {
             let n: u16 = main.strip_prefix("there is no parameter $")?.parse().ok()?;
             let (tokens, offsets) = spg_sql::lexer::tokenize_with_offsets(query, PG).ok()?;

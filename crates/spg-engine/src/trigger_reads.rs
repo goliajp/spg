@@ -130,6 +130,16 @@ impl TriggerReader {
             .map_err(|e| crate::plpgsql::errors::sql_error(function, &e))
     }
 
+    /// The first variable `stmt` names where a column it can see has the
+    /// name, as of the snapshot.
+    pub(crate) fn conflicts(
+        &self,
+        stmt: &Statement,
+        is_var: &crate::plpgsql::conflicts::IsVariable<'_>,
+    ) -> Option<String> {
+        self.engine.variable_conflict(stmt, is_var)
+    }
+
     /// The first value of `stmt`'s first row, NULL for none.
     pub(crate) fn select_into(
         &self,

@@ -174,10 +174,8 @@ pub struct TgMeta<'a> {
 pub use fire::fire_row_trigger;
 pub(crate) use fire::fire_row_trigger_reading;
 
-/// v7.12.6 — body-walk return signal. `Return(target)` short-
-/// circuits the caller; `FellThrough` means the statement list
-/// completed without a RETURN, equivalent to PL/pgSQL's implicit
-/// `RETURN NULL`.
+/// How a statement list ended: by a RETURN, or by falling through, which
+/// is an implicit `RETURN NULL`.
 enum BodyOutcome {
     Return(ReturnTarget),
     FellThrough,
@@ -206,13 +204,10 @@ struct BodyCtx<'a> {
     select_into_resolver: Option<&'a SelectIntoResolver<'a>>,
     /// v7.39 (round 757, F31-B3) — see [`NoticeSink`].
     notice_sink: Option<&'a NoticeSink>,
-    /// v7.37.20 (20.5) — synchronous SELECT-to-rows resolver used
-    /// by `FOR <var> IN <SELECT> LOOP`. Provided by the DO block
-    /// executor; runs the SELECT once and returns every row.
+    /// runs a query once for its columns and every row: FOR … IN, the INTOs
     for_query_resolver: Option<&'a ForQueryResolver<'a>>,
-    /// v7.39 (read01 round 66) — where `RETURN NEXT` / `RETURN QUERY` append
-    /// their rows. `None` outside a SETOF function, which makes either statement
-    /// an error there — as in PG.
+    /// where `RETURN NEXT` / `RETURN QUERY` append their rows; `None`
+    /// outside a SETOF function
     set_sink: Option<&'a core::cell::RefCell<Vec<Vec<Value<'static>>>>>,
     /// 8.0.3 — runs an embedded write against the engine as the walker
     /// reaches it. Present only for a DO block; a trigger fires inside a
@@ -240,6 +235,8 @@ pub(crate) struct Trace<'a> {
     pub(crate) routine: &'a str,
     /// whether the error now leaving a statement has been given its QUERY
     pub(crate) settled: core::cell::Cell<bool>,
+    /// what finds a variable a query names where a column has its name
+    pub(crate) conflicts: Option<&'a crate::plpgsql::conflicts::Conflicts<'a>>,
 }
 
 impl BodyCtx<'_> {
@@ -292,6 +289,7 @@ fn plpgsql_stmt_kind_name(kind: &PlPgSqlStmtKind) -> &'static str {
     }
 }
 
+mod ambiguity;
 mod call_stmt;
 mod case_stmt;
 pub(crate) mod context_text;
@@ -320,9 +318,7 @@ pub(crate) enum BlockSavepoint {
     RollBack,
 }
 
-/// v7.16.2 — callback shape the DO-block executor registers
-/// on `BodyCtx`. Runs the supplied SELECT statement against
-/// the engine, returns the first row's first column.
+/// Runs a SELECT against the engine for its first row's first column.
 pub type SelectIntoResolver<'a> =
     dyn Fn(&spg_sql::ast::Statement) -> Result<Value<'static>, TriggerError> + 'a;
 
@@ -521,6 +517,7 @@ fn run_stmts<'s>(
         // statements overwrite it on their way in, so the innermost wins
         ctx.note_statement(stmt);
         failing.set(Some(stmt));
+        ambiguity::refuse_conflicts(ctx, stmt, locals)?;
         match &stmt.kind {
             // 9.0.0 — a nested `[<<label>>] [DECLARE …] BEGIN … END`.
             PlPgSqlStmtKind::Block(inner) => {
