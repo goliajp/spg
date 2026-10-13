@@ -168,8 +168,8 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                 let malformed = bare.ends_with("expected a left parenthesis")
                     || bare.ends_with("expected a right parenthesis")
                     || (bare.starts_with("type \"") && bare.ends_with("does not exist"));
-                if malformed && let Some(pos) = reg_cast_literal_position(sql) {
-                    let quoted = msg.split('"').nth(1).unwrap_or("");
+                let quoted = msg.split('"').nth(1).unwrap_or("");
+                if malformed && let Some(pos) = reg_cast_literal_position(sql, quoted) {
                     let named = spg_sql::parser::identifier_position(
                         sql,
                         spg_sql::lexer::Dialect::PG,
@@ -235,18 +235,15 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
     spg_sql::parser::syntax_error_position(sql, spg_sql::lexer::Dialect::PG, token)
 }
 
-/// The 1-based position of the first string literal cast to a reg* type
-/// (`'…'::regoperator`).
-fn reg_cast_literal_position(sql: &str) -> Option<usize> {
+/// The 1-based position of the string literal cast to a reg* type
+/// (`'…'::regoperator`) that reads `named`, else of the first.
+fn reg_cast_literal_position(sql: &str, named: &str) -> Option<usize> {
     use spg_sql::lexer::Token;
     let (tokens, offsets) =
         spg_sql::lexer::tokenize_with_offsets(sql, spg_sql::lexer::Dialect::PG).ok()?;
-    let i = tokens.windows(3).position(|w| {
-        matches!(
-            w,
-            [Token::String(_), Token::DoubleColon, Token::Ident(t)] if t.starts_with("reg")
-        )
-    })?;
+    let cast = |w: &[Token], pick: &dyn Fn(&str) -> bool| matches!(w, [Token::String(s), Token::DoubleColon, Token::Ident(t)] if t.starts_with("reg") && pick(s));
+    let i = (tokens.windows(3).position(|w| cast(w, &|s| s == named)))
+        .or_else(|| tokens.windows(3).position(|w| cast(w, &|_| true)))?;
     let off = *offsets.get(i)?;
     sql.is_char_boundary(off)
         .then(|| sql[..off].chars().count() + 1)
