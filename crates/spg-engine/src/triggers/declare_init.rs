@@ -42,9 +42,19 @@ pub(super) fn init_locals_from_declarations(
                 default_text_search_config,
                 subquery_resolver,
             )
-            .map_err(|cause| TriggerError::EvalFailed {
-                function: function_name.into(),
-                cause,
+            .map_err(|cause| {
+                let e = TriggerError::EvalFailed {
+                    function: function_name.into(),
+                    cause,
+                };
+                // a value that fails as it is read, not as it is converted
+                // to the variable's type, says what PG parsed
+                match trace {
+                    Some(t) if !t.settled.replace(true) => {
+                        super::diagnostics::with_query(e, d.default_text.as_slice())
+                    }
+                    _ => e,
+                }
             })?
         } else {
             Value::Null

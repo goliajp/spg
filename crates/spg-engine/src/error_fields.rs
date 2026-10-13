@@ -127,3 +127,19 @@ impl ErrorFields {
         }
     }
 }
+
+/// An error inside a PL/pgSQL routine that PostgreSQL raises while parsing
+/// one of its queries carries that query and the position in it, after
+/// the message, its DETAIL and HINT: `\nQUERY:  <position>` [`NAMED`]
+/// `<query>`.
+pub const QUERY: &str = "\nQUERY:  ";
+
+/// `msg` without the query [`QUERY`] put there, and that query's position
+/// and text.
+#[must_use]
+pub fn take_internal_query(msg: &str) -> (&str, Option<(&str, &str)>) {
+    match msg.split_once(QUERY) {
+        Some((m, rest)) => (m, rest.split_once(NAMED)),
+        None => (msg, None),
+    }
+}

@@ -6,6 +6,7 @@
 use alloc::string::String;
 
 use spg_sql::ast::{Expr, RaiseErrcode};
+use spg_storage::Value;
 
 use super::TriggerError;
 
@@ -58,4 +59,45 @@ pub(super) fn apply(
     }
     message.push_str(&named);
     Ok(())
+}
+
+/// v7.12.6 — PG `%` format expansion for RAISE. Sequential
+/// positional substitution; `%%` produces a literal `%`.
+pub(super) fn format_raise_message(fmt: &str, args: &[String]) -> String {
+    let mut out = String::with_capacity(fmt.len());
+    let mut iter = args.iter();
+    let mut chars = fmt.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '%' {
+            match chars.peek() {
+                Some('%') => {
+                    out.push('%');
+                    chars.next();
+                }
+                _ => {
+                    if let Some(a) = iter.next() {
+                        out.push_str(a);
+                    } else {
+                        // Unconsumed placeholder — PG emits an
+                        // error here; we mirror by leaving the
+                        // bare `%` so the message stays readable.
+                        out.push('%');
+                    }
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// A RAISE argument as PostgreSQL writes it into the message: the value's
+/// text output, and `<NULL>` for a NULL.
+pub(super) fn value_to_display_string(v: &Value) -> String {
+    match v {
+        Value::Null => String::from("<NULL>"),
+        Value::Bool(b) => String::from(if *b { "t" } else { "f" }),
+        v => crate::eval::value_to_text(v),
+    }
 }

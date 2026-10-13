@@ -111,8 +111,8 @@ pub(crate) fn with_frame(e: EvalError, trace: &crate::triggers::Trace<'_>) -> Ev
         return e;
     }
     let (inner, before) = split_context(e);
-    let code = crate::sqlstate::error_to_wire(&EngineError::Eval(inner.clone())).0;
-    if quoted_as_query(&code, trace.at.get().1) {
+    let (code, msg) = crate::sqlstate::error_to_wire(&EngineError::Eval(inner.clone()));
+    if quoted_as_query(&code, trace.at.get().1) || msg.contains(crate::error_fields::QUERY) {
         *trace.text.borrow_mut() = None;
     }
     let frame = trace.context();
@@ -135,6 +135,15 @@ pub(crate) fn single_return_frame(def: &spg_storage::FunctionDef, e: EvalError) 
     let label = crate::plpgsql::routine_label(def);
     let trace = crate::triggers::Trace::new(&label);
     trace.note(stmt);
+    let (code, full) = crate::sqlstate::error_to_wire(&EngineError::Eval(e.clone()));
+    let queries = crate::triggers::context_text::queries(stmt);
+    let e = match query_suffix(&code, &full, &queries) {
+        Some(q) => EvalError::Raised {
+            sqlstate: code,
+            message: full + &q,
+        },
+        None => e,
+    };
     with_frame(e, &trace)
 }
 
@@ -148,6 +157,67 @@ pub(crate) fn inner_context(e: &TriggerError) -> Option<alloc::string::String> {
             .map(|(_, c)| alloc::string::String::from(c)),
         _ => None,
     }
+}
+
+/// Where in `query` PostgreSQL points an error it raises while parsing
+/// it: the name it could not resolve, or the literal that does not read
+/// as its type. `None` for any other error, raised with no position.
+fn internal_position(code: &str, main: &str, query: &str) -> Option<usize> {
+    use spg_sql::parser::{identifier_position, relation_name_position, string_literal_position};
+    const PG: spg_sql::lexer::Dialect = spg_sql::lexer::Dialect::PG;
+    let quoted = main.split('"').nth(1);
+    match code {
+        "42703" => {
+            let bare = main
+                .strip_prefix("column ")
+                .and_then(|r| r.split_whitespace().next());
+            identifier_position(query, PG, quoted.or(bare)?)
+        }
+        "42P01" => relation_name_position(query, PG, quoted?),
+        "42883" => identifier_position(
+            query,
+            PG,
+            main.strip_prefix("function ")?.split('(').next()?,
+        ),
+        "22P02" if main.starts_with("invalid input syntax for type ") => {
+            string_literal_position(query, PG, quoted?)
+        }
+        _ => None,
+    }
+}
+
+/// The QUERY an error with `code` and text `full` carries when PG raises
+/// it while parsing one of `queries`; `None` when it carries one already
+/// or came up from a routine the statement called.
+pub(crate) fn query_suffix(
+    code: &str,
+    full: &str,
+    queries: &[alloc::string::String],
+) -> Option<alloc::string::String> {
+    use crate::error_fields::{NAMED, QUERY};
+    if full.contains(QUERY) || full.contains("\nCONTEXT:  ") {
+        return None;
+    }
+    let main = crate::error_fields::take_named(full.lines().next()?).0;
+    queries.iter().find_map(|q| {
+        let at = internal_position(code, main, q)?;
+        Some(alloc::format!("{QUERY}{at}{NAMED}{q}"))
+    })
+}
+
+/// The QUERY [`query_suffix`] gave `e`, if any.
+pub(crate) fn query_of(e: &TriggerError) -> Option<&str> {
+    let message = match e {
+        TriggerError::Sql { message, .. }
+        | TriggerError::EvalFailed {
+            cause: EvalError::Raised { message, .. },
+            ..
+        } => message,
+        _ => return None,
+    };
+    message
+        .find(crate::error_fields::QUERY)
+        .map(|at| &message[at..])
 }
 
 /// Whether PG reports an error with `code`, in a statement of `kind`, as

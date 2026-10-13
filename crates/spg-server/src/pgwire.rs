@@ -7686,12 +7686,7 @@ fn send_error_full(
     context: Option<&str>,
 ) -> std::io::Result<()> {
     // ErrorResponse: each field is `[fieldcode byte][value][\0]`,
-    // terminated by a single `\0`. Base set: S (severity), C
-    // (sqlstate), M (message). v7.39 (SQLSTATE fidelity) — when the
-    // engine message carries PG's constraint phrasing, lift the
-    // structured PG_DIAG fields ORMs branch on: n (constraint name),
-    // t (table name), D (detail), s (schema — SPG is single-schema
-    // `public`).
+    // terminated by a single `\0`
     let mut body = Vec::new();
     // 9.0.4 — the severity follows the SQLSTATE. Class 57's shutdown
     // codes end the connection, and PostgreSQL reports them as FATAL;
@@ -7718,6 +7713,7 @@ fn send_error_full(
         None => (msg, None),
     };
     let context = context.or(written_context);
+    let (msg, internal) = spg_engine::error_fields::take_internal_query(msg);
     let (main, detail, hint) = spg_engine::sqlstate::split_detail_and_hint(msg);
     let (main, named) = spg_engine::error_fields::take_named(main);
     // v7.39 — engine constraint errors ride EngineError::Unsupported,
@@ -7725,15 +7721,8 @@ fn send_error_full(
     // truthful for the generic 42000 class; a typed SQLSTATE means we
     // understood the error precisely, so strip it from the client
     // message (PG has no such prefix).
-    //
-    // v7.39 (round 701) — but ONLY that one is class-dependent. The
-    // condition used to gate the whole peel, so an unclassified error kept
-    // `storage: ` / `eval: ` / `corrupt on-disk format: ` as well — layer
-    // names from inside SPG that are never PG's vocabulary in any class.
-    // `COPY nosuch TO STDOUT` reached clients as `storage: relation
-    // "nosuch" does not exist`, and round 698's missing sequence carried a
-    // corruption banner. 698 fixed its instance by classifying the message;
-    // this fixes every instance, classified or not.
+    // Only that prefix depends on the class: SPG's own layer names
+    // (`storage: `, `eval: `) are peeled in every class.
     let main_msg: &str = if sqlstate == "42000" {
         crate::strip_layer_prefixes_keeping_unsupported(main)
     } else {
@@ -7768,6 +7757,11 @@ fn send_error_full(
     if let Some(p) = position {
         body.push(b'P');
         body.extend_from_slice(p.to_string().as_bytes());
+        body.push(0);
+    }
+    for (code, value) in internal.iter().flat_map(|(p, q)| [(b'p', *p), (b'q', *q)]) {
+        body.push(code);
+        body.extend_from_slice(value.as_bytes());
         body.push(0);
     }
     if let Some(c) = context {

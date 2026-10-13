@@ -238,6 +238,8 @@ pub(crate) struct Trace<'a> {
     pub(crate) text: core::cell::RefCell<Option<String>>,
     pub(crate) rows: core::cell::Cell<u64>,
     pub(crate) routine: &'a str,
+    /// whether the error now leaving a statement has been given its QUERY
+    pub(crate) settled: core::cell::Cell<bool>,
 }
 
 impl BodyCtx<'_> {
@@ -295,7 +297,7 @@ fn plpgsql_stmt_kind_name(kind: &PlPgSqlStmtKind) -> &'static str {
 /// `EXCEPTION` clause, which could therefore catch nothing a write raised.
 mod call_stmt;
 mod case_stmt;
-mod context_text;
+pub(crate) mod context_text;
 mod declare_init;
 mod diagnostics;
 mod fire;
@@ -494,11 +496,32 @@ fn execute_stmts(
     ctx: &BodyCtx<'_>,
     deferred: &mut Vec<DeferredEmbeddedStmt>,
 ) -> Result<BodyOutcome, TriggerError> {
+    let failing = core::cell::Cell::new(None);
+    run_stmts(stmts, &failing, current_new, old_row, locals, ctx, deferred).map_err(|e| {
+        // the innermost statement that failed says what PG parsed
+        match (failing.get(), ctx.trace) {
+            (Some(stmt), Some(t)) if !t.settled.replace(true) => {
+                diagnostics::with_query(e, &t.queries(stmt))
+            }
+            _ => e,
+        }
+    })
+}
+
+fn run_stmts<'s>(
+    stmts: &'s [PlPgSqlStmt],
+    failing: &core::cell::Cell<Option<&'s PlPgSqlStmt>>,
+    current_new: &mut Option<Row<'static>>,
+    old_row: Option<&Row<'static>>,
+    locals: &mut BTreeMap<String, Value<'static>>,
+    ctx: &BodyCtx<'_>,
+    deferred: &mut Vec<DeferredEmbeddedStmt>,
+) -> Result<BodyOutcome, TriggerError> {
     for stmt in stmts {
-        // 9.0.0 (A4b) — the statement PostgreSQL names in `CONTEXT`. The
-        // innermost one wins, which recursion gives for free: a nested
-        // block's statements overwrite this on their way in.
+        // the statement PostgreSQL names in CONTEXT: a nested block's
+        // statements overwrite it on their way in, so the innermost wins
         ctx.note_statement(stmt);
+        failing.set(Some(stmt));
         match &stmt.kind {
             // 9.0.0 — a nested `[<<label>>] [DECLARE …] BEGIN … END`.
             PlPgSqlStmtKind::Block(inner) => {
@@ -745,9 +768,9 @@ fn execute_stmts(
                         function: ctx.function.into(),
                         cause,
                     })?;
-                    rendered_args.push(value_to_display_string(&v));
+                    rendered_args.push(raise_options::value_to_display_string(&v));
                 }
-                let mut resolved = format_raise_message(message, &rendered_args);
+                let mut resolved = raise_options::format_raise_message(message, &rendered_args);
                 // 9.0.0 — `USING DETAIL = …` / `HINT = …` ride in the
                 // message, which is the shape the wire already splits
                 // into the `D` and `H` fields.
@@ -775,7 +798,7 @@ fn execute_stmts(
                             message: String::from("RAISE statement option cannot be null"),
                         });
                     }
-                    Ok(Some(value_to_display_string(&v)))
+                    Ok(Some(raise_options::value_to_display_string(&v)))
                 };
                 let format = raise_options::has_format(message, errcode.as_ref());
                 raise_options::apply(options, format, ctx.function, &mut eval_opt, &mut resolved)?;
@@ -1274,7 +1297,7 @@ fn execute_stmts(
                         })?;
                         match mv {
                             Value::Null => alloc::string::String::from("assertion failed"),
-                            mv => value_to_display_string(&mv),
+                            mv => raise_options::value_to_display_string(&mv),
                         }
                     } else {
                         alloc::string::String::from("assertion failed")
@@ -1837,47 +1860,6 @@ fn resolve_return(
         // The scalar UDF surface in a later release handles
         // RETURN <expr> properly; for now we fall through to Skip.
         ReturnTarget::Expr(_) => TriggerOutcome::Skip,
-    }
-}
-
-/// v7.12.6 — PG `%` format expansion for RAISE. Sequential
-/// positional substitution; `%%` produces a literal `%`.
-fn format_raise_message(fmt: &str, args: &[String]) -> String {
-    let mut out = String::with_capacity(fmt.len());
-    let mut iter = args.iter();
-    let mut chars = fmt.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '%' {
-            match chars.peek() {
-                Some('%') => {
-                    out.push('%');
-                    chars.next();
-                }
-                _ => {
-                    if let Some(a) = iter.next() {
-                        out.push_str(a);
-                    } else {
-                        // Unconsumed placeholder — PG emits an
-                        // error here; we mirror by leaving the
-                        // bare `%` so the message stays readable.
-                        out.push('%');
-                    }
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-/// A RAISE argument as PostgreSQL writes it into the message: the value's
-/// text output, and `<NULL>` for a NULL.
-fn value_to_display_string(v: &Value) -> String {
-    match v {
-        Value::Null => String::from("<NULL>"),
-        Value::Bool(b) => String::from(if *b { "t" } else { "f" }),
-        v => crate::eval::value_to_text(v),
     }
 }
 

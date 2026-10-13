@@ -257,7 +257,8 @@ impl Engine {
                 Some(f) => crate::sqlstate::error_to_wire(f).0,
                 None => triggers::error_state(&e),
             };
-            let analysis = errors::quoted_as_query(&code, trace.at.get().1);
+            let analysis =
+                errors::quoted_as_query(&code, trace.at.get().1) || errors::query_of(&e).is_some();
             if analysis {
                 *trace.text.borrow_mut() = None;
             }
@@ -267,7 +268,16 @@ impl Engine {
             engine_cell.borrow_mut().set_error_context(all);
         }
         if let Some(engine_err) = failed_with.into_inner() {
-            return Err(engine_err);
+            return Err(match errors::query_of(&e) {
+                Some(query) => {
+                    let (sqlstate, message) = crate::sqlstate::error_to_wire(&engine_err);
+                    EngineError::Raised {
+                        sqlstate,
+                        message: message + query,
+                    }
+                }
+                None => engine_err,
+            });
         }
         Err(match e {
             triggers::TriggerError::RaiseException {

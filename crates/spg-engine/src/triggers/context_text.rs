@@ -3,6 +3,7 @@
 //! `PL/pgSQL assignment "…"`, `PL/pgSQL expression "…"`.
 
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use spg_sql::ast::{Expr, PlPgSqlStmt, PlPgSqlStmtKind, ReturnTarget};
 
@@ -15,12 +16,10 @@ fn after_word<'t>(text: &'t str, word: &str) -> Option<&'t str> {
         .then(|| rest.trim_start())
 }
 
-/// `SELECT 1/0 INTO x, y` without its INTO clause, as PG quotes it.
-fn without_into(text: &str, vars: &str) -> String {
+/// Where `INTO x, y` sits in `text`: the space before it, and its end.
+fn into_span(text: &str, vars: &str) -> Option<(usize, usize)> {
     let lower = text.to_ascii_lowercase();
-    let Some(at) = lower.find(" into ") else {
-        return String::from(text);
-    };
+    let at = lower.find(" into ")?;
     let mut end = at + " into ".len();
     for v in vars.split(',') {
         let rest = &lower[end..];
@@ -30,9 +29,27 @@ fn without_into(text: &str, vars: &str) -> String {
             end += v.trim().len();
         }
     }
+    Some((at, end))
+}
+
+/// `SELECT 1/0 INTO x, y` without its INTO clause, as PG quotes it.
+fn without_into(text: &str, vars: &str) -> String {
+    let Some((at, end)) = into_span(text, vars) else {
+        return String::from(text);
+    };
     let mut out = String::from(text[..at].trim_end());
     out.push_str(&text[end..]);
     out
+}
+
+/// The same with the clause blanked, as PG parses it: positions in the
+/// rest stay where they were written.
+fn blank_into(text: &str, vars: &str) -> String {
+    let Some((at, end)) = into_span(text, vars) else {
+        return String::from(text);
+    };
+    let blank = " ".repeat(text[at + 1..end].chars().count());
+    alloc::format!("{}{blank}{}", &text[..=at], &text[end..])
 }
 
 /// `text` from just past `head` up to the first top-level `tail` (both
@@ -45,12 +62,12 @@ fn between<'t>(text: &'t str, head: &str, tail: &str) -> Option<&'t str> {
 }
 
 /// The arguments after a RAISE's format string, split at top-level commas.
-fn raise_args(text: &str) -> alloc::vec::Vec<&str> {
+fn raise_args(text: &str) -> Vec<&str> {
     let Some(open) = text.find('\'') else {
-        return alloc::vec::Vec::new();
+        return Vec::new();
     };
     let mut quoted = true;
-    let (mut depth, mut start, mut out) = (0usize, None, alloc::vec::Vec::new());
+    let (mut depth, mut start, mut out) = (0usize, None, Vec::new());
     for (i, ch) in text.char_indices().skip_while(|(i, _)| *i <= open) {
         match ch {
             '\'' => quoted = !quoted,
@@ -100,7 +117,7 @@ fn fails_when_planned(e: &Expr) -> bool {
             return failed;
         }
         let ctx = crate::eval::EvalContext::new(&[], None);
-        let row = spg_storage::Row::new(alloc::vec::Vec::new());
+        let row = spg_storage::Row::new(Vec::new());
         if let Err(err) = crate::eval::eval_expr(n, &row, &ctx) {
             failed = crate::sqlstate::error_to_wire(&crate::EngineError::Eval(err)).0 != "22P02";
         }
@@ -137,10 +154,7 @@ pub(super) fn describe(stmt: &PlPgSqlStmt, kind: &'static str) -> (Option<String
             (quote("SQL statement", &without_into(text, var)), kind)
         }
         PlPgSqlStmtKind::ForQuery { .. } => (
-            between(text, "for", "loop")
-                .and_then(|t| t.split_once(char::is_whitespace))
-                .and_then(|(_, t)| after_word(t.trim_start(), "in"))
-                .and_then(|q| quote("SQL statement", q)),
+            for_query(text).and_then(|q| quote("SQL statement", q)),
             kind,
         ),
         PlPgSqlStmtKind::Assign { value, .. } => {
@@ -162,7 +176,48 @@ pub(super) fn describe(stmt: &PlPgSqlStmt, kind: &'static str) -> (Option<String
 /// `PL/pgSQL expression "…"` for the first of `stmt`'s expressions that
 /// fails when planned, when its text can be cut out of `text`.
 fn planned_expression(stmt: &PlPgSqlStmt, text: &str) -> Option<String> {
-    let candidates: alloc::vec::Vec<(&Expr, Option<&str>)> = match &stmt.kind {
+    let (_, t) = expressions(stmt, text)
+        .into_iter()
+        .find(|(e, _)| fails_when_planned(e))?;
+    Some(alloc::format!("PL/pgSQL expression \"{}\"", t?))
+}
+
+/// The texts PostgreSQL parses for `stmt`, as an error's QUERY field
+/// quotes them: its SQL, or each of its expressions.
+pub(crate) fn queries(stmt: &PlPgSqlStmt) -> Vec<String> {
+    let Some(text) = stmt.text.as_deref() else {
+        return Vec::new();
+    };
+    let sql = match &stmt.kind {
+        PlPgSqlStmtKind::EmbeddedSql(_) => Some(
+            after_word(text, "perform")
+                .map_or_else(|| String::from(text), |r| alloc::format!("SELECT {r}")),
+        ),
+        PlPgSqlStmtKind::SelectInto { var, .. } => Some(blank_into(text, var)),
+        PlPgSqlStmtKind::ForQuery { .. } => for_query(text).map(String::from),
+        PlPgSqlStmtKind::Assign { .. } => Some(String::from(text)),
+        _ => None,
+    };
+    match sql {
+        Some(q) => alloc::vec![q],
+        None => expressions(stmt, text)
+            .into_iter()
+            .filter_map(|(_, t)| t.map(String::from))
+            .collect(),
+    }
+}
+
+/// `FOR r IN <query> LOOP`'s query.
+fn for_query(text: &str) -> Option<&str> {
+    between(text, "for", "loop")
+        .and_then(|t| t.split_once(char::is_whitespace))
+        .and_then(|(_, t)| after_word(t.trim_start(), "in"))
+}
+
+/// `stmt`'s expressions, each with its text when it can be cut out of
+/// `text`.
+fn expressions<'s>(stmt: &'s PlPgSqlStmt, text: &'s str) -> Vec<(&'s Expr, Option<&'s str>)> {
+    match &stmt.kind {
         PlPgSqlStmtKind::Return(ReturnTarget::Expr(e)) => {
             alloc::vec![(
                 e,
@@ -206,10 +261,6 @@ fn planned_expression(stmt: &PlPgSqlStmt, text: &str) -> Option<String> {
             let (lo, hi) = range.and_then(|r| r.split_once("..")).unzip();
             alloc::vec![(start, lo.map(str::trim)), (end, hi.map(str::trim))]
         }
-        _ => return None,
-    };
-    let (_, t) = candidates
-        .into_iter()
-        .find(|(e, _)| fails_when_planned(e))?;
-    Some(alloc::format!("PL/pgSQL expression \"{}\"", t?))
+        _ => Vec::new(),
+    }
 }

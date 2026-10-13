@@ -37,6 +37,7 @@ impl<'a> Trace<'a> {
             text,
             rows,
             routine,
+            settled: core::cell::Cell::new(false),
         }
     }
 }
@@ -73,6 +74,34 @@ pub(crate) fn full_error(err: &TriggerError) -> (Cow<'static, str>, String) {
     }
 }
 
+/// `e`, raised by a statement PostgreSQL parses as `queries`, with the
+/// QUERY it carries when PG raises it while parsing one of them.
+pub(crate) fn with_query(e: TriggerError, queries: &[String]) -> TriggerError {
+    let (code, full) = full_error(&e);
+    let Some(query) = crate::plpgsql::errors::query_suffix(&code, &full, queries) else {
+        return e;
+    };
+    match e {
+        TriggerError::EvalFailed { function, .. } => TriggerError::EvalFailed {
+            function,
+            cause: crate::eval::EvalError::Raised {
+                sqlstate: code,
+                message: full + &query,
+            },
+        },
+        TriggerError::Sql {
+            function,
+            sqlstate,
+            message,
+        } => TriggerError::Sql {
+            function,
+            sqlstate,
+            message: message + &query,
+        },
+        other => other,
+    }
+}
+
 /// `PL/pgSQL function f(integer) line 3 at RAISE`, for where `trace` is.
 fn context_line(trace: Option<&Trace<'_>>) -> String {
     trace.map_or_else(String::new, Trace::context)
@@ -85,12 +114,33 @@ impl Trace<'_> {
         let (text, kind) = super::context_text::describe(stmt, kind);
         self.at.set((stmt.line, kind));
         *self.text.borrow_mut() = text;
+        self.settled.set(false);
     }
 
     /// The walk is at declaration `d`, about to give it its initial value.
     pub(crate) fn note_declaration(&self, d: &spg_sql::ast::PlPgSqlDeclare) {
         self.at.set((d.line, INITIALIZING));
         *self.text.borrow_mut() = super::context_text::declaration(d);
+        self.settled.set(false);
+    }
+
+    /// The texts PostgreSQL parses for `stmt`, which the walk is at: an
+    /// EXECUTE's is the string it ran.
+    pub(crate) fn queries(&self, stmt: &spg_sql::ast::PlPgSqlStmt) -> Vec<String> {
+        if !matches!(
+            stmt.kind,
+            spg_sql::ast::PlPgSqlStmtKind::ExecuteDynamic { .. }
+        ) {
+            return super::context_text::queries(stmt);
+        }
+        let ran = self.text.borrow();
+        let sql = ran
+            .as_deref()
+            .and_then(|t| t.strip_prefix("SQL statement \""));
+        sql.and_then(|t| t.strip_suffix('"'))
+            .map(String::from)
+            .into_iter()
+            .collect()
     }
 
     /// PostgreSQL's CONTEXT for where the body is: what the statement ran,
@@ -121,6 +171,13 @@ pub(crate) fn enter_handler(
     let (code, full) = full_error(err);
     // the routines the error came up through, innermost first
     let (full, inner) = full.split_once("\nCONTEXT:  ").unwrap_or((&full, ""));
+    let (full, query) = crate::error_fields::take_internal_query(full);
+    // an error PG reports with a QUERY has no line quoting the statement
+    if let Some(t) = trace
+        && (query.is_some() || crate::plpgsql::errors::quoted_as_query(&code, t.at.get().1))
+    {
+        *t.text.borrow_mut() = None;
+    }
     let (main, detail, hint) = crate::sqlstate::split_detail_and_hint(full);
     let (main, named) = crate::error_fields::take_named(main);
     let fields = named.or(crate::error_fields::error_fields(&code, main, None));
