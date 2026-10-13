@@ -19,12 +19,7 @@ pub(crate) use user_call::user_variadic;
 pub(crate) mod user_first;
 mod visibility;
 
-/// Dispatch on lowercased function name.
-/// v7.36 (perf) — Step VM entry. Caller has already lowercased
-/// the function name at compile time (`Step::Function { name_lower
-/// }`), so dispatch skips the per-call `to_ascii_lowercase()`
-/// allocation. Equivalent to `apply_function` for any already-
-/// lowercase input.
+/// `apply_function` for a name the caller already lowercased (the Step VM).
 // args borrow (`&[Value<'_>]`) so the Step VM passes its stack slice
 pub(super) fn apply_function_lower(
     name_lower: &str,
@@ -34,12 +29,8 @@ pub(super) fn apply_function_lower(
     apply_function_dispatch(name_lower, args, ctx)
 }
 
-/// PG's on-disk width for a `numeric`, in bytes.
-///
-/// v7.40.11 — PostgreSQL stores the value in base-10000 groups, with a
-/// six-byte short header and two bytes per group. Derived from PG 18.6
-/// rather than from its source:
-///
+/// PG's on-disk width for a `numeric`: a six-byte header and two bytes per
+/// base-10000 group (measured on 18.6):
 /// ```text
 ///   0                                6
 ///   1                                8
@@ -71,11 +62,8 @@ fn numeric_column_size(scaled: i128, scale: u16) -> i32 {
     HEADER + 2 * i32::try_from(groups.max(1)).unwrap_or(i32::MAX)
 }
 
-/// v7.38 (read01) — PG's `gcd`/`lcm` keep the wider of their two integer
-/// argument widths (`gcd(int, int)` → integer, `gcd(bigint, int)` → bigint).
-/// v7.39 (RLS) — the effective session role from the eval context (the
-/// `SET ROLE` override in `session_gucs`, else the Admin login). Drives
-/// `current_user` / `current_role` / `user`.
+/// `gcd`/`lcm` keep the wider of their two integer argument widths.
+/// The session's effective role (`SET ROLE`, else the login): `current_user`.
 /// v7.39 (round 612) — a size for the concatenation, so the output is not
 /// grown from zero for every row. A text argument contributes its length; a
 /// rendered one a small constant.
@@ -189,17 +177,10 @@ fn numeric_gcd_lcm(x: &Value<'_>, y: &Value<'_>, want_lcm: bool) -> Option<Value
     )))
 }
 
-/// v7.39 (read01 ruleutils.c) — render a view body in PG's
-/// pg_get_viewdef shape: ` SELECT a,\n    b\n   FROM t\n  WHERE (p);`
-/// (leading space, 4-space continuation columns, 3-space FROM, 2-space
-/// WHERE, trailing semicolon). `pretty` drops the redundant top-level
-/// WHERE parentheses, as PG's pretty mode does. Shapes beyond a plain
-/// single-table SELECT fall back to the stored single-line body.
-/// v7.39.11 — the lower bound of an array's subscripts. 1 for every
-/// array type; 0 for PG's catalog vectors, whose subscripts and
-/// `array_position` results both start there. Measured on PG 18.6 with
-/// `(b, c)` indexed: `array_position(indkey, 2::smallint)` answers 0,
-/// not 1.
+/// A view body in pg_get_viewdef's layout (` SELECT a,\n    b\n   FROM t\n
+/// WHERE (p);`), the top WHERE's parentheses dropped when `pretty`; a shape
+/// beyond a plain single-table SELECT keeps the stored line.
+/// An array's lowest subscript: 1, or 0 for PG's catalog vectors (`indkey`).
 fn array_lower_bound(v: &Value) -> i32 {
     i32::from(!matches!(v, Value::Int2Vector(_) | Value::OidVector(_)))
 }
@@ -208,11 +189,9 @@ pub(crate) fn pg_viewdef_render(body: &str, pretty: bool) -> String {
     pg_viewdef_render_in(body, pretty, None, None)
 }
 
-/// 8.0.3 — a body this renderer does not lay out, in the frame PG's
-/// deparse always has: a leading space and a closing `;`. It came back
-/// bare, and `pg_dump` — which drops the definition's last character,
-/// taking it to be that `;` — cut the closing parenthesis off every view
-/// over a join, a CTE or a set operation, so the dump did not restore.
+/// A body this renderer does not lay out, in PG's frame: a leading space
+/// and a closing `;`, which pg_dump cuts off as the definition's last
+/// character.
 /// Drop every column's qualifier in `stmt`'s own clauses (a subquery's
 /// are its own business).
 fn viewdef_unqualify(stmt: &mut spg_sql::ast::SelectStatement) {
@@ -16553,7 +16532,25 @@ fn apply_function_dispatch(
             let (Some(tname), Some(cat)) = (regclass_name_of(tbl_arg), ctx.catalog) else {
                 return Ok(Value::Bool(true));
             };
-            let Some(t) = cat.get(&spg_sql::namespace::key_from_text(&tname)) else {
+            let key = spg_sql::namespace::key_from_text(&tname);
+            if let (Some(e), Value::Text(p)) = (ctx.engine, priv_arg)
+                && e.view_oid(&key).is_some()
+            {
+                let bit = crate::acl::priv_from_word(p.as_ref()).unwrap_or(0);
+                let role = match args.first() {
+                    Some(Value::Text(r)) if named_role => alloc::string::String::from(r.as_ref()),
+                    _ => current_role_from_ctx(ctx),
+                };
+                let column = match args.get(base + 1) {
+                    Some(Value::Text(c)) if !is_any => Some(c.as_ref()),
+                    _ => None,
+                };
+                return e
+                    .view_column_privilege(&key, &role, column, bit)
+                    .map(Value::Bool)
+                    .map_err(|detail| EvalError::TypeMismatch { detail });
+            }
+            let Some(t) = cat.get(&key) else {
                 // v7.39 (round 663) — a synthesised system catalog is not in
                 // the user catalog, and treating that as "does not exist"
                 // made `has_column_privilege('pg_class'::regclass, 'oid',

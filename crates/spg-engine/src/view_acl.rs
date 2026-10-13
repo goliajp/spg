@@ -115,6 +115,18 @@ impl Engine {
         let Some(oid) = self.view_oid(key) else {
             return;
         };
+        let old = self.view_owner(key);
+        for attnum in 1..=u16::try_from(self.view_column_names(key).len()).unwrap_or(0) {
+            let mut acl = self
+                .active_catalog()
+                .view_column_acl_of(oid, attnum)
+                .to_vec();
+            if !acl.is_empty() {
+                list::change_owner(&mut acl, &old, new);
+                self.active_catalog_mut()
+                    .set_view_column_acl(oid, attnum, acl);
+            }
+        }
         let Some(acl) = self.active_catalog().object_acl_of(b'v', oid) else {
             return;
         };

@@ -1,11 +1,6 @@
-//! Table privileges: GRANT / REVOKE, `pg_class.relacl`, and enforcement
-//! against the session role. The model is PostgreSQL's:
-//!
-//! - Every table has an OWNER — whoever ran CREATE TABLE. The owner holds every
-//!   privilege implicitly and is the only role that may ALTER / DROP it.
-//! - `relacl` is NULL until the first GRANT writes the whole list (the
-//!   owner's entry included), and stays after every grant is revoked.
-//! - A superuser bypasses every check.
+//! Table privileges as PostgreSQL keeps them: the owner holds every one and
+//! alone may ALTER / DROP; `relacl` is NULL until the first GRANT writes the
+//! whole list; a superuser bypasses every check.
 
 mod all_in_schema;
 mod column_grants;
@@ -48,8 +43,7 @@ const PRIV_LETTERS: [(u16, char); 13] = [
 
 /// The privilege word → bit. `None` for a word PG would reject.
 pub(crate) fn priv_from_word(w: &str) -> Option<u16> {
-    // A trailing " WITH GRANT OPTION" is legal on every word in the
-    // has_table_privilege spelling.
+    // has_table_privilege takes a trailing " WITH GRANT OPTION" on any word
     let bare = w
         .trim()
         .split_once(" WITH ")
@@ -181,8 +175,7 @@ pub(crate) struct ColRead {
 }
 
 impl Engine {
-    /// The role that owns `schema`. An image written before FILE_VERSION 64
-    /// predates roles entirely, so its tables read back as the login role's.
+    /// The role that owns `schema` (the login role's, before FILE_VERSION 64).
     pub(crate) fn table_owner<'a>(&self, schema: &'a TableSchema) -> &'a str {
         schema.owner.as_deref().unwrap_or(LOGIN_ROLE)
     }
@@ -223,13 +216,8 @@ impl Engine {
         (privs_of_roles(t.schema(), &owner, &roles) | baseline) & wanted == wanted
     }
 
-    /// v7.37 (round 830) — the table privileges the ACCOUNT THIS SESSION
-    /// AUTHENTICATED AS carries everywhere. `ReadWrite` is the DML set PG
-    /// spells SELECT/INSERT/UPDATE/DELETE and `ReadOnly` is SELECT; `Admin`
-    /// never reaches here, being a superuser.
-    ///
-    /// It belongs to the verified login account, and only while no SET ROLE
-    /// is in effect: `SET ROLE x` acts with x's own grants, as on PostgreSQL.
+    /// The login account's table privileges while no SET ROLE is in effect
+    /// (`ReadWrite` SELECT/INSERT/UPDATE/DELETE, `ReadOnly` SELECT).
     pub(crate) fn coarse_tier_privs(&self) -> u16 {
         self.coarse_role_privs(self.session_user())
     }
@@ -824,7 +812,7 @@ impl Engine {
             }
         }
         for t in tables {
-            if self.view_oid(t).is_some() && column_masks.is_empty() {
+            if self.view_oid(t).is_some() {
                 continue;
             }
             if self.active_catalog().sequence(t).is_some() {
@@ -878,7 +866,17 @@ impl Engine {
                     grant,
                     grant_option: g.grant_option,
                 };
-                self.acl_apply_view(t, &change)?;
+                if table_mask != 0 || column_masks.is_empty() {
+                    self.acl_apply_view(t, &change)?;
+                }
+                for (bit, cols) in &column_masks {
+                    self.acl_apply_view_columns(t, *bit, cols, &change)?;
+                }
+                // a REVOKE on the view reaches its columns too
+                if !grant && table_mask != 0 {
+                    let cols = self.view_column_names(t);
+                    self.acl_apply_view_columns(t, table_mask, &cols, &change)?;
+                }
                 continue;
             }
             if table_mask != 0 {
@@ -918,7 +916,12 @@ impl Engine {
         self.acl_require_usage(table)?;
         let held = self.acl_holds_as(table, priv_bits::SELECT, as_role);
         if self.view_oid(table).is_some() {
-            return if held {
+            let roles = || {
+                self.world
+                    .users
+                    .effective_roles(as_role.unwrap_or_else(|| self.current_role()))
+            };
+            return if held || self.view_columns_readable(table, read, &roles()) {
                 self.check_view_body(table, as_role)
             } else {
                 Err(view_denied(table))
@@ -1012,12 +1015,9 @@ impl Engine {
         Ok(())
     }
 
-    /// v7.39 (read01 round 59) — which columns of which base tables a SELECT
-    /// reads. Qualified references resolve through the FROM's alias map;
-    /// unqualified ones go to every base table AT THAT LEVEL that has such a
-    /// column (in PG an unqualified name that two of them share is an error, so
-    /// when the query is legal this is exact). Subqueries recurse with their
-    /// own level.
+    /// Which columns of which base tables a SELECT reads: a qualified name by
+    /// the FROM's aliases, an unqualified one by every table at its level
+    /// with such a column (exact for a legal query); subqueries recurse.
     pub(crate) fn collect_select_reads(
         &self,
         stmt: &SelectStatement,

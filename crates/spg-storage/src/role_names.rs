@@ -167,6 +167,9 @@ impl Catalog {
                 rename_acl(a, old, new);
             }
         }
+        self.edit_view_column_acls(|_, a| {
+            rename_acl(a, old, new);
+        });
         if self
             .default_acls
             .iter()

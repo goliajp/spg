@@ -771,6 +771,7 @@ mod e2e_values_session_zone_920;
 mod e2e_varchar_arrays_920;
 mod e2e_vector;
 mod e2e_view_acls_920;
+mod e2e_view_column_grants_920;
 mod e2e_view_not_updatable_reasons_920;
 mod e2e_view_reads_as_owner_920;
 mod e2e_view_return_rules_920;

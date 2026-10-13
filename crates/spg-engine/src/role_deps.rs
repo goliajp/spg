@@ -185,6 +185,17 @@ impl Engine {
                 owner,
                 names(acl, role),
             );
+            let Some(o) = oid else {
+                continue;
+            };
+            let cols = crate::describe::describe_view_columns(cat, key);
+            for (i, c) in cols.iter().enumerate() {
+                let attnum = u16::try_from(i + 1).unwrap_or(u16::MAX);
+                if names(Some(cat.view_column_acl_of(o, attnum)), role) {
+                    let line = alloc::format!("privileges for column {} of {what}", c.name);
+                    out.push(((1, i64::from(o), 2), line));
+                }
+            }
         }
         for (i, (key, acl)) in cat.default_acls().iter().enumerate() {
             let (owner, schema, kind) = key;

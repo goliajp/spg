@@ -61,6 +61,7 @@ mod statistics_ext;
 mod ts_configs;
 mod type_names;
 mod type_refs;
+mod view_column_acls;
 pub use aggregates::AggregateDef;
 pub use attnums::DroppedColumn;
 pub use collations::CollationDef;
@@ -253,21 +254,8 @@ pub enum DataType {
     /// no value of its own, a cell is a `Value::BigInt`, and only the
     /// declared type witnesses it.
     ///
-    /// That deliberately buys less than a full value type. What it buys:
-    /// `CREATE TABLE t(o OID)` is accepted (it was rejected outright with
-    /// `type "oid" does not exist`, while the neighbouring `XID` worked),
-    /// `pg_typeof` answers `oid` rather than `bigint`, and the catalogs
-    /// report their own key columns honestly. What it does NOT buy is
-    /// refusing a bigint where PG refuses an oid — `sum(oid)` and
-    /// `avg(oid)` still answer here and error on PG, because at runtime
-    /// the cell is indistinguishable from a bigint. Round 664 tried to
-    /// close those two by name and withdrew: a guard keyed on the name
-    /// would have caught `sum(bigint)` with it.
-    ///
-    /// The cast itself was already right before this — `4294967296::oid`
-    /// and `'abc'::oid` produce PG's errors word for word, and `(-1)::oid`
-    /// wraps to 4294967295 as PG does. Only the resulting type was lost,
-    /// because `conversions.rs` mapped the target to `BigInt`.
+    /// A cell cannot tell it from a bigint, so `sum(oid)` still answers
+    /// where PG refuses it.
     Oid,
     /// 9.0.0 — PG's `tid`: a physical row locator, `(block, offset)`.
     ///
@@ -5782,6 +5770,7 @@ pub struct Catalog {
     default_acls: CowMeta<BTreeMap<DefaultAclKey, Vec<AclItem>>>,
     /// Every type and view granted on, by kind and oid.
     object_acls: CowMeta<BTreeMap<(u8, u32), Vec<AclItem>>>,
+    view_column_acls: CowMeta<BTreeMap<(u32, u16), Vec<AclItem>>>,
     /// A view's `WITH (…)` options besides `check_option`, by its oid.
     view_options: CowMeta<BTreeMap<u32, Vec<(String, String)>>>,
     /// 8.0.3 — the role that created each view and user-defined type
@@ -6378,6 +6367,7 @@ impl Catalog {
             schema_acls: CowMeta::inline(BTreeMap::new()),
             default_acls: CowMeta::inline(BTreeMap::new()),
             object_acls: CowMeta::inline(BTreeMap::new()),
+            view_column_acls: CowMeta::inline(BTreeMap::new()),
             view_options: CowMeta::inline(BTreeMap::new()),
             object_owners: CowMeta::inline(BTreeMap::new()),
             oids: CowMeta::inline(BTreeMap::new()),
@@ -9904,7 +9894,7 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// time type declares; v116 routine argument defaults; v117 the element
 /// length a `char(n)[]` / `varchar(n)[]` column declares; v118 a number for
 /// each database `CREATE DATABASE` made.
-const FILE_VERSION: u8 = 118;
+const FILE_VERSION: u8 = 119;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -11520,6 +11510,7 @@ impl Catalog {
         }
         if version >= 116 {
             self.write_arg_defaults(&mut out);
+            self.write_view_column_acls(&mut out);
         }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
@@ -12139,6 +12130,9 @@ impl Catalog {
         }
         if version >= 116 {
             cat.read_arg_defaults(&mut cur)?;
+        }
+        if version >= 119 {
+            cat.read_view_column_acls(&mut cur)?;
         }
         // v7.38.18 (S2) — and every table read back learns it, because a
         // table decides for itself which of its indexes key under a

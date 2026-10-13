@@ -118,6 +118,7 @@ mod trigger_when;
 mod type_acl;
 mod user_type_arrays;
 mod view_acl;
+mod view_column_acl;
 mod view_options;
 mod violations;
 mod volatile_order;
@@ -380,8 +381,7 @@ impl XactStatusOracle for Engine {
         self.xact_status(version)
     }
 }
-// re-exported so spg-embedded, spg-embedded-tokio and spgctl (and their
-// tests) need no direct `spg-sql` dependency
+// re-exported so the embedded crates and spgctl need no `spg-sql` dependency
 use spg_sql::parser::ParseError;
 pub use spg_sql::silent_for_update_count;
 use spg_storage::{Catalog, ColumnSchema, Row, StorageError};

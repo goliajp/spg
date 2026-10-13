@@ -76,11 +76,8 @@ impl Catalog {
 
     /// Remove a table by name; `true` when it existed.
     pub fn drop_table(&mut self, name: &str) -> bool {
-        // v7.39 (round 436) — resolve through the session's temp namespace
-        // first, exactly as a read would: MariaDB's plain `DROP TABLE tmp`
-        // drops the TEMPORARY one and leaves a permanent namesake standing
-        // (measured). Removing by the raw name would have dropped the
-        // permanent table out from under every other session.
+        // the session's temporary table first, as a read finds it: `DROP
+        // TABLE tmp` leaves a permanent namesake standing
         let key = match self.names().temp_prefix.as_ref() {
             Some(p) => {
                 let mangled = alloc::format!("{p}{name}");
@@ -256,13 +253,14 @@ impl Catalog {
         Ok(())
     }
 
-    /// Remove a view, and its ACL, by name; true when there was one.
+    /// Remove a view and its ACLs by name; true when there was one.
     pub fn drop_view(&mut self, name: &str) -> bool {
         self.mark_nontable_dirty(NonTableKind::View, name);
         let gone = self.views.make_mut().remove(name).is_some();
         if gone {
             if let Some(oid) = self.oid_of(OidClass::View, name) {
                 self.set_object_acl(b'v', oid, None);
+                self.forget_view_column_acls(oid);
                 self.set_view_options(oid, alloc::vec::Vec::new());
             }
             self.forget_oid(OidClass::View, name);

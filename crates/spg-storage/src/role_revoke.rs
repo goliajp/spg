@@ -87,6 +87,10 @@ impl Catalog {
                 revoke(a, role);
             }
         }
+        self.edit_view_column_acls(|_, a| revoke(a, role));
+        self.view_column_acls
+            .make_mut()
+            .retain(|_, a| !a.is_empty());
         if self
             .default_acls
             .iter()

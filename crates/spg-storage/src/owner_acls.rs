@@ -118,10 +118,20 @@ impl Catalog {
                 _ => {}
             }
         }
+        let views: Vec<u32> = by_oid
+            .iter()
+            .filter(|(k, _)| *k == b'v')
+            .map(|(_, o)| *o)
+            .collect();
         for key in by_oid {
             if let Some(a) = self.object_acls.make_mut().get_mut(&key) {
                 acl_new_owner(a, old, new);
             }
         }
+        self.edit_view_column_acls(|oid, a| {
+            if views.contains(&oid) {
+                acl_new_owner(a, old, new);
+            }
+        });
     }
 }

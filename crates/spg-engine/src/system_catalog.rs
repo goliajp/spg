@@ -142,11 +142,8 @@ pub(crate) fn pg_fk_conname(
     alloc::format!("{tname}_{cols}_fkey")
 }
 
-/// Distinct table columns referenced by a CHECK predicate string, in
-/// first-seen order. A lightweight quote-aware identifier scan (skips
-/// single-quoted string literals) matched against the table's column
-/// names — enough to reproduce PG's CHECK auto-naming without a full
-/// re-parse.
+/// The table's columns a CHECK's text names, first seen first, skipping
+/// string literals: enough for PG's generated CHECK names.
 /// A CHECK's `conkey`: the numbers of the columns its predicate reads, in
 /// the order it first reads them, as PostgreSQL lists them.
 fn check_conkey(t: &spg_storage::Table, attnums: &[i16], check: &str) -> Value<'static> {
@@ -764,10 +761,8 @@ fn mysql_info_tables(cat: &Catalog, schema_name: &str) -> (Vec<ColumnSchema>, Ve
     (schema, rows)
 }
 
-/// v7.39 (round 268) — one `information_schema.columns` row. Tables and
-/// views both come through here so the two can never describe the same
-/// column shape differently; `view_updatable` is None for a table and
-/// Some(writable) for a view column.
+/// One `information_schema.columns` row, of a table (`view_updatable` None)
+/// or a view.
 /// What MySQL's `information_schema.COLUMNS` reports for a column's
 /// charset and collation.
 ///
@@ -5068,10 +5063,13 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
                 Value::Bool(true),  // attislocal
                 Value::SmallInt(0), // attinhcount
                 Value::BigInt(0),
-                Value::Null, // attacl
-                // v7.39 (round 543) — PG18's tail, measured on a plain
-                // table: attcompression empty, atthasmissing false,
-                // the rest NULL.
+                u32::try_from(view_oid)
+                    .ok()
+                    .and_then(|o| crate::acl::render_acl_list(
+                        cat.view_column_acl_of(o, attnum as u16)
+                    ))
+                    .map_or(Value::Null, crate::acl::list::acl_value),
+                // PG18's tail: attcompression empty, atthasmissing false
                 char1(""),          // attcompression
                 Value::Bool(false), // atthasmissing
                 Value::Null,        // attoptions
@@ -20625,7 +20623,7 @@ pub(crate) fn synth_info_column_privileges(
         ColumnSchema::new("privilege_type", DataType::Text, false),
         ColumnSchema::new("is_grantable", DataType::Text, false),
     ];
-    let mut rows: Vec<Row<'static>> = Vec::new();
+    let mut rows: Vec<Row<'static>> = crate::view_column_acl::view_column_privilege_rows(cat);
     for tname in cat.visible_relation_keys() {
         // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client
         // reads and `nsp` the schema column it belongs in, while every
