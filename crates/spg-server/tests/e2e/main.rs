@@ -220,6 +220,7 @@ mod e2e_drop_procedure_caret_920;
 mod e2e_drop_role_deps_920;
 mod e2e_drop_schema_dependents_920;
 mod e2e_drop_schema_order_920;
+mod e2e_dump_array_types_920;
 mod e2e_empty_target_list_round341;
 #[allow(
     clippy::cast_lossless,

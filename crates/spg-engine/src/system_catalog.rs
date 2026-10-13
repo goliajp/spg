@@ -18005,11 +18005,8 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
             ]));
         }
     }
-    // 8.0.3 — a domain's constraints: its CHECKs ('c') and its NOT NULL
-    // ('n', named `<domain>_not_null`), with `contypid` naming the domain
-    // and no relation (measured on 18.6). There were none, and `pg_dump`
-    // reads a domain's constraints from exactly these rows: every domain
-    // dumped without its CHECK, and restored accepting what it had refused.
+    // a domain's CHECKs ('c') and NOT NULL ('n', `<domain>_not_null`), on
+    // `contypid` and no relation: pg_dump reads a domain's constraints here
     // Numbered in a band of their own. Following on from the table
     // constraints made their oids depend on how many tables the catalog
     // holds, and `pg_get_constraintdef` runs against a catalog that also
@@ -18024,7 +18021,10 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
         let mut cons: Vec<(String, &'static str, Option<String>)> = d
             .checks
             .iter()
-            .map(|c| (c.name.clone(), "c", Some(c.expr.clone())))
+            .map(|c| {
+                let bin = crate::catalog_deparse::domain_check_text(&c.expr, d.base_type, None);
+                (c.name.clone(), "c", bin.or_else(|| Some(c.expr.clone())))
+            })
             .collect();
         if !d.nullable {
             cons.push((alloc::format!("{name}_not_null"), "n", None));
@@ -19347,9 +19347,8 @@ pub(crate) fn render_function_def(f: &spg_storage::FunctionDef) -> alloc::string
     )
 }
 
-/// 8.0.3 — `pg_get_constraintdef` of a domain constraint: `NOT NULL`, or
-/// `CHECK (<predicate>)` in catalog form with `VALUE` typed as the domain's
-/// base type (`CHECK ((VALUE <> ''::text))`, measured on 18.6).
+/// `pg_get_constraintdef` of a domain constraint: `NOT NULL`, or the CHECK
+/// in catalog form, `VALUE` typed as the base type.
 pub(crate) fn domain_constraint_def(
     cat: &Catalog,
     typid: i64,

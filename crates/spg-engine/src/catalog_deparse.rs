@@ -38,9 +38,8 @@ use spg_storage::{ColumnSchema, DataType};
 /// The catalog form of a stored predicate, or `None` when it does not
 /// parse (the stored text then stands).
 ///
-/// `qualify_in` is the catalog when the reader's search path leaves
-/// `public` out: user functions and an enum literal's type are then written
-/// qualified, as PG does (see `qualify`).
+/// `qualify_in` is the catalog when the search path leaves `public` out,
+/// and user functions and enum types are then qualified, as PG does.
 pub(crate) fn predicate_text(
     src: &str,
     cols: &[ColumnSchema],
@@ -108,12 +107,8 @@ const VALUE: &str = "VALUE";
 struct Ctx<'a> {
     cols: &'a [ColumnSchema],
     qualify: bool,
-    /// 9.0.0 — PG's PRETTY form: the same analysed expression, with the
-    /// parentheses the grammar can put back left out. `pg_get_indexdef(…,
-    /// pretty)` and `pg_get_constraintdef(…, true)` ask for it, and SPG
-    /// answered them from a SECOND deparser (`spg_sql::ast::pretty_expr`)
-    /// that did not type a literal — so the pretty CHECK read `a <> 'q'`
-    /// where PostgreSQL reads `a <> 'q'::text`.
+    /// PG's pretty form (`pg_get_constraintdef(…, true)`): the parentheses
+    /// the grammar can put back left out, literals still typed.
     pretty: bool,
     /// Rendering a domain's CHECK, whose `VALUE` is a keyword and not a
     /// column name to quote.
@@ -264,10 +259,8 @@ fn normalise_constant(src: &str, ty: &str) -> String {
         .map_or_else(|_| String::from(src), |v| crate::eval::value_to_text(&v))
 }
 
-/// 9.0.0 — what encloses the node being rendered, which is all the pretty
-/// form needs to decide a pair of parentheses. Measured on PostgreSQL
-/// 18.6; the non-pretty form parenthesises everything and ignores this.
-///
+/// What encloses the node, which decides the pretty form's parentheses
+/// (measured on 18.6; the plain form parenthesises everything):
 /// ```text
 ///   (c OR b > 1) AND a <> 'q'::text     OR under AND keeps them
 ///   c AND e OR b > 1                    AND under OR does not
@@ -484,6 +477,13 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
         }
         Expr::Column(c) if cx.domain && c.qualifier.is_none() && c.name == VALUE => {
             String::from(VALUE)
+        }
+        Expr::FieldAccess { base, field } => {
+            format!(
+                "({}).{}",
+                render(base, cx),
+                crate::eval::strings::pg_quote_ident(field)
+            )
         }
         // A trigger's row reference, as PG prints it: lower case.
         Expr::Column(c)

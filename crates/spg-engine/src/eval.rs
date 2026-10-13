@@ -2586,10 +2586,7 @@ fn eval_enum_introspection(
     Ok(Value::TextArray(out))
 }
 
-/// Apply one `[index]` subscript to a value — the single-step semantics shared
-/// by 1-D array elements and JSON path access (`j['a']`, `j[0]`). NULL target
-/// or index → NULL; a 1-based integer indexes a 1-D array (out of range → NULL,
-/// non-array → error); JSON delegates to `path_get`.
+/// One `[index]` on a 1-D array (1-based, out of range NULL) or JSON.
 fn apply_one_subscript(
     target_v: Value<'static>,
     index: &Expr,
@@ -2600,9 +2597,7 @@ fn apply_one_subscript(
     if matches!(target_v, Value::Null) || matches!(idx_v, Value::Null) {
         return Ok(Value::Null);
     }
-    // v7.38 (read01) — JSON/JSONB subscripting (`j['a']`, `j[0]`, chained
-    // `j['a']['b']`) is object/array access, identical to the `->` operator
-    // (text key → object field, integer → 0-based array element). PG 14+.
+    // a JSON subscript is the `->` operator (key or 0-based element)
     if matches!(target_v, Value::Json(_)) {
         return crate::json::path_get(&target_v, &idx_v, false);
     }
@@ -2619,10 +2614,7 @@ fn apply_one_subscript(
             });
         }
     };
-    // v7.39.11 — PG's catalog vectors subscript from 0, where every
-    // array type subscripts from 1. `indkey[0]` is the first key
-    // column there, and returning NULL for it would be a wrong answer
-    // rather than an error.
+    // PG's catalog vectors (`indkey[0]`) subscript from 0, arrays from 1
     let lower = i64::from(!matches!(
         target_v,
         Value::Int2Vector(_) | Value::OidVector(_)
@@ -2643,10 +2635,8 @@ fn apply_one_subscript(
     }
 }
 
-/// v7.38 (read01, 2D-subscript) — index a 2-D array (`arr[i][j]`). PG needs
-/// exactly two subscripts to reach an element; a single subscript on a 2-D
-/// array yields NULL (not the row), and any out-of-range index → NULL. Both
-/// subscripts are 1-based.
+/// `arr[i][j]` on a 2-D array, both 1-based; one subscript or one out of
+/// range is NULL.
 fn eval_matrix_subscript(
     base: &Value<'static>,
     idx_exprs: &[&Expr],
@@ -5308,11 +5298,8 @@ fn eval_array_subscript_arm(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
-    // Collect the whole subscript chain so PG's multi-dimensional
-    // access (`arr[i][j]` is ONE N-subscript op) is distinguishable
-    // from chained 1-D indexing. `arr[1][2]` parses as
-    // `(arr[1])[2]`; PG indexes the matrix directly and returns NULL
-    // for a partial subscript (`arr[1]` on a 2-D array is NULL).
+    // the whole chain: `arr[1][2]` indexes a matrix in one step, and a
+    // partial subscript of one (`arr[1]`) is NULL
     let mut idx_exprs: Vec<&Expr> = Vec::new();
     let mut base = expr;
     while let Expr::ArraySubscript { target, index } = base {
@@ -5321,6 +5308,21 @@ fn eval_array_subscript_arm(
     }
     idx_exprs.reverse();
     let base_v = eval_expr(base, row, ctx)?;
+    // a `name` subscripts its bytes from 0, as "char" (pg_dump's `typname[0]`)
+    if let ([ix], Value::Text(t)) = (idx_exprs.as_slice(), &base_v)
+        && crate::describe::describe_expr(base, ctx.columns)
+            .is_some_and(|c| c.ty == spg_storage::DataType::Name)
+    {
+        let at = match eval_expr(ix, row, ctx)? {
+            Value::Int(n) => usize::try_from(n).ok(),
+            Value::SmallInt(n) => usize::try_from(n).ok(),
+            Value::BigInt(n) => usize::try_from(n).ok(),
+            _ => None,
+        };
+        return Ok(at.filter(|&i| i < 64).map_or(Value::Null, |i| {
+            Value::Char1(t.as_bytes().get(i).copied().unwrap_or(0))
+        }));
+    }
     if matches!(
         base_v,
         Value::IntArray2D(_)
@@ -5330,9 +5332,7 @@ fn eval_array_subscript_arm(
     ) {
         return eval_matrix_subscript(&base_v, &idx_exprs, row, ctx);
     }
-    // 1-D array / JSON: apply each subscript left-to-right. This
-    // reproduces the prior single-subscript semantics exactly, and
-    // chained JSON (`j['a']['b']`) still resolves step by step.
+    // a 1-D array or JSON takes each subscript in turn
     let mut cur = base_v;
     for ix in idx_exprs {
         cur = apply_one_subscript(cur, ix, row, ctx)?;
