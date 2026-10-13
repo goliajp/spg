@@ -1183,11 +1183,8 @@ fn mysql_error_parts_inner(
                 "Cannot execute statement in a READ ONLY transaction.".to_string(),
             )
         }
-        // v7.40.11 — `SET <name> = NULL`. MySQL 9.7.2 answers
-        // `ERROR 1231 (42000) Variable 'sql_mode' can't be set to the
-        // value of 'NULL'` (measured); this reached the wire as 1064, a
-        // SYNTAX error, which is not what happened. The engine words it,
-        // because only it knows the name.
+        // `SET <name> = NULL`: MySQL 9.7.2 answers 1231 (42000); the engine
+        // words the message, as only it knows the name.
         spg_engine::EngineError::Unsupported(m)
             if m.starts_with("Variable '")
                 && m.ends_with("can't be set to the value of 'NULL'") =>
@@ -1197,13 +1194,14 @@ fn mysql_error_parts_inner(
         spg_engine::EngineError::Storage(spg_storage::StorageError::DuplicateTable { name }) => {
             (1050, "42S01", format!("Table '{name}' already exists"))
         }
-        // `DROP TABLE` on a table that is not there. MySQL uses a
-        // DIFFERENT number for the DROP than for a read — 1051
-        // `Unknown table` against 1146 `Table … doesn't exist`
-        // (measured on 9.7.2, both at SQLSTATE 42S02) — and SPG
-        // answered 1146 for both, with PostgreSQL's sentence. This is
-        // the only site in the engine that words it this way, so the
-        // prefix cannot collect a read's error by accident.
+        spg_engine::EngineError::Unsupported(m)
+            if m.starts_with("Identifier name '") && m.ends_with("' is too long") =>
+        {
+            (1059, "42000", m.clone())
+        }
+        // `DROP TABLE` of a missing table is 1051 `Unknown table` on MySQL
+        // 9.7.2, not a read's 1146; only the DROP words the engine's error
+        // this way, so the prefix cannot catch a read's.
         spg_engine::EngineError::Unsupported(m)
             if m.starts_with("table \"") && m.ends_with("\" does not exist") =>
         {

@@ -1,23 +1,20 @@
 //! Where PostgreSQL draws its caret for something that does not exist.
 //!
-//! It draws one where a query refers to the thing — a table in a FROM
-//! list, a column, a name in a string (`nextval('s')`, `'t'::regclass`) —
-//! and none where a utility statement names what it acts on: `TRUNCATE
-//! t`, `DROP TABLE t`, `ALTER TABLE t`, `CREATE INDEX ON t (c)`, `VACUUM
-//! t` (measured on 18.6). A type is pointed at where a column, a cast or
-//! an argument uses it, and a schema where something is created in it.
+//! It draws one where a query refers to the thing (a table in FROM, a
+//! column, a name in a string such as `'t'::regclass`), none where a
+//! utility statement names its target (`DROP TABLE t`, `VACUUM t`); a type
+//! where a column, cast or argument uses it, a schema where something is
+//! created in it (measured on 18.6).
 
 use spg_engine::EngineError;
 use spg_sql::lexer::{self, Dialect, Token};
 use spg_sql::parser::{identifier_position, string_literal_position};
 
 pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> {
-    // one raised inside a routine the statement called points into the
-    // routine's own query, if anywhere, never into the statement
-    if matches!(
-        e,
-        EngineError::Eval(spg_engine::eval::EvalError::InContext { .. })
-    ) {
+    // one raised inside a called routine points into its own query, if
+    // anywhere; one a function raises with its own code points nowhere
+    use spg_engine::eval::EvalError as V;
+    if matches!(e, EngineError::Eval(V::InContext { .. } | V::Raised { .. })) {
         return None;
     }
     let found = super::position::raw_error_position(e, sql);

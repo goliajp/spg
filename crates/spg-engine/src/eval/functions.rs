@@ -17525,14 +17525,13 @@ fn apply_function_dispatch(
             let grantee = if grantee_is_public { "" } else { "admin" };
             Ok(Value::text(alloc::format!("{grantee}={letters}/admin")))
         }
-        // Object-addressing probes — record-returning identity
-        // resolvers used by dependency tooling (pg_depend joins).
-        // SPG's catalog doesn't retain PG's classid/objid address
-        // space; NULL keeps the queries parse-through.
         "pg_describe_object"
         | "pg_identify_object"
         | "pg_identify_object_as_address"
-        | "pg_get_object_address" => Ok(Value::Null),
+        | "pg_get_object_address" => ctx.engine.map_or(Ok(Value::Null), |e| {
+            e.object_address_value(name, args)
+                .map_err(crate::plpgsql::errors::engine_to_eval)
+        }),
         // to_regclass(name) — REAL: resolves a table/view name to
         // its oid using the same synthetic map pg_class synthesizes
         // (16384 + position in table_names order), NULL when the

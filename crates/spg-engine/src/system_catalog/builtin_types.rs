@@ -535,17 +535,23 @@ pub(super) fn rows() -> Vec<Row<'static>> {
 /// (`_x`, unlike `int2vector`, which also has an element) as its
 /// element's with `[]`.
 pub(crate) fn name(oid: i64) -> Option<String> {
-    let field = |o: i64| {
-        TYPES
-            .lines()
-            .map(|l| l.split('|').collect::<Vec<_>>())
-            .find(|f| f[0].parse::<i64>().ok() == Some(o))
-    };
-    let f = field(oid)?;
+    let f = fields(oid)?;
     match f[11].parse::<i64>().unwrap_or(0) {
         elem if elem != 0 && f[1].starts_with('_') => Some(alloc::format!("{}[]", name(elem)?)),
         _ => Some(String::from(f[1])),
     }
+}
+
+fn fields(oid: i64) -> Option<Vec<&'static str>> {
+    TYPES
+        .lines()
+        .map(|l| l.split('|').collect::<Vec<_>>())
+        .find(|f| f[0].parse::<i64>().ok() == Some(oid))
+}
+
+/// A built-in type's own `typname`, `_int4` for `integer[]`.
+pub(crate) fn typname(oid: i64) -> Option<&'static str> {
+    fields(oid).map(|f| f[1])
 }
 
 /// The built-in type a name spells, an array as `x[]` or `_x`.

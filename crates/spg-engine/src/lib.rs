@@ -162,6 +162,7 @@ mod maintain;
 mod maintenance;
 pub mod memoize;
 mod missing_names;
+mod mysql_names;
 mod mysql_vars;
 mod notify;
 mod numeric;
@@ -379,10 +380,8 @@ impl XactStatusOracle for Engine {
         self.xact_status(version)
     }
 }
-// v7.37.14 (A2.5-stub) — re-export the silent-FOR-UPDATE telemetry
-// helper through the engine surface so downstream wrappers
-// (spg-embedded / spg-embedded-tokio / spgctl) and their tests
-// don't need a direct `spg-sql` dep.
+// re-exported so spg-embedded, spg-embedded-tokio and spgctl (and their
+// tests) need no direct `spg-sql` dependency
 use spg_sql::parser::ParseError;
 pub use spg_sql::silent_for_update_count;
 use spg_storage::{Catalog, ColumnSchema, Row, StorageError};

@@ -10,9 +10,12 @@ pub(crate) use descriptions::{has_builtin_description, synth_pg_description};
 mod builtin_relations;
 mod builtin_types;
 mod databases;
+pub(crate) mod object_address;
 pub(crate) use databases::{current_database_oid, database_oid, databases};
 mod catalog_acls;
-pub(crate) use builtin_types::{name as builtin_type_name, oid_of as builtin_type_oid};
+pub(crate) use builtin_types::{
+    name as builtin_type_name, oid_of as builtin_type_oid, typname as builtin_typname,
+};
 mod conversions;
 mod dropped_attributes;
 mod function_oids;
@@ -19744,11 +19747,8 @@ pub(crate) fn synth_pg_rewrite(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'st
 /// catalogues so a rule oid can only ever resolve to a rule.
 pub(crate) const RULE_OID_BASE: i64 = 500_000;
 
-/// v7.39 (round 143) — synthesise `pg_catalog.pg_rules`: one row per
-/// catalogued query-rewrite RULE. PG's `definition` column is
-/// `pg_get_ruledef`'s pretty-printed deparse; SPG reconstructs the canonical
-/// single-line CREATE RULE text from the stored `RuleDef` (the same fidelity
-/// level as `pg_views.definition`, which surfaces the stored view body).
+/// `pg_catalog.pg_rules`, one row per rule; `definition` is the CREATE RULE
+/// text rebuilt from the stored `RuleDef` on one line.
 pub(crate) fn synth_pg_rules(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = alloc::vec![
         ColumnSchema::new("schemaname", DataType::Name, false),

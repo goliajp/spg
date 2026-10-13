@@ -89,20 +89,24 @@ fn makeaclitem_builds_text_form() {
 }
 
 #[test]
-fn object_addressing_probes_return_null() {
+fn object_addressing_probes_name_a_missing_object_by_its_kind() {
     let mut e = Engine::new();
-    for f in &[
-        "pg_describe_object(1259, 1, 0)",
-        "pg_identify_object(1259, 1, 0)",
-        "pg_identify_object_as_address(1259, 1, 0)",
-        "pg_get_object_address('table', ARRAY['t'], ARRAY[]::text[])",
+    assert!(matches!(
+        first(&mut e, "SELECT pg_describe_object(1259, 1, 0)"),
+        spg_storage::Value::Null
+    ));
+    for (f, kind) in [
+        ("pg_identify_object(1259, 1, 0)", "relation"),
+        ("pg_identify_object(1259, 1, 2)", "relation"),
+        ("pg_identify_object_as_address(1255, 1, 0)", "routine"),
     ] {
-        let sql = format!("SELECT {f}");
-        assert!(
-            matches!(first(&mut e, &sql), spg_storage::Value::Null),
-            "SELECT {f} should be NULL"
-        );
+        assert_eq!(text(&first(&mut e, &format!("SELECT ({f}).type"))), kind);
     }
+    assert!(
+        e.execute("SELECT pg_get_object_address('table', ARRAY['t'], ARRAY[]::text[])")
+            .is_err()
+    );
+    assert!(e.execute("SELECT pg_identify_object(2609, 1, 0)").is_err());
 }
 
 #[test]

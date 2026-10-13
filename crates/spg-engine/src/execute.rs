@@ -2138,9 +2138,11 @@ impl Engine {
                 _ => return Err(EngineError::InFailedTransaction),
             }
         }
-        // 9.2.0 — in a read section, a statement that would write the
-        // committed database is sent back before it does anything, without
-        // aborting the transaction: it will run again, alone.
+        if self.sess().speaks_mysql {
+            crate::mysql_names::refuse_long_names(&stmt)?;
+        }
+        // 9.2.0 — in a read section, a write of the committed database is sent
+        // back unrun, without aborting the transaction, to run again alone.
         let mut stmt = stmt;
         self.bind_written_relations(&mut stmt);
         // 9.2.0 — classified once, for every question below that asks.
@@ -2148,10 +2150,8 @@ impl Engine {
         if self.world.is_shared() {
             let f = facts.get_or_insert_with(|| self.section_facts(&mut stmt));
             if !self.runs_in_a_read_section_with(&stmt, f) {
-                // 9.2.0 (N4) — an in-place transaction's write of rows it
-                // stamps needs only the tables it writes, not the
-                // database. Outside a transaction the commit queue asks
-                // before it runs (`row_section_targets`).
+                // 9.2.0 (N4) — an in-place transaction's row writes need only their
+                // tables; outside one the commit queue asks (`row_section_targets`).
                 return Err(match self.own_open_tx() {
                     Some(_) => self
                         .row_section_keys_with(f)
