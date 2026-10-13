@@ -179,6 +179,14 @@ fn internal_position(code: &str, main: &str, query: &str) -> Option<usize> {
             PG,
             main.strip_prefix("function ")?.split('(').next()?,
         ),
+        "42P02" => {
+            let n: u16 = main.strip_prefix("there is no parameter $")?.parse().ok()?;
+            let (tokens, offsets) = spg_sql::lexer::tokenize_with_offsets(query, PG).ok()?;
+            let i = tokens
+                .iter()
+                .position(|t| *t == spg_sql::lexer::Token::Placeholder(n))?;
+            Some(query[..*offsets.get(i)?].chars().count() + 1)
+        }
         "22P02" if main.starts_with("invalid input syntax for type ") => {
             string_literal_position(query, PG, quoted?)
         }

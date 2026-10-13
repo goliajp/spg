@@ -16,11 +16,16 @@ fn after_word<'t>(text: &'t str, word: &str) -> Option<&'t str> {
         .then(|| rest.trim_start())
 }
 
-/// Where `INTO x, y` sits in `text`: the space before it, and its end.
+/// Where `INTO [STRICT] x, y` sits in `text`: the space before it, and
+/// its end. A DML statement's is the one after its RETURNING.
 fn into_span(text: &str, vars: &str) -> Option<(usize, usize)> {
     let lower = text.to_ascii_lowercase();
-    let at = lower.find(" into ")?;
+    let from = lower.find(" returning ").unwrap_or(0);
+    let at = from + lower[from..].find(" into ")?;
     let mut end = at + " into ".len();
+    if lower[end..].starts_with("strict ") {
+        end += "strict ".len();
+    }
     for v in vars.split(',') {
         let rest = &lower[end..];
         let skipped = rest.len() - rest.trim_start_matches([' ', ',', '\n', '\t']).len();
@@ -43,13 +48,14 @@ fn without_into(text: &str, vars: &str) -> String {
 }
 
 /// The same with the clause blanked, as PG parses it: positions in the
-/// rest stay where they were written.
+/// rest stay where they were written, and none trail the statement.
 fn blank_into(text: &str, vars: &str) -> String {
     let Some((at, end)) = into_span(text, vars) else {
         return String::from(text);
     };
     let blank = " ".repeat(text[at + 1..end].chars().count());
-    alloc::format!("{}{blank}{}", &text[..=at], &text[end..])
+    let out = alloc::format!("{}{blank}{}", &text[..=at], &text[end..]);
+    String::from(out.trim_end())
 }
 
 /// `text` from just past `head` up to the first top-level `tail` (both
@@ -150,7 +156,7 @@ pub(super) fn describe(stmt: &PlPgSqlStmt, kind: &'static str) -> (Option<String
             ),
             None => (quote("SQL statement", text), kind),
         },
-        PlPgSqlStmtKind::SelectInto { var, .. } => {
+        PlPgSqlStmtKind::SelectInto { var, .. } | PlPgSqlStmtKind::DmlInto { var, .. } => {
             (quote("SQL statement", &without_into(text, var)), kind)
         }
         PlPgSqlStmtKind::ForQuery { .. } => (
@@ -193,7 +199,9 @@ pub(crate) fn queries(stmt: &PlPgSqlStmt) -> Vec<String> {
             after_word(text, "perform")
                 .map_or_else(|| String::from(text), |r| alloc::format!("SELECT {r}")),
         ),
-        PlPgSqlStmtKind::SelectInto { var, .. } => Some(blank_into(text, var)),
+        PlPgSqlStmtKind::SelectInto { var, .. } | PlPgSqlStmtKind::DmlInto { var, .. } => {
+            Some(blank_into(text, var))
+        }
         PlPgSqlStmtKind::ForQuery { .. } => for_query(text).map(String::from),
         PlPgSqlStmtKind::Assign { .. } => Some(String::from(text)),
         _ => None,

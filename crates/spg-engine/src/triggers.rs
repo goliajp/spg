@@ -268,7 +268,7 @@ fn plpgsql_stmt_kind_name(kind: &PlPgSqlStmtKind) -> &'static str {
     match kind {
         PlPgSqlStmtKind::Block(_) => "block",
         PlPgSqlStmtKind::Assign { .. } => "assignment",
-        PlPgSqlStmtKind::SelectInto { .. } => "SQL statement",
+        PlPgSqlStmtKind::SelectInto { .. } | PlPgSqlStmtKind::DmlInto { .. } => "SQL statement",
         PlPgSqlStmtKind::If { .. } => "IF",
         PlPgSqlStmtKind::Case { .. } => "CASE",
         PlPgSqlStmtKind::Raise { .. } => "RAISE",
@@ -302,6 +302,7 @@ mod declare_init;
 mod diagnostics;
 mod fire;
 mod foreach_stmt;
+mod into;
 mod loops;
 mod raise_options;
 mod scalar;
@@ -878,48 +879,13 @@ fn run_stmts<'s>(
                     sink.borrow_mut().push((sev, resolved));
                 }
             }
-            PlPgSqlStmtKind::SelectInto { var, body } => {
-                // run through the callback a DO block or function registers; a
-                // trigger has none
-                let mut substituted = spg_sql::ast::Statement::Select((**body).clone());
-                substitute_trigger_context_in_statement(
-                    &mut substituted,
-                    current_new.as_ref(),
-                    old_row,
-                    locals,
-                    ctx.columns,
-                )
-                .map_err(|cause| TriggerError::EvalFailed {
-                    function: ctx.function.into(),
-                    cause,
-                })?;
-                let resolver =
-                    ctx.select_into_resolver.ok_or_else(|| TriggerError::UnsupportedConstruct {
-                        function: ctx.function.into(),
-                        detail: alloc::format!(
-                            "SELECT … INTO {var}: only supported inside DO blocks (not trigger bodies) in v7.16.2"
-                        ),
-                    })?;
-                // the first row lands whole, so a record target's fields
-                // (`rec.f`) resolve, as in FOR … IN <SELECT>
-                if let Some(rows_of) = ctx.for_query_resolver {
-                    let (col_names, rows) = rows_of(&substituted)?;
-                    let found = !rows.is_empty();
-                    ctx.rows.set(u64::from(found));
-                    let row = rows.into_iter().next().unwrap_or_default();
-                    records::bind_row(locals, var, &col_names, row).map_err(|c| ctx.failed(c))?;
-                    locals.insert("found".into(), spg_storage::Value::Bool(found));
-                    continue;
-                }
-                let value = resolver(&substituted)?;
-                // FOUND: whether the query returned a row
-                let found_after_select_into = !matches!(value, spg_storage::Value::Null);
-                ctx.rows.set(u64::from(found_after_select_into));
-                locals.insert(
-                    "found".into(),
-                    spg_storage::Value::Bool(found_after_select_into),
-                );
-                set_local(locals, var, value).map_err(|c| ctx.failed(c))?;
+            PlPgSqlStmtKind::SelectInto { var, body, strict } => {
+                let at = (current_new.as_ref(), old_row, &mut *locals);
+                into::select_into(ctx, at, (var, body, *strict))?;
+            }
+            PlPgSqlStmtKind::DmlInto { stmt, var, strict } => {
+                let at = (current_new.as_ref(), old_row, &mut *locals);
+                into::dml_into(ctx, at, (var, stmt, *strict))?;
             }
             PlPgSqlStmtKind::ForRange {
                 var,
@@ -1134,7 +1100,12 @@ fn run_stmts<'s>(
                 diagnostics::set_found(locals, !rows.is_empty());
                 sink.borrow_mut().extend(rows);
             }
-            PlPgSqlStmtKind::ExecuteDynamic { sql } => {
+            PlPgSqlStmtKind::ExecuteDynamic {
+                sql,
+                into: target,
+                strict,
+                using,
+            } => {
                 // EXECUTE <string_expr>: the text is parsed and run like an embedded
                 // statement
                 let v = eval_with_new_old_and_locals(
@@ -1167,13 +1138,18 @@ fn run_stmts<'s>(
                 if let Some(t) = ctx.trace {
                     *t.text.borrow_mut() = Some(alloc::format!("SQL statement \"{sql_text}\""));
                 }
-                let parsed = spg_sql::parser::parse_statement(&sql_text).map_err(|e| {
+                let mut parsed = spg_sql::parser::parse_statement(&sql_text).map_err(|e| {
                     TriggerError::UnparseableBody {
                         function: ctx.function.into(),
                         detail: alloc::format!("EXECUTE {sql_text:?}: parse failed: {}", e.message),
                     }
                 })?;
-                if let Some(write) = ctx.write_resolver {
+                let params =
+                    into::using_values(ctx, (current_new.as_ref(), old_row, locals), using)?;
+                into::bind_using(ctx, &mut parsed, &params)?;
+                if let Some(var) = target {
+                    into::execute_into(ctx, locals, (var, &parsed, *strict))?;
+                } else if let Some(write) = ctx.write_resolver {
                     // 8.0.3 — dynamic SQL runs in place too, inside the
                     // block's EXCEPTION clause, like every embedded statement.
                     write(&parsed)?;

@@ -50,9 +50,11 @@ fn unknown_variable(
                     target: AssignTarget::Local(n),
                     ..
                 } => targets.push((n.clone(), Via::Assign)),
-                K::SelectInto { var, .. } => {
-                    targets.extend(var.split(',').map(|v| (v.into(), Via::Assign)))
-                }
+                K::SelectInto { var, .. }
+                | K::DmlInto { var, .. }
+                | K::ExecuteDynamic {
+                    into: Some(var), ..
+                } => targets.extend(var.split(',').map(|v| (v.into(), Via::Assign))),
                 K::ForEach { var, .. } if var.contains(',') => {
                     targets.extend(var.split(',').map(|v| (v.into(), Via::ForEachList)))
                 }

@@ -15,18 +15,20 @@ mod per_row_join;
 mod returning;
 
 /// Whether a body writes: an INSERT, UPDATE, DELETE, MERGE or TRUNCATE it
-/// runs, or a CALL, whose procedure may.
+/// runs (with RETURNING … INTO too), or a CALL or an EXECUTE, which may.
 pub(crate) fn body_writes(block: &spg_sql::ast::PlPgSqlBlock) -> bool {
     block_any(block, &|k| {
-        matches!(k, PlPgSqlStmtKind::EmbeddedSql(st) if matches!(
-            **st,
-            Statement::Insert(_)
-                | Statement::Update(_)
-                | Statement::Delete(_)
-                | Statement::Merge(_)
-                | Statement::Truncate { .. }
-                | Statement::Call { .. }
-        ))
+        let into = matches!(k, PlPgSqlStmtKind::DmlInto { .. });
+        into || matches!(k, PlPgSqlStmtKind::ExecuteDynamic { .. })
+            || matches!(k, PlPgSqlStmtKind::EmbeddedSql(st) if matches!(
+                **st,
+                Statement::Insert(_)
+                    | Statement::Update(_)
+                    | Statement::Delete(_)
+                    | Statement::Merge(_)
+                    | Statement::Truncate { .. }
+                    | Statement::Call { .. }
+            ))
     })
 }
 
@@ -68,9 +70,7 @@ pub(crate) fn block_any(
 /// A function that moves a sequence, or a PL/pgSQL one that writes: only a statement
 /// that can write those back may run it.
 fn changes_state(f: &FunctionDef) -> bool {
-    crate::stmt_sequences::names_sequences(&f.body)
-        || f.language.eq_ignore_ascii_case("plpgsql")
-            && spg_sql::parse_function_body(f.body.trim()).is_ok_and(|b| body_writes(&b))
+    crate::stmt_sequences::names_sequences(&f.body) || writes(f)
 }
 
 /// A PL/pgSQL function whose body writes.

@@ -2142,13 +2142,8 @@ pub struct PlPgSqlBlock {
     /// earlier-declared locals in its init expression.
     pub declarations: Vec<PlPgSqlDeclare>,
     pub statements: Vec<PlPgSqlStmt>,
-    /// v7.37.20 (20.10) — `EXCEPTION WHEN <cond> [OR <cond>...] THEN
-    /// <body>` handlers appended to the block. Empty when no
-    /// EXCEPTION clause is present. When a body statement raises
-    /// (via RAISE EXCEPTION, ASSERT falsy, or a runtime error),
-    /// handlers are tried in order; the first matching condition
-    /// runs its body and the block terminates cleanly. `OTHERS`
-    /// matches any exception. Unhandled exceptions propagate.
+    /// `EXCEPTION WHEN <cond> [OR <cond>...] THEN <body>` handlers, tried
+    /// in order; the first that matches an error raised in the body runs
     pub exception_handlers: Vec<ExceptionHandler>,
 }
 
@@ -2185,15 +2180,8 @@ pub struct PlPgSqlDeclare {
     pub default_text: Option<String>,
 }
 
-/// 9.0.0 (A4b) — a statement of a PL/pgSQL body, and the LINE of the
-/// body it was written on.
-///
-/// PostgreSQL ends an error raised inside a body with
-/// `CONTEXT:  PL/pgSQL function inline_code_block line 3 at RAISE`, and
-/// SPG sent the ERROR alone: a client could see that something failed
-/// but not where in the function. The line has to be recorded where the
-/// statement is, because PostgreSQL reports the INNERMOST statement's —
-/// a RAISE inside an IF inside a LOOP names the RAISE's line.
+/// A statement of a PL/pgSQL body and the line it was written on, which
+/// an error's CONTEXT names (the innermost statement's).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlPgSqlStmt {
     /// 1-based, counted in the body's own text.
@@ -2225,11 +2213,20 @@ pub enum PlPgSqlStmtKind {
     /// for clarity in error reporting (PG also forbids it) — the
     /// executor errors with a clear "OLD is read-only" message.
     Assign { target: AssignTarget, value: Expr },
-    /// `SELECT … INTO var [FROM …]`: `body` is the SELECT without INTO; its
-    /// first row binds `var`, and `var.<col>` for a record
+    /// `SELECT … INTO [STRICT] var [FROM …]`: `body` is the SELECT without
+    /// INTO; its first row binds `var` (`x, y` for several), and `var.<col>`
+    /// for a record. STRICT wants exactly one row.
     SelectInto {
         var: String,
         body: Box<SelectStatement>,
+        strict: bool,
+    },
+    /// 9.2.0 — `INSERT / UPDATE / DELETE … RETURNING … INTO [STRICT] var`:
+    /// the statement without INTO, whose one returned row binds `var`
+    DmlInto {
+        stmt: Box<Statement>,
+        var: String,
+        strict: bool,
     },
     /// `RETURN <target>`: NEW / OLD / NULL in a trigger, or an expression
     Return(ReturnTarget),
@@ -2329,8 +2326,15 @@ pub enum PlPgSqlStmtKind {
         /// 9.0.0 — `CONTINUE <label>` resumes the loop that carries it.
         label: Option<String>,
     },
-    /// `EXECUTE <string_expr>`: the text is parsed and run as a statement
-    ExecuteDynamic { sql: Expr },
+    /// `EXECUTE <string_expr> [INTO [STRICT] var] [USING expr, …]`: the
+    /// text is parsed and run as a statement, `$n` bound to the USING
+    /// values, and its first row binds `var` as SELECT … INTO does
+    ExecuteDynamic {
+        sql: Expr,
+        into: Option<String>,
+        strict: bool,
+        using: Vec<Expr>,
+    },
     /// `FOR <var> IN <select> LOOP <body> END LOOP`: each row binds `var`
     /// as SELECT … INTO does
     ForQuery {
@@ -3062,15 +3066,8 @@ pub struct ColumnDef {
     /// value list. Distinct from ENUM (subset semantics rather
     /// than pick-one). None for all non-SET columns.
     pub inline_set_variants: Option<Vec<String>>,
-    /// v7.37.7(sentori Epic 3 P1)— `GENERATED ALWAYS AS (<expr>)
-    /// STORED` computed-column source. When `Some`, the engine
-    /// stores the Display-form of the parsed expression on
-    /// `ColumnSchema.generated_stored_expr` at CREATE TABLE time
-    /// and re-evaluates the expression against every INSERT /
-    /// UPDATE candidate row, overwriting whatever the caller
-    /// supplied for this column. Boxed to keep `ColumnDef` from
-    /// blowing past the `large_enum_variant` clippy ceiling
-    /// (`Expr` widens with vector literals).
+    /// `GENERATED ALWAYS AS (<expr>) STORED`: evaluated for every row an
+    /// INSERT or UPDATE writes, over whatever the statement gave
     pub generated_stored_expr: Option<Box<Expr>>,
     /// v7.38 (read01) — the identity flavour, when the column is one.
     ///
@@ -3289,9 +3286,7 @@ impl fmt::Display for VecEncoding {
 /// happens in `spg-engine` — keeping `spg-sql` free of storage deps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColumnTypeName {
-    /// v7.39 (round 291) — PG's `name`, the identifier type its
-    /// catalogs use. `CREATE TABLE t (a name)` is legal SQL that SPG
-    /// answered `type "name" does not exist` to.
+    /// PG's `name`, the identifier type its catalogs use
     Name,
     /// PG's transaction-id types: `xid`, the 32-bit wrapping counter the
     /// row header carries, and `xid8`, the 64-bit monotonic one.
@@ -3662,15 +3657,10 @@ pub struct UpdateFromSources {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct UpdateStatement {
-    /// v7.37.43-T4.4 — leading `WITH cte AS (…)` clauses on a top-
-    /// level UPDATE. Empty for a plain UPDATE.
+    /// leading `WITH cte AS (…)` clauses
     pub ctes: Vec<Cte>,
     pub table: String,
-    /// 9.0.1 (C9) — the client WROTE a schema in front of the target.
-    /// A relation in `public` is keyed by its bare name, so the key
-    /// cannot say `t` from `public.t`, and the two resolve differently
-    /// once another schema on the `search_path` holds a `t` too. See
-    /// [`TableRef::qualified`].
+    /// whether the target was written with a schema (see [`TableRef::qualified`])
     pub table_qualified: bool,
     /// v7.39 (round 646) — `UPDATE ONLY t` / `DELETE FROM ONLY t`: apply
     /// to `t`'s own rows and not to anything that descends from it.
@@ -3713,15 +3703,10 @@ pub struct UpdateStatement {
 /// from the active catalog and prunes them from every index.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeleteStatement {
-    /// v7.37.43-T4.4 — leading `WITH cte AS (…)` clauses on a top-
-    /// level DELETE. Empty for a plain DELETE.
+    /// leading `WITH cte AS (…)` clauses
     pub ctes: Vec<Cte>,
     pub table: String,
-    /// 9.0.1 (C9) — the client WROTE a schema in front of the target.
-    /// A relation in `public` is keyed by its bare name, so the key
-    /// cannot say `t` from `public.t`, and the two resolve differently
-    /// once another schema on the `search_path` holds a `t` too. See
-    /// [`TableRef::qualified`].
+    /// whether the target was written with a schema (see [`TableRef::qualified`])
     pub table_qualified: bool,
     /// v7.39 (round 646) — `DELETE FROM ONLY t`, the sibling of `UpdateStatement::only`: apply
     /// to `t`'s own rows and not to anything that descends from it.
@@ -3835,11 +3820,7 @@ pub struct InsertStatement {
     /// outer INSERT runs, sharing the same transaction.
     pub ctes: Vec<Cte>,
     pub table: String,
-    /// 9.0.1 (C9) — the client WROTE a schema in front of the target.
-    /// A relation in `public` is keyed by its bare name, so the key
-    /// cannot say `t` from `public.t`, and the two resolve differently
-    /// once another schema on the `search_path` holds a `t` too. See
-    /// [`TableRef::qualified`].
+    /// whether the target was written with a schema (see [`TableRef::qualified`])
     pub table_qualified: bool,
     /// v7.39 (round 240) — `INSERT INTO t AS alias`: the alias the ON
     /// CONFLICT DO UPDATE expressions (and RETURNING) refer to the target
@@ -4882,17 +4863,11 @@ pub struct TableRef {
     /// FROM, which PostgreSQL tells apart (a locking clause over it is
     /// refused as over a target-list SRF).
     pub from_target_list: bool,
-    /// v7.39 (read01 round 74) — `ROWS FROM (f(a), g(b))`: N table functions
-    /// zipped in LOCKSTEP, the shorter padded with NULLs (the same rule the
-    /// target-list SRFs follow — see round 67). The array-returning family keeps
-    /// its own lowering; this channel carries the ones that have no array form
-    /// (`generate_series`, a user `RETURNS SETOF` function).
+    /// `ROWS FROM (f(a), g(b))`: table functions zipped row by row, the
+    /// shorter padded with NULLs
     pub rows_from: Option<Vec<(String, Vec<Expr>)>>,
-    /// v7.39 (round 205, JSON_TABLE epic) — a `JSON_TABLE(doc, '$path'
-    /// COLUMNS (...))` FROM item. The doc expr may reference left-side
-    /// tables (implicit LATERAL, like every SRF channel). Executed by
-    /// walking the row path over the parsed doc, then each column's
-    /// path per row-item; NESTED expands as a per-parent outer join.
+    /// `JSON_TABLE(doc, '$path' COLUMNS (...))`, whose doc may read the
+    /// items to its left
     pub json_table: Option<Box<JsonTable>>,
 }
 
@@ -7865,7 +7840,14 @@ impl fmt::Display for PlPgSqlStmtKind {
         match self {
             Self::Block(b) => write!(f, "{b}"),
             Self::Assign { target, value } => write!(f, "{target} := {value}"),
-            Self::SelectInto { var, body } => write!(f, "{body} INTO {var}"),
+            Self::SelectInto { var, body, strict } => {
+                let strict = if *strict { "STRICT " } else { "" };
+                write!(f, "{body} INTO {strict}{var}")
+            }
+            Self::DmlInto { stmt, var, strict } => {
+                let strict = if *strict { "STRICT " } else { "" };
+                write!(f, "{stmt} INTO {strict}{var}")
+            }
             Self::ReturnNext(e) => write!(f, "RETURN NEXT {e}"),
             Self::ReturnQuery(s) => write!(f, "RETURN QUERY {s}"),
             Self::ReturnQueryExecute { sql } => write!(f, "RETURN QUERY EXECUTE {sql}"),
@@ -8079,7 +8061,22 @@ impl fmt::Display for PlPgSqlStmtKind {
                 }
                 Ok(())
             }
-            Self::ExecuteDynamic { sql } => write!(f, "EXECUTE {sql}"),
+            Self::ExecuteDynamic {
+                sql,
+                into,
+                strict,
+                using,
+            } => {
+                write!(f, "EXECUTE {sql}")?;
+                if let Some(v) = into {
+                    let strict = if *strict { "STRICT " } else { "" };
+                    write!(f, " INTO {strict}{v}")?;
+                }
+                for (i, e) in using.iter().enumerate() {
+                    write!(f, "{}{e}", if i == 0 { " USING " } else { ", " })?;
+                }
+                Ok(())
+            }
             Self::ForQuery {
                 var,
                 query,

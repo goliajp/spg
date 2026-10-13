@@ -779,6 +779,7 @@ mod plpgsql_case;
 mod plpgsql_declare;
 mod plpgsql_diagnostics;
 mod plpgsql_foreach;
+mod plpgsql_into;
 mod reg_type_names;
 mod returning;
 mod role;
@@ -7576,8 +7577,7 @@ impl Parser {
         if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("execute"))
         {
             self.advance();
-            let sql = self.parse_expr(0)?;
-            return Ok(PlPgSqlStmtKind::ExecuteDynamic { sql });
+            return self.parse_plpgsql_execute();
         }
         // v7.37.20 (20.2) — `CONTINUE [<label>] [WHEN <cond>]`.
         if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("continue"))
@@ -7667,12 +7667,10 @@ impl Parser {
         // `SELECT <items> INTO <var> [FROM …]` assigns, inside a body: an
         // INTO at depth 0 splits it into the variable and a plain SELECT
         if matches!(self.peek(), Token::Select)
-            && let Some((select_body, var_name)) = self.try_parse_plpgsql_select_into()?
+            && let Some((body, var, strict)) = self.try_parse_plpgsql_select_into()?
         {
-            return Ok(PlPgSqlStmtKind::SelectInto {
-                var: var_name,
-                body: Box::new(select_body),
-            });
+            let body = Box::new(body);
+            return Ok(PlPgSqlStmtKind::SelectInto { var, body, strict });
         }
         // an SQL statement, through the regular statement parser, which
         // stops at the `;` the caller consumes
@@ -7685,6 +7683,9 @@ impl Parser {
                     || s.eq_ignore_ascii_case("delete")
                     || s.eq_ignore_ascii_case("alter"))
         {
+            if let Some(into) = self.try_parse_plpgsql_dml_into()? {
+                return Ok(into);
+            }
             let stmt = self.parse_one_statement()?;
             return Ok(PlPgSqlStmtKind::EmbeddedSql(Box::new(stmt)));
         }
@@ -7939,113 +7940,6 @@ impl Parser {
             hint,
             options,
         })
-    }
-
-    /// v7.16.2 — scan ahead for a plpgsql-flavoured `SELECT
-    /// <projection> INTO <var> [FROM …]` (mailrs round-10
-    /// migrate-042). Returns `(rebuilt_select_without_into,
-    /// var_name)` when the pattern matches; `None` for
-    /// regular SELECTs (those go through the embedded-SQL
-    /// path). Token-stream surgery so the rebuilt SELECT
-    /// parses through the regular `parse_select_stmt`.
-    #[allow(clippy::too_many_lines)]
-    fn try_parse_plpgsql_select_into(
-        &mut self,
-    ) -> Result<Option<(SelectStatement, String)>, ParseError> {
-        // Scan forward from `self.pos + 1` (past Token::Select)
-        // for Token::Into at paren-depth 0, stopping at the
-        // first `;`, `END`, `ELSE`, `ELSIF` keyword that would
-        // end the plpgsql statement.
-        let start = self.pos;
-        let mut into_pos: Option<usize> = None;
-        let mut depth: i32 = 0;
-        let mut i = start + 1;
-        while i < self.tokens.len() {
-            match &self.tokens[i] {
-                Token::LParen => depth += 1,
-                Token::RParen => depth -= 1,
-                Token::Semicolon if depth == 0 => break,
-                Token::Ident(s)
-                    if depth == 0
-                        && (s.eq_ignore_ascii_case("end")
-                            || s.eq_ignore_ascii_case("else")
-                            || s.eq_ignore_ascii_case("elsif")) =>
-                {
-                    break;
-                }
-                Token::Into if depth == 0 => {
-                    into_pos = Some(i);
-                    break;
-                }
-                _ => {}
-            }
-            i += 1;
-        }
-        let Some(into_at) = into_pos else {
-            return Ok(None);
-        };
-        // the target variable, or a routine's `$n`
-        let var = match self.tokens.get(into_at + 1) {
-            Some(Token::Ident(s) | Token::QuotedIdent(s)) => s.clone(),
-            Some(Token::Placeholder(n)) => alloc::format!("${n}"),
-            other => {
-                return Err(self.err(alloc::format!(
-                    "expected variable name after SELECT … INTO, got {other:?}"
-                )));
-            }
-        };
-        // Find the end of the plpgsql SELECT INTO statement —
-        // same boundary rules as the depth-0 scan above.
-        let mut end = into_at + 2;
-        let mut depth2: i32 = 0;
-        while end < self.tokens.len() {
-            match &self.tokens[end] {
-                Token::LParen => depth2 += 1,
-                Token::RParen => depth2 -= 1,
-                Token::Semicolon if depth2 == 0 => break,
-                Token::Ident(s)
-                    if depth2 == 0
-                        && (s.eq_ignore_ascii_case("end")
-                            || s.eq_ignore_ascii_case("else")
-                            || s.eq_ignore_ascii_case("elsif")) =>
-                {
-                    break;
-                }
-                _ => {}
-            }
-            end += 1;
-        }
-        // Rebuild a token stream that represents the SELECT
-        // WITHOUT the INTO clause: [SELECT .. up-to-INTO] + [
-        // post-var tokens up to statement end]. Run the
-        // regular `parse_select_stmt` against it.
-        let mut rebuilt: Vec<Token> = Vec::with_capacity(end - start);
-        for j in start..into_at {
-            rebuilt.push(self.tokens[j].clone());
-        }
-        for j in (into_at + 2)..end {
-            rebuilt.push(self.tokens[j].clone());
-        }
-        rebuilt.push(Token::Eof);
-        let saved_pos = self.pos;
-        let saved_tokens = core::mem::replace(&mut self.tokens, rebuilt);
-        self.pos = 0;
-        // parse_select_stmt → parse_bare_select consumes Token::Select itself.
-        if !matches!(self.peek(), Token::Select) {
-            self.tokens = saved_tokens;
-            self.pos = saved_pos;
-            return Err(self.err("plpgsql SELECT … INTO: rebuilt stream missing SELECT".into()));
-        }
-        let sel = self.parse_select_stmt();
-        self.tokens = saved_tokens;
-        self.pos = end;
-        let sel = sel?;
-        let Statement::Select(body) = sel else {
-            return Err(self.err(alloc::format!(
-                "plpgsql SELECT … INTO: rebuilt SELECT did not produce a Select node, got {sel:?}"
-            )));
-        };
-        Ok(Some((body, var)))
     }
 
     fn parse_plpgsql_assign_target(&mut self) -> Result<AssignTarget, ParseError> {
