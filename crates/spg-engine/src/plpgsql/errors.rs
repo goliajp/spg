@@ -111,9 +111,8 @@ pub(crate) fn with_frame(e: EvalError, trace: &crate::triggers::Trace<'_>) -> Ev
         return e;
     }
     let (inner, before) = split_context(e);
-    // an error of analysing the statement PG quotes as QUERY, not as a line
     let code = crate::sqlstate::error_to_wire(&EngineError::Eval(inner.clone())).0;
-    if code.starts_with("42") {
+    if quoted_as_query(&code, trace.at.get().1) {
         *trace.text.borrow_mut() = None;
     }
     let frame = trace.context();
@@ -149,4 +148,12 @@ pub(crate) fn inner_context(e: &TriggerError) -> Option<alloc::string::String> {
             .map(|(_, c)| alloc::string::String::from(c)),
         _ => None,
     }
+}
+
+/// Whether PG reports an error with `code`, in a statement of `kind`, as
+/// a QUERY rather than a CONTEXT line quoting it: one of analysing the
+/// statement (class 42, but for a privilege, which is checked as it runs),
+/// or a literal that does not read as an assignment's type.
+pub(crate) fn quoted_as_query(code: &str, kind: &str) -> bool {
+    (code.starts_with("42") && code != "42501") || (code == "22P02" && kind == "assignment")
 }

@@ -158,6 +158,7 @@ pub fn trigger_error_to_engine(e: TriggerError) -> crate::EngineError {
         TriggerError::Sql {
             sqlstate, message, ..
         } => crate::EngineError::Raised { sqlstate, message },
+        TriggerError::EvalFailed { cause, .. } => crate::EngineError::Eval(cause),
         other => crate::EngineError::Unsupported(alloc::format!("{other}")),
     }
 }

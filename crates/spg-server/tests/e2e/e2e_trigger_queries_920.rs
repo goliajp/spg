@@ -90,10 +90,16 @@ fn a_trigger_body_queries_other_tables() {
         ok(&mut s, sql);
     }
     let r = run(&mut s, "INSERT INTO p VALUES (1, 0)", "");
-    let e = r.error.unwrap_or_default();
-    assert!(
-        e.starts_with("42501: ") && e.contains("permission denied for table u"),
-        "{e}"
+    assert_eq!(
+        r.error.as_deref(),
+        Some("42501: permission denied for table u")
+    );
+    assert_eq!(
+        r.context.as_deref(),
+        Some(
+            "PL/pgSQL assignment \"NEW.b := (SELECT count(*) FROM u)\"\n\
+             PL/pgSQL function pc() line 1 at assignment"
+        )
     );
     ok(&mut s, "RESET ROLE");
     ok(&mut s, "GRANT SELECT ON u TO w");

@@ -250,19 +250,12 @@ impl Engine {
         *engine_cell.borrow_mut().active_catalog_mut() = before;
         // PostgreSQL's CONTEXT line, from the statement the walker was on
         if trace.at.get().0 > 0 {
-            // an error of analysing the statement (class 42: a relation that
-            // does not exist) PG quotes as QUERY, not as the first line
-            // and a literal that does not read as an assignment's type is
-            // a parse error there too
-            let code = |e: &EngineError| crate::sqlstate::error_to_wire(e).0;
-            let parsed = matches!(&e, triggers::TriggerError::EvalFailed { cause, .. }
-                if code(&EngineError::Eval(cause.clone())) == "22P02")
-                && trace.at.get().1 == "assignment";
-            let analysis = parsed
-                || failed_with
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|e| code(e).starts_with("42"));
+            // an error PG reports as QUERY has no line quoting the statement
+            let code = match failed_with.borrow().as_ref() {
+                Some(f) => crate::sqlstate::error_to_wire(f).0,
+                None => triggers::error_state(&e),
+            };
+            let analysis = errors::quoted_as_query(&code, trace.at.get().1);
             if analysis {
                 *trace.text.borrow_mut() = None;
             }

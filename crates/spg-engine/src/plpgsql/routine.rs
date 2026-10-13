@@ -91,9 +91,17 @@ pub(crate) fn with_arguments(
 
 /// `f(integer, text)`: a routine as an error's CONTEXT line names it.
 pub(crate) fn routine_label(def: &FunctionDef) -> String {
+    // PG qualifies a routine its search path does not find; public's is
+    // the one the default path finds
+    let schema = spg_sql::namespace::schema_of(&def.name);
+    let qualified = if schema.is_empty() || schema == "public" {
+        String::from(spg_sql::namespace::bare_of(&def.name))
+    } else {
+        spg_sql::namespace::display_key(&def.name)
+    };
     alloc::format!(
         "{}({})",
-        spg_sql::namespace::bare_of(&def.name),
+        qualified,
         crate::system_catalog::canonical_arg_types(&spg_storage::signature::input_args(
             &def.args_repr
         ))

@@ -122,6 +122,8 @@ pub(crate) fn fire_row_trigger_reading(
         into,
     )?;
     let mut current_new = new_row;
+    let label = crate::plpgsql::routine_label(function);
+    let trace = Trace::new(&label);
     let ctx = BodyCtx {
         function: &function.name,
         table_name,
@@ -136,7 +138,7 @@ pub(crate) fn fire_row_trigger_reading(
         set_sink: None,
         write_resolver: None,
         savepoint: None,
-        trace: None,
+        trace: Some(&trace),
         rows: core::cell::Cell::new(0),
     };
     let mut deferred: Vec<DeferredEmbeddedStmt> = Vec::new();
@@ -147,7 +149,16 @@ pub(crate) fn fire_row_trigger_reading(
         &mut locals,
         &ctx,
         &mut deferred,
-    )? {
+    )
+    .map_err(|e| {
+        // the error names where in the function it happened
+        let cause = crate::plpgsql::errors::into_eval_error(e);
+        let cause = crate::plpgsql::errors::with_frame(cause, &trace);
+        TriggerError::EvalFailed {
+            function: function.name.clone(),
+            cause,
+        }
+    })? {
         BodyOutcome::Return(target) => resolve_return(target, current_new, old_row),
         // Body fell off without an explicit RETURN. PL/pgSQL
         // default is `RETURN NULL`; we mirror — the BEFORE
