@@ -6548,7 +6548,7 @@ impl Engine {
         })
     }
 
-    /// v7.39 (round 260) — swap a domain definition in place.
+    /// Swap a domain definition in place.
     fn replace_domain(
         &mut self,
         name: &str,
@@ -6559,10 +6559,7 @@ impl Engine {
         Ok(())
     }
 
-    /// v7.17.0 Phase 1.5 — `CREATE DOMAIN name AS base [DEFAULT
-    /// expr] [NOT NULL] [CHECK (expr)]*` engine path. Stores the
-    /// base type + Display-rendered CHECK / DEFAULT sources so
-    /// INSERT/UPDATE on bound columns can re-eval the checks.
+    /// `CREATE DOMAIN`: the base type, and the CHECK / DEFAULT sources writes re-evaluate.
     pub(crate) fn exec_create_domain(
         &mut self,
         mut s: spg_sql::ast::CreateDomainStatement,
@@ -6595,6 +6592,9 @@ impl Engine {
                 base_type = pd.base_type;
                 base_domain = Some(parent.clone());
             } else if cat.enum_types().contains_key(parent) {
+                base_domain = Some(parent.clone());
+            } else if cat.composite_types().contains_key(parent) {
+                base_type = spg_storage::DataType::Jsonb;
                 base_domain = Some(parent.clone());
             } else {
                 return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(

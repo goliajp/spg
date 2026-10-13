@@ -45,6 +45,8 @@ impl Engine {
             return Ok(());
         }
         if let Some(dom) = cat.domain_types().get(&name) {
+            // a domain over a row type holds that type's rows
+            col.user_composite_type = cat.domain_composite_base(&name).map(String::from);
             col.user_domain_type = Some(name);
             if array {
                 col.ty = crate::user_type_arrays::array_of(dom.base_type).ok_or_else(|| {
@@ -88,6 +90,16 @@ impl Engine {
                     values: alloc::vec::Vec::new(),
                 };
                 let v = crate::eval::eval_expr(&expr, &row, &ctx).map_err(EngineError::Eval)?;
+                // a row type's default takes that type's field names
+                let comp =
+                    (col.user_composite_type.as_ref()).and_then(|c| cat.composite_types().get(c));
+                let v = match comp {
+                    Some(def) => {
+                        crate::eval::apply_composite_cast_pub(v.into_owned(), def, Some(cat))
+                            .map_err(EngineError::Eval)?
+                    }
+                    None => v,
+                };
                 col.default = Some(crate::conversions::coerce_value(
                     v, base_type, &col.name, 0,
                 )?);

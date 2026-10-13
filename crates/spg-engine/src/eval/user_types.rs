@@ -55,6 +55,18 @@ pub(crate) fn apply_domain_constraints<'a>(
     {
         apply_enum_cast(v.clone(), en.1, en.0)?;
     }
+    // a domain over a row type holds that type's rows, its stored form too
+    let v = match cat
+        .domain_composite_base(name)
+        .and_then(|c| cat.composite_types().get(c).map(|d| (c, d)))
+    {
+        Some((c, comp)) => {
+            let ctx = EvalContext::new(&[], None).with_catalog(cat);
+            let v = resolve::json_to_composite(&v, c, &ctx).unwrap_or_else(|| v.into_owned());
+            apply_composite_cast_in(v, comp, Some(cat))?
+        }
+        None => v,
+    };
     chain.reverse();
     for owner in chain {
         apply_domain_checks_of(&v, owner, name)?;

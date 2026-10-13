@@ -3493,10 +3493,7 @@ pub(crate) fn enforce_check_constraints(
     catalog: &Catalog,
     table_name: &str,
     rows: &[alloc::vec::Vec<spg_storage::Value<'static>>],
-    // v7.39 (round 525) — the session. A CHECK may name a session
-    // setting, and PG evaluates it in the session that is writing;
-    // without it `CHECK (a = current_setting('app.tenant'))` failed the
-    // INSERT outright with "unrecognized configuration parameter".
+    // the writing session, whose settings a CHECK may read
     sess: Option<&crate::eval::DmlSession>,
 ) -> Result<(), EngineError> {
     let table = catalog.get(table_name).ok_or_else(|| {
@@ -3523,10 +3520,7 @@ pub(crate) fn enforce_check_constraints(
         else {
             continue;
         };
-        // v7.39 (round 260) — carry each CHECK's NAME so the violation
-        // message can report the constraint that actually failed rather
-        // than the auto-name of the domain itself (they differ once a
-        // domain has more than one check, or an ALTER-added named one).
+        // each CHECK with its name, which the violation reports
         let mut parsed_for_col: alloc::vec::Vec<(alloc::string::String, alloc::rc::Rc<Expr>)> =
             alloc::vec::Vec::with_capacity(dom.checks.len());
         for chk in &dom.checks {
@@ -3614,12 +3608,18 @@ pub(crate) fn enforce_check_constraints(
                 .get(*col_idx)
                 .cloned()
                 .unwrap_or(spg_storage::Value::Null);
-            let synth_cols = alloc::vec![spg_storage::ColumnSchema::new(
+            let mut value = spg_storage::ColumnSchema::new(
                 "value",
                 schema.columns[*col_idx].ty,
                 schema.columns[*col_idx].nullable,
-            )];
+            );
+            value.user_composite_type = schema.columns[*col_idx].user_composite_type.clone();
+            let synth_cols = alloc::vec![value];
             let mut synth_ctx = eval::EvalContext::new(&synth_cols, None);
+            // a row type's cell is read back from its stored form
+            if synth_cols[0].user_composite_type.is_some() {
+                synth_ctx = synth_ctx.with_catalog(catalog);
+            }
             if let Some(s) = sess {
                 synth_ctx = synth_ctx.with_session(s);
             }
@@ -3634,8 +3634,6 @@ pub(crate) fn enforce_check_constraints(
                     ))
                 })?;
                 if matches!(v, spg_storage::Value::Bool(false)) {
-                    // v7.39 (round 220) — PG's exact 23514 domain phrasing
-                    // (constraint auto-name `<domain>_check`), as a cast says.
                     return Err(EngineError::Unsupported(alloc::format!(
                         "value for domain {} violates check constraint \"{cname}\"",
                         spg_sql::namespace::display_key(dname)

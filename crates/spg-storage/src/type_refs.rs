@@ -1,6 +1,5 @@
-//! Where a user-defined type is used: table columns, composite type
-//! fields and domains built on another type. Renaming the type follows
-//! every use; dropping it has to ask about them.
+//! Where a user-defined type is used: table columns, composite fields and domains over it.
+//! Renaming the type follows every use; dropping it has to ask about them.
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -20,8 +19,7 @@ pub enum TypeUse {
 }
 
 impl Catalog {
-    /// `ALTER TYPE old RENAME TO new`, for whichever user type map holds it;
-    /// `false` when none does (the caller words the refusals).
+    /// `ALTER TYPE old RENAME TO new` for whichever map holds it; `false` when none does.
     pub fn rename_type(&mut self, old: &str, new: &str) -> bool {
         let kind = if self.enum_types.contains_key(old) {
             NonTableKind::EnumType
@@ -67,10 +65,23 @@ impl Catalog {
     /// The enum a domain is declared over, through any domains between.
     #[must_use]
     pub fn domain_enum_base(&self, domain: &str) -> Option<&str> {
+        self.domain_root(domain)
+            .filter(|b| self.enum_types.contains_key(*b))
+    }
+
+    /// The composite type a domain is declared over, through any domains between.
+    #[must_use]
+    pub fn domain_composite_base(&self, domain: &str) -> Option<&str> {
+        self.domain_root(domain)
+            .filter(|b| self.composite_types.contains_key(*b))
+    }
+
+    /// The user type, not itself a domain, at the bottom of a domain's bases.
+    fn domain_root(&self, domain: &str) -> Option<&str> {
         let mut cur = domain;
         for _ in 0..self.domain_types.len() {
             let base = self.domain_types.get(cur)?.base_domain.as_deref()?;
-            if self.enum_types.contains_key(base) {
+            if !self.domain_types.contains_key(base) {
                 return Some(base);
             }
             cur = base;
@@ -78,8 +89,7 @@ impl Catalog {
         None
     }
 
-    /// Every place that names the type keyed `key`: columns in table
-    /// order, then composite fields, then domains.
+    /// Every place naming `key`: columns (a domain's by the domain), composite fields, domains.
     #[must_use]
     pub fn type_uses(&self, key: &str) -> Vec<TypeUse> {
         let mut out = Vec::new();
@@ -88,12 +98,10 @@ impl Catalog {
                 continue;
             };
             for c in &t.schema().columns {
-                let named = [
-                    &c.user_enum_type,
-                    &c.user_domain_type,
-                    &c.user_composite_type,
-                ];
-                if named.iter().any(|n| n.as_deref() == Some(key)) {
+                let named = (c.user_domain_type.as_ref())
+                    .or(c.user_enum_type.as_ref())
+                    .or(c.user_composite_type.as_ref());
+                if named.map(String::as_str) == Some(key) {
                     out.push(TypeUse::Column {
                         table: table.clone(),
                         column: c.name.clone(),
@@ -156,8 +164,7 @@ impl Catalog {
         }
     }
 
-    /// Remove one field of a composite type, as a CASCADE from the type it
-    /// used does.
+    /// Remove one field of a composite type, as a CASCADE from the type it used does.
     pub fn drop_composite_field(&mut self, composite: &str, field: &str) {
         self.mark_nontable_dirty(NonTableKind::CompositeType, composite);
         if let Some(def) = self.composite_types.make_mut().get_mut(composite)
@@ -202,8 +209,7 @@ impl Catalog {
         gone
     }
 
-    /// v7.17.0 Phase 1.5 — install a DOMAIN. Errors on collision
-    /// with an existing domain.
+    /// Install a DOMAIN; a name taken by a domain is refused.
     pub fn create_domain_type(&mut self, def: DomainDef) -> Result<(), StorageError> {
         if self.domain_types.contains_key(&def.name) {
             return Err(StorageError::Corrupt(format!(
@@ -217,7 +223,7 @@ impl Catalog {
         Ok(())
     }
 
-    /// v7.17.0 Phase 1.5 — drop a DOMAIN by name.
+    /// Drop a DOMAIN by name.
     pub fn drop_domain_type(&mut self, name: &str) -> bool {
         self.mark_nontable_dirty(NonTableKind::DomainType, name);
         let gone = self.domain_types.make_mut().remove(name).is_some();
@@ -255,15 +261,13 @@ impl Catalog {
         gone
     }
 
-    /// A domain's new definition in place of its old one (`ALTER DOMAIN`):
-    /// the same type, so the same OID.
+    /// A domain's new definition in place of its old one (`ALTER DOMAIN`), same OID.
     pub fn replace_domain_type(&mut self, def: DomainDef) {
         self.mark_nontable_dirty(NonTableKind::DomainType, &def.name);
         self.domain_types.make_mut().insert(def.name.clone(), def);
     }
 
-    /// `ALTER TYPE … ADD VALUE`, at the end or before/after a label;
-    /// `Ok(false)` when `if_not_exists` met a label the enum has.
+    /// `ALTER TYPE … ADD VALUE`; `Ok(false)` when `if_not_exists` met a label it has.
     pub fn add_enum_value(
         &mut self,
         type_name: &str,
@@ -281,7 +285,6 @@ impl Catalog {
             if if_not_exists {
                 return Ok(false);
             }
-            // v7.39 (read01 round 49) — PG wording (42710 at the wire).
             return Err(StorageError::Corrupt(format!(
                 "enum label \"{label}\" already exists"
             )));
@@ -307,10 +310,7 @@ impl Catalog {
         Ok(true)
     }
 
-    /// v7.39 (read01 round 49) — `ALTER TYPE t RENAME VALUE 'old' TO 'new'`.
-    /// The parser used to swallow this form as a no-op, so the rename was
-    /// accepted and silently ignored. Renaming in place keeps the label's
-    /// sort position, which is what PG does (enumsortorder is untouched).
+    /// `ALTER TYPE t RENAME VALUE 'old' TO 'new'` in place, keeping the sort position.
     pub fn rename_enum_value(
         &mut self,
         type_name: &str,

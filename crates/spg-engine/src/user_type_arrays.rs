@@ -19,6 +19,12 @@ pub(crate) fn column_user_type<'c>(
     col: &'c ColumnSchema,
 ) -> Option<(&'c str, bool)> {
     let is_array = crate::conversions::array_element_type(col.ty).is_some();
+    // a domain over a row type is the domain
+    if let Some(k) = col.user_domain_type.as_deref()
+        && col.user_composite_type.is_some()
+    {
+        return Some((k, false));
+    }
     if let Some(k) = col.user_composite_type.as_deref() {
         return cat
             .composite_types()
