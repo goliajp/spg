@@ -4711,8 +4711,7 @@ impl Engine {
         foreign_keys: Vec<spg_sql::ast::ForeignKeyConstraint>,
         inline_pk_columns: &[String],
     ) -> Result<TableSchema, EngineError> {
-        // v7.39 (round 711) — the inline PK's timing clause, captured
-        // before `columns` is consumed into the schema below.
+        // the inline PK's timing and name, before `columns` is consumed
         let inline_pk_timing: (bool, bool) =
             columns
                 .iter()
@@ -4723,11 +4722,11 @@ impl Engine {
                         acc.1 | c.constraint_initially_deferred,
                     )
                 });
-        // v7.9.19 — table-level constraints: PRIMARY KEY (a, b, ...)
-        // and UNIQUE (a, b, ...). Each builds a BTree index on the
-        // leading column (the existing single-column storage tier)
-        // and registers a UniquenessConstraint on the schema for
-        // INSERT-time enforcement of the full tuple. mailrs G1/G6.
+        let inline_pk_name = columns
+            .iter()
+            .find_map(|c| c.constraint_names.primary_key.clone());
+        // a table-level PRIMARY KEY or UNIQUE indexes its leading column and
+        // registers a UniquenessConstraint enforcing the whole tuple
         let mysql = self.sess().speaks_mysql;
         let mut cols = columns
             .into_iter()
@@ -5010,8 +5009,7 @@ impl Engine {
                     nulls_not_distinct: false,
                     deferrable: inline_pk_timing.0,
                     initially_deferred: inline_pk_timing.1,
-                    // Inline `col INT PRIMARY KEY` carries no name.
-                    name: None,
+                    name: inline_pk_name,
                 });
             }
         }
@@ -7606,6 +7604,7 @@ pub(crate) fn enforce_enum_label(
 pub(crate) fn column_def_to_schema(c: ColumnDef, mysql: bool) -> Result<ColumnSchema, EngineError> {
     let ty = column_type_to_data_type(c.ty);
     let mut schema = ColumnSchema::new(c.name.clone(), ty, c.nullable);
+    schema.not_null_name = c.constraint_names.not_null.clone();
     // user_type_ref is the raw ident the parser couldn't resolve
     // to a built-in; classification into enum vs domain happens
     // at exec_create_table where we have catalog access. We

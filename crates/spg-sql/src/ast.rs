@@ -2966,6 +2966,17 @@ impl IdentityKind {
     }
 }
 
+/// The names a column definition gives its constraints, each `None` where
+/// the constraint is unnamed (or absent) and takes the generated name.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ColumnConstraintNames {
+    pub not_null: Option<String>,
+    pub primary_key: Option<String>,
+    pub unique: Option<String>,
+    /// Each `CHECK` in the order written, with its name.
+    pub checks: Vec<(Option<String>, Expr)>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::struct_excessive_bools)] // grammar-driven; each flag maps to a distinct PG column-constraint keyword
 pub struct ColumnDef {
@@ -2980,16 +2991,10 @@ pub struct ColumnDef {
     /// per such column and fills the slot when INSERT leaves it
     /// unbound (omitted from a column-list INSERT or explicitly NULL).
     pub auto_increment: bool,
-    /// v7.9.13 — inline `PRIMARY KEY` column constraint. mailrs
-    /// migration follow-up F1. Implies `NOT NULL`. Engine creates
-    /// an implicit BTree index named `<table>_pkey` over this
-    /// column at CREATE TABLE time, satisfying the parent-side
-    /// index requirement for any FOREIGN KEY pointing at it.
+    /// An inline `PRIMARY KEY`; implies `NOT NULL`, and its index is
+    /// `<table>_pkey` unless named.
     pub is_primary_key: bool,
-    /// v7.13.0 — inline `UNIQUE` column constraint
-    /// (mailrs round-5 G2). The CREATE TABLE handler folds this
-    /// into a single-column `TableConstraint::Unique` so the
-    /// engine path stays uniform with table-level UNIQUE.
+    /// An inline `UNIQUE`, folded into a table-level one.
     pub is_unique: bool,
     /// v7.38 (read01 P4.19) — `UNIQUE NULLS NOT DISTINCT` (PG 15+) on the
     /// inline column constraint: treat NULL keys as equal so only one NULL
@@ -3001,36 +3006,22 @@ pub struct ColumnDef {
     /// since this round so the fold into the table-level constraint keeps it.
     pub constraint_deferrable: bool,
     pub constraint_initially_deferred: bool,
-    /// v7.13.0 — inline `CHECK (<expr>)` column constraint
-    /// (mailrs round-5 G3). Stored alongside the column so the
-    /// CREATE TABLE handler can fold these into table-level
-    /// CHECK constraints. Multiple inline CHECKs on the same
-    /// column are concatenated with AND at the table level.
+    /// The column's `CHECK`s ANDed together (each one, named, is in
+    /// `constraint_names.checks`).
     pub check: Option<Expr>,
     /// A column `CHECK` written `NO INHERIT`.
     pub check_no_inherit: bool,
-    /// v7.17.0 Phase 1.4 — user-defined type reference. When the
-    /// parser sees an unknown column-type ident (anything not in
-    /// the built-in `parse_column_type_name` table), it sets
-    /// `ty = ColumnTypeName::Text` and records the original name
-    /// here. The engine resolves at CREATE TABLE time: if a
-    /// catalog enum/domain with this name exists, the column is
-    /// bound to it (label-checked on INSERT for enums; CHECK-
-    /// constrained for domains); otherwise the CREATE TABLE
-    /// errors with "unknown type".
+    /// The names `CONSTRAINT name` gives the column's constraints.
+    pub constraint_names: ColumnConstraintNames,
+    /// A type name the parser does not know (`ty` is then `Text`); the
+    /// engine binds it to an enum, domain or composite type, or refuses
+    /// the definition.
     pub user_type_ref: Option<String>,
     /// MySQL's `ON UPDATE CURRENT_TIMESTAMP`: an UPDATE that does not
     /// set this column sets it to the statement's clock.
     pub on_update_runtime: Option<Expr>,
-    /// v7.17.0 Phase 2.5 — text collation derived from the
-    /// post-fix `COLLATE <name>` clause (and / or the table-level
-    /// `COLLATE=<name>` for MySQL dumps that don't repeat it
-    /// per column). Pre-2.5 SPG accepted the clause and
-    /// discarded the name, leaving every column byte-compared
-    /// — a Tier-S silent failure when the customer expected
-    /// `_ci` / `case_insensitive` semantics. Parser normalises
-    /// the raw collation name into the variants in `Collation`.
-    /// Default `Binary` preserves the legacy compare path.
+    /// The text collation of `COLLATE <name>` (or MySQL's table-level
+    /// `COLLATE=<name>`), normalised to a `Collation`; `Binary` by default.
     pub collation: Collation,
     /// v7.39 (round 370, M4 P4a) — whether `collation` came from an
     /// explicit `COLLATE <name>` clause rather than the default. Under the

@@ -16,6 +16,7 @@ mod catalog_acls;
 pub(crate) use builtin_types::{
     name as builtin_type_name, oid_of as builtin_type_oid, typname as builtin_typname,
 };
+pub(crate) use catalog_acls::initial_relation_acls;
 mod conversions;
 mod dropped_attributes;
 mod function_oids;
@@ -33,6 +34,8 @@ mod triggerdef;
 mod type_procs;
 mod user_array_types;
 mod user_collations;
+mod view_rules;
+pub(crate) use view_rules::{view_of_rule, view_rule_def};
 pub(crate) mod user_types;
 
 pub(crate) use function_oids::{
@@ -1943,53 +1946,8 @@ pub(crate) fn synth_pg_depend(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'sta
         ColumnSchema::new("refobjsubid", DataType::Int, false),
         ColumnSchema::new("deptype", DataType::Char1, false),
     ];
-    // 7.38.1 S5.2 — views and materialized views DEPEND on the
-    // relations their body reads, and pg_dump orders its output by
-    // walking exactly these edges: with an empty pg_depend it sorted
-    // mv1 before the table it selects from and the restore died on
-    // "relation does not exist". classid/refclassid are pg_class
-    // (1259), deptype 'n' (normal), one edge per body relation whose
-    // name resolves. The body is SPG's own stored SQL; the FROM list
-    // comes from the parser, not from guessing at text.
-    let mut rows: Vec<Row<'static>> = Vec::new();
-    let mut push_edges = |body: &str, self_oid: i64, rows: &mut Vec<Row<'static>>| {
-        let Ok(spg_sql::ast::Statement::Select(sel)) =
-            spg_sql::parser::parse_statement_with(body, spg_sql::lexer::Dialect::PG)
-        else {
-            return;
-        };
-        for tname in crate::transaction::read_tables_of(&spg_sql::ast::Statement::Select(sel)) {
-            if let Some(ref_oid) = relation_oid(cat, &tname) {
-                rows.push(Row::new(alloc::vec![
-                    Value::BigInt(1259),
-                    Value::BigInt(self_oid),
-                    Value::Int(0),
-                    Value::BigInt(1259),
-                    Value::BigInt(ref_oid),
-                    Value::Int(0),
-                    char1("n"), // deptype
-                ]));
-            }
-        }
-    };
-    for (vname, def) in cat.views_all() {
-        if cat.listed_name(vname).is_none() {
-            continue;
-        }
-        // 9.0.1 (C9) — the KEY, not the name a client reads. Two
-        // relations in two schemas share one name, and resolving by
-        // name handed BOTH of them the first one's oid: `pg_class`
-        // published two rows under one oid, which stops `pg_dump`
-        // outright (`query returned 2 rows instead of one`).
-        if let Some(self_oid) = relation_oid(cat, vname) {
-            push_edges(&def.body, self_oid, &mut rows);
-        }
-    }
-    for (mname, body) in cat.materialized_views() {
-        if let Some(self_oid) = relation_oid(cat, mname) {
-            push_edges(body, self_oid, &mut rows);
-        }
-    }
+    // a view's dependencies are its _RETURN rule's, which pg_dump orders by
+    let mut rows: Vec<Row<'static>> = view_rules::view_rule_depend_rows(cat);
     // 8.0.3 — a sequence OWNED BY a column depends on that column:
     // automatically ('a') for a SERIAL column, internally ('i') for an
     // identity one. Measured on PG 18.6. `pg_dump` reads exactly these
@@ -19732,19 +19690,19 @@ pub(crate) fn synth_pg_rewrite(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'st
                 Value::text("O"),
                 Value::Bool(r.instead),
                 if r.when_condition.is_empty() {
-                    Value::Null
+                    Value::text("<>")
                 } else {
                     Value::text(r.when_condition.clone())
                 },
                 Value::text(r.commands.join("; ")),
             ])
         })
+        .chain(view_rules::view_rule_rows(cat))
         .collect();
     (schema, rows)
 }
 
-/// The oid band `pg_rewrite` rows occupy, kept away from the other synth
-/// catalogues so a rule oid can only ever resolve to a rule.
+/// The oid band of user rules, apart from every other catalog's oids.
 pub(crate) const RULE_OID_BASE: i64 = 500_000;
 
 /// `pg_catalog.pg_rules`, one row per rule; `definition` is the CREATE RULE

@@ -86,6 +86,7 @@ mod e2e_cascade;
 mod e2e_cast_exists_920;
 mod e2e_catalog_acls_920;
 mod e2e_catalog_commit_witness_round795;
+mod e2e_catalog_init_privs_920;
 mod e2e_catalog_views_920;
 #[allow(
     clippy::cast_lossless,
@@ -141,6 +142,7 @@ mod e2e_clock_replay_920;
 mod e2e_collate_operand_types_920;
 mod e2e_collation_survives_restart;
 mod e2e_collations_920;
+mod e2e_column_constraint_names_920;
 mod e2e_column_grantor_920;
 mod e2e_column_grants_920;
 mod e2e_column_hint_920;
@@ -766,6 +768,7 @@ mod e2e_vector;
 mod e2e_view_acls_920;
 mod e2e_view_not_updatable_reasons_920;
 mod e2e_view_reads_as_owner_920;
+mod e2e_view_return_rules_920;
 mod e2e_view_star_920;
 mod e2e_viewdef_single_relation_920;
 mod e2e_violation_fields_920;

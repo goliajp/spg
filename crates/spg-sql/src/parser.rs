@@ -15110,13 +15110,11 @@ impl Parser {
                 foreign_keys.push(self.parse_table_level_fk()?);
             } else {
                 let (col, col_level_fk) = self.parse_column_def_with_fk()?;
-                // v7.13.0 — fold inline UNIQUE / CHECK column
-                // constraints into table-level entries so the
-                // engine path stays uniform.
+                // inline UNIQUE and CHECKs become table constraints
                 if col.is_unique {
                     table_constraints.push(crate::ast::TableConstraint::Unique {
                         using_index: None,
-                        name: None,
+                        name: col.constraint_names.unique.clone(),
                         columns: alloc::vec![col.name.clone()],
                         nulls_not_distinct: col.unique_nulls_not_distinct,
                         deferrable: col.constraint_deferrable,
@@ -15124,10 +15122,10 @@ impl Parser {
                         prefix_lengths: Vec::new(),
                     });
                 }
-                if let Some(check_expr) = col.check.clone() {
+                for (name, expr) in &col.constraint_names.checks {
                     table_constraints.push(crate::ast::TableConstraint::Check {
-                        name: None,
-                        expr: check_expr,
+                        name: name.clone(),
+                        expr: expr.clone(),
                         not_valid: false,
                         no_inherit: col.check_no_inherit,
                     });
@@ -17978,12 +17976,10 @@ impl Parser {
         let mut generated_stored_expr: Option<Box<Expr>> = None;
         let mut identity: Option<crate::ast::IdentityKind> = None;
         let mut identity_options: Option<crate::ast::SequenceOptions> = None;
+        let mut names = crate::ast::ColumnConstraintNames::default();
+        let mut pending_name: Option<String> = None;
         loop {
-            // v7.22 (mailrs round-13 gap 3) — PG 18 catalogs
-            // not-null constraints by name and pg_dump emits them
-            // inline: `id bigint CONSTRAINT contacts_id_not_null1
-            // NOT NULL`. Accept and discard the name; whatever
-            // constraint follows is parsed by the arms below.
+            // `CONSTRAINT name` names the constraint the next arm parses
             if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("constraint")) {
                 // v7.39 (round 308, V29) — a name on an inline
                 // REFERENCES belongs to the FOREIGN KEY, and the caller
@@ -18001,7 +17997,7 @@ impl Parser {
                     break;
                 }
                 self.advance();
-                let _name = self.expect_ident_like()?;
+                pending_name = Some(self.expect_ident_like()?);
                 continue;
             }
             // v7.39 (round 379) — MySQL's SHORT generated-column form
@@ -18222,6 +18218,7 @@ impl Parser {
                 self.advance();
                 nullable = false;
                 nullability_seen = true;
+                names.not_null = pending_name.take().or(names.not_null);
                 continue;
             }
             // v7.14.0 — MySQL accepts a bare `NULL` as an explicit
@@ -18300,6 +18297,7 @@ impl Parser {
                 self.advance(); // PRIMARY
                 self.advance(); // KEY
                 is_primary_key = true;
+                names.primary_key = pending_name.take();
                 if nullability_seen && nullable {
                     return Err(self.err(
                         "column declared NULL but inline PRIMARY KEY implies NOT NULL".into(),
@@ -18309,9 +18307,7 @@ impl Parser {
                 nullability_seen = true;
                 continue;
             }
-            // v7.13.0 — inline `UNIQUE` column constraint
-            // (mailrs round-5 G2). Fold into a single-column
-            // table-level UNIQUE at CREATE TABLE post-process time.
+            // inline `UNIQUE`, folded into a table-level one by CREATE TABLE
             if let Token::Ident(s) = self.peek()
                 && s.eq_ignore_ascii_case("unique")
             {
@@ -18320,6 +18316,7 @@ impl Parser {
                 }
                 self.advance();
                 is_unique = true;
+                names.unique = pending_name.take();
                 // v7.38 (read01 P4.19) — optional `NULLS [NOT] DISTINCT`
                 // (PG 15+); default is NULLS DISTINCT per the SQL standard.
                 if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("nulls")) {
@@ -18337,10 +18334,8 @@ impl Parser {
                 }
                 continue;
             }
-            // v7.13.0 — inline `CHECK (<expr>)` column constraint
-            // (mailrs round-5 G3). PG semantics: column-level
-            // CHECK is equivalent to a table-level CHECK. Multiple
-            // inline CHECKs on the same column AND together.
+            // inline `CHECK (<expr>)`, a table-level CHECK in PG; each one
+            // stays its own constraint
             if let Token::Ident(s) = self.peek()
                 && s.eq_ignore_ascii_case("check")
             {
@@ -18361,6 +18356,7 @@ impl Parser {
                 }
                 self.advance();
                 check_no_inherit |= self.parse_no_inherit_suffix();
+                names.checks.push((pending_name.take(), pred.clone()));
                 check = Some(match check.take() {
                     Some(prev) => Expr::Binary {
                         op: BinOp::And,
@@ -18386,6 +18382,7 @@ impl Parser {
             constraint_initially_deferred,
             check,
             check_no_inherit,
+            constraint_names: names,
             user_type_ref,
             on_update_runtime,
             collation,

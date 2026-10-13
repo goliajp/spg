@@ -15921,8 +15921,7 @@ fn apply_function_dispatch(
                         .join(", ");
                     return Ok(Value::text(alloc::format!("EXCLUDE USING {am} ({elems})")));
                 }
-                // NOT NULL constraints (PG 18) — `{t}_{col}_not_null` for
-                // every NOT NULL column (incl. implicit-from-PK).
+                // a NOT NULL constraint, by its given or generated name
                 let pk_cols: alloc::collections::BTreeSet<usize> = t
                     .schema()
                     .uniqueness_constraints
@@ -15934,7 +15933,10 @@ fn apply_function_dispatch(
                     if col.nullable && !pk_cols.contains(&i) {
                         continue;
                     }
-                    if alloc::format!("{tname}_{}_not_null", col.name) == bare {
+                    if col.not_null_name.as_deref().map_or_else(
+                        || alloc::format!("{tname}_{}_not_null", col.name) == bare,
+                        |n| n == bare,
+                    ) {
                         return Ok(Value::text(alloc::format!("NOT NULL {}", col.name)));
                     }
                 }
@@ -15983,12 +15985,8 @@ fn apply_function_dispatch(
                 Err(detail) => Err(EvalError::TypeMismatch { detail }),
             }
         }
-        // pg_get_viewdef(view [, pretty]) — REAL: SPG's catalog
-        // keeps every view's SQL body; look it up by name (regclass
-        // text form; 'public.' qualification stripped). The pretty
-        // flag is accepted and ignored — SPG returns the body as
-        // written. Numeric-oid input can't map (synthetic oids) →
-        // NULL.
+        // pg_get_viewdef(view [, pretty]): the stored body, found by oid,
+        // regclass or name
         "pg_get_viewdef" => {
             // v7.39 (round 337, V62) — a `::regclass` argument is accepted.
             // It answered NULL, and `::regclass` is the form PG's own
@@ -16139,13 +16137,15 @@ fn apply_function_dispatch(
             let (Some(cat), Some(oid)) = (ctx.catalog, oid_arg(args.first())) else {
                 return Ok(Value::Null);
             };
+            let pretty = matches!(args.get(1), Some(Value::Bool(true)));
+            if let Some(view) = crate::system_catalog::view_of_rule(oid) {
+                return crate::system_catalog::view_rule_def(view, pretty, ctx);
+            }
             let idx = usize::try_from(oid - crate::system_catalog::RULE_OID_BASE).ok();
             let Some(rule) = idx.and_then(|i| cat.rules().get(i)) else {
                 return Ok(Value::Null);
             };
-            // The pretty spelling drops the schema qualification; that is
-            // the only thing the second argument changes here (measured).
-            let pretty = matches!(args.get(1), Some(Value::Bool(true)));
+            // the pretty spelling drops the schema qualification (measured)
             Ok(Value::text(crate::system_catalog::render_rule_def(
                 rule,
                 !pretty,

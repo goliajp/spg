@@ -44,6 +44,11 @@ impl Engine {
         // the inline `CHECK (…)` on an ADD COLUMN
         let inline_check = column.check.clone().map(|e| e.to_string());
         let inline_no_inherit = column.check_no_inherit;
+        let inline_check_name = column
+            .constraint_names
+            .checks
+            .first()
+            .and_then(|c| c.0.clone());
         let inline_key = inline_key_of(&column);
         let identity_options = column
             .identity
@@ -85,10 +90,7 @@ impl Engine {
         };
         let serial = col_schema.auto_increment;
         let table_key = table.schema().name.clone();
-        // v7.39.9 — MySQL says where the column goes, and means it:
-        // measured on 9.7.2, `AFTER a` lands it at ordinal 3 and pushes
-        // the old third column to 4. Appending instead would answer a
-        // different `SELECT *`.
+        // MySQL's `AFTER a` / `FIRST` places the column (measured on 9.7.2)
         match &position {
             None => table.add_column(col_schema, fill_value),
             Some(spg_sql::ast::ColumnPosition::First) => {
@@ -121,16 +123,13 @@ impl Engine {
             .active_catalog_mut()
             .get_by_key_mut(&table_key)
             .expect("the column was just added");
-        // The column exists before the CHECK is validated, because the
-        // predicate is written in terms of it. PG validates against the
-        // rows already there and refuses the whole statement if any fails
-        // — measured: adding `e text CHECK (e IS NOT NULL)` to a table
-        // with a row errors ("is violated by some row"), while the same
-        // column with a DEFAULT that satisfies it succeeds. On refusal the
-        // column has to come back out; nothing else has happened yet.
+        // the CHECK is validated against the rows there once the column
+        // exists, as PG does; a refusal takes the column back out
         if let Some(src) = inline_check {
             let pos = table.schema().columns.len() - 1;
-            let name = alloc::format!("{tbl}_{col_name}_check");
+            let name = inline_check_name
+                .clone()
+                .unwrap_or_else(|| alloc::format!("{tbl}_{col_name}_check"));
             if let Err(e) =
                 crate::constraints::validate_check_against_existing_rows(table, tbl, &name, &src)
             {
@@ -141,10 +140,8 @@ impl Engine {
                 .schema_mut()
                 .checks
                 .push(spg_storage::CheckConstraint {
-                    // Unnamed: `pg_check_connames` synthesises PG's
-                    // `<table>_<column>_check` from the referenced column, the
-                    // same name the CREATE TABLE spelling gets.
-                    name: None,
+                    // unnamed, `pg_check_connames` gives it PG's generated name
+                    name: inline_check_name,
                     expr: src,
                     validated: true,
                     no_inherit: inline_no_inherit,
@@ -279,7 +276,7 @@ fn inline_key_of(column: &ColumnDef) -> Option<spg_sql::ast::TableConstraint> {
     let columns = alloc::vec![column.name.clone()];
     if column.is_primary_key {
         Some(C::PrimaryKey {
-            name: None,
+            name: column.constraint_names.primary_key.clone(),
             columns,
             deferrable: column.constraint_deferrable,
             initially_deferred: column.constraint_initially_deferred,
@@ -287,7 +284,7 @@ fn inline_key_of(column: &ColumnDef) -> Option<spg_sql::ast::TableConstraint> {
         })
     } else if column.is_unique {
         Some(C::Unique {
-            name: None,
+            name: column.constraint_names.unique.clone(),
             columns,
             nulls_not_distinct: column.unique_nulls_not_distinct,
             deferrable: column.constraint_deferrable,

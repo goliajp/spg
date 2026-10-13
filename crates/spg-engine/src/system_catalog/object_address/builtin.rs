@@ -44,7 +44,7 @@ impl Engine {
         if sub != 0 {
             let at = usize::try_from(sub).ok()?.checked_sub(1)?;
             let column = r.columns?.get(at)?.name.clone();
-            named.describe = alloc::format!("column {} of {kind} {shown}", q(&column));
+            named.describe = alloc::format!("column {column} of {kind} {shown}");
             named.kind = alloc::format!("{kind} column");
             named.identity = alloc::format!("{}.{}", named.identity, q(&column));
             named.names.push(column);

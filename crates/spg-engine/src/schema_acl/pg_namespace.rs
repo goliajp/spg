@@ -125,11 +125,9 @@ pub(crate) fn synth_pg_namespace(
     (schema, rows)
 }
 
-/// `pg_init_privs`: the ACLs `pg_catalog` and `public` start with, which is
-/// what pg_dump diffs a schema's ACL against. With no rows it took
-/// `pg_catalog`'s default `=U` for a grant made later and wrote
-/// `GRANT USAGE ON SCHEMA pg_catalog TO PUBLIC` into every dump. The other
-/// catalogs' initial privileges are not listed yet.
+/// `pg_init_privs`: the ACLs `pg_catalog`, `public` and the catalog's own
+/// relations start with, which pg_dump diffs each ACL against; one missing
+/// is written into every dump as a GRANT.
 pub(crate) fn synth_pg_init_privs(
     cat: &Catalog,
     dir: &crate::role_directory::RoleDirectory,
@@ -147,10 +145,21 @@ pub(crate) fn synth_pg_init_privs(
             Value::text(acl),
         ])
     };
-    (
-        schema,
-        alloc::vec![initial(11, "pg_catalog"), initial(2200, "public")],
-    )
+    let owner = dir.owner_name(None);
+    let relations = crate::system_catalog::initial_relation_acls(cat, owner)
+        .into_iter()
+        .map(|(oid, acl)| {
+            Row::new(alloc::vec![
+                Value::BigInt(oid),
+                Value::BigInt(1259),
+                Value::Int(0),
+                Value::text("i"),
+                Value::text(acl),
+            ])
+        });
+    let mut rows = alloc::vec![initial(11, "pg_catalog"), initial(2200, "public")];
+    rows.extend(relations);
+    (schema, rows)
 }
 
 /// `pg_namespace` or `pg_init_privs`, by its staged name.

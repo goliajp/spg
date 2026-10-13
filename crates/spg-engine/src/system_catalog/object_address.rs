@@ -1,9 +1,7 @@
-//! What the object an address `(classid, objid, objsubid)` names is called,
-//! as PostgreSQL 18.6's `pg_describe_object`, `pg_identify_object` and
-//! `pg_identify_object_as_address` word it, for the catalogs SPG keeps
-//! objects in. A name in a description is written as `::regclass` and its
-//! kin write it, qualified only off the search path; an identity is always
-//! qualified.
+//! What the object at `(classid, objid, objsubid)` is called, as PostgreSQL
+//! 18.6's `pg_describe_object` and `pg_identify_object[_as_address]` word
+//! it: a description qualifies a name only off the search path, as
+//! `::regclass` does; an identity always qualifies.
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -93,8 +91,7 @@ fn text(v: Option<&Value<'_>>) -> Option<String> {
 }
 
 impl Engine {
-    /// Every name of the object `(class, oid, sub)`, or `None` when no
-    /// object is there.
+    /// Every name of the object `(class, oid, sub)`; `None` for no object.
     pub(crate) fn name_object(&self, class: i64, oid: i64, sub: i32) -> Option<Named> {
         match class {
             1259 => self
@@ -123,7 +120,7 @@ impl Engine {
 
     fn plain(&self, kind: &str, name: String) -> Option<Named> {
         Some(Named {
-            describe: alloc::format!("{kind} {}", q(&name)),
+            describe: alloc::format!("{kind} {name}"),
             kind: kind.to_string(),
             schema: None,
             name: Some(q(&name)),
@@ -177,8 +174,12 @@ impl Engine {
         let cat = self.active_catalog();
         let key = super::relation_oids::relation_key_for_oid(cat, oid)?;
         let listed = super::relation_oids::relation_name_for_oid(cat, oid)?;
-        let shown = super::relation_oids::relation_display_for_oid(cat, oid)?;
         let schema = String::from(spg_sql::namespace::schema_of(&key));
+        let shown = if super::relation_oids::relation_display_for_oid(cat, oid)?.contains('.') {
+            alloc::format!("{}.{}", q(&schema), q(&listed))
+        } else {
+            q(&listed)
+        };
         let kind = self.relation_kind_word(&key);
         let identity = alloc::format!("{}.{}", q(&schema), q(&listed));
         if sub == 0 {
@@ -194,7 +195,7 @@ impl Engine {
         }
         let column = self.relation_column(&key, sub)?;
         Some(Named {
-            describe: alloc::format!("column {} of {kind} {shown}", q(&column)),
+            describe: alloc::format!("column {column} of {kind} {shown}"),
             kind: alloc::format!("{kind} column"),
             schema: Some(schema.clone()),
             name: Some(q(&listed)),
@@ -310,8 +311,7 @@ impl Engine {
         })
     }
 
-    /// A type as PostgreSQL writes it with its schema: SQL's own names and
-    /// their arrays bare, every other one qualified.
+    /// A type with its schema: SQL's own names and their arrays bare.
     fn qualified_type(&self, oid: i64) -> String {
         let element = crate::conversions::array_oid_element(oid);
         let (base, suffix) = element.map_or((oid, ""), |e| (e, "[]"));
@@ -392,7 +392,7 @@ impl Engine {
             let on = self.name_relation(rel, 0)?;
             let (schema, table) = (on.names[0].clone(), on.names[1].clone());
             return Some(Named {
-                describe: alloc::format!("constraint {} on {}", q(&con), on.describe),
+                describe: alloc::format!("constraint {con} on {}", on.describe),
                 kind: String::from("table constraint"),
                 schema: Some(schema.clone()),
                 name: None,
@@ -403,7 +403,7 @@ impl Engine {
         }
         let domain = self.name_type(int(rows.get(row, "contypid")?)?)?;
         Some(Named {
-            describe: alloc::format!("constraint {}", q(&con)),
+            describe: alloc::format!("constraint {con}"),
             kind: String::from("domain constraint"),
             schema: domain.schema.clone(),
             name: None,
@@ -439,7 +439,7 @@ impl Engine {
                 named(
                     "trigger",
                     tg.clone(),
-                    alloc::format!("trigger {} on {}", q(&tg), on.describe),
+                    alloc::format!("trigger {tg} on {}", on.describe),
                     alloc::format!("{} on {}", q(&tg), on.identity),
                 )
             }
@@ -449,7 +449,7 @@ impl Engine {
                 named(
                     "default value",
                     col.clone(),
-                    alloc::format!("default value for column {} of {}", q(&col), on.describe),
+                    alloc::format!("default value for column {col} of {}", on.describe),
                     alloc::format!("for {}.{}", on.identity, q(&col)),
                 )
             }
@@ -458,7 +458,7 @@ impl Engine {
                 named(
                     "rule",
                     rule.clone(),
-                    alloc::format!("rule {} on {}", q(&rule), on.describe),
+                    alloc::format!("rule {rule} on {}", on.describe),
                     alloc::format!("{} on {}", q(&rule), on.identity),
                 )
             }

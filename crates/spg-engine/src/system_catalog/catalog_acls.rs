@@ -60,3 +60,16 @@ pub(crate) fn relacl(ns: i64, name: &str, owner: &str) -> Option<String> {
     };
     Some(alloc::format!("{{{owner}=arwdDxtm/{owner}{extra}}}"))
 }
+
+/// The `pg_init_privs` rows of the catalog's own relations: a `pg_catalog`
+/// relation starts with the ACL it carries, which is what pg_dump diffs a
+/// later grant against. `information_schema`'s are listed nowhere.
+pub(crate) fn initial_relation_acls(
+    cat: &spg_storage::Catalog,
+    owner: &str,
+) -> alloc::vec::Vec<(i64, String)> {
+    super::builtin_relations::all(cat)
+        .filter(|r| r.namespace == 11)
+        .filter_map(|r| Some((r.oid, relacl(r.namespace, r.name, owner)?)))
+        .collect()
+}
