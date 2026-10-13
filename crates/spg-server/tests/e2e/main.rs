@@ -690,6 +690,7 @@ mod e2e_shutdown_tells_904;
     unused_variables
 )]
 mod e2e_signature_builtin_types_920;
+mod e2e_signature_user_types_920;
 mod e2e_slow_query_log;
 mod e2e_sort_parallel_wire_v7404;
 mod e2e_spawn_control_v7398;
@@ -762,6 +763,7 @@ mod e2e_update_delete;
 mod e2e_update_set_columns_920;
 mod e2e_user_aggregate_overloads_920;
 mod e2e_user_aggregates_920;
+mod e2e_user_casts_920;
 mod e2e_user_fn_in_select_920;
 mod e2e_user_function_over_builtin_920;
 mod e2e_user_variadic_920;

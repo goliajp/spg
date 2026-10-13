@@ -8,8 +8,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{
-    CastTarget, CreateFunctionStatement, Expr, FunctionArgMode, FunctionArgType, FunctionBody,
-    FunctionReturn, Literal, Statement,
+    CreateFunctionStatement, Expr, FunctionArgMode, FunctionArgType, FunctionBody, FunctionReturn,
+    Statement,
 };
 use spg_sql::lexer::{Dialect, Token};
 
@@ -109,13 +109,13 @@ impl Engine {
                     FunctionArgType::Typed(t) => alloc::format!("{t}"),
                     FunctionArgType::Raw(r) => r.clone(),
                 };
-                let null = Expr::Cast {
-                    expr: alloc::boxed::Box::new(Expr::Literal(Literal::Null)),
-                    target: CastTarget::Named(ty),
-                };
-                (a.name.clone(), null)
+                // read as a body would write the cast, so `s2.color` keeps
+                // its schema
+                let null = spg_sql::parser::parse_expression(&alloc::format!("NULL::{ty}"))
+                    .map_err(EngineError::Parse)?;
+                Ok((a.name.clone(), null))
             })
-            .collect();
+            .collect::<Result<_, EngineError>>()?;
         let answering = stmts.last().is_some_and(answers);
         let count = stmts.len();
         let mut last_cols = None;

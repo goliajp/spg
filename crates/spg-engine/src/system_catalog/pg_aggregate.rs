@@ -107,15 +107,30 @@ pub(crate) fn aggregate_for_oid(cat: &Catalog, oid: i64) -> Option<&AggregateDef
 
 /// `oid::regprocedure` of a user function or aggregate: `name(types)`.
 pub(crate) fn routine_signature(cat: &Catalog, oid: i64) -> Option<String> {
-    let (name, args) = match super::user_function_for_oid(cat, oid) {
-        Some(f) => (&f.name, &f.args_repr),
-        None => aggregate_for_oid(cat, oid).map(|a| (&a.name, &a.args_repr))?,
+    let (name, args, visible) = match super::user_function_for_oid(cat, oid) {
+        // bare when the search path reaches this one by its bare name
+        Some(f) => {
+            let types = spg_storage::signature::identity_types(&f.args_repr);
+            let on_path = cat.functions_on_path(f.bare_name());
+            let reached = on_path.iter().any(|g| {
+                g.name == f.name && spg_storage::signature::identity_types(&g.args_repr) == types
+            });
+            (&f.name, &f.args_repr, Some(reached))
+        }
+        None => aggregate_for_oid(cat, oid).map(|a| (&a.name, &a.args_repr, None))?,
     };
-    let name = spg_sql::namespace::display_key(name);
-    Some(alloc::format!(
-        "{name}({})",
-        super::canonical_arg_types(args)
-    ))
+    let q = crate::eval::strings::pg_quote_ident;
+    let bare = spg_sql::namespace::bare_of(name);
+    let name = match visible {
+        Some(true) => q(bare),
+        Some(false) => alloc::format!("{}.{}", q(spg_sql::namespace::schema_of(name)), q(bare)),
+        None => spg_sql::namespace::display_key(name),
+    };
+    let types: Vec<String> = spg_storage::signature::identity_types(args)
+        .iter()
+        .map(|t| super::shown_type_word(cat, t))
+        .collect();
+    Some(alloc::format!("{name}({})", types.join(",")))
 }
 
 /// `pg_get_function_arguments` of an aggregate: its types, or `*`.

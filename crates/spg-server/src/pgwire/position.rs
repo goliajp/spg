@@ -4,6 +4,9 @@
 use super::engine_error_to_wire;
 use spg_engine::EngineError;
 
+mod literals;
+use literals::{cast_elsewhere, cast_spellings, reg_cast_literal_position};
+
 pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
     // An error that states its own code (RAISE, a setting's check) carries
     // no position in PostgreSQL.
@@ -86,6 +89,10 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                         explains,
                     );
                 }
+                let input_type = bare_msg
+                    .strip_prefix("invalid input syntax for type ")
+                    .and_then(|r| r.split_once(':'))
+                    .map(|(t, _)| t);
                 if let Some(v) = crate::strip_internal_error_prefixes(&msg)
                     .strip_prefix("invalid input syntax for type ")
                     .filter(|_| !initcond)
@@ -94,11 +101,17 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     .or_else(|| bare_msg.strip_prefix("date/time field value out of range: "))
                     .and_then(|rest| rest.split('"').nth(1))
                 {
-                    return spg_sql::parser::string_literal_position(
+                    let at = spg_sql::parser::string_literal_position(
                         sql,
                         spg_sql::lexer::Dialect::PG,
                         v,
-                    );
+                    )?;
+                    // a literal read as another type converted later, at run
+                    // time, where PostgreSQL has no position
+                    return match input_type {
+                        Some(t) if cast_elsewhere(sql, at, t) => None,
+                        _ => Some(at),
+                    };
                 }
                 // A reg* literal that names no single object: the caret is
                 // under the literal (`'abs'::regproc`, `'+'::regoper`).
@@ -239,38 +252,4 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
         },
     };
     spg_sql::parser::syntax_error_position(sql, spg_sql::lexer::Dialect::PG, token)
-}
-
-/// The 1-based position of the string literal cast to a reg* type
-/// (`'…'::regoperator`) that reads `named`, else of the first.
-fn reg_cast_literal_position(sql: &str, named: &str) -> Option<usize> {
-    use spg_sql::lexer::Token;
-    let (tokens, offsets) =
-        spg_sql::lexer::tokenize_with_offsets(sql, spg_sql::lexer::Dialect::PG).ok()?;
-    let cast = |w: &[Token], pick: &dyn Fn(&str) -> bool| matches!(w, [Token::String(s), Token::DoubleColon, Token::Ident(t)] if t.starts_with("reg") && pick(s));
-    let i = (tokens.windows(3).position(|w| cast(w, &|s| s == named)))
-        .or_else(|| tokens.windows(3).position(|w| cast(w, &|_| true)))?;
-    let off = *offsets.get(i)?;
-    sql.is_char_boundary(off)
-        .then(|| sql[..off].chars().count() + 1)
-}
-
-/// The ways a cast target PostgreSQL names `to` may be written after `::`.
-fn cast_spellings(to: &str) -> Vec<&str> {
-    let more: &[&str] = match to {
-        "integer" => &["int4", "int"],
-        "bigint" => &["int8"],
-        "smallint" => &["int2"],
-        "boolean" => &["bool"],
-        "real" => &["float4"],
-        "double precision" => &["float8", "float", "double"],
-        "numeric" => &["decimal"],
-        "timestamp without time zone" => &["timestamp"],
-        "timestamp with time zone" => &["timestamptz", "timestamp"],
-        "time without time zone" => &["time"],
-        "time with time zone" => &["timetz", "time"],
-        "bit varying" => &["varbit", "bit"],
-        _ => &[],
-    };
-    core::iter::once(to).chain(more.iter().copied()).collect()
 }

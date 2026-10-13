@@ -61,6 +61,7 @@ mod statistics_ext;
 mod ts_configs;
 mod type_names;
 mod type_refs;
+mod user_casts;
 mod view_column_acls;
 pub use aggregates::AggregateDef;
 pub use attnums::DroppedColumn;
@@ -81,6 +82,7 @@ pub use sequence::SequenceDef;
 pub use statistics_ext::StatisticsExtDef;
 pub use ts_configs::TsConfigDef;
 pub use type_refs::TypeUse;
+pub use user_casts::{CastDef, cast_key};
 pub mod snapshot;
 mod table;
 pub mod trgm;
@@ -5757,13 +5759,11 @@ pub struct Catalog {
     /// `db_collation`: the statement is audited whenever it records a
     /// name, so replay rebuilds the set.
     created_databases: CowMeta<alloc::collections::BTreeSet<String>>,
-    /// v7.37.42-T2 ζ-B — catalogued user-defined COMPOSITE types
-    /// (`CREATE TYPE name AS (field_name field_type, …)`), which columns
-    /// name through `ColumnSchema.user_composite_type`.
+    /// Composite types (`CREATE TYPE name AS (…)`), which columns name
+    /// through `ColumnSchema.user_composite_type`.
     composite_types: CowMeta<BTreeMap<String, CompositeDef>>,
-    /// v7.17.0 — schema-namespace registry (Phase 1.6). Tracks
-    /// which schemas exist. `public`, `pg_catalog`, and
-    /// `information_schema` are built-in and always present.
+    /// The schemas made here; `public`, `pg_catalog` and
+    /// `information_schema` are built in.
     schemas: CowMeta<alloc::collections::BTreeSet<String>>,
     /// 9.2.0 — every schema's ACL, `public`'s included; see `schema_acls`.
     schema_acls: CowMeta<BTreeMap<String, Vec<AclItem>>>,
@@ -5771,14 +5771,12 @@ pub struct Catalog {
     /// Every type and view granted on, by kind and oid.
     object_acls: CowMeta<BTreeMap<(u8, u32), Vec<AclItem>>>,
     view_column_acls: CowMeta<BTreeMap<(u32, u16), Vec<AclItem>>>,
+    user_casts: CowMeta<BTreeMap<(String, String), CastDef>>,
     /// A view's `WITH (…)` options besides `check_option`, by its oid.
     view_options: CowMeta<BTreeMap<u32, Vec<(String, String)>>>,
-    /// 8.0.3 — the role that created each view and user-defined type
-    /// (PG `pg_class.relowner` / `pg_type.typowner`). Tables, sequences and
-    /// functions record theirs on the definition; these four families'
-    /// definitions are public structs with no room for one, so it rides
-    /// here, keyed the way the dirty window keys them. Persisted from
-    /// FILE_VERSION 100; an older image reads back with none recorded.
+    /// The role that created each view and user-defined type (`relowner`,
+    /// `typowner`), whose definitions have no room for one; keyed as the
+    /// dirty window keys them. Persisted from FILE_VERSION 100.
     object_owners: CowMeta<BTreeMap<(NonTableKind, String), String>>,
     /// 9.2.0 — the OIDs objects were given when created; see `oids.rs`.
     oids: CowMeta<BTreeMap<(OidClass, String), u32>>,
@@ -6368,6 +6366,7 @@ impl Catalog {
             default_acls: CowMeta::inline(BTreeMap::new()),
             object_acls: CowMeta::inline(BTreeMap::new()),
             view_column_acls: CowMeta::inline(BTreeMap::new()),
+            user_casts: CowMeta::inline(BTreeMap::new()),
             view_options: CowMeta::inline(BTreeMap::new()),
             object_owners: CowMeta::inline(BTreeMap::new()),
             oids: CowMeta::inline(BTreeMap::new()),
@@ -9885,16 +9884,15 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// a database whose relations are all in `public` is byte-identical —
 /// but the version has to move so an older binary refuses the image by
 /// its version rather than by misreading a name.
-/// 9.2.0 — v106 adds every schema's ACL and the default privileges; v108
-/// the OIDs objects were given when created; v109 each relation's size;
-/// v110 comments by the object they are on; v111 keys functions by
-/// their PostgreSQL signature; v112 what a table declares beyond what it
-/// inherits; v113 types' and views' ACLs (and database owners); v114 an
-/// extended statistics object's owner and target; v115 the precision a
-/// time type declares; v116 routine argument defaults; v117 the element
-/// length a `char(n)[]` / `varchar(n)[]` column declares; v118 a number for
-/// each database `CREATE DATABASE` made.
-const FILE_VERSION: u8 = 119;
+/// 9.2.0 — v106 every schema's ACL and the default privileges; v108 the OIDs objects were
+/// given when created; v109 each relation's size; v110 comments by the object they are on;
+/// v111 functions keyed by their PostgreSQL signature; v112 what a table declares beyond
+/// what it inherits; v113 types' and views' ACLs (and database owners); v114 an extended
+/// statistics object's owner and target; v115 the precision a time type declares; v116
+/// routine argument defaults; v117 the element length a `char(n)[]` / `varchar(n)[]`
+/// column declares; v118 a number for each database `CREATE DATABASE` made; v119 the
+/// privileges on a view's columns; v120 the casts `CREATE CAST` made.
+const FILE_VERSION: u8 = 120;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -11511,6 +11509,7 @@ impl Catalog {
         if version >= 116 {
             self.write_arg_defaults(&mut out);
             self.write_view_column_acls(&mut out);
+            self.write_user_casts(&mut out);
         }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
@@ -12134,10 +12133,11 @@ impl Catalog {
         if version >= 119 {
             cat.read_view_column_acls(&mut cur)?;
         }
-        // v7.38.18 (S2) — and every table read back learns it, because a
-        // table decides for itself which of its indexes key under a
-        // collation. Done here rather than per-table in the loop above
-        // because the byte that says so is written after the tables.
+        if version >= 120 {
+            cat.read_user_casts(&mut cur)?;
+        }
+        // every table read back learns the database collation, which is
+        // written after the tables: each decides which indexes key under it
         let db_coll = cat.db_collation().to_string();
         // Freshly decoded: nothing shares these, so make_mut copies nothing.
         for t in cat.tables.iter_mut().map(Arc::make_mut) {

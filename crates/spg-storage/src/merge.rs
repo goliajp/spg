@@ -127,6 +127,7 @@ impl Catalog {
             &base.view_column_acls,
             &start.view_column_acls,
         );
+        merge_map(&mut self.user_casts, &base.user_casts, &start.user_casts);
         merge_map(
             &mut self.view_options,
             &base.view_options,

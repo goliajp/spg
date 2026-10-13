@@ -1082,9 +1082,8 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
     // 8.0.3 — the identity-ALWAYS appendix (FILE_VERSION 100): a `u16`
     // count of 0 when no column is GENERATED ALWAYS. FOURTEENTH.
     const EMPTY_IDENTITY_ALWAYS_APPENDIX: usize = 2;
-    // 9.0.0 — the identity-BY-DEFAULT appendix (FILE_VERSION 102), its
-    // own list beside the ALWAYS one so an 8.0.x image still reads.
-    // FIFTEENTH.
+    // 9.0.0 — the identity-BY-DEFAULT appendix (FILE_VERSION 102), its own
+    // list beside the ALWAYS one so an 8.0.x image still reads. FIFTEENTH.
     const EMPTY_IDENTITY_BY_DEFAULT_APPENDIX: usize = 2;
     // 9.2.0 — the time-precision appendix (FILE_VERSION 115): a u16 0.
     const EMPTY_TIME_PRECISION_APPENDIX: usize = 2;
@@ -1093,7 +1092,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
     // 9.2.0 — schema ACLs and default privileges (FILE_VERSION 106): two
     // `u32` counts of 0. SIXTEENTH.
     const EMPTY_SCHEMA_ACLS_APPENDIX: usize = 8;
-    // 9.2.0 — the appendices of 108, 109, 110, 112, 113, 116 and 119 come off.
+    // 9.2.0 — the appendices of 108, 109, 110, 112, 113, 116, 119, 120 come off.
     let oids_appendix = {
         let mut buf = Vec::new();
         c.write_oids(&mut buf);
@@ -1108,6 +1107,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
         c.write_object_acls(&mut buf);
         c.write_arg_defaults(&mut buf);
         c.write_view_column_acls(&mut buf);
+        c.write_user_casts(&mut buf);
         buf.len()
     };
     let tail_v60plus = EMPTY_CONSTRAINT_NAME_APPENDIX

@@ -12,8 +12,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use crate::codec::{Cursor, write_str, write_u32};
 use crate::{Catalog, StorageError};
 
-/// The kinds of object that hold an OID here. The discriminant is the
-/// class's tag in a serialized registry.
+/// The kinds of object that hold an OID here; the discriminant is the registry's tag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
 pub enum OidClass {
@@ -57,6 +56,8 @@ pub enum OidClass {
     ArrayType,
     /// A database `CREATE DATABASE` made, by its name.
     Database,
+    /// A user cast (`pg_cast`), by [`crate::cast_key`].
+    Cast,
 }
 
 /// The classes whose key begins with a table's OID.
@@ -102,6 +103,7 @@ pub(crate) fn class_of(tag: u8) -> Result<OidClass, StorageError> {
         18 => Ok(OidClass::StatisticsExt),
         19 => Ok(OidClass::ArrayType),
         20 => Ok(OidClass::Database),
+        21 => Ok(OidClass::Cast),
         t => Err(StorageError::Corrupt(alloc::format!(
             "unknown OID class {t}"
         ))),
@@ -286,10 +288,8 @@ impl Catalog {
     /// class in key order: enums from 50,001, composite types from 54,001 (their `pg_class`
     /// rows from 56,001), domains from 58,001, enum labels from 60,001 (type by type, in
     /// label order), functions from 400,001, schemas and extensions each from 700,000,
-    /// tables from 16,384 in the order they are stored, views from 32,768, sequences from
-    /// 300,001.
-    /// Recovery then replays that binary's WAL on top, so it asks again
-    /// once replay is done: see [`Self::renumber_legacy`].
+    /// tables from 16,384 in stored order, views from 32,768, sequences from 300,001.
+    /// Recovery replays that binary's WAL on top: see [`Self::renumber_legacy`].
     pub(crate) fn number_legacy(&mut self) {
         fn from<'a>(
             oids: &mut BTreeMap<(OidClass, String), u32>,

@@ -11,6 +11,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt;
 
+mod cast;
 mod comment;
 mod default_privileges;
 mod grant_scope;
@@ -22,6 +23,7 @@ mod routine;
 mod schema;
 mod sequence;
 mod views;
+pub use cast::{CreateCastStatement, DropCastStatement};
 pub use default_privileges::{AlterDefaultPrivilegesStatement, DefaultPrivObjects};
 pub use grant_scope::AllInSchemaKind;
 pub use maintain::MaintainKind;
@@ -483,8 +485,7 @@ pub enum Statement {
         order_by: Option<Vec<String>>,
         options: Vec<(String, Option<String>)>,
     },
-    /// v7.39 (round 750) — `ALTER ROLE|USER <name> … PASSWORD 'x' |
-    /// PASSWORD NULL` (`None`: the role can no longer password-auth).
+    /// `ALTER ROLE|USER <name> … PASSWORD 'x' | NULL` (`None`: no password).
     AlterRolePassword {
         name: String,
         password: Option<String>,
@@ -589,6 +590,8 @@ pub enum Statement {
     /// `ALTER ROLE / DATABASE … SET / RESET`: a session's starting
     /// defaults (`None` for oid 0, `ALTER ROLE ALL`, RESET ALL / RESET).
     SetDbRoleSetting(Box<SetDbRoleSettingStatement>),
+    CreateCast(CreateCastStatement),
+    DropCast(DropCastStatement),
     /// `SET CONSTRAINTS { ALL | name [, …] } { DEFERRED | IMMEDIATE }`: an
     /// empty `names` is ALL
     SetConstraints {
@@ -626,17 +629,14 @@ pub enum Statement {
         /// refuses — as MySQL does.
         table: Option<String>,
     },
-    /// v7.39 (round 277) — SQL-level `PREPARE <name> [(type, …)] AS
-    /// <stmt>`. Session-scoped; the body keeps its `$N` placeholders
-    /// and is substituted at EXECUTE time.
+    /// `PREPARE <name> [(type, …)] AS <stmt>`, for the session; the body
+    /// keeps its `$N`, substituted at EXECUTE.
     Prepare {
         name: String,
-        /// Declared parameter type names, in order. Empty when the
-        /// `(type, …)` list was omitted (PG infers them).
+        /// Declared parameter type names; empty without a list (PG infers them).
         param_types: Vec<String>,
         body: alloc::boxed::Box<Statement>,
-        /// The statement's own source text, which
-        /// `pg_prepared_statements.statement` reports verbatim.
+        /// The source text `pg_prepared_statements.statement` reports.
         source: String,
     },
     /// v7.39 (round 277) — `EXECUTE <name> [(arg, …)]`.
@@ -667,21 +667,16 @@ pub enum Statement {
         name: String,
         args: Vec<Expr>,
     },
-    /// v7.39 (round 278) — `PREPARE TRANSACTION '<gid>'`. Same shape:
-    /// 2PC is unavailable, which PG itself reports when
+    /// `PREPARE TRANSACTION '<gid>'`: refused, as PG refuses it when
     /// `max_prepared_transactions` is 0.
     PrepareTransaction(String),
     Empty,
-    /// v7.39 (round 218) — `DECLARE <name> [BINARY] [INSENSITIVE]
-    /// [[NO] SCROLL] CURSOR [{WITH|WITHOUT} HOLD] FOR <select>`. The
-    /// canonical driver path for streaming large result sets (psycopg2
-    /// named cursors, JDBC setFetchSize).
+    /// `DECLARE <name> [BINARY] [INSENSITIVE] [[NO] SCROLL] CURSOR
+    /// [{WITH|WITHOUT} HOLD] FOR <select>`, how drivers stream large results.
     DeclareCursor {
         name: String,
-        /// `None` = neither keyword (PG default: backward allowed when the
-        /// plan supports it — always, for SPG's materialized cursors);
-        /// `Some(true)` = SCROLL; `Some(false)` = NO SCROLL (backward
-        /// fetch errors 55000).
+        /// `None`: neither keyword (backward allowed, SPG's cursors being
+        /// materialized); `Some(false)`: NO SCROLL, backward fetch is 55000.
         scroll: Option<bool>,
         /// `WITH HOLD` — survives the creating transaction's COMMIT.
         hold: bool,
@@ -4059,6 +4054,8 @@ impl Statement {
             Self::CreatePolicy { .. } => Some("CREATE POLICY"),
             Self::AlterPolicy { .. } => Some("ALTER POLICY"),
             Self::DropPolicy { .. } => Some("DROP POLICY"),
+            Self::CreateCast(_) => Some("CREATE CAST"),
+            Self::DropCast(_) => Some("DROP CAST"),
             Self::AlterSystem { .. } => Some("ALTER SYSTEM"),
 
             // ---- SPG's own writers -------------------------------------
@@ -6139,6 +6136,7 @@ impl Statement {
             // state, and IMMEDIATE can run the deferred checks there and
             // then; writer-path.
             Statement::SetConstraints { .. } => false,
+            Statement::CreateCast(_) | Statement::DropCast(_) => false,
             // v7.39 (round 695) — it writes nothing (SPG has no
             // postgresql.auto.conf), but PG classes ALTER SYSTEM as a
             // writer and a read-only session refuses it there too.
@@ -6634,6 +6632,8 @@ impl fmt::Display for Statement {
                 f.write_str(name)
             }
             Self::NoOpPreventedInTransaction { what, .. } => f.write_str(what),
+            Self::CreateCast(s) => s.fmt(f),
+            Self::DropCast(s) => s.fmt(f),
             Self::SetConstraints { names, deferred } => {
                 f.write_str("SET CONSTRAINTS ")?;
                 if names.is_empty() {

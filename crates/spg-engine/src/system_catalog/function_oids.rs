@@ -50,7 +50,7 @@ pub(crate) fn declared_arg_oids(cat: &Catalog, args_repr: &str) -> alloc::vec::V
         .map(|t| {
             crate::conversions::regtype_name_to_oid(t)
                 .or_else(|| {
-                    let (key, array) = crate::user_type_arrays::resolve_type_name(cat, t)?;
+                    let (key, array) = crate::user_type_arrays::resolve_stored_type(cat, t)?;
                     Some(crate::user_type_arrays::type_identity(cat, &key, array)?.0)
                 })
                 .and_then(|o| u32::try_from(o).ok())

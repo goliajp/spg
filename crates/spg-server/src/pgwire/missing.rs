@@ -71,10 +71,10 @@ pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> 
         return Some(found);
     }
     // a column's or an argument's type, not a type acted on, nor a
-    // composite type's attribute
+    // composite type's attribute, nor a cast's
     if msg.starts_with("type ") {
-        let used =
-            (first == "create" && second != "type") || (first == "alter" && second == "table");
+        let used = (first == "create" && !matches!(second.as_str(), "type" | "cast"))
+            || (first == "alter" && second == "table");
         return used.then_some(found);
     }
     if msg.starts_with("schema ") {

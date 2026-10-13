@@ -545,9 +545,8 @@ impl<'a> EvalContext<'a> {
         self
     }
 
-    /// v7.39 (round 524) — attach a whole session bag at once. Every
-    /// write path needs the same four, and taking them one at a time is
-    /// how three of them ended up with none.
+    /// Attach a whole session at once: every write path needs the same
+    /// four, and taken one at a time three of them ended up with none.
     #[must_use]
     pub(crate) fn with_session<'b: 'a>(mut self, s: &'b DmlSession) -> Self {
         self.session_gucs = Some(&s.gucs);
@@ -626,9 +625,8 @@ impl<'a> EvalContext<'a> {
     }
 }
 
-/// v7.39 (round 523) — read a timestamp literal, reporting whether it
-/// carried an offset. Re-exported for the INSERT path, which decides
-/// there whether a value already names an instant.
+/// A timestamp literal and whether it carried an offset, for the INSERT
+/// path, which decides there whether a value already names an instant.
 pub(crate) fn parse_timestamp_literal_tz_ordered_pub(
     s: &str,
     order: DateOrder,
@@ -2687,8 +2685,7 @@ fn eval_matrix_subscript(
     }
 }
 
-/// Out-of-lined `eval_expr` arm — keeps the recursive frame small
-/// (stack-depth guard budget); body unchanged.
+/// Out of line, to keep `eval_expr`'s recursive frame small.
 #[inline(never)]
 fn eval_cast_arm(
     expr: &Expr,
@@ -2703,6 +2700,9 @@ fn eval_cast_arm(
     }
     let pushed = array_cast::constructor(expr, target);
     let v = eval_expr(pushed.as_ref().unwrap_or(expr), row, ctx)?;
+    if let Some(r) = crate::user_casts::apply(expr, target, &v, ctx) {
+        return r;
+    }
     if !ctx.mysql_dialect && !matches!(v, Value::Null) {
         cast_exists::refuse_missing(expr, target, &v, ctx.columns)?;
     }
@@ -5377,7 +5377,7 @@ fn user_call_type(e: &Expr, ctx: &EvalContext<'_>) -> Option<alloc::string::Stri
     if defs.iter().any(|d| d.returns.trim() != declared) {
         return None;
     }
-    if let Some((key, false)) = crate::user_type_arrays::resolve_type_name(cat, declared) {
+    if let Some((key, false)) = crate::user_type_arrays::resolve_stored_type(cat, declared) {
         return Some(alloc::string::String::from(spg_sql::namespace::bare_of(
             &key,
         )));

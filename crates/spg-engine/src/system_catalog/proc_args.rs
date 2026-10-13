@@ -71,7 +71,7 @@ pub(super) fn input_repr(args_repr: &str) -> String {
 
 /// `pg_get_function_arguments`: each parameter as PG prints it, with its
 /// mode when not IN.
-pub(super) fn argument_list(args_repr: &str) -> String {
+pub(super) fn argument_list(cat: &Catalog, args_repr: &str) -> String {
     let each: Vec<String> = params(args_repr)
         .iter()
         .map(|p| {
@@ -81,7 +81,7 @@ pub(super) fn argument_list(args_repr: &str) -> String {
                 'v' => "VARIADIC ",
                 _ => "",
             };
-            let ty = super::canonical_type_word(&p.ty);
+            let ty = super::shown_type_word(cat, &p.ty);
             match &p.name {
                 Some(n) => alloc::format!("{mode}{n} {ty}"),
                 None => alloc::format!("{mode}{ty}"),
@@ -129,4 +129,39 @@ pub(super) fn variadic_oid(cat: &Catalog, args_repr: &str) -> i64 {
     let element = p.ty.trim_end().strip_suffix("[]").unwrap_or(&p.ty);
     let oids = super::function_oids::declared_arg_oids(cat, &alloc::format!("({element})"));
     oids.first().map_or(0, |o| i64::from(*o))
+}
+
+/// A user function's argument list as PG prints it
+/// (`pg_get_function_arguments`).
+pub(crate) fn function_argument_list(
+    cat: &Catalog,
+    f: &spg_storage::FunctionDef,
+) -> alloc::string::String {
+    argument_list(cat, &f.args_repr)
+}
+
+/// A user function's result type as PG prints it
+/// (`pg_get_function_result`).
+pub(crate) fn function_result_type(
+    cat: &Catalog,
+    f: &spg_storage::FunctionDef,
+) -> alloc::string::String {
+    let r = f.returns.trim();
+    match r.strip_prefix("SETOF ") {
+        Some(t) => alloc::format!("SETOF {}", shown_type_word(cat, t.trim())),
+        None => shown_type_word(cat, r),
+    }
+}
+
+/// A declared type as PostgreSQL prints it: a type made here by the name
+/// the search path finds it under, else with its schema.
+pub(crate) fn shown_type_word(cat: &Catalog, word: &str) -> alloc::string::String {
+    match crate::user_type_arrays::resolve_stored_type(cat, word.trim()) {
+        Some((key, array)) => alloc::format!(
+            "{}{}",
+            crate::user_type_arrays::typeof_shown(cat, &key),
+            if array { "[]" } else { "" }
+        ),
+        None => super::canonical_type_word(word),
+    }
 }

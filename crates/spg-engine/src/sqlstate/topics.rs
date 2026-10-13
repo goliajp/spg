@@ -162,10 +162,12 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
     if bare.starts_with("collation \"") && msg.contains("has no actual version") {
         return Some("XX000");
     }
-    // encoding conversions and access methods, and the encodings they name
+    // encoding conversions, access methods and statistics objects, and
+    // the encodings they name
     if bare.starts_with("conversion \"")
         || bare.starts_with("default conversion for ")
         || bare.starts_with("access method \"")
+        || bare.starts_with("statistics object \"")
     {
         if msg.contains(" already exists") {
             return Some("42710");
@@ -179,8 +181,16 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
     {
         return Some("42704");
     }
+    if bare.starts_with("cast from type ") {
+        return Some(if msg.ends_with(" already exists") {
+            "42710"
+        } else {
+            "42704"
+        });
+    }
     if bare.starts_with("encoding conversion to or from ")
         || bare.starts_with("infinite recursion detected in rules")
+        || bare.starts_with("source and target data types are not physically")
     {
         return Some("42P17");
     }
@@ -244,14 +254,6 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
         return Some("42704");
     }
     // extended statistics objects
-    if bare.starts_with("statistics object \"") {
-        if msg.contains(" already exists") {
-            return Some("42710");
-        }
-        if msg.ends_with("\" does not exist") {
-            return Some("42704");
-        }
-    }
     match bare.as_str() {
         "duplicate column name in statistics definition" => return Some("42701"),
         "extended statistics require at least 2 columns" => return Some("42P17"),

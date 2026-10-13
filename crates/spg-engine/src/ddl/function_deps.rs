@@ -17,6 +17,7 @@ enum Dependent {
     Default(String, String),
     Check(String, String),
     Index(String, String),
+    Cast(String, String),
 }
 
 impl Engine {
@@ -140,11 +141,17 @@ impl Engine {
                     alloc::format!("{n} on table {}", display_key(t)),
                 ),
                 Dependent::Index(_, n) => ("index", n.clone()),
-                Dependent::Relation(_) => continue,
+                Dependent::Relation(_) | Dependent::Cast(..) => continue,
             };
             detail.push(alloc::format!("{kind} {name} depends on function {shown}"));
             listed.push((kind, name));
             deps.push(d);
+        }
+        for (s, t) in self.casts_calling(fkey) {
+            let name = crate::user_casts::cast_shown(self.active_catalog(), &s, &t);
+            detail.push(alloc::format!("cast {name} depends on function {shown}"));
+            listed.push(("cast", name));
+            deps.push(Dependent::Cast(s, t));
         }
         if detail.is_empty() {
             return Ok(());
@@ -169,6 +176,9 @@ impl Engine {
                 Dependent::Check(t, n) => self.alter_drop_foreign_key(&t, n, false)?,
                 Dependent::Index(t, n) => {
                     self.exec_drop_index(n, false, Some(t))?;
+                }
+                Dependent::Cast(s, t) => {
+                    self.active_catalog_mut().drop_user_cast(&s, &t);
                 }
                 Dependent::Relation(_) => {}
             }

@@ -3308,16 +3308,14 @@ impl Engine {
             Statement::CreatePolicy(s) => self.exec_create_policy(s),
             Statement::AlterPolicy(s) => self.exec_alter_policy(s),
             Statement::DropPolicy(s) => self.exec_drop_policy(s),
-            // v7.39 (round 286) — ANALYZE over DML really executes, so it
-            // needs the `&mut self` sibling. Everything else (including
-            // plain EXPLAIN of a write) stays on the read-only renderer.
-            // v7.39 (round 288) — SET CONSTRAINTS sets the timing for the
-            // rest of the transaction. IMMEDIATE also runs everything the
-            // transaction has postponed, right here — PG raises the
-            // violation at this statement, not at COMMIT.
+            Statement::CreateCast(s) => self.exec_create_cast(s),
+            Statement::DropCast(s) => self.exec_drop_cast(&s.source, &s.target, s.if_exists),
+            // IMMEDIATE runs what the transaction postponed, here: PG raises
+            // the violation at this statement, not at COMMIT
             Statement::SetConstraints { names, deferred } => {
                 self.exec_set_constraints(&names, deferred)
             }
+            // ANALYZE over DML really executes; any other EXPLAIN only renders
             Statement::Explain(e)
                 if e.analyze
                     && !e.suggest

@@ -1428,10 +1428,9 @@ impl Engine {
                     let (schema, rows) = crate::system_catalog::synth_pg_shadow(self);
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.39 (round 544) — pg_cast, probed from the real
-                // cast implementation.
                 "__spg_pg_cast" => {
-                    let (schema, rows) = crate::system_catalog::synth_pg_cast();
+                    let (schema, rows) =
+                        crate::system_catalog::synth_pg_cast(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 // v7.39 (round 541) — an empty catalog that exists.

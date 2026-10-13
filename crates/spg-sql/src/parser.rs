@@ -753,6 +753,7 @@ pub fn syntax_error_position(
 mod aggregate;
 mod alter_other;
 mod array_names;
+mod cast;
 mod collation;
 mod conversion;
 mod default_privileges;
@@ -3468,7 +3469,6 @@ impl Parser {
                             "type"
                                 | "domain"
                                 | "operator"
-                                | "cast"
                                 // TEXT SEARCH but CONFIGURATION, handled above
                                 | "text"
                                 | "materialized"
@@ -3501,6 +3501,9 @@ impl Parser {
                     {
                         self.advance();
                         Ok(self.drop_named_stub(crate::ast::ValidateOnlyKind::TablespaceName))
+                    }
+                    Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("cast") => {
+                        self.parse_drop_cast()
                     }
                     Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("access") => {
                         self.advance(); // ACCESS
@@ -3719,19 +3722,10 @@ impl Parser {
                     only,
                 })
             }
-            // v7.37.17 (17.6 sibling) — REINDEX [(OPTION [, ...])]
-            // [CONCURRENTLY] { INDEX | TABLE | SCHEMA | DATABASE |
-            // SYSTEM } [IF EXISTS] <name>. SPG rebuilds indexes as
-            // rows change so the index tree is always up-to-date;
-            // REINDEX is a strict no-op. Accept the whole statement
-            // shape to boundary for pg_dump round-trip compatibility.
+            // REINDEX: SPG keeps every index current, so the work is a no-op,
+            // but the target is carried so a missing one is refused, as on PG
+            // (INDEX / TABLE name a relation, SCHEMA a schema, SYSTEM nothing)
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("reindex") => {
-                // v7.39 (round 535) — the target is CARRIED now. SPG has no
-                // index bloat to rebuild, so the work stays a no-op, but PG
-                // validates what it was pointed at and this swallowed the
-                // name at parse time — `REINDEX TABLE typo` reported
-                // success. Measured on PG18: INDEX / TABLE name a relation,
-                // SCHEMA a schema, SYSTEM nothing.
                 self.advance();
                 self.parse_reindex_tail()
             }
@@ -4988,7 +4982,6 @@ impl Parser {
                     "database"
                         | "role"
                         | "operator"
-                        | "cast"
                         | "aggregate"
                         | "statistics"
                         | "event"
@@ -5019,6 +5012,9 @@ impl Parser {
                     });
                 }
                 Ok(Statement::Empty)
+            }
+            Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("cast") => {
+                self.parse_create_cast()
             }
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("access") => {
                 self.advance(); // ACCESS

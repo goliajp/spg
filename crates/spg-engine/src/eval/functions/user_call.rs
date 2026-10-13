@@ -236,7 +236,7 @@ pub(super) fn as_declared_one(
         return row;
     }
     if let Some(cat) = cat
-        && let Some((key, array)) = crate::user_type_arrays::resolve_type_name(cat, declared)
+        && let Some((key, array)) = crate::user_type_arrays::resolve_stored_type(cat, declared)
     {
         if array {
             return crate::user_type_arrays::cast(cat, &key, v);
@@ -277,7 +277,7 @@ pub(super) fn parameter_columns(
             let ty = v.data_type().unwrap_or(spg_storage::DataType::Text);
             let mut col = spg_storage::ColumnSchema::new(n.clone(), ty, true);
             let user = cat.zip(declared.get(i)).and_then(|(c, d)| {
-                crate::user_type_arrays::resolve_type_name(c, d).map(|(k, a)| (c, k, a))
+                crate::user_type_arrays::resolve_stored_type(c, d).map(|(k, a)| (c, k, a))
             });
             if let Some((cat, key, array)) = user {
                 if cat.enum_types().contains_key(&key) {

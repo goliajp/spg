@@ -115,6 +115,7 @@ mod schema_acl;
 mod session_scope;
 mod trigger_when;
 mod type_acl;
+mod user_casts;
 mod user_type_arrays;
 mod view_acl;
 mod view_column_acl;
@@ -245,12 +246,10 @@ pub const PG_SERVER_VERSION_NUM: &str = "180006";
 /// SPG is not built the way that string describes, so it stops after the version.
 pub const PG_VERSION_STRING: &str = "PostgreSQL 18.6 (spg)";
 
-/// The MySQL version the handshake, `@@version` and `version()` give. The
-/// rule is the same one the PG side follows: track the current
-/// stable release of the engine SPG claims to be, and keep the
-/// differential oracle pinned to the same one
-/// (`xtests/oracle/mysql/Dockerfile`, `mysql:9.7.2`). A client that
-/// splits on `-` reads `9.7.2`; the suffix says which server answered.
+/// The MySQL version the handshake, `@@version` and `version()` give: the
+/// current stable release, as on the PG side, and the one the differential
+/// oracle is pinned to (`xtests/oracle/mysql/Dockerfile`, `mysql:9.7.2`).
+/// A client that splits on `-` reads `9.7.2`; the suffix says which server answered.
 pub const MYSQL_SERVER_VERSION: &str = "9.7.2-spg";
 
 /// `@@authentication_policy`, which replaced `default_authentication_plugin`

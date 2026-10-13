@@ -5475,11 +5475,14 @@ impl Engine {
             spg_sql::ast::FunctionReturn::Trigger => alloc::string::String::from("TRIGGER"),
             spg_sql::ast::FunctionReturn::Void => alloc::string::String::from("VOID"),
             spg_sql::ast::FunctionReturn::Type(t) => alloc::format!("{t}"),
-            spg_sql::ast::FunctionReturn::Other(s) => s.clone(),
+            spg_sql::ast::FunctionReturn::Other(s) => match s.strip_prefix("SETOF ") {
+                Some(t) => alloc::format!("SETOF {}", self.signature_type(t)?),
+                None if s.contains('(') => s.clone(),
+                None => self.signature_type(s)?,
+            },
             spg_sql::ast::FunctionReturn::Procedure => crate::procedure::PROCEDURE.into(),
         };
         let body_text = match &s.body {
-            // 9.0.0 — verbatim, as PostgreSQL stores it.
             spg_sql::ast::FunctionBody::PlPgSql { src, .. } => src.clone(),
             spg_sql::ast::FunctionBody::Raw(s) => s.clone(),
         };
@@ -5489,10 +5492,8 @@ impl Engine {
             returns,
             language: s.language.clone(),
             body: body_text,
-            // v7.39 (read01 round 61) — whoever runs CREATE FUNCTION owns it.
             owner: Some(alloc::string::String::from(self.current_role())),
             acl,
-            // v7.39 (round 322, V46) — the declared attribute clauses.
             volatility: match s.attrs.volatility {
                 spg_sql::ast::FunctionVolatility::Immutable => spg_storage::FN_IMMUTABLE,
                 spg_sql::ast::FunctionVolatility::Stable => spg_storage::FN_STABLE,
@@ -5520,10 +5521,8 @@ impl Engine {
         })
     }
 
-    /// v7.12.4 — `CREATE [OR REPLACE] TRIGGER`. The referenced
-    /// function must already exist in the catalog (forward
-    /// references defer to a later release). Persists the
-    /// trigger metadata for the row-write hooks below to consult.
+    /// `CREATE [OR REPLACE] TRIGGER`: the function must exist; the trigger
+    /// is kept for the row-write hooks to consult.
     pub(crate) fn exec_create_trigger(
         &mut self,
         s: spg_sql::ast::CreateTriggerStatement,

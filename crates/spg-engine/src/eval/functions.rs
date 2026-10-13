@@ -16048,7 +16048,7 @@ fn apply_function_dispatch(
             {
                 return Ok(crate::system_catalog::user_function_for_oid(cat, *oid)
                     .map_or(Value::Null, |def| {
-                        Value::text(crate::system_catalog::render_function_def(def))
+                        Value::text(crate::system_catalog::render_function_def(cat, def))
                     }));
             }
             if let Some(Value::Text(nm)) = args.first() {
@@ -16068,7 +16068,7 @@ fn apply_function_dispatch(
             let Some(def) = crate::system_catalog::user_function_for_oid(cat, oid) else {
                 return Ok(Value::Null);
             };
-            Ok(Value::text(crate::system_catalog::render_function_def(def)))
+            Ok(Value::text(crate::system_catalog::render_function_def(cat, def)))
         }
         // pg_dump's pieces, spelled as pg_get_functiondef (OUT stays listed)
         "pg_get_function_arguments" | "pg_get_function_identity_arguments" => {
@@ -16079,7 +16079,7 @@ fn apply_function_dispatch(
                 return Ok(Value::text(crate::system_catalog::aggregate_arguments(a)));
             }
             Ok(crate::system_catalog::user_function_for_oid(cat, oid).map_or(Value::Null, |f| {
-                let list = crate::system_catalog::function_argument_list(f);
+                let list = crate::system_catalog::function_argument_list(cat, f);
                 Value::text(if name == "pg_get_function_arguments" {
                     crate::routine_defaults::listed_with_defaults(f, &list)
                 } else {
@@ -16095,7 +16095,7 @@ fn apply_function_dispatch(
                 return Ok(Value::text(crate::system_catalog::aggregate_result(cat, a)));
             }
             Ok(crate::system_catalog::user_function_for_oid(cat, oid).map_or(Value::Null, |f| {
-                Value::text(crate::system_catalog::function_result_type(f))
+                Value::text(crate::system_catalog::function_result_type(cat, f))
             }))
         }
         // NULL unless the body is `BEGIN ATOMIC`, which SPG does not parse.
@@ -19419,7 +19419,7 @@ pub(crate) fn call_user_function<'v>(
         return Ok(Value::Null);
     }
     if let Some(cat) = ctx.catalog
-        && crate::user_type_arrays::resolve_type_name(cat, declared).is_some()
+        && crate::user_type_arrays::resolve_stored_type(cat, declared).is_some()
     {
         return user_call::as_declared_one(out.into_owned(), declared, ctx.catalog);
     }

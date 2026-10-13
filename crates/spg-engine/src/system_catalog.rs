@@ -26,6 +26,7 @@ mod pg_conversion;
 pub(crate) mod pg_statistic_ext;
 mod pg_ts_config;
 mod proc_args;
+pub(crate) use proc_args::{function_argument_list, function_result_type, shown_type_word};
 pub(crate) mod proc_argtypes;
 pub(crate) mod proc_strict;
 mod relation_oids;
@@ -39,9 +40,9 @@ pub(crate) use view_rules::{view_of_rule, view_rule_def};
 pub(crate) mod user_types;
 
 pub(crate) use function_oids::{
-    builtin_aggregate_takes, builtin_function, complete_loaded_catalog, function_oid,
-    function_oid_by_signature, function_oid_of_key, has_builtin_named, is_builtin_function,
-    user_function_for_oid,
+    builtin_aggregate_takes, builtin_function, complete_loaded_catalog, declared_arg_oids,
+    function_oid, function_oid_by_signature, function_oid_of_key, has_builtin_named,
+    is_builtin_function, user_function_for_oid,
 };
 pub(crate) use indexes::{CatalogIndex, catalog_indexes, index_identities, number_legacy_indexes};
 pub(crate) use pg_aggregate::{
@@ -19114,7 +19115,7 @@ pub(crate) fn synth_pg_partitioned_table(cat: &Catalog) -> (Vec<ColumnSchema>, V
 /// a heuristic is not a catalog. What the comparison DID find — the
 /// conversions PG performs and SPG refused — is fixed in eval/cast.rs
 /// this round.
-pub(crate) fn synth_pg_cast() -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
+pub(crate) fn synth_pg_cast(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = alloc::vec![
         ColumnSchema::new("oid", DataType::Oid, false),
         ColumnSchema::new("castsource", DataType::Oid, false),
@@ -19134,6 +19135,7 @@ pub(crate) fn synth_pg_cast() -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
             char1(meth), // castmethod
         ]));
     }
+    rows.extend(crate::user_casts::pg_cast_rows(cat));
     (schema, rows)
 }
 
@@ -19318,10 +19320,13 @@ const EXTENSION_COMMENTS: &[(&str, &str)] = &[
 /// AS $function$ SELECT a + b $function$
 /// ```
 /// with types in PG's spelling (`int` → `integer`) however declared.
-pub(crate) fn render_function_def(f: &spg_storage::FunctionDef) -> alloc::string::String {
-    let list = function_argument_list(f);
+pub(crate) fn render_function_def(
+    cat: &Catalog,
+    f: &spg_storage::FunctionDef,
+) -> alloc::string::String {
+    let list = function_argument_list(cat, f);
     let args = crate::routine_defaults::listed_with_defaults(f, &list);
-    let returns = function_result_type(f);
+    let returns = function_result_type(cat, f);
     // v7.39 (round 322, V46) — the attribute line, when anything was
     // declared away from PG's defaults. Measured on PG 18.4, the order is
     // volatility, PARALLEL, STRICT, SECURITY DEFINER, LEAKPROOF, COST,
@@ -19364,18 +19369,6 @@ pub(crate) fn domain_constraint_def(
         crate::catalog_deparse::domain_check_text(&check.expr, d.base_type, qualify.then_some(cat))
             .unwrap_or_else(|| alloc::format!("({})", check.expr));
     Some(alloc::format!("CHECK ({body})"))
-}
-
-/// 8.0.3 — a user function's argument list as PG prints it
-/// (`pg_get_function_arguments`).
-pub(crate) fn function_argument_list(f: &spg_storage::FunctionDef) -> alloc::string::String {
-    proc_args::argument_list(&f.args_repr)
-}
-
-/// 8.0.3 — a user function's result type as PG prints it
-/// (`pg_get_function_result`).
-pub(crate) fn function_result_type(f: &spg_storage::FunctionDef) -> alloc::string::String {
-    canonical_type_word(f.returns.trim())
 }
 
 /// The declared attribute words in PG's print order; empty at the defaults.
@@ -21596,7 +21589,7 @@ pub(crate) fn catalog_relation_columns(name: &str, cat: &Catalog) -> Option<Vec<
         "pg_amproc" => synth_pg_amproc(cat).0,
         "pg_attrdef" => synth_pg_attrdef(cat).0,
         "pg_attribute" => pg_attribute_schema(),
-        "pg_cast" => synth_pg_cast().0,
+        "pg_cast" => synth_pg_cast(cat).0,
         "pg_class" => {
             let mut c = pg_class_schema();
             splice_pg_class_v18_schema(&mut c);

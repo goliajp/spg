@@ -11,6 +11,7 @@ use super::*;
 enum Dependent {
     Type(TypeUse),
     Function(String),
+    Cast(String, String),
 }
 
 /// `f(mood2[])`: a function by its name and its key's argument types.
@@ -118,6 +119,7 @@ impl Engine {
             ),
             Dependent::Type(TypeUse::Domain { domain }) => ("type", display_key(domain)),
             Dependent::Function(k) => ("function", function_shown(cat, k)),
+            Dependent::Cast(s, t) => ("cast", crate::user_casts::cast_shown(cat, s, t)),
         };
         if !cascade {
             let mut detail = String::new();
@@ -148,6 +150,9 @@ impl Engine {
                 Dependent::Type(TypeUse::Domain { domain }) => self.drop_user_type(&domain),
                 Dependent::Function(k) => {
                     self.active_catalog_mut().drop_function_by_key(&k);
+                }
+                Dependent::Cast(s, t) => {
+                    self.active_catalog_mut().drop_user_cast(&s, &t);
                 }
             }
         }
@@ -182,6 +187,9 @@ impl Engine {
         for (function, array) in cat.functions_using_type(on) {
             let shown = alloc::format!("{}{}", display_key(on), if array { "[]" } else { "" });
             uses.push((Dependent::Function(function), shown));
+        }
+        for (s, t) in self.casts_on_type(on) {
+            uses.push((Dependent::Cast(s, t), display_key(on)));
         }
     }
 

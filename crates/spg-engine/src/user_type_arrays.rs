@@ -100,6 +100,16 @@ pub(crate) fn resolve_type_name(cat: &Catalog, written: &str) -> Option<(String,
     key(&name).map(|k| (k, true))
 }
 
+/// A type name as a signature keeps it: bare for `public`'s type, as its
+/// key is, qualified for another schema's; one kept before signatures held
+/// keys is found on the search path.
+pub(crate) fn resolve_stored_type(cat: &Catalog, word: &str) -> Option<(String, bool)> {
+    let public = (!word.contains('.'))
+        .then(|| resolve_type_name(cat, &alloc::format!("public.{word}")))
+        .flatten();
+    public.or_else(|| resolve_type_name(cat, word))
+}
+
 /// The OID and display name of a resolved user type or its array.
 pub(crate) fn type_identity(cat: &Catalog, key: &str, array: bool) -> Option<(i64, String)> {
     let shown = spg_sql::namespace::display_key(key);
@@ -174,7 +184,7 @@ pub(crate) fn typeof_name(e: &Expr, columns: &[ColumnSchema], cat: &Catalog) -> 
         // a user function declared to return the type or its array
         Expr::FunctionCall { name, .. } => match cat.functions_on_path(name).as_slice() {
             [f] => {
-                let (key, array) = resolve_type_name(cat, f.returns.trim())?;
+                let (key, array) = resolve_stored_type(cat, f.returns.trim())?;
                 let shown = typeof_shown(cat, &key);
                 return Some(if array {
                     alloc::format!("{shown}[]")

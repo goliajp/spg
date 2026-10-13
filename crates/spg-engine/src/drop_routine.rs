@@ -186,7 +186,9 @@ impl Engine {
                 if !spg_storage::is_builtin_schema(schema) && !cat.schema_exists(schema) {
                     return Err(crate::schema_acl::schema_missing(schema));
                 }
-                cat.user_type_key(&spg_sql::namespace::qualified_key(schema, name))
+                cat.user_type_key(&spg_sql::namespace::written_key(
+                    &spg_sql::namespace::qualified_key(schema, name),
+                ))
             }
             None => cat.user_type_key(base),
         };
@@ -206,8 +208,10 @@ impl Engine {
                 let base = t.trim().trim_end_matches("[]").trim_end();
                 let made = cat.user_type_key(base).is_some()
                     || base.split_once('.').is_some_and(|(s, n)| {
-                        cat.user_type_key(&spg_sql::namespace::qualified_key(s, n))
-                            .is_some()
+                        cat.user_type_key(&spg_sql::namespace::written_key(
+                            &spg_sql::namespace::qualified_key(s, n),
+                        ))
+                        .is_some()
                     });
                 !made && (base.contains('.') || self.unknown_type_name(base).is_some())
             })

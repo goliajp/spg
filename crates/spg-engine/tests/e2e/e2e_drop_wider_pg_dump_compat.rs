@@ -40,7 +40,12 @@ fn drop_aggregate_operator_cast_no_op() {
         .expect_err("PG18 refuses an unknown aggregate");
     assert!(format!("{err}").contains("aggregate myavg(integer) does not exist"));
     ddl(&mut e, "DROP OPERATOR + (int, int) CASCADE");
-    ddl(&mut e, "DROP CAST (int AS text)");
+    // int to text has no pg_cast row on PostgreSQL 18.6 (it goes through
+    // text I/O), so there is no cast to drop
+    let err = e
+        .execute("DROP CAST (int AS text)")
+        .expect_err("no such cast");
+    assert!(format!("{err}").contains("cast from type integer to type text does not exist"));
 }
 
 #[test]

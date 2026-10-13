@@ -10,6 +10,7 @@ use spg_storage::{Catalog, RegKind, Value};
 use super::strings::pg_quote_ident;
 use crate::eval::EvalError;
 
+mod procedures;
 mod scope;
 pub(crate) use scope::RegScope;
 
@@ -178,47 +179,9 @@ pub(crate) fn from_text(
                 None => return Err(fail(alloc::format!("operator does not exist: {t}"))),
             }
         }
-        RegKind::Procedure => procedure_oid(scope, t)?,
+        RegKind::Procedure => procedures::procedure_oid(scope, t)?,
     };
     Ok(from_oid(scope, kind, found))
-}
-
-/// A function by signature: a user one on the search path, else a built-in.
-fn procedure_oid(scope: RegScope, t: &str) -> Result<i64, EvalError> {
-    let (name, args) = with_args(t)?;
-    let missing = || fail(alloc::format!("function \"{t}\" does not exist"));
-    let mut want: Vec<i64> = Vec::with_capacity(args.len());
-    for a in &args {
-        want.push(type_oid(a).ok_or_else(|| fail(alloc::format!("type \"{a}\" does not exist")))?);
-    }
-    if let Some(cat) = scope.cat {
-        let canonical: Vec<String> = want.iter().map(|o| type_name(*o)).collect();
-        let sig = canonical.join(",");
-        let written = spg_sql::namespace::key_from_text(name);
-        if let Some(f) = cat
-            .functions_on_path(&written)
-            .into_iter()
-            .find(|f| crate::system_catalog::canonical_arg_types(&f.args_repr) == sig)
-        {
-            return crate::system_catalog::function_oid_by_signature(cat, &f.name, &sig)
-                .ok_or_else(missing);
-        }
-        if let Some(Value::RegProc(oid, _)) =
-            crate::system_catalog::aggregate_regproc(cat, &written, Some(&sig))
-        {
-            return Ok(oid);
-        }
-    }
-    let bare = ident(unqualified(name));
-    crate::system_catalog::builtin_procs()
-        .filter(|(_, n)| *n == bare)
-        .map(|(oid, _)| oid)
-        .find(|oid| {
-            crate::system_catalog::builtin_argtypes(*oid).is_some_and(|a| {
-                a.len() == want.len() && a.iter().zip(&want).all(|(x, y)| i64::from(*x) == *y)
-            })
-        })
-        .ok_or_else(missing)
 }
 
 /// `oid::kind`: the name it renders as, or its number.
