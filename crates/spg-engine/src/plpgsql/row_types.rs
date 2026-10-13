@@ -37,7 +37,17 @@ pub(crate) fn row_type(cat: &spg_storage::Catalog, ty: &str) -> Option<spg_stora
     if crate::conversions::type_name_to_data_type(ty).is_some() {
         return None;
     }
-    let cols = &cat.get(ty)?.schema().columns;
+    let Some(t) = cat.get(ty) else {
+        // a view's row type is its output columns
+        cat.view(ty)?;
+        let cols = crate::describe::describe_view_columns(cat, ty);
+        return Some(spg_storage::CompositeDef {
+            name: String::from(ty),
+            fields: cols.iter().map(|c| (c.name.clone(), c.ty)).collect(),
+            field_user_types: cols.iter().map(|c| c.user_composite_type.clone()).collect(),
+        });
+    };
+    let cols = &t.schema().columns;
     Some(spg_storage::CompositeDef {
         name: String::from(ty),
         fields: cols.iter().map(|c| (c.name.clone(), c.ty)).collect(),

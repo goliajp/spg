@@ -14,7 +14,7 @@ pub(crate) mod errors;
 pub(crate) mod labels;
 pub(crate) mod records;
 mod routine;
-mod row_types;
+pub(crate) mod row_types;
 pub(crate) mod types;
 
 pub(crate) use routine::{

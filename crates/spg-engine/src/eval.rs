@@ -2800,8 +2800,7 @@ fn eval_cast_arm(
     {
         return Err(EvalError::TypeMismatch { detail });
     }
-    // A cast to a user type's array checks each element; one to a domain
-    // runs the domain's NOT NULL and CHECK constraints.
+    // a user type's array checks each element, a domain its constraints
     if let CastTarget::Named(written) = target
         && let Some(cat) = ctx.catalog
         && let Some((key, true)) = crate::user_type_arrays::resolve_type_name(cat, written)
@@ -2817,9 +2816,7 @@ fn eval_cast_arm(
         if let Some(dom) = cat.domain_types().get(name.as_str()) {
             return apply_domain_constraints(v, dom, name, cat);
         }
-        // v7.38 (read01 P6.67) — `'label'::<user enum>` validates the
-        // label against the enum's members (a non-member errors like
-        // PG). A typed NULL passes through carrying the enum type.
+        // an enum takes only its labels; a NULL passes
         if let Some(en) = cat.enum_types().get(name.as_str()) {
             return apply_enum_cast(v, en, name);
         }
@@ -2835,32 +2832,26 @@ fn eval_cast_arm(
             };
             return apply_composite_cast_typed(v, comp, ctx.catalog, &written);
         }
-        // v7.39 (round 509) — every TABLE also names a row type, and
-        // `jsonb_populate_record(NULL::mytable, …)` is PG's canonical
-        // spelling for "shaped like this table". PG accepts `NULL::mytable`
-        // and refuses `1::mytable` with "cannot cast type integer to
-        // mytable" — the type exists, the conversion does not. This only
-        // ever worked here because a NULL skipped cast resolution entirely;
-        // now that it does not, the row type has to be named explicitly.
-        if cat.get(name.as_str()).is_some() {
-            return if matches!(v, Value::Null) {
-                Ok(Value::Null)
-            } else {
-                Err(EvalError::TypeMismatch {
+        // every table names a row type: a row or a record's text casts to it
+        // field by field, a scalar does not (`1::mytable` is PG's error)
+        if cat.get(name.as_str()).is_some() || cat.view(name.as_str()).is_some() {
+            return match v {
+                Value::Null => Ok(Value::Null),
+                Value::Composite(_) | Value::Text(_)
+                    if let Some(comp) = crate::plpgsql::row_types::row_type(cat, name) =>
+                {
+                    apply_composite_cast_typed(v, &comp, ctx.catalog, &[])
+                }
+                other => Err(EvalError::TypeMismatch {
                     detail: alloc::format!(
                         "cannot cast type {} to {name}",
-                        crate::eval::strings::pg_typeof_name(&v),
+                        crate::eval::strings::pg_typeof_name(&other),
                     ),
-                })
+                }),
             };
         }
-        // v7.39 (round 509) — the cast target is checked even when the
-        // operand is NULL. `cast_value_in` short-circuits a NULL before it
-        // looks at the target, so `NULL::nosuchtype` silently answered NULL
-        // and `pg_typeof(NULL::nosuchtype)` answered `unknown`, while
-        // `1::nosuchtype` errored — the gap was exactly the NULL case, in
-        // both spellings. Everything a catalog can name has been tried by
-        // now; what is left is the builtin table.
+        // a NULL's target is checked too (`NULL::nosuchtype` is an error);
+        // everything a catalog names is tried by now, the builtins are left
         if matches!(v, Value::Null)
             && !crate::eval::cast::builtin_target_resolves(name, ctx.mysql_dialect)
         {
@@ -2869,12 +2860,8 @@ fn eval_cast_arm(
             });
         }
     }
-    // v7.39 (round 285) — `::record`, the anonymous composite type. PG
-    // treats it as an IDENTITY cast on anything already composite: the
-    // value keeps its fields and their names, so `(ROW(1,2)::record).f1`
-    // and `(r).x` still resolve. Only a non-composite is refused, with
-    // PG's wording. `record` is not a catalog type, so this cannot live
-    // in the lookups above.
+    // `::record` keeps a composite as it is, fields and names; anything
+    // else is refused in PG's words
     if let CastTarget::Named(name) = target
         && name.eq_ignore_ascii_case("record")
     {
@@ -4112,6 +4099,19 @@ fn eval_function_call_inner(
         }
         if let Some(en) = is_enum(arg) {
             return Ok(Value::text(en));
+        }
+        // a cast to a table's or view's row type has that type
+        if let (
+            Some(cat),
+            Expr::Cast {
+                target: CastTarget::Named(n),
+                ..
+            },
+        ) = (ctx.catalog, arg)
+            && let Some(oid) = crate::system_catalog::row_types::row_type_oid(cat, n)
+            && let Some(shown) = crate::system_catalog::row_types::row_type_name(cat, oid)
+        {
+            return Ok(Value::text(shown));
         }
         // `ARRAY[<enum>, …]` reports the array form.
         if let Expr::Array(items) = arg
