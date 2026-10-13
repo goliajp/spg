@@ -15,6 +15,7 @@ use spg_sql::lexer::{Dialect, Token};
 
 use crate::{Engine, EngineError};
 
+mod reg_literals;
 mod returns;
 
 impl Engine {
@@ -79,6 +80,7 @@ impl Engine {
             return Ok(());
         };
         let stmts = spg_sql::parser::parse_statements(body).map_err(EngineError::Parse)?;
+        self.refuse_missing_reg_literals(&stmts, body)?;
         // OUT parameters are the row its last statement answers
         let answers = |st: &Statement| match st {
             Statement::Select(_) => true,

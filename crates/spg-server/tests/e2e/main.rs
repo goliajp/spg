@@ -688,6 +688,7 @@ mod e2e_spg_stat_activity;
 mod e2e_spg_statistic;
 mod e2e_sq8;
 mod e2e_sql_fn_args_920;
+mod e2e_sql_fn_reg_constants_920;
 mod e2e_sql_fn_result_type_920;
 mod e2e_ssi_write_skew_round832;
 mod e2e_stat_query_sees_prepared_910;

@@ -16,9 +16,7 @@ fn strip_error_class(msg: &str) -> String {
         "eval: type mismatch: ",
         "eval: ",
         "unsupported: ",
-        // r184 — lexer errors surface as "parse: lex: …"; the combined
-        // prefix must strip in one pass (the list strips only the first
-        // match) so psql shows PG's exact message shape. Longest first.
+        // "parse: lex: …" strips in one pass, so the longest comes first
         "parse: lex: ",
         "lex: ",
         "parse: ",
@@ -100,9 +98,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             return (alloc::borrow::Cow::Borrowed("55P03"), msg);
         }
     }
-    // 9.0.3 — COPY's refusals, measured one by one on PostgreSQL 18.6.
-    // Many arrive from the option grammar, so ahead of the Parse→42601
-    // short-circuit below.
+    // COPY's refusals, many from the option grammar: ahead of Parse→42601
     {
         let msg = e.to_string();
         if let Some(code) = copy_sqlstate(&msg) {
@@ -180,8 +176,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             return (alloc::borrow::Cow::Borrowed("42804"), msg);
         }
     }
-    // window-clause errors keep their own class, before the parse and
-    // variant short-circuits below would blanket them
+    // window-clause errors keep their class before the short-circuits below
     if let Some(code) = window_sqlstate(&e.to_string()) {
         return (alloc::borrow::Cow::Borrowed(code), e.to_string());
     }
@@ -200,6 +195,10 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
                 || msg.contains("RETURN NEXT in a non-SETOF function")
             {
                 "42804"
+            } else if msg.contains("relation \"") && msg.ends_with("\" does not exist") {
+                "42P01"
+            } else if msg.contains("type \"") && msg.ends_with("\" does not exist") {
+                "42704"
             } else {
                 "42601"
             };

@@ -257,13 +257,38 @@ pub(super) fn plpgsql_body_position(
                 && r.starts_with('$')
     };
     let given = offsets.get(body_token).copied().filter(quoted);
-    let tag_start = given.or_else(|| offsets.iter().copied().find(quoted))?;
+    let Some(tag_start) = given.or_else(|| offsets.iter().copied().find(quoted)) else {
+        return quoted_body_position(sql, body_off);
+    };
     let rest = sql.get(tag_start..)?;
     // `$$` or `$tag$`: the text begins after the second `$`.
     let tag_len = rest.get(1..)?.find('$')? + 2;
     let byte = tag_start + tag_len + body_off;
     if byte > sql.len() || !sql.is_char_boundary(byte) {
         return None;
+    }
+    Some(sql[..byte].chars().count() + 1)
+}
+
+/// [`plpgsql_body_position`] for a body written `AS '…'`, where each `'`
+/// of the body is written twice.
+fn quoted_body_position(sql: &str, body_off: usize) -> Option<usize> {
+    let (tokens, offsets) = lexer::tokenize_with_offsets(sql, Dialect::PG).ok()?;
+    let at = tokens
+        .windows(2)
+        .position(|w| matches!(w, [Token::As, Token::String(_)]))?;
+    let start = *offsets.get(at + 1)? + 1;
+    let raw = sql.get(start..)?;
+    let (mut byte, mut read) = (start, 0);
+    let mut chars = raw.chars().peekable();
+    while read < body_off {
+        let c = chars.next()?;
+        byte += c.len_utf8();
+        read += c.len_utf8();
+        if c == '\'' && chars.peek() == Some(&'\'') {
+            chars.next();
+            byte += 1;
+        }
     }
     Some(sql[..byte].chars().count() + 1)
 }
