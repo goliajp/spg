@@ -5955,13 +5955,13 @@ impl Engine {
         // CREATE OR REPLACE VIEW may only append columns, as on PG: renaming,
         // dropping, reordering or retyping one is refused
         if s.or_replace && self.active_catalog().has_view(&s.name) {
-            self.check_view_replace_columns(&s)?;
+            self.while_defining_view(|e| e.check_view_replace_columns(&s))?;
         }
         // the body is analysed at CREATE, as PostgreSQL does: a `LIMIT 0`
         // run of the same body refuses a relation or column that is not
         // there, and its output names must be distinct (`column "a"
         // specified more than once`, also after a USING join's merge)
-        let probed = self.view_output_columns(&s.body, &s.columns)?;
+        let probed = self.while_defining_view(|e| e.view_output_columns(&s.body, &s.columns))?;
         for (_, ty) in &probed {
             self.require_data_type_usage(*ty)?;
         }

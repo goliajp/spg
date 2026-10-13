@@ -611,9 +611,7 @@ impl Engine {
                 self.collect_select_reads(s, &mut reads);
             }
             Statement::Insert(i) => {
-                // v7.39 (read01 round 59) — an INSERT that names its columns
-                // needs INSERT on THOSE columns; one that does not names them
-                // all, so only a table-wide grant can carry it.
+                // INSERT on the columns named; naming none needs it table-wide
                 let icols: alloc::vec::Vec<String> = i.columns.clone().unwrap_or_default();
                 self.acl_require_write_columns(&i.table, &icols, priv_bits::INSERT)?;
                 if let Some(src) = &i.select_source {
@@ -720,6 +718,9 @@ impl Engine {
         s: &SelectStatement,
         as_role: Option<&str>,
     ) -> Result<(), EngineError> {
+        if self.defining_view() {
+            return Ok(());
+        }
         // a view's body reads with its owner's privileges
         let as_role = as_role.or_else(|| self.view_body_owner());
         // Same rule as `acl_holds_as`: the session case keeps its own
@@ -895,9 +896,7 @@ impl Engine {
 }
 
 impl Engine {
-    /// v7.39 (read01 round 59) — the column-aware SELECT gate for ONE table.
-    ///
-    /// A table-wide SELECT, or SELECT on every column read; reading none
+    /// The SELECT gate for one table: table-wide, or on every column read; reading none
     /// (`count(*)`) needs some column privilege, as on PostgreSQL.
     pub(crate) fn acl_require_read(&self, table: &str, read: &ColRead) -> Result<(), EngineError> {
         self.acl_require_read_as(table, read, None)

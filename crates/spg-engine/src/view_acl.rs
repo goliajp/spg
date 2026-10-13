@@ -14,7 +14,30 @@ use crate::acl::list::{self, TABLE};
 use crate::role_directory::RoleDirectory;
 use crate::{Engine, EngineError};
 
+/// Set while CREATE VIEW runs the body to learn its columns: PostgreSQL
+/// checks no privilege there, a view's reads being checked as its owner
+/// when it is read.
+const DEFINING_VIEW_KEY: &str = "__spg_defining_view";
+
 impl Engine {
+    pub(crate) fn defining_view(&self) -> bool {
+        self.sess().session_params.contains_key(DEFINING_VIEW_KEY)
+    }
+
+    /// `f`, a look at a view body being defined, unchecked by privilege.
+    pub(crate) fn while_defining_view<T>(
+        &mut self,
+        f: impl FnOnce(&Self) -> Result<T, EngineError>,
+    ) -> Result<T, EngineError> {
+        let key = String::from(DEFINING_VIEW_KEY);
+        self.sess_mut()
+            .session_params
+            .insert(key.clone(), String::new());
+        let out = f(self);
+        self.sess_mut().session_params.remove(&key);
+        out
+    }
+
     /// The oid of the view filed under `key`, when there is one.
     pub(crate) fn view_oid(&self, key: &str) -> Option<u32> {
         let cat = self.active_catalog();
