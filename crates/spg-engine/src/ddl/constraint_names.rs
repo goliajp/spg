@@ -10,7 +10,8 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use crate::Engine;
+use crate::{Engine, EngineError};
+use spg_storage::StorageError;
 
 impl Engine {
     /// Write each undeclared constraint's current name into it.
@@ -46,4 +47,100 @@ impl Engine {
             }
         }
     }
+}
+
+/// The column whose NOT NULL constraint is called `name`: its own name, or
+/// the `<table>_<column>_not_null` it was made with.
+pub(crate) fn not_null_column(table: &spg_storage::Table, tbl: &str, name: &str) -> Option<usize> {
+    let rel = spg_sql::namespace::relname(tbl);
+    table.schema().columns.iter().position(|c| {
+        !c.nullable
+            && c.not_null_name.as_deref().map_or_else(
+                || alloc::format!("{rel}_{}_not_null", c.name) == name,
+                |n| n == name,
+            )
+    })
+}
+
+impl Engine {
+    /// v7.39 (read01 round 48) — `ALTER TABLE t RENAME CONSTRAINT old TO new`.
+    /// Only constraints that carry a stored name can be renamed: an unnamed
+    /// one has no name to change, and its synthesised `pg_constraint` name
+    /// is derived, not stored. PG's wording here says "for table" (while
+    /// DROP CONSTRAINT says "of relation") — matched verbatim.
+    pub(super) fn alter_rename_constraint(
+        &mut self,
+        tbl: &str,
+        old: &str,
+        new: String,
+    ) -> Result<(), EngineError> {
+        let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
+            EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
+        })?;
+        if !constraint_name_taken(table, old) {
+            return Err(EngineError::Unsupported(alloc::format!(
+                "constraint \"{old}\" for table \"{tbl}\" does not exist"
+            )));
+        }
+        if constraint_name_taken(table, &new) {
+            return Err(EngineError::Unsupported(alloc::format!(
+                "constraint \"{new}\" for relation \"{rel}\" already exists",
+                rel = spg_sql::namespace::relname(tbl)
+            )));
+        }
+        let sch = table.schema_mut();
+        for f in &mut sch.foreign_keys {
+            if f.name.as_deref() == Some(old) {
+                f.name = Some(new);
+                return Ok(());
+            }
+        }
+        for u in &mut sch.uniqueness_constraints {
+            if u.name.as_deref() == Some(old) {
+                u.name = Some(new.clone());
+                let table_key = table.schema().name.clone();
+                self.active_catalog_mut().move_table_child_oid(
+                    spg_storage::OidClass::ConstraintIndex,
+                    &table_key,
+                    old,
+                    &new,
+                );
+                return Ok(());
+            }
+        }
+        for c in &mut sch.checks {
+            if c.name.as_deref() == Some(old) {
+                c.name = Some(new);
+                return Ok(());
+            }
+        }
+        for c in &mut sch.columns {
+            if !c.nullable && c.not_null_name.as_deref() == Some(old) {
+                c.not_null_name = Some(new);
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// v7.39 (read01 round 48) — is `name` already taken by a constraint on this
+/// table? Checks the stored names of foreign keys, uniqueness constraints and
+/// CHECKs. Constraints written before FILE_VERSION 60 have no stored name, so
+/// they can't collide here — they are still reachable by their synthesised
+/// name through `resolve_constraint`.
+pub(super) fn constraint_name_taken(table: &spg_storage::Table, name: &str) -> bool {
+    let sch = table.schema();
+    sch.foreign_keys
+        .iter()
+        .any(|f| f.name.as_deref() == Some(name))
+        || sch
+            .uniqueness_constraints
+            .iter()
+            .any(|u| u.name.as_deref() == Some(name))
+        || sch.checks.iter().any(|c| c.name.as_deref() == Some(name))
+        || sch
+            .columns
+            .iter()
+            .any(|c| !c.nullable && c.not_null_name.as_deref() == Some(name))
 }

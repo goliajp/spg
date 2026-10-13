@@ -875,6 +875,7 @@ mod e2e_set_default_nextval_920;
 mod e2e_shared_serials_920;
 mod e2e_statement_atomicity_903;
 mod e2e_statistics_ext_920;
+mod e2e_table_not_null_names_920;
 mod e2e_table_rename_refs_920;
 mod e2e_table_row_type_casts_920;
 mod e2e_table_set_schema_920;

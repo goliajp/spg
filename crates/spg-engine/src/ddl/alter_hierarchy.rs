@@ -242,7 +242,7 @@ impl Engine {
             | T::AlterColumnType { column: c, .. }
             | T::AlterColumnSetDefault { column: c, .. }
             | T::AlterColumnDropDefault { column: c }
-            | T::AlterColumnSetNotNull { column: c } => {
+            | T::AlterColumnSetNotNull { column: c, .. } => {
                 has(c).then(|| Step::Run(Box::new(target.clone())))
             }
             T::AlterColumnDropNotNull { column: c } => column(t, c)

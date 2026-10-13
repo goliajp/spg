@@ -775,6 +775,7 @@ mod conversion;
 mod default_privileges;
 mod fn_column_defs;
 mod language;
+mod not_null;
 mod plpgsql_case;
 mod plpgsql_declare;
 mod plpgsql_diagnostics;
@@ -11188,6 +11189,11 @@ impl Parser {
                 // `UNIQUE` / `CHECK`. PostgreSQL points its caret at this
                 // token when it refuses a `USING INDEX`.
                 let constraint_token = SrcToken::at(self.pos);
+                if let Some((name, column)) = self.parse_not_null_constraint()? {
+                    return Ok(alloc::vec![
+                        crate::ast::AlterTableTarget::AlterColumnSetNotNull { column, name }
+                    ]);
+                }
                 // v7.39 (round 431) — MySQL's `ALTER TABLE t ADD [UNIQUE]
                 // {INDEX|KEY} [name] (cols)`, which every ORM migration
                 // emits. The same grammar CREATE TABLE already accepts
@@ -11204,12 +11210,8 @@ impl Parser {
                         None => Vec::new(),
                     });
                 }
-                // v7.14.0 — ADD CONSTRAINT <name> { FOREIGN KEY |
-                // PRIMARY KEY | UNIQUE | CHECK }. pg_dump emits
-                // PRIMARY KEY this way; mysqldump emits both.
-                // Peek-only dispatch (no advance) — `advance()`
-                // destructively replaces consumed tokens with Eof,
-                // so saved-pos restore would land on Eofs.
+                // ADD CONSTRAINT <name> <kind>, dispatched by peeking: a
+                // consumed token cannot be taken back
                 if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("constraint"))
                 {
                     // The next-but-one ident is the constraint
@@ -11567,6 +11569,7 @@ impl Parser {
                                 return Ok(alloc::vec![
                                     crate::ast::AlterTableTarget::AlterColumnSetNotNull {
                                         column: col_name,
+                                        name: None,
                                     }
                                 ]);
                             }
@@ -15040,27 +15043,20 @@ impl Parser {
         let mut foreign_keys: Vec<ForeignKeyConstraint> = Vec::new();
         let mut table_constraints: Vec<crate::ast::TableConstraint> = Vec::new();
         let mut like_specs: Vec<crate::ast::LikeSpec> = Vec::new();
+        let mut not_nulls: Vec<(Option<String>, String)> = Vec::new();
         loop {
-            // v7.39 (round 621) — `CREATE TABLE c () INHERITS (p)`, the empty
-            // column list. It is how a child that adds nothing of its own is
-            // written, and this loop demanded at least one entry: `syntax
-            // error at or near ")"`. The child takes the parent's columns,
-            // which the INHERITS clause already arranges.
+            // an empty column list: `CREATE TABLE c () INHERITS (p)`
             if columns.is_empty() && matches!(self.peek(), Token::RParen) {
                 self.advance();
                 break;
             }
-            // v7.6.0 / v7.9.18 — distinguish table-level constraint
-            // clauses from column definitions. Constraints start
-            // with `CONSTRAINT <name> …`, `FOREIGN KEY (…)`,
-            // `PRIMARY KEY (…)`, or `UNIQUE (…)`. Anything else is
-            // a column.
-            if self.peek_table_level_pk_start() {
+            // a table constraint, or else a column
+            if let Some(nn) = self.parse_not_null_constraint()? {
+                not_nulls.push(nn);
+            } else if self.peek_table_level_pk_start() {
                 table_constraints.push(self.parse_table_level_primary_key()?);
             } else if matches!(self.peek(), Token::Like) {
-                // v7.39 (round 531) — `LIKE <table> [ {INCLUDING|EXCLUDING}
-                // <opt> ]*`. The source table's shape lives in the catalog,
-                // so this records the clause and the engine expands it.
+                // `LIKE <table> [INCLUDING|EXCLUDING …]`, expanded by the engine
                 like_specs.push(self.parse_create_table_like(columns.len())?);
             } else if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("exclude")) {
                 // v7.39 (round 210) — bare `EXCLUDE [USING m] (col WITH op, …)`.
@@ -15071,24 +15067,14 @@ impl Parser {
                 // v7.13.0 — table-level CHECK (mailrs round-5 G3).
                 table_constraints.push(self.parse_table_level_check()?);
             } else if self.peek_mysql_inline_key_start() {
-                // v7.14.0 — mysqldump emits inline `KEY name (cols)`,
-                // `INDEX name (cols)`, `UNIQUE KEY name (cols)`,
-                // `FULLTEXT KEY name (cols)`, `SPATIAL KEY name (cols)`
-                // inside the column list. Skip name + paren list;
-                // for UNIQUE KEY, register as a UC.
+                // mysqldump's inline `[UNIQUE|FULLTEXT|SPATIAL] KEY name
+                // (cols)`; only a UNIQUE one is kept
                 if let Some(uc) = self.parse_mysql_inline_key()? {
                     table_constraints.push(uc);
                 }
             } else if let Some(kind) = self.peek_named_table_constraint_kind() {
-                // v7.22 (mailrs round-13 gap 5) — `CONSTRAINT <name>
-                // { CHECK | UNIQUE | PRIMARY KEY }`: every pg_dump'd
-                // CHECK is named, and the named-CONSTRAINT arm used
-                // to accept FOREIGN KEY only. The name is accepted
-                // and discarded — same handling as every other SPG
-                // constraint name.
+                // `CONSTRAINT <name> { CHECK | UNIQUE | PRIMARY KEY | EXCLUDE }`
                 self.advance(); // CONSTRAINT
-                // v7.39 (read01 round 48) — the name is kept now: the schema
-                // stores it, so DROP / RENAME CONSTRAINT can find it.
                 let con_name = self.expect_ident_like()?;
                 let mut tc = match kind {
                     NamedTableConstraintKind::Check => self.parse_table_level_check()?,
@@ -15149,6 +15135,16 @@ impl Parser {
                     );
                 }
             }
+        }
+        for (nn_name, col) in not_nulls {
+            let Some(c) = columns.iter_mut().find(|c| c.name == col) else {
+                return Err(self.err(format!(
+                    "column \"{col}\" of relation \"{}\" does not exist",
+                    crate::namespace::relname(&name)
+                )));
+            };
+            c.nullable = false;
+            c.constraint_names.not_null = nn_name.or(c.constraint_names.not_null.take());
         }
         // v7.39 (round 531) — a `LIKE` clause brings its own columns, so
         // `CREATE TABLE k (LIKE t)` is a complete definition even though

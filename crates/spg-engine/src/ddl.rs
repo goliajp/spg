@@ -486,7 +486,9 @@ impl Engine {
                 default_expr,
             } => self.alter_column_set_default(tbl, column, default_expr),
             T::AlterColumnDropDefault { column } => self.alter_column_drop_default(tbl, column),
-            T::AlterColumnSetNotNull { column } => self.alter_column_set_not_null(tbl, column),
+            T::AlterColumnSetNotNull { column, name } => {
+                self.alter_column_set_not_null(tbl, column, name)
+            }
             T::AlterColumnDropNotNull { column } => self.alter_column_drop_not_null(tbl, column),
             // v7.39 (round 220) — RESTART [WITH n]: record the next-value
             // floor on the identity column (max+1 alloc takes the max).
@@ -751,15 +753,14 @@ impl Engine {
     }
 
     /// v7.37.18 (18.2) — set / drop column NOT NULL flag.
-    fn alter_column_set_not_null(&mut self, tbl: &str, column: String) -> Result<(), EngineError> {
-        // Validate no existing row holds NULL in this column
-        // before flipping the flag. PG raises on first NULL hit.
-        // v7.39 (read01 round 49) — scan VISIBLE rows, not physical ones.
-        // Under in-place MVCC a DELETE leaves a tombstoned physical row
-        // behind; counting it made `DELETE FROM t; ALTER TABLE t ALTER c SET
-        // NOT NULL` fail on a table PG sees as empty (the flip-regression
-        // family: same shape as the ATTACH PARTITION empty-check and the
-        // ALTER TYPE rewrite bug).
+    fn alter_column_set_not_null(
+        &mut self,
+        tbl: &str,
+        column: String,
+        name: Option<String>,
+    ) -> Result<(), EngineError> {
+        // refused while a visible row holds NULL there (a deleted row,
+        // still physically present, does not count)
         let snap = self.current_snapshot();
         let table = self.active_catalog().get(tbl).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
@@ -788,7 +789,12 @@ impl Engine {
             .active_catalog_mut()
             .get_mut(tbl)
             .expect("checked above");
-        table.schema_mut().columns[pos].nullable = false;
+        let col = &mut table.schema_mut().columns[pos];
+        // a column already NOT NULL keeps the name it has
+        if col.nullable {
+            col.not_null_name = name;
+        }
+        col.nullable = false;
         Ok(())
     }
 
@@ -1416,8 +1422,6 @@ impl Engine {
             return Ok(());
         }
         // 2) PK / UNIQUE constraints by the name pg_constraint shows for them
-        // (Single-column UNIQUE indices that don't have a UC entry need to go
-        // through `DROP INDEX <name>` instead — indices are a slice, not a Vec.)
         let uc_hit = table.schema().uniqueness_constraints.iter().position(|uc| {
             uc.name.is_none() && crate::system_catalog::pg_unique_conname(table, uc, tbl) == name
         });
@@ -1436,13 +1440,18 @@ impl Engine {
                 return Ok(());
             }
         }
+        // 4) a NOT NULL constraint, by its name
+        if let Some(pos) = constraint_names::not_null_column(table, tbl, &name) {
+            let col = &mut table.schema_mut().columns[pos];
+            col.nullable = true;
+            col.not_null_name = None;
+            return Ok(());
+        }
         // Nothing matched; respect IF EXISTS.
         if if_exists {
             return Ok(());
         }
-        // v7.39 (read01 round 47) — PG wording (42704). Note PG's own
-        // inconsistency: DROP CONSTRAINT says "of relation" while ADD
-        // CONSTRAINT says "for relation" — both are matched verbatim.
+        // PG's wording: DROP says "of relation", ADD "for relation"
         Err(EngineError::Unsupported(alloc::format!(
             "constraint \"{name}\" of relation \"{rel}\" does not exist",
             rel = spg_sql::namespace::relname(tbl)
@@ -1497,7 +1506,7 @@ impl Engine {
         if definition.nullable {
             self.alter_column_drop_not_null(tbl, column.clone())?;
         } else {
-            self.alter_column_set_not_null(tbl, column.clone())?;
+            self.alter_column_set_not_null(tbl, column.clone(), None)?;
         }
         match definition.default.clone() {
             Some(d) => self.alter_column_set_default(tbl, column.clone(), d)?,
@@ -1641,12 +1650,8 @@ impl Engine {
         }
     }
 
-    /// v7.39 (round 652) — `ALTER TABLE … VALIDATE CONSTRAINT <name>`.
-    /// Scans the rows against a CHECK added `NOT VALID`; on success the
-    /// constraint becomes validated and `pg_constraint.convalidated`
-    /// flips, which is what makes the next pg_dump stop emitting the
-    /// `NOT VALID` suffix. Validating an already-valid constraint is a
-    /// no-op, as in PG.
+    /// `VALIDATE CONSTRAINT <name>`: a CHECK or foreign key added NOT VALID
+    /// is checked against the rows and marked valid; a valid one is left.
     fn alter_validate_constraint(&mut self, tbl: &str, name: &str) -> Result<(), EngineError> {
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
@@ -1714,7 +1719,7 @@ impl Engine {
             _ => None,
         };
         if let Some(n) = &con_name
-            && constraint_name_taken(table, n)
+            && constraint_names::constraint_name_taken(table, n)
         {
             return Err(EngineError::Unsupported(alloc::format!(
                 "constraint \"{n}\" for relation \"{rel}\" already exists",
@@ -2441,60 +2446,6 @@ impl Engine {
         );
         self.active_catalog_mut()
             .register_serial(&table_key, &column);
-        Ok(())
-    }
-
-    /// v7.39 (read01 round 48) — `ALTER TABLE t RENAME CONSTRAINT old TO new`.
-    /// Only constraints that carry a stored name can be renamed: an unnamed
-    /// one has no name to change, and its synthesised `pg_constraint` name
-    /// is derived, not stored. PG's wording here says "for table" (while
-    /// DROP CONSTRAINT says "of relation") — matched verbatim.
-    fn alter_rename_constraint(
-        &mut self,
-        tbl: &str,
-        old: &str,
-        new: String,
-    ) -> Result<(), EngineError> {
-        let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
-            EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
-        })?;
-        if !constraint_name_taken(table, old) {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "constraint \"{old}\" for table \"{tbl}\" does not exist"
-            )));
-        }
-        if constraint_name_taken(table, &new) {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "constraint \"{new}\" for relation \"{rel}\" already exists",
-                rel = spg_sql::namespace::relname(tbl)
-            )));
-        }
-        let sch = table.schema_mut();
-        for f in &mut sch.foreign_keys {
-            if f.name.as_deref() == Some(old) {
-                f.name = Some(new);
-                return Ok(());
-            }
-        }
-        for u in &mut sch.uniqueness_constraints {
-            if u.name.as_deref() == Some(old) {
-                u.name = Some(new.clone());
-                let table_key = table.schema().name.clone();
-                self.active_catalog_mut().move_table_child_oid(
-                    spg_storage::OidClass::ConstraintIndex,
-                    &table_key,
-                    old,
-                    &new,
-                );
-                return Ok(());
-            }
-        }
-        for c in &mut sch.checks {
-            if c.name.as_deref() == Some(old) {
-                c.name = Some(new);
-                return Ok(());
-            }
-        }
         Ok(())
     }
 
@@ -7781,23 +7732,6 @@ fn render_function_args(args: &[spg_sql::ast::FunctionArg]) -> alloc::string::St
     }
     out.push(')');
     out
-}
-
-/// v7.39 (read01 round 48) — is `name` already taken by a constraint on this
-/// table? Checks the stored names of foreign keys, uniqueness constraints and
-/// CHECKs. Constraints written before FILE_VERSION 60 have no stored name, so
-/// they can't collide here — they are still reachable by their synthesised
-/// name through `resolve_constraint`.
-fn constraint_name_taken(table: &spg_storage::Table, name: &str) -> bool {
-    let sch = table.schema();
-    sch.foreign_keys
-        .iter()
-        .any(|f| f.name.as_deref() == Some(name))
-        || sch
-            .uniqueness_constraints
-            .iter()
-            .any(|u| u.name.as_deref() == Some(name))
-        || sch.checks.iter().any(|c| c.name.as_deref() == Some(name))
 }
 
 /// v7.39 (round 282) — render one argument type the way PG's NOTICE does.

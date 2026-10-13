@@ -1757,40 +1757,29 @@ pub enum AlterTableTarget {
         enabled: Option<bool>,
         force: Option<bool>,
     },
-    /// v7.37.16 (16.3) — `ALTER TABLE parent ATTACH PARTITION child
-    /// <bounds>`. Promotes an existing table `child` to a partition
-    /// of `parent` using PG-style `FOR VALUES …` / `DEFAULT` bounds.
-    /// Engine validates that `child`'s columns are layout-compatible
-    /// with `parent` and that every row in `child` satisfies the
-    /// bound before installing the role.
+    /// `ATTACH PARTITION child <bounds>`: the child's columns and rows
+    /// must fit the parent and the bound.
     AttachPartition {
         child: String,
         bounds: PartitionOfBoundsAst,
     },
-    /// v7.37.16 (16.4 + 16.5) — `ALTER TABLE parent DETACH PARTITION
-    /// child [CONCURRENTLY] [FINALIZE]`. Demotes a partition back
-    /// to a standalone table (clears `partition_role`) and removes
-    /// it from the parent's child set. v7.37.16.5: `CONCURRENTLY`
-    /// is parser-accepted; engine performs the same atomic detach
-    /// (single-engine, no replication lag — the PG semantics that
-    /// require the two-phase split don't apply).
+    /// `DETACH PARTITION child [CONCURRENTLY] [FINALIZE]`: the partition
+    /// becomes a table of its own; CONCURRENTLY detaches the same way.
     DetachPartition {
         child: String,
         concurrently: bool,
         finalize: bool,
     },
-    /// v7.37.18 (18.1) — `ALTER TABLE … ALTER COLUMN col SET DEFAULT
-    /// <expr>`. Engine re-parses + freezes the literal at this point,
-    /// matching CREATE TABLE-side default semantics. Volatile shapes
-    /// (`now()` / `nextval`) take the runtime-default path.
+    /// `ALTER COLUMN col SET DEFAULT <expr>`, kept as CREATE TABLE keeps one.
     AlterColumnSetDefault { column: String, default_expr: Expr },
     /// v7.37.18 (18.1) — `ALTER TABLE … ALTER COLUMN col DROP DEFAULT`.
     AlterColumnDropDefault { column: String },
-    /// v7.37.18 (18.2) — `ALTER TABLE … ALTER COLUMN col SET NOT NULL`.
-    /// Engine validates that no existing row has NULL in that column
-    /// before flipping the flag (PG semantics — partial NOT NULL
-    /// would surface inconsistently).
-    AlterColumnSetNotNull { column: String },
+    /// `ALTER COLUMN col SET NOT NULL`, or `ADD [CONSTRAINT name] NOT NULL
+    /// col`, which names it; refused while a row holds NULL there.
+    AlterColumnSetNotNull {
+        column: String,
+        name: Option<String>,
+    },
     /// v7.37.18 (18.2) — `ALTER TABLE … ALTER COLUMN col DROP NOT NULL`.
     AlterColumnDropNotNull { column: String },
     /// v7.39 (round 220) — `ALTER TABLE … ALTER COLUMN col RESTART
@@ -8568,8 +8557,19 @@ fn fmt_alter_target(f: &mut fmt::Formatter<'_>, t: &AlterTableTarget) -> fmt::Re
         AlterTableTarget::AlterColumnDropDefault { column } => {
             write!(f, "ALTER COLUMN {} DROP DEFAULT", quote_ident(column))
         }
-        AlterTableTarget::AlterColumnSetNotNull { column } => {
+        AlterTableTarget::AlterColumnSetNotNull { column, name: None } => {
             write!(f, "ALTER COLUMN {} SET NOT NULL", quote_ident(column))
+        }
+        AlterTableTarget::AlterColumnSetNotNull {
+            column,
+            name: Some(n),
+        } => {
+            write!(
+                f,
+                "ADD CONSTRAINT {} NOT NULL {}",
+                quote_ident(n),
+                quote_ident(column)
+            )
         }
         AlterTableTarget::AlterColumnDropNotNull { column } => {
             write!(f, "ALTER COLUMN {} DROP NOT NULL", quote_ident(column))
