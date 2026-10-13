@@ -219,6 +219,7 @@ mod table_locks;
 pub mod tempstore;
 pub mod testkit;
 mod transaction;
+mod trigger_reads;
 mod uncorrelated;
 mod unique_wait;
 pub(crate) use transaction::{TxStmtClass, classify_stmt_for_tx};
@@ -921,17 +922,10 @@ struct TxState {
     /// first statement sees the BEGIN-time clone unchanged (it IS the
     /// latest base at that point); rebasing starts from the second.
     stmts_run: u32,
-    /// v7.39 (round 196) — the engine `commit_epoch` this tx last
-    /// rebased against (BEGIN seeds it). When the epoch hasn't moved,
-    /// no other path committed to the base catalog, so the
-    /// per-statement RC rebase — whose write-set extraction is a full
-    /// scan of every touched table — is skipped entirely. The r196
-    /// wire panel traced tx_batch's 2.8× LOSS to exactly that scan
-    /// running before EVERY in-tx statement (~200 µs/stmt on a
-    /// 20k-row table, 58× the statement itself). Over-incrementing
-    /// the epoch is safe (an extra rebase is only slower, never
-    /// wrong); missing an increment would be a correctness bug, so
-    /// the epoch bumps on every completed non-tx statement.
+    /// The `commit_epoch` this tx last rebased against: while it has not
+    /// moved, nothing committed to the base and the per-statement RC
+    /// rebase, a scan of every touched table, is skipped. An extra bump
+    /// only costs a rebase; a missed one would be wrong.
     rebased_at_epoch: u64,
     /// v7.37.17 (Phase E4 fix) — (old RowId → new RowId) pairs recorded
     /// by every in-place UPDATE this tx ran, keyed by table (RowIds are

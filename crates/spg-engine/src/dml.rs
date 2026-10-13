@@ -1120,6 +1120,7 @@ impl Engine {
         notices: &mut Vec<(crate::NoticeSeverity, alloc::string::String)>,
     ) -> Result<Option<Row<'static>>, EngineError> {
         let mut row = new_row;
+        let trigger_reader = self.reader_for(table_name, list.iter().map(|(fd, ..)| fd));
         for (fd, filter, when, tgname) in list {
             if !filter.is_empty()
                 && let (Some(new), Some(old)) = (row.as_ref(), old_row)
@@ -1131,10 +1132,9 @@ impl Engine {
                 continue;
             }
             let raise_sink = triggers::NoticeSink::default();
-            let fired = triggers::fire_row_trigger(
+            let fired = triggers::fire_row_trigger_reading(
                 fd,
-                row.clone(),
-                old_row,
+                (row.clone(), old_row),
                 table_name,
                 schema_cols,
                 &[],
@@ -1146,6 +1146,7 @@ impl Engine {
                     level: "ROW",
                 },
                 Some(&raise_sink),
+                trigger_reader.as_ref(),
             );
             notices.extend(raise_sink.into_inner());
             let (outcome, embedded) = fired.map_err(crate::triggers::trigger_error_to_engine)?;
@@ -2268,6 +2269,8 @@ impl Engine {
             });
         }
         // Stage 3b — apply the original UPDATE.
+        let fired = before_update_triggers.iter().chain(&after_update_triggers);
+        let trigger_reader = self.reader_for(&stmt.table, fired.map(|(fd, ..)| fd));
         let table = self
             .active_catalog_mut()
             .get_written_mut(&stmt.table, stmt.table_qualified)
@@ -2312,10 +2315,9 @@ impl Engine {
                     continue;
                 }
                 let raise_sink = triggers::NoticeSink::default();
-                let fired = triggers::fire_row_trigger(
+                let fired = triggers::fire_row_trigger_reading(
                     fd,
-                    Some(new_row.clone()),
-                    Some(&old_row),
+                    (Some(new_row.clone()), Some(&old_row)),
                     &stmt.table,
                     schema_cols,
                     &[],
@@ -2327,6 +2329,7 @@ impl Engine {
                         level: "ROW",
                     },
                     Some(&raise_sink),
+                    trigger_reader.as_ref(),
                 );
                 raised_notices.extend(raise_sink.into_inner());
                 let (outcome, deferred) =
@@ -2450,10 +2453,9 @@ impl Engine {
                     continue;
                 }
                 let raise_sink = triggers::NoticeSink::default();
-                let fired = triggers::fire_row_trigger(
+                let fired = triggers::fire_row_trigger_reading(
                     fd,
-                    Some(new_row.clone()),
-                    Some(&old_row),
+                    (Some(new_row.clone()), Some(&old_row)),
                     &stmt.table,
                     schema_cols,
                     &[],
@@ -2465,6 +2467,7 @@ impl Engine {
                         level: "ROW",
                     },
                     Some(&raise_sink),
+                    trigger_reader.as_ref(),
                 );
                 raised_notices.extend(raise_sink.into_inner());
                 let (_outcome, deferred) =
@@ -2523,22 +2526,10 @@ impl Engine {
     /// rebuild for the batch).
     /// v7.17.0 Phase 3.P0-42 — SQL:2003 / PG 15+ `MERGE` execution.
     ///
-    /// Semantics:
-    ///   * Resolve `target` and `source` tables (catalog reads).
-    ///   * Build a combined `(target_alias.col, source_alias.col)`
-    ///     schema so the ON / WHEN AND / SET / VALUES expressions
-    ///     resolve through the standard qualifier-aware resolver.
-    ///   * Pass 1: walk every source row × every target hot row,
-    ///     evaluate ON, then pick the first WHEN clause that fits
-    ///     (`Matched` if any target row matched, `NotMatched`
-    ///     otherwise; AND-condition must hold). Collect the action
-    ///     plan as `(deletes, updates, inserts)` so the apply pass
-    ///     reads the original target row state.
-    ///   * Pass 2: apply the plan against the target's mutable row
-    ///     vector. Deletes execute by index in descending order so
-    ///     earlier indices remain stable; updates next; inserts
-    ///     last (matching PG's "INSERT branch sees the post-delete
-    ///     state" behaviour for the common upsert shape).
+    /// Pass 1 evaluates ON over a combined `(target, source)` schema for
+    /// every pair and plans `(deletes, updates, inserts)` from the first
+    /// WHEN clause that fits; pass 2 applies them in that order, deletes
+    /// by descending index, against the target's rows.
     ///
     /// v7.17 simplifications (documented limitations):
     ///   * No triggers / WAL plumbing (MVP); MERGE rows don't fire
@@ -4338,6 +4329,8 @@ impl Engine {
         // v7.12.7 — embedded SQL queue.
         let mut deferred_embedded: Vec<triggers::DeferredEmbeddedStmt> = Vec::new();
         let mut raised_notices: Vec<(crate::NoticeSeverity, alloc::string::String)> = Vec::new();
+        let fired = before_delete_triggers.iter().chain(&after_delete_triggers);
+        let trigger_reader = self.reader_for(&stmt.table, fired.map(|(fd, ..)| fd));
         if !before_delete_triggers.is_empty() {
             let mut filtered_positions: Vec<usize> = Vec::with_capacity(positions.len());
             let mut filtered_old_rows: Vec<Vec<Value<'static>>> =
@@ -4350,10 +4343,9 @@ impl Engine {
                         continue;
                     }
                     let raise_sink = triggers::NoticeSink::default();
-                    let fired = triggers::fire_row_trigger(
+                    let fired = triggers::fire_row_trigger_reading(
                         fd,
-                        None,
-                        Some(&old_row),
+                        (None, Some(&old_row)),
                         &stmt.table,
                         &schema_cols,
                         &[],
@@ -4365,6 +4357,7 @@ impl Engine {
                             level: "ROW",
                         },
                         Some(&raise_sink),
+                        trigger_reader.as_ref(),
                     );
                     raised_notices.extend(raise_sink.into_inner());
                     let (outcome, deferred) =
@@ -4539,10 +4532,9 @@ impl Engine {
                         continue;
                     }
                     let raise_sink = triggers::NoticeSink::default();
-                    let fired = triggers::fire_row_trigger(
+                    let fired = triggers::fire_row_trigger_reading(
                         fd,
-                        None,
-                        Some(&old_row),
+                        (None, Some(&old_row)),
                         &stmt.table,
                         &schema_cols,
                         &[],
@@ -4554,6 +4546,7 @@ impl Engine {
                             level: "ROW",
                         },
                         Some(&raise_sink),
+                        trigger_reader.as_ref(),
                     );
                     raised_notices.extend(raise_sink.into_inner());
                     let (_outcome, deferred) =
@@ -4775,6 +4768,7 @@ impl Engine {
         let eval_ctx = self.ev_ctx(&[], None);
         let empty = Row::new(Vec::new());
         let mut deferred_all: Vec<triggers::DeferredEmbeddedStmt> = Vec::new();
+        let trigger_reader = self.reader_for(&stmt.table, triggers_list.iter().map(|(fd, ..)| fd));
         let mut raised_notices: Vec<(crate::NoticeSeverity, alloc::string::String)> = Vec::new();
         let mut returned: Vec<Row<'static>> = Vec::new();
         let mut affected = 0usize;
@@ -4811,10 +4805,9 @@ impl Engine {
             let mut skipped = false;
             for (fd, _when, tgname) in &triggers_list {
                 let raise_sink = triggers::NoticeSink::default();
-                let fired = triggers::fire_row_trigger(
+                let fired = triggers::fire_row_trigger_reading(
                     fd,
-                    Some(current.clone()),
-                    None,
+                    (Some(current.clone()), None),
                     &stmt.table,
                     &col_schemas,
                     &[],
@@ -4826,6 +4819,7 @@ impl Engine {
                         level: "ROW",
                     },
                     Some(&raise_sink),
+                    trigger_reader.as_ref(),
                 );
                 raised_notices.extend(raise_sink.into_inner());
                 let (outcome, deferred) =
@@ -5081,6 +5075,7 @@ impl Engine {
             .get("default_text_search_config")
             .cloned();
         let mut deferred_all: Vec<triggers::DeferredEmbeddedStmt> = Vec::new();
+        let trigger_reader = self.reader_for(&stmt.table, triggers_list.iter().map(|(fd, ..)| fd));
         let mut raised_notices: Vec<(crate::NoticeSeverity, alloc::string::String)> = Vec::new();
         let mut returned: Vec<Row<'static>> = Vec::new();
         let mut affected = 0usize;
@@ -5104,10 +5099,9 @@ impl Engine {
                 let mut skipped = false;
                 for (fd, _when, tgname) in &triggers_list {
                     let raise_sink = triggers::NoticeSink::default();
-                    let fired = triggers::fire_row_trigger(
+                    let fired = triggers::fire_row_trigger_reading(
                         fd,
-                        Some(current.clone()),
-                        Some(old),
+                        (Some(current.clone()), Some(old)),
                         &stmt.table,
                         &columns,
                         &[],
@@ -5119,6 +5113,7 @@ impl Engine {
                             level: "ROW",
                         },
                         Some(&raise_sink),
+                        trigger_reader.as_ref(),
                     );
                     raised_notices.extend(raise_sink.into_inner());
                     let (outcome, deferred) =
@@ -5169,6 +5164,7 @@ impl Engine {
             .get("default_text_search_config")
             .cloned();
         let mut deferred_all: Vec<triggers::DeferredEmbeddedStmt> = Vec::new();
+        let trigger_reader = self.reader_for(&stmt.table, triggers_list.iter().map(|(fd, ..)| fd));
         let mut raised_notices: Vec<(crate::NoticeSeverity, alloc::string::String)> = Vec::new();
         let mut returned: Vec<Row<'static>> = Vec::new();
         let mut affected = 0usize;
@@ -5178,10 +5174,9 @@ impl Engine {
             let mut skipped = false;
             for (fd, _when, tgname) in &triggers_list {
                 let raise_sink = triggers::NoticeSink::default();
-                let fired = triggers::fire_row_trigger(
+                let fired = triggers::fire_row_trigger_reading(
                     fd,
-                    None,
-                    Some(old),
+                    (None, Some(old)),
                     &stmt.table,
                     &columns,
                     &[],
@@ -5193,6 +5188,7 @@ impl Engine {
                         level: "ROW",
                     },
                     Some(&raise_sink),
+                    trigger_reader.as_ref(),
                 );
                 raised_notices.extend(raise_sink.into_inner());
                 let (outcome, deferred) =
@@ -5934,6 +5930,8 @@ impl Engine {
                 applied,
             );
         }
+        let fired = before_insert_triggers.iter().chain(&after_insert_triggers);
+        let reader = self.reader_for(&stmt.table, fired.map(|(fd, _, _)| fd));
         let table = self
             .active_catalog_mut()
             .get_written_mut(&stmt.table, stmt.table_qualified)
@@ -5966,7 +5964,7 @@ impl Engine {
             trigger_session_cfg.as_deref(),
             stmt.returning.is_some() || !also_ins.is_empty(),
             &mut raised_notices,
-            insert_mysql_dialect,
+            (insert_mysql_dialect, reader.as_ref()),
         )?;
         let _ = skipped_count;
         // v7.12.7 — drop the table mut borrow and drain any
@@ -8227,7 +8225,7 @@ impl crate::Engine {
                     l.trigger_session_cfg,
                     l.returning,
                     raised_notices,
-                    l.mysql_dialect,
+                    (l.mysql_dialect, None),
                 )
             },
         )?;
@@ -8298,7 +8296,8 @@ fn insert_parsed_rows(
     // caller queues them into the session (this is a free fn, no self).
     raised_notices: &mut Vec<(crate::NoticeSeverity, alloc::string::String)>,
     // v7.39.2 — for the stored generated columns applied per row below.
-    mysql_dialect: bool,
+    // and where its triggers' queries run
+    (mysql_dialect, reader): (bool, Option<&crate::trigger_reads::TriggerReader>),
 ) -> Result<InsertApplied, EngineError> {
     let arity = column_meta.len();
     // v7.38.16 — an index keyed on an expression takes its key from here:
@@ -8337,10 +8336,9 @@ fn insert_parsed_rows(
                 continue;
             }
             let raise_sink = triggers::NoticeSink::default();
-            let fired = triggers::fire_row_trigger(
+            let fired = triggers::fire_row_trigger_reading(
                 fd,
-                Some(row.clone()),
-                None,
+                (Some(row.clone()), None),
                 table_name,
                 column_meta,
                 &[],
@@ -8352,6 +8350,7 @@ fn insert_parsed_rows(
                     level: "ROW",
                 },
                 Some(&raise_sink),
+                reader,
             );
             raised_notices.extend(raise_sink.into_inner());
             let (outcome, deferred) =
@@ -8410,10 +8409,9 @@ fn insert_parsed_rows(
                 continue;
             }
             let raise_sink = triggers::NoticeSink::default();
-            let fired = triggers::fire_row_trigger(
+            let fired = triggers::fire_row_trigger_reading(
                 fd,
-                Some(inserted.clone()),
-                None,
+                (Some(inserted.clone()), None),
                 table_name,
                 column_meta,
                 &[],
@@ -8425,6 +8423,7 @@ fn insert_parsed_rows(
                     level: "ROW",
                 },
                 Some(&raise_sink),
+                reader,
             );
             raised_notices.extend(raise_sink.into_inner());
             let (_outcome, deferred) =

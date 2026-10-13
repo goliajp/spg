@@ -1,0 +1,163 @@
+//! The queries a trigger's body runs: a subquery, SELECT INTO, FOR … IN
+//! SELECT, a call to a user function. A DML statement fires its row
+//! triggers while it holds the target table, so they run on a snapshot of
+//! the catalog taken before, in an engine of their own that carries the
+//! session's settings and identity. Rows the same statement wrote before
+//! the firing row are not in that snapshot, which PostgreSQL would show.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_sql::ast::Statement;
+use spg_storage::Value;
+
+use crate::triggers::TriggerError;
+use crate::{CancelToken, Engine, QueryResult};
+
+/// An engine over the catalog as it stood when a statement began, and the
+/// relation the statement writes, which that snapshot cannot show as it
+/// is now.
+pub(crate) struct TriggerReader {
+    engine: Engine,
+    target: String,
+}
+
+impl Engine {
+    /// A reader for triggers whose bodies query or call a user function;
+    /// `None` when none does, so a trigger that only sets NEW costs nothing.
+    pub(crate) fn reader_for<'f>(
+        &self,
+        table: &str,
+        defs: impl IntoIterator<Item = &'f spg_storage::FunctionDef>,
+    ) -> Option<TriggerReader> {
+        use spg_sql::lexer::Token;
+        let cat = self.active_catalog();
+        let reads = |def: &spg_storage::FunctionDef| {
+            let Ok(tokens) = spg_sql::lexer::tokenize(&def.body) else {
+                return true;
+            };
+            tokens.iter().any(|t| matches!(t, Token::Select))
+                || tokens.windows(2).any(|w| match w {
+                    [Token::Ident(f), Token::LParen] => !cat.functions_on_path(f).is_empty(),
+                    _ => false,
+                })
+        };
+        let target = cat
+            .get_written(table, false)
+            .map_or_else(|| String::from(table), |t| t.schema().name.clone());
+        defs.into_iter().any(reads).then(|| TriggerReader {
+            engine: self.trigger_reader(),
+            target,
+        })
+    }
+
+    /// An engine over this one's catalog and session, for reading.
+    fn trigger_reader(&self) -> Engine {
+        let mut engine = Engine {
+            world: crate::world::WorldRef::Owned(crate::world::World {
+                catalog: self.active_catalog().clone(),
+                statistics: self.world.statistics.clone(),
+                users: self.world.users.clone(),
+                ..crate::world::World::default()
+            }),
+            clock: self.clock,
+            ..Engine::default()
+        };
+        let mine = self.sess();
+        let theirs = &mut engine.session0;
+        theirs.session_params = mine.session_params.clone();
+        theirs.speaks_mysql = mine.speaks_mysql;
+        theirs.backslash_escapes = mine.backslash_escapes;
+        theirs.render_style = mine.render_style;
+        theirs.temp_tables = mine.temp_tables.clone();
+        theirs.temp_views = mine.temp_views.clone();
+        theirs.temp_sequences = mine.temp_sequences.clone();
+        engine
+    }
+}
+
+impl TriggerReader {
+    /// Whether `stmt` may read the relation the statement writes: by name,
+    /// through a view, or in the body of a function it calls. The snapshot
+    /// would answer it as the relation stood before, so it is refused.
+    fn reads_target(&self, stmt: &Statement) -> bool {
+        use spg_sql::lexer::Token;
+        let cat = self.engine.active_catalog();
+        let bare = spg_sql::namespace::bare_of(&self.target);
+        let names = |text: &str| spg_sql::lexer::tokenize(text).unwrap_or_default();
+        let tokens = names(&alloc::format!("{stmt}"));
+        let relation = |n: &str| {
+            cat.view(n).is_some()
+                || cat
+                    .get_written(n, false)
+                    .is_some_and(|t| t.schema().name == self.target)
+        };
+        let calls_reader = |f: &str| {
+            cat.functions_on_path(f).iter().any(|d| {
+                names(&d.body)
+                    .iter()
+                    .any(|t| matches!(t, Token::Ident(n) if n.eq_ignore_ascii_case(bare)))
+            })
+        };
+        tokens.windows(2).any(|w| match w {
+            [Token::Ident(f), Token::LParen] => calls_reader(f),
+            [Token::Ident(n), _] => relation(n),
+            _ => false,
+        }) || matches!(tokens.last(), Some(Token::Ident(n)) if relation(n))
+    }
+
+    fn rows(&self, function: &str, stmt: &Statement) -> Result<QueryResult, TriggerError> {
+        if self.reads_target(stmt) {
+            return Err(TriggerError::Sql {
+                function: function.into(),
+                sqlstate: alloc::borrow::Cow::Borrowed("0A000"),
+                message: alloc::format!(
+                    "a trigger's query of \"{}\", which its statement writes, is not supported",
+                    spg_sql::namespace::display_key(&self.target)
+                ),
+            });
+        }
+        let Statement::Select(s) = stmt else {
+            return Err(TriggerError::EvalFailed {
+                function: function.into(),
+                cause: crate::eval::EvalError::TypeMismatch {
+                    detail: "a trigger's query must be a SELECT".into(),
+                },
+            });
+        };
+        self.engine
+            .exec_select_cancel(s, CancelToken::none())
+            .map_err(|e| crate::plpgsql::errors::sql_error(function, &e))
+    }
+
+    /// The first value of `stmt`'s first row, NULL for none.
+    pub(crate) fn select_into(
+        &self,
+        function: &str,
+        stmt: &Statement,
+    ) -> Result<Value<'static>, TriggerError> {
+        Ok(match self.rows(function, stmt)? {
+            QueryResult::Rows { rows, .. } => rows
+                .into_iter()
+                .next()
+                .and_then(|r| r.values.into_iter().next())
+                .unwrap_or(Value::Null),
+            QueryResult::CommandOk { .. } => Value::Null,
+        })
+    }
+
+    /// `stmt`'s column names and rows.
+    pub(crate) fn for_query(
+        &self,
+        function: &str,
+        stmt: &Statement,
+    ) -> Result<(Vec<String>, Vec<Vec<Value<'static>>>), TriggerError> {
+        Ok(match self.rows(function, stmt)? {
+            QueryResult::Rows { columns, rows } => (
+                columns.into_iter().map(|c| c.name).collect(),
+                rows.into_iter().map(|r| r.values).collect(),
+            ),
+            QueryResult::CommandOk { .. } => (Vec::new(), Vec::new()),
+        })
+    }
+}
