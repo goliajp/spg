@@ -3778,7 +3778,11 @@ fn eval_function_call_arm(
                 if detail.contains(", got ") || detail.starts_with("function "));
             if wrong_types
                 && args.iter().any(is_unknown_string_literal)
-                && let Some(typed) = crate::default_text::typed_unknown_args(name, args)
+                && let Some(typed) = crate::default_text::typed_unknown_args_by(name, args, |a| {
+                    let ty = crate::describe::describe_expr_type(a, ctx.columns)?;
+                    u32::try_from(crate::system_catalog::pg_type_oid(ty)).ok()
+                })
+                .or_else(|| crate::default_text::typed_unknown_args(name, args))
                 && let Ok(v) = eval_function_call_arm(name, &typed, row, ctx)
             {
                 return Ok(v);
@@ -3787,6 +3791,14 @@ fn eval_function_call_arm(
         }
     };
     if name.eq_ignore_ascii_case("pg_typeof") {
+        let fixed = |a: &Expr| {
+            crate::describe::describe_expr(a, ctx.columns)
+                .is_some_and(|s| matches!(s.ty, spg_storage::DataType::Bit(_)))
+        };
+        let v = match (&v, args) {
+            (Value::Text(t), [a]) if t == "bit varying" && fixed(a) => Value::text("bit"),
+            _ => v,
+        };
         return pg_typeof_as_regtype(v, ctx);
     }
     if name.eq_ignore_ascii_case("pg_collation_for")
@@ -4393,30 +4405,16 @@ fn eval_function_call_positional(
             }
         }
     }
-    // 9.0.0 — `bit` and `bit varying` are two types over one value.
-    // `Value::BitString` carries the bits and not which of the two it
-    // is, so the value-driven namer can only ever say `bit varying`:
-    //
-    //   pg_typeof(B'101')          PG 18.6  bit          SPG  bit varying
-    //   pg_typeof(B'101'::bit(3))  PG 18.6  bit          SPG  bit varying
-    //   pg_typeof(B'101'::varbit)  PG 18.6  bit varying  SPG  bit varying
-    //
-    // Which of them it is lives in the EXPRESSION, the same place the
-    // timestamptz arm below reads its answer from.
+    // `bit` and `bit varying` share one value, which cannot say which it
+    // is; a literal's or a cast's spelling can (the rest, after evaluating)
     if args.len() == 1
         && name.eq_ignore_ascii_case("pg_typeof")
         && expr_is_fixed_width_bit(&args[0])
     {
         return Ok(Value::text::<alloc::string::String>("bit".into()));
     }
-    // v7.38 (T-tstz Phase 1) — the ONE case where pg_typeof needs the
-    // static type: timestamptz. The runtime value is a tz-less
-    // Value::Timestamp, so the value-driven answer below can only ever
-    // say "without time zone". For every other type the value-driven
-    // path is strictly better (it distinguishes json vs jsonb, keeps
-    // NULL as "unknown", and is not fooled by describe_expr's lossy
-    // heuristics), so we consult the static typer ONLY when it says
-    // Timestamptz and otherwise fall through untouched.
+    // a timestamptz value is a tz-less Timestamp, so only the static type
+    // can say "with time zone"; every other type reads better off the value
     if args.len() == 1
         && name.eq_ignore_ascii_case("pg_typeof")
         && crate::describe::describe_expr(&args[0], ctx.columns)

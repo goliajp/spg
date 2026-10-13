@@ -481,17 +481,16 @@ impl Engine {
                 .first()
                 .and_then(|a| crate::orderby::bound_column_position(a, schema_cols, alias_opt));
             let arg_col = arg_bound.and_then(|p| schema_cols.get(p));
-            crate::aggregate::domain_args::refuse_domain_enum(
+            crate::aggregate::domain_args::refuse_arg(
                 &name.to_ascii_lowercase(),
+                args.first(),
                 arg_col,
+                schema_cols,
                 Some(self.active_catalog()),
+                self.sess().speaks_mysql,
             )
             .map_err(EngineError::Eval)?;
-            // v7.39 (round 690) — a window's ORDER BY over a column that
-            // declares a collation sorts by it, the same as a top-level
-            // ORDER BY. Resolved from the bound position, so only a bare
-            // column gets one; an expression produces a new value and the
-            // derivation that would give IT a collation is unbuilt.
+            // a window's ORDER BY over a bare column sorts by its collation
             let o_colls: Vec<Option<alloc::string::String>> = o_bound
                 .iter()
                 .map(|p| {

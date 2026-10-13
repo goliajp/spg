@@ -72,6 +72,7 @@ mod e2e_backup;
 mod e2e_backup_open_tx_920;
 mod e2e_bare_column_streaming_round823;
 mod e2e_binary_timestamps_920;
+mod e2e_bit_types_920;
 mod e2e_boot_and_startup_settings_v7411;
 mod e2e_builtin_functions_pinned_920;
 mod e2e_builtin_objects_920;

@@ -946,6 +946,7 @@ pub(crate) fn run(
                 })
             });
         if let Some((c, origin, position)) = offender {
+            domain_args::refuse_before_grouping(stmt, schema_cols, catalog, engine)?;
             // PG qualifies the column with the alias when there is one, and
             // with the table name otherwise.
             let qual = c
@@ -1070,7 +1071,8 @@ pub(crate) fn run(
     }
     let path = engine.and_then(|e| e.session_param("search_path"));
     user_first::claim(&mut agg_specs, schema_cols, catalog, path)?;
-    domain_args::refuse_specs(&agg_specs, schema_cols, catalog)?;
+    let mysql = engine.is_some_and(|e| e.sess().speaks_mysql);
+    domain_args::refuse_specs(&agg_specs, schema_cols, catalog, mysql)?;
     // each built-in aggregate's argument count; a user one resolves by it
     validate_agg_arities(stmt, &agg_specs, schema_cols)?;
     for spec in agg_specs.iter_mut().filter(|s| s.kind == AggKind::User) {
@@ -2177,39 +2179,9 @@ fn fused_extreme_cell(a: &mut FusedAcc, v: &Value<'_>, max: bool) -> Result<(), 
     Ok(())
 }
 
-/// v7.39 (round 626, S05b/F29) — the types PG has no `min`/`max` for.
-///
-/// A DENY list, not an allow list, and every entry measured: PG accepts
-/// min/max over int2 int4 int8 numeric float4 float8 money text varchar
-/// bpchar name date time timetz timestamp timestamptz interval bytea inet
-/// cidr and the array types, and refuses exactly these. Writing the allow
-/// list instead is how round 625's first cut of the string guard managed to
-/// refuse five overloads PG actually has; a deny list of measured
-/// rejections cannot over-refuse.
+/// Whether `v` is of a type PostgreSQL has no `min` / `max` for.
 fn min_max_unsupported_type(v: &Value<'_>) -> bool {
-    matches!(
-        v.data_type(),
-        Some(
-            spg_storage::DataType::Bool
-                | spg_storage::DataType::Uuid
-                | spg_storage::DataType::Macaddr
-                | spg_storage::DataType::Macaddr8
-                | spg_storage::DataType::Json
-                | spg_storage::DataType::Jsonb
-                | spg_storage::DataType::Bit(_)
-                | spg_storage::DataType::BitVarying(_)
-                | spg_storage::DataType::Xml
-                | spg_storage::DataType::TsVector
-                | spg_storage::DataType::TsQuery
-                // v7.39 (round 641) — a transaction id has no ordering
-                // operator, so PG has no `min(xid)` / `max(xid)` either:
-                // "function min(xid) does not exist", measured. SPG
-                // answered, because a Value::Xid carries a u32 that
-                // compares perfectly well — which is exactly the trap
-                // the type exists to avoid.
-                | spg_storage::DataType::Xid
-        )
-    )
+    v.data_type().is_some_and(domain_args::min_max_refuses)
 }
 
 /// Fold one value into a running sum/avg. THE accumulator — there is no

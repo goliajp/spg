@@ -138,3 +138,53 @@ pub(crate) fn typed_unknown_args(name: &str, args: &[Expr]) -> Option<Vec<Expr>>
         })
         .collect()
 }
+
+/// As [`typed_unknown_args`], of the overloads whose other arguments take
+/// the types `type_of` knows: `overlay(bytea PLACING '\x00' FROM 1)` reads
+/// the literal as bytea, as PostgreSQL does. None unless those overloads
+/// agree on each literal's type.
+pub(crate) fn typed_unknown_args_by(
+    name: &str,
+    args: &[Expr],
+    type_of: impl Fn(&Expr) -> Option<u32>,
+) -> Option<Vec<Expr>> {
+    let literal = |a: &Expr| matches!(a, Expr::Literal(Literal::String(_)));
+    let known: Vec<Option<u32>> = args
+        .iter()
+        .map(|a| if literal(a) { None } else { type_of(a) })
+        .collect();
+    let n = i32::try_from(args.len()).ok()?;
+    let fits: Vec<&[u32]> = crate::system_catalog::PG_PROC_FUNCS
+        .iter()
+        .filter(|(_, f, _, nargs, _)| f.eq_ignore_ascii_case(name) && *nargs == n)
+        .filter_map(|(oid, ..)| crate::system_catalog::proc_argtypes::proc_argtypes(*oid))
+        .filter(|types| {
+            known
+                .iter()
+                .zip(*types)
+                .all(|(k, t)| k.is_none_or(|k| k == *t))
+        })
+        .collect();
+    let (first, rest) = fits.split_first()?;
+    let typed = |i: usize, a: &Expr| -> Option<Expr> {
+        let t = *first.get(i)?;
+        if rest.iter().any(|r| r.get(i) != Some(&t)) {
+            return None;
+        }
+        let ty = crate::conversions::regtype_oid_to_name(i64::from(t))?;
+        Some(Expr::Cast {
+            expr: alloc::boxed::Box::new(a.clone()),
+            target: spg_sql::ast::CastTarget::Named(String::from(ty)),
+        })
+    };
+    args.iter()
+        .enumerate()
+        .map(|(i, a)| {
+            if literal(a) {
+                typed(i, a)
+            } else {
+                Some(a.clone())
+            }
+        })
+        .collect()
+}

@@ -30,6 +30,7 @@
 //! [`crate::tests`] pins the two against each other over a shape
 //! corpus so a future shape cannot drift the way views did.
 
+mod bits;
 mod concat;
 
 use alloc::string::{String, ToString};
@@ -1054,7 +1055,7 @@ pub(crate) fn describe_expr_in(
             let inner = describe_expr_in(expr, schema_cols, cat)?;
             Some(ExprShape {
                 name: "?column?".to_string(),
-                ty: inner.ty,
+                ty: bits::binary(&spg_sql::ast::BinOp::BitAnd, inner.ty).unwrap_or(inner.ty),
                 nullable: inner.nullable,
             })
         }
@@ -1070,12 +1071,7 @@ pub(crate) fn describe_expr_in(
                 nullable: inner.nullable,
             })
         }
-        // Function call — dispatch on name to recover the column
-        // type that the wire layer (and sqlx::Column type_info)
-        // advertises. Without this entry build_projection falls
-        // back to `Text` for every non-trivial expression, which
-        // breaks `sqlx::query_as::<_, (chrono::NaiveDateTime,)>(
-        // "SELECT now()")` and every similar typed-decode pattern.
+        // a function call's type, which the wire advertises, by its name
         // v7.38.3 — PG names an unaliased function call after the
         // FUNCTION, not `?column?`: `SELECT count(*)` describes a column
         // called `count`, `max(a)` one called `max` (measured on PG18's
@@ -1289,6 +1285,7 @@ pub(crate) fn describe_expr_in(
                 B::Concat => concat::shape(lhs, rhs, schema_cols, cat),
                 _ => {
                     let ty = describe_expr_in(lhs, schema_cols, cat)?.ty;
+                    let ty = bits::binary(op, ty).unwrap_or(ty);
                     Some(ExprShape {
                         name: "?column?".to_string(),
                         ty,
@@ -1385,7 +1382,8 @@ pub(crate) fn array_element_type(ty: DataType) -> Option<DataType> {
         DataType::TimeTzArray => DataType::TimeTz,
         DataType::InetArray => DataType::Inet,
         DataType::XmlArray => DataType::Xml,
-        // v7.39.11's catalog vectors are arrays too.
+        DataType::ElemArray(e) => e.scalar(),
+        // the catalog vectors are arrays too
         DataType::Int2Vector => DataType::SmallInt,
         DataType::OidVector => DataType::Oid,
         _ => return None,
@@ -1398,17 +1396,16 @@ fn function_return_shape(
     schema_cols: &[ColumnSchema],
 ) -> Option<ExprShape> {
     let lc = name.to_ascii_lowercase();
-    // 8.0.2 — the void-returning family, asked rather than re-listed.
-    //
-    // Describe reported `text` (OID 25) for every one of them where
-    // PostgreSQL reports `void` (2278), because the knowledge lived in
-    // the evaluator's match arms and nothing static could see it.
-    // `pg_typeof` was right the whole time — it reads the VALUE — so
-    // every psql-based instrument on both sides of this agreed while
-    // the RowDescription a driver reads did not.
-    //
-    // A void column is never NULL: PostgreSQL sends a zero-length
-    // value, which is a different thing and was the 7.40.x defect.
+    let first = args.first().and_then(|a| describe_expr(a, schema_cols));
+    if let Some(ty) = first.and_then(|f| bits::function(&lc, f.ty)) {
+        return Some(ExprShape {
+            name: lc,
+            ty,
+            nullable: true,
+        });
+    }
+    // the void-returning family, asked rather than re-listed; a void
+    // column is never NULL (PG sends a zero-length value)
     if crate::eval::functions::returns_void(&lc) {
         return Some(ExprShape {
             name: lc,

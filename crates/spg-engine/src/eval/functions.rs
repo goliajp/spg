@@ -6579,9 +6579,13 @@ fn apply_function_dispatch(
             if args.iter().any(|a| matches!(a, Value::Null)) {
                 return Ok(Value::Null);
             }
-            // PG's `substring(string, pattern)` with a text pattern is a
-            // POSIX match, answering the first capturing group or else the
-            // whole match; `substr` and MySQL's SUBSTRING have no such form
+            // a bit string has substring, not substr
+            if name == "substr" && !ctx.mysql_dialect && matches!(&args[0], Value::BitString { .. }) {
+                let got = crate::conversions::pg_type_name_for_error_opt(args[0].data_type());
+                return Err(EvalError::TypeMismatch { detail: format!("substr() needs text or bytea, got {got}") });
+            }
+            // `substring(string, text pattern)`: a POSIX match's first group
+            // or whole match; `substr` and MySQL's SUBSTRING have no such form
             if name == "substring"
                 && !ctx.mysql_dialect
                 && args.len() == 2
@@ -6592,12 +6596,8 @@ fn apply_function_dispatch(
                 };
                 return super::regexp::substring_pattern(src, pat);
             }
-            // v7.38 (read01, T17) — SQL-standard `substring(text FROM sql_regex
-            // FOR escape)`: SIMILAR-TO pattern with `<esc>"..."<esc>"` (`#"..#"`)
-            // delimiting the returned portion. Convert to a POSIX regex where the
-            // markers become a capturing group, then reuse the group-extracting
-            // POSIX substring. Only fires when both arg1 and arg2 are TEXT so a
-            // real numeric `FOR len` still takes the positional path below.
+            // `substring(text FROM similar_pattern FOR escape)`: the escaped
+            // `"` markers become a POSIX capturing group (text arguments only)
             if name == "substring"
                 && !ctx.mysql_dialect
                 && args.len() == 3
