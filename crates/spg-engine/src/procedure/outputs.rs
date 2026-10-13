@@ -97,6 +97,8 @@ pub(crate) fn call_slot_decls(
                 constant: false,
                 not_null: false,
                 collation: None,
+                line: 0,
+                default_text: None,
             });
         }
     }

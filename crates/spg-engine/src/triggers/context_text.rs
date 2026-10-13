@@ -109,6 +109,15 @@ fn fails_when_planned(e: &Expr) -> bool {
     failed
 }
 
+/// What a CONTEXT says of a declaration's initial value that fails.
+pub(super) fn declaration(d: &spg_sql::ast::PlPgSqlDeclare) -> Option<String> {
+    d.default.as_ref().filter(|e| fails_when_planned(e))?;
+    Some(alloc::format!(
+        "PL/pgSQL expression \"{}\"",
+        d.default_text.as_deref()?
+    ))
+}
+
 /// What a CONTEXT says of `stmt`, if anything, and the kind its own line
 /// names (`PERFORM` for a PERFORM).
 pub(super) fn describe(stmt: &PlPgSqlStmt, kind: &'static str) -> (Option<String>, &'static str) {

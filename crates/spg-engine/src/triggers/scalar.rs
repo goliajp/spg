@@ -76,7 +76,7 @@ pub(crate) fn call_plpgsql_scalar_live<'a>(
     let empty_cols: &[ColumnSchema] = &[];
     // The DECLARE block runs AFTER the arguments are bound, so an initialiser
     // may reference them (`DECLARE y int := x * 2;`).
-    init_locals_from_declarations(
+    super::declare_init::init_locals_from_declarations(
         &block.declarations,
         &mut locals,
         None,
@@ -87,6 +87,7 @@ pub(crate) fn call_plpgsql_scalar_live<'a>(
         default_text_search_config,
         function,
         select_into_resolver,
+        trace,
     )?;
     crate::plpgsql::labels::top(&mut locals, block);
     let ctx = BodyCtx {

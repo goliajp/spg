@@ -126,7 +126,7 @@ pub(crate) fn with_frame(e: EvalError, trace: &crate::triggers::Trace<'_>) -> Ev
 /// `e`, raised by `def`'s body of one `RETURN <expr>`, which runs as an
 /// expression with no interpreter, with the CONTEXT the interpreter gives.
 pub(crate) fn single_return_frame(def: &spg_storage::FunctionDef, e: EvalError) -> EvalError {
-    let Ok(block) = spg_sql::parse_function_body(def.body.trim()) else {
+    let Ok(block) = spg_sql::parse_function_body(def.body.trim_end()) else {
         return e;
     };
     let Some(stmt) = block.statements.first() else {

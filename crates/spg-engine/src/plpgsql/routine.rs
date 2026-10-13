@@ -14,7 +14,7 @@ pub(crate) fn with_arguments(
     values: Vec<Value<'static>>,
 ) -> Result<spg_sql::ast::PlPgSqlBlock, EngineError> {
     use spg_sql::ast::{FunctionArgType, PlPgSqlBlock, PlPgSqlDeclare, PlPgSqlStmt};
-    let body = spg_sql::parse_function_body(def.body.trim())
+    let body = spg_sql::parse_function_body(def.body.trim_end())
         .map_err(|e| EngineError::Unsupported(alloc::format!("{e}")))?;
     let names =
         spg_storage::function_arg_names(&spg_storage::signature::input_args(&def.args_repr));
@@ -38,6 +38,8 @@ pub(crate) fn with_arguments(
                 constant: false,
                 not_null: false,
                 collation: None,
+                line: 0,
+                default_text: None,
             });
         }
         for name in core::iter::once(alloc::format!("${}", i + 1)).chain(named) {
@@ -48,6 +50,8 @@ pub(crate) fn with_arguments(
                 constant: false,
                 not_null: false,
                 collation: None,
+                line: 0,
+                default_text: None,
             });
         }
     }
@@ -62,6 +66,8 @@ pub(crate) fn with_arguments(
             constant: false,
             not_null: false,
             collation: None,
+            line: 0,
+            default_text: None,
         });
     }
     if !outs.is_empty() {
@@ -75,6 +81,8 @@ pub(crate) fn with_arguments(
             constant: false,
             not_null: false,
             collation: None,
+            line: 0,
+            default_text: None,
         });
     }
     declarations.extend(aliases);

@@ -16,6 +16,7 @@ impl Parser {
             if matches!(self.peek(), Token::Begin) {
                 return Ok(out);
             }
+            let line = self.line_of_token(self.pos);
             let name = self.expect_plpgsql_ident()?;
             let constant =
                 matches!(self.peek(), Token::Ident(w) if w.eq_ignore_ascii_case("constant"));
@@ -84,12 +85,14 @@ impl Parser {
                 self.pos += 2;
             }
             // `:=`, `=` and DEFAULT all give the initial value
-            let default = match self.peek() {
+            let (default, default_text) = match self.peek() {
                 Token::ColonEq | Token::Eq | Token::Default => {
                     self.advance();
-                    Some(self.parse_expr(0)?)
+                    let at = self.pos;
+                    let e = self.parse_expr(0)?;
+                    (Some(e), self.body_span(at, self.pos))
                 }
-                _ => None,
+                _ => (None, None),
             };
             if not_null && default.is_none() {
                 let msg = alloc::format!(
@@ -112,6 +115,8 @@ impl Parser {
                 constant,
                 not_null,
                 collation,
+                line,
+                default_text,
             });
         }
     }

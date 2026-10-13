@@ -50,6 +50,8 @@ pub(crate) fn with_catalog_facts(
         constant: false,
         not_null: false,
         collation: None,
+        line: 0,
+        default_text: None,
     };
     let oid = routine.and_then(|def| {
         let mine = |(_, d): &(&String, &spg_storage::FunctionDef)| {

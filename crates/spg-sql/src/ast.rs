@@ -2129,14 +2129,7 @@ pub struct CreateFunctionStatement {
     pub attrs: FunctionAttrs,
 }
 
-/// v7.12.4 — PL/pgSQL `BEGIN ... END;` block. v7.12.6 widens
-/// from assignment + return to a real-PL/pgSQL surface:
-/// `DECLARE`-block local variables, `IF/ELSIF/ELSE/END IF`
-/// control flow, `RAISE` diagnostics, and embedded SQL
-/// statements that execute through the regular engine path.
-/// The remaining v7.12.x carve-out is loops (`LOOP/WHILE/FOR`),
-/// which mailrs's trigger doesn't need but other PG customers
-/// may; deferred to a future minor release.
+/// A PL/pgSQL block: `[<<label>>] [DECLARE …] BEGIN … [EXCEPTION …] END`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlPgSqlBlock {
     /// 9.0.0 — the optional `<<label>>` a block may carry. PostgreSQL
@@ -2185,6 +2178,11 @@ pub struct PlPgSqlDeclare {
     pub not_null: bool,
     /// 9.2.0 — `COLLATE`: the collation its value compares under
     pub collation: Option<String>,
+    /// 9.2.0 — the line its name is on and its initial value as written,
+    /// for the CONTEXT of an error that value raises; 0 and `None` for a
+    /// declaration built by hand
+    pub line: u32,
+    pub default_text: Option<String>,
 }
 
 /// 9.0.0 (A4b) — a statement of a PL/pgSQL body, and the LINE of the

@@ -10,6 +10,9 @@ use spg_storage::Value;
 
 use super::{BodyCtx, Trace, TriggerError};
 
+/// Where a CONTEXT line puts an error raised by a DECLARE's initial value.
+const INITIALIZING: &str = "during statement block local variable initialization";
+
 /// The items a handler records of the error it caught.
 const CAUGHT: [&str; 10] = [
     "RETURNED_SQLSTATE",
@@ -84,10 +87,17 @@ impl Trace<'_> {
         *self.text.borrow_mut() = text;
     }
 
+    /// The walk is at declaration `d`, about to give it its initial value.
+    pub(crate) fn note_declaration(&self, d: &spg_sql::ast::PlPgSqlDeclare) {
+        self.at.set((d.line, INITIALIZING));
+        *self.text.borrow_mut() = super::context_text::declaration(d);
+    }
+
     /// PostgreSQL's CONTEXT for where the body is: what the statement ran,
     /// then `PL/pgSQL function f(integer) line 3 at RAISE`.
     pub(crate) fn context(&self) -> String {
         let (line, kind) = self.at.get();
+        let at = if kind == INITIALIZING { "" } else { "at " };
         let first = self
             .text
             .borrow()
@@ -95,7 +105,7 @@ impl Trace<'_> {
             .map(|t| t + "\n")
             .unwrap_or_default();
         alloc::format!(
-            "{first}PL/pgSQL function {} line {line} at {kind}",
+            "{first}PL/pgSQL function {} line {line} {at}{kind}",
             self.routine
         )
     }

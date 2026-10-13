@@ -109,7 +109,18 @@ pub(crate) fn fire_row_trigger_reading(
         );
     }
     locals.insert("tg_nargs".into(), Value::Int(0));
-    init_locals_from_declarations(
+    let label = crate::plpgsql::routine_label(function);
+    let trace = Trace::new(&label);
+    // the error names where in the function it happened
+    let framed = |e: TriggerError| {
+        let cause = crate::plpgsql::errors::into_eval_error(e);
+        let cause = crate::plpgsql::errors::with_frame(cause, &trace);
+        TriggerError::EvalFailed {
+            function: function.name.clone(),
+            cause,
+        }
+    };
+    declare_init::init_locals_from_declarations(
         &block.declarations,
         &mut locals,
         new_row.as_ref(),
@@ -120,10 +131,10 @@ pub(crate) fn fire_row_trigger_reading(
         default_text_search_config,
         &function.name,
         into,
-    )?;
+        Some(&trace),
+    )
+    .map_err(framed)?;
     let mut current_new = new_row;
-    let label = crate::plpgsql::routine_label(function);
-    let trace = Trace::new(&label);
     let ctx = BodyCtx {
         function: &function.name,
         table_name,
@@ -150,15 +161,8 @@ pub(crate) fn fire_row_trigger_reading(
         &ctx,
         &mut deferred,
     )
-    .map_err(|e| {
-        // the error names where in the function it happened
-        let cause = crate::plpgsql::errors::into_eval_error(e);
-        let cause = crate::plpgsql::errors::with_frame(cause, &trace);
-        TriggerError::EvalFailed {
-            function: function.name.clone(),
-            cause,
-        }
-    })? {
+    .map_err(framed)?
+    {
         BodyOutcome::Return(target) => resolve_return(target, current_new, old_row),
         // Body fell off without an explicit RETURN. PL/pgSQL
         // default is `RETURN NULL`; we mirror — the BEFORE
