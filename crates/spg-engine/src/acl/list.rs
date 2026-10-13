@@ -90,7 +90,7 @@ pub(crate) fn held(
 }
 
 /// What `roles` may pass on.
-fn grantable(acl: &[AclItem], roles: &BTreeSet<String>) -> u16 {
+pub(crate) fn grantable(acl: &[AclItem], roles: &BTreeSet<String>) -> u16 {
     acl.iter()
         .filter(|a| roles.iter().any(|r| a.grantee.eq_ignore_ascii_case(r)))
         .fold(0, |h, a| h | a.grantable)
@@ -236,7 +236,7 @@ impl Engine {
             self.warning(alloc::format!("{none} for \"{}\"", target.name));
             return Ok(None);
         }
-        if passable & mask != mask {
+        if passable & mask != mask && !self.granting_all() {
             self.warning(alloc::format!("{some} for \"{}\"", target.name));
         }
         Ok(Some((passable & mask, String::from(self.current_role()))))

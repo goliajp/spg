@@ -8,7 +8,7 @@
 //! - A superuser bypasses every check.
 
 mod all_in_schema;
-mod columns;
+mod column_grants;
 pub(crate) mod explode;
 mod function_calls;
 pub(crate) mod list;
@@ -37,9 +37,7 @@ const PRIV_LETTERS: [(u16, char); 13] = [
     (priv_bits::TRUNCATE, 'D'),
     (priv_bits::REFERENCES, 'x'),
     (priv_bits::TRIGGER, 't'),
-    // v7.39 (read01 round 60) — the non-table privileges, in PostgreSQL's
-    // order: a sequence owner's default prints `rwU`, a schema's `UC`, the
-    // database's `CTc`.
+    // the non-table privileges, in PG's order: `rwU`, `UC`, `CTc`
     (priv_bits::EXECUTE, 'X'),
     (priv_bits::USAGE, 'U'),
     (priv_bits::CREATE, 'C'),
@@ -136,8 +134,7 @@ pub(crate) fn render_relacl(schema: &TableSchema) -> Option<String> {
     crate::acl::list::render(schema.acl.as_deref())
 }
 
-/// v7.39 (read01 round 60) — the privileges `roles` hold on the database,
-/// with PG's defaults when nothing has been granted yet.
+/// The privileges `roles` hold on the database, PG's defaults until a grant.
 pub(crate) fn database_privs_of(
     cat: &spg_storage::Catalog,
     owner: &str,
@@ -146,7 +143,7 @@ pub(crate) fn database_privs_of(
     crate::acl::list::held(cat.database_acl(), crate::acl::list::DATABASE, owner, roles)
 }
 
-/// v7.39 (read01 round 59) — the privileges `roles` hold on ONE column: its own
+/// The privileges `roles` hold on ONE column: its own
 /// ACL, which is a DIFFERENT thing from the table's. PG's rule is that either
 /// one suffices, so callers OR the two together.
 pub(crate) fn column_privs(
@@ -165,10 +162,8 @@ pub(crate) fn column_privs(
 /// The privileges `role` holds on `schema`, ignoring superuser-ness: its
 /// ACL's, or with none the owner's default ALL.
 ///
-/// v7.39 (read01 round 58) — `roles` is the role's EFFECTIVE set: itself plus
-/// every role it inherits from (`UserStore::effective_roles`). A grant to a
-/// group role reaches its members that way, and a NOINHERIT member's set is
-/// just itself, so it does not.
+/// `roles` is the role's effective set: itself and every role it inherits
+/// from, so a group's grant reaches its members, and not a NOINHERIT one's.
 pub(crate) fn privs_of_roles(
     schema: &TableSchema,
     owner: &str,
@@ -177,10 +172,8 @@ pub(crate) fn privs_of_roles(
     crate::acl::list::held(schema.acl.as_deref(), crate::acl::list::TABLE, owner, roles)
 }
 
-/// v7.39 (read01 round 59) — what a statement reads from ONE table: either
-/// every column (a `SELECT *` reached it) or a specific set. An EMPTY set means
-/// the table is read but no column value is — `SELECT count(*)`, which PG allows
-/// with nothing but a column privilege somewhere on the table.
+/// What a statement reads from one table: every column, or a set; an empty
+/// set reads no value (`count(*)`), which any column privilege allows.
 #[derive(Default)]
 pub(crate) struct ColRead {
     pub all: bool,
@@ -319,9 +312,7 @@ impl Engine {
                     };
                 }
             }
-            // v7.39 (read01 round 62) — a GRANT names ONE overload. With a
-            // signature, resolve it exactly; without one, the name must be
-            // unambiguous (PG's rule).
+            // a GRANT names one overload: by its signature, or an unambiguous name
             let mut keys = alloc::vec::Vec::new();
             for (n, sig) in names {
                 let key = match self.routine_key(n, sig.as_deref())? {
@@ -350,7 +341,6 @@ impl Engine {
         })
     }
 
-    /// v7.39 (read01 round 60) — `GRANT … ON SEQUENCE / SCHEMA / DATABASE`.
     fn exec_grant_non_table(
         &mut self,
         g: &GrantStatement,
@@ -438,10 +428,7 @@ impl Engine {
     /// A role named in a GRANT must exist. PUBLIC (the empty grantee) always
     /// does; so does the login role, which is not a UserStore entry.
     pub(crate) fn acl_check_role_exists(&self, role: &str) -> Result<(), EngineError> {
-        // v7.39 (round 696) — `role_exists` covers the bootstrap role and
-        // the session's own identity, so the tail of this condition became
-        // it. PUBLIC and the built-in login role stay spelled out; they are
-        // GRANT's own vocabulary, not entries in any role store.
+        // PUBLIC and the login role are GRANT's vocabulary, in no role store
         if role.is_empty() || role.eq_ignore_ascii_case(LOGIN_ROLE) || self.role_exists(role) {
             return Ok(());
         }
@@ -480,7 +467,11 @@ impl Engine {
             e.active_catalog_mut()
                 .get_mut(k)
                 .map(|t| &mut t.schema_mut().acl)
-        })
+        })?;
+        if !grant {
+            self.revoke_table_columns(table, mask, grantees, grant_option)?;
+        }
+        Ok(())
     }
 }
 
@@ -758,8 +749,20 @@ impl Engine {
         g: &GrantStatement,
         grant: bool,
     ) -> Result<crate::QueryResult, EngineError> {
-        // 9.2.0 — CURRENT_USER and its kin name the session's role; PUBLIC
-        // stays the empty name the privilege tables use for it.
+        // ALL parses as no list, or `ALL (col)` as one item
+        let all = g
+            .privileges
+            .iter()
+            .all(|p| p.word.eq_ignore_ascii_case("ALL"));
+        self.while_granting(all, |e| e.exec_grant_named(g, grant))
+    }
+
+    fn exec_grant_named(
+        &mut self,
+        g: &GrantStatement,
+        grant: bool,
+    ) -> Result<crate::QueryResult, EngineError> {
+        // CURRENT_USER and its kin name the session's role; PUBLIC is ""
         let grantees: Vec<String> = g
             .grantees
             .iter()
@@ -772,14 +775,12 @@ impl Engine {
         if let GrantObject::Roles { roles, opts } = &g.object {
             return self.exec_role_membership(roles, grantees, grant, opts);
         }
-        // v7.39 (read01 round 60) — the non-table objects.
         if let GrantObject::Sequences(_) | GrantObject::Schemas(_) | GrantObject::Databases(_) =
             &g.object
         {
             return self.exec_grant_non_table(g, grantees, grant);
         }
-        // v7.39 (read01 round 61) — functions, and the `ALL TABLES IN SCHEMA`
-        // expansion (which used to report success and do nothing).
+        // functions, and the `ALL TABLES IN SCHEMA` expansion
         if let GrantObject::AllInSchema { kind, schemas } = &g.object {
             return self.exec_grant_all_in_schema(g, *kind, schemas, grantees, grant);
         }
@@ -796,8 +797,7 @@ impl Engine {
             });
         };
         // A privilege word PG does not know is an error, not a silent skip.
-        // v7.39 (read01 round 59) — split the list into the table-wide privileges
-        // and the column-scoped ones (`GRANT SELECT (a, b), INSERT (c) ON t`).
+        // the table-wide privileges, and the column-scoped (`SELECT (a, b)`)
         let mut table_mask = 0u16;
         let mut column_masks: alloc::vec::Vec<(u16, &[String])> = alloc::vec::Vec::new();
         if g.privileges.is_empty() {
@@ -1333,8 +1333,7 @@ impl Engine {
 // FUNCTION privileges: PUBLIC holds EXECUTE until revoked, `proacl` NULL.
 // ===========================================================================
 
-/// v7.39 (read01 round 61) — how many arguments a stored function declares,
-/// out of its `args_repr` (`"(x INT, y TEXT)"`).
+/// How many arguments a stored function's `args_repr` declares.
 pub(crate) fn function_arg_count(args_repr: &str) -> usize {
     let inner = args_repr
         .trim()

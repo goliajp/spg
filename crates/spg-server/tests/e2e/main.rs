@@ -140,6 +140,7 @@ mod e2e_collate_operand_types_920;
 mod e2e_collation_survives_restart;
 mod e2e_collations_920;
 mod e2e_column_grantor_920;
+mod e2e_column_grants_920;
 mod e2e_column_hint_920;
 mod e2e_column_statistics_920;
 mod e2e_comments_920;

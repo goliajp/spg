@@ -1288,7 +1288,6 @@ impl Parser {
     /// and with no ON clause, role membership.
     fn parse_grant_or_revoke(&mut self, grant: bool) -> Result<Statement, ParseError> {
         self.advance(); // GRANT / REVOKE
-        // REVOKE's optional `GRANT OPTION FOR` prefix.
         let mut grant_option = false;
         if !grant
             && self.peek_keyword_ident("grant")
@@ -1296,7 +1295,10 @@ impl Parser {
         {
             self.advance(); // GRANT
             self.advance(); // OPTION
-            self.expect_keyword_ident("for")?;
+            match self.peek() {
+                Token::For => drop(self.advance()),
+                _ => self.expect_keyword_ident("for")?,
+            }
             grant_option = true;
         }
         let mut role_opts = crate::ast::RoleGrantOpts::default();
@@ -1304,8 +1306,7 @@ impl Parser {
             self.parse_revoked_role_option(&mut role_opts);
         }
         let mut privileges = self.parse_privilege_list()?;
-        // v7.39 (read01 round 58) — no ON clause at all = `GRANT devs TO alice`:
-        // role MEMBERSHIP. The words parsed as "privileges" are the role names.
+        // no ON clause: role membership, the "privileges" being role names
         if !matches!(self.peek(), Token::On) {
             let roles: Vec<String> = core::mem::take(&mut privileges)
                 .into_iter()
@@ -1374,8 +1375,6 @@ impl Parser {
             }
             Token::Ident(w) | Token::QuotedIdent(w) => {
                 let lc = w.to_ascii_lowercase();
-                // v7.39 (read01 round 60) — SEQUENCE / SCHEMA / DATABASE are
-                // real objects with real ACLs now.
                 if matches!(lc.as_str(), "sequence" | "schema" | "database") {
                     self.advance();
                     let mut names: Vec<String> = Vec::new();
