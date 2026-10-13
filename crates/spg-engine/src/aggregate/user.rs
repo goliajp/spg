@@ -1,11 +1,8 @@
 //! Aggregates `CREATE AGGREGATE` made: which names are theirs, what a call
-//! resolves to, and a group's inputs folded through the state transition
-//! and final functions.
-//!
-//! A group's inputs are kept, argument tuple and ORDER BY keys per row,
-//! and folded when the group is finished: that is where the evaluation
-//! context (catalog and engine, which a user function needs) is, and where
-//! an ORDER BY or DISTINCT inside the call is settled.
+//! resolves to, and a group's inputs (kept per row) folded through the
+//! transition and final functions when the group is finished, where the
+//! catalog and engine a user function needs are, and ORDER BY and
+//! DISTINCT inside the call are settled.
 
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -86,22 +83,24 @@ pub(crate) fn is_user_aggregate(name: &str) -> bool {
 /// The aggregate a call `name(…)` with `nargs` arguments means.
 pub(crate) fn resolve(cat: &Catalog, name: &str, nargs: usize) -> Result<Arc<UserAgg>, EvalError> {
     let shown = spg_sql::namespace::display_key(name);
-    let def = cat
+    let count = |a: &&AggregateDef| spg_storage::signature::identity_types(&a.args_repr).len();
+    let found = cat
         .aggregates_on_path(name)
         .into_iter()
-        .find(|a| spg_storage::signature::identity_types(&a.args_repr).len() == nargs)
-        .ok_or_else(|| {
-            missing(alloc::format!(
-                "function {shown} with {nargs} arguments does not exist"
-            ))
-        })?;
+        .find(|a| count(a) == nargs);
+    let gone = alloc::format!("function {shown} with {nargs} arguments does not exist");
+    of(cat, found.ok_or_else(|| missing(gone))?)
+}
+
+/// Aggregate `def` with its transition and final functions.
+pub(crate) fn of(cat: &Catalog, def: &AggregateDef) -> Result<Arc<UserAgg>, EvalError> {
     let function = |key: &str| {
         support(cat, key).ok_or_else(|| missing(alloc::format!("function {key} does not exist")))
     };
     Ok(Arc::new(UserAgg {
         sfunc: function(&def.sfunc)?,
         finalfunc: def.finalfunc.as_deref().map(function).transpose()?,
-        nargs,
+        nargs: spg_storage::signature::identity_types(&def.args_repr).len(),
         def: def.clone(),
     }))
 }
@@ -182,10 +181,8 @@ fn cmp_rows(a: &[Value<'static>], b: &[Value<'static>]) -> core::cmp::Ordering {
 }
 
 /// Fold `rows` through the transition function, then the final one. A
-/// strict transition function is never called with a NULL: a row with
-/// one is skipped, and with no initial state the first such row's value
-/// becomes the state (a strict call on a NULL state stays NULL). A
-/// non-strict one sees every row.
+/// strict one skips a row with a NULL, and with no initial state takes the
+/// first row's value as the state; a non-strict one sees every row.
 pub(crate) fn fold<'r>(
     agg: &UserAgg,
     rows: impl Iterator<Item = &'r [Value<'static>]>,
@@ -248,10 +245,8 @@ pub(crate) fn written_builtin_support(name: &str, types: &[String]) -> Option<Fu
     }
 }
 
-/// The stand-in for built-in function `bare(types)` when PostgreSQL has it
-/// and SPG performs it: the function behind a binary operator, or a listed
-/// one. A polymorphic argument takes any type of its shape, and a
-/// polymorphic result is the first argument's of that shape.
+/// The stand-in for built-in `bare(types)` that SPG performs: an operator's
+/// function or a listed one, polymorphic in the first argument's shape.
 pub(crate) fn builtin_support(bare: &str, types: &[&str]) -> Option<FunctionDef> {
     // `any`, `anyelement`, `anycompatible`; `anyarray`, `anycompatiblearray`
     let element = |oid: i64| matches!(oid, 2276 | 2283 | 5077);

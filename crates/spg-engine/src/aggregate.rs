@@ -35,6 +35,7 @@ use crate::eval::{self, EvalContext, EvalError};
 use crate::join::AggRows;
 
 pub(crate) mod user;
+mod user_first;
 
 impl crate::Engine {
     /// v7.39 (round 763, F31-C1) — expand a `*` / `alias.*` SELECT item
@@ -1066,13 +1067,18 @@ pub(crate) fn run(
     if let Some(h) = &stmt.having {
         collect_aggregates(h, &mut agg_specs);
     }
+    let path = engine.and_then(|e| e.session_param("search_path"));
+    user_first::claim(&mut agg_specs, schema_cols, catalog, path)?;
     // each built-in aggregate's argument count; a user one resolves by it
     validate_agg_arities(stmt, &agg_specs, schema_cols)?;
     for spec in agg_specs.iter_mut().filter(|s| s.kind == AggKind::User) {
         let cat = catalog.ok_or_else(|| EvalError::TypeMismatch {
             detail: alloc::format!("aggregate {} needs the catalog", spec.name),
         })?;
-        let agg = user::resolve(cat, &spec.name, spec.user_args.len())?;
+        let agg = match spec.user.take() {
+            Some(agg) => agg,
+            None => user::resolve(cat, &spec.name, spec.user_args.len())?,
+        };
         if let Some(detail) =
             engine.and_then(|e| e.aggregate_call_denied(&agg.def.key(), "aggregate"))
         {
@@ -1766,7 +1772,8 @@ fn fused_layout(
     order_pos: &[Vec<Option<usize>>],
     arg2_literal_val: &[Option<Value<'static>>],
 ) -> Option<(Vec<Option<usize>>, Vec<FusedOp>)> {
-    if agg_specs.is_empty() {
+    // a user aggregate of a built-in's name folds through its own functions
+    if agg_specs.is_empty() || agg_specs.iter().any(|s| s.user.is_some()) {
         return None;
     }
     let has_arg = |i: usize| arg_pos[i].is_some() || arg_compiled[i].is_some();
@@ -3100,12 +3107,11 @@ fn accumulate_groups(
         // fallthrough: serial paths below handle the coercion edge.
     }
 
-    // v7.36 (perf — mailrs Phase 1) — `COUNT(<bound col>)` (non-`*`)
-    // collapses to: read the cell, increment when not NULL. Skips
-    // the per-row spec dispatch + `update_state("count", …)`.
+    // a lone built-in `COUNT(<bound col>)`: count the cells that are not NULL
     if single_anon_group
         && agg_specs.len() == 1
         && agg_specs[0].name == "count"
+        && agg_specs[0].user.is_none()
         && agg_specs[0].filter.is_none()
         && agg_specs[0].arg2.is_none()
         && agg_specs[0].order_by.is_empty()
@@ -3123,15 +3129,8 @@ fn accumulate_groups(
         state.num.count = count;
         return Ok(order);
     }
-    // v7.36 (perf — mailrs Phase 1, user_storage_usage 7.5 → ?) —
-    // single-aggregate streaming accumulator. For
-    // `SUM(<compiled-expr>)` / `SUM(<bound col>)` with no GROUP BY,
-    // no FILTER, no arg2, no ORDER BY, no DISTINCT, the whole
-    // per-row work collapses to: eval the arg, match the Value
-    // variant, accumulate. Skips the spec-dispatch loop +
-    // `update_state` per-row name match. On a 25 k-row JOIN
-    // (user_storage_usage `SUM(LENGTH(text_body))`) that's
-    // ~50-100 ns/row of pure spec-dispatch overhead removed.
+    // a lone built-in SUM/AVG with no GROUP BY, FILTER, ORDER BY or
+    // DISTINCT: evaluate and accumulate, with no per-row spec dispatch
     if single_anon_group
         && agg_specs.len() == 1
         && agg_specs[0].filter.is_none()
@@ -3139,6 +3138,7 @@ fn accumulate_groups(
         && agg_specs[0].order_by.is_empty()
         && !agg_specs[0].distinct
         && (agg_specs[0].name == "sum" || agg_specs[0].name == "avg")
+        && agg_specs[0].user.is_none()
         && (arg_pos[0].is_some() || arg_compiled[0].is_some())
     {
         let arg_pos0 = arg_pos[0];

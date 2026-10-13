@@ -193,3 +193,12 @@ pub(crate) fn has_builtin_named(name: &str) -> bool {
 pub(crate) fn is_builtin_function(name: &str, args: Option<&[alloc::string::String]>) -> bool {
     matches!(builtin_function(name, args), Ok(Some(_)))
 }
+
+/// Whether a built-in aggregate `name` takes exactly the argument types
+/// `oids`.
+pub(crate) fn builtin_aggregate_takes(name: &str, oids: &[u32]) -> bool {
+    PG_PROC_FUNCS
+        .iter()
+        .filter(|(_, n, kind, ..)| *n == name && *kind == "a")
+        .any(|(oid, ..)| super::proc_argtypes::proc_argtypes(*oid) == Some(oids))
+}

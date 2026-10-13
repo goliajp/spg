@@ -733,6 +733,7 @@ mod e2e_unknown_literal_calls_920;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_update_delete;
 mod e2e_update_set_columns_920;
+mod e2e_user_aggregate_overloads_920;
 mod e2e_user_aggregates_920;
 mod e2e_user_fn_in_select_920;
 mod e2e_user_function_over_builtin_920;

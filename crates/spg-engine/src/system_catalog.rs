@@ -28,8 +28,9 @@ mod user_collations;
 pub(crate) mod user_types;
 
 pub(crate) use function_oids::{
-    builtin_function, complete_loaded_catalog, function_oid, function_oid_by_signature,
-    function_oid_of_key, has_builtin_named, is_builtin_function, user_function_for_oid,
+    builtin_aggregate_takes, builtin_function, complete_loaded_catalog, function_oid,
+    function_oid_by_signature, function_oid_of_key, has_builtin_named, is_builtin_function,
+    user_function_for_oid,
 };
 pub(crate) use indexes::{CatalogIndex, catalog_indexes, index_identities, number_legacy_indexes};
 pub(crate) use pg_aggregate::{
@@ -671,12 +672,9 @@ fn mysql_info_column_row(
     ])
 }
 
-/// v7.39.2 — `information_schema.TABLES` in MySQL's shape (21 columns,
-/// measured on 9.7.2). SPG answered PostgreSQL's twelve, so
-/// `SELECT ENGINE, TABLE_COLLATION FROM information_schema.TABLES` —
-/// what a MySQL reflection reads to learn a table's storage engine and
-/// its collation — was a "column does not exist" error, and
-/// `WHERE table_schema = DATABASE()` matched nothing.
+/// `information_schema.TABLES` in MySQL's shape (21 columns, measured on
+/// 9.7.2), which a MySQL reflection reads for a table's engine and
+/// collation, with `table_schema` the database's name.
 fn mysql_info_tables(cat: &Catalog, schema_name: &str) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = alloc::vec![
         ColumnSchema::new("table_catalog", DataType::Text, false),
