@@ -1,13 +1,8 @@
 //! The SQLSTATEs of a few families of errors, each listed as PostgreSQL 18.6
 //! gives them.
 
-/// v7.39 (read01 round 230) — SQLSTATE for the window-clause errors, or
-/// `None` when the message isn't one. PG answers every window-clause
-/// complaint with 42P20 WINDOWING_ERROR and reserves 42704
-/// UNDEFINED_OBJECT for a genuinely missing window name — a split worth
-/// keeping straight, since the copy and redefinition wordings also carry
-/// `window "w1"`. Matches on substrings because the engine's `Unsupported`
-/// Display prefixes the message.
+/// The window-clause errors: 42P20, but 42704 for a missing window name
+/// (other wordings also carry `window "w1"`).
 pub(super) fn window_sqlstate(msg: &str) -> Option<&'static str> {
     if msg.contains("window functions are not allowed in ")
         || msg.contains("frame start cannot be ")
@@ -167,8 +162,11 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
     if bare.starts_with("collation \"") && msg.contains("has no actual version") {
         return Some("XX000");
     }
-    // encoding conversions, and the encodings they name
-    if bare.starts_with("conversion \"") || bare.starts_with("default conversion for ") {
+    // encoding conversions and access methods, and the encodings they name
+    if bare.starts_with("conversion \"")
+        || bare.starts_with("default conversion for ")
+        || bare.starts_with("access method \"")
+    {
         if msg.contains(" already exists") {
             return Some("42710");
         }

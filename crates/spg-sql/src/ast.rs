@@ -431,16 +431,17 @@ pub enum ValidateOnlyKind {
     /// `CREATE TABLESPACE … LOCATION '<path>'` (names[0], empty when none):
     /// SPG keeps one data directory, so it warns, as for `ForeignInfra`.
     TablespaceLocation,
+    /// `DROP ACCESS METHOD`: names preceded by an empty one for `IF EXISTS`.
+    AccessMethodName,
+    /// `CREATE ACCESS METHOD <n> …` (names[0]); there are none to make.
+    AccessMethodCreated,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::large_enum_variant)] // Statement::Select dominates; Boxing would touch every match site
 pub enum Statement {
-    /// v7.39 (round 695) — `ALTER SYSTEM SET <name> = …` / `RESET <name>`.
-    ///
-    /// SPG applies nothing (there is no postgresql.auto.conf), but refuses
-    /// a name it does not know.
-    /// `None` is `RESET ALL`, which names no parameter.
+    /// `ALTER SYSTEM SET <name> = …` / `RESET <name>` (`None`: `RESET ALL`):
+    /// SPG applies nothing, but refuses a name it does not know.
     AlterSystem {
         parameter: Option<String>,
     },
@@ -452,14 +453,8 @@ pub enum Statement {
         name: String,
         if_exists: bool,
     },
-    /// A statement SPG accepts as a no-op but PG refuses inside a
-    /// transaction block — today `CREATE DATABASE` / `DROP DATABASE`,
-    /// which are no-ops here because SPG is single-database.
-    ///
-    /// The no-op path they used to share (`Statement::Empty`) also
-    /// carries CREATE ROLE, CREATE CAST and a dozen others that PG is
-    /// happy to run inside a transaction, so the object has to be named
-    /// to refuse the right ones.
+    /// `CREATE DATABASE` / `DROP DATABASE`, which PG refuses inside a
+    /// transaction block.
     NoOpPreventedInTransaction {
         what: String,
         /// `LOCALE` / `LC_COLLATE` (SPG has no separate ctype): every text
@@ -591,14 +586,8 @@ pub enum Statement {
         names: Vec<String>,
     },
 
-    /// v7.39 (round 547) — `ALTER ROLE … SET/RESET` and
-    /// `ALTER DATABASE … SET/RESET`: the GUC defaults a session picks up
-    /// when it starts. Both used to land in the pg_dump no-op tail, so
-    /// the statement reported success and changed nothing.
-    ///
-    /// `database` / `role` are `None` for PG's oid 0 — `ALTER ROLE ALL`
-    /// sets both to None. `param` is `None` for RESET ALL. `value` is
-    /// `None` for RESET of one parameter.
+    /// `ALTER ROLE / DATABASE … SET / RESET`: a session's starting
+    /// defaults (`None` for oid 0, `ALTER ROLE ALL`, RESET ALL / RESET).
     SetDbRoleSetting(Box<SetDbRoleSettingStatement>),
     /// `SET CONSTRAINTS { ALL | name [, …] } { DEFERRED | IMMEDIATE }`: an
     /// empty `names` is ALL
@@ -6587,6 +6576,12 @@ impl fmt::Display for Statement {
                     write!(f, "ALTER LANGUAGE {}", names.join(", "))
                 }
                 ValidateOnlyKind::TablespaceLocation => f.write_str("CREATE TABLESPACE"),
+                ValidateOnlyKind::AccessMethodName => {
+                    write!(f, "DROP ACCESS METHOD {}", names.join(", "))
+                }
+                ValidateOnlyKind::AccessMethodCreated => {
+                    write!(f, "CREATE ACCESS METHOD {}", names.join(", "))
+                }
                 ValidateOnlyKind::ExtensionInstalled => match names.split_first() {
                     Some((first, rest)) if first.is_empty() => {
                         write!(f, "DROP EXTENSION IF EXISTS {}", rest.join(", "))

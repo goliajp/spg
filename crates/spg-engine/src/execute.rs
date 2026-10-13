@@ -2855,18 +2855,10 @@ impl Engine {
                             )));
                         }
                     }
-                    K::TablespaceName => {
-                        if let Some(n) = names.first() {
-                            return Err(EngineError::Unsupported(
-                                if n.eq_ignore_ascii_case("pg_default")
-                                    || n.eq_ignore_ascii_case("pg_global")
-                                {
-                                    alloc::format!("permission denied for tablespace {n}")
-                                } else {
-                                    alloc::format!("tablespace \"{n}\" does not exist")
-                                },
-                            ));
-                        }
+                    K::TablespaceName => self.tablespace_named(&names)?,
+                    K::AccessMethodName => self.drop_access_method_stub(&names)?,
+                    K::AccessMethodCreated => {
+                        self.create_access_method_stub(names.first().map_or("", String::as_str))?;
                     }
                     K::LargeObjectOid => {
                         if let Some(n) = names.first() {
@@ -2888,17 +2880,7 @@ impl Engine {
                         ));
                     }
                     K::TablespaceLocation => {
-                        let at = names.first().map_or("", String::as_str);
-                        if !at.starts_with('/') {
-                            return Err(EngineError::Unsupported(String::from(
-                                "tablespace location must be an absolute path",
-                            )));
-                        }
-                        self.warning(String::from(
-                            "tablespaces are not provided by this build; SPG accepts the \
-                             statement so a dump restores, but every relation stays in the \
-                             data directory",
-                        ));
+                        self.create_tablespace_stub(names.first().map_or("", String::as_str))?;
                     }
                     K::SecurityLabel => {
                         return Err(EngineError::Unsupported(alloc::string::String::from(

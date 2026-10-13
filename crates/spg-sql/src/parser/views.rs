@@ -126,3 +126,18 @@ impl Parser {
         )))
     }
 }
+
+impl Parser {
+    /// `[IF EXISTS] name [, …]` of a DROP that only checks its names: the
+    /// names, after an empty one for `IF EXISTS`.
+    pub(super) fn drop_named_stub(&mut self, kind: crate::ast::ValidateOnlyKind) -> Statement {
+        let if_exists = self.consume_if_exists();
+        let mut names = Vec::new();
+        if if_exists {
+            names.push(String::new());
+        }
+        names.extend(self.take_comma_separated_names());
+        self.consume_until_statement_boundary();
+        Statement::ValidateOnly { kind, names }
+    }
+}

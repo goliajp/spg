@@ -3469,23 +3469,17 @@ impl Parser {
                                 | "domain"
                                 | "operator"
                                 | "cast"
-                                // `text` = TEXT SEARCH DICTIONARY / PARSER /
-                                // TEMPLATE (CONFIGURATION intercepted above).
+                                // TEXT SEARCH but CONFIGURATION, handled above
                                 | "text"
                                 | "materialized"
                                 | "large"
                                 | "role"
-                                | "access"
                         ) =>
                     {
                         self.consume_until_statement_boundary();
                         Ok(Statement::Empty)
                     }
-                    // v7.39 (round 709) — DROP COLLATION / EVENT TRIGGER /
-                    // TABLESPACE / TEXT SEARCH CONFIGURATION validate their
-                    // NAME; DROP SERVER / DROP FOREIGN TABLE join the
-                    // foreign-data warning family (round 706) so a
-                    // CREATE→DROP sequence in a dump stays consistent.
+                    // DROP SERVER / FOREIGN TABLE warn as their CREATE does
                     Token::Ident(s) | Token::QuotedIdent(s)
                         if s.eq_ignore_ascii_case("server")
                             || s.eq_ignore_ascii_case("foreign") =>
@@ -3505,15 +3499,13 @@ impl Parser {
                     Token::Ident(s) | Token::QuotedIdent(s)
                         if s.eq_ignore_ascii_case("tablespace") =>
                     {
-                        let kind = crate::ast::ValidateOnlyKind::TablespaceName;
                         self.advance();
-                        let if_exists = self.consume_if_exists();
-                        let names = self.take_comma_separated_names();
-                        self.consume_until_statement_boundary();
-                        if if_exists {
-                            return Ok(Statement::Empty);
-                        }
-                        Ok(Statement::ValidateOnly { kind, names })
+                        Ok(self.drop_named_stub(crate::ast::ValidateOnlyKind::TablespaceName))
+                    }
+                    Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("access") => {
+                        self.advance(); // ACCESS
+                        self.advance(); // METHOD
+                        Ok(self.drop_named_stub(crate::ast::ValidateOnlyKind::AccessMethodName))
                     }
                     Token::Ident(s) | Token::QuotedIdent(s)
                         if s.eq_ignore_ascii_case("event") =>
@@ -5001,7 +4993,6 @@ impl Parser {
                         | "statistics"
                         | "event"
                         | "text"
-                        | "access"
                         | "large"
                 ) =>
             {
@@ -5029,6 +5020,16 @@ impl Parser {
                 }
                 Ok(Statement::Empty)
             }
+            Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("access") => {
+                self.advance(); // ACCESS
+                self.advance(); // METHOD
+                let name = self.expect_ident_like()?;
+                self.consume_until_statement_boundary();
+                Ok(Statement::ValidateOnly {
+                    kind: crate::ast::ValidateOnlyKind::AccessMethodCreated,
+                    names: alloc::vec![name],
+                })
+            }
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("tablespace") => {
                 let mut location = String::new();
                 while !matches!(self.peek(), Token::Semicolon | Token::Eof) {
@@ -5043,11 +5044,7 @@ impl Parser {
                     names: alloc::vec![location],
                 })
             }
-            // v7.39 (round 706) — the foreign-data family leaves the silent
-            // list: `CREATE SERVER …`, `CREATE FOREIGN TABLE …`, `CREATE
-            // FOREIGN DATA WRAPPER …` are still consumed whole (SPG has no
-            // FDW machinery), but the ENGINE now warns, so a restore log
-            // says what will not function instead of reporting success.
+            // the foreign-data family is consumed whole and the engine warns
             Token::Ident(s) | Token::QuotedIdent(s)
                 if s.eq_ignore_ascii_case("server") || s.eq_ignore_ascii_case("foreign") =>
             {

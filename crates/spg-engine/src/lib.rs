@@ -167,6 +167,7 @@ mod mysql_names;
 mod mysql_vars;
 mod notify;
 mod numeric;
+mod object_stubs;
 mod opclass;
 mod operand_types;
 mod orderby;
@@ -233,9 +234,8 @@ pub mod users;
 mod window;
 mod zone_casts;
 
-/// The PostgreSQL version SPG reports, in one place.
-///
-/// The startup packet, `pg_settings`, SHOW and `current_setting` must agree.
+/// The PostgreSQL version SPG reports: the startup packet, `pg_settings`,
+/// SHOW and `current_setting` agree on it.
 pub const PG_SERVER_VERSION: &str = "18.6 (spg)";
 
 /// `server_version_num` for [`PG_SERVER_VERSION`], in step: `18.6` is `180006`.
