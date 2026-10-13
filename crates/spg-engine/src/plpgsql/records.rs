@@ -187,10 +187,10 @@ pub(crate) fn assigned(locals: &mut BTreeMap<String, Value<'_>>, name: &str) {
     }
 }
 
-/// Bind one row to the loop or INTO variable `var`: `var` holds the first
-/// cell (what a scalar variable means) and each column also lands as
-/// `var.<col>`, so a record variable's fields resolve. Fields of the
-/// previous row are dropped first. An empty `row` reads as all NULL.
+/// Bind one row to the loop or INTO variable `var`: a record holds the
+/// row, a scalar variable its first cell, and each column also lands as
+/// `var.<col>`, so a record's fields resolve. Fields of the previous row
+/// are dropped first. An empty `row` reads as all NULL.
 pub(crate) fn bind_row(
     locals: &mut BTreeMap<String, Value<'static>>,
     var: &str,
@@ -208,14 +208,22 @@ pub(crate) fn bind_row(
     }
     let prefix = field_prefix(var);
     locals.retain(|k, _| !k.starts_with(&prefix));
-    let mut cells = row.into_iter();
-    let first = cells.next();
-    for (i, cname) in col_names.iter().enumerate() {
-        let v = if i == 0 { first.clone() } else { cells.next() };
+    let cells: Vec<Value<'static>> = row
+        .into_iter()
+        .chain(core::iter::repeat(Value::Null))
+        .take(col_names.len().max(1))
+        .collect();
+    for (cname, v) in col_names.iter().zip(&cells) {
         let key = alloc::format!("{prefix}{}", cname.to_ascii_lowercase());
-        locals.insert(key, v.unwrap_or(Value::Null));
+        locals.insert(key, v.clone());
     }
-    crate::plpgsql::set_local(locals, var, first.unwrap_or(Value::Null))?;
+    // a record holds the whole row, its fields NULL when there was none
+    let whole = if locals.contains_key(&record_key(var)) {
+        Value::Composite(col_names.iter().cloned().zip(cells).collect())
+    } else {
+        cells.into_iter().next().unwrap_or(Value::Null)
+    };
+    crate::plpgsql::set_local(locals, var, whole)?;
     assigned(locals, var);
     Ok(())
 }
