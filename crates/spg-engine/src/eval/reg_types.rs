@@ -150,6 +150,7 @@ pub(crate) fn from_text(
         }
         RegKind::Oper => {
             let sym: String = t.chars().filter(|c| !c.is_whitespace()).collect();
+            let sym = sym.strip_prefix("pg_catalog.").unwrap_or(&sym);
             let hits: Vec<i64> = crate::system_catalog::builtin_operators()
                 .filter(|(_, n, ..)| *n == sym)
                 .map(|(oid, ..)| oid)
@@ -169,6 +170,7 @@ pub(crate) fn from_text(
                 type_oid(a).ok_or_else(|| fail(alloc::format!("type \"{a}\" does not exist")))
             };
             let (l, r) = (Some(known(left)?), Some(known(right)?));
+            let name = name.strip_prefix("pg_catalog.").unwrap_or(name);
             let hit = crate::system_catalog::builtin_operators()
                 .find(|(_, n, lo, ro)| *n == name && Some(*lo) == l && Some(*ro) == r);
             match hit {
@@ -181,8 +183,7 @@ pub(crate) fn from_text(
     Ok(from_oid(scope, kind, found))
 }
 
-/// A function by signature: a user function on the search path, else a
-/// built-in.
+/// A function by signature: a user one on the search path, else a built-in.
 fn procedure_oid(scope: RegScope, t: &str) -> Result<i64, EvalError> {
     let (name, args) = with_args(t)?;
     let missing = || fail(alloc::format!("function \"{t}\" does not exist"));

@@ -56,7 +56,9 @@ impl Engine {
         // an empty comment reads as none; removing a built-in object's own
         // leaves an empty one to hide it
         if let Some((target, builtin)) = self.comment_target(kind, name, args)? {
-            let comment = if builtin {
+            let described = matches!(&target, CommentTarget::Object { class, oid }
+                if crate::system_catalog::has_builtin_description(*class, *oid));
+            let comment = if builtin || described {
                 comment.or(Some(""))
             } else {
                 comment

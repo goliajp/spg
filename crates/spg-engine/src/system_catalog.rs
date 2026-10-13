@@ -4,8 +4,11 @@
 //! catalog (or Engine state, for roles/settings/users) to a
 //! `(schema, rows)` pair that `materialise_meta_view` installs.
 
+mod builtin_descriptions;
 mod builtin_relations;
 mod builtin_types;
+mod descriptions;
+pub(crate) use descriptions::{has_builtin_description, synth_pg_description};
 mod catalog_acls;
 pub(crate) use builtin_types::{name as builtin_type_name, oid_of as builtin_type_oid};
 mod conversions;
@@ -20772,59 +20775,6 @@ pub(crate) fn index_for_key(cat: &Catalog, key: &str) -> Option<CatalogIndex> {
         cat.listed_name(&ci.name) == Some(bare)
             && spg_sql::namespace::schema_of(&ci.table) == schema
     })
-}
-
-pub(crate) fn synth_pg_description(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    let cols = pg_description_schema();
-    let mut rows: Vec<Row<'static>> = Vec::new();
-    // an empty one only hides a built-in object's
-    for (target, text) in cat.comments().iter().filter(|(_, t)| !t.is_empty()) {
-        let Some((objoid, classoid, subid)) = crate::comment_on::description_row(cat, target)
-        else {
-            continue;
-        };
-        rows.push(Row::new(alloc::vec![
-            Value::Int(i32::try_from(objoid).unwrap_or(0)),
-            Value::Int(i32::try_from(classoid).unwrap_or(0)),
-            Value::Int(subid),
-            Value::text(text.clone()),
-        ]));
-    }
-    rows.extend(pg_conversion::description_rows(cat));
-    // 8.0.3 — an extension's comment, which PG takes from its control file
-    // and `pg_dump` writes back (`COMMENT ON EXTENSION`).
-    for (oid, name) in extension_oids(cat) {
-        if let Some((_, text)) = EXTENSION_COMMENTS.iter().find(|(n, _)| *n == name) {
-            rows.push(Row::new(alloc::vec![
-                Value::Int(i32::try_from(oid).unwrap_or(0)),
-                Value::Int(3079),
-                Value::Int(0),
-                Value::text(*text),
-            ]));
-        }
-    }
-    // 8.0.3 — the two schema comments every PostgreSQL database starts
-    // with (measured on 18.6), unless a COMMENT ON SCHEMA replaced one.
-    // Without them `pg_dump` saw `public` as having had its comment
-    // removed and wrote `COMMENT ON SCHEMA public IS ''` into every dump.
-    for (nsp, text) in [
-        (11_i32, "system catalog schema"),
-        (2200, "standard public schema"),
-    ] {
-        let own = spg_storage::CommentTarget::Object {
-            class: spg_storage::PG_NAMESPACE,
-            oid: nsp.unsigned_abs(),
-        };
-        if !cat.comments().contains_key(&own) {
-            rows.push(Row::new(alloc::vec![
-                Value::Int(nsp),
-                Value::Int(2615),
-                Value::Int(0),
-                Value::text(text),
-            ]));
-        }
-    }
-    (cols, rows)
 }
 
 /// The oids of the schemas every SPG database has.

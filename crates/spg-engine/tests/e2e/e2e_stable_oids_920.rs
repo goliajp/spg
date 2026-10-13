@@ -156,7 +156,7 @@ fn fm_everywhere(e: &mut Engine, name: &str) -> String {
         e,
         &format!(
             "SELECT p.oid || ' ' || '{name}'::regproc::oid || ' ' || \
-             (SELECT objoid FROM pg_description WHERE classoid = 1255) || ' ' || \
+             (SELECT objoid FROM pg_description WHERE classoid = 1255 AND objoid >= 16384) || ' ' || \
              (SELECT DISTINCT specific_name FROM information_schema.parameters \
               WHERE specific_name LIKE '{name}\\_%') \
              FROM pg_proc p WHERE p.proname = '{name}'"
