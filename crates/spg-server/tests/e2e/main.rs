@@ -180,6 +180,7 @@ mod e2e_cursor_isolation_round321;
 mod e2e_cursor_lazy_round792;
 mod e2e_cursor_wire_round219;
 mod e2e_database_listing_900;
+mod e2e_database_numbers_920;
 mod e2e_database_size_920;
 mod e2e_date_minus_literal_920;
 mod e2e_ddl_error_positions_920;
@@ -665,6 +666,7 @@ mod e2e_set_limit_over_the_wire_900;
 mod e2e_set_schema_920;
 mod e2e_setof_row_type_920;
 mod e2e_setop_orderby_wire_round233;
+mod e2e_shared_comments_920;
 mod e2e_show_isolation_round118;
 mod e2e_shutdown_tells_904;
 #[allow(

@@ -1131,15 +1131,9 @@ impl Parser {
         }
     }
 
-    /// v7.14.0 — swallow every token up to (but not including) the
-    /// next semicolon / EOF. Used by the dump-noise dispatcher
-    /// to consume `COMMENT ON …`, `GRANT …`, `LOCK TABLES …`,
-    /// etc. without modeling each grammar.
-    /// v7.39 (read01 round 50) — `COMMENT ON <kind> <name> IS { 'text' | NULL }`.
-    /// Kinds SPG stores by name: TABLE / COLUMN / INDEX / VIEW / SEQUENCE /
-    /// SCHEMA / TYPE / DATABASE / FUNCTION. Anything else (and the multi-word
-    /// `CONSTRAINT c ON t` / `MATERIALIZED VIEW` forms) keeps the old
-    /// swallow-as-no-op behaviour so a pg_dump tail still loads.
+    /// `COMMENT ON <kind> <name> IS { 'text' | NULL }` for the kinds SPG
+    /// keeps comments on; any other is swallowed as a no-op, so a pg_dump
+    /// tail still loads.
     fn parse_comment_on(&mut self) -> Result<Statement, ParseError> {
         let start = self.pos;
         self.advance(); // COMMENT
@@ -1178,6 +1172,7 @@ impl Parser {
                 | "collation"
                 | "aggregate"
                 | "language"
+                | "role"
         ) && !self.at_ts_configuration()
         {
             self.consume_until_statement_boundary();

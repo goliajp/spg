@@ -172,8 +172,11 @@ fn pg_database_returns_spg() {
     let mut child = common::ChildGuard(raw);
     let mut s = connect_open(addrs.pgwire.as_ref().unwrap());
 
-    let (_msgs, n) = run_query_count_rows(&mut s, "SELECT * FROM pg_database");
-    assert_eq!(n, 1, "expected single 'spg' database row");
+    let (_msgs, n) = run_query_count_rows(
+        &mut s,
+        "SELECT * FROM pg_database WHERE datname = current_database()",
+    );
+    assert_eq!(n, 1, "expected the session's own database row");
 }
 
 #[test]

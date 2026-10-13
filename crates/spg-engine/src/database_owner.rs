@@ -91,6 +91,7 @@ impl Engine {
                 crate::acl::list::change_owner(acl, &old, role);
             }
         }
+        self.made_database_acl_follows(name, Some(role));
         self.active_catalog_mut()
             .set_object_owner(NonTableKind::Database, name, role);
         Ok(())

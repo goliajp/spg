@@ -934,7 +934,7 @@ impl Engine {
             })
             .collect();
         let oid_of = |rel: spg_storage::row_header::RelId| tables.get(&rel.0).map(|(oid, _)| *oid);
-        let database = Value::BigInt(crate::system_catalog::CONNECTED_DATABASE_OID);
+        let database = Value::BigInt(crate::system_catalog::current_database_oid(self));
         let relations = self.shared.locks.lock().enumerate_relations();
         let active: BTreeMap<u64, u32> = self.shared.tx_versions.lock().active.clone();
         let waits: BTreeMap<u32, crate::lock_waits::Wait> = self.shared.waits.lock().clone();

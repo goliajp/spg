@@ -50,6 +50,10 @@ impl Engine {
                 .map_or_else(|| String::from("spg"), String::from);
             out.push(((0, 0, 0), alloc::format!("privileges for database {db}")));
         }
+        for db in self.databases_granting(role) {
+            let oid = crate::system_catalog::database_oid(self, &db).unwrap_or(0);
+            out.push(((0, oid, 0), alloc::format!("privileges for database {db}")));
+        }
         for key in cat.table_names() {
             let Some(t) = cat.get(&key) else {
                 continue;

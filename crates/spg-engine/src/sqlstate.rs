@@ -605,8 +605,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         } else {
             "58030"
         }
-    // v7.39 (read01 round 57) — the table-privilege failures PG raises as
-    // 42501 insufficient_privilege, and the unknown-role one (42704).
+    // the privilege failures, 42501, and the unknown role, 42704
     } else if msg.contains("permission denied for table")
         || msg.contains("permission denied for sequence")
         || msg.contains("permission denied for schema")
@@ -615,6 +614,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         || msg.contains("permission denied for view")
         || msg.contains("must be owner of ")
         || msg.contains("permission denied to ")
+        || msg.contains("permission denied DETAIL: ")
     {
         "42501"
     } else if msg.contains("role \"") && msg.contains("does not exist") {

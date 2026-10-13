@@ -235,7 +235,6 @@ fn round541_empty_catalogs_exist() {
         "pg_parameter_acl",
         "pg_prepared_xacts",
         "pg_shdepend",
-        "pg_shdescription",
         "pg_statistic_ext_data",
         "pg_stats_ext",
         "pg_stats_ext_exprs",

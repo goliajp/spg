@@ -11,12 +11,12 @@ use crate::eval::EvalError;
 /// (all of SPG's databases share one data file), or, without a host, the
 /// bytes of the rows held.
 pub(crate) fn database_size(engine: &Engine, arg: &Value<'_>) -> Result<Value<'static>, EvalError> {
-    let names = crate::system_catalog::database_names(engine);
+    let databases = crate::system_catalog::databases(engine);
     let by_oid = |oid: i64| {
-        let at = oid - crate::system_catalog::CONNECTED_DATABASE_OID;
-        match usize::try_from(at).ok().filter(|i| *i < names.len()) {
-            Some(_) => Ok(()),
-            None => Err(alloc::format!("database with OID {oid} does not exist")),
+        if databases.iter().any(|(o, _)| *o == oid) {
+            Ok(())
+        } else {
+            Err(alloc::format!("database with OID {oid} does not exist"))
         }
     };
     let found = match arg {
@@ -25,7 +25,7 @@ pub(crate) fn database_size(engine: &Engine, arg: &Value<'_>) -> Result<Value<'s
         Value::BigInt(n) => by_oid(*n),
         v => {
             let name = crate::eval::value_to_text(v);
-            if names.iter().any(|n| *n == name) {
+            if databases.iter().any(|(_, n)| *n == name) {
                 Ok(())
             } else {
                 Err(alloc::format!("database \"{name}\" does not exist"))

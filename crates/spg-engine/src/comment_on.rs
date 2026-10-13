@@ -56,8 +56,15 @@ impl Engine {
         // an empty comment reads as none; removing a built-in object's own
         // leaves an empty one to hide it
         if let Some((target, builtin)) = self.comment_target(kind, name, args)? {
-            let described = matches!(&target, CommentTarget::Object { class, oid }
-                if crate::system_catalog::has_builtin_description(*class, *oid));
+            let described = match &target {
+                CommentTarget::Object { class, oid } => {
+                    crate::system_catalog::has_builtin_description(*class, *oid)
+                }
+                CommentTarget::Database { name } => {
+                    crate::shared_comments::builtin_database_description(name).is_some()
+                }
+                CommentTarget::Column { .. } => false,
+            };
             let comment = if builtin || described {
                 comment.or(Some(""))
             } else {
@@ -211,6 +218,7 @@ impl Engine {
             "database" => Some(CommentTarget::Database {
                 name: String::from(name),
             }),
+            "role" => Some(self.role_comment_target(name)?),
             _ => None,
         })
     }
@@ -232,11 +240,9 @@ pub(crate) fn description_row(cat: &Catalog, target: &CommentTarget) -> Option<(
     }
 }
 
-/// Re-key the comments an image from before FILE_VERSION 110 held by
-/// `"<kind>:<name>"`, once its objects have their numbers: every such
-/// image a release wrote is from before 108, and is renumbered after
-/// recovery. One that names nothing still there goes: it could not be
-/// read back either.
+/// Re-key the comments an image before FILE_VERSION 110 held by
+/// `"<kind>:<name>"`, once its objects have their numbers; one that names
+/// nothing still there goes, as it could not be read back.
 pub(crate) fn adopt_legacy(cat: &mut Catalog) {
     for (key, text) in cat.take_legacy_comments() {
         let Some((kind, name)) = key.split_once(':') else {

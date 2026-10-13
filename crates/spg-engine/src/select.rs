@@ -1380,8 +1380,6 @@ impl Engine {
                         crate::system_catalog::synth_pg_rewrite(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.39 (round 542) — pg_catalog.pg_matviews, with rows
-                // and PG's own column names.
                 "__spg_pg_matviews" => {
                     let (schema, rows) = crate::system_catalog::synth_pg_matviews(
                         self.active_catalog(),
@@ -1389,10 +1387,11 @@ impl Engine {
                     );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // pg_catalog.pg_extension — native capability list
-                // (mailrs embed round-12).
-                // v7.39 (round 546) — the catalogs SPG has real content
-                // for, from the facts it already holds.
+                // the catalogs SPG has content for, from the facts it holds
+                "__spg_pg_shdescription" => {
+                    let (schema, rows) = self.synth_pg_shdescription();
+                    materialise_meta_view(&mut catalog, view, schema, rows)?;
+                }
                 "__spg_pg_db_role_setting" => {
                     let (schema, rows) = crate::system_catalog::synth_pg_db_role_setting(self);
                     materialise_meta_view(&mut catalog, view, schema, rows)?;

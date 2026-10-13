@@ -141,14 +141,14 @@ fn the_database_grants_connect_but_not_create() {
     assert_eq!(
         r1(
             &mut e,
-            "SELECT has_database_privilege('eve','app','CONNECT')"
+            "SELECT has_database_privilege('eve', current_database(), 'CONNECT')"
         ),
         "true"
     );
     assert_eq!(
         r1(
             &mut e,
-            "SELECT has_database_privilege('eve','app','CREATE')"
+            "SELECT has_database_privilege('eve', current_database(), 'CREATE')"
         ),
         "false"
     );

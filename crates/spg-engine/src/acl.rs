@@ -1223,11 +1223,8 @@ pub(crate) fn bare_table_ref(name: String) -> TableRef {
 }
 
 // ===========================================================================
-// v7.39 (read01 round 60) — the NON-TABLE objects: sequences, the schema, the
-// database.
-//
-// PUBLIC starts with USAGE on `public` and CONNECT + TEMPORARY on the
-// database, and CREATE on neither (PG 15 revoked the schema one).
+// The non-table objects: PUBLIC starts with USAGE on `public` and CONNECT +
+// TEMPORARY on the database, and CREATE on neither (PG 15 revoked it).
 // ===========================================================================
 
 impl Engine {
@@ -1240,7 +1237,7 @@ impl Engine {
 
     /// The privileges `roles` hold on the database.
     pub(crate) fn database_privs(&self, roles: &alloc::collections::BTreeSet<String>) -> u16 {
-        database_privs_of(self.active_catalog(), &self.database_acl_owner(), roles)
+        self.database_privs_on(self.session_param("spg.database").unwrap_or("spg"), roles)
     }
 
     /// The owner the database's ACL is kept for: its `ALTER DATABASE …
@@ -1293,6 +1290,9 @@ impl Engine {
         name: &str,
         change: &crate::acl::list::Change<'_>,
     ) -> Result<(), EngineError> {
+        if self.acl_apply_made_database(name, change)? {
+            return Ok(());
+        }
         let owner = self.database_acl_owner();
         let target = crate::acl::list::Target {
             kind: "database",

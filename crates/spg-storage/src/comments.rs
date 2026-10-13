@@ -23,6 +23,8 @@ pub const PG_NAMESPACE: u32 = 2615;
 pub const PG_CONVERSION: u32 = 2607;
 pub const PG_COLLATION: u32 = 3456;
 pub const PG_TS_CONFIG: u32 = 3602;
+/// Roles, whose numbers the role store keeps, not this catalog.
+pub const PG_AUTHID: u32 = 1260;
 
 /// OIDs below this are built in: not numbered here, never dropped.
 const FIRST_NUMBERED: u32 = 16_384;
@@ -124,7 +126,7 @@ impl Catalog {
         }
         let gone = |t: &CommentTarget| match t {
             CommentTarget::Object { class, oid } => {
-                *oid >= FIRST_NUMBERED && !self.holds_oid(*class, *oid)
+                *class != PG_AUTHID && *oid >= FIRST_NUMBERED && !self.holds_oid(*class, *oid)
             }
             CommentTarget::Column { table, .. } => {
                 self.object_for_oid(OidClass::Table, *table).is_none()

@@ -5,10 +5,12 @@
 //! `(schema, rows)` pair that `materialise_meta_view` installs.
 
 mod builtin_descriptions;
-mod builtin_relations;
-mod builtin_types;
 mod descriptions;
 pub(crate) use descriptions::{has_builtin_description, synth_pg_description};
+mod builtin_relations;
+mod builtin_types;
+mod databases;
+pub(crate) use databases::{current_database_oid, database_oid, databases};
 mod catalog_acls;
 pub(crate) use builtin_types::{name as builtin_type_name, oid_of as builtin_type_oid};
 mod conversions;
@@ -3549,7 +3551,7 @@ pub(crate) fn synth_pg_stat_database(
         )
     };
     let rows = alloc::vec![Row::new(alloc::vec![
-        Value::BigInt(16384),
+        Value::BigInt(current_database_oid(eng)),
         Value::text(datname),
         Value::Int(i32::try_from(backends).unwrap_or(i32::MAX)),
         Value::BigInt(i64::try_from(commits).unwrap_or(i64::MAX)),
@@ -18149,28 +18151,24 @@ pub(crate) fn pg_database_schema() -> Vec<ColumnSchema> {
 
 pub(crate) fn synth_pg_database(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = pg_database_schema();
-    // the session's database and every one `CREATE DATABASE` made; they
-    // share the datadir's collation and frozen xid
-    let names = database_names(engine);
-    let connected = names[0].clone();
+    // they share the datadir's collation and frozen xid
     let roles = crate::role_directory::RoleDirectory::of(engine);
-    let rows = names
+    let rows = databases(engine)
         .into_iter()
-        .enumerate()
-        .map(|(i, dbname)| {
+        .map(|(oid, dbname)| {
             Row::new(alloc::vec![
-                Value::BigInt(CONNECTED_DATABASE_OID + i as i64),
+                Value::BigInt(oid),
                 // The name `current_database()` answers, read from the same place
                 // it reads, so the two cannot drift apart again.
                 Value::text(dbname.clone()),
                 Value::BigInt(roles.owner_oid(engine.database_owner(&dbname))),
                 Value::Int(6), // UTF8
                 // 'c' = libc provider, which is what SPG's C collation is.
-                char1("c"),         // datlocprovider — libc
-                Value::Bool(false), // datistemplate
-                Value::Bool(true),  // datallowconn
-                Value::Bool(false), // dathasloginevt
-                Value::Int(-1),     // datconnlimit — unlimited
+                char1("c"), // datlocprovider — libc
+                Value::Bool(matches!(dbname.as_str(), "template0" | "template1")),
+                Value::Bool(dbname != "template0"), // datallowconn
+                Value::Bool(false),                 // dathasloginevt
+                Value::Int(-1),                     // datconnlimit — unlimited
                 // The real MVCC floor, not a placeholder: this is the number a
                 // wraparound monitor is watching, and SPG has one to give.
                 // v7.39 (round 640) — an `xid`, same as pg_class.relfrozenxid.
@@ -18187,7 +18185,7 @@ pub(crate) fn synth_pg_database(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
                 Value::Null, // daticurules
                 Value::Null, // datcollversion
                 // 9.2.0 — it read NULL whatever had been granted.
-                crate::acl::list::render(engine.active_catalog().database_acl())
+                crate::acl::list::render(engine.database_acl_of(&dbname).as_deref())
                     .map_or(Value::Null, crate::acl::list::acl_value),
             ])
         })
@@ -18858,19 +18856,6 @@ pub(crate) fn pg_db_role_setting_schema() -> Vec<ColumnSchema> {
     ]
 }
 
-/// The databases `pg_database` lists, in the order of their oids from
-/// [`CONNECTED_DATABASE_OID`]: the session's own, then the created ones.
-pub(crate) fn database_names(engine: &Engine) -> alloc::vec::Vec<alloc::string::String> {
-    let connected = engine.session_param("spg.database").unwrap_or("spg");
-    let mut names = alloc::vec![alloc::string::String::from(connected)];
-    for n in engine.world.catalog.created_databases() {
-        if !names.iter().any(|k| k == n) {
-            names.push(n.clone());
-        }
-    }
-    names
-}
-
 pub(crate) fn synth_pg_db_role_setting(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = pg_db_role_setting_schema();
     let (_, roles) = synth_pg_roles(engine);
@@ -18884,13 +18869,7 @@ pub(crate) fn synth_pg_db_role_setting(engine: &Engine) -> (Vec<ColumnSchema>, V
             })
             .unwrap_or(0)
     };
-    let databases = database_names(engine);
-    let db_oid = |db: &str| {
-        databases
-            .iter()
-            .position(|n| n.eq_ignore_ascii_case(db))
-            .map_or(0, |i| CONNECTED_DATABASE_OID + i as i64)
-    };
+    let db_oid = |db: &str| database_oid(engine, db).unwrap_or(0);
     let rows = engine
         .active_catalog()
         .db_role_settings()

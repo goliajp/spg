@@ -55,6 +55,8 @@ pub enum OidClass {
     StatisticsExt,
     /// A user type's array type (`pg_type`), by the element type's key.
     ArrayType,
+    /// A database `CREATE DATABASE` made, by its name.
+    Database,
 }
 
 /// The classes whose key begins with a table's OID.
@@ -99,6 +101,7 @@ pub(crate) fn class_of(tag: u8) -> Result<OidClass, StorageError> {
         17 => Ok(OidClass::DefaultAcl),
         18 => Ok(OidClass::StatisticsExt),
         19 => Ok(OidClass::ArrayType),
+        20 => Ok(OidClass::Database),
         t => Err(StorageError::Corrupt(alloc::format!(
             "unknown OID class {t}"
         ))),

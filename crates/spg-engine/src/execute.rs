@@ -89,9 +89,7 @@ fn validate_known_guc(name: &str, value: &str) -> Result<(), EngineError> {
                 return Err(bad());
             }
         }
-        // v7.39 (round 171) — synchronous_commit is a real, session-level
-        // durability control now (the embedded execute path gates its
-        // WAL-fsync wait on it); validate PG's value domain.
+        // synchronous_commit gates the WAL fsync wait: PG's value domain
         "synchronous_commit" => {
             if !matches!(
                 value.to_ascii_lowercase().as_str(),
@@ -2935,6 +2933,7 @@ impl Engine {
                     for key in owned {
                         self.drop_relation_key(&key);
                     }
+                    self.made_database_acl_follows(&name, None);
                     let cat = self.active_catalog_mut();
                     cat.forget_created_database(&name);
                     cat.clear_object_owner(spg_storage::NonTableKind::Database, &name);

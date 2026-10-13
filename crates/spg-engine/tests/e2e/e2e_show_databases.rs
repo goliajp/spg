@@ -67,7 +67,11 @@ fn the_two_wires_list_the_same_databases() {
     let mut e = Engine::new();
     e.execute("CREATE DATABASE both_see_me").expect("create");
     let shown = names(&mut e, "SHOW DATABASES");
-    let listed = names(&mut e, "SELECT datname FROM pg_database ORDER BY 1");
+    // the three every PostgreSQL cluster is made with are PostgreSQL's alone
+    let listed = names(
+        &mut e,
+        "SELECT datname FROM pg_database WHERE oid >= 16384 ORDER BY 1",
+    );
     for db in &listed {
         assert!(
             shown.contains(db),

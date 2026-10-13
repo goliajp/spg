@@ -129,6 +129,7 @@ pub use handle::{Section, SectionToken};
 mod latched_update;
 mod section_safety;
 mod shared;
+mod shared_comments;
 mod split_commit;
 mod sync;
 mod world;
@@ -141,6 +142,7 @@ pub fn info_schema_relation_names_for_test() -> alloc::vec::Vec<&'static str> {
 mod analyze;
 mod catalog_acl;
 mod comment_on;
+mod database_acls;
 mod database_owner;
 mod epq;
 mod host;
@@ -231,8 +233,7 @@ mod zone_casts;
 
 /// The PostgreSQL version SPG reports, in one place.
 ///
-/// The startup packet, `pg_settings`, `SHOW server_version` and
-/// `current_setting` are one GUC in PostgreSQL and must not differ.
+/// The startup packet, `pg_settings`, SHOW and `current_setting` must agree.
 pub const PG_SERVER_VERSION: &str = "18.6 (spg)";
 
 /// `server_version_num` for [`PG_SERVER_VERSION`], in step: `18.6` is `180006`.
@@ -364,10 +365,7 @@ use core::fmt;
 // the parsed-statement AST, so spg-embedded and spg-sqlx need no spg-sql
 // dependency for the prepare/bind handle
 pub use spg_sql::ast::{SelectStatement, Statement as ParsedStatement};
-// v7.37.15 Phase B — re-export the visibility primitives for engine
-// callers so the per-row MVCC types live behind one stable name
-// (`spg_engine::Snapshot` / `spg_engine::RowHeader`) instead of every
-// caller threading through `spg_storage::snapshot::*` directly.
+// the per-row MVCC types, behind one stable name for engine callers
 pub use spg_storage::RowChange;
 pub use spg_storage::row_header::{RowHeader, XMAX_ALIVE, XMIN_FROZEN};
 pub use spg_storage::snapshot::{

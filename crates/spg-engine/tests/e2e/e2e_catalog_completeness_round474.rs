@@ -89,16 +89,22 @@ fn round474_datfrozenxid_is_the_real_mvcc_floor() {
     // A placeholder 0 would satisfy the column check above and still be
     // useless to the monitor that asked. It tracks the engine's own floor.
     let mut e = Engine::new();
-    let before: i64 = scalar(&mut e, "SELECT datfrozenxid FROM pg_database")
-        .parse()
-        .expect("datfrozenxid is a number");
+    let before: i64 = scalar(
+        &mut e,
+        "SELECT datfrozenxid FROM pg_database WHERE datname = current_database()",
+    )
+    .parse()
+    .expect("datfrozenxid is a number");
     e.execute("CREATE TABLE t (a INT)").unwrap();
     for _ in 0..5 {
         e.execute("INSERT INTO t VALUES (1)").unwrap();
     }
-    let after: i64 = scalar(&mut e, "SELECT datfrozenxid FROM pg_database")
-        .parse()
-        .expect("datfrozenxid is a number");
+    let after: i64 = scalar(
+        &mut e,
+        "SELECT datfrozenxid FROM pg_database WHERE datname = current_database()",
+    )
+    .parse()
+    .expect("datfrozenxid is a number");
     assert!(
         after >= before,
         "the floor must not go backwards: {before} -> {after}"

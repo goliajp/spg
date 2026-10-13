@@ -17297,12 +17297,7 @@ fn apply_function_dispatch(
                 rendered
             }))
         }
-        // v7.39 (read01 round 50) — obj_description / col_description read the
-        // catalog's COMMENT store (COMMENT ON used to be swallowed as dump
-        // noise, so these always returned NULL). The object is named by a
-        // regclass value, which carries its name. shobj_description covers
-        // shared objects (databases / roles) — SPG has no per-database comment
-        // store, so it stays NULL.
+        // obj_description / col_description read what COMMENT ON stored
         "obj_description" => {
             let Some(cat) = ctx.catalog else {
                 return Ok(Value::Null);
@@ -17368,7 +17363,10 @@ fn apply_function_dispatch(
             };
             Ok(description_of(cat, oid, 1259, subid))
         }
-        "shobj_description" => Ok(Value::Null),
+        "shobj_description" => Ok(match (ctx.engine, oid_arg(args.first()), args.get(1)) {
+            (Some(e), Some(oid), Some(Value::Text(class))) => e.shared_description(oid, class),
+            _ => Value::Null,
+        }),
         // acldefault(objtype, owner_oid) — the ACL an object of that
         // type has when nobody has granted anything, in PG's text form.
         // Every privilege string below is a PG18 reading, and the

@@ -7041,9 +7041,11 @@ impl Catalog {
         true
     }
 
-    /// Record a name a `CREATE DATABASE` asked for; `true` when new.
+    /// Record a name a `CREATE DATABASE` asked for, numbered; `true` when new.
     pub fn record_created_database(&mut self, name: &str) -> bool {
-        self.created_databases.make_mut().insert(name.to_string())
+        let new = self.created_databases.make_mut().insert(name.to_string());
+        self.number_databases();
+        new
     }
 
     /// The names `CREATE DATABASE` has been asked for.
@@ -7051,10 +7053,9 @@ impl Catalog {
         &self.created_databases
     }
 
-    /// 9.0.0 (C8) — `DROP DATABASE` takes the name off the list. Its
-    /// relations are dropped by the caller, which is the one that knows
-    /// the three kinds apart.
+    /// `DROP DATABASE` takes the name off the list; the caller drops its relations.
     pub fn forget_created_database(&mut self, name: &str) -> bool {
+        self.forget_oid(OidClass::Database, name);
         self.created_databases.make_mut().remove(name)
     }
 
@@ -9901,8 +9902,9 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// inherits; v113 types' and views' ACLs (and database owners); v114 an
 /// extended statistics object's owner and target; v115 the precision a
 /// time type declares; v116 routine argument defaults; v117 the element
-/// length a `char(n)[]` / `varchar(n)[]` column declares.
-const FILE_VERSION: u8 = 117;
+/// length a `char(n)[]` / `varchar(n)[]` column declares; v118 a number for
+/// each database `CREATE DATABASE` made.
+const FILE_VERSION: u8 = 118;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -11540,8 +11542,7 @@ impl Catalog {
                 "unsupported file version: {version} (supported: {MIN_SUPPORTED_FILE_VERSION}..={FILE_VERSION})"
             )));
         }
-        // v7.23/v7.27 — escape decoding is version-gated (see
-        // STR_LEN_ESCAPE / Cursor::codec_version).
+        // escape decoding is version-gated (STR_LEN_ESCAPE)
         cur.codec_version = version;
         let table_count = cur.read_u32()? as usize;
         let mut cat = Self::new();
@@ -12148,9 +12149,7 @@ impl Catalog {
         for t in cat.tables.iter_mut().map(Arc::make_mut) {
             t.set_db_collation(&db_coll);
         }
-        // v7.38 (read01 P5.05) — v54+ images end with a CRC32C over every
-        // preceding byte; verify it before accepting the snapshot. Older
-        // images have no trailer and fall through to the trailing-byte check.
+        // a v54+ image ends with a CRC32C over every byte before it
         if version >= FILE_VERSION_CRC_TRAILER {
             let crc_start = cur.pos;
             let stored = cur.read_u32()?;
@@ -12167,6 +12166,7 @@ impl Catalog {
                 buf.len() - cur.pos
             )));
         }
+        cat.number_databases();
         Ok(cat)
     }
 }

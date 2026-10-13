@@ -110,13 +110,34 @@ pub(super) fn apply(
         } else {
             crate::schema_acl::schema_privs_of(cat, schema.as_ref(), &roles)
         }
+    } else if let Some(e) = ctx.engine {
+        // a database by name or number, which must be there
+        let named = match obj_arg {
+            Value::Text(n) => Some(n.to_string()),
+            v => as_oid(v).and_then(|o| {
+                crate::system_catalog::databases(e)
+                    .into_iter()
+                    .find(|(d, _)| *d == o)
+                    .map(|(_, n)| n)
+            }),
+        };
+        let Some(db) = named.filter(|n| crate::system_catalog::database_oid(e, n).is_some()) else {
+            return match obj_arg {
+                Value::Text(n) => Err(EvalError::TypeMismatch {
+                    detail: alloc::format!("database \"{n}\" does not exist"),
+                }),
+                _ => Ok(Value::Null),
+            };
+        };
+        if superuser {
+            valid
+        } else {
+            e.database_privs_on(&db, &roles)
+        }
     } else if superuser {
         valid
     } else {
-        ctx.engine.map_or_else(
-            || crate::acl::database_privs_of(cat, crate::session::BOOTSTRAP_ROLE, &roles),
-            |e| e.database_privs(&roles),
-        )
+        crate::acl::database_privs_of(cat, crate::session::BOOTSTRAP_ROLE, &roles)
     };
     Ok(Value::Bool(held & bit != 0))
 }
