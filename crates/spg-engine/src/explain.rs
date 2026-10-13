@@ -2,6 +2,8 @@
 //! human-readable lines, annotate row estimates, and suggest missing
 //! indexes. Split out of `lib.rs` (v7.32 engine modularisation).
 
+mod join_filters;
+
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -1405,36 +1407,23 @@ fn build_plan_tree(stmt: &SelectStatement, engine: &Engine) -> PlanNode {
                 .filter_map(|i| promoted_key_for(from, i, &where_eq))
                 .collect();
             let scan_where = without_conjuncts(stmt.where_.as_ref(), &promoted_all);
-            // v7.40.5 — a derived table is a SUB-PLAN, not a relation.
-            //
-            // `FROM (SELECT … ORDER BY …) z` reached `scan_node` with `z`
-            // as a table name and produced `Seq Scan on z rows=0`: a scan
-            // of a relation that does not exist, reporting zero rows for
-            // something that produced forty thousand, with the sort inside
-            // it nowhere in the plan. Differenced against PG 18.6, which
-            // renders the sub-plan under the outer node:
-            //
-            //     Aggregate
-            //       ->  Sort
-            //             Sort Key: sf.s
-            //             Sort Method: external merge  Disk: 13504kB
-            //             ->  Seq Scan on sf
-            //
-            // `build_plan_tree` is already recursive — the UNION arm above
-            // calls it per branch — so the sub-plan is the same call, and
-            // everything this function stacks above `left` stacks the same
-            // way on it.
-            let mut left = match from.primary.lateral_subquery.as_deref() {
-                Some(inner) => build_plan_tree(inner, engine),
+            let split = engine.split_join_where(
+                from,
+                scan_where
+                    .as_ref()
+                    .or(stmt.where_.as_ref().filter(|_| promoted_all.is_empty())),
+                &stmt.ctes,
+            );
+            let item_plan = |t: &spg_sql::ast::TableRef, f: Option<&Expr>| {
+                join_filters::item_plan(engine, t, f, &cte_names)
+            };
+            let mut left = match from.primary.lateral_subquery {
+                Some(_) => item_plan(&from.primary, split.items[0].as_ref()),
                 None => scan_node(
                     engine,
                     &from.primary.name,
                     from.primary.alias.as_deref(),
-                    scan_where.as_ref().or(if promoted_all.is_empty() {
-                        stmt.where_.as_ref()
-                    } else {
-                        None
-                    }),
+                    split.items[0].as_ref(),
                     &cte_names,
                     engine.stmt_takes_index_only_scan(stmt),
                     from.primary.only,
@@ -1455,18 +1444,11 @@ fn build_plan_tree(stmt: &SelectStatement, engine: &Engine) -> PlanNode {
                 //           ->  Seq Scan on z  (rows=0)
                 //
                 // for a sub-SELECT that produced twenty thousand rows.
-                let right = match j.table.lateral_subquery.as_deref() {
-                    Some(inner) => build_plan_tree(inner, engine),
-                    None => scan_node(
-                        engine,
-                        &j.table.name,
-                        j.table.alias.as_deref(),
-                        None,
-                        &cte_names,
-                        false,
-                        j.table.only,
-                    ),
-                };
+                let right = item_plan(&j.table, split.items[jidx + 1].as_ref());
+                // what reads several items filters the last join
+                let on_true =
+                    matches!(j.on, Some(Expr::Literal(spg_sql::ast::Literal::Bool(true))));
+                let last = jidx + 1 == from.joins.len();
                 let (verb, hashable) = match j.kind {
                     spg_sql::ast::JoinKind::Inner => ("", true),
                     spg_sql::ast::JoinKind::Left => (" Left", true),
@@ -1493,6 +1475,10 @@ fn build_plan_tree(stmt: &SelectStatement, engine: &Engine) -> PlanNode {
                     if let Some(on) = j.on.as_ref().or(promoted) {
                         jn.attrs.push(alloc::format!("Hash Cond: {}", pg_cond(on)));
                     }
+                    if let Some(rest) = split.rest.as_ref().filter(|_| last) {
+                        jn.attrs
+                            .push(alloc::format!("Join Filter: {}", pg_cond(rest)));
+                    }
                     let mut hash = PlanNode::new(String::from("Hash"));
                     let (_, rt, rr, rw) = right.cost.unwrap_or((0.0, 0.0, 1, 8));
                     hash.cost = Some((rt, rt + rr as f64 * 0.01, rr, rw));
@@ -1506,9 +1492,19 @@ fn build_plan_tree(stmt: &SelectStatement, engine: &Engine) -> PlanNode {
                     jn
                 } else {
                     let mut jn = PlanNode::new(alloc::format!("Nested Loop{verb}"));
-                    if let Some(on) = &j.on {
+                    let on = j.on.as_ref().filter(|_| !on_true);
+                    let rest = split.rest.as_ref().filter(|_| last);
+                    let filter = match (on, rest) {
+                        (Some(a), Some(b)) => Some(Expr::Binary {
+                            lhs: alloc::boxed::Box::new(a.clone()),
+                            op: spg_sql::ast::BinOp::And,
+                            rhs: alloc::boxed::Box::new(b.clone()),
+                        }),
+                        (a, b) => a.or(b).cloned(),
+                    };
+                    if let Some(f) = filter {
                         jn.attrs
-                            .push(alloc::format!("Join Filter: {}", pg_cond(on)));
+                            .push(alloc::format!("Join Filter: {}", pg_cond(&f)));
                     }
                     let (_, lt, lr, lw) = left.cost.unwrap_or((0.0, 0.0, 1, 8));
                     let (_, rt, rr, rw) = right.cost.unwrap_or((0.0, 0.0, 1, 8));
