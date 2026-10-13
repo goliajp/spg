@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 use spg_sql::ast::Expr;
 use spg_storage::ColumnSchema;
 
+use crate::conversions::column_type_to_data_type as to_data;
 use crate::eval::EvalError;
 use crate::select::{static_arg_type, top_level_srf_kind};
 use crate::{Engine, EngineError};
@@ -188,12 +189,17 @@ impl Engine {
             )));
         }
         for a in &s.args {
-            if let spg_sql::ast::FunctionArgType::Raw(raw) = &a.ty {
-                self.require_written_type_usage(raw)?;
+            match &a.ty {
+                spg_sql::ast::FunctionArgType::Raw(raw) => self.require_written_type_usage(raw)?,
+                spg_sql::ast::FunctionArgType::Typed(t) => {
+                    self.require_data_type_usage(to_data(*t))?
+                }
             }
         }
-        if let spg_sql::ast::FunctionReturn::Other(raw) = &s.returns {
-            self.require_written_type_usage(raw)?;
+        match &s.returns {
+            spg_sql::ast::FunctionReturn::Other(raw) => self.require_written_type_usage(raw)?,
+            spg_sql::ast::FunctionReturn::Type(t) => self.require_data_type_usage(to_data(*t))?,
+            _ => {}
         }
         Ok(())
     }

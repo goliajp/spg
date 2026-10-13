@@ -94,8 +94,11 @@ impl Engine {
                         None => Ok(None),
                     })
                     .collect::<Result<alloc::vec::Vec<_>, _>>()?;
-                for k in field_user_types.iter().flatten() {
-                    self.require_type_usage(k)?;
+                for ((_, fty), user) in resolved_fields.iter().zip(&field_user_types) {
+                    match user {
+                        Some(k) => self.require_type_usage(k)?,
+                        None => self.require_data_type_usage(*fty)?,
+                    }
                 }
                 // A domain field stores its domain's base type.
                 let resolved_fields = resolved_fields

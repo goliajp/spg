@@ -75,6 +75,7 @@ mod e2e_binary_timestamps_920;
 mod e2e_boot_and_startup_settings_v7411;
 mod e2e_builtin_functions_pinned_920;
 mod e2e_builtin_objects_920;
+mod e2e_builtin_type_usage_920;
 mod e2e_builtin_types_920;
 mod e2e_call_checks_920;
 mod e2e_call_refusals_920;

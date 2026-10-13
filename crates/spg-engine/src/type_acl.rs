@@ -19,6 +19,8 @@ use crate::acl::list::{self, Change, Defaults};
 use crate::role_directory::RoleDirectory;
 use crate::{Engine, EngineError};
 
+mod usage;
+
 pub(crate) const TYPE: Defaults = Defaults {
     owner: priv_bits::USAGE,
     public: priv_bits::USAGE,
@@ -197,24 +199,6 @@ impl Engine {
         self.active_catalog_mut().set_type_acl(oid, Some(acl));
     }
 
-    /// USAGE on every user type the columns of a table being made hold.
-    pub(crate) fn require_columns_type_usage(
-        &self,
-        cols: &[spg_storage::ColumnSchema],
-    ) -> Result<(), EngineError> {
-        for c in cols {
-            let user_type = [
-                &c.user_enum_type,
-                &c.user_domain_type,
-                &c.user_composite_type,
-            ];
-            for key in user_type.into_iter().flatten() {
-                self.require_type_usage(key)?;
-            }
-        }
-        Ok(())
-    }
-
     /// A definition by the current role names the user type `key`: refused
     /// without USAGE on it.
     pub(crate) fn require_type_usage(&self, key: &str) -> Result<(), EngineError> {
@@ -235,20 +219,6 @@ impl Engine {
             "permission denied for type {}",
             spg_sql::namespace::display_key(key)
         )))
-    }
-
-    /// [`Self::require_type_usage`] for a type as written in a definition,
-    /// `[]` and all; a name that is no user type is someone else's problem.
-    pub(crate) fn require_written_type_usage(&self, written: &str) -> Result<(), EngineError> {
-        let mut t = written.trim();
-        while let Some(e) = t.strip_suffix("[]") {
-            t = e.trim_end();
-        }
-        let t = t.split('(').next().unwrap_or(t).trim();
-        match self.active_catalog().user_type_key(t) {
-            Some(key) => self.require_type_usage(&key),
-            None => Ok(()),
-        }
     }
 }
 

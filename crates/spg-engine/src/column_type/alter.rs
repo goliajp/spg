@@ -35,7 +35,10 @@ impl Engine {
                 self.resolve_declared_type(&mut c)?;
                 Some(c)
             }
-            None => None,
+            None => {
+                self.require_data_type_usage(column_type_to_data_type(new_type))?;
+                None
+            }
         };
         let new_data_type = target
             .as_ref()
@@ -73,8 +76,7 @@ impl Engine {
                 "collations are not supported by type {spelled}"
             )));
         }
-        // a collation PostgreSQL does not have is refused, by the dialect's
-        // own catalogue
+        // a collation PostgreSQL does not have is refused, by the dialect's own catalogue
         if let Some((_, name)) = &collation
             && !crate::collate::is_known(name)
         {
@@ -118,8 +120,7 @@ impl Engine {
                     tbl
                 ))
             })?;
-        // cold-tier rows are encoded by the old type and cannot be rewritten
-        // here; refuse rather than half-apply the change
+        // cold-tier rows are encoded by the old type: refuse, not half-apply
         if table.has_cold_rows_fast() && table.count_cold_locators() > 0 {
             return Err(EngineError::Unsupported(alloc::format!(
                 "ALTER COLUMN TYPE on {tbl:?}: cold-tier rows exist for this table; \
@@ -252,8 +253,7 @@ impl Engine {
             sc.user_domain_type = target.as_ref().and_then(|c| c.user_domain_type.clone());
             sc.user_composite_type = target.as_ref().and_then(|c| c.user_composite_type.clone());
         }
-        // the collation comes with the type, an absent clause resetting it
-        // to the new type's default
+        // the collation comes with the type; no clause resets it to the default
         {
             let sc = &mut table.schema_mut().columns[col_pos];
             match &collation {

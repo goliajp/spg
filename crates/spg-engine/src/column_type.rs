@@ -18,7 +18,7 @@ impl Engine {
     /// column's type resolves it here, so none can store the placeholder.
     pub(crate) fn resolve_declared_type(&self, col: &mut ColumnSchema) -> Result<(), EngineError> {
         let Some(written) = col.user_enum_type.take() else {
-            return Ok(());
+            return self.require_columns_type_usage(core::slice::from_ref(col));
         };
         let cat = self.active_catalog();
         let Some(name) = cat.user_type_key(&written) else {

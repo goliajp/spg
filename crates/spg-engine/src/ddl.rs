@@ -4785,14 +4785,7 @@ impl Engine {
                 ));
             }
         }
-        // v7.17.0 Phase 1.4 + 1.5 — classify every raw
-        // user_type_ref (parked as user_enum_type by
-        // column_def_to_schema) into either an enum binding or a
-        // domain binding. For domains, also rewrite the column's
-        // base DataType from the placeholder Text to the domain's
-        // declared base. Unknown idents are still a hard error
-        // here (same as Phase 1.4) so silent acceptance never
-        // happens.
+        // each column's type resolved, and the role's USAGE on it checked
         let mut cols = cols;
         for col in cols.iter_mut() {
             self.resolve_declared_type(col)?;
@@ -5969,6 +5962,9 @@ impl Engine {
         // there, and its output names must be distinct (`column "a"
         // specified more than once`, also after a USING join's merge)
         let probed = self.view_output_columns(&s.body, &s.columns)?;
+        for (_, ty) in &probed {
+            self.require_data_type_usage(*ty)?;
+        }
         let mysql = self.sess().speaks_mysql;
         if let Some(dup) = first_duplicate(probed.iter().map(|(n, _)| n.as_str()), mysql) {
             return Err(EngineError::Unsupported(duplicate_column_message(
@@ -6590,6 +6586,9 @@ impl Engine {
         // constraints, later ALTERs included, are walked at check time
         let mut base_domain: Option<alloc::string::String> = None;
         let mut base_type = column_type_to_data_type(s.base_type);
+        if s.base_domain.is_none() {
+            self.require_data_type_usage(base_type)?;
+        }
         if let Some(parent) = &s.base_domain {
             self.require_written_type_usage(parent)?;
             if let Some(pd) = cat.domain_types().get(parent) {
