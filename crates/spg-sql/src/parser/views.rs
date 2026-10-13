@@ -88,3 +88,41 @@ impl Parser {
         })))
     }
 }
+
+impl Parser {
+    /// `RENAME [COLUMN] old TO new` of a view or materialized view, which
+    /// is ALTER TABLE's; `None` for anything else.
+    pub(super) fn parse_view_rename_column(
+        &mut self,
+        kind: &crate::ast::AlterObjectKind,
+        name: &str,
+    ) -> Result<Option<Statement>, ParseError> {
+        if matches!(
+            kind,
+            crate::ast::AlterObjectKind::Function | crate::ast::AlterObjectKind::Schema
+        ) || !matches!(self.peek(), Token::Ident(k) if k.eq_ignore_ascii_case("rename"))
+            || matches!(self.tokens.get(self.pos + 1), Some(Token::To))
+        {
+            return Ok(None);
+        }
+        self.advance(); // RENAME
+        if matches!(self.peek(), Token::Ident(k) if k.eq_ignore_ascii_case("column")) {
+            self.advance();
+        }
+        let old = self.expect_ident_like()?;
+        if matches!(self.peek(), Token::To) {
+            self.advance();
+        } else {
+            self.expect_keyword_ident("to")?;
+        }
+        let new = self.expect_ident_like()?;
+        Ok(Some(Statement::AlterTable(
+            crate::ast::AlterTableStatement {
+                name: String::from(name),
+                if_exists: false,
+                only: false,
+                targets: alloc::vec![crate::ast::AlterTableTarget::RenameColumn { old, new }],
+            },
+        )))
+    }
+}

@@ -15967,25 +15967,10 @@ fn apply_function_dispatch(
         // pg_get_viewdef(view [, pretty]): the stored body, found by oid,
         // regclass or name
         "pg_get_viewdef" => {
-            // v7.39 (round 337, V62) — a `::regclass` argument is accepted.
-            // It answered NULL, and `::regclass` is the form PG's own
-            // documentation and pg_dump use; only the bare name worked.
-            // `regclass_name_of` already carries the name through the cast,
-            // the way obj_description reads it.
             let Some(cat) = ctx.catalog else {
                 return Ok(Value::Null);
             };
-            // 7.38.1 S5.1 — the numeric-oid form maps now: pg_class
-            // oids are deterministic (relation_name_for_oid is the
-            // synths' own reverse), and pg_dump reads views through
-            // `pg_get_viewdef(oid)` — a NULL here made every dumped
-            // view "appear to be empty".
-            // 9.0.2 (C9) — an OID names one relation: take its stored KEY
-            // and look the view up by that, exactly. This turned the oid
-            // into the name a client reads and searched again, so `sa.tv`
-            // answered `public.tv`'s body — and `pg_dump`, which reads
-            // every view through this, wrote `CREATE VIEW sa.tv … FROM
-            // public.t` (sentori, 9.0.1).
+            // an oid (pg_dump's form) names one relation by its stored key
             let oid_arg = match args.first() {
                 Some(Value::Int(n)) => Some(i64::from(*n)),
                 Some(Value::BigInt(n)) => Some(*n),
@@ -16010,13 +15995,16 @@ fn apply_function_dispatch(
                 pg_viewdef_render_in(body, pretty, public_hidden_in(ctx).then_some(cat), Some(cat))
             };
             if let Some(def) = cat.views_all().get(bare).or_else(|| cat.view(bare)) {
-                return Ok(Value::text(render(&def.body)));
+                return Ok(Value::text(render(&crate::view_columns::body_with_columns(&def.body, &def.columns))));
             }
             // 7.38.1 S5.1 — materialized views answer too: pg_dump
             // reads BOTH through pg_get_viewdef, and an empty answer
             // made the dumped matview "appear to be empty".
             if let Some(body) = cat.materialized_views().get(bare) {
-                return Ok(Value::text(render(body)));
+                let names: alloc::vec::Vec<_> = cat.get(bare).map_or_else(Default::default, |t| {
+                    t.schema().columns.iter().map(|c| c.name.clone()).collect()
+                });
+                return Ok(Value::text(render(&crate::view_columns::body_with_columns(body, &names))));
             }
             Ok(Value::Null)
         }

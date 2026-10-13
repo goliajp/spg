@@ -4,8 +4,7 @@
 
 extern crate alloc;
 
-// `bump_counter!(C[, N])`: hot-path diagnostic counters, compiled only with
-// the `perf-counters` feature (`xtests/dogfood_replay/spg-counter-dump`).
+// `bump_counter!(C[, N])`: hot-path counters, only with `perf-counters`
 #[cfg(not(feature = "perf-counters"))]
 #[macro_export]
 macro_rules! bump_counter {
@@ -119,6 +118,7 @@ mod type_acl;
 mod user_type_arrays;
 mod view_acl;
 mod view_column_acl;
+mod view_columns;
 mod view_options;
 mod violations;
 mod volatile_order;

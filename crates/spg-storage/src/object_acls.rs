@@ -110,6 +110,14 @@ impl Catalog {
         }
     }
 
+    /// A view's output column names, as `RENAME COLUMN` leaves them.
+    pub fn set_view_columns(&mut self, key: &str, columns: Vec<String>) {
+        if let Some(v) = self.views.make_mut().get_mut(key) {
+            v.columns = columns;
+            self.mark_nontable_dirty(crate::NonTableKind::View, key);
+        }
+    }
+
     /// A view's check option (0 none, 1 local, 2 cascaded) set by
     /// `ALTER VIEW … SET (check_option = …)`.
     pub fn set_view_check_option(&mut self, key: &str, code: u8) {

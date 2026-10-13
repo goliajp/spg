@@ -270,15 +270,15 @@ fn wildcard_column_item(qualifier: Option<String>, name: String) -> spg_sql::ast
 }
 
 impl Engine {
-    /// v6.7.2 — `ALTER TABLE t SET hot_tier_bytes = X`. Dispatch
-    /// arm. Currently the only setting is `hot_tier_bytes`; later
-    /// v6.7.x can extend `AlterTableTarget` without touching this
-    /// arm structure.
+    /// `ALTER TABLE`, and a view's `RENAME COLUMN`.
     pub(crate) fn exec_alter_table(
         &mut self,
         s: spg_sql::ast::AlterTableStatement,
     ) -> Result<QueryResult, EngineError> {
         let table_name = s.name.clone();
+        if let Some(done) = self.alter_view_columns(&s)? {
+            return Ok(done);
+        }
         let cat = self.active_catalog();
         if s.if_exists
             && cat.get(&table_name).is_none()
@@ -287,8 +287,7 @@ impl Engine {
         {
             return Ok(self.alter_target_missing(&table_name));
         }
-        // v7.39 (round 735, S14/B3) — any table-shape change invalidates
-        // a dependent materialized view's refresh watermark.
+        // a shape change invalidates a dependent matview's refresh watermark
         self.bump_table_change(&table_name);
         let key = self
             .active_catalog()
@@ -7148,7 +7147,7 @@ impl Engine {
 
     /// The catalog key `name` (as bound, `\0public\0x` for a written
     /// `public.x` the path takes elsewhere) resolves to, or `name` itself.
-    fn relation_key(&self, name: &str) -> String {
+    pub(crate) fn relation_key(&self, name: &str) -> String {
         self.active_catalog()
             .get(name)
             .map_or_else(|| String::from(name), |t| t.schema().name.clone())

@@ -10397,17 +10397,8 @@ impl Parser {
                     names: alloc::vec![type_name],
                 });
             }
-            // v7.14.0 — ALTER VIEW / ALTER FUNCTION /
-            // ALTER DOMAIN / ALTER DATABASE / ALTER USER / ALTER
-            // ROLE / ALTER SCHEMA / ALTER OWNER / ALTER DEFAULT
-            // PRIVILEGES — accept as no-op so pg_dump's tail loads.
-            // v7.17.0 NOTE: ALTER SEQUENCE moved out (above).
-            // v7.39 (round 260) — ALTER DOMAIN is REAL now, so it leaves the
-            // pg_dump no-op list below: every form used to report success
-            // and change nothing, which is worse than refusing outright
-            // (a migration dropping a constraint kept rejecting data).
-            // NOTE: the enclosing `match self.advance()` already consumed
-            // the DOMAIN keyword, so the name is next.
+            // ALTER DOMAIN (its keyword already consumed); the remaining
+            // pg_dump-tail forms below are no-ops
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("domain") => {
                 return self.parse_alter_domain_after_keyword();
             }
@@ -10585,6 +10576,9 @@ impl Parser {
                     self.skip_balanced_parens();
                     None
                 };
+                if let Some(stmt) = self.parse_view_rename_column(&kind, &name)? {
+                    return Ok(stmt);
+                }
                 if matches!(self.peek(), Token::Ident(k) | Token::QuotedIdent(k)
                     if k.eq_ignore_ascii_case("rename"))
                 {
