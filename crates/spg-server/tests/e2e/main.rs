@@ -730,6 +730,7 @@ mod e2e_table_locks_920;
     clippy::empty_line_after_doc_comments
 )]
 mod e2e_table_metrics;
+mod e2e_tablespace_location_920;
 mod e2e_temp_on_path_920;
 mod e2e_temp_schema_and_acl_arrays_920;
 mod e2e_tempstore_round786;

@@ -428,6 +428,9 @@ pub enum ValidateOnlyKind {
     SessionAuthorization,
     /// 9.2.0 — `ALTER LANGUAGE <l> …`: the language must exist.
     LanguageExists,
+    /// `CREATE TABLESPACE … LOCATION '<path>'` (names[0], empty when none):
+    /// SPG keeps one data directory, so it warns, as for `ForeignInfra`.
+    TablespaceLocation,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -435,12 +438,8 @@ pub enum ValidateOnlyKind {
 pub enum Statement {
     /// v7.39 (round 695) — `ALTER SYSTEM SET <name> = …` / `RESET <name>`.
     ///
-    /// It used to be swallowed with the rest of the ALTER no-ops, which meant
-    /// `ALTER SYSTEM SET nosuch_guc = 1` was ACCEPTED where PG18 answers
-    /// `unrecognized configuration parameter`. SPG still applies nothing —
-    /// there is no postgresql.auto.conf to write — but a name it does not
-    /// know is now refused rather than swallowed.
-    ///
+    /// SPG applies nothing (there is no postgresql.auto.conf), but refuses
+    /// a name it does not know.
     /// `None` is `RESET ALL`, which names no parameter.
     AlterSystem {
         parameter: Option<String>,
@@ -6587,6 +6586,7 @@ impl fmt::Display for Statement {
                 ValidateOnlyKind::LanguageExists => {
                     write!(f, "ALTER LANGUAGE {}", names.join(", "))
                 }
+                ValidateOnlyKind::TablespaceLocation => f.write_str("CREATE TABLESPACE"),
                 ValidateOnlyKind::ExtensionInstalled => match names.split_first() {
                     Some((first, rest)) if first.is_empty() => {
                         write!(f, "DROP EXTENSION IF EXISTS {}", rest.join(", "))

@@ -354,14 +354,8 @@ impl Engine {
             // the catalog it froze at BEGIN over other connections' commits
             self.active_catalog_mut().disable_redo_all();
         }
-        // v7.38 Epic P (panic isolation) — behind a catch_unwind firewall
-        // a panic in query processing surfaces as an `EngineError` (after
-        // rolling the in-flight tx back) instead of unwinding through
-        // the server's engine `RwLock` write guard (which would poison
-        // it) or aborting the process. NO-OP under the release
-        // `panic = "abort"` profile — the process aborts before any
-        // unwind reaches here; active in dev/test (`panic = "unwind"`)
-        // and once a later slice flips the release profile.
+        // behind catch_unwind a panic becomes an `EngineError` after the
+        // tx is rolled back (a no-op under release's `panic = "abort"`)
         // 9.2.0 — THIS statement's slot. `in_transaction()` asks whether
         // any connection has one open, and under a steady transactional
         // load one always has: no autocommit statement was counted.
@@ -401,17 +395,9 @@ impl Engine {
             };
             ctr.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         }
-        // r196 — a statement that did NOT run inside its own open tx
-        // slot (autocommit, or a COMMIT/ROLLBACK that just closed its
-        // slot) may have moved the committed base; bump the epoch so
-        // OTHER open txs know their next RC rebase is real. The test
-        // must be per-statement (`tx_catalogs` membership of THIS
-        // call's tx_id), not the global `in_transaction()` — a
-        // concurrent autocommit while some tx is open is exactly the
-        // case the rebase exists for (the first cut used the global
-        // check and 10 isolation pins caught the missed bumps).
-        // Deliberately over-approximate (reads bump too — an extra
-        // rebase is only slower, never wrong).
+        // a statement outside its own open tx slot may have moved the
+        // committed base: bump the epoch so other open txs rebase (asked of
+        // THIS statement, not `in_transaction()`; reads bump too, harmlessly)
         if !self.tx_catalogs.contains_key(&tx_id) {
             // In a read section the statement moved nothing.
             if !self.world.is_shared() {
@@ -2899,6 +2885,19 @@ impl Engine {
                             "foreign-data infrastructure is not provided by this build; \
                              SPG accepts the statement so a dump restores, but no foreign \
                              server, wrapper or table it defines will function",
+                        ));
+                    }
+                    K::TablespaceLocation => {
+                        let at = names.first().map_or("", String::as_str);
+                        if !at.starts_with('/') {
+                            return Err(EngineError::Unsupported(String::from(
+                                "tablespace location must be an absolute path",
+                            )));
+                        }
+                        self.warning(String::from(
+                            "tablespaces are not provided by this build; SPG accepts the \
+                             statement so a dump restores, but every relation stays in the \
+                             data directory",
                         ));
                     }
                     K::SecurityLabel => {

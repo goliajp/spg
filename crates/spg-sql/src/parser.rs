@@ -441,18 +441,7 @@ pub struct ParseError {
     /// 9.0.0 (N17) — the byte offset INSIDE a PL/pgSQL body, when the
     /// error came from parsing one.
     ///
-    /// A body is lexed in a context of its own — the outer statement
-    /// carries it as ONE dollar-quoted token — so `token_pos` indexes
-    /// the body's token stream and means nothing in the outer text.
-    /// PostgreSQL 18.6 draws its caret inside the body
-    /// (`LINE 4:   END LOOP zz;`) and SPG sent the sentence alone. With
-    /// the body's own offset here and the body TOKEN's index in
-    /// `token_pos`, the wire adds the two.
-    ///
-    /// It costs nothing on the recursive parse stack, which is what kept
-    /// a position off this struct: measured, `ParseError` is 32 bytes
-    /// against `Expr`'s 176, and `Result<Expr, ParseError>` is 176
-    /// either way.
+    /// `token_pos` is then the body token's index; the wire adds the two.
     pub body_pos: Option<u32>,
 }
 
@@ -651,16 +640,10 @@ fn offending_lexeme<'a>(input: &'a str, offsets: &[usize], token_pos: usize) -> 
     }
 }
 
-/// 9.0.0 — the character position of the token that NAMES a relation in
-/// this statement, for the `Position` PostgreSQL puts on
-/// `relation "x" does not exist`.
-///
-/// A relation's name is the identifier right after `FROM`, `JOIN`,
-/// `INTO`, `UPDATE`, `TABLE`, `ONLY` or a comma inside a FROM list, which
-/// is what this looks for; failing that, the first identifier that spells
-/// the name. The engine raises this error from a hundred places, none of
-/// which holds the statement — so the position is recovered here, on the
-/// error path, from the text the host already has.
+/// Where the statement names relation `name`, for the position of
+/// `relation "x" does not exist`: the identifier after `FROM`, `JOIN`,
+/// `INTO`, `UPDATE`, `TABLE`, `ONLY` or a FROM list's comma, else the
+/// first identifier spelling it.
 #[must_use]
 pub fn relation_name_position(input: &str, dialect: lexer::Dialect, name: &str) -> Option<usize> {
     let (tokens, offsets) = lexer::tokenize_with_offsets(input, dialect).ok()?;
@@ -5018,7 +5001,6 @@ impl Parser {
                         | "statistics"
                         | "event"
                         | "text"
-                        | "tablespace"
                         | "access"
                         | "large"
                 ) =>
@@ -5046,6 +5028,20 @@ impl Parser {
                     });
                 }
                 Ok(Statement::Empty)
+            }
+            Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("tablespace") => {
+                let mut location = String::new();
+                while !matches!(self.peek(), Token::Semicolon | Token::Eof) {
+                    let at_location =
+                        matches!(self.advance(), Token::Ident(k) if k.eq_ignore_ascii_case("location"));
+                    if at_location && let Token::String(p) = self.peek().clone() {
+                        location = p;
+                    }
+                }
+                Ok(Statement::ValidateOnly {
+                    kind: crate::ast::ValidateOnlyKind::TablespaceLocation,
+                    names: alloc::vec![location],
+                })
             }
             // v7.39 (round 706) — the foreign-data family leaves the silent
             // list: `CREATE SERVER …`, `CREATE FOREIGN TABLE …`, `CREATE

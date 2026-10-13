@@ -1,7 +1,5 @@
-//! The SQLSTATE and client-facing message an [`EngineError`] carries.
-//!
-//! One classifier for the wire and for PL/pgSQL's `EXCEPTION WHEN`, which
-//! needs an error's SQLSTATE while the block still runs.
+//! The SQLSTATE and message of an [`EngineError`], for the wire and for
+//! PL/pgSQL's `EXCEPTION WHEN`.
 
 extern crate alloc;
 
@@ -219,6 +217,8 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         || msg.contains("\" is not assigned yet")
     {
         "55000"
+    } else if msg.contains("tablespace location must be an absolute path") {
+        "42P17"
     } else if msg.contains("current database cannot be renamed") {
         "0A000"
     } else if msg.contains("database \"") && msg.ends_with("\" already exists") {
