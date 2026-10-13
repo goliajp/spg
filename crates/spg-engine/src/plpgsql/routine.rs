@@ -98,6 +98,38 @@ pub(crate) fn with_arguments(
     })
 }
 
+/// A trigger function's body, under a block declaring `vars` (`tg_event`,
+/// `tg_tag`) as text variables.
+pub(crate) fn with_variables(
+    def: &FunctionDef,
+    vars: &[(&str, &str)],
+) -> Result<spg_sql::ast::PlPgSqlBlock, EngineError> {
+    use spg_sql::ast::{Expr, FunctionArgType, Literal, PlPgSqlBlock, PlPgSqlDeclare, PlPgSqlStmt};
+    let body = spg_sql::parse_function_body(def.body.trim_end())
+        .map_err(|e| EngineError::Unsupported(alloc::format!("{e}")))?;
+    let declarations = vars
+        .iter()
+        .map(|(name, value)| PlPgSqlDeclare {
+            name: String::from(*name),
+            ty: FunctionArgType::Raw("text".into()),
+            default: Some(Expr::Literal(Literal::String(String::from(*value)))),
+            constant: false,
+            not_null: false,
+            collation: None,
+            line: 0,
+            default_text: None,
+        })
+        .collect();
+    Ok(PlPgSqlBlock {
+        label: Some(spg_sql::namespace::bare_of(&def.name).to_ascii_lowercase()),
+        declarations,
+        statements: alloc::vec![PlPgSqlStmt::new(spg_sql::ast::PlPgSqlStmtKind::Block(
+            alloc::boxed::Box::new(body)
+        ))],
+        exception_handlers: Vec::new(),
+    })
+}
+
 /// `f(integer, text)`: a routine as an error's CONTEXT line names it.
 pub(crate) fn routine_label(def: &FunctionDef) -> String {
     // PG qualifies a routine its search path does not find; public's is

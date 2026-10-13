@@ -1081,11 +1081,9 @@ impl Engine {
             ));
         };
         if columns.len() != 1 {
-            // v7.39 (round 341, V66) — PG's two wordings, measured
-            // on 18.4: `subquery has too few columns` /
-            // `subquery has too many columns`. SPG named its own
-            // internal shape ("IN-subquery must project exactly
-            // one column; got 0").
+            // PG's two wordings, measured on 18.4: `subquery has too few columns` / `subquery has
+            // too many columns`. SPG named its own internal shape ("IN-subquery must project
+            // exactly one column; got 0").
             return Err(EngineError::Unsupported(
                 if columns.is_empty() {
                     "subquery has too few columns"
@@ -1095,11 +1093,9 @@ impl Engine {
                 .into(),
             ));
         }
-        // v7.30.2 (mailrs round-25) — flat InList, NOT an OR-Eq
-        // chain: chain depth scaled with the inner result's ROW
-        // COUNT, so one 24k-match search overflowed the worker
-        // stack (recursive eval + recursive Box drop) and
-        // aborted the embedding host process.
+        // flat InList, NOT an OR-Eq chain: chain depth scaled with the inner result's ROW COUNT, so
+        // one 24k-match search overflowed the worker stack (recursive eval + recursive Box drop)
+        // and aborted the embedding host process.
         let mut list: Vec<Expr> = Vec::with_capacity(rows.len());
         for row in rows {
             let v = row.values.into_iter().next().unwrap_or(Value::Null);
@@ -1672,13 +1668,11 @@ impl Engine {
             return Ok(None);
         };
         let conjuncts = reorder::split_and_conjunctions(w);
-        // v7.39 (round 596) — the outer side of a correlation may be an
-        // EXPRESSION over outer columns, not only a bare column. Deliberately
-        // an allowlist of node kinds rather than "does it only mention outer
-        // columns": a node the walk did not know about, or a function whose
-        // volatility SPG cannot look up, would both be admitted silently, and
-        // a volatile key would probe the wrong bucket. Same rule round 590
-        // used for the computed JOIN key.
+        // the outer side of a correlation may be an EXPRESSION over outer columns, not only a bare
+        // column. Deliberately an allowlist of node kinds rather than "does it only mention outer
+        // columns": a node the walk did not know about, or a function whose volatility SPG cannot
+        // look up, would both be admitted silently, and a volatile key would probe the wrong
+        // bucket. Same rule round 590 used for the computed JOIN key.
         let outer_only_key = |e: &Expr| -> bool {
             fn shape(e: &Expr, is_outer: &dyn Fn(&spg_sql::ast::ColumnName) -> bool) -> bool {
                 use spg_sql::ast::BinOp as B;
@@ -2148,11 +2142,9 @@ impl Engine {
         }
     }
 
-    /// v7.37.4 — decide whether a correlated scalar subquery qualifies
-    /// for the LIMIT 1 → CTE pullup. Returns the CTE to add to outer
-    /// `WITH`, the LEFT JOIN to append, and the (qualified) column
-    /// that replaces the subquery node. None means: leave it for the
-    /// per-row resolver.
+    /// Decide whether a correlated scalar subquery qualifies for the LIMIT 1 → CTE pullup. Returns
+    /// the CTE to add to outer `WITH`, the LEFT JOIN to append, and the (qualified) column that
+    /// replaces the subquery node. None means: leave it for the per-row resolver.
     fn try_pull_up_limit_one(
         &self,
         inner: &SelectStatement,
@@ -3119,13 +3111,11 @@ impl Engine {
                 })
             })
         };
-        // v7.39 (round 752) — the inner half of a correlation pair is not
-        // always a bare column any more: `WHERE a.id = b.id + 1` (outer
-        // column = inner-only integer expression) was the round-721
-        // ledger's second entry and ran the per-row correlated executor.
-        // It is the round-719 lane's exact shape once pulled up
-        // (`ON <fresh int expr> = <outer int column>`), so the pair's
-        // inner half widens to carry it.
+        // the inner half of a correlation pair is not always a bare column any more: `WHERE a.id =
+        // b.id + 1` (outer column = inner-only integer expression) was the round-721 ledger's
+        // second entry and ran the per-row correlated executor. It is the round-719 lane's exact
+        // shape once pulled up (`ON <fresh int expr> = <outer int column>`), so the pair's inner
+        // half widens to carry it.
         enum InnerHalf {
             Col(String),
             IntExpr(Expr),
@@ -3195,13 +3185,11 @@ impl Engine {
                     {
                         Some((InnerHalf::Col(a.name.clone()), e.clone()))
                     }
-                    // v7.39 (round 752) — the reverse: outer bare column =
-                    // inner-only integer expression. The outer column must
-                    // be integer-family too (checked through the alias→table
-                    // map by `outer_int_only_expr` on the lone column) or
-                    // the i64 lane cannot key it, and the expression must
-                    // mention at least one inner column — a column-free
-                    // `a.id = 5` is not a correlation.
+                    // the reverse: outer bare column = inner-only integer expression. The outer
+                    // column must be integer-family too (checked through the alias→table map by
+                    // `outer_int_only_expr` on the lone column) or the i64 lane cannot key it, and
+                    // the expression must mention at least one inner column — a column-free `a.id =
+                    // 5` is not a correlation.
                     (Expr::Column(o), e)
                         if is_outer(o)
                             && !matches!(e, Expr::Column(_))
@@ -3258,14 +3246,12 @@ impl Engine {
                 .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
             return None;
         }
-        // v7.39 (round 725) — EXISTS pulls up as a true SEMI join now
-        // (each outer row keeps at most one pairing), so the uniqueness
-        // gate that guarded the old INNER-join form is gone: an INNER
-        // join multiplies outer rows on duplicate inner matches, a semi
-        // join cannot. That gate was the round-721 ledger's first entry
-        // — the panel's positive-EXISTS cell bailed on it (7.44×, the
-        // inner column carries no declared UNIQUE) and ran the per-row
-        // correlated executor. NOT EXISTS keeps LEFT + IS NULL.
+        // EXISTS pulls up as a true SEMI join now (each outer row keeps at most one pairing), so
+        // the uniqueness gate that guarded the old INNER-join form is gone: an INNER join
+        // multiplies outer rows on duplicate inner matches, a semi join cannot. That gate was the
+        // round-721 ledger's first entry — the panel's positive-EXISTS cell bailed on it (7.44×,
+        // the inner column carries no declared UNIQUE) and ran the per-row correlated executor. NOT
+        // EXISTS keeps LEFT + IS NULL.
         let fresh = alloc::format!("__exsj_{alias_n}");
         // Build the ON conjunction: every (inner_key = outer_col) pair
         // joined by AND, then folded with the all-inner residual.
@@ -4263,7 +4249,30 @@ pub(crate) fn inner_scope_column_names(
             }
             return false;
         }
-        if t.unnest_expr.is_some() || t.generate_series_args.is_some() || t.name.is_empty() {
+        // `unnest(…)` / `generate_series(…)` publish their column list, else
+        // one column named by the alias, else by the function
+        if t.unnest_expr.is_some() || t.generate_series_args.is_some() {
+            if t.unnest_column_aliases.is_empty() {
+                let fallback = if t.generate_series_args.is_some() {
+                    "generate_series"
+                } else if t.name.is_empty() {
+                    "unnest"
+                } else {
+                    t.name.as_str()
+                };
+                names.insert(t.alias.as_deref().unwrap_or(fallback).to_ascii_lowercase());
+            }
+            names.extend(
+                t.unnest_column_aliases
+                    .iter()
+                    .map(|c| c.to_ascii_lowercase()),
+            );
+            if t.with_ordinality {
+                names.insert("ordinality".into());
+            }
+            return true;
+        }
+        if t.name.is_empty() {
             return false;
         }
         let Some(tbl) = cat.get_written(&t.name, t.qualified) else {
@@ -5106,16 +5115,6 @@ fn substitute_in_select(
         if let Some(body) = &mut from.primary.lateral_subquery {
             substitute_in_select(body, row, ctx, outer_alias, cat);
         }
-        // 7.38.1 S5.1 — a FROM-position table function's ARGUMENTS can
-        // reference the outer row too: pg_dump's per-attribute pass
-        // runs `ARRAY(SELECT … FROM pg_options_to_table(attfdwoptions))`,
-        // where `attfdwoptions` belongs to the OUTER pg_attribute row.
-        // Same walk rule as the lateral bodies above.
-        if let Some(call) = &mut from.primary.table_fn_call {
-            for a in &mut call.1 {
-                substitute_in_expr(a, row, ctx, outer_alias, cat, visible.as_ref());
-            }
-        }
         for j in &mut from.joins {
             if let Some(on) = &mut j.on {
                 substitute_in_expr(on, row, ctx, outer_alias, cat, visible.as_ref());
@@ -5123,12 +5122,12 @@ fn substitute_in_select(
             if let Some(body) = &mut j.table.lateral_subquery {
                 substitute_in_select(body, row, ctx, outer_alias, cat);
             }
-            if let Some(call) = &mut j.table.table_fn_call {
-                for a in &mut call.1 {
-                    substitute_in_expr(a, row, ctx, outer_alias, cat, visible.as_ref());
-                }
-            }
         }
+    }
+    // a FROM-position call's arguments read the outer row too: pg_dump runs
+    // `ARRAY(SELECT … FROM unnest(evttags))` over the outer catalog row
+    for a in crate::from_call_args::all_mut(stmt) {
+        substitute_in_expr(a, row, ctx, outer_alias, cat, visible.as_ref());
     }
 }
 

@@ -134,6 +134,11 @@ impl Catalog {
             &start.user_operators,
         );
         merge_map(
+            &mut self.event_triggers,
+            &base.event_triggers,
+            &start.event_triggers,
+        );
+        merge_map(
             &mut self.view_options,
             &base.view_options,
             &start.view_options,

@@ -14,14 +14,24 @@ fn create_statistics_parses_as_noop() {
 }
 
 #[test]
-fn create_event_trigger_parses_as_noop() {
+fn create_event_trigger_names_a_function_that_exists() {
+    // made for real now: a dump carries the function before the trigger,
+    // and a missing one is refused, as on PostgreSQL 18.6
     let mut e = Engine::new();
+    let err = e
+        .execute(
+            "CREATE EVENT TRIGGER trg_audit \
+             ON ddl_command_end \
+             EXECUTE PROCEDURE audit_ddl()",
+        )
+        .expect_err("no such function");
+    assert!(format!("{err}").contains("function audit_ddl() does not exist"));
     e.execute(
-        "CREATE EVENT TRIGGER trg_audit \
-         ON ddl_command_end \
-         EXECUTE PROCEDURE audit_ddl()",
+        "CREATE FUNCTION audit_ddl() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$",
     )
     .unwrap();
+    e.execute("CREATE EVENT TRIGGER trg_audit ON ddl_command_end EXECUTE PROCEDURE audit_ddl()")
+        .unwrap();
 }
 
 #[test]

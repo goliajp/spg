@@ -502,14 +502,11 @@ impl Engine {
                 .collect();
             let mut indexed: Vec<(Vec<Value<'static>>, Vec<(Value, bool, Option<bool>)>, usize)> =
                 Vec::with_capacity(n_rows);
-            // v7.39 (round 731) — single bound INT partition key, no window
-            // ORDER BY: group on the i64 directly. The generic build paid
-            // two heap Vecs per row (pkey + empty okey) plus a canonical
-            // string encode per row just to bucket 500k rows into 100
-            // groups; the whole per-row key apparatus disappears here.
-            // Neither key Vec is read downstream on this path: the hash
-            // grouping replaces partition_key_cmp, and okey is empty by
-            // construction.
+            // single bound INT partition key, no window ORDER BY: group on the i64 directly. The
+            // generic build paid two heap Vecs per row (pkey + empty okey) plus a canonical string
+            // encode per row just to bucket 500k rows into 100 groups; the whole per-row key
+            // apparatus disappears here. Neither key Vec is read downstream on this path: the hash
+            // grouping replaces partition_key_cmp, and okey is empty by construction.
             let int_pkey_fast = order_by.is_empty()
                 && partition_by.len() == 1
                 && p_bound[0].is_some_and(|pos| {
@@ -1624,6 +1621,15 @@ impl Engine {
                 }
                 // v7.39 (round 541) — the catalogs PG has that SPG is
                 // genuinely empty of. Table-driven; see EMPTY_PG_CATALOGS.
+                "__spg_pg_event_trigger" => {
+                    let (schema, _) =
+                        crate::system_catalog::synth_empty_pg_catalog(view).expect("listed");
+                    let rows = crate::event_triggers::pg_event_trigger_rows(
+                        self.active_catalog(),
+                        &crate::role_directory::RoleDirectory::of(self),
+                    );
+                    materialise_meta_view(&mut catalog, view, schema, rows)?;
+                }
                 other if crate::system_catalog::synth_empty_pg_catalog(other).is_some() => {
                     let (schema, rows) =
                         crate::system_catalog::synth_empty_pg_catalog(other).expect("just checked");
@@ -6599,16 +6605,12 @@ impl Engine {
         // scalar subqueries. Fresh per row-loop entry so each
         // SELECT execution gets an isolated cache.
         let mut memo = memoize::MemoizeCache::new();
-        // v7.37 (perf) — single-table aggregate's WHERE filter
-        // pre-7.37 ran the slow tree-walker (`eval_expr_with_
-        // correlated`) per row, even for subquery-free WHEREs that
-        // the single-table SCAN path has compiled since v7.32
-        // (perf knife D). The asymmetry meant a fold-to-filter
-        // rewrite (joinfold) that swapped a JOIN for a single-table
-        // aggregate over a compiled WHERE saw the tree-walker
-        // instead — 25 k rows × `m.mailbox_id IN (25 lits)` cost
-        // ~9 ms via the walker, vs ~1 ms via the compiled InSet
-        // step. Compile once if eligible; fall back to the walker
+        // single-table aggregate's WHERE filter pre-7.37 ran the slow tree-walker (`eval_expr_with_
+        // correlated`) per row, even for subquery-free WHEREs that the single-table SCAN path has
+        // compiled since v7.32 (perf knife D). The asymmetry meant a fold-to-filter rewrite
+        // (joinfold) that swapped a JOIN for a single-table aggregate over a compiled WHERE saw the
+        // tree-walker instead — 25 k rows × `m.mailbox_id IN (25 lits)` cost ~9 ms via the walker,
+        // vs ~1 ms via the compiled InSet step. Compile once if eligible; fall back to the walker
         // for subquery-bearing or non-compilable WHEREs.
         let compiled_where: Option<eval::CompiledExpr> = stmt
             .where_
@@ -7911,19 +7913,15 @@ impl Engine {
             );
             let ctx = EvalContext::new(&agg.synth_schema, None);
             let mut memo = memoize::MemoizeCache::default();
-            // v7.32 (architecture v2 P3) — keyed index-probe seeding.
-            // Deferred subqueries are referenced only by surviving
-            // select-list rows (≤ LIMIT), so their correlation keys are
-            // exactly the ≤LIMIT group keys in `synth_rows`. Pre-build
-            // each batchable subquery's group map over just those keys
-            // via per-key index seek; the per-row splice loop below then
-            // reuses the seeded map. A join-shaped or un-indexed inner
-            // falls through to the all-keys batch inside the call (built
-            // eagerly here instead of lazily on row 0 — same cost), so
-            // it still pays the full scan, never the 715 ms per-row
-            // direct eval; its index-nested-loop probe is the next
-            // knife. Genuinely non-batchable shapes return None and are
-            // left unseeded for the loop's per-row resolver, as before.
+            // keyed index-probe seeding. Deferred subqueries are referenced only by surviving
+            // select-list rows (≤ LIMIT), so their correlation keys are exactly the ≤LIMIT group
+            // keys in `synth_rows`. Pre-build each batchable subquery's group map over just those
+            // keys via per-key index seek; the per-row splice loop below then reuses the seeded
+            // map. A join-shaped or un-indexed inner falls through to the all-keys batch inside the
+            // call (built eagerly here instead of lazily on row 0 — same cost), so it still pays
+            // the full scan, never the 715 ms per-row direct eval; its index-nested-loop probe is
+            // the next knife. Genuinely non-batchable shapes return None and are left unseeded for
+            // the loop's per-row resolver, as before.
             for (_, expr) in &agg.deferred {
                 let mut subs: Vec<&SelectStatement> = Vec::new();
                 collect_scalar_subqueries(expr, &mut subs);

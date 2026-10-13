@@ -28,6 +28,7 @@ fn own_exprs(s: &SelectStatement) -> Vec<&Expr> {
         .chain(s.having.as_ref())
         .chain(s.order_by.iter().map(|o| &o.expr))
         .chain(s.distinct_on.iter())
+        .chain(crate::from_call_args::all(s))
         .collect()
 }
 

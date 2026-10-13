@@ -174,10 +174,17 @@ pub(crate) fn user_regproc(cat: &Catalog, v: &Value<'_>) -> Option<Value<'static
     user_routine(cat, oid).map(|name| Value::RegProc(oid, name.into()))
 }
 
-/// A user function's or aggregate's name.
+/// A user function's or aggregate's name: bare when the search path finds
+/// this function, and only it, by that name, as `regprocin` would.
 fn user_routine(cat: &Catalog, oid: i64) -> Option<String> {
     match crate::system_catalog::user_function_for_oid(cat, oid) {
-        Some(f) => Some(spg_sql::namespace::display_key(&f.name)),
+        Some(f) => {
+            let q = crate::eval::strings::pg_quote_ident;
+            Some(match cat.functions_on_path(f.bare_name()).as_slice() {
+                [only] if only.name == f.name => q(f.bare_name()),
+                _ => alloc::format!("{}.{}", q(f.schema()), q(f.bare_name())),
+            })
+        }
         None => crate::system_catalog::aggregate_for_oid(cat, oid)
             .map(|a| spg_sql::namespace::display_key(&a.name)),
     }

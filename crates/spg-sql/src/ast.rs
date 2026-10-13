@@ -14,6 +14,7 @@ use core::fmt;
 mod cast;
 mod comment;
 mod default_privileges;
+mod event_trigger;
 mod grant_scope;
 mod maintain;
 mod objects;
@@ -26,6 +27,10 @@ mod sequence;
 mod views;
 pub use cast::{CreateCastStatement, DropCastStatement};
 pub use default_privileges::{AlterDefaultPrivilegesStatement, DefaultPrivObjects};
+pub use event_trigger::{
+    AlterEventTriggerStatement, CreateEventTriggerStatement, DropEventTriggerStatement,
+    EventTriggerChange,
+};
 pub use grant_scope::AllInSchemaKind;
 pub use maintain::MaintainKind;
 pub use objects::TsMapping;
@@ -596,6 +601,9 @@ pub enum Statement {
     DropCast(DropCastStatement),
     CreateOperator(CreateOperatorStatement),
     DropOperator(DropOperatorStatement),
+    CreateEventTrigger(CreateEventTriggerStatement),
+    AlterEventTrigger(AlterEventTriggerStatement),
+    DropEventTrigger(DropEventTriggerStatement),
     /// `SET CONSTRAINTS { ALL | name [, …] } { DEFERRED | IMMEDIATE }`: an
     /// empty `names` is ALL
     SetConstraints {
@@ -603,11 +611,9 @@ pub enum Statement {
         deferred: bool,
     },
 
-    /// v7.14.0 — `DROP TABLE [IF EXISTS] name [, name…]
-    /// [CASCADE | RESTRICT]`. Engine removes the matching tables
-    /// (each one) from the catalog; IF EXISTS makes the drop
-    /// idempotent. CASCADE / RESTRICT trailers parsed silently
-    /// (SPG always cascades index drops on table drop).
+    /// `DROP TABLE [IF EXISTS] name [, name…] [CASCADE | RESTRICT]`. Engine removes the matching
+    /// tables (each one) from the catalog; IF EXISTS makes the drop idempotent. CASCADE / RESTRICT
+    /// trailers parsed silently (SPG always cascades index drops on table drop).
     DropTable {
         names: Vec<String>,
         if_exists: bool,
@@ -782,11 +788,9 @@ pub enum Statement {
     },
     Select(SelectStatement),
     CreateTable(CreateTableStatement),
-    /// v7.9.15 — `CREATE EXTENSION [IF NOT EXISTS] <name>
-    /// [WITH SCHEMA <s>] [VERSION <v>] [CASCADE]` accepted as a
-    /// no-op so PG dumps that include extension declarations
-    /// (notably `pgvector`) load against SPG without splitting
-    /// init scripts. mailrs migration follow-up F3.
+    /// `CREATE EXTENSION [IF NOT EXISTS] <name> [WITH SCHEMA <s>] [VERSION <v>] [CASCADE]` accepted
+    /// as a no-op so PG dumps that include extension declarations (notably `pgvector`) load against
+    /// SPG without splitting init scripts. mailrs migration follow-up F3.
     CreateExtension(String),
     /// PG `DO $$ … $$ [LANGUAGE plpgsql];`, run at top level.
     DoBlock(PlPgSqlBlock),
@@ -855,11 +859,9 @@ pub enum Statement {
     /// `DISCARD { ALL | PLANS | SEQUENCES | TEMP }`; pgbouncer sends
     /// `DISCARD ALL` between pooled client sessions.
     Discard(DiscardTarget),
-    /// v7.39 (round 318, V51) — MySQL `KILL [CONNECTION | QUERY] <expr>`.
-    /// The id is an expression because MariaDB accepts one
-    /// (`KILL connection_id()` is the documented way to drop your own
-    /// connection). `query_only` is the `QUERY` form: stop the target's
-    /// running statement but leave it connected.
+    /// MySQL `KILL [CONNECTION | QUERY] <expr>`. The id is an expression because MariaDB accepts
+    /// one (`KILL connection_id()` is the documented way to drop your own connection). `query_only`
+    /// is the `QUERY` form: stop the target's running statement but leave it connected.
     Kill {
         query_only: bool,
         id: Box<Expr>,
@@ -919,10 +921,8 @@ pub enum Statement {
     /// no-op when the publication does not exist.
     DropPublication {
         name: String,
-        /// v7.39 (round 754, F31-B4) — `IF EXISTS` quietly skips a
-        /// missing publication; the bare form refuses with PG's
-        /// sentence (PG18-measured — the old "silent no-op" note on
-        /// the executor was wrong).
+        /// `IF EXISTS` quietly skips a missing publication; the bare form refuses with PG's
+        /// sentence (PG18-measured — the old "silent no-op" note on the executor was wrong).
         if_exists: bool,
     },
     /// `SHOW PUBLICATIONS`: `(name, scope_summary, table_count)` by name;
@@ -944,11 +944,9 @@ pub enum Statement {
     /// subscription ordered by name with `(name, conn_str,
     /// publications, enabled, last_received_pos)`.
     ShowSubscriptions,
-    /// v6.1.7 — `WAIT FOR WAL POSITION <pos> [WITH TIMEOUT <ms>]`.
-    /// Blocks until the local server's apply position reaches
-    /// `<pos>` or `<ms>` elapses. Server-layer command: the
-    /// engine refuses it (`EngineError::Unsupported`) since
-    /// `lag_state` lives in `spg-server`'s `ServerState`.
+    /// `WAIT FOR WAL POSITION <pos> [WITH TIMEOUT <ms>]`. Blocks until the local server's apply
+    /// position reaches `<pos>` or `<ms>` elapses. Server-layer command: the engine refuses it
+    /// (`EngineError::Unsupported`) since `lag_state` lives in `spg-server`'s `ServerState`.
     WaitForWalPosition {
         pos: u64,
         /// `None` → wait forever; `Some(ms)` → return after `ms`
@@ -1031,18 +1029,14 @@ pub enum Statement {
     /// v7.12.1 — `RESET <name>` / `RESET ALL`. Restores parameter
     /// to its default. No-op for parameters SPG does not track.
     ResetParameter(Option<String>),
-    /// v7.12.4 — `CREATE [OR REPLACE] FUNCTION name(args) RETURNS
-    /// <type> [LANGUAGE <lang>] AS $$ body $$ [LANGUAGE <lang>]`.
-    /// v7.12.4 ships `plpgsql` for `RETURNS TRIGGER` bodies (the
-    /// CREATE TRIGGER + AFTER/BEFORE row-level pipeline). Other
-    /// languages parse but error at exec time with a clear
-    /// unsupported message.
+    /// `CREATE [OR REPLACE] FUNCTION name(args) RETURNS <type> [LANGUAGE <lang>] AS $$ body $$
+    /// [LANGUAGE <lang>]`. v7.12.4 ships `plpgsql` for `RETURNS TRIGGER` bodies (the CREATE TRIGGER
+    /// + AFTER/BEFORE row-level pipeline). Other languages parse but error at exec time with a
+    /// clear unsupported message.
     CreateFunction(CreateFunctionStatement),
-    /// v7.12.4 — `CREATE [OR REPLACE] TRIGGER name {BEFORE|AFTER}
-    /// {INSERT|UPDATE|DELETE} [OR ...] ON tbl FOR EACH ROW
-    /// EXECUTE {FUNCTION|PROCEDURE} fn_name()`. STATEMENT-level
-    /// triggers and column-list / WHEN clauses are out of scope
-    /// for v7.12.4.
+    /// `CREATE [OR REPLACE] TRIGGER name {BEFORE|AFTER} {INSERT|UPDATE|DELETE} [OR ...] ON tbl FOR
+    /// EACH ROW EXECUTE {FUNCTION|PROCEDURE} fn_name()`. STATEMENT-level triggers and column-list /
+    /// WHEN clauses are out of scope for v7.12.4.
     CreateTrigger(CreateTriggerStatement),
     /// v7.39 (round 139) — `CREATE RULE name AS ON event TO table [WHERE cond]
     /// DO [ALSO|INSTEAD] { NOTHING | command }` query-rewrite rule.
@@ -4035,6 +4029,9 @@ impl Statement {
             Self::DropCast(_) => Some("DROP CAST"),
             Self::CreateOperator(_) => Some("CREATE OPERATOR"),
             Self::DropOperator(_) => Some("DROP OPERATOR"),
+            Self::CreateEventTrigger(_) => Some("CREATE EVENT TRIGGER"),
+            Self::AlterEventTrigger(_) => Some("ALTER EVENT TRIGGER"),
+            Self::DropEventTrigger(_) => Some("DROP EVENT TRIGGER"),
             Self::AlterSystem { .. } => Some("ALTER SYSTEM"),
 
             // ---- SPG's own writers -------------------------------------
@@ -5451,14 +5448,11 @@ pub enum Expr {
         /// `true` = ANY, `false` = ALL.
         is_any: bool,
     },
-    /// v7.13.0 — `CASE WHEN <cond> THEN <val> ... ELSE <val> END`
-    /// (searched form, `operand` is None) and
-    /// `CASE <expr> WHEN <val> THEN <val> ... END` (simple form,
-    /// `operand` is the lead expression compared against each
-    /// branch's match). Each `(when_expr, then_expr)` branch
-    /// stays as written; engine short-circuits on the first match.
-    /// `else_branch` is `None` when no ELSE; evaluates to NULL.
-    /// mailrs round-5 G9.
+    /// `CASE WHEN <cond> THEN <val> ... ELSE <val> END` (searched form, `operand` is None) and
+    /// `CASE <expr> WHEN <val> THEN <val> ... END` (simple form, `operand` is the lead expression
+    /// compared against each branch's match). Each `(when_expr, then_expr)` branch stays as
+    /// written; engine short-circuits on the first match. `else_branch` is `None` when no ELSE;
+    /// evaluates to NULL. mailrs round-5 G9.
     Case {
         operand: Option<Box<Expr>>,
         branches: Vec<(Expr, Expr)>,
@@ -6124,6 +6118,9 @@ impl Statement {
             Statement::SetConstraints { .. } => false,
             Statement::CreateCast(_) | Statement::DropCast(_) => false,
             Statement::CreateOperator(_) | Statement::DropOperator(_) => false,
+            Statement::CreateEventTrigger(_)
+            | Statement::AlterEventTrigger(_)
+            | Statement::DropEventTrigger(_) => false,
             // v7.39 (round 695) — it writes nothing (SPG has no
             // postgresql.auto.conf), but PG classes ALTER SYSTEM as a
             // writer and a read-only session refuses it there too.
@@ -6623,6 +6620,9 @@ impl fmt::Display for Statement {
             Self::DropCast(s) => s.fmt(f),
             Self::CreateOperator(s) => s.fmt(f),
             Self::DropOperator(s) => s.fmt(f),
+            Self::CreateEventTrigger(s) => s.fmt(f),
+            Self::AlterEventTrigger(s) => s.fmt(f),
+            Self::DropEventTrigger(s) => s.fmt(f),
             Self::SetConstraints { names, deferred } => {
                 f.write_str("SET CONSTRAINTS ")?;
                 if names.is_empty() {

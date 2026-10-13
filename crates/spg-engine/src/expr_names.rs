@@ -26,9 +26,8 @@ pub(crate) enum Place {
 }
 
 impl Engine {
-    /// The error for a call whose name resolves to nothing, or `None`.
-    /// Only a call whose argument types are all known is refused, so the
-    /// message can name them as PostgreSQL does.
+    /// The error for a call whose name resolves to nothing, or `None`. Only a call whose argument
+    /// types are all known is refused, so the message can name them as PostgreSQL does.
     pub(crate) fn unresolved_call(
         &self,
         lowered: &str,
@@ -75,11 +74,9 @@ impl Engine {
         if behind {
             return None;
         }
-        // An EXTENSION's function exists only once the extension
-        // is installed, which is exactly what PostgreSQL says too.
-        // The table is derived on an engine with none installed, so
-        // every pg_trgm and uuid-ossp name reads as unknown there;
-        // here the catalog knows.
+        // An EXTENSION's function exists only once the extension is installed, which is exactly
+        // what PostgreSQL says too. The table is derived on an engine with none installed, so every
+        // pg_trgm and uuid-ossp name reads as unknown there; here the catalog knows.
         if let Some(ext) = crate::extension::supplying_extension(lowered)
             && cat.extensions().keys().any(|k| k.eq_ignore_ascii_case(ext))
         {
@@ -173,6 +170,19 @@ impl Engine {
         &self,
         s: &spg_sql::ast::CreateFunctionStatement,
     ) -> Result<(), EngineError> {
+        let trigger = match &s.returns {
+            spg_sql::ast::FunctionReturn::Trigger => Some("trigger"),
+            spg_sql::ast::FunctionReturn::Other(r) if r.eq_ignore_ascii_case("event_trigger") => {
+                Some("event_trigger")
+            }
+            _ => None,
+        };
+        if let Some(t) = trigger.filter(|_| s.language.eq_ignore_ascii_case("sql")) {
+            return Err(EngineError::Raised {
+                sqlstate: alloc::borrow::Cow::Borrowed("42P13"),
+                message: alloc::format!("SQL functions cannot return type {t}"),
+            });
+        }
         for a in &s.args {
             if let spg_sql::ast::FunctionArgType::Raw(raw) = &a.ty
                 && let Some(t) = self.unknown_type_name(raw)

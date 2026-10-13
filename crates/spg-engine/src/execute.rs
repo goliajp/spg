@@ -1238,15 +1238,11 @@ impl Engine {
         name: alloc::string::String,
     ) -> Result<QueryResult, EngineError> {
         use spg_storage::{Row, Value};
-        // v7.37.17 (17.6 sibling) — `SHOW ALL` returns a
-        // (name, setting, description) triple for every
-        // parameter SPG knows about. PG's shape is the same.
-        // Emitting a fixed curated inventory here keeps the
-        // client shape stable without wire-tapping every
-        // per-session parameter.
-        // v7.38 (read01 P3.20/P3.23) — SHOW reads the same canonical
-        // GUC inventory as pg_settings, so `SHOW <name>` / `SHOW ALL`
-        // and pg_settings never disagree on which params exist.
+        // `SHOW ALL` returns a (name, setting, description) triple for every parameter SPG knows
+        // about. PG's shape is the same. Emitting a fixed curated inventory here keeps the client
+        // shape stable without wire-tapping every per-session parameter. v7.38 (read01 P3.20/P3.23)
+        // — SHOW reads the same canonical GUC inventory as pg_settings, so `SHOW <name>` / `SHOW
+        // ALL` and pg_settings never disagree on which params exist.
         let canon = crate::system_catalog::canonical_gucs();
         let effective = |n: &str, boot: &str| -> alloc::string::String {
             self.sess()
@@ -2273,7 +2269,7 @@ impl Engine {
         // refusal or a lock wait is this statement's outcome like the top
         // level's.
         let result = match self.lock_nested_subqueries(&mut stmt, cancel) {
-            Ok(()) => self.dispatch_stmt_inner(stmt, cancel),
+            Ok(()) => self.dispatch_with_event_triggers(stmt, cancel),
             Err(e) => Err(e),
         };
         self.lock_skip_rows.clear();
@@ -3305,6 +3301,9 @@ impl Engine {
             Statement::DropPolicy(s) => self.exec_drop_policy(s),
             Statement::CreateCast(s) => self.exec_create_cast(s),
             Statement::CreateOperator(s) => self.exec_create_operator(s),
+            Statement::CreateEventTrigger(s) => self.exec_create_event_trigger(s),
+            Statement::AlterEventTrigger(s) => self.exec_alter_event_trigger(s),
+            Statement::DropEventTrigger(s) => self.exec_drop_event_trigger(s),
             Statement::DropOperator(s) => self.exec_drop_operator(s),
             Statement::DropCast(s) => self.exec_drop_cast(&s.source, &s.target, s.if_exists),
             // IMMEDIATE runs what the transaction postponed, here: PG raises

@@ -223,6 +223,7 @@ mod e2e_drop_schema_dependents_920;
 mod e2e_drop_schema_order_920;
 mod e2e_drop_takes_constraints_920;
 mod e2e_dump_array_types_920;
+mod e2e_dump_query_shapes_920;
 mod e2e_empty_target_list_round341;
 #[allow(
     clippy::cast_lossless,
@@ -238,6 +239,7 @@ mod e2e_error_caret_900;
 mod e2e_error_position_900;
 mod e2e_error_position_round95;
 mod e2e_error_wording_920;
+mod e2e_event_triggers_920;
 mod e2e_exclude_wire_round217;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_explain;

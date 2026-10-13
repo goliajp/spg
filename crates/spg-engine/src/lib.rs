@@ -82,6 +82,7 @@ mod enum_arrays;
 mod envelope;
 pub mod error_fields;
 pub mod eval;
+mod event_triggers;
 mod execute;
 mod explain;
 mod explain_typed;
@@ -1144,14 +1145,11 @@ pub(crate) struct SessionBag {
     /// extra_float_digits, kept in lockstep with `session_params` so
     /// renderers don't re-parse GUC text per cell.
     pub(crate) render_style: crate::eval::RenderStyle,
-    /// v7.14.0 — when `SET FOREIGN_KEY_CHECKS=0` is in effect
-    /// (mysqldump preamble), the FK existence + arity check at
-    /// CREATE TABLE time is deferred. FKs referencing a
-    /// not-yet-existing parent land in `pending_foreign_keys`
-    /// keyed by child table; `SET FOREIGN_KEY_CHECKS=1` drains
-    /// the queue and resolves each FK against the now-complete
-    /// catalog. Empty by default; the queue is drained on every
-    /// `RESET ALL` too.
+    /// When `SET FOREIGN_KEY_CHECKS=0` is in effect (mysqldump preamble), the FK existence + arity
+    /// check at CREATE TABLE time is deferred. FKs referencing a not-yet-existing parent land in
+    /// `pending_foreign_keys` keyed by child table; `SET FOREIGN_KEY_CHECKS=1` drains the queue and
+    /// resolves each FK against the now-complete catalog. Empty by default; the queue is drained on
+    /// every `RESET ALL` too.
     pub(crate) foreign_key_checks: bool,
     pub(crate) pending_foreign_keys:
         Vec<(alloc::string::String, spg_sql::ast::ForeignKeyConstraint)>,

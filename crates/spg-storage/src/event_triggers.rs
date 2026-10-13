@@ -1,0 +1,108 @@
+//! The event triggers `CREATE EVENT TRIGGER` makes (`pg_event_trigger`),
+//! by name (FILE_VERSION 122).
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::codec::{Cursor, write_str, write_u32};
+use crate::{Catalog, OidClass, StorageError};
+
+/// One event trigger: the event it fires on, the function it calls (its
+/// storage key), `evtenabled` (`O`, `D`, `R`, `A`), the command tags it is
+/// limited to (none for every tag), and its owner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventTriggerDef {
+    pub event: String,
+    pub function: String,
+    pub enabled: u8,
+    pub tags: Vec<String>,
+    pub owner: String,
+}
+
+impl Catalog {
+    #[must_use]
+    pub fn event_trigger(&self, name: &str) -> Option<&EventTriggerDef> {
+        self.event_triggers.get(name)
+    }
+
+    /// Every event trigger, in name order.
+    pub fn event_triggers(&self) -> impl Iterator<Item = (&String, &EventTriggerDef)> {
+        self.event_triggers.iter()
+    }
+
+    /// Whether any event trigger exists, asked before every statement.
+    #[must_use]
+    pub fn has_event_triggers(&self) -> bool {
+        !self.event_triggers.is_empty()
+    }
+
+    /// Make an event trigger and number it.
+    pub fn add_event_trigger(&mut self, name: &str, def: EventTriggerDef) {
+        self.assign_oid(OidClass::EventTrigger, name);
+        self.event_triggers
+            .make_mut()
+            .insert(String::from(name), def);
+    }
+
+    /// Replace an event trigger's definition, keeping its number.
+    pub fn set_event_trigger(&mut self, name: &str, def: EventTriggerDef) {
+        self.event_triggers
+            .make_mut()
+            .insert(String::from(name), def);
+    }
+
+    /// Rename an event trigger, keeping its number.
+    pub fn rename_event_trigger(&mut self, from: &str, to: &str) {
+        if let Some(def) = self.event_triggers.make_mut().remove(from) {
+            self.event_triggers.make_mut().insert(String::from(to), def);
+            self.move_oid(OidClass::EventTrigger, from, to);
+        }
+    }
+
+    /// Drop an event trigger; `true` when there was one.
+    pub fn drop_event_trigger(&mut self, name: &str) -> bool {
+        let gone = self.event_triggers.make_mut().remove(name).is_some();
+        if gone {
+            self.forget_oid(OidClass::EventTrigger, name);
+        }
+        gone
+    }
+
+    /// `[u32 n]([str name][str event][str fn][u8 enabled][u32 m][str tag]×m[str owner] × n)`.
+    pub(crate) fn write_event_triggers(&self, out: &mut Vec<u8>) {
+        let count = |n: usize| u32::try_from(n).expect("≤ 4G entries");
+        write_u32(out, count(self.event_triggers.len()));
+        for (name, def) in self.event_triggers.iter() {
+            write_str(out, name);
+            write_str(out, &def.event);
+            write_str(out, &def.function);
+            out.push(def.enabled);
+            write_u32(out, count(def.tags.len()));
+            for t in &def.tags {
+                write_str(out, t);
+            }
+            write_str(out, &def.owner);
+        }
+    }
+
+    pub(crate) fn read_event_triggers(&mut self, cur: &mut Cursor) -> Result<(), StorageError> {
+        for _ in 0..cur.read_u32()? {
+            let name = cur.read_str()?;
+            let event = cur.read_str()?;
+            let function = cur.read_str()?;
+            let enabled = cur.read_u8()?;
+            let tags = (0..cur.read_u32()?)
+                .map(|_| cur.read_str())
+                .collect::<Result<Vec<_>, _>>()?;
+            let def = EventTriggerDef {
+                event,
+                function,
+                enabled,
+                tags,
+                owner: cur.read_str()?,
+            };
+            self.event_triggers.make_mut().insert(name, def);
+        }
+        Ok(())
+    }
+}

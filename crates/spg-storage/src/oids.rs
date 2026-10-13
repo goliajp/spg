@@ -60,6 +60,8 @@ pub enum OidClass {
     Cast,
     /// A user operator (`pg_operator`), by [`crate::operator_oid_key`].
     Operator,
+    /// An event trigger (`pg_event_trigger`), by name.
+    EventTrigger,
 }
 
 /// The classes whose key begins with a table's OID.
@@ -107,6 +109,7 @@ pub(crate) fn class_of(tag: u8) -> Result<OidClass, StorageError> {
         20 => Ok(OidClass::Database),
         21 => Ok(OidClass::Cast),
         22 => Ok(OidClass::Operator),
+        23 => Ok(OidClass::EventTrigger),
         t => Err(StorageError::Corrupt(alloc::format!(
             "unknown OID class {t}"
         ))),
@@ -139,8 +142,7 @@ impl Catalog {
         self.oids.get(&(class, String::from(key))).copied()
     }
 
-    /// The object of `class` an OID names (unique within a class; before 108
-    /// a schema and an extension could share one).
+    /// The object of `class` an OID names, unique within a class since 108.
     #[must_use]
     pub fn object_for_oid(&self, class: OidClass, oid: u32) -> Option<&str> {
         self.oids
@@ -165,8 +167,7 @@ impl Catalog {
         oid
     }
 
-    /// A relation's number: from the process's counter for a temporary
-    /// one, the catalog's otherwise.
+    /// A relation's number: the process's counter's for a temporary one, else the catalog's.
     pub(crate) fn assign_relation_oid(&mut self, class: OidClass, key: &str) -> u32 {
         if spg_sql::namespace::bare_of(key).starts_with(Self::TEMP_NAME_MARKER) {
             self.assign_transient_oid(class, key)
@@ -181,8 +182,8 @@ impl Catalog {
         oid
     }
 
-    /// Make the registry's entries of `classes` exactly `wanted`: a missing
-    /// one takes a number (the process's when flagged temporary), others go.
+    /// Make the registry's entries of `classes` exactly `wanted`: a missing one takes a number
+    /// (the process's when flagged temporary), others go.
     pub fn sync_oids(&mut self, classes: &[OidClass], wanted: &[(OidClass, String, bool)]) {
         let keep: alloc::collections::BTreeSet<(OidClass, &str)> =
             wanted.iter().map(|(c, k, _)| (*c, k.as_str())).collect();
@@ -202,14 +203,14 @@ impl Catalog {
         }
     }
 
-    /// Put the numbers an older image's binary gave into the registry, for
-    /// the classes the engine numbers (see [`Self::renumber_legacy`]).
+    /// Put the numbers an older image's binary gave into the registry, for the classes the engine
+    /// numbers (see [`Self::renumber_legacy`]).
     pub fn set_legacy_numbers(&mut self, numbered: Vec<((OidClass, String), u32)>) {
         self.oids.make_mut().extend(numbered);
     }
 
-    /// Recovery rebuilt this catalog from the log alone, and an older
-    /// release wrote that log: number it by that release's rule.
+    /// Recovery rebuilt this catalog from the log alone, and an older release wrote that log:
+    /// number it by that release's rule.
     pub fn mark_legacy_numbered(&mut self) {
         self.legacy_oids = true;
     }
@@ -220,8 +221,7 @@ impl Catalog {
         self.legacy_oids
     }
 
-    /// An object of `table_key` keyed by name (an index, a constraint's
-    /// index) was renamed; it keeps its OID and its size estimate.
+    /// An index or a constraint's index of `table_key` was renamed: it keeps its OID and estimate.
     pub fn move_table_child_oid(&mut self, class: OidClass, table_key: &str, old: &str, new: &str) {
         let Some(table) = self.oid_of(OidClass::Table, table_key) else {
             return;

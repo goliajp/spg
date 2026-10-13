@@ -19,6 +19,7 @@ enum Dependent {
     Index(String, String),
     Cast(String, String),
     Operator(spg_storage::OperatorKey),
+    EventTrigger(String),
 }
 
 impl Engine {
@@ -142,7 +143,10 @@ impl Engine {
                     alloc::format!("{n} on table {}", display_key(t)),
                 ),
                 Dependent::Index(_, n) => ("index", n.clone()),
-                Dependent::Relation(_) | Dependent::Cast(..) | Dependent::Operator(_) => continue,
+                Dependent::Relation(_)
+                | Dependent::Cast(..)
+                | Dependent::Operator(_)
+                | Dependent::EventTrigger(_) => continue,
             };
             detail.push(alloc::format!("{kind} {name} depends on function {shown}"));
             listed.push((kind, name));
@@ -161,6 +165,13 @@ impl Engine {
             ));
             listed.push(("operator", name));
             deps.push(Dependent::Operator(k));
+        }
+        for name in self.event_triggers_calling(fkey) {
+            detail.push(alloc::format!(
+                "event trigger {name} depends on function {shown}"
+            ));
+            listed.push(("event trigger", name.clone()));
+            deps.push(Dependent::EventTrigger(name));
         }
         if detail.is_empty() {
             return Ok(());
@@ -191,6 +202,9 @@ impl Engine {
                 }
                 Dependent::Operator(k) => {
                     self.active_catalog_mut().drop_user_operator(&k);
+                }
+                Dependent::EventTrigger(name) => {
+                    self.active_catalog_mut().drop_event_trigger(&name);
                 }
                 Dependent::Relation(_) => {}
             }

@@ -19,12 +19,10 @@ fn normalize_rowids_dense(c: &mut Catalog, tables: &[&str]) {
     }
 }
 
-/// v7.34 (crash-recovery P0 #2) — row-level physical redo apply (S4
-/// core) must reproduce a catalog built by direct mutations,
-/// byte-for-byte. Build C1 by direct `Table` ops, an equivalent
-/// `RowChange` log, and C2 by applying that log; identical `serialize()`
-/// is the differential the redo replay relies on (position-based replay
-/// ≡ the original mutation sequence from the same baseline).
+/// Row-level physical redo apply (S4 core) must reproduce a catalog built by direct mutations,
+/// byte-for-byte. Build C1 by direct `Table` ops, an equivalent `RowChange` log, and C2 by applying
+/// that log; identical `serialize()` is the differential the redo replay relies on (position-based
+/// replay ≡ the original mutation sequence from the same baseline).
 #[test]
 fn redo_apply_matches_direct_position_ops() {
     fn fresh() -> Catalog {
@@ -1089,7 +1087,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
     // 9.2.0 — schema ACLs and default privileges (FILE_VERSION 106): two
     // `u32` counts of 0. SIXTEENTH.
     const EMPTY_SCHEMA_ACLS_APPENDIX: usize = 8;
-    // 9.2.0 — the appendices of 108-110, 112, 113, 116 and 119-121 come off.
+    // 9.2.0 — the appendices of 108-110, 112, 113, 116 and 119-122 come off.
     let oids_appendix = {
         let mut buf = Vec::new();
         c.write_oids(&mut buf);
@@ -1106,6 +1104,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
         c.write_view_column_acls(&mut buf);
         c.write_user_casts(&mut buf);
         c.write_user_operators(&mut buf);
+        c.write_event_triggers(&mut buf);
         buf.len()
     };
     let tail_v60plus = EMPTY_CONSTRAINT_NAME_APPENDIX

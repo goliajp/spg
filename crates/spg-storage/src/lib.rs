@@ -24,6 +24,7 @@ mod declared_columns;
 mod elem_array;
 mod elem_lens;
 mod estimates;
+mod event_triggers;
 pub mod fts_simple;
 mod function_names;
 mod function_types;
@@ -73,6 +74,7 @@ pub use comments::{
 };
 pub use conversions::ConversionDef;
 pub use estimates::{RelEstimates, RelSize};
+pub use event_triggers::EventTriggerDef;
 pub use oids::{NEW_OID_FLOOR, OidClass, TRANSIENT_OID_FLOOR};
 pub use owner_acls::acl_new_owner;
 pub use reg_array::{RegElem, RegItem};
@@ -1722,13 +1724,10 @@ pub struct ColumnSchema {
     /// v7.37.42-arena Phase 1: explicitly `Value<'static>` — catalog
     /// defaults must outlive any per-query arena.
     pub default: Option<Value<'static>>,
-    /// v7.9.21 — for DEFAULT expressions that need INSERT-time
-    /// evaluation (e.g. `DEFAULT now()`, `DEFAULT CURRENT_TIMESTAMP`),
-    /// the Display form of the expression. The engine re-parses
-    /// it on each INSERT default-fill, evaluates against an empty
-    /// row context, and coerces to the column type. mailrs G4.
-    /// Persisted in catalog FILE_VERSION 15+; older catalogs
-    /// deserialise with None.
+    /// For DEFAULT expressions that need INSERT-time evaluation (e.g. `DEFAULT now()`, `DEFAULT
+    /// CURRENT_TIMESTAMP`), the Display form of the expression. The engine re-parses it on each
+    /// INSERT default-fill, evaluates against an empty row context, and coerces to the column type.
+    /// mailrs G4. Persisted in catalog FILE_VERSION 15+; older catalogs deserialise with None.
     pub runtime_default: Option<String>,
     /// MySQL-style `AUTO_INCREMENT`. When set, an INSERT that leaves
     /// this column unbound (or sets it to NULL) gets the next integer
@@ -1845,15 +1844,12 @@ pub struct ColumnSchema {
     /// (9.0.0); an older image reads back `None`, which is what it
     /// meant before the distinction existed.
     pub identity: Option<spg_sql::ast::IdentityKind>,
-    /// v7.38 (read01) — the DEFAULT expression's source text, deparsed to
-    /// PG-compatible form at CREATE TABLE time (e.g. `0`, `(3 + 4)`,
-    /// `'hi'::text`, `now()`, `CURRENT_DATE`). Distinct from `default`
-    /// (the coerced value the INSERT path fills) and `runtime_default`
-    /// (the recompute-per-row Display form): those lose the source
-    /// spelling, so `information_schema.columns.column_default` /
-    /// `pg_attrdef` / `pg_get_expr` reported the coerced render
-    /// (`0.00` for `numeric(10,2) DEFAULT 0`) instead of PG's `0`.
-    /// `None` for a column with no explicit default. Persisted in catalog
+    /// The DEFAULT expression's source text, deparsed to PG-compatible form at CREATE TABLE time
+    /// (e.g. `0`, `(3 + 4)`, `'hi'::text`, `now()`, `CURRENT_DATE`). Distinct from `default` (the
+    /// coerced value the INSERT path fills) and `runtime_default` (the recompute-per-row Display
+    /// form): those lose the source spelling, so `information_schema.columns.column_default` /
+    /// `pg_attrdef` / `pg_get_expr` reported the coerced render (`0.00` for `numeric(10,2) DEFAULT
+    /// 0`) instead of PG's `0`. `None` for a column with no explicit default. Persisted in catalog
     /// FILE_VERSION 58+; older catalogs deserialise with None.
     pub default_text: Option<String>,
     /// v7.39 (round 220) — `ALTER TABLE … ALTER COLUMN … RESTART [WITH n]`
@@ -1943,17 +1939,14 @@ pub enum Collation {
     CaseInsensitive,
 }
 
-/// v7.39 (round 386, type-fidelity epic P1) — the declared MySQL narrow
-/// integer type for a column whose storage `DataType` cannot express it.
-/// MySQL `TINYINT` (i8, -128..127) collapses to `DataType::SmallInt` (i16)
-/// and `MEDIUMINT` (24-bit) to `DataType::Int` (i32) — both wider than the
-/// declared type, so a range check against `ty` alone accepts out-of-range
-/// values (`INSERT 128 INTO TINYINT` is stored silently where MariaDB
-/// strict raises ERROR 1264). This annotation records the lost width so the
-/// write path (epic P2) can enforce the real bounds. `SMALLINT` / `INT` /
-/// `BIGINT` need no marker — their storage `DataType` is already faithful.
-/// Sparse: only TINYINT / MEDIUMINT columns carry it; persisted in the
-/// FILE_VERSION 81+ appendix, older catalogs deserialise as None.
+/// The declared MySQL narrow integer type for a column whose storage `DataType` cannot express it.
+/// MySQL `TINYINT` (i8, -128..127) collapses to `DataType::SmallInt` (i16) and `MEDIUMINT` (24-bit)
+/// to `DataType::Int` (i32) — both wider than the declared type, so a range check against `ty`
+/// alone accepts out-of-range values (`INSERT 128 INTO TINYINT` is stored silently where MariaDB
+/// strict raises ERROR 1264). This annotation records the lost width so the write path (epic P2)
+/// can enforce the real bounds. `SMALLINT` / `INT` / `BIGINT` need no marker — their storage
+/// `DataType` is already faithful. Sparse: only TINYINT / MEDIUMINT columns carry it; persisted in
+/// the FILE_VERSION 81+ appendix, older catalogs deserialise as None.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MysqlIntWidth {
     /// MySQL `TINYINT` — signed -128..127, unsigned 0..255. Storage i16.
@@ -5775,6 +5768,7 @@ pub struct Catalog {
     view_column_acls: CowMeta<BTreeMap<(u32, u16), Vec<AclItem>>>,
     user_casts: CowMeta<BTreeMap<(String, String), CastDef>>,
     user_operators: CowMeta<BTreeMap<OperatorKey, OperatorDef>>,
+    event_triggers: CowMeta<BTreeMap<String, EventTriggerDef>>,
     /// A view's `WITH (…)` options besides `check_option`, by its oid.
     view_options: CowMeta<BTreeMap<u32, Vec<(String, String)>>>,
     /// The role that created each view and user-defined type (`relowner`,
@@ -6371,6 +6365,7 @@ impl Catalog {
             view_column_acls: CowMeta::inline(BTreeMap::new()),
             user_casts: CowMeta::inline(BTreeMap::new()),
             user_operators: CowMeta::inline(BTreeMap::new()),
+            event_triggers: CowMeta::inline(BTreeMap::new()),
             view_options: CowMeta::inline(BTreeMap::new()),
             object_owners: CowMeta::inline(BTreeMap::new()),
             oids: CowMeta::inline(BTreeMap::new()),
@@ -9895,8 +9890,9 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// statistics object's owner and target; v115 the precision a time type declares; v116
 /// routine argument defaults; v117 the element length a `char(n)[]` / `varchar(n)[]`
 /// column declares; v118 a number for each database `CREATE DATABASE` made; v119 the
-/// privileges on a view's columns; v120 the casts `CREATE CAST` made; v121 its operators.
-const FILE_VERSION: u8 = 121;
+/// privileges on a view's columns; v120 the casts `CREATE CAST` made; v121 its operators;
+/// v122 its event triggers.
+const FILE_VERSION: u8 = 122;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -11507,6 +11503,7 @@ impl Catalog {
             self.write_view_column_acls(&mut out);
             self.write_user_casts(&mut out);
             self.write_user_operators(&mut out);
+            self.write_event_triggers(&mut out);
         }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
@@ -12135,6 +12132,9 @@ impl Catalog {
         }
         if version >= 121 {
             cat.read_user_operators(&mut cur)?;
+        }
+        if version >= 122 {
+            cat.read_event_triggers(&mut cur)?;
         }
         // every table read back learns the database collation, which is
         // written after the tables: each decides which indexes key under it

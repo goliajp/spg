@@ -757,6 +757,7 @@ mod cast;
 mod collation;
 mod conversion;
 mod default_privileges;
+mod event_trigger;
 mod fn_column_defs;
 mod language;
 mod not_null;
@@ -3507,24 +3508,8 @@ impl Parser {
                         self.advance(); // METHOD
                         Ok(self.drop_named_stub(crate::ast::ValidateOnlyKind::AccessMethodName))
                     }
-                    Token::Ident(s) | Token::QuotedIdent(s)
-                        if s.eq_ignore_ascii_case("event") =>
-                    {
-                        self.advance();
-                        if matches!(self.peek(), Token::Ident(k) if k.eq_ignore_ascii_case("trigger"))
-                        {
-                            self.advance();
-                        }
-                        let if_exists = self.consume_if_exists();
-                        let names = self.take_comma_separated_names();
-                        self.consume_until_statement_boundary();
-                        if if_exists {
-                            return Ok(Statement::Empty);
-                        }
-                        Ok(Statement::ValidateOnly {
-                            kind: crate::ast::ValidateOnlyKind::EventTriggerName,
-                            names,
-                        })
+                    Token::Ident(s) if s.eq_ignore_ascii_case("event") => {
+                        self.parse_drop_event_trigger()
                     }
                     Token::Ident(s) | Token::QuotedIdent(s)
                         if s.eq_ignore_ascii_case("conversion") =>
@@ -4980,7 +4965,6 @@ impl Parser {
                         | "role"
                         | "aggregate"
                         | "statistics"
-                        | "event"
                         | "text"
                         | "large"
                 ) =>
@@ -5013,6 +4997,7 @@ impl Parser {
                 self.parse_create_cast()
             }
             Token::Ident(s) if s.eq_ignore_ascii_case("operator") => self.parse_create_operator(),
+            Token::Ident(s) if s.eq_ignore_ascii_case("event") => self.parse_create_event_trigger(),
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("access") => {
                 self.advance(); // ACCESS
                 self.advance(); // METHOD
@@ -10469,13 +10454,7 @@ impl Parser {
                 if s.eq_ignore_ascii_case("event")
                     && matches!(self.peek(), Token::Ident(k) if k.eq_ignore_ascii_case("trigger")) =>
             {
-                self.advance(); // TRIGGER
-                let name = self.expect_ident_like()?;
-                self.consume_until_statement_boundary();
-                return Ok(Statement::ValidateOnly {
-                    kind: crate::ast::ValidateOnlyKind::EventTriggerName,
-                    names: alloc::vec![name],
-                });
+                return self.parse_alter_event_trigger();
             }
             Token::Ident(s) | Token::QuotedIdent(s)
                 if s.eq_ignore_ascii_case("large")

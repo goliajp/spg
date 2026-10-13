@@ -28,6 +28,11 @@ fn args(t: &TableRef) -> impl Iterator<Item = &Expr> {
         .chain(json_table)
 }
 
+/// Every FROM-position call argument.
+pub(crate) fn all(stmt: &SelectStatement) -> impl Iterator<Item = &Expr> {
+    items(stmt).flat_map(args)
+}
+
 /// Whether any FROM-position call's argument holds a subquery.
 pub(crate) fn have_subquery(stmt: &SelectStatement) -> bool {
     items(stmt)
