@@ -481,7 +481,7 @@ impl From<LexError> for ParseError {
 /// statement dispatch.
 pub fn parse_expression(input: &str) -> Result<Expr, ParseError> {
     let (tokens, offsets) = lexer::tokenize_with_offsets(input, lexer::Dialect::PG)
-        .map_err(|e| shape_lex_error(&e, input))?;
+        .map_err(|e| shape_lex_error(&e, input, false))?;
     let mut p = Parser::new(tokens);
     let expr = p
         .parse_expr(0)
@@ -505,7 +505,7 @@ pub fn parse_statement(input: &str) -> Result<Statement, ParseError> {
 /// PG's wording for a malformed or conflicting option list.
 pub fn parse_copy_options(tail: &str) -> Result<crate::ast::CopyOptions, ParseError> {
     let (tokens, offsets, merges) = lexer::tokenize_with_merges(tail, lexer::Dialect::PG)
-        .map_err(|e| shape_lex_error(&e, tail))?;
+        .map_err(|e| shape_lex_error(&e, tail, false))?;
     let mut p = Parser::new_with_dialect(tokens, false)
         .with_source(tail, &offsets)
         .with_merges(merges);
@@ -532,8 +532,8 @@ pub fn parse_statement_noting(
     input: &str,
     dialect: lexer::Dialect,
 ) -> Result<(Statement, Vec<String>), ParseError> {
-    let (mut tokens, offsets, merges) =
-        lexer::tokenize_with_merges(input, dialect).map_err(|e| shape_lex_error(&e, input))?;
+    let (mut tokens, offsets, merges) = lexer::tokenize_with_merges(input, dialect)
+        .map_err(|e| shape_lex_error(&e, input, false))?;
     let notices = truncate::identifiers(&mut tokens, dialect.speaks_mysql);
     // the grammar follows "is this MySQL", the lexer "does backslash escape"
     let mut p = Parser::new_with_dialect(tokens, dialect.speaks_mysql)
@@ -587,16 +587,13 @@ fn shape_syntax_error(e: ParseError, input: &str, offsets: &[usize]) -> ParseErr
     }
 }
 
-/// v7.39 (round 340, V56) — a lexer-level failure the way PG words it.
-/// Measured on 18.4: `unterminated quoted string at or near "'abc"`,
-/// `unterminated quoted identifier at or near ""abc"`, `unterminated /*
-/// comment at or near "/* x"` — the quoted part runs from the opening
-/// delimiter to the end of the input. SPG reported its own internal
-/// shape instead (`unterminated string literal at byte 7`), which named
-/// a byte offset no client can use.
-fn shape_lex_error(e: &lexer::LexError, input: &str) -> ParseError {
+/// A lexer-level failure the way PG words it: `unterminated quoted string
+/// at or near "'abc"`, quoting from the opening delimiter to the end of
+/// the input; a PL/pgSQL body's rest whole, its trailing blanks included.
+fn shape_lex_error(e: &lexer::LexError, input: &str, whole: bool) -> ParseError {
     use lexer::LexErrorKind as K;
-    let from_here = input.get(e.pos..).map(str::trim_end).unwrap_or("");
+    let rest = input.get(e.pos..).unwrap_or("");
+    let from_here = if whole { rest } else { rest.trim_end() };
     let message = match &e.kind {
         K::UnterminatedString => {
             alloc::format!("unterminated quoted string at or near \"{from_here}\"")
@@ -28123,9 +28120,8 @@ fn parse_plpgsql_body(body: &str) -> Result<PlPgSqlBlock, ParseError> {
     // starts, are what PostgreSQL's caret points at.
     let (tokens, offsets) =
         lexer::tokenize_with_offsets(body, lexer::Dialect::PG).map_err(|e| ParseError {
-            message: alloc::format!("plpgsql body lex error: {e}"),
-            token_pos: 0,
-            body_pos: None,
+            body_pos: u32::try_from(e.pos).ok(),
+            ..shape_lex_error(&e, body, true)
         })?;
     let mut parser = Parser::new(tokens).with_body_lines(body, &offsets);
     parser.body_src = Some((body.to_string(), offsets.clone()));

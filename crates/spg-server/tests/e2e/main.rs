@@ -540,6 +540,7 @@ mod e2e_pgwire_ssl;
 mod e2e_ping;
 mod e2e_plpgsql_any_statement_920;
 mod e2e_plpgsql_assignment_types_920;
+mod e2e_plpgsql_body_lex_error_920;
 mod e2e_plpgsql_case_920;
 mod e2e_plpgsql_constant_920;
 mod e2e_plpgsql_declare_collate_920;

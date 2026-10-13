@@ -13,7 +13,7 @@ use crate::lexer::{self, Token};
 /// not parse.
 pub fn parse_statements(input: &str) -> Result<Vec<Statement>, ParseError> {
     let (tokens, offsets, merges) = lexer::tokenize_with_merges(input, lexer::Dialect::PG)
-        .map_err(|e| shape_lex_error(&e, input))?;
+        .map_err(|e| shape_lex_error(&e, input, false))?;
     let mut p = Parser::new_with_dialect(tokens, false)
         .with_source(input, &offsets)
         .with_merges(merges);
