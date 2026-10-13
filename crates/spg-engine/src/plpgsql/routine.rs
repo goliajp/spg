@@ -57,7 +57,8 @@ pub(crate) fn with_arguments(
     }
     // an OUT parameter is a variable the body sets, NULL until it does; an
     // INOUT one is declared above with its argument
-    let outs = out_params(def);
+    let mut outs = out_params(def);
+    outs.extend(table_columns(def));
     for (name, ty, _) in outs.iter().filter(|o| !o.2) {
         declarations.push(PlPgSqlDeclare {
             name: name.clone(),
@@ -186,6 +187,35 @@ pub(crate) fn out_params(def: &FunctionDef) -> Vec<(String, String, bool)> {
             Some((name, ty.join(" "), inout))
         })
         .collect()
+}
+
+/// The columns of `RETURNS TABLE (…)`, which the body sets as OUT
+/// parameters.
+fn table_columns(def: &FunctionDef) -> Vec<(String, String, bool)> {
+    let r = def.returns.trim();
+    let Some(cols) = r
+        .get(..6)
+        .filter(|h| h.eq_ignore_ascii_case("table("))
+        .and_then(|_| r[6..].strip_suffix(')'))
+    else {
+        return Vec::new();
+    };
+    let column = |c: &str| {
+        let (name, ty) = c.trim().split_once(' ')?;
+        Some((name.to_ascii_lowercase(), String::from(ty.trim()), false))
+    };
+    cols.split(',').filter_map(column).collect()
+}
+
+/// The values of a routine's OUT parameters, a row `RETURN NEXT;` returns.
+pub(crate) fn out_row(
+    locals: &alloc::collections::BTreeMap<String, Value<'static>>,
+) -> Vec<Value<'static>> {
+    let Some(Value::Text(names)) = locals.get(OUTS) else {
+        return Vec::new();
+    };
+    let value = |n: &str| locals.get(n).cloned().unwrap_or(Value::Null);
+    names.split(',').map(value).collect()
 }
 
 /// A routine with OUT parameters returns them, when its body ends or

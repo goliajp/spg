@@ -2136,10 +2136,8 @@ pub struct PlPgSqlBlock {
     /// requires the `END <label>` that names one to agree with it, and
     /// refuses an end label on a block that has none.
     pub label: Option<String>,
-    /// v7.12.6 — `DECLARE var TYPE [:= init_expr];` declarations
-    /// preceding `BEGIN`. Empty when the body opens directly with
-    /// `BEGIN`. Declarations execute in order; each may reference
-    /// earlier-declared locals in its init expression.
+    /// the DECLARE section, run in order: an initial value may read the
+    /// locals declared before it
     pub declarations: Vec<PlPgSqlDeclare>,
     pub statements: Vec<PlPgSqlStmt>,
     /// `EXCEPTION WHEN <cond> [OR <cond>...] THEN <body>` handlers, tried
@@ -2147,14 +2145,11 @@ pub struct PlPgSqlBlock {
     pub exception_handlers: Vec<ExceptionHandler>,
 }
 
-/// v7.37.20 (20.10) — one `WHEN <cond> [OR <cond>...] THEN <body>`
-/// arm inside an EXCEPTION block.
+/// One `WHEN <cond> [OR <cond>...] THEN <body>` arm of an EXCEPTION block.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExceptionHandler {
-    /// Condition names (`OTHERS`, `unique_violation`, etc.). Multiple
-    /// conditions joined by `OR` share one handler body.
+    /// condition names (`OTHERS`, `unique_violation`), any of which matches
     pub conditions: Vec<String>,
-    /// Statements to run when a matching exception is caught.
     pub body: Vec<PlPgSqlStmt>,
 }
 
@@ -2230,9 +2225,12 @@ pub enum PlPgSqlStmtKind {
     },
     /// `RETURN <target>`: NEW / OLD / NULL in a trigger, or an expression
     Return(ReturnTarget),
-    /// v7.39 (read01 round 66) — `RETURN NEXT <expr>;`: append one row to the
-    /// set a SETOF function is building, and KEEP GOING. Not a return.
+    /// `RETURN NEXT <expr>;`: append one row to the set a SETOF function is
+    /// building, and keep going
     ReturnNext(Expr),
+    /// 9.2.0 — `RETURN NEXT;` in a function with OUT parameters (or
+    /// `RETURNS TABLE`): append a row of their current values
+    ReturnNextOut,
     /// `RETURN QUERY <select>`: append every row it yields, and keep going
     ReturnQuery(Box<SelectStatement>),
     /// v7.39 (read01 round 68) — `RETURN QUERY EXECUTE <sql expr>`: the dynamic
@@ -7849,6 +7847,7 @@ impl fmt::Display for PlPgSqlStmtKind {
                 write!(f, "{stmt} INTO {strict}{var}")
             }
             Self::ReturnNext(e) => write!(f, "RETURN NEXT {e}"),
+            Self::ReturnNextOut => f.write_str("RETURN NEXT"),
             Self::ReturnQuery(s) => write!(f, "RETURN QUERY {s}"),
             Self::ReturnQueryExecute { sql } => write!(f, "RETURN QUERY EXECUTE {sql}"),
             Self::Return(t) => match t {

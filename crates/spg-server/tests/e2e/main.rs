@@ -564,6 +564,7 @@ mod e2e_plpgsql_record_fields_920;
 mod e2e_plpgsql_record_targets_920;
 mod e2e_plpgsql_record_value_920;
 mod e2e_plpgsql_return_cast_920;
+mod e2e_plpgsql_return_next_out_920;
 mod e2e_plpgsql_routine_frames_920;
 mod e2e_plpgsql_sequence_refusals_920;
 mod e2e_plpgsql_stacked_fields_920;

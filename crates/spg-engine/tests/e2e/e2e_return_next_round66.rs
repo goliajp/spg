@@ -112,14 +112,14 @@ fn a_plpgsql_returns_table_names_its_columns() {
 
 #[test]
 fn return_next_outside_a_set_returning_function_is_an_error() {
-    // The sink is what makes the statement legal, and a scalar call has none.
+    // a function that returns no set is refused when it is created, as PG
+    // compiles its body then
     let mut e = seeded();
-    ok(
+    let msg = err(
         &mut e,
         "CREATE FUNCTION scalar_next(x int) RETURNS int AS $$ \
          BEGIN RETURN NEXT x; RETURN x; END; $$ LANGUAGE plpgsql",
     );
-    let msg = err(&mut e, "SELECT scalar_next(1)");
     assert!(
         msg.contains("cannot use RETURN NEXT in a non-SETOF function"),
         "{msg}"

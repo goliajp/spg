@@ -196,6 +196,10 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
                 "22005"
             } else if msg.contains("since it's declared NOT NULL") {
                 "22004"
+            } else if msg.contains("cannot have a parameter in function")
+                || msg.contains("RETURN NEXT in a non-SETOF function")
+            {
+                "42804"
             } else {
                 "42601"
             };
@@ -254,18 +258,14 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     // DECLARE CURSOR): 25P01 NO_ACTIVE_SQL_TRANSACTION.
     } else if msg.contains("can only be used in transaction blocks") {
         "25P01"
-    // v7.39 (bpchar epic) — CHAR(n)/VARCHAR(n) overflow is PG's 22001
-    // STRING_DATA_RIGHT_TRUNCATION.
+    // CHAR(n)/VARCHAR(n) overflow
     } else if msg.contains("value too long for type") {
         "22001"
-    // v7.39 (GUC knife 5) — PG's datetime input errors: field values
-    // that don't fit the calendar/DateStyle are 22008
-    // DATETIME_FIELD_OVERFLOW; malformed text is 22007
-    // INVALID_DATETIME_FORMAT.
+    // a datetime field the calendar cannot hold is 22008, malformed text
+    // 22007
     } else if msg.contains("date/time field value out of range")
-            // v7.39 (read01 timestamp.c) — arithmetic range family.
-            || msg.contains("timestamp out of range")
-            || msg.contains("interval out of range")
+        || msg.contains("timestamp out of range")
+        || msg.contains("interval out of range")
     {
         "22008"
     } else if msg.contains("unsupported Unicode escape sequence") {
@@ -274,8 +274,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         || msg.contains("invalid input syntax for type timestamp")
     {
         "22007"
-    // v7.39 (read01 utils/adt) — the generic bad-literal class
-    // (boolean, money, …) is 22P02 INVALID_TEXT_REPRESENTATION.
+    // the generic bad-literal class (boolean, money, …)
     } else if msg.contains("invalid input syntax for type")
         || msg.contains("invalid input value for enum ")
         || msg.contains("invalid Roman numeral")

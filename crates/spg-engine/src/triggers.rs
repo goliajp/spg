@@ -273,7 +273,7 @@ fn plpgsql_stmt_kind_name(kind: &PlPgSqlStmtKind) -> &'static str {
         PlPgSqlStmtKind::Case { .. } => "CASE",
         PlPgSqlStmtKind::Raise { .. } => "RAISE",
         PlPgSqlStmtKind::Return(_) => "RETURN",
-        PlPgSqlStmtKind::ReturnNext(_) => "RETURN NEXT",
+        PlPgSqlStmtKind::ReturnNext(_) | PlPgSqlStmtKind::ReturnNextOut => "RETURN NEXT",
         PlPgSqlStmtKind::ReturnQuery(_) => "RETURN QUERY",
         PlPgSqlStmtKind::EmbeddedSql(s) => crate::plpgsql::errors::embedded_kind(s),
         PlPgSqlStmtKind::Loop { .. } => "loop",
@@ -292,9 +292,6 @@ fn plpgsql_stmt_kind_name(kind: &PlPgSqlStmtKind) -> &'static str {
     }
 }
 
-/// 8.0.3 — callback a DO block registers so its writes run in place.
-/// Running them after the walk put every write outside the block's
-/// `EXCEPTION` clause, which could therefore catch nothing a write raised.
 mod call_stmt;
 mod case_stmt;
 pub(crate) mod context_text;
@@ -311,6 +308,7 @@ mod subquery_nodes;
 pub use scalar::call_plpgsql_scalar;
 pub(crate) use scalar::call_plpgsql_scalar_live;
 
+/// How a DO block runs its writes in place, inside its EXCEPTION clause.
 pub type WriteResolver<'a> = dyn Fn(&spg_sql::ast::Statement) -> Result<(), TriggerError> + 'a;
 
 /// 8.0.3 — what a protected block asks of its savepoint.
@@ -601,18 +599,19 @@ fn run_stmts<'s>(
             PlPgSqlStmtKind::Return(target) => {
                 return Ok(BodyOutcome::Return(target.clone()));
             }
-            // v7.39 (read01 round 66) — `RETURN NEXT <expr>`: append one row and
-            // KEEP GOING. It is not a return.
-            PlPgSqlStmtKind::ReturnNext(e) => {
+            // `RETURN NEXT [<expr>]`: append one row and keep going
+            PlPgSqlStmtKind::ReturnNext(_) | PlPgSqlStmtKind::ReturnNextOut => {
                 let sink = ctx
                     .set_sink
                     .ok_or_else(|| TriggerError::UnsupportedConstruct {
                         function: ctx.function.into(),
-                        // PG's wording.
-                        detail: alloc::string::String::from(
-                            "cannot use RETURN NEXT in a non-SETOF function",
-                        ),
+                        detail: "cannot use RETURN NEXT in a non-SETOF function".into(),
                     })?;
+                // with OUT parameters, the row of their values
+                let PlPgSqlStmtKind::ReturnNext(e) = &stmt.kind else {
+                    sink.borrow_mut().push(crate::plpgsql::out_row(locals));
+                    continue;
+                };
                 let v = eval_with_new_old_and_locals(
                     e,
                     current_new.as_ref(),

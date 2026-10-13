@@ -7995,19 +7995,13 @@ impl Parser {
             }
             _ => {}
         }
-        // v7.37.20 (20.11) — RETURN QUERY <select> / RETURN QUERY
-        // EXECUTE <expr>. In a DO block context RETURN QUERY has no
-        // caller-visible effect (blocks don't return sets), so we
-        // desugar it identically to PERFORM: parse the SELECT (or
-        // EXECUTE dynamic) as embedded SQL that runs for side
-        // effects and discards the result. RETURN NEXT <expr>
-        // (single-row accumulator) queues with v7.40 SETOF function
-        // infrastructure.
-        // v7.39 (read01 round 66) — `RETURN NEXT <expr>`: append a row to the set
-        // and keep going.
+        // `RETURN NEXT [<expr>]`: append a row to the set and keep going
         if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("next"))
         {
             self.advance();
+            if matches!(self.peek(), Token::Semicolon) {
+                return Ok(PlPgSqlStmtKind::ReturnNextOut);
+            }
             let e = self.parse_expr(0)?;
             return Ok(PlPgSqlStmtKind::ReturnNext(e));
         }

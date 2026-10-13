@@ -17,7 +17,7 @@ mod row_types;
 pub(crate) mod types;
 
 pub(crate) use routine::{
-    alias_key, alias_pairs, out_params, out_value, routine_label, row_value, set_local,
+    alias_key, alias_pairs, out_params, out_row, out_value, routine_label, row_value, set_local,
     with_arguments,
 };
 pub(crate) use row_types::{as_composite, row_type, row_type_name};

@@ -51,7 +51,16 @@ impl Engine {
                 .call_plpgsql_setof_fn(def, arg_values)
                 .map_err(EngineError::Eval)?;
             let Some((ty, comp)) = &row_type else {
-                let cols = setof_column_shape(&declared, name, alias, out_rows.first());
+                let mut cols = setof_column_shape(&declared, name, alias, out_rows.first());
+                // with OUT parameters, the set's columns are named after them
+                let outs = crate::plpgsql::out_params(def);
+                if !outs.is_empty() && !upper.starts_with("TABLE(") {
+                    let ty = |i: usize| out_rows.first().and_then(|r| r.get(i)?.data_type());
+                    let column = |(i, (n, _, _)): (usize, &(String, String, bool))| {
+                        ColumnSchema::new(n.clone(), ty(i).unwrap_or(DataType::Text), true)
+                    };
+                    cols = outs.iter().enumerate().map(column).collect();
+                }
                 return Ok((out_rows.into_iter().map(Row::new).collect(), cols));
             };
             // a row RETURN NEXT gave whole is its fields, in t's order

@@ -11,7 +11,7 @@ use spg_sql::ast::{
     CastTarget, CreateFunctionStatement, Expr, FunctionArgMode, FunctionArgType, FunctionBody,
     FunctionReturn, Literal, Statement,
 };
-use spg_sql::lexer::Token;
+use spg_sql::lexer::{Dialect, Token};
 
 use crate::{Engine, EngineError};
 
@@ -30,28 +30,38 @@ impl Engine {
                     "off" | "false" | "0" | "no"
                 )
             });
-        // a VOID function's RETURN carries nothing, nor one with OUT
-        // parameters, whose values are the result
-        let outs = s
-            .args
-            .iter()
-            .any(|a| matches!(a.mode, FunctionArgMode::Out | FunctionArgMode::InOut));
-        if let (false, FunctionBody::PlPgSql { src, .. }) = (off, &s.body)
-            && (outs || matches!(s.returns, FunctionReturn::Void))
-            && returns_a_value(src)
-        {
-            let to = if outs {
-                "with OUT parameters"
-            } else {
-                "returning void"
+        // a VOID function's RETURN carries nothing, nor one returning a set,
+        // nor one with OUT parameters (RETURNS TABLE's columns are), whose
+        // values are the result
+        let returns = match &s.returns {
+            FunctionReturn::Other(r) => r.to_ascii_uppercase(),
+            _ => String::new(),
+        };
+        let set = returns.starts_with("SETOF ") || returns.starts_with("TABLE(");
+        let outs = returns.starts_with("TABLE(")
+            || s.args
+                .iter()
+                .any(|a| matches!(a.mode, FunctionArgMode::Out | FunctionArgMode::InOut));
+        if let (false, FunctionBody::PlPgSql { src, .. }) = (off, &s.body) {
+            let to = match (set, outs) {
+                (true, _) => Some("returning set\nHINT:  Use RETURN NEXT or RETURN QUERY."),
+                (false, true) => Some("with OUT parameters"),
+                _ => matches!(s.returns, FunctionReturn::Void).then_some("returning void"),
             };
-            return Err(EngineError::Unsupported(alloc::format!(
-                "RETURN cannot have a parameter in function {to}"
-            )));
+            if let Some((to, at)) = to.zip(returned(src)) {
+                let message = alloc::format!("RETURN cannot have a parameter in function {to}");
+                return Err(at_body(message, at));
+            }
+            return_next_fits(src, set, outs)?;
         }
         // a variable a PL/pgSQL body assigns to must be one it declares
         if let (false, FunctionBody::PlPgSql { block, src }) = (off, &s.body) {
-            let params: Vec<String> = s.args.iter().filter_map(|a| a.name.clone()).collect();
+            let mut params: Vec<String> = s.args.iter().filter_map(|a| a.name.clone()).collect();
+            // and RETURNS TABLE's columns, which it sets as OUT parameters
+            if let Some(cols) = returns.strip_prefix("TABLE(") {
+                let name = |c: &str| c.split_whitespace().next().map(str::to_ascii_lowercase);
+                params.extend(cols.trim_end_matches(')').split(',').filter_map(name));
+            }
             spg_sql::plpgsql_scope::check_body(block, src, &params).map_err(EngineError::Parse)?;
         }
         // a PL/pgSQL body that does not parse is refused here, as PG does
@@ -181,16 +191,57 @@ fn bind_args(
     )
 }
 
-/// Whether a PL/pgSQL body's text has a `RETURN` with a value: `RETURN
-/// NULL` and `RETURN;` parse alike, and only the text tells them apart.
-fn returns_a_value(src: &str) -> bool {
-    let word = |t: &Token, w: &str| matches!(t, Token::Ident(s) if s.eq_ignore_ascii_case(w));
-    spg_sql::lexer::tokenize(src).is_ok_and(|tokens| {
-        tokens.windows(2).any(|p| {
-            word(&p[0], "return")
-                && p[1] != Token::Semicolon
-                && !word(&p[1], "next")
-                && !word(&p[1], "query")
-        })
+/// A body's `RETURN NEXT`s as PG compiles them: only in a function that
+/// returns a set, with no value when OUT parameters are the row and with
+/// one otherwise.
+fn return_next_fits(src: &str, set: bool, outs: bool) -> Result<(), EngineError> {
+    let Some((at, then, value)) = returned_next(src) else {
+        return Ok(());
+    };
+    let (message, at) = match value {
+        _ if !set => ("cannot use RETURN NEXT in a non-SETOF function", at),
+        true if outs => (
+            "RETURN NEXT cannot have a parameter in function with OUT parameters",
+            then,
+        ),
+        false if !outs => ("missing expression at or near \";\"", then),
+        _ => return Ok(()),
+    };
+    Err(at_body(String::from(message), at))
+}
+
+/// An error in a body's text at byte `at`, which the caret points to.
+fn at_body(message: String, at: usize) -> EngineError {
+    let body_pos = u32::try_from(at).ok();
+    EngineError::Parse(spg_sql::parser::ParseError {
+        message,
+        token_pos: 0,
+        body_pos,
     })
+}
+
+/// Where a PL/pgSQL body's first `RETURN` with a value has it: `RETURN
+/// NULL` and `RETURN;` parse alike, and only the text tells them apart.
+fn returned(src: &str) -> Option<usize> {
+    let word = |t: &Token, w: &str| matches!(t, Token::Ident(s) if s.eq_ignore_ascii_case(w));
+    let (tokens, offsets) = spg_sql::lexer::tokenize_with_offsets(src, Dialect::PG).ok()?;
+    let i = tokens.windows(2).position(|p| {
+        word(&p[0], "return")
+            && p[1] != Token::Semicolon
+            && !word(&p[1], "next")
+            && !word(&p[1], "query")
+    })?;
+    offsets.get(i + 1).copied()
+}
+
+/// Where a body's first `RETURN NEXT` is, where what follows it is, and
+/// whether that is a value rather than the `;`.
+fn returned_next(src: &str) -> Option<(usize, usize, bool)> {
+    let word = |t: &Token, w: &str| matches!(t, Token::Ident(s) if s.eq_ignore_ascii_case(w));
+    let (tokens, offsets) = spg_sql::lexer::tokenize_with_offsets(src, Dialect::PG).ok()?;
+    let i = tokens
+        .windows(2)
+        .position(|p| word(&p[0], "return") && word(&p[1], "next"))?;
+    let value = tokens.get(i + 2) != Some(&Token::Semicolon);
+    Some((*offsets.get(i)?, *offsets.get(i + 2)?, value))
 }
