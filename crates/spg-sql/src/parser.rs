@@ -14020,17 +14020,12 @@ impl Parser {
             },
         ] = items.as_slice()
             && name == "__record_expand"
-        {
-            let Some(Expr::FunctionCall {
+            && let Some(Expr::FunctionCall {
                 name: inner_name,
                 args: inner_args,
                 ..
             }) = args.first()
-            else {
-                return Err(self.err(
-                    "(<expr>).* expands a function's record — it needs a function call".into(),
-                ));
-            };
+        {
             if from.is_some() {
                 return Err(self.err(
                     "(<fn>).* over a FROM clause is not supported — call the function in FROM"

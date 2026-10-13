@@ -647,6 +647,7 @@ mod e2e_routine_body_forms_920;
 mod e2e_routine_defaults_920;
 mod e2e_row_locks_round297;
 mod e2e_row_redo_920;
+mod e2e_row_star_920;
 mod e2e_row_types_920;
 mod e2e_rule_recursion_920;
 mod e2e_scalar_fn_in_from_920;

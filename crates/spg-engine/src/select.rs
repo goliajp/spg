@@ -4,6 +4,7 @@
 //! bare-SELECT entry points and drive the non-trivial SELECT shapes.
 
 mod record_fn;
+mod row_fields;
 mod setof;
 
 use crate::eval::NO_FUNCTION_HINT;
@@ -3415,13 +3416,8 @@ impl Engine {
             probe.limit_with_ties = false;
             self.exec_select_cancel_inner(&probe, cancel, as_role)?;
         }
-        // v7.39 (read01 round 74) — lower `(f(args)).*`. Naming a record's fields
-        // takes the catalog, so the parser leaves a marker and the rewrite lands
-        // here: the call moves into a LATERAL FROM item and the item becomes one
-        // reference per declared column. `SELECT 'p', (rows_of(2)).*` is
-        // `SELECT 'p', __rec.id, __rec.v FROM rows_of(2) AS __rec` — reusing the
-        // set-returning FROM machinery of rounds 65 and 69 rather than growing a
-        // second one.
+        // `(x).*`, a marker the parser leaves: a call moves into a LATERAL
+        // FROM item, a composite value's fields become one item each
         if let Some(lowered) = self.lower_record_expansion(stmt)? {
             return self.exec_select_cancel_inner(&lowered, cancel, as_role);
         }
