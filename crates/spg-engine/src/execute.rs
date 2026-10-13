@@ -2862,26 +2862,8 @@ impl Engine {
                             self.require_type_owner(n, n)?;
                         }
                     }
-                    // v7.39 (round 708) — the shipped languages are
-                    // required; anything else does not exist. Both wordings
-                    // are PG18 measurements.
-                    K::LanguageName => {
-                        // One name per statement; PG errors on the first
-                        // either way, so `first` says what the loop only
-                        // implied (clippy: never actually loops).
-                        if let Some(n) = names.first() {
-                            let lc = n.to_ascii_lowercase();
-                            return Err(EngineError::Unsupported(match lc.as_str() {
-                                "plpgsql" => alloc::format!(
-                                    "cannot drop language {lc} because extension {lc} requires it"
-                                ),
-                                "sql" | "internal" | "c" => alloc::format!(
-                                    "cannot drop language {lc} because it is required by the database system"
-                                ),
-                                _ => alloc::format!("language \"{n}\" does not exist"),
-                            }));
-                        }
-                    }
+                    K::LanguageName => self.drop_language(&names)?,
+                    K::LanguageExists => self.alter_language(&names)?,
                     K::EventTriggerName => {
                         if let Some(n) = names.first() {
                             return Err(EngineError::Unsupported(alloc::format!(

@@ -87,6 +87,11 @@ impl Engine {
             let class = PG_CONVERSION;
             return Ok(Some((CommentTarget::Object { class, oid }, builtin)));
         }
+        if kind == "language" {
+            let oid = crate::languages::language_oid(name)?;
+            let class = crate::languages::PG_LANGUAGE;
+            return Ok(Some((CommentTarget::Object { class, oid }, false)));
+        }
         if kind == "collation" {
             let oid = match self.collation_named(name)? {
                 CollationFound::User(key) => self.collation_oid(&key).unwrap_or(0),

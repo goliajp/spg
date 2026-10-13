@@ -301,6 +301,7 @@ mod e2e_json_input_errors_920;
 mod e2e_json_path;
 mod e2e_json_timestamptz_wire_v7409;
 mod e2e_key_wait_holds_table_920;
+mod e2e_language_ddl_920;
 mod e2e_ledger_red_l3_v7381;
 mod e2e_limits;
 mod e2e_logical_tx_920;

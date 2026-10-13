@@ -40,8 +40,8 @@ impl Engine {
         let Some(name) = operands.first() else {
             return Ok(false);
         };
-        let installed = name.eq_ignore_ascii_case(ALWAYS_INSTALLED)
-            || self.active_catalog().extensions().contains_key(name);
+        let installed =
+            name == ALWAYS_INSTALLED || self.active_catalog().extensions().contains_key(name);
         if installed {
             let message = format!("extension \"{name}\" already exists");
             if if_not_exists {
@@ -60,7 +60,7 @@ impl Engine {
         }
         if !crate::system_catalog::INSTALLED_EXTENSIONS
             .iter()
-            .any(|(e, _)| e.eq_ignore_ascii_case(name))
+            .any(|(e, _)| e == name)
         {
             self.warning(format!(
                 "extension \"{name}\" is not provided by this build; SPG \
@@ -97,7 +97,7 @@ impl Engine {
             // PG drops PL/pgSQL when nothing depends on it (measured). SPG's
             // PL/pgSQL is not an installed extension but the engine itself,
             // so the statement succeeds, says so, and the language stays.
-            if name.eq_ignore_ascii_case(ALWAYS_INSTALLED) {
+            if name == ALWAYS_INSTALLED {
                 self.warning(format!(
                     "extension \"{name}\" is built into SPG and was not removed"
                 ));

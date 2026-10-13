@@ -405,7 +405,8 @@ pub enum ValidateOnlyKind {
     ExtensionAvailable,
     /// `ALTER TYPE <t> <a no-op form>`: the type must exist.
     TypeName,
-    /// `DROP LANGUAGE <l>`: unknown, or required by the system.
+    /// `DROP LANGUAGE <l>`: unknown, or required by the system; preceded
+    /// by an empty name for `IF EXISTS`.
     LanguageName,
     /// An event trigger name; there are none.
     EventTriggerName,
@@ -425,6 +426,8 @@ pub enum ValidateOnlyKind {
     /// later discriminant). Unlike `RoleName`'s statements it is not a query,
     /// so a later `SET TRANSACTION ISOLATION LEVEL` still succeeds (PG 18.6).
     SessionAuthorization,
+    /// 9.2.0 — `ALTER LANGUAGE <l> …`: the language must exist.
+    LanguageExists,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -3662,17 +3665,7 @@ pub struct UpdateStatement {
     pub table_qualified: bool,
     /// v7.39 (round 646) — `UPDATE ONLY t` / `DELETE FROM ONLY t`: apply
     /// to `t`'s own rows and not to anything that descends from it.
-    ///
-    /// Round 644 taught the FROM clause the keyword and left DML behind
-    /// because it needed a field here, and this struct carries a warning
-    /// that round 413 measured widening it in place overflowing the
-    /// parser's nesting stack. That warning was about `from_sources`, a
-    /// struct wide enough to need boxing; a `bool` lands in the padding
-    /// already present — same as `CreateTableStatement::temporary`.
-    ///
-    /// It also earns its keep beyond the spelling: the inheritance
-    /// fan-out needs a way to say "the parent's own rows" as a
-    /// statement, or running one on the parent recurses forever.
+    /// The inheritance fan-out runs one on the parent's own rows this way.
     pub only: bool,
     /// v7.39 (round 241) — `UPDATE t [AS] alias SET …`: the name the
     /// statement's expressions refer to the target row by. PG allows the
@@ -3708,17 +3701,7 @@ pub struct DeleteStatement {
     pub table_qualified: bool,
     /// v7.39 (round 646) — `DELETE FROM ONLY t`, the sibling of `UpdateStatement::only`: apply
     /// to `t`'s own rows and not to anything that descends from it.
-    ///
-    /// Round 644 taught the FROM clause the keyword and left DML behind
-    /// because it needed a field here, and this struct carries a warning
-    /// that round 413 measured widening it in place overflowing the
-    /// parser's nesting stack. That warning was about `from_sources`, a
-    /// struct wide enough to need boxing; a `bool` lands in the padding
-    /// already present — same as `CreateTableStatement::temporary`.
-    ///
-    /// It also earns its keep beyond the spelling: the inheritance
-    /// fan-out needs a way to say "the parent's own rows" as a
-    /// statement, or running one on the parent recurses forever.
+    /// The inheritance fan-out runs one on the parent's own rows this way.
     pub only: bool,
     /// v7.39 (round 241) — `DELETE FROM t [AS] alias USING …`: the name
     /// the WHERE / RETURNING expressions refer to the target row by.
@@ -6615,8 +6598,14 @@ impl fmt::Display for Statement {
                     write!(f, "ALTER LARGE OBJECT {}", names.join(", "))
                 }
                 ValidateOnlyKind::TypeName => write!(f, "ALTER TYPE {}", names.join(", ")),
-                ValidateOnlyKind::LanguageName => {
-                    write!(f, "DROP LANGUAGE {}", names.join(", "))
+                ValidateOnlyKind::LanguageName => match names.split_first() {
+                    Some((first, rest)) if first.is_empty() => {
+                        write!(f, "DROP LANGUAGE IF EXISTS {}", rest.join(", "))
+                    }
+                    _ => write!(f, "DROP LANGUAGE {}", names.join(", ")),
+                },
+                ValidateOnlyKind::LanguageExists => {
+                    write!(f, "ALTER LANGUAGE {}", names.join(", "))
                 }
                 ValidateOnlyKind::ExtensionInstalled => match names.split_first() {
                     Some((first, rest)) if first.is_empty() => {

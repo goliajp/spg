@@ -88,6 +88,13 @@ pub(super) fn ddl_object(sql: &str, verb: &str) -> String {
     if starts("DEFAULT CONVERSION") {
         return format!("{verb} CONVERSION");
     }
+    // a language with no HANDLER is made as the extension of that name
+    let handler = sql
+        .split_ascii_whitespace()
+        .any(|w| w.eq_ignore_ascii_case("handler"));
+    if verb == "CREATE" && starts("LANGUAGE") && !handler {
+        return String::from("CREATE EXTENSION");
+    }
     if let Some(p) = PHRASES.iter().find(|p| starts(p)) {
         return format!("{verb} {p}");
     }

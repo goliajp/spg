@@ -150,6 +150,7 @@ mod join_using;
 mod joinfold;
 pub mod json;
 pub mod json_errors;
+mod languages;
 pub mod largeobject;
 mod limit_expr;
 mod lock_waits;

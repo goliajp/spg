@@ -773,6 +773,7 @@ mod collation;
 mod conversion;
 mod default_privileges;
 mod fn_column_defs;
+mod language;
 mod plpgsql_case;
 mod plpgsql_declare;
 mod plpgsql_diagnostics;
@@ -1175,6 +1176,7 @@ impl Parser {
                 | "conversion"
                 | "collation"
                 | "aggregate"
+                | "language"
         ) && !self.at_ts_configuration()
         {
             self.consume_until_statement_boundary();
@@ -3563,19 +3565,7 @@ impl Parser {
                         if s.eq_ignore_ascii_case("language")
                             || s.eq_ignore_ascii_case("procedural") =>
                     {
-                        let kind = crate::ast::ValidateOnlyKind::LanguageName;
-                        self.advance();
-                        if matches!(self.peek(), Token::Ident(k) if k.eq_ignore_ascii_case("language"))
-                        {
-                            self.advance();
-                        }
-                        let if_exists = self.consume_if_exists();
-                        let names = self.take_comma_separated_names();
-                        self.consume_until_statement_boundary();
-                        if if_exists {
-                            return Ok(Statement::Empty);
-                        }
-                        Ok(Statement::ValidateOnly { kind, names })
+                        Ok(self.parse_drop_language())
                     }
                     Token::Ident(s) | Token::QuotedIdent(s)
                         if s.eq_ignore_ascii_case("aggregate") =>
@@ -5013,6 +5003,13 @@ impl Parser {
                 self.consume_mysql_routine_body();
                 Ok(Statement::Empty)
             }
+            Token::Ident(s) | Token::QuotedIdent(s)
+                if ["language", "trusted", "procedural"]
+                    .iter()
+                    .any(|k| s.eq_ignore_ascii_case(k)) =>
+            {
+                self.parse_create_language(false)
+            }
             // CREATE forms a dump may carry that have no effect here
             Token::Ident(s) | Token::QuotedIdent(s)
                 if matches!(
@@ -5022,7 +5019,6 @@ impl Parser {
                         | "operator"
                         | "cast"
                         | "aggregate"
-                        | "language"
                         | "statistics"
                         | "event"
                         | "text"
@@ -5031,11 +5027,7 @@ impl Parser {
                         | "large"
                 ) =>
             {
-                // DATABASE is the one member of this list PG refuses
-                // inside a transaction block; the rest (ROLE, CAST,
-                // TABLESPACE, …) it runs there quite happily, so only
-                // this one is named. Still a no-op otherwise — SPG is
-                // single-database.
+                // of these, PG refuses only DATABASE inside a transaction
                 let is_database = s.eq_ignore_ascii_case("database");
                 // The name is the first token after DATABASE, past an
                 // `IF NOT EXISTS`.
@@ -5098,6 +5090,11 @@ impl Parser {
             self.parse_create_function_after_keyword(or_replace, true)
         } else if s.eq_ignore_ascii_case("aggregate") {
             self.parse_create_aggregate(or_replace)
+        } else if ["language", "trusted", "procedural"]
+            .iter()
+            .any(|k| s.eq_ignore_ascii_case(k))
+        {
+            self.parse_create_language(or_replace)
         } else if s.eq_ignore_ascii_case("trigger") {
             self.advance();
             self.parse_create_trigger_after_keyword(or_replace)
@@ -10636,6 +10633,9 @@ impl Parser {
                 let word = s.to_ascii_lowercase();
                 if word == "statistics" {
                     return self.parse_alter_statistics();
+                }
+                if word == "language" {
+                    return Ok(self.parse_alter_language());
                 }
                 if matches!(word.as_str(), "view" | "function" | "materialized")
                     && let Some(stmt) = self.parse_alter_other(&word)?
