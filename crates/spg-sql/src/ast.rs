@@ -4783,23 +4783,9 @@ pub struct TableRef {
     /// sa, public`: `SELECT a FROM public.t` reads `public`'s.
     pub qualified: bool,
     pub alias: Option<String>,
-    /// v7.39 (round 644) — `FROM ONLY t`: do not descend into `t`'s
-    /// children.
-    ///
-    /// The keyword used to be absorbed at parse time, on the reasoning
-    /// that SPG's inheritance children are separate relations a plain
-    /// scan does not descend into — so ONLY already described what the
-    /// scan did. That stopped being true when a partition parent
-    /// started unioning its children: measured, `SELECT count(*) FROM
-    /// ONLY <partitioned parent>` answered 2 where PG answers 0.
+    /// `FROM ONLY t`: do not descend into `t`'s children
     pub only: bool,
-    /// v6.10.2 — `AS OF SEGMENT '<id>'` cold-tier time-travel.
-    /// When `Some(id)`, the scan restricts to rows that live in
-    /// segment `<id>` only — useful for forensic inspection of a
-    /// specific freezer-emitted segment without exposing the hot
-    /// tier. `AS OF TIMESTAMP <ts>` (PG-flavoured time travel)
-    /// is STABILITY carve-out for v6.10 — needs the freezer to
-    /// stamp each segment with a wall-clock at creation time.
+    /// `AS OF SEGMENT '<id>'`: read only the rows of that cold-tier segment
     pub as_of_segment: Option<u32>,
     /// v7.11.7 — `FROM unnest(<expr>) [AS] <alias>` set-returning
     /// source. When `Some`, `name` is the alias (defaulting to
@@ -4811,12 +4797,12 @@ pub struct TableRef {
     /// (mailrs round-6 S5) widens to UNNEST in any FROM-list
     /// position (cross-join with regular tables).
     pub unnest_expr: Option<Box<Expr>>,
-    /// v7.13.2 — mailrs round-6 S5. PG-standard
-    /// `UNNEST(<arr>) AS alias(col_name)` column-list aliasing:
-    /// when non-empty, the first entry overrides the projected
-    /// column name for the unnested column. Empty = fall back to
-    /// the table alias (pre-v7.13.2 behaviour).
+    /// `f(…) AS alias(col, …)`: the names the item's columns take; empty
+    /// for none
     pub unnest_column_aliases: Vec<String>,
+    /// 9.2.0 — `f(…) AS [alias](col type, …)`: the column definition list a
+    /// function returning `record` takes
+    pub column_defs: Vec<(String, CastTarget)>,
     /// `WITH ORDINALITY` on an unnest-channel SRF — when true, the
     /// row-stream gains a trailing BIGINT column counting rows
     /// from 1 in element order. PG names it `ordinality`; a second
@@ -4957,6 +4943,7 @@ impl TableRef {
             only: _,
             as_of_segment: _,
             unnest_column_aliases: _,
+            column_defs: _,
             with_ordinality: _,
             scalar_fn_item,
             from_target_list: _,
@@ -5020,6 +5007,7 @@ impl TableRef {
             only: _,
             as_of_segment: _,
             unnest_column_aliases: _,
+            column_defs: _,
             with_ordinality: _,
             scalar_fn_item: _,
             from_target_list: _,
@@ -5091,6 +5079,7 @@ impl TableRef {
             only: _,
             as_of_segment: _,
             unnest_column_aliases: _,
+            column_defs: _,
             with_ordinality: _,
             scalar_fn_item: _,
             from_target_list: _,

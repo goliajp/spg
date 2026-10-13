@@ -775,6 +775,7 @@ mod alter_other;
 mod collation;
 mod conversion;
 mod default_privileges;
+mod fn_column_defs;
 mod plpgsql_case;
 mod plpgsql_declare;
 mod plpgsql_diagnostics;
@@ -14056,7 +14057,7 @@ impl Parser {
                 rows_from: None,
                 json_table: None,
                 scalar_fn_item: false,
-                from_target_list: false,
+                ..Default::default()
             };
             items = alloc::vec![SelectItem::Wildcard];
             from = Some(FromClause {
@@ -19883,8 +19884,7 @@ impl Parser {
                 table_fn_call: None,
                 rows_from: None,
                 json_table: None,
-                scalar_fn_item: false,
-                from_target_list: false,
+                ..Default::default()
             });
         }
         // `jsonb_to_recordset(J) AS t(a int, b text)` / `jsonb_to_record`
@@ -19990,7 +19990,7 @@ impl Parser {
                 // regexp_matches returns text[], a base type: `SELECT m FROM
                 // regexp_matches(…) AS m` is the array, not a composite wrapping it.
                 scalar_fn_item: true,
-                from_target_list: false,
+                ..Default::default()
             });
         }
         // v7.37.17 (17.6 siblings) — `jsonb_array_elements[_text](<expr>)`
@@ -20094,7 +20094,7 @@ impl Parser {
                 // row type is that scalar: `SELECT j FROM jsonb_array_elements('[1]') j`
                 // is `1`, not `(1)`. WITH ORDINALITY makes it a real two-column item.
                 scalar_fn_item: !with_ordinality,
-                from_target_list: false,
+                ..Default::default()
             };
             return Ok(if correlated {
                 Self::wrap_correlated_srf(tref)
@@ -20240,7 +20240,7 @@ impl Parser {
                     rows_from: Some(generic),
                     json_table: None,
                     scalar_fn_item: false,
-                    from_target_list: false,
+                    ..Default::default()
                 };
                 return Ok(if correlated {
                     Self::wrap_correlated_srf(tref)
@@ -20275,7 +20275,7 @@ impl Parser {
                 rows_from: None,
                 json_table: None,
                 scalar_fn_item: false,
-                from_target_list: false,
+                ..Default::default()
             };
             return Ok(if correlated {
                 Self::wrap_correlated_srf(tref)
@@ -20337,7 +20337,7 @@ impl Parser {
                 rows_from: None,
                 json_table: None,
                 scalar_fn_item: false,
-                from_target_list: false,
+                ..Default::default()
             };
             return Ok(if correlated {
                 Self::wrap_correlated_srf(tref)
@@ -20440,7 +20440,7 @@ impl Parser {
                 )));
             }
             let with_ordinality = self.absorb_with_ordinality();
-            let (alias_ident, column_aliases) = self.parse_optional_alias_with_columns()?;
+            let (alias_ident, column_aliases) = self.parse_alias_refusing_defs()?;
             let name = alias_ident
                 .clone()
                 .unwrap_or_else(|| "generate_series".to_string());
@@ -20462,7 +20462,7 @@ impl Parser {
                 rows_from: None,
                 json_table: None,
                 scalar_fn_item: false,
-                from_target_list: false,
+                ..Default::default()
             };
             return Ok(if correlated {
                 Self::wrap_correlated_srf(tref)
@@ -21037,11 +21037,7 @@ impl Parser {
                 self.peek()
             )));
         }
-        let Some(alias) = alias_opt else {
-            return Err(self.err(alloc::format!(
-                "{fn_name}(...) needs a column-definition list, e.g. AS t(a int, b text)"
-            )));
-        };
+        let alias = alias_opt.unwrap_or_else(|| fn_name.clone());
         self.advance(); // (
         let mut coldefs: Vec<(String, crate::ast::CastTarget)> = Vec::new();
         loop {
@@ -21122,7 +21118,7 @@ impl Parser {
                     rows_from: None,
                     json_table: None,
                     scalar_fn_item: false,
-                    from_target_list: false,
+                    ..Default::default()
                 },
                 joins: Vec::new(),
             })
@@ -21179,6 +21175,7 @@ impl Parser {
     /// Out-of-line: the caller sits on the FROM recursion chain.
     #[inline(never)]
     fn parse_table_fn_ref(&mut self) -> Result<TableRef, ParseError> {
+        let start = self.pos;
         let fn_name = match self.advance() {
             Token::Ident(s) | Token::QuotedIdent(s) => s.to_ascii_lowercase(),
             _ => unreachable!("caller peeked an ident"),
@@ -21206,12 +21203,15 @@ impl Parser {
         // counter column rides after the function's own, and the alias list
         // names it.
         let with_ordinality = self.absorb_with_ordinality();
-        let (alias_ident, unnest_column_aliases) = self.parse_optional_alias_with_columns()?;
+        let (alias_ident, unnest_column_aliases, column_defs, defs_at) = self.parse_fn_alias()?;
         let name = alias_ident.clone().unwrap_or_else(|| fn_name.clone());
+        // what a refusal of the list, or of its absence, points at
         Ok(TableRef {
+            token: SrcToken::at(defs_at.unwrap_or(start)),
             name,
             alias: alias_ident,
             unnest_column_aliases,
+            column_defs,
             with_ordinality,
             table_fn_call: Some(Box::new((fn_name, args))),
             ..Default::default()
@@ -21292,8 +21292,7 @@ impl Parser {
                 columns,
                 passing,
             })),
-            scalar_fn_item: false,
-            from_target_list: false,
+            ..Default::default()
         })
     }
 

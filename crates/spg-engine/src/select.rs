@@ -3,6 +3,7 @@
 //! modularisation). These `impl Engine` methods are dispatched from the
 //! bare-SELECT entry points and drive the non-trivial SELECT shapes.
 
+mod record_fn;
 mod setof;
 
 use crate::eval::NO_FUNCTION_HINT;
@@ -5478,13 +5479,7 @@ impl Engine {
             // v7.39 (read01 round 65) — a set-returning USER function in FROM
             // (`FROM rows_of(2)`). Its body runs through the real executor, like
             // every other function body since round 63.
-            other => {
-                let alias = primary.alias.as_deref();
-                if self.returns_a_set(other) {
-                    return self.exec_setof_user_function(other, args, alias);
-                }
-                self.scalar_fn_row(other, args, alias)
-            }
+            other => self.user_fn_item(other, args, primary),
         }
     }
 
@@ -11046,7 +11041,7 @@ fn rewrite_agg_before_window(stmt: &SelectStatement) -> Option<SelectStatement> 
         rows_from: None,
         json_table: None,
         scalar_fn_item: false,
-        from_target_list: false,
+        ..Default::default()
     };
     // Outer window query over the derived rows: aggregates → __aggN column refs.
     let mut outer_items = stmt.items.clone();
