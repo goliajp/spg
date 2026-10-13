@@ -62,6 +62,9 @@ impl Parser {
         } else {
             (None, whole)
         };
+        if let Some(e) = super::array_names::internal_array_element(&ty) {
+            ty = alloc::format!("{e}[]");
+        }
         for _ in 0..dims {
             ty.push_str("[]");
         }

@@ -769,6 +769,7 @@ pub fn syntax_error_position(
 
 mod aggregate;
 mod alter_other;
+mod array_names;
 mod collation;
 mod conversion;
 mod default_privileges;
@@ -5549,6 +5550,9 @@ impl Parser {
             )));
         }
         let ident = self.expect_type_name_keeping_schema()?;
+        if let Some(e) = array_names::internal_array_element(&ident) {
+            return Ok(FunctionReturn::Other(alloc::format!("{e}[]")));
+        }
         if ident.eq_ignore_ascii_case("setof") {
             let inner = self.expect_type_name_keeping_schema()?;
             drop(self.take_type_modifier());
@@ -17025,32 +17029,22 @@ impl Parser {
             bool,
             Option<String>,
             Collation,
-            // v7.39 (round 370, M4 P4a) — was `COLLATE` written explicitly?
+            // COLLATE written explicitly
             bool,
-            // v7.39 (round 676) — the collation NAME as written, which the
-            // `Collation` enum above cannot carry.
+            // the collation name as written
             Option<String>,
             bool,
-            // v7.17.0 Phase 3.P0-36 — MySQL inline ENUM variant
-            // list captured at type-parse time. None for all
-            // non-ENUM types.
+            // a MySQL inline ENUM's labels
             Option<Vec<String>>,
-            // v7.17.0 Phase 3.P0-37 — MySQL inline SET variant
-            // list. Distinct from ENUM (subset semantics).
+            // a MySQL inline SET's members
             Option<Vec<String>>,
-            // v7.39 (round 386, epic P1) — declared TINYINT / MEDIUMINT
-            // width, lost when the type collapses to SmallInt / Int.
+            // the TINYINT / MEDIUMINT width, which SmallInt / Int lose
             Option<MysqlIntWidth>,
-            // v7.39 (round 424) — declared fractional-seconds precision of a
-            // MySQL temporal column (bare spelling = 0). None under PG.
+            // a MySQL temporal column's fractional-seconds precision
             Option<u8>,
-            // v7.39.2 — written `TIMESTAMP` rather than `DATETIME`. The
-            // two are different types on MySQL and SPG stores both as
-            // `Timestamp`, so the spelling has to travel separately or
-            // a dump silently rewrites the column.
+            // MySQL `TIMESTAMP` rather than `DATETIME`, both stored as Timestamp
             bool,
-            // v7.39.3 — a MySQL `FLOAT(m,d)` / `DOUBLE(m,d)` pair. Not a
-            // display hint: it rounds on write.
+            // a MySQL `FLOAT(m,d)` / `DOUBLE(m,d)` pair, which rounds on write
             Option<(u8, u8)>,
         ),
         ParseError,
@@ -17093,6 +17087,14 @@ impl Parser {
             self.advance();
             type_schema = Some(core::mem::replace(&mut ty_ident, self.expect_ident_like()?));
         }
+        // `_int4` is the catalog's own name for `int4[]`
+        let internal_array = match array_names::internal_array_element(&ty_ident) {
+            Some(e) => {
+                ty_ident = String::from(e);
+                true
+            }
+            None => false,
+        };
         let mut implied_auto_increment = false;
         let mut implied_not_null = false;
         let mut user_type_ref: Option<String> = None;
@@ -17802,36 +17804,27 @@ impl Parser {
             break;
         }
         // postfix `[]` widens the base type to its array type
-        if matches!(self.peek(), Token::LBracket) {
-            self.advance();
-            if !matches!(self.peek(), Token::RBracket) {
-                return Err(self.err(alloc::format!(
-                    "TEXT[] takes no dimension; got {:?}",
-                    self.peek()
-                )));
+        if internal_array || matches!(self.peek(), Token::LBracket) {
+            if !internal_array {
+                self.advance();
+                if !matches!(self.peek(), Token::RBracket) {
+                    return Err(self.err(alloc::format!(
+                        "TEXT[] takes no dimension; got {:?}",
+                        self.peek()
+                    )));
+                }
+                self.advance();
             }
-            self.advance();
-            // v7.11.13 — widened to INT[] and BIGINT[] in addition
-            // to TEXT[]. Other base types (BOOL[], NUMERIC[], etc.)
-            // still error here.
             ty = match ty {
                 ColumnTypeName::Text => ColumnTypeName::TextArray,
                 ColumnTypeName::Int => ColumnTypeName::IntArray,
                 ColumnTypeName::BigInt => ColumnTypeName::BigIntArray,
-                // v7.40.0 — `oid[]`. Everything downstream of the
-                // parser already handled `DataType::OidArray`; this
-                // arm is the whole of what was missing.
                 ColumnTypeName::Oid => ColumnTypeName::OidArray,
-                // v7.37.5 β-P4 — INTERVAL[] via the same postfix
-                // `[]` grammar. Wire OID 1187.
                 ColumnTypeName::Interval => ColumnTypeName::IntervalArray,
-                // v7.37.5 γ — full PG array-of-scalar family.
                 ColumnTypeName::Bool => ColumnTypeName::BoolArray,
                 ColumnTypeName::SmallInt => ColumnTypeName::SmallIntArray,
                 ColumnTypeName::Float => ColumnTypeName::FloatArray,
-                // NUMERIC(p, s) loses its precision params at the
-                // array level (matches PG: `NUMERIC[]` is untyped,
-                // per-element precision flows through values).
+                // the precision goes, as in PG's untyped `numeric[]`
                 ColumnTypeName::Numeric(_, _) => ColumnTypeName::NumericArray,
                 ColumnTypeName::Date => ColumnTypeName::DateArray,
                 ColumnTypeName::Timestamp => ColumnTypeName::TimestampArray,
@@ -17848,8 +17841,6 @@ impl Parser {
                     self.elem_len = (n > 0).then_some(n);
                     ColumnTypeName::CharArray
                 }
-                // v7.40.0 — TIME(p)[] / TIMETZ(p)[] drop the
-                // precision the same way NUMERIC[] does.
                 ColumnTypeName::Real => ColumnTypeName::RealArray,
                 ColumnTypeName::Time => ColumnTypeName::TimeArray,
                 ColumnTypeName::TimeTz => ColumnTypeName::TimeTzArray,
@@ -17866,16 +17857,13 @@ impl Parser {
                     ColumnTypeName::VarbitArray
                 }
                 ColumnTypeName::Xml => ColumnTypeName::XmlArray,
-                // v7.37.5 ζ-A — MONEY[] (OID 791) ship-triage
-                // follow-up.
                 ColumnTypeName::Money => ColumnTypeName::MoneyArray,
                 ColumnTypeName::Reg(name) => ColumnTypeName::RegArray(name),
                 other => {
                     return Err(self.err(alloc::format!("{other:?}[] not yet supported")));
                 }
             };
-            // v7.17.0 Phase 3.P0-40 — second `[]` widens 1D → 2D
-            // for INT/TEXT/BIGINT. Anything else is an error.
+            // a second `[]` widens a few element types to 2D
             if matches!(self.peek(), Token::LBracket) {
                 self.advance();
                 if !matches!(self.peek(), Token::RBracket) {
@@ -23259,6 +23247,18 @@ impl Parser {
     /// A cast target with any schema qualifier already consumed; see
     /// `parse_cast_target`.
     fn parse_cast_target_bare(&mut self) -> Result<CastTarget, ParseError> {
+        if let Token::Ident(s) = self.peek()
+            && let Some(e) = array_names::internal_array_element(s)
+        {
+            self.advance();
+            let written = vec![
+                Token::Ident(e.into()),
+                Token::LBracket,
+                Token::RBracket,
+                Token::Eof,
+            ];
+            return Parser::new(written).parse_cast_target_bare();
+        }
         let target = match self.advance() {
             Token::Ident(s) => match s.to_ascii_lowercase().as_str() {
                 "int" | "integer" | "int4" => {
