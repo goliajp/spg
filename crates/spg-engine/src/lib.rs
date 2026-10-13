@@ -116,6 +116,7 @@ mod session_scope;
 mod trigger_when;
 mod type_acl;
 mod user_casts;
+mod user_operators;
 mod user_type_arrays;
 mod view_acl;
 mod view_column_acl;
@@ -1124,14 +1125,11 @@ pub(crate) struct SessionBag {
     /// to name the catalog map it lives in.
     pub(crate) temp_sequences: alloc::collections::BTreeSet<String>,
     pub(crate) temp_views: alloc::collections::BTreeSet<String>,
-    /// v7.38.18 (C12) — the diagnostics area of the statement that is
-    /// running RIGHT NOW, which is not the one a read returns. MySQL 9
-    /// answers `SELECT @@warning_count` with the PREVIOUS statement's
-    /// count and only then replaces the visible set with its own (a
-    /// second read in a row therefore answers 0). Producers fill this;
-    /// [`Engine::dispatch_stmt_inner`] publishes it into
-    /// `mysql_warnings` when the statement ends. Never live across
-    /// statements, so it is not part of [`SessionBag`].
+    /// The diagnostics area of the statement that is running RIGHT NOW, which is not the one a read
+    /// returns. MySQL 9 answers `SELECT @@warning_count` with the PREVIOUS statement's count and
+    /// only then replaces the visible set with its own (a second read in a row therefore answers
+    /// 0). Producers fill this; [`Engine::dispatch_stmt_inner`] publishes it into `mysql_warnings`
+    /// when the statement ends. Never live across statements, so it is not part of [`SessionBag`].
     pub(crate) mysql_stmt_warnings: Vec<MysqlWarning>,
     /// v7.39 — is the open transaction read-only. `BEGIN READ ONLY` was
     /// parsed and discarded, so the mode existed only in the SQL text and

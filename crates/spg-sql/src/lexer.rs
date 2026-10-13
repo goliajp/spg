@@ -41,16 +41,15 @@ pub enum Token {
     Limit,
 
     // Identifiers
-    Ident(String),       // ASCII case-folded
+    Ident(String), // ASCII case-folded
+    /// An operator no other token names (`===`), as PostgreSQL reads it.
+    Op(String),
     QuotedIdent(String), // original case, "" → "
-    /// v7.14.0 — MySQL session / user variable reference
-    /// (`@VAR` / `@@VAR`). The wrapped string is the verbatim
-    /// source form (including the `@` / `@@` prefix). Used by
-    /// mysqldump preamble (`SET @OLD_FOREIGN_KEY_CHECKS =
-    /// @@FOREIGN_KEY_CHECKS, …`); SPG accepts the token and
-    /// the SET parser treats the assignment as a no-op apart
-    /// from any second LHS that targets a real session
-    /// parameter (e.g. `FOREIGN_KEY_CHECKS=0`).
+    /// MySQL session / user variable reference (`@VAR` / `@@VAR`). The wrapped string is the
+    /// verbatim source form (including the `@` / `@@` prefix). Used by mysqldump preamble (`SET
+    /// @OLD_FOREIGN_KEY_CHECKS = @@FOREIGN_KEY_CHECKS, …`); SPG accepts the token and the SET
+    /// parser treats the assignment as a no-op apart from any second LHS that targets a real
+    /// session parameter (e.g. `FOREIGN_KEY_CHECKS=0`).
     SessionVar(String),
 
     // Literals
@@ -110,10 +109,8 @@ pub enum Token {
     Comma,
     Semicolon,
     Dot,
-    /// v7.37.20 (20.4) — `..` range operator, used by PL/pgSQL
-    /// `FOR i IN 1..10 LOOP` bounds. Emitted by the lexer as a
-    /// single token so parse_expr doesn't have to distinguish
-    /// range-`.` from struct-field-`.`.
+    /// `..` range operator, used by PL/pgSQL `FOR i IN 1..10 LOOP` bounds. Emitted by the lexer as
+    /// a single token so parse_expr doesn't have to distinguish range-`.` from struct-field-`.`.
     DotDot,
     /// v7.39 (round 353, M10) — MySQL's `!` (logical negation). Its own
     /// token because its precedence is nothing like `NOT`'s.
@@ -303,10 +300,8 @@ pub enum Token {
     Drop,
     /// v6.1.2 — `FOR` keyword (publication scope).
     For,
-    /// v6.1.2 — `TABLES` plural keyword (`FOR ALL TABLES`,
-    /// `FOR ALL TABLES EXCEPT …`). The existing `TABLE` keyword
-    /// stays a separate token so `CREATE TABLE`'s single-table
-    /// form keeps lexing as today.
+    /// `TABLES` plural keyword (`FOR ALL TABLES`, `FOR ALL TABLES EXCEPT …`). The existing `TABLE`
+    /// keyword stays a separate token so `CREATE TABLE`'s single-table form keeps lexing as today.
     Tables,
     /// v6.1.3 (reserved at v6.1.2 to keep the AST shape stable) —
     /// `EXCEPT` keyword for `FOR ALL TABLES EXCEPT t1, t2`.
@@ -334,11 +329,9 @@ pub enum Token {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LexErrorKind {
-    /// v7.39 (round 773, F31 J3) — an E-string's byte escapes decoded
-    /// to an invalid UTF-8 sequence. PG decodes `\NNN` / `\xHH` as
-    /// BYTES and validates the whole literal (`E'\303\251'` is `é`;
-    /// `E'\777'` is byte 0xFF and refuses); the old decoder mapped
-    /// each byte to its Latin-1 codepoint, silently mangling every
+    /// An E-string's byte escapes decoded to an invalid UTF-8 sequence. PG decodes `\NNN` / `\xHH`
+    /// as BYTES and validates the whole literal (`E'\303\251'` is `é`; `E'\777'` is byte 0xFF and
+    /// refuses); the old decoder mapped each byte to its Latin-1 codepoint, silently mangling every
     /// multi-byte sequence.
     InvalidByteSequence(u8),
     UnknownChar(char),
@@ -540,12 +533,10 @@ pub fn tokenize_with_merges(
     dialect: Dialect,
 ) -> Result<(Vec<Token>, Vec<usize>, Vec<(usize, usize)>), LexError> {
     let backslash_escapes = dialect.backslash_escapes;
-    // v7.39.2 — three of the rules below are about MySQL's GRAMMAR, not
-    // about what `\` does inside a string: `#` starts a comment, block
-    // comments do not nest, and `0x41` is a binary-string literal. They
-    // read the escapes flag, so `SET sql_mode='NO_BACKSLASH_ESCAPES'`
-    // took all three away with the escapes; measured on MySQL 9.7.2,
-    // `0x41` then answered 65 instead of 'A'.
+    // three of the rules below are about MySQL's GRAMMAR, not about what `\` does inside a string:
+    // `#` starts a comment, block comments do not nest, and `0x41` is a binary-string literal. They
+    // read the escapes flag, so `SET sql_mode='NO_BACKSLASH_ESCAPES'` took all three away with the
+    // escapes; measured on MySQL 9.7.2, `0x41` then answered 65 instead of 'A'.
     let speaks_mysql = dialect.speaks_mysql;
     let bytes = input.as_bytes();
     let mut i = 0usize;
@@ -567,6 +558,7 @@ pub fn tokenize_with_merges(
     while i < bytes.len() {
         let start = i;
         let b = bytes[i];
+        let pushed_before = out.len();
         match b {
             b' ' | b'\t' | b'\n' | b'\r' => {
                 i += 1;
@@ -593,15 +585,12 @@ pub fn tokenize_with_merges(
             }
             b'/' if peek_eq(bytes, i + 1, b'*') => {
                 let start = i;
-                // v7.14.0 — MySQL versioned conditional comment
-                // `/*!NNNNN <body> */`. The body is real SQL that
-                // MySQL/MariaDB executes when the runtime version
-                // matches the 5-digit code; PG strips the whole
-                // thing as a block comment. SPG sides with MySQL
-                // semantics for dump compatibility: skip the
-                // `/*!NNNNN ` prefix and continue lexing the body
-                // as ordinary tokens. The closing `*/` is later
-                // matched + skipped by the symmetric arm below.
+                // MySQL versioned conditional comment `/*!NNNNN <body> */`. The body is real SQL
+                // that MySQL/MariaDB executes when the runtime version matches the 5-digit code; PG
+                // strips the whole thing as a block comment. SPG sides with MySQL semantics for
+                // dump compatibility: skip the `/*!NNNNN ` prefix and continue lexing the body as
+                // ordinary tokens. The closing `*/` is later matched + skipped by the symmetric arm
+                // below.
                 if peek_eq(bytes, i + 2, b'!') {
                     let mut j = i + 3;
                     // skip the optional 5-digit version code +
@@ -682,10 +671,8 @@ pub fn tokenize_with_merges(
                     });
                 }
             }
-            // v7.14.0 — bare `*/` (closing of the v7.14 MySQL
-            // versioned-comment opener that didn't consume the
-            // closer). We treat it as an inline comment terminator
-            // and skip 2 bytes.
+            // bare `*/` (closing of the v7.14 MySQL versioned-comment opener that didn't consume
+            // the closer). We treat it as an inline comment terminator and skip 2 bytes.
             b'*' if peek_eq(bytes, i + 1, b'/') => {
                 i += 2;
             }
@@ -733,13 +720,11 @@ pub fn tokenize_with_merges(
                 i += consumed;
                 last_string_end = was_string.then_some(i);
             }
-            // v7.18 — PG escape-string literal `E'...'` / `e'...'`.
-            // Closes the mailrs D-pre #3 reverse-acceptance gap:
-            // `INSERT INTO oq VALUES (E'\\xdeadbeef'::bytea)` needs
-            // the `E` prefix so `\\` decodes to a single `\`. The
-            // produced Token::String carries the decoded body so
-            // downstream parser / cast paths treat it identically
-            // to a regular string literal.
+            // PG escape-string literal `E'...'` / `e'...'`. Closes the mailrs D-pre #3
+            // reverse-acceptance gap: `INSERT INTO oq VALUES (E'\\xdeadbeef'::bytea)` needs the `E`
+            // prefix so `\\` decodes to a single `\`. The produced Token::String carries the
+            // decoded body so downstream parser / cast paths treat it identically to a regular
+            // string literal.
             b'E' | b'e' if peek_eq(bytes, i + 1, b'\'') => {
                 let (tok, consumed) = lex_escape_string(input, i + 1, false, b'\'')?;
                 out.push(tok);
@@ -798,11 +783,9 @@ pub fn tokenize_with_merges(
                 i += consumed;
             }
             b'+' => single(&mut out, Token::Plus, &mut i),
-            // v7.37.6-A — PG JSONB `?` / `?|` / `?&`. Longest-match
-            // order matters: try `?|` and `?&` before bare `?`.
-            // SPG doesn't use `?` as a placeholder (uses `$N`
-            // instead), so the bare `?` slot is free for JSONB.
-            // v7.39 (read01 geo_ops.c) — `?||` (parallel) and `?-|`
+            // PG JSONB `?` / `?|` / `?&`. Longest-match order matters: try `?|` and `?&` before
+            // bare `?`. SPG doesn't use `?` as a placeholder (uses `$N` instead), so the bare `?`
+            // slot is free for JSONB. v7.39 (read01 geo_ops.c) — `?||` (parallel) and `?-|`
             // (perpendicular) must win over `?|` / bare `?`.
             b'?' if peek_eq(bytes, i + 1, b'|') && peek_eq(bytes, i + 2, b'|') => {
                 out.push(Token::GeomParallel);
@@ -959,11 +942,9 @@ pub fn tokenize_with_merges(
             b',' => single(&mut out, Token::Comma, &mut i),
             b';' => single(&mut out, Token::Semicolon, &mut i),
             b'.' => {
-                // v7.37.20 (20.4) — `..` range operator for PL/pgSQL
-                // FOR LOOP bounds emits a single Token::DotDot so the
-                // range parser sees one atomic token instead of two
-                // consecutive Dots (which parse_expr couldn't reliably
-                // distinguish from struct-field access after an atom).
+                // `..` range operator for PL/pgSQL FOR LOOP bounds emits a single Token::DotDot so
+                // the range parser sees one atomic token instead of two consecutive Dots (which
+                // parse_expr couldn't reliably distinguish from struct-field access after an atom).
                 if peek_eq(bytes, i + 1, b'.') {
                     out.push(Token::DotDot);
                     i += 2;
@@ -1211,22 +1192,17 @@ pub fn tokenize_with_merges(
                 out.push(Token::NotTilde);
                 i += 2;
             }
-            // v7.39 (round 353, M10) — MySQL's `!` negation, after every
-            // two- and three-byte `!…` operator above so none is stolen.
-            // It reuses the NOT token; the parser gives it MySQL's tight
-            // precedence (`!1 + 1` is 1 — `(!1)+1` — while `NOT 1 + 1`
-            // is 0, measured on MariaDB 11).
+            // MySQL's `!` negation, after every two- and three-byte `!…` operator above so none is
+            // stolen. It reuses the NOT token; the parser gives it MySQL's tight precedence (`!1 +
+            // 1` is 1 — `(!1)+1` — while `NOT 1 + 1` is 0, measured on MariaDB 11).
             b'!' => {
                 out.push(Token::Bang);
                 i += 1;
             }
-            // v7.9.27 — PG dollar-quoted string `$$ … $$` (or
-            // `$tag$ … $tag$`). Used in `DO $$ … $$ LANGUAGE
-            // plpgsql;` blocks that pg_dump emits for idempotent
-            // migrations. SPG has no PL/pgSQL, so the lexer
-            // consumes the entire string as a single Token::String
-            // and the parser treats the surrounding `DO …;` as a
-            // no-op. mailrs follow-up H1.
+            // PG dollar-quoted string `$$ … $$` (or `$tag$ … $tag$`). Used in `DO $$ … $$ LANGUAGE
+            // plpgsql;` blocks that pg_dump emits for idempotent migrations. SPG has no PL/pgSQL,
+            // so the lexer consumes the entire string as a single Token::String and the parser
+            // treats the surrounding `DO …;` as a no-op. mailrs follow-up H1.
             b'$' if i + 1 < bytes.len() && bytes[i + 1] == b'$' => {
                 // Empty tag form: `$$ … $$`.
                 let end = find_dollar_tag_end(bytes, i + 2, b"$$");
@@ -1304,6 +1280,16 @@ pub fn tokenize_with_merges(
                 });
             }
         }
+        // PostgreSQL reads the longest run of operator characters as one
+        // operator: one no rule above names is a user operator
+        if !speaks_mysql && out.len() == pushed_before + 1 {
+            let run = pg_operator_len(bytes, start);
+            if run > i - start {
+                out.pop();
+                out.push(Token::Op(input[start..start + run].to_string()));
+                i = start + run;
+            }
+        }
         // Assign the iteration's start byte to any token(s) pushed above.
         // Whitespace/comment arms push nothing, so this adds nothing for them.
         while offsets.len() < out.len() {
@@ -1313,6 +1299,28 @@ pub fn tokenize_with_merges(
     out.push(Token::Eof);
     offsets.push(bytes.len());
     Ok((out, offsets, merges))
+}
+
+/// The length of the operator PostgreSQL reads at `at`: the run of operator
+/// characters up to a comment start, less a trailing `+` / `-` unless the
+/// run holds one of `~ ! @ # % ^ & | ?` (0 when `at` is no operator).
+fn pg_operator_len(bytes: &[u8], at: usize) -> usize {
+    const OP: &[u8] = b"+-*/<>=~!@#%^&|?";
+    let mut n = 0;
+    while bytes.get(at + n).is_some_and(|c| OP.contains(c)) {
+        let pair = (bytes[at + n], bytes.get(at + n + 1).copied());
+        if n > 0 && matches!(pair, (b'-', Some(b'-')) | (b'/', Some(b'*'))) {
+            break;
+        }
+        n += 1;
+    }
+    let run = &bytes[at..at + n];
+    if n > 1 && !run.iter().any(|c| b"~!@#%^&|?".contains(c)) {
+        while n > 1 && matches!(run[n - 1], b'+' | b'-') {
+            n -= 1;
+        }
+    }
+    n
 }
 
 fn peek_eq(bytes: &[u8], i: usize, target: u8) -> bool {
@@ -1803,11 +1811,9 @@ fn lex_escape_string(
     let bytes = input.as_bytes();
     debug_assert_eq!(bytes[start], quote);
     let mut i = start + 1;
-    // v7.39 (round 773, F31 J3) — PG decodes byte escapes into a BYTE
-    // buffer and validates the whole literal as UTF-8 at the end
-    // (E'\303\251' is é; E'\777' is byte 0xFF and refuses with the
-    // encoding sentence). The old char-per-escape model mapped each
-    // byte to its Latin-1 codepoint, silently mangling multi-byte
+    // PG decodes byte escapes into a BYTE buffer and validates the whole literal as UTF-8 at the
+    // end (E'\303\251' is é; E'\777' is byte 0xFF and refuses with the encoding sentence). The old
+    // char-per-escape model mapped each byte to its Latin-1 codepoint, silently mangling multi-byte
     // sequences.
     let mut buf: Vec<u8> = Vec::new();
     let mut push_char = |buf: &mut Vec<u8>, c: char| {
@@ -2017,11 +2023,9 @@ fn lex_escape_string(
     }
 }
 
-/// v7.38 (read01, T18) — lex a PG `U&'...'` Unicode string literal. `start`
-/// points at the opening quote. Decodes `\XXXX` (4 hex), `\+XXXXXX` (6 hex),
-/// `\\` → backslash, `''` → quote; the default escape is `\`. (A trailing
-/// `UESCAPE 'c'` clause and the `U&"..."` identifier form are separate
-/// follow-ups.)
+/// Lex a PG `U&'...'` Unicode string literal. `start` points at the opening quote. Decodes `\XXXX`
+/// (4 hex), `\+XXXXXX` (6 hex), `\\` → backslash, `''` → quote; the default escape is `\`. (A
+/// trailing `UESCAPE 'c'` clause and the `U&"..."` identifier form are separate follow-ups.)
 fn lex_unicode_string(input: &str, start: usize) -> Result<(Token, usize), LexError> {
     let bytes = input.as_bytes();
     debug_assert_eq!(bytes[start], b'\'');
@@ -2103,12 +2107,10 @@ fn hex_digit_value(b: u8) -> Option<u32> {
 fn lex_number(s: &str, mysql: bool) -> Result<(Token, usize), LexErrorKind> {
     let bytes = s.as_bytes();
     let mut i = 0usize;
-    // v7.39 (round 184) — PG scan.l rejects a numeric literal that is
-    // followed directly by an identifier character: `12__34`, `123_`,
-    // `1.5_`, `123abc` are "trailing junk after numeric literal", not
-    // "number + alias". Pre-r184 the tail silently became a column
-    // alias (`SELECT 12__34` returned 12). The reported text spans the
-    // number plus its identifier-shaped tail, like PG's error cursor.
+    // PG scan.l rejects a numeric literal that is followed directly by an identifier character:
+    // `12__34`, `123_`, `1.5_`, `123abc` are "trailing junk after numeric literal", not "number +
+    // alias". Pre-r184 the tail silently became a column alias (`SELECT 12__34` returned 12). The
+    // reported text spans the number plus its identifier-shaped tail, like PG's error cursor.
     let junk_end = |from: usize| -> usize {
         let mut j = from;
         while j < bytes.len() && (bytes[j] == b'_' || bytes[j].is_ascii_alphanumeric()) {
@@ -2160,11 +2162,9 @@ fn lex_number(s: &str, mysql: bool) -> Result<(Token, usize), LexErrorKind> {
                 ));
             }
             junk_check(j)?;
-            // v7.39 (round 367, M20) — in the MySQL dialect a `0x…`
-            // hexadecimal literal is a BINARY STRING, not an integer
-            // (mysqldump emits `0x…` for BINARY / BLOB column data, and
-            // `0x41` is the string 'A'). The octal / binary radices keep
-            // their integer reading — only `0x` diverges.
+            // in the MySQL dialect a `0x…` hexadecimal literal is a BINARY STRING, not an integer
+            // (mysqldump emits `0x…` for BINARY / BLOB column data, and `0x41` is the string 'A').
+            // The octal / binary radices keep their integer reading — only `0x` diverges.
             if mysql && radix == 16 {
                 return Ok((Token::HexBytes(digits), j));
             }

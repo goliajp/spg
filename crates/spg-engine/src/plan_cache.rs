@@ -21,9 +21,8 @@ use alloc::vec::Vec;
 use spg_sql::ast::{Expr, FromClause, FromJoin, SelectItem, SelectStatement, Statement, TableRef};
 use spg_storage::ColumnSchema;
 
-/// Hard cap on plan-cache entries. At 256 the cap holds the typical
-/// app's reusable statement set without unbounded growth; at average
-/// 4 KiB per cached AST the worst-case footprint is 1 MiB per
+/// Hard cap on plan-cache entries. At 256 the cap holds the typical app's reusable statement set
+/// without unbounded growth; at average 4 KiB per cached AST the worst-case footprint is 1 MiB per
 /// Engine. NOT a frozen surface — v6.3.x can re-tune.
 pub(crate) const PLAN_CACHE_MAX_ENTRIES: usize = 256;
 
@@ -61,10 +60,8 @@ pub struct PlanCache {
     /// SQL string → cached plan, displacing the one used least
     /// recently at the cap.
     entries: crate::lru_map::LruMap<PreparedPlan>,
-    /// v6.5.6 — runtime-configurable cap. Defaults to
-    /// `PLAN_CACHE_MAX_ENTRIES` (256); spg-server reads
-    /// `SPG_PLAN_CACHE_MAX` env at startup and overrides via
-    /// `PlanCache::with_max_entries`.
+    /// Runtime-configurable cap. Defaults to `PLAN_CACHE_MAX_ENTRIES` (256); spg-server reads
+    /// `SPG_PLAN_CACHE_MAX` env at startup and overrides via `PlanCache::with_max_entries`.
     max_entries: usize,
 }
 
@@ -82,11 +79,9 @@ impl PlanCache {
         Self::default()
     }
 
-    /// v6.5.6 — runtime cap override. Operator-tunable via
-    /// `SPG_PLAN_CACHE_MAX` env at startup. Minimum 1; values
-    /// above the compile-time `PLAN_CACHE_MAX_ENTRIES` are
-    /// clamped down to it (defensive backstop against runaway
-    /// configs).
+    /// Runtime cap override. Operator-tunable via `SPG_PLAN_CACHE_MAX` env at startup. Minimum 1;
+    /// values above the compile-time `PLAN_CACHE_MAX_ENTRIES` are clamped down to it (defensive
+    /// backstop against runaway configs).
     pub fn set_max_entries(&mut self, n: usize) {
         self.max_entries = n.max(1).min(PLAN_CACHE_MAX_ENTRIES);
     }
@@ -268,6 +263,11 @@ fn collect_expr(e: &Expr, out: &mut Vec<String>) {
         Expr::Binary { lhs, rhs, .. } => {
             collect_expr(lhs, out);
             collect_expr(rhs, out);
+        }
+        Expr::UserOperator { left, right, .. } => {
+            for e in left.iter().chain([right]) {
+                collect_expr(e, out);
+            }
         }
         Expr::Unary { expr, .. } => collect_expr(expr, out),
         Expr::Cast { expr, .. } | Expr::FieldAccess { base: expr, .. } => collect_expr(expr, out),

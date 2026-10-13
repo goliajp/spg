@@ -39,7 +39,13 @@ fn drop_aggregate_operator_cast_no_op() {
         .execute("DROP AGGREGATE myavg(int)")
         .expect_err("PG18 refuses an unknown aggregate");
     assert!(format!("{err}").contains("aggregate myavg(integer) does not exist"));
-    ddl(&mut e, "DROP OPERATOR + (int, int) CASCADE");
+    // a built-in operator is required, as on PostgreSQL 18.6
+    let err = e
+        .execute("DROP OPERATOR + (int, int) CASCADE")
+        .expect_err("a built-in operator");
+    assert!(
+        format!("{err}").contains("cannot drop operator +(integer,integer) because it is required")
+    );
     // int to text has no pg_cast row on PostgreSQL 18.6 (it goes through
     // text I/O), so there is no cast to drop
     let err = e

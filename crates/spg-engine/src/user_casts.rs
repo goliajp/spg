@@ -13,7 +13,7 @@ use crate::{Engine, EngineError, QueryResult};
 
 /// A type name as a cast is kept under: a user type's key, a built-in
 /// type's canonical name; `None` when it names no type.
-fn type_key(cat: &spg_storage::Catalog, written: &str) -> Option<String> {
+pub(crate) fn type_key(cat: &spg_storage::Catalog, written: &str) -> Option<String> {
     if let Some(k) = cat.user_type_key(&spg_sql::namespace::written_key_from_text(written)) {
         return Some(k);
     }
@@ -24,7 +24,7 @@ fn type_key(cat: &spg_storage::Catalog, written: &str) -> Option<String> {
 }
 
 /// A kept type name as PostgreSQL writes it in a message.
-fn shown(cat: &spg_storage::Catalog, key: &str) -> String {
+pub(crate) fn shown(cat: &spg_storage::Catalog, key: &str) -> String {
     match cat.user_type_key(key) {
         Some(_) => crate::user_type_arrays::typeof_shown(cat, key),
         None => String::from(key),

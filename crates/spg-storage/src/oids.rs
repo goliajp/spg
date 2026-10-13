@@ -58,6 +58,8 @@ pub enum OidClass {
     Database,
     /// A user cast (`pg_cast`), by [`crate::cast_key`].
     Cast,
+    /// A user operator (`pg_operator`), by [`crate::operator_oid_key`].
+    Operator,
 }
 
 /// The classes whose key begins with a table's OID.
@@ -104,6 +106,7 @@ pub(crate) fn class_of(tag: u8) -> Result<OidClass, StorageError> {
         19 => Ok(OidClass::ArrayType),
         20 => Ok(OidClass::Database),
         21 => Ok(OidClass::Cast),
+        22 => Ok(OidClass::Operator),
         t => Err(StorageError::Corrupt(alloc::format!(
             "unknown OID class {t}"
         ))),
@@ -211,8 +214,7 @@ impl Catalog {
         self.legacy_oids = true;
     }
 
-    /// Whether this catalog was read from an image from before 108 and
-    /// not yet renumbered.
+    /// Whether this catalog was read from an image from before 108 and not yet renumbered.
     #[must_use]
     pub const fn has_legacy_numbers(&self) -> bool {
         self.legacy_oids
@@ -237,10 +239,9 @@ impl Catalog {
         );
     }
 
-    /// Take the table keyed `key` as `from` holds it now, with its OID and
-    /// every OID filed under it. For a transaction's copy of the database,
-    /// when a statement is about to change a table the transaction has not
-    /// written: the copy was taken before others committed changes to it.
+    /// Take the table keyed `key` as `from` holds it now, with its OID and every OID filed under
+    /// it. For a transaction's copy of the database, when a statement is about to change a table
+    /// the transaction has not written: the copy was taken before others committed changes to it.
     pub fn adopt_table_from(&mut self, from: &Catalog, key: &str) {
         let Some(table) = from.table_arc_by_key(key) else {
             return;
@@ -373,10 +374,9 @@ impl Catalog {
         self.legacy_oids = true;
     }
 
-    /// After recovering an image from before 108 and the WAL its binary
-    /// wrote: number every object as that binary would now report it, so
-    /// the upgrade moves nothing. `true` when it did — the caller then
-    /// writes a snapshot, so the numbers are this image's from here on.
+    /// After recovering an image from before 108 and the WAL its binary wrote: number every object
+    /// as that binary would now report it, so the upgrade moves nothing. `true` when it did — the
+    /// caller then writes a snapshot, so the numbers are this image's from here on.
     pub fn renumber_legacy(&mut self) -> bool {
         if !self.legacy_oids {
             return false;

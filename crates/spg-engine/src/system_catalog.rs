@@ -41,8 +41,8 @@ pub(crate) mod user_types;
 
 pub(crate) use function_oids::{
     builtin_aggregate_takes, builtin_function, complete_loaded_catalog, declared_arg_oids,
-    function_oid, function_oid_by_signature, function_oid_of_key, has_builtin_named,
-    is_builtin_function, user_function_for_oid,
+    declared_return_oid, function_oid, function_oid_by_signature, function_oid_of_key,
+    has_builtin_named, is_builtin_function, user_function_for_oid,
 };
 pub(crate) use indexes::{CatalogIndex, catalog_indexes, index_identities, number_legacy_indexes};
 pub(crate) use pg_aggregate::{
@@ -2488,19 +2488,14 @@ pub(crate) fn synth_pg_statistic(
             continue;
         };
         let sk = crate::statistics::stat_key(cat, &key).expect("a table has an OID");
-        // v7.38.18 — the REAL statistics, and only for columns ANALYZE
-        // has actually visited.
-        // This emitted one all-zero row per column of every table,
-        // analysed or not. A test could therefore assert a row count
-        // from it and pass without ANALYZE having run — and one did:
-        // the S10 pin written an hour earlier said "two columns
-        // analysed is two rows of statistics", above a comment reading
-        // "'It returned OK' is not evidence that it did anything". It
-        // was counting the stub.
-        // PostgreSQL has no row here for an un-analysed column, and
-        // neither do we now. `stadistinct` follows PG's sign
-        // convention: a positive number is a count, a negative one is
-        // the ratio to the row count, and -1 means every value differs.
+        // the REAL statistics, and only for columns ANALYZE has actually visited. This emitted one
+        // all-zero row per column of every table, analysed or not. A test could therefore assert a
+        // row count from it and pass without ANALYZE having run — and one did: the S10 pin written
+        // an hour earlier said "two columns analysed is two rows of statistics", above a comment
+        // reading "'It returned OK' is not evidence that it did anything". It was counting the
+        // stub. PostgreSQL has no row here for an un-analysed column, and neither do we now.
+        // `stadistinct` follows PG's sign convention: a positive number is a count, a negative one
+        // is the ratio to the row count, and -1 means every value differs.
         #[allow(clippy::cast_possible_wrap, clippy::cast_precision_loss)]
         for (i, col) in t.schema().columns.iter().enumerate() {
             let Some(cs) = stats.get(&sk, &col.name) else {
@@ -3961,16 +3956,12 @@ pub(crate) fn synth_information_schema_table_constraints(
                 Value::text("YES"),
             ]));
         }
-        // v7.39.11 — a bare `CREATE UNIQUE INDEX` is an INDEX, and
-        // PostgreSQL lists no constraint for it. This loop used to list
-        // one, the same way the `pg_constraint` synthesiser did until
-        // this version; sentori found the pair against 7.39.10, where a
-        // schema-diff tool comparing the two sides saw a constraint on
-        // ours that does not exist on PostgreSQL's.
-        // An index that BACKS a constraint still gets its row from the
-        // uniqueness-constraint loop above, which is where the
-        // constraint lives.
-        // Foreign keys.
+        // a bare `CREATE UNIQUE INDEX` is an INDEX, and PostgreSQL lists no constraint for it. This
+        // loop used to list one, the same way the `pg_constraint` synthesiser did until this
+        // version; sentori found the pair against 7.39.10, where a schema-diff tool comparing the
+        // two sides saw a constraint on ours that does not exist on PostgreSQL's. An index that
+        // BACKS a constraint still gets its row from the uniqueness-constraint loop above, which is
+        // where the constraint lives. Foreign keys.
         for (fk_i, fk) in t.schema().foreign_keys.iter().enumerate() {
             let conname = fk.name.clone().unwrap_or_else(|| {
                 if mysql {
@@ -14624,7 +14615,10 @@ const PG_OPERATORS: &[(
     ),
 ];
 
-pub(crate) fn synth_pg_operator(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
+pub(crate) fn synth_pg_operator(
+    cat: &Catalog,
+    roles: &crate::role_directory::RoleDirectory,
+) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = alloc::vec![
         ColumnSchema::new("oid", DataType::Oid, false),
         ColumnSchema::new("oprname", DataType::Name, false),
@@ -14735,6 +14729,7 @@ pub(crate) fn synth_pg_operator(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'s
             ]));
         }
     }
+    rows.extend(crate::user_operators::pg_operator_rows(cat, roles));
     (schema, rows)
 }
 
@@ -21616,7 +21611,9 @@ pub(crate) fn catalog_relation_columns(name: &str, cat: &Catalog) -> Option<Vec<
         }
         "pg_opclass" => synth_pg_opclass(cat).0,
         "pg_opfamily" => synth_pg_opfamily(cat).0,
-        "pg_operator" => synth_pg_operator(cat).0,
+        "pg_operator" => {
+            synth_pg_operator(cat, &crate::role_directory::RoleDirectory::for_shape_only()).0
+        }
         "pg_policy" => {
             synth_pg_policy(cat, &crate::role_directory::RoleDirectory::for_shape_only()).0
         }

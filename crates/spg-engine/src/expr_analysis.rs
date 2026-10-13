@@ -46,14 +46,11 @@ pub(crate) fn from_refers_to(from: &FromClause, target: &str) -> bool {
             .any(|j| table_ref_refers_to(&j.table, target))
 }
 
-/// v7.39 (round 186) — a derived / lateral subquery can carry the
-/// reference: PG allows a parenthesized recursive UNION peer
-/// (`… UNION ALL (SELECT … FROM t … ORDER BY … LIMIT 1)`), which SPG
-/// parses as `SELECT * FROM (inner) sub` — pre-r186 the name-only
-/// check missed the inner `t`, the peer was classified as a
-/// NON-recursive anchor term, and executing it outside the iteration
-/// loop failed with `relation "t" does not exist`. For a derived
-/// table only the inner select decides (its alias SHADOWS the outer
+/// A derived / lateral subquery can carry the reference: PG allows a parenthesized recursive UNION
+/// peer (`… UNION ALL (SELECT … FROM t … ORDER BY … LIMIT 1)`), which SPG parses as `SELECT * FROM
+/// (inner) sub` — pre-r186 the name-only check missed the inner `t`, the peer was classified as a
+/// NON-recursive anchor term, and executing it outside the iteration loop failed with `relation "t"
+/// does not exist`. For a derived table only the inner select decides (its alias SHADOWS the outer
 /// name, so comparing the alias would over-match).
 fn table_ref_refers_to(t: &spg_sql::ast::TableRef, target: &str) -> bool {
     if let Some(sub) = t.lateral_subquery.as_deref() {
@@ -62,10 +59,9 @@ fn table_ref_refers_to(t: &spg_sql::ast::TableRef, target: &str) -> bool {
     t.name.eq_ignore_ascii_case(target)
 }
 
-/// v7.28 (round-22) — collect every QUALIFIED column referenced
-/// anywhere in a SELECT (subquery bodies included). Returns None
-/// when a wildcard or a bare column name makes static attribution
-/// unsafe — callers then keep every column.
+/// Collect every QUALIFIED column referenced anywhere in a SELECT (subquery bodies included).
+/// Returns None when a wildcard or a bare column name makes static attribution unsafe — callers
+/// then keep every column.
 pub(crate) fn collect_qualified_refs(
     stmt: &SelectStatement,
     out: &mut alloc::collections::BTreeSet<(String, String)>,
@@ -211,19 +207,15 @@ pub(crate) fn visit_expr_columns_and_subqueries<'a>(
                 visit_expr_columns_and_subqueries(h, on_col, on_sub);
             }
         }
-        // v7.37.7 K02 root-cause fix (mailrs cascade 4th recurrence):
-        // missing arm caused `Expr::InList` to fall through to the
-        // exotic "_" arm which emits a BAIL ColumnName with no
-        // qualifier — `expr_is_all_inner` then returned false for
-        // ANY conjunct of the form `inner.col IN (literals)`, so the
-        // `pull_up_exists_sublinks` pass refused to rewrite Class B's
-        // `WHERE ea.message_id = m.id AND ea.category IN ('spam','scam')`
-        // and the per-outer-row inner SELECT path stayed live (~10k
-        // MemoizeCache lifecycles per query, ~1.9 GB allocator churn,
-        // cascaded under 20-conn concurrency to ~8× amplification).
-        // Visiting the `expr` and each list item is the same shape
-        // every other binary/n-ary node uses; semantics are preserved
-        // for callers that only count columns (no `BAIL` injected).
+        // v7.37.7 K02 root-cause fix (mailrs cascade 4th recurrence): missing arm caused
+        // `Expr::InList` to fall through to the exotic "_" arm which emits a BAIL ColumnName with
+        // no qualifier — `expr_is_all_inner` then returned false for ANY conjunct of the form
+        // `inner.col IN (literals)`, so the `pull_up_exists_sublinks` pass refused to rewrite Class
+        // B's `WHERE ea.message_id = m.id AND ea.category IN ('spam','scam')` and the per-outer-row
+        // inner SELECT path stayed live (~10k MemoizeCache lifecycles per query, ~1.9 GB allocator
+        // churn, cascaded under 20-conn concurrency to ~8× amplification). Visiting the `expr` and
+        // each list item is the same shape every other binary/n-ary node uses; semantics are
+        // preserved for callers that only count columns (no `BAIL` injected).
         Expr::InList { expr, list, .. } => {
             visit_expr_columns_and_subqueries(expr, on_col, on_sub);
             for item in list {
@@ -248,9 +240,8 @@ pub(crate) fn visit_expr_columns_and_subqueries<'a>(
     }
 }
 
-/// v7.28 (round-22) — collect every Column qualifier in an expr;
-/// `all_qualified` flips false on any bare column (those can't be
-/// attributed to one table safely, so the pushdown skips them).
+/// Collect every Column qualifier in an expr; `all_qualified` flips false on any bare column (those
+/// can't be attributed to one table safely, so the pushdown skips them).
 pub(crate) fn collect_column_qualifiers<'e>(
     e: &'e Expr,
     out: &mut Vec<&'e str>,
@@ -286,11 +277,9 @@ pub(crate) fn collect_column_qualifiers<'e>(
                 collect_column_qualifiers(a, out, all_qualified);
             }
         }
-        // v7.33 (mailrs 7.33.0) — `col IN (…)` is attributable to its
-        // operands' tables (a literal list adds none), so analyze_join_
-        // pushdown can push a single-table `indexed_col IN (lits)` to the
-        // primary filter for an index seed instead of leaving it in the
-        // residual WHERE as a full scan.
+        // `col IN (…)` is attributable to its operands' tables (a literal list adds none), so
+        // analyze_join_pushdown can push a single-table `indexed_col IN (lits)` to the primary
+        // filter for an index seed instead of leaving it in the residual WHERE as a full scan.
         Expr::InList { expr, list, .. } => {
             collect_column_qualifiers(expr, out, all_qualified);
             for e in list {
@@ -322,6 +311,10 @@ pub(crate) fn expr_refers_to(e: &Expr, target: &str) -> bool {
             row.iter().any(|el| expr_refers_to(el, target)) || select_refers_to(subquery, target)
         }
         Expr::Binary { lhs, rhs, .. } => expr_refers_to(lhs, target) || expr_refers_to(rhs, target),
+        Expr::UserOperator { left, right, .. } => {
+            left.as_deref().is_some_and(|l| expr_refers_to(l, target))
+                || expr_refers_to(right, target)
+        }
         Expr::Unary { expr, .. }
         | Expr::Cast { expr, .. }
         | Expr::IsNull { expr, .. }
@@ -414,6 +407,11 @@ pub(crate) fn rewrite_nodes_mut(e: &mut Expr, f: &mut impl FnMut(&mut Expr) -> b
         Expr::Binary { lhs, rhs, .. } => {
             rewrite_nodes_mut(lhs, f);
             rewrite_nodes_mut(rhs, f);
+        }
+        Expr::UserOperator { left, right, .. } => {
+            for e in left.iter_mut().chain([right]) {
+                rewrite_nodes_mut(e, f);
+            }
         }
         Expr::FunctionCall { args, .. } | Expr::Array(args) => {
             for a in args {

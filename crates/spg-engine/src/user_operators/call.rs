@@ -1,0 +1,91 @@
+//! Calling a user operator where an expression uses it.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_sql::ast::Expr;
+use spg_storage::{Row, Value};
+
+use super::symbol;
+use crate::eval::{EvalContext, EvalError};
+use crate::user_casts::shown;
+
+/// The type an operand is of, as an operator keys it; `None` for an
+/// untyped string literal or NULL, which takes the operator's type.
+fn operand_type(e: &Expr, v: &Value<'_>, ctx: &EvalContext<'_>) -> Option<String> {
+    let cat = ctx.catalog?;
+    if let Some(n) = crate::eval::expr_enum_type_name_pub(e, ctx.columns) {
+        return cat.user_type_key(n);
+    }
+    if matches!(
+        e,
+        Expr::Literal(spg_sql::ast::Literal::String(_) | spg_sql::ast::Literal::Null)
+    ) {
+        return None;
+    }
+    let ty = crate::describe::describe_expr_type(e, ctx.columns).or_else(|| v.data_type())?;
+    Some(crate::conversions::pg_type_name_for_error(ty))
+}
+
+/// `left op right` (or `op right`) by the user operator its name and its
+/// operands' types reach.
+#[inline(never)]
+pub(crate) fn eval(
+    name: &str,
+    left: Option<&Expr>,
+    right: &Expr,
+    row: &Row<'static>,
+    ctx: &EvalContext<'_>,
+) -> Result<Value<'static>, EvalError> {
+    let lv = left
+        .map(|e| crate::eval::eval_expr(e, row, ctx))
+        .transpose()?;
+    let rv = crate::eval::eval_expr(right, row, ctx)?;
+    let lt = left
+        .zip(lv.as_ref())
+        .and_then(|(e, v)| operand_type(e, v, ctx));
+    let rt = operand_type(right, &rv, ctx);
+    let missing = |cat: Option<&spg_storage::Catalog>| {
+        let show = |t: &Option<String>| {
+            t.as_deref().map_or_else(
+                || String::from("unknown"),
+                |t| cat.map_or_else(|| String::from(t), |c| shown(c, t)),
+            )
+        };
+        let (detail, hint) = match left {
+            Some(_) => (
+                alloc::format!("{} {} {}", show(&lt), symbol(name), show(&rt)),
+                "No operator matches the given name and argument types. You might need to add explicit type casts.",
+            ),
+            None => (
+                alloc::format!("{} {}", symbol(name), show(&rt)),
+                "No operator matches the given name and argument type. You might need to add an explicit type cast.",
+            ),
+        };
+        EvalError::TypeMismatch {
+            detail: alloc::format!("operator does not exist: {detail}\nHINT:  {hint}"),
+        }
+    };
+    let Some(cat) = ctx.catalog else {
+        return Err(missing(None));
+    };
+    let fits = |want: &str, got: &Option<String>| got.as_deref().is_none_or(|g| g == want);
+    let found = cat
+        .operators_named(name)
+        .into_iter()
+        .find(|((_, l, r), _)| {
+            fits(r, &rt)
+                && match left {
+                    Some(_) => !l.is_empty() && fits(l, &lt),
+                    None => l.is_empty(),
+                }
+        });
+    let Some((_, def)) = found else {
+        return Err(missing(Some(cat)));
+    };
+    let f = cat
+        .function_by_key(&def.function)
+        .ok_or_else(|| missing(Some(cat)))?;
+    let args: Vec<Value<'static>> = lv.into_iter().chain([rv]).collect();
+    crate::eval::functions::call_user_function(f, &args, ctx)
+}

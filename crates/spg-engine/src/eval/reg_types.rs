@@ -152,6 +152,12 @@ pub(crate) fn from_text(
         RegKind::Oper => {
             let sym: String = t.chars().filter(|c| !c.is_whitespace()).collect();
             let sym = sym.strip_prefix("pg_catalog.").unwrap_or(&sym);
+            if let Some(oid) = scope
+                .cat
+                .and_then(|c| crate::user_operators::regoper_oid(c, sym))
+            {
+                return Ok(from_oid(scope, kind, oid));
+            }
             let hits: Vec<i64> = crate::system_catalog::builtin_operators()
                 .filter(|(_, n, ..)| *n == sym)
                 .map(|(oid, ..)| oid)
@@ -167,6 +173,12 @@ pub(crate) fn from_text(
             let [left, right] = args.as_slice() else {
                 return Err(fail(String::from("expected two type names")));
             };
+            let user = scope
+                .cat
+                .and_then(|c| crate::user_operators::regoperator_oid(c, name, left, right));
+            if let Some(oid) = user {
+                return Ok(from_oid(scope, kind, oid));
+            }
             let known = |a: &str| {
                 type_oid(a).ok_or_else(|| fail(alloc::format!("type \"{a}\" does not exist")))
             };
@@ -213,6 +225,12 @@ fn name_of(scope: RegScope, kind: RegKind, oid: i64) -> Option<String> {
             .map(|(_, n)| pg_quote_ident(&n)),
         // qualified when the bare name would not come back to this one
         RegKind::Oper => {
+            if let Some(n) = scope
+                .cat
+                .and_then(|c| crate::user_operators::operator_name(c, oid, false))
+            {
+                return Some(n);
+            }
             let (_, name, ..) =
                 crate::system_catalog::builtin_operators().find(|(o, ..)| *o == oid)?;
             let same = crate::system_catalog::builtin_operators().filter(|(_, n, ..)| *n == name);
@@ -222,9 +240,14 @@ fn name_of(scope: RegScope, kind: RegKind, oid: i64) -> Option<String> {
                 name.to_string()
             })
         }
-        RegKind::Operator => crate::system_catalog::builtin_operators()
-            .find(|(o, ..)| *o == oid)
-            .map(|(_, n, l, r)| alloc::format!("{n}({},{})", type_name(l), type_name(r))),
+        RegKind::Operator => scope
+            .cat
+            .and_then(|c| crate::user_operators::operator_name(c, oid, true))
+            .or_else(|| {
+                crate::system_catalog::builtin_operators()
+                    .find(|(o, ..)| *o == oid)
+                    .map(|(_, n, l, r)| alloc::format!("{n}({},{})", type_name(l), type_name(r)))
+            }),
         RegKind::Procedure => {
             if let Some(n) = scope
                 .cat

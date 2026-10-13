@@ -48,8 +48,7 @@ pub(crate) fn reject_window_in_row_clauses(stmt: &SelectStatement) -> Result<(),
     Ok(())
 }
 
-/// v7.39 (round 618) — read by the recursive-CTE term planner, which must
-/// refuse a term carrying a window function.
+/// Read by the recursive-CTE term planner, which must refuse a term carrying a window function.
 pub(crate) fn expr_has_window_pub(e: &Expr) -> bool {
     expr_has_window(e)
 }
@@ -63,6 +62,9 @@ fn expr_has_window(e: &Expr) -> bool {
             expr_has_window(call) || order_by.iter().any(|o| expr_has_window(&o.expr))
         }
         Expr::Binary { lhs, rhs, .. } => expr_has_window(lhs) || expr_has_window(rhs),
+        Expr::UserOperator { left, right, .. } => {
+            left.as_deref().is_some_and(|l| expr_has_window(l)) || expr_has_window(right)
+        }
         Expr::Unary { expr, .. }
         | Expr::Cast { expr, .. }
         | Expr::IsNull { expr, .. }
@@ -998,12 +1000,10 @@ fn effective_frame(
         }
         Some(fr) => {
             let end = fr.end.clone().unwrap_or(FrameBound::CurrentRow);
-            // v7.39 (round 229) — reject the frames whose start is after
-            // their end. PG names each case; before this round SPG rejected
-            // only the two unbounded ones (with its own wording) and let the
-            // rest through, silently producing an all-NULL column for a
-            // frame that can never contain a row. Wording and the case split
-            // are PG18.4's (r229 probe).
+            // reject the frames whose start is after their end. PG names each case; before this
+            // round SPG rejected only the two unbounded ones (with its own wording) and let the
+            // rest through, silently producing an all-NULL column for a frame that can never
+            // contain a row. Wording and the case split are PG18.4's (r229 probe).
             let starts_preceding = matches!(
                 end,
                 FrameBound::OffsetPreceding(_) | FrameBound::IntervalPreceding { .. }

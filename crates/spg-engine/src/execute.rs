@@ -1269,19 +1269,14 @@ impl Engine {
                     "Shows the current transaction's isolation level.",
                 )),
             ]));
-            // v7.38.18 (C5) — `is_superuser` is deliberately NOT here.
-            // PG 18.4 answers `SHOW is_superuser` with `on` and has no
-            // row for it in `pg_settings`, so `SHOW ALL` does not list
-            // it either — measured, and the single reason SPG returned
-            // 399 rows against PG's 398 after this list was completed.
-            // `SHOW is_superuser` still answers, below, exactly as PG's
-            // does.
-            // v7.38.18 (C5) — every parameter PG 18.4 has, and PG's own
-            // one-line description in the third column. It used to be
-            // thirty-three rows carrying the CATEGORY under a heading
-            // that says `description`, which is neither PG's count nor
-            // PG's content. SPG's own list wins where the two overlap,
-            // because its value for `work_mem` is the real one.
+            // `is_superuser` is deliberately NOT here. PG 18.4 answers `SHOW is_superuser` with
+            // `on` and has no row for it in `pg_settings`, so `SHOW ALL` does not list it either —
+            // measured, and the single reason SPG returned 399 rows against PG's 398 after this
+            // list was completed. `SHOW is_superuser` still answers, below, exactly as PG's does.
+            // v7.38.18 (C5) — every parameter PG 18.4 has, and PG's own one-line description in the
+            // third column. It used to be thirty-three rows carrying the CATEGORY under a heading
+            // that says `description`, which is neither PG's count nor PG's content. SPG's own list
+            // wins where the two overlap, because its value for `work_mem` is the real one.
             for (n, boot, cat, _, _) in canon {
                 let d = crate::guc_catalog::guc_short_desc(n).unwrap_or(*cat);
                 rows.push(Row::new(alloc::vec![
@@ -3309,6 +3304,8 @@ impl Engine {
             Statement::AlterPolicy(s) => self.exec_alter_policy(s),
             Statement::DropPolicy(s) => self.exec_drop_policy(s),
             Statement::CreateCast(s) => self.exec_create_cast(s),
+            Statement::CreateOperator(s) => self.exec_create_operator(s),
+            Statement::DropOperator(s) => self.exec_drop_operator(s),
             Statement::DropCast(s) => self.exec_drop_cast(&s.source, &s.target, s.if_exists),
             // IMMEDIATE runs what the transaction postponed, here: PG raises
             // the violation at this statement, not at COMMIT

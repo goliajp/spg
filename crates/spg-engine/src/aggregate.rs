@@ -234,6 +234,9 @@ pub fn contains_aggregate(e: &Expr) -> bool {
         Expr::Variadic(expr) => contains_aggregate(expr),
         Expr::AggregateOrdered { .. } => true,
         Expr::Binary { lhs, rhs, .. } => contains_aggregate(lhs) || contains_aggregate(rhs),
+        Expr::UserOperator { left, right, .. } => {
+            left.as_deref().is_some_and(|l| contains_aggregate(l)) || contains_aggregate(right)
+        }
         Expr::Unary { expr, .. }
         | Expr::Cast { expr, .. }
         | Expr::IsNull { expr, .. }
@@ -955,19 +958,14 @@ pub(crate) fn run(
                 .or(table_alias)
                 .or_else(|| stmt.from.as_ref().map(|f| f.primary.name.as_str()))
                 .unwrap_or("");
-            // v7.39.2 — MySQL 9.7.2's own sentences, measured. It names
-            // the clause, the 1-based expression position and the
-            // three-part `db.table.column`, and it uses a DIFFERENT
-            // errno when there is no GROUP BY at all: 1140
-            // (ER_MIX_OF_GROUP_FUNC_AND_FIELDS) rather than 1055. SPG
-            // answered PostgreSQL's one sentence and 1055 to all of
-            // them, so a driver branching on the number could not tell
-            // the two faults apart.
-            // The HAVING case is not this error there at all: measured,
-            // `HAVING b > 1` over a query grouped by `a` answers 1054
-            // `Unknown column 'b' in 'having clause'`, because a grouped
-            // query's HAVING can only see the grouped columns and the
-            // aggregates. That is the scope rule, not the wording.
+            // MySQL 9.7.2's own sentences, measured. It names the clause, the 1-based expression
+            // position and the three-part `db.table.column`, and it uses a DIFFERENT errno when
+            // there is no GROUP BY at all: 1140 (ER_MIX_OF_GROUP_FUNC_AND_FIELDS) rather than 1055.
+            // SPG answered PostgreSQL's one sentence and 1055 to all of them, so a driver branching
+            // on the number could not tell the two faults apart. The HAVING case is not this error
+            // there at all: measured, `HAVING b > 1` over a query grouped by `a` answers 1054
+            // `Unknown column 'b' in 'having clause'`, because a grouped query's HAVING can only
+            // see the grouped columns and the aggregates. That is the scope rule, not the wording.
             if engine.is_some_and(|e| e.sess().speaks_mysql) {
                 let schema = engine.map_or_else(
                     || alloc::string::String::from("spg"),
@@ -2696,20 +2694,15 @@ fn accumulate_groups(
         )
     {
         let mut accs: Vec<FusedAcc> = fused_accs(&unique_ops, ctx.mysql_dialect);
-        // v7.39 (parallel-agg P1) — shard the row scan across the
-        // host-injected executor when the input is large enough.
-        // Each shard runs the same tight loop over its row range and
-        // returns its own Vec<FusedAcc>; the merge is field-wise
-        // (see merge_fused). Errors inside a shard surface as the
-        // shard result and re-raise after join.
-        // v7.39 (round 716) — the scan takes its EvalContext as a
-        // parameter: `EvalContext` is not Sync (per-eval memo Cells, the
-        // sequence resolver's plain `&dyn Fn`), so the parallel branch
-        // hands each shard a locally-built minimal context instead of
-        // capturing the outer one. The compiled ops only reach the parts
-        // a shard context carries — columns, alias, dialect, catalog —
-        // because `fully_compilable` excludes everything else (params,
-        // sequences, user functions, FTS).
+        // shard the row scan across the host-injected executor when the input is large enough. Each
+        // shard runs the same tight loop over its row range and returns its own Vec<FusedAcc>; the
+        // merge is field-wise (see merge_fused). Errors inside a shard surface as the shard result
+        // and re-raise after join. v7.39 (round 716) — the scan takes its EvalContext as a
+        // parameter: `EvalContext` is not Sync (per-eval memo Cells, the sequence resolver's plain
+        // `&dyn Fn`), so the parallel branch hands each shard a locally-built minimal context
+        // instead of capturing the outer one. The compiled ops only reach the parts a shard context
+        // carries — columns, alias, dialect, catalog — because `fully_compilable` excludes
+        // everything else (params, sequences, user functions, FTS).
         let fused_scan = |range: core::ops::Range<usize>,
                           accs: &mut Vec<FusedAcc>,
                           fctx: &EvalContext<'_>|
@@ -4420,21 +4413,16 @@ fn finalize_synth_rows(
                 st_sorted = sorted;
                 &st_sorted
             } else if agg_specs[i].distinct && st.items.len() > 1 {
-                // v7.39 (round 257) — PG dedups a DISTINCT aggregate by
-                // SORTING its input, so the collection aggregates emit
-                // their values in sort order (probed across array_agg /
-                // string_agg / json_agg, ints and text, NULLs last):
-                // `array_agg(DISTINCT x)` over 2,1,2 is `{1,2}`, where
-                // SPG kept first-seen order and answered `{2,1}`. An
-                // explicit ORDER BY takes the branch above instead, and
-                // the scalar aggregates (count / sum / …) are
-                // order-insensitive, so this only moves the collections.
-                // v7.39 (round 258) — an ENUM input sorts by MEMBER
-                // ORDER, not by its text (`{sad,ok,happy}`, not
-                // `{happy,ok,sad}`); `spec.enum_labels` already
-                // carries the aggregate argument's labels for exactly
-                // this. Round 257 shipped this sort with the generic
-                // value comparison and regressed enum columns.
+                // PG dedups a DISTINCT aggregate by SORTING its input, so the collection aggregates
+                // emit their values in sort order (probed across array_agg / string_agg / json_agg,
+                // ints and text, NULLs last): `array_agg(DISTINCT x)` over 2,1,2 is `{1,2}`, where
+                // SPG kept first-seen order and answered `{2,1}`. An explicit ORDER BY takes the
+                // branch above instead, and the scalar aggregates (count / sum / …) are
+                // order-insensitive, so this only moves the collections. v7.39 (round 258) — an
+                // ENUM input sorts by MEMBER ORDER, not by its text (`{sad,ok,happy}`, not
+                // `{happy,ok,sad}`); `spec.enum_labels` already carries the aggregate argument's
+                // labels for exactly this. Round 257 shipped this sort with the generic value
+                // comparison and regressed enum columns.
                 let labels = agg_specs[i].enum_labels.as_deref();
                 let mut sorted = st.clone();
                 // v7.39 (round 762, F31-C2) — DISTINCT re-sorts items
@@ -5434,6 +5422,11 @@ fn collect_aggregates(e: &Expr, out: &mut Vec<AggSpec>) {
         Expr::Binary { lhs, rhs, .. } => {
             collect_aggregates(lhs, out);
             collect_aggregates(rhs, out);
+        }
+        Expr::UserOperator { left, right, .. } => {
+            for e in left.iter().chain([right]) {
+                collect_aggregates(e, out);
+            }
         }
         Expr::Unary { expr, .. }
         | Expr::Cast { expr, .. }
@@ -7489,6 +7482,13 @@ fn rewrite_expr(e: &Expr, group_exprs: &[Expr], aggs: &[AggSpec]) -> Expr {
             lhs: Box::new(rewrite_expr(lhs, group_exprs, aggs)),
             op: *op,
             rhs: Box::new(rewrite_expr(rhs, group_exprs, aggs)),
+        },
+        Expr::UserOperator { name, left, right } => Expr::UserOperator {
+            name: name.clone(),
+            left: left
+                .as_deref()
+                .map(|l| Box::new(rewrite_expr(l, group_exprs, aggs))),
+            right: Box::new(rewrite_expr(right, group_exprs, aggs)),
         },
         Expr::Unary { op, expr } => Expr::Unary {
             op: *op,

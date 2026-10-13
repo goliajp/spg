@@ -3099,12 +3099,9 @@ fn eval_cast_arm(
             });
         }
     }
-    // v7.39 (tz epic) — timestamptz INPUT: an offset-less
-    // literal is a wall-clock reading in the session zone
-    // (PG); a trailing IANA zone name localises there. Both
-    // fall through to cast_value when nothing matches (its
-    // parse treats naive input as UTC — correct for a UTC
-    // session).
+    // timestamptz INPUT: an offset-less literal is a wall-clock reading in the session zone (PG); a
+    // trailing IANA zone name localises there. Both fall through to cast_value when nothing matches
+    // (its parse treats naive input as UTC — correct for a UTC session).
     if matches!(target, CastTarget::Timestamptz)
         && let Value::Text(txt) = &v
     {
@@ -5677,6 +5674,9 @@ pub fn eval_expr(
         // is out-of-line: `eval_expr` is the recursive frame the 768 KiB
         // stack-depth budget is tuned against, and locals added here cost
         // one nesting level each (the round-305 frame cliff).
+        Expr::UserOperator { name, left, right } => {
+            crate::user_operators::eval(name, left.as_deref(), right, row, ctx)
+        }
         Expr::Binary { lhs, op, rhs }
             if ctx.mysql_dialect && matches!(op, BinOp::And | BinOp::Or | BinOp::LogicalXor) =>
         {

@@ -62,6 +62,7 @@ mod ts_configs;
 mod type_names;
 mod type_refs;
 mod user_casts;
+mod user_operators;
 mod view_column_acls;
 pub use aggregates::AggregateDef;
 pub use attnums::DroppedColumn;
@@ -83,6 +84,7 @@ pub use statistics_ext::StatisticsExtDef;
 pub use ts_configs::TsConfigDef;
 pub use type_refs::TypeUse;
 pub use user_casts::{CastDef, cast_key};
+pub use user_operators::{OperatorDef, OperatorKey, operator_oid_key};
 pub mod snapshot;
 mod table;
 pub mod trgm;
@@ -5772,6 +5774,7 @@ pub struct Catalog {
     object_acls: CowMeta<BTreeMap<(u8, u32), Vec<AclItem>>>,
     view_column_acls: CowMeta<BTreeMap<(u32, u16), Vec<AclItem>>>,
     user_casts: CowMeta<BTreeMap<(String, String), CastDef>>,
+    user_operators: CowMeta<BTreeMap<OperatorKey, OperatorDef>>,
     /// A view's `WITH (…)` options besides `check_option`, by its oid.
     view_options: CowMeta<BTreeMap<u32, Vec<(String, String)>>>,
     /// The role that created each view and user-defined type (`relowner`,
@@ -6367,6 +6370,7 @@ impl Catalog {
             object_acls: CowMeta::inline(BTreeMap::new()),
             view_column_acls: CowMeta::inline(BTreeMap::new()),
             user_casts: CowMeta::inline(BTreeMap::new()),
+            user_operators: CowMeta::inline(BTreeMap::new()),
             view_options: CowMeta::inline(BTreeMap::new()),
             object_owners: CowMeta::inline(BTreeMap::new()),
             oids: CowMeta::inline(BTreeMap::new()),
@@ -9891,8 +9895,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// statistics object's owner and target; v115 the precision a time type declares; v116
 /// routine argument defaults; v117 the element length a `char(n)[]` / `varchar(n)[]`
 /// column declares; v118 a number for each database `CREATE DATABASE` made; v119 the
-/// privileges on a view's columns; v120 the casts `CREATE CAST` made.
-const FILE_VERSION: u8 = 120;
+/// privileges on a view's columns; v120 the casts `CREATE CAST` made; v121 its operators.
+const FILE_VERSION: u8 = 121;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -10135,15 +10139,11 @@ impl Catalog {
                         }
                     }
                     IndexKind::GinTrgm(map) => {
-                        // v7.15.0 — tag byte 4 = GinTrgm
-                        // (`gin_trgm_ops` GIN over a TEXT column).
-                        // Payload shape is identical to tag-3 GIN —
-                        // `String → Vec<RowLocator>` posting lists.
-                        // The String keys are 3-byte trigrams instead
-                        // of tsvector lexemes; the deserializer
-                        // dispatches on the tag, not the key shape.
-                        // FILE_VERSION 24+; v23 catalogs never wrote
-                        // a trigram-GIN.
+                        // tag byte 4 = GinTrgm (`gin_trgm_ops` GIN over a TEXT column). Payload
+                        // shape is identical to tag-3 GIN — `String → Vec<RowLocator>` posting
+                        // lists. The String keys are 3-byte trigrams instead of tsvector lexemes;
+                        // the deserializer dispatches on the tag, not the key shape. FILE_VERSION
+                        // 24+; v23 catalogs never wrote a trigram-GIN.
                         out.push(4);
                         write_u32(
                             &mut out,
@@ -10187,15 +10187,11 @@ impl Catalog {
                         }
                     }
                     IndexKind::GinJsonb(map) => {
-                        // v7.37.8 — tag byte 6 = GinJsonb
-                        // (real posting-list GIN over a JSONB
-                        // column; sentori Epic 5 P2). Payload
-                        // shape mirrors tag-3 / 4 / 5 — keys are
-                        // the canonical `(path, leaf)` tokens
-                        // from `jsonb_gin::extract_tokens`.
-                        // FILE_VERSION 51+; v50 catalogs never
-                        // wrote a JSONB-GIN (the same DDL loaded
-                        // as a BTree fallback).
+                        // tag byte 6 = GinJsonb (real posting-list GIN over a JSONB column; sentori
+                        // Epic 5 P2). Payload shape mirrors tag-3 / 4 / 5 — keys are the canonical
+                        // `(path, leaf)` tokens from `jsonb_gin::extract_tokens`. FILE_VERSION 51+;
+                        // v50 catalogs never wrote a JSONB-GIN (the same DDL loaded as a BTree
+                        // fallback).
                         out.push(6);
                         write_u32(
                             &mut out,
@@ -11510,6 +11506,7 @@ impl Catalog {
             self.write_arg_defaults(&mut out);
             self.write_view_column_acls(&mut out);
             self.write_user_casts(&mut out);
+            self.write_user_operators(&mut out);
         }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
@@ -12135,6 +12132,9 @@ impl Catalog {
         }
         if version >= 120 {
             cat.read_user_casts(&mut cur)?;
+        }
+        if version >= 121 {
+            cat.read_user_operators(&mut cur)?;
         }
         // every table read back learns the database collation, which is
         // written after the tables: each decides which indexes key under it

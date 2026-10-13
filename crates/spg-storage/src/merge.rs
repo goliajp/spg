@@ -129,6 +129,11 @@ impl Catalog {
         );
         merge_map(&mut self.user_casts, &base.user_casts, &start.user_casts);
         merge_map(
+            &mut self.user_operators,
+            &base.user_operators,
+            &start.user_operators,
+        );
+        merge_map(
             &mut self.view_options,
             &base.view_options,
             &start.view_options,

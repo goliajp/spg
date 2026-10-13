@@ -497,16 +497,12 @@ fn describe_select_items(
                     }),
                     Expr::ScalarSubquery(inner) => {
                         let cols = describe_select_columns(inner, cat, typing, &[], 0);
-                        // v7.38.7 — two different Nones live here, and the
-                        // fallback below must only catch one of them.
-                        // MORE than one column means the STATEMENT is
-                        // invalid — PG refuses `SELECT (SELECT a, b …)`
-                        // outright — so describing it as a column would be
-                        // inventing an answer for something that cannot
-                        // run. That keeps the honest NoData (r1053).
-                        // ZERO columns means the inner is merely
-                        // undescribable, which is the ordinary unknown the
-                        // fallback exists for.
+                        // two different Nones live here, and the fallback below must only catch one
+                        // of them. MORE than one column means the STATEMENT is invalid — PG refuses
+                        // `SELECT (SELECT a, b …)` outright — so describing it as a column would be
+                        // inventing an answer for something that cannot run. That keeps the honest
+                        // NoData (r1053). ZERO columns means the inner is merely undescribable,
+                        // which is the ordinary unknown the fallback exists for.
                         if cols.len() > 1 {
                             return Vec::new();
                         }
@@ -1025,19 +1021,15 @@ pub(crate) fn describe_expr_in(
                 nullable: true,
             })
         }
-        // v7.38.3 (sentori step 41) — the predicate shapes, every one of
-        // which is BOOLEAN in PG (verified against PG18's own view
-        // columns, 2026-08-19). They had no arm at all, so a select item
-        // whose TOP-LEVEL expression was one of them fell to the `None`
-        // below, and Describe answered the whole statement with NO
-        // COLUMNS — a client asking what `SELECT id, k IS NOT NULL AS
-        // addressable FROM …` returns was told nothing at all. Nested
-        // inside another operator they already described, because the
-        // arm that consumed them (Binary, Case) never asked what they
-        // were; that is why `(a IS NOT NULL AND b IS NOT NULL)` worked
-        // and `a IS NOT NULL` did not.
-        // sentori hit three of these; the rest were the same hole and
-        // are closed with them rather than left for the next report.
+        // the predicate shapes, every one of which is BOOLEAN in PG (verified against PG18's own
+        // view columns, 2026-08-19). They had no arm at all, so a select item whose TOP-LEVEL
+        // expression was one of them fell to the `None` below, and Describe answered the whole
+        // statement with NO COLUMNS — a client asking what `SELECT id, k IS NOT NULL AS addressable
+        // FROM …` returns was told nothing at all. Nested inside another operator they already
+        // described, because the arm that consumed them (Binary, Case) never asked what they were;
+        // that is why `(a IS NOT NULL AND b IS NOT NULL)` worked and `a IS NOT NULL` did not.
+        // sentori hit three of these; the rest were the same hole and are closed with them rather
+        // than left for the next report.
         Expr::IsNull { .. }
         | Expr::BoolTest { .. }
         | Expr::Like { .. }
@@ -2121,6 +2113,11 @@ pub(crate) fn walk_expr(e: &Expr, f: &mut impl FnMut(&Expr)) {
         Expr::Binary { lhs, rhs, .. } => {
             walk_expr(lhs, f);
             walk_expr(rhs, f);
+        }
+        Expr::UserOperator { left, right, .. } => {
+            for e in left.iter().chain([right]) {
+                walk_expr(e, f);
+            }
         }
         Expr::Unary { expr, .. } => walk_expr(expr, f),
         Expr::Cast { expr, .. } | Expr::FieldAccess { base: expr, .. } => walk_expr(expr, f),

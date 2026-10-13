@@ -29,6 +29,7 @@ const CASES: &[(&str, &str)] = &[
     ("Variadic", "SELECT coalesce(VARIADIC ARRAY['a','b'])"),
     ("Placeholder", "SELECT $1::int"),
     ("Binary", "SELECT 1 + 1"),
+    ("UserOperator", "SELECT id ### 1 FROM cov"),
     ("Unary", "SELECT -id FROM cov"),
     ("Cast", "SELECT 7::bigint"),
     // v7.39.2 — the clause became a node; before that it was refused
@@ -93,6 +94,10 @@ fn engine() -> Engine {
         "CREATE FUNCTION cov_udf() RETURNS BIGINT LANGUAGE sql IMMUTABLE AS $$ SELECT 1::bigint $$",
     )
     .ok();
+    e.execute("CREATE FUNCTION cov_f(int, int) RETURNS int LANGUAGE sql AS $$ SELECT $1 $$")
+        .ok();
+    e.execute("CREATE OPERATOR ### (LEFTARG = int, RIGHTARG = int, FUNCTION = cov_f)")
+        .ok();
     e
 }
 

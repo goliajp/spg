@@ -20,24 +20,21 @@ use crate::{CancelToken, Engine, EngineError, MAX_TRIGGER_RECURSION};
 /// literals, queued to run once the firing write completes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeferredEmbeddedStmt {
-    /// Trigger function the embedded SQL came from. Used to
-    /// label recursion errors precisely.
+    /// Trigger function the embedded SQL came from. Used to label recursion errors precisely.
     pub function: String,
     /// Substituted statement, ready to execute.
     pub stmt: spg_sql::ast::Statement,
 }
 
-/// What the trigger function returned. Drives the row-write path
-/// the trigger fired from.
+/// What the trigger function returned. Drives the row-write path the trigger fired from.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum TriggerOutcome {
     /// `RETURN NEW` / `RETURN OLD`: the row to write, as a BEFORE trigger
     /// may have changed it; an AFTER trigger's is ignored.
     Row(Row<'static>),
-    /// `RETURN NULL;` or trigger fell off the end. For a BEFORE
-    /// trigger, the row writer must skip the affected row. For
-    /// an AFTER trigger, no-op.
+    /// `RETURN NULL;` or trigger fell off the end. For a BEFORE trigger, the row writer must skip
+    /// the affected row. For an AFTER trigger, no-op.
     Skip,
 }
 
@@ -46,22 +43,18 @@ pub enum TriggerOutcome {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum TriggerError {
-    /// Body source stored in the catalog can't be re-parsed.
-    /// Usually means the function was created against a newer
-    /// PL/pgSQL surface than the running engine knows about.
+    /// Body source stored in the catalog can't be re-parsed. Usually means the function was created
+    /// against a newer PL/pgSQL surface than the running engine knows about.
     UnparseableBody { function: String, detail: String },
     /// The body uses a construct SPG does not run; the error names it.
     UnsupportedConstruct { function: String, detail: String },
-    /// `OLD.col := <expr>` inside the body. PG itself rejects
-    /// this; we surface a clear message rather than silently
-    /// dropping the assignment.
+    /// `OLD.col := <expr>` inside the body. PG itself rejects this; we surface a clear message
+    /// rather than silently dropping the assignment.
     OldIsReadOnly { function: String, column: String },
-    /// `NEW.col := <expr>` in an AFTER trigger — same rationale
-    /// as OLD: PG enforces "NEW is read-only after the row has
-    /// been written" and we mirror.
+    /// `NEW.col := <expr>` in an AFTER trigger — same rationale as OLD: PG enforces "NEW is
+    /// read-only after the row has been written" and we mirror.
     NewReadOnlyInAfterTrigger { function: String, column: String },
-    /// `NEW.col := <expr>` against a non-existent column.
-    /// Usually a schema-drift bug.
+    /// `NEW.col := <expr>` against a non-existent column. Usually a schema-drift bug.
     UnknownColumn {
         function: String,
         column: String,
@@ -1041,10 +1034,9 @@ fn run_stmts<'s>(
                     early => return Ok(early),
                 }
             }
-            // v7.39 (read01 round 68) — `RETURN QUERY EXECUTE <sql>`: evaluate
-            // the expression to a SQL string, run it through the same query
-            // runner the static form uses, and append the rows to the set. It
-            // used to run and DISCARD them.
+            // `RETURN QUERY EXECUTE <sql>`: evaluate the expression to a SQL string, run it through
+            // the same query runner the static form uses, and append the rows to the set. It used
+            // to run and DISCARD them.
             PlPgSqlStmtKind::ReturnQueryExecute { sql } => {
                 let sink = ctx
                     .set_sink
@@ -1954,6 +1946,11 @@ fn substitute_locals_visiting(
             substitute_locals_visiting(lhs, locals, visit);
             substitute_locals_visiting(rhs, locals, visit);
         }
+        Expr::UserOperator { left, right, .. } => {
+            for e in left.iter_mut().chain([right]) {
+                substitute_locals_visiting(e, locals, visit);
+            }
+        }
         Expr::Unary { expr, .. }
         | Expr::Cast { expr, .. }
         | Expr::IsNull { expr, .. }
@@ -2114,6 +2111,11 @@ pub(crate) fn substitute_new_old(
         Expr::Binary { lhs, rhs, .. } => {
             substitute_new_old(lhs, new_row, old_row, columns)?;
             substitute_new_old(rhs, new_row, old_row, columns)?;
+        }
+        Expr::UserOperator { left, right, .. } => {
+            for e in left.iter_mut().chain([right]) {
+                substitute_new_old(e, new_row, old_row, columns)?;
+            }
         }
         Expr::Unary { expr, .. }
         | Expr::Cast { expr, .. }
@@ -2335,8 +2337,7 @@ impl Engine {
             .triggers()
             .iter()
             .filter(|t| {
-                // v7.16.1 — skip disabled triggers (mailrs
-                // round-9 A.2.b — pg_dump --disable-triggers).
+                // skip disabled triggers (mailrs round-9 A.2.b — pg_dump --disable-triggers).
                 t.enabled
                     && t.table == table
                     && t.timing.eq_ignore_ascii_case(timing)
@@ -2344,8 +2345,7 @@ impl Engine {
                     && t.events.iter().any(|e| e.eq_ignore_ascii_case(event))
             })
             .collect();
-        // v7.39 (round 755, F31-B2) — same-event triggers fire in NAME
-        // order, PG18-measured (a_trig before z_trig regardless of
+        // same-event triggers fire in NAME order, PG18-measured (a_trig before z_trig regardless of
         // creation order); the catalog Vec keeps insertion order.
         matching.sort_by(|a, b| a.name.cmp(&b.name));
         matching

@@ -17,6 +17,7 @@ mod default_privileges;
 mod grant_scope;
 mod maintain;
 mod objects;
+mod operator;
 mod role_grant;
 mod roles;
 mod routine;
@@ -28,6 +29,7 @@ pub use default_privileges::{AlterDefaultPrivilegesStatement, DefaultPrivObjects
 pub use grant_scope::AllInSchemaKind;
 pub use maintain::MaintainKind;
 pub use objects::TsMapping;
+pub use operator::{CreateOperatorStatement, DropOperatorStatement};
 pub use role_grant::RoleGrantOpts;
 pub use roles::RoleAttrs;
 pub use routine::{
@@ -592,6 +594,8 @@ pub enum Statement {
     SetDbRoleSetting(Box<SetDbRoleSettingStatement>),
     CreateCast(CreateCastStatement),
     DropCast(DropCastStatement),
+    CreateOperator(CreateOperatorStatement),
+    DropOperator(DropOperatorStatement),
     /// `SET CONSTRAINTS { ALL | name [, …] } { DEFERRED | IMMEDIATE }`: an
     /// empty `names` is ALL
     SetConstraints {
@@ -1655,14 +1659,11 @@ pub enum AlterTableTarget {
         /// The element length of a `char(n)[]` / `varchar(n)[]`.
         elem_len: Option<u32>,
     },
-    /// v7.13.3 — `ALTER TABLE t DROP [COLUMN] [IF EXISTS] <col>
-    /// [CASCADE | RESTRICT]` (mailrs round-7 S8). The column +
-    /// every row's value at that position is removed; any index
-    /// on the column is dropped. `if_exists` makes the drop a
-    /// no-op when the column is missing. `cascade` removes
-    /// dependents (FKs referencing the column, partial indexes
-    /// whose predicate names the column); without it, the engine
-    /// rejects when dependents exist.
+    /// `ALTER TABLE t DROP [COLUMN] [IF EXISTS] <col> [CASCADE | RESTRICT]` (mailrs round-7 S8).
+    /// The column + every row's value at that position is removed; any index on the column is
+    /// dropped. `if_exists` makes the drop a no-op when the column is missing. `cascade` removes
+    /// dependents (FKs referencing the column, partial indexes whose predicate names the column);
+    /// without it, the engine rejects when dependents exist.
     DropColumn {
         column: String,
         if_exists: bool,
@@ -1855,13 +1856,10 @@ pub struct ExplainStatement {
     /// hot-tier scan path counts examined rows; the BUFFERS option
     /// makes that an explicit per-operator annotation.
     pub buffers: bool,
-    /// v7.37.22 (22.7) — `EXPLAIN (TIMING [ON|OFF]) <SELECT>`. PG
-    /// uses this to disable per-operator timing while still
-    /// emitting actual-row counts (cheaper than ANALYZE). Default
-    /// when EXPLAIN ANALYZE is set: TIMING ON. `false` strips the
-    /// timing portion of the Total line. Decoupled from `costs_off`:
-    /// PG's COSTS OFF strips estimated cost; TIMING OFF strips
-    /// measured wall-clock.
+    /// `EXPLAIN (TIMING [ON|OFF]) <SELECT>`. PG uses this to disable per-operator timing while
+    /// still emitting actual-row counts (cheaper than ANALYZE). Default when EXPLAIN ANALYZE is
+    /// set: TIMING ON. `false` strips the timing portion of the Total line. Decoupled from
+    /// `costs_off`: PG's COSTS OFF strips estimated cost; TIMING OFF strips measured wall-clock.
     pub timing_off: bool,
     /// v7.37.22 (22.7) — `EXPLAIN (SETTINGS) <SELECT>`. PG appends
     /// modified GUC values to the plan output. SPG emits the
@@ -2420,14 +2418,11 @@ pub struct CreateTriggerStatement {
     /// requiring it IS the PG behaviour (the old note claimed the
     /// opposite).
     pub function: String,
-    /// v7.13.0 — `UPDATE OF col, col, …` column-list filter
-    /// (mailrs round-5 G7). Non-empty only when the events list
-    /// contains UPDATE and the user wrote the column-list filter.
-    /// PG fires the trigger only when at least one of these
-    /// columns appears in the SET clause; SPG conservatively
-    /// fires on any UPDATE matching the listed columns or
-    /// rewriting them at the row level. Empty vec = no filter
-    /// (fire on every UPDATE).
+    /// `UPDATE OF col, col, …` column-list filter (mailrs round-5 G7). Non-empty only when the
+    /// events list contains UPDATE and the user wrote the column-list filter. PG fires the trigger
+    /// only when at least one of these columns appears in the SET clause; SPG conservatively fires
+    /// on any UPDATE matching the listed columns or rewriting them at the row level. Empty vec = no
+    /// filter (fire on every UPDATE).
     pub update_columns: Vec<String>,
     /// v7.39 (round 138) — `WHEN ( condition )` row-level filter: the row
     /// trigger fires only when the condition (over NEW / OLD) is true. `None`
@@ -2549,22 +2544,16 @@ pub struct CreateIndexStatement {
     /// re-uses the existing evaluation path; storage persists the
     /// Display form on the catalog snapshot.
     pub partial_predicate: Option<Expr>,
-    /// v6.8.2 — expression-based index. When `Some(expr)`, the
-    /// index key is the result of `expr` evaluated on each row
-    /// (e.g. `CREATE INDEX … (lower(name))`). The `column`
-    /// field still names the *primary* column the expression
-    /// touches so existing planner shortcuts that resolve a
-    /// column position stay valid. `None` = plain
-    /// column-reference index (the legacy shape).
+    /// Expression-based index. When `Some(expr)`, the index key is the result of `expr` evaluated
+    /// on each row (e.g. `CREATE INDEX … (lower(name))`). The `column` field still names the
+    /// *primary* column the expression touches so existing planner shortcuts that resolve a column
+    /// position stay valid. `None` = plain column-reference index (the legacy shape).
     pub expression: Option<Expr>,
-    /// v7.9.14 — extra column names after the leading column in a
-    /// multi-column `CREATE INDEX … (a, b, c)`. mailrs F2. The
-    /// planner today still only uses the leading column for index
-    /// seeks; the extras are tracked verbatim so the same DDL
-    /// round-trips through WAL replay + catalog snapshot, and so
-    /// the engine can emit a clear warning at INDEX CREATE time
-    /// that only the leading column is currently honoured.
-    /// Composite BTree index keys land in v7.10.
+    /// Extra column names after the leading column in a multi-column `CREATE INDEX … (a, b, c)`.
+    /// mailrs F2. The planner today still only uses the leading column for index seeks; the extras
+    /// are tracked verbatim so the same DDL round-trips through WAL replay + catalog snapshot, and
+    /// so the engine can emit a clear warning at INDEX CREATE time that only the leading column is
+    /// currently honoured. Composite BTree index keys land in v7.10.
     pub extra_columns: Vec<String>,
     /// v7.39.11 — each extra column's `ASC` / `DESC` / `NULLS FIRST`
     /// / `NULLS LAST`, positionally aligned with `extra_columns`. The
@@ -2591,13 +2580,10 @@ pub struct CreateIndexStatement {
     /// and PG's canonical way to express conditional uniqueness.
     /// mailrs K1.
     pub is_unique: bool,
-    /// v7.15.0 — operator class on the leading column, when the
-    /// CREATE INDEX named one (`(col vector_cosine_ops)` shape).
-    /// Lower-cased. Most opclasses are still informational; the
-    /// engine routes on `gin_trgm_ops` specifically to build a
-    /// trigram-shingle GIN over a TEXT column, and otherwise
-    /// keeps the current "accepted and discarded" behaviour for
-    /// pg_dump compatibility.
+    /// Operator class on the leading column, when the CREATE INDEX named one (`(col
+    /// vector_cosine_ops)` shape). Lower-cased. Most opclasses are still informational; the engine
+    /// routes on `gin_trgm_ops` specifically to build a trigram-shingle GIN over a TEXT column, and
+    /// otherwise keeps the current "accepted and discarded" behaviour for pg_dump compatibility.
     pub opclass: Option<String>,
     /// r1038 — the access method as WRITTEN, lower-cased; `None` when
     /// there was no `USING` clause.
@@ -2618,14 +2604,11 @@ pub enum IndexMethod {
     BTree,
     /// `USING hnsw` — NSW graph for kNN over a vector column.
     Hnsw,
-    /// v6.7.1 — `USING brin` — Block Range INdex. Per-segment
-    /// metadata that records (min_key, max_key) for each page in a
-    /// cold-tier segment, on the indexed column. The optimizer
-    /// can use these summaries to skip pages whose range does NOT
-    /// overlap a query's WHERE predicate. BRIN indexes carry no
-    /// in-memory data — the summaries live in the segment v2
-    /// envelope's sidecar. Created via the standard
-    /// `CREATE INDEX … USING brin (col)` syntax.
+    /// `USING brin` — Block Range INdex. Per-segment metadata that records (min_key, max_key) for
+    /// each page in a cold-tier segment, on the indexed column. The optimizer can use these
+    /// summaries to skip pages whose range does NOT overlap a query's WHERE predicate. BRIN indexes
+    /// carry no in-memory data — the summaries live in the segment v2 envelope's sidecar. Created
+    /// via the standard `CREATE INDEX … USING brin (col)` syntax.
     Brin,
     /// v7.12.3 — `USING gin` — inverted index over a `tsvector`
     /// column. Posting lists map `lexeme word` → row locators; the
@@ -2838,17 +2821,14 @@ pub enum TableConstraint {
         /// `PrimaryKey::using_index`.
         using_index: Option<String>,
     },
-    /// v7.13.0 — `CHECK (<expr>)` table-level constraint
-    /// (mailrs round-5 G3). Column-level inline CHECKs fold into
-    /// this same variant at parse time. Engine evaluates the
-    /// predicate against each INSERT/UPDATE candidate row; a
-    /// false / NULL result rejects the mutation.
-    /// v7.39 (round 652) — `not_valid` carries the `NOT VALID` suffix.
-    /// PG adds such a constraint without scanning the existing rows: new
-    /// rows are checked, the ones already there are grandfathered in, and
-    /// `pg_constraint.convalidated` reads `f` until `VALIDATE CONSTRAINT`
-    /// scans and flips it. pg_dump emits the suffix for exactly those, so
-    /// validating them on restore would refuse a dump PG itself produced.
+    /// `CHECK (<expr>)` table-level constraint (mailrs round-5 G3). Column-level inline CHECKs fold
+    /// into this same variant at parse time. Engine evaluates the predicate against each
+    /// INSERT/UPDATE candidate row; a false / NULL result rejects the mutation. v7.39 (round 652) —
+    /// `not_valid` carries the `NOT VALID` suffix. PG adds such a constraint without scanning the
+    /// existing rows: new rows are checked, the ones already there are grandfathered in, and
+    /// `pg_constraint.convalidated` reads `f` until `VALIDATE CONSTRAINT` scans and flips it.
+    /// pg_dump emits the suffix for exactly those, so validating them on restore would refuse a
+    /// dump PG itself produced.
     Check {
         name: Option<String>,
         expr: Expr,
@@ -2868,14 +2848,11 @@ pub enum TableConstraint {
         method: Option<String>,
         elements: Vec<(String, String)>,
     },
-    /// v7.15.0 — MySQL `KEY name (cols)` / `INDEX name (cols)`
-    /// non-unique secondary-index declaration inline in CREATE
-    /// TABLE. Engine builds a BTree index on the leading column
-    /// (composite columns parse but only the leading column is
-    /// honoured at v7.15 — matches the existing
-    /// `CreateIndexStatement::extra_columns` semantics). Useful
-    /// for `mysql/blog`-style schemas that lean on routine
-    /// secondary indexes for ORM lookups.
+    /// MySQL `KEY name (cols)` / `INDEX name (cols)` non-unique secondary-index declaration inline
+    /// in CREATE TABLE. Engine builds a BTree index on the leading column (composite columns parse
+    /// but only the leading column is honoured at v7.15 — matches the existing
+    /// `CreateIndexStatement::extra_columns` semantics). Useful for `mysql/blog`-style schemas that
+    /// lean on routine secondary indexes for ORM lookups.
     Index {
         name: Option<String>,
         columns: Vec<String>,
@@ -4056,6 +4033,8 @@ impl Statement {
             Self::DropPolicy { .. } => Some("DROP POLICY"),
             Self::CreateCast(_) => Some("CREATE CAST"),
             Self::DropCast(_) => Some("DROP CAST"),
+            Self::CreateOperator(_) => Some("CREATE OPERATOR"),
+            Self::DropOperator(_) => Some("DROP OPERATOR"),
             Self::AlterSystem { .. } => Some("ALTER SYSTEM"),
 
             // ---- SPG's own writers -------------------------------------
@@ -4155,15 +4134,12 @@ pub enum LockWait {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SelectStatement {
-    /// v7.39 (round 293, E3 Phase 1) — `FOR UPDATE` and friends. The
-    /// clause was parsed and DISCARDED since v7.17, so SPG accepted the
-    /// whole syntax and locked nothing: two workers running the classic
-    /// `SKIP LOCKED` queue take both took the same row.
-    /// v7.39 (round 305) — boxed. A locking clause appears on a
-    /// vanishing fraction of SELECTs, but an inline `Option<LockingClause>`
-    /// cost every `SelectStatement` 32 bytes, and this struct sits in
-    /// recursive evaluation frames where the engine already runs close to
-    /// its stack budget (a 512 KB depth guard is the canary).
+    /// `FOR UPDATE` and friends. The clause was parsed and DISCARDED since v7.17, so SPG accepted
+    /// the whole syntax and locked nothing: two workers running the classic `SKIP LOCKED` queue
+    /// take both took the same row. v7.39 (round 305) — boxed. A locking clause appears on a
+    /// vanishing fraction of SELECTs, but an inline `Option<LockingClause>` cost every
+    /// `SelectStatement` 32 bytes, and this struct sits in recursive evaluation frames where the
+    /// engine already runs close to its stack budget (a 512 KB depth guard is the canary).
     pub locking: Option<alloc::boxed::Box<LockingClause>>,
     /// v4.11: `WITH name AS (SELECT ...) [, ...]` common-table
     /// expressions, materialised once at query start before the
@@ -4287,6 +4263,12 @@ impl Expr {
                     stack.push(expr);
                     stack.push(pattern);
                 }
+                Self::UserOperator { left, right, .. } => {
+                    if let Some(l) = left {
+                        stack.push(l);
+                    }
+                    stack.push(right);
+                }
                 Self::ArraySubscript { target, index } => {
                     stack.push(target);
                     stack.push(index);
@@ -4395,6 +4377,12 @@ impl Expr {
                     stack.push(expr);
                     stack.push(pattern);
                 }
+                Self::UserOperator { left, right, .. } => {
+                    if let Some(l) = left {
+                        stack.push(l);
+                    }
+                    stack.push(right);
+                }
                 Self::ArraySubscript { target, index } => {
                     stack.push(target);
                     stack.push(index);
@@ -4478,14 +4466,11 @@ pub enum LimitExpr {
     /// `LIMIT $N` — the 1-based parameter index, resolved against
     /// the bind values when the prepared statement executes.
     Placeholder(u16),
-    /// v7.39 (round 305, V23) — `LIMIT (SELECT 4)` / `LIMIT
-    /// greatest(2,3)`: a row-count expression that isn't constant, so
-    /// it can't be folded at parse time. Evaluated once, before
-    /// dispatch, by the engine's `resolve_limit_exprs` pre-pass, which
-    /// rewrites it to `Literal` (or to `None` for a NULL result, PG's
-    /// "no limit"). **No execution path may see this variant** —
-    /// `as_literal` would report `None`, which every row-count reader
-    /// takes to mean "unlimited", i.e. the whole table.
+    /// `LIMIT (SELECT 4)` / `LIMIT greatest(2,3)`: a row-count expression that isn't constant, so
+    /// it can't be folded at parse time. Evaluated once, before dispatch, by the engine's
+    /// `resolve_limit_exprs` pre-pass, which rewrites it to `Literal` (or to `None` for a NULL
+    /// result, PG's "no limit"). **No execution path may see this variant** — `as_literal` would
+    /// report `None`, which every row-count reader takes to mean "unlimited", i.e. the whole table.
     Expr(alloc::boxed::Box<Expr>),
 }
 
@@ -4735,15 +4720,12 @@ pub struct TableRef {
     pub only: bool,
     /// `AS OF SEGMENT '<id>'`: read only the rows of that cold-tier segment
     pub as_of_segment: Option<u32>,
-    /// v7.11.7 — `FROM unnest(<expr>) [AS] <alias>` set-returning
-    /// source. When `Some`, `name` is the alias (defaulting to
-    /// `"unnest"` when no `AS` is given) and the engine builds a
-    /// synthetic single-column table by evaluating the expression
-    /// once at SELECT entry. Each TEXT[] element becomes one row;
-    /// NULL elements become NULL cells. v7.11 supported
-    /// uncorrelated UNNEST only as the FROM primary; v7.13.2
-    /// (mailrs round-6 S5) widens to UNNEST in any FROM-list
-    /// position (cross-join with regular tables).
+    /// `FROM unnest(<expr>) [AS] <alias>` set-returning source. When `Some`, `name` is the alias
+    /// (defaulting to `"unnest"` when no `AS` is given) and the engine builds a synthetic
+    /// single-column table by evaluating the expression once at SELECT entry. Each TEXT[] element
+    /// becomes one row; NULL elements become NULL cells. v7.11 supported uncorrelated UNNEST only
+    /// as the FROM primary; v7.13.2 (mailrs round-6 S5) widens to UNNEST in any FROM-list position
+    /// (cross-join with regular tables).
     pub unnest_expr: Option<Box<Expr>>,
     /// `f(…) AS alias(col, …)`: the names the item's columns take; empty
     /// for none
@@ -5206,6 +5188,13 @@ pub enum JoinKind {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
     Literal(Literal),
+    /// A user-defined operator (`a === b`, prefix `~~~ a`); `name` is its
+    /// key, with a schema when written as `OPERATOR(s.op)`.
+    UserOperator {
+        name: String,
+        left: Option<Box<Expr>>,
+        right: Box<Expr>,
+    },
     /// v7.39.2 — `<expr> COLLATE <name>`: the collation this expression
     /// compares under, whatever the column or the database says.
     ///
@@ -5317,14 +5306,11 @@ pub enum Expr {
         /// `string_agg(DISTINCT s, ',')`. The wrapper carries every
         /// aggregate modifier so plain FunctionCall stays untouched.
         distinct: bool,
-        /// v7.32 (mailrs round-29) — `agg(args) FILTER (WHERE cond)`.
-        /// Only the rows where `cond` is true contribute to this
-        /// aggregate (SQL:2003 T612 / PG 9.4). Carried as a first-class
-        /// modifier — NOT desugared to `agg(CASE WHEN cond THEN arg
-        /// END)`, which is faithful for NULL-ignoring aggregates but
-        /// WRONG for `array_agg` (it would collect a NULL per excluded
-        /// row). The executor instead skips excluded rows before
-        /// accumulation, which is correct for every aggregate.
+        /// `agg(args) FILTER (WHERE cond)`. Only the rows where `cond` is true contribute to this
+        /// aggregate (SQL:2003 T612 / PG 9.4). Carried as a first-class modifier — NOT desugared to
+        /// `agg(CASE WHEN cond THEN arg END)`, which is faithful for NULL-ignoring aggregates but
+        /// WRONG for `array_agg` (it would collect a NULL per excluded row). The executor instead
+        /// skips excluded rows before accumulation, which is correct for every aggregate.
         filter: Option<Box<Expr>>,
     },
     /// SQL `LIKE` predicate. `pattern` evaluates to text at runtime;
@@ -6137,6 +6123,7 @@ impl Statement {
             // then; writer-path.
             Statement::SetConstraints { .. } => false,
             Statement::CreateCast(_) | Statement::DropCast(_) => false,
+            Statement::CreateOperator(_) | Statement::DropOperator(_) => false,
             // v7.39 (round 695) — it writes nothing (SPG has no
             // postgresql.auto.conf), but PG classes ALTER SYSTEM as a
             // writer and a read-only session refuses it there too.
@@ -6634,6 +6621,8 @@ impl fmt::Display for Statement {
             Self::NoOpPreventedInTransaction { what, .. } => f.write_str(what),
             Self::CreateCast(s) => s.fmt(f),
             Self::DropCast(s) => s.fmt(f),
+            Self::CreateOperator(s) => s.fmt(f),
+            Self::DropOperator(s) => s.fmt(f),
             Self::SetConstraints { names, deferred } => {
                 f.write_str("SET CONSTRAINTS ")?;
                 if names.is_empty() {
@@ -9908,6 +9897,16 @@ impl fmt::Display for Expr {
                 f.write_str(")")
             }
             Self::Binary { lhs, op, rhs } => write!(f, "({lhs} {op} {rhs})"),
+            Self::UserOperator { name, left, right } => {
+                let op = match name.split_once(crate::namespace::SEP) {
+                    Some((schema, op)) => format!("OPERATOR({}.{op})", quote_ident(schema)),
+                    None => name.clone(),
+                };
+                match left {
+                    Some(l) => write!(f, "({l} {op} {right})"),
+                    None => write!(f, "({op} {right})"),
+                }
+            }
             Self::Unary { op, expr } => match op {
                 UnOp::Not => write!(f, "(NOT {expr})"),
                 // A space after the sign, as PG's deparse writes it.

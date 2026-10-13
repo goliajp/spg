@@ -777,6 +777,7 @@ mod sequence_options;
 mod signature;
 mod statistics;
 mod truncate;
+mod user_ops;
 pub use truncate::may_name_long_identifier;
 mod ts_config;
 mod vacuum;
@@ -2279,21 +2280,15 @@ impl Parser {
                 self.parse_select_tail_into(&mut head)?;
                 Ok(Statement::Select(head))
             }
-            // v7.9.27 — `DO $$ … $$ [LANGUAGE plpgsql]`. The
-            // body is a dollar-quoted plpgsql block (lexer already
-            // collapsed `$$…$$` into a single Token::String).
-            // v7.16.2 — mailrs round-10 A.2: parse the body as a
-            // real PlPgSqlBlock so the engine can EXECUTE it at
-            // top level instead of silently swallowing. Pre-
-            // v7.16.2 the parser threw the body away and the
-            // engine returned CommandOk for the entire DO; that
-            // turned `DO BEGIN … IF EXISTS ... THEN ALTER …; END
-            // $$` into a SEV-1 silent no-op (the IF + the rename
-            // were both invisible — mailrs's migrate-042 didn't
-            // actually run). Now the body parses + executes;
-            // EmbeddedSql inside the block runs immediately
-            // against the engine (not deferred — we're at top
-            // level, not inside a trigger row-write loop).
+            // `DO $$ … $$ [LANGUAGE plpgsql]`. The body is a dollar-quoted plpgsql block (lexer
+            // already collapsed `$$…$$` into a single Token::String). v7.16.2 — mailrs round-10
+            // A.2: parse the body as a real PlPgSqlBlock so the engine can EXECUTE it at top level
+            // instead of silently swallowing. Before v7.16.2 the parser threw the body away and the
+            // engine returned CommandOk for the entire DO; that turned `DO BEGIN … IF EXISTS ...
+            // THEN ALTER …; END $$` into a SEV-1 silent no-op (the IF + the rename were both
+            // invisible — mailrs's migrate-042 didn't actually run). Now the body parses +
+            // executes; EmbeddedSql inside the block runs immediately against the engine (not
+            // deferred — we're at top level, not inside a trigger row-write loop).
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("do") => {
                 self.advance();
                 let body_token = self.pos;
@@ -3468,7 +3463,6 @@ impl Parser {
                             s.to_ascii_lowercase().as_str(),
                             "type"
                                 | "domain"
-                                | "operator"
                                 // TEXT SEARCH but CONFIGURATION, handled above
                                 | "text"
                                 | "materialized"
@@ -3504,6 +3498,9 @@ impl Parser {
                     }
                     Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("cast") => {
                         self.parse_drop_cast()
+                    }
+                    Token::Ident(s) if s.eq_ignore_ascii_case("operator") => {
+                        self.parse_drop_operator()
                     }
                     Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("access") => {
                         self.advance(); // ACCESS
@@ -4981,7 +4978,6 @@ impl Parser {
                     s.to_ascii_lowercase().as_str(),
                     "database"
                         | "role"
-                        | "operator"
                         | "aggregate"
                         | "statistics"
                         | "event"
@@ -5016,6 +5012,7 @@ impl Parser {
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("cast") => {
                 self.parse_create_cast()
             }
+            Token::Ident(s) if s.eq_ignore_ascii_case("operator") => self.parse_create_operator(),
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("access") => {
                 self.advance(); // ACCESS
                 self.advance(); // METHOD
@@ -15986,18 +15983,13 @@ impl Parser {
         })
     }
 
-    /// v7.13.0 — table-level `CHECK (<expr>)` constraint
-    /// (mailrs round-5 G3). Consumes `CHECK` then a parenthesised
-    /// expression.
-    /// v7.39 (round 210) — `EXCLUDE [USING <method>] ( <col> WITH <op>
-    /// [, <col> WITH <op>]* ) [WHERE (...)]`. The operator is read as a
-    /// standalone token spelling (`&&`, `=`, `@>`, `<@`, `&<`, `&>`).
-    /// v7.39 (round 652) — the optional `NOT VALID` suffix on a
-    /// constraint added by ALTER TABLE. `NOT` alone is not enough to
-    /// commit: `NOT` starts no other suffix here, but reading both
-    /// tokens before advancing keeps the caller's error message intact
-    /// if someone writes `NOT NULL` by mistake.
-    /// `NO INHERIT` after a CHECK's predicate.
+    /// Table-level `CHECK (<expr>)` constraint (mailrs round-5 G3). Consumes `CHECK` then a
+    /// parenthesised expression. v7.39 (round 210) — `EXCLUDE [USING <method>] ( <col> WITH <op> [,
+    /// <col> WITH <op>]* ) [WHERE (...)]`. The operator is read as a standalone token spelling
+    /// (`&&`, `=`, `@>`, `<@`, `&<`, `&>`). v7.39 (round 652) — the optional `NOT VALID` suffix on
+    /// a constraint added by ALTER TABLE. `NOT` alone is not enough to commit: `NOT` starts no
+    /// other suffix here, but reading both tokens before advancing keeps the caller's error message
+    /// intact if someone writes `NOT NULL` by mistake. `NO INHERIT` after a CHECK's predicate.
     fn parse_no_inherit_suffix(&mut self) -> bool {
         let word = |p: &Self, i: usize, w: &str| matches!(p.tokens.get(p.pos + i), Some(Token::Ident(s)) if s.eq_ignore_ascii_case(w));
         if !(word(self, 0, "no") && word(self, 1, "inherit")) {
@@ -17661,21 +17653,16 @@ impl Parser {
         } else {
             false
         };
-        // v7.14.0 — mysqldump emits `<type> CHARACTER SET <name>` and
-        // `<type> COLLATE <name>` post-fixes on text columns. SPG
-        // stores text as UTF-8 always so CHARACTER SET is still a
-        // no-op. v7.17.0 Phase 2.5 — COLLATE no longer drops the
-        // name: it gets classified into a `Collation` variant the
-        // engine consults at WHERE-eval time. PG `default` /
-        // `pg_catalog.default` / `C` / `POSIX` collations all
-        // resolve to `Binary` (the prior behaviour); `_ci` /
-        // `case_insensitive` / `nocase` shift to CaseInsensitive.
-        // The schema-qualifier form (`pg_catalog.default`) lexes
-        // as `Ident '.' Ident` — peek for the `.` and consume both
-        // halves so it's treated as one collation name. PG's
-        // `IDENT.IDENT` collation form (which can appear here) is
-        // resolved by Collation::from_collation_name on the bare
-        // identifier after the dot.
+        // mysqldump emits `<type> CHARACTER SET <name>` and `<type> COLLATE <name>` post-fixes on
+        // text columns. SPG stores text as UTF-8 always so CHARACTER SET is still a no-op. v7.17.0
+        // Phase 2.5 — COLLATE no longer drops the name: it gets classified into a `Collation`
+        // variant the engine consults at WHERE-eval time. PG `default` / `pg_catalog.default` / `C`
+        // / `POSIX` collations all resolve to `Binary` (the prior behaviour); `_ci` /
+        // `case_insensitive` / `nocase` shift to CaseInsensitive. The schema-qualifier form
+        // (`pg_catalog.default`) lexes as `Ident '.' Ident` — peek for the `.` and consume both
+        // halves so it's treated as one collation name. PG's `IDENT.IDENT` collation form (which
+        // can appear here) is resolved by Collation::from_collation_name on the bare identifier
+        // after the dot.
         let mut collation = Collation::Binary;
         // v7.39 (round 370, M4 P4a) — whether an explicit `COLLATE <name>`
         // clause was written. The engine needs this to tell an explicit
@@ -22335,6 +22322,10 @@ impl Parser {
         let mut lhs = self.parse_unary()?;
         let mut chain_len = 0usize;
         loop {
+            if let Some(e) = self.parse_user_binary(&lhs, min_prec)? {
+                lhs = e;
+                continue;
+            }
             // OPERATOR([schema.]op) reduces to its underlying
             // operator token before the normal dispatch.
             let explicit = self.peek_explicit_operator();
@@ -22657,6 +22648,7 @@ impl Parser {
             // arithmetic, unlike NOT: MariaDB answers 1 for `!1 + 1`
             // (`(!1)+1`) and 0 for `NOT 1 + 1` (`NOT (1+1)`), measured.
             Token::Bang => self.parse_unary_op(UnOp::Not, 9),
+            Token::Op(_) => self.parse_user_prefix(),
             Token::Minus => self.parse_prefix_minus(),
             // v7.39 (round 507) — unary `+`, which SPG did not have. `+1`
             // worked only because the lexer reads it as one signed literal;
@@ -27158,6 +27150,10 @@ fn extract_first_column(expr: &Expr) -> Option<String> {
         Expr::Binary { lhs, rhs, .. } => {
             extract_first_column(lhs).or_else(|| extract_first_column(rhs))
         }
+        Expr::UserOperator { left, right, .. } => left
+            .as_deref()
+            .and_then(extract_first_column)
+            .or_else(|| extract_first_column(right)),
         Expr::Like {
             expr: e, pattern, ..
         } => extract_first_column(e).or_else(|| extract_first_column(pattern)),

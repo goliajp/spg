@@ -141,13 +141,11 @@ pub(crate) fn value_to_literal_expr_typed(
     }
     let lit = match v {
         Value::Null => Literal::Null,
-        // v7.39 (round 189) — a bare Literal::Integer re-types to INT
-        // when the value fits i32, so a BIGINT / SMALLINT subquery
-        // result silently narrowed through the literal round-trip
-        // (`pg_typeof((SELECT count(*) …))` came back `integer`; PG:
-        // `bigint`, and sqlx typed decodes break on the mismatch).
-        // Wrap in an explicit cast so the re-evaluated expression
-        // keeps the original type.
+        // a bare Literal::Integer re-types to INT when the value fits i32, so a BIGINT / SMALLINT
+        // subquery result silently narrowed through the literal round-trip (`pg_typeof((SELECT
+        // count(*) …))` came back `integer`; PG: `bigint`, and sqlx typed decodes break on the
+        // mismatch). Wrap in an explicit cast so the re-evaluated expression keeps the original
+        // type.
         Value::SmallInt(n) => {
             return Ok(Expr::Cast {
                 expr: alloc::boxed::Box::new(Expr::Literal(Literal::Integer(i64::from(n)))),
@@ -290,12 +288,10 @@ pub(crate) fn value_to_literal_expr_typed(
                 args,
             });
         }
-        // v7.40.11 — an array rebuilds as the `ARRAY[…]` it came from,
-        // on THIS road too. It was only on the permissive one, so a
-        // placeholder or a scalar subquery carrying an array whose type
-        // had no arm above fell to the text-and-cast arm below — which
-        // the comment on `array_elements` records does not resolve for
-        // an array, so the value arrived as text.
+        // an array rebuilds as the `ARRAY[…]` it came from, on THIS road too. It was only on the
+        // permissive one, so a placeholder or a scalar subquery carrying an array whose type had no
+        // arm above fell to the text-and-cast arm below — which the comment on `array_elements`
+        // records does not resolve for an array, so the value arrived as text.
         other if array_elements(&other).is_some() => {
             return Ok(Expr::Array(
                 array_elements(&other).expect("checked by the guard"),
@@ -400,13 +396,11 @@ pub(crate) fn value_to_literal_expr_permissive(v: Value) -> Result<Expr, EngineE
     }
     let lit = match v {
         Value::Null => Literal::Null,
-        // v7.39 (round 189) — a bare Literal::Integer re-types to INT
-        // when the value fits i32, so a BIGINT / SMALLINT subquery
-        // result silently narrowed through the literal round-trip
-        // (`pg_typeof((SELECT count(*) …))` came back `integer`; PG:
-        // `bigint`, and sqlx typed decodes break on the mismatch).
-        // Wrap in an explicit cast so the re-evaluated expression
-        // keeps the original type.
+        // a bare Literal::Integer re-types to INT when the value fits i32, so a BIGINT / SMALLINT
+        // subquery result silently narrowed through the literal round-trip (`pg_typeof((SELECT
+        // count(*) …))` came back `integer`; PG: `bigint`, and sqlx typed decodes break on the
+        // mismatch). Wrap in an explicit cast so the re-evaluated expression keeps the original
+        // type.
         Value::SmallInt(n) => {
             return Ok(Expr::Cast {
                 expr: alloc::boxed::Box::new(Expr::Literal(Literal::Integer(i64::from(n)))),
@@ -644,6 +638,11 @@ fn rewrite_column_in_expr(e: &mut Expr, old: &str, new: &str) {
             rewrite_column_in_expr(lhs, old, new);
             rewrite_column_in_expr(rhs, old, new);
         }
+        Expr::UserOperator { left, right, .. } => {
+            for e in left.iter_mut().chain([right]) {
+                rewrite_column_in_expr(e, old, new);
+            }
+        }
         Expr::Unary { expr, .. }
         | Expr::Cast { expr, .. }
         | Expr::IsNull { expr, .. }
@@ -861,17 +860,13 @@ fn substitute_params(stmt: &mut Statement, params: Params<'_>) -> Result<(), Eng
     Ok(())
 }
 
-/// v7.25.1 (mailrs round-18) — THE canonical mutable traversal of
-/// every expression slot in a SelectStatement, including every
-/// nested SelectStatement (CTE bodies, UNION peers, LATERAL derived
-/// tables) and the JOIN ON conditions. Round-12 #7b and round-18
-/// were both "a hand-rolled Select walker forgot one subtree";
-/// every whole-statement rewrite pass (placeholders, clock) must go
-/// through here so a new AST slot only needs adding once.
-/// Expression-INTERNAL recursion (into subquery nodes inside an
-/// Expr) stays the visitor's own responsibility.
-/// Every Expr slot a FROM item carries: the LATERAL subquery, `unnest_expr`
-/// and `generate_series_args`, so `unnest($1)` is bound too.
+/// THE canonical mutable traversal of every expression slot in a SelectStatement, including every
+/// nested SelectStatement (CTE bodies, UNION peers, LATERAL derived tables) and the JOIN ON
+/// conditions. Round-12 #7b and round-18 were both "a hand-rolled Select walker forgot one
+/// subtree"; every whole-statement rewrite pass (placeholders, clock) must go through here so a new
+/// AST slot only needs adding once. Expression-INTERNAL recursion (into subquery nodes inside an
+/// Expr) stays the visitor's own responsibility. Every Expr slot a FROM item carries: the LATERAL
+/// subquery, `unnest_expr` and `generate_series_args`, so `unnest($1)` is bound too.
 fn walk_table_ref_exprs_mut(
     tref: &mut spg_sql::ast::TableRef,
     f: &mut impl FnMut(&mut Expr) -> Result<(), EngineError>,
@@ -1285,6 +1280,11 @@ fn substitute_expr(e: &mut Expr, params: Params<'_>) -> Result<(), EngineError> 
         Expr::Binary { lhs, rhs, .. } => {
             substitute_expr(lhs, params)?;
             substitute_expr(rhs, params)?;
+        }
+        Expr::UserOperator { left, right, .. } => {
+            for e in left.iter_mut().chain([right]) {
+                substitute_expr(e, params)?;
+            }
         }
         Expr::Unary { expr, .. }
         | Expr::Cast { expr, .. }

@@ -111,11 +111,9 @@ pub fn is_scalarsq_streaming_shape(stmt: &SelectStatement) -> bool {
     has_scalar_sub
 }
 
-/// Walk `e` looking for an `Expr::ScalarSubquery` anywhere in the
-/// tree. Sister of `subquery::expr_has_subquery` but narrowed to
-/// only ScalarSubquery (Exists / InSubquery do NOT count for this
-/// detector — they're already disqualifiers in `expr_has_streaming_
-/// disqualifier`).
+/// Walk `e` looking for an `Expr::ScalarSubquery` anywhere in the tree. Sister of
+/// `subquery::expr_has_subquery` but narrowed to only ScalarSubquery (Exists / InSubquery do NOT
+/// count for this detector — they're already disqualifiers in `expr_has_streaming_disqualifier`).
 fn expr_has_scalar_subquery(e: &Expr) -> bool {
     match e {
         Expr::Collate { expr, .. } | Expr::NamedArg { expr, .. } => expr_has_scalar_subquery(expr),
@@ -131,6 +129,10 @@ fn expr_has_scalar_subquery(e: &Expr) -> bool {
         }
         Expr::Binary { lhs, rhs, .. } => {
             expr_has_scalar_subquery(lhs) || expr_has_scalar_subquery(rhs)
+        }
+        Expr::UserOperator { left, right, .. } => {
+            left.as_deref().is_some_and(|l| expr_has_scalar_subquery(l))
+                || expr_has_scalar_subquery(right)
         }
         Expr::Unary { expr, .. }
         | Expr::Cast { expr, .. }
@@ -221,6 +223,11 @@ fn expr_has_streaming_disqualifier(e: &Expr) -> bool {
         }
         Expr::Binary { lhs, rhs, .. } => {
             expr_has_streaming_disqualifier(lhs) || expr_has_streaming_disqualifier(rhs)
+        }
+        Expr::UserOperator { left, right, .. } => {
+            left.as_deref()
+                .is_some_and(|l| expr_has_streaming_disqualifier(l))
+                || expr_has_streaming_disqualifier(right)
         }
         Expr::Unary { expr, .. }
         | Expr::Cast { expr, .. }
@@ -350,19 +357,14 @@ impl Engine {
             .iter()
             .map(|p| match &p.expr {
                 Expr::Column(c) => {
-                    // Match the eval interpreter's column-resolution
-                    // semantics exactly (`resolve_column` in
-                    // `eval/resolve.rs`) so the cached position points
-                    // to the same cell the per-call path would have
-                    // picked. Single-table scope: try composite
-                    // `qualifier.name` first when a qualifier is
-                    // present, then fall back to the bare column name.
-                    // Case-sensitive `==` matches `resolve_column`'s
-                    // `s.name == c.name` exactly. Bare-name suffix
-                    // fallback (".name") is only meaningful for joined
-                    // schemas which the streaming shape rejects, so we
-                    // skip it here — any miss returns `None` and falls
-                    // back to the interpreter path.
+                    // Match the eval interpreter's column-resolution semantics exactly
+                    // (`resolve_column` in `eval/resolve.rs`) so the cached position points to the
+                    // same cell the per-call path would have picked. Single-table scope: try
+                    // composite `qualifier.name` first when a qualifier is present, then fall back
+                    // to the bare column name. Case-sensitive `==` matches `resolve_column`'s
+                    // `s.name == c.name` exactly. Bare-name suffix fallback (".name") is only
+                    // meaningful for joined schemas which the streaming shape rejects, so we skip
+                    // it here — any miss returns `None` and falls back to the interpreter path.
                     if let Some(q) = c.qualifier.as_deref() {
                         let composite = alloc::format!("{q}.{name}", name = c.name);
                         if let Some(p) = schema_cols.iter().position(|s| s.name == composite) {
@@ -382,10 +384,9 @@ impl Engine {
         // Phase C.3 step 2c — compute the reader's MVCC snapshot once
         // and thread it into every index-seek fast path. No-op today.
         let seek_snapshot = self.current_snapshot();
-        // v7.38.19 — this path re-applies the WHERE to every candidate
-        // unconditionally, so it takes the ROWS and drops the seek's
-        // exactness. Correct as it stands; the saving is available here
-        // too and has not been measured on this shape.
+        // this path re-applies the WHERE to every candidate unconditionally, so it takes the ROWS
+        // and drops the seek's exactness. Correct as it stands; the saving is available here too
+        // and has not been measured on this shape.
         let indexed_rows: Option<Vec<Cow<'_, Row<'static>>>> = stmt.where_.as_ref().and_then(|w| {
             try_index_seek(
                 w,
@@ -574,14 +575,12 @@ impl Engine {
                 {
                     break;
                 }
-                // v7.37.15 (Phase C.3, step 2) — MVCC visibility gate for
-                // the streaming single-table full-scan path. Mirrors the
-                // gate on `run_single_table_scan`: this is a user-query
-                // result path, so under gate-on (`SPG_MVCC_INPLACE`) it
-                // must skip rows the reader's snapshot cannot see. Reuses
-                // the `seek_snapshot` computed above. A no-op under the
-                // default gate-off (every hot row is frozen/alive). Cold
-                // rows are frozen (visible) by definition — left ungated.
+                // MVCC visibility gate for the streaming single-table full-scan path. Mirrors the
+                // gate on `run_single_table_scan`: this is a user-query result path, so under
+                // gate-on (`SPG_MVCC_INPLACE`) it must skip rows the reader's snapshot cannot see.
+                // Reuses the `seek_snapshot` computed above. A no-op under the default gate-off
+                // (every hot row is frozen/alive). Cold rows are frozen (visible) by definition —
+                // left ungated.
                 if !table.is_row_visible(i, &seek_snapshot) {
                     continue;
                 }

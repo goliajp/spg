@@ -56,10 +56,8 @@ pub(crate) fn value_to_literal(v: Value) -> Literal {
         // engine's Text → Uuid coerce can't parse, breaking
         // prepared-bind round-trip from the spg-sqlx adapter.
         Value::Uuid(b) => Literal::String(spg_storage::format_uuid(&b)),
-        // v7.16.0 — BYTEA round-trip for the spg-sqlx Bind path.
-        // PG-canonical text rep is `\x` + lowercase hex; the
-        // engine's coerce_value already accepts that on the
-        // text → bytea direction.
+        // BYTEA round-trip for the spg-sqlx Bind path. PG-canonical text rep is `\x` + lowercase
+        // hex; the engine's coerce_value already accepts that on the text → bytea direction.
         Value::Bytes(b) => Literal::String(eval::format_bytea_hex(&b)),
         // Arrays ride the AST natively (mailrs embed round-12) —
         // the prior `{a,b,c}` text form only worked where a column
@@ -346,10 +344,8 @@ fn rewrite_select_clock(s: &mut SelectStatement, cx: &ClockFold) {
         }
     }
 
-    // v7.25.1 (round-18) — shared traversal: CTE bodies, LATERAL
-    // subqueries, JOIN ON, and UNION peers all get the clock
-    // rewrite (NOW() inside a CTE previously survived to eval as
-    // "unknown function `now`").
+    // shared traversal: CTE bodies, LATERAL subqueries, JOIN ON, and UNION peers all get the clock
+    // rewrite (NOW() inside a CTE previously survived to eval as "unknown function `now`").
     let _ = walk_select_exprs_mut(s, &mut |e| {
         rewrite_expr_clock(e, cx);
         Ok(())
@@ -384,6 +380,11 @@ fn rewrite_expr_clock(e: &mut Expr, cx: &ClockFold) {
         Expr::Binary { lhs, rhs, .. } => {
             rewrite_expr_clock(lhs, cx);
             rewrite_expr_clock(rhs, cx);
+        }
+        Expr::UserOperator { left, right, .. } => {
+            for e in left.iter_mut().chain([right]) {
+                rewrite_expr_clock(e, cx);
+            }
         }
         Expr::Unary { expr, .. }
         | Expr::Cast { expr, .. }
@@ -628,11 +629,9 @@ fn clock_replacement_for(e: &Expr, cx: &ClockFold) -> Option<Expr> {
             Some(ClockShape::Timestamp)
         }
         12 if name.eq_ignore_ascii_case("current_time") => Some(ClockShape::TimeOfDayTz),
-        // v7.37.17 (17.6 siblings) — PG's clock family. localtime /
-        // localtimestamp (parenless) fold into current_timestamp
-        // for the drop-in model. transaction_timestamp / statement_
-        // _timestamp / clock_timestamp all return current_timestamp
-        // — SPG runs everything in a single unified clock.
+        // PG's clock family. localtime / localtimestamp (parenless) fold into current_timestamp for
+        // the drop-in model. transaction_timestamp / statement_timestamp / clock_timestamp all
+        // return current_timestamp — SPG runs everything in a single unified clock.
         9 if kind == ClockSite::Fn && name.eq_ignore_ascii_case("localtime") => {
             Some(ClockShape::TimeOfDay)
         }

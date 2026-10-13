@@ -18,6 +18,7 @@ enum Dependent {
     Check(String, String),
     Index(String, String),
     Cast(String, String),
+    Operator(spg_storage::OperatorKey),
 }
 
 impl Engine {
@@ -141,7 +142,7 @@ impl Engine {
                     alloc::format!("{n} on table {}", display_key(t)),
                 ),
                 Dependent::Index(_, n) => ("index", n.clone()),
-                Dependent::Relation(_) | Dependent::Cast(..) => continue,
+                Dependent::Relation(_) | Dependent::Cast(..) | Dependent::Operator(_) => continue,
             };
             detail.push(alloc::format!("{kind} {name} depends on function {shown}"));
             listed.push((kind, name));
@@ -152,6 +153,14 @@ impl Engine {
             detail.push(alloc::format!("cast {name} depends on function {shown}"));
             listed.push(("cast", name));
             deps.push(Dependent::Cast(s, t));
+        }
+        for k in self.operators_calling(fkey) {
+            let name = crate::user_operators::signature(self.active_catalog(), &k);
+            detail.push(alloc::format!(
+                "operator {name} depends on function {shown}"
+            ));
+            listed.push(("operator", name));
+            deps.push(Dependent::Operator(k));
         }
         if detail.is_empty() {
             return Ok(());
@@ -179,6 +188,9 @@ impl Engine {
                 }
                 Dependent::Cast(s, t) => {
                     self.active_catalog_mut().drop_user_cast(&s, &t);
+                }
+                Dependent::Operator(k) => {
+                    self.active_catalog_mut().drop_user_operator(&k);
                 }
                 Dependent::Relation(_) => {}
             }

@@ -766,6 +766,7 @@ mod e2e_user_aggregates_920;
 mod e2e_user_casts_920;
 mod e2e_user_fn_in_select_920;
 mod e2e_user_function_over_builtin_920;
+mod e2e_user_operators_920;
 mod e2e_user_variadic_920;
 mod e2e_using_join_star_920;
 mod e2e_utility_wire_shape_v7411;

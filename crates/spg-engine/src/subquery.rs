@@ -573,11 +573,9 @@ impl Engine {
                 )?;
             }
             Expr::Exists { subquery, negated } => {
-                // v7.34 (mailrs conn-pool P0) — semi/anti-join batch path
-                // first: a correlated `[NOT] EXISTS` of the
-                // `inner.k = outer.col [AND inner-preds]` shape builds its
-                // inner key-set ONCE (keyed by repr in the per-query memo);
-                // per-row resolution becomes a membership test. 24k per-row
+                // semi/anti-join batch path first: a correlated `[NOT] EXISTS` of the `inner.k =
+                // outer.col [AND inner-preds]` shape builds its inner key-set ONCE (keyed by repr
+                // in the per-query memo); per-row resolution becomes a membership test. 24k per-row
                 // inner executions became one scan + 24k lookups.
                 if memo.is_some() {
                     let repr = alloc::format!("{}", **subquery);
@@ -639,11 +637,9 @@ impl Engine {
                     ));
                 };
                 if columns.len() != 1 {
-                    // v7.39 (round 341, V66) — PG's two wordings, measured
-                    // on 18.4: `subquery has too few columns` /
-                    // `subquery has too many columns`. SPG named its own
-                    // internal shape ("IN-subquery must project exactly
-                    // one column; got 0").
+                    // PG's two wordings, measured on 18.4: `subquery has too few columns` /
+                    // `subquery has too many columns`. SPG named its own internal shape
+                    // ("IN-subquery must project exactly one column; got 0").
                     return Err(EngineError::Unsupported(
                         if columns.is_empty() {
                             "subquery has too few columns"
@@ -787,6 +783,11 @@ impl Engine {
             Expr::Binary { lhs, rhs, .. } => {
                 self.resolve_correlated_in_expr(lhs, row, ctx, cancel, memo.as_deref_mut())?;
                 self.resolve_correlated_in_expr(rhs, row, ctx, cancel, memo.as_deref_mut())?;
+            }
+            Expr::UserOperator { left, right, .. } => {
+                for e in left.iter_mut().chain([right]) {
+                    self.resolve_correlated_in_expr(e, row, ctx, cancel, memo.as_deref_mut())?;
+                }
             }
             Expr::Unary { expr, .. }
             | Expr::Cast { expr, .. }
@@ -1439,20 +1440,17 @@ impl Engine {
                     .iter()
                     .position(|c| c.name.eq_ignore_ascii_case(&inner_col.name))?;
                 table.index_on(pos)?;
-                // v7.33 (mailrs 7.32.1) — cost guard. The keyed path runs one
-                // index seek (a full `exec_select_cancel` round trip) per
-                // surviving correlation key. That wins when few keys survive
-                // (a tight outer LIMIT leaves a handful), but a *correlated
-                // select-list subquery with no outer LIMIT* leaves every group
-                // alive — `restrict` is then all ~N groups, and N seeks dwarf
-                // a single grouped all-keys scan of the same driver. Reproduced
-                // on the conversation aggregation (`get_conversations_by_thread_ids`,
-                // no LIMIT): 24k per-key seeks took 78–155 ms vs ~one scan.
-                // Fall through to the all-keys batch (`keyed = None` → the
-                // `else` arm below) when the survivor set is large relative to
-                // the driver; the batch's group map ⊇ the keyed map for every
-                // covered key, so the result is identical. Crossover ~rows/4
-                // (measured per-seek exec overhead vs per-row scan cost).
+                // cost guard. The keyed path runs one index seek (a full `exec_select_cancel` round
+                // trip) per surviving correlation key. That wins when few keys survive (a tight
+                // outer LIMIT leaves a handful), but a *correlated select-list subquery with no
+                // outer LIMIT* leaves every group alive — `restrict` is then all ~N groups, and N
+                // seeks dwarf a single grouped all-keys scan of the same driver. Reproduced on the
+                // conversation aggregation (`get_conversations_by_thread_ids`, no LIMIT): 24k
+                // per-key seeks took 78–155 ms vs ~one scan. Fall through to the all-keys batch
+                // (`keyed = None` → the `else` arm below) when the survivor set is large relative
+                // to the driver; the batch's group map ⊇ the keyed map for every covered key, so
+                // the result is identical. Crossover ~rows/4 (measured per-seek exec overhead vs
+                // per-row scan cost).
                 if rows.len().saturating_mul(4) >= table.row_count() {
                     return None;
                 }
@@ -2916,18 +2914,14 @@ impl Engine {
         true
     }
 
-    /// v7.34.3 — emit the EXISTS conjunct as `outer.col IN (SELECT
-    /// inner.k FROM inner.table)` (or its negated form). Eligibility
-    /// mirrors `try_pull_up_exists_sublink` — single plain-table FROM,
-    /// no shape-breaking clauses, exactly one `inner.k = outer.col`
-    /// correlation plus optional all-inner predicates — except no
-    /// uniqueness check is needed (IN handles duplicate inner.k
-    /// fine). For the NEGATED case we ALSO require inner.k to be
-    /// declared NOT NULL: `outer.col NOT IN (set with NULL)` returns
-    /// UNKNOWN for every outer row in SQL three-valued logic, which
-    /// differs from NOT EXISTS semantics. None on ineligible →
-    /// caller falls back to the LEFT JOIN + IS NULL injection or
-    /// the legacy per-row resolver.
+    /// Emit the EXISTS conjunct as `outer.col IN (SELECT inner.k FROM inner.table)` (or its negated
+    /// form). Eligibility mirrors `try_pull_up_exists_sublink` — single plain-table FROM, no
+    /// shape-breaking clauses, exactly one `inner.k = outer.col` correlation plus optional
+    /// all-inner predicates — except no uniqueness check is needed (IN handles duplicate inner.k
+    /// fine). For the NEGATED case we ALSO require inner.k to be declared NOT NULL: `outer.col NOT
+    /// IN (set with NULL)` returns UNKNOWN for every outer row in SQL three-valued logic, which
+    /// differs from NOT EXISTS semantics. None on ineligible → caller falls back to the LEFT JOIN +
+    /// IS NULL injection or the legacy per-row resolver.
     fn try_pull_up_exists_as_in(
         &self,
         inner: &SelectStatement,
@@ -3421,15 +3415,12 @@ impl Engine {
 
 // ---- subquery free-fn helpers (lib.rs split 6) ----
 
-/// v7.33 — true when every column in `e` is qualified to `inner_alias`
-/// and `e` contains no nested subquery. Used by the sublink pull-up to
-/// confirm a non-correlation conjunct is purely inner (safe to carry into
-/// the join ON after a qualifier rename).
-/// v7.37.4 — refuse projection expressions that would dangle after
-/// the LIMIT 1 pullup: aggregates / window calls / EXISTS / scalar
-/// subqueries / outer-qualified columns (the pulled-up CTE body is
-/// uncorrelated, so an outer reference inside the projection has no
-/// scope to bind against). All-inner column references are fine.
+/// True when every column in `e` is qualified to `inner_alias` and `e` contains no nested subquery.
+/// Used by the sublink pull-up to confirm a non-correlation conjunct is purely inner (safe to carry
+/// into the join ON after a qualifier rename). v7.37.4 — refuse projection expressions that would
+/// dangle after the LIMIT 1 pullup: aggregates / window calls / EXISTS / scalar subqueries /
+/// outer-qualified columns (the pulled-up CTE body is uncorrelated, so an outer reference inside
+/// the projection has no scope to bind against). All-inner column references are fine.
 fn proj_has_disqualifying_shape(
     e: &Expr,
     inner_alias: &str,
@@ -5248,6 +5239,11 @@ fn substitute_in_expr(
             substitute_in_expr(lhs, row, ctx, outer_alias, cat, visible);
             substitute_in_expr(rhs, row, ctx, outer_alias, cat, visible);
         }
+        Expr::UserOperator { left, right, .. } => {
+            for e in left.iter_mut().chain([right]) {
+                substitute_in_expr(e, row, ctx, outer_alias, cat, visible);
+            }
+        }
         Expr::Unary { expr, .. }
         | Expr::Cast { expr, .. }
         | Expr::IsNull { expr, .. }
@@ -5393,6 +5389,9 @@ pub(crate) fn expr_has_subquery(e: &Expr) -> bool {
             expr_has_subquery(call) || order_by.iter().any(|o| expr_has_subquery(&o.expr))
         }
         Expr::Binary { lhs, rhs, .. } => expr_has_subquery(lhs) || expr_has_subquery(rhs),
+        Expr::UserOperator { left, right, .. } => {
+            left.as_deref().is_some_and(|l| expr_has_subquery(l)) || expr_has_subquery(right)
+        }
         Expr::Unary { expr, .. }
         | Expr::Cast { expr, .. }
         | Expr::IsNull { expr, .. }

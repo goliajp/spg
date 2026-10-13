@@ -12,6 +12,7 @@ enum Dependent {
     Type(TypeUse),
     Function(String),
     Cast(String, String),
+    Operator(spg_storage::OperatorKey),
 }
 
 /// `f(mood2[])`: a function by its name and its key's argument types.
@@ -24,7 +25,7 @@ fn function_shown(cat: &spg_storage::Catalog, key: &str) -> String {
         .split_once('(')
         .map_or("", |(_, a)| a)
         .trim_end_matches(')');
-    alloc::format!("{name}({})", args.replace(',', ", "))
+    alloc::format!("{name}({args})")
 }
 
 impl Engine {
@@ -120,6 +121,7 @@ impl Engine {
             Dependent::Type(TypeUse::Domain { domain }) => ("type", display_key(domain)),
             Dependent::Function(k) => ("function", function_shown(cat, k)),
             Dependent::Cast(s, t) => ("cast", crate::user_casts::cast_shown(cat, s, t)),
+            Dependent::Operator(k) => ("operator", crate::user_operators::signature(cat, k)),
         };
         if !cascade {
             let mut detail = String::new();
@@ -153,6 +155,9 @@ impl Engine {
                 }
                 Dependent::Cast(s, t) => {
                     self.active_catalog_mut().drop_user_cast(&s, &t);
+                }
+                Dependent::Operator(k) => {
+                    self.active_catalog_mut().drop_user_operator(&k);
                 }
             }
         }
@@ -190,6 +195,9 @@ impl Engine {
         }
         for (s, t) in self.casts_on_type(on) {
             uses.push((Dependent::Cast(s, t), display_key(on)));
+        }
+        for k in self.operators_on_type(on) {
+            uses.push((Dependent::Operator(k), display_key(on)));
         }
     }
 

@@ -1001,7 +1001,10 @@ impl Engine {
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 "__spg_pg_operator" => {
-                    let (schema, rows) = synth_pg_operator(self.active_catalog());
+                    let (schema, rows) = synth_pg_operator(
+                        self.active_catalog(),
+                        &crate::role_directory::RoleDirectory::of(self),
+                    );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 "__spg_pg_proc" => {
@@ -2272,6 +2275,11 @@ impl Engine {
                 self.resolve_expr_subqueries(lhs, cancel)?;
                 self.resolve_expr_subqueries(rhs, cancel)?;
             }
+            Expr::UserOperator { left, right, .. } => {
+                for e in left.iter_mut().chain([right]) {
+                    self.resolve_expr_subqueries(e, cancel)?;
+                }
+            }
             Expr::Unary { expr, .. }
             | Expr::Cast { expr, .. }
             | Expr::IsNull { expr, .. }
@@ -2449,19 +2457,14 @@ impl Engine {
                         continue;
                     }
                     let name = alias.clone().unwrap_or_else(|| "?column?".to_string());
-                    // v7.30.4 (mailrs round-27, P0) — type the
-                    // expression with the same inference the SELECT
-                    // list uses (INT−INT=INT, BIGINT+INT=BIGINT…).
-                    // The old Text default broke every typed decode
-                    // of `RETURNING uidnext - 1 AS uid`: four days
-                    // of inbound mail indexed nowhere. Inference
-                    // failure keeps the old Text fallback rather
-                    // than inventing new error paths here.
-                    // v7.39 (round 258) — take the enum identity from the
-                    // same projection build, not just the type: a constant
-                    // SELECT (`SELECT 'ok'::mood AS x`, which is what a
-                    // VALUES row lowers to) is an EXPRESSION, so it landed
-                    // here and the derived table forgot the enum.
+                    // type the expression with the same inference the SELECT list uses
+                    // (INT−INT=INT, BIGINT+INT=BIGINT…). The old Text default broke every typed
+                    // decode of `RETURNING uidnext - 1 AS uid`: four days of inbound mail indexed
+                    // nowhere. Inference failure keeps the old Text fallback rather than inventing
+                    // new error paths here. v7.39 (round 258) — take the enum identity from the
+                    // same projection build, not just the type: a constant SELECT (`SELECT
+                    // 'ok'::mood AS x`, which is what a VALUES row lowers to) is an EXPRESSION, so
+                    // it landed here and the derived table forgot the enum.
                     let (ty, nullable) = build_projection(
                         core::slice::from_ref(item),
                         schema_cols,
@@ -4380,17 +4383,13 @@ impl Engine {
         // table. Joined derived tables keep riding the LATERAL
         // machinery in join.rs.
         if from.joins.is_empty() && from.primary.lateral_subquery.is_some() {
-            // v7.39 (round 727) — flatten first. A simple derived table
-            // (bare-column projection over one stored table, nothing that
-            // changes cardinality or order) used to force the inner
-            // SELECT through the SERIAL row-at-a-time projection pipeline
-            // just to materialise a synthetic table the outer query then
-            // re-scans: `count(*) FROM (SELECT id v FROM d WHERE …) q`
-            // measured 18.6 ms against PG's 5 — and bare count over the
-            // same filter WITHOUT the wrapper is 2 ms here, because it
-            // rides the fused parallel lane. Rewriting to the unwrapped
-            // form is PG's subquery pull-up; the whole tree gets the
-            // fast lanes back.
+            // flatten first. A simple derived table (bare-column projection over one stored table,
+            // nothing that changes cardinality or order) used to force the inner SELECT through the
+            // SERIAL row-at-a-time projection pipeline just to materialise a synthetic table the
+            // outer query then re-scans: `count(*) FROM (SELECT id v FROM d WHERE …) q` measured
+            // 18.6 ms against PG's 5 — and bare count over the same filter WITHOUT the wrapper is 2
+            // ms here, because it rides the fused parallel lane. Rewriting to the unwrapped form is
+            // PG's subquery pull-up; the whole tree gets the fast lanes back.
             if let Some(flat) = try_flatten_derived(stmt, &from.primary) {
                 return self.exec_select_cancel(&flat, cancel).map(Some);
             }

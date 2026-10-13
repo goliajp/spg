@@ -494,15 +494,12 @@ fn redo_log_old_format_decodes_and_replays_identically() {
     );
 }
 
-/// v7.37.15 (Epic W durable-tombstone slice) — the durability proof for
-/// the gate-on (`SPG_MVCC_INPLACE`) in-place DELETE path. A gate-on
-/// DELETE calls `Table::mark_row_deleted` (stamps `xmax`, keeps the row)
-/// instead of `delete_rows`. This test drives that capture, round-trips
-/// the redo through the WAL codec, applies it into a FRESH catalog, and
-/// asserts the tombstoned row survives replay as a tombstone — hidden
-/// from a fresh snapshot but physically present — while the survivors
-/// stay visible. A gate-off control (physical `delete_rows`) is replayed
-/// the same way and must instead physically remove the row.
+/// The durability proof for the gate-on (`SPG_MVCC_INPLACE`) in-place DELETE path. A gate-on DELETE
+/// calls `Table::mark_row_deleted` (stamps `xmax`, keeps the row) instead of `delete_rows`. This
+/// test drives that capture, round-trips the redo through the WAL codec, applies it into a FRESH
+/// catalog, and asserts the tombstoned row survives replay as a tombstone — hidden from a fresh
+/// snapshot but physically present — while the survivors stay visible. A gate-off control (physical
+/// `delete_rows`) is replayed the same way and must instead physically remove the row.
 #[test]
 fn redo_tombstone_survives_replay_hidden_from_snapshot() {
     use crate::row_header::XMAX_ALIVE;
@@ -1092,7 +1089,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
     // 9.2.0 — schema ACLs and default privileges (FILE_VERSION 106): two
     // `u32` counts of 0. SIXTEENTH.
     const EMPTY_SCHEMA_ACLS_APPENDIX: usize = 8;
-    // 9.2.0 — the appendices of 108, 109, 110, 112, 113, 116, 119, 120 come off.
+    // 9.2.0 — the appendices of 108-110, 112, 113, 116 and 119-121 come off.
     let oids_appendix = {
         let mut buf = Vec::new();
         c.write_oids(&mut buf);
@@ -1108,6 +1105,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
         c.write_arg_defaults(&mut buf);
         c.write_view_column_acls(&mut buf);
         c.write_user_casts(&mut buf);
+        c.write_user_operators(&mut buf);
         buf.len()
     };
     let tail_v60plus = EMPTY_CONSTRAINT_NAME_APPENDIX
