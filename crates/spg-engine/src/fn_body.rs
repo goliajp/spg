@@ -15,6 +15,8 @@ use spg_sql::lexer::{Dialect, Token};
 
 use crate::{Engine, EngineError};
 
+mod returns;
+
 impl Engine {
     pub(crate) fn check_function_body(
         &self,
@@ -112,7 +114,10 @@ impl Engine {
                 (a.name.clone(), null)
             })
             .collect();
-        for mut stmt in stmts {
+        let answering = stmts.last().is_some_and(answers);
+        let count = stmts.len();
+        let mut last_cols = None;
+        for (i, mut stmt) in stmts.into_iter().enumerate() {
             let scope = self.statement_columns(&stmt);
             let mut bind = |e: &mut Expr| bind_args(e, &args, &scope);
             let walked = match &mut stmt {
@@ -124,9 +129,12 @@ impl Engine {
                 _ => continue,
             };
             walked?;
-            self.describe_prepared_checked(&stmt)?;
+            let (_, cols) = self.describe_prepared_checked(&stmt)?;
+            if i + 1 == count {
+                last_cols = Some((cols, self.plainly_typed(&stmt)));
+            }
         }
-        Ok(())
+        self.sql_result_fits(s, answering, last_cols)
     }
 
     /// The column names the statement's own tables bring.
