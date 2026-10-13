@@ -37,13 +37,33 @@ impl Engine {
             )));
         }
 
-        // v7.39 (read01 round 66) — a plpgsql SETOF body builds its rows with
-        // RETURN NEXT / RETURN QUERY; the interpreter collects them.
+        // `SETOF t` of a row type: the set's columns are t's fields
+        let row_type = upper.starts_with("SETOF ").then(|| declared[6..].trim());
+        let row_type = row_type.and_then(|ty| Some((ty, crate::plpgsql::row_type(cat, ty)?)));
+        let fields = |comp: &spg_storage::CompositeDef| -> alloc::vec::Vec<ColumnSchema> {
+            let field = |(n, t): &(String, DataType)| ColumnSchema::new(n.clone(), *t, true);
+            comp.fields.iter().map(field).collect()
+        };
+        // a plpgsql SETOF body builds its rows with RETURN NEXT / RETURN
+        // QUERY; the interpreter collects them
         if def.language.eq_ignore_ascii_case("plpgsql") {
-            let out_rows = self
+            let mut out_rows = self
                 .call_plpgsql_setof_fn(def, arg_values)
                 .map_err(EngineError::Eval)?;
-            let cols = setof_column_shape(&declared, name, alias, out_rows.first());
+            let Some((ty, comp)) = &row_type else {
+                let cols = setof_column_shape(&declared, name, alias, out_rows.first());
+                return Ok((out_rows.into_iter().map(Row::new).collect(), cols));
+            };
+            // a row RETURN NEXT gave whole is its fields, in t's order
+            for row in &mut out_rows {
+                if let [v] = row.as_slice()
+                    && let Some(Ok(Value::Composite(f))) =
+                        crate::plpgsql::as_composite(cat, ty, v.clone())
+                {
+                    *row = f.into_iter().map(|(_, v)| v).collect();
+                }
+            }
+            let cols = fields(comp);
             let rows = out_rows.into_iter().map(Row::new).collect();
             return Ok((rows, cols));
         }
@@ -71,7 +91,10 @@ impl Engine {
         };
         // Name the columns from the DECLARED shape — the same rule the plpgsql
         // path above uses, so a body's language cannot change the row shape.
-        let cols = setof_column_shape_from(&declared, name, alias, &columns);
+        let cols = match row_type {
+            Some((_, comp)) => fields(&comp),
+            None => setof_column_shape_from(&declared, name, alias, &columns),
+        };
         Ok((rows, cols))
     }
 
