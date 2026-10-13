@@ -242,6 +242,7 @@ impl Engine {
                 ))),
                 None => Ok(None),
             },
+            [k] if self.builtin_comes_first(name, written, k)? => Ok(None),
             [k] => Ok(Some((*k).clone())),
             // PG refuses a bare name when it is overloaded: it cannot know
             // which one is meant.
@@ -250,6 +251,31 @@ impl Engine {
                 spg_sql::namespace::display_key(name)
             ))),
         }
+    }
+
+    /// Whether a signature names the built-in function of that signature
+    /// rather than the user's `key`: written without a schema, the search
+    /// path reaches pg_catalog first unless it lists it after `key`'s
+    /// schema; a schema written other than pg_catalog names no built-in.
+    fn builtin_comes_first(
+        &self,
+        name: &str,
+        written: Option<&[String]>,
+        key: &str,
+    ) -> Result<bool, EngineError> {
+        let Some(def) = self.active_catalog().function_by_key(key) else {
+            return Ok(false);
+        };
+        if written.is_none() {
+            return Ok(false);
+        }
+        let schema = spg_sql::namespace::schema_of(&def.name);
+        let raw = self.session_param("search_path");
+        let ahead = crate::eval::functions::user_first::ahead_of_catalog(raw);
+        if ahead.iter().any(|s| s.eq_ignore_ascii_case(schema)) {
+            return Ok(false);
+        }
+        Ok(crate::system_catalog::builtin_function(name, written)?.is_some())
     }
 
     /// The key `CREATE FUNCTION` stores a written name under: the schema

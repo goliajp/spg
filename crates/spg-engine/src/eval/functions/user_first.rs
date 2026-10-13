@@ -143,7 +143,7 @@ fn before_catalog(schema: &str, ctx: &EvalContext<'_>) -> bool {
 }
 
 /// The schemas a search path lists before an explicit `pg_catalog`.
-fn ahead_of_catalog(raw: Option<&str>) -> Vec<&str> {
+pub(crate) fn ahead_of_catalog(raw: Option<&str>) -> Vec<&str> {
     let entries: Vec<&str> = raw
         .unwrap_or_default()
         .split(',')
