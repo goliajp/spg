@@ -33,6 +33,7 @@
 mod bits;
 mod concat;
 pub(crate) mod series;
+mod set_types;
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -176,16 +177,11 @@ pub(crate) fn describe_select_columns(
     if out.is_empty() {
         return out;
     }
-    // A set operation takes its column NAMES from the first arm, so
-    // `out` is already right — but only if the arms actually line up.
-    // A width disagreement means the query will fail at execution;
-    // describing it as if it succeeded would be worse than NoData.
-    for (_, arm) in &s.unions {
-        if describe_select_columns(arm, catalog, typing, &ctes, depth + 1).len() != out.len() {
-            return Vec::new();
-        }
-    }
-    out
+    let arms = s.unions.iter().map(|(_, arm)| {
+        let cols = describe_select_columns(arm, catalog, typing, &ctes, depth + 1);
+        (cols, arm)
+    });
+    set_types::unify(s, out, arms).unwrap_or_default()
 }
 
 /// Columns one FROM entry contributes to the namespace, or `None` when
@@ -201,7 +197,11 @@ pub(crate) fn relation_columns(
     // A derived table (`FROM (SELECT …) x`, LATERAL or not) rides the
     // lateral_subquery channel.
     if let Some(sub) = &t.lateral_subquery {
-        let cols = describe_select_columns(sub, catalog, typing, &[], depth + 1);
+        let mut cols = describe_select_columns(sub, catalog, typing, &[], depth + 1);
+        // `AS v(a, b)` renames positionally
+        for (c, name) in cols.iter_mut().zip(&t.unnest_column_aliases) {
+            c.name.clone_from(name);
+        }
         return (!cols.is_empty()).then_some(cols);
     }
     if let Some(table) = catalog.get_written(&t.name, t.qualified) {
