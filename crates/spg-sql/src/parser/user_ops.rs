@@ -6,43 +6,18 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::{ParseError, Parser};
-use crate::ast::{CreateOperatorStatement, DropOperatorStatement, Expr, Statement};
+use crate::ast::{
+    AlterOperatorAction, AlterOperatorStatement, CreateOperatorStatement, DropOperatorStatement,
+    Expr, Statement,
+};
 use crate::lexer::Token;
+
+mod names;
+use names::operator_text;
 
 /// The rung PostgreSQL gives every other operator: tighter than the
 /// comparisons, looser than `+` / `-`.
 const OP_RUNG: u8 = 6;
-
-/// The text of an operator token, for the name `CREATE OPERATOR` takes.
-fn operator_text(tok: &Token) -> Option<String> {
-    let s = match tok {
-        Token::Op(s) => return Some(s.clone()),
-        Token::Plus => "+",
-        Token::Minus => "-",
-        Token::Star => "*",
-        Token::Slash => "/",
-        Token::Percent => "%",
-        Token::Caret => "^",
-        Token::Eq => "=",
-        Token::Lt => "<",
-        Token::Gt => ">",
-        Token::LtEq => "<=",
-        Token::GtEq => ">=",
-        Token::NotEq => "<>",
-        Token::Tilde => "~",
-        Token::Amp => "&",
-        Token::Pipe => "|",
-        Token::Hash => "#",
-        Token::Concat => "||",
-        Token::TsMatch => "@@",
-        Token::TsMatchOld => "@@@",
-        Token::JsonContains => "@>",
-        Token::JsonContainedBy => "<@",
-        Token::DoubleTilde => "~~",
-        _ => return None,
-    };
-    Some(String::from(s))
-}
 
 impl Parser {
     /// A user operator ahead: its key and the position past it, for a
@@ -110,6 +85,12 @@ impl Parser {
             }
             _ => None,
         };
+        // a word is a schema that a `.` must follow, so the error is at what
+        // follows it, as PostgreSQL's grammar reports it
+        if schema.is_none() && matches!(self.peek(), Token::Ident(_) | Token::QuotedIdent(_)) {
+            self.advance();
+            return Err(self.err(String::from("expected . after the schema name")));
+        }
         let op = operator_text(self.peek())
             .ok_or_else(|| self.err(String::from("expected an operator name")))?;
         self.advance();
@@ -151,7 +132,6 @@ impl Parser {
         if !matches!(self.peek(), Token::LParen) {
             return Err(self.err(String::from("expected ( after the operator name")));
         }
-        self.advance();
         let mut stmt = CreateOperatorStatement {
             name,
             left: None,
@@ -159,35 +139,17 @@ impl Parser {
             function: None,
             commutator: None,
             negator: None,
+            options: Vec::new(),
         };
-        loop {
-            let word = match self.peek() {
-                Token::Ident(s) | Token::QuotedIdent(s) => s.to_ascii_lowercase(),
-                _ => return Err(self.err(String::from("expected an operator attribute"))),
-            };
-            self.advance();
-            if matches!(self.peek(), Token::Eq) {
-                self.advance();
-                match word.as_str() {
-                    "leftarg" => stmt.left = Some(self.parse_signature_arg()?.ty),
-                    "rightarg" => stmt.right = Some(self.parse_signature_arg()?.ty),
-                    "function" | "procedure" => stmt.function = Some(self.expect_routine_name()?),
-                    "commutator" => stmt.commutator = Some(self.parse_operator_ref()?),
-                    "negator" => stmt.negator = Some(self.parse_operator_ref()?),
-                    // selectivity estimators: read, not used
-                    _ => {
-                        self.expect_routine_name()?;
-                    }
-                }
+        for (word, value) in self.parse_operator_attributes()? {
+            match word.as_str() {
+                "leftarg" => stmt.left = value,
+                "rightarg" => stmt.right = value,
+                "function" | "procedure" => stmt.function = value,
+                "commutator" => stmt.commutator = value,
+                "negator" => stmt.negator = value,
+                _ => stmt.options.push((word, value)),
             }
-            match self.peek() {
-                Token::Comma => self.advance(),
-                Token::RParen => {
-                    self.advance();
-                    break;
-                }
-                _ => return Err(self.err(String::from("expected , or ) in CREATE OPERATOR"))),
-            };
         }
         Ok(Statement::CreateOperator(stmt))
     }
@@ -202,27 +164,7 @@ impl Parser {
         let if_exists = self.consume_if_exists();
         let mut operators = Vec::new();
         loop {
-            let name = self.parse_operator_name()?;
-            if !matches!(self.peek(), Token::LParen) {
-                return Err(self.err(String::from("expected ( after the operator name")));
-            }
-            self.advance();
-            let left = if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("none")) {
-                self.advance();
-                None
-            } else {
-                Some(self.parse_signature_arg()?.ty)
-            };
-            if !matches!(self.peek(), Token::Comma) {
-                return Err(self.err(String::from("missing argument")));
-            }
-            self.advance();
-            let right = self.parse_signature_arg()?.ty;
-            if !matches!(self.peek(), Token::RParen) {
-                return Err(self.err(String::from("expected ) after the operator's types")));
-            }
-            self.advance();
-            operators.push((name, left, right));
+            operators.push(self.parse_operator_signature()?);
             if !matches!(self.peek(), Token::Comma) {
                 break;
             }
@@ -235,6 +177,104 @@ impl Parser {
             if_exists,
             cascade,
         }))
+    }
+
+    /// `name (left | NONE, right)`.
+    fn parse_operator_signature(&mut self) -> Result<(String, Option<String>, String), ParseError> {
+        let name = self.parse_operator_name()?;
+        if !matches!(self.peek(), Token::LParen) {
+            return Err(self.err(String::from("expected ( after the operator name")));
+        }
+        self.advance();
+        let left = if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("none")) {
+            self.advance();
+            None
+        } else {
+            Some(self.parse_signature_arg()?.ty)
+        };
+        if !matches!(self.peek(), Token::Comma) {
+            return Err(self.err(String::from("missing argument")));
+        }
+        self.advance();
+        let right = self.parse_signature_arg()?.ty;
+        if !matches!(self.peek(), Token::RParen) {
+            return Err(self.err(String::from("expected ) after the operator's types")));
+        }
+        self.advance();
+        Ok((name, left, right))
+    }
+
+    /// `ALTER OPERATOR …`, past OPERATOR. `CLASS` and `FAMILY` stay
+    /// accepted and ignored.
+    pub(super) fn parse_alter_operator(&mut self) -> Result<Statement, ParseError> {
+        if self.at_operator_class_or_family() {
+            self.consume_until_statement_boundary();
+            return Ok(Statement::Empty);
+        }
+        let (name, left, right) = self.parse_operator_signature()?;
+        let action = if self.peek_keyword_ident("owner") {
+            AlterOperatorAction::Owner(self.parse_owner_to_role()?)
+        } else {
+            self.expect_keyword_ident("set")?;
+            if self.peek_keyword_ident("schema") {
+                self.advance();
+                AlterOperatorAction::Schema(self.expect_ident_like()?)
+            } else {
+                if !matches!(self.peek(), Token::LParen) {
+                    return Err(self.err(String::from("expected SCHEMA or ( after SET")));
+                }
+                let opts = self.parse_operator_attributes()?;
+                AlterOperatorAction::Set(opts)
+            }
+        };
+        Ok(Statement::AlterOperator(AlterOperatorStatement {
+            name,
+            left,
+            right,
+            action,
+        }))
+    }
+
+    /// `(attribute [= value], …)`, at `(`, as `CREATE OPERATOR` and
+    /// `ALTER OPERATOR … SET` write them: keys folded, each value read as
+    /// its attribute takes one, `None` for one written bare or as `NONE`.
+    fn parse_operator_attributes(&mut self) -> Result<Vec<(String, Option<String>)>, ParseError> {
+        self.advance(); // (
+        let mut out = Vec::new();
+        loop {
+            let word = match self.advance() {
+                Token::Ident(s) | Token::QuotedIdent(s) => s.to_ascii_lowercase(),
+                t => match crate::lexer::keyword_text(&t) {
+                    Some(k) => k.to_ascii_lowercase(),
+                    None => return Err(self.err(String::from("expected an operator attribute"))),
+                },
+            };
+            let value = if !matches!(self.peek(), Token::Eq) {
+                None
+            } else if matches!(self.advance(), Token::Eq) && self.peek_keyword_ident("none") {
+                self.advance();
+                None
+            } else {
+                Some(match word.as_str() {
+                    "leftarg" | "rightarg" => self.parse_signature_arg()?.ty,
+                    "commutator" | "negator" => self.parse_operator_ref()?,
+                    "hashes" | "merges" => match self.advance() {
+                        Token::Ident(s) | Token::QuotedIdent(s) | Token::String(s) => s,
+                        Token::True => String::from("true"),
+                        Token::False => String::from("false"),
+                        Token::Integer(n) => alloc::format!("{n}"),
+                        _ => return Err(self.err(String::from("expected a value"))),
+                    },
+                    _ => self.expect_routine_name()?,
+                })
+            };
+            out.push((word, value));
+            match self.advance() {
+                Token::Comma => {}
+                Token::RParen => return Ok(out),
+                _ => return Err(self.err(String::from("expected , or )"))),
+            }
+        }
     }
 
     fn at_operator_class_or_family(&self) -> bool {

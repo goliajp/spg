@@ -1039,5 +1039,5 @@ pub(crate) fn proc_argtypes(oid: i64) -> Option<&'static [u32]> {
         .binary_search_by_key(&oid, |(o, _)| *o)
         .ok()
         .map(|i| PROC_ARGTYPES[i].1)
-        .or_else(|| super::type_procs::argtypes(oid))
+        .or_else(|| super::type_procs::argtypes(oid).or(super::selectivity_procs::argtypes(oid)))
 }

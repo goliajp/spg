@@ -10,6 +10,7 @@ mod e2e_aggregate_acl_920;
 mod e2e_aliased_table_reference_920;
 mod e2e_alter_function_overloads_920;
 mod e2e_alter_hierarchy_920;
+mod e2e_alter_operator_920;
 mod e2e_alter_rebuild;
 mod e2e_alter_type_dead_versions_920;
 mod e2e_ambiguous_columns_920;

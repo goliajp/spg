@@ -3391,14 +3391,11 @@ pub struct Index {
     /// Catalog FILE_VERSION 16+; older snapshots deserialise
     /// with `false`. mailrs K1.
     pub is_unique: bool,
-    /// v7.9.29 — extra (non-leading) column positions for
-    /// multi-column indexes (`CREATE INDEX … (a, b, c)`). The
-    /// planner today still only uses the leading
-    /// `column_position` for index seeks, but UNIQUE INDEX
-    /// enforcement walks the full tuple so partial-unique
-    /// invariants like CalDAV `(calendar_id, uid,
-    /// recurrence_id)` are enforced correctly. Catalog
-    /// FILE_VERSION 16+; older snapshots deserialise empty.
+    /// Extra (non-leading) column positions for multi-column indexes (`CREATE INDEX … (a, b, c)`).
+    /// The planner today still only uses the leading `column_position` for index seeks, but UNIQUE
+    /// INDEX enforcement walks the full tuple so partial-unique invariants like CalDAV
+    /// `(calendar_id, uid, recurrence_id)` are enforced correctly. Catalog FILE_VERSION 16+; older
+    /// snapshots deserialise empty.
     pub extra_column_positions: Vec<usize>,
     /// v7.39.11 — each extra key column's `DESC` / `NULLS FIRST`,
     /// positionally aligned with `extra_column_positions`. An empty
@@ -9886,8 +9883,9 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// routine argument defaults; v117 the element length a `char(n)[]` / `varchar(n)[]`
 /// column declares; v118 a number for each database `CREATE DATABASE` made; v119 the
 /// privileges on a view's columns; v120 the casts `CREATE CAST` made; v121 its operators;
-/// v122 its event triggers; v123 its text search dictionaries.
-const FILE_VERSION: u8 = 123;
+/// v122 its event triggers; v123 its text search dictionaries; v124 an operator's
+/// estimators and flags.
+const FILE_VERSION: u8 = 124;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -12127,7 +12125,7 @@ impl Catalog {
             cat.read_user_casts(&mut cur)?;
         }
         if version >= 121 {
-            cat.read_user_operators(&mut cur)?;
+            cat.read_user_operators(&mut cur, version)?;
         }
         if version >= 122 {
             cat.read_event_triggers(&mut cur)?;

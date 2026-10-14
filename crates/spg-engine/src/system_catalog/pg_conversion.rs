@@ -15,13 +15,14 @@ use crate::role_directory::RoleDirectory;
 /// What every conversion function takes.
 const CONVERSION_ARGTYPES: &[u32] = &[23, 23, 2275, 2281, 23, 16];
 
-/// Every built-in function as `(oid, name)`: the ones SPG performs, then
-/// the conversion functions.
+/// Every built-in function as `(oid, name)`: the ones SPG performs, the
+/// conversion functions, then the selectivity estimators.
 pub(crate) fn builtin_procs() -> impl Iterator<Item = (i64, &'static str)> {
     super::PG_PROC_FUNCS
         .iter()
         .map(|(oid, name, ..)| (*oid, *name))
         .chain(CONVERSION_PROCS.iter().map(|(oid, name, _)| (*oid, *name)))
+        .chain(super::selectivity_procs::FUNCS.iter().map(|f| (f.0, f.1)))
 }
 
 /// A built-in function's argument types.

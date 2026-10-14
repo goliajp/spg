@@ -73,8 +73,10 @@ pub(crate) fn eval(
     let found = cat
         .operators_named(name)
         .into_iter()
-        .find(|((_, l, r), _)| {
-            fits(r, &rt)
+        // a shell names an operator not made yet
+        .find(|((_, l, r), d)| {
+            !d.function.is_empty()
+                && fits(r, &rt)
                 && match left {
                     Some(_) => !l.is_empty() && fits(l, &lt),
                     None => l.is_empty(),

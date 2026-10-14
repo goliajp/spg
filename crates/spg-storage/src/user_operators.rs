@@ -1,5 +1,5 @@
 //! The operators `CREATE OPERATOR` makes (`pg_operator`), by their name
-//! and argument types (FILE_VERSION 121).
+//! and argument types (FILE_VERSION 121; its estimators and flags 124).
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -12,14 +12,21 @@ use crate::{Catalog, OidClass, StorageError};
 /// as their keys.
 pub type OperatorKey = (String, String, String);
 
-/// One user operator: the function it calls (its storage key), the
-/// operators named its commutator and negator, and its owner.
+/// One user operator: the function it calls (its storage key; empty for a
+/// shell a commutator or negator named before it was made), the operators
+/// named its commutator and negator, its owner, the selectivity
+/// estimators it names (built-in function names) and whether it hashes and
+/// merges.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperatorDef {
     pub function: String,
     pub commutator: Option<String>,
     pub negator: Option<String>,
     pub owner: String,
+    pub restrict: Option<String>,
+    pub join: Option<String>,
+    pub hashes: bool,
+    pub merges: bool,
 }
 
 /// The key an operator is numbered under.
@@ -70,6 +77,29 @@ impl Catalog {
         self.user_operators.make_mut().insert(key, def);
     }
 
+    /// Replace an operator's definition, keeping its number.
+    pub fn set_user_operator(&mut self, key: OperatorKey, def: OperatorDef) {
+        self.user_operators.make_mut().insert(key, def);
+    }
+
+    /// Move an operator under another key (another schema), keeping its
+    /// number; `false` when the new key is taken.
+    pub fn rekey_user_operator(&mut self, from: &OperatorKey, to: OperatorKey) -> bool {
+        if self.user_operators.contains_key(&to) {
+            return false;
+        }
+        let Some(def) = self.user_operators.make_mut().remove(from) else {
+            return false;
+        };
+        self.move_oid(
+            OidClass::Operator,
+            &operator_oid_key(from),
+            &operator_oid_key(&to),
+        );
+        self.user_operators.make_mut().insert(to, def);
+        true
+    }
+
     /// Drop an operator; `true` when there was one.
     pub fn drop_user_operator(&mut self, key: &OperatorKey) -> bool {
         let gone = self.user_operators.make_mut().remove(key).is_some();
@@ -79,8 +109,8 @@ impl Catalog {
         gone
     }
 
-    /// `[u32 n]([str name][str left][str right][str fn][str com][str neg][str owner] × n)`,
-    /// an empty commutator or negator for none.
+    /// `[u32 n]([str name][str left][str right][str fn][str com][str neg][str owner]
+    /// [str restrict][str join][u8 hashes | merges << 1] × n)`, an empty string for none.
     pub(crate) fn write_user_operators(&self, out: &mut Vec<u8>) {
         write_u32(
             out,
@@ -93,19 +123,36 @@ impl Catalog {
             write_str(out, def.commutator.as_deref().unwrap_or(""));
             write_str(out, def.negator.as_deref().unwrap_or(""));
             write_str(out, &def.owner);
+            write_str(out, def.restrict.as_deref().unwrap_or(""));
+            write_str(out, def.join.as_deref().unwrap_or(""));
+            out.push(u8::from(def.hashes) | u8::from(def.merges) << 1);
         }
     }
 
-    pub(crate) fn read_user_operators(&mut self, cur: &mut Cursor) -> Result<(), StorageError> {
+    pub(crate) fn read_user_operators(
+        &mut self,
+        cur: &mut Cursor,
+        version: u8,
+    ) -> Result<(), StorageError> {
         let some = |s: String| (!s.is_empty()).then_some(s);
         for _ in 0..cur.read_u32()? {
             let key = (cur.read_str()?, cur.read_str()?, cur.read_str()?);
-            let def = OperatorDef {
+            let mut def = OperatorDef {
                 function: cur.read_str()?,
                 commutator: some(cur.read_str()?),
                 negator: some(cur.read_str()?),
                 owner: cur.read_str()?,
+                restrict: None,
+                join: None,
+                hashes: false,
+                merges: false,
             };
+            if version >= 124 {
+                def.restrict = some(cur.read_str()?);
+                def.join = some(cur.read_str()?);
+                let flags = cur.read_u8()?;
+                (def.hashes, def.merges) = (flags & 1 != 0, flags & 2 != 0);
+            }
             self.user_operators.make_mut().insert(key, def);
         }
         Ok(())

@@ -417,14 +417,11 @@ impl Engine {
                 if matview_capture {
                     self.fan_out_matview_deltas(&drained);
                 }
-                // v7.37.15 (Epic W slice 2) — stamp the real committing
-                // writer version onto every change this statement
-                // produced. All changes from one statement share the one
-                // version (the statement's xmin/xmax): in autocommit it's
-                // the memoized value the writes already used; inside an
-                // explicit tx it's the deterministic tx entry. Purely
-                // additive metadata — replay still resolves by physical
-                // position and ignores `writer_version` (later slice).
+                // stamp the real committing writer version onto every change this statement
+                // produced. All changes from one statement share the one version (the statement's
+                // xmin/xmax): in autocommit it's the memoized value the writes already used; inside
+                // an explicit tx it's the deterministic tx entry. Purely additive metadata — replay
+                // still resolves by physical position and ignores `writer_version` (later slice).
                 if !drained.is_empty() {
                     let v = self.writer_version_for_current_stmt();
                     for change in &mut drained {
@@ -3304,6 +3301,7 @@ impl Engine {
             Statement::AlterEventTrigger(s) => self.exec_alter_event_trigger(s),
             Statement::DropEventTrigger(s) => self.exec_drop_event_trigger(s),
             Statement::DropOperator(s) => self.exec_drop_operator(s),
+            Statement::AlterOperator(s) => self.exec_alter_operator(s),
             Statement::DropCast(s) => self.exec_drop_cast(&s.source, &s.target, s.if_exists),
             // IMMEDIATE runs what the transaction postponed, here: PG raises
             // the violation at this statement, not at COMMIT

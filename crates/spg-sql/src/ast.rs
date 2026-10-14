@@ -34,7 +34,9 @@ pub use event_trigger::{
 pub use grant_scope::AllInSchemaKind;
 pub use maintain::MaintainKind;
 pub use objects::TsMapping;
-pub use operator::{CreateOperatorStatement, DropOperatorStatement};
+pub use operator::{
+    AlterOperatorAction, AlterOperatorStatement, CreateOperatorStatement, DropOperatorStatement,
+};
 pub use role_grant::RoleGrantOpts;
 pub use roles::RoleAttrs;
 pub use routine::{
@@ -614,6 +616,7 @@ pub enum Statement {
     DropCast(DropCastStatement),
     CreateOperator(CreateOperatorStatement),
     DropOperator(DropOperatorStatement),
+    AlterOperator(AlterOperatorStatement),
     CreateEventTrigger(CreateEventTriggerStatement),
     AlterEventTrigger(AlterEventTriggerStatement),
     DropEventTrigger(DropEventTriggerStatement),
@@ -1676,10 +1679,8 @@ pub enum AlterTableTarget {
     /// REFUSE a role that does not exist. The name has to reach the
     /// engine for that, because only the engine knows the roles.
     OwnerTo { role: RoleSpec },
-    /// v7.39 (round 652) — `CLUSTER ON <index>` and `SET WITHOUT
-    /// CLUSTER` (the latter as `None`). SPG has no clustered storage, so
-    /// the hint is still a no-op; naming an index that does not exist is
-    /// not.
+    /// `CLUSTER ON <index>` and `SET WITHOUT CLUSTER` (the latter as `None`). SPG has no clustered
+    /// storage, so the hint is still a no-op; naming an index that does not exist is not.
     ClusterOn { index: Option<String> },
     /// v7.39 (round 652) — `VALIDATE CONSTRAINT <name>`: scan the rows
     /// already in the table against a constraint added `NOT VALID` and,
@@ -1692,13 +1693,11 @@ pub enum AlterTableTarget {
     /// v7.39 (read01 round 48) — `ALTER TABLE t RENAME CONSTRAINT old TO new`.
     /// Reachable now that the schema stores user-supplied constraint names.
     RenameConstraint { old: String, new: String },
-    /// v7.22 (round-13 T2) — mark a column auto-incrementing.
-    /// pg_dump splits SERIAL/IDENTITY columns into a plain integer
-    /// column plus either `ALTER COLUMN c SET DEFAULT nextval(…)`
-    /// (serial) or `ALTER COLUMN c ADD GENERATED … AS IDENTITY (…)`
-    /// (identity); both lower to this. SPG's auto-increment is
-    /// max+1-scan based, so the dump's `setval(…)` calls stay
-    /// no-ops without losing the sequence position.
+    /// Mark a column auto-incrementing. pg_dump splits SERIAL/IDENTITY columns into a plain integer
+    /// column plus either `ALTER COLUMN c SET DEFAULT nextval(…)` (serial) or `ALTER COLUMN c ADD
+    /// GENERATED … AS IDENTITY (…)` (identity); both lower to this. SPG's auto-increment is
+    /// max+1-scan based, so the dump's `setval(…)` calls stay no-ops without losing the sequence
+    /// position.
     SetColumnAutoIncrement {
         column: String,
         /// The implicit sequence pg_dump names for an identity
@@ -1707,12 +1706,10 @@ pub enum AlterTableTarget {
         /// it if absent so the dump's later `setval(s, …)` lands.
         seq_name: Option<String>,
     },
-    /// v7.16.2 — `ALTER TABLE old RENAME TO new`. Renames the
-    /// table itself (mailrs round-10 A.5 carve-out — mailrs's
-    /// migrate-042 uses it). The engine moves the table entry
-    /// in the catalog under the new name; child catalog state
-    /// (FKs pointing at this table, triggers watching this
-    /// table) tracks the rename through the storage layer.
+    /// `ALTER TABLE old RENAME TO new`. Renames the table itself (mailrs round-10 A.5 carve-out —
+    /// mailrs's migrate-042 uses it). The engine moves the table entry in the catalog under the new
+    /// name; child catalog state (FKs pointing at this table, triggers watching this table) tracks
+    /// the rename through the storage layer.
     RenameTable { new: String },
     /// `ALTER TABLE t { ENABLE | DISABLE } TRIGGER { ALL | <name> }`:
     /// whether the table's row-level triggers fire (`TriggerDef.enabled`).
@@ -1800,11 +1797,9 @@ pub enum AlterTableTarget {
     ReplicaIdentityUsingIndex { index: String },
 }
 
-/// v7.16.1 — target of `ALTER TABLE … { ENABLE | DISABLE }
-/// TRIGGER …`. PG also accepts `USER`, `REPLICA`, `ALWAYS`
-/// modifiers; v7.16.1 ships the two shapes pg_dump actually
-/// emits (`ALL` + per-name) — the rest parse-accept as `Named`
-/// shouldn't surface from a dump.
+/// Target of `ALTER TABLE … { ENABLE | DISABLE } TRIGGER …`. PG also accepts `USER`, `REPLICA`,
+/// `ALWAYS` modifiers; v7.16.1 ships the two shapes pg_dump actually emits (`ALL` + per-name) — the
+/// rest parse-accept as `Named` shouldn't surface from a dump.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TriggerSelector {
     /// Every trigger on the table.
@@ -4024,6 +4019,7 @@ impl Statement {
             Self::DropCast(_) => Some("DROP CAST"),
             Self::CreateOperator(_) => Some("CREATE OPERATOR"),
             Self::DropOperator(_) => Some("DROP OPERATOR"),
+            Self::AlterOperator(_) => Some("ALTER OPERATOR"),
             Self::CreateEventTrigger(_) => Some("CREATE EVENT TRIGGER"),
             Self::AlterEventTrigger(_) => Some("ALTER EVENT TRIGGER"),
             Self::DropEventTrigger(_) => Some("DROP EVENT TRIGGER"),
@@ -6112,7 +6108,9 @@ impl Statement {
             // then; writer-path.
             Statement::SetConstraints { .. } => false,
             Statement::CreateCast(_) | Statement::DropCast(_) => false,
-            Statement::CreateOperator(_) | Statement::DropOperator(_) => false,
+            Statement::CreateOperator(_)
+            | Statement::DropOperator(_)
+            | Statement::AlterOperator(_) => false,
             Statement::CreateEventTrigger(_)
             | Statement::AlterEventTrigger(_)
             | Statement::DropEventTrigger(_) => false,
@@ -6619,6 +6617,7 @@ impl fmt::Display for Statement {
             Self::DropCast(s) => s.fmt(f),
             Self::CreateOperator(s) => s.fmt(f),
             Self::DropOperator(s) => s.fmt(f),
+            Self::AlterOperator(s) => s.fmt(f),
             Self::CreateEventTrigger(s) => s.fmt(f),
             Self::AlterEventTrigger(s) => s.fmt(f),
             Self::DropEventTrigger(s) => s.fmt(f),

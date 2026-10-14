@@ -54,8 +54,8 @@ pub(crate) fn pg_operator_rows(
                 Value::BigInt(crate::system_catalog::namespace_oid_for_relname(cat, name)),
                 Value::BigInt(roles.owner_oid(Some(&def.owner))),
                 Value::Char1(if left.is_empty() { b'l' } else { b'b' }),
-                Value::Bool(false),
-                Value::Bool(false),
+                Value::Bool(def.merges),
+                Value::Bool(def.hashes),
                 Value::BigInt(type_oid(left)),
                 Value::BigInt(type_oid(right)),
                 Value::BigInt(result),
@@ -65,11 +65,19 @@ pub(crate) fn pg_operator_rows(
                     oid_of(spg_storage::OidClass::Function, &def.function),
                     code.into()
                 ),
-                Value::RegProc(0, "-".into()),
-                Value::RegProc(0, "-".into()),
+                estimator(def.restrict.as_deref(), false),
+                estimator(def.join.as_deref(), true),
             ])
         })
         .collect()
+}
+
+/// An estimator's `oprrest` / `oprjoin`, `-` for none.
+fn estimator(name: Option<&str>, join: bool) -> Value<'static> {
+    match name.and_then(|n| crate::system_catalog::selectivity_procs::estimator(n, join)) {
+        Some((oid, name)) => Value::RegProc(oid, name.into()),
+        None => Value::RegProc(0, "-".into()),
+    }
 }
 
 /// The user operator `'name(left,right)'::regoperator` names (`left` is

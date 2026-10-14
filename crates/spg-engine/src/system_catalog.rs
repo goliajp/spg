@@ -31,6 +31,7 @@ pub(crate) mod proc_argtypes;
 pub(crate) mod proc_strict;
 mod relation_oids;
 pub(crate) mod row_types;
+pub(crate) mod selectivity_procs;
 mod triggerdef;
 mod type_procs;
 mod user_array_types;
@@ -15510,7 +15511,11 @@ pub(crate) fn synth_pg_proc(
         "session_user",
         "current_schema",
     ];
-    for &(oid, name, kind, nargs, rettype) in funcs.iter().chain(type_procs::FUNCS) {
+    for &(oid, name, kind, nargs, rettype) in funcs
+        .iter()
+        .chain(type_procs::FUNCS)
+        .chain(selectivity_procs::FUNCS)
+    {
         // a function an extension supplies is listed once the extension is
         // installed, in the schema it went into, as calling it agrees
         let extension_schema = match crate::extension::supplying_extension(name) {
@@ -15526,6 +15531,8 @@ pub(crate) fn synth_pg_proc(
         };
         let provolatile: &str = if volatile_names.contains(&name) {
             "v"
+        } else if selectivity_procs::FUNCS.iter().any(|f| f.0 == oid) {
+            "s"
         } else {
             "i"
         };
@@ -19890,19 +19897,15 @@ pub(crate) fn canonical_gucs() -> &'static [(
     &'static str,
 )] {
     &[
-        // v7.39 (round 474) — `synchronous_commit` is a REAL durability
-        // control here (round 171 gated the WAL-fsync wait on it, and the
-        // fair panel drives both engines through it), but neither
-        // `SHOW synchronous_commit` nor `pg_settings` admitted it existed:
-        // a client that set it and read it back was told the parameter is
-        // not recognised.
-        // Metadata copied from PG18: `on | Write-Ahead Log / Settings |
-        // enum | user`.
-        // Nothing else was added. SPG lists thirty parameters because it
-        // implements thirty; PG18's other 368 are knobs SPG does not read,
-        // and reporting one would tell a tuning tool that turning it does
-        // something. `enable_seqscan` is the case in point — SET validates
-        // it and nothing ever reads it, so it stays out.
+        // `synchronous_commit` is a REAL durability control here (round 171 gated the WAL-fsync
+        // wait on it, and the fair panel drives both engines through it), but neither `SHOW
+        // synchronous_commit` nor `pg_settings` admitted it existed: a client that set it and read
+        // it back was told the parameter is not recognised. Metadata copied from PG18: `on |
+        // Write-Ahead Log / Settings | enum | user`. Nothing else was added. SPG lists thirty
+        // parameters because it implements thirty; PG18's other 368 are knobs SPG does not read,
+        // and reporting one would tell a tuning tool that turning it does something.
+        // `enable_seqscan` is the case in point — SET validates it and nothing ever reads it, so it
+        // stays out.
         (
             "synchronous_commit",
             "on",
@@ -21739,19 +21742,15 @@ pub(crate) fn materialise_meta_view(
     );
     retype_identifier_columns(name, &mut columns);
     apply_information_schema_domains(name, &mut columns);
-    // v7.39 (round 540) — every catalog relation carries the system
-    // columns, as PG's do.
-    // Round 512 materialised them for a user table on the bare-select
-    // scan, which is not where a catalog is read from: a synthesized
-    // view becomes a real relation here, and the join path builds its
-    // schema from that relation's columns. So `SELECT x.tableoid FROM
-    // pg_extension x` answered and the same reference through a JOIN
-    // said the column does not exist — which is where `pg_dump` stopped,
-    // its extension query being exactly that shape.
-    // Appending them once, here, is what makes them resolve wherever the
-    // relation is read. `*` skips the trailing six by POSITION (round
-    // 512's rule, so a genuine `xmin` column is not lost), and that skip
-    // now sees them through a join's `alias.column` naming too.
+    // every catalog relation carries the system columns, as PG's do. Round 512 materialised them
+    // for a user table on the bare-select scan, which is not where a catalog is read from: a
+    // synthesized view becomes a real relation here, and the join path builds its schema from that
+    // relation's columns. So `SELECT x.tableoid FROM pg_extension x` answered and the same
+    // reference through a JOIN said the column does not exist — which is where `pg_dump` stopped,
+    // its extension query being exactly that shape. Appending them once, here, is what makes them
+    // resolve wherever the relation is read. `*` skips the trailing six by POSITION (round 512's
+    // rule, so a genuine `xmin` column is not lost), and that skip now sees them through a join's
+    // `alias.column` naming too.
     let sys_start = columns.len();
     for sys in crate::select::SYSTEM_COLUMNS {
         columns.push(ColumnSchema::new(

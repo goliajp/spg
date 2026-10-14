@@ -6,14 +6,17 @@ use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{CreateOperatorStatement, DropOperatorStatement};
+use spg_sql::ast::CreateOperatorStatement;
 use spg_storage::{OperatorDef, OperatorKey};
 
 use crate::user_casts::{shown, type_key};
 use crate::{Engine, EngineError, QueryResult};
 
+mod alter;
 mod call;
 mod catalog;
+mod drop;
+mod options;
 pub(crate) use call::eval;
 pub(crate) use catalog::{operator_name, pg_operator_rows, regoper_oid, regoperator_oid};
 
@@ -118,99 +121,86 @@ impl Engine {
             }
         };
         let key = (name, left.unwrap_or_default(), right_key);
-        if cat.user_operator(&key).is_some() {
-            return Err(raised(
-                "42723",
-                alloc::format!("operator {} already exists", symbol(&key.0)),
-            ));
-        }
+        // a shell an earlier operator's commutator or negator named is filled
+        let shell = match cat.user_operator(&key) {
+            Some(d) if d.function.is_empty() => true,
+            Some(_) => {
+                return Err(raised(
+                    "42723",
+                    alloc::format!("operator {} already exists", symbol(&key.0)),
+                ));
+            }
+            None => false,
+        };
         // a name written bare is in the schema a CREATE would make it in
         let commutator = s
             .commutator
             .map(|w| self.object_create_key(&w))
             .transpose()?;
         let negator = s.negator.map(|w| self.object_create_key(&w)).transpose()?;
-        let def = OperatorDef {
+        if negator.as_ref() == Some(&key.0) {
+            return Err(raised(
+                "42P13",
+                String::from("operator cannot be its own negator"),
+            ));
+        }
+        let wanted = options::Wanted::read(self, &s.options, false)?;
+        let owner = String::from(self.current_role());
+        // the commutator and negator not made yet are made as shells naming
+        // this one back, as PostgreSQL makes them; one made already is
+        // pointed back at it
+        let (name, l, r) = key.clone();
+        let named = [
+            (commutator.clone(), (r.clone(), l.clone()), true),
+            (negator.clone(), (l, r), false),
+        ];
+        for (other, (ol, or), is_commutator) in named {
+            let Some(other) = other else { continue };
+            let other_key = (other, ol, or);
+            if other_key == key {
+                continue;
+            }
+            if self.active_catalog().user_operator(&other_key).is_some() {
+                self.link_back(&other_key, &name, is_commutator);
+                continue;
+            }
+            let back = Some(name.clone());
+            let def = OperatorDef {
+                function: String::new(),
+                commutator: back.clone().filter(|_| is_commutator),
+                negator: back.filter(|_| !is_commutator),
+                owner: owner.clone(),
+                restrict: None,
+                join: None,
+                hashes: false,
+                merges: false,
+            };
+            self.active_catalog_mut().add_user_operator(other_key, def);
+        }
+        let mut def = OperatorDef {
             function: fkey,
             commutator,
             negator,
-            owner: String::from(self.current_role()),
+            owner,
+            restrict: None,
+            join: None,
+            hashes: false,
+            merges: false,
         };
-        self.active_catalog_mut().add_user_operator(key, def);
+        let cat = self.active_catalog();
+        let boolean = cat
+            .function_by_key(&def.function)
+            .is_some_and(|f| crate::system_catalog::declared_return_oid(cat, &f.returns) == 16);
+        wanted.check(&def, boolean)?;
+        wanted.apply(&mut def);
+        if shell {
+            self.active_catalog_mut().set_user_operator(key, def);
+        } else {
+            self.active_catalog_mut().add_user_operator(key, def);
+        }
         Ok(QueryResult::CommandOk {
             affected: 0,
             modified_catalog: true,
-        })
-    }
-
-    pub(crate) fn exec_drop_operator(
-        &mut self,
-        s: DropOperatorStatement,
-    ) -> Result<QueryResult, EngineError> {
-        // every operator is found before any is dropped
-        let mut doomed = Vec::new();
-        for (name, left, right) in &s.operators {
-            let cat = self.active_catalog();
-            let ty = |w: &str| {
-                type_key(cat, w).ok_or_else(|| {
-                    EngineError::Unsupported(alloc::format!("type \"{w}\" does not exist"))
-                })
-            };
-            let left = left.as_deref().map(ty).transpose()?;
-            let right = ty(right)?;
-            // pg_catalog comes first on the path: a built-in one is required
-            let oid = |k: &str| crate::conversions::regtype_name_to_oid(k);
-            let (lo, ro) = (left.as_deref().map_or(Some(0), oid), oid(&right));
-            let unqualified = !name.contains(spg_sql::namespace::SEP)
-                || spg_sql::namespace::schema_of(name) == "pg_catalog";
-            if unqualified
-                && crate::system_catalog::builtin_operators()
-                    .any(|(_, n, l, r)| n == symbol(name) && Some(l) == lo && Some(r) == ro)
-            {
-                let l = left
-                    .as_deref()
-                    .map_or_else(|| String::from("NONE"), |l| shown(cat, l));
-                return Err(raised(
-                    "2BP01",
-                    alloc::format!(
-                        "cannot drop operator {}({l},{}) because it is required by the database system",
-                        symbol(name),
-                        shown(cat, &right)
-                    ),
-                ));
-            }
-            let found = cat
-                .operators_named(name)
-                .into_iter()
-                .find(|((_, l, r), _)| {
-                    *r == right && Some(l.as_str()).filter(|l| !l.is_empty()) == left.as_deref()
-                })
-                .map(|(k, d)| (k.clone(), d.owner.clone()));
-            match found {
-                Some((key, owner)) => {
-                    let sig = signature(cat, &key);
-                    self.require_owner(Some(&owner), || alloc::format!("operator {sig}"))?;
-                    doomed.push(key);
-                }
-                None if s.if_exists => self.notice(alloc::format!(
-                    "operator {} does not exist, skipping",
-                    symbol(name)
-                )),
-                None => {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "operator does not exist: {}",
-                        operands(cat, symbol(name), left.as_deref(), &right)
-                    )));
-                }
-            }
-        }
-        let n = doomed.len();
-        for key in &doomed {
-            self.active_catalog_mut().drop_user_operator(key);
-        }
-        Ok(QueryResult::CommandOk {
-            affected: n,
-            modified_catalog: n > 0,
         })
     }
 
