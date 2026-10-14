@@ -280,10 +280,6 @@ impl Engine {
                 // for `pg_sleep(2)`; SPG took 23 ms, because the value
                 // dispatch answered NULL and never slept. It fooled this
                 // project's own concurrency probe before anyone noticed.
-                if let Some(v) = self.eval_sleep_call(&lc, args)? {
-                    *expr = Expr::Literal(value_to_literal(v));
-                    return Ok(());
-                }
                 // 9.0.0 — pg_trgm's `set_limit(real)` writes the session
                 // setting `pg_trgm.similarity_threshold`, which
                 // `show_limit()` and the `%` operator then read. It lands
@@ -472,42 +468,12 @@ impl Engine {
     ///
     /// SPG answered every one of them in about 20 ms.
     ///
-    /// The argument is EVALUATED here rather than pattern-matched as a
-    /// literal, because `pg_sleep_until(now() + interval '…')` is the
-    /// idiomatic spelling and carries no literal at all. That is safe in
-    /// this pass: the loop above has already folded every nested
-    /// state-changing call to a literal, so evaluating what is left
-    /// repeats no side effect. The evaluation borrows `self` immutably
-    /// and finishes before the request is recorded.
-    pub(crate) fn eval_sleep_call(
-        &mut self,
-        lc: &str,
-        args: &[Expr],
-    ) -> Result<Option<spg_storage::Value<'static>>, EngineError> {
-        if !matches!(lc, "pg_sleep" | "pg_sleep_for" | "pg_sleep_until") {
-            return Ok(None);
-        }
-        let Some(arg) = args.first() else {
-            return Ok(None);
-        };
-        let value = {
-            let cols: [spg_storage::ColumnSchema; 0] = [];
-            let ctx = self.ev_ctx(&cols, None);
-            let row = spg_storage::Row::new(alloc::vec::Vec::new());
-            match crate::eval::eval_expr(arg, &row, &ctx) {
-                Ok(v) => v,
-                // Not evaluable here (a column, a parameter). Leave it
-                // to the value dispatch, which keeps answering at once —
-                // and say so rather than sleeping for a guess.
-                Err(_) => return Ok(None),
-            }
-        };
-        let micros = match (lc, &value) {
+    /// The call is booked where it is evaluated, wherever that is: a CASE
+    /// branch, a subquery, a function's body, once a row it runs for.
+    pub(crate) fn sleep_micros(&self, lc: &str, value: &spg_storage::Value<'_>) -> Option<i64> {
+        Some(match (lc, value) {
             // Seconds, as a number.
-            ("pg_sleep", v) => match Self::sleep_seconds_of(v) {
-                Some(secs) => (secs * 1_000_000.0) as i64,
-                None => return Ok(None),
-            },
+            ("pg_sleep", v) => (Self::sleep_seconds_of(v)? * 1_000_000.0) as i64,
             // An interval. Measured: a day is 86,400 s and a month is
             // 30 days, both read back from PG rather than assumed.
             // A bare string literal: PG types it `unknown` and coerces
@@ -529,7 +495,7 @@ impl Engine {
                         let d = i64::from(months) * 30 + i64::from(days);
                         d.saturating_mul(86_400_000_000).saturating_add(micros)
                     }
-                    _ => return Ok(None),
+                    _ => return None,
                 }
             }
             (
@@ -546,25 +512,10 @@ impl Engine {
             }
             // An absolute instant: sleep the remainder, if any.
             ("pg_sleep_until", spg_storage::Value::Timestamp(at)) => {
-                let Some(clock) = self.clock else {
-                    return Ok(None);
-                };
-                at.saturating_sub(clock())
+                at.saturating_sub(self.clock?())
             }
-            _ => return Ok(None),
-        };
-        if micros > 0 {
-            #[allow(clippy::cast_sign_loss)]
-            self.request_sleep_us(micros as u64);
-        }
-        // v8.0 — record the duration and leave the CALL in the tree.
-        //
-        // This used to fold to a literal, which meant the answer had to
-        // be expressible as one — and `ast::Literal` has no `void`, so
-        // it folded to NULL and `pg_sleep(x) IS NULL` came out `t` where
-        // PG 18.6 says `f`. The value dispatch answers `Value::Void`;
-        // this pass only has to book the sleep the host will serve.
-        Ok(None)
+            _ => return None,
+        })
     }
 
     /// The seconds a `pg_sleep` argument names, whatever numeric shape

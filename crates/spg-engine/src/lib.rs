@@ -468,12 +468,10 @@ pub enum EngineError {
     /// expression returned more than one row. PG raises this as
     /// SQLSTATE 21000 (CARDINALITY_VIOLATION) with a fixed message.
     CardinalityViolation,
-    /// v7.37.17 (Phase E3) — a REPEATABLE READ / SERIALIZABLE commit
-    /// found a write-write conflict with a concurrently-committed
-    /// transaction (a row this tx wrote was deleted/updated by another
-    /// committed writer, or a unique key this tx inserted was taken).
-    /// PG raises SQLSTATE 40001; the client retries the transaction.
-    /// The failing COMMIT rolls the transaction back, like PG.
+    /// A REPEATABLE READ / SERIALIZABLE commit found a write-write conflict with a
+    /// concurrently-committed transaction (a row this tx wrote was deleted/updated by another
+    /// committed writer, or a unique key this tx inserted was taken). PG raises SQLSTATE 40001; the
+    /// client retries the transaction. The failing COMMIT rolls the transaction back, like PG.
     SerializationFailure(String),
     /// v4.0 sentinel: `execute_readonly` got a statement that
     /// mutates engine state (INSERT / CREATE / BEGIN / COMMIT / …).
@@ -1540,7 +1538,7 @@ pub struct Engine {
     /// and the HOST sleeps after the guard drops. Cleared at the start
     /// of every statement so an undrained request cannot leak into the
     /// next one.
-    pending_sleep_us: u64,
+    booked_sleep_us: core::sync::atomic::AtomicU64,
     /// v4.1 cryptographic RNG for per-user password salt. Set by the
     /// host. `None` means SQL-driven `CREATE USER` uses a
     /// deterministic fallback — see `SaltFn`.
@@ -1887,7 +1885,7 @@ impl Engine {
             tx_writer_versions: BTreeMap::new(),
             stmt_writer_version: None,
             clock: None,
-            pending_sleep_us: 0,
+            booked_sleep_us: core::sync::atomic::AtomicU64::new(0),
             salt_fn: None,
             max_query_rows: None,
             max_query_bytes: None,
@@ -2412,7 +2410,7 @@ impl Engine {
             tx_writer_versions: BTreeMap::new(),
             stmt_writer_version: None,
             clock: None,
-            pending_sleep_us: 0,
+            booked_sleep_us: core::sync::atomic::AtomicU64::new(0),
             salt_fn: None,
             max_query_rows: None,
             max_query_bytes: None,
@@ -2607,7 +2605,7 @@ impl Engine {
                     tx_writer_versions: BTreeMap::new(),
                     stmt_writer_version: None,
                     clock: None,
-                    pending_sleep_us: 0,
+                    booked_sleep_us: core::sync::atomic::AtomicU64::new(0),
                     salt_fn: None,
                     max_query_rows: None,
                     max_query_bytes: None,
@@ -3272,13 +3270,21 @@ impl Engine {
     /// the host changes only WHEN the client is answered, which is the
     /// entire observable point of the function.
     pub fn take_pending_sleep_us(&mut self) -> u64 {
-        core::mem::take(&mut self.pending_sleep_us)
+        self.take_booked_sleep_us()
     }
 
-    /// v7.40.12 — record a `pg_sleep` request; see
-    /// [`Self::take_pending_sleep_us`].
-    pub(crate) fn request_sleep_us(&mut self, micros: u64) {
-        self.pending_sleep_us = self.pending_sleep_us.saturating_add(micros);
+    /// [`Self::take_pending_sleep_us`] for a host that holds the engine
+    /// only to read: what the statement's `pg_sleep` calls booked.
+    pub fn take_booked_sleep_us(&self) -> u64 {
+        self.booked_sleep_us
+            .swap(0, core::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Book a `pg_sleep` the host will serve; evaluation holds the engine
+    /// only by `&`, on as many threads as a scan uses.
+    pub(crate) fn book_sleep_us(&self, micros: u64) {
+        self.booked_sleep_us
+            .fetch_add(micros, core::sync::atomic::Ordering::Relaxed);
     }
 
     /// Builder: attach an OS-backed RNG for per-user password salts.
@@ -3874,14 +3880,11 @@ impl Engine {
         *self.shared.table_change_seq.lock().entry(k).or_insert(0) += 1;
     }
 
-    /// v7.37.8 — read accessor for tests / observability. The
-    /// embedding layer flips this on once per `open_path` (after
-    /// replay completes) when `SPG_WAL_ROW_REDO` is enabled (now
-    /// default in v7.37.8). A consumer that wants to verify the
-    /// post-upgrade contract ("writes go to V5 ROW_REDO by default")
-    /// reads this through `Database::engine_redo_capture()` instead
-    /// of inspecting WAL bytes (which the auto-checkpoint truncates
-    /// on `Drop`).
+    /// Read accessor for tests / observability. The embedding layer flips this on once per
+    /// `open_path` (after replay completes) when `SPG_WAL_ROW_REDO` is enabled (now default in
+    /// v7.37.8). A consumer that wants to verify the post-upgrade contract ("writes go to V5
+    /// ROW_REDO by default") reads this through `Database::engine_redo_capture()` instead of
+    /// inspecting WAL bytes (which the auto-checkpoint truncates on `Drop`).
     pub fn redo_capture_enabled(&self) -> bool {
         self.redo_capture
     }
@@ -3921,15 +3924,12 @@ impl Engine {
             .is_some_and(|v| matches!(v.as_str(), "on" | "true" | "1" | "yes"))
     }
 
-    /// v7.39 — what `transaction_read_only` reports: the open
-    /// transaction's mode inside a block, the session default outside
-    /// one. Same shape as `current_isolation_level`, and for the same
-    /// reason — the witness for "a block is open" is `tx_catalogs`, not
-    /// the session slot, which a connected session always holds.
-    /// v7.40.11 — the key THIS statement put in an AUTO_INCREMENT
-    /// column, or 0. The MySQL wire's OK packet carries it and JDBC
-    /// reads it back as `getGeneratedKeys()`; see the field for why it
-    /// is not `LAST_INSERT_ID()`.
+    /// What `transaction_read_only` reports: the open transaction's mode inside a block, the
+    /// session default outside one. Same shape as `current_isolation_level`, and for the same
+    /// reason — the witness for "a block is open" is `tx_catalogs`, not the session slot, which a
+    /// connected session always holds. v7.40.11 — the key THIS statement put in an AUTO_INCREMENT
+    /// column, or 0. The MySQL wire's OK packet carries it and JDBC reads it back as
+    /// `getGeneratedKeys()`; see the field for why it is not `LAST_INSERT_ID()`.
     #[must_use]
     pub fn statement_insert_id(&self) -> u64 {
         u64::try_from(

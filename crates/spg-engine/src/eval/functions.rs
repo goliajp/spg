@@ -2312,14 +2312,11 @@ fn apply_function_dispatch(
         // pg_stat_force_next_flush — force next stats flush to
         // shared memory. SPG's stats are synchronous; no-op.
         "pg_stat_force_next_flush" => Ok(Value::Void),
-        // v7.37.17 (17.6 siblings) — transaction ID probes. SPG
-        // uses u64 tx IDs that never wrap; these return the current
-        // tx ID as BigInt. txid_ names are pre-PG 13 aliases for
-        // the pg_ names.
-        // v7.38 (T24) — SPG's writer versions ARE its transaction ids, so these
-        // report the real id. A transaction's id is allocated at BEGIN, hence
-        // stable across its statements (as in PG); in autocommit an id exists
-        // only once the statement has written.
+        // transaction ID probes. SPG uses u64 tx IDs that never wrap; these return the current tx
+        // ID as BigInt. txid_ names are pre-PG 13 aliases for the pg_ names. v7.38 (T24) — SPG's
+        // writer versions ARE its transaction ids, so these report the real id. A transaction's id
+        // is allocated at BEGIN, hence stable across its statements (as in PG); in autocommit an id
+        // exists only once the statement has written.
         "txid_current" | "pg_current_xact_id" => {
             let id = current_or_assign_xid(ctx);
             Ok(Value::BigInt(i64::try_from(id).unwrap_or(i64::MAX)))
@@ -15217,17 +15214,13 @@ fn apply_function_dispatch(
                 Some(Value::SmallInt(n)) => i64::from(*n),
                 _ => 0,
             };
-            // v7.39 (read01 round 83) — the full statement form was a
-            // second, poorer copy of the renderer: it ignored the index
-            // EXPRESSION (so `lower(name)` came back as `name`) and the
-            // constraint-backing check (so a primary key printed
-            // `CREATE INDEX`, not `CREATE UNIQUE INDEX`).
-            // v7.40.11 — and it searched STORAGE for the name, where a
-            // constraint's own index does not appear under the name the
-            // catalog reports for it. `pg_index` lists `t_a_b_key`;
-            // storage calls the B-tree behind it `t_a_key_0_0`, so the
-            // search found nothing and the function answered NULL for
-            // every table-level UNIQUE. One enumeration answers both
+            // the full statement form was a second, poorer copy of the renderer: it ignored the
+            // index EXPRESSION (so `lower(name)` came back as `name`) and the constraint-backing
+            // check (so a primary key printed `CREATE INDEX`, not `CREATE UNIQUE INDEX`). v7.40.11
+            // — and it searched STORAGE for the name, where a constraint's own index does not
+            // appear under the name the catalog reports for it. `pg_index` lists `t_a_b_key`;
+            // storage calls the B-tree behind it `t_a_key_0_0`, so the search found nothing and the
+            // function answered NULL for every table-level UNIQUE. One enumeration answers both
             // which object this is and how to spell it.
             let Some(ci) = by_oid.or_else(|| {
                 crate::system_catalog::catalog_indexes(cat)
@@ -18207,7 +18200,14 @@ fn apply_function_dispatch(
         // here made both come out the other way. The comment this
         // replaces said "return void (NULL)", which is two different
         // things written as if they were one.
-        "pg_sleep" | "pg_sleep_for" | "pg_sleep_until" => Ok(Value::Void),
+        "pg_sleep" | "pg_sleep_for" | "pg_sleep_until" => {
+            if let (Some(e), Some(v)) = (ctx.engine, args.first())
+                && let Some(us) = e.sleep_micros(name, v).filter(|us| *us > 0)
+            {
+                e.book_sleep_us(us.unsigned_abs());
+            }
+            Ok(Value::Void)
+        }
         // pg_xact_commit_timestamp(xid) — commit-timestamp
         // extension probe (typically off by default). Return NULL.
         "pg_xact_commit_timestamp" | "pg_last_committed_xact" => Ok(Value::Null),

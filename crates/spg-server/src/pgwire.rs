@@ -183,15 +183,12 @@ fn handle_pg_simple_query(
 ) -> std::io::Result<()> {
     // Null-terminated SQL string (typically — psql appends \0).
     let sql_bytes = body.strip_suffix(b"\0").unwrap_or(body);
-    // v7.37.43-T4 — multi-statement Q dispatch. `sqlx::migrate!()`
-    // and `psql -f script.sql` submit migration files as one Q
-    // frame with N statements separated by top-level `;`. The
-    // single-stmt path below can only handle one statement, so we
-    // detect N > 1 here and route through a capture-and-strip-RFQ
-    // loop. Statements that the splitter sees only one of (every
-    // probe / pool keepalive / SQL string from sqlx extended
-    // protocol Parse, plus simple-query psql REPL lines) fall
-    // through unchanged.
+    // multi-statement Q dispatch. `sqlx::migrate!()` and `psql -f script.sql` submit migration
+    // files as one Q frame with N statements separated by top-level `;`. The single-stmt path below
+    // can only handle one statement, so we detect N > 1 here and route through a
+    // capture-and-strip-RFQ loop. Statements that the splitter sees only one of (every probe / pool
+    // keepalive / SQL string from sqlx extended protocol Parse, plus simple-query psql REPL lines)
+    // fall through unchanged.
     {
         let stmts = split_top_level_statements(sql_bytes);
         if stmts.len() > 1 {
@@ -289,17 +286,13 @@ fn handle_pg_simple_query(
             }
         }
     }
-    // v6.5.2 — update activity registry.
-    // v7.37.42-arena Phase 5 fallback — derive wall-clock from boot
-    // (Instant, SystemTime) pair + monotonic delta instead of paying
-    // the per-query `SystemTime::now()` syscall. `current_sql` write
-    // also reuses the existing String buffer (clear + push_str) to
-    // skip the per-query heap alloc when the SQL is valid UTF-8 —
-    // the common case for psql-shaped clients.
-    // v7.39 (round 279) — announce whose session this is before the
-    // engine touches any session state. One shared Engine serves every
-    // connection, so without this the prepared statements, the
-    // string-literal dialect and the GUC overrides of one client were
+    // update activity registry. v7.37.42-arena Phase 5 fallback — derive wall-clock from boot
+    // (Instant, SystemTime) pair + monotonic delta instead of paying the per-query
+    // `SystemTime::now()` syscall. `current_sql` write also reuses the existing String buffer
+    // (clear + push_str) to skip the per-query heap alloc when the SQL is valid UTF-8 — the common
+    // case for psql-shaped clients. v7.39 (round 279) — announce whose session this is before the
+    // engine touches any session state. One shared Engine serves every connection, so without this
+    // the prepared statements, the string-literal dialect and the GUC overrides of one client were
     // visible to all of them.
     if let Ok(mut e) = crate::handles::local(state) {
         e.set_current_session(conn_state.pid);
@@ -317,13 +310,10 @@ fn handle_pg_simple_query(
         wbuf.clear();
         return Ok(());
     };
-    // v7.34.3 — keep the trimmed SQL as a &str slice into the
-    // incoming buffer. The previous `to_string()` paid a heap
-    // allocation on EVERY query just so the downstream `&sql`
-    // borrows would outlive the let. Downstream consumers
-    // (`parse_set/show/copy_intent`, `canned_response`,
-    // `execute_with_role`, `log_wire_statement`) all take `&str`,
-    // so the slice form is drop-in.
+    // keep the trimmed SQL as a &str slice into the incoming buffer. The previous `to_string()`
+    // paid a heap allocation on EVERY query just so the downstream `&sql` borrows would outlive the
+    // let. Downstream consumers (`parse_set/show/copy_intent`, `canned_response`,
+    // `execute_with_role`, `log_wire_statement`) all take `&str`, so the slice form is drop-in.
     let sql: &str = sql_str.trim_end_matches(';').trim();
     // v7.39.2 — what the ENGINE is given keeps its terminator.
     // PostgreSQL names the token it stopped at: `SELECT 1 +;` is
@@ -551,14 +541,11 @@ fn handle_pg_simple_query(
             // sequence-mutating tokens. Replaces 3 × ci_contains
             // independent passes (~2-4 µs saved on 100-byte SQL).
             let b = sql.as_bytes();
-            // v7.39 (round 295, E3 Phase 1b) — a SELECT asking for row
-            // locks must NOT stream: this path reads under the shared
-            // read lock and never reaches the write dispatch, so the
-            // locking pre-pass could not run and `FOR UPDATE` was
-            // silently ignored in autocommit — where a queue worker
-            // runs it. Three layers routed around the lock table
-            // (streaming, `is_read`, dispatch ordering); this is the
-            // outermost.
+            // a SELECT asking for row locks must NOT stream: this path reads under the shared read
+            // lock and never reaches the write dispatch, so the locking pre-pass could not run and
+            // `FOR UPDATE` was silently ignored in autocommit — where a queue worker runs it. Three
+            // layers routed around the lock table (streaming, `is_read`, dispatch ordering); this
+            // is the outermost.
             let wants_locks = ci_contains(b, b" for update")
                 || ci_contains(b, b" for share")
                 || ci_contains(b, b" for no key update")
@@ -878,10 +865,19 @@ fn handle_pg_simple_query(
         // after the lock is gone.
         let slow_floor_us = engine_lock.slow_query_threshold_us();
         // a refusal is run again in full below, raising its notices again
-        if stream_result.is_err() && !wrote_header {
+        let rerun = stream_result.is_err() && !wrote_header;
+        if rerun {
             engine_lock.discard_eval_notices();
         }
+        let booked = engine_lock.take_booked_sleep_us();
         drop(engine_lock);
+        // a statement run again below books its sleeps again; a sleep
+        // cancelled (`statement_timeout`) answers as the statement's error
+        let stream_result = if booked > 0 && !rerun {
+            serve_pg_sleep(booked, cancel).and(stream_result)
+        } else {
+            stream_result
+        };
         match stream_result {
             Ok(n) => {
                 // 9.0.4 — a streamed SELECT reaches the slow-query log.
@@ -2703,14 +2699,15 @@ fn execute_with_role(
         // TABLE`, a DDL waiting), retried outside the engine lock
         let deadline = lock_wait_deadline(settings);
         let mut waits = 0u32;
-        let r = loop {
-            let r = {
+        let (r, booked) = loop {
+            let (r, booked) = {
                 let engine = crate::handles::read(state)
                     .map_err(|_| EngineError::Unsupported("engine rwlock poisoned".into()))?;
-                engine.execute_readonly_with_cancel(sql, cancel)
+                let r = engine.execute_readonly_with_cancel(sql, cancel);
+                (r, engine.take_booked_sleep_us())
             };
             if !matches!(r, Err(EngineError::LockWouldBlock)) {
-                break r;
+                break (r, booked);
             }
             if cancel.is_cancelled() {
                 return Err(crate::failed_wait(state, tx_id, EngineError::Cancelled));
@@ -2735,6 +2732,11 @@ fn execute_with_role(
             ))
         );
         if !writes || !role.can_write() {
+            // the sleeps it booked, served with the guard gone; a body
+            // that writes runs again below and books them again
+            if booked > 0 {
+                serve_pg_sleep(booked, cancel)?;
+            }
             return r;
         }
     }
@@ -2807,7 +2809,14 @@ fn execute_with_role(
         // `canceling statement due to statement timeout` at 579 ms
         // when `statement_timeout` is 500 ms, while `lock_timeout`
         // does not touch it.
-        if sleep_us > 0 && attempt.is_ok() {
+        // served before an error too, as PostgreSQL sleeps before it
+        // raises; a wait that is retried books its sleeps again
+        if sleep_us > 0
+            && !matches!(
+                attempt,
+                Err(EngineError::LockWouldBlock | EngineError::DeferrableWouldBlock)
+            )
+        {
             serve_pg_sleep(sleep_us, cancel)?;
         }
         match attempt {
@@ -4679,16 +4688,12 @@ fn handle_execute(
     // on a path that takes none; the caller then asks on its own.
     mut describe: Option<&mut Option<Vec<ColumnSchema>>>,
 ) -> Result<(), (std::borrow::Cow<'static, str>, String)> {
-    // v7.37 (SPGS proj_25k bar) — `out` was `&mut dyn Write`
-    // pre-7.37; the simple-query Q path already wrote DataRow
-    // frames into the response buffer via `encode_data_row`'s
-    // single-Vec layout, but the extended-protocol path went
-    // through `send_data_row`'s per-row body Vec + `send_msg`
-    // body→frame copy. Threading `&mut Vec<u8>` lets the hot
-    // SELECT loop below take the same fast path. The handful of
-    // upstream calls (`send_row_description`, `send_command_complete`,
-    // `send_msg`) already accept `impl Write`, which Vec<u8>
-    // satisfies.
+    // `out` was `&mut dyn Write` pre-7.37; the simple-query Q path already wrote DataRow frames
+    // into the response buffer via `encode_data_row`'s single-Vec layout, but the extended-protocol
+    // path went through `send_data_row`'s per-row body Vec + `send_msg` body→frame copy. Threading
+    // `&mut Vec<u8>` lets the hot SELECT loop below take the same fast path. The handful of
+    // upstream calls (`send_row_description`, `send_command_complete`, `send_msg`) already accept
+    // `impl Write`, which Vec<u8> satisfies.
     let stream: &mut Vec<u8> = out;
     // v7.17.0 Phase 2.3 — protocol-level errors keep SQLSTATE
     // `42000` to match prior behavior; only `EngineError::Cancelled`
@@ -4786,17 +4791,13 @@ fn handle_execute(
     // PREPAREs `SELECT version()` doesn't need the canned path
     // because the engine itself will satisfy it).
     let needs_write = !matches!(&stmt.ast, spg_sql::ast::Statement::Select(_));
-    // v7.37 (SPGS PROJ wire encode tax) — streaming SELECT path for
-    // SELECT prepared statements with no bound parameters. Skips the
-    // intermediate `Vec<Row>` and emits DataRow frames straight into
-    // `stream` as the engine produces each surviving row. For
-    // streamable shapes (joined non-aggregate projection) the engine
-    // also skips the per-cell `.cloned()` and emits cell references
-    // straight out of the source tables.
-    // v7.40.11 — CHECKPOINT, on the protocol every driver uses. Same
-    // interception as the simple path above, for the same reason: the
-    // parser leaves nothing in the AST to route on, so the statement's
-    // own text is what says it is one.
+    // streaming SELECT path for SELECT prepared statements with no bound parameters. Skips the
+    // intermediate `Vec<Row>` and emits DataRow frames straight into `stream` as the engine
+    // produces each surviving row. For streamable shapes (joined non-aggregate projection) the
+    // engine also skips the per-cell `.cloned()` and emits cell references straight out of the
+    // source tables. v7.40.11 — CHECKPOINT, on the protocol every driver uses. Same interception as
+    // the simple path above, for the same reason: the parser leaves nothing in the AST to route on,
+    // so the statement's own text is what says it is one.
     if crate::commands::parse_checkpoint_intent(stmt.sql.trim_end_matches(';').trim()) {
         return match crate::commands::perform_checkpoint(state) {
             Ok(()) => send_command_complete(stream, "CHECKPOINT").map_err(|e| proto(e.to_string())),
