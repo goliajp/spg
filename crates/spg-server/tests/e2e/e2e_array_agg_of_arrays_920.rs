@@ -1,6 +1,6 @@
 //! 9.2.0 — `array_agg` over arrays stacks them into one more dimension, as
 //! PostgreSQL 18.6 does, and refuses what it refuses: arrays of different
-//! lengths, a NULL array beside others, an empty array. SPG made a
+//! lengths, a NULL array beside others or alone, an empty array. SPG made a
 //! one-dimensional text[] of each array's text, so `(array_agg(a))[2][1]`
 //! raised and every refusal came back as an answer. Expected values are
 //! PostgreSQL 18.6's.
@@ -118,5 +118,39 @@ fn array_agg_stacks_arrays() {
         let msgs = query(&mut s, &sql);
         let e = msgs.iter().find(|m| m.ty == b'E').expect(&sql);
         assert_eq!(field(&e.body, b'M').unwrap_or_default(), refusal, "{sql}");
+    }
+    // a NULL with no array before it: the argument's type says it is one
+    describe_and_run(&mut s, "CREATE TABLE tn (id int, d date[])", &[]);
+    describe_and_run(
+        &mut s,
+        "INSERT INTO tn VALUES (1, '{2020-01-01}'), (2, NULL)",
+        &[],
+    );
+    describe_and_run(&mut s, "CREATE TABLE tm (g int, d int[])", &[]);
+    describe_and_run(
+        &mut s,
+        "INSERT INTO tm SELECT g, CASE WHEN g <> 7 THEN ARRAY[g] END FROM generate_series(1, 20) g",
+        &[],
+    );
+    for sql in [
+        "SELECT array_agg(NULL::int[])",
+        "SELECT array_agg(d) FROM tn WHERE id = 2",
+        "SELECT array(SELECT d FROM tn WHERE id = 2)",
+        "SELECT id, array_agg(d) FROM tn GROUP BY id",
+        "SELECT o.id, array(SELECT b.d FROM tn b WHERE b.id = o.id) FROM tn o",
+        "SELECT id, array_agg(d) OVER (PARTITION BY id) FROM tn",
+        "SELECT array_agg(d ORDER BY id) FROM tn WHERE id = 2",
+        "SELECT array_agg(DISTINCT d) FROM tn WHERE id = 2",
+        "SELECT id, array_agg(d ORDER BY id) FROM tn GROUP BY id",
+        // enough groups to be finished in parallel
+        "SELECT g, array_agg(d) FROM tm GROUP BY g",
+    ] {
+        let msgs = query(&mut s, sql);
+        let e = msgs.iter().find(|m| m.ty == b'E').expect(sql);
+        assert_eq!(
+            field(&e.body, b'M').unwrap_or_default(),
+            "cannot accumulate null arrays",
+            "{sql}"
+        );
     }
 }

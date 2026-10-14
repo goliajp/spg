@@ -498,7 +498,7 @@ pub(crate) struct AggState {
     extreme: Option<Value<'static>>,
     /// The collection aggregates' items, one per row in input order (a NULL
     /// kept: string_agg drops it at finalize, array_agg keeps it).
-    items: Vec<Value<'static>>,
+    pub(crate) items: Vec<Value<'static>>,
     /// string_agg's separator per item, parallel to `items`: PG prefixes
     /// element i with ITS row's separator (a NULL one renders empty). Only
     /// the general path fills it; the fused lane keeps `separator`.
@@ -4459,16 +4459,15 @@ fn finalize_synth_rows(
             } else {
                 finalize(&agg_specs[i].name, st_final, ctx.mysql_dialect)
             };
-            // v7.39 (round 327, V44) — keep the zone identity. SPG carries a
-            // timestamptz at runtime as `Value::Timestamp`, so the array
-            // `array_agg` builds is a `TimestampArray` and `pg_typeof`
-            // answered `timestamp without time zone[]` for
-            // `array_agg(timestamptz_col)`. The STATIC type in the synth
-            // schema already knows better (`infer_agg_type` maps
-            // Timestamptz ⇒ TimestamptzArray); re-tag the value to match
-            // it. Third code path in this family — V31 fixed the array
-            // constructor, V43 the literal cast.
-            let v = match (v, synth_schema.get(group_len + i).map(|c| c.ty)) {
+            // the static type keeps the zone a runtime timestamptz array
+            // does not carry
+            let ty = synth_schema.get(group_len + i).map(|c| c.ty);
+            crate::array_stack::null_refused(
+                &agg_specs[i].name,
+                crate::array_stack::stacks(ty),
+                &st_final.items,
+            )?;
+            let v = match (v, ty) {
                 (Value::TimestampArray(items), Some(DataType::TimestamptzArray)) => {
                     Value::TimestamptzArray(items)
                 }
@@ -4550,7 +4549,13 @@ fn finalize_one_group(
             st
         };
         let v = finalize(&agg_specs[i].name, st_final, ctx.mysql_dialect);
-        let v = match (v, synth_schema.get(group_len + i).map(|c| c.ty)) {
+        let ty = synth_schema.get(group_len + i).map(|c| c.ty);
+        crate::array_stack::null_refused(
+            &agg_specs[i].name,
+            crate::array_stack::stacks(ty),
+            &st_final.items,
+        )?;
+        let v = match (v, ty) {
             (Value::TimestampArray(items), Some(DataType::TimestamptzArray)) => {
                 Value::TimestamptzArray(items)
             }
@@ -6242,12 +6247,6 @@ pub(crate) fn finalize(name: &str, st: &AggState, mysql: bool) -> Value<'static>
                 Err(err) => Value::bytes(err.into_bytes()),
             }
         }
-        // v7.17.0 — array_agg: collect into a typed array. NULL
-        // elements are preserved per PG. Result type is decided
-        // by the first non-NULL element seen (or Text fallback
-        // when the whole group is NULL — PG would surface the
-        // declared input type, but SPG hasn't yet wired the
-        // aggregate's static input-type from `describe`).
         // one builder, shared with the `ARRAY[…]` literal; arrays stack
         "array_agg" => {
             if st.items.is_empty() {

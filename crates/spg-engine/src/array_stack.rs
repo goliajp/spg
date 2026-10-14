@@ -31,6 +31,30 @@ pub(crate) fn stackable(items: &[Value<'static>], v: &Value<'_>) -> Result<(), E
     }
 }
 
+/// `array_agg` of an array-typed argument refuses a NULL even where no
+/// array came before it, which the values alone cannot show.
+pub(crate) fn null_refused(
+    name: &str,
+    arg_is_array: bool,
+    items: &[Value<'static>],
+) -> Result<(), EvalError> {
+    if name == "array_agg" && arg_is_array && items.iter().any(|i| matches!(i, Value::Null)) {
+        return Err(EvalError::TypeMismatch {
+            detail: "cannot accumulate null arrays".into(),
+        });
+    }
+    Ok(())
+}
+
+/// Whether an `array_agg` declared `declared` stacks arrays.
+pub(crate) fn stacks(declared: Option<spg_storage::DataType>) -> bool {
+    use spg_storage::DataType as D;
+    matches!(
+        declared,
+        Some(D::IntArray2D | D::BigIntArray2D | D::BoolArray2D | D::TextArray2D)
+    )
+}
+
 /// `array_agg` over arrays: one more dimension, of the inputs' own element
 /// type where SPG has a two-dimensional form of it and of their text
 /// otherwise. `None` when the inputs are not all arrays.

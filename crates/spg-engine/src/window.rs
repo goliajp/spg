@@ -17,6 +17,7 @@ use spg_sql::ast::{
 };
 use spg_storage::{Row, Value};
 
+use crate::describe::describe_expr;
 use crate::eval::{self, EvalContext};
 use crate::{EngineError, value_cmp, value_to_f64};
 
@@ -362,9 +363,7 @@ pub(crate) fn compute_window_partition(
                     .collect::<Result<_, _>>()
                     .map_err(EngineError::Eval)?
             };
-            // v4.20: pick the effective frame. Explicit frame
-            // overrides the implicit default (running for ordered,
-            // whole-partition for unordered).
+            // an explicit frame, else running when ordered, whole partition when not
             let eff = effective_frame(frame, ordered)?;
             let exclude = frame_exclusion(frame)?;
             // a frame from the partition start to the current or last row
@@ -930,15 +929,17 @@ fn generic_aggregate_window(
         }
         let (_, _, idx) = &slice[i];
         let v = crate::aggregate::finalize(name, &st, ctx.mysql_dialect);
+        let ty = args
+            .first()
+            .and_then(|a| describe_expr(a, ctx.columns))
+            .map(|s| s.ty);
+        let stacks = ty
+            .and_then(crate::conversions::array_element_type)
+            .is_some();
+        crate::array_stack::null_refused(name, stacks, &st.items).map_err(EngineError::Eval)?;
         // a timestamptz rides as a timestamp; the argument's type says so
-        let v = match (
-            v,
-            args.first()
-                .and_then(|a| crate::describe::describe_expr(a, ctx.columns)),
-        ) {
-            (Value::TimestampArray(items), Some(shape))
-                if shape.ty == spg_storage::DataType::Timestamptz =>
-            {
+        let v = match (v, ty) {
+            (Value::TimestampArray(items), Some(spg_storage::DataType::Timestamptz)) => {
                 Value::TimestamptzArray(items)
             }
             (v, _) => v,
@@ -1201,8 +1202,7 @@ fn range_offset_bounds(
     ) {
         return range_offset_bounds_interval(start, end, i, slice);
     }
-    // v7.39 (round 229) — PG splits this into two messages: a key-count
-    // complaint and a per-type one. Match both (probed against 18.4).
+    // PostgreSQL's two messages: one for the key count, one per type
     let unsupported = || {
         let key = &slice[i].1;
         if key.len() != 1 {
