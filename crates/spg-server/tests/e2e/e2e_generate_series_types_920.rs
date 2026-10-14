@@ -7,6 +7,7 @@
 
 use crate::common;
 use crate::e2e_array_type_oids_v7400::row_description;
+use crate::e2e_error_position_900::refused;
 use crate::e2e_from_item_describe_wire_v7410::{describe_and_run, server};
 
 #[test]
@@ -38,6 +39,21 @@ fn a_series_is_described_by_its_bounds() {
         assert_eq!(
             describe_and_run(&mut s, sql, &[]).oids.first(),
             Some(&oid),
+            "{sql}"
+        );
+    }
+    // all-smallint bounds fit the integer and bigint series equally
+    for sql in [
+        "SELECT g FROM generate_series(1::smallint, 2::smallint) g",
+        "SELECT g FROM generate_series(NULL::smallint, 2::smallint) g",
+    ] {
+        let (code, message, _) = refused(&mut s, sql);
+        assert_eq!(
+            (code.as_str(), message.as_str()),
+            (
+                "42725",
+                "function generate_series(smallint, smallint) is not unique"
+            ),
             "{sql}"
         );
     }

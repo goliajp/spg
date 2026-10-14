@@ -38,6 +38,22 @@ pub(crate) fn generate_series_from_values(
     ctx: &EvalContext<'_>,
     cancel: &CancelToken<'_>,
 ) -> Result<(DataType, alloc::vec::Vec<Row<'static>>), EngineError> {
+    // no smallint overload, and the integer and bigint ones fit equally
+    let smallint = |(v, a): (&Value<'_>, &Expr)| {
+        matches!(v, Value::SmallInt(_))
+            || v.is_null()
+                && crate::describe::describe_expr(a, &[])
+                    .is_some_and(|s| s.ty == DataType::SmallInt)
+    };
+    if (2..=3).contains(&arg_values.len()) && arg_values.iter().zip(args).all(smallint) {
+        let types = alloc::vec!["smallint"; arg_values.len()].join(", ");
+        return Err(EngineError::Eval(eval::EvalError::TypeMismatch {
+            detail: alloc::format!(
+                "function generate_series({types}) is not unique\nHINT:  Could not choose a best \
+                 candidate function. You might need to add explicit type casts."
+            ),
+        }));
+    }
     // PG: a NULL bound or step yields zero rows (also keeps the
     // NULL-padded lateral probe alive — schema without data).
     if arg_values.iter().any(|v| matches!(v, Value::Null)) {
