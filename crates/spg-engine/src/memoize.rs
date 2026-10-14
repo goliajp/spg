@@ -213,17 +213,10 @@ pub struct MemoizeCache {
     /// repr -> Some(semi/anti-join key-set) or None when the shape can't
     /// decorrelate (don't re-analyse per row). Parallel to `group_maps`.
     pub exists_sets: alloc::collections::BTreeMap<String, Option<alloc::rc::Rc<ExistsSet>>>,
-    /// v7.34.2 (EXISTS-FILTER baseline finding) — host-expression-ptr
-    /// indexed plan: walk the WHERE expr ONCE, collect every EXISTS
-    /// subquery in pre-order, build a decorrelated set for each, and
-    /// store them as a `Vec` indexed by pre-order position. Per-row
-    /// dispatch then walks the (cloned) expression in the same
-    /// pre-order, increments an ordinal cursor, and reads the matching
-    /// set out of this plan instead of re-running
-    /// `alloc::format!("{subquery}")` and a fresh BTreeMap probe per
-    /// row — the dominant cost of the 7.34.0 EXISTS-FILTER baseline.
-    /// `None` slot = couldn't decorrelate that particular EXISTS; the
-    /// dispatcher falls back to the legacy per-row resolver for it.
+    /// host-expression ptr -> the decorrelated set of every EXISTS in
+    /// it, in pre-order, so a row reads its sets by position instead of
+    /// formatting each subquery's text; a `None` slot could not be
+    /// decorrelated and runs per row
     pub exists_plans: alloc::collections::BTreeMap<usize, Vec<Option<alloc::rc::Rc<ExistsSet>>>>,
     /// v7.29 (3c) - host-expression ptr -> (subquery count, plan).
     pub expr_plans: alloc::collections::BTreeMap<usize, ExprPlan>,
@@ -240,6 +233,9 @@ pub struct MemoizeCache {
     /// scalar subquery text -> whether it reads nothing from outside
     /// itself, so one answer serves every outer row
     pub uncorrelated: alloc::collections::BTreeMap<String, bool>,
+    /// scalar subquery text -> the type its column declared, which a
+    /// cached value cannot carry (a NULL, a timestamptz)
+    pub declared: alloc::collections::BTreeMap<String, Option<spg_storage::DataType>>,
     max_entries: usize,
     max_bytes: usize,
     current_bytes: usize,
@@ -271,6 +267,7 @@ impl MemoizeCache {
             in_sets: alloc::collections::BTreeMap::new(),
             has_subquery: alloc::collections::BTreeMap::new(),
             uncorrelated: alloc::collections::BTreeMap::new(),
+            declared: alloc::collections::BTreeMap::new(),
         }
     }
 

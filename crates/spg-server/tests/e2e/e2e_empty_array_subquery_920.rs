@@ -64,6 +64,19 @@ fn an_array_of_no_rows_is_empty() {
         ),
         ["{1}|{}", "NULL|{}"]
     );
+    // the same one twice: the second is answered from the per-row cache
+    ok(&mut s, "CREATE TABLE ev (id int, at timestamptz)");
+    ok(&mut s, "INSERT INTO ev VALUES (1, now())");
+    assert_eq!(
+        ok(
+            &mut s,
+            "SELECT array(SELECT e.id FROM ev e WHERE e.id = o.id + 10), \
+             pg_typeof(array(SELECT e.id FROM ev e WHERE e.id = o.id + 10)), \
+             (SELECT e.at FROM ev e WHERE e.id = o.id + 10), \
+             pg_typeof((SELECT e.at FROM ev e WHERE e.id = o.id + 10)) FROM ev o"
+        ),
+        ["{}|integer[]|NULL|timestamp with time zone"]
+    );
     child.kill().unwrap();
     child.wait().unwrap();
 }

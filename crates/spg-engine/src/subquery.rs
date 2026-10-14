@@ -488,12 +488,8 @@ impl Engine {
                         let (outer_col, map, empty_default, out_ty) = gm.as_ref();
                         let key_v = eval::eval_expr(&Expr::Column(outer_col.clone()), row, ctx)
                             .map_err(EngineError::Eval)?;
-                        // v7.37.x — scalar subquery empty-set semantics:
-                        // `COUNT(*)` / `COUNT(col)` over no rows = 0,
-                        // every other aggregate = NULL. The batched
-                        // GroupMap omits keys whose inner-table partition
-                        // was empty; treat such misses as the per-
-                        // aggregate empty-default.
+                        // the batched map has no key for an empty inner
+                        // partition: count answers 0 there, the rest NULL
                         //
                         // v7.39 (round 620) — and a NULL correlation key is
                         // one of those misses, not a NULL answer. `b.g =
@@ -540,7 +536,9 @@ impl Engine {
                 if let (Some(cache), Some(k)) = (memo.as_deref_mut(), cache_key.as_ref())
                     && let Some(cached) = cache.get(k)
                 {
-                    *e = value_to_literal_expr(cached)?;
+                    let declared = cache.declared.get(&k.subquery_repr).copied().flatten();
+                    let declared = crate::substitute::correlated_declared_type(declared);
+                    *e = scalar_literal(cached, declared, inner, self.active_catalog())?;
                     return Ok(());
                 }
                 // `(SELECT count(*) FROM T WHERE T.pk = outer.col)` is an
@@ -563,13 +561,14 @@ impl Engine {
                     [r0] => r0.values.first().cloned().unwrap_or(Value::Null),
                     _ => return Err(EngineError::CardinalityViolation),
                 };
-                if let (Some(cache), Some(k)) = (memo.as_deref_mut(), cache_key) {
-                    cache.insert(k, value.clone());
-                }
                 // typed by what the subquery declared: `Value::Timestamp`
                 // holds both timestamp and timestamptz, so an untyped
                 // round trip lost the zone of a correlated `max(e.at)`
                 let declared = columns.first().map(|c| c.ty);
+                if let (Some(cache), Some(k)) = (memo.as_deref_mut(), cache_key) {
+                    cache.declared.insert(k.subquery_repr.clone(), declared);
+                    cache.insert(k, value.clone());
+                }
                 *e = scalar_literal(
                     value,
                     crate::substitute::correlated_declared_type(declared),
