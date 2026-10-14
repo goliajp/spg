@@ -3752,6 +3752,9 @@ fn eval_function_call_arm(
     if let Some(texts) = timestamptz_args_as_text(name, args, ctx) {
         return eval_function_call_arm(name, &texts, row, ctx);
     }
+    if let Some(v) = null_array_concat::append_call(name, args, row, ctx) {
+        return v;
+    }
     let v = match eval_function_call_inner(name, args, row, ctx) {
         Ok(v) => v,
         // an unknown literal no overload took takes the type PostgreSQL
@@ -5904,11 +5907,9 @@ pub(crate) fn widen_value_to(v: Value<'static>, common: spg_storage::DataType) -
             | DT::Int
             | DT::BigInt
             | DT::Numeric { .. }
-            // v7.39 (round 649) — `real` was absent here too, so even once
-            // `common_type` learned to rank it, the value was handed back
-            // unwidened: `coalesce(1::int, 1::real)` stayed integer where
-            // PG says real. Two lists, one ladder — the gap had to be
-            // closed in both.
+            // `real` was absent here too, so even once `common_type` learned to rank it, the value
+            // was handed back unwidened: `coalesce(1::int, 1::real)` stayed integer where PG says
+            // real. Two lists, one ladder — the gap had to be closed in both.
             | DT::Real
             | DT::Float
             | DT::Date
@@ -6095,12 +6096,10 @@ pub(crate) fn pg_typeof_name_for_datatype(t: spg_storage::DataType) -> Option<&'
     })
 }
 
-/// v7.37.16 — zero-allocation LIKE core: the text side walks a `&str`
-/// cursor (char-semantic — `_` consumes one CHARACTER, `%` backtracks
-/// only at char boundaries) instead of collecting a `Vec<char>` per
-/// call. The old per-row collect was ~50 ns/row of pure allocator
-/// traffic on a 50 k-row `WHERE s LIKE '%…%'` scan (the heavy.rs
-/// like_filter 2.8× loss); the pattern side stays a compile-once
+/// Zero-allocation LIKE core: the text side walks a `&str` cursor (char-semantic — `_` consumes one
+/// CHARACTER, `%` backtracks only at char boundaries) instead of collecting a `Vec<char>` per call.
+/// The old per-row collect was ~50 ns/row of pure allocator traffic on a 50 k-row `WHERE s LIKE
+/// '%…%'` scan (the heavy.rs like_filter 2.8× loss); the pattern side stays a compile-once
 /// `&[char]` (see `Step::Like`).
 pub(crate) fn like_match_str(text: &str, pat: &[char], mut pi: usize) -> Result<bool, EvalError> {
     let mut t = text;

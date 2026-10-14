@@ -37,6 +37,17 @@ fn a_null_beside_an_array_is_read_by_its_type() {
              NULL::int[] || NULL::int[] IS NULL",
             "integer[]|{NULL}|t",
         ),
+        // a NULL cast to a type keeps it when the predicate is folded
+        (
+            "SELECT count(*) FROM e WHERE (ARRAY[2] || NULL::int) = ARRAY[2, NULL]",
+            "1",
+        ),
+        (
+            "SELECT array_append(NULL::int[], 3), \
+             array_prepend(NULL::int, NULL::int[]) IS NULL, \
+             array_append(NULL::text[], NULL::text), array_append(a, n) FROM e",
+            "{3}|f|{NULL}|{1}",
+        ),
     ] {
         assert_eq!(one(&mut s, sql), want, "{sql}");
     }

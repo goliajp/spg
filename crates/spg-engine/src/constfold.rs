@@ -123,6 +123,11 @@ fn evaluate(e: &Expr) -> Option<Expr> {
     let ctx = EvalContext::new(&cols, None);
     let row = Row::new(alloc::vec::Vec::new());
     let v = eval::eval_expr(e, &row, &ctx).ok()?;
+    // a NULL literal carries no type: `NULL::int` stays the cast it is, so
+    // `ARRAY[2] || NULL::int` still appends an element
+    if v.is_null() {
+        return None;
+    }
     Some(Expr::Literal(crate::clock::value_to_literal(v)))
 }
 

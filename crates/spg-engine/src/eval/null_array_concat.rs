@@ -60,3 +60,37 @@ pub(super) fn concat(
         _ => None,
     }
 }
+
+/// `array_append(arr, elem)` / `array_prepend(elem, arr)` with both
+/// values NULL, by the arguments' declared types, as `||` reads them: a
+/// NULL array is an empty one, so the answer is `{NULL}`.
+pub(super) fn append_call(
+    name: &str,
+    args: &[Expr],
+    row: &spg_storage::Row<'static>,
+    ctx: &EvalContext<'_>,
+) -> Option<Result<Value<'static>, EvalError>> {
+    let [a, b] = args else {
+        return None;
+    };
+    let array_first = if name.eq_ignore_ascii_case("array_append") {
+        true
+    } else if name.eq_ignore_ascii_case("array_prepend") {
+        false
+    } else {
+        return None;
+    };
+    let (arr, elem) = if array_first { (a, b) } else { (b, a) };
+    if !declared(arr, ctx).is_some_and(is_array) || declared(elem, ctx).is_none() {
+        return None;
+    }
+    let vals = (super::eval_expr(a, row, ctx), super::eval_expr(b, row, ctx));
+    let (l, r) = match vals {
+        (Ok(l), Ok(r)) => (l, r),
+        (Err(e), _) | (_, Err(e)) => return Some(Err(e)),
+    };
+    Some(match concat((a, &l), (b, &r), ctx) {
+        Some(v) if l.is_null() && r.is_null() => v,
+        _ => super::functions::apply_function(name, &[l, r], ctx),
+    })
+}
