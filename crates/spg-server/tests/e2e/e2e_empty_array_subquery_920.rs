@@ -3,6 +3,8 @@
 //! is false, `|| 7` appends, `cardinality` is 0 and `pg_typeof` names the
 //! array type, whether the subquery reads the outer row or not. SPG
 //! answered NULL: the `array_agg` it is made of has no rows to aggregate.
+//! An array of arrays is typed by the arrays it stacks (`integer[]` for
+//! `ARRAY(SELECT ARRAY[1] …)`), which SPG's stacked type does not name.
 
 use crate::e2e_drop_column_920::{one, start};
 use crate::e2e_table_locks_920::{ok, unique_dir};
@@ -35,6 +37,22 @@ fn an_array_of_no_rows_is_empty() {
             "{}|{}|{}",
         ),
         ("SELECT array(SELECT 1 FROM tz WHERE false)", "{}"),
+        // arrays of arrays: the type of the arrays stacked
+        (
+            "SELECT array(SELECT ARRAY[1] WHERE false), \
+             array(SELECT ARRAY[1] WHERE false) IS NULL, \
+             cardinality(array(SELECT ARRAY[1] WHERE false)), \
+             array(SELECT ARRAY[1] WHERE false) || ARRAY[7]",
+            "{}|f|0|{7}",
+        ),
+        (
+            "SELECT pg_typeof(array(SELECT ARRAY[1] WHERE false)), \
+             pg_typeof(array(SELECT ARRAY[true] WHERE false)), \
+             pg_typeof(array(SELECT ARRAY[now()::date] WHERE false)), \
+             pg_typeof(array(SELECT ARRAY[1.5] WHERE false)), \
+             pg_typeof(array(SELECT a FROM tz WHERE false))",
+            "integer[]|boolean[]|date[]|numeric[]|integer[]",
+        ),
     ] {
         assert_eq!(one(&mut s, sql), want, "{sql}");
     }

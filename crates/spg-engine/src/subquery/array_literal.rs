@@ -11,8 +11,18 @@ pub(super) fn scalar_literal(
     value: Value<'static>,
     declared: Option<spg_storage::DataType>,
     s: &SelectStatement,
+    catalog: &spg_storage::Catalog,
 ) -> Result<Expr, EngineError> {
+    use spg_storage::DataType as D;
     let empty = value.is_null() && is_array_subquery(s);
+    // arrays stacked into one more dimension keep the element array's
+    // type, which the stacked type does not say for every element type
+    let declared = match declared {
+        Some(D::IntArray2D | D::BigIntArray2D | D::BoolArray2D | D::TextArray2D) if empty => {
+            stacked_array_type(s, catalog).or(declared)
+        }
+        d => d,
+    };
     Ok(
         match crate::substitute::value_to_literal_expr_typed(value, declared)? {
             Expr::Cast { target, .. } if empty => Expr::Cast {
@@ -24,6 +34,25 @@ pub(super) fn scalar_literal(
             other => other,
         },
     )
+}
+
+/// The type of the arrays `ARRAY(subquery)` stacks, from the subquery's
+/// one column.
+fn stacked_array_type(
+    s: &SelectStatement,
+    catalog: &spg_storage::Catalog,
+) -> Option<spg_storage::DataType> {
+    let inner = s.from.as_ref()?.primary.lateral_subquery.as_deref()?;
+    crate::describe::describe_select_columns(
+        inner,
+        catalog,
+        crate::describe_sample::Typing::Static,
+        &[],
+        0,
+    )
+    .first()
+    .map(|c| c.ty)
+    .filter(|t| crate::conversions::array_element_type(*t).is_some())
 }
 
 /// Whether `s` is what the parser makes of `ARRAY(subquery)`: the

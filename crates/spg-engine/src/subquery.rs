@@ -514,6 +514,7 @@ impl Engine {
                             v,
                             crate::substitute::correlated_declared_type(*out_ty),
                             inner,
+                            self.active_catalog(),
                         )?;
                         return Ok(());
                     }
@@ -560,9 +561,7 @@ impl Engine {
                 let value = match rows.as_slice() {
                     [] => Value::Null,
                     [r0] => r0.values.first().cloned().unwrap_or(Value::Null),
-                    _ => {
-                        return Err(EngineError::CardinalityViolation);
-                    }
+                    _ => return Err(EngineError::CardinalityViolation),
                 };
                 if let (Some(cache), Some(k)) = (memo.as_deref_mut(), cache_key) {
                     cache.insert(k, value.clone());
@@ -575,6 +574,7 @@ impl Engine {
                     value,
                     crate::substitute::correlated_declared_type(declared),
                     inner,
+                    self.active_catalog(),
                 )?;
             }
             Expr::Exists { subquery, negated } => {
@@ -1183,9 +1183,7 @@ impl Engine {
         let value = match rows.as_slice() {
             [] => Value::Null,
             [row] => row.values.first().cloned().unwrap_or(Value::Null),
-            _ => {
-                return Err(EngineError::CardinalityViolation);
-            }
+            _ => return Err(EngineError::CardinalityViolation),
         };
         // v7.39.12 — hand the conversion what the subquery DECLARED,
         // because some types are not recoverable from the value.
@@ -1193,6 +1191,7 @@ impl Engine {
             value,
             columns.first().map(|c| c.ty),
             &s,
+            self.active_catalog(),
         )?))
     }
 }
