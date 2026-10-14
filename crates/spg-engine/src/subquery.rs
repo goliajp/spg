@@ -178,6 +178,9 @@ fn build_row_comparison(row: &[Expr], op: spg_sql::ast::BinOp, rhs: &[Expr]) -> 
     }
 }
 
+mod array_literal;
+use array_literal::scalar_literal;
+
 impl Engine {
     /// v4.23: per-row eval that handles correlated subqueries.
     /// Equivalent to `eval::eval_expr` when the expression has no
@@ -507,9 +510,10 @@ impl Engine {
                         // 8.0.2 — typed, for the reason `GroupMap`
                         // carries the type at all: this is the
                         // correlated twin of the path v7.39.12 fixed.
-                        *e = crate::substitute::value_to_literal_expr_typed(
+                        *e = scalar_literal(
                             v,
                             crate::substitute::correlated_declared_type(*out_ty),
+                            inner,
                         )?;
                         return Ok(());
                     }
@@ -567,9 +571,10 @@ impl Engine {
                 // holds both timestamp and timestamptz, so an untyped
                 // round trip lost the zone of a correlated `max(e.at)`
                 let declared = columns.first().map(|c| c.ty);
-                *e = crate::substitute::value_to_literal_expr_typed(
+                *e = scalar_literal(
                     value,
                     crate::substitute::correlated_declared_type(declared),
+                    inner,
                 )?;
             }
             Expr::Exists { subquery, negated } => {
@@ -1184,12 +1189,15 @@ impl Engine {
         };
         // v7.39.12 — hand the conversion what the subquery DECLARED,
         // because some types are not recoverable from the value.
-        Ok(Some(crate::substitute::value_to_literal_expr_typed(
+        Ok(Some(scalar_literal(
             value,
             columns.first().map(|c| c.ty),
+            &s,
         )?))
     }
+}
 
+impl Engine {
     pub(crate) fn subquery_replacement(
         &self,
         e: &Expr,
@@ -3355,12 +3363,10 @@ impl Engine {
         {
             return true;
         }
-        // v7.34.3 — inline `PRIMARY KEY` on a column definition
-        // (e.g. `id BIGSERIAL PRIMARY KEY`) does NOT currently flip
-        // `ColumnSchema.nullable` to false in ddl.rs (only the
-        // table-level `CONSTRAINT … PRIMARY KEY (col)` shape does).
-        // PK semantically implies NOT NULL, so cross-check the
-        // installed uniqueness constraints' `is_primary_key` flag too.
+        // inline `PRIMARY KEY` on a column definition (e.g. `id BIGSERIAL PRIMARY KEY`) does NOT
+        // currently flip `ColumnSchema.nullable` to false in ddl.rs (only the table-level
+        // `CONSTRAINT … PRIMARY KEY (col)` shape does). PK semantically implies NOT NULL, so
+        // cross-check the installed uniqueness constraints' `is_primary_key` flag too.
         let Some(pos) = sch
             .columns
             .iter()
@@ -3738,14 +3744,12 @@ pub struct ScalarPkProbeFastPath {
     pub inner_table_name: String,
     /// Column position of the inner-side PK on which we probe.
     pub inner_pos: usize,
-    /// v7.37.42 (docker-fair SCALARSQ attack 1) — cached insertion-order
-    /// index of `inner_table_name` in the active catalog at PREPARE time.
-    /// The executor and prepare share a single engine `RwLock` read guard
-    /// per query (see `pgwire.rs` simple-query path), so the catalog
-    /// can't mutate mid-query — the cached index stays in sync with the
-    /// string name. The per-row probe therefore skips the
-    /// `BTreeMap<String, usize>` descent that `Catalog::get(&str)` would
-    /// otherwise perform, saving ~300 ns × N outer rows.
+    /// Cached insertion-order index of `inner_table_name` in the active catalog at PREPARE time.
+    /// The executor and prepare share a single engine `RwLock` read guard per query (see
+    /// `pgwire.rs` simple-query path), so the catalog can't mutate mid-query — the cached index
+    /// stays in sync with the string name. The per-row probe therefore skips the `BTreeMap<String,
+    /// usize>` descent that `Catalog::get(&str)` would otherwise perform, saving ~300 ns × N outer
+    /// rows.
     pub table_idx: usize,
 }
 
@@ -4395,14 +4399,12 @@ pub(crate) fn select_is_correlated(s: &SelectStatement) -> bool {
     for e in exprs {
         visit_expr_columns_and_subqueries(
             e,
-            // v7.39 (round 545) — this stays the QUALIFIED-only test it
-            // has always been. Teaching it about bare outer references
-            // was tried and reverted: the runtime already routes such a
-            // subquery to the per-row path (the pre-resolver hands it
-            // back unreplaced), and claiming correlation up front pushed
-            // shapes onto a path they are not resolved on —
-            // `SELECT pg_typeof((SELECT count(*) FROM (VALUES (1)) b(y)))`
-            // came back "subquery reached row eval". Nine tests said so.
+            // this stays the QUALIFIED-only test it has always been. Teaching it about bare outer
+            // references was tried and reverted: the runtime already routes such a subquery to the
+            // per-row path (the pre-resolver hands it back unreplaced), and claiming correlation up
+            // front pushed shapes onto a path they are not resolved on — `SELECT pg_typeof((SELECT
+            // count(*) FROM (VALUES (1)) b(y)))` came back "subquery reached row eval". Nine tests
+            // said so.
             &mut |c| {
                 if let Some(q) = &c.qualifier
                     && !inner.iter().any(|a| relation_name_matches(q, a))
@@ -4697,12 +4699,10 @@ fn splice_planned_subqueries(
     }
 }
 
-/// v7.34.2 (EXISTS-FILTER baseline) — pre-order collect for EXISTS
-/// subqueries. Mirrors `collect_scalar_subqueries` so the per-row
-/// splice walker can re-traverse in the same order and pick the
-/// matching planned set by ordinal index — no string repr, no
-/// BTreeMap probe per row. ScalarSubquery / InSubquery nodes are
-/// skipped here (they ride their own planners).
+/// Pre-order collect for EXISTS subqueries. Mirrors `collect_scalar_subqueries` so the per-row
+/// splice walker can re-traverse in the same order and pick the matching planned set by ordinal
+/// index — no string repr, no BTreeMap probe per row. ScalarSubquery / InSubquery nodes are skipped
+/// here (they ride their own planners).
 pub(crate) fn collect_exists_subqueries<'a>(e: &'a Expr, out: &mut Vec<&'a SelectStatement>) {
     match e {
         Expr::Exists { subquery, .. } => out.push(subquery.as_ref()),

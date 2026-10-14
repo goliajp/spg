@@ -227,6 +227,7 @@ mod e2e_drop_schema_order_920;
 mod e2e_drop_takes_constraints_920;
 mod e2e_dump_array_types_920;
 mod e2e_dump_query_shapes_920;
+mod e2e_empty_array_subquery_920;
 mod e2e_empty_target_list_round341;
 #[allow(
     clippy::cast_lossless,
