@@ -758,15 +758,13 @@ impl Engine {
     }
 
     pub fn prepare_cached(&mut self, sql: &str) -> Result<Statement, ParseError> {
-        // v7.39 (round 200) — don't cache LARGE statements. A 24 KB
-        // multi-row VALUES INSERT paid a full AST deep-clone (~640 µs)
-        // just to enter the plan cache, where a unique bulk statement
-        // is never reused — and at that size a cache hit would only
-        // save the ~190 µs re-parse anyway. The threshold keeps every
-        // ORM-shaped statement (small, repeated) on the cached path.
+        // a large statement is not cached: the clone into the cache costs
+        // more than the re-parse a hit would save (24 KB: 640 µs vs 190 µs)
         const PLAN_CACHE_MAX_SQL_BYTES: usize = 4096;
         if sql.len() > PLAN_CACHE_MAX_SQL_BYTES {
-            return self.prepare(sql);
+            let (stmt, notices) = self.prepare_noting(sql)?;
+            self.queue_parse_notices(notices);
+            return Ok(stmt);
         }
         // 9.2.0 — plans another connection's DDL made stale.
         let epoch = self
@@ -799,7 +797,8 @@ impl Engine {
         // Stale entry (prepared before the most recent ANALYZE), or no
         // entry — either way, replan.
         self.sess_mut().plan_cache.evict(sql);
-        let parsed = parser::parse_statement_with(sql, self.sql_dialect())?;
+        let (parsed, notices) = parser::parse_statement_noting(sql, self.sql_dialect())?;
+        self.queue_parse_notices(notices);
         let mut stmt = parsed.clone();
         // 9.2.0 — unfolded (see `prepare`); whether it reads the clock
         // still decides what the cache keeps.

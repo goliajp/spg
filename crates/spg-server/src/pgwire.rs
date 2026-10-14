@@ -2195,7 +2195,11 @@ fn run_pg_session(
             b'P' => {
                 let mut error_position = None;
                 match handle_parse(body, &mut prepared, state, &mut error_position) {
-                    Ok(()) => send_msg(&mut wbuf, b'1', &[])?,
+                    // what parsing noticed (a truncated name) goes with Parse
+                    Ok(()) => {
+                        drain_notices(state, &mut wbuf)?;
+                        send_msg(&mut wbuf, b'1', &[])?;
+                    }
                     // v7.40.11 — the SQLSTATE travels with the message.
                     // Parse now raises the analysis errors PG raises here
                     // — `relation "x" does not exist` is 42P01, an unknown
@@ -3944,15 +3948,10 @@ fn handle_parse(
         cur += 4;
     }
     let _ = cur; // silence "unused" if we add fields later
-    // v6.1.1: real Engine::prepare path — parse + clock-rewrite +
-    // ORDER-BY position resolution once, here. Bind/Execute below
-    // reuse the AST. Surfaces parser errors as a wire-level Parse
-    // failure instead of deferring to the first Execute.
+    // parsed once here, for Bind and Execute to reuse; a parse error
+    // fails Parse rather than the first Execute
     //
-    // v6.3.0: routes through `prepare_cached` so repeat Parse for
-    // the same SQL across sessions hits the engine-wide plan cache
-    // and skips re-parse + JOIN reorder. Needs `write()` because the
-    // cache's LRU promote is `&mut`.
+    // the plan cache spares a repeated Parse; its LRU needs `write()`
     let mut eng = crate::handles::write(state).map_err(|_| {
         (
             std::borrow::Cow::Borrowed("XX000"),
