@@ -666,6 +666,7 @@ mod e2e_roles_without_tier_920;
 mod e2e_root_operators_920;
 mod e2e_routine_body_forms_920;
 mod e2e_routine_defaults_920;
+mod e2e_routine_pseudo_types_920;
 mod e2e_row_locks_round297;
 mod e2e_row_redo_920;
 mod e2e_row_star_920;

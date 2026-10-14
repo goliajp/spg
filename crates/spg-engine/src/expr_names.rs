@@ -138,6 +138,7 @@ impl Engine {
             .get(..6)
             .filter(|p| p.eq_ignore_ascii_case("setof "))
             .map_or(t, |_| t[6..].trim_start());
+        let written = t;
         // `int[]`, `int[3]`, `int[][]`.
         let mut t = t;
         while let Some(open) = t.strip_suffix(']').and_then(|u| u.rfind('[')) {
@@ -147,6 +148,13 @@ impl Engine {
             return None;
         }
         let bare = t.rsplit('.').next().unwrap_or(t);
+        // of the pseudo-types only record and cstring have an array type
+        if t.len() < written.len()
+            && crate::routine_pseudo::pseudo(&bare.to_ascii_lowercase())
+            && !matches!(bare.to_ascii_lowercase().as_str(), "record" | "cstring")
+        {
+            return Some(String::from(written));
+        }
         let cat = self.active_catalog();
         let known = crate::conversions::type_name_to_data_type(bare).is_some()
             || crate::system_catalog::builtin_type_oid(&bare.to_ascii_lowercase()).is_some()
@@ -160,7 +168,7 @@ impl Engine {
                 .any(|p| p.eq_ignore_ascii_case(bare))
             || cat.user_type_key(&spg_sql::namespace::written_key_from_text(t)).is_some()
             || [t, bare].iter().any(|n| cat.get(n).is_some());
-        (!known).then(|| String::from(t))
+        (!known).then(|| String::from(written))
     }
 
     /// `CREATE FUNCTION`'s argument and return types, in the order
@@ -170,19 +178,6 @@ impl Engine {
         &self,
         s: &spg_sql::ast::CreateFunctionStatement,
     ) -> Result<(), EngineError> {
-        let trigger = match &s.returns {
-            spg_sql::ast::FunctionReturn::Trigger => Some("trigger"),
-            spg_sql::ast::FunctionReturn::Other(r) if r.eq_ignore_ascii_case("event_trigger") => {
-                Some("event_trigger")
-            }
-            _ => None,
-        };
-        if let Some(t) = trigger.filter(|_| s.language.eq_ignore_ascii_case("sql")) {
-            return Err(EngineError::Raised {
-                sqlstate: alloc::borrow::Cow::Borrowed("42P13"),
-                message: alloc::format!("SQL functions cannot return type {t}"),
-            });
-        }
         for a in &s.args {
             if let spg_sql::ast::FunctionArgType::Raw(raw) = &a.ty
                 && let Some(t) = self.unknown_type_name(raw)
@@ -212,7 +207,7 @@ impl Engine {
             spg_sql::ast::FunctionReturn::Type(t) => self.require_data_type_usage(to_data(*t))?,
             _ => {}
         }
-        Ok(())
+        crate::routine_pseudo::check(s)
     }
 
     /// `check_expr_names` over the columns of `table`, when it exists; a

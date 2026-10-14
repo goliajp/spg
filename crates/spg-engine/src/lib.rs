@@ -112,6 +112,7 @@ mod info_schema_columns;
 mod procedure;
 mod role_deps;
 mod routine_defaults;
+mod routine_pseudo;
 mod schema_acl;
 mod session_scope;
 mod trigger_when;
@@ -1447,16 +1448,13 @@ pub struct Engine {
     /// row locks, advisory locks, notifications, statistics. See
     /// [`crate::shared::Shared`].
     pub(crate) shared: alloc::sync::Arc<crate::shared::Shared>,
-    /// v7.37.15 (Phase C.3) — kill switch for the in-place MVCC write
-    /// path. `false` (default) = legacy physical semantics (DELETE
-    /// physically removes the row, UPDATE replaces in place). `true` =
-    /// the C.3 write path (DELETE tombstones via `mark_row_deleted`,
-    /// UPDATE tombstones the old version + appends the new one, both
-    /// keeping dead versions physically present for the now-uniformly-
-    /// gated readers until vacuum reclaims them). `no_std` engine can't
-    /// read env; the host (spg-server / spg-embedded) reads
-    /// `SPG_MVCC_INPLACE` and calls [`Self::set_mvcc_inplace`]. Off
-    /// until the write path + PG18 differential tests are proven.
+    /// Kill switch for the in-place MVCC write path. `false` (default) = legacy physical semantics
+    /// (DELETE physically removes the row, UPDATE replaces in place). `true` = the C.3 write path
+    /// (DELETE tombstones via `mark_row_deleted`, UPDATE tombstones the old version + appends the
+    /// new one, both keeping dead versions physically present for the now-uniformly- gated readers
+    /// until vacuum reclaims them). `no_std` engine can't read env; the host (spg-server /
+    /// spg-embedded) reads `SPG_MVCC_INPLACE` and calls [`Self::set_mvcc_inplace`]. Off until the
+    /// write path + PG18 differential tests are proven.
     mvcc_inplace: bool,
     /// v7.37.16 — threshold-triggered synchronous vacuum at DML statement
     /// exit (autovacuum-lite).

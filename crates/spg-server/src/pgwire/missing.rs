@@ -51,6 +51,8 @@ pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> 
         identifier_position(sql, Dialect::PG, name)
             .or_else(|| string_literal_position(sql, Dialect::PG, name))
             .or_else(|| identifier_position(sql, Dialect::PG, name.split_once('.')?.0))
+            // an array type, `nosuch[]`, at its element's name
+            .or_else(|| identifier_position(sql, Dialect::PG, name.split_once('[')?.0))
     })?;
     let (tokens, offsets) = lexer::tokenize_with_offsets(sql, Dialect::PG).ok()?;
     let word = |t: &Token| match t {
