@@ -25,7 +25,93 @@ pub(crate) fn eval(
 ) -> Result<Value<'static>, EvalError> {
     match call(name, syntax, args, row, ctx)? {
         Some(v) => Ok(v),
-        None => crate::eval::eval_function_call_arm(name, args, row, ctx),
+        None => match taken_over(name, args, ctx) {
+            Some(TakenOver::Missing) => {
+                let mut vals = Vec::with_capacity(args.len());
+                for a in args {
+                    vals.push(crate::eval::eval_expr(a, row, ctx)?);
+                }
+                let missing = EvalError::TypeMismatch {
+                    detail: format!(
+                        "function {name}({}) does not exist{NO_FUNCTION_HINT}",
+                        arg_type_list(&vals)
+                    ),
+                };
+                Err(crate::eval::name_the_call_pg_s_way(
+                    missing, name, args, ctx,
+                ))
+            }
+            Some(TakenOver::Ambiguous(types)) => Err(EvalError::TypeMismatch {
+                detail: format!(
+                    "function {name}({types}) is not unique\nHINT:  Could not choose a best \
+                     candidate function. You might need to add explicit type casts."
+                ),
+            }),
+            None => crate::eval::eval_function_call_arm(name, args, row, ctx),
+        },
+    }
+}
+
+enum TakenOver {
+    Missing,
+    /// the call's types, which the overloads left fit equally
+    Ambiguous(String),
+}
+
+/// What a call by its old name finds of a built-in a superuser took over
+/// (renamed or moved): nothing, or the overloads left fitting it equally;
+/// `None` when the call reaches a built-in or a user function as before.
+fn taken_over(name: &str, args: &[Expr], ctx: &EvalContext<'_>) -> Option<TakenOver> {
+    let cat = ctx.catalog?;
+    let bare = match name.split_once(spg_sql::namespace::SEP) {
+        Some((s, b)) if s.eq_ignore_ascii_case("pg_catalog") => b,
+        Some(_) => return None,
+        None => name,
+    };
+    let lower = bare.to_ascii_lowercase();
+    let n = args.len();
+    let hidden = |oid: i64| {
+        cat.builtin_hidden(
+            spg_storage::OidClass::Function,
+            u32::try_from(oid).unwrap_or(0),
+        )
+    };
+    let overloads: Vec<(i64, &[u32])> = crate::system_catalog::PG_PROC_FUNCS
+        .iter()
+        .filter(|p| p.1 == lower)
+        .filter_map(|p| Some((p.0, crate::system_catalog::builtin_argtypes(p.0)?)))
+        .filter(|(_, t)| t.len() == n)
+        .collect();
+    if !overloads.iter().any(|(o, _)| hidden(*o))
+        || cat
+            .functions_on_path(name)
+            .iter()
+            .any(|f| param_oids(f).len() == n)
+    {
+        return None;
+    }
+    let types = arg_oids(args, ctx);
+    let fits = |declared: &[u32]| {
+        types.as_deref().is_none_or(|t| {
+            declared
+                .iter()
+                .zip(t)
+                .all(|(d, g)| i64::from(*d) == *g || (*g == UNKNOWN && i64::from(*d) == TEXT))
+        })
+    };
+    if !overloads.iter().any(|(o, t)| hidden(*o) && fits(t)) {
+        return None;
+    }
+    let left = overloads.iter().filter(|(o, _)| !hidden(*o)).count();
+    match types {
+        Some(t) if left >= 2 && t.contains(&UNKNOWN) => {
+            let shown: Vec<&str> = t
+                .iter()
+                .map(|o| crate::conversions::regtype_oid_to_name(*o).unwrap_or("unknown"))
+                .collect();
+            Some(TakenOver::Ambiguous(shown.join(", ")))
+        }
+        _ => Some(TakenOver::Missing),
     }
 }
 
@@ -71,6 +157,12 @@ fn user_first(
     let builtins: Vec<&[u32]> = crate::system_catalog::PG_PROC_FUNCS
         .iter()
         .filter(|p| p.1 == lower)
+        .filter(|p| {
+            !cat.builtin_hidden(
+                spg_storage::OidClass::Function,
+                u32::try_from(p.0).unwrap_or(0),
+            )
+        })
         .filter_map(|p| crate::system_catalog::builtin_argtypes(p.0))
         .collect();
     if builtins.is_empty() {

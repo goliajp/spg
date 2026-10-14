@@ -15212,18 +15212,9 @@ pub(crate) fn synth_pg_type(
         ])
     };
     rows.extend(builtin_types::rows());
-    // v7.39 (round 330, V48) — the four domains `information_schema` is
-    // built out of. PG has them in pg_type with `typtype = 'd'` and a real
-    // `typbasetype` (measured: sql_identifier over name, character_data
-    // and yes_or_no over character varying, cardinal_number over integer);
-    // SPG reported nothing at all, so a client resolving the type behind
-    // an information_schema column found no such type.
-    // 9.0.0 — the oid is the domain's POSITION in the list, not its BASE
-    // type. It was `BASE + base_oid`, and two of the four domains are
-    // over `character varying`, so `character_data` and `yes_or_no`
-    // shared oid 14543: `pg_type` answered two rows for one oid, which
-    // is the shape `pg_dump` stops on (`query returned 2 rows instead of
-    // one`). A base type does not identify a domain.
+    // the four domains information_schema is built of, in pg_type with
+    // their base types; each oid is its position in the list, two sharing
+    // a base type (one oid for two rows stopped pg_dump)
     for (i, (full, base)) in INFORMATION_SCHEMA_DOMAINS.iter().enumerate() {
         let bare = full.rsplit('.').next().unwrap_or(full);
         let (base_oid, len): (i64, i16) = match base {
@@ -15516,6 +15507,13 @@ pub(crate) fn synth_pg_proc(
         .chain(type_procs::FUNCS)
         .chain(selectivity_procs::FUNCS)
     {
+        // one taken over is listed as the function it became
+        if cat.builtin_hidden(
+            spg_storage::OidClass::Function,
+            u32::try_from(oid).unwrap_or(0),
+        ) {
+            continue;
+        }
         // a function an extension supplies is listed once the extension is
         // installed, in the schema it went into, as calling it agrees
         let extension_schema = match crate::extension::supplying_extension(name) {
@@ -15597,17 +15595,20 @@ pub(crate) fn synth_pg_proc(
         rows.push(Row::new(alloc::vec![
             Value::BigInt(user_oid),
             Value::text(alloc::string::String::from(def.bare_name())),
-            Value::BigInt(namespace_oid_for_relname(cat, &def.name)),
+            // a taken-over built-in left in place is still in pg_catalog
+            Value::BigInt(
+                if def.language == "internal" && !spg_sql::namespace::is_qualified(&def.name) {
+                    11
+                } else {
+                    namespace_oid_for_relname(cat, &def.name)
+                },
+            ),
             Value::BigInt(roles.owner_oid(def.owner.as_deref())),
-            // prolang: 14 = sql, 13647 = plpgsql — `pg_language`'s own oids
-            // (measured on 18.6). It said 13, which is `c`, and matched no
-            // `pg_language` row, so `pg_dump`'s function query joined to
-            // nothing and stopped: `query returned 0 rows instead of one`.
-            Value::BigInt(if def.language.eq_ignore_ascii_case("plpgsql") {
-                13647
-            } else {
-                14
-            }),
+            // prolang, by `pg_language`'s own oids: pg_dump joins on them
+            Value::BigInt(
+                crate::languages::language_oid(&def.language.to_ascii_lowercase())
+                    .map_or(14, i64::from)
+            ),
             // the declared attributes
             Value::Real(def.cost.unwrap_or(100.0) as f32), // procost
             Value::Real(def.rows.unwrap_or(0.0) as f32),   // prorows
@@ -20986,18 +20987,9 @@ pub(crate) fn render_indexdef_in(
         ""
     };
     // The key list is the EXPRESSION when the index has one.
-    // v7.39 (read01 round 83) — PG double-parenthesises an operator expression
-    // key (`((a + b))`) but not a bare function call (`abs(a)`, `lower(name)`).
-    // SPG stores a binary/unary expression's Display form already wrapped in one
-    // pair (`(a + b)`), so add the outer pair exactly when the stored form opens
-    // with `(` — which a function call never does.
-    // 8.0.3 — the key expression in catalog form (a varchar argument's
-    // implicit cast, a typed literal), with a user function qualified when
-    // asked; see `catalog_deparse`.
-    // 9.0.0 — one renderer for every key part, column or expression, in
-    // any position. The leading part used to be the only one that could
-    // carry an expression, a collation or an operator class, so
-    // `(p, lower(email) text_pattern_ops)` could not even be represented.
+    // every key part through one renderer, in catalog form; PostgreSQL
+    // wraps an operator expression in a second pair, `((a + b))`, not a
+    // call, and SPG's stored form already has the first
     let key = (0..positions.len())
         .map(|i| render_index_part_in(t, idx, cat, qualify_in, i, false, pretty))
         .collect::<Vec<_>>()

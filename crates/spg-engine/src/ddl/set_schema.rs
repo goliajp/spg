@@ -139,14 +139,11 @@ impl Engine {
         schema: &str,
     ) -> Result<(), EngineError> {
         let key = self
-            .routine_key(name, args)?
+            .routine_or_builtin(name, args)?
             .ok_or_else(|| crate::drop_routine::function_missing(name, args))?;
         let def = self.active_catalog().functions().get(&key).cloned();
-        if self
-            .active_catalog_mut()
-            .move_function(&key, schema)
-            .is_some()
-        {
+        if let Some(moved) = self.active_catalog_mut().move_function(&key, schema) {
+            self.give_back_builtin(&moved);
             return Ok(());
         }
         let def = def.expect("routine_key found it");

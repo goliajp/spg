@@ -28,6 +28,12 @@ impl Catalog {
         }
     }
 
+    /// Show built-in `oid` of `class` again, the object that took it over
+    /// being gone.
+    pub fn unhide_builtin(&mut self, class: OidClass, oid: u32) {
+        self.hidden_builtins.make_mut().remove(&(class, oid));
+    }
+
     pub(crate) fn write_hidden_builtins(&self, out: &mut Vec<u8>) {
         write_u32(
             out,

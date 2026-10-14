@@ -6,6 +6,7 @@ mod aggregate_deps;
 pub(crate) mod aggregates;
 mod alter_hierarchy;
 mod alter_privileges;
+mod builtin_functions;
 mod builtin_objects;
 mod collation_deps;
 mod collation_options;
@@ -5165,22 +5166,9 @@ impl Engine {
             // warehouse id) every lookup scanned the whole table
             let mut lead_added: Option<alloc::string::String> = None;
             for (k, col_name) in names.iter().enumerate() {
-                // v7.40.0 — a DECLARED index is built even when the
-                // column already carries one.
-                //
-                // This skip is what made `CREATE TABLE t (a INT, b
-                // VARCHAR(32), PRIMARY KEY (a,b), KEY kb (b))` lose
-                // `kb` entirely: the composite key had already put a
-                // probe B-tree on `b`, so the declaration was swallowed
-                // and its NAME never registered — `SHOW INDEX` did not
-                // list it and `DROP INDEX kb ON t` then answered
-                // `ERROR 1091 Can't DROP 'kb'`.
-                //
-                // Round 431 fixed exactly this for `ALTER TABLE ADD KEY`
-                // and wrote down why; the inline form kept the skip.
-                // The skip stays for a SYNTHESISED index — the
-                // constraint's own — where a second B-tree over the same
-                // column is pure cost with no name to lose.
+                // a declared index is built even over a column that has one
+                // (else `KEY kb (b)` beside `PRIMARY KEY (a, b)` lost its
+                // name); only a constraint's own synthesised index is skipped
                 let declared = explicit_name.is_some() && k == 0;
                 let already = !declared
                     && table.indices().iter().any(|idx| {
@@ -5487,6 +5475,7 @@ impl Engine {
             spg_sql::ast::FunctionBody::PlPgSql { src, .. } => src.clone(),
             spg_sql::ast::FunctionBody::Raw(s) => s.clone(),
         };
+        self.check_internal_body(&s.language, &body_text)?;
         let def = spg_storage::FunctionDef {
             name,
             args_repr,
@@ -6194,9 +6183,16 @@ impl Engine {
             // the signature picks the overload; a bare name must be unambiguous
             K::Function => {
                 let key = self
-                    .routine_key(name, args)?
+                    .routine_or_builtin(name, args)?
                     .ok_or_else(|| crate::drop_routine::function_missing(name, args))?;
+                let new_key = self.active_catalog().functions().get(&key).map(|f| {
+                    let renamed = spg_sql::namespace::qualified_key(f.schema(), new_name);
+                    spg_storage::function_signature_key(&renamed, &f.args_repr)
+                });
                 self.active_catalog_mut().rename_function(&key, new_name);
+                if let Some(k) = new_key {
+                    self.give_back_builtin(&k);
+                }
             }
         }
         // views read views, materialized views and sequences, not types
@@ -6298,11 +6294,12 @@ impl Engine {
             // the overload the signature names, or the one the name does
             K::Function => {
                 let key = self
-                    .routine_key(name, args)?
+                    .routine_or_builtin(name, args)?
                     .ok_or_else(|| crate::drop_routine::function_missing(name, args))?;
                 if let Some(f) = self.active_catalog_mut().function_mut(&key) {
                     f.owner = Some(alloc::string::String::from(role));
                 }
+                self.give_back_builtin(&key);
             }
         }
         Ok(())

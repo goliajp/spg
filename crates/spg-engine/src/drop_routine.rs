@@ -279,7 +279,9 @@ impl Engine {
         if ahead.iter().any(|s| s.eq_ignore_ascii_case(schema)) {
             return Ok(false);
         }
-        Ok(crate::system_catalog::builtin_function(name, written)?.is_some())
+        // a built-in taken over is no longer there to come first
+        let found = crate::system_catalog::builtin_function(name, written)?;
+        Ok(found.is_some_and(|(oid, _)| !self.builtin_taken(oid)))
     }
 
     /// The key `CREATE FUNCTION` stores a written name under: the schema

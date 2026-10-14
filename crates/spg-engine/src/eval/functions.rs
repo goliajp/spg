@@ -14826,26 +14826,8 @@ fn apply_function_dispatch(
             .cloned()
             .map(Value::into_owned)
             .unwrap_or(Value::Null)),
-        // v7.37.17 (17.6 siblings) — current_setting(name [, missing_ok])
-        // returns the current value of a GUC. Real widening: for
-        // the driver-probed defaults callers rely on, return
-        // sensible PG defaults instead of empty text. missing_ok
-        // is honored — when true, unknown params return NULL
-        // (matches PG); when false / omitted, error but we're
-        // permissive and return empty text so probes complete.
-        // v7.39 (round 331, V50) — `@@var` in an expression. The parser
-        // lowers `SELECT @@autocommit` (and the `@@session.` / `@@global.`
-        // spellings) to this. MySQL clients read session variables this
-        // way at handshake; it used to be a parse error.
-        //
-        // MariaDB 11 measured: a value the session SET wins, the MySQL
-        // variables below carry their server defaults, and an unknown name
-        // is `ERROR 1193 (HY000) Unknown system variable 'x'`.
-        // v7.39 (round 430) — a MySQL USER variable (`@x`, ONE at-sign). Its
-        // own per-session namespace, nothing to do with the `@@` settings
-        // below: an unset one reads NULL rather than raising, which is what
-        // makes `SELECT @never_set` legal in MariaDB. Without an engine (a
-        // bare expression evaluation) there is no session to read.
+        // a MySQL user variable (`@x`): its own per-session namespace, NULL
+        // when unset; there is none without an engine
         "__spg_user_var" => {
             let Some(Value::Text(name)) = args.first() else {
                 return Ok(Value::Null);
@@ -18902,7 +18884,12 @@ pub(crate) fn call_user_function<'v>(
 ) -> Result<Value<'static>, EvalError> {
     // the stand-in for a built-in function (an aggregate's support function)
     if def.language == "internal" {
-        return apply_function(spg_sql::namespace::bare_of(&def.name), args, ctx);
+        let runs = if def.body.is_empty() {
+            spg_sql::namespace::bare_of(&def.name)
+        } else {
+            &def.body
+        };
+        return apply_function(runs, args, ctx);
     }
     if ctx.fn_depth >= MAX_FN_DEPTH {
         return Err(EvalError::TypeMismatch {

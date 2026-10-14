@@ -78,6 +78,7 @@ mod e2e_binary_timestamps_920;
 mod e2e_bit_types_920;
 mod e2e_boot_and_startup_settings_v7411;
 mod e2e_builtin_descriptions_920;
+mod e2e_builtin_function_takeover_920;
 mod e2e_builtin_functions_pinned_920;
 mod e2e_builtin_named_operators_920;
 mod e2e_builtin_objects_920;

@@ -3803,7 +3803,7 @@ fn eval_function_call_arm(
 /// for it (`abs('x')`).
 #[cold]
 #[inline(never)]
-fn name_the_call_pg_s_way(
+pub(crate) fn name_the_call_pg_s_way(
     err: EvalError,
     name: &str,
     args: &[Expr],
