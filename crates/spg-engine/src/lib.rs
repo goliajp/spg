@@ -1174,10 +1174,11 @@ pub(crate) struct SessionBag {
     /// How many PL/pgSQL bodies are running: their statements are inside
     /// a transaction, and not at the top level.
     pub(crate) routine_depth: u32,
-    /// v6.3.0 — engine-level plan cache. Caches the post-`prepare()`
-    /// `Statement` keyed on SQL text. In-memory only — does NOT ride
-    /// the snapshot envelope (rebuilt on demand after restart).
+    /// The prepared statements by text, in memory only.
     pub(crate) plan_cache: plan_cache::PlanCache,
+    /// The NOTICEs a cached statement's parse raised, by its text, for a
+    /// hit to raise again (a name cut to 63 bytes).
+    pub(crate) plan_notices: BTreeMap<String, Vec<String>>,
     /// 9.2.0 — what this session's unqualified names resolve against,
     /// kept in lockstep with the settings it is derived from and installed
     /// on the thread whenever the thread acts for this session. See
@@ -1185,9 +1186,7 @@ pub(crate) struct SessionBag {
     pub(crate) names: alloc::sync::Arc<spg_storage::name_context::NameContext>,
     /// The role `$user` in `names`' search path was read as.
     pub(crate) path_role: String,
-    /// v7.39 (round 222) — channels this session LISTENs on. Never
-    /// serialized. Until 9.2.0 one set served every connection, so a
-    /// notification went to every connection once anyone listened.
+    /// The channels this session LISTENs on, never serialized.
     pub(crate) listen_channels: BTreeSet<String>,
     /// 9.2.0 — the shared plan epoch this session's plan cache is
     /// current with; see `Shared::plan_epoch`.
@@ -1273,6 +1272,7 @@ impl Default for SessionBag {
             pending_error_context: None,
             routine_depth: 0,
             plan_cache: plan_cache::PlanCache::new(),
+            plan_notices: BTreeMap::new(),
             listen_channels: BTreeSet::new(),
             plan_epoch_seen: 0,
             settings_gen: 1,

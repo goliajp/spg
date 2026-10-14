@@ -121,28 +121,31 @@ fn parse_reports_the_cut() {
     let (mut child, mut s) = start(&dir);
     let long = "a".repeat(70);
     let sql = format!("SELECT 1 AS {long}");
-    let mut out = Vec::new();
-    let mut body = vec![0u8];
-    body.extend_from_slice(sql.as_bytes());
-    body.extend_from_slice(&[0, 0, 0]);
-    out.push(b'P');
-    out.extend_from_slice(&u32::try_from(body.len() + 4).unwrap().to_be_bytes());
-    out.extend_from_slice(&body);
-    out.extend_from_slice(&[b'S', 0, 0, 0, 4]);
-    s.write_all(&out).unwrap();
-    let mut seen = Vec::new();
-    loop {
-        let (ty, body) = crate::e2e_table_locks_920::msg(&mut s);
-        if ty == b'N' {
-            seen.push(field(&body, b'M').unwrap_or_default());
+    // twice: the second Parse is answered from the plan cache
+    for _ in 0..2 {
+        let mut out = Vec::new();
+        let mut body = vec![0u8];
+        body.extend_from_slice(sql.as_bytes());
+        body.extend_from_slice(&[0, 0, 0]);
+        out.push(b'P');
+        out.extend_from_slice(&u32::try_from(body.len() + 4).unwrap().to_be_bytes());
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&[b'S', 0, 0, 0, 4]);
+        s.write_all(&out).unwrap();
+        let mut seen = Vec::new();
+        loop {
+            let (ty, body) = crate::e2e_table_locks_920::msg(&mut s);
+            if ty == b'N' {
+                seen.push(field(&body, b'M').unwrap_or_default());
+            }
+            seen.push(String::from(ty as char));
+            if ty == b'Z' {
+                break;
+            }
         }
-        seen.push(String::from(ty as char));
-        if ty == b'Z' {
-            break;
-        }
+        let notice = cut(&long, &"a".repeat(63)).1;
+        assert_eq!(seen, [notice, "N".into(), "1".into(), "Z".into()]);
     }
-    let notice = cut(&long, &"a".repeat(63)).1;
-    assert_eq!(seen, [notice, "N".into(), "1".into(), "Z".into()]);
     child.kill().unwrap();
     child.wait().unwrap();
 }

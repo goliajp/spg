@@ -776,12 +776,10 @@ impl Engine {
             bag.plan_cache.clear();
             bag.plan_epoch_seen = epoch;
         }
-        // v6.3.1 — version-aware lookup. If the cached plan was
-        // prepared before the most recent ANALYZE, evict and replan.
+        // a plan prepared before the latest ANALYZE is replanned
         let current_version = self.world.statistics.version();
-        // 9.0.0 — a hit on a clock-bearing statement hands back the
-        // PARSE and runs the pre-passes here, so the fold reads this
-        // execution's clock. See `PreparedPlan::needs_preprocess`.
+        // a clock-bearing hit is the parse, prepared here against this
+        // execution's clock (`PreparedPlan::needs_preprocess`)
         let hit = self
             .sess_mut()
             .plan_cache
@@ -789,15 +787,20 @@ impl Engine {
             .filter(|plan| plan.statistics_version == current_version)
             .map(|plan| (plan.stmt.clone(), plan.needs_preprocess));
         if let Some((mut stmt, needs_preprocess)) = hit {
+            let again = self.sess().plan_notices.get(sql).cloned();
+            self.queue_parse_notices(again.unwrap_or_default());
             if needs_preprocess {
                 self.preprocess_rest(&mut stmt);
             }
             return Ok(stmt);
         }
-        // Stale entry (prepared before the most recent ANALYZE), or no
-        // entry — either way, replan.
         self.sess_mut().plan_cache.evict(sql);
         let (parsed, notices) = parser::parse_statement_noting(sql, self.sql_dialect())?;
+        if !notices.is_empty() {
+            self.sess_mut()
+                .plan_notices
+                .insert(String::from(sql), notices.clone());
+        }
         self.queue_parse_notices(notices);
         let mut stmt = parsed.clone();
         // 9.2.0 — unfolded (see `prepare`); whether it reads the clock
@@ -1127,25 +1130,10 @@ impl Engine {
                 ));
             }
         }
-        // v7.40.12 — inside a SUBTRANSACTION, PG refuses two of
-        // the three whatever the snapshot says, each with its own
-        // wording, and all three 25001. Measured on PG 18.6, in
-        // `BEGIN; SAVEPOINT sp; ...`:
-        //
-        //   ISOLATION LEVEL   must not be called in a subtransaction
-        //   [NOT] DEFERRABLE  cannot be called within a subtransaction
-        //   READ ONLY         accepted
-        //   READ WRITE, in a read-only block
-        //                     cannot set transaction read-write mode
-        //                     inside a read-only transaction
-        //
-        // The savepoint has to be OPEN: after `RELEASE SAVEPOINT`
-        // the switch is accepted again, and after `ROLLBACK TO
-        // SAVEPOINT` it is not -- PG keeps the savepoint there,
-        // and so does this stack. The snapshot rule above is
-        // checked first, which is PG's order too: with a query
-        // already run AND a savepoint open, PG reports the
-        // "before any query" message.
+        // inside an open savepoint PostgreSQL refuses ISOLATION LEVEL and
+        // [NOT] DEFERRABLE (25001, each its own sentence), accepts READ
+        // ONLY, and refuses READ WRITE in a read-only block; the snapshot
+        // rule above goes first, as PostgreSQL checks it first
         let in_subtransaction = self
             .current_tx
             .and_then(|tx_id| self.tx_catalogs.get(&tx_id))
