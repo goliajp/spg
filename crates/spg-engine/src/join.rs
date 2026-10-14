@@ -20,7 +20,6 @@ use crate::{
     apply_offset_and_limit, approx_row_bytes, approx_rows_bytes, approx_value_bytes,
     build_order_keys, build_projection, cmp_multi_key, collect_column_qualifiers,
     collect_qualified_refs, eval, expr_has_subquery, memoize, reorder, value_cmp,
-    value_to_literal_expr,
 };
 
 /// v7.17.0 Phase 3.P0-41 — LATERAL peer descriptor. Either eagerly
@@ -1150,17 +1149,18 @@ impl Engine {
                 // NULL-padded outer context. The probe gives us the
                 // projection's column shape; rows materialise per
                 // left-row below.
-                let mut schema = self.lateral_probe_schema(inner_box)?;
-                // v7.37.16 — `AS y(a, b)` column-alias list renames the
-                // derived table's columns positionally, exactly as the
-                // FROM-primary derived-table path does (select.rs). The
-                // probe returns the inner SELECT's own column names
-                // (`column1` for a VALUES list, the inner projection
-                // name for a subquery); without this rename a join
-                // right-operand derived table left `y.a` unresolved
-                // while `y.column1` / the inner name worked — a PG
-                // divergence (PG applies the alias list identically in
-                // FROM-primary and join-operand positions).
+                let mut outer = crate::describe::relation_columns(
+                    &from.primary,
+                    self.active_catalog(),
+                    crate::describe_sample::Typing::Static,
+                    &[],
+                    0,
+                )
+                .unwrap_or_default();
+                outer.extend(joined.iter().flat_map(|p| p.cols.iter().cloned()));
+                let mut schema = self.lateral_probe_schema(inner_box, &outer)?;
+                // `AS y(a, b)` renames the probed columns positionally, as
+                // in the FROM-primary position
                 for (i, new_name) in j.table.unnest_column_aliases.iter().enumerate() {
                     if let Some(col) = schema.get_mut(i) {
                         col.name = new_name.clone();
@@ -3057,16 +3057,14 @@ impl Engine {
     fn lateral_probe_schema(
         &self,
         inner: &SelectStatement,
+        outer: &[ColumnSchema],
     ) -> Result<Vec<ColumnSchema>, EngineError> {
         // run the subquery as written; when an outer reference stops it,
         // the shape comes from what the FROM item or the items declare
         match self.execute_readonly_select_for_lateral_probe(inner) {
             Ok(QueryResult::Rows { columns, .. }) => Ok(columns),
-            // Best-effort fallback: each SELECT item becomes a TEXT
-            // column. Real schemas only differ when the inner SELECT
-            // references outer columns at projection-time; those
-            // queries surface via the substitution path during
-            // per-row execution and still return the right values.
+            // an outer reference stopped the probe: the shape comes from
+            // the FROM item or the items, the outer columns typing them
             _ => {
                 // `SELECT * FROM <srf>(… outer.col …)` — the wrapped
                 // correlated-SRF shape. The probe can't evaluate the
@@ -3081,11 +3079,9 @@ impl Engine {
                         || from.primary.generate_series_args.is_some())
                 {
                     let t = &from.primary;
-                    let elem_dtype = if t.generate_series_args.is_some() {
-                        DataType::BigInt
-                    } else {
-                        DataType::Text
-                    };
+                    let elem_dtype = t.generate_series_args.as_ref().map_or(DataType::Text, |a| {
+                        crate::describe::series::series_type(a, outer, self.active_catalog())
+                    });
                     let first = t
                         .unnest_column_aliases
                         .first()
@@ -4453,7 +4449,7 @@ fn outer_col_index(
 /// have no scalar `Literal` form, so they become an `ARRAY[…]`
 /// constructor of element literals — this is what lets a correlated
 /// `unnest(<outer array>)` expand per row.
-fn outer_value_to_expr(v: Value<'static>) -> Option<Expr> {
+fn outer_value_to_expr(v: Value<'static>, declared: Option<DataType>) -> Option<Expr> {
     match v {
         Value::TextArray(items) => Some(Expr::Array(
             items
@@ -4488,7 +4484,11 @@ fn outer_value_to_expr(v: Value<'static>) -> Option<Expr> {
                 })
                 .collect(),
         )),
-        other => value_to_literal_expr(other).ok(),
+        other => crate::substitute::value_to_literal_expr_typed(
+            other,
+            crate::substitute::correlated_declared_type(declared),
+        )
+        .ok(),
     }
 }
 
@@ -4502,7 +4502,7 @@ fn substitute_outer_in_expr(
         && let Some(idx) = outer_col_index(outer_schema, c.qualifier.as_deref(), &c.name, bare_ok)
     {
         let v = outer_row.values.get(idx).cloned().unwrap_or(Value::Null);
-        if let Some(lit) = outer_value_to_expr(v) {
+        if let Some(lit) = outer_value_to_expr(v, outer_schema.get(idx).map(|c| c.ty)) {
             *e = lit;
             return;
         }

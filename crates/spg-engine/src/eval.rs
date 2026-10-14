@@ -7156,13 +7156,9 @@ fn json_timestamptz_text(us: i64, ctx: &EvalContext<'_>) -> alloc::string::Strin
     txt
 }
 
-/// `timestamptz ± interval`: the months and days fields are calendar
-/// steps taken in the session zone, only the time part an absolute
-/// duration, so across a daylight-saving edge `+ interval '1 day'` is 23 or
-/// 25 hours where `+ interval '24 hours'` is 24 (PostgreSQL 18.6,
-/// `America/Denver`). A `timestamp` has no zone and keeps the naive sum;
-/// the value is the same for both types, so the expression's declared
-/// type decides, tested cheapest first.
+/// `timestamptz ± interval`, stepped by [`step_in_session_zone`]; a
+/// `timestamp` has no zone and keeps the naive sum, and the value is the
+/// same for both types, so the expression's declared type decides.
 ///
 /// # Errors
 /// Whatever the calendar arithmetic reports (overflow).
@@ -7215,31 +7211,35 @@ fn tstz_interval_hook(
     {
         return Ok(None);
     }
-    let signed_months = i64::from(*months) * sign;
-    let signed_days = i64::from(*days) * sign;
     let signed_micros = micros
         .checked_mul(sign)
         .ok_or_else(|| EvalError::TypeMismatch {
             detail: "INTERVAL micros overflows on negation".into(),
         })?;
-    // Into the zone's wall clock, step the calendar there, back out to
-    // the instant that wall clock names — then the time part, which is
-    // an absolute duration and is added last (measured: `+ '1 day 2
-    // hours'` across the spring edge is 23 h then 2 h, not 25 h).
+    let (months, days) = (i64::from(*months) * sign, i64::from(*days) * sign);
+    Ok(Some(Value::Timestamp(step_in_session_zone(
+        ts,
+        (months, days, signed_micros),
+        ctx,
+    )?)))
+}
+
+/// An instant stepped by an interval the way PostgreSQL steps a
+/// timestamptz: the calendar part on the session zone's wall clock, then
+/// the time part as an absolute duration (`+ '1 day 2 hours'` across the
+/// spring edge is 23 h then 2 h, not 25 h).
+pub(crate) fn step_in_session_zone(
+    ts: i64,
+    (months, days, micros): (i64, i64, i64),
+    ctx: &EvalContext<'_>,
+) -> Result<i64, EvalError> {
     let off = ctx.session_tz_offset_at(ts);
     let local = ts.checked_add(off).ok_or_else(|| EvalError::TypeMismatch {
         detail: "TIMESTAMPTZ ± INTERVAL overflows i64 microseconds".into(),
     })?;
-    let stepped = binop::add_interval_to_micros(local, signed_months, signed_days, 0)?;
-    let back = ctx
-        .session_localize(stepped)
-        .unwrap_or_else(|| stepped - off);
-    Ok(Some(Value::Timestamp(binop::add_interval_to_micros(
-        back,
-        0,
-        0,
-        signed_micros,
-    )?)))
+    let stepped = binop::add_interval_to_micros(local, months, days, 0)?;
+    let back = ctx.session_localize(stepped).unwrap_or(stepped - off);
+    binop::add_interval_to_micros(back, 0, 0, micros)
 }
 
 #[cfg(test)]

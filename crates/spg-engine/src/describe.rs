@@ -32,7 +32,7 @@
 
 mod bits;
 mod concat;
-mod series;
+pub(crate) mod series;
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -307,7 +307,7 @@ pub(crate) fn relation_columns(
             .cloned()
             .or_else(|| t.alias.clone())
             .unwrap_or_else(|| t.name.clone());
-        let ty = series::series_type(args, catalog);
+        let ty = series::series_type(args, &[], catalog);
         let mut cols = alloc::vec![ColumnSchema::new(first, ty, true)];
         if t.with_ordinality {
             let name = t

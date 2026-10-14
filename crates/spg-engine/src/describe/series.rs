@@ -1,16 +1,16 @@
 //! The type `generate_series` returns, from its bounds.
 
 use spg_sql::ast::Expr;
-use spg_storage::{Catalog, DataType};
+use spg_storage::{Catalog, ColumnSchema, DataType};
 
 /// timestamptz for a timestamptz or date bound, timestamp for a timestamp,
 /// numeric, bigint, and integer for integers; bigint when a bound cannot be
 /// typed here.
-pub(super) fn series_type(args: &[Expr], cat: &Catalog) -> DataType {
+pub(crate) fn series_type(args: &[Expr], cols: &[ColumnSchema], cat: &Catalog) -> DataType {
     let bounds: Option<alloc::vec::Vec<DataType>> = args
         .iter()
         .take(2)
-        .map(|a| super::describe_expr_in(a, &[], Some(cat)).map(|s| s.ty))
+        .map(|a| super::describe_expr_in(a, cols, Some(cat)).map(|s| s.ty))
         .collect();
     let Some(bounds) = bounds else {
         return DataType::BigInt;

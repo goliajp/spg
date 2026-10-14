@@ -137,11 +137,8 @@ impl Engine {
                         })
                         .collect(),
                 ),
-                // v7.39 (round 759, F31-B8b) — unnest(tsvector) in a
-                // JOINED FROM list (the primary-position executor got
-                // this arm in round 758; `FROM unnest(tsv) t, …` comes
-                // through here instead). Same PG18-measured shape:
-                // lexeme | positions | weights.
+                // unnest(tsvector) in a joined FROM list: lexeme |
+                // positions | weights, as in the primary position
                 Value::TsVector(lexemes) => {
                     let mut cols = alloc::vec![
                         ColumnSchema::new("lexeme".to_string(), DataType::Text, true),
@@ -200,12 +197,8 @@ impl Engine {
                     return Ok((rows, cols));
                 }
                 other => {
-                    // v7.39 (round 622, S05a) — a `TypeMismatch`, not an
-                    // `Unsupported`: unnest IS supported, this value is
-                    // the wrong type for it. The third site already
-                    // spelled it that way, so the same user-visible
-                    // sentence carried two SQLSTATEs depending on which
-                    // of the three raised it. PG answers 42883 for all.
+                    // the value's type is wrong, not unnest: 42883, as
+                    // PostgreSQL answers
                     return Err(EngineError::Eval(EvalError::TypeMismatch {
                         detail: alloc::format!(
                             "function unnest({}) does not exist{NO_FUNCTION_HINT}",
@@ -253,8 +246,11 @@ impl Engine {
             return Ok((rows, cols));
         }
         if let Some(args) = tref.generate_series_args.as_ref() {
-            let (elem_dtype, rows) =
-                crate::select::generate_series_rows(args, &crate::CancelToken::none())?;
+            let (elem_dtype, rows) = crate::select::generate_series_rows(
+                args,
+                &self.ev_ctx(&[], None),
+                &crate::CancelToken::none(),
+            )?;
             let alias = tref
                 .alias
                 .clone()
