@@ -1,0 +1,154 @@
+//! A view's FROM clause, as PostgreSQL's deparse lays it out.
+
+use super::*;
+
+/// 9.0.0 — the FROM clause as PostgreSQL's deparse lays it out.
+///
+/// Measured on 18.6. Each comma-separated ITEM is a join tree of its
+/// own; a tree with `k` explicit joins opens with `k` parentheses and
+/// closes one after each join, and the relations of a tree sit five
+/// spaces in while a new item sits four:
+///
+/// ```text
+///    FROM ((d1a a
+///      JOIN d1b b ON ((a.id = b.id)))
+///      JOIN d1c c ON ((c.id = a.id)))
+///
+///    FROM d1a a,
+///     (d1b b
+///      JOIN d1c c ON ((b.id = c.id)))
+/// ```
+pub(super) fn viewdef_from_text(
+    from: &spg_sql::ast::FromClause,
+    cat: Option<&spg_storage::Catalog>,
+    qualify_in: Option<&spg_storage::Catalog>,
+    pretty: bool,
+) -> String {
+    // The items: the primary, then one per comma.
+    let mut items: Vec<(&spg_sql::ast::TableRef, Vec<&spg_sql::ast::FromJoin>)> =
+        alloc::vec![(&from.primary, Vec::new())];
+    for j in &from.joins {
+        if j.comma {
+            items.push((&j.table, Vec::new()));
+        } else if let Some(last) = items.last_mut() {
+            last.1.push(j);
+        }
+    }
+    let cols = viewdef_columns(from, cat);
+    let rendered: Vec<String> = items
+        .iter()
+        .map(|(primary, joins)| {
+            let mut s = "(".repeat(joins.len());
+            s.push_str(&viewdef_relation_text(primary));
+            for j in joins {
+                s.push_str("\n     ");
+                s.push_str(viewdef_join_keyword(j.kind));
+                s.push(' ');
+                s.push_str(&viewdef_relation_text(&j.table));
+                match viewdef_join_using(j, from, cat) {
+                    Some(using) => {
+                        s.push_str(" USING (");
+                        s.push_str(&using.join(", "));
+                        s.push(')');
+                    }
+                    None => {
+                        if let Some(on) = &j.on {
+                            // PG wraps the ON in a pair of its own, on
+                            // top of the one the predicate carries.
+                            s.push_str(" ON (");
+                            s.push_str(&viewdef_predicate_text(on, &cols, qualify_in, pretty));
+                            s.push(')');
+                        }
+                    }
+                }
+                s.push(')');
+            }
+            s
+        })
+        .collect();
+    alloc::format!("\n   FROM {}", rendered.join(",\n    "))
+}
+
+/// `t alias`, the spelling PostgreSQL's deparse uses — no `AS`.
+fn viewdef_relation_text(r: &spg_sql::ast::TableRef) -> String {
+    // 9.0.0 (C9) — the relation is written the way SQL spells it. The
+    // name is a KEY, and its separator is not a character that can
+    // travel to a client: `pg_get_viewdef` on a view over `sa.t` came
+    // back as `SELECT id\n   FROM sa`, truncated there, and `pg_dump`
+    // reported `definition of view "v" appears to be empty`.
+    let name = spg_sql::namespace::display_key(&r.name);
+    match &r.alias {
+        Some(a) if *a != r.name => alloc::format!("{name} {a}"),
+        _ => name,
+    }
+}
+
+fn viewdef_join_keyword(kind: spg_sql::ast::JoinKind) -> &'static str {
+    use spg_sql::ast::JoinKind as K;
+    match kind {
+        K::Left => "LEFT JOIN",
+        K::Right => "RIGHT JOIN",
+        K::FullOuter => "FULL JOIN",
+        K::Cross => "CROSS JOIN",
+        // A semi join is not reachable from SQL; an inner one is `JOIN`.
+        K::Inner | K::Semi => "JOIN",
+    }
+}
+
+/// The USING column list this join prints, if any. A NATURAL join is
+/// deparsed by PostgreSQL as the USING it resolved to, so the common
+/// columns are worked out here the same way the executor works them out.
+fn viewdef_join_using(
+    j: &spg_sql::ast::FromJoin,
+    from: &spg_sql::ast::FromClause,
+    cat: Option<&spg_storage::Catalog>,
+) -> Option<Vec<String>> {
+    if let Some(cols) = &j.using_cols {
+        return Some(cols.clone());
+    }
+    if !j.natural {
+        return None;
+    }
+    let cat = cat?;
+    let right = cat.get(&j.table.name)?;
+    let right_names: Vec<&str> = right
+        .schema()
+        .columns
+        .iter()
+        .map(|c| c.name.as_str())
+        .collect();
+    // Every relation to the LEFT of this one contributes.
+    let mut common: Vec<String> = Vec::new();
+    let mut left: Vec<&spg_sql::ast::TableRef> = alloc::vec![&from.primary];
+    for other in &from.joins {
+        if core::ptr::eq(other, j) {
+            break;
+        }
+        left.push(&other.table);
+    }
+    for l in left {
+        let Some(lt) = cat.get(&l.name) else { continue };
+        for c in &lt.schema().columns {
+            if right_names.contains(&c.name.as_str()) && !common.contains(&c.name) {
+                common.push(c.name.clone());
+            }
+        }
+    }
+    Some(common)
+}
+
+/// Every column the FROM's relations bring, for typing a constant.
+pub(super) fn viewdef_columns(
+    from: &spg_sql::ast::FromClause,
+    cat: Option<&spg_storage::Catalog>,
+) -> Vec<spg_storage::ColumnSchema> {
+    let Some(cat) = cat else { return Vec::new() };
+    let mut out: Vec<spg_storage::ColumnSchema> = Vec::new();
+    for name in core::iter::once(&from.primary.name).chain(from.joins.iter().map(|j| &j.table.name))
+    {
+        if let Some(t) = cat.get(name) {
+            out.extend(t.schema().columns.iter().cloned());
+        }
+    }
+    out
+}
