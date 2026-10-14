@@ -12994,21 +12994,9 @@ pub(crate) fn generate_series_from_values(
     if arg_values.iter().any(|v| matches!(v, Value::Null)) {
         return Ok((DataType::BigInt, alloc::vec::Vec::new()));
     }
-    // PG resolves `generate_series(date, date, interval)` to the
-    // timestamp/timestamptz overload by implicitly casting each date
-    // bound up to a timestamp at midnight (verified vs live PG18.4:
-    // date args yield rows anchored at 00:00:00). SPG's TZ-naive
-    // timestamp model renders the same instants, so fold any Date
-    // bound to its midnight Timestamp (canonical `days *
-    // 86_400_000_000`, matching cast.rs `cast_to_timestamp`) before
-    // the shape match so the existing timestamp arm drives the walk.
-    // v7.39 (read01 round 76) — WHICH timestamp overload PG picks matters:
-    // `generate_series(date, date, interval)` has no date overload, and among
-    // the two candidates PG prefers the timestamptz one (timestamptz is the
-    // preferred type of the datetime category), so the column comes back
-    // `timestamp with time zone` — the rows render with a `+00` offset. A
-    // timestamptz bound obviously lands there too. Only genuinely
-    // timestamp-typed bounds keep the TZ-naive result type.
+    // a date bound is cast to midnight, and PG picks the timestamptz overload
+    // for it (the preferred type of the category), as for a timestamptz
+    // bound; only timestamp bounds keep the zone-naive result
     let empty_cols: alloc::vec::Vec<ColumnSchema> = alloc::vec::Vec::new();
     let tz = arg_values.iter().any(|v| matches!(v, Value::Date(_)))
         || args.iter().any(|a| {
@@ -13020,13 +13008,24 @@ pub(crate) fn generate_series_from_values(
             *v = Value::Timestamp(crate::conversions::date_days_to_micros(d));
         }
     }
+    // an untyped bound beside a timestamp one reads as a timestamp
+    if !tz
+        && arg_values
+            .iter()
+            .take(2)
+            .any(|v| matches!(v, Value::Timestamp(_)))
+    {
+        for (v, a) in arg_values.iter_mut().zip(args).take(2) {
+            if matches!(v, Value::Text(_)) && eval::is_unknown_string_literal(a) {
+                *v = crate::conversions::coerce_value(v.clone(), DataType::Timestamp, "", 0)?;
+            }
+        }
+    }
     match arg_values.as_slice() {
         [Value::Timestamp(start), Value::Timestamp(stop), step] => {
             let interval_step = match step {
                 Value::Interval { .. } => step.clone(),
-                // v7.38 (read01) — PG resolves an unknown-type string step
-                // (`generate_series(date, date, '2 days')`) to INTERVAL; accept
-                // a bare text step by parsing it the same way `::interval` does.
+                // an untyped step (`'2 days'`) reads as an interval
                 Value::Text(s) => crate::conversions::coerce_value(
                     Value::text(s.as_ref()),
                     DataType::Interval,

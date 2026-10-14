@@ -32,6 +32,7 @@
 
 mod bits;
 mod concat;
+mod series;
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -298,17 +299,16 @@ pub(crate) fn relation_columns(
         return Some(cols);
     }
     // `generate_series(...)` in FROM has its own field on `TableRef`; a
-    // Describe that answered no columns here broke the extended protocol.
-    // BIGINT and this naming order are what the executor projects
-    // (`join.rs`).
-    if t.generate_series_args.is_some() {
+    // Describe that answered no columns here broke the extended protocol
+    if let Some(args) = &t.generate_series_args {
         let first = t
             .unnest_column_aliases
             .first()
             .cloned()
             .or_else(|| t.alias.clone())
             .unwrap_or_else(|| t.name.clone());
-        let mut cols = alloc::vec![ColumnSchema::new(first, DataType::BigInt, true)];
+        let ty = series::series_type(args, catalog);
+        let mut cols = alloc::vec![ColumnSchema::new(first, ty, true)];
         if t.with_ordinality {
             let name = t
                 .unnest_column_aliases
