@@ -2714,6 +2714,9 @@ fn eval_cast_arm(
     if let Some(r) = crate::user_casts::apply(expr, target, &v, ctx) {
         return r;
     }
+    if let (CastTarget::TsQuery, Value::Text(s)) = (target, &v) {
+        return textsearch::cast_to_tsquery(s, ctx);
+    }
     if !ctx.mysql_dialect && !matches!(v, Value::Null) {
         cast_exists::refuse_missing(expr, target, &v, ctx.columns)?;
     }
@@ -2771,8 +2774,7 @@ fn eval_cast_arm(
             return Ok(Value::RegClass(oid, name.into_boxed_str()));
         }
     }
-    // 8.0.3 — `'mood'::regtype` and `atttypid::regtype` name a USER type
-    // too, at the oid `user_type_oids` gives it in pg_type.
+    // a user type's name and oid read as a regtype too
     if matches!(target, CastTarget::RegType)
         && let Some(cat) = ctx.catalog
         && let Value::Int(_) | Value::BigInt(_) = v
@@ -4690,17 +4692,9 @@ fn eval_function_call_positional(
         }
         return Ok(best.cloned().unwrap_or(Value::Null));
     }
-    // v7.39 (round 621) — an unadorned string literal takes the type the
-    // function's parameter asks for. `justify_interval('36 hours')` is answered
-    // by PG and was refused here, and so were `justify_days('35 days')` and
-    // `justify_hours('27 hours')` — the spelling everyone writes, since typing
-    // `INTERVAL` in front of the literal is exactly what PG saves you from.
-    //
-    // Only a LITERAL is resolved, which is the same boundary round 620 drew for
-    // the boolean connectives: `justify_interval(t)` over a TEXT column stays
-    // refused, because PG refuses it too (no such overload). The arg ASTs are
-    // needed to tell those apart, so this cannot live in the value-level
-    // dispatch — the same reason the enum witness above sits here.
+    // an untyped string literal takes the parameter's type
+    // (`justify_interval('36 hours')`); a text column is still refused, as
+    // PostgreSQL refuses it, so this needs the argument expressions
     if let Some(want) = unknown_literal_param_type(name) {
         let mut coerced = evaluated;
         for (i, a) in args.iter().enumerate() {

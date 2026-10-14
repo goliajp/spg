@@ -45,6 +45,17 @@ pub(super) fn noticed(
     Value::TsQuery(q)
 }
 
+/// `'…'::tsquery`, with the notice an empty one gives.
+pub(crate) fn cast(
+    text: &str,
+    ctx: &EvalContext<'_>,
+) -> Result<Value<'static>, crate::eval::EvalError> {
+    match crate::eval::cast::cast_value(Value::text(text), spg_sql::ast::CastTarget::TsQuery)? {
+        Value::TsQuery(q) => Ok(noticed(q, false, text, ctx)),
+        other => Ok(other),
+    }
+}
+
 /// Whether `text` holds a word the parser would hand a dictionary.
 pub(super) fn has_words(text: &str) -> bool {
     !crate::fts::tokenize(text).is_empty()

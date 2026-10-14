@@ -64,9 +64,15 @@ fn a_query_of_stopwords_is_empty_and_says_so() {
     for sql in [
         "SELECT to_tsquery('simple', '')",
         "SELECT plainto_tsquery('english', '')",
+        "SELECT ''::tsquery",
+        "SELECT CAST('' AS tsquery)",
     ] {
         assert_eq!(notices(&mut s, sql), vec![none.clone()], "{sql}");
     }
+    assert_eq!(
+        notices(&mut s, "SELECT 'cats & dogs'::tsquery"),
+        Vec::<(String, String)>::new()
+    );
     child.kill().unwrap();
     child.wait().unwrap();
 }

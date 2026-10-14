@@ -15,7 +15,7 @@ use spg_storage::{TsLexeme, TsQueryAst, Value};
 use super::{EvalContext, EvalError};
 
 mod empty;
-pub(crate) use empty::{drop_empty, tsquery_is_empty};
+pub(crate) use empty::{cast as cast_to_tsquery, drop_empty, tsquery_is_empty};
 use empty::{empty_query, has_words, noticed};
 
 /// `ts_rank([weights,] vec, query [, norm])`; see `parse_rank_args`.
