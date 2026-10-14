@@ -20216,11 +20216,9 @@ impl Parser {
                 )));
             }
             self.advance();
-            // Multi-arg unnest(a, b, …) zips the arrays in
-            // parallel, NULL-padding to the longest (PG's ROWS
-            // FROM shorthand). Lower onto the unnest channel as an
-            // internal marker call the executors unpack.
-            let expr = if srf_args.len() == 1 {
+            // unnest(a, b, …) zips the arrays through an internal call
+            let one = srf_args.len() == 1;
+            let expr = if one {
                 srf_args.pop().expect("len checked")
             } else {
                 crate::ast::Expr::FunctionCall {
@@ -20249,7 +20247,7 @@ impl Parser {
                 table_fn_call: None,
                 rows_from: None,
                 json_table: None,
-                scalar_fn_item: false,
+                scalar_fn_item: one && !with_ordinality,
                 ..Default::default()
             };
             return Ok(if correlated {
@@ -20632,9 +20630,10 @@ impl Parser {
     /// Wrap a correlated SRF table ref (`unnest(t.col)` /
     /// `generate_series(1, t.n)`) into the lateral_subquery
     /// channel: `SELECT * FROM <srf>` executes per outer row with
-    /// outer references substituted (v7.37.43-T4.5 machinery).
-    /// Uncorrelated SRFs stay on their plain channels.
+    /// outer references substituted; uncorrelated SRFs stay on their
+    /// plain channels.
     fn wrap_correlated_srf(srf: TableRef) -> TableRef {
+        let scalar_fn_item = srf.scalar_fn_item;
         let name = srf.name.clone();
         let alias = srf.alias.clone();
         let inner = crate::ast::SelectStatement {
@@ -20664,6 +20663,7 @@ impl Parser {
             name,
             alias,
             lateral_subquery: Some(Box::new(inner)),
+            scalar_fn_item,
             ..Default::default()
         }
     }

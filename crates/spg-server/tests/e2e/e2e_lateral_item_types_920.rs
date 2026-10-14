@@ -1,7 +1,9 @@
 //! 9.2.0 — the columns of a LATERAL subquery that reads the outer row have
 //! the types of what they compute, as on PostgreSQL 18.6. SPG could not run
 //! such a subquery to learn its columns and typed every one as text, so a
-//! timestamptz came back without its offset and a jsonb as json.
+//! timestamptz came back without its offset and a jsonb as json. A
+//! function item's whole row is the value the function returns, which SPG
+//! lost when the item was joined or its column renamed.
 
 use crate::e2e_drop_column_920::start;
 use crate::e2e_table_locks_920::{ok, unique_dir};
@@ -11,10 +13,13 @@ fn a_lateral_item_keeps_its_type() {
     let dir = unique_dir();
     let (mut child, mut s) = start(&dir);
     ok(&mut s, "SET TimeZone = 'UTC'");
-    ok(&mut s, "CREATE TABLE lt (id int, j jsonb, at timestamptz)");
     ok(
         &mut s,
-        "INSERT INTO lt VALUES (2, '{\"k\": [1, 2]}', '2026-01-01 00:00+00')",
+        "CREATE TABLE lt (id int, j jsonb, at timestamptz, a int[])",
+    );
+    ok(
+        &mut s,
+        "INSERT INTO lt VALUES (2, '{\"k\": [1, 2]}', '2026-01-01 00:00+00', '{4,5}')",
     );
     for (sql, want) in [
         (
@@ -32,6 +37,25 @@ fn a_lateral_item_keeps_its_type() {
         ),
     ] {
         assert_eq!(ok(&mut s, sql), [want], "{sql}");
+    }
+    // a function item's whole row is its value, joined or not, whatever its
+    // column is named; a subquery's is a record
+    for (sql, want) in [
+        (
+            "SELECT x FROM lt l, LATERAL jsonb_array_elements(l.j -> 'k') x",
+            &["1", "2"][..],
+        ),
+        ("SELECT u FROM unnest(ARRAY[4, 5]) AS u(v)", &["4", "5"]),
+        (
+            "SELECT u, u.v FROM lt l, LATERAL unnest(l.a) AS u(v)",
+            &["4|4", "5|5"],
+        ),
+        (
+            "SELECT u FROM lt l, LATERAL (SELECT * FROM unnest(l.a)) u",
+            &["(4)", "(5)"],
+        ),
+    ] {
+        assert_eq!(ok(&mut s, sql), want, "{sql}");
     }
     child.kill().unwrap();
     child.wait().unwrap();

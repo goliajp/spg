@@ -791,21 +791,19 @@ fn whole_row_composite(
         .enumerate()
         .filter_map(|(i, s)| s.name.strip_prefix(&prefix).map(|bare| (i, bare)))
         .collect();
-    // v7.39 (read01 round 78) — a FROM item that calls a function returning a
-    // BASE type has that scalar AS its row type, so a whole-row reference is the
-    // value itself, not a one-field composite. `SELECT j FROM
-    // jsonb_array_elements('[1,2]') AS j` is `1`, `2` in PG; SPG answered
-    // `(1)`, `(2)`. A one-column TABLE or subquery does NOT collapse — hence the
-    // marker, set only where the parser desugared a function item.
+    // a function returning a base type has that scalar as its row type:
+    // `SELECT j FROM jsonb_array_elements('[1,2]') j` is `1`, not `(1)`; a
+    // one-column table or subquery does not collapse, hence the marker
     if ctx.columns.len() == 1 && ctx.columns[0].scalar_row_source {
         return rehydrate_cell(0, row, ctx);
     }
-    // v7.39 (round 487) — each field goes through `rehydrate_cell`, not a
-    // raw cell read. A composite-typed COLUMN inside a whole-row reference
-    // used to come back as the stored JSON: PG18 answers `SELECT t FROM t`
-    // with `(1,10,x,"(1,one)")` and SPG answered
-    // `(1,10,x,"{""a"":1,""b"":""one""}")`. Every other route to a cell
-    // already rehydrated; this one read the row directly and skipped it.
+    if let [(i, _)] = joined.as_slice()
+        && ctx.columns[*i].scalar_row_source
+    {
+        return rehydrate_cell(*i, row, ctx);
+    }
+    // each field is rehydrated, so a composite column inside reads as
+    // `(1,one)`, not as the JSON it is stored as
     let fields: Vec<(String, Value<'static>)> = if joined.is_empty() {
         ctx.columns
             .iter()
