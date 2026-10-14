@@ -4,7 +4,8 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::{Token, TokenType, classify_into};
+use super::classify::classify_into;
+use super::{Token, TokenType};
 
 /// v7.39 (round 651) — split `text` the way PG's default parser does.
 ///
