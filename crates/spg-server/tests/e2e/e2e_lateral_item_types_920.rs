@@ -6,6 +6,7 @@
 //! lost when the item was joined or its column renamed.
 
 use crate::e2e_drop_column_920::start;
+use crate::e2e_error_position_900::refused;
 use crate::e2e_table_locks_920::{ok, unique_dir};
 
 #[test]
@@ -56,6 +57,20 @@ fn a_lateral_item_keeps_its_type() {
         ),
     ] {
         assert_eq!(ok(&mut s, sql), want, "{sql}");
+    }
+    // a qualified column a function item lacks is named with its qualifier
+    for (sql, message) in [
+        (
+            "SELECT u.nosuch FROM unnest(ARRAY[1]) u",
+            "column u.nosuch does not exist",
+        ),
+        (
+            "SELECT u.v FROM lt l, LATERAL unnest(l.a) u",
+            "column u.v does not exist",
+        ),
+    ] {
+        let (code, got, _) = refused(&mut s, sql);
+        assert_eq!((code.as_str(), got.as_str()), ("42703", message), "{sql}");
     }
     child.kill().unwrap();
     child.wait().unwrap();

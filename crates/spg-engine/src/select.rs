@@ -12187,9 +12187,8 @@ pub(crate) fn resolve_projection_column<'a>(
         {
             return Ok(Cow::Borrowed(s));
         }
-        // For multi-table schemas the qualifier is unknown only if no
-        // column bears the "<q>." prefix. For single-table, the alias
-        // mismatch alone is enough.
+        // the qualifier is unknown when no column bears its prefix, or,
+        // over one table, when it is not the alias
         let prefix = alloc::format!("{q}.");
         let qualifier_known =
             same(q, table_alias) || schema_cols.iter().any(|s| s.name.starts_with(&prefix));
@@ -12200,8 +12199,9 @@ pub(crate) fn resolve_projection_column<'a>(
                 token: c.token,
             }));
         }
-        return Err(EngineError::Eval(EvalError::ColumnNotFound {
-            name: c.name.clone(),
+        return Err(EngineError::Eval(EvalError::QualifiedColumnNotFound {
+            qualifier: q.clone(),
+            column: c.name.clone(),
             token: c.token,
         }));
     }
