@@ -422,6 +422,7 @@ mod e2e_nextval_order_920;
 mod e2e_not_null_detail_round117;
 mod e2e_notify_wire_round222;
 mod e2e_nowal_returning_round182;
+mod e2e_null_array_concat_920;
 mod e2e_numeric_array_casts_920;
 mod e2e_object_address_920;
 mod e2e_observability;

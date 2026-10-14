@@ -208,16 +208,13 @@ pub(crate) enum Step {
         dt: spg_storage::DataType,
         name: alloc::string::String,
     },
-    /// v7.37.5-A2b — `CASE [operand] WHEN x THEN y … ELSE z END`.
-    /// Each `(when, then)` branch and the optional `else` is a
-    /// pre-compiled sub-program; the executor short-circuits on the
-    /// first matching WHEN. Compiles only when **every** sub-program
-    /// is itself `fully_compilable` (so the Case never falls back to
-    /// a Subtree that would force a row materialise — profile-guided
-    /// fix for Track A `COUNT(DISTINCT CASE WHEN ...)` aggregates).
-    /// Searched form has `operand=None` and treats each WHEN as a
-    /// Bool predicate; simple form has `operand=Some(prog)` and
-    /// compares the operand value with each WHEN via `BinOp::Eq`.
+    /// `CASE [operand] WHEN x THEN y … ELSE z END`. Each `(when, then)` branch and the optional
+    /// `else` is a pre-compiled sub-program; the executor short-circuits on the first matching
+    /// WHEN. Compiles only when **every** sub-program is itself `fully_compilable` (so the Case
+    /// never falls back to a Subtree that would force a row materialise — profile-guided fix for
+    /// Track A `COUNT(DISTINCT CASE WHEN ...)` aggregates). Searched form has `operand=None` and
+    /// treats each WHEN as a Bool predicate; simple form has `operand=Some(prog)` and compares the
+    /// operand value with each WHEN via `BinOp::Eq`.
     Case {
         /// v7.38.14 — may the simple-form operand match fold text?
         ///
@@ -650,6 +647,14 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
             Some(pos) => steps.push(Step::Column(pos)),
             None => steps.push(Step::Subtree(e.clone())),
         },
+        // `||` beside an array needs the declared types when a side is NULL
+        Expr::Binary {
+            lhs,
+            op: BinOp::Concat,
+            rhs,
+        } if super::null_array_concat::involves_array(lhs, rhs, ctx) => {
+            steps.push(Step::Subtree(e.clone()));
+        }
         // a built-in spelling a user operator answers is the interpreter's
         Expr::Binary { lhs, op, rhs }
             if crate::user_operators::builtin_named::binary_claimed(*op, lhs, rhs, ctx) =>
@@ -782,15 +787,12 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
                 steps.push(Step::Subtree(e.clone()));
                 return;
             }
-            // v7.39 (round 704) — an UNKNOWN string literal against a
-            // numeric-family operand that will NOT parse as its type. PG's
-            // error for `WHERE i = 'abc'` is the input function's
-            // (`invalid input syntax for type integer: "abc"`); the VM's
-            // value-level compare can only say "operator does not exist",
-            // so this shape leaves for the tree evaluator, whose Binary
-            // arm has the Exprs and rewrites the error. Compile-time and
-            // failure-only: a literal that parses stays on the VM path
-            // and costs nothing.
+            // an UNKNOWN string literal against a numeric-family operand that will NOT parse as its
+            // type. PG's error for `WHERE i = 'abc'` is the input function's (`invalid input syntax
+            // for type integer: "abc"`); the VM's value-level compare can only say "operator does
+            // not exist", so this shape leaves for the tree evaluator, whose Binary arm has the
+            // Exprs and rewrites the error. Compile-time and failure-only: a literal that parses
+            // stays on the VM path and costs nothing.
             if cmp && unparseable_numeric_literal_cmp(lhs, rhs, ctx) {
                 steps.push(Step::Subtree(e.clone()));
                 return;
@@ -1594,14 +1596,11 @@ fn is_pure_scalar_function(name: &str) -> bool {
                 | "lpad"
                 | "rpad"
                 | "split_part"
-                // v7.39 (round 728) — the JSON constructors: pure over
-                // their arguments (JSON's number/text rendering is fixed
-                // by the format, not the session's RenderStyle — probed
-                // against the ::JSONB cast lane, already whitelisted).
-                // v7.39 (round 730) — the digest family: pure bytes-in,
-                // hex/bytea-out. count(md5(s)) was the panel's last
-                // serial-lane text cell (2.37×): the hash itself is
-                // ~40% faster than PG's per call here, and ALL of the
+                // the JSON constructors: pure over their arguments (JSON's number/text rendering is
+                // fixed by the format, not the session's RenderStyle — probed against the ::JSONB
+                // cast lane, already whitelisted). v7.39 (round 730) — the digest family: pure
+                // bytes-in, hex/bytea-out. count(md5(s)) was the panel's last serial-lane text cell
+                // (2.37×): the hash itself is ~40% faster than PG's per call here, and ALL of the
                 // loss was the missing parallel lane.
                 | "md5"
                 | "sha224"

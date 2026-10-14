@@ -25,6 +25,7 @@ use spg_storage::{ColumnSchema, Row, Value};
 
 pub(crate) mod arity;
 mod no_such_function;
+pub(crate) mod null_array_concat;
 pub(crate) use no_such_function::{NO_FUNCTION_HINT, written_function_name};
 mod array_cast;
 mod array_slices;
@@ -3663,6 +3664,11 @@ fn eval_concat_arm(
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
     use spg_sql::ast::BinOp;
+    if !ctx.mysql_dialect
+        && let Some(v) = null_array_concat::concat((lhs, &l), (rhs, &r), ctx)
+    {
+        return v;
+    }
     let tz = |e: &Expr, v: Value<'static>| timestamptz_text(e, &v, ctx).unwrap_or(v);
     let (l, r) = (tz(lhs, l), tz(rhs, r));
     if ctx.render_style != format::RenderStyle::default() {
@@ -5794,12 +5800,10 @@ pub fn eval_expr(
         | Expr::RowCmpSubquery { .. } => Err(EvalError::TypeMismatch {
             detail: "subquery reached row eval — engine resolver bug".into(),
         }),
-        // v7.30.2 (mailrs round-25) — flat `expr [NOT] IN (a, b, …)`.
-        // Iterative scan with PG three-valued logic: TRUE on the first
-        // Eq match; if nothing matched, NULL when the needle is NULL or
-        // any comparison was NULL; FALSE otherwise. Empty list (only
-        // reachable via an empty subquery result) is FALSE / TRUE even
-        // for a NULL needle — no comparison ever happens.
+        // flat `expr [NOT] IN (a, b, …)`. Iterative scan with PG three-valued logic: TRUE on the
+        // first Eq match; if nothing matched, NULL when the needle is NULL or any comparison was
+        // NULL; FALSE otherwise. Empty list (only reachable via an empty subquery result) is FALSE
+        // / TRUE even for a NULL needle — no comparison ever happens.
         Expr::InList {
             expr,
             list,
@@ -5812,11 +5816,9 @@ pub fn eval_expr(
         Expr::WindowFunction { .. } => Err(EvalError::TypeMismatch {
             detail: "window function reached row eval — engine rewrite bug".into(),
         }),
-        // v7.10.10 — `ARRAY[expr, expr, …]` constructor.
-        // v7.11.13 — element-type detection: all integers →
-        // IntArray (or BigIntArray when widening), any Text →
-        // TextArray. Non-TEXT non-integer elements (Bool, Float)
-        // stringify into TextArray as the safe default.
+        // `ARRAY[expr, expr, …]` constructor. v7.11.13 — element-type detection: all integers →
+        // IntArray (or BigIntArray when widening), any Text → TextArray. Non-TEXT non-integer
+        // elements (Bool, Float) stringify into TextArray as the safe default.
         Expr::Array(items) => eval_array_arm(items, row, ctx),
         // v7.10.12 — `arr[i]` PG-style 1-based indexing.
         // Out-of-range indices (including i ≤ 0) return NULL.
@@ -5826,11 +5828,9 @@ pub fn eval_expr(
         // extend to the array's ends. Result keeps the element
         // type; an empty window yields an empty array.
         Expr::ArraySlice { target, lo, hi } => eval_array_slice_arm(target, lo, hi, row, ctx),
-        // v7.10.12 — `x op ANY(arr)` / `x op ALL(arr)`. PG
-        // 3VL: ANY → true if any element compares-true; NULL if
-        // no true but some NULL; false otherwise. ALL: false if
-        // any compares-false; NULL if no false but some NULL;
-        // true otherwise.
+        // `x op ANY(arr)` / `x op ALL(arr)`. PG 3VL: ANY → true if any element compares-true; NULL
+        // if no true but some NULL; false otherwise. ALL: false if any compares-false; NULL if no
+        // false but some NULL; true otherwise.
         Expr::AnyAll {
             expr,
             op,
