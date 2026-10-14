@@ -796,6 +796,7 @@ mod e2e_view_reads_as_owner_920;
 mod e2e_view_rename_column_920;
 mod e2e_view_return_rules_920;
 mod e2e_view_star_920;
+mod e2e_viewdef_cast_types_920;
 mod e2e_viewdef_literal_casts_920;
 mod e2e_viewdef_single_relation_920;
 mod e2e_viewdef_without_from_920;

@@ -1,0 +1,126 @@
+//! A cast as PostgreSQL 18.6's deparse writes it: the type by its
+//! canonical name (`double precision`, `character varying(3)`,
+//! `timestamp without time zone`), a cast that changes nothing left out,
+//! and a cast constant as the analysis leaves it (`true`, `1.5`,
+//! `'2020-01-01 00:00:00+00'::timestamp with time zone`).
+
+use alloc::format;
+use alloc::string::String;
+
+use spg_sql::ast::{CastTarget, Expr};
+use spg_storage::{DataType, Value};
+
+use super::{Ctx, Parent, render_at, wrap};
+
+/// `target` by the name PostgreSQL's deparse gives it.
+pub(super) fn canonical(target: &CastTarget) -> String {
+    let written = format!("{target}");
+    let lower = written.to_ascii_lowercase();
+    let (base, arrays) = match lower.find("[]") {
+        Some(i) => (&lower[..i], &lower[i..]),
+        None => (lower.as_str(), ""),
+    };
+    let (name, mods) = match base.find('(') {
+        Some(i) => (base[..i].trim(), &base[i..]),
+        None => (base.trim(), ""),
+    };
+    let zoned = |b: &str, with: bool| {
+        format!(
+            "{b}{mods} {} time zone",
+            if with { "with" } else { "without" }
+        )
+    };
+    let named = match name {
+        "int" | "int4" | "integer" => String::from("integer"),
+        "int8" | "bigint" => String::from("bigint"),
+        "int2" | "smallint" => String::from("smallint"),
+        "float8" | "float" | "double precision" => String::from("double precision"),
+        "float4" | "real" => String::from("real"),
+        "bool" | "boolean" => String::from("boolean"),
+        "varchar" | "character varying" => format!("character varying{mods}"),
+        "char" | "character" if mods.is_empty() => String::from("character(1)"),
+        "char" | "character" => format!("character{mods}"),
+        "decimal" | "numeric" => format!("numeric{mods}"),
+        "timestamptz" => zoned("timestamp", true),
+        "timestamp" => zoned("timestamp", false),
+        "timetz" => zoned("time", true),
+        "time" => zoned("time", false),
+        // a type of its own spelling (`text`, `date`, a user type)
+        _ => return written,
+    };
+    format!("{named}{arrays}")
+}
+
+/// Whether casting `inner` to `ty` changes nothing PostgreSQL would keep:
+/// a column or a call already of exactly that type.
+fn changes_nothing(inner: &Expr, ty: &str, cx: &Ctx<'_>) -> bool {
+    matches!(inner, Expr::Column(_) | Expr::FunctionCall { .. })
+        && !ty.contains(['(', '['])
+        && crate::conversions::type_name_to_data_type(ty)
+            .is_some_and(|t| crate::describe::describe_expr_type(inner, cx.cols) == Some(t))
+}
+
+/// A string constant cast to `ty`, as PostgreSQL's analysis leaves it: an
+/// integer, a numeric or a boolean bare, a time in its own spelling. A
+/// `timestamptz` keeps the text written: PostgreSQL prints it in the zone
+/// of the session that made the view, which the stored source does not
+/// record.
+fn constant(lit: &str, ty: &str) -> String {
+    let read = |t: DataType| {
+        crate::conversions::coerce_value(Value::text(String::from(lit)), t, "", 0).ok()
+    };
+    let bare = match ty {
+        "integer" => read(DataType::Int).map(|v| crate::eval::value_to_text(&v)),
+        "numeric" => read(DataType::Numeric {
+            precision: 0,
+            scale: 0,
+        })
+        .map(|v| crate::eval::value_to_text(&v)),
+        "boolean" => match read(DataType::Bool) {
+            Some(Value::Bool(b)) => Some(String::from(if b { "true" } else { "false" })),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(v) = bare {
+        return v;
+    }
+    let shown = match ty {
+        "timestamp without time zone" => read(DataType::Timestamp),
+        _ => None,
+    }
+    .map_or_else(
+        || super::normalise_constant(lit, ty),
+        |v| crate::eval::value_to_text(&v),
+    );
+    format!("'{}'::{ty}", shown.replace('\'', "''"))
+}
+
+/// `e`, the cast of `inner` to `target`, as the deparse writes it.
+pub(super) fn render(
+    e: &Expr,
+    inner: &Expr,
+    target: &CastTarget,
+    cx: &Ctx<'_>,
+    parent: Parent,
+) -> String {
+    let ty = canonical(target);
+    if let Expr::Literal(spg_sql::ast::Literal::String(lit)) = inner {
+        return constant(lit, &ty);
+    }
+    if changes_nothing(inner, &ty, cx) {
+        return render_at(inner, cx, parent);
+    }
+    if cx.pretty {
+        // the pretty form leaves the operand bare, as PG does (`b::text`
+        // against the plain `(b)::text`)
+        wrap(
+            format!("{}::{ty}", render_at(inner, cx, Parent::Compare)),
+            cx,
+            e,
+            parent,
+        )
+    } else {
+        format!("({inner})::{ty}")
+    }
+}

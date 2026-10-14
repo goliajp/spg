@@ -35,6 +35,8 @@ use alloc::vec::Vec;
 use spg_sql::ast::{BinOp, Expr, Literal, UnOp};
 use spg_storage::{ColumnSchema, DataType};
 
+mod casts;
+
 /// The catalog form of a stored predicate, or `None` when it does not
 /// parse (the stored text then stands).
 ///
@@ -530,21 +532,7 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
         // lower case (`CHECK ((bo = true))`); SPG's Display, which is
         // also the one error messages use, spells it `TRUE`.
         Expr::Literal(Literal::Bool(b)) => String::from(if *b { "true" } else { "false" }),
-        Expr::Cast { expr, target } => match expr.as_ref() {
-            Expr::Literal(Literal::String(lit)) => {
-                format!("'{}'::{target}", lit.replace('\'', "''"))
-            }
-            // 9.0.0 — the pretty form leaves the operand bare, as PG
-            // does (`b::text` against the plain `(b)::text`). An
-            // expression operand keeps whatever parentheses it needs.
-            inner if cx.pretty => wrap(
-                format!("{}::{target}", render_at(inner, cx, Parent::Compare)),
-                cx,
-                e,
-                parent,
-            ),
-            _ => format!("{e}"),
-        },
+        Expr::Cast { expr, target } => casts::render(e, expr, target, cx, parent),
         // 9.0.0 — everything this file does not analyse. The plain form
         // is SPG's own Display, which parenthesises every operand and so
         // matches PostgreSQL's plain deparse (`(b + (d * 2))`); the
