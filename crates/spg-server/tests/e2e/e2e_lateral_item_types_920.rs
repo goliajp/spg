@@ -7,6 +7,7 @@
 
 use crate::e2e_drop_column_920::start;
 use crate::e2e_error_position_900::refused;
+use crate::e2e_from_item_describe_wire_v7410::describe_and_run;
 use crate::e2e_table_locks_920::{ok, unique_dir};
 
 #[test]
@@ -57,6 +58,24 @@ fn a_lateral_item_keeps_its_type() {
         ),
     ] {
         assert_eq!(ok(&mut s, sql), want, "{sql}");
+    }
+    // a Describe types them the same way, and arithmetic by its wider side
+    for (sql, oids) in [
+        (
+            "SELECT s.v FROM lt l, LATERAL (SELECT l.at AS v) s",
+            &[1184][..],
+        ),
+        ("SELECT q.c FROM lt l, LATERAL (SELECT l.id) AS q(c)", &[23]),
+        (
+            "SELECT q.v FROM lt l CROSS JOIN LATERAL (SELECT l.id * 2.5 AS v) AS q",
+            &[1700],
+        ),
+        (
+            "SELECT 1 * 2.5 AS a, 1 + 2::bigint AS b, 2::smallint + 1 AS c",
+            &[1700, 20, 23],
+        ),
+    ] {
+        assert_eq!(describe_and_run(&mut s, sql, &[]).oids, oids, "{sql}");
     }
     // a qualified column a function item lacks is named with its qualifier
     for (sql, message) in [

@@ -32,6 +32,7 @@
 
 mod bits;
 mod concat;
+mod lateral;
 pub(crate) mod series;
 mod set_types;
 
@@ -154,7 +155,21 @@ pub(crate) fn describe_select_columns(
                 return Vec::new();
             };
             for j in &from.joins {
-                let Some(cols) = relation_columns(&j.table, catalog, typing, &ctes, depth) else {
+                let t = &j.table;
+                let lateral = t.lateral_subquery.as_deref().and_then(|sub| {
+                    lateral::columns(
+                        sub,
+                        &t.unnest_column_aliases,
+                        &ns,
+                        catalog,
+                        typing,
+                        &ctes,
+                        depth,
+                    )
+                });
+                let Some(cols) =
+                    lateral.or_else(|| relation_columns(t, catalog, typing, &ctes, depth))
+                else {
                     return Vec::new();
                 };
                 ns.extend(cols);
@@ -1064,14 +1079,8 @@ pub(crate) fn describe_expr_in(
             })
         }
         // a function call's type, which the wire advertises, by its name
-        // v7.38.3 — PG names an unaliased function call after the
-        // FUNCTION, not `?column?`: `SELECT count(*)` describes a column
-        // called `count`, `max(a)` one called `max` (measured on PG18's
-        // own view columns). SPG's execute path already did this, so
-        // Describe and the RowDescription that arrived on Execute
-        // disagreed with each other — a client that reads names from
-        // Describe looked for `count` and was told `?column?`. Only the
-        // NAME is taken here; the type still comes from the map below.
+        // an unaliased call is named after the function (`count`), as the
+        // executed RowDescription names it
         Expr::FunctionCall { name, args, .. } => {
             function_return_shape(name, args, schema_cols)
                 .map(|mut sh| {
@@ -1080,13 +1089,8 @@ pub(crate) fn describe_expr_in(
                     }
                     sh
                 })
-                // v7.38.7 (sentori 3.1) — a call this map does not know is
-                // a USER-DEFINED function, not an unknown: the catalog
-                // carries its declared return type. Without this every
-                // `SELECT f()` described nothing at all — the whole
-                // statement, an ordinary neighbouring column included —
-                // and a UDF is reachable at ANY depth (`f() + 1`), so the
-                // answer cannot live only at the top of a select item.
+                // a call the map does not know is a user function, typed
+                // by its declared return type at any depth (`f() + 1`)
                 .or_else(|| user_function_shape(name, cat))
         }
         // v7.26 (round-20 C) — aggregate modifiers delegate to the
@@ -1167,21 +1171,9 @@ pub(crate) fn describe_expr_in(
                     nullable: true,
                 });
             }
-            // v7.39.12 — an AGGREGATE used as a window function.
-            //
-            // `count(*) OVER ()` fell through this arm's
-            // `function_return_shape`, which does not carry the
-            // aggregates, and the whole arm returned None — so the row
-            // stream declared it TEXT while the bare `count(*)` beside
-            // it declared bigint. psql aligns by the row stream's type,
-            // so the window column was the one left-aligned in a row of
-            // right-aligned numbers; sentori found it that way.
-            //
-            // The bounded set PostgreSQL fixes regardless of argument:
-            // count is bigint, and the booleans are boolean. The rest
-            // (sum, avg, min, max, …) report their argument's type,
-            // which is what the fallthrough below already does when
-            // `function_return_shape` knows the call.
+            // an aggregate as a window function: count is bigint and the
+            // boolean aggregates boolean whatever the argument; the rest
+            // take their argument's type through the fallthrough below
             if let Some(ty) = match lower.as_str() {
                 // `count(*)` is held as `count_star` so the star arity
                 // survives the AST; both spellings are one aggregate.
@@ -1276,7 +1268,12 @@ pub(crate) fn describe_expr_in(
                 }),
                 B::Concat => concat::shape(lhs, rhs, schema_cols, cat),
                 _ => {
-                    let ty = describe_expr_in(lhs, schema_cols, cat)?.ty;
+                    let mut ty = describe_expr_in(lhs, schema_cols, cat)?.ty;
+                    if matches!(op, B::Add | B::Sub | B::Mul | B::Div | B::Mod)
+                        && let Some(r) = describe_expr_in(rhs, schema_cols, cat)
+                    {
+                        ty = set_types::wider(ty, r.ty);
+                    }
                     let ty = bits::binary(op, ty).unwrap_or(ty);
                     Some(ExprShape {
                         name: "?column?".to_string(),

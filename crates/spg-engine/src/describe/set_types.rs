@@ -43,7 +43,8 @@ pub(super) fn unify<'a>(
     Some(out)
 }
 
-fn wider(a: DataType, b: DataType) -> DataType {
+/// The wider of two number types, else the first.
+pub(super) fn wider(a: DataType, b: DataType) -> DataType {
     let rank = |t: DataType| match t {
         DataType::SmallInt => Some(0),
         DataType::Int => Some(1),
