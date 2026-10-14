@@ -33,6 +33,7 @@
 mod bits;
 mod concat;
 mod lateral;
+mod qualified_star;
 pub(crate) mod series;
 mod set_types;
 
@@ -147,6 +148,7 @@ pub(crate) fn describe_select_columns(
 
     // No FROM (`SELECT 1::INT AS one`) → describe items against an
     // empty namespace; literal / cast / function items still resolve.
+    let mut widths = Vec::new();
     let ns = match &s.from {
         None => Vec::new(),
         Some(from) => {
@@ -154,6 +156,7 @@ pub(crate) fn describe_select_columns(
             else {
                 return Vec::new();
             };
+            widths.push(ns.len());
             for j in &from.joins {
                 let t = &j.table;
                 let lateral = t.lateral_subquery.as_deref().and_then(|sub| {
@@ -172,23 +175,19 @@ pub(crate) fn describe_select_columns(
                 else {
                     return Vec::new();
                 };
+                widths.push(cols.len());
                 ns.extend(cols);
             }
             ns
         }
     };
-    // `t.*` over a multi-relation FROM cannot be answered from the flat
-    // namespace — it carries no record of which columns came from which
-    // relation, so expanding it would describe every column instead of
-    // t's. NoData is the honest answer until the namespace is keyed.
-    if s.from.as_ref().is_some_and(|f| !f.joins.is_empty())
-        && s.items
-            .iter()
-            .any(|i| matches!(i, SelectItem::QualifiedWildcard(_)))
-    {
-        return Vec::new();
-    }
-    let out = describe_select_items(&s.items, &ns, catalog, typing);
+    let star = |i: &SelectItem| matches!(i, SelectItem::QualifiedWildcard(_));
+    let out = match s.from.as_ref().filter(|f| !f.joins.is_empty()) {
+        Some(from) if s.items.iter().any(star) => {
+            qualified_star::items(&s.items, from, &widths, &ns, catalog, typing)
+        }
+        _ => describe_select_items(&s.items, &ns, catalog, typing),
+    };
     if out.is_empty() {
         return out;
     }

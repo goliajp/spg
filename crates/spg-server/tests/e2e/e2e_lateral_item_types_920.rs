@@ -74,6 +74,15 @@ fn a_lateral_item_keeps_its_type() {
             "SELECT 1 * 2.5 AS a, 1 + 2::bigint AS b, 2::smallint + 1 AS c",
             &[1700, 20, 23],
         ),
+        // `t.*` over several items is t's columns
+        (
+            "SELECT s.* FROM lt l, LATERAL (SELECT * FROM lt l2 WHERE l2.id = l.id) s",
+            &[23, 3802, 1184, 1007],
+        ),
+        (
+            "SELECT l.*, x.id FROM lt l JOIN lt x ON true",
+            &[23, 3802, 1184, 1007, 23],
+        ),
     ] {
         assert_eq!(describe_and_run(&mut s, sql, &[]).oids, oids, "{sql}");
     }

@@ -27,6 +27,8 @@ const AGREE: &[&str] = &[
     // Bare `id` is ambiguous across the two relations, as it is in PG.
     "SELECT wb.id, wc.h FROM wb JOIN wc ON wb.id = wc.id",
     "SELECT * FROM wb JOIN wc ON wb.id = wc.id",
+    // 9.2.0 — `wb.*` over a join is wb's columns alone.
+    "SELECT wb.* FROM wb JOIN wc ON wb.id = wc.id",
     "SELECT s.id FROM (SELECT id FROM wb) s",
     "SELECT id FROM wb UNION SELECT id FROM wc",
     "WITH c AS (SELECT id FROM wb) SELECT id FROM c",
@@ -92,19 +94,4 @@ fn round462_a_relation_cycle_does_not_hang_describe() {
     let stmt = e.prepare("SELECT id FROM does_not_exist").unwrap();
     let (_, described) = e.describe_prepared(&stmt);
     assert_eq!(described.len(), 0);
-}
-
-#[test]
-fn round462_qualified_star_over_a_join_declares_nothing() {
-    // The namespace Describe builds is flat, so `wb.*` cannot be told from
-    // `wc.*` — refusing beats describing every column as if they were wb's.
-    let mut e = seeded();
-    let stmt = e
-        .prepare("SELECT wb.* FROM wb JOIN wc ON wb.id = wc.id")
-        .unwrap();
-    let (_, described) = e.describe_prepared(&stmt);
-    assert!(
-        described.is_empty(),
-        "a qualified star over a join must not be described from a flat namespace"
-    );
 }
