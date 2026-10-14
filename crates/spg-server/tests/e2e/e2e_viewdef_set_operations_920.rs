@@ -2,8 +2,9 @@
 //! it out: each arm on lines of its own and the operator between them on
 //! a line of its own, the arms' columns named by their relation (`t.x`),
 //! a later arm's columns named as the first arm's (`u.z AS x`), an untyped
-//! string constant cast to text, and an ORDER BY after the last arm. SPG
-//! wrote the stored body on one line.
+//! string constant cast to text, an ORDER BY after the last arm, and a
+//! nested operation in parentheses, indented eight more. SPG wrote the
+//! stored body on one line.
 
 use crate::e2e_drop_column_920::{one, start};
 use crate::e2e_table_locks_920::{ok, unique_dir};
@@ -50,6 +51,44 @@ fn a_set_operation_view_is_laid_out() {
         ),
     ] {
         assert_eq!(one(&mut s, sql), want, "{sql}");
+    }
+    // a nested operation in parentheses, indented eight more
+    for (name, body, want) in [
+        (
+            "v1",
+            "SELECT 1 AS a INTERSECT SELECT 2 EXCEPT SELECT 3",
+            "(\n         SELECT 1 AS a\n        INTERSECT\n         SELECT 2 AS a\n) EXCEPT\n SELECT 3 AS a;",
+        ),
+        (
+            "v2",
+            "SELECT 1 AS a UNION SELECT 2 INTERSECT SELECT 3",
+            " SELECT 1 AS a\nUNION (\n         SELECT 2 AS a\n        INTERSECT\n         SELECT 3 AS a\n);",
+        ),
+        (
+            "v3",
+            "SELECT x FROM t UNION SELECT z FROM u UNION ALL SELECT 7",
+            "(\n         SELECT t.x\n           FROM t\n        UNION\n         SELECT u.z AS x\n           FROM u\n) UNION ALL\n SELECT 7 AS x;",
+        ),
+        (
+            "v6",
+            "(SELECT 1 AS a UNION SELECT 2) INTERSECT (SELECT 3 EXCEPT SELECT 4)",
+            "(\n         SELECT 1 AS a\n        UNION\n         SELECT 2 AS a\n) INTERSECT (\n         SELECT 3 AS a\n        EXCEPT\n         SELECT 4 AS a\n);",
+        ),
+        (
+            "v7",
+            "SELECT x FROM t INTERSECT SELECT z FROM u INTERSECT SELECT 7",
+            " SELECT t.x\n   FROM t\nINTERSECT\n SELECT u.z AS x\n   FROM u\nINTERSECT\n SELECT 7 AS x;",
+        ),
+    ] {
+        ok(&mut s, &format!("CREATE VIEW {name} AS {body}"));
+        assert_eq!(
+            one(
+                &mut s,
+                &format!("SELECT pg_get_viewdef('{name}'::regclass)")
+            ),
+            want,
+            "{name}"
+        );
     }
     child.kill().unwrap();
     child.wait().unwrap();

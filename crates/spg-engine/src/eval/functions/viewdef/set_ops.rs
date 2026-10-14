@@ -1,48 +1,119 @@
 //! A view over a set operation, laid out arm by arm.
 
 use super::*;
+use alloc::boxed::Box;
 
-/// A set operation whose arms are all joined the same way (`UNION`,
-/// `UNION ALL`, `EXCEPT`), as PostgreSQL lays it out: each arm on lines
-/// of its own, its columns named by their relation, a later arm's columns
-/// named as the first arm's, and an untyped string constant cast to text.
-/// `INTERSECT`, which PostgreSQL nests in parentheses, is not laid out.
+/// A set operation as PostgreSQL lays it out: each arm on lines of its own,
+/// its columns named by their relation, a later arm's columns named as the
+/// first arm's, an untyped string constant cast to text, and a nested
+/// operation in parentheses, indented eight more: on the left unless it is
+/// the same operation, on the right always.
 pub(super) fn set_operation_text(
     stmt: &spg_sql::ast::SelectStatement,
     cat: Option<&spg_storage::Catalog>,
     qualify_in: Option<&spg_storage::Catalog>,
     pretty: bool,
 ) -> Option<String> {
-    use spg_sql::ast::UnionKind as K;
-    let word = match stmt.unions.first()?.0 {
-        K::Distinct => "UNION",
-        K::All => "UNION ALL",
-        K::Except => "EXCEPT",
-        K::ExceptAll => "EXCEPT ALL",
-        _ => return None,
-    };
-    let first_kind = stmt.unions.first()?.0;
-    if stmt.unions.iter().any(|(k, _)| *k != first_kind) {
-        return None;
-    }
     let mut first = stmt.clone();
     first.unions.clear();
     first.order_by.clear();
     let names: Vec<String> = first.items.iter().map(output_name).collect::<Option<_>>()?;
-    let arms = core::iter::once(first).chain(stmt.unions.iter().map(|(_, a)| a.clone()));
-    let mut parts = Vec::new();
-    for (n, mut arm) in arms.enumerate() {
-        qualify_columns(&mut arm);
-        cast_string_constants(&mut arm);
-        parts.push(select_text(
-            &arm,
-            cat,
-            qualify_in,
-            pretty,
-            (n > 0).then_some(&names[..]),
-        )?);
+    let tree = fold(Node::Leaf(Box::new(first)), &stmt.unions);
+    let mut arm = Arm {
+        names: &names,
+        seen: 0,
+        cat,
+        qualify_in,
+        pretty,
+    };
+    arm.render(&tree, 0)
+}
+
+enum Node {
+    Leaf(Box<spg_sql::ast::SelectStatement>),
+    Op(spg_sql::ast::UnionKind, Box<Node>, Box<Node>),
+}
+
+/// The chain folded from the left; a peer carrying its own chain is the
+/// right operand, except a chain of the same INTERSECT, which reads the
+/// same either way and is written without parentheses.
+fn fold(
+    mut left: Node,
+    chain: &[(spg_sql::ast::UnionKind, spg_sql::ast::SelectStatement)],
+) -> Node {
+    use spg_sql::ast::UnionKind as K;
+    for (k, peer) in chain {
+        let mut head = peer.clone();
+        let rest = core::mem::take(&mut head.unions);
+        let flat = matches!(k, K::Intersect | K::IntersectAll) && rest.iter().all(|(r, _)| r == k);
+        left = if flat {
+            fold(
+                Node::Op(*k, Box::new(left), Box::new(Node::Leaf(Box::new(head)))),
+                &rest,
+            )
+        } else {
+            Node::Op(
+                *k,
+                Box::new(left),
+                Box::new(fold(Node::Leaf(Box::new(head)), &rest)),
+            )
+        };
     }
-    Some(parts.join(&alloc::format!("\n{word}\n")))
+    left
+}
+
+struct Arm<'a> {
+    names: &'a [String],
+    seen: usize,
+    cat: Option<&'a spg_storage::Catalog>,
+    qualify_in: Option<&'a spg_storage::Catalog>,
+    pretty: bool,
+}
+
+impl Arm<'_> {
+    fn render(&mut self, node: &Node, indent: usize) -> Option<String> {
+        use spg_sql::ast::UnionKind as K;
+        let pad = " ".repeat(indent);
+        let (k, l, r) = match node {
+            Node::Leaf(arm) => {
+                let mut arm = (**arm).clone();
+                qualify_columns(&mut arm);
+                cast_string_constants(&mut arm);
+                let names = (self.seen > 0).then_some(self.names);
+                self.seen += 1;
+                let text = select_text(&arm, self.cat, self.qualify_in, self.pretty, names)?;
+                return Some(
+                    text.lines()
+                        .map(|l| alloc::format!("{pad}{l}"))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                );
+            }
+            Node::Op(k, l, r) => (k, l, r),
+        };
+        let word = match k {
+            K::Distinct => "UNION",
+            K::All => "UNION ALL",
+            K::Intersect => "INTERSECT",
+            K::IntersectAll => "INTERSECT ALL",
+            K::Except => "EXCEPT",
+            K::ExceptAll => "EXCEPT ALL",
+        };
+        let mut out = match &**l {
+            Node::Op(lk, ..) if lk != k => {
+                alloc::format!("{pad}(\n{}\n{pad}) {word}", self.render(l, indent + 8)?)
+            }
+            _ => alloc::format!("{}\n{pad}{word}", self.render(l, indent)?),
+        };
+        match &**r {
+            Node::Op(..) => out.push_str(&alloc::format!(
+                " (\n{}\n{pad})",
+                self.render(r, indent + 8)?
+            )),
+            Node::Leaf(_) => out.push_str(&alloc::format!("\n{}", self.render(r, indent)?)),
+        }
+        Some(out)
+    }
 }
 
 /// The name an output column takes: its alias, or its column's name.
