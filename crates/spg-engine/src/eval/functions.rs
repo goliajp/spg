@@ -15106,21 +15106,20 @@ fn apply_function_dispatch(
                 Value::Null => return Ok(Value::Null),
                 _ => return Err(EvalError::TypeMismatch { detail: "ts_lexize() takes 2 TEXT args".into() }),
             };
-            let Some(dict) = crate::fts::TsDict::from_name(dict) else {
+            let Some(dict) = crate::fts::names::dictionary(dict) else {
                 return Err(EvalError::TypeMismatch {
                     detail: alloc::format!("text search dictionary \"{dict}\" does not exist"),
                 });
             };
-            let lexeme = if token.is_empty() {
-                String::new()
-            } else {
-                dict.lexize(&token).unwrap_or_default()
-            };
-            Ok(Value::TextArray(if lexeme.is_empty() {
-                alloc::vec::Vec::new()
-            } else {
-                alloc::vec![Some(lexeme)]
-            }))
+            // a stopword is an empty array, a word not recognised NULL
+            match dict.lexize(&token) {
+                _ if token.is_empty() => Ok(Value::TextArray(alloc::vec::Vec::new())),
+                crate::fts::Lexized::Lexeme(l) if !l.is_empty() => {
+                    Ok(Value::TextArray(alloc::vec![Some(l)]))
+                }
+                crate::fts::Lexized::Unknown => Ok(Value::Null),
+                _ => Ok(Value::TextArray(alloc::vec::Vec::new())),
+            }
         }
         "tsquery_phrase" => {
             if args.len() != 2 && args.len() != 3 {

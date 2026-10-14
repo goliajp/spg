@@ -60,6 +60,7 @@ mod shadowing;
 pub mod signature;
 mod statistics_ext;
 mod ts_configs;
+mod ts_dicts;
 mod type_names;
 mod type_refs;
 mod user_casts;
@@ -84,6 +85,7 @@ pub use schema_acls::DefaultAclKey;
 pub use sequence::SequenceDef;
 pub use statistics_ext::StatisticsExtDef;
 pub use ts_configs::TsConfigDef;
+pub use ts_dicts::TsDictDef;
 pub use type_refs::TypeUse;
 pub use user_casts::{CastDef, cast_key};
 pub use user_operators::{OperatorDef, OperatorKey, operator_oid_key};
@@ -2246,15 +2248,12 @@ pub struct TableSchema {
     /// in catalog FILE_VERSION 72+; older catalogs deserialise with an empty
     /// vec.
     pub exclusion_constraints: Vec<ExclusionConstraint>,
-    /// v7.13.0 — `CHECK (<expr>)` predicates declared on this
-    /// table. Both column-level inline `CHECK (…)` and
-    /// table-level `CHECK (…)` fold into this list. Each entry
-    /// is the AST Expr's `Display` form, re-parsed on every
-    /// INSERT/UPDATE and evaluated against the candidate row.
-    /// A false / NULL result rejects the mutation (PG semantics).
-    /// Persisted in catalog FILE_VERSION 23+. Older catalogs
-    /// deserialise with an empty vec. v7.39 (read01 round 48) — each entry
-    /// now carries the user's constraint name too (FILE_VERSION 60+).
+    /// `CHECK (<expr>)` predicates declared on this table. Both column-level inline `CHECK (…)` and
+    /// table-level `CHECK (…)` fold into this list. Each entry is the AST Expr's `Display` form,
+    /// re-parsed on every INSERT/UPDATE and evaluated against the candidate row. A false / NULL
+    /// result rejects the mutation (PG semantics). Persisted in catalog FILE_VERSION 23+. Older
+    /// catalogs deserialise with an empty vec. v7.39 (read01 round 48) — each entry now carries the
+    /// user's constraint name too (FILE_VERSION 60+).
     pub checks: Vec<CheckConstraint>,
     /// v7.37.6-B — declarative partition role(sentori Epic 2 P0).
     /// `None` = 普通表(后向兼容,< v49 catalog 默认 None)。
@@ -2458,16 +2457,13 @@ impl PartitionBound {
     }
 }
 
-/// v7.9.19 — composite UNIQUE / PRIMARY KEY constraint persisted
-/// on the table schema. The leading column always has a BTree
-/// index (created at CREATE TABLE time); INSERT enforcement
-/// scans that index for collisions on the full column tuple.
-/// v7.39 (read01 round 48) — a `CHECK` constraint: the SQL name the user
-/// gave it (via `ADD CONSTRAINT <name> CHECK (...)` or the inline
-/// `CONSTRAINT <name> CHECK (...)` form) plus the predicate source. `None`
-/// name = unnamed, in which case `pg_constraint` synthesises PG's
-/// `<table>_<col>_check` form. Names are persisted in the constraint-name
-/// appendix (FILE_VERSION 60+); older catalogs deserialise with `None`.
+/// Composite UNIQUE / PRIMARY KEY constraint persisted on the table schema. The leading column
+/// always has a BTree index (created at CREATE TABLE time); INSERT enforcement scans that index for
+/// collisions on the full column tuple. v7.39 (read01 round 48) — a `CHECK` constraint: the SQL
+/// name the user gave it (via `ADD CONSTRAINT <name> CHECK (...)` or the inline `CONSTRAINT <name>
+/// CHECK (...)` form) plus the predicate source. `None` name = unnamed, in which case
+/// `pg_constraint` synthesises PG's `<table>_<col>_check` form. Names are persisted in the
+/// constraint-name appendix (FILE_VERSION 60+); older catalogs deserialise with `None`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckConstraint {
     pub name: Option<String>,
@@ -2689,15 +2685,12 @@ pub enum IndexKey {
     /// charged to numeric keys, which are new, instead of to every index
     /// that existed already.
     Numeric(alloc::boxed::Box<NumericKey>),
-    /// v7.38.1 (L12) — a NULL component INSIDE a composite key, and
-    /// nothing else. `IndexKey::from_value(Value::Null)` still returns
-    /// `None`, so single-column B-trees never hold one, and no probe
-    /// path ever BUILDS one (`col = NULL` is not a match in SQL) — the
-    /// variant is only reachable through a composite key's component
-    /// list, where it exists so that a row like `(2, 3, NULL)` stays
-    /// findable by a PREFIX probe on `(w, d)`. Declared last: slice
-    /// `Ord` then sorts NULL components after every value, PG's
-    /// NULLS LAST.
+    /// A NULL component INSIDE a composite key, and nothing else.
+    /// `IndexKey::from_value(Value::Null)` still returns `None`, so single-column B-trees never
+    /// hold one, and no probe path ever BUILDS one (`col = NULL` is not a match in SQL) — the
+    /// variant is only reachable through a composite key's component list, where it exists so that
+    /// a row like `(2, 3, NULL)` stays findable by a PREFIX probe on `(w, d)`. Declared last: slice
+    /// `Ord` then sorts NULL components after every value, PG's NULLS LAST.
     Null,
 }
 
@@ -5769,6 +5762,7 @@ pub struct Catalog {
     user_casts: CowMeta<BTreeMap<(String, String), CastDef>>,
     user_operators: CowMeta<BTreeMap<OperatorKey, OperatorDef>>,
     event_triggers: CowMeta<BTreeMap<String, EventTriggerDef>>,
+    ts_dicts: CowMeta<BTreeMap<String, TsDictDef>>,
     /// A view's `WITH (…)` options besides `check_option`, by its oid.
     view_options: CowMeta<BTreeMap<u32, Vec<(String, String)>>>,
     /// The role that created each view and user-defined type (`relowner`,
@@ -6366,6 +6360,7 @@ impl Catalog {
             user_casts: CowMeta::inline(BTreeMap::new()),
             user_operators: CowMeta::inline(BTreeMap::new()),
             event_triggers: CowMeta::inline(BTreeMap::new()),
+            ts_dicts: CowMeta::inline(BTreeMap::new()),
             view_options: CowMeta::inline(BTreeMap::new()),
             object_owners: CowMeta::inline(BTreeMap::new()),
             oids: CowMeta::inline(BTreeMap::new()),
@@ -9891,8 +9886,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// routine argument defaults; v117 the element length a `char(n)[]` / `varchar(n)[]`
 /// column declares; v118 a number for each database `CREATE DATABASE` made; v119 the
 /// privileges on a view's columns; v120 the casts `CREATE CAST` made; v121 its operators;
-/// v122 its event triggers.
-const FILE_VERSION: u8 = 122;
+/// v122 its event triggers; v123 its text search dictionaries.
+const FILE_VERSION: u8 = 123;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -11504,6 +11499,7 @@ impl Catalog {
             self.write_user_casts(&mut out);
             self.write_user_operators(&mut out);
             self.write_event_triggers(&mut out);
+            self.write_ts_dicts(&mut out);
         }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
@@ -12135,6 +12131,9 @@ impl Catalog {
         }
         if version >= 122 {
             cat.read_event_triggers(&mut cur)?;
+        }
+        if version >= 123 {
+            cat.read_ts_dicts(&mut cur)?;
         }
         // every table read back learns the database collation, which is
         // written after the tables: each decides which indexes key under it

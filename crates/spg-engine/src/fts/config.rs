@@ -27,6 +27,13 @@ impl Lang {
         }
     }
 
+    /// By its name, as a dictionary's LANGUAGE or STOPWORDS names it.
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::English, Self::French, Self::German, Self::Spanish]
+            .into_iter()
+            .find(|l| l.name().eq_ignore_ascii_case(name.trim()))
+    }
+
     fn is_stopword(self, w: &str) -> bool {
         use crate::fts_stop::{DE_STOP, ES_STOP, FR_STOP, is_stop};
         match self {
@@ -47,14 +54,32 @@ impl Lang {
     }
 }
 
-/// A dictionary SPG performs. Each one recognises every token it is
-/// offered (a stopword is recognised and yields nothing), so in a chain
-/// the first dictionary decides.
+/// What a dictionary makes of a word.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lexized {
+    Lexeme(String),
+    /// Recognised, and yields nothing; it still takes a position.
+    Stop,
+    /// Not recognised: the next dictionary in the chain is asked.
+    Unknown,
+}
+
+/// A dictionary SPG performs. A built-in one recognises every token it is
+/// offered; one `CREATE TEXT SEARCH DICTIONARY` made on the `simple`
+/// template with `ACCEPT = false` recognises only its stopwords.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TsDict {
     Simple,
     Stem(Lang),
+    /// One made here, by its oid: `stem` for the `snowball` template,
+    /// none for `simple`.
+    Made {
+        oid: u32,
+        stem: Option<Lang>,
+        stop: Option<Lang>,
+        accept: bool,
+    },
 }
 
 impl TsDict {
@@ -76,28 +101,47 @@ impl TsDict {
         Self::ALL.iter().find(|d| d.2 == bare).map(|d| d.1)
     }
 
-    pub fn name(self) -> &'static str {
-        Self::ALL.iter().find(|d| d.1 == self).map_or("", |d| d.2)
+    pub fn name(self) -> String {
+        match self {
+            Self::Made { oid, .. } => super::names::dictionary_name(oid).unwrap_or_default(),
+            _ => Self::ALL
+                .iter()
+                .find(|d| d.1 == self)
+                .map_or_else(String::new, |d| String::from(d.2)),
+        }
     }
 
     pub fn oid(self) -> i64 {
-        Self::ALL.iter().find(|d| d.1 == self).map_or(0, |d| d.0)
+        match self {
+            Self::Made { oid, .. } => i64::from(oid),
+            _ => Self::ALL.iter().find(|d| d.1 == self).map_or(0, |d| d.0),
+        }
     }
 
-    /// What this dictionary makes of a lowercased word: `None` for a
-    /// stopword, which still takes a position.
-    pub fn lexize(self, w: &str) -> Option<String> {
+    /// What this dictionary makes of a lowercased word.
+    pub fn lexize(self, w: &str) -> Lexized {
         match self {
-            Self::Stem(lang) if lang.is_stopword(w) => None,
-            _ => Some(self.stem(w)),
+            Self::Stem(lang) if lang.is_stopword(w) => Lexized::Stop,
+            Self::Made {
+                stop: Some(lang), ..
+            } if lang.is_stopword(w) => Lexized::Stop,
+            Self::Made {
+                stem: None,
+                accept: false,
+                ..
+            } => Lexized::Unknown,
+            _ => Lexized::Lexeme(self.stem(w)),
         }
     }
 
     /// `w` stemmed, stopword or not.
     pub fn stem(self, w: &str) -> String {
         match self {
-            Self::Simple => String::from(w),
-            Self::Stem(lang) => lang.stem(w),
+            Self::Simple | Self::Made { stem: None, .. } => String::from(w),
+            Self::Stem(lang)
+            | Self::Made {
+                stem: Some(lang), ..
+            } => lang.stem(w),
         }
     }
 }
@@ -176,23 +220,38 @@ impl TsConfig {
         }
     }
 
-    /// The dictionary that decides a token of type `ty`, or `None` when
-    /// the type is mapped to none and the token yields nothing.
+    /// The dictionary that decides a token of type `ty` first in line, or
+    /// `None` when the type is mapped to none and the token yields nothing.
     pub fn dictionary(&self, ty: TokenType) -> Option<TsDict> {
-        match self {
-            Self::Mapped(map) => map.chain(ty).first().copied(),
-            _ => ty.builtin_dictionary(self.lang()),
-        }
+        self.chain(ty).first().copied()
     }
 
-    /// A lowercased query word through the dictionary of its token type:
-    /// `None` for a stopword. A word of a type mapped to nothing is kept.
+    /// A lowercased word of type `ty` through its chain: the first
+    /// dictionary that recognises it decides, and the one asked last is
+    /// named; `None` when the type is mapped to no dictionary.
+    pub fn lexize_token(&self, ty: TokenType, w: &str) -> Option<(TsDict, Lexized)> {
+        let chain = self.chain(ty);
+        let mut last = None;
+        for dict in chain {
+            let r = dict.lexize(w);
+            if r != Lexized::Unknown {
+                return Some((dict, r));
+            }
+            last = Some((dict, r));
+        }
+        last
+    }
+
+    /// A lowercased query word through its token type's chain: `None` for a
+    /// stopword or a word no dictionary recognises. A word of a type mapped
+    /// to nothing is kept.
     pub fn lexize_word(&self, w: &str) -> Option<String> {
         let ty = tokenize_typed(w)
             .first()
             .map_or(TokenType::AsciiWord, |t| t.ty);
-        match self.dictionary(ty) {
-            Some(dict) => dict.lexize(w),
+        match self.lexize_token(ty, w) {
+            Some((_, Lexized::Lexeme(l))) => Some(l),
+            Some(_) => None,
             None => Some(String::from(w)),
         }
     }

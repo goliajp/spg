@@ -22,6 +22,7 @@ impl AlterObjectKind {
             Self::Conversion => "CONVERSION",
             Self::Collation => "COLLATION",
             Self::TsConfig => "TEXT SEARCH CONFIGURATION",
+            Self::TsDict => "TEXT SEARCH DICTIONARY",
             Self::Aggregate => "AGGREGATE",
             Self::Database => "DATABASE",
             Self::Statistics => "STATISTICS",
@@ -41,6 +42,7 @@ impl AlterObjectKind {
             Self::Conversion => "ALTER CONVERSION",
             Self::Collation => "ALTER COLLATION",
             Self::TsConfig => "ALTER TEXT SEARCH CONFIGURATION",
+            Self::TsDict => "ALTER TEXT SEARCH DICTIONARY",
             Self::Aggregate => "ALTER AGGREGATE",
             Self::Database => "ALTER DATABASE",
             Self::Statistics => "ALTER STATISTICS",
@@ -54,6 +56,7 @@ impl AlterObjectKind {
             Self::Conversion => "DROP CONVERSION",
             Self::Collation => "DROP COLLATION",
             Self::TsConfig => "DROP TEXT SEARCH CONFIGURATION",
+            Self::TsDict => "DROP TEXT SEARCH DICTIONARY",
             Self::Statistics => "DROP STATISTICS",
             _ => "DROP",
         }
@@ -162,6 +165,26 @@ pub(crate) fn fmt(stmt: &Statement, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             write!(
                 f,
                 "CREATE TEXT SEARCH CONFIGURATION {name} ({})",
+                options.join(", ")
+            )
+        }
+        Statement::CreateTsDictionary { name, options }
+        | Statement::AlterTsDictionary { name, options } => {
+            let verb = match stmt {
+                Statement::CreateTsDictionary { .. } => "CREATE",
+                _ => "ALTER",
+            };
+            let options: Vec<String> = options
+                .iter()
+                .map(|(k, v)| match v {
+                    Some(v) => alloc::format!("{k} = {}", quote_ident(v)),
+                    None => k.clone(),
+                })
+                .collect();
+            let name = quote_ident(name);
+            write!(
+                f,
+                "{verb} TEXT SEARCH DICTIONARY {name} ({})",
                 options.join(", ")
             )
         }

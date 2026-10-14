@@ -403,14 +403,11 @@ impl Engine {
             if !self.world.is_shared() {
                 self.world.commit_epoch = self.world.commit_epoch.wrapping_add(1);
             }
-            // v7.39 (round 306) — large-object descriptors live only as
-            // long as the transaction that opened them, so this is
-            // exactly where they die: an autocommit statement (the
-            // implicit transaction just ended) or the COMMIT / ROLLBACK
-            // that closed the slot. Numbering restarts from 0, as PG's
-            // does. Same per-slot witness as the epoch bump above —
-            // another connection's open transaction must not keep this
-            // one's descriptors alive.
+            // large-object descriptors live only as long as the transaction that opened them, so
+            // this is exactly where they die: an autocommit statement (the implicit transaction
+            // just ended) or the COMMIT / ROLLBACK that closed the slot. Numbering restarts from 0,
+            // as PG's does. Same per-slot witness as the epoch bump above — another connection's
+            // open transaction must not keep this one's descriptors alive.
             self.sess_mut().lo_descriptors.clear();
             self.sess_mut().lo_next_fd = 0;
         }
@@ -1838,16 +1835,12 @@ impl Engine {
         // and evaluated the predicate on every row of its first statement
         // (`SELECT … FOR UPDATE`, 0.28 ms against PostgreSQL's 0.07).
         crate::constfold::fold_statement(&mut stmt);
-        // v7.16.0 — set `current_tx` for the duration of the
-        // dispatch so the `exec_*` helpers see the right TX
-        // slot (matches what `execute_in_with_cancel` does for
-        // simple-query). Pre-v7.16 the simple-query path
-        // worked because every public entry point routed
-        // through `execute_in_with_cancel`; the prepared path
-        // skipped the wrap and so its INSERTs/UPDATEs landed
-        // in the no-tx default slot, silently invisible to a
-        // BEGIN/COMMIT-bracketed flow. Caught by spg-sqlx's
-        // first transaction-visibility test.
+        // set `current_tx` for the duration of the dispatch so the `exec_*` helpers see the right
+        // TX slot (matches what `execute_in_with_cancel` does for simple-query). Pre-v7.16 the
+        // simple-query path worked because every public entry point routed through
+        // `execute_in_with_cancel`; the prepared path skipped the wrap and so its INSERTs/UPDATEs
+        // landed in the no-tx default slot, silently invisible to a BEGIN/COMMIT-bracketed flow.
+        // Caught by spg-sqlx's first transaction-visibility test.
         let saved = self.current_tx;
         self.current_tx = Some(tx_id);
         // v7.38 Epic P (panic isolation) — Slice 2: route the
@@ -2626,15 +2619,11 @@ impl Engine {
                 affected: 0,
                 modified_catalog: false,
             }),
-            // v7.16.2 — DO $$ ... $$ block. mailrs round-10 A.2
-            // — the pre-v7.9.27 no-op SILENTLY swallowed every
-            // mailrs migrate-038/-040/-042 idempotent rename
-            // (the IF EXISTS … THEN ALTER … END block never
-            // ran). v7.16.2 dispatches to exec_do_block which
-            // runs the PlPgSqlBlock at top level via the same
-            // execute_stmts machinery the trigger executor
-            // uses (NEW=None, OLD=None — DO blocks have no
-            // row context).
+            // DO $$ ... $$ block. mailrs round-10 A.2 — the pre-v7.9.27 no-op SILENTLY swallowed
+            // every mailrs migrate-038/-040/-042 idempotent rename (the IF EXISTS … THEN ALTER …
+            // END block never ran). v7.16.2 dispatches to exec_do_block which runs the PlPgSqlBlock
+            // at top level via the same execute_stmts machinery the trigger executor uses
+            // (NEW=None, OLD=None — DO blocks have no row context).
             Statement::DoBlock(body) => self.exec_do_block(body, "inline_code_block"),
             // v7.14.0 — empty-statement no-op for pg_dump /
             // mysqldump preamble lines that collapse to nothing
@@ -2750,6 +2739,16 @@ impl Engine {
                 kind: spg_sql::ast::AlterObjectKind::Collation,
                 ..
             }) => self.exec_collation_statement(s),
+            ref s @ (Statement::CreateTsDictionary { .. }
+            | Statement::AlterTsDictionary { .. }
+            | Statement::DropObjects {
+                kind: spg_sql::ast::AlterObjectKind::TsDict,
+                ..
+            }
+            | Statement::AlterObjectSetSchema {
+                kind: spg_sql::ast::AlterObjectKind::TsDict,
+                ..
+            }) => self.exec_ts_dict_statement(s),
             ref s @ (Statement::CreateTsConfig { .. }
             | Statement::AlterTsMapping { .. }
             | Statement::DropObjects {

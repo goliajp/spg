@@ -163,14 +163,14 @@ impl Engine {
                 }
                 Err(_) => return Ok(None),
             },
+            K::TsDict => return self.require_ts_dict_owner(name),
             K::Schema => return Ok(None),
             K::Statistics => return self.require_statistics_alter(name),
         };
         self.require_owner(owner, || what).map(|()| Some(schema))
     }
 
-    /// Refuse unless the current role may act as the owner of the object
-    /// filed under `key`; no key is a built-in, the bootstrap superuser's.
+    /// Refuse unless the current role may act as the owner of the object under `key` (none: a built-in).
     pub(crate) fn require_key_owner(
         &self,
         owned: Owned,
@@ -187,8 +187,7 @@ impl Engine {
         self.require_owner(owner, what)
     }
 
-    /// [`Self::require_key_owner`], naming the object as the statement
-    /// wrote it, as `DROP` and `COMMENT ON` do.
+    /// [`Self::require_key_owner`], naming the object as written, as `DROP` and `COMMENT ON` do.
     pub(crate) fn require_written_owner(
         &self,
         owned: Owned,

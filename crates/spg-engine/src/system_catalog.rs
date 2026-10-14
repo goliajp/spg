@@ -21601,7 +21601,7 @@ pub(crate) fn catalog_relation_columns(name: &str, cat: &Catalog) -> Option<Vec<
         "pg_ts_config" => synth_pg_ts_config(cat, &RoleDirectory::for_shape_only()).0,
         "pg_aggregate" => synth_pg_aggregate(cat, false).0,
         "pg_ts_config_map" => synth_pg_ts_config_map(cat).0,
-        "pg_ts_dict" => synth_pg_ts_dict(cat).0,
+        "pg_ts_dict" => synth_pg_ts_dict(cat, &RoleDirectory::for_shape_only()).0,
         "pg_ts_parser" => synth_pg_ts_parser(cat).0,
         "pg_ts_template" => synth_pg_ts_template(cat).0,
         "pg_largeobject" => synth_pg_largeobject(cat).0,

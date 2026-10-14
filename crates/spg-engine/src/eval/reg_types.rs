@@ -85,7 +85,10 @@ fn catalog_rows(scope: RegScope, kind: RegKind) -> Vec<(i64, String)> {
             let roles = crate::role_directory::RoleDirectory::for_shape_only();
             crate::system_catalog::synth_pg_ts_config(cat, &roles).1
         }
-        RegKind::Dictionary => crate::system_catalog::synth_pg_ts_dict(cat).1,
+        RegKind::Dictionary => {
+            let roles = crate::role_directory::RoleDirectory::for_shape_only();
+            crate::system_catalog::synth_pg_ts_dict(cat, &roles).1
+        }
         _ => {
             let roles = crate::role_directory::RoleDirectory::for_shape_only();
             crate::system_catalog::synth_pg_collation(cat, &roles).1
@@ -135,7 +138,11 @@ pub(crate) fn from_text(
         RegKind::Config if let Some(engine) = scope.engine => {
             engine.regconfig_oid(t).map_err(fail)?
         }
-        RegKind::Config | RegKind::Dictionary | RegKind::Collation => {
+        // a dictionary made here is found on the search path, as `ts_lexize` finds it
+        RegKind::Dictionary => crate::fts::names::dictionary(t)
+            .map(crate::fts::TsDict::oid)
+            .ok_or_else(|| fail(format!("text search dictionary \"{t}\" does not exist")))?,
+        RegKind::Config | RegKind::Collation => {
             let name = ident(unqualified(t));
             let hit = catalog_rows(scope, kind)
                 .into_iter()
@@ -143,7 +150,6 @@ pub(crate) fn from_text(
             let Some((oid, _)) = hit else {
                 return Err(fail(match kind {
                     RegKind::Config => format!("text search configuration \"{t}\" does not exist"),
-                    RegKind::Dictionary => format!("text search dictionary \"{t}\" does not exist"),
                     _ => format!("collation \"{name}\" for encoding \"UTF8\" does not exist"),
                 }));
             };
@@ -219,6 +225,13 @@ fn name_of(scope: RegScope, kind: RegKind, oid: i64) -> Option<String> {
         RegKind::Role => scope.role(|d| d.name_of(oid).map(pg_quote_ident)),
         RegKind::Collation if let Some(e) = scope.engine => e.regcollation_name(oid),
         RegKind::Config if let Some(e) = scope.engine => e.regconfig_name(oid),
+        RegKind::Dictionary
+            if let Some(n) = u32::try_from(oid)
+                .ok()
+                .and_then(crate::fts::names::dictionary_name) =>
+        {
+            Some(n)
+        }
         RegKind::Config | RegKind::Dictionary | RegKind::Collation => catalog_rows(scope, kind)
             .into_iter()
             .find(|(o, _)| *o == oid)

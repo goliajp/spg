@@ -138,6 +138,7 @@ impl Catalog {
             &base.event_triggers,
             &start.event_triggers,
         );
+        merge_map(&mut self.ts_dicts, &base.ts_dicts, &start.ts_dicts);
         merge_map(
             &mut self.view_options,
             &base.view_options,

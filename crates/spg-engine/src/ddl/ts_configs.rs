@@ -38,10 +38,16 @@ pub(crate) enum Found {
 
 type Map = Vec<(i32, Vec<String>)>;
 
-/// What `def` performs.
-pub(crate) fn performed(def: &TsConfigDef) -> TsConfig {
+/// What `def` performs: each dictionary a built-in one's name or the key of one made here.
+pub(crate) fn performed(cat: &spg_storage::Catalog, def: &TsConfigDef) -> TsConfig {
     let entries = def.map.iter().filter_map(|(ty, dicts)| {
-        let dicts = dicts.iter().filter_map(|d| TsDict::from_name(d)).collect();
+        let dicts = dicts
+            .iter()
+            .filter_map(|d| {
+                TsDict::from_name(d)
+                    .or_else(|| cat.ts_dict(d).map(|def| super::ts_dicts::made(cat, def)))
+            })
+            .collect();
         Some((TokenType::from_id(*ty)?, dicts))
     });
     TsConfig::Mapped(Arc::new(TsMap::new(entries)))
@@ -56,17 +62,6 @@ fn token_types(types: &[String]) -> Result<Vec<i32>, EngineError> {
                 .ok_or_else(|| refused(format!("token type \"{t}\" does not exist")))
         })
         .collect()
-}
-
-fn dictionary(name: &str) -> Result<String, EngineError> {
-    TsDict::from_name(&shown(name))
-        .map(|d| String::from(d.name()))
-        .ok_or_else(|| {
-            refused(format!(
-                "text search dictionary \"{}\" does not exist",
-                shown(name)
-            ))
-        })
 }
 
 impl Engine {
@@ -103,9 +98,8 @@ impl Engine {
         self.qualified_creation_key(&qualified_key(schema, bare))
     }
 
-    /// The configuration `name` names: `pg_catalog`'s first, then in its
-    /// written schema or the first on the search path holding one. `Err`
-    /// names a written schema that does not exist.
+    /// The configuration `name` names: `pg_catalog`'s first, then in its written schema or the
+    /// first on the search path holding one. `Err` names a written schema that does not exist.
     pub(crate) fn find_ts_config(&self, name: &str) -> Result<Option<Found>, String> {
         let cat = self.active_catalog();
         let (schema, bare) = written(name);
@@ -218,7 +212,7 @@ impl Engine {
                 let types = token_types(types)?;
                 let dicts: Vec<String> = dicts
                     .iter()
-                    .map(|d| dictionary(d))
+                    .map(|d| self.ts_config_dictionary(d))
                     .collect::<Result<_, _>>()?;
                 for ty in types {
                     match map.binary_search_by_key(&ty, |e| e.0) {
@@ -236,7 +230,10 @@ impl Engine {
             }
             TsMapping::Replace { types, old, new } => {
                 let types = types.as_deref().map(token_types).transpose()?;
-                let (old, new) = (dictionary(old)?, dictionary(new)?);
+                let (old, new) = (
+                    self.ts_config_dictionary(old)?,
+                    self.ts_config_dictionary(new)?,
+                );
                 for (ty, chain) in &mut map {
                     if types.as_ref().is_none_or(|t| t.contains(ty)) {
                         for d in chain.iter_mut().filter(|d| **d == old) {

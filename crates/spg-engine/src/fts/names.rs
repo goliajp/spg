@@ -7,8 +7,8 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use super::TsConfig;
 use super::config::{TsMap, split_name};
+use super::{TsConfig, TsDict};
 
 #[cfg(feature = "std")]
 extern crate std;
@@ -21,6 +21,11 @@ pub(crate) struct Names {
     pub qualified: Vec<(String, String, Arc<TsMap>)>,
     pub visible: Vec<(String, Arc<TsMap>)>,
     pub hidden: Vec<&'static str>,
+    /// The dictionaries made here, the same way, and each one's name as
+    /// the search path shows it, by oid.
+    pub dicts: Vec<(String, String, TsDict)>,
+    pub visible_dicts: Vec<(String, TsDict)>,
+    pub dict_names: Vec<(u32, String)>,
 }
 
 #[cfg(feature = "std")]
@@ -46,6 +51,53 @@ pub fn resolve(name: &str) -> Option<TsConfig> {
         return Some(builtin);
     }
     user(schema.as_deref(), &bare).map(TsConfig::Mapped)
+}
+
+/// The dictionary `name` names: a built-in one first, then the search
+/// path's, or `schema.name`.
+pub fn dictionary(name: &str) -> Option<TsDict> {
+    if let Some(d) = TsDict::from_name(name) {
+        return Some(d);
+    }
+    let (schema, bare) = split_name(name)?;
+    user_dictionary(schema.as_deref(), &bare)
+}
+
+#[cfg(feature = "std")]
+fn user_dictionary(schema: Option<&str>, bare: &str) -> Option<TsDict> {
+    NAMES.with(|n| {
+        let n = n.borrow();
+        match schema {
+            Some(s) => n
+                .dicts
+                .iter()
+                .find(|(qs, qb, _)| qs == s && qb == bare)
+                .map(|e| e.2),
+            None => n.visible_dicts.iter().find(|(b, _)| b == bare).map(|e| e.1),
+        }
+    })
+}
+
+#[cfg(not(feature = "std"))]
+fn user_dictionary(_schema: Option<&str>, _bare: &str) -> Option<TsDict> {
+    None
+}
+
+/// A dictionary made here by its oid, named as the search path shows it.
+#[cfg(feature = "std")]
+pub fn dictionary_name(oid: u32) -> Option<String> {
+    NAMES.with(|n| {
+        let n = n.borrow();
+        n.dict_names
+            .iter()
+            .find(|(o, _)| *o == oid)
+            .map(|e| e.1.clone())
+    })
+}
+
+#[cfg(not(feature = "std"))]
+pub fn dictionary_name(_oid: u32) -> Option<String> {
+    None
 }
 
 #[cfg(feature = "std")]

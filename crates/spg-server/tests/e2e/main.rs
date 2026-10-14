@@ -750,6 +750,7 @@ mod e2e_trigger_queries_920;
 mod e2e_trigger_when_920;
 mod e2e_ts_configs_920;
 #[allow(unused_mut, unused_variables)]
+mod e2e_ts_dictionaries_920;
 mod e2e_two_tier_server;
 #[allow(unused_mut, unused_variables)]
 mod e2e_tx;

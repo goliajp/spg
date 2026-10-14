@@ -62,6 +62,8 @@ pub enum OidClass {
     Operator,
     /// An event trigger (`pg_event_trigger`), by name.
     EventTrigger,
+    /// A text search dictionary (`pg_ts_dict`), by its key.
+    TsDict,
 }
 
 /// The classes whose key begins with a table's OID.
@@ -110,6 +112,7 @@ pub(crate) fn class_of(tag: u8) -> Result<OidClass, StorageError> {
         21 => Ok(OidClass::Cast),
         22 => Ok(OidClass::Operator),
         23 => Ok(OidClass::EventTrigger),
+        24 => Ok(OidClass::TsDict),
         t => Err(StorageError::Corrupt(alloc::format!(
             "unknown OID class {t}"
         ))),
@@ -182,8 +185,7 @@ impl Catalog {
         oid
     }
 
-    /// Make the registry's entries of `classes` exactly `wanted`: a missing one takes a number
-    /// (the process's when flagged temporary), others go.
+    /// Make the `classes` entries exactly `wanted`, numbering the missing (temporary: per process).
     pub fn sync_oids(&mut self, classes: &[OidClass], wanted: &[(OidClass, String, bool)]) {
         let keep: alloc::collections::BTreeSet<(OidClass, &str)> =
             wanted.iter().map(|(c, k, _)| (*c, k.as_str())).collect();
@@ -203,14 +205,12 @@ impl Catalog {
         }
     }
 
-    /// Put the numbers an older image's binary gave into the registry, for the classes the engine
-    /// numbers (see [`Self::renumber_legacy`]).
+    /// Register the numbers an older image's binary gave (see [`Self::renumber_legacy`]).
     pub fn set_legacy_numbers(&mut self, numbered: Vec<((OidClass, String), u32)>) {
         self.oids.make_mut().extend(numbered);
     }
 
-    /// Recovery rebuilt this catalog from the log alone, and an older release wrote that log:
-    /// number it by that release's rule.
+    /// Recovery rebuilt this catalog from an older release's log: number it by that release's rule.
     pub fn mark_legacy_numbered(&mut self) {
         self.legacy_oids = true;
     }

@@ -1228,8 +1228,10 @@ impl Engine {
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 "__spg_pg_ts_dict" => {
-                    let (schema, rows) =
-                        crate::system_catalog::synth_pg_ts_dict(self.active_catalog());
+                    let (schema, rows) = crate::system_catalog::synth_pg_ts_dict(
+                        self.active_catalog(),
+                        &crate::role_directory::RoleDirectory::of(self),
+                    );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 "__spg_pg_ts_parser" => {
@@ -3446,14 +3448,11 @@ impl Engine {
         if let Some(rewritten) = self.postpone_drawing_items(stmt) {
             return self.exec_select_cancel_as(&rewritten, cancel, as_role);
         }
-        // v7.16.2 — information_schema / pg_catalog virtual
-        // views (mailrs round-10 A.3). If the SELECT touches a
-        // synthetic meta-table name (`__spg_info_*` /
-        // `__spg_pg_*` — produced by the parser for
-        // `information_schema.X` / `pg_catalog.X`), clone the
-        // catalog, materialise the requested view as a real
-        // temporary table, and re-execute against an enriched
-        // engine. Same pattern as `exec_with_ctes` for CTEs.
+        // information_schema / pg_catalog virtual views (mailrs round-10 A.3). If the SELECT
+        // touches a synthetic meta-table name (`__spg_info_*` / `__spg_pg_*` — produced by the
+        // parser for `information_schema.X` / `pg_catalog.X`), clone the catalog, materialise the
+        // requested view as a real temporary table, and re-execute against an enriched engine. Same
+        // pattern as `exec_with_ctes` for CTEs.
         if !self.world.meta_views_materialised && select_references_meta_view(stmt) {
             return self.exec_select_with_meta_views(stmt, cancel);
         }
@@ -5400,17 +5399,17 @@ impl Engine {
                 let rows = crate::fts::tokenize_typed(&text)
                     .into_iter()
                     .map(|tok| {
-                        let chain = config.chain(tok.ty);
-                        let dict = chain.first().copied();
-                        let names: alloc::vec::Vec<_> = chain
+                        let names: alloc::vec::Vec<_> = config
+                            .chain(tok.ty)
                             .iter()
-                            .map(|d| Some(alloc::string::String::from(d.name())))
+                            .map(|d| Some(d.name()))
                             .collect();
-                        let lexemes = dict.map(|d| {
-                            d.lexize(&tok.text.to_lowercase())
-                                .map(Some)
-                                .into_iter()
-                                .collect()
+                        let decided = config.lexize_token(tok.ty, &tok.text.to_lowercase());
+                        let dict = decided.as_ref().map(|(d, _)| *d);
+                        let lexemes = decided.and_then(|(_, r)| match r {
+                            crate::fts::Lexized::Lexeme(l) => Some(alloc::vec![Some(l)]),
+                            crate::fts::Lexized::Stop => Some(alloc::vec::Vec::new()),
+                            crate::fts::Lexized::Unknown => None,
                         });
                         Row::new(alloc::vec![
                             Value::text(tok.ty.alias()),

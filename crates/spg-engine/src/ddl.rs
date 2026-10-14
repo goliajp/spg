@@ -33,6 +33,7 @@ mod temp_names;
 mod ts_config_deps;
 mod ts_config_names;
 pub(crate) mod ts_configs;
+pub(crate) mod ts_dicts;
 mod type_drop;
 mod types;
 mod view_columns;
@@ -6166,6 +6167,7 @@ impl Engine {
             K::Statistics => return self.rename_statistics(name, new_name),
             K::Collation => return self.rename_collation(name, new_name),
             K::TsConfig => return self.rename_ts_config(name, new_name),
+            K::TsDict => return self.rename_ts_dict(name, new_name),
             K::Aggregate => return self.rename_aggregate(name, args.unwrap_or_default(), new_name),
             K::View => cat.rename_view(name, new_name)?,
             K::MaterializedView => cat.rename_materialized_view(name, new_name)?,
@@ -6236,6 +6238,7 @@ impl Engine {
             K::Statistics => return self.set_statistics_owner(name, role),
             K::Collation => return self.set_collation_owner(name, role),
             K::TsConfig => return self.set_ts_config_owner(name, role),
+            K::TsDict => return self.set_ts_dict_owner(name, role),
             K::Aggregate => return self.set_aggregate_owner(name, args.unwrap_or_default(), role),
             K::Sequence => {
                 let def = self
@@ -6874,16 +6877,12 @@ impl Engine {
                     modified_catalog: false,
                 });
             }
-            // v7.39 (round 737, S14/B3 knife 2) — INSERT-ONLY delta
-            // application. The base changed; if this view is registered
-            // maintainable, has a watermark (i.e. its buffer covers
-            // everything since the last full refresh), did not
-            // overflow, and every buffered change is an Insert, the new
-            // rows run through the projection and APPEND — no truncate,
-            // no rescan. Any delete / update / tombstone in the buffer
-            // falls back to the full path this round (their row-map
-            // machinery is the next knife). Either way the watermark
-            // and buffer reset below.
+            // INSERT-ONLY delta application. The base changed; if this view is registered
+            // maintainable, has a watermark (i.e. its buffer covers everything since the last full
+            // refresh), did not overflow, and every buffered change is an Insert, the new rows run
+            // through the projection and APPEND — no truncate, no rescan. Any delete / update /
+            // tombstone in the buffer falls back to the full path this round (their row-map
+            // machinery is the next knife). Either way the watermark and buffer reset below.
             if with_data
                 && self.world.matview_maintainable.contains_key(name)
                 && self.world.matview_refresh_watermark.contains_key(name)

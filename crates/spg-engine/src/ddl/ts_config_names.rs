@@ -122,17 +122,31 @@ impl Engine {
         }
         for def in cat.ts_configs() {
             let (schema, bare) = split_key(&def.key);
-            let map = match performed(def) {
+            let map = match performed(cat, def) {
                 TsConfig::Mapped(map) => map,
                 _ => unreachable!("a stored configuration is mapped"),
             };
             names.qualified.push((schema.into(), bare.into(), map));
+        }
+        for def in cat.ts_dicts() {
+            let (schema, bare) = split_key(&def.key);
+            let dict = super::ts_dicts::made(cat, def);
+            names.dicts.push((schema.into(), bare.into(), dict));
+            let oid = cat
+                .oid_of(spg_storage::OidClass::TsDict, &def.key)
+                .unwrap_or(0);
+            names.dict_names.push((oid, self.ts_dict_shown(&def.key)));
         }
         let path = self.search_path();
         for schema in core::iter::once("pg_catalog").chain(path.iter().map(String::as_str)) {
             for (s, bare, map) in &names.qualified {
                 if *s == schema && !names.visible.iter().any(|(b, _)| b == bare) {
                     names.visible.push((bare.clone(), Arc::clone(map)));
+                }
+            }
+            for (s, bare, dict) in &names.dicts {
+                if *s == schema && !names.visible_dicts.iter().any(|(b, _)| b == bare) {
+                    names.visible_dicts.push((bare.clone(), *dict));
                 }
             }
         }

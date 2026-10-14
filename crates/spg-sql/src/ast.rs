@@ -313,6 +313,7 @@ pub enum AlterObjectKind {
     Conversion,
     Collation,
     TsConfig,
+    TsDict,
     Aggregate,
     Database,
     Statistics,
@@ -560,6 +561,18 @@ pub enum Statement {
     CreateTsConfig {
         name: String,
         options: Vec<(String, String)>,
+    },
+    /// `CREATE TEXT SEARCH DICTIONARY <name> (TEMPLATE = t, opt = v, …)`;
+    /// keys folded, in the order written.
+    CreateTsDictionary {
+        name: String,
+        options: Vec<(String, Option<String>)>,
+    },
+    /// `ALTER TEXT SEARCH DICTIONARY <name> (opt = v | opt, …)`; an option
+    /// written alone is removed.
+    AlterTsDictionary {
+        name: String,
+        options: Vec<(String, Option<String>)>,
     },
     /// `ALTER TEXT SEARCH CONFIGURATION <name> {ADD|ALTER|DROP} MAPPING …`.
     AlterTsMapping {
@@ -1174,11 +1187,9 @@ pub enum Statement {
     /// validated identifier types (email, positive_int, …) keep
     /// their guarantees.
     CreateDomain(CreateDomainStatement),
-    /// v7.39 (round 260) — `ALTER DOMAIN name <action>`. Every form was
-    /// previously swallowed by the catch-all DDL arm: the statement
-    /// reported success and did nothing, so a migration that dropped a
-    /// constraint kept rejecting the data it had just been told to
-    /// accept.
+    /// `ALTER DOMAIN name <action>`. Every form was previously swallowed by the catch-all DDL arm:
+    /// the statement reported success and did nothing, so a migration that dropped a constraint
+    /// kept rejecting the data it had just been told to accept.
     AlterDomain {
         name: String,
         action: AlterDomainAction,
@@ -1226,12 +1237,10 @@ pub struct CreateDomainStatement {
     /// Base type for the domain (one of the built-in
     /// `ColumnTypeName` variants).
     pub base_type: ColumnTypeName,
-    /// v7.39 (round 259) — `CREATE DOMAIN child AS parent …` where
-    /// `parent` is itself a DOMAIN. The parser already captured the
-    /// unknown type name; it just was not carried here, so the parent's
-    /// CHECK constraints were invisible and a value violating them was
-    /// silently accepted. `base_type` still holds the ultimate scalar
-    /// type, which is what the storage tier stores.
+    /// `CREATE DOMAIN child AS parent …` where `parent` is itself a DOMAIN. The parser already
+    /// captured the unknown type name; it just was not carried here, so the parent's CHECK
+    /// constraints were invisible and a value violating them was silently accepted. `base_type`
+    /// still holds the ultimate scalar type, which is what the storage tier stores.
     pub base_domain: Option<String>,
     /// Optional `DEFAULT <expr>`. Resolved at engine-side
     /// CREATE TABLE time when a column is bound to this domain.
@@ -1286,12 +1295,10 @@ pub enum SetValue {
     Ident(String),
     Number(String),
     Default,
-    /// v7.40.11 — MySQL only. `SET character_set_results = NULL` is the
-    /// second statement Connector/J sends on every connection, and it
-    /// means "send results in the column's own charset, do not
-    /// transcode". PostgreSQL 18.6 answers `syntax error at or near
-    /// "NULL"` for the same shape (measured), so the parser produces
-    /// this variant only for a MySQL-dialect session.
+    /// MySQL only. `SET character_set_results = NULL` is the second statement Connector/J sends on
+    /// every connection, and it means "send results in the column's own charset, do not transcode".
+    /// PostgreSQL 18.6 answers `syntax error at or near "NULL"` for the same shape (measured), so
+    /// the parser produces this variant only for a MySQL-dialect session.
     Null,
 }
 
@@ -1473,11 +1480,9 @@ pub enum PublicationScope {
     AllTables,
     ForTables(Vec<String>),
     AllTablesExcept(Vec<String>),
-    /// v7.39 (round 754, F31-B5) — `FOR TABLES IN SCHEMA <name>`
-    /// (PG 15+). AST-only: the executor folds `public` to
-    /// [`PublicationScope::AllTables`] (SPG's single-schema world)
-    /// and refuses any other schema with PG's sentence, so the
-    /// catalog / serializer / replication filter never see it.
+    /// `FOR TABLES IN SCHEMA <name>` (PG 15+). AST-only: the executor folds `public` to
+    /// [`PublicationScope::AllTables`] (SPG's single-schema world) and refuses any other schema
+    /// with PG's sentence, so the catalog / serializer / replication filter never see it.
     TablesInSchema(String),
 }
 
@@ -1494,17 +1499,13 @@ pub enum AlterIndexTarget {
     /// rebuilds the existing graph in place without touching the
     /// column encoding; `Some(enc)` re-encodes every cell first.
     Rebuild { encoding: Option<VecEncoding> },
-    /// v7.16.2 — `[IF EXISTS] RENAME TO <new>`. mailrs migrate-042
-    /// uses this; PG drops the IF EXISTS noisily as ERROR, mailrs
-    /// uses it to make the migration idempotent (re-running on a
-    /// DB where the rename already happened is a no-op rather
-    /// than an error).
+    /// `[IF EXISTS] RENAME TO <new>`. mailrs migrate-042 uses this; PG drops the IF EXISTS noisily
+    /// as ERROR, mailrs uses it to make the migration idempotent (re-running on a DB where the
+    /// rename already happened is a no-op rather than an error).
     Rename { new: String, if_exists: bool },
-    /// v7.39 (round 710) — `SET ( option = value, … )` / `RESET ( … )`.
-    /// Was a SYNTAX ERROR; PG resolves the INDEX first (`relation "x"
-    /// does not exist`), so the index is validated and the storage
-    /// parameters no-op (SPG engine-manages them, as ALTER TABLE's
-    /// SET/RESET arms already record).
+    /// `SET ( option = value, … )` / `RESET ( … )`. Was a SYNTAX ERROR; PG resolves the INDEX first
+    /// (`relation "x" does not exist`), so the index is validated and the storage parameters no-op
+    /// (SPG engine-manages them, as ALTER TABLE's SET/RESET arms already record).
     StorageParams,
     /// 9.0.0 — `ATTACH PARTITION <child index>`, which `pg_dump` writes
     /// after a partitioned table's index declaration. It was a syntax
@@ -1613,11 +1614,9 @@ pub enum AlterTableTarget {
     /// the value the NEXT insert takes. Measured on 9.7.2: after
     /// `= 100`, the next row's id is 100.
     SetTableAutoIncrement(i64),
-    /// v7.39.9 — MySQL's `ENGINE = <name>`. SPG has one storage engine
-    /// and substitutes for every name MySQL knows, exactly as
-    /// `CREATE TABLE` already does; a name MySQL does not know is
-    /// refused with its 1286, because a typo in a migration must not
-    /// quietly become SPG's storage.
+    /// MySQL's `ENGINE = <name>`. SPG has one storage engine and substitutes for every name MySQL
+    /// knows, exactly as `CREATE TABLE` already does; a name MySQL does not know is refused with
+    /// its 1286, because a typo in a migration must not quietly become SPG's storage.
     SetEngine(String),
     /// v7.39.9 — MySQL's `CONVERT TO CHARACTER SET <cs> [COLLATE <c>]`.
     /// SPG stores UTF-8 throughout, so a charset it can represent is
@@ -1626,11 +1625,9 @@ pub enum AlterTableTarget {
         charset: String,
         collate: Option<String>,
     },
-    /// v7.13.0 — `ALTER TABLE t ALTER COLUMN <col> TYPE <ty>
-    /// [USING <expr>]` (mailrs round-5 G8). Engine rewrites every
-    /// existing row's column value by evaluating the optional
-    /// USING expression (default `col::<ty>`) and re-coercing
-    /// against the new column type.
+    /// `ALTER TABLE t ALTER COLUMN <col> TYPE <ty> [USING <expr>]` (mailrs round-5 G8). Engine
+    /// rewrites every existing row's column value by evaluating the optional USING expression
+    /// (default `col::<ty>`) and re-coercing against the new column type.
     AlterColumnType {
         column: String,
         /// Where the column is named; a refusal points there.
@@ -1640,12 +1637,10 @@ pub enum AlterTableTarget {
         /// a composite type, or none); `new_type` is then a placeholder.
         user_type: Option<String>,
         using: Option<Expr>,
-        /// v7.39 (round 713) — `COLLATE <name>` between the type and
-        /// USING. PG re-collates the column, and an ABSENT clause RESETS
-        /// the collation to the type default (measured round 713) — so
-        /// `None` is not "leave it alone". The type parser consumed the
-        /// clause all along and this surface dropped it on the floor:
-        /// the statement succeeded and the ordering did not change, the
+        /// `COLLATE <name>` between the type and USING. PG re-collates the column, and an ABSENT
+        /// clause RESETS the collation to the type default (measured round 713) — so `None` is not
+        /// "leave it alone". The type parser consumed the clause all along and this surface dropped
+        /// it on the floor: the statement succeeded and the ordering did not change, the
         /// silent-divergence shape. Folded variant + the name as written.
         collation: Option<(Collation, String)>,
         /// The `(n)` of a time type; None for full microseconds.
@@ -1663,12 +1658,10 @@ pub enum AlterTableTarget {
         if_exists: bool,
         cascade: bool,
     },
-    /// v7.14.0 — `ALTER TABLE t ADD CONSTRAINT name PRIMARY KEY
-    /// (cols)` / `ADD CONSTRAINT name UNIQUE (cols)` / `ADD
-    /// CONSTRAINT name CHECK (expr)` — table-level constraints
-    /// installed post-CREATE-TABLE. pg_dump emits PKs as a
-    /// separate ALTER TABLE statement, so this surface lets the
-    /// dump load straight through.
+    /// `ALTER TABLE t ADD CONSTRAINT name PRIMARY KEY (cols)` / `ADD CONSTRAINT name UNIQUE (cols)`
+    /// / `ADD CONSTRAINT name CHECK (expr)` — table-level constraints installed post-CREATE-TABLE.
+    /// pg_dump emits PKs as a separate ALTER TABLE statement, so this surface lets the dump load
+    /// straight through.
     AddTableConstraint {
         constraint: TableConstraint,
         /// 9.0.0 — where the constraint element starts: the `CONSTRAINT`
@@ -3980,6 +3973,8 @@ impl Statement {
             Self::RefreshCollationVersion(_) => Some("ALTER COLLATION"),
             Self::CreateTsConfig { .. } => Some("CREATE TEXT SEARCH CONFIGURATION"),
             Self::AlterTsMapping { .. } => Some("ALTER TEXT SEARCH CONFIGURATION"),
+            Self::CreateTsDictionary { .. } => Some("CREATE TEXT SEARCH DICTIONARY"),
+            Self::AlterTsDictionary { .. } => Some("ALTER TEXT SEARCH DICTIONARY"),
             Self::DropDomain { .. } => Some("DROP DOMAIN"),
             Self::CreateSchema(_) => Some("CREATE SCHEMA"),
             Self::DropSchema { .. } => Some("DROP SCHEMA"),
@@ -6144,7 +6139,9 @@ impl Statement {
             | Statement::CreateCollation { .. }
             | Statement::RefreshCollationVersion(_)
             | Statement::CreateTsConfig { .. }
-            | Statement::AlterTsMapping { .. } => false,
+            | Statement::AlterTsMapping { .. }
+            | Statement::CreateTsDictionary { .. }
+            | Statement::AlterTsDictionary { .. } => false,
             // v7.39 (round 750) — a credential rotation persists.
             Statement::AlterRolePassword { .. } => true,
             Statement::AlterRoleRename { .. } | Statement::AlterRoleAttributes { .. } => false,
@@ -6482,6 +6479,8 @@ impl fmt::Display for Statement {
             | Self::RefreshCollationVersion(_)
             | Self::CreateTsConfig { .. }
             | Self::AlterTsMapping { .. }
+            | Self::CreateTsDictionary { .. }
+            | Self::AlterTsDictionary { .. }
             | Self::DropAggregate { .. }
             | Self::CreateAggregate { .. }
             | Self::CreateStatistics { .. }

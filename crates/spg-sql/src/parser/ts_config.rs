@@ -162,7 +162,7 @@ impl Parser {
         self.expect_keyword_ident("with")
     }
 
-    fn name_list(
+    pub(super) fn name_list(
         &mut self,
         one: fn(&mut Self) -> Result<String, ParseError>,
     ) -> Result<Vec<String>, ParseError> {

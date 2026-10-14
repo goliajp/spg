@@ -778,6 +778,7 @@ mod sequence_options;
 mod signature;
 mod statistics;
 mod truncate;
+mod ts_dict;
 mod user_ops;
 pub use truncate::may_name_long_identifier;
 mod ts_config;
@@ -3158,17 +3159,13 @@ impl Parser {
                         self.advance();
                         self.parse_drop_role_names()
                     }
-                    // v7.39 (round 806) — DROP DATABASE [IF EXISTS] <name>.
-                    // CREATE DATABASE has parsed since v7.14 and this did
-                    // not, so `DROP DATABASE IF EXISTS x` — what every
-                    // teardown script and pg_dumpall preamble opens with —
-                    // came back as a syntax error, which IF EXISTS cannot
-                    // soften. The name is carried so the engine can answer
-                    // the way PG does; PG never lets this succeed on a
-                    // single-database server, since the name is either
-                    // unknown ("database … does not exist", or a notice
-                    // under IF EXISTS) or the one you are connected to
-                    // ("cannot drop the currently open database").
+                    // DROP DATABASE [IF EXISTS] <name>. CREATE DATABASE has parsed since v7.14 and
+                    // this did not, so `DROP DATABASE IF EXISTS x` — what every teardown script and
+                    // pg_dumpall preamble opens with — came back as a syntax error, which IF EXISTS
+                    // cannot soften. The name is carried so the engine can answer the way PG does;
+                    // PG never lets this succeed on a single-database server, since the name is
+                    // either unknown ("database … does not exist", or a notice under IF EXISTS) or
+                    // the one you are connected to ("cannot drop the currently open database").
                     Token::Ident(s) | Token::QuotedIdent(s)
                         if s.eq_ignore_ascii_case("database") =>
                     {
@@ -3459,6 +3456,7 @@ impl Parser {
                     // DROP of an object kind SPG does not track is
                     // accepted as a no-op, so pg_dump's tails load
                     Token::Ident(_) if self.at_ts_configuration() => self.parse_drop_ts_config(),
+                    Token::Ident(_) if self.at_ts_dictionary() => self.parse_drop_ts_dict(),
                     Token::Ident(s) | Token::QuotedIdent(s)
                         if matches!(
                             s.to_ascii_lowercase().as_str(),
@@ -4696,6 +4694,7 @@ impl Parser {
                 self.parse_create_collation()
             }
             Token::Ident(_) if self.at_ts_configuration() => self.parse_create_ts_config(),
+            Token::Ident(_) if self.at_ts_dictionary() => self.parse_create_ts_dict(),
             Token::Ident(s) if s == "aggregate" => self.parse_create_aggregate(false),
             Token::Default => self.parse_create_conversion(),
             // v7.9.29 — `CREATE UNIQUE INDEX … [WHERE pred]`.
@@ -10444,6 +10443,9 @@ impl Parser {
             }
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("collation") => {
                 return self.parse_alter_collation();
+            }
+            Token::Ident(s) if s == "text" && self.search_dictionary_at(0) => {
+                return self.parse_alter_ts_dict();
             }
             Token::Ident(s) if s == "text" && self.search_configuration_at(0) => {
                 return self.parse_alter_ts_config();
@@ -23594,21 +23596,16 @@ impl Parser {
                     }
                 }
                 let lc = cname.to_ascii_lowercase();
-                // v7.39 (round 371, M4 P4b) — a per-expression MySQL
-                // collation override. `… COLLATE utf8mb4_bin` (any `_bin`
-                // family / `binary`) forces byte-wise, which is exactly
-                // what `BINARY expr` does — lower onto that so every fold
-                // site (comparison, LIKE, ORDER BY) suppresses via
-                // `is_binary_coerced`. A `_ci` family override folds, and
-                // under the MySQL dialect the default already folds, so it
-                // absorbs as a no-op; likewise the C / byte-order spellings.
-                // v7.39.2 — against MySQL's own list, not against the
-                // shape of the name. `nosuch_bin` took this shortcut and
-                // became a BINARY cast; `nosuch_ci` took the one below
-                // and was absorbed as a no-op. Either way the client
-                // named a collation that does not exist and was told
-                // nothing. An unknown name now falls through to the
-                // node, and the engine refuses it.
+                // a per-expression MySQL collation override. `… COLLATE utf8mb4_bin` (any `_bin`
+                // family / `binary`) forces byte-wise, which is exactly what `BINARY expr` does —
+                // lower onto that so every fold site (comparison, LIKE, ORDER BY) suppresses via
+                // `is_binary_coerced`. A `_ci` family override folds, and under the MySQL dialect
+                // the default already folds, so it absorbs as a no-op; likewise the C / byte-order
+                // spellings. v7.39.2 — against MySQL's own list, not against the shape of the name.
+                // `nosuch_bin` took this shortcut and became a BINARY cast; `nosuch_ci` took the
+                // one below and was absorbed as a no-op. Either way the client named a collation
+                // that does not exist and was told nothing. An unknown name now falls through to
+                // the node, and the engine refuses it.
                 let real = crate::charset::is_mysql_collation(&lc);
                 // `binary` lowers; a `_bin` COLLATION does not: on MySQL
                 // 9.7.2 `utf8mb4_bin` pads trailing spaces and the BINARY cast

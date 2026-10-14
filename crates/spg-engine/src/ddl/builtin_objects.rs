@@ -22,7 +22,7 @@ pub(super) fn stored_map(config: &TsConfig) -> Map {
         .into_iter()
         .map(|ty| (ty as i32, config.chain(ty)))
         .filter(|(_, chain)| !chain.is_empty())
-        .map(|(ty, chain)| (ty, chain.iter().map(|d| String::from(d.name())).collect()))
+        .map(|(ty, chain)| (ty, chain.iter().map(|d| d.name()).collect()))
         .collect()
 }
 

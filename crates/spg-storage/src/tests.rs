@@ -322,14 +322,12 @@ fn redo_log_codec_round_trips() {
     assert!(decode_redo_log(&[]).is_err());
 }
 
-/// v7.37.15 (Epic W slice 1) — the non-negotiable backward-compat
-/// gate: a redo payload written by PRE-Epic-W released code (leading
-/// `FILE_VERSION` byte, NO per-change metadata) must still decode +
-/// replay identically. This test hand-crafts a pre-Epic-W byte buffer
-/// (the exact layout `encode_redo_log` produced before this slice) and
-/// asserts it decodes to the same logical `RowChange`s with
-/// `RowId::UNASSIGNED` / `writer_version = 0`, and that replaying it
-/// reproduces the same table state as a fresh direct-mutation build.
+/// The non-negotiable backward-compat gate: a redo payload written by PRE-Epic-W released code
+/// (leading `FILE_VERSION` byte, NO per-change metadata) must still decode + replay identically.
+/// This test hand-crafts a pre-Epic-W byte buffer (the exact layout `encode_redo_log` produced
+/// before this slice) and asserts it decodes to the same logical `RowChange`s with
+/// `RowId::UNASSIGNED` / `writer_version = 0`, and that replaying it reproduces the same table
+/// state as a fresh direct-mutation build.
 #[test]
 fn redo_log_old_format_decodes_and_replays_identically() {
     use crate::codec;
@@ -1087,7 +1085,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
     // 9.2.0 — schema ACLs and default privileges (FILE_VERSION 106): two
     // `u32` counts of 0. SIXTEENTH.
     const EMPTY_SCHEMA_ACLS_APPENDIX: usize = 8;
-    // 9.2.0 — the appendices of 108-110, 112, 113, 116 and 119-122 come off.
+    // 9.2.0 — the appendices of 108-110, 112, 113, 116 and 119-123 come off.
     let oids_appendix = {
         let mut buf = Vec::new();
         c.write_oids(&mut buf);
@@ -1105,6 +1103,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
         c.write_user_casts(&mut buf);
         c.write_user_operators(&mut buf);
         c.write_event_triggers(&mut buf);
+        c.write_ts_dicts(&mut buf);
         buf.len()
     };
     let tail_v60plus = EMPTY_CONSTRAINT_NAME_APPENDIX

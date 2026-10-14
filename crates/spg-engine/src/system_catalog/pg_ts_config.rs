@@ -38,7 +38,7 @@ fn configs(cat: &Catalog, roles: &RoleDirectory) -> Vec<(i64, String, i64, i64, 
             String::from(spg_sql::namespace::bare_of(&def.key)),
             super::namespace_oid_for_relname(cat, &def.key),
             roles.owner_oid(def.owner.as_deref()),
-            crate::ddl::ts_configs::performed(def),
+            crate::ddl::ts_configs::performed(cat, def),
         ));
     }
     out
@@ -97,7 +97,10 @@ pub(crate) fn synth_pg_ts_config_map(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<R
     (schema, rows)
 }
 
-pub(crate) fn synth_pg_ts_dict(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
+pub(crate) fn synth_pg_ts_dict(
+    cat: &Catalog,
+    roles: &RoleDirectory,
+) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = alloc::vec![
         ColumnSchema::new("oid", DataType::Oid, false),
         ColumnSchema::new("dictname", DataType::Name, false),
@@ -106,7 +109,7 @@ pub(crate) fn synth_pg_ts_dict(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'s
         ColumnSchema::new("dicttemplate", DataType::Oid, false),
         ColumnSchema::new("dictinitoption", DataType::Text, true),
     ];
-    let rows = TsDict::ALL
+    let mut rows: Vec<Row<'static>> = TsDict::ALL
         .iter()
         .map(|(oid, dict, name)| {
             let (template, init) = match dict {
@@ -117,7 +120,7 @@ pub(crate) fn synth_pg_ts_dict(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'s
                         lang.name()
                     )),
                 ),
-                TsDict::Simple => (SIMPLE_TEMPLATE, Value::Null),
+                TsDict::Simple | TsDict::Made { .. } => (SIMPLE_TEMPLATE, Value::Null),
             };
             Row::new(alloc::vec![
                 Value::BigInt(*oid),
@@ -129,6 +132,20 @@ pub(crate) fn synth_pg_ts_dict(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'s
             ])
         })
         .collect();
+    for def in cat.ts_dicts() {
+        let template = match def.template.as_str() {
+            "snowball" => SNOWBALL_TEMPLATE,
+            _ => SIMPLE_TEMPLATE,
+        };
+        rows.push(Row::new(alloc::vec![
+            Value::BigInt(cat.oid_of(OidClass::TsDict, &def.key).map_or(0, i64::from)),
+            Value::text(String::from(spg_sql::namespace::bare_of(&def.key))),
+            Value::BigInt(super::namespace_oid_for_relname(cat, &def.key)),
+            Value::BigInt(roles.owner_oid(def.owner.as_deref())),
+            Value::BigInt(template),
+            crate::ddl::ts_dicts::init_option(def).map_or(Value::Null, Value::text),
+        ]));
+    }
     (schema, rows)
 }
 

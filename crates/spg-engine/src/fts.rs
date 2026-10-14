@@ -15,7 +15,7 @@ mod config;
 pub(crate) mod names;
 
 pub(crate) use config::split_name;
-pub use config::{Lang, TsConfig, TsDict, TsMap};
+pub use config::{Lang, Lexized, TsConfig, TsDict, TsMap};
 pub use names::resolve;
 
 /// v7.12.1 — tokenise + (optionally) stem `text` into a sorted +
@@ -280,14 +280,14 @@ fn collect_lexemes_positioned(config: &TsConfig, text: &str) -> Vec<(String, u16
     // a tag maps to nothing and never reaches the index, and a number
     // under `english` goes to `simple` rather than through the stemmer.
     for token in tokenize_typed(text) {
-        let Some(dict) = config.dictionary(token.ty) else {
-            continue;
+        // a stopword yields no lexeme but takes its position; a word no
+        // dictionary recognises takes none
+        let lex = match config.lexize_token(token.ty, &token.text.to_lowercase()) {
+            None | Some((_, Lexized::Unknown)) => continue,
+            Some((_, Lexized::Stop)) => None,
+            Some((_, Lexized::Lexeme(l))) if l.is_empty() => continue,
+            Some((_, Lexized::Lexeme(l))) => Some(l),
         };
-        // a stopword yields no lexeme but takes its position
-        let lex = dict.lexize(&token.text.to_lowercase());
-        if lex.as_ref().is_some_and(String::is_empty) {
-            continue;
-        }
         position = position.saturating_add(1).min(16383);
         if let Some(lex) = lex {
             out.push((lex, position));
