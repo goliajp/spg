@@ -1224,16 +1224,20 @@ pub(crate) fn describe_expr_in(
                 nullable: true,
             })
         }
-        // CASE — the first THEN branch's shape (PG unifies across branches)
+        // CASE — the first branch with a type; a bare NULL takes the others'
         Expr::Case {
             branches,
             else_branch,
             ..
         } => {
-            let probe = branches
-                .first()
+            let mut arms = branches
+                .iter()
                 .map(|(_, t)| t)
-                .or(else_branch.as_deref())?;
+                .chain(else_branch.as_deref());
+            let probe = arms
+                .clone()
+                .find(|e| !matches!(e, Expr::Literal(Literal::Null)))
+                .or_else(|| arms.next())?;
             let inner = describe_expr_in(probe, schema_cols, cat)?;
             Some(ExprShape {
                 name: "case".to_string(),
@@ -1252,12 +1256,8 @@ pub(crate) fn describe_expr_in(
                         nullable: true,
                     })
                 }
-                // v7.38.3 — the JSON operators that do NOT return JSON.
-                // The fallback below takes the LEFT operand's type, so
-                // `payload->'context'->>'k'` described as JSONB when PG
-                // says TEXT (measured). A typed decode into String then
-                // met a jsonb OID and failed at the client, with nothing
-                // wrong on the wire to point at.
+                // the JSON operators that answer text, not the left
+                // operand's type the fallback below would give
                 B::JsonGetText | B::JsonGetPathText => Some(ExprShape {
                     name: "?column?".to_string(),
                     ty: DataType::Text,
