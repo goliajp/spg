@@ -5837,11 +5837,9 @@ pub fn eval_expr(
             array,
             is_any,
         } => eval_any_all_arm(expr, op, array, *is_any, row, ctx),
-        // v7.13.0 — CASE WHEN … END (mailrs round-5 G9).
-        // Short-circuit on the first matching branch. Searched form
-        // (operand=None) treats each branch's WHEN as a Bool
-        // predicate. Simple form (operand=Some) compares with =.
-        // ELSE on no match; NULL if no ELSE.
+        // CASE WHEN … END (mailrs round-5 G9). Short-circuit on the first matching branch. Searched
+        // form (operand=None) treats each branch's WHEN as a Bool predicate. Simple form
+        // (operand=Some) compares with =. ELSE on no match; NULL if no ELSE.
         Expr::Case {
             operand,
             branches,
@@ -5886,15 +5884,13 @@ fn coalesce_type_hint(e: &Expr) -> Option<CastTarget> {
     }
 }
 
-/// v7.38 (read01) — widen `v` to the already-resolved common type `common`
-/// of a `CASE`/`COALESCE`/`GREATEST`/`LEAST`/`NULLIF` result, so the value's
-/// type matches the one PG reports and downstream operators (e.g. `/`) see
-/// the widened type (integer division vs numeric division). Only widens;
-/// anything already at the common type, or that fails to coerce, is returned
-/// untouched (this must never turn a working expression into an error).
-/// NUMERIC is scale-preserving: an existing exact-numeric keeps its own scale
-/// (PG renders `COALESCE(1.50, 2)` as `1.50`); only integers promote, to
-/// scale 0.
+/// Widen `v` to the already-resolved common type `common` of a
+/// `CASE`/`COALESCE`/`GREATEST`/`LEAST`/`NULLIF` result, so the value's type matches the one PG
+/// reports and downstream operators (e.g. `/`) see the widened type (integer division vs numeric
+/// division). Only widens; anything already at the common type, or that fails to coerce, is
+/// returned untouched (this must never turn a working expression into an error). NUMERIC is
+/// scale-preserving: an existing exact-numeric keeps its own scale (PG renders `COALESCE(1.50, 2)`
+/// as `1.50`); only integers promote, to scale 0.
 pub(crate) fn widen_value_to(v: Value<'static>, common: spg_storage::DataType) -> Value<'static> {
     use spg_storage::DataType as DT;
     // Only widen numeric- and temporal-category results: these are the ones
@@ -6702,6 +6698,9 @@ impl crate::Engine {
 
         let (label, find) = (crate::plpgsql::routine_label(def), self.conflict_finder());
         let trace = crate::triggers::Trace::checked(&label, &find);
+        // what the body raises joins the statement's notices, those before
+        // an error included
+        let raised = crate::triggers::NoticeSink::default();
         let out = crate::triggers::call_plpgsql_scalar_live(
             &def.name,
             &block,
@@ -6709,13 +6708,12 @@ impl crate::Engine {
             dts.as_deref(),
             Some(&select_into),
             Some(&for_query),
-            // no set to build, and no session for RAISE: the engine is held
-            // immutably here
             None,
-            None,
+            Some(&raised),
             (None, Some(&trace)),
-        )
-        .map_err(|e| {
+        );
+        self.eval_notices.lock().extend(raised.into_inner());
+        let out = out.map_err(|e| {
             crate::plpgsql::errors::with_frame(crate::plpgsql::errors::into_eval_error(e), &trace)
         })?;
         crate::writing_calls::scalar_result(self.active_catalog(), def, out)
@@ -6781,7 +6779,8 @@ impl crate::Engine {
             core::cell::RefCell::new(alloc::vec::Vec::new());
         let (label, find) = (crate::plpgsql::routine_label(def), self.conflict_finder());
         let trace = crate::triggers::Trace::checked(&label, &find);
-        crate::triggers::call_plpgsql_scalar_live(
+        let raised = crate::triggers::NoticeSink::default();
+        let out = crate::triggers::call_plpgsql_scalar_live(
             &def.name,
             &block,
             (&[], args),
@@ -6789,10 +6788,11 @@ impl crate::Engine {
             Some(&select_into),
             Some(&for_query),
             Some(&sink),
-            None,
+            Some(&raised),
             (None, Some(&trace)),
-        )
-        .map_err(|e| {
+        );
+        self.eval_notices.lock().extend(raised.into_inner());
+        out.map_err(|e| {
             crate::plpgsql::errors::with_frame(crate::plpgsql::errors::into_eval_error(e), &trace)
         })?;
         Ok(sink.into_inner())

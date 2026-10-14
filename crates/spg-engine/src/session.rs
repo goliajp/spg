@@ -319,16 +319,12 @@ impl Engine {
             spg_sql::ast::SetValue::Null => alloc::string::String::new(),
         };
         let key = name.to_ascii_lowercase();
-        // v7.14.0 — mysqldump preamble emits
-        // `SET FOREIGN_KEY_CHECKS=0` so it can CREATE TABLE in any
-        // order despite cross-table FK references; the closing
-        // section emits `SET FOREIGN_KEY_CHECKS=1` (or
-        // `=@OLD_FOREIGN_KEY_CHECKS` which resolves to "ON" in our
-        // session-variable-aware path). Match both shapes.
-        // Also accept PG's `session_replication_role = 'replica'`
-        // which suppresses trigger + FK enforcement during a
-        // logical replication apply (pg_dump preserves this for
-        // schema-only mode but it shows up in some restores).
+        // mysqldump preamble emits `SET FOREIGN_KEY_CHECKS=0` so it can CREATE TABLE in any order
+        // despite cross-table FK references; the closing section emits `SET FOREIGN_KEY_CHECKS=1`
+        // (or `=@OLD_FOREIGN_KEY_CHECKS` which resolves to "ON" in our session-variable-aware
+        // path). Match both shapes. Also accept PG's `session_replication_role = 'replica'` which
+        // suppresses trigger + FK enforcement during a logical replication apply (pg_dump preserves
+        // this for schema-only mode but it shows up in some restores).
         let value_off = matches!(
             normalised.to_ascii_lowercase().as_str(),
             "0" | "off" | "false"
@@ -452,14 +448,11 @@ impl Engine {
             let upper = normalised.to_ascii_uppercase();
             self.sess_mut().mysql_strict =
                 upper.contains("STRICT_TRANS_TABLES") || upper.contains("STRICT_ALL_TABLES");
-            // v7.39 — and the third thing sql_mode carries: whether
-            // `"…"` is an identifier. Measured on MySQL 9.7.2,
-            // `SET sql_mode='ANSI_QUOTES'; SELECT "abc"` gives
-            // `Unknown column 'abc'` where the default list gives
-            // `abc`. The same text lexes differently either way, so a
-            // flip invalidates the plan cache exactly as
-            // `backslash_escapes` does.
-            // Only a MySQL client or a mysqldump preamble sends this.
+            // and the third thing sql_mode carries: whether `"…"` is an identifier. Measured on
+            // MySQL 9.7.2, `SET sql_mode='ANSI_QUOTES'; SELECT "abc"` gives `Unknown column 'abc'`
+            // where the default list gives `abc`. The same text lexes differently either way, so a
+            // flip invalidates the plan cache exactly as `backslash_escapes` does. Only a MySQL
+            // client or a mysqldump preamble sends this.
             self.sess_settings_mut().speaks_mysql = true;
             self.refresh_name_folding();
             // v7.39.2 — MySQL's default list carries this one, so a
@@ -784,6 +777,12 @@ impl Engine {
                     .push(crate::Notice { severity, message });
             }
         }
+    }
+
+    /// Forget the notices expressions raised in an attempt the caller will
+    /// run again in full, so the second run's are not sent twice.
+    pub fn discard_eval_notices(&self) {
+        self.eval_notices.lock().clear();
     }
 
     /// v7.39 (read01 round 46) — drain the NOTICEs the last statement

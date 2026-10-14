@@ -877,6 +877,10 @@ fn handle_pg_simple_query(
         // 9.0.4 — read while the lock is held; the arm below needs it
         // after the lock is gone.
         let slow_floor_us = engine_lock.slow_query_threshold_us();
+        // a refusal is run again in full below, raising its notices again
+        if stream_result.is_err() && !wrote_header {
+            engine_lock.discard_eval_notices();
+        }
         drop(engine_lock);
         match stream_result {
             Ok(n) => {
@@ -8403,21 +8407,16 @@ fn encode_pg_text_cell(
         Value::Text(s) | Value::Json(s) => return write_cell_bytes(out, s.as_bytes()),
         // v7.39 (bpchar epic) — padded stored form on the wire.
         Value::BpChar(s) => return write_cell_bytes(out, s.as_bytes()),
-        // v7.34.6 — Timestamp / Date / Timestamptz fast paths. The
-        // mailrs `proj_25k` baseline emits one `internal_date`
-        // Timestamp per row × 25 k rows = 25 k `format_timestamp`
-        // calls, each going through `format!()` → owned `String` →
-        // `write_cell_bytes` copy. `write_cell_timestamp` below
-        // writes the ISO-8601 chars (with optional `+00` suffix for
-        // Timestamptz) straight into the DataRow body via a 32-byte
-        // stack scratch, with no intermediate `String`. Output
-        // matches `spg_engine::eval::format_timestamp` byte-for-byte
-        // (incl. the `frac` trailing-zero trim) — see
-        // `write_cell_timestamp_matches_engine_format` below.
-        // v7.39 (GUC knife 3) — the stack fast paths spell ISO; a
-        // non-ISO DateStyle drops to the styled formatter below.
-        // v7.39 (GUC knife 6, BC) — so does a BC value (astronomical
-        // year <= 0, i.e. any day before 0001-01-01 = day -719162).
+        // Timestamp / Date / Timestamptz fast paths. The mailrs `proj_25k` baseline emits one
+        // `internal_date` Timestamp per row × 25 k rows = 25 k `format_timestamp` calls, each going
+        // through `format!()` → owned `String` → `write_cell_bytes` copy. `write_cell_timestamp`
+        // below writes the ISO-8601 chars (with optional `+00` suffix for Timestamptz) straight
+        // into the DataRow body via a 32-byte stack scratch, with no intermediate `String`. Output
+        // matches `spg_engine::eval::format_timestamp` byte-for-byte (incl. the `frac`
+        // trailing-zero trim) — see `write_cell_timestamp_matches_engine_format` below. v7.39 (GUC
+        // knife 3) — the stack fast paths spell ISO; a non-ISO DateStyle drops to the styled
+        // formatter below. v7.39 (GUC knife 6, BC) — so does a BC value (astronomical year <= 0,
+        // i.e. any day before 0001-01-01 = day -719162).
         Value::Timestamp(micros)
             if style.date_style == spg_engine::eval::DateStyleKind::Iso
                 && *micros >= AD_FLOOR_DAYS * 86_400_000_000
