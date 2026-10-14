@@ -304,10 +304,8 @@ impl<'a> XactView<'a> {
     }
 }
 
-/// v7.17.0 — sequence-mutating callback used by `apply_function`
-/// for `nextval` / `currval` / `setval`. Implemented by the
-/// engine to thread `&mut Catalog` access through an immutable
-/// `&EvalContext`.
+/// Sequence-mutating callback used by `apply_function` for `nextval` / `currval` / `setval`.
+/// Implemented by the engine to thread `&mut Catalog` access through an immutable `&EvalContext`.
 pub type SequenceResolver<'a> = dyn Fn(SequenceOp) -> Result<i64, EvalError> + 'a;
 
 /// v7.17.0 — sequence operation requested by an Expr eval.
@@ -1014,13 +1012,11 @@ pub(crate) fn mysql_operand_reading_pair(
 
 /// Is this a mixed string/number pair, which MySQL compares numerically?
 fn mysql_mixed_pair(l: &Value<'_>, r: &Value<'_>) -> bool {
-    // v7.39.2 — a BINARY string beside a number is a mixed pair too: the
-    // coercion above reads `0x10` as 16. Until now the pair reached the
-    // owned path only because a MySQL session folded EVERY comparison, so
-    // `compare_is_case_insensitive` said yes for an unrelated reason; the
-    // moment a binary operand stopped folding, `0x10 = 16` fell through to
-    // "operator does not exist: bytea = integer". The two questions are
-    // separate and are now asked separately.
+    // a BINARY string beside a number is a mixed pair too: the coercion above reads `0x10` as 16.
+    // Until now the pair reached the owned path only because a MySQL session folded EVERY
+    // comparison, so `compare_is_case_insensitive` said yes for an unrelated reason; the moment a
+    // binary operand stopped folding, `0x10 = 16` fell through to "operator does not exist: bytea =
+    // integer". The two questions are separate and are now asked separately.
     matches!((l, r), (Value::Text(_) | Value::Bytes(_), o) | (o, Value::Text(_) | Value::Bytes(_))
         if o.data_type().is_some_and(is_numeric_type))
 }
@@ -1105,12 +1101,10 @@ fn mysql_number_of(s: &str) -> Value<'static> {
     }
 }
 
-/// v7.39 (round 367, M20 P2) — a MySQL binary string (a `0x…` / `X'…'` /
-/// `b'…'` literal, backed by `Value::Bytes`) reads as its bytes'
-/// BIG-ENDIAN unsigned integer in a numeric context: `0x4142 + 0` is
-/// 16706, `0x10 = 16` is true (measured on MariaDB 11). Only the low 16
-/// bytes participate — a hex literal used in arithmetic is at most an
-/// 8-byte BIGINT in practice — and a value past `i64::MAX` becomes a
+/// A MySQL binary string (a `0x…` / `X'…'` / `b'…'` literal, backed by `Value::Bytes`) reads as its
+/// bytes' BIG-ENDIAN unsigned integer in a numeric context: `0x4142 + 0` is 16706, `0x10 = 16` is
+/// true (measured on MariaDB 11). Only the low 16 bytes participate — a hex literal used in
+/// arithmetic is at most an 8-byte BIGINT in practice — and a value past `i64::MAX` becomes a
 /// NUMERIC so nothing wraps negative.
 fn mysql_bytes_as_number(b: &[u8]) -> Value<'static> {
     let start = b.len().saturating_sub(16);
@@ -1211,13 +1205,11 @@ fn exact_decimal_parts(v: &Value<'_>) -> Option<(i128, u16)> {
     }
 }
 
-/// v7.39 (round 383) — the UNSIGNED 64-bit value a MySQL bitwise operand
-/// reads as. MySQL's `& | ^ ~ << >>` all work on `BIGINT UNSIGNED`, so an
-/// operand is its 64-bit two's-complement pattern (a negative integer:
-/// `-5` is `0xFFFF…FB`), rounded to the nearest integer (a float / numeric:
-/// `2.9` is 3), its big-endian value (a `0x…` binary string), or its
-/// leading number (a string). Anything else (an inet, a range, a
-/// bit-string) returns None so the operator keeps its own meaning.
+/// The UNSIGNED 64-bit value a MySQL bitwise operand reads as. MySQL's `& | ^ ~ << >>` all work on
+/// `BIGINT UNSIGNED`, so an operand is its 64-bit two's-complement pattern (a negative integer:
+/// `-5` is `0xFFFF…FB`), rounded to the nearest integer (a float / numeric: `2.9` is 3), its
+/// big-endian value (a `0x…` binary string), or its leading number (a string). Anything else (an
+/// inet, a range, a bit-string) returns None so the operator keeps its own meaning.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn mysql_bit_u64(v: &Value<'_>) -> Option<u64> {
     match v {
@@ -1266,11 +1258,9 @@ fn u64_as_value(n: u64) -> Value<'static> {
     }
 }
 
-/// v7.39 (round 383) — the MySQL bitwise operators on UNSIGNED 64-bit
-/// integers. Returns None when either operand is not number-like (so an
-/// `inet << int` / `bit(n) & bit(n)` / geometric `#` keeps its own path)
-/// or the operator is not bitwise. A shift of 64 or more is 0 (MySQL does
-/// not mask the shift count).
+/// The MySQL bitwise operators on UNSIGNED 64-bit integers. Returns None when either operand is not
+/// number-like (so an `inet << int` / `bit(n) & bit(n)` / geometric `#` keeps its own path) or the
+/// operator is not bitwise. A shift of 64 or more is 0 (MySQL does not mask the shift count).
 pub(crate) fn mysql_bitwise(op: BinOp, l: &Value<'_>, r: &Value<'_>) -> Option<Value<'static>> {
     let out = match op {
         BinOp::BitAnd => mysql_bit_u64(l)? & mysql_bit_u64(r)?,
@@ -2159,9 +2149,24 @@ fn expr_enum_type_name<'e>(e: &'e Expr, columns: &'e [ColumnSchema]) -> Option<&
             target: CastTarget::Named(n),
             ..
         } => Some(n.as_str()),
-        Expr::Column(c) => columns
-            .iter()
-            .find(|col| col.name == c.name)
+        // a joined row names its columns `table.column`
+        Expr::Column(c) => c
+            .qualifier
+            .as_deref()
+            .and_then(|q| {
+                columns
+                    .iter()
+                    .find(|col| composite_eq(&col.name, q, &c.name))
+            })
+            .or_else(|| columns.iter().find(|col| col.name == c.name))
+            .or_else(|| {
+                let mut joined = columns.iter().filter(|col| {
+                    col.name
+                        .strip_suffix(c.name.as_str())
+                        .is_some_and(|q| q.ends_with('.'))
+                });
+                joined.next().filter(|_| joined.next().is_none())
+            })
             // v7.39 (round 259) — a DOMAIN column carries its name in its
             // own field; both are "the user type this column is declared
             // as", which is what the callers (enum-order comparison,
@@ -3348,15 +3353,13 @@ fn eval_array_arm(
             ctx.columns,
         ));
     }
-    // v7.39 (round 236) — PG resolves an ARRAY constructor's elements to ONE
-    // element type and refuses the constructor when they have no common one:
-    // `ARRAY[1, 'a'::text]` is "ARRAY types integer and text cannot be
-    // matched". SPG degraded to `text[]` instead, so `ARRAY[1, true]` came
-    // back as `{1,t}` — a column of rendered strings that then behaved like
-    // text everywhere downstream. Same rule (and the same untyped-literal
-    // subtlety) as the set-operation resolution in round 233: a bare string
-    // literal is PG's `unknown` and takes the other elements' type, so it is
-    // identified from the SYNTAX, not from the value's runtime type.
+    // PG resolves an ARRAY constructor's elements to ONE element type and refuses the constructor
+    // when they have no common one: `ARRAY[1, 'a'::text]` is "ARRAY types integer and text cannot
+    // be matched". SPG degraded to `text[]` instead, so `ARRAY[1, true]` came back as `{1,t}` — a
+    // column of rendered strings that then behaved like text everywhere downstream. Same rule (and
+    // the same untyped-literal subtlety) as the set-operation resolution in round 233: a bare
+    // string literal is PG's `unknown` and takes the other elements' type, so it is identified from
+    // the SYNTAX, not from the value's runtime type.
     unify_array_elements(items, &mut materialised)?;
     // Coercing the untyped elements can make the array homogeneous
     // (`ARRAY[true,'t']` becomes two booleans), so re-try the typed-array
@@ -3405,12 +3408,10 @@ fn eval_array_arm(
             Value::Float(_) => has_float = true,
             Value::Real(_) => has_real = true,
             Value::Text(_) | Value::Json(_) => has_text = true,
-            // v7.39 (round 652) — a reg value belongs to the array by
-            // its OID half. Falling into the catch-all made
-            // `ARRAY['pg_class'::regclass]` a text array, so
-            // `oid = ANY(…)` compared bigint against text and was
-            // refused — while the identical `oid = 'pg_class'::regclass`
-            // worked. Same defect the IN-list gate had, one layer down.
+            // a reg value belongs to the array by its OID half. Falling into the catch-all made
+            // `ARRAY['pg_class'::regclass]` a text array, so `oid = ANY(…)` compared bigint against
+            // text and was refused — while the identical `oid = 'pg_class'::regclass` worked. Same
+            // defect the IN-list gate had, one layer down.
             Value::RegClass(..) | Value::RegProc(..) | Value::RegType(..) | Value::Reg(..) => {
                 has_bigint = true
             }
@@ -3977,12 +3978,10 @@ fn eval_function_call_inner(
             ),
         });
     }
-    // v7.39 (read01 round 77) — named arguments (`f(x := 1)` / `f(x => 1)`).
-    // The parser leaves them in the tree because only the catalog knows a user
-    // function's parameter names; here they become positional, once, for
-    // builtins and user functions alike.
-    // `VARIADIC <array>`: a user function's VARIADIC parameter takes the
-    // array; a variadic builtin (concat, format) its elements, written out
+    // named arguments (`f(x := 1)` / `f(x => 1)`). The parser leaves them in the tree because only
+    // the catalog knows a user function's parameter names; here they become positional, once, for
+    // builtins and user functions alike. `VARIADIC <array>`: a user function's VARIADIC parameter
+    // takes the array; a variadic builtin (concat, format) its elements, written out
     if args.iter().any(|a| matches!(a, Expr::Variadic(_))) {
         if let Some(v) = functions::user_variadic(name, args, row, ctx)? {
             return Ok(v);
