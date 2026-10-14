@@ -3456,14 +3456,11 @@ impl Engine {
         if !self.world.meta_views_materialised && select_references_meta_view(stmt) {
             return self.exec_select_with_meta_views(stmt, cancel);
         }
-        // v6.10.2 — cold-tier time-travel short-circuit. When the
-        // primary TableRef carries `AS OF SEGMENT '<id>'`, run a
-        // dedicated cold-segment scan instead of the regular
-        // hot+index path. The scope is intentionally narrow for
-        // v6.10.2 — bare `SELECT * FROM <t> AS OF SEGMENT 'id'`,
-        // optionally with a single-column-equality WHERE. JOINs /
-        // aggregates / ORDER BY / subqueries on top of a time-
-        // travelled scan are STABILITY § "Out of v6.10".
+        // cold-tier time-travel short-circuit. When the primary TableRef carries `AS OF SEGMENT
+        // '<id>'`, run a dedicated cold-segment scan instead of the regular hot+index path. The
+        // scope is intentionally narrow for v6.10.2 — bare `SELECT * FROM <t> AS OF SEGMENT 'id'`,
+        // optionally with a single-column-equality WHERE. JOINs / aggregates / ORDER BY /
+        // subqueries on top of a time- travelled scan are STABILITY § "Out of v6.10".
         if let Some(from) = &stmt.from
             && let Some(seg_id) = from.primary.as_of_segment
         {
@@ -14329,7 +14326,8 @@ impl crate::Engine {
         self.validate_predicate_is_boolean(stmt)?;
         self.validate_oid_comparisons(stmt)?;
         self.check_wildcard_positions(stmt)?;
-        crate::operand_types::check(stmt, &from_columns(self.active_catalog(), stmt))?;
+        let cat = self.active_catalog();
+        crate::operand_types::check(stmt, &from_columns(cat, stmt), cat)?;
         self.validate_subquery_qualified_columns(stmt)
     }
 

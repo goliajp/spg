@@ -238,6 +238,7 @@ mod e2e_empty_transaction_is_free_905;
 mod e2e_enum_arrays_920;
 mod e2e_enum_cast_order_920;
 mod e2e_enum_join_order_920;
+mod e2e_enum_operator_errors_920;
 mod e2e_enum_type_oid_920;
 mod e2e_error_caret_900;
 mod e2e_error_position_900;

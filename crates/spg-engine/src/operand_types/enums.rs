@@ -1,0 +1,101 @@
+//! Arithmetic, bitwise and prefix operators an enum operand has none of,
+//! refused before any row is read and naming the enum, as PostgreSQL 18.6
+//! does: `'ok'::mood + 1` is `operator does not exist: mood + integer`.
+//! SPG carried the label as text, named it `text`, and answered over an
+//! empty table or a NULL operand.
+
+use alloc::string::String;
+
+use spg_sql::ast::{BinOp, Expr, Literal, UnOp};
+use spg_storage::{Catalog, ColumnSchema};
+
+use crate::EngineError;
+use crate::eval::EvalError;
+
+/// The enum `e` is declared as, as messages name it; `mood[]` for an
+/// array constructor of it.
+fn enum_of(e: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> Option<String> {
+    if let Expr::Array(items) = e {
+        return items
+            .iter()
+            .find_map(|i| enum_of(i, cols, cat))
+            .map(|t| alloc::format!("{t}[]"));
+    }
+    let key = cat.user_type_key(crate::eval::expr_enum_type_name_pub(e, cols)?)?;
+    cat.enum_types()
+        .contains_key(&key)
+        .then(|| crate::user_casts::shown(cat, &key))
+}
+
+fn named(e: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> String {
+    if let Some(t) = enum_of(e, cols, cat) {
+        return t;
+    }
+    if matches!(e, Expr::Literal(Literal::String(_) | Literal::Null)) {
+        return String::from("unknown");
+    }
+    crate::describe::describe_expr_type(e, cols).map_or_else(
+        || String::from("unknown"),
+        crate::conversions::pg_type_name_for_error,
+    )
+}
+
+fn missing(detail: String, binary: bool) -> EngineError {
+    let hint = if binary {
+        "No operator matches the given name and argument types. You might need to add explicit type casts."
+    } else {
+        "No operator matches the given name and argument type. You might need to add an explicit type cast."
+    };
+    EngineError::Eval(EvalError::TypeMismatch {
+        detail: alloc::format!("operator does not exist: {detail}\nHINT:  {hint}"),
+    })
+}
+
+/// Refuse the first enum operand, at any depth of `e`, of an operator no
+/// enum has; one a user operator of that name may answer is left to it.
+pub(crate) fn check(e: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> Result<(), EngineError> {
+    match e {
+        Expr::Binary { lhs, op, rhs } => {
+            check(lhs, cols, cat)?;
+            check(rhs, cols, cat)?;
+            let arithmetic = matches!(
+                op,
+                BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::Div
+                    | BinOp::Mod
+                    | BinOp::BitAnd
+                    | BinOp::BitOr
+                    | BinOp::BitXor
+            );
+            let sym = alloc::format!("{op}");
+            if arithmetic
+                && cat.operators_named(&sym).is_empty()
+                && (enum_of(lhs, cols, cat).is_some() || enum_of(rhs, cols, cat).is_some())
+            {
+                let (l, r) = (named(lhs, cols, cat), named(rhs, cols, cat));
+                return Err(missing(alloc::format!("{l} {sym} {r}"), true));
+            }
+            Ok(())
+        }
+        Expr::Unary { op, expr } => {
+            check(expr, cols, cat)?;
+            let sym = match op {
+                UnOp::Neg => "-",
+                UnOp::Plus => "+",
+                UnOp::BitNot => "~",
+                UnOp::Not => return Ok(()),
+            };
+            match enum_of(expr, cols, cat) {
+                Some(t) if cat.operators_named(sym).is_empty() => {
+                    Err(missing(alloc::format!("{sym} {t}"), false))
+                }
+                _ => Ok(()),
+            }
+        }
+        Expr::Cast { expr, .. } | Expr::IsNull { expr, .. } => check(expr, cols, cat),
+        Expr::FunctionCall { args, .. } => args.iter().try_for_each(|a| check(a, cols, cat)),
+        _ => Ok(()),
+    }
+}

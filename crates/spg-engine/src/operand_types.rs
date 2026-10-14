@@ -5,15 +5,21 @@
 //! where PostgreSQL 18.6 refuses, and a `name` operand was named `text`.
 
 use spg_sql::ast::{BinOp, Expr, Literal, SelectItem, SelectStatement};
-use spg_storage::{ColumnSchema, DataType};
+use spg_storage::{Catalog, ColumnSchema, DataType};
 
 use crate::EngineError;
 use crate::eval::EvalError;
 
+mod enums;
+
 /// Check every expression of `stmt` at its own level against `cols`. A
 /// subquery is not entered: its names resolve in its own scope, and
 /// reading them against the outer one could refuse a valid statement.
-pub(crate) fn check(stmt: &SelectStatement, cols: &[ColumnSchema]) -> Result<(), EngineError> {
+pub(crate) fn check(
+    stmt: &SelectStatement,
+    cols: &[ColumnSchema],
+    cat: &Catalog,
+) -> Result<(), EngineError> {
     let items = stmt.items.iter().filter_map(|i| match i {
         SelectItem::Expr { expr, .. } => Some(expr),
         _ => None,
@@ -26,6 +32,7 @@ pub(crate) fn check(stmt: &SelectStatement, cols: &[ColumnSchema]) -> Result<(),
         .chain(stmt.order_by.iter().map(|o| &o.expr));
     for e in items.chain(clauses) {
         visit(e, cols)?;
+        enums::check(e, cols, cat)?;
     }
     // an ORDER BY key carries its COLLATE beside the expression
     for o in stmt.order_by.iter().filter(|o| o.collation.is_some()) {
