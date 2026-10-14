@@ -288,7 +288,12 @@ pub(crate) fn pg_viewdef_render_in(
         return viewdef_fallback(body);
     }
     let mut out = String::from(" SELECT ");
-    let items: Vec<String> = stmt.items.iter().map(|i| viewdef_item_text(i)).collect();
+    let cols = from.map(|f| viewdef_columns(f, cat)).unwrap_or_default();
+    let items: Vec<String> = stmt
+        .items
+        .iter()
+        .map(|i| viewdef_item_text(i, &cols, qualify_in, pretty))
+        .collect();
     out.push_str(&items.join(",\n    "));
     if let Some(from) = from {
         out.push_str(&viewdef_from_text(from, cat, qualify_in, pretty));
@@ -298,7 +303,6 @@ pub(crate) fn pg_viewdef_render_in(
     // resolves to the first, which is enough: what is read off it is the
     // TYPE, and a join whose two sides give one name two types is
     // ambiguous in the query itself.
-    let cols = from.map(|f| viewdef_columns(f, cat)).unwrap_or_default();
     if let Some(w) = &stmt.where_ {
         out.push_str("\n  WHERE ");
         out.push_str(&viewdef_predicate_text(w, &cols, qualify_in, pretty));
@@ -515,8 +519,21 @@ fn viewdef_predicate_text(
 /// prints it. SPG's own `count_star()` spelling is PG's `count(*)`, and a
 /// reflected definition must not carry the engine's internal vocabulary
 /// (the same rule round 323 applied to error messages).
-fn viewdef_item_text(item: &spg_sql::ast::SelectItem) -> String {
-    viewdef_detokenize(&alloc::format!("{item}"))
+fn viewdef_item_text(
+    item: &spg_sql::ast::SelectItem,
+    cols: &[spg_storage::ColumnSchema],
+    qualify_in: Option<&spg_storage::Catalog>,
+    pretty: bool,
+) -> String {
+    let whole = alloc::format!("{item}");
+    // the expression as the predicate deparse writes it (`'x'::text`), and
+    // its alias as the item writes it
+    if let spg_sql::ast::SelectItem::Expr { expr, .. } = item
+        && let Some(alias) = whole.strip_prefix(&alloc::format!("{expr}"))
+    {
+        return viewdef_predicate_text(expr, cols, qualify_in, pretty) + alias;
+    }
+    viewdef_detokenize(&whole)
 }
 
 fn viewdef_expr_text(e: &spg_sql::ast::Expr) -> String {
@@ -5852,22 +5869,17 @@ fn apply_function_dispatch(
             }
             Ok(Value::IntArray(hits))
         }
-        // v7.37.17 (17.6 siblings) — array_append(arr, el) /
-        // array_prepend(el, arr). PG semantics: a NULL array acts as
-        // an empty array of the element's type (array_append(NULL, 3)
-        // → {3}); a NULL element is appended as a NULL item. Both
-        // NULL → NULL (PG can't resolve the polymorphic type either).
-        // v7.37 D.53 — `UPDATE t SET arr[i] = v` desugars (in the parser) to
-        // v7.39 (round 257) — `SET arr[lo:hi] = src`, desugared to
-        // `arr = __array_assign_slice(arr, lo, hi, src)` (a NULL `hi` is
-        // the open form `arr[lo:]`, which runs to the end). PG's rules,
-        // all probed live: the slice is replaced in place; a source
-        // shorter than the slice is an ERROR ("source array too small");
-        // a longer one is truncated to the slice; a slice past the end
-        // extends the array, NULL-padding the hole; and a NULL array
-        // becomes a fresh array. Implemented as repeated single-element
-        // assignment so every array variant's own logic is reused rather
-        // than duplicated here.
+        // array_append(arr, el) / array_prepend(el, arr). PG semantics: a NULL array acts as an
+        // empty array of the element's type (array_append(NULL, 3) → {3}); a NULL element is
+        // appended as a NULL item. Both NULL → NULL (PG can't resolve the polymorphic type either).
+        // v7.37 D.53 — `UPDATE t SET arr[i] = v` desugars (in the parser) to v7.39 (round 257) —
+        // `SET arr[lo:hi] = src`, desugared to `arr = __array_assign_slice(arr, lo, hi, src)` (a
+        // NULL `hi` is the open form `arr[lo:]`, which runs to the end). PG's rules, all probed
+        // live: the slice is replaced in place; a source shorter than the slice is an ERROR
+        // ("source array too small"); a longer one is truncated to the slice; a slice past the end
+        // extends the array, NULL-padding the hole; and a NULL array becomes a fresh array.
+        // Implemented as repeated single-element assignment so every array variant's own logic is
+        // reused rather than duplicated here.
         "__array_assign_slice" => {
             if args.len() != 4 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("__array_assign_slice"), types: arg_type_list(args) });
@@ -10766,16 +10778,12 @@ fn apply_function_dispatch(
             // now says `void`, and the rendering is unchanged.
             Ok(Value::Void)
         }
-        // v7.17.0 — PG `gen_random_uuid()` (built-in, no extension)
-        // and the historical uuid-ossp `uuid_generate_v4()` alias.
-        // Both produce a RFC 4122 v4 (random) UUID. This is the
-        // function Django / Rails / Hibernate emit in `id UUID
-        // PRIMARY KEY DEFAULT gen_random_uuid()`, the modern
-        // default PK pattern.
-        // v7.37.17 (17.6 siblings) — PG 16+ random_normal(mean,
-        // stddev) uses Box-Muller to produce a normally-
-        // distributed random number. Real implementation using
-        // the internal prng.
+        // PG `gen_random_uuid()` (built-in, no extension) and the historical uuid-ossp
+        // `uuid_generate_v4()` alias. Both produce a RFC 4122 v4 (random) UUID. This is the
+        // function Django / Rails / Hibernate emit in `id UUID PRIMARY KEY DEFAULT
+        // gen_random_uuid()`, the modern default PK pattern. v7.37.17 (17.6 siblings) — PG 16+
+        // random_normal(mean, stddev) uses Box-Muller to produce a normally-distributed random
+        // number. Real implementation using the internal prng.
         "random_normal" => {
             if args.len() > 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("random_normal"), types: arg_type_list(args) });
@@ -15848,19 +15856,14 @@ fn apply_function_dispatch(
                         continue;
                     }
                     let inner = pred.expr.trim();
-                    // v7.39 (round 311, V32) — the second argument asks
-                    // for PG's PRETTY form, which drops the parentheses
-                    // the grammar can put back. The predicate is stored
-                    // as text, so it is re-parsed and re-rendered; when
-                    // it will not parse the plain text stands, which is
-                    // never wrong, only more parenthesised.
-                    // v7.39 (round 652) — PG appends NOT VALID to the
-                    // deparse of an unvalidated constraint, in both the
-                    // plain and the pretty form. That suffix is how
-                    // pg_dump reproduces one: dropping it would emit a
-                    // constraint the restore then validates, and the
-                    // restore of a dump PG itself produced would fail on
-                    // the very rows PG grandfathered in.
+                    // the second argument asks for PG's PRETTY form, which drops the parentheses
+                    // the grammar can put back. The predicate is stored as text, so it is re-parsed
+                    // and re-rendered; when it will not parse the plain text stands, which is never
+                    // wrong, only more parenthesised. v7.39 (round 652) — PG appends NOT VALID to
+                    // the deparse of an unvalidated constraint, in both the plain and the pretty
+                    // form. That suffix is how pg_dump reproduces one: dropping it would emit a
+                    // constraint the restore then validates, and the restore of a dump PG itself
+                    // produced would fail on the very rows PG grandfathered in.
                     let suffix = if pred.validated { "" } else { " NOT VALID" };
                     // 8.0.3 — in PG's catalog form; see `catalog_deparse`.
                     // 9.0.0 — including the pretty form. It used to come
@@ -19669,20 +19672,15 @@ fn expect_text_arg<'a>(
     }
 }
 
-/// v7.37.17 (17.6 siblings) — parse a datetime string against a PG
-/// to_date/to_timestamp format template. Numeric field tokens
-/// (YYYY/YY/MM/DD/HH24/HH12/HH/MI/SS/MS/US) consume up to their
-/// width in digits; MON/MONTH match English month names
-/// case-insensitively; AM/PM adjust HH12; every other template
-/// char consumes one input char (separator). Returns
-/// (year, month, day, hour, minute, second, microsecond).
-/// v7.38 (read01 U18) — element count of a 1-D array value, across every
-/// array element type SPG models. Returns `None` for non-array values.
-/// PG `array_position` / `array_positions` element match: IS NOT
-/// DISTINCT FROM between an array element and the search value. A NULL
-/// element matches only a NULL search value; otherwise the scalar `=`
-/// dispatch (`apply_binary`) decides, so cross-width numerics and every
-/// scalar element type compare exactly as the `=` operator would.
+/// Parse a datetime string against a PG to_date/to_timestamp format template. Numeric field tokens
+/// (YYYY/YY/MM/DD/HH24/HH12/HH/MI/SS/MS/US) consume up to their width in digits; MON/MONTH match
+/// English month names case-insensitively; AM/PM adjust HH12; every other template char consumes
+/// one input char (separator). Returns (year, month, day, hour, minute, second, microsecond). v7.38
+/// (read01 U18) — element count of a 1-D array value, across every array element type SPG models.
+/// Returns `None` for non-array values. PG `array_position` / `array_positions` element match: IS
+/// NOT DISTINCT FROM between an array element and the search value. A NULL element matches only a
+/// NULL search value; otherwise the scalar `=` dispatch (`apply_binary`) decides, so cross-width
+/// numerics and every scalar element type compare exactly as the `=` operator would.
 fn array_search_match(elem: &Value, needle: &Value) -> Result<bool, EvalError> {
     match (matches!(elem, Value::Null), matches!(needle, Value::Null)) {
         (true, true) => Ok(true),
