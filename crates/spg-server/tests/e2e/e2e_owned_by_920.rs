@@ -6,6 +6,7 @@
 //! and a later `DROP ROLE` was refused. Expected values are PostgreSQL
 //! 18.6's for the same statements.
 
+use crate::e2e_collations_920::notices;
 use crate::e2e_drop_column_920::{err, one, start};
 use crate::e2e_table_locks_920::{err_detail, ok, unique_dir};
 
@@ -172,6 +173,60 @@ fn type_view_and_default_grants_follow_the_role() {
     assert_eq!(one(&mut s, held), "false,false");
     assert_eq!(one(&mut s, "SELECT count(*) FROM pg_default_acl"), "0");
     ok(&mut s, "DROP ROLE ra2");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// What depends on the objects a role owns is reported for the whole set,
+/// in the order those objects were created: every dependent in the
+/// refusal, one notice for the cascade.
+#[test]
+fn drop_owned_reports_every_dependent_once() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for sql in [
+        "CREATE ROLE ow1",
+        "GRANT CREATE ON SCHEMA public TO ow1",
+        "SET ROLE ow1",
+        "CREATE TABLE ot1 (a int)",
+        "CREATE TABLE ot2 (a int)",
+        "CREATE VIEW ov1 AS SELECT a FROM ot1",
+        "CREATE VIEW ov2 AS SELECT a FROM ov1",
+        "CREATE FUNCTION of1() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+        "CREATE TYPE oe AS ENUM ('x')",
+        "RESET ROLE",
+        "CREATE VIEW pv3 AS SELECT a FROM ov1",
+        "CREATE VIEW pv2 AS SELECT a FROM ot2",
+        "CREATE VIEW pv1 AS SELECT a FROM ot1",
+        "CREATE TABLE pt (e oe)",
+        "CREATE VIEW pvf AS SELECT of1()",
+    ] {
+        ok(&mut s, sql);
+    }
+    assert_eq!(
+        err_detail(&mut s, "DROP OWNED BY ow1 RESTRICT"),
+        (
+            String::from(
+                "2BP01 cannot drop desired object(s) because other objects depend on them"
+            ),
+            String::from(
+                "view pv1 depends on table ot1\nview pv2 depends on table ot2\n\
+                 view pv3 depends on view ov1\nview pvf depends on function of1()\n\
+                 column e of table pt depends on type oe"
+            )
+        )
+    );
+    assert_eq!(
+        notices(&mut s, "DROP OWNED BY ow1 CASCADE"),
+        [(
+            String::from("drop cascades to 5 other objects"),
+            String::from(
+                "drop cascades to view pv1\ndrop cascades to view pv2\n\
+                 drop cascades to view pv3\ndrop cascades to view pvf\n\
+                 drop cascades to column e of table pt"
+            )
+        )]
+    );
     child.kill().unwrap();
     child.wait().unwrap();
 }
