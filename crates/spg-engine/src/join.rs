@@ -3049,18 +3049,12 @@ impl Engine {
         Ok(survivors)
     }
 
-    /// v7.17.0 Phase 3.P0-41 — probe a LATERAL subquery's projection
-    /// schema by running it once with a NULL-padded outer context.
-    /// The probe never materialises real outer rows; it just executes
-    /// the inner SELECT with `outer_alias.col` references substituted
-    /// to NULL so the projection's type inference is exercised.
+    /// A LATERAL subquery's columns, `outer` being the columns it can read.
     fn lateral_probe_schema(
         &self,
         inner: &SelectStatement,
         outer: &[ColumnSchema],
     ) -> Result<Vec<ColumnSchema>, EngineError> {
-        // run the subquery as written; when an outer reference stops it,
-        // the shape comes from what the FROM item or the items declare
         match self.execute_readonly_select_for_lateral_probe(inner) {
             Ok(QueryResult::Rows { columns, .. }) => Ok(columns),
             // an outer reference stopped the probe: the shape comes from
@@ -3099,18 +3093,9 @@ impl Engine {
                     }
                     return Ok(out);
                 }
-                // v7.39 (read01 round 69) — `SELECT * FROM <user fn>(…)`, which is
-                // what a correlated `LATERAL f(t.c)` wraps into. A wildcard has no
-                // name to give, so without this the column came back as `col0` and
-                // the alias (`AS d`) resolved to nothing. Take the shape the
-                // function DECLARES: `RETURNS TABLE(id int, v text)` names its
-                // columns, and a `SETOF <scalar>` is one column named after the
-                // call's alias.
-                // v7.39 (round 205, JSON_TABLE) — a wrapped correlated
-                // JSON_TABLE (`SELECT * FROM JSON_TABLE(t.col, …)`):
-                // its column shape is STATIC (COLUMNS list), so infer
-                // it directly without evaluating the doc (which still
-                // references the outer column at schema time).
+                // a wrapped correlated JSON_TABLE declares its columns, and
+                // a function its RETURNS TABLE or one column named after the
+                // call's alias
                 if let Some(from) = &inner.from
                     && from.joins.is_empty()
                     && matches!(inner.items.as_slice(), [SelectItem::Wildcard])
@@ -3123,11 +3108,7 @@ impl Engine {
                     && matches!(inner.items.as_slice(), [SelectItem::Wildcard])
                     && let Some((fn_name, _)) = from.primary.table_fn_call.as_deref()
                 {
-                    // 7.38.1 S5.1 — the BUILTIN table functions with a
-                    // fixed shape declare it here, so a correlated
-                    // `FROM pg_sequence, pg_get_sequence_data(seqrelid)`
-                    // (pg_dump's sequence pass) probes the real
-                    // two-column schema instead of one text column.
+                    // the built-in table functions with a fixed shape
                     if fn_name.eq_ignore_ascii_case("pg_get_sequence_data") {
                         return Ok(alloc::vec![
                             ColumnSchema::new("last_value", DataType::BigInt, false),
@@ -3170,16 +3151,35 @@ impl Engine {
                         .unwrap_or_else(|| fn_name.clone());
                     return Ok(alloc::vec![ColumnSchema::new(cname, DataType::Text, true)]);
                 }
+                // the items typed against the outer columns and the inner
+                // FROM's first relation
+                let cat = self.active_catalog();
+                let mut scope = outer.to_vec();
+                if let Some(from) = &inner.from {
+                    let rel = crate::describe::relation_columns(
+                        &from.primary,
+                        cat,
+                        crate::describe_sample::Typing::Static,
+                        &[],
+                        0,
+                    );
+                    scope.extend(rel.unwrap_or_default());
+                }
                 let mut out: Vec<ColumnSchema> = Vec::new();
                 for (i, item) in inner.items.iter().enumerate() {
-                    let name = match item {
-                        SelectItem::Expr { alias: Some(a), .. } => a.clone(),
-                        SelectItem::Expr { expr, .. } => synth_lateral_col_name(expr, i),
+                    let (name, ty) = match item {
+                        SelectItem::Expr { alias, expr } => (
+                            alias
+                                .clone()
+                                .unwrap_or_else(|| synth_lateral_col_name(expr, i)),
+                            crate::describe::describe_expr_in(expr, &scope, Some(cat))
+                                .map_or(DataType::Text, |s| s.ty),
+                        ),
                         SelectItem::Wildcard | SelectItem::QualifiedWildcard(_) => {
-                            alloc::format!("col{i}")
+                            (alloc::format!("col{i}"), DataType::Text)
                         }
                     };
-                    out.push(ColumnSchema::new(name, DataType::Text, true));
+                    out.push(ColumnSchema::new(name, ty, true));
                 }
                 Ok(out)
             }
