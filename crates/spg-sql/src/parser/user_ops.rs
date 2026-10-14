@@ -21,17 +21,21 @@ const OP_RUNG: u8 = 6;
 
 impl Parser {
     /// A user operator ahead: its key and the position past it, for a
-    /// bare `===` or for `OPERATOR(schema.===)`.
+    /// bare `===`, or for `OPERATOR(schema.===)` and `OPERATOR(schema.+)`.
     fn peek_user_operator(&self) -> Option<(String, usize)> {
         if let Token::Op(s) = self.peek() {
             return Some((s.clone(), self.pos + 1));
         }
-        let (end, Token::Op(op)) = self.peek_explicit_operator()? else {
-            return None;
-        };
+        let (end, tok) = self.peek_explicit_operator()?;
         let schema = match (self.tokens.get(self.pos + 2), self.tokens.get(self.pos + 3)) {
             (Some(Token::Ident(s) | Token::QuotedIdent(s)), Some(Token::Dot)) => Some(s),
             _ => None,
+        };
+        // a built-in spelling is a user operator only in a schema of its own
+        let op = match tok {
+            Token::Op(op) => op,
+            t if schema.is_some_and(|s| s != "pg_catalog") => operator_text(&t)?,
+            _ => return None,
         };
         let name = match schema {
             Some(s) => alloc::format!("{s}{}{op}", crate::namespace::SEP),

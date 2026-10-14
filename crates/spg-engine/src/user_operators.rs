@@ -6,13 +6,14 @@ use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::CreateOperatorStatement;
+use spg_sql::ast::{CreateOperatorStatement, Expr};
 use spg_storage::{OperatorDef, OperatorKey};
 
 use crate::user_casts::{shown, type_key};
 use crate::{Engine, EngineError, QueryResult};
 
 mod alter;
+pub(crate) mod builtin_named;
 mod call;
 mod catalog;
 mod drop;
@@ -25,6 +26,24 @@ fn raised(sqlstate: &'static str, message: String) -> EngineError {
         sqlstate: Cow::Borrowed(sqlstate),
         message,
     }
+}
+
+/// The user type (enum or domain) an operand is declared as: a column's,
+/// found by its qualified name as a joined row names it, or a cast's.
+pub(crate) fn declared_user_type<'e>(
+    e: &'e Expr,
+    ctx: &'e crate::eval::EvalContext<'_>,
+) -> Option<&'e str> {
+    if let Expr::Column(c) = e {
+        let col = ctx
+            .columns
+            .get(crate::eval::compiled::compile_column_pos(c, ctx)?)?;
+        return col
+            .user_enum_type
+            .as_deref()
+            .or(col.user_domain_type.as_deref());
+    }
+    crate::eval::expr_enum_type_name_pub(e, ctx.columns)
 }
 
 /// The operator's symbol, without its schema.

@@ -367,18 +367,14 @@ impl<'a> RowRef<'a> {
         }
     }
 
-    /// v7.37.5-A2b (profile-guided Track A) — same as `as_row` but
-    /// writes into a caller-owned buffer that survives the row loop.
-    /// Profile showed `as_row` allocating + freeing a fresh
-    /// `Vec<Value>` of full combined width per outer row in
-    /// `accumulate_groups`'s `needs_mat` path (~15 % self time in
-    /// `to_vec`/`Value::clone`/`drop` combined, ~10-20 MB per-query
-    /// allocator churn at 24 k × 30-cell width). Reusing the buffer
-    /// keeps the Vec backing across iterations — Value clones still
-    /// fire (they're semantically owned) but the Vec allocation +
-    /// free goes away. `Owned` rows clone into the buffer too so the
-    /// caller can pass a single buffer through both branches; the
-    /// Vec stays warm in the allocator across all calls.
+    /// Same as `as_row` but writes into a caller-owned buffer that survives the row loop. Profile
+    /// showed `as_row` allocating + freeing a fresh `Vec<Value>` of full combined width per outer
+    /// row in `accumulate_groups`'s `needs_mat` path (~15 % self time in
+    /// `to_vec`/`Value::clone`/`drop` combined, ~10-20 MB per-query allocator churn at 24 k ×
+    /// 30-cell width). Reusing the buffer keeps the Vec backing across iterations — Value clones
+    /// still fire (they're semantically owned) but the Vec allocation + free goes away. `Owned`
+    /// rows clone into the buffer too so the caller can pass a single buffer through both branches;
+    /// the Vec stays warm in the allocator across all calls.
     pub(crate) fn as_row_into(&self, buf: &mut Vec<Value<'static>>) {
         buf.clear();
         match self {
@@ -1286,21 +1282,16 @@ impl Engine {
         needed: Option<&alloc::collections::BTreeSet<(String, String)>>,
         budget: &mut ByteBudget,
     ) -> Result<DeferredJoin<'_>, EngineError> {
-        // v7.38.2 (R1) — resolve UNQUALIFIED column names to their
-        // owning relation so bare-name predicates push down too.
-        // `analyze_join_pushdown` used to skip any conjunct with a bare
-        // column ("can't be attributed safely"), which is true without
-        // schema knowledge — but the schemas are right here. TPC-C
-        // writes every predicate bare (`ol_w_id = 1`), so its primary
-        // was never filtered and stock_level crossed 300k×100k rows:
-        // 190 ms a query, 14 ms once attributed (13×). The map only
-        // exists when EVERY relation in the FROM is a plain stored
-        // table — one derived/lateral/function source and no bare name
-        // resolves, keeping the old conservative behaviour, because a
-        // bare name might belong to the relation whose columns we
-        // cannot see. A name owned by two relations resolves to None
-        // (the query would be ambiguous anyway; the residual evaluator
-        // keeps the answer right).
+        // resolve UNQUALIFIED column names to their owning relation so bare-name predicates push
+        // down too. `analyze_join_pushdown` used to skip any conjunct with a bare column ("can't be
+        // attributed safely"), which is true without schema knowledge — but the schemas are right
+        // here. TPC-C writes every predicate bare (`ol_w_id = 1`), so its primary was never
+        // filtered and stock_level crossed 300k×100k rows: 190 ms a query, 14 ms once attributed
+        // (13×). The map only exists when EVERY relation in the FROM is a plain stored table — one
+        // derived/lateral/function source and no bare name resolves, keeping the old conservative
+        // behaviour, because a bare name might belong to the relation whose columns we cannot see.
+        // A name owned by two relations resolves to None (the query would be ambiguous anyway; the
+        // residual evaluator keeps the answer right).
         let bare_owner: Option<hashbrown::HashMap<String, Option<String>>> = (|| {
             let mut rels: alloc::vec::Vec<(&str, &str)> = alloc::vec::Vec::new();
             let p = &from.primary;
@@ -2137,7 +2128,13 @@ impl Engine {
         // — the interpreter path keeps its exact wording for the rest.
         let mut build_preds: Vec<eval::CompiledExpr> = Vec::new();
         let residual: Vec<&Expr> = {
-            let peer_ctx_probe = EvalContext::new(&peer.cols, Some(peer.alias.as_str()));
+            // compiled under the context it runs in (the catalog decides
+            // whether a user operator answers a built-in spelling)
+            let peer_ctx_probe = EvalContext {
+                columns: &peer.cols,
+                table_alias: Some(peer.alias.as_str()),
+                ..ctx.clone()
+            };
             residual
                 .iter()
                 .copied()

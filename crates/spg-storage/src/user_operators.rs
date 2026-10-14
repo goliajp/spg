@@ -41,6 +41,11 @@ impl Catalog {
         self.user_operators.get(key)
     }
 
+    #[must_use]
+    pub fn has_user_operators(&self) -> bool {
+        !self.user_operators.is_empty()
+    }
+
     /// Every user operator.
     pub fn user_operators(&self) -> impl Iterator<Item = (&OperatorKey, &OperatorDef)> {
         self.user_operators.iter()

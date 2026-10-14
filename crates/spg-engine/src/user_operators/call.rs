@@ -14,7 +14,7 @@ use crate::user_casts::shown;
 /// untyped string literal or NULL, which takes the operator's type.
 fn operand_type(e: &Expr, v: &Value<'_>, ctx: &EvalContext<'_>) -> Option<String> {
     let cat = ctx.catalog?;
-    if let Some(n) = crate::eval::expr_enum_type_name_pub(e, ctx.columns) {
+    if let Some(n) = super::declared_user_type(e, ctx) {
         return cat.user_type_key(n);
     }
     if matches!(

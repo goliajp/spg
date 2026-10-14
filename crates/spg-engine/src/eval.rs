@@ -175,12 +175,10 @@ pub struct EvalContext<'a> {
     /// prepared-statement Execute path with Bind values converted
     /// to `Value`. Index N (1-based per PG) hits `params[N-1]`.
     pub params: &'a [Value<'static>],
-    /// v7.12.1 — session text-search config (from `SET
-    /// default_text_search_config = '<name>'`). Resolved when the
-    /// engine builds an `EvalContext` and consumed by the FTS
-    /// function dispatcher when `to_tsvector(text)` /
-    /// `plainto_tsquery(text)` etc are called without an explicit
-    /// config arg. `None` falls through to `simple`.
+    /// Session text-search config (from `SET default_text_search_config = '<name>'`). Resolved when
+    /// the engine builds an `EvalContext` and consumed by the FTS function dispatcher when
+    /// `to_tsvector(text)` / `plainto_tsquery(text)` etc are called without an explicit config arg.
+    /// `None` falls through to `simple`.
     pub default_text_search_config: Option<&'a str>,
     /// v7.17.0 Phase 1.1 — `nextval` / `currval` / `setval`
     /// resolver. The engine builds this around a `&mut Catalog`
@@ -193,12 +191,10 @@ pub struct EvalContext<'a> {
     pub catalog: Option<&'a spg_storage::Catalog>,
     /// the database's collation where there is no `catalog` to ask
     pub(crate) db_collation: Option<&'a str>,
-    /// v7.39 (round 346, M1) — is this a MySQL-dialect session? The two
-    /// dialects disagree about what counts as a truth value: MariaDB
-    /// takes any non-zero number (and a string's leading number) as
-    /// true, PG refuses anything that is not boolean. Set from the
-    /// engine by [`EvalContext::with_engine`]; a context built without
-    /// one keeps PG's stricter reading.
+    /// Is this a MySQL-dialect session? The two dialects disagree about what counts as a truth
+    /// value: MariaDB takes any non-zero number (and a string's leading number) as true, PG refuses
+    /// anything that is not boolean. Set from the engine by [`EvalContext::with_engine`]; a context
+    /// built without one keeps PG's stricter reading.
     pub mysql_dialect: bool,
     /// Session GUCs set via `SET name = value` / `set_config`, keyed by
     /// lowercased name. `current_setting('app.foo')` reads custom
@@ -229,19 +225,15 @@ pub struct EvalContext<'a> {
     /// `TABLESAMPLE … REPEATABLE(seed)`: the scan's own deterministic
     /// sequence, seeded at the first draw
     pub sample_rng: Option<&'a core::cell::Cell<Option<u64>>>,
-    /// v7.38 (read01 P3.25) — native-stack-overflow guard. Lazily seeded
-    /// with the stack pointer of the outermost `eval_expr` call; deeper
-    /// calls compare their own pointer against it and bail with
-    /// [`EvalError::StackDepthExceeded`] once usage crosses a safe margin,
-    /// so a pathologically nested expression errors instead of aborting the
-    /// process. Owned (not a borrowed cell) so it stays stack-local and
-    /// never touches `Engine`'s `Sync` bound.
+    /// Native-stack-overflow guard. Lazily seeded with the stack pointer of the outermost
+    /// `eval_expr` call; deeper calls compare their own pointer against it and bail with
+    /// [`EvalError::StackDepthExceeded`] once usage crosses a safe margin, so a pathologically
+    /// nested expression errors instead of aborting the process. Owned (not a borrowed cell) so it
+    /// stays stack-local and never touches `Engine`'s `Sync` bound.
     pub recursion_base: core::cell::Cell<usize>,
-    /// v7.39 (GUC knife 3) — session render style (DateStyle /
-    /// IntervalStyle / extra_float_digits) for text output produced
-    /// inside expression evaluation (`::text` casts). Contexts built
-    /// away from the session (per-shard scan filters, index probes)
-    /// keep the default — they don't render text output.
+    /// Session render style (DateStyle / IntervalStyle / extra_float_digits) for text output
+    /// produced inside expression evaluation (`::text` casts). Contexts built away from the session
+    /// (per-shard scan filters, index probes) keep the default — they don't render text output.
     pub render_style: crate::eval::format::RenderStyle,
     /// v7.39 (tz epic) — host IANA timezone lookups for named zones
     /// (session rendering, AT TIME ZONE, literal zone suffixes).
@@ -3162,14 +3154,11 @@ fn eval_cast_arm(
     {
         return Ok(Value::Timestamp(utc));
     }
-    // v7.39 (round 523) — and the other direction: a timestamptz cast
-    // DOWN to a zone-free type reads the local clock in the session
-    // zone. `(TIMESTAMPTZ '2020-01-01 15:00:00Z')::date` answered
-    // 2020-01-01 in Tokyo where PG answers 2020-01-02 — a whole day out
-    // for every instant in the last nine hours of a UTC day, which is
-    // exactly the shape a daily report groups on. `now()::timestamp`
-    // likewise disagreed with `now() AT TIME ZONE <session zone>`, which
-    // PG defines to be the same value.
+    // and the other direction: a timestamptz cast DOWN to a zone-free type reads the local clock in
+    // the session zone. `(TIMESTAMPTZ '2020-01-01 15:00:00Z')::date` answered 2020-01-01 in Tokyo
+    // where PG answers 2020-01-02 — a whole day out for every instant in the last nine hours of a
+    // UTC day, which is exactly the shape a daily report groups on. `now()::timestamp` likewise
+    // disagreed with `now() AT TIME ZONE <session zone>`, which PG defines to be the same value.
     if matches!(target, CastTarget::Timestamp | CastTarget::Date)
         && let Value::Timestamp(t) = &v
         && crate::describe::describe_expr(expr, ctx.columns)
@@ -5654,6 +5643,11 @@ pub fn eval_expr(
             spg_sql::ast::UnOp::Not,
             coerce_unknown_literal_to_bool(expr)?,
         ),
+        Expr::Unary { op, expr }
+            if crate::user_operators::builtin_named::prefix_claimed(*op, expr, ctx) =>
+        {
+            crate::user_operators::builtin_named::eval_prefix(*op, expr, row, ctx)
+        }
         Expr::Unary { op, expr } => {
             let v = eval_expr(expr, row, ctx)?;
             // The MySQL-specific unary readings (NOT any truth value, `-`/`~`
@@ -5676,6 +5670,11 @@ pub fn eval_expr(
         // one nesting level each (the round-305 frame cliff).
         Expr::UserOperator { name, left, right } => {
             crate::user_operators::eval(name, left.as_deref(), right, row, ctx)
+        }
+        Expr::Binary { lhs, op, rhs }
+            if crate::user_operators::builtin_named::binary_claimed(*op, lhs, rhs, ctx) =>
+        {
+            crate::user_operators::builtin_named::eval_binary(*op, lhs, rhs, row, ctx)
         }
         Expr::Binary { lhs, op, rhs }
             if ctx.mysql_dialect && matches!(op, BinOp::And | BinOp::Or | BinOp::LogicalXor) =>

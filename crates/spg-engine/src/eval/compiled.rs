@@ -48,15 +48,12 @@ pub(crate) enum Step {
         n_args: usize,
     },
     NullIf,
-    /// v7.39 (round 717) — GREATEST / LEAST. Through `Step::Function`
-    /// every row re-ran `apply_function_lower`'s name dispatch, and
-    /// "least" lives in the crowded five-letter probe chain — measured
-    /// +6 ms over "greatest" on the same 500k scan REGARDLESS of which
-    /// argument wins (the take-always and take-never shapes cost the
-    /// same, so the branch was never the tax; the name was). Uniform
-    /// same-type arguments compare in place off the stack; the mixed /
-    /// coercing / xid / MySQL-NULL shapes fall to the function arm,
-    /// which still does what it always did.
+    /// GREATEST / LEAST. Through `Step::Function` every row re-ran `apply_function_lower`'s name
+    /// dispatch, and "least" lives in the crowded five-letter probe chain — measured +6 ms over
+    /// "greatest" on the same 500k scan REGARDLESS of which argument wins (the take-always and
+    /// take-never shapes cost the same, so the branch was never the tax; the name was). Uniform
+    /// same-type arguments compare in place off the stack; the mixed / coercing / xid / MySQL-NULL
+    /// shapes fall to the function arm, which still does what it always did.
     Extremum {
         n_args: usize,
         max: bool,
@@ -120,16 +117,12 @@ pub(crate) enum Step {
     AnyTextMatch {
         negated: bool,
     },
-    /// v7.32 (architecture v2, P1) — `needle [NOT] IN (literals…)`.
-    /// The membership SET is a COMPILE PRODUCT, not a runtime cache:
-    /// it lives in the step, so there is no "forgot to pass the
-    /// memo" failure mode (the round-25 18.7 s accident is now
-    /// unconstructable — see v7.32-executor-architecture-design.md
-    /// invariant I2). The needle is the preceding sub-program; this
-    /// step pops it. `fallback` is the whole InList node, used only
-    /// when the runtime needle family doesn't match the set
-    /// (e.g. Float needle vs Int set) — same escape the interpreter
-    /// takes, evaluated cold.
+    /// `needle [NOT] IN (literals…)`. The membership SET is a COMPILE PRODUCT, not a runtime cache:
+    /// it lives in the step, so there is no "forgot to pass the memo" failure mode (the round-25
+    /// 18.7 s accident is now unconstructable — see v7.32-executor-architecture-design.md invariant
+    /// I2). The needle is the preceding sub-program; this step pops it. `fallback` is the whole
+    /// InList node, used only when the runtime needle family doesn't match the set (e.g. Float
+    /// needle vs Int set) — same escape the interpreter takes, evaluated cold.
     InSet {
         set: crate::memoize::InListSet,
         has_null: bool,
@@ -657,6 +650,17 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
             Some(pos) => steps.push(Step::Column(pos)),
             None => steps.push(Step::Subtree(e.clone())),
         },
+        // a built-in spelling a user operator answers is the interpreter's
+        Expr::Binary { lhs, op, rhs }
+            if crate::user_operators::builtin_named::binary_claimed(*op, lhs, rhs, ctx) =>
+        {
+            steps.push(Step::Subtree(e.clone()));
+        }
+        Expr::Unary { op, expr }
+            if crate::user_operators::builtin_named::prefix_claimed(*op, expr, ctx) =>
+        {
+            steps.push(Step::Subtree(e.clone()));
+        }
         Expr::Binary { lhs, op, rhs } => {
             // v7.39 (round 383) — the MySQL bitwise operators are UNSIGNED
             // 64-bit (`~ & | ^ << >>`); the VM's Step::Binary calls the
@@ -1699,19 +1703,15 @@ pub(crate) fn eval_compiled(
     ctx: &EvalContext<'_>,
     stack: &mut Vec<Value<'static>>,
 ) -> Result<Value<'static>, EvalError> {
-    // v7.37.16 — reuse the caller's stack allocation across rows.
-    // v7.37.9 T3 S2 had severed this: `eval_compiled_ref` pushes
-    // `Value<'val>` where `'val` is the per-call RowRef borrow, and
-    // `Vec<Value<'val>>` is invariant in `'val`, so the caller's
-    // `Vec<Value<'static>>` could not be lent in-place and every call
-    // allocated a fresh local Vec. That was sized for the ~50×/query
-    // post-group projection path, but the aggregate/scan WHERE filter
-    // loops (select.rs) call this once PER ROW — 50 k allocs/query on
-    // a 50 k-row filter (the heavy.rs filter_agg 1.5×-vs-PG18 loss).
-    // Instead: MOVE the caller's Vec in (covariant shrink 'static →
-    // 'val, safe), run, then hand the emptied allocation back via
-    // `recycle_stack`. Zero per-row alloc; the borrowed-push (S2/S3)
-    // zero-clone Text path is untouched.
+    // reuse the caller's stack allocation across rows. v7.37.9 T3 S2 had severed this:
+    // `eval_compiled_ref` pushes `Value<'val>` where `'val` is the per-call RowRef borrow, and
+    // `Vec<Value<'val>>` is invariant in `'val`, so the caller's `Vec<Value<'static>>` could not be
+    // lent in-place and every call allocated a fresh local Vec. That was sized for the ~50×/query
+    // post-group projection path, but the aggregate/scan WHERE filter loops (select.rs) call this
+    // once PER ROW — 50 k allocs/query on a 50 k-row filter (the heavy.rs filter_agg 1.5×-vs-PG18
+    // loss). Instead: MOVE the caller's Vec in (covariant shrink 'static → 'val, safe), run, then
+    // hand the emptied allocation back via `recycle_stack`. Zero per-row alloc; the borrowed-push
+    // (S2/S3) zero-clone Text path is untouched.
     let rowref = crate::join::RowRef::Owned(row);
     let mut local_stack: Vec<Value<'_>> = core::mem::take(stack);
     let result = eval_compiled_ref(c, rowref, ctx, &mut local_stack);
