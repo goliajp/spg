@@ -32,6 +32,17 @@ fn a_table_held_under_an_alias_is_suggested() {
     for (sql, msg, at_text) in [
         ("SELECT lj.id FROM lj m", invalid("lj"), "lj.id"),
         ("SELECT s.p.id FROM s.p AS x", invalid("p"), "s.p.id"),
+        // a written `public.`, which the table's key does not carry
+        (
+            "SELECT public.lj.id FROM public.lj m",
+            invalid("lj"),
+            "public.lj.id",
+        ),
+        (
+            "SELECT public.lj.id FROM lj m",
+            invalid("lj"),
+            "public.lj.id",
+        ),
         ("SELECT p.id FROM s.p AS x", missing("p"), "p.id"),
         (
             "SELECT m.id FROM lj m WHERE lj.id = 1",

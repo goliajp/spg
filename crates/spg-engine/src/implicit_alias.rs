@@ -105,7 +105,7 @@ fn rewrite(q: &mut String, scopes: &[Scope]) {
             s.iter().find(|e| {
                 e.aliased.as_deref().is_some_and(|r| {
                     if schema_written {
-                        r == q.as_str()
+                        spg_sql::namespace::same_key(r, q)
                     } else {
                         r == name
                     }
