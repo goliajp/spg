@@ -19338,6 +19338,20 @@ impl Parser {
                 self.advance(); // *
                 return Ok(SelectItem::QualifiedWildcard(q));
             }
+            // `schema.table.*`, its schema kept as a column's is
+            let at = |n: usize| self.tokens.get(self.pos + n);
+            if let (Some(Token::Dot), Some(Token::Ident(t) | Token::QuotedIdent(t))) =
+                (at(1), at(2))
+                && matches!((at(3), at(4)), (Some(Token::Dot), Some(Token::Star)))
+            {
+                let q = if self.mysql_dialect {
+                    t.clone()
+                } else {
+                    alloc::format!("{q}{}{t}", crate::namespace::SEP)
+                };
+                (0..5).for_each(|_| _ = self.advance());
+                return Ok(SelectItem::QualifiedWildcard(q));
+            }
         }
         let start_tok = self.pos;
         let expr = self.parse_expr(0)?;
@@ -23647,22 +23661,8 @@ impl Parser {
                         "collation \"{cname}\" for encoding \"UTF8\" does not exist"
                     )));
                 }
-                // v7.39.3 — the node is built for EVERY name, `_ci`
-                // included.
-                //
-                // A MySQL `_ci` spelling used to be absorbed here on the
-                // reasoning that a MySQL session folds anyway, so the
-                // clause asked for what it would have got. That stopped
-                // being true when the fold learned to read the session's
-                // collation NAME: under `SET NAMES utf8mb4 COLLATE
-                // utf8mb4_bin`, `'AB' COLLATE utf8mb4_general_ci = 'ab'`
-                // is 1 on MySQL 9.7.2 and was 0 here, because the clause
-                // that would have made it 1 had been dropped in the
-                // parser. Absorbing is only ever correct when the
-                // collation asked for is the one the comparison would use
-                // anyway, and the parser cannot know that — the same
-                // reasoning already written above for the byte-order
-                // spellings, applied to the family it had exempted.
+                // the node is built for every name, a MySQL `_ci` too: only
+                // the comparison knows which collation it would use anyway
                 expr = Expr::Collate {
                     expr: alloc::boxed::Box::new(expr),
                     collation: cname,

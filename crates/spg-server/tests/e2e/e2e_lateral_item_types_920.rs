@@ -86,6 +86,16 @@ fn a_lateral_item_keeps_its_type() {
     ] {
         assert_eq!(describe_and_run(&mut s, sql, &[]).oids, oids, "{sql}");
     }
+    // `schema.table.*` is the table's columns
+    ok(&mut s, "CREATE TABLE u (k text, n numeric)");
+    ok(&mut s, "INSERT INTO u VALUES ('a', 1.5)");
+    for sql in [
+        "SELECT public.u.* FROM public.u",
+        "SELECT public.u.* FROM u",
+        "SELECT public.u.* FROM lt l, public.u",
+    ] {
+        assert_eq!(ok(&mut s, sql), ["a|1.5"], "{sql}");
+    }
     // a qualified column a function item lacks is named with its qualifier
     for (sql, message) in [
         (
