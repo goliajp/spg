@@ -5170,18 +5170,13 @@ fn apply_function_dispatch(
                 }),
             }
         }
-        // v7.11.6 — `array_length(arr, dim)` returns the element
-        // count of `arr` along dimension `dim`. v7.11 only models
-        // single-dimension arrays so dim must be 1 (otherwise NULL,
-        // matching PG semantics for unsupported dimensions). NULL
-        // array → NULL. v7.11 TEXT[] only; non-array operand is
-        // a type mismatch.
-        // v7.37.7 C.1.6 — `cardinality(arr)` is PG-standard for total
-        // element count across all dimensions. SPG v7.11 models only
-        // single-dim arrays, so the answer equals array_length(arr, 1)
-        // for non-NULL arrays; NULL array → NULL. Routed here as a
-        // synonym so dashboards / regression tools written against PG
-        // just work.
+        // `array_length(arr, dim)` returns the element count of `arr` along dimension `dim`. v7.11
+        // only models single-dimension arrays so dim must be 1 (otherwise NULL, matching PG
+        // semantics for unsupported dimensions). NULL array → NULL. v7.11 TEXT[] only; non-array
+        // operand is a type mismatch. v7.37.7 C.1.6 — `cardinality(arr)` is PG-standard for total
+        // element count across all dimensions. SPG v7.11 models only single-dim arrays, so the
+        // answer equals array_length(arr, 1) for non-NULL arrays; NULL array → NULL. Routed here as
+        // a synonym so dashboards / regression tools written against PG just work.
         "cardinality" => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("cardinality"), types: arg_type_list(args) });
@@ -14819,6 +14814,7 @@ fn apply_function_dispatch(
                 Value::Null => Ok(Value::Null),
                 // v7.38 (read01 P6.31) — a real tsquery value: count each
                 // lexeme and each operator node exactly (PG's numnode).
+                Value::TsQuery(ast) if super::textsearch::tsquery_is_empty(ast) => Ok(Value::Int(0)),
                 Value::TsQuery(ast) => Ok(Value::Int(count_tsquery_nodes(ast))),
                 Value::Text(s) => {
                     let words = s
@@ -15165,11 +15161,13 @@ fn apply_function_dispatch(
             let dist = u16::try_from(distance).map_err(|_| EvalError::TypeMismatch {
                 detail: alloc::format!("tsquery_phrase(): distance {distance} out of range"),
             })?;
-            Ok(Value::TsQuery(spg_storage::TsQueryAst::Phrase {
-                left: alloc::boxed::Box::new(a1),
-                right: alloc::boxed::Box::new(a2),
-                distance: dist,
-            }))
+            Ok(Value::TsQuery(super::textsearch::drop_empty(
+                spg_storage::TsQueryAst::Phrase {
+                    left: alloc::boxed::Box::new(a1),
+                    right: alloc::boxed::Box::new(a2),
+                    distance: dist,
+                },
+            )))
         }
         // v7.14.0 — PG dump preamble emits
         // `SELECT pg_catalog.set_config('search_path', '', false);`

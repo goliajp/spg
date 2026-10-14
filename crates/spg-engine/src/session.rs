@@ -310,16 +310,12 @@ impl Engine {
                 self.clear_session_param(&name);
                 return;
             }
-            // v7.40.11 — the empty string is the marker for "set to
-            // NULL", and it is unambiguous because no ordinary SET can
-            // produce it: measured on MySQL 9.7.2,
-            // `SET character_set_results = ''` is
-            // `ERROR 1115 Unknown character set: ''`. `SHOW VARIABLES`
-            // renders it as the empty value MySQL renders, and the `@@`
-            // surface reads it back as SQL NULL — which is what MySQL
-            // answers there (measured: `@@character_set_results IS NULL`
-            // is 1). `null_set_rejection` has already refused this
-            // spelling for every other name.
+            // the empty string is the marker for "set to NULL", and it is unambiguous because no
+            // ordinary SET can produce it: measured on MySQL 9.7.2, `SET character_set_results =
+            // ''` is `ERROR 1115 Unknown character set: ''`. `SHOW VARIABLES` renders it as the
+            // empty value MySQL renders, and the `@@` surface reads it back as SQL NULL — which is
+            // what MySQL answers there (measured: `@@character_set_results IS NULL` is 1).
+            // `null_set_rejection` has already refused this spelling for every other name.
             spg_sql::ast::SetValue::Null => alloc::string::String::new(),
         };
         let key = name.to_ascii_lowercase();
@@ -795,6 +791,8 @@ impl Engine {
     /// statement's CommandComplete; embedded callers may ignore them.
     #[must_use]
     pub fn take_notices(&mut self) -> alloc::vec::Vec<crate::Notice> {
+        let raised = core::mem::take(&mut *self.eval_notices.lock());
+        self.queue_raised(raised);
         core::mem::take(&mut self.sess_mut().pending_notices)
     }
 

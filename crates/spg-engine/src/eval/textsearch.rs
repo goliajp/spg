@@ -14,13 +14,16 @@ use spg_storage::{TsLexeme, TsQueryAst, Value};
 
 use super::{EvalContext, EvalError};
 
+mod empty;
+pub(crate) use empty::{drop_empty, tsquery_is_empty};
+use empty::{empty_query, has_words, noticed};
+
 /// `ts_rank([weights,] vec, query [, norm])`; see `parse_rank_args`.
 pub(super) fn fts_ts_rank(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
-    // v7.39 (round 510) — strict, as PG's is. `parse_rank_args` sorts the
-    // optional weight array and norm flag out by their VALUE shape, so an
-    // all-NULL call matched neither and was reported as a bad argument list
-    // where PG simply answers NULL. Every form works with real values; it
-    // was only the NULLs that had nowhere to land.
+    // strict, as PG's is. `parse_rank_args` sorts the optional weight array and norm flag out by
+    // their VALUE shape, so an all-NULL call matched neither and was reported as a bad argument
+    // list where PG simply answers NULL. Every form works with real values; it was only the NULLs
+    // that had nowhere to land.
     if args.iter().any(|a| matches!(a, Value::Null)) {
         return Ok(Value::Null);
     }
@@ -59,8 +62,7 @@ pub(super) fn fts_ts_rank_cd(args: &[Value<'_>]) -> Result<Value<'static>, EvalE
         }
     }
 }
-/// v7.38 — parsed `ts_rank*` arguments:
-/// `(weights, document lexemes, query, normalisation flags)`.
+/// Parsed `ts_rank*` arguments: `(weights, document lexemes, query, normalisation flags)`.
 type RankArgs = (
     crate::fts::RankWeights,
     Option<Vec<spg_storage::TsLexeme>>,
@@ -68,11 +70,10 @@ type RankArgs = (
     i64,
 );
 
-/// v7.38 (read01, T12.1) — parse `ts_rank[_cd]([weights,] vec, query [, norm])`.
-/// A leading weight array (PG order `[D, C, B, A]`) and a trailing integer
-/// normalization flag are both optional. Custom weights are honored; the norm
-/// flag bits 1/2/8/16/32 are applied by `apply_rank_norm` (bit 4 is cover-density
-/// only, handled by the ts_rank_cd wrapper). Unknown bits error.
+/// Parse `ts_rank[_cd]([weights,] vec, query [, norm])`. A leading weight array (PG order `[D, C,
+/// B, A]`) and a trailing integer normalization flag are both optional. Custom weights are honored;
+/// the norm flag bits 1/2/8/16/32 are applied by `apply_rank_norm` (bit 4 is cover-density only,
+/// handled by the ts_rank_cd wrapper). Unknown bits error.
 fn parse_rank_args(name: &str, args: &[Value<'_>]) -> Result<RankArgs, EvalError> {
     // Split off an optional leading weight array and an optional trailing norm.
     let mut rest = args;
@@ -187,19 +188,17 @@ fn parse_weight_array(name: &str, v: &Value<'_>) -> Result<crate::fts::RankWeigh
     Ok([vals[0], vals[1], vals[2], vals[3]])
 }
 
-/// v7.12.2 — `tsvector @@ tsquery` match operator. Either
-/// ordering accepted (PG semantics). NULL on either side → NULL.
-/// Anything that isn't tsvector/tsquery on either side is a type
-/// mismatch. Returns BOOL.
+/// `tsvector @@ tsquery` match operator. Either ordering accepted (PG semantics). NULL on either
+/// side → NULL. Anything that isn't tsvector/tsquery on either side is a type mismatch. Returns
+/// BOOL.
 pub(super) fn ts_match(l: Value, r: Value) -> Result<Value<'static>, EvalError> {
     let (vec, query) = match (l, r) {
         (Value::Null, _) | (_, Value::Null) => return Ok(Value::Null),
         (Value::TsVector(v), Value::TsQuery(q)) => (v, q),
         (Value::TsQuery(q), Value::TsVector(v)) => (v, q),
-        // v7.39 (read01 round 71) — `ts @@ 'a'`. PG reads the bare literal as a
-        // TSQUERY (an unknown literal takes the other operand's type), which is
-        // how the operator is actually written. Same family as the array and
-        // range coercions.
+        // `ts @@ 'a'`. PG reads the bare literal as a TSQUERY (an unknown literal takes the other
+        // operand's type), which is how the operator is actually written. Same family as the array
+        // and range coercions.
         (Value::TsVector(v), Value::Text(q)) => {
             (v, crate::eval::decode_tsquery_external(q.as_ref())?)
         }
@@ -219,10 +218,9 @@ pub(super) fn ts_match(l: Value, r: Value) -> Result<Value<'static>, EvalError> 
     Ok(Value::Bool(crate::fts::ts_query_matches(&vec, &query)))
 }
 
-/// v7.12.1 — `to_tsvector([config,] text)`. With one arg the
-/// session-resolved `default_text_search_config` is used (defaults
-/// to `simple` when unset); with two args the first picks the
-/// config. NULL text → NULL.
+/// `to_tsvector([config,] text)`. With one arg the session-resolved `default_text_search_config` is
+/// used (defaults to `simple` when unset); with two args the first picks the config. NULL text →
+/// NULL.
 pub(super) fn fts_to_tsvector(
     args: &[Value<'_>],
     ctx: &EvalContext<'_>,
@@ -240,9 +238,8 @@ pub(super) fn fts_setweight(args: &[Value<'_>]) -> Result<Value<'static>, EvalEr
     if args.len() != 2 && args.len() != 3 {
         return Err(crate::eval::functions::wrong_arity("setweight", args));
     }
-    // v7.39 (round 517) — PG's third argument names the lexemes to weight;
-    // the rest keep theirs. Measured: `setweight('cat:1 dog:2','B','{cat}')`
-    // is `'cat':1B 'dog':2`.
+    // PG's third argument names the lexemes to weight; the rest keep theirs. Measured:
+    // `setweight('cat:1 dog:2','B','{cat}')` is `'cat':1B 'dog':2`.
     let (vec_arg, weight_arg, only) = match args {
         [v, w] => (v, w, None),
         [v, w, l] => (v, w, Some(l)),
@@ -318,7 +315,12 @@ pub(super) fn fts_plainto_tsquery(
     let (config, text) = parse_fts_args("plainto_tsquery", args, ctx)?;
     match text {
         None => Ok(Value::Null),
-        Some(t) => Ok(Value::TsQuery(crate::fts::plainto_tsquery(&config, &t))),
+        Some(t) => Ok(noticed(
+            crate::fts::plainto_tsquery(&config, &t),
+            has_words(&t),
+            "",
+            ctx,
+        )),
     }
 }
 
@@ -329,7 +331,12 @@ pub(super) fn fts_phraseto_tsquery(
     let (config, text) = parse_fts_args("phraseto_tsquery", args, ctx)?;
     match text {
         None => Ok(Value::Null),
-        Some(t) => Ok(Value::TsQuery(crate::fts::phraseto_tsquery(&config, &t))),
+        Some(t) => Ok(noticed(
+            crate::fts::phraseto_tsquery(&config, &t),
+            has_words(&t),
+            "",
+            ctx,
+        )),
     }
 }
 
@@ -340,9 +347,12 @@ pub(super) fn fts_websearch_to_tsquery(
     let (config, text) = parse_fts_args("websearch_to_tsquery", args, ctx)?;
     match text {
         None => Ok(Value::Null),
-        Some(t) => Ok(Value::TsQuery(crate::fts::websearch_to_tsquery(
-            &config, &t,
-        ))),
+        Some(t) => Ok(noticed(
+            crate::fts::websearch_to_tsquery(&config, &t),
+            has_words(&t),
+            "",
+            ctx,
+        )),
     }
 }
 
@@ -353,7 +363,12 @@ pub(super) fn fts_to_tsquery(
     let (config, text) = parse_fts_args("to_tsquery", args, ctx)?;
     match text {
         None => Ok(Value::Null),
-        Some(t) => Ok(Value::TsQuery(crate::fts::to_tsquery(&config, &t)?)),
+        Some(t) => Ok(noticed(
+            crate::fts::to_tsquery(&config, &t)?,
+            !t.trim().is_empty(),
+            &t,
+            ctx,
+        )),
     }
 }
 
@@ -437,11 +452,9 @@ pub(crate) fn ts_config_named(name: &str) -> Result<crate::fts::TsConfig, EvalEr
     })
 }
 
-/// v7.12.0 — render a `tsvector` in PG's external form:
-/// `'lex':1,2A 'word':3` (single-quoted lexemes, optional
-/// `:positions`, optional weight letter `A/B/C/D` per position).
-/// Lexemes already arrive sorted + deduped from the engine. Used
-/// by the wire layer (OID 3614) and by SELECT-text output.
+/// Render a `tsvector` in PG's external form: `'lex':1,2A 'word':3` (single-quoted lexemes,
+/// optional `:positions`, optional weight letter `A/B/C/D` per position). Lexemes already arrive
+/// sorted + deduped from the engine. Used by the wire layer (OID 3614) and by SELECT-text output.
 pub fn format_tsvector(lexs: &[TsLexeme]) -> String {
     let mut out = String::with_capacity(lexs.len() * 12);
     for (i, l) in lexs.iter().enumerate() {
@@ -461,10 +474,8 @@ pub fn format_tsvector(lexs: &[TsLexeme]) -> String {
                 out.push(if pi == 0 { ':' } else { ',' });
                 out.push_str(&p.to_string());
             }
-            // v7.12.0 — weight is per-lexeme (the v7.12 design
-            // collapses PG's per-position weight into one letter).
-            // Emit once after the last position; default `D`
-            // (weight=0) stays implicit.
+            // weight is per-lexeme (the v7.12 design collapses PG's per-position weight into one
+            // letter). Emit once after the last position; default `D` (weight=0) stays implicit.
             match l.weight {
                 3 => out.push('A'),
                 2 => out.push('B'),
@@ -479,6 +490,9 @@ pub fn format_tsvector(lexs: &[TsLexeme]) -> String {
 /// v7.12.0 — render a `tsquery` in PG's external form. Operator
 /// precedence: `!` > `&` > `|`. Phrase distance shown as `<N>`.
 pub fn format_tsquery(ast: &TsQueryAst) -> String {
+    if tsquery_is_empty(ast) {
+        return String::new();
+    }
     fn go(ast: &TsQueryAst, parent_prec: u8, out: &mut String) {
         // 0 = top, 1 = OR, 2 = AND, 3 = NOT/Phrase, 4 = atom.
         let (own_prec, write_self): (u8, &dyn Fn(&mut String)) = match ast {
@@ -694,11 +708,10 @@ pub fn decode_tsvector_external(s: &str) -> Result<Vec<TsLexeme>, EvalError> {
     Ok(out)
 }
 
-/// v7.12.0 — decode PG external form `'foo' & 'bar' | !'baz'`
-/// into a `TsQueryAst`. v7.12.0 supports the canonical
-/// `to_tsquery` surface: single-quoted lexemes, `&` / `|` / `!`,
-/// parens, and phrase `<N>`. Bare lexemes are accepted too. Full
-/// `plainto_tsquery` / `websearch_to_tsquery` arrive in v7.12.1.
+/// Decode PG external form `'foo' & 'bar' | !'baz'` into a `TsQueryAst`. v7.12.0 supports the
+/// canonical `to_tsquery` surface: single-quoted lexemes, `&` / `|` / `!`, parens, and phrase
+/// `<N>`. Bare lexemes are accepted too. Full `plainto_tsquery` / `websearch_to_tsquery` arrive in
+/// v7.12.1.
 pub fn decode_tsquery_external(s: &str) -> Result<TsQueryAst, EvalError> {
     let mut p = TsQueryParser {
         bytes: s.as_bytes(),
@@ -706,9 +719,7 @@ pub fn decode_tsquery_external(s: &str) -> Result<TsQueryAst, EvalError> {
     };
     p.skip_ws();
     if p.pos >= p.bytes.len() {
-        return Err(EvalError::TypeMismatch {
-            detail: "tsquery literal: empty".into(),
-        });
+        return Ok(empty_query());
     }
     let ast = p.parse_or()?;
     p.skip_ws();
@@ -886,10 +897,9 @@ impl<'a> TsQueryParser<'a> {
             }),
         }
     }
-    /// v7.39 (round 245) — the `:` suffix now RETURNS its content as a
-    /// mask instead of discarding it: bit 4 for the `*` prefix flag,
-    /// A/B/C/D as PG's weight bits. Digits (the legacy digit-mask form)
-    /// are still skipped.
+    /// The `:` suffix now RETURNS its content as a mask instead of discarding it: bit 4 for the `*`
+    /// prefix flag, A/B/C/D as PG's weight bits. Digits (the legacy digit-mask form) are still
+    /// skipped.
     fn skip_weight_suffix(&mut self) -> u8 {
         if self.peek() != Some(b':') {
             return 0;
@@ -944,14 +954,11 @@ pub(super) fn tsvector_concat(
     Value::TsVector(out)
 }
 
-/// v7.37.17 (17.6 siblings) — `ts_headline([config,] document,
-/// query [, options])`. Wraps every document word whose stemmed
-/// form appears as a positive term in the query with StartSel /
-/// StopSel (default `<b>` / `</b>`, overridable via the options
-/// string). Highlights across the whole document — PG's
-/// HighlightAll=true rendering; fragment selection (MaxWords /
-/// MinWords / MaxFragments) is accepted in the options string but
-/// not applied.
+/// `ts_headline([config,] document, query [, options])`. Wraps every document word whose stemmed
+/// form appears as a positive term in the query with StartSel / StopSel (default `<b>` / `</b>`,
+/// overridable via the options string). Highlights across the whole document — PG's
+/// HighlightAll=true rendering; fragment selection (MaxWords / MinWords / MaxFragments) is accepted
+/// in the options string but not applied.
 pub(super) fn fts_ts_headline(
     args: &[Value<'_>],
     ctx: &EvalContext<'_>,
@@ -1003,9 +1010,8 @@ pub(super) fn fts_ts_headline(
             });
         }
     };
-    // v7.39 (FTS depth) — full option set: StartSel / StopSel /
-    // MaxWords / MinWords / MaxFragments / FragmentDelimiter /
-    // HighlightAll. PG defaults per textsearch docs.
+    // full option set: StartSel / StopSel / MaxWords / MinWords / MaxFragments / FragmentDelimiter
+    // / HighlightAll. PG defaults per textsearch docs.
     let mut start_sel = String::from("<b>");
     let mut stop_sel = String::from("</b>");
     let mut max_words: usize = 35;
@@ -1027,10 +1033,9 @@ pub(super) fn fts_ts_headline(
                 });
             }
         };
-        // v7.39 (read01, ts_headline validation) — PG validates the
-        // option list instead of silently defaulting: malformed pairs
-        // are 42601, unknown keys and out-of-range values are 22023,
-        // non-integer values are 22P02 (all message-locked vs PG18).
+        // PG validates the option list instead of silently defaulting: malformed pairs are 42601,
+        // unknown keys and out-of-range values are 22023, non-integer values are 22P02 (all
+        // message-locked vs PG18).
         let parse_int = |v: &str| -> Result<i64, EvalError> {
             v.parse::<i64>().map_err(|_| EvalError::TypeMismatch {
                 detail: alloc::format!("invalid input syntax for type integer: {v:?}"),
@@ -1456,13 +1461,10 @@ pub(super) fn fts_ts_headline(
     Ok(Value::text(render(lo, hi)))
 }
 
-/// v7.37.17 (17.6 siblings) — `ts_rewrite(query, target,
-/// substitute)`: replaces every occurrence of the `target` subtree
-/// inside `query` with `substitute` — the synonym-expansion
-/// primitive (`ts_rewrite('a & b', 'a', 'foo|bar')`). Structural
-/// subtree equality; the SELECT-driven catalog form
-/// (`ts_rewrite(query, 'SELECT t, s FROM aliases')`) is not
-/// supported — it needs a query-in-function executor.
+/// `ts_rewrite(query, target, substitute)`: replaces every occurrence of the `target` subtree
+/// inside `query` with `substitute` — the synonym-expansion primitive (`ts_rewrite('a & b', 'a',
+/// 'foo|bar')`). Structural subtree equality; the SELECT-driven catalog form (`ts_rewrite(query,
+/// 'SELECT t, s FROM aliases')`) is not supported — it needs a query-in-function executor.
 pub(super) fn fts_ts_rewrite(
     args: &[Value<'_>],
     ctx: &EvalContext<'_>,
@@ -1527,11 +1529,9 @@ pub(super) fn fts_ts_rewrite(
     Ok(Value::TsQuery(rewrite(&query, &target, &substitute)))
 }
 
-/// v7.37.17 (17.6 siblings) — the tsquery boolean catalog
-/// functions: tsquery_and / tsquery_or (2-arg) and tsquery_not
-/// (1-arg) are the function forms of the && / || / !! operators.
-/// Unknown string literals resolve through the tsquery input
-/// parser, as everywhere else in the FTS surface.
+/// The tsquery boolean catalog functions: tsquery_and / tsquery_or (2-arg) and tsquery_not (1-arg)
+/// are the function forms of the && / || / !! operators. Unknown string literals resolve through
+/// the tsquery input parser, as everywhere else in the FTS surface.
 pub(super) fn fts_tsquery_bool(
     args: &[Value<'_>],
     ctx: &EvalContext<'_>,
@@ -1565,5 +1565,5 @@ pub(super) fn fts_tsquery_bool(
         "or" => A::Or(Box::new(as_query(&args[0])?), Box::new(as_query(&args[1])?)),
         _ => A::Not(Box::new(as_query(&args[0])?)),
     };
-    Ok(Value::TsQuery(out))
+    Ok(Value::TsQuery(drop_empty(out)))
 }

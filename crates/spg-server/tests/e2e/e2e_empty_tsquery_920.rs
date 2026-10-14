@@ -1,0 +1,72 @@
+//! 9.2.0 — the empty tsquery, as PostgreSQL 18.6 makes it: a query whose
+//! words are all stopwords is empty (it matches nothing and prints as an
+//! empty string) and comes with a NOTICE, and text with no word at all
+//! gives the other NOTICE PostgreSQL gives. SPG kept the stopwords as
+//! terms (`to_tsquery('english', 'the')` was `'the'`), raised no notice,
+//! and refused `''::tsquery`.
+
+use crate::e2e_collations_920::notices;
+use crate::e2e_drop_column_920::{one, start};
+use crate::e2e_table_locks_920::unique_dir;
+
+const ONLY_STOPWORDS: &str =
+    "text-search query contains only stop words or doesn't contain lexemes, ignored";
+
+#[test]
+fn a_query_of_stopwords_is_empty_and_says_so() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for (sql, want) in [
+        (
+            "SELECT to_tsquery('english', 'the & a'), plainto_tsquery('english', 'the a'), \
+             phraseto_tsquery('english', 'the of'), websearch_to_tsquery('english', 'the')",
+            "|||",
+        ),
+        (
+            "SELECT to_tsquery('english', 'the & dogs'), to_tsquery('english', 'the | dogs'), \
+             to_tsquery('english', '!the')",
+            "'dog'|'dog'|",
+        ),
+        (
+            "SELECT numnode(to_tsquery('english', 'the')), \
+             to_tsquery('english', 'the')::text = '', \
+             querytree(to_tsquery('english', 'the')), \
+             to_tsvector('english', 'the dogs') @@ to_tsquery('english', 'the')",
+            "0|t||f",
+        ),
+        ("SELECT ''::tsquery::text = ''", "t"),
+        // an empty side of a combination leaves the other
+        (
+            "SELECT ''::tsquery || 'b'::tsquery, 'b'::tsquery || ''::tsquery, \
+             ''::tsquery && 'b'::tsquery, !! ''::tsquery, ''::tsquery <-> 'b'::tsquery, \
+             tsquery_phrase(''::tsquery, 'b'::tsquery, 2), ''::tsquery || ''::tsquery",
+            "'b'|'b'|'b'||'b'|'b'|",
+        ),
+    ] {
+        assert_eq!(one(&mut s, sql), want, "{sql}");
+    }
+    let only = (String::from(ONLY_STOPWORDS), String::new());
+    assert_eq!(
+        notices(&mut s, "SELECT to_tsquery('english', 'the')"),
+        vec![only.clone()]
+    );
+    assert_eq!(
+        notices(
+            &mut s,
+            "SELECT plainto_tsquery('english', 'the a'), websearch_to_tsquery('english', 'the')"
+        ),
+        [only.clone(), only]
+    );
+    let none = (
+        String::from("text-search query doesn't contain lexemes: \"\""),
+        String::new(),
+    );
+    for sql in [
+        "SELECT to_tsquery('simple', '')",
+        "SELECT plainto_tsquery('english', '')",
+    ] {
+        assert_eq!(notices(&mut s, sql), vec![none.clone()], "{sql}");
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

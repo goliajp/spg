@@ -235,13 +235,11 @@ pub(super) fn apply_unary(op: UnOp, v: Value<'static>) -> Result<Value<'static>,
                 super::strings::pg_typeof_name(&other)
             ),
         }),
-        // v7.39 (round 507) — unary `+` is the identity on a number and
-        // KEEPS its type: measured on PG18, `+1` is integer, `+1.5` is
-        // numeric, `+'2'::bigint` is bigint. It is not a no-op the parser
-        // could have dropped, because PG refuses every other operand —
-        // "operator does not exist: + boolean", and the same for text and
-        // interval, which is why interval is absent here even though unary
-        // MINUS accepts one.
+        // unary `+` is the identity on a number and KEEPS its type: measured on PG18, `+1` is
+        // integer, `+1.5` is numeric, `+'2'::bigint` is bigint. It is not a no-op the parser could
+        // have dropped, because PG refuses every other operand — "operator does not exist: +
+        // boolean", and the same for text and interval, which is why interval is absent here even
+        // though unary MINUS accepts one.
         (
             UnOp::Plus,
             v @ (Value::SmallInt(_)
@@ -309,11 +307,9 @@ pub(super) fn apply_unary(op: UnOp, v: Value<'static>) -> Result<Value<'static>,
             detail: format!("cannot apply ~ to {other:?}"),
         }),
         (UnOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
-        // v7.39 (round 346, M1) — PG names the type it wanted, in its own
-        // words; SPG printed `NOT applied to Some(Int)`, which is a Rust
-        // Debug of an internal shape. MariaDB negates any truth value
-        // (`NOT 5` is 0), and that reading is applied by the caller, which
-        // is where the dialect is known.
+        // PG names the type it wanted, in its own words; SPG printed `NOT applied to Some(Int)`,
+        // which is a Rust Debug of an internal shape. MariaDB negates any truth value (`NOT 5` is
+        // 0), and that reading is applied by the caller, which is where the dialect is known.
         (UnOp::Not, other) => Err(EvalError::TypeMismatch {
             detail: alloc::format!(
                 "argument of NOT must be type boolean, not type {}",
@@ -961,11 +957,13 @@ pub(crate) fn apply_binary(
             let (Value::TsQuery(a), Value::TsQuery(b)) = (&l, &r) else {
                 unreachable!()
             };
-            Ok(Value::TsQuery(spg_storage::TsQueryAst::Phrase {
-                left: alloc::boxed::Box::new(a.clone()),
-                right: alloc::boxed::Box::new(b.clone()),
-                distance: 1,
-            }))
+            Ok(Value::TsQuery(super::textsearch::drop_empty(
+                spg_storage::TsQueryAst::Phrase {
+                    left: alloc::boxed::Box::new(a.clone()),
+                    right: alloc::boxed::Box::new(b.clone()),
+                    distance: 1,
+                },
+            )))
         }
         BinOp::L2Distance => l2_distance(l, r),
         BinOp::InnerProduct => inner_product(l, r),
@@ -977,9 +975,11 @@ pub(crate) fn apply_binary(
             let (Value::TsQuery(a), Value::TsQuery(b)) = (&l, &r) else {
                 unreachable!()
             };
-            Ok(Value::TsQuery(spg_storage::TsQueryAst::Or(
-                alloc::boxed::Box::new(a.clone()),
-                alloc::boxed::Box::new(b.clone()),
+            Ok(Value::TsQuery(super::textsearch::drop_empty(
+                spg_storage::TsQueryAst::Or(
+                    alloc::boxed::Box::new(a.clone()),
+                    alloc::boxed::Box::new(b.clone()),
+                ),
             )))
         }
         BinOp::Concat if matches!(l, Value::Json(_)) || matches!(r, Value::Json(_)) => {
@@ -1384,9 +1384,11 @@ pub(crate) fn apply_binary(
             let (Value::TsQuery(a), Value::TsQuery(b)) = (&l, &r) else {
                 unreachable!()
             };
-            Ok(Value::TsQuery(spg_storage::TsQueryAst::And(
-                alloc::boxed::Box::new(a.clone()),
-                alloc::boxed::Box::new(b.clone()),
+            Ok(Value::TsQuery(super::textsearch::drop_empty(
+                spg_storage::TsQueryAst::And(
+                    alloc::boxed::Box::new(a.clone()),
+                    alloc::boxed::Box::new(b.clone()),
+                ),
             )))
         }
         // PG `tsquery @> tsquery` / `<@` — containment by lexeme set: `a @> b`
@@ -5904,18 +5906,15 @@ fn inet_bitwise(op: BinOp, l: &Value<'_>, r: &Value<'_>) -> Result<Value<'static
     Ok(inet_from_u128(*fa, (*ba).max(*bb), val))
 }
 
-/// v7.39 (read01 round 79) — PG's message for "no operator takes these two
-/// types": `operator does not exist: text >= integer`. SPG used to print
-/// `comparison between Some(Text) and Some(Int)` — a Rust `Option`/`Debug`
-/// dump in a user-facing error, and nothing a driver could match on. The
-/// SQLSTATE (42883) already keyed off PG's phrasing, so the wire class was
-/// right while the text was not.
-/// v7.39 (round 238) — the operator-resolution gate `=` already applies,
-/// reusable by the constructs that compare WITHOUT going through `compare`:
-/// `IS DISTINCT FROM`, `NULLIF` and `IN`. All three answered happily across
-/// types PG has no operator for — `1 IS DISTINCT FROM 'a'::text` was `true`,
-/// `nullif(1, 'a'::text)` was `1`, `1 IN (1, 'a'::text)` was `true` — so a
-/// predicate that PG rejects outright silently decided a row's fate.
+/// PG's message for "no operator takes these two types": `operator does not exist: text >=
+/// integer`. SPG used to print `comparison between Some(Text) and Some(Int)` — a Rust
+/// `Option`/`Debug` dump in a user-facing error, and nothing a driver could match on. The SQLSTATE
+/// (42883) already keyed off PG's phrasing, so the wire class was right while the text was not.
+/// v7.39 (round 238) — the operator-resolution gate `=` already applies, reusable by the constructs
+/// that compare WITHOUT going through `compare`: `IS DISTINCT FROM`, `NULLIF` and `IN`. All three
+/// answered happily across types PG has no operator for — `1 IS DISTINCT FROM 'a'::text` was
+/// `true`, `nullif(1, 'a'::text)` was `1`, `1 IN (1, 'a'::text)` was `true` — so a predicate that
+/// PG rejects outright silently decided a row's fate.
 pub(super) fn require_comparable(op: BinOp, a: &Value<'_>, b: &Value<'_>) -> Result<(), EvalError> {
     if a.is_null() || b.is_null() {
         return Ok(());

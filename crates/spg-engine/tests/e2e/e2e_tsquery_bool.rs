@@ -61,11 +61,16 @@ fn renders_as_tsquery_text() {
     let mut e = Engine::new();
     let got = first(
         &mut e,
-        "SELECT tsquery_or(to_tsquery('a'), to_tsquery('b'))::text",
+        // 9.2.0 — two words no stopword list holds: `a` is an english
+        // stopword, and an empty side leaves the other
+        "SELECT tsquery_or(to_tsquery('alpha'), to_tsquery('beta'))::text",
     );
     let s = match got {
         spg_storage::Value::Text(s) => s.to_string(),
         other => panic!("expected Text, got {other:?}"),
     };
-    assert!(s.contains('a') && s.contains('b') && s.contains('|'), "{s}");
+    assert!(
+        s.contains("alpha") && s.contains("beta") && s.contains('|'),
+        "{s}"
+    );
 }

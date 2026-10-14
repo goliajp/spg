@@ -1430,6 +1430,9 @@ pub(crate) struct MaintenanceStats {
 pub struct Engine {
     /// v7.39 (parallel-agg P0) — see [`ParallelRunner`].
     pub(crate) parallel_runner: ParallelRunnerSlot,
+    /// The notices an expression raises while it is evaluated, which holds
+    /// the engine only by `&`; [`Engine::take_notices`] queues them.
+    pub(crate) eval_notices: crate::sync::Lock<Vec<(NoticeSeverity, String)>>,
     /// 9.2.0 — the committed database every connection reads: the base
     /// catalog, its version bookkeeping, roles, publications, statistics.
     /// See [`crate::world`].
@@ -1468,15 +1471,12 @@ pub struct Engine {
     /// — PG's shape, where autovacuum never runs inside a client
     /// statement. Only meaningful while `autovacuum` itself is on.
     autovacuum_inline: bool,
-    /// v7.37.15 (Phase C) — TxId → writer version registry. When
-    /// `exec_begin` opens an explicit transaction it allocates a
-    /// fresh writer version (via [`Self::begin_writer_version`])
-    /// and stashes the mapping here so the matching `exec_commit`
-    /// / `exec_rollback` can call
-    /// [`Self::commit_writer_version`] on the right entry. Empty
-    /// when no explicit transactions are open.
-    /// Rows a `SKIP LOCKED` pass found held by another transaction: set by
-    /// the locking pre-pass (under `&mut self`), read by the `&self` scan.
+    /// TxId → writer version registry. When `exec_begin` opens an explicit transaction it allocates
+    /// a fresh writer version (via [`Self::begin_writer_version`]) and stashes the mapping here so
+    /// the matching `exec_commit` / `exec_rollback` can call [`Self::commit_writer_version`] on the
+    /// right entry. Empty when no explicit transactions are open. Rows a `SKIP LOCKED` pass found
+    /// held by another transaction: set by the locking pre-pass (under `&mut self`), read by the
+    /// `&self` scan.
     pub(crate) lock_skip_rows: alloc::vec::Vec<(String, alloc::collections::BTreeSet<usize>)>,
     /// 9.2.0 — catalogs a write section replaced (a transaction's old
     /// shadow at its commit-time rebase, the committed catalog its COMMIT
@@ -1879,6 +1879,7 @@ impl Engine {
             statement_fk_claims: Vec::new(),
             stat_keys: crate::lru_map::LruMap::default(),
             rel_lock_waiting: core::sync::atomic::AtomicBool::new(false),
+            eval_notices: crate::sync::Lock::new(Vec::new()),
             stmt_table_wants: crate::sync::Lock::new(Vec::new()),
             epq: hashbrown::HashMap::new(),
             observed: None,
@@ -1925,14 +1926,11 @@ impl Engine {
         }
     }
 
-    /// v7.11.0 — clone the engine's committed catalog + read-time
-    /// state into a frozen `CatalogSnapshot`. Cheap (`Catalog` is
-    /// backed by `PersistentVec`; cloning is O(log n) per table).
-    /// Subsequent writes to this engine are invisible to the
-    /// snapshot; the snapshot is self-contained and can be moved
-    /// to another thread for concurrent `execute_readonly_on_snapshot`
-    /// calls. The basis for [`AsyncReadHandle`] in spg-embedded-tokio
-    /// and any other read-fanout pattern.
+    /// Clone the engine's committed catalog + read-time state into a frozen `CatalogSnapshot`.
+    /// Cheap (`Catalog` is backed by `PersistentVec`; cloning is O(log n) per table). Subsequent
+    /// writes to this engine are invisible to the snapshot; the snapshot is self-contained and can
+    /// be moved to another thread for concurrent `execute_readonly_on_snapshot` calls. The basis
+    /// for [`AsyncReadHandle`] in spg-embedded-tokio and any other read-fanout pattern.
     #[must_use]
     pub fn clone_snapshot(&self) -> CatalogSnapshot {
         CatalogSnapshot {
@@ -2381,6 +2379,7 @@ impl Engine {
             statement_fk_claims: Vec::new(),
             stat_keys: crate::lru_map::LruMap::default(),
             rel_lock_waiting: core::sync::atomic::AtomicBool::new(false),
+            eval_notices: crate::sync::Lock::new(Vec::new()),
             stmt_table_wants: crate::sync::Lock::new(Vec::new()),
             epq: hashbrown::HashMap::new(),
             observed: None,
@@ -2575,6 +2574,7 @@ impl Engine {
                     statement_fk_claims: Vec::new(),
                     stat_keys: crate::lru_map::LruMap::default(),
                     rel_lock_waiting: core::sync::atomic::AtomicBool::new(false),
+                    eval_notices: crate::sync::Lock::new(Vec::new()),
                     stmt_table_wants: crate::sync::Lock::new(Vec::new()),
                     epq: hashbrown::HashMap::new(),
                     observed: None,

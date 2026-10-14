@@ -168,16 +168,11 @@ pub fn websearch_to_tsquery(config: &TsConfig, text: &str) -> TsQueryAst {
 pub fn to_tsquery(config: &TsConfig, text: &str) -> Result<TsQueryAst, EvalError> {
     let ast = crate::eval::decode_tsquery_external(text)?;
     // A stopword leaves the query and the tree closes around it: PG's `to_tsquery('english','!(a &
-    // b)')` is `!'b'`. A tree that is ALL stopwords is kept, each term as its dictionary would stem
-    // it (PG answers an empty tsquery, which SPG cannot represent).
+    // b)')` is `!'b'`. A tree that is ALL stopwords is the empty query.
     let lexize = |w: &str| config.lexize_word(&w.to_lowercase());
-    Ok(map_terms(&ast, &lexize).unwrap_or_else(|| {
-        map_terms(&ast, &|w: &str| {
-            let lower = w.to_lowercase();
-            let dict = config.dictionary(TokenType::AsciiWord);
-            Some(dict.map_or_else(|| lower.clone(), |d| d.stem(&lower)))
-        })
-        .expect("every term kept")
+    Ok(map_terms(&ast, &lexize).unwrap_or(TsQueryAst::Term {
+        word: String::new(),
+        weight_mask: 0,
     }))
 }
 
