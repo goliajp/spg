@@ -86,10 +86,10 @@ impl TsDict {
     /// PostgreSQL's oid and name for each, in `pg_ts_dict` order.
     pub const ALL: [(i64, Self, &'static str); 5] = [
         (3765, Self::Simple, "simple"),
-        (13183, Self::Stem(Lang::English), "english_stem"),
-        (13189, Self::Stem(Lang::French), "french_stem"),
-        (13191, Self::Stem(Lang::German), "german_stem"),
-        (13219, Self::Stem(Lang::Spanish), "spanish_stem"),
+        (13247, Self::Stem(Lang::English), "english_stem"),
+        (13253, Self::Stem(Lang::French), "french_stem"),
+        (13255, Self::Stem(Lang::German), "german_stem"),
+        (13283, Self::Stem(Lang::Spanish), "spanish_stem"),
     ];
 
     /// By its name, bare or in `pg_catalog`, as an identifier folds.
@@ -183,10 +183,10 @@ pub enum TsConfig {
 impl TsConfig {
     /// PostgreSQL's oid and name for each built-in one SPG performs.
     pub const BUILTIN: [(i64, &'static str, Lang); 4] = [
-        (13184, "english", Lang::English),
-        (13190, "french", Lang::French),
-        (13192, "german", Lang::German),
-        (13220, "spanish", Lang::Spanish),
+        (13248, "english", Lang::English),
+        (13254, "french", Lang::French),
+        (13256, "german", Lang::German),
+        (13284, "spanish", Lang::Spanish),
     ];
     pub const SIMPLE_OID: i64 = 3748;
 

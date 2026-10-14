@@ -141,6 +141,23 @@ fn a_dictionary_is_refused_as_pg_refuses_it() {
         &mut s,
         "CREATE TEXT SEARCH DICTIONARY mydict (TEMPLATE = simple)",
     );
+    // the built-in templates and dictionaries carry PostgreSQL 18.6's oids
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT string_agg(oid || ':' || tmplname || ':' || tmplinit || ':' || tmpllexize, \
+             ' ' ORDER BY oid) FROM pg_ts_template WHERE tmplname IN ('simple', 'snowball')"
+        ),
+        "3727:simple:dsimple_init:dsimple_lexize 13234:snowball:dsnowball_init:dsnowball_lexize"
+    );
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT string_agg(oid || ':' || dicttemplate, ' ' ORDER BY oid) FROM pg_ts_dict \
+             WHERE dictname IN ('simple', 'english_stem')"
+        ),
+        "3765:3727 13247:13234"
+    );
     for (sql, code, message) in [
         (
             "CREATE TEXT SEARCH DICTIONARY mydict (TEMPLATE = simple)",

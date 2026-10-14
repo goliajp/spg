@@ -48,7 +48,7 @@ fn a_built_in_configuration_changes_as_postgresql_lets_a_superuser() {
                 "SELECT string_agg(cfgname || ':' || cfgnamespace::regnamespace || ':' || oid, \
                  ' ' ORDER BY cfgname) FROM pg_ts_config \
                  WHERE cfgname IN ('english', 'ger', 'german', 'simple', 'french')",
-                "english:pg_catalog:13184 ger:s1:13192 simple:pg_catalog:3748",
+                "english:pg_catalog:13248 ger:s1:13256 simple:pg_catalog:3748",
             ),
             (
                 "SELECT count(*) FROM pg_ts_config_map WHERE mapcfg = 'english'::regconfig",
@@ -56,7 +56,7 @@ fn a_built_in_configuration_changes_as_postgresql_lets_a_superuser() {
             ),
             (
                 "SELECT to_tsvector('s1.ger', 'Häuser und Katzen'), 's1.ger'::regconfig::oid",
-                "'haus':1|13192",
+                "'haus':1|13256",
             ),
             (
                 "SELECT to_tsvector('simple', '<b>x</b>')",

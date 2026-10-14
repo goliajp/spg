@@ -177,7 +177,7 @@ fn round651_the_config_map_is_the_indexers_own_rule() {
         rows(
             &mut e,
             "SELECT maptokentype FROM pg_ts_config_map \
-             WHERE mapcfg = 13184 AND maptokentype IN (12,13,14,23)"
+             WHERE mapcfg = 13248 AND maptokentype IN (12,13,14,23)"
         ),
         Vec::<String>::new()
     );
@@ -186,7 +186,7 @@ fn round651_the_config_map_is_the_indexers_own_rule() {
         rows(
             &mut e,
             "SELECT maptokentype FROM pg_ts_config_map \
-             WHERE mapcfg = 13184 AND mapdict = 13183 ORDER BY maptokentype"
+             WHERE mapcfg = 13248 AND mapdict = 13247 ORDER BY maptokentype"
         ),
         vec!["1", "2", "10", "11", "16", "17"]
     );

@@ -70,7 +70,7 @@ fn names_and_oids_resolve_both_ways() {
             ),
             (
                 "SELECT 1397::regprocedure, 871::regprocedure, 551::regoperator, 551::regoper, \
-                 950::regcollation, 3765::regdictionary, 13184::regconfig",
+                 950::regcollation, 3765::regdictionary, 13248::regconfig",
                 "abs(integer)|upper(text)|+(integer,integer)|pg_catalog.+|\"C\"|simple|english",
             ),
             (
@@ -170,14 +170,14 @@ fn built_in_functions_list_their_argument_types() {
             &mut s,
             "SELECT string_agg(oid::text || '=' || cfgname, ',' ORDER BY oid) FROM pg_ts_config"
         ),
-        "3748=simple,13184=english,13190=french,13192=german,13220=spanish"
+        "3748=simple,13248=english,13254=french,13256=german,13284=spanish"
     );
     assert_eq!(
         one(
             &mut s,
             "SELECT 'french'::regconfig::oid || '|' || to_tsvector('french'::regconfig, 'les chiens')"
         ),
-        "13190|'chien':2 'le':1"
+        "13254|'chien':2 'le':1"
     );
     child.kill().unwrap();
     child.wait().unwrap();

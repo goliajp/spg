@@ -15,7 +15,7 @@ use spg_storage::{Catalog, ColumnSchema, DataType, OidClass, Row, Value};
 use crate::fts::{TokenType, TsConfig, TsDict};
 use crate::role_directory::RoleDirectory;
 
-const SNOWBALL_TEMPLATE: i64 = 13170;
+const SNOWBALL_TEMPLATE: i64 = 13234;
 const SIMPLE_TEMPLATE: i64 = 3727;
 const DEFAULT_PARSER: i64 = 3722;
 
@@ -187,17 +187,30 @@ pub(crate) fn synth_pg_ts_template(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Ro
     ];
     // The templates the dictionaries point at. PG also ships synonym,
     // ispell and thesaurus; SPG implements none of them.
-    let rows = [(SIMPLE_TEMPLATE, "simple"), (SNOWBALL_TEMPLATE, "snowball")]
-        .into_iter()
-        .map(|(oid, name)| {
-            Row::new(alloc::vec![
-                Value::BigInt(oid),
-                Value::text(name),
-                Value::BigInt(11),
-                Value::RegProc(0, "-".into()),
-                Value::RegProc(0, "-".into()),
-            ])
-        })
-        .collect();
+    let rows = [
+        (
+            SIMPLE_TEMPLATE,
+            "simple",
+            (3725, "dsimple_init"),
+            (3726, "dsimple_lexize"),
+        ),
+        (
+            SNOWBALL_TEMPLATE,
+            "snowball",
+            (13232, "dsnowball_init"),
+            (13233, "dsnowball_lexize"),
+        ),
+    ]
+    .into_iter()
+    .map(|(oid, name, init, lexize)| {
+        Row::new(alloc::vec![
+            Value::BigInt(oid),
+            Value::text(name),
+            Value::BigInt(11),
+            Value::RegProc(init.0, init.1.into()),
+            Value::RegProc(lexize.0, lexize.1.into()),
+        ])
+    })
+    .collect();
     (schema, rows)
 }

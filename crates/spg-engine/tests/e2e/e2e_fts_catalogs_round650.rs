@@ -161,10 +161,10 @@ fn round650_the_text_search_catalogs_list_what_spg_has() {
         rows(&mut e, "SELECT oid, cfgname FROM pg_ts_config ORDER BY oid"),
         vec![
             "3748|simple",
-            "13184|english",
-            "13190|french",
-            "13192|german",
-            "13220|spanish"
+            "13248|english",
+            "13254|french",
+            "13256|german",
+            "13284|spanish"
         ]
     );
     // …and every dictionary's template resolves.
