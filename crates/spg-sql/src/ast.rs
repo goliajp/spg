@@ -9167,9 +9167,6 @@ fn fmt_with_clause(ctes: &[Cte], f: &mut fmt::Formatter<'_>) -> fmt::Result {
 
 impl fmt::Display for SelectStatement {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // v7.30.1 (mailrs round-24 class audit) — the WITH clause
-        // must survive the round trip; a CTE-using statement
-        // re-parsed without it references undefined tables.
         fmt_with_clause(&self.ctes, f)?;
         write_bare_select(self, f)?;
         for (kind, peer) in &self.unions {
@@ -9181,7 +9178,12 @@ impl fmt::Display for SelectStatement {
                 UnionKind::Except => " EXCEPT ",
                 UnionKind::ExceptAll => " EXCEPT ALL ",
             })?;
-            write_bare_select(peer, f)?;
+            // a peer carrying its own operations is one operand
+            if peer.unions.is_empty() {
+                write_bare_select(peer, f)?;
+            } else {
+                write!(f, "({peer})")?;
+            }
         }
         if !self.order_by.is_empty() {
             f.write_str(" ORDER BY ")?;
@@ -9203,10 +9205,7 @@ impl fmt::Display for SelectStatement {
                 }
             }
         }
-        // v7.30.1 (mailrs round-24 class audit) — WITH TIES only
-        // exists in the FETCH FIRST spelling; rendering it as LIMIT
-        // dropped the tie-extension semantics on replay. The parser
-        // accepts OFFSET before FETCH, so keep that order here.
+        // WITH TIES exists only in the FETCH FIRST spelling, after OFFSET
         if self.limit_with_ties {
             if let Some(o) = &self.offset {
                 write!(f, " OFFSET {o}")?;
