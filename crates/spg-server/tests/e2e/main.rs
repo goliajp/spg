@@ -793,6 +793,7 @@ mod e2e_view_rename_column_920;
 mod e2e_view_return_rules_920;
 mod e2e_view_star_920;
 mod e2e_viewdef_single_relation_920;
+mod e2e_viewdef_without_from_920;
 mod e2e_violation_fields_920;
 mod e2e_void_function_value_920;
 mod e2e_void_return_920;

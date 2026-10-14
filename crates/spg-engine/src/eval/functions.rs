@@ -267,38 +267,38 @@ pub(crate) fn pg_viewdef_render_in(
         && stmt.limit.is_none()
         && stmt.offset.is_none()
         && !stmt.distinct;
-    let Some(from) = &stmt.from else {
-        return viewdef_fallback(body);
-    };
+    // a body with no FROM is laid out the same way, without it
+    let from = stmt.from.as_ref();
     // 9.0.0 — a join is laid out. It used to send the whole definition
     // to the fallback, which is the STORED text on one line: `INNER
     // JOIN`, `AS` aliases and an untyped constant, where PostgreSQL
     // writes the join tree over several lines and analyses the ON.
-    let join_relations = from.joins.iter().all(|j| {
-        j.table.lateral_subquery.is_none()
-            && j.table.unnest_expr.is_none()
-            && j.table.generate_series_args.is_none()
-            && j.table.jsonb_each_text_arg.is_none()
-            && j.table.table_fn_call.is_none()
+    let laid_out = from.is_none_or(|from| {
+        from.joins.iter().all(|j| {
+            j.table.lateral_subquery.is_none()
+                && j.table.unnest_expr.is_none()
+                && j.table.generate_series_args.is_none()
+                && j.table.jsonb_each_text_arg.is_none()
+                && j.table.table_fn_call.is_none()
+        }) && from.primary.lateral_subquery.is_none()
+            && from.primary.unnest_expr.is_none()
+            && from.primary.generate_series_args.is_none()
     });
-    if !simple
-        || !join_relations
-        || from.primary.lateral_subquery.is_some()
-        || from.primary.unnest_expr.is_some()
-        || from.primary.generate_series_args.is_some()
-    {
+    if !simple || !laid_out {
         return viewdef_fallback(body);
     }
     let mut out = String::from(" SELECT ");
     let items: Vec<String> = stmt.items.iter().map(|i| viewdef_item_text(i)).collect();
     out.push_str(&items.join(",\n    "));
-    out.push_str(&viewdef_from_text(from, cat, qualify_in, pretty));
+    if let Some(from) = from {
+        out.push_str(&viewdef_from_text(from, cat, qualify_in, pretty));
+    }
     // The columns every relation in the FROM brings, which is what types
     // a constant in the predicate. A name that two relations share
     // resolves to the first, which is enough: what is read off it is the
     // TYPE, and a join whose two sides give one name two types is
     // ambiguous in the query itself.
-    let cols = viewdef_columns(from, cat);
+    let cols = from.map(|f| viewdef_columns(f, cat)).unwrap_or_default();
     if let Some(w) = &stmt.where_ {
         out.push_str("\n  WHERE ");
         out.push_str(&viewdef_predicate_text(w, &cols, qualify_in, pretty));
