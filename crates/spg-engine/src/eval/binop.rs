@@ -15,6 +15,8 @@ use alloc::format;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 
+mod array_concat;
+
 use spg_sql::ast::{BinOp, UnOp};
 use spg_storage::{DataType, Value};
 
@@ -3013,10 +3015,7 @@ fn text_concat<'a>(l: &'a Value<'static>, r: &'a Value<'static>) -> Value<'stati
             out.extend(b.iter().cloned());
             return Value::TextArray(out);
         }
-        // v7.11.13 — IntArray / BigIntArray `||` overloads. Same
-        // PG semantics as TEXT[]: array||array concatenates, and
-        // array||scalar appends/prepends. Mixed Int/BigInt widens
-        // to BigIntArray.
+        // mixed int / bigint widens to bigint[]
         (Value::IntArray(a), Value::IntArray(b)) => {
             let mut out = a.clone();
             out.extend(b.iter().copied());
@@ -3123,13 +3122,14 @@ fn text_concat<'a>(l: &'a Value<'static>, r: &'a Value<'static>) -> Value<'stati
             out.extend_from_slice(b);
             return Value::bytes(out);
         }
-        _ => {}
+        _ => {
+            if let Some(v) = array_concat::concat(l, r) {
+                return v;
+            }
+        }
     }
-    // v7.39 (round 608) — `s || 'x'` allocated five times a row over 200k
-    // rows where `upper(s)`, which also builds a new string, allocated one.
-    // Two of those were `value_to_text` copying operands that already WERE
-    // their text, and a third was the concatenation growing into them.
-    // Borrow what is already text, and size the result once.
+    // borrow what is already text and size the result once: `s || 'x'`
+    // over many rows allocated five times a row
     let borrow = |v: &'a Value<'static>| -> Option<&'a str> {
         match v {
             Value::Text(s) | Value::Json(s) => Some(s.as_ref()),
