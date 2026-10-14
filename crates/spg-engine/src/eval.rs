@@ -2145,6 +2145,19 @@ fn expr_enum_type_name<'e>(e: &'e Expr, columns: &'e [ColumnSchema]) -> Option<&
     match e {
         // an element of an array of the enum is the enum
         Expr::ArraySubscript { target, .. } => expr_enum_type_name(target, columns),
+        // a CASE or COALESCE with an enum branch resolves to that enum
+        Expr::Case {
+            branches,
+            else_branch,
+            ..
+        } => branches
+            .iter()
+            .map(|(_, t)| t)
+            .chain(else_branch.as_deref())
+            .find_map(|b| expr_enum_type_name(b, columns)),
+        Expr::FunctionCall { name, args, .. } if name.eq_ignore_ascii_case("coalesce") => {
+            args.iter().find_map(|a| expr_enum_type_name(a, columns))
+        }
         Expr::Cast {
             target: CastTarget::Named(n),
             ..
@@ -3989,14 +4002,12 @@ fn eval_function_call_inner(
         let expanded = expand_variadic_args(args, row, ctx)?;
         return eval_function_call_arm(name, &expanded, row, ctx);
     }
-    // v7.39 (round 276) — `date_part('timezone'|…, <timestamp>)` must be
-    // REJECTED the way EXTRACT already rejects it, and the judgement
-    // needs the argument's STATIC declared type: SPG stores timestamptz
-    // in the same `Value::Timestamp`, so a timestamptz legitimately
-    // answers 0 while a plain timestamp must error. The dispatch below
-    // receives values, not expressions, so the check belongs here —
-    // the same place, and the same r237 trust rule (only a cast or a
-    // column is believed), that the EXTRACT arm uses.
+    // `date_part('timezone'|…, <timestamp>)` must be REJECTED the way EXTRACT already rejects it,
+    // and the judgement needs the argument's STATIC declared type: SPG stores timestamptz in the
+    // same `Value::Timestamp`, so a timestamptz legitimately answers 0 while a plain timestamp must
+    // error. The dispatch below receives values, not expressions, so the check belongs here — the
+    // same place, and the same r237 trust rule (only a cast or a column is believed), that the
+    // EXTRACT arm uses.
     if name.eq_ignore_ascii_case("date_part")
         && args.len() == 2
         && let Expr::Literal(spg_sql::ast::Literal::String(unit)) = &args[0]
@@ -4265,12 +4276,10 @@ fn eval_function_call_positional(
             unify_branch_types_static(construct, args.iter(), ctx)?;
         }
     }
-    // v7.39 (read01 utils/adt, enum.c) — the enum introspection
-    // v7.39 (read01 utils/adt, enum.c) — the enum introspection
-    // family needs the ARGUMENT'S STATIC TYPE (the value is
-    // usually NULL::enumtype): first/last/range over the
-    // catalog's member order. Out-of-line so eval_expr's
-    // recursion frame stays small (stack-depth guard budget).
+    // the enum introspection v7.39 (read01 utils/adt, enum.c) — the enum introspection family needs
+    // the ARGUMENT'S STATIC TYPE (the value is usually NULL::enumtype): first/last/range over the
+    // catalog's member order. Out-of-line so eval_expr's recursion frame stays small (stack-depth
+    // guard budget).
     if (name.eq_ignore_ascii_case("enum_first")
         || name.eq_ignore_ascii_case("enum_last")
         || name.eq_ignore_ascii_case("enum_range"))
@@ -4529,14 +4538,12 @@ fn eval_function_call_positional(
                     Err(_) => continue,
                 }
             };
-            // v7.39 (round 649) — a NULL branch still has a TYPE, and PG
-            // resolves COALESCE's result from the branches' declared
-            // types, not from the values that survive. `Value::Null` has
-            // no `data_type()`, so `coalesce(1::int, NULL::float8)`
-            // collected only `integer` and answered integer where PG
-            // answers double precision. Ask the expression when the
-            // value cannot say — inside the arm that already runs, and
-            // only on the NULL that would otherwise contribute nothing.
+            // a NULL branch still has a TYPE, and PG resolves COALESCE's result from the branches'
+            // declared types, not from the values that survive. `Value::Null` has no `data_type()`,
+            // so `coalesce(1::int, NULL::float8)` collected only `integer` and answered integer
+            // where PG answers double precision. Ask the expression when the value cannot say —
+            // inside the arm that already runs, and only on the NULL that would otherwise
+            // contribute nothing.
             let branch_ty = match v.data_type() {
                 Some(t) => Some(t),
                 None => crate::describe::describe_expr(a, ctx.columns).map(|sh| sh.ty),
@@ -4556,7 +4563,7 @@ fn eval_function_call_positional(
         let result = result.unwrap_or(Value::Null);
         if matches!(result, Value::Text(_)) {
             if let Some(target) = args.iter().find_map(coalesce_type_hint) {
-                return crate::eval::cast::cast_value(result, target);
+                return cast_to_hint(result, &target, row, ctx);
             }
         }
         // v7.38 (read01) — otherwise widen the picked value to the PG
@@ -4644,12 +4651,10 @@ fn eval_function_call_positional(
         }
         return Ok(best.cloned().unwrap_or(Value::Null));
     }
-    // v7.39 (round 693) — and the same for a declared COLLATION, which
-    // `least`/`greatest` need for the same structural reason: the witness
-    // is the argument's column, so it cannot live in the value-level
-    // dispatch either. Measured on PG18 over a column declaring
-    // en_US.utf8: `least(a,'d')` is `d` and `greatest(a,'d')` is `Zebra`,
-    // where byte order gives the pair reversed.
+    // and the same for a declared COLLATION, which `least`/`greatest` need for the same structural
+    // reason: the witness is the argument's column, so it cannot live in the value-level dispatch
+    // either. Measured on PG18 over a column declaring en_US.utf8: `least(a,'d')` is `d` and
+    // `greatest(a,'d')` is `Zebra`, where byte order gives the pair reversed.
     if (name.eq_ignore_ascii_case("greatest") || name.eq_ignore_ascii_case("least"))
         && evaluated
             .iter()
@@ -4735,13 +4740,11 @@ fn eval_any_all_arm(
     any_all_over(lhs, arr, op, is_any)
 }
 
-/// v7.39 (round 597) — the ANY/ALL comparison with both sides already in
-/// hand. Split out so a CONSTANT right-hand array can be built once at
-/// compile time instead of once per row: `WHERE id = ANY (ARRAY[1..10])`
-/// rebuilt the array for all 500k rows and cost 268 ms against PG18's 8.3,
-/// rising to 494 ms at twenty elements, while the equivalent
-/// `id IN (1..10)` took 2.3. The body below is unchanged; it never touched
-/// `row`.
+/// The ANY/ALL comparison with both sides already in hand. Split out so a CONSTANT right-hand array
+/// can be built once at compile time instead of once per row: `WHERE id = ANY (ARRAY[1..10])`
+/// rebuilt the array for all 500k rows and cost 268 ms against PG18's 8.3, rising to 494 ms at
+/// twenty elements, while the equivalent `id IN (1..10)` took 2.3. The body below is unchanged; it
+/// never touched `row`.
 pub(crate) fn any_all_over(
     lhs: Value<'static>,
     arr: Value<'static>,
@@ -4855,11 +4858,9 @@ fn eval_case_arm(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
-    // v7.39 (round 237) — PG resolves the RESULT branches to one type and
-    // refuses the CASE when they have no common one, before running
-    // anything. SPG returned whichever branch fired, so
-    // `CASE WHEN true THEN 1 ELSE 'a'::text END` answered `1` and the same
-    // expression answered text on another row.
+    // PG resolves the RESULT branches to one type and refuses the CASE when they have no common
+    // one, before running anything. SPG returned whichever branch fired, so `CASE WHEN true THEN 1
+    // ELSE 'a'::text END` answered `1` and the same expression answered text on another row.
     {
         // PG resolves the ELSE branch FIRST and then the WHEN results, and
         // its message names the running type before the conflicting one —
@@ -4899,7 +4900,7 @@ fn eval_case_arm(
         .collect();
     let coerce = |v: Value<'static>| -> Result<Value<'static>, EvalError> {
         let v = match (&v, &case_hint) {
-            (Value::Text(_), Some(target)) => cast::cast_value(v, target.clone())?,
+            (Value::Text(_), Some(target)) => cast_to_hint(v, target, row, ctx)?,
             _ => v,
         };
         Ok(widen_to_common(v, &branch_types))
@@ -4918,11 +4919,9 @@ fn eval_case_arm(
             Some(op_v) => {
                 let (l, r) = if ctx.mysql_dialect {
                     match (op_v, &when_value) {
-                        // v7.38.18 — fold each side on its OWN type. This
-                        // pair match missed `CASE <char col> WHEN
-                        // '<literal>'`: a BpChar against a Text is neither
-                        // arm, so it compared bytes with the CHAR still
-                        // padded and answered ELSE.
+                        // fold each side on its OWN type. This pair match missed `CASE <char col>
+                        // WHEN '<literal>'`: a BpChar against a Text is neither arm, so it compared
+                        // bytes with the CHAR still padded and answered ELSE.
                         (x, y)
                             if spg_storage::mysql_fold_value(x).is_some()
                                 && spg_storage::mysql_fold_value(y).is_some() =>
@@ -5024,20 +5023,16 @@ fn eval_in_list_arm(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
-    // v7.39 (round 238) — PG resolves the whole list's type BEFORE comparing
-    // anything, so `1 IN (1, 'a'::text)` is refused. SPG compared item by
-    // item and broke on the first match, so the offending element was never
-    // reached and the predicate quietly answered true. Checked statically,
-    // like round 237: evaluating the rest of the list to inspect it would
-    // change when side effects fire.
+    // PG resolves the whole list's type BEFORE comparing anything, so `1 IN (1, 'a'::text)` is
+    // refused. SPG compared item by item and broke on the first match, so the offending element was
+    // never reached and the predicate quietly answered true. Checked statically, like round 237:
+    // evaluating the rest of the list to inspect it would change when side effects fire.
     require_in_list_comparable(expr, list, ctx)?;
-    // v7.39 (round 364, M4 P2) — a MySQL session folds text before the
-    // membership test, so `t IN ('FOO')` matches 'Foo'. `BINARY` is not
-    // reachable through a bare column needle here; the fold is text-only.
-    // v7.39 (round 370, M4 P4a) — an explicit `COLLATE utf8mb4_bin` needle
-    // column is byte-wise, so it does not fold. v7.39 (round 371, M4 P4b) —
-    // a per-expression `… COLLATE utf8mb4_bin` / `BINARY …` on the needle
-    // OR any list item forces the whole membership test byte-wise.
+    // a MySQL session folds text before the membership test, so `t IN ('FOO')` matches 'Foo'.
+    // `BINARY` is not reachable through a bare column needle here; the fold is text-only. v7.39
+    // (round 370, M4 P4a) — an explicit `COLLATE utf8mb4_bin` needle column is byte-wise, so it
+    // does not fold. v7.39 (round 371, M4 P4b) — a per-expression `… COLLATE utf8mb4_bin` / `BINARY
+    // …` on the needle OR any list item forces the whole membership test byte-wise.
     let in_fold = ctx.mysql_dialect
         && !resolve::operand_is_binary_column(expr, ctx)
         && !resolve::is_binary_coerced(expr)
@@ -5209,14 +5204,12 @@ pub(crate) fn extract_from_value(
             kind: spg_storage::NumericKind::Finite,
         });
     }
-    // v7.39 (round 523) — and every OTHER field of a timestamptz reads
-    // the local clock in the session zone, which is the whole reason PG
-    // has the type. `extract(hour from …)` answered the UTC hour under
-    // `SET TimeZone = 'Asia/Tokyo'` — 0 where PG says 9 — and
-    // `extract(dow …)` therefore named the wrong DAY, so a report
-    // grouped by weekday put nine hours of every Sunday under Saturday.
-    // Only fields of the local clock shift; epoch and julian are
-    // absolute, and the timezone fields answered above.
+    // and every OTHER field of a timestamptz reads the local clock in the session zone, which is
+    // the whole reason PG has the type. `extract(hour from …)` answered the UTC hour under `SET
+    // TimeZone = 'Asia/Tokyo'` — 0 where PG says 9 — and `extract(dow …)` therefore named the wrong
+    // DAY, so a report grouped by weekday put nine hours of every Sunday under Saturday. Only
+    // fields of the local clock shift; epoch and julian are absolute, and the timezone fields
+    // answered above.
     let v = match &v {
         Value::Timestamp(t)
             if !matches!(
@@ -5233,11 +5226,9 @@ pub(crate) fn extract_from_value(
         }
         _ => v,
     };
-    // v7.39 (round 253) — the source's PG type name for error wording,
-    // upgraded from the declared type when statically known (a tstz
-    // VALUE is indistinguishable from a timestamp). Only a cast /
-    // column is trusted (the r237 lesson: describe_expr reports a
-    // binary operator as its left operand's type).
+    // the source's PG type name for error wording, upgraded from the declared type when statically
+    // known (a tstz VALUE is indistinguishable from a timestamp). Only a cast / column is trusted
+    // (the r237 lesson: describe_expr reports a binary operator as its left operand's type).
     let static_declared = matches!(source, Expr::Cast { .. } | Expr::Column(_))
         .then(|| crate::describe::describe_expr(source, ctx.columns))
         .flatten()
@@ -5377,12 +5368,10 @@ fn user_call_type(e: &Expr, ctx: &EvalContext<'_>) -> Option<alloc::string::Stri
 /// an anonymous row (`could not identify column "nosuch" in record data
 /// type`).
 fn missing_field_error(base: &Expr, field: &str, ctx: &EvalContext<'_>) -> EvalError {
-    // v7.39 (round 307, V25) — the named type may arrive by cast OR from
-    // the schema of a column that a projection produced, so ask once and
-    // let the catalog say whether it is a composite. Before this only
-    // the cast spelling was recognised, which is why a composite that
-    // came through a derived table or a CTE — where the base is a plain
-    // column — fell through to the anonymous-record wording.
+    // the named type may arrive by cast OR from the schema of a column that a projection produced,
+    // so ask once and let the catalog say whether it is a composite. Before this only the cast
+    // spelling was recognised, which is why a composite that came through a derived table or a CTE
+    // — where the base is a plain column — fell through to the anonymous-record wording.
     if let Some(name) = base_named_type(base, ctx)
         && ctx
             .catalog
@@ -5469,11 +5458,9 @@ fn not_a_composite_error(base: &Expr, field: &str, ctx: &EvalContext<'_>) -> Eva
 /// Out-of-lined `eval_expr` arm — keeps the recursive frame small
 /// (stack-depth guard budget); body unchanged.
 #[inline(never)]
-/// v7.39 (round 328, V45) — the three-valued boolean tests. None of them
-/// ever answers NULL: a NULL input is "not true" and "not false", and IS
-/// UNKNOWN is precisely the NULL case. Verified against PG 18.4 —
-/// `NULL::bool IS TRUE` is false, `IS NOT TRUE` true, `IS UNKNOWN` true,
-/// and `false IS NOT FALSE` false.
+/// The three-valued boolean tests. None of them ever answers NULL: a NULL input is "not true" and
+/// "not false", and IS UNKNOWN is precisely the NULL case. Verified against PG 18.4 — `NULL::bool
+/// IS TRUE` is false, `IS NOT TRUE` true, `IS UNKNOWN` true, and `false IS NOT FALSE` false.
 fn eval_bool_test_arm(
     expr: &Expr,
     value: Option<bool>,
@@ -5505,13 +5492,11 @@ fn eval_bool_test_arm(
         // `'abc' IS TRUE` is 0). PG rejects a non-boolean at parse time, so
         // this only fires under the dialect; a NULL is already handled.
         (Some(want), other) if ctx.mysql_dialect => mysql_truthy(other) == want,
-        // v7.39 (round 625, S05b/F29) — on PG a non-boolean is REJECTED, and
-        // the comment above said so while the arm below answered `false`
-        // anyway. `1 IS TRUE` came back false, which reads as "the test was
-        // run and did not hold" rather than "you cannot ask this of an
-        // integer" — the wrong answer for every non-boolean type, eight of
-        // them measured. PG's own sentence, which names the operator and the
-        // type it got.
+        // on PG a non-boolean is REJECTED, and the comment above said so while the arm below
+        // answered `false` anyway. `1 IS TRUE` came back false, which reads as "the test was run
+        // and did not hold" rather than "you cannot ask this of an integer" — the wrong answer for
+        // every non-boolean type, eight of them measured. PG's own sentence, which names the
+        // operator and the type it got.
         (Some(_), other) => {
             return Err(EvalError::TypeMismatch {
                 detail: alloc::format!(
@@ -5532,14 +5517,12 @@ fn eval_is_null_arm(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
-    // v7.38 (read01 P4.11) — `ROW(...) IS [NOT] NULL` is evaluated
-    // field-wise, not as a whole-value null test: a row IS NULL when
-    // every field is null, and IS NOT NULL when every field is
-    // non-null — so the two are NOT simple negations (ROW(1,NULL) is
-    // neither). A field that is itself a row is a non-null value, so
-    // the check does not recurse. The `(a, b) IS NULL` tuple spelling
-    // is already desugared to `a IS NULL AND b IS NULL` in the parser;
-    // this covers the explicit `ROW(...)` constructor.
+    // `ROW(...) IS [NOT] NULL` is evaluated field-wise, not as a whole-value null test: a row IS
+    // NULL when every field is null, and IS NOT NULL when every field is non-null — so the two are
+    // NOT simple negations (ROW(1,NULL) is neither). A field that is itself a row is a non-null
+    // value, so the check does not recurse. The `(a, b) IS NULL` tuple spelling is already
+    // desugared to `a IS NULL AND b IS NULL` in the parser; this covers the explicit `ROW(...)`
+    // constructor.
     if let Expr::FunctionCall { name, args, .. } = expr
         && name.eq_ignore_ascii_case("row")
     {
@@ -5591,11 +5574,9 @@ pub fn eval_expr(
         return Err(EvalError::StackDepthExceeded);
     }
     match expr {
-        // v7.39.2 — a collation does not change the VALUE, only what
-        // comparing it means. So evaluation is the inner expression's,
-        // and the collation is read by the comparison sites rather than
-        // here. An arm rather than a traversal join, because that is a
-        // decision and not a walk.
+        // a collation does not change the VALUE, only what comparing it means. So evaluation is the
+        // inner expression's, and the collation is read by the comparison sites rather than here.
+        // An arm rather than a traversal join, because that is a decision and not a walk.
         Expr::Collate { expr, collation } => {
             // an unknown name is refused when evaluated, as PG refuses
             // `SELECT 'a' COLLATE "nosuch"`; the dialect's own question is
@@ -5626,15 +5607,13 @@ pub fn eval_expr(
                     bound: u16::try_from(ctx.params.len()).unwrap_or(u16::MAX),
                 })
         }
-        // v7.39 (round 620) — an unadorned string literal carries PG's
-        // `unknown` type, and a boolean connective is a context that resolves
-        // it TO boolean. `'true' AND true`, `'f' OR false` and `NOT 'a'` are
-        // answered by PG (`t`, `f`, and the input-syntax error respectively)
-        // and were all refused here with `argument of … must be type boolean,
-        // not type text` — the message PG reserves for an operand that really
-        // IS text (`''::TEXT AND true`), which stays refused. Out-of-line and
-        // behind a literal-shaped guard: this is the recursive frame the
-        // 768 KiB stack budget is tuned against.
+        // an unadorned string literal carries PG's `unknown` type, and a boolean connective is a
+        // context that resolves it TO boolean. `'true' AND true`, `'f' OR false` and `NOT 'a'` are
+        // answered by PG (`t`, `f`, and the input-syntax error respectively) and were all refused
+        // here with `argument of … must be type boolean, not type text` — the message PG reserves
+        // for an operand that really IS text (`''::TEXT AND true`), which stays refused.
+        // Out-of-line and behind a literal-shaped guard: this is the recursive frame the 768 KiB
+        // stack budget is tuned against.
         Expr::Unary {
             op: spg_sql::ast::UnOp::Not,
             expr,
@@ -5661,12 +5640,10 @@ pub fn eval_expr(
             }
             apply_unary(*op, v)
         }
-        // v7.39 (round 346, M1) — MariaDB reads both sides of AND / OR as
-        // truth values (`1 AND 2` is 1, measured). apply_binary has no
-        // dialect, so the coercion happens here, where it does. The body
-        // is out-of-line: `eval_expr` is the recursive frame the 768 KiB
-        // stack-depth budget is tuned against, and locals added here cost
-        // one nesting level each (the round-305 frame cliff).
+        // MariaDB reads both sides of AND / OR as truth values (`1 AND 2` is 1, measured).
+        // apply_binary has no dialect, so the coercion happens here, where it does. The body is
+        // out-of-line: `eval_expr` is the recursive frame the 768 KiB stack-depth budget is tuned
+        // against, and locals added here cost one nesting level each (the round-305 frame cliff).
         Expr::UserOperator { name, left, right } => {
             crate::user_operators::eval(name, left.as_deref(), right, row, ctx)
         }
@@ -5717,11 +5694,9 @@ pub fn eval_expr(
                         return r;
                     }
                 }
-                // v7.39 (round 351, M11) — the three conditions fold into
-                // ONE call. Adding a fourth as another `||` here tipped the
-                // 768 KiB stack guard on its own (measured — this is the
-                // hottest recursive frame there is); one call is cheaper
-                // than the three it replaces.
+                // the three conditions fold into ONE call. Adding a fourth as another `||` here
+                // tipped the 768 KiB stack guard on its own (measured — this is the hottest
+                // recursive frame there is); one call is cheaper than the three it replaces.
                 let owned_path = needs_owned_compare(lc.as_ref(), rc.as_ref(), lhs, rhs, ctx);
                 if !owned_path {
                     if lc.as_ref().is_null() || rc.as_ref().is_null() {
@@ -5879,6 +5854,31 @@ pub fn eval_expr(
 /// cast target (`NULL::time`, `col::time`), unless it is Text (Text carries no
 /// coercion). Returns the first non-Text `CastTarget` found, mirroring PG's
 /// left-to-right common-type resolution for the common single-typed-branch case.
+/// A text result cast to the type a sibling branch is cast to, as that
+/// cast is evaluated: a user type (an enum's label) through the catalog.
+/// A domain's branches resolve to its base type, so its checks do not run.
+fn cast_to_hint(
+    v: Value<'static>,
+    target: &CastTarget,
+    row: &Row<'static>,
+    ctx: &EvalContext<'_>,
+) -> Result<Value<'static>, EvalError> {
+    let Value::Text(t) = v else {
+        return cast::cast_value(v, target.clone());
+    };
+    if let (CastTarget::Named(n), Some(cat)) = (target, ctx.catalog)
+        && cat
+            .user_type_key(n)
+            .is_some_and(|k| cat.domain_types().contains_key(&k))
+    {
+        return Ok(Value::Text(t));
+    }
+    let lit = Expr::Literal(spg_sql::ast::Literal::String(alloc::string::String::from(
+        &*t,
+    )));
+    eval_cast_arm(&lit, target, row, ctx)
+}
+
 fn coalesce_type_hint(e: &Expr) -> Option<CastTarget> {
     match e {
         Expr::Cast { target, .. } if !matches!(target, CastTarget::Text) => Some(target.clone()),
