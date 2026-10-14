@@ -35,6 +35,7 @@ pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> 
             .contains(&spelled.to_ascii_lowercase())
     });
     if msg.starts_with("database ")
+        || msg.starts_with("text search parser ")
         || (msg.starts_with("role ") && !cast_to_regrole)
         || (found.is_none()
             && msg.starts_with("type ")

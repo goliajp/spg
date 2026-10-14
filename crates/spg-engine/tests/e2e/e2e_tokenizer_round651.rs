@@ -202,6 +202,12 @@ fn round651_ts_debug_reports_the_pipeline_that_runs() {
              ts_debug('english', 'The quick 42 fox-run') ORDER BY token"
         ),
         vec![
+            // 9.2.0 — the blanks between the tokens, which no dictionary
+            // takes, as PostgreSQL 18.6 lists them
+            "blank| |NULL|NULL",
+            "blank| |NULL|NULL",
+            "blank| |NULL|NULL",
+            "blank|-|NULL|NULL",
             "uint|42|simple|{42}",
             // The token keeps the case the parser saw; the dictionary
             // folds it, which is why the lexeme list is empty.

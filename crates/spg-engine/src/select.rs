@@ -3696,15 +3696,12 @@ impl Engine {
                         ));
                         (DataType::Text, alloc::vec::Vec::new())
                     }
-                    // v7.39.11 — every remaining array-family value,
-                    // through the one element menu, so a type does not
-                    // have to be written out here a second time to be
-                    // unnestable. `unnest(ARRAY[1,2]::smallint[])`
-                    // raised "expects an array argument, got
-                    // smallint[]" until this arm — the arms above name
-                    // int / bigint / text / json and stop — and so did
-                    // every catalog vector. Found while closing
-                    // sentori's §4 against 7.39.10.
+                    // every remaining array-family value, through the one element menu, so a type
+                    // does not have to be written out here a second time to be unnestable.
+                    // `unnest(ARRAY[1,2]::smallint[])` raised "expects an array argument, got
+                    // smallint[]" until this arm — the arms above name int / bigint / text / json
+                    // and stop — and so did every catalog vector. Found while closing sentori's §4
+                    // against 7.39.10.
                     ref v if crate::eval::values::array_len(v).is_some() => {
                         let elems = crate::eval::values::array_elements(v).unwrap_or_default();
                         let dt = elems
@@ -4377,13 +4374,10 @@ impl Engine {
                 .exec_select_over_rows(stmt, rows, schema_cols, &alias, cancel)
                 .map(Some);
         }
-        // v7.37.17 (17.6 siblings) — plain derived table in primary
-        // position: `FROM ( SELECT … ) alias` (no joins). The inner
-        // SELECT materialises once (it is uncorrelated by
-        // construction), then the outer projection / WHERE /
-        // aggregate / ORDER BY pipeline runs over the synthetic
-        // table. Joined derived tables keep riding the LATERAL
-        // machinery in join.rs.
+        // plain derived table in primary position: `FROM ( SELECT … ) alias` (no joins). The inner
+        // SELECT materialises once (it is uncorrelated by construction), then the outer projection
+        // / WHERE / aggregate / ORDER BY pipeline runs over the synthetic table. Joined derived
+        // tables keep riding the LATERAL machinery in join.rs.
         if from.joins.is_empty() && from.primary.lateral_subquery.is_some() {
             // flatten first. A simple derived table (bare-column projection over one stored table,
             // nothing that changes cardinality or order) used to force the inner SELECT through the
@@ -4532,14 +4526,11 @@ impl Engine {
             .map(Some);
         }
 
-        // v7.34.5 — ORDER BY <indexed col> [DESC|ASC] LIMIT N drives
-        // the scan via the BTree iterator in the requested direction
-        // and stops after `OFFSET + LIMIT` candidates pass WHERE. The
-        // 80 ms `mailrs_prod_plain_limit` baseline at 250 k rows is
-        // the load-bearing consumer; this skips the materialise-every-
-        // row + partial-sort tail entirely. Walker output is already
-        // in ORDER BY order so `materialise_in_order` (no extra sort)
-        // is the natural sink.
+        // ORDER BY <indexed col> [DESC|ASC] LIMIT N drives the scan via the BTree iterator in the
+        // requested direction and stops after `OFFSET + LIMIT` candidates pass WHERE. The 80 ms
+        // `mailrs_prod_plain_limit` baseline at 250 k rows is the load-bearing consumer; this skips
+        // the materialise-every-row + partial-sort tail entirely. Walker output is already in
+        // ORDER BY order so `materialise_in_order` (no extra sort) is the natural sink.
         if let Some(walked) = try_pk_walk_top_n(
             stmt,
             self.active_catalog(),
@@ -4775,13 +4766,10 @@ impl Engine {
             }
             None => stmt,
         };
-        // v7.16.2 — same meta-view dispatch as
-        // `exec_select_cancel`, applied here too because
-        // `subquery_replacement` enters this function directly
-        // for Exists / ScalarSubquery / InSubquery resolution
-        // (bypassing the top-level entry to avoid double
-        // subquery walking). Without this dispatch the subquery
-        // hits `__spg_info_columns` and reports TableNotFound.
+        // same meta-view dispatch as `exec_select_cancel`, applied here too because
+        // `subquery_replacement` enters this function directly for Exists / ScalarSubquery /
+        // InSubquery resolution (bypassing the top-level entry to avoid double subquery walking).
+        // Without this dispatch the subquery hits `__spg_info_columns` and reports TableNotFound.
         if let Some(done) = self.try_pre_from_paths(stmt, cancel)? {
             return Ok(done);
         }
@@ -5472,6 +5460,36 @@ impl Engine {
                             Value::Int(*t as i32),
                             Value::text(t.alias()),
                             Value::text(t.description()),
+                        ])
+                    })
+                    .collect();
+                Ok((rows, cols))
+            }
+            // `ts_parse('default', text)`: every token the parser reads,
+            // the blanks between them included, by its type's number
+            "ts_parse" => {
+                let cols = alloc::vec![
+                    ColumnSchema::new("tokid".to_string(), DataType::Int, false),
+                    ColumnSchema::new("token".to_string(), DataType::Text, false),
+                ];
+                if let Some(Value::Text(p)) = &arg0
+                    && !p.eq_ignore_ascii_case("default")
+                    && !p.eq_ignore_ascii_case("pg_catalog.default")
+                {
+                    return Err(EngineError::Unsupported(alloc::format!(
+                        "text search parser \"{p}\" does not exist"
+                    )));
+                }
+                let Some(t) = args.get(1) else {
+                    return Ok((alloc::vec::Vec::new(), cols));
+                };
+                let v = eval::eval_expr(t, &dummy_row, &ctx).map_err(EngineError::Eval)?;
+                let rows = crate::fts::tokenize_typed(&crate::eval::value_to_text(&v))
+                    .into_iter()
+                    .map(|tok| {
+                        Row::new(alloc::vec![
+                            Value::Int(tok.ty as i32),
+                            Value::text(tok.text)
                         ])
                     })
                     .collect();
@@ -6699,30 +6717,24 @@ impl Engine {
             Vec::new()
         };
         if indexed_rows.is_none() {
-            // v7.37.15 (Phase C.3, step 2) — MVCC visibility gate for the
-            // single-table aggregate full-scan path. Mirrors the gate on
-            // `run_single_table_scan`: this is a user-query result path,
-            // so under gate-on (`SPG_MVCC_INPLACE`) it must skip rows the
-            // reader's snapshot cannot see (e.g. tombstoned versions),
-            // otherwise COUNT/SUM/etc. would tally dead rows. A no-op
-            // under the default gate-off: every hot row is frozen or
-            // committed-and-alive, so `is_row_visible` returns true.
-            // Cold-tier rows are frozen (visible) by definition — left
-            // ungated, matching the plain-scan path.
+            // MVCC visibility gate for the single-table aggregate full-scan path. Mirrors the gate
+            // on `run_single_table_scan`: this is a user-query result path, so under gate-on
+            // (`SPG_MVCC_INPLACE`) it must skip rows the reader's snapshot cannot see (e.g.
+            // tombstoned versions), otherwise COUNT/SUM/etc. would tally dead rows. A no-op under
+            // the default gate-off: every hot row is frozen or committed-and-alive, so
+            // `is_row_visible` returns true. Cold-tier rows are frozen (visible) by definition —
+            // left ungated, matching the plain-scan path.
             let scan_snapshot = self.current_snapshot();
             // v7.39 (pg_stat knife B) — this full-scan branch walks
             // headers directly (serial and sharded alike); count the
             // sequential scan here.
             table.note_seq_scan();
-            // v7.39 (parallel-agg P2) — the visibility probe + WHERE
-            // filter dominate the pre-aggregate wall time on big
-            // scans (P1's ground truth: accumulation is only ~17%).
-            // Shard THAT work when the host injected an executor and
-            // the WHERE is compiled (the compiled evaluator is pure
-            // over &row; the tree-walker fallback can hit correlated
-            // subqueries and stays serial). Shards return surviving
-            // ROW INDICES — &Row can't cross the Box<dyn Any>'s
-            // 'static bound — and the main thread only dereferences.
+            // the visibility probe + WHERE filter dominate the pre-aggregate wall time on big scans
+            // (P1's ground truth: accumulation is only ~17%). Shard THAT work when the host
+            // injected an executor and the WHERE is compiled (the compiled evaluator is pure over
+            // &row; the tree-walker fallback can hit correlated subqueries and stays serial).
+            // Shards return surviving ROW INDICES — &Row can't cross the Box<dyn Any>'s 'static
+            // bound — and the main thread only dereferences.
             let n = table.row_count();
             let par = self.parallel_runner.0.as_deref().filter(|_| {
                 n >= crate::PARALLEL_MIN_ROWS && (stmt.where_.is_none() || compiled_where.is_some())
@@ -7040,17 +7052,14 @@ impl Engine {
         } else {
             None
         };
-        // v7.38 (read01 B8) — streaming top-N budget. For `ORDER BY …
-        // LIMIT k` (no DISTINCT / WITH TIES / SRF, and not forced to
-        // full-sort by the test gate) keep only the running top-`keep`
-        // rows in memory instead of materialising every projected row,
-        // so a `… ORDER BY col LIMIT 10` over a huge table is O(keep)
-        // space, not O(rows). `None` = accumulate everything (the prior
-        // behaviour). The final `partial_sort_tagged(keep)` below still
-        // runs and produces the identical rows.
-        // v7.39 (round 683) — the declared collation for each ORDER BY
-        // position, resolved once and carried beside `descs` for the same
-        // reason `descs` is carried: it is per key position, not per row.
+        // streaming top-N budget. For `ORDER BY … LIMIT k` (no DISTINCT / WITH TIES / SRF, and not
+        // forced to full-sort by the test gate) keep only the running top-`keep` rows in memory
+        // instead of materialising every projected row, so a `… ORDER BY col LIMIT 10` over a huge
+        // table is O(keep) space, not O(rows). `None` = accumulate everything (the prior
+        // behaviour). The final `partial_sort_tagged(keep)` below still runs and produces the
+        // identical rows. v7.39 (round 683) — the declared collation for each ORDER BY position,
+        // resolved once and carried beside `descs` for the same reason `descs` is carried: it is
+        // per key position, not per row.
         let order_colls = crate::orderby::order_by_collations(&order_by, &ctx)?;
         let topk_stream: Option<(usize, Vec<bool>)> = if !order_by.is_empty()
             && !stmt.distinct
@@ -7097,16 +7106,13 @@ impl Engine {
         // scan from the projection, which carries the source column's
         // byte-wise-ness; see `FoldSpec`.
         let distinct_mask = fold_mask(&projection);
-        // v7.39 (round 485) — one projection buffer for the whole scan
-        // rather than a fresh `Vec` per input row. A row that survives
-        // the DISTINCT probe takes the buffer with it (`mem::take`) and
-        // the next row allocates a new one; a row that duplicates an
-        // earlier one leaves the buffer — and its capacity — in place.
-        // The round-485 counter says 49 900 of `distinct_proj`'s 50 000
-        // projected rows are duplicates, so that is 49 900 allocate /
-        // free pairs the scan no longer performs. Shapes where every row
-        // survives (plain projection, `DISTINCT` over a unique column)
-        // allocate exactly as often as before.
+        // one projection buffer for the whole scan rather than a fresh `Vec` per input row. A row
+        // that survives the DISTINCT probe takes the buffer with it (`mem::take`) and the next row
+        // allocates a new one; a row that duplicates an earlier one leaves the buffer — and its
+        // capacity — in place. The round-485 counter says 49 900 of `distinct_proj`'s 50 000
+        // projected rows are duplicates, so that is 49 900 allocate / free pairs the scan no longer
+        // performs. Shapes where every row survives (plain projection, `DISTINCT` over a unique
+        // column) allocate exactly as often as before.
         let mut proj_buf: Vec<Value<'static>> = Vec::new();
         // v7.39 (round 571) — buffers handed back by the top-N trim.
         // Round 485 made the scan share ONE projection buffer, but a
@@ -7657,14 +7663,11 @@ impl Engine {
                         };
                         order.push((k, u32::try_from(i).unwrap_or(u32::MAX)));
                     }
-                    // v7.40.4 — collated sort keys across threads. This
-                    // comparator ends on the row index like every other
-                    // one here, so it is a strict total order and the
-                    // split cannot reach a different answer; see
-                    // `crate::parsort`. It is also the path a customer on
-                    // a locale collation actually runs, which is why the
-                    // module moves its elements rather than copying them:
-                    // an ICU sort key is a `Vec<u8>`.
+                    // collated sort keys across threads. This comparator ends on the row index like
+                    // every other one here, so it is a strict total order and the split cannot
+                    // reach a different answer; see `crate::parsort`. It is also the path a
+                    // customer on a locale collation actually runs, which is why the module moves
+                    // its elements rather than copying them: an ICU sort key is a `Vec<u8>`.
                     let order = crate::parsort::sort_total(
                         order,
                         self.session_parallel_workers(),
@@ -10028,15 +10031,12 @@ impl Engine {
         {
             return Ok(None);
         }
-        // v7.39 (round 790) — single-table SELECTs stream too. This
-        // gate said "joins only" because the path was written for
-        // mailrs's joined PROJ shape; a plain `SELECT <cols> FROM t`
-        // fell to the materialising fallback, which builds the whole
-        // `Vec<Row<'static>>` and only then iterates it. Measured on
-        // 300k rows: 181 MB single-table vs 70 MB for the SAME rows
-        // reached through a one-row JOIN — 2.6x, purely for lacking a
-        // join. The deferred-join structure handles one source as the
-        // degenerate stride-1 case, so the walk below is unchanged.
+        // single-table SELECTs stream too. This gate said "joins only" because the path was written
+        // for mailrs's joined PROJ shape; a plain `SELECT <cols> FROM t` fell to the materialising
+        // fallback, which builds the whole `Vec<Row<'static>>` and only then iterates it. Measured
+        // on 300k rows: 181 MB single-table vs 70 MB for the SAME rows reached through a one-row
+        // JOIN — 2.6x, purely for lacking a join. The deferred-join structure handles one source as
+        // the degenerate stride-1 case, so the walk below is unchanged.
         let _single_table = from.joins.is_empty();
         // An ORDER BY that the bounded sort can serve streams; everything
         // else still falls to the materialising fallback below.

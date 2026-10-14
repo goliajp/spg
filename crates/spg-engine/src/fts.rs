@@ -13,16 +13,17 @@ use crate::eval::EvalError;
 
 mod config;
 pub(crate) mod names;
+mod parse;
 
 pub(crate) use config::split_name;
 pub use config::{Lang, Lexized, TsConfig, TsDict, TsMap};
 pub use names::resolve;
+pub use parse::tokenize_typed;
 
-/// v7.12.1 — tokenise + (optionally) stem `text` into a sorted +
-/// deduped lexeme set with merged positions. Each token's
-/// position is 1-based and clamped at 16383 (PG18-measured, round
-/// 753: a 20k-word document's positions top out at 16383 — the
-/// `MAXENTRYPOS - 1` clamp — while every lexeme is still recorded).
+/// Tokenise + (optionally) stem `text` into a sorted + deduped lexeme set with merged positions.
+/// Each token's position is 1-based and clamped at 16383 (PG18-measured, round 753: a 20k-word
+/// document's positions top out at 16383 — the `MAXENTRYPOS - 1` clamp — while every lexeme is
+/// still recorded).
 pub fn to_tsvector(config: &TsConfig, text: &str) -> Vec<TsLexeme> {
     let mut out: Vec<TsLexeme> = Vec::new();
     for (lex, position) in collect_lexemes_positioned(config, text) {
@@ -54,11 +55,10 @@ pub fn plainto_tsquery(config: &TsConfig, text: &str) -> TsQueryAst {
     fold_and(&lexs)
 }
 
-/// v7.12.1 — `phraseto_tsquery(config, text)`: same tokenise + stem,
-/// but preserve order — fold into nested phrase nodes whose `<N>`
-/// distance is the position gap between surviving lexemes. Dropped
-/// stopwords still advance the position counter (as in `to_tsvector`),
-/// so `'cats and dogs'` yields `'cat' <2> 'dog'`, matching PG.
+/// `phraseto_tsquery(config, text)`: same tokenise + stem, but preserve order — fold into nested
+/// phrase nodes whose `<N>` distance is the position gap between surviving lexemes. Dropped
+/// stopwords still advance the position counter (as in `to_tsvector`), so `'cats and dogs'` yields
+/// `'cat' <2> 'dog'`, matching PG.
 pub fn phraseto_tsquery(config: &TsConfig, text: &str) -> TsQueryAst {
     let lexs = collect_lexemes_positioned(config, text);
     fold_phrase_positioned(&lexs)
@@ -161,16 +161,14 @@ pub fn websearch_to_tsquery(config: &TsConfig, text: &str) -> TsQueryAst {
     })
 }
 
-/// v7.12.1 — `to_tsquery(config, text)`: explicit operator syntax
-/// over already-stemmed terms. Reuses the v7.12.0 external-form
-/// parser, then walks each leaf through `porter_stem` (when the
-/// config is `english`). Returns `TypeMismatch` on malformed input.
+/// `to_tsquery(config, text)`: explicit operator syntax over already-stemmed terms. Reuses the
+/// v7.12.0 external-form parser, then walks each leaf through `porter_stem` (when the config is
+/// `english`). Returns `TypeMismatch` on malformed input.
 pub fn to_tsquery(config: &TsConfig, text: &str) -> Result<TsQueryAst, EvalError> {
     let ast = crate::eval::decode_tsquery_external(text)?;
-    // A stopword leaves the query and the tree closes around it: PG's
-    // `to_tsquery('english','!(a & b)')` is `!'b'`. A tree that is ALL
-    // stopwords is kept, each term as its dictionary would stem it (PG
-    // answers an empty tsquery, which SPG cannot represent).
+    // A stopword leaves the query and the tree closes around it: PG's `to_tsquery('english','!(a &
+    // b)')` is `!'b'`. A tree that is ALL stopwords is kept, each term as its dictionary would stem
+    // it (PG answers an empty tsquery, which SPG cannot represent).
     let lexize = |w: &str| config.lexize_word(&w.to_lowercase());
     Ok(map_terms(&ast, &lexize).unwrap_or_else(|| {
         map_terms(&ast, &|w: &str| {
@@ -327,14 +325,11 @@ fn fold_phrase_positioned(lexs: &[(String, u16)]) -> TsQueryAst {
     acc
 }
 
-/// v7.12.2 — evaluate `tsvector @@ tsquery`. Walks the query AST
-/// treating each leaf as "does the vector contain this lexeme".
-/// Phrase semantics: the v7.12.2 implementation honours the
-/// `<N>` distance — both operand terms must appear with their
-/// positions exactly `N` apart in the vector. Higher-arity
-/// phrase chains nest as `Phrase(Phrase(a,b,1), c, 1)`, so the
-/// match recursion folds position sets across the AND of the
-/// chain (a fully general n-gram match in a single pass).
+/// Evaluate `tsvector @@ tsquery`. Walks the query AST treating each leaf as "does the vector
+/// contain this lexeme". Phrase semantics: the v7.12.2 implementation honours the `<N>` distance —
+/// both operand terms must appear with their positions exactly `N` apart in the vector.
+/// Higher-arity phrase chains nest as `Phrase(Phrase(a,b,1), c, 1)`, so the match recursion folds
+/// position sets across the AND of the chain (a fully general n-gram match in a single pass).
 #[must_use]
 pub fn ts_query_matches(vec: &[TsLexeme], query: &TsQueryAst) -> bool {
     match query {
@@ -370,10 +365,9 @@ fn term_matches(vec: &[TsLexeme], word: &str, mask: u8) -> bool {
     }
 }
 
-/// Phrase positions of a sub-AST. For atomic terms returns the
-/// vector's recorded positions; for nested phrases returns the
-/// rightmost position of each surviving match. Empty positions
-/// mean "no match anywhere".
+/// Phrase positions of a sub-AST. For atomic terms returns the vector's recorded positions; for
+/// nested phrases returns the rightmost position of each surviving match. Empty positions mean "no
+/// match anywhere".
 fn phrase_positions(vec: &[TsLexeme], q: &TsQueryAst) -> Vec<u16> {
     match q {
         TsQueryAst::Term { word, .. } => {
@@ -421,10 +415,8 @@ fn phrase_match(vec: &[TsLexeme], left: &TsQueryAst, right: &TsQueryAst, distanc
     })
 }
 
-/// v7.12.2 — `ts_rank(vec, q)` basic form. Score is the sum of
-/// per-matched-lexeme weight factors divided by `1 + log(unique
-/// terms in query)`. Matches PG's `ts_rank` with default
-/// normalisation flag 0.
+/// `ts_rank(vec, q)` basic form. Score is the sum of per-matched-lexeme weight factors divided by
+/// `1 + log(unique terms in query)`. Matches PG's `ts_rank` with default normalisation flag 0.
 #[must_use]
 pub fn ts_rank(weights: &RankWeights, vec: &[TsLexeme], query: &TsQueryAst) -> f32 {
     // v7.38 (read01, T12.1) — PG's calc_rank: an AND/PHRASE-rooted query uses
@@ -444,17 +436,15 @@ pub fn ts_rank(weights: &RankWeights, vec: &[TsLexeme], query: &TsQueryAst) -> f
     }
 }
 
-/// v7.12.2 — `ts_rank_cd(vec, q)` cover-density variant. Higher
-/// score when matched lexemes cluster closer together; defaults
-/// to a per-lexeme contribution divided by the average gap
-/// between matched positions. Returns 0 when no terms match.
+/// `ts_rank_cd(vec, q)` cover-density variant. Higher score when matched lexemes cluster closer
+/// together; defaults to a per-lexeme contribution divided by the average gap between matched
+/// positions. Returns 0 when no terms match.
 #[must_use]
 pub fn ts_rank_cd(weights: &RankWeights, vec: &[TsLexeme], query: &TsQueryAst) -> f32 {
-    // v7.38 (read01, T12.1) — PG's calc_rank_cd cover density. Sum, over each
-    // minimal cover (window containing every distinct query term), a
-    // per-cover weight `Cpos = (#entries / Σ 1/weight) / (noise + 1)`, where
-    // noise is the extra positional span beyond the matched entries. Default
-    // normalization flag 0 (no division).
+    // PG's calc_rank_cd cover density. Sum, over each minimal cover (window containing every
+    // distinct query term), a per-cover weight `Cpos = (#entries / Σ 1/weight) / (noise + 1)`,
+    // where noise is the extra positional span beyond the matched entries. Default normalization
+    // flag 0 (no division).
     let mut terms: Vec<&str> = Vec::new();
     collect_query_terms(query, &mut terms);
     if terms.is_empty() {
@@ -550,9 +540,8 @@ fn log2_approx(x: f32) -> f32 {
     ln_approx(x) / core::f32::consts::LN_2
 }
 
-/// `f32::ln` is std-only; spg-engine is no_std. Reuse the bit-
-/// trick decomposition the spg-storage bloom filter uses
-/// (precision ≈ 1e-7, ample for ranking).
+/// `f32::ln` is std-only; spg-engine is no_std. Reuse the bit-trick decomposition the spg-storage
+/// bloom filter uses (precision ≈ 1e-7, ample for ranking).
 fn ln_approx(x: f32) -> f32 {
     if x <= 0.0 {
         return 0.0;
@@ -580,9 +569,8 @@ fn weight_factor(w: u8, weights: &RankWeights) -> f32 {
     weights[(w as usize).min(3)]
 }
 
-/// v7.38 (read01, T12.1) — no_std `exp`, sibling of `ln_approx`. Range-reduce
-/// `x = k·ln2 + r` and evaluate `2^k · e^r` with a Taylor series on the small
-/// remainder; saturate the far tails.
+/// No_std `exp`, sibling of `ln_approx`. Range-reduce `x = k·ln2 + r` and evaluate `2^k · e^r` with
+/// a Taylor series on the small remainder; saturate the far tails.
 fn exp_approx(x: f32) -> f32 {
     if x > 88.0 {
         return f32::INFINITY;
@@ -809,12 +797,11 @@ impl TokenType {
         }
     }
 
-    /// The dictionary a built-in configuration sends this token to — its
-    /// language's stemmer when `stem`, else `simple` — or `None` when it
-    /// maps the type to nothing. Read off PG18's `pg_ts_config_map`: every
-    /// built-in configuration maps the same nineteen types, and the stemmer
-    /// only ever sees words; everything with digits, punctuation or
-    /// structure goes to `simple` (`to_tsvector('english', '42')` is `42`).
+    /// The dictionary a built-in configuration sends this token to — its language's stemmer when
+    /// `stem`, else `simple` — or `None` when it maps the type to nothing. Read off PG18's
+    /// `pg_ts_config_map`: every built-in configuration maps the same nineteen types, and the
+    /// stemmer only ever sees words; everything with digits, punctuation or structure goes to
+    /// `simple` (`to_tsvector('english', '42')` is `42`).
     pub const fn builtin_dictionary(self, stem: Option<Lang>) -> Option<TsDict> {
         match (self, stem) {
             (Self::Blank | Self::Tag | Self::Protocol | Self::Entity, _) => None,
@@ -883,95 +870,10 @@ pub fn tokenize(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// v7.39 (round 651) — split `text` the way PG's default parser does.
-///
-/// What this replaces was sixteen lines: "split on anything that is not
-/// alphanumeric". Measured against PG across its 23 token types, that
-/// agreed on FOUR — asciiword, word, numword and uint — and differed on
-/// thirteen. `user@example.com` indexed as `user`, `example`, `com` so a
-/// search for the address found nothing; `3.14` became `3` and `14`;
-/// `-42` lost its sign; and `<b>x</b>` put the tag name `b` INTO the
-/// index, twice. That last one is not a near-miss, it is markup
-/// polluting the search results.
-///
-/// Recognised here, longest-shape-first because the shapes nest (an
-/// email contains a host, a url contains a host and a path):
-/// tag, entity, url/protocol, email, file, host, version, sfloat,
-/// float, signed int, hyphenated word (compound AND parts, as PG emits
-/// both), and finally plain words and unsigned integers.
-pub fn tokenize_typed(text: &str) -> Vec<Token> {
-    let b: Vec<char> = text.chars().collect();
-    let mut out: Vec<Token> = Vec::new();
-    let mut i = 0usize;
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
-    while i < b.len() {
-        let c = b[i];
-        if c.is_whitespace() {
-            i += 1;
-            continue;
-        }
-        // `<...>` — an XML tag. PG emits it as a `tag` token, which no
-        // configuration maps, so nothing of it reaches the index.
-        if c == '<'
-            && let Some(end) = (i + 1..b.len()).find(|&j| b[j] == '>')
-        {
-            out.push(Token {
-                text: b[i..=end].iter().collect(),
-                ty: TokenType::Tag,
-            });
-            i = end + 1;
-            continue;
-        }
-        // `&name;` / `&#123;` — an XML entity, likewise unmapped.
-        if c == '&'
-            && let Some(end) = (i + 1..b.len().min(i + 12)).find(|&j| b[j] == ';')
-            && end > i + 1
-        {
-            out.push(Token {
-                text: b[i..=end].iter().collect(),
-                ty: TokenType::Entity,
-            });
-            i = end + 1;
-            continue;
-        }
-        // A leading `/` belongs to the path it starts: PG's `file` token
-        // for `/usr/local/bin` keeps it, and a token that drops it is a
-        // different string to search for.
-        let leading_slash = c == '/' && i + 1 < b.len() && is_word(b[i + 1]);
-        if is_word(c) || leading_slash || (c == '-' && i + 1 < b.len() && b[i + 1].is_ascii_digit())
-        {
-            let start = i;
-            // A signed integer only counts as one at the start of a run.
-            let signed = c == '-';
-            if signed || leading_slash {
-                i += 1;
-            }
-            while i < b.len() && (is_word(b[i]) || matches!(b[i], '.' | '@' | '/' | '-' | ':')) {
-                // Stop before a trailing separator that is really
-                // punctuation: `end.` / `a/b,` — the separator has to be
-                // followed by more of the token.
-                if matches!(b[i], '.' | '@' | '/' | '-' | ':')
-                    && (i + 1 >= b.len() || !(is_word(b[i + 1]) || b[i + 1] == '/'))
-                {
-                    break;
-                }
-                i += 1;
-            }
-            let raw: String = b[start..i].iter().collect();
-            classify_into(&raw, signed, &mut out);
-            continue;
-        }
-        i += 1;
-    }
-    out
-}
-
-/// Assign a PG token type to one raw run, emitting the sub-parts PG
-/// emits alongside a compound.
-/// The original text for a run whose lowercased form is `lower`. Equal
-/// lengths is the common case (ASCII); when a fold changed the byte
-/// length the lowercased form is the honest fallback — `ts_debug`'s
-/// `token` column would otherwise slice mid-character.
+/// Assign a PG token type to one raw run, emitting the sub-parts PG emits alongside a compound. The
+/// original text for a run whose lowercased form is `lower`. Equal lengths is the common case
+/// (ASCII); when a fold changed the byte length the lowercased form is the honest fallback —
+/// `ts_debug`'s `token` column would otherwise slice mid-character.
 fn raw_of<'a>(raw: &'a str, lower: &'a impl AsRef<str>) -> &'a str {
     let lower = lower.as_ref();
     if raw.len() == lower.len() { raw } else { lower }
@@ -987,15 +889,13 @@ fn raw_tail<'a>(raw: &'a str, body: &'a str) -> &'a str {
     }
 }
 
-fn classify_into(raw: &str, signed: bool, out: &mut Vec<Token>) {
-    // Classification reads the lowercased form; what is PUSHED is the
-    // original, so the two never disagree about which token this is
-    // while still reporting what was written.
+pub(super) fn classify_into(raw: &str, signed: bool, out: &mut Vec<Token>) {
+    // Classification reads the lowercased form; what is PUSHED is the original, so the two never
+    // disagree about which token this is while still reporting what was written.
     let lower = raw.to_lowercase();
     let _ = &lower;
-    // v7.39 (round 651) — the token keeps the text the PARSER saw.
-    // Lowercasing is the DICTIONARY's job, which is why `ts_debug`'s
-    // `token` column shows `The` while its `lexemes` shows `{}`.
+    // the token keeps the text the PARSER saw. Lowercasing is the DICTIONARY's job, which is why
+    // `ts_debug`'s `token` column shows `The` while its `lexemes` shows `{}`.
     let push = |out: &mut Vec<Token>, t: &str, ty: TokenType| {
         if !t.is_empty() {
             out.push(Token {
@@ -1008,9 +908,8 @@ fn classify_into(raw: &str, signed: bool, out: &mut Vec<Token>) {
     let has_alpha = lower.chars().any(char::is_alphabetic);
     let has_digit = lower.chars().any(|c| c.is_ascii_digit());
 
-    // A `proto://` head is its own token and maps to nothing; what
-    // follows is judged on its own, exactly as the same string without
-    // the head would be.
+    // A `proto://` head is its own token and maps to nothing; what follows is judged on its own,
+    // exactly as the same string without the head would be.
     let mut body = lower.as_str();
     if let Some(pos) = lower.find("://") {
         push(
@@ -1020,15 +919,12 @@ fn classify_into(raw: &str, signed: bool, out: &mut Vec<Token>) {
         );
         body = &lower[pos + 3..];
     }
-    // url vs file, and the discriminator is measured rather than
-    // guessed. `ts_debug` on PG18: `http://example.com/a/b` gives url +
-    // host + url_path, `http://x.y/z` gives a single `file`, and
-    // `http://x.co/z` gives url again — so what decides it is whether
-    // the part before the first `/` looks like a HOST, and a one-letter
-    // last label does not. An earlier version of this function emitted
-    // host and path for every URL because the type list says those
-    // types exist; that put `x.y` and `/z` into the index where PG has
-    // neither.
+    // url vs file, and the discriminator is measured rather than guessed. `ts_debug` on PG18:
+    // `http://example.com/a/b` gives url + host + url_path, `http://x.y/z` gives a single `file`,
+    // and `http://x.co/z` gives url again — so what decides it is whether the part before the first
+    // `/` looks like a HOST, and a one-letter last label does not. An earlier version of this
+    // function emitted host and path for every URL because the type list says those types exist;
+    // that put `x.y` and `/z` into the index where PG has neither.
     if body.contains('/') {
         let (head, path) = match body.find('/') {
             Some(p) => body.split_at(p),
@@ -1067,7 +963,15 @@ fn classify_into(raw: &str, signed: bool, out: &mut Vec<Token>) {
             TokenType::Hword
         };
         push(out, raw_of(raw, &lower), compound);
-        for (part, raw_part) in lower.split('-').zip(raw_of(raw, &lower).split('-')) {
+        for (n, (part, raw_part)) in lower
+            .split('-')
+            .zip(raw_of(raw, &lower).split('-'))
+            .enumerate()
+        {
+            // the hyphen between two parts is a blank token of its own
+            if n > 0 {
+                push(out, "-", TokenType::Blank);
+            }
             if part.is_empty() {
                 continue;
             }
@@ -1103,11 +1007,17 @@ fn classify_into(raw: &str, signed: bool, out: &mut Vec<Token>) {
             push(out, raw_of(raw, &lower), TokenType::SFloat);
             return;
         }
-        if has_alpha {
-            push(out, raw_of(raw, &lower), TokenType::Host);
-            return;
-        }
-        push(out, raw_of(raw, &lower), TokenType::Version);
+        // a host ends in a label of two letters or more; any other
+        // dotted name with a letter is a file
+        let tld = lower.rsplit('.').next().unwrap_or("");
+        let ty = if !has_alpha {
+            TokenType::Version
+        } else if tld.len() >= 2 && tld.chars().all(char::is_alphabetic) {
+            TokenType::Host
+        } else {
+            TokenType::File
+        };
+        push(out, raw_of(raw, &lower), ty);
         return;
     }
     if !has_alpha && has_digit {
@@ -1136,11 +1046,9 @@ enum WebToken {
     Term(String),
     Phrase(Vec<String>),
     Or,
-    /// v7.39 (round 756, F31-B7) — one `-` prefix. PG18-measured: a
-    /// dash attaches ACROSS whitespace to the next word or phrase and
-    /// STACKS (`- apple` → `!'apple'`, `-"a b"` → `!('a' <-> 'b')`,
-    /// `--apple` / `- - apple` → `!!'apple'`); the old tokenizer only
-    /// negated a directly-attached word and dropped the rest.
+    /// One `-` prefix. PG18-measured: a dash attaches ACROSS whitespace to the next word or phrase
+    /// and STACKS (`- apple` → `!'apple'`, `-"a b"` → `!('a' <-> 'b')`, `--apple` / `- - apple` →
+    /// `!!'apple'`); the old tokenizer only negated a directly-attached word and dropped the rest.
     Neg,
 }
 
@@ -1189,14 +1097,11 @@ fn web_tokens(text: &str) -> Vec<WebToken> {
             out.push(WebToken::Term(word.to_string()));
         }
     }
-    // v7.39 (round 756, F31-B7) — PG18-measured: the word "or" is an
-    // OR operator only when it has a left operand and is not the last
-    // token. At operand position (start, or right after another OR)
-    // and at end of input it is a plain term: 'or apple' → 'or' &
-    // 'apple', 'apple or' → 'apple' & 'or', 'or or and -' → 'or' |
-    // 'and'. (An operator whose right side comes up empty still
-    // vanishes with it — 'apple or -' → 'apple' — which the grouping
-    // below already does by dropping empty OR groups.)
+    // PG18-measured: the word "or" is an OR operator only when it has a left operand and is not the
+    // last token. At operand position (start, or right after another OR) and at end of input it is
+    // a plain term: 'or apple' → 'or' & 'apple', 'apple or' → 'apple' & 'or', 'or or and -' → 'or'
+    // | 'and'. (An operator whose right side comes up empty still vanishes with it — 'apple or -' →
+    // 'apple' — which the grouping below already does by dropping empty OR groups.)
     let n = out.len();
     let mut at_operand_pos = true;
     for idx in 0..n {
@@ -1352,14 +1257,11 @@ pub fn is_english_stopword(word: &str) -> bool {
 // pure ASCII — non-ASCII input falls through unchanged.
 // --------------------------------------------------------------
 
-/// v7.12.1 — Porter v1 stem. Lowercased ASCII input gives a
-/// stemmed form; non-ASCII characters bypass the algorithm
-/// (returned verbatim).
-/// v7.39 (round 245) — Snowball's exceptional forms: a handful of words
-/// whose stem the algorithm gets wrong are mapped directly (skies→sky and
-/// friends), and a few short words are left untouched. PG's english
-/// config is the Snowball stemmer, so these are observable in every
-/// to_tsvector/to_tsquery differential.
+/// Porter v1 stem. Lowercased ASCII input gives a stemmed form; non-ASCII characters bypass the
+/// algorithm (returned verbatim). v7.39 (round 245) — Snowball's exceptional forms: a handful of
+/// words whose stem the algorithm gets wrong are mapped directly (skies→sky and friends), and a few
+/// short words are left untouched. PG's english config is the Snowball stemmer, so these are
+/// observable in every to_tsvector/to_tsquery differential.
 fn stem_exception(word: &str) -> Option<&'static str> {
     Some(match word {
         "skis" => "ski",
@@ -1458,10 +1360,9 @@ fn step1a(b: &mut Vec<u8>) {
     if ends_with(b, b"sses") {
         replace_suffix(b, 4, b"ss");
     } else if ends_with(b, b"ies") {
-        // v7.39 (round 245) — Snowball's refinement of Porter's rule:
-        // `ies` becomes `ie` when only one letter precedes it (dies→die,
-        // ties→tie) and `i` otherwise (cries→cri, flies→fli). The
-        // unconditional `i` gave PG-divergent stems for the short words.
+        // Snowball's refinement of Porter's rule: `ies` becomes `ie` when only one letter precedes
+        // it (dies→die, ties→tie) and `i` otherwise (cries→cri, flies→fli). The unconditional `i`
+        // gave PG-divergent stems for the short words.
         if b.len() - 3 <= 1 {
             replace_suffix(b, 3, b"ie");
         } else {
@@ -1646,8 +1547,7 @@ mod tests {
             "The quick brown foxes are jumping over the lazy dogs",
         );
         let words: Vec<&str> = v.iter().map(|l| l.word.as_str()).collect();
-        // Stopwords removed: the, are, over
-        // Stems: quick → quick, brown → brown, foxes → fox,
+        // Stopwords removed: the, are, over Stems: quick → quick, brown → brown, foxes → fox,
         // jumping → jump, lazy → lazi, dogs → dog.
         assert!(words.contains(&"fox"), "expected `fox`, got {words:?}");
         assert!(words.contains(&"jump"), "expected `jump`, got {words:?}");

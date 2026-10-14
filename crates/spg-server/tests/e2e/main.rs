@@ -755,6 +755,7 @@ mod e2e_tombstones_across_checkpoint_920;
 mod e2e_trigger_errors_920;
 mod e2e_trigger_queries_920;
 mod e2e_trigger_when_920;
+mod e2e_ts_blank_tokens_920;
 mod e2e_ts_configs_920;
 #[allow(unused_mut, unused_variables)]
 mod e2e_ts_dictionaries_920;
