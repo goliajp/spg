@@ -6170,12 +6170,7 @@ impl Statement {
             // v7.39.2 — `USE <db>` writes session state, the same way
             // SET does, and takes the same path.
             | Statement::UseDatabase(_) => false,
-            // v7.39 (round 295, E3 Phase 1b) — a SELECT that asks for row
-            // locks MUTATES the lock table, so it is not a read. Left as
-            // a read it went to the read-only executor and the locking
-            // pre-pass never ran at all — the clause was honoured only
-            // inside an explicit transaction, and silently ignored in
-            // autocommit, which is where a queue worker runs it.
+            // a SELECT that locks rows writes the lock table: not a read
             Statement::Select(s) if s.locking.is_some() => false,
             Statement::Select(_)
             | Statement::CopyTo { .. }
@@ -7720,12 +7715,7 @@ impl fmt::Display for PlPgSqlBlock {
         for stmt in &self.statements {
             writeln!(f, "  {stmt};")?;
         }
-        // v7.39 (read01 round 64) — the EXCEPTION section. It was MISSING from
-        // this Display, and `CREATE FUNCTION` stores a body by re-rendering the
-        // parsed block through it — so every exception handler a function
-        // declared was thrown away AT STORE TIME. The block executed fine while
-        // it was still an AST (a DO block never round-trips through text), which
-        // is why only functions and triggers lost theirs.
+        // a stored function body is this text, so the handlers must be in it
         if !self.exception_handlers.is_empty() {
             f.write_str("EXCEPTION\n")?;
             for h in &self.exception_handlers {
@@ -9168,8 +9158,20 @@ fn fmt_with_clause(ctes: &[Cte], f: &mut fmt::Formatter<'_>) -> fmt::Result {
 impl fmt::Display for SelectStatement {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt_with_clause(&self.ctes, f)?;
+        // the chain folds from the left, so an INTERSECT after another
+        // operation closes a parenthesis around everything before it
+        let intersect = |k: &UnionKind| matches!(k, UnionKind::Intersect | UnionKind::IntersectAll);
+        let closes: Vec<bool> = (0..self.unions.len())
+            .map(|i| {
+                intersect(&self.unions[i].0) && !self.unions[..i].iter().all(|(k, _)| intersect(k))
+            })
+            .collect();
+        f.write_str(&"(".repeat(closes.iter().filter(|c| **c).count()))?;
         write_bare_select(self, f)?;
-        for (kind, peer) in &self.unions {
+        for ((kind, peer), close) in self.unions.iter().zip(&closes) {
+            if *close {
+                f.write_str(")")?;
+            }
             f.write_str(match kind {
                 UnionKind::Distinct => " UNION ",
                 UnionKind::All => " UNION ALL ",
@@ -9661,12 +9663,7 @@ fn figure_name_inner(expr: &Expr) -> (Option<String>, NameStrength) {
         Expr::Array(_) => strong("array".to_string()),
         // `(expr).field` is named for the field, as a column would be.
         Expr::FieldAccess { field, .. } => strong(field.clone()),
-        // v7.39.12 — PostgreSQL names a subscript after its operand, so
-        // `arr[1]` is `arr`. There was no arm, so it fell through to
-        // `?column?`. Reported by sentori against 7.39.11 — the same
-        // naming defect v7.38.20 closed, reached through a different
-        // expression. Weak, like the field access above it: an outer
-        // cast or function still names the column.
+        // a subscript is named after its operand (`arr[1]` is `arr`), weakly
         Expr::ArraySubscript { target, .. } => (figure_name_inner(target).0, NameStrength::Weak),
         // A cast prefers its argument's name and settles for the type:
         // `upper(s)::text` is `upper`, `(a+b)::text` is `text`.
