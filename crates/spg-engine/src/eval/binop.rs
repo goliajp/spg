@@ -987,9 +987,9 @@ pub(crate) fn apply_binary(
         BinOp::Concat if matches!(l, Value::Json(_)) || matches!(r, Value::Json(_)) => {
             crate::json::concat(&l, &r)
         }
-        BinOp::Concat => {
-            char1_concat_is_ambiguous(&l, &r).map_or_else(|| Ok(text_concat(&l, &r)), Err)
-        }
+        BinOp::Concat => char1_concat_is_ambiguous(&l, &r)
+            .or_else(|| array_concat::refused(&l, &r))
+            .map_or_else(|| Ok(text_concat(&l, &r)), Err),
         // PG `jsonb #- text[]` deletes the value at a nested path.
         BinOp::JsonDeletePath => crate::json::delete_path(&[l, r]),
         BinOp::BitOr | BinOp::BitAnd

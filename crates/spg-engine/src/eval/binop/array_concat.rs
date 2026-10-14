@@ -1,15 +1,18 @@
-//! `||` on the array types without an arm of their own: two arrays of one
-//! type concatenate, and an element is appended or prepended.
+//! `||` on the array types without an arm of their own: two arrays
+//! concatenate and an element is appended or prepended, the elements first
+//! brought to the type both sides share (`integer[] || numeric[]` is a
+//! `numeric[]`).
 
-use spg_storage::Value;
+use spg_storage::{DataType, Value};
 
 use super::super::values::{array_elements, array_len, array_rebuild};
+use crate::eval::EvalError;
 
-/// The concatenation, or `None` when `l` and `r` are not two arrays of one
-/// type or an array and a value of its element type.
+/// The concatenation, or `None` when `l` and `r` are not two arrays or an
+/// array and a value whose types share one.
 pub(super) fn concat(l: &Value<'static>, r: &Value<'static>) -> Option<Value<'static>> {
     let (model, elems): (_, alloc::vec::Vec<_>) = match (array_len(l), array_len(r)) {
-        (Some(_), Some(_)) if l.data_type() == r.data_type() => (
+        (Some(_), Some(_)) => (
             l,
             array_elements(l)?
                 .into_iter()
@@ -28,5 +31,98 @@ pub(super) fn concat(l: &Value<'static>, r: &Value<'static>) -> Option<Value<'st
         ),
         _ => return None,
     };
-    array_rebuild(model, &elems)
+    let (a, b) = (element_type(l)?, element_type(r)?);
+    if a == b {
+        return array_rebuild(model, &elems);
+    }
+    let to = common(a, b)?;
+    let elems = elems
+        .into_iter()
+        .map(|e| match e {
+            Value::Null => Some(Value::Null),
+            e => crate::conversions::coerce_value(e, to, "", 0).ok(),
+        })
+        .collect::<Option<alloc::vec::Vec<_>>>()?;
+    array_rebuild(&empty_array(to)?, &elems)
+}
+
+/// PostgreSQL's refusal of an array beside an array or value whose type it
+/// shares nothing with: `integer[] || boolean[]`, `boolean[] || integer`.
+pub(super) fn refused(l: &Value<'static>, r: &Value<'static>) -> Option<EvalError> {
+    array_len(l).or(array_len(r))?;
+    let (a, b) = (category(element_type(l)?)?, category(element_type(r)?)?);
+    // a timestamptz value reaches `||` already rendered as text, so a text
+    // value beside an array proves nothing
+    let text_value = |v: &Value<'_>| array_len(v).is_none() && matches!(v, Value::Text(_));
+    (a != b && !text_value(l) && !text_value(r))
+        .then(|| super::no_such_operator(spg_sql::ast::BinOp::Concat, l, r))
+}
+
+/// An array's element type, or a scalar's own.
+fn element_type(v: &Value<'_>) -> Option<DataType> {
+    let t = v.data_type()?;
+    Some(crate::conversions::array_element_type(t).unwrap_or(t))
+}
+
+#[derive(PartialEq)]
+enum Category {
+    Numeric,
+    DateTime,
+    Bool,
+    Text,
+}
+
+fn category(t: DataType) -> Option<Category> {
+    Some(match t {
+        DataType::SmallInt
+        | DataType::Int
+        | DataType::BigInt
+        | DataType::Numeric { .. }
+        | DataType::Real
+        | DataType::Float => Category::Numeric,
+        DataType::Date | DataType::Timestamp | DataType::Timestamptz => Category::DateTime,
+        DataType::Bool => Category::Bool,
+        DataType::Text | DataType::Varchar(_) => Category::Text,
+        _ => return None,
+    })
+}
+
+/// The type two element types are both brought to: the wider number, or a
+/// date widened to a timestamp. A timestamptz is left alone, because a date
+/// becomes one only on the session's clock.
+fn common(a: DataType, b: DataType) -> Option<DataType> {
+    let rank = |t: DataType| match t {
+        DataType::SmallInt => Some(0),
+        DataType::Int => Some(1),
+        DataType::BigInt => Some(2),
+        DataType::Numeric { .. } => Some(3),
+        DataType::Real => Some(4),
+        DataType::Float => Some(5),
+        _ => None,
+    };
+    match (rank(a), rank(b), a, b) {
+        (Some(x), Some(y), ..) => match if x >= y { a } else { b } {
+            DataType::Numeric { .. } => Some(DataType::Numeric {
+                precision: 0,
+                scale: 0,
+            }),
+            t => Some(t),
+        },
+        (_, _, DataType::Date, DataType::Timestamp)
+        | (_, _, DataType::Timestamp, DataType::Date) => Some(DataType::Timestamp),
+        _ => None,
+    }
+}
+
+fn empty_array(t: DataType) -> Option<Value<'static>> {
+    Some(match t {
+        DataType::SmallInt => Value::SmallIntArray(alloc::vec::Vec::new()),
+        DataType::Int => Value::IntArray(alloc::vec::Vec::new()),
+        DataType::BigInt => Value::BigIntArray(alloc::vec::Vec::new()),
+        DataType::Numeric { .. } => Value::NumericArray(alloc::vec::Vec::new()),
+        DataType::Real => Value::RealArray(alloc::vec::Vec::new()),
+        DataType::Float => Value::FloatArray(alloc::vec::Vec::new()),
+        DataType::Timestamp => Value::TimestampArray(alloc::vec::Vec::new()),
+        _ => return None,
+    })
 }
