@@ -383,6 +383,26 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
                 parent,
             )
         }
+        // any other operator beside a cast constant: each side laid out on
+        // its own, so the constant takes the form its value prints in
+        Expr::Binary { lhs, op, rhs }
+            if !matches!(op, BinOp::And | BinOp::Or)
+                && [lhs, rhs].iter().any(|s| {
+                    matches!(&***s, Expr::Cast { expr, .. }
+                        if matches!(**expr, Expr::Literal(Literal::String(_))))
+                }) =>
+        {
+            wrap(
+                format!(
+                    "{} {op} {}",
+                    render_at(lhs, cx, Parent::Compare),
+                    render_at(rhs, cx, Parent::Compare)
+                ),
+                cx,
+                e,
+                parent,
+            )
+        }
         Expr::Unary {
             op: UnOp::Not,
             expr,
@@ -444,16 +464,22 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
         // are analysed like any operand (`COALESCE(a, 'z'::text)`); four
         // calls are keywords PG's deparse writes in capitals.
         Expr::FunctionCall { name, args, .. } => {
-            // only those four take a sibling's type; SPG has no declared
-            // parameter types to type any other literal argument from
+            // only those four take a sibling's type
             let sibling_typed =
                 matches!(name.as_str(), "coalesce" | "nullif" | "greatest" | "least");
             let ty = sibling_typed
                 .then(|| args.iter().find_map(|a| literal_type(a, cx)))
                 .flatten();
+            // any other call types a literal argument as its parameter
             let rendered: Vec<String> = args
                 .iter()
-                .map(|a| side(a, ty.as_deref(), cx, Parent::Top))
+                .enumerate()
+                .map(|(i, a)| {
+                    let param = (!sibling_typed)
+                        .then(|| crate::default_text::argument_type(name, args.len(), i))
+                        .flatten();
+                    side(a, param.or(ty.as_deref()), cx, Parent::Top)
+                })
                 .collect();
             let spelled = match name.as_str() {
                 "coalesce" => "COALESCE",

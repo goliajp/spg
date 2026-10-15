@@ -91,6 +91,13 @@ fn constant(lit: &str, ty: &str) -> String {
     }
     let shown = match ty {
         "timestamp without time zone" => read(DataType::Timestamp),
+        // a text search value in the form its output gives
+        "tsquery" => crate::eval::cast::cast_value(
+            Value::text(String::from(lit)),
+            spg_sql::ast::CastTarget::TsQuery,
+        )
+        .ok(),
+        "tsvector" => read(DataType::TsVector),
         _ => None,
     }
     .map_or_else(
