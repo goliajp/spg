@@ -30,13 +30,15 @@ pub(crate) fn shown_args(types: &[String]) -> String {
         .join(", ")
 }
 
-/// `(int, text)` for the stored argument list.
 fn args_repr(types: &[String]) -> String {
     format!("({})", types.join(", "))
 }
 
+/// One type, by identity or by oid (`float8[]`, `double precision[]`).
 fn same_type(a: &str, b: &str) -> bool {
-    identity_types(&args_repr(&[String::from(a)])) == identity_types(&args_repr(&[String::from(b)]))
+    let id = |t: &str| identity_types(&args_repr(&[String::from(t)]));
+    let oid = crate::system_catalog::agg_support_procs::written_type_oid;
+    id(a) == id(b) || oid(a).is_some_and(|o| oid(b) == Some(o))
 }
 
 impl Engine {
@@ -170,7 +172,6 @@ impl Engine {
         )
     }
 
-    /// The user function `name(types)` a support attribute names.
     fn aggregate_support(&self, name: &str, types: &[String]) -> Result<FunctionDef, EngineError> {
         let want = identity_types(&args_repr(types));
         self.active_catalog()
@@ -189,7 +190,6 @@ impl Engine {
             })
     }
 
-    /// The key of the aggregate `name(types)` names, if there is one.
     pub(crate) fn aggregate_key(
         &self,
         name: &str,

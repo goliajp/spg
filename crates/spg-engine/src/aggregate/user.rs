@@ -251,18 +251,17 @@ pub(crate) fn builtin_support(bare: &str, types: &[&str]) -> Option<FunctionDef>
     // `any`, `anyelement`, `anycompatible`; `anyarray`, `anycompatiblearray`
     let element = |oid: i64| matches!(oid, 2276 | 2283 | 5077);
     let array = |oid: i64| matches!(oid, 2277 | 5078);
-    let oid_of = |t: &str| crate::conversions::regtype_name_to_oid(&t.to_ascii_lowercase());
     let accepts = |declared: i64, actual: &str| {
         (array(declared) && actual.ends_with("[]"))
             || element(declared)
-            || oid_of(actual) == Some(declared)
+            || crate::system_catalog::agg_support_procs::written_type_oid(actual) == Some(declared)
     };
     let result = |oid: i64| {
         let shaped = |t: &&&str| t.ends_with("[]") == array(oid);
         if array(oid) || element(oid) {
             types.iter().find(shaped).map(|t| String::from(*t))
         } else {
-            crate::conversions::regtype_oid_to_name(oid).map(String::from)
+            crate::system_catalog::agg_support_procs::type_name(oid)
         }
     };
     // a listed function says whether it is strict; an operator's is
@@ -277,6 +276,7 @@ pub(crate) fn builtin_support(bare: &str, types: &[&str]) -> Option<FunctionDef>
             .is_ok();
         crate::system_catalog::PG_PROC_FUNCS
             .iter()
+            .chain(crate::system_catalog::agg_support_procs::FUNCS)
             .filter(|(_, n, kind, ..)| callable && *n == bare && *kind == "f")
             .find(|(oid, ..)| {
                 crate::system_catalog::proc_argtypes::proc_argtypes(*oid).is_some_and(|d| {

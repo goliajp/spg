@@ -10,6 +10,7 @@
 use super::*;
 use crate::eval::NO_FUNCTION_HINT;
 
+mod agg_support;
 mod object_privilege_fns;
 mod operator_call;
 mod privilege_roles;
@@ -401,12 +402,10 @@ pub(crate) fn apply_function(
     args: &[Value<'_>],
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
-    apply_function_dispatch(&name.to_ascii_lowercase(), args, ctx)
+    let name = name.to_ascii_lowercase();
+    agg_support::call(&name, args, ctx).unwrap_or_else(|| apply_function_dispatch(&name, args, ctx))
 }
 
-/// v7.38 (read01 P6.31) — count the nodes of a tsquery AST the way PG's
-/// numnode() does: every lexeme term and every operator (AND / OR / NOT /
-/// PHRASE) counts as one node.
 /// v7.38 (read01, T17) — convert a SQL-standard SIMILAR substring pattern to an
 /// anchored POSIX regex. `%`→`.*`, `_`→`.`, `<esc>"` markers become a capturing
 /// group boundary (`(` then `)`) so the group-extracting POSIX substring returns
@@ -11471,12 +11470,12 @@ fn apply_function_dispatch(
         | "float8smaller" | "numeric_larger" | "numeric_smaller"
         | "date_larger" | "date_smaller" | "timestamp_larger"
         | "timestamp_smaller" | "interval_larger" | "interval_smaller"
-        // v7.39 (round 516) — the rest of PG's per-type larger/smaller
-        // catalog functions. They are this arm already: the comparison is
-        // the type's own, and `is_greatest` reads the name's suffix.
+        // `is_greatest` reads the name's suffix
         | "oidlarger" | "oidsmaller" | "network_larger" | "network_smaller"
         | "bpchar_larger" | "bpchar_smaller" | "tidlarger" | "tidsmaller"
-        | "cashlarger" | "cashsmaller" | "xid8_larger" | "xid8_smaller" => {
+        | "cashlarger" | "cashsmaller" | "xid8_larger" | "xid8_smaller"
+        | "time_larger" | "time_smaller" | "timetz_larger" | "timetz_smaller"
+        | "timestamptz_larger" | "timestamptz_smaller" => {
             if args.is_empty() {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -20079,6 +20078,7 @@ mod arity_table_generator {
             include_str!("values.rs"),
             include_str!("cast.rs"),
             include_str!("binop.rs"),
+            include_str!("functions/agg_support.rs"),
             // 9.0.0 — the layers ABOVE the scalar dispatch. A name
             // answered there (`coercibility`) is a function a query can
             // call, and the known-name table is a whitelist.

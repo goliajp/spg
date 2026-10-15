@@ -7,6 +7,7 @@ mod e2e_access_method_stubs_920;
 mod e2e_aclexplode_920;
 mod e2e_add_column_default_920;
 mod e2e_aggregate_acl_920;
+mod e2e_aggregate_support_functions_920;
 mod e2e_aliased_table_reference_920;
 mod e2e_alter_function_overloads_920;
 mod e2e_alter_hierarchy_920;

@@ -27,6 +27,7 @@ pub(crate) mod pg_statistic_ext;
 mod pg_ts_config;
 mod proc_args;
 pub(crate) use proc_args::{function_argument_list, function_result_type, shown_type_word};
+pub(crate) mod agg_support_procs;
 pub(crate) mod proc_argtypes;
 pub(crate) mod proc_strict;
 mod relation_oids;
@@ -15487,10 +15488,8 @@ pub(crate) fn synth_pg_proc(
     // - procost = 1 (default cost; planner uses for tie-breaking)
     // - prorows = 0 for scalar functions, 1000 for set-returning
     // - provariadic = 0 (no built-in below is VARIADIC by signature)
-    // - provolatile: 'i' immutable, 's' stable, 'v' volatile
-    //   (now/random/current_timestamp = 'v'; date_trunc = 'i'; etc.)
-    // - proparallel: 's' safe (default for pure functions),
-    //   'r' restricted, 'u' unsafe
+    // - provolatile: 'v' for the names below, 's' selectivity, else 'i'
+    // - proparallel: 's' safe
     // - proisstrict: PostgreSQL 18.6's own, by oid (`proc_strict`)
     // - prosrc: PG's internal entry point; SPG writes the function name
     let volatile_names: &[&str] = &[
@@ -15506,6 +15505,7 @@ pub(crate) fn synth_pg_proc(
         .iter()
         .chain(type_procs::FUNCS)
         .chain(selectivity_procs::FUNCS)
+        .chain(agg_support_procs::FUNCS)
     {
         // one taken over is listed as the function it became
         if cat.builtin_hidden(
