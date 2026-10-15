@@ -55,14 +55,12 @@ fn no_match_leaves_query_unchanged() {
 #[test]
 fn whole_query_replacement() {
     let mut e = Engine::new();
-    // Target equals the whole query → substitute replaces it all.
+    // Target equals the whole query → substitute replaces it all
+    // (PostgreSQL 18.6; `a` would be a stopword, an empty query left as it is).
     let got = first_text(
         &mut e,
-        "SELECT ts_rewrite(to_tsquery('a'), to_tsquery('a'), \
-         to_tsquery('b & c'))::text",
+        "SELECT ts_rewrite(to_tsquery('cat'), to_tsquery('cat'), \
+         to_tsquery('dog & fish'))::text",
     );
-    assert!(
-        got.contains('b') && got.contains('c') && !got.contains("'a'"),
-        "unexpected rewrite: {got}"
-    );
+    assert_eq!(got, "'dog' & 'fish'");
 }

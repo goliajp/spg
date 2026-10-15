@@ -5341,11 +5341,6 @@ impl Engine {
                 };
                 Ok((rows, cols))
             }
-            // v7.39 (round 651) — `ts_debug(config, text)`: what the parser
-            // saw, what each token was called, which dictionary took it
-            // and what came out. It is a projection of the same tokenizer
-            // and the same map the indexer uses, so it cannot describe a
-            // pipeline other than the one that runs.
             "ts_debug" => {
                 let cols = alloc::vec![
                     ColumnSchema::new("alias".to_string(), DataType::Text, false),
@@ -5379,30 +5374,9 @@ impl Engine {
                 let Some(config) = config else {
                     return Ok((alloc::vec::Vec::new(), cols));
                 };
-                let rows = crate::fts::tokenize_typed(&text)
+                let rows = crate::eval::textsearch::debug::rows(&config, &text)
                     .into_iter()
-                    .map(|tok| {
-                        let names: alloc::vec::Vec<_> = config
-                            .chain(tok.ty)
-                            .iter()
-                            .map(|d| Some(d.name()))
-                            .collect();
-                        let decided = config.lexize_token(tok.ty, &tok.text.to_lowercase());
-                        let dict = decided.as_ref().map(|(d, _)| *d);
-                        let lexemes = decided.and_then(|(_, r)| match r {
-                            crate::fts::Lexized::Lexeme(l) => Some(alloc::vec![Some(l)]),
-                            crate::fts::Lexized::Stop => Some(alloc::vec::Vec::new()),
-                            crate::fts::Lexized::Unknown => None,
-                        });
-                        Row::new(alloc::vec![
-                            Value::text(tok.ty.alias()),
-                            Value::text(tok.ty.description()),
-                            Value::text(tok.text),
-                            Value::TextArray(names),
-                            dict.map_or(Value::Null, |d| Value::text(d.name())),
-                            lexemes.map_or(Value::Null, Value::TextArray),
-                        ])
-                    })
+                    .map(Row::new)
                     .collect();
                 Ok((rows, cols))
             }
@@ -13001,6 +12975,8 @@ pub(crate) enum SrfKind {
         as_text: bool,
     },
     ObjectKeys,
+    /// one record per token
+    TsDebug,
 }
 
 /// Case-insensitive match against any of `names`.
@@ -13055,13 +13031,14 @@ pub(crate) fn top_level_srf_kind(expr: &spg_sql::ast::Expr) -> Option<SrfKind> {
     if n == 1 && name_is(name, &["jsonb_object_keys", "json_object_keys"]) {
         return Some(SrfKind::ObjectKeys);
     }
+    if (1..=2).contains(&n) && name.eq_ignore_ascii_case("ts_debug") {
+        return Some(SrfKind::TsDebug);
+    }
     None
 }
 
-/// v7.38 (read01) — the row-set a top-level SELECT-list SRF emits: the elements
-/// for `unnest(arr)`, or the 1-based subscripts `1..=length` for
-/// `generate_subscripts(arr, 1)` (a non-1 dimension over a 1-D array yields no
-/// rows, as in PG).
+/// The rows a top-level SELECT-list SRF emits (`generate_subscripts` over a
+/// dimension a 1-D array lacks emits none, as in PG).
 pub(crate) fn top_level_srf_output(
     expr: &spg_sql::ast::Expr,
     row: &Row<'static>,
@@ -13076,12 +13053,8 @@ pub(crate) fn top_level_srf_output(
     };
     match kind {
         SrfKind::Unnest => {
-            // v7.39 (round 743) — `unnest(ARRAY[e1, …, ek])` evaluates
-            // the elements DIRECTLY: the old path built the whole
-            // Value::Array (one eval + a clone per element) only for
-            // array_value_to_elements to clone every element back out.
-            // Any other argument shape (a column, a function result)
-            // keeps the build-then-split path.
+            // `unnest(ARRAY[e1, …, ek])` evaluates the elements directly, with no
+            // array built only to be split again
             if let spg_sql::ast::Expr::Array(items) = &args[0] {
                 return items
                     .iter()
@@ -13148,6 +13121,31 @@ pub(crate) fn top_level_srf_output(
         }
         // One composite `(key, value)` row per object member (plain → jsonb
         // value, `_text` → text / SQL NULL).
+        SrfKind::TsDebug => {
+            let vals: Vec<Value<'static>> = args
+                .iter()
+                .map(|a| eval::eval_expr(a, row, ctx))
+                .collect::<Result<_, _>>()
+                .map_err(EngineError::Eval)?;
+            let (config, text) = match vals.as_slice() {
+                [c, t] => (eval::textsearch::ts_config_of(name, Some(c), ctx), t),
+                [t] => (eval::textsearch::default_ts_config(ctx).map(Some), t),
+                _ => return Ok(Vec::new()),
+            };
+            let (Some(config), false) = (config.map_err(EngineError::Eval)?, text.is_null()) else {
+                return Ok(Vec::new());
+            };
+            let text = eval::value_to_text(text);
+            Ok(eval::textsearch::debug::rows(&config, &text)
+                .into_iter()
+                .map(|r| {
+                    let fields = eval::textsearch::debug::COLUMNS
+                        .iter()
+                        .map(|c| c.to_string());
+                    Value::Composite(fields.zip(r).collect())
+                })
+                .collect())
+        }
         SrfKind::Each { as_text } => {
             let arg = eval::eval_expr(&args[0], row, ctx).map_err(EngineError::Eval)?;
             if matches!(arg, Value::Null) {

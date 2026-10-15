@@ -14,7 +14,9 @@ use spg_storage::{TsLexeme, TsQueryAst, Value};
 
 use super::{EvalContext, EvalError};
 
+pub(crate) mod debug;
 mod empty;
+mod rewrite;
 pub(crate) use empty::{cast as cast_to_tsquery, drop_empty, tsquery_is_empty};
 use empty::{empty_query, has_words, noticed};
 
@@ -1461,10 +1463,8 @@ pub(super) fn fts_ts_headline(
     Ok(Value::text(render(lo, hi)))
 }
 
-/// `ts_rewrite(query, target, substitute)`: replaces every occurrence of the `target` subtree
-/// inside `query` with `substitute` — the synonym-expansion primitive (`ts_rewrite('a & b', 'a',
-/// 'foo|bar')`). Structural subtree equality; the SELECT-driven catalog form (`ts_rewrite(query,
-/// 'SELECT t, s FROM aliases')`) is not supported — it needs a query-in-function executor.
+/// `ts_rewrite(query, target, substitute)`; the form that reads its pairs from a
+/// `SELECT` is not supported.
 pub(super) fn fts_ts_rewrite(
     args: &[Value<'_>],
     ctx: &EvalContext<'_>,
@@ -1495,38 +1495,36 @@ pub(super) fn fts_ts_rewrite(
     let query = as_query(&args[0], "query")?;
     let target = as_query(&args[1], "target")?;
     let substitute = as_query(&args[2], "substitute")?;
-    fn rewrite(
-        node: &spg_storage::TsQueryAst,
-        target: &spg_storage::TsQueryAst,
-        substitute: &spg_storage::TsQueryAst,
-    ) -> spg_storage::TsQueryAst {
-        if node == target {
-            return substitute.clone();
-        }
-        use spg_storage::TsQueryAst as A;
-        match node {
-            A::Term { .. } => node.clone(),
-            A::And(l, r) => A::And(
-                Box::new(rewrite(l, target, substitute)),
-                Box::new(rewrite(r, target, substitute)),
-            ),
-            A::Or(l, r) => A::Or(
-                Box::new(rewrite(l, target, substitute)),
-                Box::new(rewrite(r, target, substitute)),
-            ),
-            A::Not(x) => A::Not(Box::new(rewrite(x, target, substitute))),
-            A::Phrase {
-                left,
-                right,
-                distance,
-            } => A::Phrase {
-                left: Box::new(rewrite(left, target, substitute)),
-                right: Box::new(rewrite(right, target, substitute)),
-                distance: *distance,
-            },
-        }
+    Ok(Value::TsQuery(rewrite::rewrite(
+        &query,
+        &target,
+        &substitute,
+    )))
+}
+
+/// `tsquery && 'cats'` / `|| 'cats'`: an untyped string beside a tsquery is
+/// read by tsquery's input, as PostgreSQL resolves the operator; `None`
+/// for any other operands.
+pub(crate) fn literal_beside_tsquery(
+    op: spg_sql::ast::BinOp,
+    (lhs, l): (&spg_sql::ast::Expr, &Value<'static>),
+    (rhs, r): (&spg_sql::ast::Expr, &Value<'static>),
+) -> Option<Result<Value<'static>, EvalError>> {
+    use spg_sql::ast::BinOp;
+    if !matches!(op, BinOp::Concat | BinOp::InetOverlap) {
+        return None;
     }
-    Ok(Value::TsQuery(rewrite(&query, &target, &substitute)))
+    let read = |v: &Value<'static>| match v {
+        Value::Text(s) => crate::eval::decode_tsquery_external(s).map(Value::TsQuery),
+        other => Ok(other.clone()),
+    };
+    let unknown = crate::eval::is_unknown_string_literal;
+    let pair = match (l, r) {
+        (Value::TsQuery(_), _) if unknown(rhs) => read(r).map(|r| (l.clone(), r)),
+        (_, Value::TsQuery(_)) if unknown(lhs) => read(l).map(|l| (l, r.clone())),
+        _ => return None,
+    };
+    Some(pair.and_then(|(l, r)| crate::eval::binop::apply_binary(op, l, r)))
 }
 
 /// The tsquery boolean catalog functions: tsquery_and / tsquery_or (2-arg) and tsquery_not (1-arg)

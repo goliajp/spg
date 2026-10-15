@@ -970,9 +970,8 @@ pub(crate) fn apply_binary(
         BinOp::L2Distance => l2_distance(l, r),
         BinOp::InnerProduct => inner_product(l, r),
         BinOp::CosineDistance => cosine_distance(l, r),
-        // PG `jsonb || jsonb` merges objects (right wins on dup keys) /
-        // appends arrays. Text `||` stays text concatenation.
-        // tsquery `||` is boolean OR (claim it before text concatenation).
+        // jsonb `||` merges or appends, text `||` concatenates, and tsquery
+        // `||` is boolean OR (claimed before text concatenation)
         BinOp::Concat if matches!(l, Value::TsQuery(_)) && matches!(r, Value::TsQuery(_)) => {
             let (Value::TsQuery(a), Value::TsQuery(b)) = (&l, &r) else {
                 unreachable!()
@@ -1381,10 +1380,11 @@ pub(crate) fn apply_binary(
                 elem => range_contains_elem(*bk, bl, bu, *bli, *bui, *be, elem),
             }))
         }
-        // tsquery `&&` is boolean AND (claim it before array / inet overlap).
-        BinOp::InetOverlap if matches!(l, Value::TsQuery(_)) && matches!(r, Value::TsQuery(_)) => {
+        // tsquery `&&` is boolean AND (claim it before array / inet overlap);
+        // against any other type it does not exist
+        BinOp::InetOverlap if matches!(l, Value::TsQuery(_)) || matches!(r, Value::TsQuery(_)) => {
             let (Value::TsQuery(a), Value::TsQuery(b)) = (&l, &r) else {
-                unreachable!()
+                return Err(no_such_operator(op, &l, &r));
             };
             Ok(Value::TsQuery(super::textsearch::drop_empty(
                 spg_storage::TsQueryAst::And(
@@ -1393,8 +1393,7 @@ pub(crate) fn apply_binary(
                 ),
             )))
         }
-        // PG `tsquery @> tsquery` / `<@` — containment by lexeme set: `a @> b`
-        // iff every lexeme in b appears in a (combining operators ignored).
+        // tsquery `@>` / `<@`: every lexeme of one appears in the other
         BinOp::JsonContains | BinOp::JsonContainedBy
             if matches!(l, Value::TsQuery(_)) && matches!(r, Value::TsQuery(_)) =>
         {

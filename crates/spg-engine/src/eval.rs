@@ -3654,10 +3654,8 @@ fn timestamptz_args_as_text(name: &str, args: &[Expr], ctx: &EvalContext<'_>) ->
     })
 }
 
-/// `lhs || rhs`: a timestamptz operand is its text with the session's
-/// offset, and a date, interval or float one renders under the session
-/// style. Out of line: the evaluator's frame is what bounds expression
-/// depth.
+/// `lhs || rhs`, out of line: the evaluator's frame bounds expression depth.
+/// A timestamptz, date, interval or float operand renders under the session.
 #[inline(never)]
 fn eval_concat_arm(
     lhs: &Expr,
@@ -3669,6 +3667,7 @@ fn eval_concat_arm(
     use spg_sql::ast::BinOp;
     if !ctx.mysql_dialect
         && let Some(v) = null_array_concat::concat((lhs, &l), (rhs, &r), ctx)
+            .or_else(|| textsearch::literal_beside_tsquery(BinOp::Concat, (lhs, &l), (rhs, &r)))
     {
         return v;
     }
@@ -5712,8 +5711,7 @@ pub fn eval_expr(
                     rc.into_owned(),
                     ctx,
                 );
-                // the error rewrite needs both values, kept only when a
-                // literal is unknown
+                // both values, for the error rewrite when a literal is unknown
                 let probe = (is_unknown_string_literal(lhs) || is_unknown_string_literal(rhs))
                     .then(|| (l.clone(), r.clone()));
                 return apply_binary_in(*op, l, r, ctx.mysql_dialect).map_err(|e| match &probe {
@@ -5725,15 +5723,11 @@ pub fn eval_expr(
             let r = eval_expr(rhs, row, ctx)?;
             // a case-insensitive collation folds both sides of a comparison
             let (l, r) = collation_fold_for_compare(*op, lhs, rhs, l, r, ctx);
-            // 9.0.0 — pg_trgm resolves `%` and `<->` over two texts to its
-            // own operators, and supplies eight more.
+            // pg_trgm's `%`, `<->` and eight more over two texts
             if let Some(fname) = trgm_operator_hook(*op, &l, &r, ctx) {
                 return functions::apply_function(fname, &[l, r], ctx);
             }
-            // v7.40.11 — `timestamptz ± interval` is a CALENDAR step in
-            // the session zone for the months and days fields, and an
-            // absolute duration only for the time part. See
-            // `tstz_interval_hook`.
+            // `timestamptz ± interval` steps months and days in the session zone
             if matches!(op, BinOp::Add | BinOp::Sub)
                 && let Some(out) = tstz_interval_hook(*op, lhs, rhs, &l, &r, ctx)?
             {
@@ -5745,9 +5739,13 @@ pub fn eval_expr(
             if ctx.mysql_dialect {
                 apply_binary_mysql_unsigned(*op, lhs, rhs, l, r, ctx)
             } else {
-                // an unknown literal beside a typed operand reports that
-                // type's input error (`1 + 'x'`)
+                // an unknown literal beside a typed operand: that type's input error
                 let unknown_here = is_unknown_string_literal(lhs) || is_unknown_string_literal(rhs);
+                if unknown_here
+                    && let Some(v) = textsearch::literal_beside_tsquery(*op, (lhs, &l), (rhs, &r))
+                {
+                    return v;
+                }
                 binop::apply_binary(*op, l, r).map_err(|e| {
                     if unknown_here {
                         unknown_literal_operand_error(e, lhs, rhs, ctx)
