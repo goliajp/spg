@@ -9,7 +9,7 @@
 //! the server is killed, and after a checkpoint and another kill.
 
 use crate::e2e_drop_column_920::{across_restarts, one, start};
-use crate::e2e_table_locks_920::{ok, unique_dir};
+use crate::e2e_table_locks_920::{err_detail, ok, unique_dir};
 
 #[test]
 fn an_overload_is_chosen_by_the_user_type_its_argument_is_declared_as() {
@@ -42,6 +42,49 @@ fn an_overload_is_chosen_by_the_user_type_its_argument_is_declared_as() {
         assert_eq!(one(s, "SELECT h(x) FROM (SELECT m AS x FROM t) q"), "s1");
         assert_eq!(one(s, "SELECT h(m) FROM t WHERE h(n) = 'public'"), "s1");
     });
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// An untyped string argument prefers a string parameter; with several
+/// overloads and none taking strings, PostgreSQL 18.6 cannot choose.
+#[test]
+fn an_untyped_string_between_several_overloads_is_not_unique() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for sql in [
+        "CREATE SCHEMA s1",
+        "CREATE TYPE mood AS ENUM ('a', 'b')",
+        "CREATE TYPE s1.mood AS ENUM ('a', 'b')",
+        "CREATE FUNCTION h(x s1.mood) RETURNS text LANGUAGE sql AS $$ SELECT 's1' $$",
+        "CREATE FUNCTION h(x mood) RETURNS text LANGUAGE sql AS $$ SELECT 'public' $$",
+        "CREATE FUNCTION m2(x int) RETURNS text LANGUAGE sql AS $$ SELECT 'int' $$",
+        "CREATE FUNCTION m2(x bigint) RETURNS text LANGUAGE sql AS $$ SELECT 'bigint' $$",
+    ] {
+        ok(&mut s, sql);
+    }
+    for (sql, shown) in [("SELECT h('a')", "h"), ("SELECT m2('5')", "m2")] {
+        let (msg, _) = err_detail(&mut s, sql);
+        assert_eq!(
+            msg,
+            format!("42725 function {shown}(unknown) is not unique")
+        );
+    }
+    ok(
+        &mut s,
+        "CREATE FUNCTION h(x text) RETURNS text LANGUAGE sql AS $$ SELECT 'text' $$",
+    );
+    assert_eq!(one(&mut s, "SELECT h('a')"), "text");
+    // a built-in of the name takes strings, so it answers the call
+    ok(
+        &mut s,
+        "CREATE FUNCTION lower(x int) RETURNS text LANGUAGE sql AS $$ SELECT 'int' $$",
+    );
+    ok(
+        &mut s,
+        "CREATE FUNCTION lower(x bigint) RETURNS text LANGUAGE sql AS $$ SELECT 'bigint' $$",
+    );
+    assert_eq!(one(&mut s, "SELECT lower('A')"), "a");
     child.kill().unwrap();
     child.wait().unwrap();
 }
