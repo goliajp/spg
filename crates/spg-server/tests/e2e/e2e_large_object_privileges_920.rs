@@ -40,6 +40,17 @@ fn a_large_object_is_its_owners_and_granted_by_them() {
         "SELECT lo_unlink(4242)",
         "must be owner of large object 4242",
     );
+    // a server file is a superuser's, after SET ROLE too
+    refuses(
+        &mut s,
+        "SELECT lo_import('/nonexistent/x')",
+        "permission denied for function lo_import",
+    );
+    refuses(
+        &mut s,
+        "SELECT lo_export(4242, '/nonexistent/y')",
+        "permission denied for function lo_export",
+    );
     ok(&mut s, "BEGIN");
     refuses(&mut s, "SELECT lo_open(4242, 262144)", denied);
     for sql in [
@@ -106,9 +117,18 @@ fn a_large_object_is_its_owners_and_granted_by_them() {
     ] {
         ok(&mut s, sql);
     }
+    // DROP OWNED takes a role's large objects and publications along
+    for sql in [
+        "CREATE PUBLICATION pr",
+        "ALTER PUBLICATION pr OWNER TO r1",
+        "DROP OWNED BY r1",
+    ] {
+        ok(&mut s, sql);
+    }
+    assert_eq!(one(&mut s, "SELECT count(*) FROM pg_publication"), "0");
     // an object made again under an unlinked one's oid starts afresh
     ok(&mut s, "SELECT lo_from_bytea(4242, 'z')");
-    assert_eq!(one(&mut s, META), "4242|creator|NULL,5555|r1|NULL");
+    assert_eq!(one(&mut s, META), "4242|creator|NULL");
     let mut child = child;
     child.kill().unwrap();
     child.wait().unwrap();

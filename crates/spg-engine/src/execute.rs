@@ -3691,14 +3691,13 @@ impl Engine {
 }
 
 impl Engine {
-    /// v7.39 (round 249) — resolve the effective COPY FROM target column
-    /// list, running PG's pre-file checks in PG's order: the relation
-    /// must exist, an explicit column must exist on it, and no column
-    /// may appear twice — all before a single data row is looked at.
-    ///
-    /// # Errors
-    /// `relation "t" does not exist`, `column "x" of relation "t" does
-    /// not exist` (42703), `column "x" specified more than once` (42701).
+    /// Whether the session's current role may have `lo_import` / `lo_export`
+    /// read or write a server file: a superuser's, after any `SET ROLE`.
+    #[must_use]
+    pub fn may_use_server_files(&self) -> bool {
+        self.is_superuser()
+    }
+
     /// Store a file the host just read as a large object of the current
     /// role, as `lo_from_bytea` would (the engine does no IO).
     pub fn lo_import_bytes(

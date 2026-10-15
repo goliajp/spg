@@ -428,10 +428,8 @@ fn handle_pg_simple_query(
     // unknown name; the startup packet's parameters reach it too
     // (measured: `application_name=probe_app` in the startup packet,
     // `SHOW application_name` -> probe_app with this block gone).
-    // v7.39 (round 343, V40) — `lo_import` / `lo_export` are the only
-    // lo_* calls that touch a server file, and the engine is `no_std`.
-    // Same contract COPY-from-a-file uses since round 249: the engine
-    // owns the shape and every message, the host owns the `std::fs`.
+    // `lo_import` / `lo_export` touch a server file: the host does the IO,
+    // the engine owns the shape and every message, as for COPY from a file
     if let Some(call) = spg_engine::largeobject::parse_lo_file_call(sql) {
         handle_lo_file_call(wbuf, state, role, &call)?;
         send_ready_for_query(wbuf, *tx_state)?;
@@ -5988,10 +5986,8 @@ fn handle_copy_to_file(
 /// Non-admin roles get PG's 42501 refusal; a missing file is PG's
 /// 58P01 with the psql \copy HINT. The rows drive the same
 /// BEGIN / per-row INSERT+WAL / COMMIT-or-ROLLBACK sequence as the
-/// v7.39 (round 343, V40) — run a `SELECT lo_import(…)` /
-/// `SELECT lo_export(…)`. PG 18.4, measured: the result column is named
-/// after the function, `lo_import` answers the new oid and `lo_export`
-/// answers `1`; both are superuser-only.
+/// `SELECT lo_import(…)` / `lo_export(…)`: a column named after the function,
+/// the new oid or `1`; a superuser's only, its current role included.
 fn handle_lo_file_call(
     wbuf: &mut Vec<u8>,
     state: &Arc<ServerState>,
@@ -5999,7 +5995,10 @@ fn handle_lo_file_call(
     call: &spg_engine::largeobject::LoFileCall,
 ) -> std::io::Result<()> {
     use spg_engine::largeobject::LoFileCall;
-    if role != Role::Admin {
+    let superuser = crate::handles::read(state)
+        .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?
+        .may_use_server_files();
+    if role != Role::Admin || !superuser {
         return send_error(
             wbuf,
             "42501",

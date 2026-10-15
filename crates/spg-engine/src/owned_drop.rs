@@ -23,6 +23,8 @@ enum Owned {
     Type(String),
     Domain(String),
     Schema(String),
+    LargeObject(u32),
+    Publication(String),
 }
 
 impl Owned {
@@ -38,6 +40,8 @@ impl Owned {
             }
             Self::Type(k) | Self::Domain(k) => alloc::format!("type {k}"),
             Self::Schema(k) => alloc::format!("schema {k}"),
+            Self::LargeObject(oid) => alloc::format!("large object {oid}"),
+            Self::Publication(k) => alloc::format!("publication {k}"),
         }
     }
 }
@@ -180,6 +184,16 @@ impl Engine {
         {
             out.push((oid(OidClass::Schema, s), Owned::Schema(s.clone())));
         }
+        for lo in cat.large_objects().keys() {
+            if owns(cat.object_owner(NonTableKind::LargeObject, &alloc::format!("{lo}"))) {
+                out.push((*lo, Owned::LargeObject(*lo)));
+            }
+        }
+        for (name, _) in self.publications().iter() {
+            if owns(cat.object_owner(NonTableKind::Publication, name)) {
+                out.push((u32::MAX, Owned::Publication(name.clone())));
+            }
+        }
         out
     }
 
@@ -202,6 +216,15 @@ impl Engine {
             Owned::Type(k) => self.exec_drop_type(&one(k), true, true),
             Owned::Domain(k) => self.exec_drop_domain(&one(k), true, true),
             Owned::Schema(k) => self.exec_drop_schema(&one(k), true, true),
+            Owned::LargeObject(oid) => {
+                self.active_catalog_mut().unlink_large_object(*oid);
+                self.forget_large_object(*oid);
+                Ok(crate::QueryResult::CommandOk {
+                    affected: 0,
+                    modified_catalog: true,
+                })
+            }
+            Owned::Publication(k) => self.exec_drop_publication(k, true),
         }
     }
 }
