@@ -65,8 +65,7 @@ pub(crate) struct Shared {
     /// v7.39 (round 192) — per-table DML counters for
     /// `pg_stat_user_tables` (n_tup_ins / n_tup_upd / n_tup_del).
     /// Non-transactional, like PostgreSQL's stats collector: a
-    /// rolled-back INSERT still counts. Keyed by table name; DROP TABLE
-    /// clears, RENAME re-keys.
+    /// rolled-back INSERT still counts. Keyed by the table's catalog key.
     pub(crate) table_write_stats: Lock<BTreeMap<String, (u64, u64, u64)>>,
     /// 9.0.5 — the per-table maintenance counters PostgreSQL 18 reports
     /// in `pg_stat_user_tables`; non-transactional for the same reason.
@@ -166,6 +165,26 @@ impl Shared {
             next_tx_id: AtomicU64::new(1),
             ..Self::default()
         }
+    }
+
+    /// A relation's statistics follow it to its new key, as PostgreSQL's
+    /// stay with the relation through a rename or a move.
+    pub(crate) fn move_table_stats(&self, old: &str, new: &str) {
+        let mut writes = self.table_write_stats.lock();
+        if let Some(stats) = writes.remove(old) {
+            writes.insert(String::from(new), stats);
+        }
+        let mut maintenance = self.table_maintenance_stats.lock();
+        if let Some(stats) = maintenance.remove(old) {
+            maintenance.insert(String::from(new), stats);
+        }
+    }
+
+    /// A dropped relation's statistics go with it, so a later one of its
+    /// name starts from zero, as on PostgreSQL.
+    pub(crate) fn forget_table_stats(&self, key: &str) {
+        self.table_write_stats.lock().remove(key);
+        self.table_maintenance_stats.lock().remove(key);
     }
 
     /// Forget everything a restored snapshot makes stale: the locks and

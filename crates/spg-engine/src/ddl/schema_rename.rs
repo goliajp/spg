@@ -115,10 +115,7 @@ impl Engine {
                 cat.rename_table(old, new)
             }
             .map_err(EngineError::Storage)?;
-            let mut writes = self.shared.table_write_stats.lock();
-            if let Some(stats) = writes.remove(old) {
-                writes.insert(new.clone(), stats);
-            }
+            self.shared.move_table_stats(old, new);
         }
         for (old, new) in &views {
             self.active_catalog_mut()

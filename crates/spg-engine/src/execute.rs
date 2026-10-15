@@ -702,19 +702,20 @@ impl Engine {
     /// counters (pg_stat_user_tables n_tup_*). Non-transactional by
     /// design, like PG's stats collector.
     pub(crate) fn note_table_write(&mut self, table: &str, ins: u64, upd: u64, del: u64) {
+        // counted under the table's catalog key, which names its schema and database
+        let cat = self.active_catalog();
+        let key = cat.get(table).map_or_else(
+            || alloc::string::String::from(table),
+            |t| t.schema().name.clone(),
+        );
         let mut writes = self.shared.table_write_stats.lock();
-        let e = writes
-            .entry(alloc::string::String::from(table))
-            .or_insert((0, 0, 0));
+        let e = writes.entry(key.clone()).or_insert((0, 0, 0));
         e.0 = e.0.saturating_add(ins);
         e.1 = e.1.saturating_add(upd);
         e.2 = e.2.saturating_add(del);
-        // 9.0.5 — the two "since" counters autovacuum and autoanalyze
-        // are judged on, which PostgreSQL 18 reports beside them.
+        // the two "since" counters autovacuum and autoanalyze are judged on
         let mut maintenance = self.shared.table_maintenance_stats.lock();
-        let m = maintenance
-            .entry(alloc::string::String::from(table))
-            .or_default();
+        let m = maintenance.entry(key).or_default();
         m.mod_since_analyze = m
             .mod_since_analyze
             .saturating_add(ins)
@@ -3040,10 +3041,8 @@ impl Engine {
                         }
                     }
                 }
-                // v7.39 (pg_stat knife A) — per-table n_tup_ins. Charged
-                // to the statement's target (a partition-routed insert
-                // charges the parent; ON CONFLICT updates count here
-                // too — split is a recorded residual).
+                // n_tup_ins goes to the statement's target (a routed insert
+                // charges the parent, and ON CONFLICT updates count here)
                 let stat_table = s.table.clone();
                 let r = self.exec_insert(s)?;
                 if let QueryResult::CommandOk { affected, .. } = &r {

@@ -2695,13 +2695,8 @@ impl Engine {
         self.active_catalog_mut()
             .rename_table(&old, &new)
             .map_err(EngineError::Storage)?;
-        // the DML counters follow the name, as PostgreSQL keeps its stats;
         // after the storage rename, so a failed one leaves them as they were
-        let mut writes = self.shared.table_write_stats.lock();
-        if let Some(stats) = writes.remove(&old) {
-            writes.insert(new.clone(), stats);
-        }
-        drop(writes);
+        self.shared.move_table_stats(&old, &new);
         self.rewrite_view_bodies_for_rename(&old, &new);
         Ok(())
     }
@@ -3790,7 +3785,7 @@ impl Engine {
                         self.sess_mut().temp_tables.remove(&kid);
                         self.refresh_temp_prefix();
                     }
-                    self.shared.table_write_stats.lock().remove(&kid);
+                    self.shared.forget_table_stats(&kid);
                 }
             }
             // v7.39 (round 436) — if this was one of the session's TEMPORARY
@@ -3836,11 +3831,8 @@ impl Engine {
                 self.sess_mut().temp_tables.remove(&name);
                 self.refresh_temp_prefix();
             }
-            if dropped {
-                // r192 — drop the non-transactional DML counters so a
-                // later same-named table starts at zero (PG resets
-                // stats on DROP).
-                self.shared.table_write_stats.lock().remove(&name);
+            if dropped && let Some(key) = &dropped_key {
+                self.shared.forget_table_stats(key);
             }
             if !dropped {
                 self.drop_target_missing("table", &name, if_exists)?;

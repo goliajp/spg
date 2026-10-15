@@ -43,11 +43,7 @@ impl Engine {
                 }
             }
         }
-        let mut writes = self.shared.table_write_stats.lock();
-        if let Some(stats) = writes.remove(old) {
-            writes.insert(String::from(new), stats);
-        }
-        drop(writes);
+        self.shared.move_table_stats(old, new);
         self.rewrite_view_bodies_for_rename(old, new);
         Ok(())
     }

@@ -79,6 +79,7 @@ impl Engine {
                 cat.rename_table(old, new)
             }
             .map_err(EngineError::Storage)?;
+            self.shared.move_table_stats(old, new);
         }
         Ok(())
     }
