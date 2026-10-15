@@ -7,6 +7,8 @@ use spg_storage::{NonTableKind, TypeUse};
 
 use super::*;
 
+mod uses;
+
 /// What a type's drop takes along.
 enum Dependent {
     Type(TypeUse),
@@ -137,9 +139,7 @@ impl Engine {
             for (i, (u, on)) in uses.iter().enumerate() {
                 let head = if i == 0 { "DETAIL:  " } else { "" };
                 let (kind, what) = described(u);
-                detail.push_str(&alloc::format!(
-                    "{head}{kind} {what} depends on type {on}\n"
-                ));
+                detail.push_str(&alloc::format!("{head}{kind} {what} depends on {on}\n"));
             }
             return Err(EngineError::Unsupported(alloc::format!(
                 "cannot drop {kind} {} because other objects depend on it\n\
@@ -149,7 +149,11 @@ impl Engine {
         }
         let listed: Vec<(&'static str, String)> = uses.iter().map(|(u, _)| described(u)).collect();
         self.notice_cascade(&listed);
-        for (u, _) in uses {
+        // a view reading a column goes before the column, as part of this drop
+        let (views, rest): (Vec<_>, Vec<_>) = uses
+            .into_iter()
+            .partition(|(u, _)| matches!(u, Dependent::View(..)));
+        for (u, _) in views.into_iter().chain(rest) {
             match u {
                 Dependent::Type(TypeUse::Column { table, column }) => {
                     self.drop_column_from(&table, column, true, true, super::Reach::FromParent)?;
@@ -191,88 +195,6 @@ impl Engine {
             ))),
             None => Ok(()),
         }
-    }
-
-    /// What uses the type `on`, depth first and each level in the order it
-    /// was made, as PostgreSQL lists it: a domain's own uses follow it.
-    fn collect_type_uses(&self, on: &str, uses: &mut Vec<(Dependent, String)>) {
-        let cat = self.active_catalog();
-        let made = |u: &TypeUse| match u {
-            TypeUse::Column { table, .. } => {
-                crate::system_catalog::relation_oid(cat, table).unwrap_or(i64::MAX)
-            }
-            TypeUse::Field { composite: k, .. } | TypeUse::Domain { domain: k } => cat
-                .oid_of(spg_storage::OidClass::Type, k)
-                .map_or(i64::MAX, i64::from),
-        };
-        // the type's array's uses come first, as PostgreSQL lists them
-        let mut level: Vec<(bool, i64, Dependent)> = cat
-            .type_uses(on)
-            .into_iter()
-            // a materialized view's stored column is the view's, listed below
-            .filter(|u| {
-                !matches!(u, TypeUse::Column { table, .. }
-                    if cat.materialized_views().contains_key(table))
-            })
-            .map(|u| {
-                (
-                    !self.used_as(&u, on).ends_with("[]"),
-                    made(&u),
-                    Dependent::Type(u),
-                )
-            })
-            .collect();
-        // a view casting to the type, in the order it was made among the rest
-        for (view, _, materialized) in self.views_casting_to(on, None) {
-            let oid = crate::system_catalog::relation_oid(cat, &view).unwrap_or(i64::MAX);
-            level.push((true, oid, Dependent::View(view, materialized)));
-        }
-        level.sort_by_key(|(plain, made, _)| (*plain, *made));
-        for (_, _, d) in level {
-            let shown = match &d {
-                Dependent::Type(u) => self.used_as(u, on),
-                _ => display_key(on),
-            };
-            let domain = match &d {
-                Dependent::Type(TypeUse::Domain { domain }) => Some(domain.clone()),
-                _ => None,
-            };
-            uses.push((d, shown));
-            if let Some(d) = domain {
-                self.collect_type_uses(&d, uses);
-            }
-        }
-        for (function, array) in cat.functions_using_type(on) {
-            let shown = alloc::format!("{}{}", display_key(on), if array { "[]" } else { "" });
-            uses.push((Dependent::Function(function), shown));
-        }
-        for (s, t) in self.casts_on_type(on) {
-            uses.push((Dependent::Cast(s, t), display_key(on)));
-        }
-        for k in self.operators_on_type(on) {
-            uses.push((Dependent::Operator(k), display_key(on)));
-        }
-    }
-
-    /// The type a use depends on as PostgreSQL names it: a column of the
-    /// type's array depends on the array type.
-    fn used_as(&self, u: &TypeUse, on: &str) -> String {
-        let cat = self.active_catalog();
-        let array = match u {
-            TypeUse::Column { table, column } => cat
-                .get(table)
-                .and_then(|t| {
-                    t.schema()
-                        .columns
-                        .iter()
-                        .find(|c| &c.name == column)
-                        .cloned()
-                })
-                .and_then(|c| crate::user_type_arrays::column_user_type(cat, &c).map(|(_, a)| a))
-                .unwrap_or(false),
-            _ => false,
-        };
-        alloc::format!("{}{}", display_key(on), if array { "[]" } else { "" })
     }
 
     fn drop_user_type(&mut self, key: &str) {
