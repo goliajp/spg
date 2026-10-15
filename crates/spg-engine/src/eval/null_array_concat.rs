@@ -120,9 +120,44 @@ pub(super) fn append_call(
         (Ok(l), Ok(r)) => (l, r),
         (Err(e), _) | (_, Err(e)) => return Some(Err(e)),
     };
+    let (l, r) = if array_first {
+        (widened(l, &r, elem, ctx), r)
+    } else {
+        let r = widened(r, &l, elem, ctx);
+        (l, r)
+    };
     Some(match concat((a, &l), (b, &r), ctx) {
         Some(v) if l.is_null() && r.is_null() => v,
         _ => super::datetime_array::concat((a, &l), (b, &r), ctx)
             .map_or_else(|| super::functions::apply_function(name, &[l, r], ctx), Ok),
     })
+}
+
+/// `arr` as an array of `elem`'s declared type when that NULL element is a
+/// wider number: `array_append(ARRAY[1], NULL::bigint)` is a `bigint[]`.
+fn widened(
+    arr: Value<'static>,
+    el: &Value<'static>,
+    elem: &Expr,
+    ctx: &EvalContext<'_>,
+) -> Value<'static> {
+    let rank = crate::describe::numeric_rank;
+    let to = declared(elem, ctx).map(|t| match t {
+        DataType::Numeric { .. } => DataType::Numeric {
+            precision: 0,
+            scale: 0,
+        },
+        t => t,
+    });
+    let from = arr
+        .data_type()
+        .and_then(crate::conversions::array_element_type);
+    match (to, from) {
+        (Some(to), Some(from)) if el.is_null() && rank(from).is_some() && rank(to) > rank(from) => {
+            crate::user_type_arrays::array_of(to)
+                .and_then(|t| crate::conversions::coerce_value(arr.clone(), t, "", 0).ok())
+                .unwrap_or(arr)
+        }
+        _ => arr,
+    }
 }

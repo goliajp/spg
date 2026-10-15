@@ -5509,17 +5509,9 @@ fn apply_function_dispatch(
             }
             Ok(Value::IntArray(hits))
         }
-        // array_append(arr, el) / array_prepend(el, arr). PG semantics: a NULL array acts as an
-        // empty array of the element's type (array_append(NULL, 3) → {3}); a NULL element is
-        // appended as a NULL item. Both NULL → NULL (PG can't resolve the polymorphic type either).
-        // v7.37 D.53 — `UPDATE t SET arr[i] = v` desugars (in the parser) to v7.39 (round 257) —
-        // `SET arr[lo:hi] = src`, desugared to `arr = __array_assign_slice(arr, lo, hi, src)` (a
-        // NULL `hi` is the open form `arr[lo:]`, which runs to the end). PG's rules, all probed
-        // live: the slice is replaced in place; a source shorter than the slice is an ERROR
-        // ("source array too small"); a longer one is truncated to the slice; a slice past the end
-        // extends the array, NULL-padding the hole; and a NULL array becomes a fresh array.
-        // Implemented as repeated single-element assignment so every array variant's own logic is
-        // reused rather than duplicated here.
+        // `SET arr[lo:hi] = src` (a NULL `hi` is `arr[lo:]`): the slice is
+        // replaced in place, a shorter source is an error, a longer one is
+        // cut to the slice, a slice past the end pads with NULLs
         "__array_assign_slice" => {
             if args.len() != 4 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("__array_assign_slice"), types: arg_type_list(args) });
@@ -5729,7 +5721,6 @@ fn apply_function_dispatch(
                     Value::Null => Some(None),
                     Value::Int(n) => Some(Some(*n)),
                     Value::SmallInt(n) => Some(Some(i32::from(*n))),
-                    Value::BigInt(n) => i32::try_from(*n).ok().map(Some),
                     _ => None,
                 }
             };
@@ -5756,6 +5747,11 @@ fn apply_function_dispatch(
                 },
                 Value::IntArray(items) => match as_i32(el_v) {
                     Some(el) => Ok(push_int(items, el)),
+                    // a bigint element makes the array bigint[]
+                    None if matches!(el_v, Value::BigInt(_)) => {
+                        let wide: alloc::vec::Vec<_> = items.iter().map(|x| x.map(i64::from)).collect();
+                        Ok(push_bigint(&wide, as_i64(el_v).unwrap_or(None)))
+                    }
                     None => Err(EvalError::TypeMismatch {
                         detail: format!(
                             "{name}(): element type {} doesn't match IntArray",

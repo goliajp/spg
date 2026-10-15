@@ -5,7 +5,8 @@
 //! zone-less timestamp, `timestamptz[] || timestamptz` and the mixes with
 //! dates concatenated as text, casts and assignments between these arrays
 //! were refused, and `array_append` refused every array but text, integer
-//! and bigint ones. Expected values are PostgreSQL 18.6's for the same
+//! and bigint ones, and an integer array kept its type beside a wider
+//! element. Expected values are PostgreSQL 18.6's for the same
 //! statements.
 
 use crate::e2e_drop_column_920::start;
@@ -144,6 +145,30 @@ fn array_append_takes_every_element_type() {
         (
             r#"SELECT array_append(ARRAY['{"a":1}'::jsonb], '2')"#,
             r#"{"{\"a\": 1}",2}"#,
+        ),
+        (
+            "SELECT pg_typeof(array_append(ARRAY[1], 2::bigint))",
+            "bigint[]",
+        ),
+        (
+            "SELECT array_prepend(5000000000, ARRAY[1])",
+            "{5000000000,1}",
+        ),
+        (
+            "SELECT pg_typeof(array_append(ARRAY[1], NULL::bigint))",
+            "bigint[]",
+        ),
+        (
+            "SELECT pg_typeof(array_append(ARRAY[1], NULL::numeric))",
+            "numeric[]",
+        ),
+        (
+            "SELECT pg_typeof(array_prepend(NULL::float8, ARRAY[1]))",
+            "double precision[]",
+        ),
+        (
+            "SELECT pg_typeof(array_append(ARRAY[1], 2::smallint))",
+            "integer[]",
         ),
     ] {
         assert_eq!(ok(&mut s, sql), [want], "{sql}");
