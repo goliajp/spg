@@ -20,6 +20,7 @@ mod drop_column_deps;
 mod drop_schema;
 mod function_deps;
 pub(crate) mod inherited_columns;
+mod not_null_inherit;
 pub(crate) mod owner_checks;
 mod partition_key;
 mod rename_on_table;
@@ -485,9 +486,11 @@ impl Engine {
                 default_expr,
             } => self.alter_column_set_default(tbl, column, default_expr),
             T::AlterColumnDropDefault { column } => self.alter_column_drop_default(tbl, column),
-            T::AlterColumnSetNotNull { column, name } => {
-                self.alter_column_set_not_null(tbl, column, name)
-            }
+            T::AlterColumnSetNotNull {
+                column,
+                name,
+                no_inherit,
+            } => self.alter_column_set_not_null(tbl, column, name, no_inherit),
             T::AlterColumnDropNotNull { column } => self.alter_column_drop_not_null(tbl, column),
             // v7.39 (round 220) — RESTART [WITH n]: record the next-value
             // floor on the identity column (max+1 alloc takes the max).
@@ -757,7 +760,9 @@ impl Engine {
         tbl: &str,
         column: String,
         name: Option<String>,
+        no_inherit: bool,
     ) -> Result<(), EngineError> {
+        self.refuse_not_null_inherit_change(tbl, &column, no_inherit)?;
         // refused while a visible row holds NULL there (a deleted row,
         // still physically present, does not count)
         let snap = self.current_snapshot();
@@ -792,6 +797,7 @@ impl Engine {
         // a column already NOT NULL keeps the name it has
         if col.nullable {
             col.not_null_name = name;
+            col.not_null_no_inherit = no_inherit;
         }
         col.nullable = false;
         Ok(())
@@ -814,6 +820,7 @@ impl Engine {
         let col = &mut table.schema_mut().columns[pos];
         col.nullable = true;
         col.not_null_name = None;
+        col.not_null_no_inherit = false;
         Ok(())
     }
 
@@ -1505,7 +1512,7 @@ impl Engine {
         if definition.nullable {
             self.alter_column_drop_not_null(tbl, column.clone())?;
         } else {
-            self.alter_column_set_not_null(tbl, column.clone(), None)?;
+            self.alter_column_set_not_null(tbl, column.clone(), None, false)?;
         }
         match definition.default.clone() {
             Some(d) => self.alter_column_set_default(tbl, column.clone(), d)?,
@@ -3951,18 +3958,10 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         self.ensure_schema_exists(&stmt.name)?;
         stmt.name = self.creation_key(&stmt.name, stmt.name_qualified || stmt.temporary)?;
-        // v7.39 — an ENGINE MySQL does not know is refused, as MySQL does.
-        // The clause was consumed and dropped, so `ENGINE=NONSUCH` built a
-        // table while `sql_mode` claimed `NO_ENGINE_SUBSTITUTION` — a typo
-        // in a dump quietly became SPG's storage.
-        //
-        // SPG has one storage engine and substitutes for every name in the
-        // list, so it cannot honour that flag in MySQL's full sense. What
-        // it can honour is the half a client can act on: a name MySQL
-        // rejects is rejected here, with MySQL's own message and errno 1286
-        // (measured on 9.7.2, `ERROR 1286 (42000) Unknown storage engine`).
-        // Checked before anything is created, so a refused statement leaves
-        // nothing behind.
+        not_null_inherit::refuse_partitioned_no_inherit(&stmt)?;
+        // an ENGINE MySQL does not know is refused with MySQL's message and
+        // errno 1286, before anything is created; SPG's one engine stands
+        // in for every name MySQL knows
         if let Some(engine) = &stmt.engine
             && !crate::MYSQL_KNOWN_ENGINES
                 .iter()
@@ -7496,6 +7495,7 @@ pub(crate) fn column_def_to_schema(c: ColumnDef, mysql: bool) -> Result<ColumnSc
     let ty = column_type_to_data_type(c.ty);
     let mut schema = ColumnSchema::new(c.name.clone(), ty, c.nullable);
     schema.not_null_name = c.constraint_names.not_null.clone();
+    schema.not_null_no_inherit = c.constraint_names.not_null_no_inherit;
     // user_type_ref is the raw ident the parser couldn't resolve
     // to a built-in; classification into enum vs domain happens
     // at exec_create_table where we have catalog access. We
@@ -7510,15 +7510,8 @@ pub(crate) fn column_def_to_schema(c: ColumnDef, mysql: bool) -> Result<ColumnSc
     if let Some(expr) = c.on_update_runtime {
         schema.on_update_runtime = Some(alloc::format!("{expr}"));
     }
-    // v7.17.0 Phase 2.5 — bridge the AST `Collation` enum to the
-    // storage one. Same variants, different crates (spg-storage
-    // owns no dep on spg-sql).
-    // v7.39 (round 370, M4 P4a) — under the MySQL dialect a TEXT column
-    // with NO explicit `COLLATE` takes the folding default collation
-    // (utf8mb4_uca1400_ai_ci), so it stores CaseInsensitive and the
-    // read/write paths fold it. An explicit `COLLATE utf8mb4_bin` keeps
-    // Binary (byte-wise) — both resolve to AST `Binary`, so the explicit
-    // flag is what tells them apart.
+    // the AST collation as the storage one; under MySQL a text column with
+    // no explicit COLLATE takes the folding default (CaseInsensitive)
     let is_text_col = matches!(
         ty,
         spg_storage::DataType::Text

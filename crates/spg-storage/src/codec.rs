@@ -74,15 +74,13 @@ pub(crate) fn deserialize_table(
             declared_locally: false,
             not_null_declared_locally: false,
             not_null_name: None,
+            not_null_no_inherit: false,
             stattarget: None,
         });
     }
     let n_cols = cols.len();
     cat.create_table(TableSchema::new(name, cols))?;
-    // Vec<Table> with insertion-order semantics — the just-pushed
-    // table is at the end. Sidecar `by_name` is already wired up but
-    // we skip the map lookup here since we know the position.
-    // Freshly built: nothing else holds it, so this copies nothing.
+    // the table just pushed is the last, and nothing else holds it yet
     let t = alloc::sync::Arc::make_mut(cat.tables.last_mut().expect("create_table just pushed"));
     deserialize_rows(cur, t, n_cols)?;
     deserialize_indices(cur, t, version)?;

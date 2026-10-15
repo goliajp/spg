@@ -11143,9 +11143,13 @@ impl Parser {
                 // `UNIQUE` / `CHECK`. PostgreSQL points its caret at this
                 // token when it refuses a `USING INDEX`.
                 let constraint_token = SrcToken::at(self.pos);
-                if let Some((name, column)) = self.parse_not_null_constraint()? {
+                if let Some((name, column, no_inherit)) = self.parse_not_null_constraint()? {
                     return Ok(alloc::vec![
-                        crate::ast::AlterTableTarget::AlterColumnSetNotNull { column, name }
+                        crate::ast::AlterTableTarget::AlterColumnSetNotNull {
+                            column,
+                            name,
+                            no_inherit,
+                        }
                     ]);
                 }
                 // v7.39 (round 431) — MySQL's `ALTER TABLE t ADD [UNIQUE]
@@ -11524,6 +11528,7 @@ impl Parser {
                                     crate::ast::AlterTableTarget::AlterColumnSetNotNull {
                                         column: col_name,
                                         name: None,
+                                        no_inherit: false,
                                     }
                                 ]);
                             }
@@ -14946,15 +14951,8 @@ impl Parser {
                 },
             ));
         }
-        // v7.40.0 — MySQL's `CREATE TABLE b LIKE a`, which is the same
-        // copy PostgreSQL spells `CREATE TABLE b (LIKE a INCLUDING ALL)`
-        // written without the parentheses. It was a syntax error, so a
-        // schema written against MySQL could not be loaded at all.
-        //
-        // Measured on MySQL 9.7.2: the copy takes the columns, their
-        // defaults and the indexes, and takes neither the rows nor the
-        // foreign keys — which is exactly `INCLUDING ALL` here, since
-        // SPG's LIKE has never copied foreign keys.
+        // MySQL's `CREATE TABLE b LIKE a` is `(LIKE a INCLUDING ALL)`:
+        // columns, defaults and indexes, no rows and no foreign keys
         if matches!(self.peek(), Token::Like) {
             let at = self.pos;
             let spec = self.parse_create_table_like(at)?;
@@ -14997,7 +14995,7 @@ impl Parser {
         let mut foreign_keys: Vec<ForeignKeyConstraint> = Vec::new();
         let mut table_constraints: Vec<crate::ast::TableConstraint> = Vec::new();
         let mut like_specs: Vec<crate::ast::LikeSpec> = Vec::new();
-        let mut not_nulls: Vec<(Option<String>, String)> = Vec::new();
+        let mut not_nulls: Vec<(Option<String>, String, bool)> = Vec::new();
         loop {
             // an empty column list: `CREATE TABLE c () INHERITS (p)`
             if columns.is_empty() && matches!(self.peek(), Token::RParen) {
@@ -15090,7 +15088,7 @@ impl Parser {
                 }
             }
         }
-        for (nn_name, col) in not_nulls {
+        for (nn_name, col, no_inherit) in not_nulls {
             let Some(c) = columns.iter_mut().find(|c| c.name == col) else {
                 return Err(self.err(format!(
                     "column \"{col}\" of relation \"{}\" does not exist",
@@ -15099,6 +15097,7 @@ impl Parser {
             };
             c.nullable = false;
             c.constraint_names.not_null = nn_name.or(c.constraint_names.not_null.take());
+            c.constraint_names.not_null_no_inherit |= no_inherit;
         }
         // v7.39 (round 531) — a `LIKE` clause brings its own columns, so
         // `CREATE TABLE k (LIKE t)` is a complete definition even though
@@ -18129,10 +18128,7 @@ impl Parser {
                 default = Some(self.parse_expr(0)?);
                 continue;
             }
-            // v7.39 (round 621) — `NOT DEFERRABLE` shares this arm's leading
-            // token with NOT NULL and sits EARLIER in the loop than the
-            // deferrability arm, so without the lookahead it was reported as
-            // "NOT NULL specified twice" (or "expected NULL after NOT").
+            // `NOT DEFERRABLE` also opens with NOT, so it is looked ahead for
             if matches!(self.peek(), Token::Not)
                 && matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(s)) if s.eq_ignore_ascii_case("deferrable"))
             {
@@ -18155,13 +18151,10 @@ impl Parser {
                 nullable = false;
                 nullability_seen = true;
                 names.not_null = pending_name.take().or(names.not_null);
+                names.not_null_no_inherit = self.parse_no_inherit_suffix();
                 continue;
             }
-            // v7.14.0 — MySQL accepts a bare `NULL` as an explicit
-            // "this column is nullable" marker (the default in
-            // standard SQL anyway). mysqldump emits it routinely
-            // (`col TYPE NULL DEFAULT NULL` for nullable
-            // timestamps etc). Accept + no-op.
+            // a bare `NULL` marks the column nullable (mysqldump writes it)
             if matches!(self.peek(), Token::Null) {
                 if nullability_seen && !nullable {
                     // v7.39 (round 761, F31 tranche 2 #31) — PG's

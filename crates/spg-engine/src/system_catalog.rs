@@ -17975,12 +17975,8 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
                 char1(" "),         // confmatchtype
                 Value::Bool(local), // conislocal
                 Value::SmallInt(i16::try_from(parents.len()).expect("≤ 32k parents")),
-                // connoinherit: FALSE for NOT NULL (PG18 differential:
-                // c=f, n=f, p=t, u=t). Claiming true printed
-                // `NOT NULL NO INHERIT` on every dumped column, which
-                // SPG's own restore refused (7.38.1 S5.2).
-                Value::Bool(false),
-                Value::Bool(false), /* conperiod */
+                Value::Bool(col.not_null_no_inherit), // connoinherit
+                Value::Bool(false),                   /* conperiod */
                 conkey_display.clone(),
                 Value::Null, /* confkey: non-FK */
                 Value::Null, /* conpfeqop */

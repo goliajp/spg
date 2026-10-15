@@ -2,11 +2,8 @@
 //!
 //! PostgreSQL takes a change to a column or a CHECK constraint to every
 //! inheritance child and partition, and refuses to let a child change on
-//! its own what it has from a parent. Only the parent was changed: a
-//! column added to a partitioned table left every insert into it short
-//! of a column, a renamed or retyped parent column no longer matched its
-//! children, and a CHECK or NOT NULL held on the parent alone. `ONLY`
-//! stops at the named table, where PostgreSQL allows it at all.
+//! its own what it has from a parent; `ONLY` stops at the named table,
+//! where PostgreSQL allows it at all.
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -238,6 +235,9 @@ impl Engine {
                     })))
                 }
             },
+            T::AlterColumnSetNotNull {
+                no_inherit: true, ..
+            } => None,
             T::RenameColumn { old: c, .. }
             | T::AlterColumnType { column: c, .. }
             | T::AlterColumnSetDefault { column: c, .. }

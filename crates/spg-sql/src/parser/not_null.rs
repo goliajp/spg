@@ -6,10 +6,11 @@ use super::{ParseError, Parser};
 use crate::lexer::Token;
 
 impl Parser {
-    /// A table-level `[CONSTRAINT name] NOT NULL col` (PG 18), consumed.
+    /// A table-level `[CONSTRAINT name] NOT NULL col [NO INHERIT]` (PG 18),
+    /// consumed: its name, column and whether it is `NO INHERIT`.
     pub(super) fn parse_not_null_constraint(
         &mut self,
-    ) -> Result<Option<(Option<String>, String)>, ParseError> {
+    ) -> Result<Option<(Option<String>, String, bool)>, ParseError> {
         let named = matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("constraint"));
         let at = if named { self.pos + 2 } else { self.pos };
         if !matches!(self.tokens.get(at), Some(Token::Not))
@@ -25,6 +26,7 @@ impl Parser {
         };
         self.advance(); // NOT
         self.advance(); // NULL
-        Ok(Some((name, self.expect_ident_like()?)))
+        let column = self.expect_ident_like()?;
+        Ok(Some((name, column, self.parse_no_inherit_suffix())))
     }
 }

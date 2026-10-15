@@ -1,12 +1,10 @@
 //! The columns a table has from its parents.
 //!
-//! PostgreSQL counts, for each column of an inheritance child or a
-//! partition, the parents it comes from (`attinhcount`), and records
-//! whether the table declares it too (`attislocal`). A parent's
-//! `DROP COLUMN` takes a child's column only when no other parent has it
-//! and the child never declared it; `ALTER TABLE ONLY` leaves it, as the
-//! child's own, in every child. The count is read off the parents; the
-//! declaration is kept on the column (`ColumnSchema::declared_locally`).
+//! PostgreSQL counts the parents each column of a child comes from
+//! (`attinhcount`, read off the parents) and whether the child declares it
+//! too (`attislocal`, kept on the column). A parent's `DROP COLUMN` takes a
+//! child's column only when no other parent has it and the child never
+//! declared it.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -66,7 +64,7 @@ pub(crate) fn not_null_parents<'c>(
         p.schema()
             .columns
             .iter()
-            .any(|c| c.name == name && !c.nullable)
+            .any(|c| c.name == name && !c.nullable && !c.not_null_no_inherit)
     })
     .collect()
 }
@@ -165,9 +163,12 @@ impl Engine {
                     continue;
                 }
                 merged.push(ColumnSchema {
+                    // a NOT NULL NO INHERIT stays with the parent
+                    nullable: col.nullable || col.not_null_no_inherit,
                     declared_locally: false,
                     not_null_declared_locally: false,
                     not_null_name: None,
+                    not_null_no_inherit: false,
                     stattarget: None,
                     ..col
                 });
@@ -198,10 +199,8 @@ impl Engine {
         Ok(())
     }
 
-    /// `CREATE TABLE … INHERITS (…)`: each parent's CHECK constraints,
-    /// under the parent's name, except those it keeps (`NO INHERIT`). One
-    /// the child declares under the same name is merged when the predicate
-    /// is the same and refused when it is not.
+    /// `CREATE TABLE … INHERITS (…)`: each parent's CHECKs but `NO INHERIT`
+    /// ones; a child's of the same name merges when its predicate matches.
     pub(super) fn inherit_checks(
         &mut self,
         schema: &mut TableSchema,
@@ -271,7 +270,7 @@ impl Engine {
                     pc.name
                 ));
             }
-            if !pc.nullable && cc.nullable {
+            if !pc.nullable && !pc.not_null_no_inherit && cc.nullable {
                 return mismatch(alloc::format!(
                     "column \"{}\" in child table \"{bare}\" must be marked NOT NULL",
                     pc.name
@@ -307,7 +306,7 @@ impl Engine {
             .schema()
             .columns
             .iter()
-            .map(|c| (c.name.clone(), !c.nullable))
+            .map(|c| (c.name.clone(), !c.nullable && !c.not_null_no_inherit))
             .collect();
         let checks: Vec<String> = named_checks(p)
             .into_iter()

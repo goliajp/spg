@@ -92,12 +92,8 @@ fn describe_output_columns(
         Statement::Insert(i) => (&i.table, i.returning.as_ref()),
         Statement::Update(u) => (&u.table, u.returning.as_ref()),
         Statement::Delete(d) => (&d.table, d.returning.as_ref()),
-        // v7.40.11 — the two other statement kinds that produce rows.
-        // Answering nothing for them is what put a DataRow on the wire
-        // with no RowDescription in front of it: Execute emits rows for
-        // a statement Describe called NoData, and psql refuses the
-        // stream outright. Both shapes come from the same function the
-        // executor builds its columns with.
+        // the two other statement kinds that produce rows, shaped by the
+        // function the executor builds its columns with (no NoData for rows)
         Statement::ShowParameter(name) => {
             return crate::system_catalog::show_parameter_columns(name);
         }
@@ -545,6 +541,7 @@ fn describe_select_items(
                     declared_locally: false,
                     not_null_declared_locally: false,
                     not_null_name: None,
+                    not_null_no_inherit: false,
                     stattarget: None,
                     collation_name: None,
                     collation_oid: None,

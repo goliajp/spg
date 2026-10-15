@@ -6,8 +6,8 @@
 //! Column flags: 1 the column is declared as well as inherited, 2 its NOT
 //! NULL is, 4 its NOT NULL has a kept name, 8 it has a user collation's
 //! OID, 16 a statistics target (each written after the flags, in that
-//! order). CHECK flags: 1 `NO
-//! INHERIT`, 2 declared as well as inherited.
+//! order), 32 its NOT NULL is `NO INHERIT`. CHECK flags: 1 `NO INHERIT`, 2
+//! declared as well as inherited.
 //! Then the columns `DROP COLUMN` removed: `(attnum, type, collation)`.
 //! An older catalog has none of either: a child declared nothing its
 //! parents have, and every column number was its position.
@@ -23,6 +23,7 @@ fn column_flags(c: &ColumnSchema) -> u8 {
         | (u8::from(c.not_null_name.is_some()) << 2)
         | (u8::from(c.collation_oid.is_some()) << 3)
         | (u8::from(c.stattarget.is_some()) << 4)
+        | (u8::from(c.not_null_no_inherit) << 5)
 }
 
 fn check_flags(c: &CheckConstraint) -> u8 {
@@ -161,6 +162,7 @@ impl Catalog {
                 c.not_null_name = name;
                 c.collation_oid = collation;
                 c.stattarget = target;
+                c.not_null_no_inherit = f & 32 != 0;
             }
             for (i, f) in checks {
                 let c = schema

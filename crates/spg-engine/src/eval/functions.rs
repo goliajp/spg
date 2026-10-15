@@ -15530,15 +15530,14 @@ fn apply_function_dispatch(
                         || alloc::format!("{tname}_{}_not_null", col.name) == bare,
                         |n| n == bare,
                     ) {
-                        return Ok(Value::text(alloc::format!("NOT NULL {}", col.name)));
+                        let suffix = if col.not_null_no_inherit { " NO INHERIT" } else { "" };
+                        return Ok(Value::text(alloc::format!("NOT NULL {}{suffix}", col.name)));
                     }
                 }
             }
             Ok(Value::Null)
         }
-        // v7.37.17 (17.6 siblings) — pg_get_serial_sequence: ORMs
-        // (SQLAlchemy, Django, ActiveRecord) call it to detect
-        // auto-increment columns.
+        // pg_get_serial_sequence: how ORMs find auto-increment columns
         "pg_get_serial_sequence" => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("pg_get_serial_sequence"), types: arg_type_list(args) });

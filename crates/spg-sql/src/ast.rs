@@ -1730,6 +1730,7 @@ pub enum AlterTableTarget {
     AlterColumnSetNotNull {
         column: String,
         name: Option<String>,
+        no_inherit: bool,
     },
     /// v7.37.18 (18.2) — `ALTER TABLE … ALTER COLUMN col DROP NOT NULL`.
     AlterColumnDropNotNull { column: String },
@@ -2885,6 +2886,8 @@ impl IdentityKind {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ColumnConstraintNames {
     pub not_null: Option<String>,
+    /// `NOT NULL NO INHERIT`: a child table does not take the constraint.
+    pub not_null_no_inherit: bool,
     pub primary_key: Option<String>,
     pub unique: Option<String>,
     /// Each `CHECK` in the order written, with its name.
@@ -2937,28 +2940,14 @@ pub struct ColumnDef {
     /// The text collation of `COLLATE <name>` (or MySQL's table-level
     /// `COLLATE=<name>`), normalised to a `Collation`; `Binary` by default.
     pub collation: Collation,
-    /// v7.39 (round 370, M4 P4a) — whether `collation` came from an
-    /// explicit `COLLATE <name>` clause rather than the default. Under the
-    /// MySQL dialect a text column with NO explicit clause takes the
-    /// folding default collation, while an explicit `COLLATE utf8mb4_bin`
-    /// stays byte-wise — and both resolve to `Collation::Binary`, so this
-    /// flag is the only thing that tells them apart.
+    /// Whether `collation` came from an explicit `COLLATE`: under MySQL no
+    /// clause takes the folding default, and `utf8mb4_bin` is `Binary` too.
     pub collation_explicit: bool,
-    /// v7.39 (round 676) — the collation name AS WRITTEN, because
-    /// `collation` above cannot carry it: `Collation` is a two-variant
-    /// MySQL enum and `from_collation_name` folds `C`, `POSIX`, `en_US` and
-    /// `default` all into `Binary`. `pg_attribute.attcollation` needs to
-    /// tell them apart.
+    /// The collation name as written, which `collation` (two variants)
+    /// cannot carry and `pg_attribute.attcollation` needs.
     pub collation_name: Option<String>,
-    /// v7.17.0 Phase 4.4 — MySQL `UNSIGNED` modifier flag. Pre-
-    /// 4.4 SPG accepted and discarded the keyword, leaving
-    /// negative values silently accepted on a column the
-    /// customer declared `INT UNSIGNED NOT NULL`. Now: the engine
-    /// rejects negative INSERT / UPDATE values on UNSIGNED int
-    /// columns. SPG widening to `u64`-shaped storage is out of
-    /// v7.17 scope; the upper bound remains the signed-type max
-    /// (i64::MAX for BIGINT UNSIGNED), which still strictly
-    /// exceeds what every mailrs / Rails app actually uses.
+    /// MySQL's `UNSIGNED`: a negative value is refused; the upper bound
+    /// stays the signed type's.
     pub is_unsigned: bool,
     /// v7.17.0 Phase 3.P0-36 — MySQL inline `ENUM('a','b','c')`
     /// value list captured at parse time. When `Some`, the parser
@@ -8525,19 +8514,27 @@ fn fmt_alter_target(f: &mut fmt::Formatter<'_>, t: &AlterTableTarget) -> fmt::Re
         AlterTableTarget::AlterColumnDropDefault { column } => {
             write!(f, "ALTER COLUMN {} DROP DEFAULT", quote_ident(column))
         }
-        AlterTableTarget::AlterColumnSetNotNull { column, name: None } => {
+        AlterTableTarget::AlterColumnSetNotNull {
+            column,
+            name: None,
+            no_inherit: false,
+        } => {
             write!(f, "ALTER COLUMN {} SET NOT NULL", quote_ident(column))
         }
         AlterTableTarget::AlterColumnSetNotNull {
             column,
-            name: Some(n),
+            name,
+            no_inherit,
         } => {
-            write!(
-                f,
-                "ADD CONSTRAINT {} NOT NULL {}",
-                quote_ident(n),
-                quote_ident(column)
-            )
+            f.write_str("ADD ")?;
+            if let Some(n) = name {
+                write!(f, "CONSTRAINT {} ", quote_ident(n))?;
+            }
+            write!(f, "NOT NULL {}", quote_ident(column))?;
+            if *no_inherit {
+                f.write_str(" NO INHERIT")?;
+            }
+            Ok(())
         }
         AlterTableTarget::AlterColumnDropNotNull { column } => {
             write!(f, "ALTER COLUMN {} DROP NOT NULL", quote_ident(column))

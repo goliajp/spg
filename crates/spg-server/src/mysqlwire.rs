@@ -96,19 +96,9 @@ pub(crate) const SERVER_CAPABILITIES: u32 = CLIENT_LONG_PASSWORD
     | CLIENT_DEPRECATE_EOF
     | CLIENT_SSL;
 
-/// v7.39 (round 504) — the capabilities the client ACTUALLY took.
-///
-/// `SERVER_CAPABILITIES` is what we offer; the client answers with the
-/// subset it accepts, and the encoders below must follow the answer. They
-/// used to follow the offer, which is only ever right when every client
-/// accepts everything — and MariaDB's client library does not implement
-/// CLIENT_DEPRECATE_EOF at all. So SPG framed every result set in the
-/// modern form, and a real `mariadb` CLI could not read one: `SELECT 1`
-/// came back as `ERROR 2000 (HY000) Unknown or undefined error code`,
-/// with nothing wrong on the server side to log.
-///
-/// The handshake response was already parsed into `client_capabilities`
-/// and then dropped on the floor. This carries it.
+/// The capabilities the client took of those `SERVER_CAPABILITIES` offers,
+/// which the encoders follow: MariaDB's client has no CLIENT_DEPRECATE_EOF,
+/// and a result set framed the modern way is unreadable to it.
 #[derive(Clone, Copy)]
 pub(crate) struct ClientCaps(u32);
 
@@ -2006,6 +1996,7 @@ fn handle_com_stmt_prepare(
                 declared_locally: false,
                 not_null_declared_locally: false,
                 not_null_name: None,
+                not_null_no_inherit: false,
                 stattarget: None,
                 collation_name: None,
                 collation_oid: None,

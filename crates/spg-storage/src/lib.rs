@@ -1782,16 +1782,8 @@ pub struct ColumnSchema {
     /// Persisted in catalog FILE_VERSION 34+; older catalogs
     /// deserialise every column as `Binary`.
     pub collation: Collation,
-    /// v7.17.0 Phase 4.4 — MySQL `UNSIGNED` modifier flag. Drives
-    /// engine-side INSERT / UPDATE range enforcement (rejects
-    /// negative values on UNSIGNED int columns). Pre-4.4 the
-    /// parser consumed and discarded the keyword silently, so
-    /// every UNSIGNED column quietly accepted negatives — a
-    /// Tier-A correctness drift. Sparse: only UNSIGNED columns
-    /// land in the catalog appendix; the default `false` keeps
-    /// snapshots compact for the common signed-int path.
-    /// Persisted in catalog FILE_VERSION 35+; older catalogs
-    /// deserialise every column as `is_unsigned = false`.
+    /// MySQL's `UNSIGNED`: an INSERT or UPDATE of a negative value is
+    /// refused. Persisted sparsely (FILE_VERSION 35+).
     pub is_unsigned: bool,
     /// v7.17.0 Phase 3.P0-36 — MySQL inline `ENUM('a','b','c')`
     /// value list. Distinct from `user_enum_type` (which points
@@ -1906,6 +1898,8 @@ pub struct ColumnSchema {
     /// table, the column and its parents (PG keeps a constraint's name
     /// through a column rename and through `NO INHERIT`).
     pub not_null_name: Option<String>,
+    /// `NOT NULL NO INHERIT`: the constraint is this table's alone.
+    pub not_null_no_inherit: bool,
     /// `ALTER COLUMN … SET STATISTICS n` (`attstattarget`); `None` is the
     /// default.
     pub stattarget: Option<i16>,
@@ -9557,6 +9551,7 @@ impl ColumnSchema {
             declared_locally: false,
             not_null_declared_locally: false,
             not_null_name: None,
+            not_null_no_inherit: false,
             stattarget: None,
         }
     }
