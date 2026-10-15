@@ -15632,7 +15632,11 @@ pub(crate) fn synth_pg_proc(
             all_types,
             modes,
             proc_args::names(&def.args_repr),
-            Value::Null,                   // proargdefaults
+            // the defaults as `pg_get_expr` gives them back, SPG's node form
+            match def.arg_defaults.as_slice() {
+                [] => Value::Null,
+                d => Value::text(d.join(", ")),
+            },
             Value::Null,                   // protrftypes
             Value::text(def.body.clone()), // prosrc — the real body
             Value::Null,                   // probin
@@ -21180,16 +21184,9 @@ pub(crate) fn synth_pg_index_raw(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
             // PG's `indkey` int2vector — column positions, 1-based.
             // SPG stores positions 0-based; add 1 to align with PG's
             // attnum.
-            // v7.39.11 — a real `int2vector`, not the text that prints
-            // the same. Reported by sentori against 7.39.10: through
-            // that version these four were `text`, so `a.attnum = ANY
-            // (i.indkey)` — how Django's introspection, Rails' schema
-            // dumper, sqlalchemy and every hand-written schema-diff
-            // query ask which columns an index covers — raised
-            // "ANY/ALL right-hand side must be an array, got text".
-            // 9.0.0 — an expression part is attribute 0 (measured on PG
-            // 18.6: `(p, lower(a || b))` is `1 0`), then the INCLUDE
-            // columns, which `indnatts` counts and `indnkeyatts` does not.
+            // a real int2vector (`attnum = ANY (indkey)` is how ORMs ask
+            // an index's columns); an expression part is 0, then INCLUDE
+            // columns, counted by indnatts and not by indnkeyatts
             let n_key = ci.columns.len();
             let n_attrs_total = n_key + ci.included.len();
             let attnums = cat
