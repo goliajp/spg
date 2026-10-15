@@ -111,3 +111,49 @@ pub(crate) fn answer(args: &[Expr], ctx: &EvalContext<'_>) -> Option<Value<'stat
     let name = crate::system_catalog::row_types::row_type_name(cat, oid)?;
     Some(Value::RegType(oid, name.into()))
 }
+
+/// The relation, as written, whose row the one thing a scalar subquery
+/// selects is: cast to its row type, or named as a whole row.
+pub(crate) fn subquery_row(sub: &SelectStatement, cat: &spg_storage::Catalog) -> Option<String> {
+    let [spg_sql::ast::SelectItem::Expr { expr, .. }] = sub.items.as_slice() else {
+        return None;
+    };
+    let written = match expr {
+        Expr::Cast {
+            target: spg_sql::ast::CastTarget::Named(n),
+            ..
+        } => spg_sql::namespace::display_key(n),
+        // a column of the subquery's own has its own type
+        Expr::Column(c)
+            if c.qualifier.is_none()
+                && crate::subquery::inner_scope_column_names(sub, cat)
+                    .is_none_or(|own| own.contains(&c.name.to_ascii_lowercase())) =>
+        {
+            let typing = crate::describe_sample::Typing::Static;
+            let cols = crate::describe::describe_select_columns(sub, cat, typing, &[], 0);
+            spg_sql::namespace::display_key(cols.first()?.user_composite_type.as_deref()?)
+        }
+        Expr::Column(c) if c.qualifier.is_none() => {
+            // the subquery's own item of the name first, then the outer ones
+            let own = sub
+                .from
+                .iter()
+                .flat_map(|f| core::iter::once(&f.primary).chain(f.joins.iter().map(|j| &j.table)));
+            let bare =
+                |t: &spg_sql::ast::TableRef| String::from(spg_sql::namespace::bare_of(&t.name));
+            match own
+                .into_iter()
+                .find(|t| t.alias.clone().unwrap_or_else(|| bare(t)) == c.name)
+            {
+                Some(t) if t.names_a_relation() && t.qualified => {
+                    spg_sql::namespace::display_key(&t.name)
+                }
+                Some(t) if t.names_a_relation() => bare(t),
+                Some(_) => return None,
+                None => written(&c.name)?,
+            }
+        }
+        _ => return None,
+    };
+    crate::system_catalog::row_types::row_type_oid(cat, &written).map(|_| written)
+}

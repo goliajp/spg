@@ -23,8 +23,18 @@ pub(super) fn scalar_literal(
         }
         d => d,
     };
+    // a relation's row keeps its row type
+    let row = matches!(value, Value::Composite(_))
+        .then(|| crate::row_typeof::subquery_row(s, catalog))
+        .flatten();
     Ok(
         match crate::substitute::value_to_literal_expr_typed(value, declared)? {
+            lit if row.is_some() => Expr::Cast {
+                expr: alloc::boxed::Box::new(lit),
+                target: spg_sql::ast::CastTarget::Named(spg_sql::namespace::key_from_text(
+                    &row.unwrap_or_default(),
+                )),
+            },
             Expr::Cast { target, .. } if empty => Expr::Cast {
                 expr: alloc::boxed::Box::new(Expr::Literal(spg_sql::ast::Literal::String(
                     alloc::string::String::from("{}"),

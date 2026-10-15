@@ -72,3 +72,39 @@ fn a_subquery_reads_the_outer_row_by_its_name() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+/// `pg_typeof` of a scalar subquery selecting a relation's row names that
+/// row type; SPG read the value, which says only `record`.
+#[test]
+fn a_scalar_subquery_of_a_row_has_the_row_type() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for sql in [
+        "CREATE TABLE t87 (a int, b text)",
+        "INSERT INTO t87 VALUES (1, 'x')",
+        "CREATE TABLE t2 (q int)",
+        "INSERT INTO t2 VALUES (7)",
+        "CREATE TABLE t3 (c t87)",
+        "INSERT INTO t3 VALUES (ROW(1, 'x'))",
+    ] {
+        ok(&mut s, sql);
+    }
+    for (sql, ty) in [
+        // the subquery's own column of a row type, not the outer item `c`
+        ("SELECT pg_typeof((SELECT c FROM t3)) FROM t2 c", "t87"),
+        ("SELECT pg_typeof((SELECT ROW(1,'x')::t87))", "t87"),
+        ("SELECT pg_typeof((SELECT t87)) FROM t87", "t87"),
+        ("SELECT pg_typeof((SELECT t87 FROM t2)) FROM t87", "t87"),
+        ("SELECT pg_typeof((SELECT x FROM t2 x)) FROM t87 x", "t2"),
+        (
+            "SELECT pg_typeof((SELECT q FROM t2 q2)) FROM t87 q",
+            "integer",
+        ),
+        ("SELECT pg_typeof((SELECT a FROM t87))", "integer"),
+        ("SELECT pg_typeof((SELECT ROW(1)))", "record"),
+    ] {
+        assert_eq!(one(&mut s, sql), ty, "{sql}");
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
