@@ -135,6 +135,38 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                         spg_engine::aggregate::is_aggregate_name,
                     );
                 }
+                // an aggregate or a window function filtered on: at the call
+                let clause = bare
+                    .strip_prefix("aggregate functions are not allowed in ")
+                    .or_else(|| bare.strip_prefix("window functions are not allowed in "))
+                    .filter(|c| matches!(*c, "WHERE" | "HAVING"));
+                if let Some(clause) = clause {
+                    const WINDOW: [&str; 11] = [
+                        "row_number",
+                        "rank",
+                        "dense_rank",
+                        "percent_rank",
+                        "cume_dist",
+                        "ntile",
+                        "lag",
+                        "lead",
+                        "first_value",
+                        "last_value",
+                        "nth_value",
+                    ];
+                    return spg_sql::element_position::call_position_after(
+                        sql,
+                        spg_sql::lexer::Dialect::PG,
+                        |t| match clause {
+                            "WHERE" => matches!(t, spg_sql::lexer::Token::Where),
+                            _ => matches!(t, spg_sql::lexer::Token::Having),
+                        },
+                        |n| {
+                            spg_engine::aggregate::is_aggregate_name(n)
+                                || WINDOW.iter().any(|w| n.eq_ignore_ascii_case(w))
+                        },
+                    );
+                }
                 // an operator no types match: at the operator
                 if bare.starts_with("collations are not supported by type ") {
                     let pg = spg_sql::lexer::Dialect::PG;

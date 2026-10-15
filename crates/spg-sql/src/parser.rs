@@ -26968,9 +26968,8 @@ impl Parser {
                 // and then silently dropped here, so `count(DISTINCT v)
                 // OVER (…)` quietly answered the non-distinct count.
                 if agg_distinct {
-                    return Err(
-                        self.err("DISTINCT is not implemented for window functions".to_string())
-                    );
+                    let msg = "DISTINCT is not implemented for window functions".to_string();
+                    return Err(self.err_at(token, msg));
                 }
                 if !agg_order_by.is_empty() {
                     // PG separates the two shapes that land here: a
@@ -26982,7 +26981,7 @@ impl Parser {
                     } else {
                         "aggregate ORDER BY is not implemented for window functions".to_string()
                     };
-                    return Err(self.err(msg));
+                    return Err(self.err_at(token, msg));
                 }
                 let (partition_by, order_by, frame) = self.parse_over_clause()?;
                 return Ok(Expr::WindowFunction {

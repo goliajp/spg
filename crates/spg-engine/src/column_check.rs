@@ -41,6 +41,18 @@ impl Engine {
     ) -> Result<(), EngineError> {
         // a refused qualifier is refused before any row is read
         crate::select::refuse_marked_qualifier(stmt)?;
+        if !self.sess().speaks_mysql {
+            crate::window::reject_window_in_row_clauses(stmt)?;
+            if stmt
+                .where_
+                .as_ref()
+                .is_some_and(crate::aggregate::contains_aggregate)
+            {
+                return Err(EngineError::Unsupported(String::from(
+                    "aggregate functions are not allowed in WHERE",
+                )));
+            }
+        }
         crate::ambiguity::refuse_ambiguous_output_name(stmt, self.sess().speaks_mysql)?;
         let Some(from) = &stmt.from else {
             return Ok(());

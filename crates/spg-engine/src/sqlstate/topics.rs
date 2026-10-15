@@ -1,8 +1,7 @@
 //! The SQLSTATEs of a few families of errors, each listed as PostgreSQL 18.6
 //! gives them.
 
-/// The window-clause errors: 42P20, but 42704 for a missing window name
-/// (other wordings also carry `window "w1"`).
+/// The window-clause errors: 42P20, but 42704 for a missing window name.
 pub(super) fn window_sqlstate(msg: &str) -> Option<&'static str> {
     if msg.contains("window functions are not allowed in ")
         || msg.contains("frame start cannot be ")
@@ -19,8 +18,9 @@ pub(super) fn window_sqlstate(msg: &str) -> Option<&'static str> {
     if msg.contains("window \"") && msg.contains("\" does not exist") {
         return Some("42704");
     }
-    // PG implements neither modifier for a windowed call: 0A000
+    // a windowed call's modifiers, and OVER on an ordered-set aggregate: 0A000
     if msg.contains("is not implemented for window functions")
+        || msg.contains("OVER is not supported for ordered-set aggregate")
         || msg.contains("cannot move an owned sequence into another schema")
     {
         return Some("0A000");

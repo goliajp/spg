@@ -230,13 +230,24 @@ pub fn call_position_preferring_group_by(
     dialect: lexer::Dialect,
     is_name: impl Fn(&str) -> bool,
 ) -> Option<usize> {
+    call_position_after(input, dialect, |t| matches!(t, Token::Group), is_name)
+}
+
+/// The first call `is_name` accepts after the first token `after` accepts,
+/// else the first anywhere.
+pub fn call_position_after(
+    input: &str,
+    dialect: lexer::Dialect,
+    after: impl Fn(&Token) -> bool,
+    is_name: impl Fn(&str) -> bool,
+) -> Option<usize> {
     let text = Text::of(input, dialect)?;
     let call = |i: usize| {
         matches!(&text.tokens[i], Token::Ident(n) if is_name(n))
             && matches!(text.tokens.get(i + 1), Some(Token::LParen))
     };
-    let group = text.tokens.iter().position(|t| matches!(t, Token::Group));
-    let i = group
+    let start = text.tokens.iter().position(after);
+    let i = start
         .and_then(|g| (g..text.tokens.len()).find(|&i| call(i)))
         .or_else(|| (0..text.tokens.len()).find(|&i| call(i)))?;
     text.position(i)

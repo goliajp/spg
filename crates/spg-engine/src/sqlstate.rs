@@ -133,6 +133,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         // an ungrouped column, and an aggregate grouped by, are the same class
         if msg.contains("must appear in the GROUP BY clause")
             || msg.contains("aggregate functions are not allowed in GROUP BY")
+            || msg.contains("aggregate functions are not allowed in WHERE")
         {
             return (alloc::borrow::Cow::Borrowed("42803"), msg);
         }
@@ -619,23 +620,16 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         "42501"
     } else if msg.contains("role \"") && msg.contains("does not exist") {
         "42704"
-    // v7.39 (read01 round 58) — DROP ROLE with grants still pointing at it
-    // (PG 2BP01 dependent_objects_still_exist).
-    // 9.0.4 — PostgreSQL files both of these under 0A000: emptying
-    // a table another one references, and changing the type of a
-    // column a view reads. Neither has a way to say "do it anyway",
-    // which is what 0A000 means here.
+    // emptying a referenced table, a column in a DEFAULT, retyping a column
+    // a view reads: 0A000 on PG, with no "do it anyway"
     } else if msg.contains("cannot truncate a table referenced in a foreign key constraint")
         || msg.contains("cannot use column reference in DEFAULT expression")
         || msg.contains("cannot alter type of a column used by a view or rule")
     {
         "0A000"
     } else if msg.contains("cannot be dropped because some objects depend on it")
-            // 9.0.4 — and the wording every DROP of a relation, column
-            // or schema uses. SPG produced PostgreSQL's sentence, its
-            // DETAIL and its HINT byte for byte and left the code on the
-            // catch-all 42000 — so a migration tool that branches on
-            // 2BP01 to run the CASCADE form saw an unclassified error.
+            // every DROP refused for its dependents is 2BP01, which a
+            // migration tool branches on to run the CASCADE form
             || msg.contains("because other objects depend on")
             || msg.contains("required by the database system")
     {
