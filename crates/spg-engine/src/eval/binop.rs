@@ -15,7 +15,7 @@ use alloc::format;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 
-mod array_concat;
+pub(super) mod array_concat;
 
 use spg_sql::ast::{BinOp, UnOp};
 use spg_storage::{DataType, Value};

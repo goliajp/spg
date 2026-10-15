@@ -46,6 +46,38 @@ pub(super) fn concat(l: &Value<'static>, r: &Value<'static>) -> Option<Value<'st
     array_rebuild(&empty_array(to)?, &elems)
 }
 
+/// `array_append` / `array_prepend` on an array without an arm of its
+/// own: the element joins it, both first brought to the type they share; a
+/// NULL array is the element's array of it alone.
+pub(crate) fn with_element(
+    arr: &Value<'static>,
+    el: &Value<'static>,
+    prepend: bool,
+) -> Option<Value<'static>> {
+    if arr.is_null() {
+        return Some(crate::conversions::array_literal_widen(alloc::vec![
+            el.clone()
+        ]));
+    }
+    if el.is_null() {
+        let mut elems = array_elements(arr)?;
+        if prepend {
+            elems.insert(0, Value::Null);
+        } else {
+            elems.push(Value::Null);
+        }
+        return array_rebuild(arr, &elems);
+    }
+    if array_len(el).is_some() {
+        return None;
+    }
+    if prepend {
+        concat(el, arr)
+    } else {
+        concat(arr, el)
+    }
+}
+
 /// PostgreSQL's refusal of an array beside an array or value whose type it
 /// shares nothing with: `integer[] || boolean[]`, `boolean[] || integer`.
 pub(super) fn refused(l: &Value<'static>, r: &Value<'static>) -> Option<EvalError> {

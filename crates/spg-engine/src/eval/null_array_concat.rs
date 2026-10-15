@@ -61,9 +61,10 @@ pub(super) fn concat(
     }
 }
 
-/// `array_append(arr, elem)` / `array_prepend(elem, arr)` with both
-/// values NULL, by the arguments' declared types, as `||` reads them: a
-/// NULL array is an empty one, so the answer is `{NULL}`.
+/// `array_append(arr, elem)` / `array_prepend(elem, arr)` by the
+/// arguments' declared types: an untyped element takes the array's element
+/// type, and with both values NULL the array is an empty one, as `||`
+/// reads it, so the answer is `{NULL}`.
 pub(super) fn append_call(
     name: &str,
     args: &[Expr],
@@ -81,6 +82,36 @@ pub(super) fn append_call(
         return None;
     };
     let (arr, elem) = if array_first { (a, b) } else { (b, a) };
+    // an untyped element is read as the array's element type; arrays held
+    // as text take it as written
+    if super::is_unknown_string_literal(elem)
+        && let Some(t) = declared(arr, ctx).and_then(crate::conversions::array_element_type)
+        && (crate::describe::numeric_rank(t).is_some()
+            || matches!(
+                t,
+                DataType::Bool
+                    | DataType::Date
+                    | DataType::Time
+                    | DataType::Timestamp
+                    | DataType::Timestamptz
+                    | DataType::Interval
+            ))
+    {
+        let typed = Expr::Cast {
+            expr: alloc::boxed::Box::new(elem.clone()),
+            target: match t {
+                // the named cast would not read the session zone
+                DataType::Timestamptz => spg_sql::ast::CastTarget::Timestamptz,
+                t => spg_sql::ast::CastTarget::Named(crate::default_text::type_name(t)),
+            },
+        };
+        let args = if array_first {
+            [arr.clone(), typed]
+        } else {
+            [typed, arr.clone()]
+        };
+        return Some(super::eval_function_call_arm(name, &args, row, ctx));
+    }
     if !declared(arr, ctx).is_some_and(is_array) || declared(elem, ctx).is_none() {
         return None;
     }
@@ -91,6 +122,7 @@ pub(super) fn append_call(
     };
     Some(match concat((a, &l), (b, &r), ctx) {
         Some(v) if l.is_null() && r.is_null() => v,
-        _ => super::functions::apply_function(name, &[l, r], ctx),
+        _ => super::datetime_array::concat((a, &l), (b, &r), ctx)
+            .map_or_else(|| super::functions::apply_function(name, &[l, r], ctx), Ok),
     })
 }

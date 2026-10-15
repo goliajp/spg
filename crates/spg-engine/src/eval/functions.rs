@@ -5743,20 +5743,7 @@ fn apply_function_dispatch(
                 }
             };
             match arr_v {
-                Value::Null => match el_v {
-                    Value::Null => Ok(Value::Null),
-                    Value::Text(s) => Ok(push_text(&[], Some(s.to_string()))),
-                    Value::Int(_) | Value::SmallInt(_) => {
-                        Ok(push_int(&[], as_i32(el_v).unwrap()))
-                    }
-                    Value::BigInt(n) => Ok(push_bigint(&[], Some(*n))),
-                    other => Err(EvalError::TypeMismatch {
-                        detail: format!(
-                            "{name}(): unsupported element type {}",
-                            crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                        ),
-                    }),
-                },
+                Value::Null if el_v.is_null() => Ok(Value::Null),
                 Value::TextArray(items) => match el_v {
                     Value::Null => Ok(push_text(items, None)),
                     Value::Text(s) => Ok(push_text(items, Some(s.to_string()))),
@@ -5785,12 +5772,14 @@ fn apply_function_dispatch(
                         ),
                     }),
                 },
-                other => Err(EvalError::TypeMismatch {
-                    detail: format!(
-                        "{name}() array arg must be an array, got {}",
-                        crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                    ),
-                }),
+                other => super::binop::array_concat::with_element(&other.clone().into_owned(), &el_v.clone().into_owned(), prepend).ok_or_else(
+                    || EvalError::TypeMismatch {
+                        detail: format!(
+                            "{name}() array arg must be an array, got {}",
+                            crate::conversions::pg_type_name_for_error_opt(other.data_type())
+                        ),
+                    },
+                ),
             }
         }
         // v7.37.17 (17.6 siblings) — array_cat(arr1, arr2)

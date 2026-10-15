@@ -38,6 +38,7 @@ mod user_types;
 pub(crate) use user_types::{apply_domain_constraints, apply_enum_cast};
 mod collations;
 mod datetime;
+mod datetime_array;
 pub(crate) mod dml_session;
 mod encoding;
 mod encodings;
@@ -731,6 +732,7 @@ pub(crate) fn session_read_temporal_text(
     coercion: Option<&SessionCoercion>,
 ) -> Value<'static> {
     use spg_storage::DataType as D;
+    let v = datetime_array::assign(v, target, coercion);
     let Some(c) = coercion else { return v };
     if c.order == DateOrder::Mdy {
         return v;
@@ -2718,6 +2720,9 @@ fn eval_cast_arm(
     if let (CastTarget::TsQuery, Value::Text(s)) = (target, &v) {
         return textsearch::cast_to_tsquery(s, ctx);
     }
+    if let Some(v) = datetime_array::cast(&v, target, ctx) {
+        return Ok(v);
+    }
     if !ctx.mysql_dialect && !matches!(v, Value::Null) {
         cast_exists::refuse_missing(expr, target, &v, ctx.columns)?;
     }
@@ -3261,6 +3266,9 @@ fn eval_array_arm(
     for elem in items {
         materialised.push(eval_expr(elem, row, ctx)?);
     }
+    if let Some(v) = datetime_array::constructor(items, &materialised, row, ctx)? {
+        return Ok(v);
+    }
     // elements that are all 1-D arrays of one length build a 2-D array; rows
     // other than int or bigint arrays render into the text 2-D form
     let all_arrays = !materialised.is_empty()
@@ -3286,12 +3294,8 @@ fn eval_array_arm(
                     .into(),
             });
         }
-        // v7.39 (read01 round 75) — all-BOOL rows build a real `bool[][]`. BOOL is
-        // the one element type whose ARRAY rendering (`t`) differs from its
-        // scalar one (`true`), so the text-backed 2-D could not be right for it:
-        // `ARRAY[ARRAY[true,false]]::text` wants `{{t,f}}` while `[1][2]::text`
-        // wants `false`. Every other type renders the same either way — which is
-        // why this is the only typed 2-D SPG needs.
+        // bool is the one element type whose array form (`t`) differs from
+        // its scalar one (`true`), so its rows cannot share the text 2-D form
         if materialised
             .iter()
             .all(|v| matches!(v, Value::BoolArray(_)))
@@ -3316,13 +3320,8 @@ fn eval_array_arm(
                 .into_iter()
                 .map(|v| match v {
                     Value::TextArray(r) => r,
-                    // Any other element type renders into the text 2-D form,
-                    // element by element. SPG has no typed 2-D storage beyond
-                    // int / bigint / text, so a bool 2-D array IS text — and the
-                    // SCALAR rendering is the one to use: `(arr)[1][2]::text`
-                    // must read `false`, as in PG. (`pg_typeof` reporting
-                    // `text[]` rather than `boolean[]` is the recorded residual;
-                    // a typed 2-D needs new storage variants.)
+                    // any other element type renders into the text 2-D form
+                    // element by element, in its scalar rendering
                     other => {
                         let n = values::array_len(&other).unwrap_or(0);
                         (0..n)
@@ -3356,13 +3355,7 @@ fn eval_array_arm(
             .collect();
         return Ok(Value::IntArray2D(rows));
     }
-    // v7.39 (read01 round 72) — a HOMOGENEOUS array of a non-numeric, non-text
-    // type keeps that type, and is unambiguous, so it is decided BEFORE the
-    // numeric/text unification below. Everything outside the numeric ladder and
-    // text used to fall into that loop's `_ => has_text = true` — a silent
-    // degradation, not a decision: `ARRAY[true, false]` came back as `text[]`.
-    // It usually LOOKED right (array_to_string renders `t` either way), which is
-    // exactly what let it sit; the array FUNCTIONS are what tripped over it.
+    // an array of one type outside the numeric ladder keeps that type
     if let Some(v) = values::homogeneous_typed_array(&materialised) {
         return Ok(crate::describe::upgrade_timestamptz_array(
             v,
@@ -3370,18 +3363,10 @@ fn eval_array_arm(
             ctx.columns,
         ));
     }
-    // PG resolves an ARRAY constructor's elements to ONE element type and refuses the constructor
-    // when they have no common one: `ARRAY[1, 'a'::text]` is "ARRAY types integer and text cannot
-    // be matched". SPG degraded to `text[]` instead, so `ARRAY[1, true]` came back as `{1,t}` — a
-    // column of rendered strings that then behaved like text everywhere downstream. Same rule (and
-    // the same untyped-literal subtlety) as the set-operation resolution in round 233: a bare
-    // string literal is PG's `unknown` and takes the other elements' type, so it is identified from
-    // the SYNTAX, not from the value's runtime type.
+    // the elements resolve to one type or the constructor is refused; an
+    // untyped literal, told by its syntax, takes the others' type
     unify_array_elements(items, &mut materialised)?;
-    // Coercing the untyped elements can make the array homogeneous
-    // (`ARRAY[true,'t']` becomes two booleans), so re-try the typed-array
-    // path before falling into the numeric/text ladder below — otherwise
-    // the now-uniform boolean array would still degrade to text[].
+    // coercing the untyped elements can make the array homogeneous
     if let Some(v) = values::homogeneous_typed_array(&materialised) {
         return Ok(crate::describe::upgrade_timestamptz_array(
             v,
@@ -3665,6 +3650,9 @@ fn eval_concat_arm(
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
     use spg_sql::ast::BinOp;
+    if let Some(v) = datetime_array::concat((lhs, &l), (rhs, &r), ctx) {
+        return Ok(v);
+    }
     if !ctx.mysql_dialect
         && let Some(v) = null_array_concat::concat((lhs, &l), (rhs, &r), ctx)
             .or_else(|| textsearch::literal_beside_tsquery(BinOp::Concat, (lhs, &l), (rhs, &r)))

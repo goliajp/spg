@@ -84,14 +84,14 @@ fn a_plain_timestamp_array_is_left_alone() {
         one(&mut e, "SELECT ARRAY['2020-01-01 10:00:00'::timestamp]"),
         "{\"2020-01-01 10:00:00\"}"
     );
-    // A mixed constructor resolves to the plain type, and stays plain.
+    // a mixed constructor resolves to timestamptz, as on PostgreSQL 18.6
     assert_eq!(
         one(
             &mut e,
             "SELECT pg_typeof(ARRAY['2020-01-01 10:00:00'::timestamp, \
              '2020-06-01 10:00:00+02'::timestamptz])"
         ),
-        "timestamp without time zone[]"
+        "timestamp with time zone[]"
     );
 }
 

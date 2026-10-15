@@ -195,6 +195,7 @@ mod e2e_database_listing_900;
 mod e2e_database_numbers_920;
 mod e2e_database_size_920;
 mod e2e_date_minus_literal_920;
+mod e2e_datetime_arrays_920;
 mod e2e_ddl_error_positions_920;
 mod e2e_declared_types_binary_900;
 mod e2e_default_privileges_920;
