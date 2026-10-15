@@ -1,0 +1,172 @@
+//! A view binds the user functions it calls and the user types it casts to
+//! when it is made, as PostgreSQL 18.6 does: a call or cast is kept with
+//! its schema, so the view reads the same objects under any search path,
+//! follows a function's rename or move, and is written back bare wherever
+//! the path finds that same object by its bare name.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_sql::ast::{CastTarget, Expr, SelectStatement, Statement};
+use spg_sql::namespace::{bare_of, is_qualified, schema_of};
+use spg_storage::{Catalog, FunctionDef};
+
+use crate::Engine;
+
+fn each_node(s: &mut SelectStatement, f: &mut dyn FnMut(&mut Expr)) {
+    walk(s, &core::cell::RefCell::new(f));
+}
+
+fn walk(s: &mut SelectStatement, f: &core::cell::RefCell<&mut dyn FnMut(&mut Expr)>) {
+    let _ = crate::substitute::walk_select_exprs_mut(s, &mut |e| {
+        let Ok(()) = e.for_each_node_mut::<core::convert::Infallible>(
+            &mut |n| {
+                (*f.borrow_mut())(n);
+                Ok(())
+            },
+            &mut |sub| {
+                walk(sub, f);
+                Ok(())
+            },
+        );
+        Ok(())
+    });
+}
+
+fn arity(f: &FunctionDef) -> usize {
+    spg_storage::signature::identity_types(&f.args_repr).len()
+}
+
+/// The user function a bare call reaches: the one of its arity on the path,
+/// or among several the one declared with the arguments' own types. A name
+/// a built-in function also has is left to the call.
+fn user_call<'c>(cat: &'c Catalog, name: &str, args: &[Expr]) -> Option<&'c FunctionDef> {
+    if crate::system_catalog::has_builtin_named(name) {
+        return None;
+    }
+    let all = cat.functions_on_path(name);
+    let candidates: Vec<&FunctionDef> =
+        all.into_iter().filter(|f| arity(f) == args.len()).collect();
+    match candidates.as_slice() {
+        [one] => Some(one),
+        many => many.iter().copied().find(|f| {
+            let declared = spg_storage::signature::identity_types(&f.args_repr);
+            declared.iter().zip(args).all(|(d, a)| {
+                let dt = crate::conversions::type_name_to_data_type(d);
+                dt.is_some() && crate::describe::describe_expr_type(a, &[]) == dt
+            })
+        }),
+    }
+}
+
+/// The user type a bare cast target names, by key; a built-in type's name
+/// is left as it is.
+fn user_type(cat: &Catalog, ty: &str) -> Option<String> {
+    if crate::conversions::regtype_name_to_oid(ty).is_some() {
+        return None;
+    }
+    cat.user_type_key(ty)
+}
+
+/// Bind each bare call to a user function and each cast to a user type in
+/// a view body being stored.
+pub(crate) fn bind_routines(s: &mut SelectStatement, cat: &Catalog) {
+    each_node(s, &mut |n| match n {
+        Expr::FunctionCall { name, args, .. } if !is_qualified(name) => {
+            if let Some(f) = user_call(cat, name, args) {
+                *name = f.written_name();
+            }
+        }
+        Expr::Cast {
+            target: CastTarget::Named(ty),
+            ..
+        } if !is_qualified(ty) => {
+            if let Some(key) = user_type(cat, ty) {
+                *ty = spg_sql::namespace::written_key(&key);
+            }
+        }
+        _ => {}
+    });
+}
+
+/// Write each bound call and cast of a view body bare where `cat`'s search
+/// path finds the same function or type by its bare name.
+pub(crate) fn write_routines_for_path(s: &mut SelectStatement, cat: &Catalog) {
+    each_node(s, &mut |n| match n {
+        Expr::FunctionCall { name, args, .. } if is_qualified(name) => {
+            let (schema, bare) = (schema_of(name), bare_of(name));
+            let reached = cat
+                .functions_on_path(bare)
+                .into_iter()
+                .find(|f| arity(f) == args.len());
+            if !crate::system_catalog::has_builtin_named(bare)
+                && reached.is_some_and(|f| f.schema() == schema)
+            {
+                *name = String::from(bare);
+            }
+        }
+        Expr::Cast {
+            target: CastTarget::Named(ty),
+            ..
+        } if is_qualified(ty) => {
+            let key = spg_sql::namespace::qualified_key(schema_of(ty), bare_of(ty));
+            if user_type(cat, bare_of(ty)).is_some_and(|k| k == key) {
+                *ty = String::from(bare_of(ty));
+            }
+        }
+        _ => {}
+    });
+}
+
+impl Engine {
+    /// Before function `fkey` is renamed to `name` in `schema`, the view
+    /// bodies whose calls reach it, rewritten to call it there; the caller
+    /// stores them once the function has moved.
+    pub(crate) fn views_calling_renamed(
+        &self,
+        fkey: &str,
+        schema: &str,
+        name: &str,
+    ) -> Vec<(String, String, bool)> {
+        let cat = self.active_catalog();
+        let to = spg_sql::namespace::written_key(&spg_sql::namespace::qualified_key(schema, name));
+        let views = cat.views_all().iter().map(|(k, d)| (k, &d.body, false));
+        let matviews = cat.materialized_views().iter().map(|(k, b)| (k, b, true));
+        let mut out = Vec::new();
+        for (view, body, materialized) in views.chain(matviews) {
+            let Ok(Statement::Select(mut sel)) = spg_sql::parser::parse_statement(body) else {
+                continue;
+            };
+            let mut hit = false;
+            each_node(&mut sel, &mut |n| {
+                if let Expr::FunctionCall { name, args, .. } = n
+                    && is_qualified(name)
+                    && self.call_resolves_to(name, args, fkey)
+                {
+                    name.clone_from(&to);
+                    hit = true;
+                }
+            });
+            if hit {
+                out.push((
+                    view.clone(),
+                    alloc::format!("{}", Statement::Select(sel)),
+                    materialized,
+                ));
+            }
+        }
+        out
+    }
+
+    /// Store view bodies [`Self::views_calling_renamed`] rewrote.
+    pub(crate) fn store_view_bodies(&mut self, bodies: Vec<(String, String, bool)>) {
+        let cat = self.active_catalog_mut();
+        for (view, body, materialized) in bodies {
+            if materialized {
+                cat.set_materialized_view_body(&view, body);
+            } else {
+                cat.set_view_body(&view, body);
+            }
+        }
+    }
+}

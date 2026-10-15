@@ -440,25 +440,12 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
                 parent,
             )
         }
-        // A varchar column handed to a function is printed with the
-        // implicit cast PG applies (`length((name)::text)`): SPG's catalog
-        // functions over character data all take text.
-        //
-        // 9.0.0 — and the arguments are analysed like any other operand,
-        // so a literal among them carries its type (`COALESCE(a,
-        // 'z'::text)`) and a nested expression is rendered by this file
-        // rather than printed back as written (`lower(('Q'::text ||
-        // a))`). Four calls are keywords in PostgreSQL's deparse and come
-        // back upper case; every other name is already lower-cased by the
-        // parser, as PG's catalog spells a built-in.
+        // A varchar argument carries PG's implicit `::text`, and arguments
+        // are analysed like any operand (`COALESCE(a, 'z'::text)`); four
+        // calls are keywords PG's deparse writes in capitals.
         Expr::FunctionCall { name, args, .. } => {
-            // Only the four whose result type IS their arguments' type
-            // take a sibling's. An ordinary function's parameter type is
-            // its own — PostgreSQL prints `to_tsvector('simple'::regconfig,
-            // doc)`, not `::text` — and SPG has no per-argument type to
-            // read (`pg_proc.proargtypes` is empty and `arity.rs` counts
-            // arguments without typing them), so a literal argument is
-            // left as written rather than typed from the wrong place.
+            // only those four take a sibling's type; SPG has no declared
+            // parameter types to type any other literal argument from
             let sibling_typed =
                 matches!(name.as_str(), "coalesce" | "nullif" | "greatest" | "least");
             let ty = sibling_typed
@@ -473,6 +460,11 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
                 "nullif" => "NULLIF",
                 "greatest" => "GREATEST",
                 "least" => "LEAST",
+                other if spg_sql::namespace::is_qualified(other) => &format!(
+                    "{}.{}",
+                    crate::eval::strings::pg_quote_ident(spg_sql::namespace::schema_of(other)),
+                    crate::eval::strings::pg_quote_ident(spg_sql::namespace::bare_of(other))
+                ),
                 other => other,
             };
             format!("{spelled}({})", rendered.join(", "))

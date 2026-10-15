@@ -252,16 +252,9 @@ fn for_each_relation_ref(
     }
 }
 
-/// 9.0.2 (C9) — bind a view body's relation names when the view is
-/// CREATED, as PostgreSQL does.
-///
-/// SPG stored the text and resolved it on every read, so the rows a view
-/// returned depended on the READER's `search_path`. Measured by sentori on
-/// 9.0.1 with a `t` in `public` and in `sa`, under `search_path = sa,
-/// public`: `CREATE VIEW sa.v1 AS SELECT … FROM public.t` read `sa`'s
-/// table, and `CREATE VIEW sa.v3 AS SELECT … FROM t` read `public`'s
-/// once the reader's path was `public`. PostgreSQL 18.6 reads `public`
-/// for v1 and `sa` for v3, under every path.
+/// Bind a view body's relation names when the view is created, as
+/// PostgreSQL does, so the view reads the same relations under any
+/// reader's `search_path`.
 pub(crate) fn bind_relations(s: &mut SelectStatement, cat: &Catalog) {
     for_each_relation_ref(s, &[], &mut |t, _| {
         if let Some(key) = stored_relation_key(cat, &t.name, t.qualified) {
@@ -296,8 +289,12 @@ pub(crate) fn qualify_expr(e: &mut Expr, cat: &Catalog, ctes: &[String]) -> bool
     let Ok(()) = e.for_each_node_mut::<core::convert::Infallible>(
         &mut |node| {
             match node {
+                // the path finds it, so only `public`, which is off the path,
+                // needs its schema written
                 Expr::FunctionCall { name, .. } if !spg_sql::namespace::is_qualified(name) => {
-                    if let Some(f) = cat.functions_on_path(name).first() {
+                    if let Some(f) = cat.functions_on_path(name).first()
+                        && f.schema() == spg_sql::namespace::PUBLIC
+                    {
                         *name = f.written_name();
                         changed.set(true);
                     }
@@ -312,7 +309,9 @@ pub(crate) fn qualify_expr(e: &mut Expr, cat: &Catalog, ctes: &[String]) -> bool
                     target: CastTarget::Named(ty),
                     ..
                 } if !spg_sql::namespace::is_qualified(ty) => {
-                    if let Some(key) = cat.user_type_key(ty) {
+                    if let Some(key) = cat.user_type_key(ty)
+                        && spg_sql::namespace::schema_of(&key) == spg_sql::namespace::PUBLIC
+                    {
                         *ty = spg_sql::namespace::written_key(&key);
                         changed.set(true);
                     }

@@ -42,6 +42,7 @@ mod type_attributes;
 mod type_drop;
 mod types;
 mod view_columns;
+pub(crate) mod view_routines;
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -5894,6 +5895,7 @@ impl Engine {
         let mut body = s.body;
         self.expand_view_wildcards(&mut body)?;
         crate::qualify::bind_relations(&mut body, self.active_catalog());
+        view_routines::bind_routines(&mut body, self.active_catalog());
         self.bind_ts_configs(&mut body);
         let body_repr = alloc::format!("{}", spg_sql::ast::Statement::Select(body));
         let def = spg_storage::ViewDef {
@@ -6161,11 +6163,14 @@ impl Engine {
                 let key = self
                     .routine_or_builtin(name, args)?
                     .ok_or_else(|| crate::drop_routine::function_missing(name, args))?;
-                let new_key = self.active_catalog().functions().get(&key).map(|f| {
+                let f = self.active_catalog().functions().get(&key).cloned();
+                let new_key = f.as_ref().map(|f| {
                     let renamed = spg_sql::namespace::qualified_key(f.schema(), new_name);
                     spg_storage::function_signature_key(&renamed, &f.args_repr)
                 });
+                let views = f.map(|f| self.views_calling_renamed(&key, f.schema(), new_name));
                 self.active_catalog_mut().rename_function(&key, new_name);
+                self.store_view_bodies(views.unwrap_or_default());
                 if let Some(k) = new_key {
                     self.give_back_builtin(&k);
                 }
@@ -6668,21 +6673,13 @@ impl Engine {
                 ),
             )));
         }
-        // Render the body to canonical form for the registry.
-        // 9.0.0 (D9) — with `*` expanded, as PostgreSQL stores it for a
-        // materialized view too (measured on 18.6: `CREATE MATERIALIZED
-        // VIEW mv AS SELECT * FROM mvt` reads back `SELECT a, b FROM
-        // mvt`). A matview's shape is fixed by its own contents anyway;
-        // what the expansion fixes here is the DEFINITION a dump
-        // carries, and the column dependency `DROP COLUMN` reads.
+        // stored as PostgreSQL analyses it: `*` expanded, names bound
         let mut mat_body = s.body.clone();
         self.expand_view_wildcards(&mut mat_body)?;
         self.bind_ts_configs(&mut mat_body);
+        view_routines::bind_routines(&mut mat_body, self.active_catalog());
         let body_repr = alloc::format!("{}", spg_sql::ast::Statement::Select(mat_body));
-        // Execute the body to learn the columns. With WITH DATA we
-        // also materialise the rows; with WITH NO DATA we only need
-        // the schema, so re-use a LIMIT 0 wrap to keep the column
-        // inference path uniform without paying for the rows.
+        // the body runs to learn the columns (and, WITH DATA, the rows)
         let result = self.exec_select_cancel(&s.body, CancelToken::none())?;
         let (mut cols, rows) = match result {
             QueryResult::Rows { columns, rows } => (columns, rows),

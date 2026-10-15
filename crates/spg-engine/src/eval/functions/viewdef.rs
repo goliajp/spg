@@ -61,6 +61,7 @@ pub(crate) fn pg_viewdef_render_in(
         (Some(cat), _) => {
             crate::qualify::qualify_select(&mut stmt, cat, &[]);
             crate::ddl::ts_config_binding::write_configs_for_path(&mut stmt, cat);
+            crate::ddl::view_routines::write_routines_for_path(&mut stmt, cat);
             qualified_body = alloc::format!("{}", spg_sql::ast::Statement::Select(stmt.clone()));
             qualified_body.as_str()
         }
@@ -70,6 +71,7 @@ pub(crate) fn pg_viewdef_render_in(
         (None, Some(cat)) => {
             crate::qualify::write_relations_for_path(&mut stmt, cat, false);
             crate::ddl::ts_config_binding::write_configs_for_path(&mut stmt, cat);
+            crate::ddl::view_routines::write_routines_for_path(&mut stmt, cat);
             qualified_body = alloc::format!("{}", spg_sql::ast::Statement::Select(stmt.clone()));
             qualified_body.as_str()
         }

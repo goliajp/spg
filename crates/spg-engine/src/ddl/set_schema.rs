@@ -142,7 +142,11 @@ impl Engine {
             .routine_or_builtin(name, args)?
             .ok_or_else(|| crate::drop_routine::function_missing(name, args))?;
         let def = self.active_catalog().functions().get(&key).cloned();
+        let views = def
+            .as_ref()
+            .map(|f| self.views_calling_renamed(&key, schema, f.bare_name()));
         if let Some(moved) = self.active_catalog_mut().move_function(&key, schema) {
+            self.store_view_bodies(views.unwrap_or_default());
             self.give_back_builtin(&moved);
             return Ok(());
         }
