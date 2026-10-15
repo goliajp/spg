@@ -122,3 +122,68 @@ fn a_call_a_built_in_answers_stays_with_the_built_in() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+/// A view casting to a user type, or to its array, follows the type's
+/// rename and move, and DROP TYPE lists it among the type's other uses in
+/// the order they were made.
+#[test]
+fn a_view_follows_the_types_it_casts_to() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    for sql in [
+        "CREATE SCHEMA s",
+        "CREATE TYPE s.st AS ENUM ('x', 'y')",
+        "CREATE VIEW v AS SELECT 'x'::s.st AS e",
+        "CREATE TABLE tc (c s.st)",
+        "CREATE MATERIALIZED VIEW mv AS SELECT 'y'::s.st AS e",
+        "SET search_path = s, public",
+        "CREATE VIEW public.v2 AS SELECT 'y'::st AS e, '{x}'::st[] AS a",
+        "RESET search_path",
+        "CREATE TYPE mood AS ENUM ('ok')",
+        "CREATE VIEW v3 AS SELECT '{ok}'::mood[] AS a, 'ok'::mood AS m",
+        "ALTER TYPE s.st RENAME TO st2",
+    ] {
+        ok(&mut s, sql);
+    }
+    let mut child = across_restarts(&dir, child, |s| {
+        assert_eq!(one(s, "SELECT * FROM v, v2"), "x|y|{x}");
+        assert_eq!(
+            one(s, "SELECT pg_get_viewdef('v2'::regclass)"),
+            " SELECT 'y'::s.st2 AS e,\n    '{x}'::s.st2[] AS a;"
+        );
+        assert_eq!(
+            one(s, "SELECT pg_get_viewdef('v3'::regclass)"),
+            " SELECT '{ok}'::mood[] AS a,\n    'ok'::mood AS m;"
+        );
+    });
+    let mut s = reconnect(&dir);
+    ok(&mut s, "CREATE SCHEMA s3");
+    ok(&mut s, "ALTER TYPE s.st2 SET SCHEMA s3");
+    assert_eq!(one(&mut s, "SELECT * FROM v, v2, mv"), "x|y|{x}|y");
+    assert_eq!(
+        one(&mut s, "SELECT pg_get_viewdef('v2'::regclass)"),
+        " SELECT 'y'::s3.st2 AS e,\n    '{x}'::s3.st2[] AS a;"
+    );
+    let (msg, detail) = err_detail(&mut s, "DROP TYPE s3.st2");
+    assert_eq!(
+        msg,
+        "2BP01 cannot drop type s3.st2 because other objects depend on it"
+    );
+    assert_eq!(
+        detail,
+        "view v depends on type s3.st2\n\
+         column c of table tc depends on type s3.st2\n\
+         materialized view mv depends on type s3.st2\n\
+         view v2 depends on type s3.st2"
+    );
+    ok(&mut s, "DROP TYPE s3.st2 CASCADE");
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT count(*) FROM pg_class WHERE relname IN ('v', 'v2', 'mv')"
+        ),
+        "0"
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

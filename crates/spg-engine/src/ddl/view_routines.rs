@@ -68,6 +68,15 @@ fn user_type(cat: &Catalog, ty: &str) -> Option<String> {
     cat.user_type_key(ty)
 }
 
+/// A cast target as the type it names and its array suffix: the parser
+/// writes `mood[]` as `mood_array`, unless a type has that very name.
+fn element_of<'t>(cat: &Catalog, ty: &'t str) -> (&'t str, &'static str) {
+    match ty.strip_suffix("_array").or_else(|| ty.strip_suffix("[]")) {
+        Some(base) if user_type(cat, ty).is_none() => (base, "[]"),
+        _ => (ty, ""),
+    }
+}
+
 /// Bind each bare call to a user function and each cast to a user type in
 /// a view body being stored.
 pub(crate) fn bind_routines(s: &mut SelectStatement, cat: &Catalog) {
@@ -81,8 +90,10 @@ pub(crate) fn bind_routines(s: &mut SelectStatement, cat: &Catalog) {
             target: CastTarget::Named(ty),
             ..
         } if !is_qualified(ty) => {
-            if let Some(key) = user_type(cat, ty) {
-                *ty = spg_sql::namespace::written_key(&key);
+            let (base, array) = element_of(cat, ty);
+            if let Some(key) = user_type(cat, base) {
+                let array = if array.is_empty() { "" } else { "_array" };
+                *ty = alloc::format!("{}{array}", spg_sql::namespace::written_key(&key));
             }
         }
         _ => {}
@@ -109,9 +120,11 @@ pub(crate) fn write_routines_for_path(s: &mut SelectStatement, cat: &Catalog) {
             target: CastTarget::Named(ty),
             ..
         } if is_qualified(ty) => {
-            let key = spg_sql::namespace::qualified_key(schema_of(ty), bare_of(ty));
-            if user_type(cat, bare_of(ty)).is_some_and(|k| k == key) {
-                *ty = String::from(bare_of(ty));
+            let (base, array) = element_of(cat, ty);
+            let key = spg_sql::namespace::qualified_key(schema_of(base), bare_of(base));
+            if user_type(cat, bare_of(base)).is_some_and(|k| k == key) {
+                let array = if array.is_empty() { "" } else { "_array" };
+                *ty = alloc::format!("{}{array}", bare_of(base));
             }
         }
         _ => {}
@@ -145,6 +158,51 @@ impl Engine {
                 {
                     name.clone_from(&to);
                     hit = true;
+                }
+            });
+            if hit {
+                out.push((
+                    view.clone(),
+                    alloc::format!("{}", Statement::Select(sel)),
+                    materialized,
+                ));
+            }
+        }
+        out
+    }
+
+    /// The views and materialized views casting to user type `key`, with
+    /// each body rewritten to cast to the type keyed `to` instead when given.
+    pub(crate) fn views_casting_to(
+        &self,
+        key: &str,
+        to: Option<&str>,
+    ) -> Vec<(String, String, bool)> {
+        let cat = self.active_catalog();
+        let to = to.map(spg_sql::namespace::written_key);
+        let views = cat.views_all().iter().map(|(k, d)| (k, &d.body, false));
+        let matviews = cat.materialized_views().iter().map(|(k, b)| (k, b, true));
+        let mut out = Vec::new();
+        for (view, body, materialized) in views.chain(matviews) {
+            let Ok(Statement::Select(mut sel)) = spg_sql::parser::parse_statement(body) else {
+                continue;
+            };
+            let mut hit = false;
+            each_node(&mut sel, &mut |n| {
+                if let Expr::Cast {
+                    target: CastTarget::Named(ty),
+                    ..
+                } = n
+                {
+                    let (base, array) = element_of(cat, ty);
+                    let array = if array.is_empty() { "" } else { "_array" };
+                    let written = spg_sql::namespace::qualified_key(schema_of(base), bare_of(base));
+                    if is_qualified(base) && written == key {
+                        hit = true;
+                        if let Some(to) = &to {
+                            *ty = alloc::format!("{to}{array}");
+                        }
+                    }
                 }
             });
             if hit {

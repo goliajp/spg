@@ -45,6 +45,10 @@ pub(super) fn canonical(target: &CastTarget) -> String {
         "timestamp" => zoned("timestamp", false),
         "timetz" => zoned("time", true),
         "time" => zoned("time", false),
+        // a user type's array, which the parser spells `mood_array`
+        _ if arrays.is_empty() && written.ends_with("_array") => {
+            return format!("{}[]", &written[..written.len() - "_array".len()]);
+        }
         // a type of its own spelling (`text`, `date`, a user type)
         _ => return written,
     };

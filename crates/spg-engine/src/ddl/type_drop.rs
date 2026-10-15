@@ -13,6 +13,7 @@ enum Dependent {
     Function(String),
     Cast(String, String),
     Operator(spg_storage::OperatorKey),
+    View(String, bool),
 }
 
 /// `f(mood2[])`: a function by its name and its key's argument types.
@@ -128,6 +129,8 @@ impl Engine {
             Dependent::Function(k) => ("function", function_shown(cat, k)),
             Dependent::Cast(s, t) => ("cast", crate::user_casts::cast_shown(cat, s, t)),
             Dependent::Operator(k) => ("operator", crate::user_operators::signature(cat, k)),
+            Dependent::View(k, true) => ("materialized view", display_key(k)),
+            Dependent::View(k, false) => ("view", display_key(k)),
         };
         if !cascade {
             let mut detail = String::new();
@@ -165,6 +168,12 @@ impl Engine {
                 Dependent::Operator(k) => {
                     self.active_catalog_mut().drop_user_operator(&k);
                 }
+                Dependent::View(k, true) => {
+                    self.exec_drop_materialized_view(&[k], true)?;
+                }
+                Dependent::View(k, false) => {
+                    self.exec_drop_view(&[k], true, true)?;
+                }
             }
         }
         Ok(())
@@ -197,15 +206,38 @@ impl Engine {
                 .map_or(i64::MAX, i64::from),
         };
         // the type's array's uses come first, as PostgreSQL lists them
-        let mut level = cat.type_uses(on);
-        level.sort_by_key(|u| (!self.used_as(u, on).ends_with("[]"), made(u)));
-        for u in level {
-            let shown = self.used_as(&u, on);
-            let domain = match &u {
-                TypeUse::Domain { domain } => Some(domain.clone()),
+        let mut level: Vec<(bool, i64, Dependent)> = cat
+            .type_uses(on)
+            .into_iter()
+            // a materialized view's stored column is the view's, listed below
+            .filter(|u| {
+                !matches!(u, TypeUse::Column { table, .. }
+                    if cat.materialized_views().contains_key(table))
+            })
+            .map(|u| {
+                (
+                    !self.used_as(&u, on).ends_with("[]"),
+                    made(&u),
+                    Dependent::Type(u),
+                )
+            })
+            .collect();
+        // a view casting to the type, in the order it was made among the rest
+        for (view, _, materialized) in self.views_casting_to(on, None) {
+            let oid = crate::system_catalog::relation_oid(cat, &view).unwrap_or(i64::MAX);
+            level.push((true, oid, Dependent::View(view, materialized)));
+        }
+        level.sort_by_key(|(plain, made, _)| (*plain, *made));
+        for (_, _, d) in level {
+            let shown = match &d {
+                Dependent::Type(u) => self.used_as(u, on),
+                _ => display_key(on),
+            };
+            let domain = match &d {
+                Dependent::Type(TypeUse::Domain { domain }) => Some(domain.clone()),
                 _ => None,
             };
-            uses.push((Dependent::Type(u), shown));
+            uses.push((d, shown));
             if let Some(d) = domain {
                 self.collect_type_uses(&d, uses);
             }

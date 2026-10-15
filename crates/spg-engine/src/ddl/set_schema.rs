@@ -128,7 +128,9 @@ impl Engine {
                 "type \"{bare}\" already exists in schema \"{schema}\""
             )));
         }
+        let views = self.views_casting_to(&key, Some(&new_key));
         self.active_catalog_mut().rename_type(&key, &new_key);
+        self.store_view_bodies(views);
         Ok(())
     }
 

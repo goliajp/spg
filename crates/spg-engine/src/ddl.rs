@@ -6138,24 +6138,7 @@ impl Engine {
             K::Aggregate => return self.rename_aggregate(name, args.unwrap_or_default(), new_name),
             K::View => cat.rename_view(name, new_name)?,
             K::MaterializedView => cat.rename_materialized_view(name, new_name)?,
-            K::Type => {
-                // The type keeps its schema.
-                let key = cat
-                    .user_type_key(name)
-                    .unwrap_or_else(|| String::from(name));
-                let renamed = spg_sql::namespace::qualified_key(
-                    spg_sql::namespace::schema_of(&key),
-                    new_name,
-                );
-                if types::type_name_taken(cat, &renamed) {
-                    return Err(types::type_exists(&renamed));
-                }
-                if !cat.rename_type(&key, &renamed) {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "type \"{name}\" does not exist"
-                    )));
-                }
-            }
+            K::Type => return self.rename_user_type(name, new_name),
             K::Sequence => cat.rename_sequence(name, new_name)?,
             K::Schema => return self.rename_schema(name, new_name),
             // the signature picks the overload; a bare name must be unambiguous

@@ -103,6 +103,32 @@ impl Engine {
 }
 
 impl Engine {
+    /// `ALTER TYPE … RENAME TO`: the type keeps its schema, and the views
+    /// casting to it follow it.
+    pub(super) fn rename_user_type(
+        &mut self,
+        name: &str,
+        new_name: &str,
+    ) -> Result<(), EngineError> {
+        let cat = self.active_catalog();
+        let key = cat
+            .user_type_key(name)
+            .unwrap_or_else(|| String::from(name));
+        let renamed =
+            spg_sql::namespace::qualified_key(spg_sql::namespace::schema_of(&key), new_name);
+        if type_name_taken(cat, &renamed) {
+            return Err(type_exists(&renamed));
+        }
+        let views = self.views_casting_to(&key, Some(&renamed));
+        if !self.active_catalog_mut().rename_type(&key, &renamed) {
+            return Err(EngineError::Unsupported(alloc::format!(
+                "type \"{name}\" does not exist"
+            )));
+        }
+        self.store_view_bodies(views);
+        Ok(())
+    }
+
     /// A composite field's stored type and the key of the user type it
     /// names: a composite is resolved through the key, an enum's labels and
     /// a domain's checks hold for the field, and a domain stores its base.
