@@ -84,6 +84,11 @@ fn written(_name: &str) -> Option<String> {
     None
 }
 
+/// The table or view a FROM item named `name` reads, as it was written.
+pub(crate) fn relation_of(name: &str) -> Option<String> {
+    written(name)
+}
+
 /// `pg_typeof(<item>)` when the item is a table or view the statement
 /// reads and no column takes the name; `None` otherwise.
 pub(crate) fn answer(args: &[Expr], ctx: &EvalContext<'_>) -> Option<Value<'static>> {

@@ -449,6 +449,7 @@ mod e2e_operator_functions_920;
 mod e2e_operator_operand_types_920;
 mod e2e_order_by_output_name_920;
 mod e2e_order_by_subquery_item_920;
+mod e2e_outer_whole_row_920;
 mod e2e_owner_checks_920;
 mod e2e_panel_collation_v7395;
 mod e2e_parallel_freezer;

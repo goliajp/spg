@@ -73,6 +73,10 @@ impl Engine {
             };
             sources.push((t.alias.clone().unwrap_or_else(|| t.name.clone()), src));
         }
+        let names_source = |a: &str, c: &spg_sql::ast::ColumnName| {
+            self.col_name_eq(a, &c.name)
+                || (spg_sql::namespace::is_qualified(a) && spg_sql::namespace::bare_of(a) == c.name)
+        };
         let known_here = |c: &spg_sql::ast::ColumnName, ctx: &str| -> bool {
             // a table has the system columns without listing them; a derived
             // table has one only when its select list does
@@ -88,12 +92,7 @@ impl Engine {
             // the first time the select list was checked at all — the
             // other clauses never met the shape because a whole row is
             // something you project, not something you filter on.
-            let names_source = |a: &str| {
-                self.col_name_eq(a, &c.name)
-                    || (spg_sql::namespace::is_qualified(a)
-                        && spg_sql::namespace::bare_of(a) == c.name)
-            };
-            if c.qualifier.is_none() && sources.iter().any(|(a, _)| names_source(a)) {
+            if c.qualifier.is_none() && sources.iter().any(|(a, _)| names_source(a, c)) {
                 return true;
             }
             if let Some(q) = &c.qualifier {
@@ -140,7 +139,8 @@ impl Engine {
                     .iter()
                     .find(|(a, _)| a == q)
                     .is_some_and(|(_, t)| has(t)),
-                None => outer.iter().any(|(_, t)| has(t)),
+                // an outer source's own name is its whole row
+                None => outer.iter().any(|(a, t)| has(t) || names_source(a, c)),
             }
         };
         let known = |c: &spg_sql::ast::ColumnName, ctx: &str| known_here(c, ctx) || in_outer(c);

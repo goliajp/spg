@@ -1783,79 +1783,19 @@ impl Engine {
 }
 
 impl Engine {
-    /// v7.33 (mailrs 7.32.1) — sublink pull-up for aggregate-wrapped
-    /// correlated scalar subqueries. Rewrite
-    ///   AGG( (SELECT j_col FROM t j WHERE j.key = outer.col [AND inner preds]) )
-    /// into a LEFT JOIN plus a plain column reference:
-    ///   AGG(j.j_col) … LEFT JOIN t AS j ON j.key = outer.col [AND inner preds]
-    /// when `t.key` carries a single-column UNIQUE / PRIMARY KEY constraint.
-    /// That constraint guarantees the join matches AT MOST ONE inner row
-    /// per outer row, which is exactly the scalar subquery's at-most-one
-    /// contract (NULL on no match), so the aggregate folds an identical
-    /// per-row value stream — only now the executor streams one join
-    /// instead of splicing a per-row subplan (the R31 path cloned a hollow
-    /// template per outer row: ~24k clones for the mailrs conversation
-    /// aggregation).
+    /// The select-list scalar subquery "latest per key"
+    /// (`(SELECT e FROM i WHERE i.k = o.k AND … ORDER BY s DESC LIMIT 1)`)
+    /// becomes a CTE grouped by `i.k` keeping `(array_agg(e ORDER BY s DESC
+    /// NULLS LAST))[1]`, LEFT JOINed on the key, so it runs once for the
+    /// whole outer scan instead of once per row.
     ///
-    /// Scoped tightly for safety: the subquery must sit inside an aggregate
-    /// argument (so the joined column is always folded, never a bare
-    /// select-list column a GROUP BY would reject); the inner must be a
-    /// single plain-table scan projecting one inner column with exactly one
-    /// `inner.key = outer.col` correlation (both qualified) plus optional
-    /// all-inner predicates; and the select list must have no bare wildcard
-    /// (a join would widen `*`). Anything else is left for the existing
-    /// per-row / batch resolver. Returns true when it rewrote at least one.
-    /// v7.37.4 (A — correlated LIMIT 1 ORDER BY DESC subquery pullup) —
-    /// plan-time rewrite of the "per-key latest" select-list scalar
-    /// subquery pattern:
-    ///
-    /// ```sql
-    /// SELECT outer.k,
-    ///        (SELECT proj_expr FROM inner
-    ///          WHERE inner.k = outer.k AND <non_corr_preds>
-    ///          ORDER BY sort_key DESC LIMIT 1) AS latest_proj
-    ///   FROM outer
-    /// ```
-    ///
-    /// becomes (semantically equivalent, executor-friendly):
-    ///
-    /// ```sql
-    /// WITH __cl1_N AS (
-    ///   SELECT inner.k AS jk,
-    ///          (array_agg(proj_expr ORDER BY sort_key DESC NULLS LAST))[1] AS pj
-    ///     FROM <inner.from>
-    ///    WHERE <non_corr_preds>
-    ///    GROUP BY inner.k
-    /// )
-    /// SELECT outer.k, MAX(__cl1_N.pj) AS latest_proj
-    ///   FROM outer LEFT JOIN __cl1_N ON __cl1_N.jk = outer.k
-    /// ```
-    ///
-    /// The CTE materialises once for the whole outer scan; LEFT JOIN
-    /// on the GROUP-BY-unique `jk` column never multiplies outer rows.
-    /// The `array_agg(... ORDER BY ...)[1]` form reuses the v7.33
-    /// `first_ordered` argmax executor (per-group keep the first row,
-    /// no array build).
-    ///
-    /// Common shape across inbox / feed / timeline applications:
-    /// thread latest message, user latest transaction, device latest
-    /// heartbeat. **Not a mailrs-specific patch** — any client query
-    /// in this shape gets the rewrite.
-    ///
-    /// Acceptance (`try_pull_up_limit_one`):
-    /// - inner: single SELECT, LIMIT 1 + ORDER BY <expr>, no GROUP BY /
-    ///   HAVING / DISTINCT / CTE / UNION / OFFSET, single projection
-    /// - inner FROM: may contain JOINs (INNER) over plain tables; no
-    ///   LATERAL / UNNEST / generate_series / AS OF; no outer reference
-    ///   inside join ON
-    /// - WHERE: exactly one `inner.k = outer.col` (qualified columns)
-    ///   + non-correlated all-inner predicates
-    /// - projection: scalar expression, no aggregates / windows
-    /// - outer: SelectStatement with FROM, no wildcards
-    ///
-    /// Returns true when at least one ScalarSubquery was rewritten.
-    /// Returns false (no-op) when nothing in the statement matches —
-    /// the existing per-row resolver then handles whatever's left.
+    /// Accepted: one inner SELECT with LIMIT 1 and one ORDER BY expression,
+    /// no GROUP BY / HAVING / DISTINCT / CTE / UNION / OFFSET, one scalar
+    /// projection without aggregates or windows; its FROM plain tables
+    /// joined INNER with no outer reference in an ON; WHERE exactly one
+    /// qualified `inner.k = outer.col` plus all-inner predicates; an outer
+    /// SELECT with a FROM and no wildcard. True when anything was rewritten;
+    /// what is left goes to the per-row resolver.
     pub(crate) fn pull_up_correlated_limit_one_subqueries(
         &self,
         stmt: &mut SelectStatement,
@@ -5192,6 +5132,25 @@ fn substitute_in_expr(
                 *e = lit;
                 return;
             }
+        }
+        // the outer relation's own name: its whole row
+        if idx.is_none()
+            && crate::implicit_alias::whole_row_item(ctx.table_alias, ctx.columns, &c.name)
+                .is_some()
+            && let Ok(v) = eval::eval_expr(&Expr::Column(c.clone()), row, ctx)
+            && let Ok(lit) = value_to_literal_expr(v)
+        {
+            // typed as the relation's row, as the outer query reads it
+            *e = match crate::row_typeof::relation_of(&c.name) {
+                Some(rel) => Expr::Cast {
+                    expr: alloc::boxed::Box::new(lit),
+                    target: spg_sql::ast::CastTarget::Named(spg_sql::namespace::key_from_text(
+                        &rel,
+                    )),
+                },
+                None => lit,
+            };
+            return;
         }
     }
     if let Expr::Column(c) = e
