@@ -301,10 +301,8 @@ impl fmt::Display for RoleSpec {
     }
 }
 
-/// 9.0.0 — the object kinds `ALTER … OWNER TO` and `ALTER … RENAME TO`
-/// name besides a table. `Type` covers all three of enum, composite and
-/// domain: which one a name is is the catalog's to say, not the
-/// parser's.
+/// The object kinds `ALTER … OWNER TO` and `ALTER … RENAME TO` name besides
+/// a table; `Type` is an enum, composite or domain, as the catalog says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AlterObjectKind {
     Sequence,
@@ -312,7 +310,6 @@ pub enum AlterObjectKind {
     MaterializedView,
     Type,
     Function,
-    /// 9.2.0
     Schema,
     Conversion,
     Collation,
@@ -321,6 +318,7 @@ pub enum AlterObjectKind {
     Aggregate,
     Database,
     Statistics,
+    Publication,
 }
 
 /// 9.2.0 — a table-level lock mode, as `LOCK TABLE … IN <mode> MODE`
@@ -7069,6 +7067,7 @@ impl fmt::Display for Statement {
                 write!(f, "CREATE PUBLICATION {}", quote_ident(&p.name))?;
                 match &p.scope {
                     PublicationScope::AllTables => f.write_str(" FOR ALL TABLES"),
+                    PublicationScope::ForTables(ts) if ts.is_empty() => Ok(()),
                     PublicationScope::ForTables(ts) => {
                         f.write_str(" FOR TABLE ")?;
                         for (i, t) in ts.iter().enumerate() {

@@ -156,7 +156,7 @@ impl Engine {
         use crate::system_catalog as sc;
         let cat = self.active_catalog();
         Some(match name {
-            "pg_extension" => sc::synth_pg_extension(cat),
+            "pg_extension" => sc::synth_pg_extension(cat, None),
             "pg_language" => sc::synth_pg_language(),
             "pg_am" => sc::synth_pg_am(cat),
             "pg_collation" => {

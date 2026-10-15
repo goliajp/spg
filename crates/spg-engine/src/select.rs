@@ -1437,16 +1437,15 @@ impl Engine {
                         crate::system_catalog::synth_pg_cast(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.39 (round 541) — an empty catalog that exists.
                 "__spg_pg_foreign_table" => {
                     let (schema, rows) = crate::system_catalog::synth_pg_foreign_table();
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 "__spg_pg_extension" => {
-                    let (schema, rows) = synth_pg_extension(self.active_catalog());
+                    let roles = crate::role_directory::RoleDirectory::of(self);
+                    let (schema, rows) = synth_pg_extension(self.active_catalog(), Some(&roles));
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.39 (round 502) — the timezone catalogues.
                 "__spg_pg_timezone_names" => {
                     let (schema, rows) = synth_pg_timezone_names(self);
                     materialise_meta_view(&mut catalog, view, schema, rows)?;

@@ -70,6 +70,12 @@ impl Engine {
         }
         let (name, schema) = (name.clone(), String::from(schema));
         let changed = self.active_catalog_mut().install_extension(&name, &schema);
+        let role = String::from(self.current_role());
+        self.active_catalog_mut().set_object_owner(
+            spg_storage::NonTableKind::Extension,
+            &name,
+            &role,
+        );
         // 9.0.0 — PostgreSQL's parameters arrive with the shared library,
         // and `CREATE EXTENSION` is what loads it: measured on 18.6, the
         // creating session answers `SHOW pg_trgm.similarity_threshold`
@@ -104,6 +110,10 @@ impl Engine {
                 continue;
             }
             if self.active_catalog().extensions().contains_key(name) {
+                let owner = self
+                    .active_catalog()
+                    .object_owner(spg_storage::NonTableKind::Extension, name);
+                self.require_owner(owner, || format!("extension {name}"))?;
                 present.push(name.clone());
             } else if if_exists {
                 self.notice(format!("extension \"{name}\" does not exist, skipping"));
@@ -115,7 +125,9 @@ impl Engine {
         }
         let mut changed = false;
         for name in present {
-            changed |= self.active_catalog_mut().uninstall_extension(&name);
+            let cat = self.active_catalog_mut();
+            changed |= cat.uninstall_extension(&name);
+            cat.clear_object_owner(spg_storage::NonTableKind::Extension, &name);
         }
         Ok(changed && self.catalog_change_is_committed())
     }

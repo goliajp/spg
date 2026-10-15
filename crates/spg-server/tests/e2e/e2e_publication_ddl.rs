@@ -324,7 +324,7 @@ fn show_publications_returns_all_scope_variants_ordered_by_name() {
     expect_cc(&mut s);
     send_query(&mut s, "CREATE TABLE bad (id INT)");
     expect_cc(&mut s);
-    send_query(&mut s, "CREATE PUBLICATION z_all");
+    send_query(&mut s, "CREATE PUBLICATION z_all FOR ALL TABLES");
     expect_cc(&mut s);
     send_query(&mut s, "CREATE PUBLICATION a_list FOR TABLE t1");
     expect_cc(&mut s);

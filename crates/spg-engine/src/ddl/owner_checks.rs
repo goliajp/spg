@@ -166,6 +166,7 @@ impl Engine {
             K::TsDict => return self.require_ts_dict_owner(name),
             K::Schema => return Ok(None),
             K::Statistics => return self.require_statistics_alter(name),
+            K::Publication => return self.require_publication_owner(name).map(|()| None),
         };
         self.require_owner(owner, || what).map(|()| Some(schema))
     }
@@ -203,8 +204,7 @@ impl Engine {
         self.require_key_owner(owned, key, || format!("{word} {}", written(name)))
     }
 
-    /// The collation `found` names, checked as `ALTER` names it (bare) or,
-    /// given the statement's `written` name, as `DROP` does.
+    /// The collation `found` names, named bare as `ALTER` does or as written.
     pub(super) fn require_collation_owner(
         &self,
         found: &super::collations::Found,

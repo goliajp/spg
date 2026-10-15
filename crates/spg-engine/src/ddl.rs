@@ -6139,6 +6139,7 @@ impl Engine {
             K::Database => unreachable!("renamed above"),
             K::Conversion => return self.rename_conversion(name, new_name),
             K::Statistics => return self.rename_statistics(name, new_name),
+            K::Publication => return self.rename_publication(name, new_name),
             K::Collation => return self.rename_collation(name, new_name),
             K::TsConfig => return self.rename_ts_config(name, new_name),
             K::TsDict => return self.rename_ts_dict(name, new_name),
@@ -6217,6 +6218,7 @@ impl Engine {
             K::Schema => return self.alter_schema_owner(name, role),
             K::Conversion => return self.set_conversion_owner(name, role),
             K::Statistics => return self.set_statistics_owner(name, role),
+            K::Publication => return self.set_publication_owner(name, role),
             K::Collation => return self.set_collation_owner(name, role),
             K::TsConfig => return self.set_ts_config_owner(name, role),
             K::TsDict => return self.set_ts_dict_owner(name, role),
@@ -6239,11 +6241,8 @@ impl Engine {
                     .set_object_owner(N::View, name, role);
             }
             K::MaterializedView => {
-                // A materialized view is backed by a real table here, and
-                // that backing table's `schema.owner` is the ONE store
-                // `pg_class.relowner` and `pg_matviews.matviewowner` both
-                // read. Writing an `object_owners` entry instead would
-                // have been a second store that nothing reads.
+                // its backing table's owner is what `pg_class.relowner`
+                // and `pg_matviews.matviewowner` both read
                 if !self
                     .active_catalog()
                     .materialized_views()

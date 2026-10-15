@@ -26,6 +26,7 @@ impl AlterObjectKind {
             Self::Aggregate => "AGGREGATE",
             Self::Database => "DATABASE",
             Self::Statistics => "STATISTICS",
+            Self::Publication => "PUBLICATION",
         }
     }
 
@@ -46,6 +47,7 @@ impl AlterObjectKind {
             Self::Aggregate => "ALTER AGGREGATE",
             Self::Database => "ALTER DATABASE",
             Self::Statistics => "ALTER STATISTICS",
+            Self::Publication => "ALTER PUBLICATION",
         }
     }
 

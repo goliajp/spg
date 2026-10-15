@@ -8094,7 +8094,8 @@ impl Parser {
                 )));
             }
         } else {
-            PublicationScope::AllTables
+            // no FOR clause publishes no table until one is added
+            PublicationScope::ForTables(Vec::new())
         };
         Ok(Statement::CreatePublication(CreatePublicationStatement {
             name,
@@ -10241,6 +10242,7 @@ impl Parser {
             // v6.7.2 — ALTER TABLE t SET hot_tier_bytes = X
             // v7.14.0 — ALTER TABLE ONLY t … strip the `ONLY`.
             Token::Table => return self.parse_alter_table_after_keyword(),
+            Token::Publication => return self.parse_alter_publication(),
             Token::Default => return self.parse_alter_default_privileges(),
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("policy") => {
                 return self.parse_alter_policy_after_keyword();
@@ -10428,8 +10430,7 @@ impl Parser {
             Token::Ident(s) | Token::QuotedIdent(s)
                 if s.eq_ignore_ascii_case("role") || s.eq_ignore_ascii_case("user") =>
             {
-                // NB: the enclosing `match self.advance()` already consumed
-                // ROLE/USER; the cursor is at the name.
+                // ROLE/USER is consumed; the cursor is at the name
                 let name = self.parse_existing_role_name()?;
                 return self.parse_alter_role_tail(name);
             }
@@ -10442,8 +10443,7 @@ impl Parser {
             Token::Ident(s) if s == "text" && self.search_configuration_at(0) => {
                 return self.parse_alter_ts_config();
             }
-            // EVENT TRIGGER / LARGE OBJECT validate the name; the actions
-            // still no-op.
+            // EVENT TRIGGER / LARGE OBJECT validate the name; the actions do nothing
             Token::Ident(s) | Token::QuotedIdent(s)
                 if s.eq_ignore_ascii_case("event")
                     && matches!(self.peek(), Token::Ident(k) if k.eq_ignore_ascii_case("trigger")) =>
@@ -10511,8 +10511,7 @@ impl Parser {
                     "function" => crate::ast::AlterObjectKind::Function,
                     "schema" => crate::ast::AlterObjectKind::Schema,
                     _ => {
-                        // MATERIALIZED VIEW: the second word is already
-                        // known to be `view` by the lookahead.
+                        // MATERIALIZED VIEW: the lookahead saw `view`
                         self.advance();
                         crate::ast::AlterObjectKind::MaterializedView
                     }
@@ -29745,7 +29744,7 @@ mod tests {
             panic!("expected CreatePublication, got {s:?}")
         };
         assert_eq!(p.name, "pub_a");
-        assert_eq!(p.scope, PublicationScope::AllTables);
+        assert_eq!(p.scope, PublicationScope::ForTables(Vec::new()));
     }
 
     #[test]

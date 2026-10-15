@@ -3626,23 +3626,8 @@ pub(crate) fn synth_pg_subscription(eng: &Engine) -> (Vec<ColumnSchema>, Vec<Row
     (schema, rows)
 }
 
-/// v7.37.21 (21.13-b) — synthesise `pg_catalog.pg_publication`.
-/// One row per CREATE PUBLICATION declaration. Logical-replication
-/// subscribers query this at handshake to validate the publication
-/// exists + carries the expected table set.
-///
-/// PG-canonical columns:
-///   * oid (BigInt) — publication OID (synthetic, monotonic)
-///   * pubname (Text)
-///   * pubowner (BigInt) — always 10 (postgres superuser OID)
-///   * puballtables (Bool) — true for `FOR ALL TABLES`
-///   * pubinsert / pubupdate / pubdelete / pubtruncate (Bool) —
-///     SPG publishes all four event types by default; flags
-///     surface true to match PG's default scope
-///   * pubviaroot (Bool) — partition-parent routing (PG 13+);
-///     false for SPG since we route at the engine layer
-/// 9.0.0 (N19) — the shape alone, so the catalog can list this
-/// relation's columns without building its rows.
+/// `pg_publication`'s columns, one row per publication: all four event
+/// kinds are published, and partitions are not routed through their root.
 pub(crate) fn pg_publication_schema() -> Vec<ColumnSchema> {
     alloc::vec![
         ColumnSchema::new("oid", DataType::Oid, false),
@@ -3667,13 +3652,16 @@ pub(crate) fn synth_pg_publication(eng: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
     // Synthetic OID band — pubs land above the table OID band
     // (16384..) and above pg_enum's user band (50_000..).
     let mut oid: i64 = 70_000;
+    let roles = crate::role_directory::RoleDirectory::of(eng);
+    let cat = eng.active_catalog();
     for (name, scope) in eng.publications().iter() {
         oid = oid.saturating_add(1);
         let all_tables = matches!(scope, PublicationScope::AllTables);
+        let owner = cat.object_owner(spg_storage::NonTableKind::Publication, name);
         rows.push(Row::new(alloc::vec![
             Value::BigInt(oid),
             Value::text(name.clone()),
-            Value::BigInt(10),
+            Value::BigInt(roles.owner_oid(owner)),
             Value::Bool(all_tables),
             Value::Bool(true),  // pubinsert
             Value::Bool(true),  // pubupdate
@@ -19215,17 +19203,12 @@ pub(crate) const INSTALLED_EXTENSIONS: &[(&str, &str)] = &[
 /// the table lists those as installed — `SELECT … FROM pg_extension
 /// WHERE extname = 'vector'` probes from PG clients (mailrs embed
 /// round-12) answer truthfully about capability presence.
-pub(crate) fn synth_pg_extension(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    // v7.39 (round 539) — PG18's full eight columns, in its order.
-    // Four were missing and `extnamespace` was the schema's NAME where
-    // PG has its OID, which is what `pg_dump` joins on — so its very
-    // first catalog query failed and no dump ran at all:
-    //   SELECT x.tableoid, x.oid, x.extname, n.nspname, x.extrelocatable,
-    //          x.extversion, x.extconfig, x.extcondition
-    //   FROM pg_extension x JOIN pg_namespace n ON n.oid = x.extnamespace
-    // Values measured on PG18 for an installed extension: owner 10,
-    // namespace 11 (pg_catalog), not relocatable, and NULL for both
-    // array columns.
+pub(crate) fn synth_pg_extension(
+    cat: &Catalog,
+    roles: Option<&crate::role_directory::RoleDirectory>,
+) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
+    // PG18's eight columns in its order; `pg_dump` joins `extnamespace`
+    // to `pg_namespace.oid`, and both array columns are NULL
     let schema = alloc::vec![
         ColumnSchema::new("oid", DataType::Oid, false),
         ColumnSchema::new("extname", DataType::Name, false),
@@ -19248,11 +19231,17 @@ pub(crate) fn synth_pg_extension(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
             .find(|(e, _)| e.eq_ignore_ascii_case(name))
             .map_or("", |(_, v)| v)
     };
+    let owner = |name: &str| {
+        let recorded = cat.object_owner(spg_storage::NonTableKind::Extension, name);
+        roles.map_or(crate::role_directory::BOOTSTRAP_OID, |r| {
+            r.owner_oid(recorded)
+        })
+    };
     let row = |oid: i64, name: &str, namespace: i64, relocatable: bool| {
         Row::new(alloc::vec![
             Value::BigInt(oid),
             Value::text(String::from(name)),
-            Value::BigInt(crate::role_directory::BOOTSTRAP_OID),
+            Value::BigInt(owner(name)),
             Value::BigInt(namespace),
             Value::Bool(relocatable),
             Value::text(String::from(version_of(name))),
@@ -21583,7 +21572,7 @@ pub(crate) fn catalog_relation_columns(name: &str, cat: &Catalog) -> Option<Vec<
         "pg_constraint" => synth_pg_constraint(cat).0,
         "pg_depend" => synth_pg_depend(cat).0,
         "pg_enum" => synth_pg_enum(cat).0,
-        "pg_extension" => synth_pg_extension(cat).0,
+        "pg_extension" => synth_pg_extension(cat, None).0,
         "pg_index" => synth_pg_index_raw(cat).0,
         "pg_inherits" => synth_pg_inherits(cat).0,
         "pg_ts_config" => synth_pg_ts_config(cat, &RoleDirectory::for_shape_only()).0,

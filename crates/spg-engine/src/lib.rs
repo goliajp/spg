@@ -185,6 +185,7 @@ pub(crate) mod partition_walks;
 pub mod plan_cache;
 mod plpgsql;
 mod prepared_params;
+mod publication_owner;
 pub mod publications;
 mod qualify;
 mod qualorder;
@@ -366,10 +367,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
-// the parsed-statement AST, so spg-embedded and spg-sqlx need no spg-sql
-// dependency for the prepare/bind handle
+// the parsed AST, so spg-embedded and spg-sqlx need no spg-sql dependency
 pub use spg_sql::ast::{SelectStatement, Statement as ParsedStatement};
-// the per-row MVCC types, behind one stable name for engine callers
 pub use spg_storage::RowChange;
 pub use spg_storage::row_header::{RowHeader, XMAX_ALIVE, XMIN_FROZEN};
 pub use spg_storage::snapshot::{

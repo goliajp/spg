@@ -5493,15 +5493,13 @@ pub enum NonTableKind {
     /// a schema's owner (its ACL is `schema_acls`)
     Schema,
     Database,
+    Publication,
 }
 
-/// 9.1.1 — a catalog collection that a clone SHARES.
-///
-/// A catalog is cloned on every write (the commit round's pre-image, a
-/// statement's undo point), and until 9.1.1 each clone deep-copied every
-/// one of these — the name index, the dirty sets, and every large
-/// object's bytes among them. Written through [`CowMeta::make_mut`],
-/// which copies only if someone else still holds the value.
+/// A catalog collection that a clone shares, so a clone on every write
+/// (a commit round's pre-image, a statement's undo point) does not copy it.
+/// Written through [`CowMeta::make_mut`], which copies only if someone
+/// else still holds the value.
 ///
 /// Two states rather than a bare `Arc` so that [`Catalog::new`] stays a
 /// `const fn` (a published signature): an empty collection is built
@@ -9896,6 +9894,7 @@ const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
         NonTableKind::IndexOpclass => 7,
         NonTableKind::Schema => 8,
         NonTableKind::Database => 9,
+        NonTableKind::Publication => 10,
     }
 }
 
@@ -9911,6 +9910,7 @@ fn non_table_kind_from_tag(tag: u8) -> Result<NonTableKind, StorageError> {
         7 => NonTableKind::IndexOpclass,
         8 => NonTableKind::Schema,
         9 => NonTableKind::Database,
+        10 => NonTableKind::Publication,
         other => {
             return Err(StorageError::Corrupt(format!(
                 "object owner kind: unknown byte {other}"
@@ -9922,12 +9922,9 @@ fn non_table_kind_from_tag(tag: u8) -> Result<NonTableKind, StorageError> {
 /// v7.37 (round 833) — the codec version to decode a row that
 /// [`encode_row_body_dense`] has just produced.
 ///
-/// That encoder always writes the newest form, and every decoder gate is
-/// a `codec_version >= N` feature test, so a freshly encoded row must be
-/// read at the current version. Cold segments carry their own version in
-/// their header and keep passing that; this is for in-process round
-/// trips — sort runs on temp storage — where the bytes never outlive the
-/// build that wrote them.
+/// That encoder always writes the newest form, so a freshly encoded row is
+/// read at the current version; cold segments carry their own. This is for
+/// in-process round trips (sort runs on temp storage).
 pub const CURRENT_ROW_CODEC_VERSION: u8 = FILE_VERSION;
 /// First version that appends the trailing CRC32C integrity trailer.
 const FILE_VERSION_CRC_TRAILER: u8 = 54;

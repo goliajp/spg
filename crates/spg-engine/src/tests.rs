@@ -1050,7 +1050,8 @@ fn show_publications_returns_one_row_per_publication_ordered_by_name() {
     e.execute("CREATE TABLE t1 (id INT NOT NULL)").unwrap();
     e.execute("CREATE TABLE t2 (id INT NOT NULL)").unwrap();
     e.execute("CREATE TABLE bad (id INT NOT NULL)").unwrap();
-    e.execute("CREATE PUBLICATION z_pub").unwrap();
+    e.execute("CREATE PUBLICATION z_pub FOR ALL TABLES")
+        .unwrap();
     e.execute("CREATE PUBLICATION a_pub FOR TABLE t1, t2")
         .unwrap();
     e.execute("CREATE PUBLICATION m_pub FOR ALL TABLES EXCEPT bad")

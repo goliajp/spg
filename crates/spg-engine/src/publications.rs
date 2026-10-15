@@ -3,20 +3,9 @@
 // module level keeps the spec readable.
 #![allow(clippy::doc_markdown)]
 
-//! v6.1.2 — logical-replication publication catalog.
-//!
-//! In-memory table of publications, owned by the engine. The
-//! catalog persists across restarts via the snapshot envelope's
-//! v3 trailer block (see `crate::lib::build_envelope`). WAL replay
-//! also rebuilds it for free since `CREATE PUBLICATION` rides the
-//! same WAL path as every other DDL.
-//!
-//! Per [`V6_1_DESIGN.md`] §"Architectural deliberations" #1:
-//! treating `spg_publications` as a regular catalog table was
-//! considered but rejected — the v6.1.2 design lands an internal
-//! engine field, so the table-shape catalog stays a future-table
-//! (when `SHOW PUBLICATIONS` and per-publication metadata queries
-//! arrive, v6.1.3 can promote this struct to a virtual table).
+//! Logical-replication publications, an engine table persisted in the
+//! snapshot envelope's trailer and rebuilt by WAL replay like other DDL.
+//! Their owners are in the catalog (`publication_owner`).
 
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
@@ -46,9 +35,7 @@ pub struct Publications {
 #[non_exhaustive]
 pub enum PublicationError {
     DuplicateName(String),
-    /// v6.1.2 raises this only for malformed deserialise input.
-    /// (The DROP path does NOT error on a missing publication —
-    /// PG-compatible silent no-op, returned by `Publications::drop`.)
+    /// Malformed serialised input.
     Corrupt(String),
 }
 
@@ -69,10 +56,7 @@ impl Publications {
         self.inner.contains_key(name)
     }
 
-    /// v6.1.3 — read a publication's scope by name. Returns
-    /// `None` if no such publication; used by `SHOW PUBLICATIONS`
-    /// + the v6.1.5 publisher-side filter to resolve the
-    /// per-record OWNER → publication membership question.
+    /// A publication's scope by name.
     pub fn get(&self, name: &str) -> Option<&PublicationScope> {
         self.inner.get(name)
     }
@@ -98,12 +82,18 @@ impl Publications {
         Ok(())
     }
 
-    /// Returns whether the publication was actually present. Callers
-    /// can choose to surface the no-op or stay silent — the v6.1.2
-    /// PG-compat policy is silent (no-op), so the engine ignores
-    /// this return.
+    /// Whether there was a publication of that name to drop.
     pub fn drop(&mut self, name: &str) -> bool {
         self.inner.remove(name).is_some()
+    }
+
+    /// Give publication `old` the name `new`; `false` when there is no `old`.
+    pub fn rename(&mut self, old: &str, new: &str) -> bool {
+        let Some(scope) = self.inner.remove(old) else {
+            return false;
+        };
+        self.inner.insert(String::from(new), scope);
+        true
     }
 
     // ── serialisation (envelope v3 trailer) ─────────────────────
@@ -238,10 +228,7 @@ impl Engine {
     ///       `"FOR TABLE t1, t2"` /
     ///       `"FOR ALL TABLES EXCEPT t1, t2"`.
     ///   - `table_count` is NULL for `AllTables`, the list length
-    ///     otherwise. NULLability lets clients distinguish "publish
-    ///     everything" from "publish exactly 0 tables" (the v6.1.3
-    ///     parser forbids the empty list, but the column shape is
-    ///     ready for the v6.1.5 publisher-side semantics).
+    ///     otherwise, 0 for a publication of no table.
     pub(crate) fn exec_show_publications(&self) -> QueryResult {
         let columns = alloc::vec![
             ColumnSchema::new("name", DataType::Text, false),
@@ -333,10 +320,12 @@ impl Engine {
             }
             other => other,
         };
+        let name = s.name.clone();
         self.world
             .publications
             .create(s.name, scope)
             .map_err(|e| EngineError::Unsupported(alloc::format!("CREATE PUBLICATION: {e:?}")))?;
+        self.note_publication_owner(&name);
         Ok(QueryResult::CommandOk {
             affected: 1,
             modified_catalog: true,
@@ -354,6 +343,11 @@ impl Engine {
         name: &str,
         if_exists: bool,
     ) -> Result<QueryResult, EngineError> {
+        if self.publications().contains(name) {
+            self.require_publication_owner(name)?;
+            self.active_catalog_mut()
+                .clear_object_owner(spg_storage::NonTableKind::Publication, name);
+        }
         let removed = self.world.publications.drop(name);
         if !removed && !if_exists {
             return Err(EngineError::Unsupported(alloc::format!(
