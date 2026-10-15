@@ -918,6 +918,7 @@ mod e2e_table_row_type_columns_920;
 mod e2e_table_set_schema_920;
 mod e2e_text_jsonb_concat_920;
 mod e2e_text_key_writes_903;
+mod e2e_type_attributes_920;
 mod e2e_user_type_arrays_920;
 mod e2e_values_describe_920;
 mod e2e_view_nested_set_ops_920;

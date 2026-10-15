@@ -5284,18 +5284,17 @@ fn command_tag_for_ast(stmt: &spg_sql::ast::Statement, affected: usize) -> Strin
         Statement::Savepoint(_) => "SAVEPOINT".to_string(),
         Statement::RollbackToSavepoint(_) => "ROLLBACK".to_string(),
         Statement::ReleaseSavepoint(_) => "RELEASE".to_string(),
-        // v7.39 (read01 utils/adt) — PG tags the TYPE family fully.
         Statement::CreateType(_) => "CREATE TYPE".to_string(),
-        Statement::AlterTypeAddValue { .. } => "ALTER TYPE".to_string(),
+        Statement::AlterTypeAddValue { .. } | Statement::AlterTypeAttributes { .. } => {
+            "ALTER TYPE".to_string()
+        }
         Statement::DropType { .. } => "DROP TYPE".to_string(),
         // PG tags CREATE USER as CREATE ROLE (USER is the role alias).
         Statement::CreateUser(_) => "CREATE ROLE".to_string(),
         Statement::DropUser { .. } => "DROP ROLE".to_string(),
-        // v6.1.2 — PG tag for `CREATE PUBLICATION` / `DROP PUBLICATION`.
-        // PG's tag does not include the publication name; we match.
+        // the tag does not name the publication or subscription
         Statement::CreatePublication(_) => "CREATE PUBLICATION".to_string(),
         Statement::DropPublication { .. } => "DROP PUBLICATION".to_string(),
-        // v6.1.4 — symmetric for subscriptions.
         Statement::CreateSubscription(_) => "CREATE SUBSCRIPTION".to_string(),
         Statement::DropSubscription { .. } => "DROP SUBSCRIPTION".to_string(),
         // v7.40.11 — the utility statements, which every one of them

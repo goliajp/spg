@@ -76,42 +76,14 @@ impl Engine {
                         }
                     }
                 }
-                // Resolve each field's ColumnTypeName → DataType.
-                let resolved_fields = fields
-                    .into_iter()
-                    .map(|(fname, fty)| (fname, column_type_to_data_type(fty)))
-                    .collect::<alloc::vec::Vec<_>>();
-                // A field naming a user type keeps its key: a composite is
-                // resolved through it, an enum's labels and a domain's checks
-                // hold for the field, and the type knows it is used here.
-                let cat = self.active_catalog();
-                let field_user_types = field_user_types
-                    .into_iter()
-                    .map(|n| match n {
-                        Some(n) => cat.user_type_key(&n).map(Some).ok_or_else(|| {
-                            EngineError::Unsupported(alloc::format!("type \"{n}\" does not exist"))
-                        }),
-                        None => Ok(None),
-                    })
-                    .collect::<Result<alloc::vec::Vec<_>, _>>()?;
-                for ((_, fty), user) in resolved_fields.iter().zip(&field_user_types) {
-                    match user {
-                        Some(k) => self.require_type_usage(k)?,
-                        None => self.require_data_type_usage(*fty)?,
-                    }
+                let mut resolved_fields = alloc::vec::Vec::with_capacity(fields.len());
+                let mut user_keys = alloc::vec::Vec::with_capacity(fields.len());
+                for ((fname, fty), user) in fields.into_iter().zip(field_user_types) {
+                    let (ty, key) = self.resolve_field_type(fty, user.as_deref())?;
+                    resolved_fields.push((fname, ty));
+                    user_keys.push(key);
                 }
-                // A domain field stores its domain's base type.
-                let resolved_fields = resolved_fields
-                    .into_iter()
-                    .zip(&field_user_types)
-                    .map(|((fname, fty), user)| {
-                        let base = user
-                            .as_deref()
-                            .and_then(|k| cat.domain_types().get(k))
-                            .map_or(fty, |d| d.base_type);
-                        (fname, base)
-                    })
-                    .collect();
+                let field_user_types = user_keys;
                 let def = spg_storage::CompositeDef {
                     name: s.name.clone(),
                     fields: resolved_fields,
@@ -127,6 +99,30 @@ impl Engine {
             affected: 0,
             modified_catalog: self.catalog_change_is_committed(),
         })
+    }
+}
+
+impl Engine {
+    /// A composite field's stored type and the key of the user type it
+    /// names: a composite is resolved through the key, an enum's labels and
+    /// a domain's checks hold for the field, and a domain stores its base.
+    pub(crate) fn resolve_field_type(
+        &self,
+        ty: spg_sql::ast::ColumnTypeName,
+        user: Option<&str>,
+    ) -> Result<(spg_storage::DataType, Option<alloc::string::String>), EngineError> {
+        let cat = self.active_catalog();
+        let ty = column_type_to_data_type(ty);
+        let Some(n) = user else {
+            self.require_data_type_usage(ty)?;
+            return Ok((ty, None));
+        };
+        let key = cat.user_type_key(n).ok_or_else(|| {
+            EngineError::Unsupported(alloc::format!("type \"{n}\" does not exist"))
+        })?;
+        self.require_type_usage(&key)?;
+        let stored = cat.domain_types().get(&key).map_or(ty, |d| d.base_type);
+        Ok((stored, Some(key)))
     }
 }
 

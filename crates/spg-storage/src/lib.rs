@@ -61,6 +61,7 @@ pub mod signature;
 mod statistics_ext;
 mod ts_configs;
 mod ts_dicts;
+mod type_defs;
 mod type_names;
 mod type_refs;
 mod user_casts;
@@ -1758,16 +1759,11 @@ pub struct ColumnSchema {
     /// `DataType::Text` in that case. Persisted in catalog
     /// FILE_VERSION 29+; older catalogs deserialise with None.
     pub user_enum_type: Option<String>,
-    /// v7.17.0 Phase 1.5 — when the column is bound to a user-
-    /// defined DOMAIN (the parser saw an unknown type ident and
-    /// the engine resolved it against `catalog.domain_types`),
-    /// this carries the domain name. `ty` is the domain's base
-    /// type; INSERT/UPDATE re-evaluates the domain's CHECK list
-    /// + NOT NULL against the cell value. Persisted in catalog
-    /// FILE_VERSION 30+; older catalogs deserialise with None.
+    /// The domain the column is declared with: `ty` is its base type, and a
+    /// write checks the domain's constraints. Older catalogs read `None`.
     pub user_domain_type: Option<String>,
-    /// The user-defined composite type the column holds. `ty` stays `Jsonb`
-    /// (the on-disk form) and a read rehydrates a `Value::Composite`.
+    /// The composite type, or table's or view's row type, the column holds.
+    /// `ty` stays `Jsonb` (the on-disk form); a read makes a `Value::Composite`.
     pub user_composite_type: Option<String>,
     /// v7.39 (read01 round 59) — column-level privileges (PG
     /// `pg_attribute.attacl`). `GRANT SELECT (pub) ON t TO dan` lands here and

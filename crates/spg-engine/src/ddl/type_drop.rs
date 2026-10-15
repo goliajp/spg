@@ -174,15 +174,13 @@ impl Engine {
     pub(crate) fn refuse_if_row_type_used(&self, tbl: &str) -> Result<(), EngineError> {
         let cat = self.active_catalog();
         let key = cat.get(tbl).map(|t| t.schema().name.clone());
-        match key.and_then(|k| cat.type_uses(&k).pop()) {
-            Some(TypeUse::Column { table, column }) => {
-                Err(EngineError::Unsupported(alloc::format!(
-                    "cannot alter table \"{}\" because column \"{}.{column}\" uses its row type",
-                    display_key(tbl),
-                    display_key(&table)
-                )))
-            }
-            _ => Ok(()),
+        match key.and_then(|k| self.first_column_using(&k)) {
+            Some((table, column)) => Err(EngineError::Unsupported(alloc::format!(
+                "cannot alter table \"{}\" because column \"{}.{column}\" uses its row type",
+                display_key(tbl),
+                display_key(&table)
+            ))),
+            None => Ok(()),
         }
     }
 
@@ -198,8 +196,9 @@ impl Engine {
                 .oid_of(spg_storage::OidClass::Type, k)
                 .map_or(i64::MAX, i64::from),
         };
+        // the type's array's uses come first, as PostgreSQL lists them
         let mut level = cat.type_uses(on);
-        level.sort_by_key(made);
+        level.sort_by_key(|u| (!self.used_as(u, on).ends_with("[]"), made(u)));
         for u in level {
             let shown = self.used_as(&u, on);
             let domain = match &u {

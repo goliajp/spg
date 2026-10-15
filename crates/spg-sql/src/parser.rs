@@ -779,6 +779,7 @@ mod signature;
 mod statistics;
 mod truncate;
 mod ts_dict;
+mod type_attributes;
 mod user_ops;
 pub use truncate::may_name_long_identifier;
 mod ts_config;
@@ -3863,9 +3864,7 @@ impl Parser {
                 self.advance();
                 self.parse_delete_after_keyword()
             }
-            // v6.0.4: ALTER INDEX <name> REBUILD [WITH (encoding = ...)].
-            // ALTER is not a reserved keyword in the lexer — handled
-            // as a bare ident here.
+            // ALTER is not a reserved keyword in the lexer
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("alter") => {
                 self.advance();
                 self.parse_alter_after_keyword()
@@ -10256,9 +10255,7 @@ impl Parser {
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("sequence") => {
                 return self.parse_alter_sequence_after_keyword();
             }
-            // v7.37 D.55 — ALTER TYPE name ADD VALUE [IF NOT EXISTS] 'label'
-            // [{BEFORE | AFTER} 'existing']. Real enum evolution; other ALTER
-            // TYPE forms (RENAME / OWNER / SET SCHEMA) still no-op below.
+            // ALTER TYPE name ADD VALUE [IF NOT EXISTS] 'label' [{BEFORE | AFTER} 'x']
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("type") => {
                 // NB: the match arm consumed `TYPE` via self.advance(); the
                 // cursor is now at the type name — do NOT advance again.
@@ -10304,9 +10301,10 @@ impl Parser {
                         position,
                     });
                 }
-                // v7.39 (read01 round 49) — `RENAME VALUE 'old' TO 'new'`.
-                // Used to fall into the no-op tail below: accepted, silently
-                // ignored. `RENAME TO <newtype>` keeps falling through.
+                if let Some(stmt) = self.parse_type_attributes(&type_name)? {
+                    return Ok(stmt);
+                }
+                // `RENAME VALUE 'old' TO 'new'`; `RENAME TO <newtype>` is below
                 if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("rename"))
                     && matches!(
                         self.tokens.get(self.pos + 1),

@@ -24,6 +24,7 @@ mod roles;
 mod routine;
 mod schema;
 mod sequence;
+mod type_attributes;
 mod views;
 pub use cast::{CreateCastStatement, DropCastStatement};
 pub use default_privileges::{AlterDefaultPrivilegesStatement, DefaultPrivObjects};
@@ -44,6 +45,7 @@ pub use routine::{
 };
 pub use schema::CreateSchemaStatement;
 pub use sequence::{SeqBound, SequenceDataType, SequenceOptions, SequenceOwnedBy};
+pub use type_attributes::AttributeAction;
 pub use views::{AlterViewOptions, RelOption};
 
 /// `COPY … TO STDOUT` output format. `text` is PG's default
@@ -1140,19 +1142,12 @@ pub enum Statement {
         name: String,
         with_data: bool,
     },
-    /// v7.17.0 Phase 1.3 — `DROP MATERIALIZED VIEW [IF EXISTS]
-    /// name [, name…] [CASCADE | RESTRICT]`. Drops both the
-    /// backing table and the source registry entry.
+    /// `DROP MATERIALIZED VIEW`: the backing table and its source entry.
     DropMaterializedView {
         names: Vec<String>,
         if_exists: bool,
     },
-    /// v7.17.0 Phase 1.4 — `CREATE TYPE name AS ENUM ('a', 'b',
-    /// …)`. Closes the silent-no-op CREATE TYPE story so PG
-    /// dumps that declare enum types load with real constraints
-    /// instead of becoming free-form TEXT. Future kinds
-    /// (composite / range / domain) extend the inner `kind`
-    /// enum.
+    /// `CREATE TYPE name AS ENUM (…)` or `AS (field type, …)`.
     CreateType(CreateTypeStatement),
     /// `COMMENT ON <kind> <name>[(args)] IS { 'text' | NULL }`. `kind` is
     /// lowercase; a column's `name` is `table.column`; `None` removes.
@@ -1173,22 +1168,19 @@ pub enum Statement {
         if_not_exists: bool,
         position: Option<(bool, String)>,
     },
-    /// v7.17.0 Phase 1.4 — `DROP TYPE [IF EXISTS] name [, name…]
-    /// [CASCADE | RESTRICT]`. Removes the matching enum/domain
-    /// from the catalog.
+    /// `ALTER TYPE name` attribute actions on a composite type.
+    AlterTypeAttributes {
+        type_name: String,
+        actions: Vec<AttributeAction>,
+    },
+    /// `DROP TYPE [IF EXISTS] name [, …] [CASCADE | RESTRICT]`.
     DropType {
         names: Vec<String>,
         if_exists: bool,
         cascade: bool,
     },
-    /// v7.17.0 Phase 1.5 — `CREATE DOMAIN name AS base_type
-    /// [DEFAULT expr] [NOT NULL | NULL] [CHECK (expr)]*`.
-    /// A DOMAIN is a named CHECK-constrained alias over a built-
-    /// in type. The CHECK + NOT NULL + DEFAULT clauses apply to
-    /// every column declared with the domain. Closes the
-    /// silent-no-op CREATE DOMAIN story so PG dumps that ship
-    /// validated identifier types (email, positive_int, …) keep
-    /// their guarantees.
+    /// `CREATE DOMAIN name AS base_type [DEFAULT expr] [NOT NULL | NULL]
+    /// [CHECK (expr)]*`: its clauses hold for every column declared with it.
     CreateDomain(CreateDomainStatement),
     /// `ALTER DOMAIN name <action>`. Every form was previously swallowed by the catch-all DDL arm:
     /// the statement reported success and did nothing, so a migration that dropped a constraint
@@ -1197,9 +1189,7 @@ pub enum Statement {
         name: String,
         action: AlterDomainAction,
     },
-    /// v7.17.0 Phase 1.5 — `DROP DOMAIN [IF EXISTS] name
-    /// [, name…] [CASCADE | RESTRICT]`. Removes the matching
-    /// domain from the catalog.
+    /// `DROP DOMAIN [IF EXISTS] name [, …] [CASCADE | RESTRICT]`.
     DropDomain {
         names: Vec<String>,
         if_exists: bool,
@@ -3951,9 +3941,9 @@ impl Statement {
             Self::DropSequence { .. } => Some("DROP SEQUENCE"),
             Self::CreateType { .. } => Some("CREATE TYPE"),
             Self::DropType { .. } => Some("DROP TYPE"),
-            Self::AlterTypeAddValue { .. } | Self::AlterTypeRenameValue { .. } => {
-                Some("ALTER TYPE")
-            }
+            Self::AlterTypeAddValue { .. }
+            | Self::AlterTypeRenameValue { .. }
+            | Self::AlterTypeAttributes { .. } => Some("ALTER TYPE"),
             Self::CreateDomain { .. } => Some("CREATE DOMAIN"),
             Self::AlterDomain { .. } => Some("ALTER DOMAIN"),
             // 9.0.0 — ALTER <object> OWNER TO writes the catalog.
@@ -6075,6 +6065,7 @@ impl Statement {
             | Self::DropType { .. }
             | Self::AlterTypeAddValue { .. }
             | Self::AlterTypeRenameValue { .. }
+            | Self::AlterTypeAttributes { .. }
             | Self::CreateDomain(_)
             | Self::AlterDomain { .. }
             | Self::DropDomain { .. }
@@ -6258,6 +6249,7 @@ impl Statement {
             | Statement::CreateType(_)
             | Statement::AlterTypeAddValue { .. }
             | Statement::AlterTypeRenameValue { .. }
+            | Statement::AlterTypeAttributes { .. }
             | Statement::CommentOn { .. }
             | Statement::DropType { .. }
             | Statement::CreateDomain(_)
@@ -7300,6 +7292,13 @@ impl fmt::Display for Statement {
                         " {} '{anchor}'",
                         if *is_before { "BEFORE" } else { "AFTER" }
                     )?;
+                }
+                Ok(())
+            }
+            Self::AlterTypeAttributes { type_name, actions } => {
+                write!(f, "ALTER TYPE {}", quote_ident(type_name))?;
+                for (i, a) in actions.iter().enumerate() {
+                    write!(f, "{}{a}", if i == 0 { " " } else { ", " })?;
                 }
                 Ok(())
             }

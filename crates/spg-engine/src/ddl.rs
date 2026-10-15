@@ -36,6 +36,7 @@ mod ts_config_deps;
 mod ts_config_names;
 pub(crate) mod ts_configs;
 pub(crate) mod ts_dicts;
+mod type_attributes;
 mod type_drop;
 mod types;
 mod view_columns;
@@ -365,7 +366,6 @@ impl Engine {
                 if_not_exists,
                 position,
             } => self.add_column_to_row_type(tbl, column, if_not_exists, position),
-            // v7.39.9 — MySQL's own ALTER TABLE vocabulary.
             T::ModifyColumn {
                 column,
                 rename_to,
@@ -398,8 +398,7 @@ impl Engine {
                 self.alter_add_table_constraint(tbl, constraint, token)
             }
             T::ValidateConstraint { name } => self.alter_validate_constraint(tbl, &name),
-            // v7.39 (round 652) — a no-op once the name checks out. 8.0.3 —
-            // the owner is recorded (a restored dump kept the restorer's).
+            // the owner is recorded (a restored dump kept the restorer's)
             T::OwnerTo { role } => {
                 let role = self.role_named_by(&role);
                 if !self.role_exists(&role) {

@@ -3650,6 +3650,9 @@ impl Engine {
                 if_not_exists,
                 position,
             } => self.exec_add_enum_value(&type_name, &label, if_not_exists, position),
+            Statement::AlterTypeAttributes { type_name, actions } => {
+                self.exec_alter_type_attributes(&type_name, actions)
+            }
             Statement::DropType {
                 names,
                 if_exists,
@@ -3670,13 +3673,8 @@ impl Engine {
             } => self.exec_drop_schema(&names, if_exists, cascade),
             Statement::ResetParameter(target) => {
                 match target {
-                    // v7.39 (round 320, V53) — RESET ALL resets GUCs. It
-                    // must NOT throw away the two internal keys the server
-                    // parks in the same map: the connection's login
-                    // identity and its database. PG has no way to reset
-                    // those with RESET ALL (they are not GUCs), and
-                    // clearing them here made `current_user` fall back to
-                    // the admin default mid-session.
+                    // RESET ALL keeps the login identity and database the
+                    // server parks in the same map; they are not settings
                     None => self.reset_all_in_session(),
                     Some(name) => {
                         self.clear_param_in_session(&name);
