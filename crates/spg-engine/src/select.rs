@@ -1021,8 +1021,6 @@ impl Engine {
                     let (schema, rows) = crate::schema_acl::pg_namespace::synth(self, view);
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.39 — pg_tables convenience view (was a pgwire
-                // canned response that ignored projections).
                 "__spg_pg_tables" => {
                     let (schema, rows) = crate::system_catalog::synth_pg_tables(
                         self.active_catalog(),
@@ -1098,8 +1096,6 @@ impl Engine {
                         crate::system_catalog::synth_pg_stat_bgwriter(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.38 (read01 P3.14) — pg_catalog.pg_stat_checkpointer /
-                // pg_stat_wal shell views (shape-stable, counters pending).
                 "__spg_pg_stat_checkpointer" => {
                     let (schema, rows) =
                         crate::system_catalog::synth_pg_stat_checkpointer(self.active_catalog());
@@ -1147,15 +1143,16 @@ impl Engine {
                         crate::system_catalog::synth_pg_stat_user_functions(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.39 (round 287) — pg_catalog.pg_largeobject{,_metadata}.
                 "__spg_pg_largeobject" => {
                     let (schema, rows) =
                         crate::system_catalog::synth_pg_largeobject(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 "__spg_pg_largeobject_metadata" => {
-                    let (schema, rows) =
-                        crate::system_catalog::synth_pg_largeobject_metadata(self.active_catalog());
+                    let (schema, rows) = crate::system_catalog::synth_pg_largeobject_metadata(
+                        self.active_catalog(),
+                        Some(self),
+                    );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 "__spg_pg_statistic_ext" => {

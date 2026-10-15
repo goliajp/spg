@@ -79,14 +79,8 @@ fn is_dump_noise_statement(lc: &str) -> bool {
 /// The lowercase text of a keyword PG leaves unreserved, which stays a
 /// legal table, column or alias name wherever an identifier may appear.
 fn unreserved_keyword_text(tok: &Token) -> Option<String> {
-    // 9.0.0 (N16) — the SPELLING comes from the lexer, which owns it.
-    // This list answers the other question, which is PostgreSQL's
-    // CLASSIFICATION: `to` is reserved there (it opens many `AS … TO …`
-    // forms), and so are `from`, `where`, `as`, `select`, `not`, `and`,
-    // `or`, `null`, `true`, `false`, `create`, `table`, `into`, `on`,
-    // `order`, `having`, `group`, `distinct`, `union`, `all`, `join`,
-    // `inner`, `left`, `cross`, `outer`, `default`, `is`, `between`,
-    // `in`, `like`, `for`, `except`, `desc`, `asc`.
+    // the spelling is the lexer's; this list is PostgreSQL's classification
+    // (`to`, `from`, `where`, `as` and the like are reserved there)
     const UNRESERVED: &[&str] = &[
         "begin",
         "commit",
@@ -114,10 +108,8 @@ fn unreserved_keyword_text(tok: &Token) -> Option<String> {
         .then(|| alloc::string::String::from(text))
 }
 
-/// v7.37.17 (17.6 siblings) — the four PG `each` SRFs share one
-/// FROM-clause pipeline; the stored name tells the executor whether
-/// the value column keeps JSON rendering (`jsonb_each` / `json_each`)
-/// or unwraps to text (`*_each_text`).
+/// The four `each` SRFs share one FROM pipeline; the name says whether the
+/// value column stays JSON or unwraps to text (`*_each_text`).
 fn is_json_each_name(s: &str) -> bool {
     s.eq_ignore_ascii_case("jsonb_each_text")
         || s.eq_ignore_ascii_case("jsonb_each")
@@ -761,6 +753,7 @@ mod event_trigger;
 mod field_assign;
 mod fn_column_defs;
 mod language;
+mod large_objects;
 mod not_null;
 mod plpgsql_case;
 mod plpgsql_declare;
@@ -1440,9 +1433,12 @@ impl Parser {
                         },
                     ));
                 }
+                if lc == "large" {
+                    return self.parse_large_object_grant(grant, grant_option, privileges);
+                }
                 if matches!(
                     lc.as_str(),
-                    "language" | "tablespace" | "large" | "foreign" | "parameter"
+                    "language" | "tablespace" | "foreign" | "parameter"
                 ) {
                     self.consume_until_statement_boundary();
                     return Ok(finish_grant(
@@ -10463,6 +10459,9 @@ impl Parser {
                         );
                     }
                 };
+                if let Some(stmt) = self.parse_large_object_owner(&oid)? {
+                    return Ok(stmt);
+                }
                 self.consume_until_statement_boundary();
                 return Ok(Statement::ValidateOnly {
                     kind: crate::ast::ValidateOnlyKind::LargeObjectOid,

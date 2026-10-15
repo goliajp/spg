@@ -27,6 +27,7 @@ impl AlterObjectKind {
             Self::Database => "DATABASE",
             Self::Statistics => "STATISTICS",
             Self::Publication => "PUBLICATION",
+            Self::LargeObject => "LARGE OBJECT",
         }
     }
 
@@ -48,6 +49,7 @@ impl AlterObjectKind {
             Self::Database => "ALTER DATABASE",
             Self::Statistics => "ALTER STATISTICS",
             Self::Publication => "ALTER PUBLICATION",
+            Self::LargeObject => "ALTER LARGE OBJECT",
         }
     }
 

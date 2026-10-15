@@ -158,6 +158,7 @@ mod joinfold;
 pub mod json;
 pub mod json_errors;
 mod languages;
+mod large_object_acl;
 pub mod largeobject;
 mod limit_expr;
 mod lock_waits;
@@ -250,10 +251,8 @@ pub const PG_SERVER_VERSION_NUM: &str = "180006";
 /// SPG is not built the way that string describes, so it stops after the version.
 pub const PG_VERSION_STRING: &str = "PostgreSQL 18.6 (spg)";
 
-/// The MySQL version the handshake, `@@version` and `version()` give: the
-/// current stable release, as on the PG side, and the one the differential
-/// oracle is pinned to (`xtests/oracle/mysql/Dockerfile`, `mysql:9.7.2`).
-/// A client that splits on `-` reads `9.7.2`; the suffix says which server answered.
+/// The MySQL version the handshake, `@@version` and `version()` give, the one
+/// the differential oracle is pinned to; a client splitting on `-` reads `9.7.2`.
 pub const MYSQL_SERVER_VERSION: &str = "9.7.2-spg";
 
 /// `@@authentication_policy`, which replaced `default_authentication_plugin`

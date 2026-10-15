@@ -140,9 +140,10 @@ fn an_empty_object_has_metadata_but_no_pages() {
     assert_eq!(
         one(
             &mut e,
-            "SELECT oid, lomowner, lomacl FROM pg_largeobject_metadata"
+            "SELECT oid, pg_get_userbyid(lomowner) = current_user, lomacl \
+             FROM pg_largeobject_metadata"
         ),
-        "500000|10|",
+        "500000|true|",
     );
 }
 

@@ -2301,12 +2301,8 @@ pub(crate) fn synth_pg_policies(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'s
     (schema, rows)
 }
 
-/// v7.39 (round 287) — synthesise `pg_catalog.pg_largeobject`.
-///
-/// PG stores a large object as 2 KB pages, one row per page, and that
-/// page size is observable: a 5000-byte object is three rows of
-/// 2048 / 2048 / 904. SPG keeps the whole byte string and slices it
-/// here, so the storage form stays SPG's while the view matches.
+/// `pg_largeobject`: each object sliced into PostgreSQL's 2 KB pages, one
+/// row per page, as a client sees them (5000 bytes are 2048 / 2048 / 904).
 pub(crate) fn synth_pg_largeobject(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     /// PG's LOBLKSIZE (BLCKSZ/4 at the default 8 KB block).
     const PAGE: usize = 2048;
@@ -2329,11 +2325,11 @@ pub(crate) fn synth_pg_largeobject(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row
     (schema, rows)
 }
 
-/// v7.39 (round 287) — synthesise `pg_catalog.pg_largeobject_metadata`.
-/// One row per object, whether or not it has any page rows — which is
-/// how an empty large object is still discoverable.
+/// `pg_largeobject_metadata`: one row per object, an empty one too, with
+/// its owner and privileges when `eng` is given.
 pub(crate) fn synth_pg_largeobject_metadata(
     cat: &Catalog,
+    eng: Option<&Engine>,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = alloc::vec![
         ColumnSchema::new("oid", DataType::Oid, false),
@@ -2344,10 +2340,11 @@ pub(crate) fn synth_pg_largeobject_metadata(
         .large_objects()
         .keys()
         .map(|oid| {
+            let (owner, acl) = eng.map_or((10, None), |e| e.large_object_metadata(*oid));
             Row::new(alloc::vec![
                 Value::BigInt(i64::from(*oid)),
-                Value::BigInt(10),
-                Value::Null,
+                Value::BigInt(owner),
+                acl.map_or(Value::Null, crate::acl::list::acl_value),
             ])
         })
         .collect();
@@ -21582,7 +21579,7 @@ pub(crate) fn catalog_relation_columns(name: &str, cat: &Catalog) -> Option<Vec<
         "pg_ts_parser" => synth_pg_ts_parser(cat).0,
         "pg_ts_template" => synth_pg_ts_template(cat).0,
         "pg_largeobject" => synth_pg_largeobject(cat).0,
-        "pg_largeobject_metadata" => synth_pg_largeobject_metadata(cat).0,
+        "pg_largeobject_metadata" => synth_pg_largeobject_metadata(cat, None).0,
         "pg_namespace" => {
             synth_pg_namespace(cat, &crate::role_directory::RoleDirectory::for_shape_only()).0
         }

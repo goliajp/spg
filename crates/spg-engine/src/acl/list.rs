@@ -1,14 +1,9 @@
-//! The rules one ACL list follows, whatever it is on: a table, a sequence,
-//! a function, a schema or the database.
-//!
-//! PostgreSQL 18.6, measured: an object nobody has granted on has no list
-//! (NULL) and holds a default — the owner everything, and for some kinds
-//! PUBLIC something too. The first GRANT or REVOKE, even one that changes
-//! nothing, writes that default out; from then on the list is all there is.
-//! An entry left with no privileges is dropped, the owner's included, so a
-//! list with everything revoked is `{}` and the owner holds nothing. The
-//! owner (or a superuser) grants in the owner's name; anyone else only what
-//! it holds WITH GRANT OPTION, in its own.
+//! The rules one ACL list follows, whatever it is on. As on PostgreSQL 18.6:
+//! an object never granted on has no list and holds its kind's default; the
+//! first GRANT or REVOKE writes the default out, and from then on the list
+//! is all there is. An entry left with no privileges is dropped, the owner's
+//! included. The owner (or a superuser) grants in the owner's name; anyone
+//! else only what it holds WITH GRANT OPTION, in its own.
 
 use alloc::collections::BTreeSet;
 use alloc::format;
@@ -43,6 +38,11 @@ pub(crate) const FUNCTION: Defaults = Defaults {
     owner: priv_bits::EXECUTE,
     public: priv_bits::EXECUTE,
     public_first: true,
+};
+pub(crate) const LARGE_OBJECT: Defaults = Defaults {
+    owner: priv_bits::SELECT | priv_bits::UPDATE,
+    public: 0,
+    public_first: false,
 };
 pub(crate) const DATABASE: Defaults = Defaults {
     owner: priv_bits::ALL_DATABASE,

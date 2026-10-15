@@ -222,6 +222,46 @@ impl Engine {
                 .map_or(i64::MAX - 1000 + i as i64, i64::from);
             out.push(((1, oid, 0), line));
         }
+        for oid in cat.large_objects().keys() {
+            let key = alloc::format!("{oid}");
+            let owns = is(cat.object_owner(NonTableKind::LargeObject, &key), role);
+            let granted = names(cat.object_acl_of(b'l', *oid), role);
+            object(
+                &mut out,
+                i64::from(*oid),
+                &alloc::format!("large object {oid}"),
+                owns,
+                granted,
+            );
+        }
+        let owned = |kind, key: &String| is(cat.object_owner(kind, key), role);
+        for name in cat
+            .extensions()
+            .keys()
+            .filter(|k| owned(NonTableKind::Extension, k))
+        {
+            let oid = cat
+                .oid_of(spg_storage::OidClass::Extension, name)
+                .map_or(0, i64::from);
+            object(
+                &mut out,
+                oid,
+                &alloc::format!("extension {name}"),
+                true,
+                false,
+            );
+        }
+        for (name, _) in self.publications().iter() {
+            if owned(NonTableKind::Publication, name) {
+                object(
+                    &mut out,
+                    i64::MAX - 2000,
+                    &alloc::format!("publication {name}"),
+                    true,
+                    false,
+                );
+            }
+        }
         // a membership this role granted, of someone else in another role
         for (i, (m, r, g, _)) in self.effective_users().grants().enumerate() {
             if g.eq_ignore_ascii_case(role) && m != role && r != role {

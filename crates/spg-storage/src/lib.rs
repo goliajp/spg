@@ -96,19 +96,14 @@ pub mod trgm;
 pub mod vacuum;
 
 pub use self::bloom::{BloomError, BloomFilter};
-// v7.31 monster tier-3 cut 3 — on-disk codec moved to `codec`; the
-// public dense-row surface keeps its `spg_storage::*` paths, and the
-// low-level write/read primitives stay crate-visible for the
-// `Catalog::serialize`/`deserialize` methods that remain in this file.
+// the on-disk codec is `codec`'s; its primitives stay crate-visible for
+// `Catalog::serialize` / `deserialize` here
 pub(crate) use self::codec::*;
 pub use self::codec::{
     decode_row_body_dense, decode_row_body_dense_pruned, encode_row_body_dense,
     encode_row_body_dense_into, encode_row_body_dense_masked_into, row_body_encoded_len,
 };
-// v7.31 monster tier-3 cut 2 — HNSW algorithms moved to `nsw`; the
-// public vector-search surface keeps its `spg_storage::*` paths via
-// these re-exports, and `nsw_insert_at` stays crate-visible for the
-// `Table` insert paths in the `table` module.
+// HNSW is `nsw`'s, re-exported; `nsw_insert_at` is crate-visible for `table`
 pub(crate) use self::nsw::nsw_insert_at;
 pub use self::nsw::{NswMetric, cosine_dot_norms_f32, inner_product_f32, nsw_index_on, nsw_query};
 pub use self::posting::PostingList;
@@ -5494,6 +5489,8 @@ pub enum NonTableKind {
     Schema,
     Database,
     Publication,
+    /// a large object's owner, by its oid's decimal text
+    LargeObject,
 }
 
 /// A catalog collection that a clone shares, so a clone on every write
@@ -9895,6 +9892,7 @@ const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
         NonTableKind::Schema => 8,
         NonTableKind::Database => 9,
         NonTableKind::Publication => 10,
+        NonTableKind::LargeObject => 11,
     }
 }
 
@@ -9911,6 +9909,7 @@ fn non_table_kind_from_tag(tag: u8) -> Result<NonTableKind, StorageError> {
         8 => NonTableKind::Schema,
         9 => NonTableKind::Database,
         10 => NonTableKind::Publication,
+        11 => NonTableKind::LargeObject,
         other => {
             return Err(StorageError::Corrupt(format!(
                 "object owner kind: unknown byte {other}"

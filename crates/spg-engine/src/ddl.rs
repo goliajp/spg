@@ -6018,16 +6018,8 @@ impl Engine {
         body: &spg_sql::ast::SelectStatement,
         overrides: &[String],
     ) -> Result<alloc::vec::Vec<(String, spg_storage::DataType)>, EngineError> {
-        // 8.0.2 — the probe is a statement, and it gets the passes every
-        // other statement gets. Same missing pass as the view-expansion
-        // site in `select.rs`: this one runs the body to LEARN its
-        // columns, and an unfolded `now()` failed the CREATE:
-        //
-        //   CREATE VIEW v AS SELECT now()   ERROR: function now() does not exist
-        //   CREATE VIEW v AS SELECT now() FROM t   accepted
-        //
-        // Nothing about a FROM clause decides whether the clock exists;
-        // the difference was which route the probe took.
+        // the probe that learns the body's columns is a statement and gets
+        // every statement's passes (an unfolded `now()` failed the CREATE)
         let mut probe_stmt = spg_sql::ast::Statement::Select(body.clone());
         self.preprocess(&mut probe_stmt);
         let spg_sql::ast::Statement::Select(mut probe) = probe_stmt else {
@@ -6140,6 +6132,7 @@ impl Engine {
             K::Conversion => return self.rename_conversion(name, new_name),
             K::Statistics => return self.rename_statistics(name, new_name),
             K::Publication => return self.rename_publication(name, new_name),
+            K::LargeObject => unreachable!("a large object has no name to change"),
             K::Collation => return self.rename_collation(name, new_name),
             K::TsConfig => return self.rename_ts_config(name, new_name),
             K::TsDict => return self.rename_ts_dict(name, new_name),
@@ -6219,6 +6212,7 @@ impl Engine {
             K::Conversion => return self.set_conversion_owner(name, role),
             K::Statistics => return self.set_statistics_owner(name, role),
             K::Publication => return self.set_publication_owner(name, role),
+            K::LargeObject => return self.set_large_object_owner(name, role),
             K::Collation => return self.set_collation_owner(name, role),
             K::TsConfig => return self.set_ts_config_owner(name, role),
             K::TsDict => return self.set_ts_dict_owner(name, role),

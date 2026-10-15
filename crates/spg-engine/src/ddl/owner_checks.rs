@@ -167,6 +167,7 @@ impl Engine {
             K::Schema => return Ok(None),
             K::Statistics => return self.require_statistics_alter(name),
             K::Publication => return self.require_publication_owner(name).map(|()| None),
+            K::LargeObject => return Ok(None),
         };
         self.require_owner(owner, || what).map(|()| Some(schema))
     }
@@ -301,8 +302,7 @@ impl Engine {
         self.require_owner(owner, || format!("type {}", written(name)))
     }
 
-    /// `ALTER {VIEW|MATERIALIZED VIEW|FUNCTION} …` in a form SPG does not
-    /// perform: nothing changes, but the owner must be the one asking.
+    /// `ALTER {VIEW|MATERIALIZED VIEW|FUNCTION} …` SPG does not perform: by the owner.
     pub(crate) fn exec_alter_object_other(
         &mut self,
         kind: AlterObjectKind,

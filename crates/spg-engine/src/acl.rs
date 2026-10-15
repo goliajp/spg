@@ -153,11 +153,8 @@ pub(crate) fn column_privs(
     held
 }
 
-/// The privileges `role` holds on `schema`, ignoring superuser-ness: its
-/// ACL's, or with none the owner's default ALL.
-///
-/// `roles` is the role's effective set: itself and every role it inherits
-/// from, so a group's grant reaches its members, and not a NOINHERIT one's.
+/// The privileges `roles` (a role and those it inherits from) hold on
+/// `schema`, ignoring superuser-ness: its ACL's, or the owner's default ALL.
 pub(crate) fn privs_of_roles(
     schema: &TableSchema,
     owner: &str,
@@ -338,6 +335,7 @@ impl Engine {
         let all_mask = match &g.object {
             GrantObject::Sequences(_) => priv_bits::ALL_SEQUENCE,
             GrantObject::Schemas(_) => priv_bits::ALL_SCHEMA,
+            GrantObject::LargeObjects(_) => priv_bits::SELECT | priv_bits::UPDATE,
             _ => priv_bits::ALL_DATABASE,
         };
         let mut mask = 0u16;
@@ -360,6 +358,7 @@ impl Engine {
                     let what = match &g.object {
                         GrantObject::Sequences(_) => "sequence",
                         GrantObject::Schemas(_) => "schema",
+                        GrantObject::LargeObjects(_) => "large object",
                         _ => "database",
                     };
                     return Err(EngineError::Unsupported(alloc::format!(
@@ -403,6 +402,11 @@ impl Engine {
             GrantObject::Databases(names) => {
                 for n in names {
                     self.acl_apply_database(n, &change)?;
+                }
+            }
+            GrantObject::LargeObjects(oids) => {
+                for n in oids {
+                    self.acl_apply_large_object(n, &change)?;
                 }
             }
             _ => {}
@@ -729,9 +733,7 @@ impl Engine {
         Ok(())
     }
 
-    /// `GRANT` / `REVOKE`. Table privileges are real; every other object class
-    /// is accepted as a no-op so a pg_dump that grants on schemas, sequences or
-    /// functions still restores.
+    /// `GRANT` / `REVOKE`; a class SPG keeps no list for is accepted.
     pub(crate) fn exec_grant(
         &mut self,
         g: &GrantStatement,
@@ -763,8 +765,10 @@ impl Engine {
         if let GrantObject::Roles { roles, opts } = &g.object {
             return self.exec_role_membership(roles, grantees, grant, opts);
         }
-        if let GrantObject::Sequences(_) | GrantObject::Schemas(_) | GrantObject::Databases(_) =
-            &g.object
+        if let GrantObject::Sequences(_)
+        | GrantObject::Schemas(_)
+        | GrantObject::Databases(_)
+        | GrantObject::LargeObjects(_) = &g.object
         {
             return self.exec_grant_non_table(g, grantees, grant);
         }
@@ -1212,9 +1216,8 @@ impl Engine {
     }
 }
 
-/// A minimal `TableRef` naming a base table — the synthetic FROM the UPDATE /
-/// DELETE gates build so their WHERE and RETURNING go through the same
-/// column-read walker a SELECT does.
+/// A base table as the FROM the UPDATE / DELETE gates build, so their WHERE
+/// and RETURNING take the column-read walker a SELECT does.
 pub(crate) fn bare_table_ref(name: String) -> TableRef {
     TableRef {
         name,
@@ -1222,10 +1225,8 @@ pub(crate) fn bare_table_ref(name: String) -> TableRef {
     }
 }
 
-// ===========================================================================
-// The non-table objects: PUBLIC starts with USAGE on `public` and CONNECT +
-// TEMPORARY on the database, and CREATE on neither (PG 15 revoked it).
-// ===========================================================================
+// the non-table objects: PUBLIC starts with USAGE on `public` and CONNECT +
+// TEMPORARY on the database, and CREATE on neither
 
 impl Engine {
     /// The privileges `roles` hold on the `public` schema. An owner (the login
@@ -1329,9 +1330,7 @@ impl Engine {
     }
 }
 
-// ===========================================================================
-// FUNCTION privileges: PUBLIC holds EXECUTE until revoked, `proacl` NULL.
-// ===========================================================================
+// function privileges: PUBLIC holds EXECUTE until revoked, `proacl` NULL
 
 /// How many arguments a stored function's `args_repr` declares.
 pub(crate) fn function_arg_count(args_repr: &str) -> usize {

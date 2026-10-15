@@ -368,7 +368,7 @@ fn round709_the_second_batch_validates_its_names() {
             "collation \"nosuch709\" for encoding \"UTF8\" does not exist",
         ),
         (
-            "ALTER LARGE OBJECT 999999 OWNER TO bench",
+            "ALTER LARGE OBJECT 999999 OWNER TO CURRENT_USER",
             "large object 999999 does not exist",
         ),
     ] {

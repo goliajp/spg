@@ -32,27 +32,12 @@ fn mysql_lock_key(name: &str) -> i64 {
     h as i64
 }
 
-/// v7.39 (round 498) — the function names that must reach the `&mut`
-/// executor, as lowercase byte needles including the opening paren.
-///
-/// The server's read fast path runs `SELECT` through a `&self` executor,
-/// which cannot fire the statement-level pre-pass below — so every
-/// state-changing function has to be recognised from the SQL text before
-/// routing. That list used to live in `pgwire.rs` and was maintained by
-/// hand, so it drifted: it carried the sequence family and `set_config`,
-/// but not the advisory locks (round 279), the large objects (round 287)
-/// or MySQL's lock family (round 417).
-///
-/// The measured consequence, over the wire against PG18 (`iso_session`):
-/// `pg_try_advisory_lock(4981)` answered TRUE on two different
-/// connections at once, and a session could "unlock" a lock it never
-/// took — the calls never reached the registry and fell through to a stub
-/// that answers true unconditionally. Advisory locks get used as mutexes,
-/// so that is mutual exclusion silently not happening. `lastval()`
-/// answered nothing at all for the same reason.
-///
-/// It lives HERE, next to the pre-pass that handles these families, so
-/// adding one has a single obvious place to register it.
+/// The function names that must reach the `&mut` executor, as lowercase
+/// byte needles with the opening paren. The read fast path runs `SELECT`
+/// through a `&self` executor that cannot fire the pre-pass below, so a
+/// state-changing call is recognised from the text before routing; one
+/// missed here answers from a stub (an advisory lock taken twice). Kept
+/// next to the pre-pass so a new family has one place to register.
 pub const MUTATING_CALL_NEEDLES: &[&[u8]] = &[
     // Sequences. `currval` / `lastval` do not mutate, but they read
     // session state the `&self` executor cannot see.
@@ -1101,6 +1086,7 @@ impl Engine {
                     .active_catalog_mut()
                     .create_large_object(want, alloc::vec::Vec::new())
                     .map_err(EngineError::Unsupported)?;
+                self.note_large_object_owner(oid);
                 Ok(Some(Value::Int(i32::try_from(oid).unwrap_or(0))))
             }
             "lo_from_bytea" => {
@@ -1112,6 +1098,7 @@ impl Engine {
                     .active_catalog_mut()
                     .create_large_object(want, data)
                     .map_err(EngineError::Unsupported)?;
+                self.note_large_object_owner(oid);
                 Ok(Some(Value::Int(i32::try_from(oid).unwrap_or(0))))
             }
             "lo_get" => {
@@ -1119,6 +1106,7 @@ impl Engine {
                     return Ok(None);
                 };
                 let key = u32::try_from(oid).map_err(|_| missing(oid))?;
+                self.require_large_object_privilege(key, spg_storage::priv_bits::SELECT)?;
                 let all = self
                     .active_catalog()
                     .large_object(key)
@@ -1142,6 +1130,7 @@ impl Engine {
                     return Ok(None);
                 };
                 let key = u32::try_from(oid).map_err(|_| missing(oid))?;
+                self.require_large_object_privilege(key, spg_storage::priv_bits::UPDATE)?;
                 self.active_catalog_mut()
                     .put_large_object(key, usize::try_from(off).unwrap_or(0), &data)
                     .map_err(EngineError::Unsupported)?;
@@ -1153,19 +1142,17 @@ impl Engine {
                     return Ok(None);
                 };
                 let key = u32::try_from(oid).map_err(|_| missing(oid))?;
+                self.require_large_object_owner(key)?;
                 if self.active_catalog_mut().unlink_large_object(key) {
+                    self.forget_large_object(key);
                     Ok(Some(Value::Int(1)))
                 } else {
                     Err(missing(oid))
                 }
             }
-            // ---- the descriptor family (round 306, V28) -------------
-            //
-            // These share one session-scoped table, emptied when the
-            // transaction ends. Modes are PG's: INV_WRITE 0x20000,
-            // INV_READ 0x40000. Only the write bit is remembered —
-            // reading needs no permission in PG (measured: a
-            // write-only descriptor reads fine).
+            // the descriptors share one session table, emptied when the
+            // transaction ends; INV_WRITE is 0x20000 and INV_READ 0x40000,
+            // and the privileges are checked when one is opened
             "lo_open" => {
                 let (Some(oid), Some(mode)) = (int_arg(0), int_arg(1)) else {
                     return Ok(None);
@@ -1179,6 +1166,7 @@ impl Engine {
                 if self.active_catalog().large_object(key).is_none() {
                     return Err(missing(oid));
                 }
+                self.require_large_object_open(key, mode)?;
                 let fd = self.sess().lo_next_fd;
                 self.sess_mut().lo_next_fd = self.sess().lo_next_fd.saturating_add(1);
                 self.sess_mut().lo_descriptors.insert(

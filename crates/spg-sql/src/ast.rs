@@ -209,11 +209,8 @@ impl fmt::Display for CopyOptions {
     }
 }
 
-/// v7.39 (round 218) — FETCH / MOVE cursor direction. PG grammar: single-row
-/// forms (NEXT / PRIOR / FIRST / LAST / ABSOLUTE n / RELATIVE n) return at
-/// most one row; multi-row forms (bare n / ALL / FORWARD [n|ALL] /
-/// BACKWARD [n|ALL]) stream a run. A negative bare/FORWARD count means
-/// BACKWARD (normalized at execution).
+/// FETCH / MOVE direction: NEXT, PRIOR, FIRST, LAST, ABSOLUTE n and RELATIVE n
+/// give at most one row, the counted forms a run (a negative count goes back).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CursorDirection {
     Next,
@@ -319,6 +316,7 @@ pub enum AlterObjectKind {
     Database,
     Statistics,
     Publication,
+    LargeObject,
 }
 
 /// 9.2.0 — a table-level lock mode, as `LOCK TABLE … IN <mode> MODE`
@@ -457,10 +455,7 @@ pub enum Statement {
     AlterSystem {
         parameter: Option<String>,
     },
-    /// `DROP DATABASE [IF EXISTS] <name>`. SPG is single-database, so
-    /// this never succeeds; the name and the flag are carried so the
-    /// engine can answer with PG's wording for the two cases PG itself
-    /// has — an unknown name, or the database you are connected to.
+    /// `DROP DATABASE [IF EXISTS] <name>`.
     DropDatabase {
         name: String,
         if_exists: bool,
@@ -6317,6 +6312,8 @@ pub enum GrantObject {
     },
     /// `ON {TYPE | DOMAIN} a, b`.
     Types { domain: bool, names: Vec<String> },
+    /// `ON LARGE OBJECT n, m`: the oids as written.
+    LargeObjects(Vec<String>),
     /// `ON LANGUAGE / …`: the object-class word, for the no-op message.
     Other(String),
 }
@@ -6364,6 +6361,7 @@ impl GrantStatement {
                 let names: Vec<_> = n.iter().map(|x| quote_ident(x)).collect();
                 alloc::format!("DATABASE {}", names.join(", "))
             }
+            GrantObject::LargeObjects(n) => alloc::format!("LARGE OBJECT {}", n.join(", ")),
             GrantObject::Functions(n) => {
                 let names: Vec<_> = n
                     .iter()
