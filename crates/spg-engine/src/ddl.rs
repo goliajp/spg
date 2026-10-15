@@ -42,6 +42,7 @@ mod type_attributes;
 mod type_drop;
 mod types;
 mod view_columns;
+pub(crate) mod view_operators;
 pub(crate) mod view_routines;
 
 use alloc::string::{String, ToString};
@@ -5875,9 +5876,7 @@ impl Engine {
                 &dup, mysql,
             )));
         }
-        // Render the SELECT body to canonical form so the catalog
-        // round-trips a deterministic source (no whitespace /
-        // comment surprises in the on-disk snapshot).
+        // the body is stored in canonical form, not as written
         let columns = s.columns.clone();
         let name = s.name.clone();
         let or_replace = s.or_replace;

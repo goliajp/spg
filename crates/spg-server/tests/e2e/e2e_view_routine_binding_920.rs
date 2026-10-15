@@ -187,3 +187,104 @@ fn a_view_follows_the_types_it_casts_to() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+/// A view's user operator is bound too: written `OPERATOR(s.op)` off the
+/// path, following `SET SCHEMA`, and holding off `DROP OPERATOR`.
+#[test]
+fn a_view_keeps_the_operator_it_was_made_with() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    for sql in [
+        "CREATE SCHEMA s",
+        "CREATE TABLE tt (a int)",
+        "INSERT INTO tt VALUES (1)",
+        "CREATE FUNCTION s.op(int, int) RETURNS int LANGUAGE sql AS $$ SELECT $1 - $2 $$",
+        "CREATE OPERATOR s.### (LEFTARG = int, RIGHTARG = int, FUNCTION = s.op)",
+        "SET search_path = s, public",
+        "CREATE VIEW public.v3 AS SELECT a ### 5 AS o FROM tt",
+        "RESET search_path",
+        "CREATE FUNCTION pop(int, int) RETURNS int LANGUAGE sql AS $$ SELECT $1 * $2 $$",
+        "CREATE OPERATOR %% (LEFTARG = int, RIGHTARG = int, FUNCTION = pop)",
+        "CREATE MATERIALIZED VIEW mv4 AS SELECT a %% 3 AS p FROM tt",
+    ] {
+        ok(&mut s, sql);
+    }
+    let mut child = across_restarts(&dir, child, |s| {
+        assert_eq!(one(s, "SELECT * FROM v3"), "-4");
+        assert_eq!(
+            one(s, "SELECT pg_get_viewdef('v3'::regclass)"),
+            " SELECT (a OPERATOR(s.###) 5) AS o\n   FROM tt;"
+        );
+        assert_eq!(
+            one(s, "SELECT pg_get_viewdef('mv4'::regclass)"),
+            " SELECT (a %% 3) AS p\n   FROM tt;"
+        );
+        ok(s, "SET search_path = ''");
+        assert_eq!(one(s, "SELECT * FROM public.mv4"), "3");
+        assert_eq!(
+            one(s, "SELECT pg_get_viewdef('public.mv4'::regclass)"),
+            " SELECT (a OPERATOR(public.%%) 3) AS p\n   FROM public.tt;"
+        );
+        ok(s, "RESET search_path");
+        let (msg, detail) = err_detail(s, "DROP OPERATOR %% (int, int)");
+        assert_eq!(
+            msg,
+            "2BP01 cannot drop operator %%(integer,integer) because other objects depend on it"
+        );
+        assert_eq!(
+            detail,
+            "materialized view mv4 depends on operator %%(integer,integer)"
+        );
+    });
+    let mut s = reconnect(&dir);
+    ok(&mut s, "CREATE SCHEMA s2");
+    ok(&mut s, "ALTER OPERATOR s.### (int, int) SET SCHEMA s2");
+    assert_eq!(one(&mut s, "SELECT * FROM v3"), "-4");
+    assert_eq!(
+        one(&mut s, "SELECT pg_get_viewdef('v3'::regclass)"),
+        " SELECT (a OPERATOR(s2.###) 5) AS o\n   FROM tt;"
+    );
+    let (_, detail) = err_detail(&mut s, "DROP OPERATOR s2.### (int, int)");
+    assert_eq!(
+        detail,
+        "view v3 depends on operator s2.###(integer,integer)"
+    );
+    ok(&mut s, "DROP OPERATOR s2.### (int, int) CASCADE");
+    assert_eq!(
+        one(&mut s, "SELECT count(*) FROM pg_class WHERE relname = 'v3'"),
+        "0"
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// Where a symbol names several operators only the operand types tell
+/// which a view uses: dropping another one is not held off, and an
+/// operator of another schema is not what the view was bound to.
+#[test]
+fn an_overloaded_operator_is_not_bound_by_its_symbol_alone() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for sql in [
+        "CREATE FUNCTION pi2(int, int) RETURNS int LANGUAGE sql AS $$ SELECT $1 * $2 $$",
+        "CREATE FUNCTION pt2(text, text) RETURNS text LANGUAGE sql AS $$ SELECT $1 || $2 $$",
+        "CREATE OPERATOR %% (LEFTARG = int, RIGHTARG = int, FUNCTION = pi2)",
+        "CREATE OPERATOR %% (LEFTARG = text, RIGHTARG = text, FUNCTION = pt2)",
+        "CREATE VIEW vi AS SELECT 2 %% 3 AS p",
+        "DROP OPERATOR %% (text, text)",
+        "CREATE SCHEMA s",
+        "CREATE FUNCTION s.si(int, int) RETURNS int LANGUAGE sql AS $$ SELECT $1 - $2 $$",
+        "CREATE OPERATOR s.### (LEFTARG = int, RIGHTARG = int, FUNCTION = s.si)",
+        "CREATE FUNCTION pt3(text, text) RETURNS text LANGUAGE sql AS $$ SELECT $2 || $1 $$",
+        "CREATE OPERATOR ### (LEFTARG = text, RIGHTARG = text, FUNCTION = pt3)",
+        "SET search_path = s, public",
+        "CREATE VIEW public.vt AS SELECT 'a'::text ### 'b'::text AS t",
+        "RESET search_path",
+    ] {
+        ok(&mut s, sql);
+    }
+    assert_eq!(one(&mut s, "SELECT * FROM vi"), "6");
+    assert_eq!(one(&mut s, "SELECT * FROM vt"), "ba");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

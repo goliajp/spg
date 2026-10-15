@@ -72,6 +72,9 @@ impl Engine {
                 }
             }
         }
+        for key in &doomed {
+            self.drop_operator_dependents(key, s.cascade)?;
+        }
         let n = doomed.len();
         for key in &doomed {
             self.active_catalog_mut().drop_user_operator(key);

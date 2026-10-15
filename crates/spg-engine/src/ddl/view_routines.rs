@@ -13,7 +13,7 @@ use spg_storage::{Catalog, FunctionDef};
 
 use crate::Engine;
 
-fn each_node(s: &mut SelectStatement, f: &mut dyn FnMut(&mut Expr)) {
+pub(super) fn each_node(s: &mut SelectStatement, f: &mut dyn FnMut(&mut Expr)) {
     walk(s, &core::cell::RefCell::new(f));
 }
 
@@ -98,6 +98,7 @@ pub(crate) fn bind_routines(s: &mut SelectStatement, cat: &Catalog) {
         }
         _ => {}
     });
+    super::view_operators::bind_operators(s, cat);
 }
 
 /// Write each bound call and cast of a view body bare where `cat`'s search
@@ -129,6 +130,7 @@ pub(crate) fn write_routines_for_path(s: &mut SelectStatement, cat: &Catalog) {
         }
         _ => {}
     });
+    super::view_operators::write_operators_for_path(s, cat);
 }
 
 impl Engine {

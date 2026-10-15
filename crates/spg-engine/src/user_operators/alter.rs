@@ -2,6 +2,7 @@
 //! options `SET (…)` may change, as PostgreSQL 18.6 changes them.
 
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use spg_sql::ast::{AlterOperatorAction, AlterOperatorStatement};
 use spg_storage::OperatorKey;
@@ -67,6 +68,18 @@ impl Engine {
                     return Err(crate::schema_acl::schema_missing(&schema));
                 }
                 let name = spg_sql::namespace::qualified_key(&schema, symbol(&key.0));
+                // views name the operator by its symbol: they follow it when
+                // it is the symbol's only operator in its schema
+                let alone = self
+                    .active_catalog()
+                    .operators_named(&spg_sql::namespace::written_key(&key.0))
+                    .len()
+                    == 1;
+                let views = if alone {
+                    self.views_using_operator(&key.0, Some(&name))
+                } else {
+                    Vec::new()
+                };
                 let to = (name, key.1.clone(), key.2.clone());
                 if to != key && !self.active_catalog_mut().rekey_user_operator(&key, to) {
                     return Err(raised(
@@ -74,6 +87,7 @@ impl Engine {
                         alloc::format!("operator {sig} already exists in schema \"{schema}\""),
                     ));
                 }
+                self.store_view_bodies(views);
             }
             AlterOperatorAction::Set(opts) => self.alter_operator_options(key, def, &opts)?,
         }
