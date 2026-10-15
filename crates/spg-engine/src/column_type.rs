@@ -24,6 +24,11 @@ impl Engine {
         let Some(name) = cat.user_type_key(&written) else {
             // a table's or view's row type, held as a composite type's rows
             let Some(key) = crate::system_catalog::row_types::row_type_key(cat, &written) else {
+                // a built-in written with a schema that has no type of the name
+                let placeholder = matches!(col.ty, DataType::Text | DataType::TextArray);
+                if !placeholder && spg_sql::namespace::is_qualified(&written) {
+                    return self.require_columns_type_usage(core::slice::from_ref(col));
+                }
                 return self.undeclarable_type(col, &written);
             };
             self.acl_require_usage(&key)?;
@@ -35,6 +40,10 @@ impl Engine {
             col.user_composite_type = Some(key);
             return Ok(());
         };
+        // a built-in's name written with a schema, bound to that schema's type
+        if !matches!(col.ty, DataType::Text | DataType::TextArray) {
+            col.ty = DataType::Text;
+        }
         self.acl_require_usage(&name)?;
         self.require_type_usage(&name)?;
         let array = col.ty == DataType::TextArray;

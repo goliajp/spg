@@ -7587,21 +7587,14 @@ pub(crate) fn column_def_to_schema(c: ColumnDef, mysql: bool) -> Result<ColumnSc
         // expression for catalog introspection, independent of the
         // literal/runtime split below (which loses the source spelling).
         schema.default_text = crate::default_text::deparse_default(&default_expr, ty);
-        // v7.9.21 — distinguish literal defaults (evaluated once
-        // at CREATE TABLE) from expression defaults (deferred to
-        // INSERT). Function calls (`now()`, `current_timestamp`
-        // — see v7.9.20 keyword promotion) take the runtime path.
-        // Literals continue to cache. mailrs G4.
-        // a `nextval(…)` DEFAULT numbers the column (as `SET DEFAULT
-        // nextval(…)` does): a runtime default cannot advance a sequence
+        // a literal is evaluated once here, a call per INSERT; nextval numbers
         if is_nextval_call(&default_expr) {
             schema.auto_increment = true;
         } else if is_runtime_default_expr(&default_expr) {
             let display = alloc::format!("{default_expr}");
             schema = schema.with_runtime_default(display);
         } else {
-            // `DEFAULT 'ok'::mood` (or `::public.mood`, as dumps write it) on
-            // a column of that enum is the constant `'ok'`
+            // `DEFAULT 'ok'::mood` on a column of that enum is the constant `'ok'`
             let default_expr = match default_expr {
                 Expr::Cast {
                     expr,

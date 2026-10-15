@@ -206,7 +206,10 @@ pub(crate) fn typeof_shown(cat: &Catalog, key: &str) -> String {
     let held = cat
         .user_type_key(&spg_sql::namespace::written_key(key))
         .is_some();
-    if !held || cat.user_type_key(bare).as_deref() == Some(key) {
+    // a built-in of the bare name is found first
+    let reached = cat.user_type_key(bare).as_deref() == Some(key)
+        && crate::conversions::regtype_name_to_oid(bare).is_none();
+    if !held || reached {
         // a name the catalog does not hold (information_schema's own
         // domains) is shown as it is
         if held { q(bare) } else { String::from(key) }

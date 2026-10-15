@@ -17610,15 +17610,15 @@ impl Parser {
                 ColumnTypeName::Text
             }
         };
-        // v7.17.0 Phase 4.4 — MySQL's `UNSIGNED` modifier sits
-        // right after the type keyword. Pre-4.4 SPG consumed +
-        // discarded the keyword, leaving a customer column
-        // declared `id INT UNSIGNED NOT NULL` silently accepting
-        // negative values — a Tier-A correctness drift where
-        // application invariants (auto-increment-IDs never
-        // negative) silently broke on cutover. Now: capture as
-        // a column flag, persist on the schema, enforce at
-        // INSERT / UPDATE time.
+        // a built-in's name written with a schema may be that schema's own
+        // type, which the engine prefers when it exists
+        if user_type_ref.is_none()
+            && !self.mysql_dialect
+            && let Some(s) = type_schema.filter(|s| !s.eq_ignore_ascii_case("pg_catalog"))
+        {
+            user_type_ref = Some(alloc::format!("{s}{}{ty_ident}", crate::namespace::SEP));
+        }
+        // MySQL's `UNSIGNED` is a column flag, enforced on INSERT / UPDATE
         let is_unsigned = if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("unsigned"))
         {
             self.advance();
@@ -17626,10 +17626,8 @@ impl Parser {
         } else {
             false
         };
-        // mysqldump emits `<type> CHARACTER SET <name>` and `<type> COLLATE <name>` post-fixes on
-        // text columns. SPG stores text as UTF-8 always so CHARACTER SET is still a no-op. v7.17.0
-        // Phase 2.5 — COLLATE no longer drops the name: it gets classified into a `Collation`
-        // variant the engine consults at WHERE-eval time. PG `default` / `pg_catalog.default` / `C`
+        // `<type> CHARACTER SET <name>` (a no-op: text is UTF-8) and `COLLATE <name>`, which is
+        // classified into a `Collation` the engine consults. PG `default` / `pg_catalog.default` / `C`
         // / `POSIX` collations all resolve to `Binary` (the prior behaviour); `_ci` /
         // `case_insensitive` / `nocase` shift to CaseInsensitive. The schema-qualifier form
         // (`pg_catalog.default`) lexes as `Ident '.' Ident` — peek for the `.` and consume both
