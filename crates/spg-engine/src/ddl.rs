@@ -23,6 +23,7 @@ pub(crate) mod inherited_columns;
 pub(crate) mod owner_checks;
 mod partition_key;
 mod rename_on_table;
+mod row_type_values;
 mod schema_dependents;
 mod schema_rename;
 pub(crate) mod sequence_checks;
@@ -312,10 +313,8 @@ impl Engine {
         {
             self.freeze_constraint_names(&key);
         }
-        // v7.39 (round 215) — (re)build range-exclusion indexes after any
-        // ALTER: ADD EXCLUDE installs a new one; DROP COLUMN cleared them (it
-        // shifts positions), so this restores them from the constraints'
-        // updated column positions. Idempotent for the untouched case.
+        // range-exclusion indexes are rebuilt from the constraints' column
+        // positions after any ALTER (ADD EXCLUDE, or DROP COLUMN shifting them)
         self.install_excl_range_indexes(&table_name);
         Ok(QueryResult::CommandOk {
             affected: 0,
@@ -365,7 +364,7 @@ impl Engine {
                 column,
                 if_not_exists,
                 position,
-            } => self.alter_add_column(tbl, column, if_not_exists, position),
+            } => self.add_column_to_row_type(tbl, column, if_not_exists, position),
             // v7.39.9 — MySQL's own ALTER TABLE vocabulary.
             T::ModifyColumn {
                 column,

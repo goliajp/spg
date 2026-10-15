@@ -125,3 +125,35 @@ fn a_row_type_column_checks_what_it_is_given() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+/// The stored rows follow the table's columns: a dropped column's value
+/// does not come back under a new column of its name, a renamed column
+/// keeps its value, and an array's elements gain and lose the field.
+#[test]
+fn stored_rows_follow_the_tables_columns() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    for sql in [
+        "CREATE TABLE tl (a int, b text, d int)",
+        "CREATE TABLE w (c tl)",
+        "CREATE TABLE w2 (c tl[])",
+        "INSERT INTO w VALUES (ROW(1, 'x', 7))",
+        "INSERT INTO w2 VALUES ('{\"(1,x,7)\",\"(2,\\\"y z\\\",8)\"}')",
+        "ALTER TABLE tl DROP COLUMN b",
+    ] {
+        ok(&mut s, sql);
+    }
+    assert_eq!(one(&mut s, "SELECT c FROM w2"), "{\"(1,7)\",\"(2,8)\"}");
+    for sql in [
+        "ALTER TABLE tl ADD COLUMN b text",
+        "ALTER TABLE tl RENAME COLUMN d TO dd",
+    ] {
+        ok(&mut s, sql);
+    }
+    let mut child = across_restarts(&dir, child, |s| {
+        assert_eq!(one(s, "SELECT c, (c).b, (c).dd FROM w"), "(1,7,)|NULL|7");
+        assert_eq!(one(s, "SELECT c FROM w2"), "{\"(1,7,)\",\"(2,8,)\"}");
+    });
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

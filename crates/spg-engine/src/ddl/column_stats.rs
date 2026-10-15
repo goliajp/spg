@@ -1,7 +1,8 @@
-//! A column's statistics and comment follow the column: renamed with it,
-//! dropped with it. PostgreSQL files them by column number; they are
-//! filed by name here, and a rename left the column with none.
+//! A column's statistics, comment and values stored as the table's row
+//! type follow the column: renamed with it, dropped with it. PostgreSQL
+//! files them by column number; they are filed by name here.
 
+use super::row_type_values::Change;
 use super::*;
 
 impl Engine {
@@ -15,7 +16,11 @@ impl Engine {
         let key = self.stats_key_named(tbl);
         let noted = self.column_of(tbl, &column);
         let name = column.clone();
+        let held = self.held_row_type(tbl);
         self.alter_drop_column(tbl, column, if_exists, cascade)?;
+        if let (Some((row_type, old)), Some((_, col))) = (&held, &noted) {
+            self.follow_row_type_change(row_type, old, &Change::Drop(col))?;
+        }
         if let Some(key) = key {
             self.world.statistics.drop_column(&key, &name);
         }
@@ -34,7 +39,12 @@ impl Engine {
         let key = self.stats_key_named(tbl);
         let noted = self.column_of(tbl, &old);
         let (from, to) = (old.clone(), new.clone());
+        let held = self.held_row_type(tbl);
         self.alter_rename_column(tbl, old, new)?;
+        if let (Some((row_type, def)), Some((_, col))) = (&held, &noted) {
+            let renamed = self.column_of(tbl, &to).map_or(to.clone(), |(_, c)| c);
+            self.follow_row_type_change(row_type, def, &Change::Rename(col, &renamed))?;
+        }
         if let Some(key) = key {
             self.world.statistics.rename_column(&key, &from, &to);
         }
