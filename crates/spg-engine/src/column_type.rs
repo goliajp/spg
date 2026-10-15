@@ -223,3 +223,30 @@ pub(crate) fn projected_user_type(
     }
     out
 }
+
+/// A default as `pg_get_expr` writes it under the session's search path:
+/// on an enum column, the enum's name bare where the path finds that very
+/// type, else with its schema. Stored, the default names the enum as it
+/// was found when the column was made.
+pub(crate) fn default_for_path<'t>(
+    cat: &spg_storage::Catalog,
+    col: &ColumnSchema,
+    txt: &'t str,
+) -> alloc::borrow::Cow<'t, str> {
+    use spg_sql::namespace::{bare_of, display_key, schema_of};
+    let Some(key) = col.user_enum_type.as_deref() else {
+        return alloc::borrow::Cow::Borrowed(txt);
+    };
+    let Some(literal) = txt.strip_suffix(&alloc::format!("::{}", display_key(key))) else {
+        return alloc::borrow::Cow::Borrowed(txt);
+    };
+    let q = crate::eval::strings::pg_quote_ident;
+    let bare = bare_of(key);
+    let reached = crate::conversions::regtype_name_to_oid(bare).is_none()
+        && cat.user_type_key(bare).as_deref() == Some(key);
+    alloc::borrow::Cow::Owned(if reached {
+        alloc::format!("{literal}::{}", q(bare))
+    } else {
+        alloc::format!("{literal}::{}.{}", q(schema_of(key)), q(bare))
+    })
+}

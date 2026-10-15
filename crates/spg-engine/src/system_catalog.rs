@@ -2091,18 +2091,9 @@ pub(crate) fn nextval_target(default_text: &str) -> Option<String> {
     Some(spg_sql::namespace::key_from_text(lit))
 }
 
-/// v7.38 (read01) — synthesise `pg_catalog.pg_attrdef`, the column-default
-/// catalog. One row per column that has an explicit DEFAULT, carrying the
-/// deparsed source text in `adbin` (SPG stores the PG-compatible text there
-/// rather than a real `pg_node_tree`; `pg_get_expr(adbin, adrelid)` returns it
-/// verbatim). ORM reflection (SQLAlchemy, Alembic autogenerate) and pg_dump
-/// read this via `SELECT adnum, pg_get_expr(adbin, adrelid) FROM pg_attrdef`.
-///
-/// PG-canonical columns:
-///   * oid (BigInt) — the attrdef row OID (synthetic; not asserted-parity)
-///   * adrelid (BigInt) — owning table OID (pg_class's 16384+ band)
-///   * adnum (SmallInt) — 1-based column position
-///   * adbin (Text) — the default expression (pg_node_tree in PG)
+/// `pg_catalog.pg_attrdef`: a row per column with a DEFAULT, `adbin`
+/// holding the default's text as `pg_get_expr` writes it (PostgreSQL keeps
+/// a node tree there) under the session's path.
 pub(crate) fn synth_pg_attrdef(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = alloc::vec![
         ColumnSchema::new("oid", DataType::Oid, false),
@@ -2129,8 +2120,12 @@ pub(crate) fn synth_pg_attrdef(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'st
         for (i, col) in t.schema().columns.iter().enumerate() {
             // a SERIAL column's default is its sequence's nextval
             let serial_default;
+            let enum_default;
             let txt = match &col.default_text {
-                Some(txt) => txt,
+                Some(txt) => {
+                    enum_default = crate::column_type::default_for_path(cat, col, txt);
+                    &*enum_default
+                }
                 None if is_serial(col) => {
                     // the sequence is in the TABLE's schema and named there
                     let seq = spg_sql::namespace::qualified_key(
@@ -2157,7 +2152,7 @@ pub(crate) fn synth_pg_attrdef(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'st
                 Value::BigInt(row_oid),
                 Value::BigInt(table_oid),
                 Value::SmallInt(adnum),
-                Value::text(txt.clone()),
+                Value::text(String::from(txt)),
             ]));
         }
     }

@@ -16,11 +16,8 @@ use crate::system_catalog::{
 pub(crate) fn synth_information_schema_columns(
     cat: &Catalog,
     mysql: bool,
-    // v7.39.2 — the name a MySQL session calls its database. Every row's
-    // `TABLE_SCHEMA` carries it, because the canonical MySQL reflection
-    // query is `WHERE table_schema = DATABASE()` and this view answered
-    // `public` to it — so Django's introspection, Rails' schema dumper
-    // and every JDBC tool were told the database has no tables at all.
+    // a MySQL session's database name, which reflection filters
+    // `table_schema` by
     schema_name: &str,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     if mysql {
@@ -63,6 +60,7 @@ pub(crate) fn synth_information_schema_columns(
                 .and_then(|_| identity_sequence_of(cat, &key, &col.name));
             let array_of = crate::user_type_arrays::column_user_type(cat, col).filter(|(_, a)| *a);
             rows.push(info_column_row_in(
+                cat,
                 &nsp,
                 &tname,
                 ordinal,
@@ -76,10 +74,8 @@ pub(crate) fn synth_information_schema_columns(
     }
     // view columns; a body that does not fully resolve contributes nothing
     for (vkey, _) in cat.views_all() {
-        // v7.39 (round 469) — a temporary view belongs to one session; the
-        // others must not see it listed under its mangled storage name.
-        //
-        // 9.0.0 (C9) — and a view has a schema of its own.
+        // another session's temporary view is not listed; a view has a
+        // schema of its own
         if !cat.in_current_database(vkey) {
             continue;
         }
@@ -99,6 +95,7 @@ pub(crate) fn synth_information_schema_columns(
             let ordinal = (i + 1) as i32;
             let writable = updatable && simple.iter().any(|n| n == &col.name);
             rows.push(info_column_row_in(
+                cat,
                 &vnsp,
                 vname,
                 ordinal,
@@ -120,6 +117,7 @@ pub(crate) fn synth_information_schema_columns(
             #[allow(clippy::cast_possible_wrap)]
             let ordinal = (i + 1) as i32;
             rows.push(info_column_row_in(
+                cat,
                 "pg_catalog",
                 name,
                 ordinal,
@@ -140,6 +138,7 @@ pub(crate) fn synth_information_schema_columns(
             #[allow(clippy::cast_possible_wrap)]
             let ordinal = (i + 1) as i32;
             rows.push(info_column_row_in(
+                cat,
                 "information_schema",
                 name,
                 ordinal,
@@ -157,6 +156,7 @@ pub(crate) fn synth_information_schema_columns(
 /// 9.0.0 — the same row, in a named schema. Every caller said `public`
 /// because the catalogs were not listed at all.
 fn info_column_row_in(
+    cat: &Catalog,
     table_schema: &str,
     rel: &str,
     ordinal: i32,
@@ -169,7 +169,9 @@ fn info_column_row_in(
     // column_default: the DEFAULT's deparsed text as pg_get_expr gives it,
     // else the serial nextval spelling, else NULL.
     let default_text: Value<'static> = if let Some(txt) = &col.default_text {
-        Value::text(txt.clone())
+        Value::text(alloc::string::String::from(
+            crate::column_type::default_for_path(cat, col, txt),
+        ))
     } else if is_serial(col) {
         // 9.0.2 (C9) — in the table's own schema; see `synth_pg_attrdef`.
         let seq = spg_sql::namespace::qualified_key(
@@ -196,10 +198,8 @@ fn info_column_row_in(
         DataType::Numeric { precision: 0, .. } => (Value::Null, Value::Null),
         DataType::Numeric { precision, scale } => (
             Value::Int(i32::from(precision)),
-            // v7.39 (round 273) — PG reports a NEGATIVE declared scale
-            // as 2048 + scale here (measured: -2 → 2046, -5 → 2043,
-            // -1000 → 1048). Its typmod is stored masked and
-            // information_schema reads the raw field.
+            // a negative declared scale reads as 2048 + scale, the masked
+            // typmod field (PG: -2 → 2046)
             Value::Int(if scale < 0 {
                 2048 + i32::from(scale)
             } else {
