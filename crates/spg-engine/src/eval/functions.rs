@@ -14998,15 +14998,20 @@ fn apply_function_dispatch(
             // default (PG: `SET application_name = 'x'` then
             // current_setting('application_name') → 'x'). Custom
             // namespaced GUCs (`app.user_id`) only live here.
+            if let Some(Err(crate::EngineError::Raised { sqlstate, message })) =
+                ctx.engine.map(|e| e.require_setting_readable(&lname))
+            {
+                return Err(EvalError::Raised { sqlstate, message });
+            }
+            if let (Some(e), "is_superuser") = (ctx.engine, lname.as_str()) {
+                return Ok(Value::text(if e.is_superuser() { "on" } else { "off" }));
+            }
             if let Some(gucs) = ctx.session_gucs
                 && let Some(v) = gucs.get(lname.as_str())
             {
                 return Ok(Value::text(v.clone()));
             }
-            // v7.38.18 (C12) — `@@warning_count` is LIVE, not a constant
-            // like the rest of this table, so it returns before it. Both
-            // copies of this table get it: one would have been the same
-            // defect at the other spelling.
+            // `@@warning_count` is live, so it returns before the table
             //
             // MySQL clears the diagnostics area at the start of the next
             // warning-generating statement; reading it here does not, so
@@ -15063,23 +15068,15 @@ fn apply_function_dispatch(
                 "application_name" => "",
                 "backslash_quote" => "safe_encoding",
                 _ => {
-                    // v7.39 (round 204) — a recognised GUC that was never
-                    // SET reads its boot default (PG: `current_setting
-                    // ('work_mem')` → '4MB' on a fresh session). The
-                    // canonical table is the same source pg_settings and
-                    // SHOW use, so all three agree.
+                    // a recognised setting never SET reads its boot default,
+                    // from the table pg_settings and SHOW read too
                     if let Some((_, boot, _, _, _)) = crate::system_catalog::canonical_gucs()
                         .iter()
                         .find(|(n, ..)| n.eq_ignore_ascii_case(&lname))
                     {
                         return Ok(Value::text::<String>((*boot).into()));
                     }
-                    // v7.39 (round 534) — a parameter PG18 knows but SPG
-                    // does not model reports its compiled-in default,
-                    // not an empty string. `current_setting('block_size')`
-                    // answered `''` where PG answers `8192`, which is
-                    // neither the value nor an error the caller can
-                    // branch on.
+                    // one SPG does not model reports PG's compiled-in default
                     if let Some(boot) = crate::guc_catalog::guc_boot_value(&lname) {
                         return Ok(Value::text::<String>(boot.into()));
                     }

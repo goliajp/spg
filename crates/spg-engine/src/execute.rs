@@ -1220,11 +1220,8 @@ impl Engine {
         name: alloc::string::String,
     ) -> Result<QueryResult, EngineError> {
         use spg_storage::{Row, Value};
-        // `SHOW ALL` returns a (name, setting, description) triple for every parameter SPG knows
-        // about. PG's shape is the same. Emitting a fixed curated inventory here keeps the client
-        // shape stable without wire-tapping every per-session parameter. v7.38 (read01 P3.20/P3.23)
-        // — SHOW reads the same canonical GUC inventory as pg_settings, so `SHOW <name>` / `SHOW
-        // ALL` and pg_settings never disagree on which params exist.
+        // `SHOW ALL` is (name, setting, description) for every parameter, from the
+        // inventory pg_settings reads, so the two never disagree on which exist
         let canon = crate::system_catalog::canonical_gucs();
         let effective = |n: &str, boot: &str| -> alloc::string::String {
             self.sess()
@@ -1251,10 +1248,8 @@ impl Engine {
             // `on` and has no row for it in `pg_settings`, so `SHOW ALL` does not list it either —
             // measured, and the single reason SPG returned 399 rows against PG's 398 after this
             // list was completed. `SHOW is_superuser` still answers, below, exactly as PG's does.
-            // v7.38.18 (C5) — every parameter PG 18.4 has, and PG's own one-line description in the
-            // third column. It used to be thirty-three rows carrying the CATEGORY under a heading
-            // that says `description`, which is neither PG's count nor PG's content. SPG's own list
-            // wins where the two overlap, because its value for `work_mem` is the real one.
+            // every parameter PG 18.4 has, with PG's one-line description; SPG's own
+            // list wins where the two overlap, its `work_mem` being the real one
             for (n, boot, cat, _, _) in canon {
                 let d = crate::guc_catalog::guc_short_desc(n).unwrap_or(*cat);
                 rows.push(Row::new(alloc::vec![
@@ -1290,6 +1285,7 @@ impl Engine {
                 Value::Text(t) => alloc::string::String::from(t.as_ref()),
                 other => alloc::format!("{other:?}"),
             });
+            rows.retain(|r| matches!(&r.values[0], Value::Text(t) if self.may_read_setting(t)));
             return Ok(QueryResult::Rows {
                 columns: cols,
                 rows,
@@ -1340,6 +1336,7 @@ impl Engine {
             });
         }
 
+        self.require_setting_readable(&name)?;
         let value: alloc::string::String = match name.to_ascii_lowercase().as_str() {
             // v7.39 — the FOURTH surface, and the one my own count of
             // this defect missed: `SHOW transaction_isolation` read the
@@ -1374,7 +1371,9 @@ impl Engine {
                     "off"
                 })
             }
-            "is_superuser" => alloc::string::String::from("on"),
+            "is_superuser" => {
+                alloc::string::String::from(if self.is_superuser() { "on" } else { "off" })
+            }
             // v7.40.12 — PG answers `SHOW session_authorization` with the
             // LOGIN identity, and has no `pg_settings` row for it — the
             // same shape as `is_superuser` directly above, measured on

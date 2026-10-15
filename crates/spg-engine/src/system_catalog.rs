@@ -20285,9 +20285,7 @@ pub(crate) fn pg_settings_schema() -> Vec<ColumnSchema> {
 }
 
 pub(crate) fn synth_pg_settings(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    // v7.38 (read01 P3.22) — PG 18's full 17-column pg_settings shape so
-    // admin tools that filter on context / vartype / source (pgAdmin's
-    // parameter editor, postgres_exporter) get the columns they expect.
+    // PG 18's 17 columns, which admin tools filter on
     let schema = pg_settings_schema();
     let mut rows: Vec<Row<'static>> = Vec::new();
     let defaults = canonical_gucs();
@@ -20415,6 +20413,7 @@ pub(crate) fn synth_pg_settings(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
             Value::Bool(false),
         ]));
     }
+    rows.retain(|r| matches!(&r.values[0], Value::Text(t) if engine.may_read_setting(t)));
     (schema, rows)
 }
 

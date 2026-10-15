@@ -4,7 +4,9 @@
 //! table, updates every sequence and uses every schema; row security still
 //! applies to both. `pg_maintain` maintains every table (VACUUM, ANALYZE,
 //! REINDEX, CLUSTER, REFRESH, LOCK), which otherwise takes MAINTAIN on it,
-//! and `pg_checkpoint` may CHECKPOINT.
+//! and `pg_checkpoint` may CHECKPOINT. The settings that name server files
+//! or libraries are a superuser's, a `pg_read_all_settings` or `pg_monitor`
+//! member's, to examine.
 
 use alloc::collections::BTreeSet;
 use alloc::string::String;
@@ -53,7 +55,64 @@ pub(crate) fn schema_privs(roles: &BTreeSet<String>) -> u16 {
     }
 }
 
+/// The settings only a superuser or a `pg_read_all_settings` member may
+/// examine, as PostgreSQL 18.6 lists them.
+const SUPERUSER_ONLY_SETTINGS: &[&str] = &[
+    "config_file",
+    "data_directory",
+    "dynamic_library_path",
+    "extension_control_path",
+    "external_pid_file",
+    "hba_file",
+    "ident_file",
+    "jit_provider",
+    "krb_server_keyfile",
+    "log_directory",
+    "log_filename",
+    "oauth_validator_libraries",
+    "output_plugin_libraries",
+    "primary_conninfo",
+    "session_preload_libraries",
+    "shared_preload_libraries",
+    "ssl_ciphers",
+    "ssl_dh_params_file",
+    "ssl_groups",
+    "ssl_max_protocol_version",
+    "ssl_min_protocol_version",
+    "ssl_passphrase_command",
+    "ssl_tls13_ciphers",
+    "unix_socket_directories",
+];
+
 impl Engine {
+    /// Whether the session's current role may examine setting `name`.
+    pub(crate) fn may_read_setting(&self, name: &str) -> bool {
+        if !SUPERUSER_ONLY_SETTINGS
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(name))
+            || self.is_superuser()
+        {
+            return true;
+        }
+        let roles = self.effective_users().effective_roles(self.current_role());
+        holds(&roles, "pg_read_all_settings") || holds(&roles, "pg_monitor")
+    }
+
+    /// PostgreSQL's refusal to show setting `name` to a role that may not examine it.
+    pub(crate) fn require_setting_readable(&self, name: &str) -> Result<(), crate::EngineError> {
+        if self.may_read_setting(name) {
+            return Ok(());
+        }
+        Err(crate::EngineError::Raised {
+            sqlstate: alloc::borrow::Cow::Borrowed("42501"),
+            message: alloc::format!(
+                "permission denied to examine \"{}\"\nDETAIL:  Only roles with privileges of the \
+                 \"pg_read_all_settings\" role may examine this parameter.",
+                name.to_ascii_lowercase()
+            ),
+        })
+    }
+
     /// Whether the session's current role may CHECKPOINT.
     #[must_use]
     pub fn may_checkpoint(&self) -> bool {
