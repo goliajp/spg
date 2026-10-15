@@ -862,7 +862,7 @@ pub(crate) fn json_to_composite(
     let (Value::Json(src) | Value::Text(src)) = v else {
         return None;
     };
-    let def = ctx.catalog?.composite_types().get(type_name)?;
+    let def = crate::plpgsql::row_types::composite_def(ctx.catalog?, type_name)?;
     let parsed = crate::json::parse(src.as_ref()).ok()?;
     let crate::json::JsonValue::Object(entries) = parsed else {
         return None;
@@ -880,7 +880,7 @@ pub(crate) fn json_to_composite(
             .and_then(Option::as_deref)
             .filter(|tn| {
                 ctx.catalog
-                    .is_some_and(|c| c.composite_types().contains_key(*tn))
+                    .is_some_and(|c| crate::plpgsql::row_types::composite_def(c, tn).is_some())
             });
         let cell = match (found, nested) {
             (None, _) => Value::Null,

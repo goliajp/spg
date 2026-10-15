@@ -1759,9 +1759,9 @@ fn coerce_composite_field(
         return Ok(val);
     }
     if let Some(tn) = user_ty
-        && let Some(inner) = cat.and_then(|c| c.composite_types().get(tn))
+        && let Some(inner) = cat.and_then(|c| crate::plpgsql::row_types::composite_def(c, tn))
     {
-        return apply_composite_cast_in(val, inner, cat);
+        return apply_composite_cast_in(val, &inner, cat);
     }
     let v = crate::conversions::coerce_value(val, fty, fname, 0).map_err(|e| {
         EvalError::TypeMismatch {

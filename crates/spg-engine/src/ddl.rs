@@ -2450,16 +2450,8 @@ impl Engine {
         Ok(())
     }
 
-    /// 9.0.0 — the views and materialized views that READ `name`,
-    /// transitively.
-    ///
-    /// `DROP TABLE t` succeeded while a view read `t`, leaving the view
-    /// answering `relation "t" does not exist`. Measured on PostgreSQL
-    /// 18.6: `cannot drop table t because other objects depend on it /
-    /// DETAIL: view v depends on table t / HINT: Use DROP ... CASCADE`.
-    ///
-    /// Dependents-of-dependents come with it, because a view over a
-    /// view is as broken by the drop as the first one.
+    /// The views and materialized views that read `name`, transitively:
+    /// a view over a view is as broken by the drop as the first one.
     pub(crate) fn dependent_views(
         &self,
         name: &str,
@@ -2564,6 +2556,12 @@ impl Engine {
         name: &str,
         cascade: bool,
     ) -> Result<(), EngineError> {
+        // the relation's row type goes with it, and the columns of that type
+        let cat = self.active_catalog();
+        let key = cat
+            .get(name)
+            .map_or_else(|| cat.view_key(name), |t| t.schema().name.clone());
+        self.settle_type_uses(kind, &key, cascade)?;
         let deps = self.dependent_views(name);
         if deps.is_empty() {
             return Ok(());
@@ -2571,8 +2569,6 @@ impl Engine {
         if !cascade {
             return Err(Self::dependent_views_refusal(kind, name, &deps));
         }
-        // PostgreSQL says what it took, measured: one object on one
-        // line, more than one behind a count.
         if deps.len() == 1 {
             self.notice(alloc::format!("drop cascades to view {}", deps[0].0));
         } else {
@@ -2583,8 +2579,7 @@ impl Engine {
             }
             self.notice(msg);
         }
-        // Deepest first: a view over a view has to go before the view it
-        // reads, or the second drop finds its own dependent still there.
+        // deepest first: a view over a view goes before the view it reads
         for (v, _) in deps.into_iter().rev() {
             if self.active_catalog().materialized_views().contains_key(&v) {
                 self.active_catalog_mut().drop_materialized_view_source(&v);

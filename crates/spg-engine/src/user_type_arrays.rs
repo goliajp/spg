@@ -26,10 +26,8 @@ pub(crate) fn column_user_type<'c>(
         return Some((k, false));
     }
     if let Some(k) = col.user_composite_type.as_deref() {
-        return cat
-            .composite_types()
-            .contains_key(k)
-            .then_some((k, is_array));
+        let relation = || cat.get(k).is_some() || cat.view(k).is_some();
+        return (cat.composite_types().contains_key(k) || relation()).then_some((k, is_array));
     }
     if let Some(k) = col.user_enum_type.as_deref() {
         return cat.enum_types().contains_key(k).then_some((k, is_array));
@@ -242,7 +240,7 @@ fn conform_elements(
         }
         return Ok(v);
     }
-    let Some(def) = cat.composite_types().get(key) else {
+    let Some(def) = crate::plpgsql::row_types::composite_def(cat, key) else {
         return Ok(v);
     };
     let Value::TextArray(items) = v else {
@@ -254,7 +252,7 @@ fn conform_elements(
             records.push(None);
             continue;
         };
-        let record = crate::eval::apply_composite_cast_pub(Value::text(text), def, Some(cat))?;
+        let record = crate::eval::apply_composite_cast_pub(Value::text(text), &def, Some(cat))?;
         records.push(Some(crate::eval::value_to_text(&record)));
     }
     Ok(Value::TextArray(records))

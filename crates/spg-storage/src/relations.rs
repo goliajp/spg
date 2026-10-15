@@ -176,6 +176,7 @@ impl Catalog {
             }
         }
         self.rename_relation_refs(old, new);
+        self.retarget_type_uses(old, new);
         Ok(())
     }
 
@@ -222,14 +223,9 @@ impl Catalog {
         Ok(())
     }
 
-    /// 9.0.0 — `ALTER VIEW old RENAME TO new`. It was a silent no-op:
-    /// the parser's consume-to-boundary tail reported success and the
-    /// view kept its name, so a migration that renamed a view left the
-    /// old one in place and the new one nowhere.
-    ///
-    /// The owner entry moves with it — `object_owners` is keyed by name,
-    /// so leaving it behind would hand the renamed view the default
-    /// owner and hand the NEXT view of the old name this one's.
+    /// `ALTER VIEW old RENAME TO new`. The owner entry moves with it:
+    /// `object_owners` is keyed by name, and one left behind would go to
+    /// the next view of the old name.
     pub fn rename_view(&mut self, old: &str, new: &str) -> Result<(), StorageError> {
         if !self.views.contains_key(old) {
             return Err(StorageError::TableNotFound {
@@ -250,6 +246,7 @@ impl Catalog {
         }
         self.move_object_owner(NonTableKind::View, old, new);
         self.move_oid(OidClass::View, old, new);
+        self.retarget_type_uses(old, new);
         Ok(())
     }
 

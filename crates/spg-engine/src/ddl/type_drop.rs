@@ -56,7 +56,7 @@ impl Engine {
                 continue;
             }
             self.require_type_owner(&key, name)?;
-            self.settle_type_uses(&key, cascade)?;
+            self.settle_type_uses("type", &key, cascade)?;
             self.drop_user_type(&key);
             removed += 1;
         }
@@ -89,7 +89,7 @@ impl Engine {
                 continue;
             }
             self.require_type_owner(&key, name)?;
-            self.settle_type_uses(&key, cascade)?;
+            self.settle_type_uses("type", &key, cascade)?;
             self.drop_user_type(&key);
             removed += 1;
         }
@@ -100,9 +100,15 @@ impl Engine {
     }
 
     /// Refuse the drop while anything uses the type, or with CASCADE take
-    /// every use along — through domains built on it, whose own uses go
-    /// too — and the functions taking or returning it.
-    fn settle_type_uses(&mut self, key: &str, cascade: bool) -> Result<(), EngineError> {
+    /// every use along: through domains built on it, whose own uses go
+    /// too, and the functions taking or returning it. `kind` is what owns
+    /// the type, a table's or view's row type being dropped with it.
+    pub(crate) fn settle_type_uses(
+        &mut self,
+        kind: &str,
+        key: &str,
+        cascade: bool,
+    ) -> Result<(), EngineError> {
         let mut uses: Vec<(Dependent, String)> = Vec::new();
         self.collect_type_uses(key, &mut uses);
         if uses.is_empty() {
@@ -133,7 +139,7 @@ impl Engine {
                 ));
             }
             return Err(EngineError::Unsupported(alloc::format!(
-                "cannot drop type {} because other objects depend on it\n\
+                "cannot drop {kind} {} because other objects depend on it\n\
                  {detail}HINT:  Use DROP ... CASCADE to drop the dependent objects too.",
                 display_key(key)
             )));
@@ -162,6 +168,22 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    /// `ALTER COLUMN … TYPE` is refused while a column holds the table's rows.
+    pub(crate) fn refuse_if_row_type_used(&self, tbl: &str) -> Result<(), EngineError> {
+        let cat = self.active_catalog();
+        let key = cat.get(tbl).map(|t| t.schema().name.clone());
+        match key.and_then(|k| cat.type_uses(&k).pop()) {
+            Some(TypeUse::Column { table, column }) => {
+                Err(EngineError::Unsupported(alloc::format!(
+                    "cannot alter table \"{}\" because column \"{}.{column}\" uses its row type",
+                    display_key(tbl),
+                    display_key(&table)
+                )))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// What uses the type `on`, depth first and each level in the order it

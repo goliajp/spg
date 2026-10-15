@@ -22,7 +22,18 @@ impl Engine {
         };
         let cat = self.active_catalog();
         let Some(name) = cat.user_type_key(&written) else {
-            return self.undeclarable_type(col, &written);
+            // a table's or view's row type, held as a composite type's rows
+            let Some(key) = crate::system_catalog::row_types::row_type_key(cat, &written) else {
+                return self.undeclarable_type(col, &written);
+            };
+            self.acl_require_usage(&key)?;
+            col.ty = if col.ty == DataType::TextArray {
+                DataType::TextArray
+            } else {
+                DataType::Jsonb
+            };
+            col.user_composite_type = Some(key);
+            return Ok(());
         };
         self.acl_require_usage(&name)?;
         self.require_type_usage(&name)?;

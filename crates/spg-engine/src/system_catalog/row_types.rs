@@ -37,6 +37,15 @@ pub(crate) fn row_type_oid(cat: &Catalog, written: &str) -> Option<i64> {
     has_row_type(cat, oid).then_some(oid)
 }
 
+/// The catalog key of the relation whose row type `written` names.
+pub(crate) fn row_type_key(cat: &Catalog, written: &str) -> Option<String> {
+    let oid = u32::try_from(row_type_oid(cat, written)?).ok()?;
+    [OidClass::Table, OidClass::View]
+        .into_iter()
+        .find_map(|class| cat.object_for_oid(class, oid))
+        .map(String::from)
+}
+
 /// Every row type this database lists: the relation's key and oid.
 pub(crate) fn row_types(cat: &Catalog) -> Vec<(String, i64)> {
     let tables = cat.table_names().into_iter().filter_map(|key| {

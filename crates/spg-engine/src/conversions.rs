@@ -4333,7 +4333,7 @@ pub(crate) fn normalize_composite_for_column(
         return Ok(v);
     }
     // no catalog in scope keeps the value, as the read side does
-    let Some(def) = catalog.and_then(|c| c.composite_types().get(tname)) else {
+    let Some(def) = catalog.and_then(|c| crate::plpgsql::row_types::composite_def(c, tname)) else {
         return Ok(v);
     };
     // An already-labelled Composite still goes through so its fields get
@@ -4341,7 +4341,7 @@ pub(crate) fn normalize_composite_for_column(
     if matches!(v, Value::Json(_)) {
         return Ok(v);
     }
-    crate::eval::apply_composite_cast_pub(v, def, catalog).map_err(EngineError::Eval)
+    crate::eval::apply_composite_cast_pub(v, &def, catalog).map_err(EngineError::Eval)
 }
 
 /// Coerce a `jsonb` value to a scalar numeric/bool `expected`. Returns `None`

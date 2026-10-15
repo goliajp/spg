@@ -110,9 +110,9 @@ fn assign(
     if let Expr::FunctionCall { name, args, .. } = &*e
         && name.eq_ignore_ascii_case("row")
         && let Some((k, false)) = crate::user_type_arrays::column_user_type(cat, col)
-        && let Some(comp) = cat.composite_types().get(k)
+        && let Some(comp) = crate::plpgsql::row_types::composite_def(cat, k)
     {
-        return rows::fit_row(args, comp, k, scope, cat);
+        return rows::fit_row(args, &comp, k, scope, cat);
     }
     // a relative date word reads in the session's zone, through its cast
     if let Expr::Literal(spg_sql::ast::Literal::String(s)) = &*e

@@ -79,7 +79,10 @@ impl Engine {
             }),
             _ => None,
         };
-        let Some(def) = named.as_deref().and_then(|n| cat.composite_types().get(n)) else {
+        let Some(def) = named
+            .as_deref()
+            .and_then(|n| crate::plpgsql::row_types::composite_def(cat, n))
+        else {
             return Err(EngineError::Unsupported(
                 "(<expr>).* expands a function's record — it needs a function call".into(),
             ));

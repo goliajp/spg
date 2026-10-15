@@ -130,7 +130,7 @@ impl Catalog {
     }
 
     /// Point every use of `old` at `new`.
-    fn retarget_type_uses(&mut self, old: &str, new: &str) {
+    pub(crate) fn retarget_type_uses(&mut self, old: &str, new: &str) {
         let swap = |slot: &mut Option<String>| {
             if slot.as_deref() == Some(old) {
                 *slot = Some(String::from(new));

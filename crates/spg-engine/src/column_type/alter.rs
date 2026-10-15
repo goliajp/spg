@@ -16,17 +16,14 @@ impl Engine {
         using: Option<Expr>,
         collation: Option<(spg_sql::ast::Collation, alloc::string::String)>,
     ) -> Result<(), EngineError> {
-        // each row's value goes through USING (or a cast of itself); not
-        // while a view reads the column, as PostgreSQL refuses
-        {
-            let readers = self.views_reading_column(tbl, &column);
-            if let Some(v) = readers.first() {
-                return Err(EngineError::Unsupported(alloc::format!(
-                    "cannot alter type of a column used by a view or rule\n\
-                     DETAIL:  rule _RETURN on view {v} depends on column \"{column}\""
-                )));
-            }
+        // not while a view reads the column or a column holds the table's rows
+        if let Some(v) = self.views_reading_column(tbl, &column).first() {
+            return Err(EngineError::Unsupported(alloc::format!(
+                "cannot alter type of a column used by a view or rule\n\
+                 DETAIL:  rule _RETURN on view {v} depends on column \"{column}\""
+            )));
         }
+        self.refuse_if_row_type_used(tbl)?;
         // a user type target resolves as a declared column's type does
         let target = match user_type {
             Some(name) => {
@@ -97,9 +94,8 @@ impl Engine {
         }
         let mysql_dialect = self.sess().speaks_mysql;
         let bound = collation.as_ref().map(|(_, n)| self.bound_collation(n));
-        // The table is written out again, as PostgreSQL does: versions no
-        // transaction can still see are dropped, and the ones left that the
-        // statement does not see are converted below.
+        // the table is written out again, as PostgreSQL does; versions no
+        // transaction sees are dropped and the rest converted below
         let scan_snapshot = self.current_snapshot();
         let oldest_active = self.vacuum_oldest_active();
         let mvcc = self.mvcc_inplace;

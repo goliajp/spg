@@ -5347,7 +5347,10 @@ pub fn pg_atttypmod(ty: DataType) -> i32 {
 /// own COPY data.
 pub(crate) fn attr_type_oid(cat: &Catalog, col: &ColumnSchema) -> i64 {
     let user = match crate::user_type_arrays::column_user_type(cat, col) {
-        Some((key, false)) => cat.oid_of(spg_storage::OidClass::Type, key),
+        Some((key, false)) => cat
+            .oid_of(spg_storage::OidClass::Type, key)
+            .or_else(|| cat.oid_of(spg_storage::OidClass::Table, key))
+            .or_else(|| cat.oid_of(spg_storage::OidClass::View, key)),
         Some((key, true)) => cat.array_type_oid(key),
         None => None,
     };
@@ -5358,19 +5361,12 @@ pub(crate) fn pg_type_oid(ty: DataType) -> i64 {
     match ty {
         DataType::Bool => 16,
         DataType::Bytes => 17,
-        // v7.39 (round 291) — PG's identifier type has its own OID; the
-        // catch-all mapped it to text (25) and `format_type` then had
-        // no way back to the name.
+        // the identifier type has its own oid, not text's
         DataType::Name => 19,
-        // v7.39 (round 640) — without these two, `pg_attribute.atttypid`
-        // read 0 for an `xid` column and `format_type` answered `???`.
         DataType::Xid => 28,
         DataType::Xid8 => 5069,
         DataType::Tid => 27,
         DataType::Cid => 29,
-        // 9.0.0 — the wire's own map had `oid` and this one did not, so a
-        // catalog column declared `oid` reported `atttypid` 0 and
-        // `format_type` answered `???`. Two maps, one question.
         DataType::Oid => 26,
         DataType::RegClass => 2205,
         DataType::RegType => 2206,

@@ -37,6 +37,21 @@ pub(crate) fn row_type(cat: &spg_storage::Catalog, ty: &str) -> Option<spg_stora
     if crate::conversions::type_name_to_data_type(ty).is_some() {
         return None;
     }
+    relation_row_type(cat, ty)
+}
+
+/// The fields of the composite type or relation row type with key `key`.
+pub(crate) fn composite_def<'c>(
+    cat: &'c spg_storage::Catalog,
+    key: &str,
+) -> Option<alloc::borrow::Cow<'c, spg_storage::CompositeDef>> {
+    match cat.composite_types().get(key) {
+        Some(def) => Some(alloc::borrow::Cow::Borrowed(def)),
+        None => relation_row_type(cat, key).map(alloc::borrow::Cow::Owned),
+    }
+}
+
+fn relation_row_type(cat: &spg_storage::Catalog, ty: &str) -> Option<spg_storage::CompositeDef> {
     let Some(t) = cat.get(ty) else {
         // a view's row type is its output columns
         cat.view(ty)?;
