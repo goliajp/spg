@@ -5995,10 +5995,10 @@ fn handle_lo_file_call(
     call: &spg_engine::largeobject::LoFileCall,
 ) -> std::io::Result<()> {
     use spg_engine::largeobject::LoFileCall;
-    let superuser = crate::handles::read(state)
+    let allowed = crate::handles::read(state)
         .map_err(|_| std::io::Error::other("engine rwlock poisoned"))?
         .may_use_server_files();
-    if role != Role::Admin || !superuser {
+    if !allowed {
         return send_error(
             wbuf,
             "42501",

@@ -3691,13 +3691,6 @@ impl Engine {
 }
 
 impl Engine {
-    /// Whether the session's current role may have `lo_import` / `lo_export`
-    /// read or write a server file: a superuser's, after any `SET ROLE`.
-    #[must_use]
-    pub fn may_use_server_files(&self) -> bool {
-        self.is_superuser()
-    }
-
     /// Store a file the host just read as a large object of the current
     /// role, as `lo_from_bytea` would (the engine does no IO).
     pub fn lo_import_bytes(

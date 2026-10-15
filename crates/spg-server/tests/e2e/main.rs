@@ -614,6 +614,7 @@ mod e2e_plpgsql_table_rowtype_920;
 mod e2e_plpgsql_user_calls_920;
 mod e2e_plpgsql_user_type_casts_920;
 mod e2e_plpgsql_variable_conflict_920;
+mod e2e_predefined_data_roles_920;
 #[allow(clippy::uninlined_format_args)]
 mod e2e_prefetch;
 mod e2e_prepared_wal_durability;

@@ -198,7 +198,7 @@ impl Engine {
                 return Err(if self.view_oid(&rel).is_some() {
                     view_denied(&rel)
                 } else {
-                    EngineError::Unsupported(alloc::format!("permission denied for table {rel}"))
+                    crate::acl::table_denied(&rel)
                 });
             }
             let Some(view) = self.active_catalog().view(&rel) else {

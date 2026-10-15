@@ -162,7 +162,9 @@ impl Engine {
 
     fn acl_require_schema(&self, schema: &str, wanted: u16) -> Result<(), EngineError> {
         let roles = self.effective_users().effective_roles(self.current_role());
-        if crate::schema_acl::schema_privs_of(self.active_catalog(), schema, &roles) & wanted != 0 {
+        let held = crate::schema_acl::schema_privs_of(self.active_catalog(), schema, &roles)
+            | crate::predefined_roles::schema_privs(&roles);
+        if held & wanted != 0 {
             return Ok(());
         }
         Err(EngineError::Unsupported(alloc::format!(

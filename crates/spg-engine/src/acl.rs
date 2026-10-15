@@ -177,9 +177,8 @@ impl Engine {
         schema.owner.as_deref().unwrap_or(LOGIN_ROLE)
     }
 
-    /// Does the session's effective role hold `wanted` (a bit mask) on `table`?
-    /// A superuser always does. An unknown table answers `true` — the caller's
-    /// own "relation does not exist" error is the one that should surface.
+    /// Does the session's role hold `wanted` on `table`? A superuser does; an
+    /// unknown table answers `true`, for the caller's own error to surface.
     pub(crate) fn acl_holds(&self, table: &str, wanted: u16) -> bool {
         self.acl_holds_as(table, wanted, None)
     }
@@ -198,10 +197,10 @@ impl Engine {
             return true;
         }
         let role = as_role.unwrap_or_else(|| self.current_role());
-        // an account's coarse role (`CREATE USER … ROLE 'readwrite'`) is its
-        // baseline privilege on every table, per-table grants add to it,
-        // and row security still filters its rows
-        let baseline = self.coarse_role_privs(role);
+        // an account's coarse role and a predefined role's data access are a
+        // baseline on every table, grants add to it, row security still filters
+        let roles = self.world.users.effective_roles(role);
+        let baseline = self.coarse_role_privs(role) | crate::predefined_roles::table_privs(&roles);
         if let Some(held) = self.view_privs(table, role) {
             return (held | baseline) & wanted == wanted;
         }
@@ -209,7 +208,6 @@ impl Engine {
             return true;
         };
         let owner = self.table_owner(t.schema()).to_string();
-        let roles = self.world.users.effective_roles(role);
         (privs_of_roles(t.schema(), &owner, &roles) | baseline) & wanted == wanted
     }
 
@@ -248,9 +246,7 @@ impl Engine {
         } else if self.view_oid(table).is_some() {
             Err(view_denied(table))
         } else {
-            Err(EngineError::Unsupported(alloc::format!(
-                "permission denied for table {table}"
-            )))
+            Err(table_denied(table))
         }
     }
 
@@ -800,8 +796,7 @@ impl Engine {
                     priv_bits::ALL
                 } else {
                     priv_from_word(&p.word).ok_or_else(|| {
-                        // PG's GRANT wording — no colon, and the unquoted ident
-                        // is downcased, exactly as the parser saw it.
+                        // PG's wording, the ident downcased as the parser saw it
                         EngineError::Unsupported(alloc::format!(
                             "unrecognized privilege type \"{}\"",
                             p.word.to_ascii_lowercase()
@@ -934,8 +929,7 @@ impl Engine {
         if held {
             return Ok(());
         }
-        let denied =
-            || EngineError::Unsupported(alloc::format!("permission denied for table {table}"));
+        let denied = || table_denied(table);
         let Some(t) = self.active_catalog().get(table) else {
             return Ok(());
         };
@@ -997,9 +991,7 @@ impl Engine {
         // No column list = every column, so the table-wide privilege is the
         // only thing that can carry it — and we already know it is absent.
         if columns.is_empty() {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "permission denied for table {table}"
-            )));
+            return Err(table_denied(table));
         }
         for name in columns {
             let Some(c) = t
@@ -1011,9 +1003,7 @@ impl Engine {
                 continue;
             };
             if column_privs(c, &roles) & wanted == 0 {
-                return Err(EngineError::Unsupported(alloc::format!(
-                    "permission denied for table {table}"
-                )));
+                return Err(table_denied(table));
             }
         }
         Ok(())
@@ -1216,6 +1206,14 @@ impl Engine {
     }
 }
 
+/// PostgreSQL's refusal on a table, named without its schema.
+pub(crate) fn table_denied(table: &str) -> EngineError {
+    EngineError::Unsupported(alloc::format!(
+        "permission denied for table {}",
+        spg_sql::namespace::relname(table)
+    ))
+}
+
 /// A base table as the FROM the UPDATE / DELETE gates build, so their WHERE
 /// and RETURNING take the column-read walker a SELECT does.
 pub(crate) fn bare_table_ref(name: String) -> TableRef {
@@ -1265,8 +1263,7 @@ impl Engine {
         crate::acl::list::held(s.acl.as_deref(), crate::acl::list::SEQUENCE, owner, roles)
     }
 
-    /// Enforce a sequence privilege. PG's message names the SEQUENCE, not the
-    /// table: `permission denied for sequence sq`.
+    /// Enforce a sequence privilege, naming the sequence as PG does.
     pub(crate) fn acl_require_sequence(&self, seq: &str, wanted: u16) -> Result<(), EngineError> {
         if self.is_superuser() {
             return Ok(());
@@ -1276,11 +1273,13 @@ impl Engine {
         }
         self.acl_require_usage(seq)?;
         let roles = self.world.users.effective_roles(self.current_role());
-        if self.sequence_privs(seq, &roles) & wanted != 0 {
+        let implied = crate::predefined_roles::sequence_privs(&roles);
+        if (self.sequence_privs(seq, &roles) | implied) & wanted != 0 {
             Ok(())
         } else {
             Err(EngineError::Unsupported(alloc::format!(
-                "permission denied for sequence {seq}"
+                "permission denied for sequence {}",
+                spg_sql::namespace::relname(seq)
             )))
         }
     }
