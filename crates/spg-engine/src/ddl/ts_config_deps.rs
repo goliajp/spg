@@ -1,30 +1,17 @@
 //! What depends on a text search configuration: an expression index or a
-//! view that calls a text search function with the configuration's name
-//! as a constant.
+//! view that names the configuration by a constant, which follows the
+//! configuration's renames and moves.
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{Expr, Literal, Statement};
-use spg_sql::namespace::{display_key, qualified_key, schema_of};
+use spg_sql::ast::Statement;
+use spg_sql::namespace::{display_key, qualified_key, schema_of, split_key};
 
+use super::ts_config_binding::{each_in_expr, each_in_select, key_in, qualified, written};
 use super::ts_configs::Found;
 use crate::{Engine, EngineError};
-
-/// A function that takes a configuration first, and how many arguments
-/// its form with one has.
-const TAKES_CONFIG: [(&str, usize); 9] = [
-    ("to_tsvector", 2),
-    ("to_tsquery", 2),
-    ("plainto_tsquery", 2),
-    ("phraseto_tsquery", 2),
-    ("websearch_to_tsquery", 2),
-    ("ts_headline", 3),
-    ("json_to_tsvector", 3),
-    ("jsonb_to_tsvector", 3),
-    ("ts_debug", 2),
-];
 
 /// Something that reads a configuration.
 enum Reader {
@@ -110,9 +97,9 @@ impl Engine {
                     .iter()
                     .chain(idx.extra_expressions.iter().flatten())
                     .filter_map(|src| spg_sql::parser::parse_expression(src).ok())
-                    .any(|e| {
+                    .any(|mut e| {
                         let mut hit = false;
-                        crate::describe::walk_expr(&e, &mut |e| hit |= self.names_config(e, key));
+                        each_in_expr(&mut e, |c| hit |= self.names(c, key));
                         hit
                     });
                 if reads {
@@ -127,11 +114,11 @@ impl Engine {
         let views = cat.views_all().iter().map(|(k, d)| (k, &d.body, false));
         let matviews = cat.materialized_views().iter().map(|(k, b)| (k, b, true));
         for (view, body, materialized) in views.chain(matviews) {
-            let Ok(Statement::Select(sel)) = spg_sql::parser::parse_statement(body) else {
+            let Ok(Statement::Select(mut sel)) = spg_sql::parser::parse_statement(body) else {
                 continue;
             };
             let mut hit = false;
-            crate::describe::walk_select(&sel, &mut |e| hit |= self.names_config(e, key));
+            each_in_select(&mut sel, |c| hit |= self.names(c, key));
             if hit {
                 out.push(Reader::View {
                     key: view.clone(),
@@ -139,32 +126,93 @@ impl Engine {
                 });
             }
         }
+        // made first, listed first, as PostgreSQL lists dependents
+        out.sort_by_key(|r| {
+            let key = match r {
+                Reader::Index { table, name } => qualified_key(schema_of(table), name),
+                Reader::View { key, .. } => key.clone(),
+            };
+            crate::system_catalog::relation_oid(cat, &key)
+        });
         out
     }
 
-    /// `e` calls a text search function with configuration `key` named by
-    /// a constant.
-    fn names_config(&self, e: &Expr, key: &str) -> bool {
-        let Expr::FunctionCall { name, args, .. } = e else {
-            return false;
+    fn names(&self, constant: &str, key: &str) -> bool {
+        matches!(self.config_named_by(constant), Some(Found::User(k)) if k == key)
+    }
+
+    /// After configuration `old` became `new`, have every view, materialized
+    /// view and index expression bound to it name `new`.
+    pub(super) fn rebind_ts_config_refs(&mut self, old: &str, new: &str) {
+        let cat = self.active_catalog();
+        let (schema, bare) = split_key(new);
+        let to = written(schema, bare);
+        let rebind = |c: &mut String, hit: &mut bool| {
+            if let Some((s, b)) = qualified(c)
+                && key_in(cat, &s, &b) == old
+            {
+                c.clone_from(&to);
+                *hit = true;
+            }
         };
-        let takes = TAKES_CONFIG
+        let body = |text: &str| -> Option<String> {
+            let Ok(Statement::Select(mut sel)) = spg_sql::parser::parse_statement(text) else {
+                return None;
+            };
+            let mut hit = false;
+            each_in_select(&mut sel, |c| rebind(c, &mut hit));
+            hit.then(|| format!("{}", Statement::Select(sel)))
+        };
+        let expr = |text: &str| -> Option<String> {
+            let mut e = spg_sql::parser::parse_expression(text).ok()?;
+            let mut hit = false;
+            each_in_expr(&mut e, |c| rebind(c, &mut hit));
+            hit.then(|| format!("{e}"))
+        };
+        let views: Vec<(String, String)> = cat
+            .views_all()
             .iter()
-            .any(|(f, n)| name.eq_ignore_ascii_case(f) && args.len() == *n);
-        let mut first = args.first();
-        while let Some(Expr::Cast { expr, .. }) = first {
-            first = Some(expr);
+            .filter_map(|(k, d)| Some((k.clone(), body(&d.body)?)))
+            .collect();
+        let matviews: Vec<(String, String)> = cat
+            .materialized_views()
+            .iter()
+            .filter_map(|(k, b)| Some((k.clone(), body(b)?)))
+            .collect();
+        let mut indexes: Vec<(String, usize, Option<String>, Vec<Option<String>>)> = Vec::new();
+        for t in cat.iter_tables() {
+            for (i, idx) in t.indices().iter().enumerate() {
+                let lead = idx.expression.as_deref().and_then(expr);
+                let extra: Vec<Option<String>> = idx
+                    .extra_expressions
+                    .iter()
+                    .map(|p| p.as_deref().and_then(expr))
+                    .collect();
+                if lead.is_some() || extra.iter().any(Option::is_some) {
+                    indexes.push((t.schema().name.clone(), i, lead, extra));
+                }
+            }
         }
-        let Some(Expr::Literal(Literal::String(written))) = first.filter(|_| takes) else {
-            return false;
-        };
-        let Some((schema, bare)) = crate::fts::split_name(written) else {
-            return false;
-        };
-        let name = match schema {
-            Some(s) => format!("{s}{}{bare}", spg_sql::namespace::SEP),
-            None => bare,
-        };
-        matches!(self.find_ts_config(&name), Ok(Some(Found::User(k))) if k == key)
+        let cat = self.active_catalog_mut();
+        for (name, b) in views {
+            cat.set_view_body(&name, b);
+        }
+        for (name, b) in matviews {
+            cat.set_materialized_view_body(&name, b);
+        }
+        for (table, i, lead, extra) in indexes {
+            let Some(t) = cat.get_mut(&table) else {
+                continue;
+            };
+            let idx = &mut t.indices_mut()[i];
+            if lead.is_some() {
+                idx.expression = lead;
+            }
+            for (slot, e) in idx.extra_expressions.iter_mut().zip(extra) {
+                if e.is_some() {
+                    *slot = e;
+                }
+            }
+        }
     }
 }

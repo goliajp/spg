@@ -1,6 +1,5 @@
-//! `CREATE`, `ALTER` and `DROP TEXT SEARCH CONFIGURATION`. A configuration
-//! maps token types to the dictionaries SPG performs; `to_tsvector` and the
-//! rest read it by name through `fts::names`, set per statement.
+//! `CREATE`, `ALTER` and `DROP TEXT SEARCH CONFIGURATION`: token types mapped
+//! to dictionaries, read by name through `fts::names`, set per statement.
 
 use alloc::format;
 use alloc::string::String;
@@ -349,6 +348,7 @@ impl Engine {
                 "text search configuration \"{bare}\" already exists in schema \"{schema}\""
             )));
         }
+        self.rebind_ts_config_refs(key, new_key);
         Ok(())
     }
 

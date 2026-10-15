@@ -352,15 +352,17 @@ pub(crate) fn refresh(
 /// one exists.
 ///
 /// Matching is on the canonical Display form, which is what `CREATE INDEX`
-/// stored, so `lower(s)` in a WHERE clause finds an index written
-/// `LOWER(s)` and one written `lower( s )`.
+/// stored (with its text search configurations bound), so `lower(s)` finds
+/// an index written `LOWER(s)`.
 pub(crate) fn index_for_expression(table: &Table, expr: &spg_sql::ast::Expr) -> Option<String> {
     let wanted = alloc::format!("{expr}");
+    let bound = crate::ddl::ts_config_binding::bound_on_path(expr).map(|e| alloc::format!("{e}"));
     table
         .indices()
         .iter()
         .find(|i| {
-            i.expression.as_deref() == Some(wanted.as_str())
+            let key = i.expression.as_deref();
+            (key == Some(wanted.as_str()) || key.is_some_and(|k| bound.as_deref() == Some(k)))
                 && table.expr_index_is_complete(&i.name)
         })
         .map(|i| i.name.clone())
@@ -394,12 +396,9 @@ pub(crate) fn refresh_named(
 
 /// Refill every expression index in a catalog just read off disk.
 ///
-/// The completeness flag is not persisted — deliberately, because a
-/// catalog written by any earlier version holds the WRONG keys under an
-/// expression index and must not be allowed to answer with them. So a
-/// restored table starts unusable, and this is where it stops being
-/// unusable: without it an expression index would sit inert from restart
-/// until the table's next write, which is a cliff nothing would report.
+/// The completeness flag is not persisted on purpose: a catalog an earlier
+/// version wrote may hold the wrong keys, so a restored table starts
+/// unusable until this refills it.
 ///
 /// A table whose expression fails to parse or to evaluate is left alone
 /// rather than failing the restore: an unusable index costs a scan, and a

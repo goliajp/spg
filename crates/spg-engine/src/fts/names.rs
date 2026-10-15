@@ -119,6 +119,34 @@ fn user(schema: Option<&str>, bare: &str) -> Option<Arc<TsMap>> {
     })
 }
 
+/// The configuration a constant `text` names under this statement's search
+/// path, written qualified when it is one made here; `None` when it is
+/// qualified already, a built-in one, or names nothing.
+#[cfg(feature = "std")]
+pub(crate) fn qualified_on_path(text: &str) -> Option<String> {
+    let (None, bare) = split_name(text)? else {
+        return None;
+    };
+    if TsConfig::builtin(&bare).is_some() && !hidden(&bare) {
+        return None;
+    }
+    NAMES.with(|n| {
+        let n = n.borrow();
+        let (_, map) = n.visible.iter().find(|(b, _)| *b == bare)?;
+        let (schema, ..) = n
+            .qualified
+            .iter()
+            .find(|(_, qb, m)| *qb == bare && Arc::ptr_eq(m, map))?;
+        let q = crate::eval::strings::pg_quote_ident;
+        Some(alloc::format!("{}.{}", q(schema), q(&bare)))
+    })
+}
+
+#[cfg(not(feature = "std"))]
+pub(crate) fn qualified_on_path(_text: &str) -> Option<String> {
+    None
+}
+
 #[cfg(feature = "std")]
 fn hidden(bare: &str) -> bool {
     NAMES.with(|n| n.borrow().hidden.contains(&bare))

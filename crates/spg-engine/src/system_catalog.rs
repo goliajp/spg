@@ -20696,17 +20696,8 @@ pub(crate) fn builtin_schema_oid(name: &str) -> Option<i32> {
     }
 }
 
-/// v7.39 (read01 round 83) — the ONE `CREATE [UNIQUE] INDEX …` renderer, PG's
-/// `pg_get_indexdef` spelling. Both `pg_indexes.indexdef` (the catalog view) and
-/// the `pg_get_indexdef(regclass)` function had their own copy; the function's
-/// was the poorer one — it ignored `idx.expression` (so `lower(name)` came back
-/// as `name`), ignored the constraint-backing check (so a primary key's index
-/// printed `CREATE INDEX` instead of `CREATE UNIQUE INDEX`), and only ever
-/// listed column names. One renderer now feeds both.
-/// v7.39.13 — the `CREATE INDEX` PostgreSQL prints for a constraint's
-/// own index, which SPG synthesises because its storage has none.
 /// The definition of an index SPG has no storage object for: a
-/// constraint's, and 9.0.0 a partitioned parent's declaration.
+/// constraint's, or a partitioned parent's declaration.
 fn render_synthesised_indexdef(t: &spg_storage::Table, ci: &CatalogIndex) -> alloc::string::String {
     let cols: alloc::vec::Vec<alloc::string::String> = ci
         .columns
@@ -20849,6 +20840,8 @@ pub(crate) fn render_index_part_in(
     let mut out = match crate::index_def::key_parts(idx).swap_remove(i) {
         crate::index_def::KeyPart::Column(p) => col_at(p),
         crate::index_def::KeyPart::Expression(expr) => {
+            let configs = crate::ddl::ts_config_binding::write_expr_configs_for_path(expr, cat);
+            let expr = configs.as_deref().unwrap_or(expr);
             let text = crate::catalog_deparse::predicate_text_in(
                 expr,
                 &t.schema().columns,
@@ -20856,13 +20849,8 @@ pub(crate) fn render_index_part_in(
                 pretty,
             )
             .unwrap_or_else(|| alloc::string::String::from(expr));
-            // v7.39 (read01 round 83) — PG double-parenthesises an
-            // operator expression (`((a + b))`) but not a function
-            // call (`lower(name)`); the stored form of the first
-            // already opens with `(`.
-            // 9.0.0 — the pretty form keeps ONE pair: the expression
-            // comes back unparenthesised there, so this is where the
-            // pair a key expression always carries is put on.
+            // PG double-parenthesises an operator expression but not a
+            // call; the pretty form keeps one pair, put on here.
             if pretty {
                 // Measured on 18.6: the pretty key carries exactly one
                 // pair, and a call carries none — `(a || 'x'::text)`,

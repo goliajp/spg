@@ -33,6 +33,7 @@ mod shared_serials;
 mod statistics_ext;
 mod table_move;
 mod temp_names;
+pub(crate) mod ts_config_binding;
 mod ts_config_deps;
 mod ts_config_names;
 pub(crate) mod ts_configs;
@@ -3026,6 +3027,13 @@ impl Engine {
         for e in stmt.partial_predicate.iter().chain(stmt.expression.iter()) {
             self.check_table_expr(&stmt.table, e, crate::expr_names::Place::Row)?;
         }
+        let parts = stmt
+            .expression
+            .iter_mut()
+            .chain(stmt.extra_expressions.iter_mut().flatten());
+        for e in parts.chain(stmt.partial_predicate.iter_mut()) {
+            self.bind_ts_configs_in_expr(e);
+        }
         // v7.39 (read01 round 93) — an omitted index name (`CREATE INDEX
         // ON t (a)`) is filled in with a PG-style generated name here, so
         // the name is chosen against the live catalog (for the collision
@@ -5879,24 +5887,14 @@ impl Engine {
             Some(spg_sql::ast::ViewCheckOption::Local) => 1,
             Some(spg_sql::ast::ViewCheckOption::Cascaded) => 2,
         };
-        // 9.0.0 (D9) — `*` is expanded HERE, as PostgreSQL expands it.
-        //
-        // PG analyses a view at CREATE time and stores the columns the
-        // relation had at that moment: adding a column to `t` does not
-        // change `v`, and dropping one `v` reads is refused. SPG stored
-        // the text `SELECT * FROM t` and resolved it on every read, so
-        // the view followed the table's shape — a different answer from
-        // the same statement — and there was no column-level dependency
-        // for `DROP COLUMN` to check (D8).
-        //
-        // Measured on PG 18.6: one relation expands UNQUALIFIED even
-        // when it is aliased (`SELECT * FROM wt1 x` → `SELECT id, nm`),
-        // and a join qualifies by the alias.
+        // PostgreSQL analyses a view at CREATE: `*` becomes the columns the
+        // relation has now (unqualified for one relation, even aliased; by
+        // alias in a join), and every relation and text search
+        // configuration it names is bound.
         let mut body = s.body;
         self.expand_view_wildcards(&mut body)?;
-        // 9.0.2 (C9) — and every relation it names is BOUND here, the way
-        // PostgreSQL binds a view at CREATE; see `qualify::bind_relations`.
         crate::qualify::bind_relations(&mut body, self.active_catalog());
+        self.bind_ts_configs(&mut body);
         let body_repr = alloc::format!("{}", spg_sql::ast::Statement::Select(body));
         let def = spg_storage::ViewDef {
             name,
@@ -6679,6 +6677,7 @@ impl Engine {
         // carries, and the column dependency `DROP COLUMN` reads.
         let mut mat_body = s.body.clone();
         self.expand_view_wildcards(&mut mat_body)?;
+        self.bind_ts_configs(&mut mat_body);
         let body_repr = alloc::format!("{}", spg_sql::ast::Statement::Select(mat_body));
         // Execute the body to learn the columns. With WITH DATA we
         // also materialise the rows; with WITH NO DATA we only need
