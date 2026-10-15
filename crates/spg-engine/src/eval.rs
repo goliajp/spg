@@ -41,6 +41,7 @@ mod datetime;
 pub(crate) mod dml_session;
 mod encoding;
 mod encodings;
+mod field_assign;
 mod format;
 pub(crate) mod functions;
 mod inet;
@@ -3968,6 +3969,9 @@ fn eval_function_call_inner(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
+    if name == "__field_assign" {
+        return field_assign::eval(args, row, ctx);
+    }
     // the populate-record family as a scalar answers the composite, shaped
     // by its first argument's cast target, which only the AST carries
     if matches!(
@@ -3978,14 +3982,7 @@ fn eval_function_call_inner(
     {
         return Ok(v);
     }
-    // 9.0.0 — a function an EXTENSION supplies exists once the extension
-    // is installed, and not before. SPG answered `uuid_generate_v4()`
-    // and `similarity('a','ab')` on a database that had created no
-    // extension, where PG 18.6 says the function does not exist — so a
-    // client probing for a capability got the wrong answer, and SPG's
-    // own `CREATE EXTENSION "uuid-ossp"` warned that nothing that
-    // extension supplies would be available while supplying it.
-    // Found by the describe sweep.
+    // a function an extension supplies exists once the extension is installed
     if let Some(ext) = crate::extension::supplying_extension(name)
         && !ctx
             .catalog
@@ -5328,11 +5325,11 @@ fn eval_field_access_arm(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
-    // v7.38 (read01, T9) — composite field access `(expr).field`.
-    // The base evaluates to a record; look the member up by name
-    // (`f1`..`fN` for an anonymous ROW, base column names for a
-    // whole-row). A NULL record yields NULL (PG semantics).
-    let v = eval_expr(base, row, ctx)?;
+    // `(expr).field` by name (`f1`..`fN` for an anonymous ROW); NULL gives NULL
+    let v = match eval_expr(base, row, ctx)? {
+        Value::Text(t) => field_assign::element_record(base, &t, ctx)?.unwrap_or(Value::Text(t)),
+        v => v,
+    };
     match v {
         Value::Null => Ok(Value::Null),
         Value::Composite(fields) => fields
@@ -5432,15 +5429,13 @@ fn base_named_type<'c>(base: &'c Expr, ctx: &'c EvalContext<'_>) -> Option<&'c s
                     .or(sc.user_domain_type.as_deref())
                     .or(sc.user_enum_type.as_deref())
             }),
+        Expr::ArraySubscript { target, .. } => base_named_type(target, ctx),
         _ => None,
     }
 }
 
-/// v7.39 (round 307, V25) — PG's wording when field notation is applied
-/// to something that is not a composite at all. It names the type:
-/// `column notation .f applied to type pos9, which is not a composite
-/// type` — for a domain and an enum alike. Only when the base has no
-/// user-declared type at all does the generic message stand.
+/// PG's wording when field notation is applied to a domain or an enum:
+/// `column notation .f applied to type pos9, which is not a composite type`.
 fn not_a_composite_error(base: &Expr, field: &str, ctx: &EvalContext<'_>) -> EvalError {
     if let Some(name) = base_named_type(base, ctx)
         && ctx.catalog.is_some_and(|c| {

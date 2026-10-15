@@ -758,6 +758,7 @@ mod collation;
 mod conversion;
 mod default_privileges;
 mod event_trigger;
+mod field_assign;
 mod fn_column_defs;
 mod language;
 mod not_null;
@@ -9221,15 +9222,15 @@ impl Parser {
                 }
                 break;
             }
-            // v7.39 (round 420) — MySQL's multi-table UPDATE qualifies its
-            // assignment targets (`SET a.v = b.v`). `expect_ident_like`
-            // SILENTLY strips a `<qual>.` prefix (it exists for PG's
-            // `public.` dump qualifiers), so the qualifier has to be read off
-            // the token stream first — otherwise `SET b.v = 888` would write
-            // to the TARGET table's `v` while naming a source table, a
-            // silent-wrong. A qualifier naming a SOURCE table means a
-            // multi-TARGET update — mutating two tables in one statement —
-            // which SPG does not model, so it is refused loudly.
+            if self.parse_field_assignment(&table, alias.as_deref(), &mut assignments)? {
+                if matches!(self.peek(), Token::Comma) {
+                    self.advance();
+                    continue;
+                }
+                break;
+            }
+            // MySQL's multi-table UPDATE qualifies its targets (`SET a.v = b.v`);
+            // one naming a source table would update two tables, refused
             let set_qual: Option<String> = if mysql_from.is_some()
                 && matches!(self.tokens.get(self.pos + 1), Some(Token::Dot))
             {
@@ -9251,10 +9252,7 @@ impl Parser {
                     )));
                 }
             }
-            // v7.37 D.53 — array element assignment target `SET arr[i] = v`,
-            // desugared to `arr = __array_assign(arr, i, v)` (mirrors the
-            // `__column_default` marker lowering just below). PG assigns to the
-            // i-th (1-based) element, NULL-padding when i exceeds the length.
+            // `SET arr[i] = v` is `arr = __array_assign(arr, i, v)`, padding with NULLs
             if matches!(self.peek(), Token::LBracket) {
                 self.advance();
                 let index = self.parse_expr(0)?;

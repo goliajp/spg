@@ -85,6 +85,7 @@ pub(crate) static KNOWN_FUNCTION_NAMES: &[&str] = &[
     "__array_assign_slice",
     "__bit_literal",
     "__currval_draw",
+    "__field_assign",
     "__lastval_draw",
     "__nextval_draw",
     "__setval_draw",
