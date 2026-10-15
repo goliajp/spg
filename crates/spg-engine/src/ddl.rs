@@ -6775,9 +6775,8 @@ impl Engine {
         })
     }
 
-    /// v7.17.0 Phase 1.3 — `REFRESH MATERIALIZED VIEW name [WITH
-    /// [NO] DATA]`. Looks up the source, re-runs it, replaces the
-    /// backing table's rows.
+    /// `REFRESH MATERIALIZED VIEW name [WITH [NO] DATA]`: re-runs the source
+    /// into the backing table, by a role that may maintain it.
     pub(crate) fn exec_refresh_materialized_view(
         &mut self,
         name: &str,
@@ -6785,6 +6784,7 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         let key = self.relation_key(name);
         let name = key.as_str();
+        self.require_maintain(name, "materialized view")?;
         // a missing name and one of another kind fail differently, as in PG
         let source = match self
             .active_catalog()
@@ -6812,15 +6812,9 @@ impl Engine {
                 "materialized view {name:?} body is not a SELECT (catalog corruption)"
             )));
         };
-        // v7.39 (round 735, S14/B3) — the refresh watermark. When the
-        // body's FULL dependency set is provable (plain stored tables
-        // only — any CTE / union / subquery / expression source makes
-        // the collector answer None) and no dependency's change
-        // sequence moved since the last refresh, this REFRESH is an
-        // O(1) no-op with an identical observable result. PG recomputes
-        // unconditionally — this is the incremental-maintenance first
-        // step its architecture doesn't have. WITH NO DATA never
-        // no-ops (its contract is to EMPTY the view).
+        // a refresh whose dependencies are all plain tables that have not
+        // changed since the last one leaves the same rows and does nothing;
+        // WITH NO DATA always empties the view
         let deps = if with_data {
             matview_dep_tables(&body)
         } else {

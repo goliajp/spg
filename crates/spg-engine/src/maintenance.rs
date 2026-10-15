@@ -117,14 +117,10 @@ impl Engine {
             };
             crate::rel_estimates::partitions_first(self.active_catalog(), key)
         } else {
-            // Same reason: a bare ANALYZE must cover the tables this
-            // transaction created, not only the committed ones.
-            self.active_catalog()
-                .table_names()
-                .into_iter()
-                .filter(|n| !is_internal_table_name(n))
-                .collect()
+            // a bare ANALYZE covers the tables this transaction created too
+            self.user_relations()
         };
+        let names = self.maintainable(names, "analyze");
         let mut analysed = 0usize;
         let now_us = self.clock.map(|f| f());
         for table_name in &names {

@@ -167,21 +167,21 @@ pub(crate) fn run_checkpoint_command(
     }
 }
 
-/// v7.40.11 — the checkpoint itself, with no protocol attached.
-///
-/// It was welded to the native protocol's frames, and `main.rs`'s
-/// dispatch was the only caller — so `CHECKPOINT` over the PostgreSQL
-/// wire parsed to `Statement::Empty`, reached the engine as a statement
-/// with no effect, and came back as a normal completion. The WAL grew
-/// by the bytes of the statement itself and was never truncated:
-/// measured, 1,771 bytes before and 1,789 after.
-///
-/// A checkpoint is a durability operation. An operator running it
-/// before a maintenance window, a backup script running it before
-/// copying the data directory, and a restart expecting a short replay
-/// were all told the work had happened. The embedded host has
-/// intercepted the statement since Epic Du and does the real thing;
-/// pgwire is the host that never did.
+/// PostgreSQL's refusal of a role without `pg_checkpoint`'s privileges.
+pub(crate) const CHECKPOINT_DENIED: &str = "permission denied to execute CHECKPOINT command\n\
+     DETAIL:  Only roles with privileges of the \"pg_checkpoint\" role may execute this command.";
+
+/// The SQLSTATE for a checkpoint's error `msg`.
+pub(crate) fn checkpoint_sqlstate(msg: &str) -> &'static str {
+    if msg == CHECKPOINT_DENIED {
+        "42501"
+    } else {
+        "25001"
+    }
+}
+
+/// The checkpoint itself, with no protocol attached, so every host that
+/// meets `CHECKPOINT` performs it rather than passing it on as a no-op.
 ///
 /// # Errors
 /// The sentence to report, already worded for the operator.
@@ -195,18 +195,13 @@ pub(crate) fn perform_checkpoint(state: &ServerState) -> Result<(), String> {
     // with the old log. It used to be released right after the snapshot.
     let engine =
         crate::handles::write(state).map_err(|_| String::from("engine rwlock poisoned"))?;
-    // v7.40.11 — an open transaction does not fail the checkpoint:
-    // `BEGIN; CHECKPOINT; COMMIT;` succeeds on PostgreSQL, and psql -f and
-    // sqlx::migrate!() send whole scripts inside an implicit block.
-    //
-    // 9.2.0 — but with a WAL it does nothing then. An in-flight
-    // transaction's records are already in the log, so the log cannot be
-    // cut; and a fresh snapshot over an uncut log is recovered by
-    // replaying that whole log on top of it — every committed row applied
-    // twice (measured on the published 9.1.0: `1 2` came back `1 1 2 2`).
-    // The old snapshot with the whole log is a consistent pair, which is
-    // all a checkpoint has to leave. Without a WAL the snapshot is
-    // committed state by construction and is always written.
+    if !engine.may_checkpoint() {
+        return Err(String::from(CHECKPOINT_DENIED));
+    }
+    // an open transaction does not fail the checkpoint (`BEGIN; CHECKPOINT;
+    // COMMIT;` succeeds on PostgreSQL), but with a WAL it does nothing then:
+    // its records cannot be cut from the log, and a new snapshot over the
+    // uncut log would replay committed rows twice on recovery
     if state.wal.is_some() && engine.in_transaction() {
         return Ok(());
     }

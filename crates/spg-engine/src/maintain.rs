@@ -33,7 +33,15 @@ impl Engine {
                     .into_iter()
                     .find(|ci| ci.name.eq_ignore_ascii_case(t));
                 match index {
-                    Some(ci) => alloc::vec![(ci.table, Some(ci.key_name))],
+                    Some(ci) => {
+                        if self.require_maintain(&ci.table, "index").is_err() {
+                            return Err(EngineError::Raised {
+                                sqlstate: alloc::borrow::Cow::Borrowed("42501"),
+                                message: alloc::format!("permission denied for index {}", ci.name),
+                            });
+                        }
+                        alloc::vec![(ci.table, Some(ci.key_name))]
+                    }
                     None => {
                         let Some(key) = self
                             .active_catalog()
@@ -44,6 +52,7 @@ impl Engine {
                                 name: t.into(),
                             }));
                         };
+                        self.require_maintain(&key, "table")?;
                         alloc::vec![(key, None)]
                     }
                 }
@@ -103,14 +112,22 @@ impl Engine {
                 };
                 // a partitioned table is vacuumed through its partitions
                 let keys = crate::rel_estimates::partitions_first(self.active_catalog(), key);
+                let keys = self.maintainable(keys, "vacuum");
                 for key in &keys {
                     self.vacuum_one_table(key);
                 }
                 keys
             }
-            None => {
+            None if self.is_superuser() => {
                 let _ = self.vacuum_pass(false);
                 self.active_catalog().table_names()
+            }
+            None => {
+                let keys = self.maintainable(self.user_relations(), "vacuum");
+                for key in &keys {
+                    self.vacuum_one_table(key);
+                }
+                keys
             }
         };
         if full {
@@ -118,13 +135,30 @@ impl Engine {
                 self.measure_rebuilt(key, None, true);
             }
         }
-        if analyze {
-            self.exec_analyze(table)?;
+        // one warning for a table skipped: analyze only what was vacuumed
+        if analyze && table.is_none() && self.is_superuser() {
+            self.exec_analyze(None)?;
+        } else if analyze {
+            for key in &keys {
+                self.exec_analyze(Some(key))?;
+            }
         }
         Ok(QueryResult::CommandOk {
             affected: 0,
             modified_catalog: false,
         })
+    }
+
+    /// The user's tables and materialized views, in the order they were made.
+    pub(crate) fn user_relations(&self) -> Vec<String> {
+        let cat = self.active_catalog();
+        let mut keys: Vec<String> = cat
+            .table_names()
+            .into_iter()
+            .filter(|n| !crate::is_internal_table_name(n))
+            .collect();
+        keys.sort_by_key(|k| crate::system_catalog::relation_oid(cat, k).unwrap_or(i64::MAX));
+        keys
     }
 
     /// v7.39 (round 169) — explicit per-table vacuum, the manual twin of

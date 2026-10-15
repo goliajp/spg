@@ -10,11 +10,9 @@
 //! one, of itself. A request that cannot be granted is `LockWouldBlock`,
 //! in the same wait-for graph as row locks ([`crate::locks::LockTable`]).
 //!
-//! Outside a transaction a statement that conflicts with nothing held
-//! keeps nothing (DDL and `LOCK TABLE` run alone) until it comes to wait,
-//! when it takes what it asked for and keeps it to its end. Inside one
-//! every lock is recorded to the transaction's end, because a DDL
-//! statement must find the transactions that read or wrote its table.
+//! Outside a transaction a statement keeps nothing until it comes to wait;
+//! inside one every lock is kept to the end, for DDL to find the
+//! transactions that read or wrote its table.
 
 extern crate alloc;
 
@@ -222,6 +220,7 @@ impl crate::Engine {
                     spg_storage::StorageError::TableNotFound { name: n.clone() },
                 ));
             }
+            self.require_lock_privilege(n, mode)?;
         }
         let wanted = names
             .iter()

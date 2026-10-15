@@ -329,14 +329,11 @@ fn handle_pg_simple_query(
     // trimmed form and are left alone. `parse_statement` swallows a
     // trailing `;` itself, so no valid statement changes meaning.
     let sql_exec: &str = sql_str.trim();
-    // v7.40.11 — CHECKPOINT. See the multi-statement path below for
-    // why this host has to intercept it: the parser leaves
-    // `Statement::Empty`, so without this the statement reached the
-    // engine, did nothing, and reported success while the WAL grew.
+    // CHECKPOINT parses to nothing, so the host intercepts it by its text
     if crate::commands::parse_checkpoint_intent(sql) {
         match crate::commands::perform_checkpoint(state) {
             Ok(()) => send_command_complete(wbuf, "CHECKPOINT")?,
-            Err(msg) => send_error(wbuf, "25001", &msg)?,
+            Err(msg) => send_error(wbuf, crate::commands::checkpoint_sqlstate(&msg), &msg)?,
         }
         send_ready_for_query(wbuf, *tx_state)?;
         scope.finish();
@@ -1143,23 +1140,12 @@ fn handle_pg_simple_query_one_into_wbuf(
         send_command_complete(wbuf, "")?;
         return Ok(());
     }
-    // v7.40.11 — CHECKPOINT, which this host never intercepted.
-    //
-    // The parser turns it into `Statement::Empty`, so it reached the
-    // engine as a statement with no effect and came back as a normal
-    // completion: the WAL grew by the bytes of the statement and was
-    // never truncated (measured: 1,771 bytes before, 1,789 after). The
-    // native protocol has intercepted it since v5.3.2 and the embedded
-    // host since Epic Du; pgwire is the host that did not, which is the
-    // one every operator and backup script actually uses.
-    //
-    // The transaction test is THIS connection's slot, not the engine's
-    // global one: another connection's open transaction is not a reason
-    // to refuse this checkpoint, and PG refuses only inside a block.
+    // CHECKPOINT parses to nothing, so the host intercepts it by its text;
+    // this connection's own transaction is what decides, not another's
     if crate::commands::parse_checkpoint_intent(sql) {
         return match crate::commands::perform_checkpoint(state) {
             Ok(()) => send_command_complete(wbuf, "CHECKPOINT"),
-            Err(msg) => send_error(wbuf, "25001", &msg),
+            Err(msg) => send_error(wbuf, crate::commands::checkpoint_sqlstate(&msg), &msg),
         };
     }
     // SET name=value — same dispatch as the single-stmt path (v7.39
@@ -4798,7 +4784,10 @@ fn handle_execute(
     if crate::commands::parse_checkpoint_intent(stmt.sql.trim_end_matches(';').trim()) {
         return match crate::commands::perform_checkpoint(state) {
             Ok(()) => send_command_complete(stream, "CHECKPOINT").map_err(|e| proto(e.to_string())),
-            Err(msg) => Err((std::borrow::Cow::Borrowed("25001"), msg)),
+            Err(msg) => Err((
+                std::borrow::Cow::Borrowed(crate::commands::checkpoint_sqlstate(&msg)),
+                msg,
+            )),
         };
     }
     let cached_row_desc = stmt.row_desc_body.clone();
