@@ -16,6 +16,7 @@ mod operator_call;
 mod privilege_roles;
 mod type_privilege_fns;
 mod user_call;
+mod user_typed_call;
 pub(crate) use user_call::user_variadic;
 pub(crate) mod user_first;
 mod viewdef;
@@ -18805,11 +18806,8 @@ fn apply_function_dispatch(
             Ok(Value::TextArray(trigrams))
         }
         other => {
-            // v7.38 (read01) — function-style typecast: PG treats `typename(expr)`
-            // as shorthand for `expr::typename` (`int4('5')`, `float8('1.5')`,
-            // `text(42)`, `circle('<(0,0),5>')`, `box('...')`). Fall back to it
-            // when the unmatched name resolves to a type and there is exactly one
-            // argument; real functions were already matched above.
+            // `typename(expr)` is PG's shorthand for `expr::typename` when no
+            // function of the name took the one argument (`int4('5')`)
             if args.len() == 1 && crate::conversions::type_name_to_data_type(other).is_some() {
                 return crate::eval::cast::cast_value(
                     args[0].clone().into_owned(),
@@ -18919,7 +18917,7 @@ pub(crate) fn call_user_function<'v>(
         return Ok(Value::Null);
     }
     // the arguments as the columns of a one-row table the body reads
-    let owned = user_call::as_declared(def, args, ctx.catalog)?;
+    let owned = user_typed_call::as_declared(def, args, ctx.catalog)?;
     // `$1`, `$2` in the body are the arguments by position
     let positional = owned.clone();
     let columns = user_call::parameter_columns(def, &names, &owned, ctx.catalog);
@@ -19046,7 +19044,7 @@ pub(crate) fn call_user_function<'v>(
     if let Some(cat) = ctx.catalog
         && crate::user_type_arrays::resolve_stored_type(cat, declared).is_some()
     {
-        return user_call::as_declared_one(out.into_owned(), declared, ctx.catalog);
+        return user_typed_call::as_declared_one(out.into_owned(), declared, ctx.catalog);
     }
     crate::eval::cast::cast_value(
         out.into_owned(),

@@ -23,6 +23,9 @@ pub(crate) fn eval(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
+    if let Some(v) = super::user_typed_call::call(name, args, row, ctx)? {
+        return Ok(v);
+    }
     match call(name, syntax, args, row, ctx)? {
         Some(v) => Ok(v),
         None => match taken_over(name, args, ctx) {
