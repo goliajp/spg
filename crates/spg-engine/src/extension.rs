@@ -100,6 +100,11 @@ impl Engine {
     /// without `IF EXISTS` drops nothing.
     pub(crate) fn exec_drop_extension(&mut self, names: &[String]) -> Result<bool, EngineError> {
         let (if_exists, operands) = split_flag(names);
+        // a trailing empty name is CASCADE
+        let (cascade, operands) = match operands.split_last() {
+            Some((last, rest)) if last.is_empty() => (true, rest),
+            _ => (false, operands),
+        };
         let mut present: alloc::vec::Vec<String> = alloc::vec::Vec::new();
         for name in operands {
             // PG drops PL/pgSQL when nothing depends on it (measured). SPG's
@@ -125,6 +130,9 @@ impl Engine {
                 )));
             }
         }
+        for name in &present {
+            self.settle_extension_uses(name, cascade)?;
+        }
         let mut changed = false;
         for name in present {
             let cat = self.active_catalog_mut();
@@ -137,6 +145,50 @@ impl Engine {
             cat.clear_object_owner(spg_storage::NonTableKind::Extension, &name);
         }
         Ok(changed && self.catalog_change_is_committed())
+    }
+
+    /// The columns holding a type `extension` brings: the drop is refused
+    /// while there are any, and with CASCADE takes them first.
+    fn settle_extension_uses(&mut self, extension: &str, cascade: bool) -> Result<(), EngineError> {
+        use crate::system_catalog::extension_types::{extension_of, type_of};
+        let mut uses: alloc::vec::Vec<(String, String, &'static str)> = alloc::vec::Vec::new();
+        for t in self.active_catalog().iter_tables() {
+            for c in t.schema().columns.iter().rev() {
+                if let Some(ty) = type_of(c.ty).filter(|ty| extension_of(ty) == Some(extension)) {
+                    uses.push((t.schema().name.clone(), c.name.clone(), ty));
+                }
+            }
+        }
+        if uses.is_empty() {
+            return Ok(());
+        }
+        let shown = |table: &str, column: &str| {
+            format!(
+                "{column} of table {}",
+                spg_sql::namespace::display_key(table)
+            )
+        };
+        if !cascade {
+            let detail: alloc::vec::Vec<String> = uses
+                .iter()
+                .map(|(t, c, ty)| format!("column {} depends on type {ty}", shown(t, c)))
+                .collect();
+            return Err(EngineError::Unsupported(format!(
+                "cannot drop extension {extension} because other objects depend on it\n\
+                 DETAIL:  {}\nHINT:  Use DROP ... CASCADE to drop the dependent objects too.",
+                detail.join("\n")
+            )));
+        }
+        let listed: alloc::vec::Vec<(&'static str, String)> = uses
+            .iter()
+            .map(|(t, c, _)| ("column", shown(t, c)))
+            .collect();
+        self.notice_cascade(&listed);
+        for (table, column, _) in uses {
+            let reach = crate::ddl::drop_column_deps::Reach::FromParent;
+            self.drop_column_from(&table, column, true, true, reach)?;
+        }
+        Ok(())
     }
 }
 
@@ -163,6 +215,9 @@ const EXTENSION_FUNCTIONS: &[(&str, &str)] = &[
     ("uuid_ns_oid", "uuid-ossp"),
     ("uuid_ns_url", "uuid-ossp"),
     ("uuid_ns_x500", "uuid-ossp"),
+    // the extension types' send functions
+    ("vector_send", "vector"),
+    ("hstore_send", "hstore"),
     // pg_trgm.
     ("similarity", "pg_trgm"),
     ("show_trgm", "pg_trgm"),

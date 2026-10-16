@@ -148,8 +148,6 @@ fn vector_dim_mismatch_at_insert_errors() {
     let f = read_frame(&mut s);
     assert_eq!(f.op, Op::ErrorResponse);
     let msg = spg_wire::parse_error_response(&f).unwrap();
-    assert!(
-        msg.to_ascii_lowercase().contains("type") || msg.to_ascii_lowercase().contains("mismatch"),
-        "expected type-mismatch error, got {msg:?}"
-    );
+    // pgvector's own words
+    assert!(msg.contains("expected 3 dimensions, not 2"), "{msg:?}");
 }

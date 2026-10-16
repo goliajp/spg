@@ -430,7 +430,8 @@ pub enum ValidateOnlyKind {
     /// that restores today.
     ForeignInfra,
     /// `DROP EXTENSION <e>`: it must be installed. `names` is preceded by
-    /// an empty name for `IF EXISTS`, as for `ExtensionAvailable`.
+    /// an empty name for `IF EXISTS`, as for `ExtensionAvailable`, and
+    /// followed by one for `CASCADE`.
     ExtensionInstalled,
     /// `SET SESSION AUTHORIZATION <r>` (appended: inserting it shifts every
     /// later discriminant). Unlike `RoleName`'s statements it is not a query,
@@ -6533,12 +6534,17 @@ impl fmt::Display for Statement {
                 ValidateOnlyKind::AccessMethodCreated => {
                     write!(f, "CREATE ACCESS METHOD {}", names.join(", "))
                 }
-                ValidateOnlyKind::ExtensionInstalled => match names.split_first() {
-                    Some((first, rest)) if first.is_empty() => {
-                        write!(f, "DROP EXTENSION IF EXISTS {}", rest.join(", "))
-                    }
-                    _ => write!(f, "DROP EXTENSION {}", names.join(", ")),
-                },
+                ValidateOnlyKind::ExtensionInstalled => {
+                    let (if_exists, rest) = match names.split_first() {
+                        Some((first, rest)) if first.is_empty() => (" IF EXISTS", rest),
+                        _ => ("", names.as_slice()),
+                    };
+                    let (cascade, rest) = match rest.split_last() {
+                        Some((last, rest)) if last.is_empty() => (" CASCADE", rest),
+                        _ => ("", rest),
+                    };
+                    write!(f, "DROP EXTENSION{if_exists} {}{cascade}", rest.join(", "))
+                }
             },
             Self::AlterSystem { parameter } => match parameter {
                 Some(p) => write!(f, "ALTER SYSTEM RESET {p}"),
@@ -10425,22 +10431,7 @@ impl fmt::Display for BinOp {
     }
 }
 
-/// Quote `s` as a PG double-quoted identifier when required (keyword,
-/// non-folded case, leading digit, embedded non-`[A-Za-z0-9_]`, empty).
-/// Otherwise return it as-is. Returns an owned `String` to keep the call site
-/// uniform.
-/// 9.0.0 (C9) — a RELATION name, rendered the way SQL spells it.
-///
-/// A relation's name is a KEY: `public` keeps the bare name and any
-/// other schema carries it, with a separator that is not a character an
-/// identifier may contain. Rendering the key itself put that separator
-/// into stored SQL — a view's body is this `Display`, so
-/// `CREATE VIEW sa.v AS SELECT id FROM sa.t` stored
-/// `SELECT id FROM "sa\0t"`, which re-parsed as
-/// `invalid byte sequence for encoding "UTF8": 0x00` and rendered in
-/// `pg_views.definition` as `SELECT id FROM "sa`.
-///
-/// Each half is quoted on its own, as PostgreSQL quotes them.
+/// A COPY file path, as a string literal.
 fn quote_copy_path(path: &str) -> String {
     format!("'{}'", path.replace('\'', "''"))
 }

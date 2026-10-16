@@ -2,7 +2,7 @@
 //! its value in the binary format.
 
 use spg_engine::WireType;
-use spg_storage::{ColumnSchema, Value};
+use spg_storage::{ColumnSchema, DataType, Value};
 
 use super::encode_binary_cell;
 use crate::ServerState;
@@ -28,6 +28,7 @@ fn has_user_type(c: &ColumnSchema) -> bool {
         || c.user_domain_type.is_some()
         || c.user_composite_type.is_some()
         || c.record_fields.is_some()
+        || matches!(c.ty, DataType::Vector { .. } | DataType::Hstore)
 }
 
 /// Each column's type on the wire, where the catalog knows better than the
@@ -108,6 +109,20 @@ pub(super) fn decode_binary_param(wire: &WireType, bytes: &[u8]) -> Result<Value
 fn text_of(wire: &WireType, bytes: &[u8]) -> Result<Option<String>, String> {
     let mut r = Reader { bytes, at: 0 };
     match wire {
+        WireType::Base {
+            ty: DataType::Vector { .. },
+            ..
+        } => {
+            let elems = spg_engine::vector_recv(bytes)?;
+            let parts: Vec<String> = elems.iter().map(f32::to_string).collect();
+            Ok(Some(format!("[{}]", parts.join(","))))
+        }
+        WireType::Base {
+            ty: DataType::Hstore,
+            ..
+        } => Ok(Some(spg_engine::format_hstore_text(
+            &spg_engine::hstore_recv(bytes)?,
+        ))),
         WireType::Base { ty, .. } => {
             let v = super::decode_binary_param(super::pg_type_oid(*ty), bytes)?;
             let arena = bumpalo::Bump::new();

@@ -1,27 +1,12 @@
 //! v7.39.2 — the argument counts each built-in REFUSES, as data.
 //!
-//! v7.39.3 — regenerated after the sweep that gave the remaining
-//! families PostgreSQL's sentence, and after the generator's own name
-//! scraper was widened. It had read three source files and only arms
-//! that ENDED in `=>`, so a one-line arm — most of them — was invisible:
-//! 86 names were missing, `host` and `encode` and `ltrim` among them.
-//! The consequence was a wrong SENTENCE rather than a missing check.
-//! A name outside this table is never refused BEFORE the scan, so it
-//! falls through to row time, where a bare literal has already become
-//! `text`: `SELECT host('a','b')` read `host(text, text)` where
-//! PostgreSQL 18.6 says `host(unknown, unknown)`.
-//!
-//! The widening went wrong in BOTH directions on the way in, and the
-//! workspace suite caught each one. `json_insert` and `json_set` are
-//! routed by the VALUE of their second argument, so probing with NULLs
-//! never reached MySQL's implementation and five arguments — ordinary
-//! MySQL — came back refused. Requiring every filling to refuse then
-//! went too far the other way: `ltrim(1,1,1)` is stopped by the type
-//! guard ahead of the dispatch, which answers a type error rather than
-//! `WrongArity`, so a real arity refusal read as acceptance. The rule
-//! is what each answer is EVIDENCE of: a count any filling RUNS is
-//! accepted, a count no filling runs and some filling calls
-//! `WrongArity` is refused, and anything else says nothing.
+//! v7.39.3 — regenerated with a name scraper that reads one-line arms too.
+//! A name outside this table is never refused before the scan, so a bare
+//! literal reaches row time as `text` (`host(text, text)` where PG says
+//! `host(unknown, unknown)`). The rule for each count is what the probe
+//! is evidence of: a count any filling runs is accepted, a count no
+//! filling runs and some filling calls `WrongArity` is refused, anything
+//! else says nothing.
 //!
 //! The wrong-arity check lives inside the row-time dispatch, so a query
 //! over an EMPTY table never reaches it: `SELECT lower(t, n) FROM t`
@@ -1451,6 +1436,7 @@ pub(crate) static REFUSED_ARITIES: &[(&str, &[usize])] = &[
     ("host", &[0, 2, 3, 4, 5, 6, 7, 8]),
     ("hostmask", &[0, 2, 3, 4, 5, 6, 7, 8]),
     ("hour", &[0]),
+    ("hstore_send", &[0, 2, 3, 4, 5, 6, 7, 8]),
     ("if", &[0, 1, 2, 4, 5, 6, 7, 8]),
     ("ifnull", &[0, 1, 3, 4, 5, 6, 7, 8]),
     ("inet6_aton", &[0, 2, 3, 4, 5, 6, 7, 8]),
@@ -1813,6 +1799,7 @@ pub(crate) static REFUSED_ARITIES: &[(&str, &[usize])] = &[
     ("uuid_generate_v7", &[2, 3, 4, 5, 6, 7, 8]),
     ("uuid_nil", &[1, 2, 3, 4, 5, 6, 7, 8]),
     ("uuidv7", &[2, 3, 4, 5, 6, 7, 8]),
+    ("vector_send", &[0, 2, 3, 4, 5, 6, 7, 8]),
     ("verify_heapam", &[0, 2, 3, 4, 5, 6, 7, 8]),
     ("websearch_to_tsquery", &[0, 3, 4, 5, 6, 7, 8]),
     ("week", &[0]),

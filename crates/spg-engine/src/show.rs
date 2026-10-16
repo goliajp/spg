@@ -518,29 +518,10 @@ impl Engine {
             };
             named.push((k, value));
         }
-        // Session-set parameters surface here too — except the ones that
-        // are PostgreSQL's and not MySQL's.
-        //
-        // v7.40.11 — this listing was carrying names MySQL 9.7.2 does
-        // not have, three ways, all of them written by SPG itself
-        // rather than by the client:
-        //
-        //   spg.database                    every mysql-wire session
-        //   work_mem                        a `-c work_mem=…` at boot
-        //   default_transaction_read_only   `SET transaction_read_only=1`
-        //
-        // Not one of MySQL's 655 names contains a dot (measured), and
-        // its `default%` and `work%` listings share nothing with these.
-        // MySQL refuses to SET a name it does not know, so a tool that
-        // dumps this listing and replays it produced statements no
-        // MySQL would accept.
-        //
-        // The rule: a dotted name is PostgreSQL's custom-GUC spelling,
-        // and a name PostgreSQL's own inventory knows while this one
-        // does not is a PostgreSQL setting. Both still answer on
-        // `SHOW` / `current_setting`, which is where they belong. A
-        // name that reaches BOTH engines is in the inventory above and
-        // was pushed before this loop, so it is not reachable here.
+        // Session-set parameters surface here too — except PostgreSQL's,
+        // which MySQL would refuse to SET when a tool replays this listing:
+        // a dotted name (PostgreSQL's custom-GUC spelling) and a name only
+        // PostgreSQL's inventory knows. Both still answer on `SHOW`.
         for (k, v) in &self.sess().session_params {
             // Both PostgreSQL tables, because they are not the same
             // list: `canonical_gucs` is what `SHOW` and `pg_settings`
@@ -1066,6 +1047,7 @@ fn render_data_type(ty: DataType) -> String {
         DataType::Char(n) => alloc::format!("CHAR({n})"),
         DataType::Bool => "BOOL".into(),
         DataType::Vector { dim, encoding } => match encoding {
+            spg_storage::VecEncoding::F32 if dim == 0 => "VECTOR".into(),
             spg_storage::VecEncoding::F32 => alloc::format!("VECTOR({dim})"),
             spg_storage::VecEncoding::Sq8 => alloc::format!("VECTOR({dim}) USING SQ8"),
             spg_storage::VecEncoding::F16 => alloc::format!("VECTOR({dim}) USING HALF"),

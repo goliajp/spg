@@ -34,7 +34,7 @@ pub(crate) enum Reach {
 
 impl Engine {
     /// `ALTER TABLE tbl DROP COLUMN column`, with what goes with it.
-    pub(super) fn drop_column_from(
+    pub(crate) fn drop_column_from(
         &mut self,
         tbl: &str,
         column: String,

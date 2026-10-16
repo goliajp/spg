@@ -16,7 +16,7 @@ mod column_stats;
 mod constraint_names;
 pub(crate) mod conversions;
 mod database_rename;
-mod drop_column_deps;
+pub(crate) mod drop_column_deps;
 mod drop_schema;
 mod function_deps;
 pub(crate) mod inherited_columns;
@@ -4940,19 +4940,9 @@ impl Engine {
         }
     }
 
-    /// table-level PRIMARY KEY / UNIQUE / KEY / FULLTEXT constraint.
     /// 9.0.0 — give a partition the B-tree its inherited uniqueness
-    /// constraints need.
-    ///
-    /// A child copies the parent's `uniqueness_constraints`, and that is
-    /// what ENFORCES the key (the insert path folds the rows). Nothing
-    /// installed the index, so `pg_indexes` showed `<child>_pkey`
-    /// (synthesised from the constraint) while storage had none — and
-    /// the `ON CONFLICT` arbiter, which probes storage indexes, found
-    /// nothing and answered "no conflict". The row then reached the
-    /// uniqueness check and was refused, so EVERY `ON CONFLICT` spelling
-    /// on a partition raised `duplicate key value violates unique
-    /// constraint` where PostgreSQL 18.6 upserts.
+    /// constraints need: the `ON CONFLICT` arbiter probes storage indexes,
+    /// and without one every upsert on a partition raised `duplicate key`.
     fn install_partition_constraint_indexes(
         &mut self,
         child_name: &str,

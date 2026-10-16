@@ -43,13 +43,26 @@ fn installed(cat: &Catalog) -> Vec<(&'static str, &'static str, String, i64)> {
     out
 }
 
+/// The extension type a column of `ty` holds, by name.
+pub(crate) const fn type_of(ty: DataType) -> Option<&'static str> {
+    match ty {
+        DataType::Vector { .. } => Some("vector"),
+        DataType::Hstore => Some("hstore"),
+        _ => None,
+    }
+}
+
+/// The extension that brings the type named `ty`.
+pub(crate) fn extension_of(ty: &str) -> Option<&'static str> {
+    EXTENSION_TYPES
+        .iter()
+        .find(|(_, t, ..)| *t == ty)
+        .map(|(e, ..)| *e)
+}
+
 /// The oid of the extension type a column of `ty` holds, when installed.
 pub(crate) fn data_type_oid(cat: &Catalog, ty: DataType) -> Option<i64> {
-    let name = match ty {
-        DataType::Vector { .. } => "vector",
-        DataType::Hstore => "hstore",
-        _ => return None,
-    };
+    let name = type_of(ty)?;
     installed(cat)
         .into_iter()
         .find(|(_, t, ..)| *t == name)

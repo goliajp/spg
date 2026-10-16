@@ -32,7 +32,10 @@ fn row_type_oids(body: &[u8]) -> Vec<u32> {
     out
 }
 
-fn simple(s: &mut std::net::TcpStream, sql: &str) -> (Vec<u32>, Vec<Vec<Option<Vec<u8>>>>) {
+pub(crate) fn simple(
+    s: &mut std::net::TcpStream,
+    sql: &str,
+) -> (Vec<u32>, Vec<Vec<Option<Vec<u8>>>>) {
     send_query(s, sql);
     let mut oids = Vec::new();
     let mut rows = Vec::new();
@@ -48,7 +51,7 @@ fn simple(s: &mut std::net::TcpStream, sql: &str) -> (Vec<u32>, Vec<Vec<Option<V
 }
 
 /// The type oids a Describe of the statement names.
-fn described(s: &mut std::net::TcpStream, sql: &str) -> Vec<u32> {
+pub(crate) fn described(s: &mut std::net::TcpStream, sql: &str) -> Vec<u32> {
     send_parse(s, "d", sql);
     send_msg(s, b'D', b"Sd\0");
     send_sync(s);
@@ -63,11 +66,11 @@ fn described(s: &mut std::net::TcpStream, sql: &str) -> Vec<u32> {
     oids
 }
 
-fn text(cell: &Option<Vec<u8>>) -> String {
+pub(crate) fn text(cell: &Option<Vec<u8>>) -> String {
     String::from_utf8(cell.clone().unwrap()).unwrap()
 }
 
-fn binary(s: &mut std::net::TcpStream, sql: &str) -> Vec<Vec<Option<Vec<u8>>>> {
+pub(crate) fn binary(s: &mut std::net::TcpStream, sql: &str) -> Vec<Vec<Option<Vec<u8>>>> {
     send_parse(s, "w", sql);
     send_bind_binary_results(s, "wp", "w");
     send_execute(s, "wp");
@@ -218,7 +221,7 @@ fn a_type_made_in_the_open_transaction_is_named_and_encoded() {
     simple(&mut s, "ROLLBACK");
 }
 
-fn unhex(h: &str) -> Vec<u8> {
+pub(crate) fn unhex(h: &str) -> Vec<u8> {
     (0..h.len())
         .step_by(2)
         .map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap())

@@ -34,7 +34,7 @@ fn ok(s: &mut std::net::TcpStream, sql: &str) -> Vec<String> {
 }
 
 /// The parameter oids a Describe of `sql`, Parsed with none declared, names.
-fn param_oids(s: &mut std::net::TcpStream, sql: &str) -> Vec<u32> {
+pub(crate) fn param_oids(s: &mut std::net::TcpStream, sql: &str) -> Vec<u32> {
     described(s, sql).0
 }
 
@@ -97,7 +97,7 @@ fn array(elem: u32, items: &[Option<&[u8]>]) -> Vec<u8> {
 }
 
 /// Bind every parameter in the binary format, run the statement.
-fn run_binary(s: &mut std::net::TcpStream, params: &[Vec<u8>]) {
+pub(crate) fn run_binary(s: &mut std::net::TcpStream, params: &[Vec<u8>]) {
     let mut body = b"\0p\0".to_vec();
     body.extend(1u16.to_be_bytes());
     body.extend(1i16.to_be_bytes());

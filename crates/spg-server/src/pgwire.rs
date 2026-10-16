@@ -1764,27 +1764,10 @@ fn run_pg_session(
     send_msg(stream, b'R', &0u32.to_be_bytes())?;
     // ParameterStatus pairs.
     //
-    // 8.0.2 — the set PostgreSQL sends, because "keep the set minimal
-    // but include the ones psql / driver libraries check first" — what
-    // this comment said until now — was an assumption about drivers,
-    // and psql is not one.
-    //
-    // A driver that builds a tz-aware datetime needs the SESSION's zone,
-    // and it can only learn it here: there is no other channel. psycopg
-    // takes `TimeZone` from ParameterStatus at connect and builds a
-    // `zoneinfo` from it. With the key absent its loader has no zone to
-    // use, and the process does not raise — it SEGFAULTS:
-    //
-    //   SELECT occurred_at FROM ev      -- occurred_at timestamptz
-    //     psql            2026-01-01 00:00:00+00
-    //     psycopg 3       Segmentation fault
-    //
-    // As old as the list (8.0.1 had it too); psql formats server-side and
-    // never needed the key, which is why no instrument saw it.
-    //
-    // Measured, PostgreSQL 18.6 sends sixteen and SPG sent five. These
-    // are the sixteen, with the session's own answer wherever the value
-    // is a session's to give.
+    // 8.0.2 — the sixteen PostgreSQL 18.6 sends, with the session's own
+    // answer where the value is a session's: a driver learns the session's
+    // zone only here (psycopg built its tz-aware datetimes from `TimeZone`
+    // and crashed without it)
     send_parameter_status(stream, "server_version", spg_engine::PG_SERVER_VERSION)?;
     send_parameter_status(stream, "server_encoding", "UTF8")?;
     send_parameter_status(stream, "client_encoding", "UTF8")?;
@@ -7821,6 +7804,13 @@ fn encode_binary_cell(out: &mut Vec<u8>, v: &Value, ty: DataType) -> Result<(), 
     };
     match v {
         Value::Null => out.extend_from_slice(&(-1i32).to_be_bytes()),
+        // the extension types, as their own send functions write them
+        Value::Hstore(pairs) => put(&spg_engine::hstore_send(pairs)),
+        Value::Vector(_) | Value::HalfVector(_) | Value::Sq8Vector(_)
+            if matches!(ty, DataType::Vector { .. }) =>
+        {
+            put(&spg_engine::vector_send(v).ok_or("a vector of more than 65535 dimensions")?);
+        }
         // 8.0.2 — `void` in binary is a value of ZERO length, not NULL.
         //
         // 8.0.0 made `void` a type and taught the TEXT encoder about

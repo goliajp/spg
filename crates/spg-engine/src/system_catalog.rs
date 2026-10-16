@@ -5285,6 +5285,7 @@ pub fn pg_atttypmod(ty: DataType) -> i32 {
         }
         // precision 0 is a NUMERIC declared without one
         DataType::Numeric { precision: 0, .. } => -1,
+        DataType::Vector { dim: 0, .. } => -1,
         DataType::Vector { dim, .. } => i32::try_from(dim).unwrap_or(-1),
         DataType::Numeric { precision, scale } => {
             let p = i32::from(precision);
@@ -19444,28 +19445,10 @@ fn pg_type_word(t: DataType) -> alloc::string::String {
 /// `DO  INSERT …` with the gap where INSTEAD would have gone. Measured
 /// against PG 18.4, which is also where the `qualify` split comes from —
 /// the default form writes `public.<table>`, the pretty one bare.
-/// v7.39 (round 328/V47) — re-deparse ONE rule action from its parse tree,
-/// the way PG does, instead of echoing the text the user typed. Measured
-/// on PG 18.4:
-///
-/// ```text
-///  INSERT INTO log33 (id, v)
-///    VALUES (new.id, new.v)
-///  UPDATE r33 SET v = new.v
-///    WHERE (r33.id = old.id)
-///  DELETE FROM log33
-///    WHERE (log33.id = old.id)
-/// ```
-///
-/// So: an INSERT always carries an explicit column list (filled from the
-/// catalog when the user omitted it), and VALUES / WHERE start a new line
-/// indented by two. A WHERE column with no qualifier is printed qualified
-/// by the target table, which is how PG's deparser resolves it against
-/// the range table.
-///
-/// A shape this does not model (`INSERT … SELECT`, whose PG rendering is
-/// the multi-line SELECT pretty-printer) keeps the stored text, as does
-/// anything that no longer parses.
+/// v7.39 (round 328/V47) — one rule action re-deparsed from its parse tree,
+/// as PG does: an INSERT always with its column list, VALUES / WHERE on a
+/// new line indented by two, a bare WHERE column qualified by the target
+/// table. A shape not modelled (`INSERT … SELECT`) keeps the stored text.
 fn render_rule_action(cmd: &str, cat: Option<&Catalog>) -> alloc::string::String {
     use spg_sql::ast::Statement;
     let Ok(stmt) = spg_sql::parser::parse_statement(cmd) else {

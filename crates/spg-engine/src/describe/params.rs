@@ -261,7 +261,7 @@ fn oid_of(e: &Expr, ns: &[ColumnSchema], cat: &Catalog) -> Option<u32> {
 
 fn type_oid(e: &Expr, ns: &[ColumnSchema], cat: &Catalog) -> Option<u32> {
     let ty = super::describe_expr_in(e, ns, Some(cat))?.ty;
-    u32::try_from(crate::system_catalog::pg_type_oid(ty)).ok()
+    u32::try_from(builtin_or_extension_oid(cat, ty)).ok()
 }
 
 /// A column's type oid: its user type's, or its array's. A domain is its
@@ -274,7 +274,13 @@ fn column_oid(cat: &Catalog, c: &ColumnSchema, target: bool) -> u32 {
         Some((k, false)) => cat.oid_of(OidClass::Type, k),
         None => None,
     };
-    oid.unwrap_or_else(|| u32::try_from(crate::system_catalog::pg_type_oid(c.ty)).unwrap_or(25))
+    oid.unwrap_or_else(|| u32::try_from(builtin_or_extension_oid(cat, c.ty)).unwrap_or(25))
+}
+
+/// A type's oid: an extension's in this database, or a built-in's.
+fn builtin_or_extension_oid(cat: &Catalog, ty: DataType) -> i64 {
+    crate::system_catalog::extension_types::data_type_oid(cat, ty)
+        .unwrap_or_else(|| crate::system_catalog::pg_type_oid(ty))
 }
 
 /// The array type whose elements are `elem`.

@@ -986,6 +986,17 @@ pub(crate) fn apply_binary(
         BinOp::Concat if matches!(l, Value::Json(_)) || matches!(r, Value::Json(_)) => {
             crate::json::concat(&l, &r)
         }
+        // hstore `||`: the pairs of both, the right side's value where a key
+        // is in both
+        BinOp::Concat if matches!((&l, &r), (Value::Hstore(_), Value::Hstore(_))) => {
+            let (Value::Hstore(mut a), Value::Hstore(b)) = (l, r) else {
+                unreachable!()
+            };
+            a.retain(|(k, _)| !b.iter().any(|(bk, _)| bk == k));
+            a.extend(b);
+            crate::conversions::hstore_order(&mut a);
+            Ok(Value::Hstore(a))
+        }
         BinOp::Concat => char1_concat_is_ambiguous(&l, &r)
             .or_else(|| array_concat::refused(&l, &r))
             .map_or_else(|| Ok(text_concat(&l, &r)), Err),
@@ -2889,25 +2900,9 @@ fn bit_concat(an: u32, ab: &[u8], bn: u32, bb: &[u8]) -> (u32, alloc::vec::Vec<u
     (total, out)
 }
 
-/// v7.39.11 — PostgreSQL refuses `||` when either side is `"char"`.
-///
-/// Reported by sentori against 7.39.10, where it cost them a comparison
-/// query: the PostgreSQL side raised and ours answered, so the diff was
-/// between an error and a result. Measured on 18.6 — the operator is
-/// genuinely ambiguous there, and the message says so:
-///
-/// ```text
-///   SELECT 'x' || 'r'::"char"          ERROR: operator is not unique: unknown || "char"
-///   SELECT 'r'::"char" || 'x'          ERROR: operator is not unique: "char" || unknown
-///   SELECT 'x'::text || 'r'::"char"    ERROR: operator is not unique: text || "char"
-///   SELECT 'x' || 'r'::char(1)         xr        <- CHAR(n) is a different type
-///   SELECT ('r'::"char")::text || 'x'  rx        <- an explicit cast resolves it
-/// ```
-///
-/// An answer more permissive than PostgreSQL's is one a caller cannot
-/// act on: a script written against SPG then fails on the thing SPG
-/// claims to be. `CHAR(n)` / `BPCHAR` is a different type and keeps
-/// concatenating, as it does there.
+/// v7.39.11 — PostgreSQL refuses `||` when either side is `"char"`
+/// (`operator is not unique: unknown || "char"`): the operator is
+/// ambiguous there. `CHAR(n)` is a different type and keeps concatenating.
 fn char1_concat_is_ambiguous(l: &Value<'static>, r: &Value<'static>) -> Option<EvalError> {
     if !matches!(l, Value::Char1(_)) && !matches!(r, Value::Char1(_)) {
         return None;

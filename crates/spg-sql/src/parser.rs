@@ -1960,20 +1960,9 @@ impl Parser {
 
     /// v7.39 (round 621) — is the next token the keyword `BY`?
     ///
-    /// `pg_get_keywords()` classes `by` as `U` (unreserved), so it is a legal
-    /// column, table and alias name — and SPG lexed it into a dedicated
-    /// `Token::By`, which made it unusable as a name ANYWHERE. Of the seven
-    /// two-letter keywords the lexer knew, this was the only one PG leaves
-    /// unreserved (`as`, `in`, `on`, `or`, `to` are reserved and `is` is `T`).
-    ///
-    /// The token is gone; the three clauses that own the word — GROUP BY,
-    /// ORDER BY, PARTITION BY — and the handful of other places that expect it
-    /// ask this instead. Adding it to the unreserved-identifier table was not
-    /// enough on its own: identifier positions that match the token shape
-    /// directly (an index's column list, a table alias) never consult that
-    /// table, so `CREATE INDEX … ON t(by)` and `FROM t AS by` still failed.
-    /// Not lexing it as a keyword closes the whole class rather than the two
-    /// positions that happened to be noticed.
+    /// `by` is unreserved in PG (a legal column, table and alias name), so
+    /// it is not lexed as a keyword; GROUP BY, ORDER BY, PARTITION BY and
+    /// the other places that expect the word ask this instead.
     fn peek_is_by(&self) -> bool {
         matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("by"))
     }
@@ -3534,6 +3523,10 @@ impl Parser {
                         self.advance();
                         let if_exists = self.consume_if_exists();
                         let mut names = self.take_comma_separated_names();
+                        // CASCADE is marked by a trailing empty name
+                        if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("cascade")) {
+                            names.push(String::new());
+                        }
                         self.consume_until_statement_boundary();
                         // 8.0.3 — `IF EXISTS` still drops what IS installed;
                         // it used to become a no-op statement, so the
@@ -17264,6 +17257,11 @@ impl Parser {
                     ColumnTypeName::Char(1)
                 }
             }
+            // a bare `vector` takes vectors of any dimension: dim 0
+            "vector" if !matches!(self.peek(), Token::LParen) => ColumnTypeName::Vector {
+                dim: 0,
+                encoding: VecEncoding::F32,
+            },
             "vector" => {
                 let dim = self.parse_paren_size("VECTOR")?;
                 let encoding = self.parse_optional_vector_encoding()?;
@@ -19404,18 +19402,9 @@ impl Parser {
     /// without knowing the rule. `None` leaves the item un-aliased, which is
     /// what a PG session always gets.
     ///
-    /// Measured against MariaDB 11, three rules and no more:
-    ///
-    /// | item             | label      | why                          |
-    /// |------------------|------------|------------------------------|
-    /// | `lbl.a`          | `a`        | a column reports its name    |
-    /// | `'it''s'`        | `it's`     | a string reports its VALUE   |
-    /// | `a  +  b`        | `a  +  b`  | anything else, source text   |
-    ///
-    /// The third is why this lives in the parser at all: the label is the
-    /// text the client WROTE, down to the spacing, so it cannot be printed
-    /// back out of the parsed shape. `COUNT( * )` names itself `COUNT( * )`.
-    /// Comments survive: over the raw protocol MariaDB keeps them too.
+    /// MariaDB 11's rules: a column reports its name, a string its value,
+    /// anything else the source text as written, spacing and comments
+    /// included, which is why this lives in the parser.
     fn mysql_item_label(&self, expr: &Expr, start_tok: usize, end_tok: usize) -> Option<String> {
         if !self.mysql_dialect {
             return None;

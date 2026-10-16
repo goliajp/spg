@@ -9657,37 +9657,16 @@ fn apply_function_dispatch(
             Ok(Value::Composite(fields))
         }
         // `concat_ws(sep, …)`: a NULL separator gives NULL; NULL arguments
-        // are skipped (no separator around them), empty strings kept.
-        // `trim` / `ltrim` / `rtrim` / `btrim`: by default only the ASCII
-        // space; `chars` is a set of characters, not a substring.
-        // PG `replace(string, from, to)` — substring substitution
-        // for every (non-overlapping, greedy left-to-right)
-        // occurrence. Empty `from` passes input through unchanged
-        // (PG behavior — avoids infinite loop). Inserted text is
-        // NOT re-scanned for new matches (so `replace('a', 'a',
-        // 'aa')` terminates at `'aa'`, not blows up). NULL on any
-        // arg poisons.
-        // PG `split_part(string, delimiter, n)` — split on delim,
-        // return the n-th field (1-indexed). Negative n counts
-        // from the end (PG 14+). Out-of-range n → '' (NOT NULL).
-        // n = 0 → error. Empty delimiter → error. NULL on any
-        // arg → NULL.
-        // PG `repeat(string, n)` — duplicate the input N times.
-        // n=0 → ''; n<0 → '' (PG does NOT error on negative);
-        // NULL on any arg → NULL.
-        // PG `lpad(string, length [, fill])` / `rpad(...)`.
-        // length is the target CODEPOINT count. Truncation when
-        // input longer (lpad keeps the LEFT side, rpad keeps
-        // LEFT too — both wait truncate from the right side per
-        // PG-verified behavior). Padding when shorter, using
-        // `fill` (default SPACE) cycling for multi-char fills.
-        // length<=0 → ''. Empty fill + needs padding → returns
-        // input verbatim (potentially truncated). NULL on any
-        // arg → NULL.
-        // PG `strpos(string, substring)` — same as position()
-        // but with reversed arg order. PG convention is
-        // strpos(haystack, needle); position(needle, haystack).
-        // Both are 1-indexed; 0 = not found; codepoint-counted.
+        // are skipped, empty strings kept.
+        // `trim` and kin: the ASCII space by default; `chars` is a set.
+        // `replace`: every non-overlapping match, left to right, inserted
+        // text not re-scanned; an empty `from` changes nothing.
+        // `split_part`: the n-th field, negative n from the end; out of
+        // range '' (not NULL); n = 0 or an empty delimiter is an error.
+        // `repeat`: n <= 0 gives ''. `lpad` / `rpad`: to a codepoint length,
+        // truncating from the right, the fill cycling; length <= 0 gives ''.
+        // `strpos(haystack, needle)`: `position` with the arguments
+        // reversed, 1-indexed in codepoints, 0 when not found.
         // PG `left(string, n)` / `right(string, n)` — head/tail
         // substring helpers. Negative n means "all but last/first
         // |n| chars" — slice from the OPPOSITE side. n=0 → ''.
@@ -18740,6 +18719,9 @@ fn apply_function_dispatch(
             #[allow(clippy::cast_possible_truncation)]
             Ok(Value::Real(spg_storage::trgm::similarity(a, b) as f32))
         }
+        // an extension type's binary form, as its send function writes it
+        "vector_send" => ext_send(name, args),
+        "hstore_send" => ext_send(name, args),
         "show_trgm" => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("show_trgm"), types: arg_type_list(args) });
@@ -19996,6 +19978,23 @@ fn description_of(
             )
         })
         .map_or(Value::Null, |r| r.values[3].clone())
+}
+
+/// `vector_send(v)` / `hstore_send(h)`: the value's binary form.
+fn ext_send(name: &str, args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
+    let refused = || EvalError::WrongArity {
+        name: alloc::string::String::from(name),
+        types: arg_type_list(args),
+    };
+    let [v] = args else {
+        return Err(refused());
+    };
+    let bytes = match v {
+        Value::Null => return Ok(Value::Null),
+        Value::Hstore(pairs) => crate::ext_binary::hstore_send(pairs),
+        v => crate::ext_binary::vector_send(v).ok_or_else(refused)?,
+    };
+    Ok(Value::Bytes(alloc::borrow::Cow::Owned(bytes)))
 }
 
 #[cfg(test)]

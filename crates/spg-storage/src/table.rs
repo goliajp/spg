@@ -1653,29 +1653,9 @@ impl Table {
             match &mut idx.kind {
                 IndexKind::BTree(map) => {
                     if let Some(key) = IndexKey::from_value(cell) {
-                        // v4.40: PersistentBTreeMap has no in-place entry-or-default.
-                        // Clone-then-insert keeps the same semantics — for typical
-                        // unique-key schemas the Vec is 1-element so the clone is
-                        // O(1). For dup-heavy columns it's O(M) per insert, traded
-                        // for the structural-sharing win at clone time.
-                        //
-                        // v7.39 (round 558) — TAKE the list instead of cloning it.
-                        // `insert_mut` returns the previous value by MOVE, so the
-                        // O(M) copy the note above accepted is avoidable, and the
-                        // retain below still gets the list in hand. What that
-                        // trade cost, measured on a 50k table:
-                        //
-                        //   UPDATE h SET v = 1 WHERE v <= 10000   (10k -> ONE key)
-                        //     v indexed 150.6 ms   v unindexed 31.2 ms
-                        //   UPDATE h SET v = v + 1 WHERE v <= 10000 (distinct keys)
-                        //     v indexed  34.7 ms   v unindexed 32.0 ms
-                        //
-                        // 11.9 µs/row when the new keys collide against 0.27 when
-                        // they do not — 44x for the same row count, because the
-                        // k-th insert under one key copied a k-element list. Under
-                        // in-place MVCC an UPDATE appends a new row VERSION, so an
-                        // ordinary `SET flag = 'done'` over a batch lands every
-                        // one of them on the same key.
+                        // the key's list is taken, not cloned: many versions
+                        // under one key (`SET flag = 'done'` over a batch) made
+                        // the k-th insert copy a k-element list, 44x slower
                         // v7.39 (round 493) — drop this key's dead versions while
                         // the list is already in hand.
                         //
@@ -4784,6 +4764,11 @@ fn column_accepts(actual: DataType, declared: DataType) -> bool {
         )
             // a `bpchar` column without a length takes any blank-padded value
             | (DataType::Char(_), DataType::Char(0))
+            // and a `vector` column without a dimension any vector
+            | (
+                DataType::Vector { encoding: VecEncoding::F32, .. },
+                DataType::Vector { dim: 0, encoding: VecEncoding::F32 }
+            )
             // four types the catalogs announce whose cell is the text
             // PostgreSQL prints (`pg_node_tree`, `anyarray`, `"char"[]`), or
             // for `aclitem[]` an array of that text

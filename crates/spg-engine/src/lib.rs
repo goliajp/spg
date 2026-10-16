@@ -91,6 +91,7 @@ mod explain_typed;
 mod expr_analysis;
 mod expr_index;
 mod expr_names;
+mod ext_binary;
 mod extension;
 pub(crate) mod extsort;
 mod fk_claims;
@@ -105,6 +106,7 @@ mod group_refs;
 mod guc_catalog;
 #[cfg(feature = "std")]
 mod handle;
+mod hstore;
 mod immutable_fn;
 mod implicit_alias;
 mod index_access;
@@ -231,6 +233,7 @@ mod substitute;
 mod system_catalog;
 mod system_columns;
 pub use bind_params::param_from_text;
+pub use ext_binary::{hstore_recv, hstore_send, vector_recv, vector_send};
 pub use system_catalog::{column_atttypmod, pg_atttypmod};
 pub use wire_types::{WireNode, WireType, wire_node};
 mod table_access;
@@ -2447,14 +2450,8 @@ impl Engine {
     /// 9.2.0 — make this engine hold what the snapshot `buf` holds, and
     /// keep what the process set up on it.
     ///
-    /// A follower bootstrapping from its primary's snapshot replaced its
-    /// engine with a new one from [`Self::restore_envelope`], and set only
-    /// the clock on it: the time zone lookups, the parallel runner, the
-    /// spill storage and the backend callbacks the server installs at boot
-    /// were gone, and its transaction slots were numbered from 1 again —
-    /// so a client connected before the snapshot arrived shared its slot
-    /// with the first transaction the follower replayed, and saw it
-    /// aborted (`current transaction is aborted`, forever).
+    /// (A follower once replaced its whole engine, losing what the server
+    /// installed at boot and renumbering its transaction slots from 1.)
     ///
     /// The data is replaced: the catalog, users, publications,
     /// subscriptions and statistics. Everything that referred to the old

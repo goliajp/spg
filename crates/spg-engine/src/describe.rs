@@ -1493,6 +1493,7 @@ fn function_return_shape(
         "daterange" => (DataType::Range(spg_storage::RangeKind::Date), true),
         // Boolean predicate-returning.
         "starts_with" => (DataType::Bool, true),
+        "vector_send" | "hstore_send" => (DataType::Bytes, true),
         // Arrays.
         "regexp_matches"
         | "regexp_split_to_array"
@@ -2167,23 +2168,11 @@ pub(crate) fn walk_expr(e: &Expr, f: &mut impl FnMut(&Expr)) {
     }
 }
 
-/// v7.39 (round 310, V31) — a TIMESTAMPTZ array has to be recognised from
-/// the element EXPRESSIONS, not from their values.
-///
-/// `Value::Timestamp` is the runtime form of both timestamp types — the
-/// zone-ness rides on the static type, exactly as enum-ness and
-/// composite-ness do (rounds 54 / 56). An array builder picks its variant
-/// by looking at what it materialised, so it could only ever answer
-/// `timestamp without time zone[]`; the array then would not go into a
-/// `timestamptz[]` column and rendered without its offset.
-///
-/// Shared because there are two array builders — the evaluator's and the
-/// literal-folding one INSERT VALUES uses. Fixing only the first left the
-/// INSERT still rejecting its own well-typed array.
-///
-/// Only a uniformly-timestamptz constructor is upgraded. A mixed one has
-/// already been unified by the caller, and if that settled on a plain
-/// timestamp then plain is what PG resolves it to.
+/// v7.39 (round 310, V31) — a TIMESTAMPTZ array is recognised from the
+/// element expressions: `Value::Timestamp` is the runtime form of both
+/// timestamp types. Shared by the evaluator's array builder and the
+/// literal folding INSERT VALUES uses; only a uniformly-timestamptz
+/// constructor is upgraded.
 pub(crate) fn upgrade_timestamptz_array(
     v: Value<'static>,
     items: &[Expr],

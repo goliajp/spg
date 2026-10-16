@@ -124,6 +124,13 @@ fn field(cat: &Catalog, ty: DataType, user: Option<&str>, depth: u8) -> Option<W
 /// A column's type; `None` at the top where its stored type stands (a
 /// domain there is its base type, as PostgreSQL names it).
 fn column(cat: &Catalog, col: &ColumnSchema, top: bool, depth: u8) -> Option<WireType> {
+    // an extension's type is named by the oid it has in this database
+    if let Some(oid) = crate::system_catalog::extension_types::data_type_oid(cat, col.ty) {
+        return Some(WireType::Base {
+            oid: u32::try_from(oid).ok()?,
+            ty: col.ty,
+        });
+    }
     if let Some(fields) = &col.record_fields {
         let field = |&(oid, ty): &(u32, DataType)| match oid {
             RECORD => WireType::AnyRecord,
@@ -159,6 +166,17 @@ impl Engine {
     #[must_use]
     pub fn wire_type_of_oid(&self, oid: u32) -> Option<WireType> {
         let cat = self.active_catalog();
+        let ext = crate::system_catalog::extension_types::name_of_oid(cat, i64::from(oid));
+        if let Some((name, false)) = ext {
+            let ty = match name {
+                "vector" => DataType::Vector {
+                    dim: 0,
+                    encoding: spg_storage::VecEncoding::F32,
+                },
+                _ => DataType::Hstore,
+            };
+            return Some(WireType::Base { oid, ty });
+        }
         if let Some(k) = cat.object_for_oid(OidClass::Type, oid) {
             return of_key(cat, k, 0);
         }

@@ -615,6 +615,7 @@ impl fmt::Display for DataType {
             Self::Char(n) => write!(f, "CHAR({n})"),
             Self::Bool => f.write_str("BOOL"),
             Self::Vector { dim, encoding } => match encoding {
+                VecEncoding::F32 if *dim == 0 => f.write_str("VECTOR"),
                 VecEncoding::F32 => write!(f, "VECTOR({dim})"),
                 VecEncoding::Sq8 => write!(f, "VECTOR({dim}) USING SQ8"),
                 VecEncoding::F16 => write!(f, "VECTOR({dim}) USING HALF"),
@@ -9091,9 +9092,7 @@ impl Catalog {
 
     /// Merge every cold segment on `(table, index)` smaller than
     /// `target_segment_bytes` into one, dropping rows no Cold locator on
-    /// the index still references.
-    ///
-    /// **Semantics**:
+    /// the index still references:
     /// 1. Walk the BTree index to collect every Cold locator that
     ///    targets a small (< threshold) segment. Each such
     ///    `(key, segment_id)` becomes a row in the merged segment;
