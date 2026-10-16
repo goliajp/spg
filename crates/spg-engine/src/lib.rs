@@ -128,6 +128,7 @@ mod view_options;
 mod violations;
 mod volatile_order;
 mod wildcard_positions;
+mod wire_types;
 mod writing_calls;
 #[cfg(feature = "std")]
 pub use handle::{Section, SectionToken};
@@ -228,6 +229,7 @@ mod substitute;
 mod system_catalog;
 mod system_columns;
 pub use system_catalog::{column_atttypmod, pg_atttypmod};
+pub use wire_types::{WireNode, WireType, wire_node};
 mod table_access;
 mod table_locks;
 pub mod tempstore;
@@ -946,13 +948,9 @@ struct TxState {
     /// rebase, a scan of every touched table, is skipped. An extra bump
     /// only costs a rebase; a missed one would be wrong.
     rebased_at_epoch: u64,
-    /// v7.37.17 (Phase E4 fix) — (old RowId → new RowId) pairs recorded
-    /// by every in-place UPDATE this tx ran, keyed by table (RowIds are
-    /// per-relation). An UPDATE's write-set is tombstone(old) +
-    /// insert(new); when a rebase skips a CONFLICTING tombstone (the
-    /// row was updated/deleted by a concurrently-committed tx), the
-    /// paired insert must be dropped too — otherwise the row
-    /// DUPLICATES (caught by the E4 isolation matrix).
+    /// (old RowId → new RowId) of each in-place UPDATE, by table: a rebase
+    /// that skips a conflicting tombstone drops its paired insert too, or
+    /// the row would be duplicated.
     update_pairs: alloc::collections::BTreeMap<
         String,
         Vec<(

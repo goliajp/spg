@@ -205,13 +205,15 @@ pub(crate) fn projected_user_type(
     columns: &[ColumnSchema],
 ) -> ProjectedUserType {
     let mut out = ProjectedUserType::default();
-    if let spg_sql::ast::Expr::Column(c) = expr
-        && let Some(key) = columns
-            .iter()
-            .find(|col| col.name == c.name)
-            .and_then(|col| col.user_composite_type.clone())
+    // a column keeps its own storage, an array of the type among them
+    let own = match expr {
+        spg_sql::ast::Expr::Column(c) => columns.iter().find(|col| col.name == c.name),
+        _ => None,
+    };
+    if let Some(col) = own
+        && let Some(key) = col.user_composite_type.clone()
     {
-        out.stored_as = Some(spg_storage::DataType::Jsonb);
+        out.stored_as = Some(col.ty);
         out.composite_type = Some(key);
         return out;
     }
@@ -234,7 +236,7 @@ pub(crate) fn projected_user_type(
     if cat.enum_types().contains_key(&key) {
         out.enum_type = Some(key);
     } else if let Some(d) = cat.domain_types().get(&key) {
-        out.stored_as = Some(d.base_type);
+        out.stored_as = Some(own.map_or(d.base_type, |c| c.ty));
         out.domain_type = Some(key);
     } else {
         out.stored_as = Some(spg_storage::DataType::Jsonb);

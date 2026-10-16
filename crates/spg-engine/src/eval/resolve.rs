@@ -819,20 +819,8 @@ fn whole_row_composite(
     Ok(Value::Composite(fields))
 }
 
-/// v7.39 (read01 round 56) — read a cell, rehydrating a composite-typed column
-/// from its stored JSON into a real `Value::Composite`.
-///
-/// SPG stores a composite column as JSONB (the on-disk form). Every composite
-/// OPERATION — field access `(p).x`, `= ROW(…)`, ordering, the canonical
-/// `(2,b)` text form — was already implemented on `Value::Composite`; what was
-/// missing is that the value coming out of storage was a `Json`, so all of them
-/// failed. Rehydrating here, at the one place a column becomes a Value, makes
-/// the whole surface work at once.
-///
-/// The catalog's type definition supplies the FIELD ORDER (a JSON object is
-/// keyed, a composite is positional), which is what PG sorts and renders by.
-/// Gated on `user_composite_type.is_some()`, so non-composite columns — every
-/// column in almost every schema — pay one Option check.
+/// A cell, a composite column's stored JSON rebuilt as a `Value::Composite`
+/// in the type's field order, which every composite operation works on.
 fn rehydrate_cell(
     pos: usize,
     row: &Row<'_>,
@@ -898,7 +886,10 @@ pub(crate) fn json_to_composite(
 
 /// v7.39 (read01 round 56) — one JSON field of a stored composite, coerced to
 /// the field's declared type so `(p).x + 10` is integer arithmetic, not text.
-fn json_cell_to_value(jv: &crate::json::JsonValue, ty: spg_storage::DataType) -> Value<'static> {
+pub(crate) fn json_cell_to_value(
+    jv: &crate::json::JsonValue,
+    ty: spg_storage::DataType,
+) -> Value<'static> {
     use crate::json::JsonValue as J;
     let raw: Value<'static> = match jv {
         J::Null => return Value::Null,

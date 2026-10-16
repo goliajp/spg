@@ -36,6 +36,7 @@ mod lateral;
 mod qualified_star;
 pub(crate) mod series;
 mod set_types;
+mod whole_row;
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -184,6 +185,7 @@ pub(crate) fn describe_select_columns(
         }
         _ => describe_select_items(&s.items, &ns, catalog, typing),
     };
+    let out = whole_row::items(s, &ns, catalog, out);
     if out.is_empty() {
         return out;
     }
@@ -446,22 +448,8 @@ fn srf_column_type(fname: &str) -> DataType {
     }
 }
 
-/// v7.38.7 — what PG names an unaliased select item.
-///
-/// Delegates to `spg_sql::ast::figure_column_name`, which the EXECUTOR
-/// already uses for the same question. That is the whole point: the
-/// naming rule existed in two places and they disagreed — a bare
-/// `count(*)` described as `?column?` while the RowDescription that
-/// arrived on Execute said `count`, so a client reading names from
-/// Describe looked for a column the row stream did not have. Rather than
-/// write a third copy here (the first draft of this function did, and
-/// promptly got `now()::date` wrong where the shared one has it right),
-/// Describe now asks the same function the executor asks.
-///
-/// The shared rule carries the strength semantics PG's naming needs: a
-/// cast prefers its operand's name and settles for the target type only
-/// when the operand has none, so `7::bigint` is `int8` while
-/// `now()::date` stays `now`.
+/// What PG names an unaliased select item: the executor's own rule, so
+/// Describe and the row stream never name a column differently.
 pub(crate) fn pg_select_item_name(
     e: &Expr,
     _schema_cols: &[ColumnSchema],
@@ -886,22 +874,18 @@ pub(crate) fn describe_expr_in(
     cat: Option<&Catalog>,
 ) -> Option<ExprShape> {
     match e {
-        // 8.0.2 — a scalar subquery, wherever it appears.
-        // `describe_select_items` has typed one since r1053, and that is
-        // the path Describe takes. `build_projection` — the EXECUTION
-        // path, which is what the simple query protocol's
-        // RowDescription comes from — calls this function instead, and
-        // it had no arm, so the column fell back to text. Measured with
-        // a raw protocol client, one row, `occurred_at timestamptz`:
-        //   SELECT (SELECT max(occurred_at) FROM ev) FROM iss i
-        //     extended protocol  oid=1184  '2026-01-01 00:00:00+00'
-        //     simple protocol    oid=25    '2026-01-01 00:00:00'
-        //     PG 18.6, both      oid=1184  '2026-01-01 00:00:00+00'
-        // Two protocols, one query, two answers — and the value follows
-        // the type, so the naive rendering was a WRONG ANSWER on the
-        // road every psycopg connection without parameters takes.
-        // Without an outer FROM both were right, which is what kept it
-        // out of sight.
+        // a field of a composite column takes the field's type
+        Expr::FieldAccess { base, field }
+            if let Some(ty) = whole_row::field_type(base, field, schema_cols, cat) =>
+        {
+            Some(ExprShape {
+                name: field.clone(),
+                ty,
+                nullable: true,
+            })
+        }
+        // a scalar subquery, wherever it appears: the simple protocol's
+        // RowDescription comes from here, and a value follows its type
         Expr::ScalarSubquery(inner) => {
             let cat = cat?;
             let cols = describe_select_columns(inner, cat, Typing::Static, &[], 0);

@@ -42,9 +42,11 @@ mod missing;
 mod position;
 mod split;
 mod tags;
+mod user_types;
 mod violation;
 use missing::parse_error_position;
 pub(crate) use split::split_top_level_statements;
+use user_types::{encode_binary_node, enum_oids, wire_types};
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -399,32 +401,8 @@ fn handle_pg_simple_query(
             }
         }
     }
-    // v7.40.12 — the wire no longer answers `SHOW` at all.
-    //
-    // It used to short-circuit every `SHOW <name>` here: the engine's
-    // STORED session_params first, then a 21-entry table of frozen
-    // defaults. Both are copies, and a copy cannot answer a DERIVED
-    // value. Measured against PG 18.6, four answers were wrong and the
-    // engine had all four right:
-    //
-    //   BEGIN READ ONLY; SHOW transaction_read_only  -> off   (PG: on)
-    //   SET default_transaction_isolation = 'repeatable read';
-    //     SHOW transaction_isolation                 -> read committed
-    //     (PG: repeatable read — the stored copy is written by BEGIN,
-    //      not by SET, so SHOW answered one statement behind)
-    //   SHOW ALL                                     -> 21 rows, no
-    //     descriptions (PG: 399; the engine already returns 399, and
-    //     `SELECT count(*) FROM pg_settings` through the engine
-    //     answered 399 on the same connection that saw 21)
-    //
-    // Round 118 removed `transaction_isolation` from a canned list for
-    // exactly this reason and left the same name in this one. The name
-    // list was never the defect — answering from a copy is. The engine
-    // resolves session overrides, SET LOCAL, boot values, the live
-    // isolation level and read-only mode, and PG's error for an
-    // unknown name; the startup packet's parameters reach it too
-    // (measured: `application_name=probe_app` in the startup packet,
-    // `SHOW application_name` -> probe_app with this block gone).
+    // `SHOW` is the engine's to answer: a copy kept here cannot answer a
+    // derived value (the live isolation level, read-only mode, SHOW ALL).
     // `lo_import` / `lo_export` touch a server file: the host does the IO,
     // the engine owns the shape and every message, as for COPY from a file
     if let Some(call) = spg_engine::largeobject::parse_lo_file_call(sql) {
@@ -966,7 +944,11 @@ fn handle_pg_simple_query(
     let result = settle(state, result, logged);
     match result {
         Ok(QueryResult::Rows { columns, rows }) => {
-            send_row_description(wbuf, &columns, &enum_oids(state, &columns))?;
+            send_row_description(
+                wbuf,
+                &columns,
+                &enum_oids(state, conn_state.tx_id, &columns),
+            )?;
             let n = rows.len();
             // v7.37.x (SPGS PROJ wire encode tax) — calibrate the
             // per-row reservation against the first encoded row so a
@@ -1055,31 +1037,11 @@ fn handle_pg_simple_query(
     Ok(())
 }
 
-/// v7.37.43-T4 — dispatch a single statement from a multi-statement
-/// `sqlx::migrate!()` script. Writes CC / error / RowDescription /
-/// DataRow frames into `wbuf`, NO ReadyForQuery, NO TCP flush. The
-/// caller (`dispatch_pg_simple_query_multi`) accumulates all sub-
-/// statements into one wbuf and emits one final RFQ + flush per
-/// PG protocol §53.2.2.
-///
-/// Covers the subset that `sqlx::migrate!()` scripts use:
-///   * SET / SHOW (with the same engine-affecting / multi-assignment
-///     fallthrough as the single-stmt path)
-///   * canned-probe answers (psql startup queries)
-///   * `execute_with_role` for DDL / DML / SELECT (Rows or CommandOk
-///     emitted into `wbuf`)
-///
-/// COPY in the middle of a multi-stmt script gets an SQLSTATE
-/// `0A000` error frame — the COPY sub-protocol needs interactive
-/// reads/writes against the real TCP stream the captured wbuf
-/// can't proxy. (`psql -f` rewrites file-mode COPY as a metacommand,
-/// so practical scripts don't hit this.)
-///
-/// The streaming-SELECT fast path is intentionally not used here
-/// — multi-statement migration scripts are not the hot path; the
-/// materialised path keeps the helper short and the per-statement
-/// state-tracking correct (each sub-stmt's Rows must land before
-/// the next sub-stmt's RowDescription).
+/// One statement of a multi-statement simple query: its frames go into
+/// `wbuf`, without ReadyForQuery or a flush, which the caller sends once
+/// for the whole message. COPY here is refused (0A000): its sub-protocol
+/// needs the socket. Results are materialised, not streamed, so each
+/// statement's rows land before the next one's RowDescription.
 #[allow(clippy::too_many_arguments)]
 fn handle_pg_simple_query_one_into_wbuf(
     sql_bytes: &[u8],
@@ -1227,7 +1189,11 @@ fn handle_pg_simple_query_one_into_wbuf(
     let result = settle(state, result, logged);
     match result {
         Ok(QueryResult::Rows { columns, rows }) => {
-            send_row_description(wbuf, &columns, &enum_oids(state, &columns))?;
+            send_row_description(
+                wbuf,
+                &columns,
+                &enum_oids(state, conn_state.tx_id, &columns),
+            )?;
             let mat_arena = bumpalo::Bump::new();
             let (wire_style, wire_tz) = crate::handles::local(state)
                 .map(|e| (e.render_style(), e.session_tz()))
@@ -1293,35 +1259,12 @@ fn dispatch_pg_simple_query_multi(
     settings: &mut std::collections::HashMap<String, String>,
     wbuf: &mut Vec<u8>,
 ) -> std::io::Result<()> {
-    // v7.39 (round 803) — PG wraps a multi-statement simple query in one
-    // implicit transaction, so a script that fails halfway leaves nothing
-    // behind. Measured on PG 18.4: `INSERT INTO t VALUES (1); INSERT INTO
-    // t VALUES (1);` against a primary key leaves zero rows there and
-    // used to leave one here.
-    //
-    // The wrap is a real transaction rather than a bookkeeping flag,
-    // which buys three PG behaviours without writing any of them:
-    //
-    //   * VACUUM / CREATE DATABASE / ALTER SYSTEM in a multi-statement
-    //     message hit the round-794 guard and report 25001, exactly as
-    //     PG does — and alone in a message, where no wrap happens, they
-    //     still run;
-    //   * an explicit COMMIT mid-script ends the wrap, so what follows is
-    //     its own unit. PG leaves 2 rows for
-    //     `INSERT 2; COMMIT; INSERT 3; SELECT 1/0;` and so does this;
-    //   * an explicit BEGIN…COMMIT inside the script nests as before,
-    //     since the wrap only opens when the connection is idle.
-    //
-    // BEGIN and the closing COMMIT/ROLLBACK go through the ordinary
-    // statement handler — WAL, transaction slot and all — with their wire
-    // frames written to a buffer that is dropped, because PG's implicit
-    // transaction is invisible on the wire.
-    // The wrap re-opens whenever the script hands the connection back
-    // idle with statements still to run. PG does not merely wrap once:
-    // measured, `INSERT 2; COMMIT; INSERT 3; INSERT 4; SELECT 1/0;`
-    // leaves two rows there, so the COMMIT closed one unit and rows 3
-    // and 4 formed another that the division rolled back. Wrapping only
-    // at the top left those two in autocommit, each standing on its own.
+    // PG wraps a multi-statement simple query in one implicit transaction,
+    // so a script failing halfway leaves nothing behind. It is a real
+    // transaction, opened through the ordinary handler with its frames
+    // dropped, and it re-opens whenever the script hands the connection
+    // back idle: `INSERT 2; COMMIT; INSERT 3; INSERT 4; SELECT 1/0;`
+    // leaves two rows, as in PG.
     let script = stmts.len() > 1;
     let mut implicit_tx = false;
     // 9.2.0 — the moment the message arrived, every statement's clock
@@ -2124,8 +2067,13 @@ fn run_pg_session(
         if let Some(p) = pending_describe.take_if(|p| {
             msg_type != b'E' || cstring_at(body, 0).as_deref() != Some(p.portal.as_str())
         }) {
-            let columns = describe_portal(state, &portals, &prepared, &p.portal)?;
-            write_portal_description(&mut wbuf, &columns, &p.formats, &enum_oids(state, &columns))?;
+            let columns = describe_portal(state, conn_state.tx_id, &portals, &prepared, &p.portal)?;
+            write_portal_description(
+                &mut wbuf,
+                &columns,
+                &p.formats,
+                &enum_oids(state, conn_state.tx_id, &columns),
+            )?;
         }
         // 8.0.2 — while the extended sequence is in its error state,
         // every message but `Sync` is skipped, which is PostgreSQL's
@@ -2163,7 +2111,13 @@ fn run_pg_session(
             // waits for Sync).
             b'P' => {
                 let mut error_position = None;
-                match handle_parse(body, &mut prepared, state, &mut error_position) {
+                match handle_parse(
+                    body,
+                    &mut prepared,
+                    state,
+                    conn_state.tx_id,
+                    &mut error_position,
+                ) {
                     // what parsing noticed (a truncated name) goes with Parse
                     Ok(()) => {
                         drain_notices(state, &mut wbuf)?;
@@ -2213,9 +2167,10 @@ fn run_pg_session(
                     // on the underlying statement).
                     let (param_oids, columns): (Vec<u32>, Vec<ColumnSchema>) = if kind == b'S' {
                         if let Some(stmt) = prepared.get(&name) {
-                            let eng = crate::handles::read(state)
+                            let mut eng = crate::handles::read(state)
                                 .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
-                            let (mut oids, cols) = eng.describe_prepared(&stmt.ast);
+                            let (mut oids, cols) =
+                                eng.seeing_tx(conn_state.tx_id, |e| e.describe_prepared(&stmt.ast));
                             // an OID declared in Parse fixes the parameter's
                             // type here as in Bind, so the two never disagree
                             if oids.len() < stmt.param_type_oids.len() {
@@ -2270,7 +2225,7 @@ fn run_pg_session(
                     if columns.is_empty() {
                         send_msg(&mut wbuf, b'n', &[])?; // NoData
                     } else {
-                        let oids = enum_oids(state, &columns);
+                        let oids = enum_oids(state, conn_state.tx_id, &columns);
                         send_row_description_with_formats(
                             &mut wbuf,
                             &columns,
@@ -2306,10 +2261,16 @@ fn run_pg_session(
                 if let Some(p) = describe {
                     let columns = match described {
                         Some(c) => c,
-                        None => describe_portal(state, &portals, &prepared, &p.portal)?,
+                        None => describe_portal(
+                            state,
+                            conn_state.tx_id,
+                            &portals,
+                            &prepared,
+                            &p.portal,
+                        )?,
                     };
                     let mut answer = Vec::new();
-                    let oids = enum_oids(state, &columns);
+                    let oids = enum_oids(state, conn_state.tx_id, &columns);
                     write_portal_description(&mut answer, &columns, &p.formats, &oids)?;
                     wbuf.splice(mark..mark, answer);
                 }
@@ -3870,6 +3831,7 @@ fn handle_parse(
     body: &[u8],
     prepared: &mut std::collections::HashMap<String, PreparedStmt>,
     state: &Arc<ServerState>,
+    tx_id: spg_engine::TxId,
     // 9.0.2 — where in the statement the error is, for PG's `P` field.
     // The simple protocol has always sent it; Parse turned the engine's
     // error into a sentence and dropped the position with it, so the
@@ -3949,10 +3911,9 @@ fn handle_parse(
     // naming a relation or a column that does not exist is refused at
     // Parse there, not at Execute.
     let (inferred_oids, columns) = eng
-        .describe_prepared_checked(&ast)
-        .and_then(|r| {
-            eng.check_declared_params(&ast, &param_type_oids)
-                .map(|()| r)
+        .seeing_tx(tx_id, |e| {
+            e.describe_prepared_checked(&ast)
+                .and_then(|r| e.check_declared_params(&ast, &param_type_oids).map(|()| r))
         })
         .map_err(|e| {
             let e = eng.as_written(e, &sql);
@@ -4692,6 +4653,11 @@ fn handle_execute(
         };
         let row_arena = bumpalo::Bump::new();
         let any_binary = susp.formats.iter().any(|&f| f == 1);
+        let susp_wires = if any_binary {
+            wire_types(state, conn_state.tx_id, &susp.columns)
+        } else {
+            Vec::new()
+        };
         let (wire_style, wire_tz) = crate::handles::local(state)
             .map(|e| (e.render_style(), e.session_tz()))
             .unwrap_or((Default::default(), spg_engine::SessionTz::Utc));
@@ -4700,6 +4666,7 @@ fn handle_execute(
                 encode_data_row_formats(
                     stream,
                     &susp.columns,
+                    &susp_wires,
                     row,
                     &susp.formats,
                     &row_arena,
@@ -5011,7 +4978,7 @@ fn handle_execute(
                 .enter(state)
                 .map_err(|_| proto("Execute: engine lock poisoned".to_string()))?;
             if let Some(d) = describe.as_deref_mut() {
-                *d = Some(eng.describe_columns(&stmt.ast));
+                *d = Some(eng.seeing_tx(conn_state.tx_id, |e| e.describe_columns(&stmt.ast)));
             }
             // 9.2.0 (S2) — see `execute_with_role`.
             if state.wal.is_some() {
@@ -5104,11 +5071,17 @@ fn handle_execute(
                 .get(&portal_key)
                 .map(|p| p.result_formats.clone())
                 .unwrap_or_default();
+            let wires = if wants_binary {
+                wire_types(state, conn_state.tx_id, &columns)
+            } else {
+                Vec::new()
+            };
             for row in &rows[..emit_end] {
                 if wants_binary {
                     encode_data_row_formats(
                         stream,
                         &columns,
+                        &wires,
                         row,
                         &formats,
                         &row_arena,
@@ -7757,15 +7730,6 @@ fn send_row_description(
     send_row_description_with_formats(stream, cols, &[], enum_oids)
 }
 
-/// The enum type OIDs `cols` name (see `Engine::enum_type_oids`), asking
-/// the engine only when a column is of an enum.
-fn enum_oids(state: &ServerState, cols: &[ColumnSchema]) -> Vec<u32> {
-    if cols.iter().all(|c| c.user_enum_type.is_none()) {
-        return Vec::new();
-    }
-    crate::handles::read(state).map_or_else(|_| Vec::new(), |e| e.enum_type_oids(cols))
-}
-
 /// The same, for a caller that knows what Bind asked for — Describe
 /// on a PORTAL, which is the only place the formats are settled and
 /// the RowDescription has not been sent yet.
@@ -7784,6 +7748,7 @@ struct PendingDescribe {
 /// own; none when the portal or its statement is gone.
 fn describe_portal(
     state: &Arc<ServerState>,
+    tx_id: spg_engine::TxId,
     portals: &std::collections::HashMap<String, Portal>,
     prepared: &std::collections::HashMap<String, PreparedStmt>,
     portal: &str,
@@ -7791,9 +7756,9 @@ fn describe_portal(
     let Some(stmt) = portals.get(portal).and_then(|p| prepared.get(&p.stmt_name)) else {
         return Ok(Vec::new());
     };
-    let eng =
+    let mut eng =
         crate::handles::read(state).map_err(|_| std::io::Error::other("engine lock poisoned"))?;
-    Ok(eng.describe_columns(&stmt.ast))
+    Ok(eng.seeing_tx(tx_id, |e| e.describe_columns(&stmt.ast)))
 }
 
 /// A portal Describe's answer: RowDescription, or NoData for a statement
@@ -8194,9 +8159,11 @@ fn numeric_binary(scaled: i128, scale: u16) -> Vec<u8> {
 /// v7.39 (binary results) — DataRow with per-column format codes:
 /// binary columns ride encode_binary_cell, text columns the arena
 /// text path. Only used when the Bind requested any binary column.
+#[allow(clippy::too_many_arguments)]
 fn encode_data_row_formats(
     out: &mut Vec<u8>,
     cols: &[ColumnSchema],
+    wires: &[Option<spg_engine::WireType>],
     row: &Row,
     formats: &[i16],
     arena: &bumpalo::Bump,
@@ -8207,7 +8174,12 @@ fn encode_data_row_formats(
     body.extend_from_slice(&(cols.len() as u16).to_be_bytes());
     for (i, c) in cols.iter().enumerate() {
         let v = row.values.get(i).unwrap_or(&Value::Null);
-        if col_is_binary(formats, i) {
+        if col_is_binary(formats, i)
+            && let Some(Some(wire)) = wires.get(i)
+        {
+            let node = spg_engine::wire_node(v, wire).map_err(std::io::Error::other)?;
+            encode_binary_node(&mut body, node.as_ref()).map_err(std::io::Error::other)?;
+        } else if col_is_binary(formats, i) {
             encode_binary_cell(&mut body, v, c.ty).map_err(std::io::Error::other)?;
         } else {
             match value_to_pg_text(v, Some(c.ty), arena, style, tz) {

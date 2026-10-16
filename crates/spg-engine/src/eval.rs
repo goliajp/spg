@@ -844,11 +844,8 @@ impl core::fmt::Display for EvalError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::InContext { inner, context } => write!(f, "{inner}\nCONTEXT:  {context}"),
-            // PostgreSQL 18.6 makes no distinction between a missing
-            // function and a missing overload — `nosuchfn(text, integer,
-            // date)` and `lower(text, integer)` get the identical
-            // sentence (measured) — so this is the engine's canonical
-            // rendering and the MySQL wire re-words it.
+            // PG 18.6 says the same for a missing function and a missing
+            // overload; the MySQL wire re-words it
             Self::WrongArity { name, types } => {
                 write!(
                     f,

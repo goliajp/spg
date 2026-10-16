@@ -13,7 +13,7 @@ use std::net::TcpStream;
 use std::path::PathBuf;
 use std::time::Duration;
 
-fn local_spawn(db: &std::path::Path) -> (std::process::Child, common::ServerAddrs) {
+pub(crate) fn local_spawn(db: &std::path::Path) -> (std::process::Child, common::ServerAddrs) {
     common::ServerBuilder::new()
         .arg_path(db)
         .with_pgwire()
@@ -22,19 +22,19 @@ fn local_spawn(db: &std::path::Path) -> (std::process::Child, common::ServerAddr
 
 const READ_TIMEOUT: Duration = Duration::from_secs(3);
 
-fn unique_tmpdir() -> PathBuf {
+pub(crate) fn unique_tmpdir() -> PathBuf {
     let nanos = crate::common::unique_nanos();
     let p = crate::common::tmp_base().join(format!("spg-e2e-pgext-{nanos}"));
     std::fs::create_dir_all(&p).unwrap();
     p
 }
 
-struct PgMessage {
-    ty: u8,
-    body: Vec<u8>,
+pub(crate) struct PgMessage {
+    pub(crate) ty: u8,
+    pub(crate) body: Vec<u8>,
 }
 
-fn read_message(s: &mut TcpStream) -> PgMessage {
+pub(crate) fn read_message(s: &mut TcpStream) -> PgMessage {
     let mut header = [0u8; 5];
     s.read_exact(&mut header).expect("header");
     let ty = header[0];
@@ -61,7 +61,7 @@ fn send_startup(s: &mut TcpStream, user: &str) {
     s.write_all(&out).unwrap();
 }
 
-fn send_query(s: &mut TcpStream, sql: &str) {
+pub(crate) fn send_query(s: &mut TcpStream, sql: &str) {
     let mut body = Vec::with_capacity(sql.len() + 1);
     body.extend_from_slice(sql.as_bytes());
     body.push(0);
@@ -73,7 +73,7 @@ fn send_query(s: &mut TcpStream, sql: &str) {
     s.write_all(&out).unwrap();
 }
 
-fn read_until_ready(s: &mut TcpStream) -> Vec<PgMessage> {
+pub(crate) fn read_until_ready(s: &mut TcpStream) -> Vec<PgMessage> {
     let mut out = Vec::new();
     loop {
         let m = read_message(s);
@@ -85,7 +85,7 @@ fn read_until_ready(s: &mut TcpStream) -> Vec<PgMessage> {
     }
 }
 
-fn send_msg(s: &mut TcpStream, ty: u8, body: &[u8]) {
+pub(crate) fn send_msg(s: &mut TcpStream, ty: u8, body: &[u8]) {
     let total = (body.len() + 4) as u32;
     let mut out = Vec::with_capacity(body.len() + 5);
     out.push(ty);
@@ -94,7 +94,7 @@ fn send_msg(s: &mut TcpStream, ty: u8, body: &[u8]) {
     s.write_all(&out).unwrap();
 }
 
-fn send_parse(s: &mut TcpStream, name: &str, sql: &str) {
+pub(crate) fn send_parse(s: &mut TcpStream, name: &str, sql: &str) {
     let mut body = Vec::with_capacity(name.len() + sql.len() + 8);
     body.extend_from_slice(name.as_bytes());
     body.push(0);
@@ -104,7 +104,7 @@ fn send_parse(s: &mut TcpStream, name: &str, sql: &str) {
     send_msg(s, b'P', &body);
 }
 
-fn send_bind_text(s: &mut TcpStream, portal: &str, stmt: &str, params: &[&str]) {
+pub(crate) fn send_bind_text(s: &mut TcpStream, portal: &str, stmt: &str, params: &[&str]) {
     let mut body = Vec::new();
     body.extend_from_slice(portal.as_bytes());
     body.push(0);
@@ -123,7 +123,7 @@ fn send_bind_text(s: &mut TcpStream, portal: &str, stmt: &str, params: &[&str]) 
     send_msg(s, b'B', &body);
 }
 
-fn send_execute(s: &mut TcpStream, portal: &str) {
+pub(crate) fn send_execute(s: &mut TcpStream, portal: &str) {
     let mut body = Vec::new();
     body.extend_from_slice(portal.as_bytes());
     body.push(0);
@@ -131,7 +131,7 @@ fn send_execute(s: &mut TcpStream, portal: &str) {
     send_msg(s, b'E', &body);
 }
 
-fn send_sync(s: &mut TcpStream) {
+pub(crate) fn send_sync(s: &mut TcpStream) {
     send_msg(s, b'S', &[]);
 }
 
@@ -143,7 +143,7 @@ fn send_describe_portal(s: &mut TcpStream, portal: &str) {
     send_msg(s, b'D', &body);
 }
 
-fn open(addr: &str) -> TcpStream {
+pub(crate) fn open(addr: &str) -> TcpStream {
     let mut s = TcpStream::connect(addr).unwrap();
     s.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
     send_startup(&mut s, "anyone");
@@ -322,7 +322,7 @@ fn execute_max_rows_suspends_and_resumes_portal() {
 
 // ── v7.39 (binary results) — Bind result-format=binary honoured ──
 
-fn send_bind_binary_results(s: &mut TcpStream, portal: &str, stmt: &str) {
+pub(crate) fn send_bind_binary_results(s: &mut TcpStream, portal: &str, stmt: &str) {
     let mut body = Vec::new();
     body.extend_from_slice(portal.as_bytes());
     body.push(0);
@@ -337,7 +337,7 @@ fn send_bind_binary_results(s: &mut TcpStream, portal: &str, stmt: &str) {
 }
 
 /// Split a DataRow body into per-cell payloads (None = SQL NULL).
-fn cells(body: &[u8]) -> Vec<Option<Vec<u8>>> {
+pub(crate) fn cells(body: &[u8]) -> Vec<Option<Vec<u8>>> {
     let n = u16::from_be_bytes([body[0], body[1]]) as usize;
     let mut cur = 2;
     let mut out = Vec::with_capacity(n);

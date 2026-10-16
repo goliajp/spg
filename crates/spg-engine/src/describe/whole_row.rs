@@ -1,0 +1,73 @@
+//! Composites a select list names whole: a table's row, and a field of a
+//! composite column.
+
+use alloc::vec::Vec;
+
+use spg_sql::ast::{Expr, SelectItem, SelectStatement};
+use spg_storage::{Catalog, ColumnSchema, DataType};
+
+/// The type of `field` of a composite column, or of a table's row.
+pub(super) fn field_type(
+    base: &Expr,
+    field: &str,
+    cols: &[ColumnSchema],
+    cat: Option<&Catalog>,
+) -> Option<DataType> {
+    let Expr::Column(c) = base else {
+        return None;
+    };
+    let key = cols
+        .iter()
+        .find(|k| k.name == c.name)?
+        .user_composite_type
+        .as_deref()?;
+    let cat = cat?;
+    if let Some(def) = cat.composite_types().get(key) {
+        return def
+            .fields
+            .iter()
+            .find(|(n, _)| n == field)
+            .map(|(_, ty)| *ty);
+    }
+    let t = cat.get(key)?;
+    t.schema()
+        .columns
+        .iter()
+        .find(|k| k.name == field)
+        .map(|k| k.ty)
+}
+
+/// A bare item naming the one table of the FROM as a whole row: its row
+/// type, held as the JSON a composite is stored as.
+pub(super) fn items(
+    s: &SelectStatement,
+    ns: &[ColumnSchema],
+    catalog: &Catalog,
+    mut out: Vec<ColumnSchema>,
+) -> Vec<ColumnSchema> {
+    let Some(from) = s.from.as_ref().filter(|f| f.joins.is_empty()) else {
+        return out;
+    };
+    let t = &from.primary;
+    let named = t
+        .alias
+        .as_deref()
+        .unwrap_or(spg_sql::namespace::bare_of(&t.name));
+    if out.len() != s.items.len() || catalog.get(&t.name).is_none() {
+        return out;
+    }
+    for (item, col) in s.items.iter().zip(out.iter_mut()) {
+        if let SelectItem::Expr {
+            expr: Expr::Column(c),
+            ..
+        } = item
+            && c.qualifier.is_none()
+            && c.name == named
+            && !ns.iter().any(|n| n.name == c.name)
+        {
+            col.ty = DataType::Jsonb;
+            col.user_composite_type = Some(t.name.clone());
+        }
+    }
+    out
+}

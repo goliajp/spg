@@ -918,6 +918,17 @@ impl Engine {
         Ok(self.describe_prepared(stmt))
     }
 
+    /// 9.2.0 — `f` seeing what `tx_id`'s statements see, for a host asking
+    /// between statements (Parse, Describe, a result's types): what the
+    /// connection's open transaction made is there, as PostgreSQL's parse
+    /// analysis sees it.
+    pub fn seeing_tx<R>(&mut self, tx_id: TxId, f: impl FnOnce(&Self) -> R) -> R {
+        let saved = self.current_tx.replace(tx_id);
+        let r = f(self);
+        self.current_tx = saved;
+        r
+    }
+
     fn describe_dialect(&self) -> describe::Dialect {
         describe::Dialect::of_engine(self.sess().speaks_mysql)
     }
@@ -947,15 +958,8 @@ impl Engine {
         describe::describe_prepared_in(stmt, self.active_catalog(), self.describe_dialect())
     }
 
-    /// v6.1.1 — execute a [`Statement`] previously returned by
-    /// [`Engine::prepare`], substituting `Expr::Placeholder(n)`
-    /// nodes for the corresponding [`Value`] in `params` (1-based
-    /// per PG: `$1` → `params[0]`). Bind-time string parameters
-    /// are decoded into typed `Value`s by the pgwire layer before
-    /// this call so the resulting AST hits the same execution
-    /// path as a simple query — no SQL re-parse.
-    ///
-    /// Pgwire's `Execute` (E) message after a `Bind` (B) lands here.
+    /// Execute a statement from [`Engine::prepare`] with `$n` bound to
+    /// `params[n - 1]`, already typed; the AST takes the simple query's path.
     pub fn execute_prepared(
         &mut self,
         stmt: Statement,
@@ -964,13 +968,6 @@ impl Engine {
         self.execute_prepared_with_cancel(stmt, params, CancelToken::none())
     }
 
-    /// v7.37 (SPGS small-query bar) — borrow-based SELECT entry for
-    /// the pgwire `Execute` hot path when the portal has no bound
-    /// parameters. Skips both the AST clone the prepared path used
-    /// to do at the pgwire call site AND the `substitute_
-    /// placeholders` walk (a no-op when params are empty). Caller
-    /// must already hold the engine write lock — read would be
-    /// cleaner, but `current_tx` mutation keeps it `&mut`.
     /// 9.1.0 — open the wall-clock window `spg_stat_query` and the
     /// slow-query log are recorded from. `None` when there is no text
     /// to record under, or no clock to read.

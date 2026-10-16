@@ -458,6 +458,7 @@ mod e2e_owner_checks_920;
 mod e2e_panel_collation_v7395;
 mod e2e_parallel_freezer;
 mod e2e_parse_analysis_wire_v7411;
+mod e2e_parse_in_open_tx_920;
 mod e2e_persistence;
 mod e2e_pg_abort_firewall_round86;
 #[allow(
@@ -810,6 +811,7 @@ mod e2e_user_function_over_builtin_920;
 mod e2e_user_operators_920;
 mod e2e_user_type_defaults_920;
 mod e2e_user_type_overloads_920;
+mod e2e_user_type_wire_920;
 mod e2e_user_variadic_920;
 mod e2e_using_join_star_920;
 mod e2e_utility_wire_shape_v7411;
