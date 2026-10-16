@@ -451,6 +451,7 @@ mod e2e_oid_numbering_920;
 mod e2e_on_conflict_deferrable_920;
 mod e2e_operator_functions_920;
 mod e2e_operator_operand_types_920;
+mod e2e_operator_refusal_920;
 mod e2e_order_by_output_name_920;
 mod e2e_order_by_subquery_item_920;
 mod e2e_outer_whole_row_920;

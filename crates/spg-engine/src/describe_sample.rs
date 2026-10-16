@@ -142,3 +142,100 @@ fn sample_value(ty: &DataType, name: &str, position: usize) -> Value<'static> {
     };
     crate::conversions::coerce_value(Value::text(text), *ty, name, position).unwrap_or(Value::Null)
 }
+
+/// The refusal a comparison of two operands of types no operator takes
+/// gets before any row is read: the evaluator's own answer for sample
+/// values of the columns' declared types, so it refuses exactly what a row
+/// would; a parameter is a sample of the type `params` deduce for it.
+/// `None` where the evaluator answers, or where a sample cannot stand for
+/// the operands: an untyped parameter, a subquery, a column of a type made
+/// here, a name outside `cols`.
+pub(crate) fn operator_refusal(
+    e: &Expr,
+    cols: &[ColumnSchema],
+    params: &[Option<DataType>],
+) -> Option<eval::EvalError> {
+    if !sampleable(e) {
+        return None;
+    }
+    let mut plain = true;
+    let mut bound = false;
+    crate::describe::walk_expr(e, &mut |n| match n {
+        Expr::Placeholder(p) => {
+            bound = true;
+            plain &= params
+                .get(usize::from(*p).wrapping_sub(1))
+                .is_some_and(Option::is_some);
+        }
+        Expr::Column(c) => {
+            let col = cols.iter().find(|s| s.name == c.name);
+            plain &= col.is_some_and(|s| {
+                s.user_enum_type.is_none()
+                    && s.user_domain_type.is_none()
+                    && s.user_composite_type.is_none()
+            });
+        }
+        _ => {}
+    });
+    if !plain {
+        return None;
+    }
+    let values: Vec<Value<'static>> = cols
+        .iter()
+        .enumerate()
+        .map(|(i, c)| sample_value(&c.ty, &c.name, i))
+        .collect();
+    let mut e = alloc::borrow::Cow::Borrowed(e);
+    if bound {
+        let samples: Vec<Value<'static>> = params
+            .iter()
+            .enumerate()
+            .map(|(i, t)| t.map_or(Value::Null, |t| sample_value(&t, "", i)))
+            .collect();
+        crate::substitute::substitute_in_expr(e.to_mut(), &samples).ok()?;
+    }
+    let mut ctx = eval::EvalContext::new(cols, None);
+    ctx.typing_only = true;
+    let row = Row::new(values);
+    // an operand that cannot be evaluated here (an extension's operator, a
+    // type the catalog knows) leaves the comparison to the rows
+    if let Expr::Binary { lhs, rhs, .. } = e.as_ref()
+        && (eval::eval_expr(lhs, &row, &ctx).is_err() || eval::eval_expr(rhs, &row, &ctx).is_err())
+    {
+        return None;
+    }
+    match eval::eval_expr(&e, &row, &ctx) {
+        Err(eval::EvalError::TypeMismatch { detail })
+            if detail.starts_with("operator does not exist") =>
+        {
+            Some(eval::EvalError::TypeMismatch { detail })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use spg_sql::ast::{BinOp, ColumnName, Expr};
+    use spg_storage::{ColumnSchema, DataType};
+
+    /// A composite column is stored as JSON; its sample is not the row a
+    /// comparison reads, so it must not be refused from the sample.
+    #[test]
+    fn a_composite_column_is_not_refused_from_its_storage() {
+        let mut c = ColumnSchema::new(alloc::string::String::from("c"), DataType::Jsonb, true);
+        c.user_composite_type = Some(alloc::string::String::from("pair"));
+        let n = ColumnSchema::new(alloc::string::String::from("n"), DataType::Int, true);
+        let row = Expr::FunctionCall {
+            name: alloc::string::String::from("row"),
+            args: alloc::vec![Expr::Column(ColumnName::bare("n"))],
+            syntax: spg_sql::ast::CallSyntax::Written,
+        };
+        let e = Expr::Binary {
+            lhs: alloc::boxed::Box::new(Expr::Column(ColumnName::bare("c"))),
+            op: BinOp::Eq,
+            rhs: alloc::boxed::Box::new(row),
+        };
+        assert!(super::operator_refusal(&e, &[c, n], &[]).is_none());
+    }
+}

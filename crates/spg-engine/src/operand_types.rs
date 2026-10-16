@@ -4,6 +4,8 @@
 //! were raised per row or not at all, so over an empty table SPG answered
 //! where PostgreSQL 18.6 refuses, and a `name` operand was named `text`.
 
+use alloc::vec::Vec;
+
 use spg_sql::ast::{BinOp, Expr, Literal, SelectItem, SelectStatement};
 use spg_storage::{Catalog, ColumnSchema, DataType};
 
@@ -19,7 +21,10 @@ pub(crate) fn check(
     stmt: &SelectStatement,
     cols: &[ColumnSchema],
     cat: &Catalog,
+    mysql: bool,
 ) -> Result<(), EngineError> {
+    let pg = !mysql;
+    let mut doubtful = Vec::new();
     let items = stmt.items.iter().filter_map(|i| match i {
         SelectItem::Expr { expr, .. } => Some(expr),
         _ => None,
@@ -31,8 +36,18 @@ pub(crate) fn check(
         .chain(stmt.group_by.iter().flatten())
         .chain(stmt.order_by.iter().map(|o| &o.expr));
     for e in items.chain(clauses) {
-        visit(e, cols)?;
+        visit(e, cols, pg, &mut doubtful)?;
         enums::check(e, cols, cat)?;
+    }
+    // a comparison whose operand types do not plainly unify is asked of the
+    // evaluator, which refuses what a row would
+    if !doubtful.is_empty() {
+        let params = crate::describe::params::select_data_types(stmt, cat);
+        for e in doubtful {
+            if let Some(err) = crate::describe_sample::operator_refusal(e, cols, &params) {
+                return Err(EngineError::Eval(err));
+            }
+        }
     }
     // an ORDER BY key carries its COLLATE beside the expression
     for o in stmt.order_by.iter().filter(|o| o.collation.is_some()) {
@@ -52,13 +67,29 @@ fn collatable(e: &Expr, cols: &[ColumnSchema]) -> Result<(), EngineError> {
 
 /// Only the nodes named here are walked; anything else is left alone,
 /// so a node this walk does not know can never be refused.
-fn visit(e: &Expr, cols: &[ColumnSchema]) -> Result<(), EngineError> {
+fn visit<'e>(
+    e: &'e Expr,
+    cols: &[ColumnSchema],
+    pg: bool,
+    doubtful: &mut Vec<&'e Expr>,
+) -> Result<(), EngineError> {
     match e {
         Expr::Collate { expr, .. } => {
             collatable(expr, cols)?;
-            visit(expr, cols)
+            visit(expr, cols, pg, doubtful)
         }
         Expr::Binary { lhs, op, rhs } => {
+            let comparison = matches!(
+                op,
+                BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq
+            );
+            if comparison
+                && pg
+                && let (Some(l), Some(r)) = (typed(lhs, cols), typed(rhs, cols))
+                && !crate::conversions::types_unify(l, r)
+            {
+                doubtful.push(e);
+            }
             if matches!(op, BinOp::Concat) {
                 char_concat(lhs, rhs, cols)?;
                 text_array_concat(lhs, rhs, cols)?;
@@ -69,13 +100,15 @@ fn visit(e: &Expr, cols: &[ColumnSchema]) -> Result<(), EngineError> {
             if matches!(op, BinOp::Add) {
                 date_plus_unknown(lhs, rhs, cols)?;
             }
-            visit(lhs, cols)?;
-            visit(rhs, cols)
+            visit(lhs, cols, pg, doubtful)?;
+            visit(rhs, cols, pg, doubtful)
         }
         Expr::Unary { expr, .. } | Expr::Cast { expr, .. } | Expr::IsNull { expr, .. } => {
-            visit(expr, cols)
+            visit(expr, cols, pg, doubtful)
         }
-        Expr::FunctionCall { args, .. } => args.iter().try_for_each(|a| visit(a, cols)),
+        Expr::FunctionCall { args, .. } => {
+            args.iter().try_for_each(|a| visit(a, cols, pg, doubtful))
+        }
         _ => Ok(()),
     }
 }

@@ -11,7 +11,7 @@
 mod bits;
 mod concat;
 mod lateral;
-mod params;
+pub(crate) mod params;
 mod qualified_star;
 pub(crate) mod series;
 mod set_types;

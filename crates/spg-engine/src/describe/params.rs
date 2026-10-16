@@ -4,8 +4,8 @@
 
 use alloc::vec::Vec;
 
-use spg_sql::ast::{BinOp, CastTarget, Expr, Statement};
-use spg_storage::{Catalog, ColumnSchema, OidClass};
+use spg_sql::ast::{BinOp, CastTarget, Expr, SelectStatement, Statement};
+use spg_storage::{Catalog, ColumnSchema, DataType, OidClass};
 
 use super::{Typing, walk_expr, walk_select};
 
@@ -20,12 +20,7 @@ pub(super) fn deduce(stmt: &Statement, cat: &Catalog, n: usize) -> Vec<u32> {
         }
     };
     match stmt {
-        Statement::Select(s) => {
-            let Some((ns, _)) = super::from_namespace(s, cat, Typing::Static, &[], 0) else {
-                return oids;
-            };
-            walk_select(s, &mut |e| context(e, &ns, cat, &mut mark));
-        }
+        Statement::Select(s) => select(s, cat, &mut mark),
         Statement::Insert(ins) => {
             let Some(t) = cat.get(&ins.table) else {
                 return oids;
@@ -72,6 +67,40 @@ pub(super) fn deduce(stmt: &Statement, cat: &Catalog, n: usize) -> Vec<u32> {
         _ => {}
     }
     oids
+}
+
+fn select(s: &SelectStatement, cat: &Catalog, mark: &mut impl FnMut(u16, Option<u32>)) {
+    if let Some((ns, _)) = super::from_namespace(s, cat, Typing::Static, &[], 0) {
+        walk_select(s, &mut |e| context(e, &ns, cat, mark));
+    }
+}
+
+/// Each parameter of `s` as a built-in type, `$1` first; `None` where it
+/// is untyped or of a type made here.
+pub(crate) fn select_data_types(s: &SelectStatement, cat: &Catalog) -> Vec<Option<DataType>> {
+    let mut types: Vec<Option<DataType>> = Vec::new();
+    walk_select(s, &mut |e| {
+        if let Expr::Placeholder(p) = e
+            && types.len() < usize::from(*p)
+        {
+            types.resize(usize::from(*p), None);
+        }
+    });
+    // at Execute the parameters are already values: nothing to deduce
+    if types.is_empty() {
+        return types;
+    }
+    select(s, cat, &mut |p, oid| {
+        let ty = oid
+            .and_then(|o| crate::conversions::regtype_oid_to_name(i64::from(o)))
+            .and_then(crate::conversions::type_name_to_data_type);
+        if let Some(slot) = types.get_mut(usize::from(p).wrapping_sub(1))
+            && slot.is_none()
+        {
+            *slot = ty;
+        }
+    });
+    types
 }
 
 /// What `e` says of a parameter it holds directly.

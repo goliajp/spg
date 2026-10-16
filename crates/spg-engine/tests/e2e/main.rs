@@ -740,6 +740,7 @@ mod e2e_only_full_group_by_v7392;
 mod e2e_only_in_from_round644;
 mod e2e_operator_column_names_900;
 mod e2e_operator_precedence_round760;
+mod e2e_operator_refusal_dialects_920;
 mod e2e_operator_resolution_round238;
 mod e2e_operator_surface_round508;
 mod e2e_or_union_seek;

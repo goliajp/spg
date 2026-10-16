@@ -42,22 +42,11 @@ use crate::{
     try_trgm_seek, value_is_bigint, value_is_integer, value_to_i64,
 };
 
-/// v7.39 (round 618) — a recursive term that can be run over the working set
-/// directly, instead of through a whole query execution per round.
-///
-/// PG plans the recursive term ONCE and re-scans a worktable each iteration.
-/// SPG emptied and refilled a real table and then called `exec_select_cancel`
-/// — FROM resolution, schema build, predicate compilation, projection build
-/// and result materialisation — for every round. Measured with the counting
-/// allocator on `WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM r
-/// WHERE n < N)`: about 40 allocations and 99 kB PER ROUND while the working
-/// set is one row, or 1.98 GB at N = 20000.
-///
-/// This is the shape that covers the ordinary recursive term: read the CTE,
-/// filter it, project it. Anything else — a join, an aggregate, a window, a
-/// subquery, DISTINCT, GROUP BY, ORDER BY, LIMIT, a locking clause, a
-/// non-table source — returns `None` and keeps the general path, so the
-/// answers it gives are the ones that path gave.
+/// v7.39 (round 618) — a recursive term run over the working set directly,
+/// planned once, as PG re-scans its worktable, instead of a whole query
+/// execution per round (40 allocations and 99 kB a round before). It
+/// covers reading the CTE, filtering and projecting it; any other shape
+/// returns `None` and keeps the general path.
 struct RecursiveTermPlan<'t> {
     items: Vec<&'t Expr>,
     where_: Option<&'t Expr>,
@@ -13964,7 +13953,12 @@ impl crate::Engine {
         self.validate_oid_comparisons(stmt)?;
         self.check_wildcard_positions(stmt)?;
         let cat = self.active_catalog();
-        crate::operand_types::check(stmt, &from_columns(cat, stmt), cat)?;
+        crate::operand_types::check(
+            stmt,
+            &from_columns(cat, stmt),
+            cat,
+            self.sess().speaks_mysql,
+        )?;
         self.validate_subquery_qualified_columns(stmt)
     }
 

@@ -687,17 +687,6 @@ impl Engine {
         }
     }
 
-    /// v6.3.0 — cached prepare. Returns a cloned `Statement` from
-    /// the plan cache on hit, runs the full `prepare()` path on miss
-    /// and inserts the resulting plan before returning. Skipping the
-    /// parse + JOIN-reorder pipeline on hit is the dominant win for
-    /// JDBC / sqlx / pgx clients that reuse the same SQL string.
-    ///
-    /// Returns a cloned `Statement` (not a borrow) because the
-    /// pgwire layer owns its `PreparedStmt` map per-session and the
-    /// engine-level cache must stay available for other sessions.
-    /// Clone cost on a 5-table JOIN AST is well under the parse cost
-    /// it replaces.
     /// v7.39 (round 192) — bump the engine-side per-table DML
     /// counters (pg_stat_user_tables n_tup_*). Non-transactional by
     /// design, like PG's stats collector.
@@ -758,6 +747,9 @@ impl Engine {
         }
     }
 
+    /// v6.3.0 — `prepare`, through the plan cache: a hit skips the parse
+    /// and the join reordering. The statement is a clone, the cache being
+    /// the whole engine's and each session owning its prepared statements.
     pub fn prepare_cached(&mut self, sql: &str) -> Result<Statement, ParseError> {
         // a large statement is not cached: the clone into the cache costs
         // more than the re-parse a hit would save (24 KB: 640 µs vs 190 µs)
@@ -911,6 +903,8 @@ impl Engine {
             self.validate_function_arity(s)?;
             self.validate_cast_targets(s)?;
             self.validate_predicate_is_boolean(s)?;
+            let mysql = self.sess().speaks_mysql;
+            crate::operand_types::check(s, &crate::select::from_columns(cat, s), cat, mysql)?;
             self.validate_subquery_qualified_columns(s)?;
         } else {
             self.validate_dml(stmt, self.active_catalog())?;
