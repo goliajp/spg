@@ -325,7 +325,7 @@ pub(crate) fn relation_columns(
         // The executor's own pair: `key text`, and `value` as text for
         // the `_text` spelling and json otherwise. PG 18.6 agrees on
         // the names and on `text`/`jsonb` for the value.
-        let as_text = fname.ends_with("_text");
+        let as_text = fname.ends_with("_text") || fname == "each";
         let value_ty = if as_text {
             DataType::Text
         } else {
@@ -623,9 +623,8 @@ pub(crate) fn numeric_rank(t: DataType) -> Option<u8> {
 
 /// v7.38 (read01) — the PG common type for a set of sibling branch/argument
 /// types (`CASE`, `COALESCE`, `GREATEST`/`LEAST`, `NULLIF`). A safe subset of
-/// PG's type resolution; returns `None` for anything ambiguous so the caller
-/// leaves the value untouched (never turns a working expression into one that
-/// coerces wrongly or errors):
+/// PG's type resolution; `None` for anything ambiguous, which leaves the
+/// value untouched:
 ///   * all numeric-category → the widest (int ∪ numeric → numeric,
 ///     … ∪ float8 → float8);
 ///   * DATE/TIMESTAMP/TIMESTAMPTZ with at least one timestamp[tz] →

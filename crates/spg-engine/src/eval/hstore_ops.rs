@@ -16,8 +16,7 @@ fn bad(detail: impl Into<String>) -> EvalError {
     }
 }
 
-/// An hstore made of `pairs`, in hstore's order, the first of a repeated
-/// key kept.
+/// An hstore of `pairs` in hstore's order, a repeated key's first kept.
 fn made(mut pairs: Pairs) -> Value<'static> {
     let mut seen: Vec<String> = Vec::new();
     pairs.retain(|(k, _)| {
@@ -52,8 +51,7 @@ fn contains(big: &[(String, Option<String>)], small: &[(String, Option<String>)]
     small.iter().all(|pair| big.contains(pair))
 }
 
-/// `l op r` when an hstore is on the left; `None` for an operator it does
-/// not take.
+/// `l op r` with an hstore on the left; `None` for an operator it lacks.
 pub(crate) fn binop(
     op: BinOp,
     l: &Value<'_>,
@@ -127,8 +125,7 @@ fn text_array(items: impl Iterator<Item = Option<String>>) -> Value<'static> {
     Value::TextArray(items.collect())
 }
 
-/// One of hstore's functions over `args`; `None` for a name it does not
-/// have, or arguments it does not take.
+/// One of hstore's functions; `None` for a name or arguments it lacks.
 pub(crate) fn call(name: &str, args: &[Value<'_>]) -> Option<Result<Value<'static>, EvalError>> {
     let hstore = |i: usize| match args.get(i) {
         Some(Value::Hstore(h)) => Some(h),
@@ -137,6 +134,8 @@ pub(crate) fn call(name: &str, args: &[Value<'_>]) -> Option<Result<Value<'stati
     let takes = match name {
         "akeys"
         | "avals"
+        | "skeys"
+        | "svals"
         | "hstore_to_array"
         | "hstore_to_matrix"
         | "hstore_to_json"
@@ -153,8 +152,8 @@ pub(crate) fn call(name: &str, args: &[Value<'_>]) -> Option<Result<Value<'stati
         return Some(Ok(Value::Null));
     }
     Some(Ok(match (name, args.len()) {
-        ("akeys", 1) => text_array(hstore(0)?.iter().map(|(k, _)| Some(k.clone()))),
-        ("avals", 1) => text_array(hstore(0)?.iter().map(|(_, v)| v.clone())),
+        ("akeys" | "skeys", 1) => text_array(hstore(0)?.iter().map(|(k, _)| Some(k.clone()))),
+        ("avals" | "svals", 1) => text_array(hstore(0)?.iter().map(|(_, v)| v.clone())),
         ("exist" | "isexists", 2) | ("defined" | "isdefined", 2) => {
             let Value::Text(k) = &args[1] else {
                 return None;

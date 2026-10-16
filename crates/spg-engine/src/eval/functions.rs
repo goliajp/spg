@@ -15080,25 +15080,10 @@ fn apply_function_dispatch(
                         Value::SmallInt(n) => i64::from(*n),
                         _ => unreachable!(),
                     };
-                    // v7.40.11 — read the list the forward direction
-                    // PRODUCES, rather than replaying the count and
-                    // getting it wrong. `catalog_indexes` is what assigns
-                    // the OIDs `pg_index` and `pg_class` report: it walks
-                    // `visible_relation_keys()` and SKIPS the probe indexes
-                    // SPG derives for a constraint's non-leading columns,
-                    // which PostgreSQL has no equivalent of. This replay
-                    // walked `table_names()` and skipped nothing, so every
-                    // derived index shifted the mapping by one and the
-                    // function described a NEIGHBOURING table's index:
-                    //
-                    //   release_artifacts_pkey -> CREATE UNIQUE INDEX
-                    //                             releases_pkey ON
-                    //                             public.releases (id)
-                    //
-                    // The `relname` beside it came from pg_class and was
-                    // right, so nothing reading a schema back could
-                    // notice. It also let this name one of the derived
-                    // indexes, which `pg_index` does not list at all.
+                    // the list `catalog_indexes` produces, which assigns
+                    // the OIDs `pg_index` and `pg_class` report and skips
+                    // the probe indexes SPG derives (a replay that did not
+                    // skip them described a neighbouring table's index)
                     let Some(entry) = crate::system_catalog::catalog_indexes(cat)
                         .into_iter()
                         .find(|ci| ci.oid == oid)
@@ -18729,7 +18714,9 @@ fn apply_function_dispatch(
         "hstore_to_matrix" => hstore_fn(name, args),
         "isdefined" => hstore_fn(name, args),
         "isexists" => hstore_fn(name, args),
+        "skeys" => hstore_fn(name, args),
         "slice" => hstore_fn(name, args),
+        "svals" => hstore_fn(name, args),
         "tconvert" => hstore_fn(name, args),
         "vector_send" => ext_send(name, args),
         "hstore_send" => ext_send(name, args),

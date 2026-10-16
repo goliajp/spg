@@ -5462,7 +5462,7 @@ impl Engine {
         // v7.37.17 (17.6 siblings) — the plain jsonb_each / json_each
         // forms keep JSON rendering in the value column (JSON null
         // stays jsonb 'null', strings keep their quotes).
-        let as_text = each_fn.ends_with("_text");
+        let as_text = each_fn.ends_with("_text") || each_fn == "each";
         let empty_schema: alloc::vec::Vec<ColumnSchema> = alloc::vec::Vec::new();
         let ctx = EvalContext::new(&empty_schema, None);
         let dummy_row = Row::new(alloc::vec::Vec::new());
@@ -7872,22 +7872,6 @@ impl Engine {
         })
     }
 
-    /// v7.37 — streaming projection for the joined-non-aggregate
-    /// shape (multi-table FROM, all projection items bound, no
-    /// ORDER BY / DISTINCT / GROUP BY / HAVING / LIMIT / OFFSET /
-    /// UNION). Walks the deferred join survivors and emits
-    /// `&[&Value]` borrowed straight out of the source tables — no
-    /// `.cloned()`, no `Vec<Row<'static>>`. Skips the 25 k × 3-TEXT clone tax
-    /// on the mailrs `PROJ` shape (about 4 ms saved).
-    ///
-    /// Returns `Ok(None)` when the shape doesn't qualify; the caller
-    /// then falls back to the materialising path.
-    /// v7.37 (round 831) — stream a joinless SELECT straight off the
-    /// stored table, one row at a time, without ever building a row set.
-    ///
-    /// Returns `Ok(None)` for anything this cannot serve, and the caller
-    /// falls through to the deferred-join path exactly as before: a
-    /// missing table, or a cold tier whose hydration the fallback handles.
     /// Sort a single-table scan through the external sorter, so the
     /// answer's size is bounded by `work_mem` and not by the input.
     ///
@@ -12977,8 +12961,17 @@ pub(crate) fn top_level_srf_kind(expr: &spg_sql::ast::Expr) -> Option<SrfKind> {
     if n == 1 && name_is(name, &["jsonb_each_text", "json_each_text"]) {
         return Some(SrfKind::Each { as_text: true });
     }
-    if n == 1 && name_is(name, &["jsonb_object_keys", "json_object_keys"]) {
+    if n == 1
+        && name_is(
+            name,
+            &["jsonb_object_keys", "json_object_keys", "skeys", "svals"],
+        )
+    {
         return Some(SrfKind::ObjectKeys);
+    }
+    // hstore's `each`: its values are text
+    if n == 1 && name.eq_ignore_ascii_case("each") {
+        return Some(SrfKind::Each { as_text: true });
     }
     if (1..=2).contains(&n) && name.eq_ignore_ascii_case("ts_debug") {
         return Some(SrfKind::TsDebug);

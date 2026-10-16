@@ -17,6 +17,15 @@ use spg_storage::Value;
 use crate::EngineError;
 use crate::eval::EvalError;
 
+/// An hstore as `'<its text>'::hstore`.
+fn hstore_literal(pairs: &[(alloc::string::String, Option<alloc::string::String>)]) -> Expr {
+    let text = Expr::Literal(Literal::String(crate::hstore::format_hstore_text(pairs)));
+    Expr::Cast {
+        expr: alloc::boxed::Box::new(text),
+        target: spg_sql::ast::CastTarget::Named("hstore".into()),
+    }
+}
+
 /// v4.10 helper: materialise a runtime `Value` back into an AST
 /// `Expr::Literal` for the subquery-rewrite path. Supports the
 /// types `Literal` can represent (Integer / Float / Text / Bool /
@@ -167,6 +176,7 @@ pub(crate) fn value_to_literal_expr_typed(
             scale,
         },
         Value::Text(s) | Value::Json(s) => Literal::String(s.into_owned()),
+        Value::Hstore(pairs) => return Ok(hstore_literal(&pairs)),
         // `CHAR(n)` and `BIT(n)` need their width, which the catch-all
         // below loses: it re-types a value through its type name, and
         // `char` parses back as `Char(1)` (a scalar subquery over a
@@ -410,6 +420,7 @@ pub(crate) fn value_to_literal_expr_permissive(v: Value) -> Result<Expr, EngineE
         }
         Value::Float(x) => Literal::Float(x),
         Value::Text(s) | Value::Json(s) => Literal::String(s.into_owned()),
+        Value::Hstore(pairs) => return Ok(hstore_literal(&pairs)),
         // `CHAR(n)` and `BIT(n)` need their width, which the catch-all
         // below loses: it re-types a value through its type name, and
         // `char` parses back as `Char(1)` (a scalar subquery over a
@@ -1380,23 +1391,9 @@ fn substitute_expr(e: &mut Expr, params: Params<'_>) -> Result<(), EngineError> 
 /// 9.0.0 — rewrite every reference to the relation `old` as `new` in a
 /// stored view body. `true` when something changed.
 ///
-/// A view body is stored as TEXT here and as a parse tree resolved to
-/// oids on PostgreSQL, so a rename of a relation a view reads left the
-/// view answering `relation "<old>" does not exist` and its
-/// `pg_get_viewdef` still naming the old relation — measured against PG
-/// 18.6, whose view keeps working and whose definition reads the new
-/// name.
-///
-/// Two things move, not one: the FROM item's NAME, and the QUALIFIER of
-/// every column that names it (`ft.id`). An unaliased FROM item is
-/// qualified by the relation's own name, so leaving the qualifiers
-/// behind turns the view into `UnknownQualifier` — which is what the
-/// first cut did, and what a join or a `WHERE t.c` shape catches.
-///
-/// Neither moves where the name is SHADOWED: a CTE of that name, or a
-/// FROM item aliased to it. That is what stops this reusing
-/// `acl::collect_read_tables`, which over-collects on purpose — safe
-/// for a privilege check, and a change of meaning here.
+/// A view body is stored as text, so a rename moves the FROM item's name
+/// and the qualifier of every column naming it (`ft.id`), except where
+/// the name is shadowed by a CTE or an alias.
 pub(crate) fn rename_relation_in_select(s: &mut SelectStatement, old: &str, new: &str) -> bool {
     let mut cx = RelationRename {
         old,

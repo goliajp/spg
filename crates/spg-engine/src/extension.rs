@@ -234,6 +234,9 @@ const EXTENSION_FUNCTIONS: &[(&str, &str)] = &[
     ("isexists", "hstore"),
     ("slice", "hstore"),
     ("tconvert", "hstore"),
+    ("skeys", "hstore"),
+    ("svals", "hstore"),
+    ("each", "hstore"),
     // pg_trgm.
     ("similarity", "pg_trgm"),
     ("show_trgm", "pg_trgm"),

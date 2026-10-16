@@ -11,7 +11,7 @@
 use crate::common;
 use crate::e2e_pg_extended::{local_spawn, open, read_until_ready, send_query, unique_tmpdir};
 use crate::e2e_user_type_params_920::{param_oids, run_binary};
-use crate::e2e_user_type_wire_920::{binary, simple, text, unhex};
+use crate::e2e_user_type_wire_920::{binary, described, simple, text, unhex};
 
 #[test]
 fn vector_and_hstore_columns_are_their_own_types_on_the_wire() {
@@ -76,8 +76,13 @@ fn vector_and_hstore_columns_are_their_own_types_on_the_wire() {
     let sent = bytea(&mut s, "SELECT vector_send(v), hstore_send(h) FROM e");
     assert_eq!(sent, [pg_v.clone(), pg_h.clone()]);
 
-    // `->` answers text; a malformed literal is pointed at
+    // `->` answers text, and so does `each`'s value; a malformed literal
+    // is pointed at
     assert_eq!(simple(&mut s, "SELECT h -> 'a' FROM e").0, [25]);
+    assert_eq!(
+        described(&mut s, "SELECT * FROM each('a=>1'::hstore)"),
+        [25, 25]
+    );
     let e = refusal(&mut s, "SELECT 1, 'a b'::hstore").unwrap();
     assert!(e.contains("near \"b\" at position 2"), "{e}");
     send_query(&mut s, "SELECT 1, 'a b'::hstore");

@@ -221,3 +221,45 @@ fn malformed_input_is_refused_in_hstores_words() {
         );
     }
 }
+
+/// skeys, svals and each, a row per pair, wherever a set-returning
+/// function goes.
+#[test]
+fn the_set_returning_functions_give_a_row_per_pair() {
+    let mut e = seeded();
+    let cases: &[(&str, &[&str])] = &[
+        (
+            "SELECT id, skeys(x) FROM h ORDER BY id, 2",
+            &["1|a", "1|b", "1|c", "2|b", "2|d"],
+        ),
+        (
+            "SELECT id, svals(x) FROM h ORDER BY id, 2",
+            &["1|1", "1|2", "1|", "2|3", "2|4"],
+        ),
+        (
+            "SELECT id, each(x) FROM h ORDER BY id, 2",
+            &["1|(a,1)", "1|(b,2)", "1|(c,)", "2|(b,3)", "2|(d,4)"],
+        ),
+        (
+            "SELECT pg_typeof(value), value FROM each('a=>1'::hstore)",
+            &["text|1"],
+        ),
+        ("SELECT * FROM skeys('b=>1, a=>2'::hstore)", &["a", "b"]),
+        ("SELECT * FROM svals('b=>1, a=>NULL'::hstore)", &["", "1"]),
+        (
+            "SELECT * FROM each('b=>1, a=>NULL'::hstore)",
+            &["a|", "b|1"],
+        ),
+        (
+            "SELECT key, value FROM each('b=>1, a=>2'::hstore) WHERE value = '2'",
+            &["a|2"],
+        ),
+        (
+            "SELECT h.id, e.key, e.value FROM h, LATERAL each(h.x) e ORDER BY 1, 2",
+            &["1|a|1", "1|b|2", "1|c|", "2|b|3", "2|d|4"],
+        ),
+    ];
+    for (sql, want) in cases {
+        assert_eq!(rows(&mut e, sql), *want, "{sql}");
+    }
+}

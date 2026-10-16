@@ -696,6 +696,8 @@ pub fn each_rows(
 ) -> Result<Vec<(String, Option<String>)>, EvalError> {
     let src = match arg {
         Value::Null => return Ok(Vec::new()),
+        // hstore's `each`: its pairs, in its order
+        Value::Hstore(pairs) => return Ok(pairs.clone()),
         Value::Json(s) | Value::Text(s) => s.as_ref(),
         other => {
             return Err(EvalError::TypeMismatch {
@@ -1210,21 +1212,6 @@ pub fn contains(lhs: &Value, rhs: &Value) -> Result<Value<'static>, EvalError> {
     Ok(Value::Bool(result))
 }
 
-/// Containment when the RIGHT side is a flat object of scalars: `None`
-/// when this does not apply, so the caller falls back to the general
-/// recursion rather than to a second reading of the semantics.
-///
-/// The reduction is exact for this shape and only this shape. PG's rule
-/// for object containment is that every member of the right must be
-/// CONTAINED in the left's member of the same key — and for a scalar,
-/// contained and equal are the same thing. So each member is located in
-/// the left's source text and handed to `json_eq`, the same function the
-/// general path uses, on a slice rather than on a member of a tree that
-/// had to be built first.
-///
-/// Declines on anything else: a non-object left, an object-or-array
-/// value on the right (where containment is recursive and not equality),
-/// or a located slice that will not parse.
 /// v7.38.19 — flat containment answered from both documents' BYTES.
 ///
 /// Whether a token's bytes are its value, so byte equality is value

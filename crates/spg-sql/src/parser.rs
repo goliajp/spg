@@ -111,7 +111,9 @@ fn unreserved_keyword_text(tok: &Token) -> Option<String> {
 /// The four `each` SRFs share one FROM pipeline; the name says whether the
 /// value column stays JSON or unwraps to text (`*_each_text`).
 fn is_json_each_name(s: &str) -> bool {
-    s.eq_ignore_ascii_case("jsonb_each_text")
+    // hstore's `each` goes the same way
+    s.eq_ignore_ascii_case("each")
+        || s.eq_ignore_ascii_case("jsonb_each_text")
         || s.eq_ignore_ascii_case("jsonb_each")
         || s.eq_ignore_ascii_case("json_each_text")
         || s.eq_ignore_ascii_case("json_each")
@@ -19907,6 +19909,8 @@ impl Parser {
                     || s.eq_ignore_ascii_case("json_array_elements_text")
                     || s.eq_ignore_ascii_case("jsonb_object_keys")
                     || s.eq_ignore_ascii_case("json_object_keys")
+                    || s.eq_ignore_ascii_case("skeys")
+                    || s.eq_ignore_ascii_case("svals")
                     || s.eq_ignore_ascii_case("jsonb_path_query")
                     || s.eq_ignore_ascii_case("json_path_query")
                     || s.eq_ignore_ascii_case("generate_subscripts")
@@ -20064,6 +20068,8 @@ impl Parser {
                     | "json_array_elements_text"
                     | "jsonb_object_keys"
                     | "json_object_keys"
+                    | "skeys"
+                    | "svals"
                     | "generate_subscripts" => crate::ast::Expr::FunctionCall {
                         syntax: CallSyntax::Written,
                         name: fn_name,
@@ -22874,22 +22880,9 @@ impl Parser {
         if let Some(res) = self.try_parse_bit_string_literal() {
             return res;
         }
-        // v7.40.11 — `<alias>.*` in an EXPRESSION is the whole row, the
-        // same thing the bare alias is.
-        //
-        // Reported against 7.40.9: `to_jsonb(t.*)`, `row_to_json(t.*)`,
-        // `pg_column_size(t.*)` and `count(t.*)` were all
-        // `syntax error at or near "*"`, while `to_jsonb(t)` — the same
-        // value, differently spelled — worked. Measured on PG 18.6, the
-        // two spellings answer byte-identically:
-        //
-        //   to_jsonb(t.*)   {"a": 1, "b": "x"}
-        //   to_jsonb(t)     {"a": 1, "b": "x"}
-        //
-        // Here rather than in the argument list: nothing else in an
-        // expression position is `ident . *`, and a select item's own
-        // `t.*` is recognised before `parse_expr` is ever called, so
-        // `SELECT t.* FROM t` keeps expanding to the column list.
+        // v7.40.11 — `<alias>.*` in an expression is the whole row, as
+        // the bare alias is (`to_jsonb(t.*)`); a select item's own `t.*`
+        // is recognised before `parse_expr` and keeps expanding
         if let Token::Ident(q) | Token::QuotedIdent(q) = self.peek().clone()
             && matches!(self.tokens.get(self.pos + 1), Some(Token::Dot))
             && matches!(self.tokens.get(self.pos + 2), Some(Token::Star))
