@@ -11,6 +11,7 @@ use spg_storage::{ColumnSchema, Row, Value};
 
 pub(crate) mod arity;
 pub(crate) mod hstore_ops;
+pub(crate) mod hstore_record;
 mod no_such_function;
 pub(crate) mod null_array_concat;
 pub(crate) use no_such_function::{NO_FUNCTION_HINT, written_function_name};
@@ -705,13 +706,8 @@ impl SessionCoercion {
 }
 
 /// v7.39 (round 524) — read a TEXT value bound for a temporal column
-/// under the session's date order.
-///
-/// `01/02/2020` is February 1st in a DMY session and January 2nd in an
-/// MDY one, and the write path was reading every one of them as MDY: a
-/// `SELECT '01/02/2020'::date` answered PG's value while the same
-/// literal INSERTed stored the day and month swapped. Nothing errors,
-/// and once stored the two readings are indistinguishable.
+/// under the session's date order: `01/02/2020` is February 1st in a DMY
+/// session, January 2nd in an MDY one.
 #[must_use]
 pub(crate) fn session_read_temporal_text(
     v: Value<'static>,
@@ -1481,15 +1477,9 @@ fn eval_connective(
     };
     let l = side(lhs)?;
     // The analysis-time half: refuse a right-hand operand that is plainly not
-    // boolean, whether or not the short circuit would reach it.
-    //
-    // Only a LITERAL is read this way. The first cut asked
-    // `describe_expr_type` for any expression's type, and it answers
-    // confidently and wrongly for shapes that matter here — `NULL` comes back
-    // as text, so `true AND NULL` earned a type error; and a MATCH … AGAINST
-    // folds internally into an OR over tsvector operands, so full-text search
-    // stopped working. Three existing pins caught all of it. A literal cannot
-    // be misread, and it is what PG's own refusals in this area are about.
+    // boolean, whether or not the short circuit would reach it. Only a
+    // literal is read: `describe_expr_type` types `NULL` as text and sees
+    // MATCH … AGAINST's tsvector operands, and both were refused.
     if let Some(ty) = non_boolean_literal_type(rhs) {
         return Err(EvalError::TypeMismatch {
             detail: alloc::format!(
@@ -3954,12 +3944,24 @@ fn eval_function_call_inner(
         for a in args {
             vals.push(eval_expr(a, row, ctx)?);
         }
+        // a value does not carry a composite's name; the cast that made it does
+        let ty = |(a, v): (&Expr, &Value<'static>)| match a {
+            Expr::Cast {
+                target: spg_sql::ast::CastTarget::Named(n),
+                ..
+            } => n.clone(),
+            _ => crate::eval::functions::arg_type_list(core::slice::from_ref(v)),
+        };
+        let types: alloc::vec::Vec<String> = args.iter().zip(&vals).map(ty).collect();
         return Err(EvalError::TypeMismatch {
             detail: alloc::format!(
                 "function {name}({}) does not exist{NO_FUNCTION_HINT}",
-                crate::eval::functions::arg_type_list(&vals)
+                types.join(", ")
             ),
         });
+    }
+    if let Some(v) = hstore_record::call(name, args, row, ctx)? {
+        return Ok(v);
     }
     // named arguments (`f(x := 1)` / `f(x => 1)`). The parser leaves them in the tree because only
     // the catalog knows a user function's parameter names; here they become positional, once, for
@@ -6858,15 +6860,10 @@ fn require_in_list_comparable(
     Ok(())
 }
 
-/// v7.39 (round 237) — STATIC branch-type resolution for the constructs
-/// whose branches must not all be evaluated: CASE runs only the branch it
-/// takes, and a COALESCE / GREATEST argument may have side effects
-/// (`COALESCE(nextval('s'), 1)`), so the check reads each branch's declared
-/// type instead of its value. Same rule and wording as the value-driven
-/// ARRAY path below; an untyped literal is converted here (a literal has no
-/// side effects) so a value that will not convert is reported as PG does.
-/// v7.39 (round 609) — takes anything that yields the branches, so the
-/// COALESCE caller no longer builds a `Vec<&Expr>` of them for every row.
+/// Branch-type resolution from declared types, for constructs whose
+/// branches must not all run: CASE takes one, and a COALESCE argument may
+/// have side effects (`nextval`). An untyped literal is converted here so a
+/// value that will not convert is reported as PG does.
 pub(crate) fn unify_branch_types_static<'e>(
     construct: &str,
     branches: impl IntoIterator<Item = &'e Expr> + Clone,

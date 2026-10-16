@@ -17,7 +17,7 @@ fn bad(detail: impl Into<String>) -> EvalError {
 }
 
 /// An hstore of `pairs` in hstore's order, a repeated key's first kept.
-fn made(mut pairs: Pairs) -> Value<'static> {
+pub(super) fn made(mut pairs: Pairs) -> Value<'static> {
     let mut seen: Vec<String> = Vec::new();
     pairs.retain(|(k, _)| {
         let first = !seen.contains(k);

@@ -54,6 +54,12 @@ pub(crate) fn eval(
             return answer;
         }
     }
+    // hstore's `record #= hstore`, populate_record by another name
+    if let (Some(base), Some(bv), "#=") = (left, lv.clone(), name)
+        && let Some(v) = crate::eval::hstore_record::populate_record(base, bv, rv.clone(), ctx)?
+    {
+        return Ok(v);
+    }
     let lt = left
         .zip(lv.as_ref())
         .and_then(|(e, v)| operand_type(e, v, ctx));

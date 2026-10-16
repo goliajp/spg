@@ -237,6 +237,7 @@ const EXTENSION_FUNCTIONS: &[(&str, &str)] = &[
     ("skeys", "hstore"),
     ("svals", "hstore"),
     ("each", "hstore"),
+    ("populate_record", "hstore"),
     // pg_trgm.
     ("similarity", "pg_trgm"),
     ("show_trgm", "pg_trgm"),
