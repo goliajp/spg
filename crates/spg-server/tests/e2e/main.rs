@@ -744,6 +744,7 @@ mod e2e_stat_query_sees_prepared_910;
 mod e2e_statement_clock_900;
 mod e2e_statement_timeout;
 mod e2e_statistics_920;
+mod e2e_streamed_error_runs_once_920;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_subqueries;
 mod e2e_subquery_columns_920;

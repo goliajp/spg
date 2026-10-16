@@ -859,8 +859,16 @@ fn handle_pg_simple_query(
         // 9.0.4 — read while the lock is held; the arm below needs it
         // after the lock is gone.
         let slow_floor_us = engine_lock.slow_query_threshold_us();
-        // a refusal is run again in full below, raising its notices again
-        let rerun = stream_result.is_err() && !wrote_header;
+        // an error reads as the canonical path words it
+        let stream_result = stream_result.map_err(|e| engine_lock.as_written(e, sql));
+        // The read path answers less than the canonical one, so its error
+        // is run again in full below, raising its notices again (this
+        // attempt's are dropped) — except a data exception, which the
+        // statement's own values raised and which a second run would only
+        // reach again, after running everything before it twice.
+        let rerun = !wrote_header
+            && matches!(&stream_result,
+                Err(e) if !engine_error_to_wire_conn(e, conn_state).0.starts_with("22"));
         if rerun {
             engine_lock.discard_eval_notices();
         }
@@ -875,21 +883,8 @@ fn handle_pg_simple_query(
         };
         match stream_result {
             Ok(n) => {
-                // 9.0.4 — a streamed SELECT reaches the slow-query log.
-                //
-                // The engine's own measurement sits in
-                // `execute_inner_with_cancel`, which this path does not
-                // go through, so the log an operator turns on to find a
-                // slow query never showed one — measured against
-                // PostgreSQL 18.6, which logs it:
-                //
-                //   SET log_min_duration_statement = 1;
-                //   SELECT count(*) FROM s a, s b WHERE a.id = b.id;
-                //     PG: duration: 412.663 ms   SPG: nothing
-                //
-                // The reading is the one `StatementScope` already took;
-                // this adds one clock read per streamed SELECT, and only
-                // when a floor is set.
+                // a streamed SELECT reaches the slow-query log too, timed
+                // from the reading `StatementScope` took
                 if let Some(floor) = slow_floor_us {
                     let started = conn_state
                         .last_query_start_us
@@ -902,14 +897,8 @@ fn handle_pg_simple_query(
                         crate::log_slow_query(sql, elapsed);
                     }
                 }
-                // v7.39 (round 318, V51) — and the statement's diagnostics.
-                // The streaming fast path used to skip `drain_notices`
-                // entirely, so a NOTICE or WARNING raised by a SELECT was
-                // dropped on the floor. Nothing raised one until
-                // pg_cancel_backend / pg_terminate_backend started
-                // reporting an unknown pid, which is how the hole showed.
-                // The rows are already in `wbuf`, so it lands just before
-                // CommandComplete rather than ahead of the rows.
+                // the statement's notices, after its rows and before
+                // CommandComplete
                 drain_notices(state, wbuf)?;
                 // v7.39 (round 222) — the streaming fast path also flushes
                 // pending LISTEN/NOTIFY deliveries (the engine read lock is
@@ -922,18 +911,15 @@ fn handle_pg_simple_query(
                 wbuf.clear();
                 return Ok(());
             }
-            Err(_e) if !wrote_header => {
-                // Streaming refused this SELECT (non-streamable shape
-                // or pre-exec parse error). Rewind wbuf and fall
-                // through to the materialising path so the error
-                // surfaces from the canonical handler.
+            Err(_) if rerun => {
+                // the canonical handler runs it on the path it needs
                 wbuf.truncate(pre_len);
             }
             Err(e) => {
-                // Error mid-stream after partial output — too late to
-                // recover; truncate the partial frames and surface as
-                // a wire error so the client doesn't see a torn row.
+                // truncate any partial frames so the client sees no torn
+                // row, send what the statement raised, then the error
                 wbuf.truncate(pre_len);
+                drain_notices(state, wbuf)?;
                 let (sqlstate, msg) = engine_error_to_wire_conn(&e, conn_state);
                 send_error_full(
                     wbuf,
