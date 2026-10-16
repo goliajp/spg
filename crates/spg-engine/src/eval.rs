@@ -829,6 +829,9 @@ pub enum EvalError {
         def: alloc::boxed::Box<spg_storage::FunctionDef>,
         args: Vec<Value<'static>>,
     },
+    /// an advisory lock another session holds: the host waits and runs
+    /// the statement again (`crate::advisory`)
+    LockWouldBlock,
     /// 9.2.0 — an error a plpgsql body raised, or a statement in it failed
     /// with, as its SQLSTATE and message.
     Raised {
@@ -893,6 +896,7 @@ impl core::fmt::Display for EvalError {
                 spg_sql::namespace::bare_of(&def.name)
             ),
             Self::Raised { message, .. } => f.write_str(message),
+            Self::LockWouldBlock => f.write_str("advisory lock is held by another session"),
         }
     }
 }
@@ -6811,16 +6815,8 @@ fn require_in_list_comparable(
             .then(|| crate::describe::describe_expr(e, ctx.columns).map(|s| s.ty))
             .flatten()
     };
-    // An untyped literal adopts the needle's type, so it never conflicts.
-    //
-    // v7.39 (round 652) — and so does a cast to one of the reg types.
-    // `'pg_class'::regclass` carries an oid AND a name, which is why
-    // `compare` has arms for both, but it DESCRIBES as text — SPG has no
-    // `DataType` for it. This check ran before any comparison and
-    // refused `WHERE oid IN ('pg_class'::regclass, …)` as `bigint =
-    // text`, while the identical `oid = 'pg_class'::regclass` worked.
-    // That shape is how pg_dump, ORMs and monitoring queries name a
-    // handful of relations at once, so it is not a corner.
+    // An untyped literal adopts the needle's type, so it never conflicts,
+    // and so does a reg cast, which carries an oid but describes as text.
     let reg_cast = |e: &Expr| {
         match e {
             Expr::Cast { target, .. } => match target {

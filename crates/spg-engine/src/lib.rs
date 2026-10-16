@@ -32,6 +32,7 @@ macro_rules! bump_counter {
 }
 
 mod acl;
+mod advisory;
 pub mod aggregate;
 mod aggregate_acl;
 mod ambiguity;
@@ -630,6 +631,27 @@ impl From<StorageError> for EngineError {
         Self::Storage(e)
     }
 }
+impl EngineError {
+    /// A wait an advisory lock asked for, however deep in a routine it was
+    /// raised, as the wait the host retries on.
+    pub(crate) fn surfacing_lock_wait(self) -> Self {
+        fn waits(e: &EvalError) -> bool {
+            match e {
+                EvalError::LockWouldBlock => true,
+                EvalError::Raised { sqlstate, .. } => {
+                    sqlstate == crate::triggers::INTERNAL_WAIT_SQLSTATE
+                }
+                EvalError::InContext { inner, .. } => waits(inner),
+                _ => false,
+            }
+        }
+        match &self {
+            Self::Eval(e) if waits(e) => Self::LockWouldBlock,
+            _ => self,
+        }
+    }
+}
+
 impl From<EvalError> for EngineError {
     fn from(e: EvalError) -> Self {
         Self::Eval(e)
@@ -2935,7 +2957,7 @@ impl Engine {
                     self.shared
                         .advisory_locks
                         .lock()
-                        .retain(|_, (owner, _)| *owner != id);
+                        .retain(|_, h| h.owner != id);
                     return;
                 }
             }
@@ -2976,7 +2998,7 @@ impl Engine {
         self.shared
             .advisory_locks
             .lock()
-            .retain(|_, (owner, _)| *owner != id);
+            .retain(|_, h| h.owner != id);
         // 9.2.0 — and its table locks, held or waited for.
         {
             let mut locks = self.shared.locks.lock();
@@ -3118,72 +3140,6 @@ impl Engine {
         }
     }
 
-    /// v7.39 (round 279) — take an advisory lock. Returns false only
-    /// when ANOTHER session holds it; re-taking one this session
-    /// already holds bumps a depth counter, as in PG.
-    pub(crate) fn advisory_try_lock(&mut self, key: i64) -> bool {
-        let me = self.session_id();
-        let mut held = self.shared.advisory_locks.lock();
-        match held.get_mut(&key) {
-            Some((owner, depth)) if *owner == me => {
-                *depth += 1;
-                true
-            }
-            Some(_) => false,
-            None => {
-                held.insert(key, (me, 1));
-                true
-            }
-        }
-    }
-
-    /// Release one level, `false` when this session does not hold it.
-    ///
-    /// v7.38.19 — and warn when it does not, which PostgreSQL does and
-    /// this did not. Measured on PG 18.4:
-    ///
-    /// ```text
-    /// WARNING:  you don't own a lock of type ExclusiveLock
-    ///  pg_advisory_unlock
-    ///  f
-    /// ```
-    ///
-    /// The comment here used to record the missing warning as a delta
-    /// and leave it. Measuring the delta to close it turned up a second
-    /// one it had never mentioned: the column was called `?column?`
-    /// rather than `pg_advisory_unlock`, and so was every other
-    /// statement-resolved call. A recorded delta says what someone
-    /// noticed, not what is true.
-    pub(crate) fn advisory_unlock(&mut self, key: i64) -> bool {
-        let me = self.session_id();
-        let mut held = self.shared.advisory_locks.lock();
-        match held.get_mut(&key) {
-            Some((owner, depth)) if *owner == me => {
-                *depth -= 1;
-                if *depth == 0 {
-                    held.remove(&key);
-                }
-                true
-            }
-            _ => {
-                drop(held);
-                self.warning(alloc::string::String::from(
-                    "you don't own a lock of type ExclusiveLock",
-                ));
-                false
-            }
-        }
-    }
-
-    /// Release every advisory lock this session holds.
-    pub(crate) fn advisory_unlock_all(&mut self) {
-        let me = self.session_id();
-        self.shared
-            .advisory_locks
-            .lock()
-            .retain(|_, (owner, _)| *owner != me);
-    }
-
     /// v7.39 (round 417) — the current session's id (for MySQL
     /// `IS_USED_LOCK`, which reports the connection that holds a lock).
     /// v7.39 (round 430) — read one of this session's MySQL USER
@@ -3204,36 +3160,6 @@ impl Engine {
     #[must_use]
     pub fn current_session(&self) -> u32 {
         self.session_id()
-    }
-
-    /// v7.39 (round 417) — who holds an advisory-lock key (any session id),
-    /// or `None` when nobody holds it. Used by MySQL `IS_USED_LOCK` and to
-    /// separate `RELEASE_LOCK`'s "not held by anyone" (returns NULL) from
-    /// "held by someone else" (returns 0).
-    pub(crate) fn advisory_holder(&self, key: i64) -> Option<u32> {
-        self.shared
-            .advisory_locks
-            .lock()
-            .get(&key)
-            .map(|(owner, _)| *owner)
-    }
-
-    /// v7.39 (round 417) — MySQL `RELEASE_ALL_LOCKS()` returns the number of
-    /// locks it released; PG's `pg_advisory_unlock_all()` returns void.
-    pub(crate) fn advisory_unlock_all_count(&mut self) -> i32 {
-        let me = self.session_id();
-        // Total depth held by this session, so re-locked keys count as many.
-        let mut n: i32 = 0;
-        for (_, (owner, depth)) in self.shared.advisory_locks.lock().iter() {
-            if *owner == me {
-                n = n.saturating_add(*depth as i32);
-            }
-        }
-        self.shared
-            .advisory_locks
-            .lock()
-            .retain(|_, (owner, _)| *owner != me);
-        n
     }
 
     #[must_use]

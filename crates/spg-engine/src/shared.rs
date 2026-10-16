@@ -31,11 +31,8 @@ pub(crate) struct Shared {
     /// step with `locks` under it: while it is 0 a statement outside a
     /// transaction takes no table lock ([`crate::table_locks`]).
     pub(crate) rel_strong: core::sync::atomic::AtomicUsize,
-    /// v7.39 (round 279) — advisory locks, held across sessions: the
-    /// purpose of one is to be visible to the other connection.
-    /// key → (owning session, re-entrant depth). PostgreSQL lets a
-    /// session take a lock it already holds.
-    pub(crate) advisory_locks: Lock<BTreeMap<i64, (u32, u32)>>,
+    /// advisory locks, held across sessions (`crate::advisory`)
+    pub(crate) advisory_locks: Lock<BTreeMap<crate::advisory::AdvisoryKey, crate::advisory::Hold>>,
     /// Monotonic counter for `alloc_tx_id`. Starts at 1 — slot 0 is
     /// reserved for `IMPLICIT_TX`.
     pub(crate) next_tx_id: AtomicU64,

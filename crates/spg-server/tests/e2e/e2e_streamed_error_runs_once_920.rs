@@ -20,18 +20,17 @@ fn a_streamed_select_that_fails_is_not_run_again() {
         &mut s,
         "CREATE TABLE g AS SELECT x FROM generate_series(1, 300000) x",
     );
-    let fastest = |s: &mut std::net::TcpStream, sql: &str| {
-        (0..5)
-            .map(|_| {
-                let t = Instant::now();
-                let _ = q(s, sql);
-                t.elapsed()
-            })
-            .min()
-            .unwrap()
+    // the two alternate, so a busy machine weighs on both alike
+    let time = |s: &mut std::net::TcpStream, sql: &str| {
+        let t = Instant::now();
+        let _ = q(s, sql);
+        t.elapsed()
     };
-    let fine = fastest(&mut s, "SELECT sum(1/(x-300001)) FROM g");
-    let failing = fastest(&mut s, "SELECT sum(1/(x-300000)) FROM g");
+    let (mut fine, mut failing) = (std::time::Duration::MAX, std::time::Duration::MAX);
+    for _ in 0..7 {
+        fine = fine.min(time(&mut s, "SELECT sum(1/(x-300001)) FROM g"));
+        failing = failing.min(time(&mut s, "SELECT sum(1/(x-300000)) FROM g"));
+    }
     assert_eq!(
         q(&mut s, "SELECT sum(1/(x-300000)) FROM g").unwrap_err(),
         "22012 division by zero"

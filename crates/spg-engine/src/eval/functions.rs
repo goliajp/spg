@@ -18121,23 +18121,21 @@ fn apply_function_dispatch(
         // don't get "unknown function" errors.
         "current_catalog" => Ok(Value::text("spg")),
         "current_role" => Ok(Value::text(current_role_from_ctx(ctx))),
-        // real advisory locks, keyed in the shared engine by the session:
-        // they guard sections spanning several statements (a migrator's
-        // check-then-apply), which the per-statement write lock does not
-        "pg_advisory_lock" | "pg_advisory_xact_lock" | "pg_advisory_lock_shared"
-        | "pg_advisory_xact_lock_shared" => {
-            // Reached only if the statement-level pre-pass did not
-            // rewrite this call (an expression shape it does not walk).
-            // Returning void keeps the old accept-everything behaviour
-            // rather than failing the statement.
-            let _ = args;
-            Ok(Value::Void)
-        }
-        "pg_try_advisory_lock" | "pg_try_advisory_xact_lock" | "pg_try_advisory_lock_shared"
+        // advisory locks, taken and released as they are evaluated
+        "pg_advisory_lock"
+        | "pg_advisory_xact_lock"
+        | "pg_advisory_lock_shared"
+        | "pg_advisory_xact_lock_shared"
+        | "pg_try_advisory_lock"
+        | "pg_try_advisory_xact_lock"
+        | "pg_try_advisory_lock_shared"
         | "pg_try_advisory_xact_lock_shared"
         | "pg_advisory_unlock"
-        | "pg_advisory_unlock_shared" => Ok(Value::Bool(true)),
-        "pg_advisory_unlock_all" => Ok(Value::Void),
+        | "pg_advisory_unlock_shared"
+        | "pg_advisory_unlock_all" => match ctx.engine {
+            Some(e) => crate::advisory::call(name, args, e).unwrap_or(Ok(Value::Null)),
+            None => Ok(Value::Null),
+        },
         // v8.0 — the sleep itself is served by the host (see
         // `sequence::eval_sleep_call`, which records the request before
         // this dispatch runs); what is left here is the RETURN VALUE.

@@ -69,21 +69,10 @@ impl Engine {
         transient.execute_readonly_with_cancel(sql, cancel)
     }
 
-    /// v7.18 — execute a previously-prepared `Statement` against a
-    /// `CatalogSnapshot` in read-only mode. Mirror of
-    /// [`Engine::execute_prepared`] for the fan-out read path:
-    /// substitutes `Expr::Placeholder(n)` nodes from `params`, then
-    /// dispatches through [`Engine::execute_readonly_stmt_with_cancel`]
-    /// (writes / DDL hit `EngineError::WriteRequired`). Static-on-Self
-    /// so multiple readonly threads can dispatch against the same
-    /// snapshot concurrently without an `Engine` borrow.
-    ///
-    /// **Schema drift contract**. The `Statement` was prepared against
-    /// some prior catalog. If the snapshot's catalog has since
-    /// diverged (DDL renamed / dropped a referenced column / table),
-    /// execution surfaces the normal `EngineError` — same shape as
-    /// PG's "cached plan must not change result type". Caller decides
-    /// whether to re-prepare; engine does NOT auto-retry.
+    /// A prepared `Statement` with `params`, read-only against a snapshot,
+    /// with no `Engine` borrow (a write is `WriteRequired`). A snapshot
+    /// that drifted from the one it was prepared against answers the
+    /// ordinary error; re-preparing is the caller's choice.
     pub fn execute_readonly_prepared_on_snapshot(
         snapshot: &CatalogSnapshot,
         stmt: Statement,
@@ -150,20 +139,10 @@ impl Engine {
             .unwrap_or(false)
     }
 
-    /// v7.18 — parse + plan a SQL string against a
-    /// `CatalogSnapshot`. Mirror of [`Engine::prepare`] for the
-    /// readonly fan-out path: applies the same prepare-time
-    /// transforms (clock rewrite, `GROUP BY ALL` expansion, ORDER
-    /// BY position resolve, cost-based JOIN reorder) but resolves
-    /// catalog + statistics against the snapshot, not a live
-    /// engine. Static-on-Self — `AsyncReadHandle::prepare` calls
-    /// this without taking the writer lock so multiple read
-    /// handles can prepare concurrently against frozen views.
+    /// [`Engine::prepare`] against a snapshot, without the writer lock.
     ///
     /// # Errors
-    /// Propagates [`ParseError`] from the parser. Schema
-    /// validation deferred to execute time, same as
-    /// [`Engine::prepare`].
+    /// [`ParseError`] from the parser; the schema is checked at execute.
     pub fn prepare_on_snapshot(
         snapshot: &CatalogSnapshot,
         sql: &str,
@@ -210,17 +189,8 @@ impl Engine {
         })
     }
 
-    /// v7.37.x (docker-fair SCALARSQ wire-overhead attack) — prepared
-    /// SELECT that returns the full materialised `QueryResult` instead
-    /// of driving an emit closure per row. The streaming variant is
-    /// only a win when the engine can stream rows lazily (joined
-    /// non-aggregate projection through `try_exec_joined_streaming`);
-    /// for shapes that materialise inside the engine anyway (anything
-    /// with a subquery — including the SCALARSQ shape — and most
-    /// aggregates), the emit closure dispatch + cell_refs Vec
-    /// management add ~25-50 µs / 100-row response for zero benefit.
-    /// This API lets the caller skip the streaming wrapper entirely
-    /// and iterate the result rows directly into the wire encoder.
+    /// A prepared SELECT's whole result, for a shape the engine
+    /// materialises anyway, where a per-row emit closure costs for nothing.
     pub fn execute_readonly_select_prepared(
         &self,
         s: &spg_sql::ast::SelectStatement,
@@ -234,24 +204,9 @@ impl Engine {
         self.exec_select_cancel(s, cancel)
     }
 
-    /// v7.37.42-arena Phase 2 — arena-aware streaming SELECT API.
-    /// On SCALARSQ streaming-shape detection (`is_scalarsq_streaming_
-    /// shape`), routes to `exec_scalarsq_streaming` and emits each
-    /// projected row straight out of an arena-backed `bumpalo::Vec`
-    /// scratch — no `Vec<Row<'static>>` ever materialises in the
-    /// engine for this shape.
-    ///
-    /// Non-streaming shapes fall through to the generic
-    /// `exec_select_cancel` materialised path and emit row-by-row
-    /// off the returned `Vec<Row>`; callers stay shape-blind.
-    ///
-    /// Caller passes a `&'a Bump`; per-row projection scratch lives
-    /// in that arena and drops in O(1) at the caller's
-    /// `Bump::reset()` / scope end. This is the SPG equivalent of
-    /// PG's per-query MessageContext / printtup pattern.
-    ///
-    /// The shape check is fast (~10 boolean field reads + items
-    /// walk); calling on every prepared SELECT is fine.
+    /// A streamed SELECT whose per-row scratch lives in the caller's
+    /// arena: the scalar-subquery shape emits each row from it without a
+    /// materialised result; any other shape is materialised and emitted.
     pub fn execute_readonly_select_with_arena<'a, F>(
         &self,
         s: &spg_sql::ast::SelectStatement,
@@ -319,6 +274,20 @@ impl Engine {
         &self,
         s: &spg_sql::ast::SelectStatement,
         cancel: CancelToken<'_>,
+        emit: F,
+    ) -> Result<usize, EngineError>
+    where
+        F: FnMut(crate::StreamItem<'_>) -> Result<(), EngineError>,
+    {
+        let r = self.execute_readonly_select_streaming_prepared_attempt(s, cancel, emit);
+        self.advisory_after_attempt(&r, true);
+        r
+    }
+
+    fn execute_readonly_select_streaming_prepared_attempt<F>(
+        &self,
+        s: &spg_sql::ast::SelectStatement,
+        cancel: CancelToken<'_>,
         mut emit: F,
     ) -> Result<usize, EngineError>
     where
@@ -361,6 +330,20 @@ impl Engine {
     }
 
     pub fn execute_readonly_select_streaming<F>(
+        &self,
+        sql: &str,
+        cancel: CancelToken<'_>,
+        emit: F,
+    ) -> Result<usize, EngineError>
+    where
+        F: FnMut(crate::StreamItem<'_>) -> Result<(), EngineError>,
+    {
+        let r = self.execute_readonly_select_streaming_attempt(sql, cancel, emit);
+        self.advisory_after_attempt(&r, true);
+        r
+    }
+
+    fn execute_readonly_select_streaming_attempt<F>(
         &self,
         sql: &str,
         cancel: CancelToken<'_>,
@@ -443,6 +426,18 @@ impl Engine {
     /// execution-ready. Writes / DDL hit
     /// [`EngineError::WriteRequired`] the same way the SQL path does.
     fn execute_readonly_stmt_with_cancel(
+        &self,
+        stmt: Statement,
+        cancel: CancelToken<'_>,
+    ) -> Result<QueryResult, EngineError> {
+        let r = self
+            .execute_readonly_stmt_unsurfaced(stmt, cancel)
+            .map_err(EngineError::surfacing_lock_wait);
+        self.advisory_after_attempt(&r, false);
+        r
+    }
+
+    fn execute_readonly_stmt_unsurfaced(
         &self,
         stmt: Statement,
         cancel: CancelToken<'_>,

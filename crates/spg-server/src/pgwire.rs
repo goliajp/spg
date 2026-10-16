@@ -867,8 +867,7 @@ fn handle_pg_simple_query(
         // statement's own values raised and which a second run would only
         // reach again, after running everything before it twice.
         let rerun = !wrote_header
-            && matches!(&stream_result,
-                Err(e) if !engine_error_to_wire_conn(e, conn_state).0.starts_with("22"));
+            && matches!(&stream_result, Err(e) if spg_engine::Engine::streamed_error_runs_again(e));
         if rerun {
             engine_lock.discard_eval_notices();
         }

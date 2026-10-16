@@ -394,27 +394,10 @@ fn rewrite_expr_clock(e: &mut Expr, cx: &ClockFold) {
             rewrite_expr_clock(expr, cx);
         }
         Expr::FunctionCall { name, args, .. } => {
-            // v7.39 (read01 round 97) — the single-arg `age(t)` form is PG's
-            // `age(date_trunc('day', current_timestamp), t)`: the age of `t`
-            // relative to midnight today. The eval-time fallback anchors at
-            // 2020-01-01 (no clock available there); when a real clock IS set,
-            // inject today's midnight as an explicit first argument so the
-            // two-arg path computes the correct wall-clock age. An integer
-            // literal is the `age(xid)` overload and is left untouched.
-            // v7.39 (round 518) — a cast to `xid` is the transaction-id
-            // overload too, and it was not exempt: `age('1'::xid)` got the
-            // midnight argument injected and then failed the temporal path
-            // with "age() needs DATE or TIMESTAMP". Only an INTEGER literal
-            // was being recognised as the other overload.
-            // The index must stay BEHIND the arity check: reading `args[0]`
-            // first panicked the connection thread on a zero-argument call.
-            // v7.39 (round 668) — renamed, because the old name said `xid`
-            // while the list also held bare integers, and that conflation is
-            // what let `age(12345)` be described as "the xid overload" in two
-            // tests. What this really decides is whether to inject a clock.
-            //
-            // Integer casts join it, to reach PG's refusal
-            // (`function age(bigint) does not exist`) rather than the clock's.
+            // single-argument `age(t)` is the age of `t` from today's
+            // midnight, which is injected as the first argument; an integer
+            // or an xid is another overload and takes none (checked after
+            // the arity, as a call with no argument has no `args[0]`)
             let takes_no_clock = args.first().is_some_and(|a| {
                 // an untyped string is `age(unknown)`, which is not unique
                 matches!(a, Expr::Literal(Literal::Integer(_) | Literal::String(_)))
@@ -1062,6 +1045,9 @@ impl StatementClock {
     pub(crate) fn begin(clock: Option<crate::ClockFn>) -> Self {
         let prev = load_stmt_start();
         let prev_random = load_stmt_random();
+        if prev == UNSET {
+            crate::advisory::begin_statement();
+        }
         if prev == UNSET
             && let Some(f) = clock
         {
@@ -1092,6 +1078,7 @@ impl StatementClock {
         let prev_random = load_stmt_random();
         if prev == UNSET {
             reset_statement_seq();
+            crate::advisory::begin_statement();
             set_uuid_floor(uuid_floor);
             set_stmt_uuid_floor(uuid_floor);
             store_stmt_start(micros);

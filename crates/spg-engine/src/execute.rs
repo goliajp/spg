@@ -2072,6 +2072,18 @@ impl Engine {
         stmt: Statement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
+        let r = self
+            .execute_stmt_unsurfaced(stmt, cancel)
+            .map_err(EngineError::surfacing_lock_wait);
+        self.advisory_after_attempt(&r, false);
+        r
+    }
+
+    fn execute_stmt_unsurfaced(
+        &mut self,
+        stmt: Statement,
+        cancel: CancelToken<'_>,
+    ) -> Result<QueryResult, EngineError> {
         self.ran_as_rollback = false;
         // v7.39 (round 298) — ask THIS transaction, not "is any
         // transaction anywhere aborted".
@@ -3169,26 +3181,9 @@ impl Engine {
             Statement::CopyToFile { path, .. } => Err(EngineError::Unsupported(alloc::format!(
                 "COPY TO file: the host must render via copy_to_buffer and write {path:?}"
             ))),
-            // v7.39 (round 475) — a redundant BEGIN inside a transaction.
-            //
-            // SPG raised "a transaction is already open" AND left the
-            // transaction in the aborted state, so the next statement failed
-            // with "current transaction is aborted" and the whole block was
-            // lost. A connection pooler or a framework that wraps its own
-            // BEGIN around one the caller already opened does this routinely.
-            //
-            // The two oracles genuinely differ, and both were measured:
-            //   PG18       WARNING: there is already a transaction in
-            //              progress — the BEGIN is a no-op and the existing
-            //              transaction continues (a later ROLLBACK undoes
-            //              everything, both rows in the probe).
-            //   MariaDB 11 START TRANSACTION implicitly COMMITS the open one
-            //              and begins a new one (the first row survives the
-            //              rollback, the second does not).
-            // The predicate is THIS connection's slot, not the engine-global
-            // `in_transaction()`: the server shares one Engine, so the global
-            // form makes connection B's BEGIN see connection A's transaction
-            // (rounds 279 / 283 / 298 / 304 / 443 / 444 are the same trap).
+            // a BEGIN inside a transaction: PostgreSQL warns and keeps the
+            // transaction, MariaDB commits it and begins anew; asked of this
+            // connection's slot, not of any transaction in the shared engine
             Statement::Begin(modes)
                 if self.current_tx.is_some_and(|t| self.is_tx_open(t))
                     && !self.sess_mut().speaks_mysql =>
@@ -3408,27 +3403,9 @@ impl Engine {
                         spg_sql::ast::SetValue::Default => "UTF8",
                         spg_sql::ast::SetValue::Null => "NULL",
                     };
-                    // 8.0.2 — PostgreSQL's own encoding-name cleaning:
-                    // keep the ALPHANUMERICS, drop everything else,
-                    // compare case-insensitively. This filter kept
-                    // only `-` and `_`, so a value arriving wrapped in
-                    // quotes did not match and the connection was
-                    // refused — which is every asyncpg connection, as
-                    // it writes `client_encoding` as `'utf-8'` with
-                    // the quotes inside the value.
-                    //
-                    // Measured against PG 18.6 through asyncpg, one
-                    // connection per row:
-                    //
-                    //   'utf-8'     UTF8      u t f 8   UTF8
-                    //   utf-8       UTF8      utf@8     UTF8
-                    //   'UNICODE'   UTF8      'latin1'  LATIN1
-                    //
-                    // Not a general unwrap of startup values: measured
-                    // the same way, `application_name = 'hello'` reads
-                    // back as `'hello'` on PG, quotes and all, and
-                    // `a;b` reads back verbatim. The leniency belongs
-                    // to encoding NAMES, and only there.
+                    // PostgreSQL's encoding-name cleaning: alphanumerics
+                    // only, any case (asyncpg sends `'utf-8'` quotes and
+                    // all); other startup values are taken as written
                     let norm: alloc::string::String = v
                         .trim()
                         .chars()

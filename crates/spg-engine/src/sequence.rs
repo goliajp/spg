@@ -544,68 +544,9 @@ impl Engine {
         {
             return Ok(Some(v));
         }
-        let is_take = matches!(
-            lc,
-            "pg_advisory_lock"
-                | "pg_advisory_xact_lock"
-                | "pg_advisory_lock_shared"
-                | "pg_advisory_xact_lock_shared"
-        );
-        let is_try = matches!(
-            lc,
-            "pg_try_advisory_lock"
-                | "pg_try_advisory_xact_lock"
-                | "pg_try_advisory_lock_shared"
-                | "pg_try_advisory_xact_lock_shared"
-        );
-        let is_unlock = matches!(lc, "pg_advisory_unlock" | "pg_advisory_unlock_shared");
-        if lc == "pg_advisory_unlock_all" {
-            self.advisory_unlock_all();
-            // v8.0 — the side effect is done; the ANSWER is `void`, and
-            // folding to a literal cannot carry one (`ast::Literal` has
-            // no void). Leave the node for the value dispatch, which
-            // answers `Value::Void`. Same reason as `eval_sleep_call`.
-            return Ok(None);
-        }
-        if !(is_take || is_try || is_unlock) {
-            return Ok(None);
-        }
-        let Some(key) = Self::advisory_key_of(args) else {
-            // A non-literal key (a column, a parameter) is left for the
-            // value dispatch, which keeps the old permissive answer.
-            return Ok(None);
-        };
-        if is_take {
-            // The blocking form cannot wait while the engine lock is
-            // held; it takes the lock when free and returns void either
-            // way, which is PG's answer for every uncontended call.
-            let _ = self.advisory_try_lock(key);
-            // v8.0 — see `pg_advisory_unlock_all` above: the answer is
-            // `void` and a folded literal cannot carry it.
-            return Ok(None);
-        }
-        if is_try {
-            return Ok(Some(spg_storage::Value::Bool(self.advisory_try_lock(key))));
-        }
-        Ok(Some(spg_storage::Value::Bool(self.advisory_unlock(key))))
-    }
-
-    /// One bigint, or two ints packed high/low into the same space.
-    fn advisory_key_of(args: &[Expr]) -> Option<i64> {
-        let int_of = |e: &Expr| -> Option<i64> {
-            match e {
-                Expr::Literal(spg_sql::ast::Literal::Integer(n)) => Some(*n),
-                _ => None,
-            }
-        };
-        match args {
-            [a] => int_of(a),
-            [a, b] => {
-                let (hi, lo) = (int_of(a)?, int_of(b)?);
-                Some((hi << 32) | (lo & 0xFFFF_FFFF))
-            }
-            _ => None,
-        }
+        // PostgreSQL's take and release their locks as they are evaluated
+        let _ = lc;
+        Ok(None)
     }
 
     /// v7.39 (round 417) — MySQL GET_LOCK / RELEASE_LOCK / IS_FREE_LOCK /
@@ -635,7 +576,7 @@ impl Engine {
                     return Ok(None);
                 }
                 Ok(Some(spg_storage::Value::Int(
-                    self.advisory_unlock_all_count(),
+                    self.advisory_release_all_named(),
                 )))
             }
             "get_lock" => {
@@ -655,8 +596,8 @@ impl Engine {
                 let Some(name) = name else {
                     return Ok(Some(spg_storage::Value::Null));
                 };
-                let key = mysql_lock_key(&name);
-                let got = self.advisory_try_lock(key);
+                let key = (crate::advisory::MYSQL, mysql_lock_key(&name));
+                let got = self.advisory_take(key, false);
                 Ok(Some(spg_storage::Value::Int(i32::from(got))))
             }
             "release_lock" => {
@@ -669,13 +610,13 @@ impl Engine {
                 let Some(name) = name else {
                     return Ok(Some(spg_storage::Value::Null));
                 };
-                let key = mysql_lock_key(&name);
+                let key = (crate::advisory::MYSQL, mysql_lock_key(&name));
                 let me = self.current_session_id();
                 Ok(Some(match self.advisory_holder(key) {
                     None => spg_storage::Value::Null,
                     Some(owner) if owner == me => {
                         // We hold it; release one level.
-                        let _ = self.advisory_unlock(key);
+                        let _ = self.advisory_release(key);
                         spg_storage::Value::Int(1)
                     }
                     Some(_) => spg_storage::Value::Int(0),
@@ -691,7 +632,7 @@ impl Engine {
                 let Some(name) = name else {
                     return Ok(Some(spg_storage::Value::Null));
                 };
-                let key = mysql_lock_key(&name);
+                let key = (crate::advisory::MYSQL, mysql_lock_key(&name));
                 let free = self.advisory_holder(key).is_none();
                 Ok(Some(spg_storage::Value::Int(i32::from(free))))
             }
@@ -705,7 +646,7 @@ impl Engine {
                 let Some(name) = name else {
                     return Ok(Some(spg_storage::Value::Null));
                 };
-                let key = mysql_lock_key(&name);
+                let key = (crate::advisory::MYSQL, mysql_lock_key(&name));
                 Ok(Some(match self.advisory_holder(key) {
                     None => spg_storage::Value::Null,
                     Some(owner) => spg_storage::Value::BigInt(i64::from(owner)),

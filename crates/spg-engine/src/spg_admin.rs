@@ -1083,6 +1083,25 @@ impl Engine {
                 Value::Null,
             ));
         }
+        // an advisory key splits into classid and objid; objsubid says
+        // whether it was one bigint (1) or two integers (2)
+        for ((kind, key), pid) in self.advisory_holds() {
+            let mut r = row(
+                "advisory",
+                None,
+                None,
+                None,
+                pid,
+                "ExclusiveLock",
+                true,
+                Value::Null,
+            );
+            r.values[1] = database.clone();
+            r.values[7] = Value::BigInt((key >> 32) & 0xFFFF_FFFF);
+            r.values[8] = Value::BigInt(key & 0xFFFF_FFFF);
+            r.values[9] = Value::SmallInt(i16::from(kind));
+            rows.push(r);
+        }
         QueryResult::Rows { columns, rows }
     }
 
@@ -1311,52 +1330,8 @@ impl Engine {
         Ok(candidates)
     }
 
-    /// v7.37.15 (Phase D) — dead-tuple vacuum pass. The engine-level
-    /// companion to [`Self::autoanalyze_pass`]: physically reclaims
-    /// committed-tombstoned rows so a gate-on
-    /// (`SPG_MVCC_INPLACE`) in-place table's storage stays bounded.
-    ///
-    /// Under gate-on a DELETE stamps `xmax` and keeps the row
-    /// physically present (an UPDATE tombstones the old version and
-    /// appends the new one); those dead rows accumulate until vacuum
-    /// removes them. SPG's `xmin` / `xmax` are u64 with no wraparound,
-    /// so this is pure dead-tuple reclamation — no anti-wraparound
-    /// freeze is ever needed.
-    ///
-    /// # Safety predicate
-    /// A tombstoned row (`xmax != XMAX_ALIVE`) is reclaimed iff its
-    /// delete-commit version is **strictly below** `oldest_active` —
-    /// the floor of every version any live reader could still resolve
-    /// as visible (see [`Self::vacuum_oldest_active`]). `xmax <
-    /// oldest_active` means every current and future snapshot already
-    /// observes the delete, so no reader can still see the row. When in
-    /// doubt the row is left in place — never reclaim a row that could
-    /// still be visible.
-    ///
-    /// # Gate-off (default) is a provable no-op
-    /// Under the default gate-off path DELETE removes rows *physically*,
-    /// so no header ever carries a non-`XMAX_ALIVE` `xmax` and there is
-    /// nothing to reclaim. The explicit guard below returns an empty
-    /// report without walking any table, so gate-off behaviour is
-    /// byte-for-byte unchanged.
-    ///
-    /// # RowId stability
-    /// Reclaiming compacts `rows` / `headers` / `rowids` lock-step
-    /// (via `Table::delete_rows_no_index`): every surviving row keeps
-    /// its stable, never-reused `RowId`, so held row-locks and
-    /// tombstone-redo references stay attached to the same row while its
-    /// physical slot shifts down. Indices are rebuilt against the
-    /// compacted rows.
-    ///
-    /// # Not a daemon (follow-up)
-    /// This ships the callable primitive only. Wiring a background
-    /// thread that calls it on a cadence (PG's `autovacuum_naptime`) is
-    /// a separate concern — a host schedules it under the engine write
-    /// lock, mirroring how it drives [`Self::autoanalyze_pass`]. Noted
-    /// as a follow-up, not built in this slice.
-    ///
-    /// v7.37.16 — enable/disable the threshold-triggered autovacuum
-    /// (default ON). Hosts wire `SPG_AUTOVACUUM=0|false|off` to this.
+    /// Turn the threshold-triggered autovacuum on or off (on by default;
+    /// hosts wire `SPG_AUTOVACUUM=0|false|off` to it).
     pub fn set_autovacuum(&mut self, on: bool) {
         self.autovacuum = on;
     }

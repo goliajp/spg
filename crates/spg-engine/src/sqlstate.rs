@@ -59,6 +59,13 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     {
         return (sqlstate.clone(), message.clone());
     }
+    // a wait for the host, which no EXCEPTION clause may catch
+    if let EngineError::Eval(crate::eval::EvalError::LockWouldBlock) = e {
+        return (
+            alloc::borrow::Cow::Borrowed(crate::triggers::INTERNAL_WAIT_SQLSTATE),
+            e.to_string(),
+        );
+    }
     if let EngineError::Cancelled = e {
         return (
             alloc::borrow::Cow::Borrowed("57014"),
@@ -236,11 +243,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         // a statement or nextval() in a read-only transaction, as PG words both
         "25006"
     } else if msg.contains("must be called before any query")
-            // v7.40.12 — PG spells the read-write half of the same rule
-            // with a different verb: "transaction read-write mode must
-            // be SET before any query" (measured, 25001). Matching only
-            // the "called" wording would have left the new refusal on
-            // the generic 42000.
+            // the read-write half of the same rule (25001)
             || msg.contains("must be set before any query")
             // v7.40.12 — the subtransaction siblings, each with PG's own
             // verb: "must not be called in a subtransaction", "cannot be
@@ -366,11 +369,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         "42701"
     } else if (msg.contains("function \"") && msg.contains("\" does not exist"))
             || msg.contains("operator does not exist:")
-            // v7.39 (read01 round 77) — a named argument aimed at a function
-            // that declares no such parameter is PG's 42883 too ("function
-            // lpad(string => unknown, …) does not exist"): no candidate matches
-            // the call. SPG names the reason instead of the missing candidate,
-            // but a driver must still read the same class.
+            // a named argument no parameter takes: no candidate matches
             || msg.contains("does not support named arguments")
             || msg.contains("has no argument named")
     {

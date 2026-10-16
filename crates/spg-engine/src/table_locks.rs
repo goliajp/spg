@@ -9,10 +9,7 @@
 //! its command's mode), held to the end of its transaction or, outside
 //! one, of itself. A request that cannot be granted is `LockWouldBlock`,
 //! in the same wait-for graph as row locks ([`crate::locks::LockTable`]).
-//!
-//! Outside a transaction a statement keeps nothing until it comes to wait;
-//! inside one every lock is kept to the end, for DDL to find the
-//! transactions that read or wrote its table.
+//! Outside a transaction a statement keeps nothing until it comes to wait.
 
 extern crate alloc;
 
@@ -364,10 +361,12 @@ impl crate::Engine {
         self.lock_identity(v)
     }
 
-    /// 9.2.0 — the table locks of this session end: its transaction has,
-    /// or its statement outside one has (unless that statement is waiting
-    /// for one, and keeps its place in the queue for its next try).
+    /// 9.2.0 — the table locks of this session end, and its
+    /// transaction-level advisory locks: its transaction has, or its
+    /// statement outside one has (unless that statement is waiting for one,
+    /// and keeps its place in the queue for its next try).
     pub(crate) fn release_session_table_locks(&self) {
+        self.advisory_end_transaction();
         let owner = self.session_id();
         let mut locks = self.shared.locks.lock();
         locks.release_relations_of(owner);
