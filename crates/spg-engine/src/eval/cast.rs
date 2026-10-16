@@ -1197,13 +1197,7 @@ pub fn cast_value_ref_in(
             // Text→typed via codec.
             let dt =
                 crate::conversions::type_name_to_data_type(&resolve_name).ok_or_else(|| {
-                    // v7.39 (round 272) — a numeric typmod outside PG's
-                    // bounds gets PG's own wording rather than being
-                    // reported as an unknown type.
-                    // v7.39 (round 620) — and an unknown one is PG's
-                    // wording, which also earns it PG's SQLSTATE (42704
-                    // UNDEFINED_OBJECT; `unsupported cast target` fell
-                    // through to the generic 42000).
+                    // a numeric typmod out of bounds, or an unknown name
                     EvalError::TypeMismatch {
                         detail: crate::conversions::numeric_typmod_error(&resolve_name)
                             .unwrap_or_else(|| unknown_type_error_text(name)),
@@ -1456,7 +1450,12 @@ fn is_known_scalar_name(lower: &str) -> bool {
 
 /// PG's wording for a cast target that names no type (42704 on the wire).
 pub(crate) fn unknown_type_error_text(name: &str) -> alloc::string::String {
-    alloc::format!("type \"{name}\" does not exist")
+    // the parser spells an array target `<type>_array`
+    let shown = spg_sql::namespace::display_key(name);
+    let shown = shown
+        .strip_suffix("_array")
+        .map_or_else(|| shown.clone(), |b| alloc::format!("{b}[]"));
+    alloc::format!("type \"{shown}\" does not exist")
 }
 
 pub(crate) fn builtin_target_resolves(name: &str, mysql: bool) -> bool {

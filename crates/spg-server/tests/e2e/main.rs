@@ -914,6 +914,7 @@ mod e2e_merge_pipeline_903;
 mod e2e_notice_sqlstate_920;
 mod e2e_observability_904;
 mod e2e_owned_by_920;
+mod e2e_qualified_builtin_type_names_920;
 mod e2e_qualified_table_refs_920;
 mod e2e_reassign_acls_920;
 mod e2e_reg_array_columns_920;

@@ -54,12 +54,31 @@ impl Parser {
         } else {
             None
         };
+        let bare = match self.peek() {
+            Token::Ident(s) | Token::QuotedIdent(s) => Some(s.clone()),
+            _ => None,
+        };
         let target = self.parse_cast_target_bare()?;
         Ok(match (schema, target) {
+            (Some(s), target) if s.eq_ignore_ascii_case("pg_catalog") => target,
             // a written `public` is kept too: it names public's type even
             // where the search path reaches another of the same name
-            (Some(s), CastTarget::Named(n)) if !s.eq_ignore_ascii_case("pg_catalog") => {
+            (Some(s), CastTarget::Named(n)) => {
                 CastTarget::Named(alloc::format!("{s}{}{n}", crate::namespace::SEP))
+            }
+            // a built-in's name in another schema names that schema's type
+            (Some(s), target)
+                if bare
+                    .as_deref()
+                    .is_some_and(|b| !crate::namespace::is_extension_type(b)) =>
+            {
+                let b = bare.unwrap_or_default().to_ascii_lowercase();
+                let array = if alloc::format!("{target}").ends_with("[]") {
+                    "_array"
+                } else {
+                    ""
+                };
+                CastTarget::Named(alloc::format!("{s}{}{b}{array}", crate::namespace::SEP))
             }
             (_, target) => target,
         })

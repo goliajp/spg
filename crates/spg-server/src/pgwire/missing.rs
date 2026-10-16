@@ -1,10 +1,8 @@
-//! Where PostgreSQL draws its caret for something that does not exist.
-//!
-//! It draws one where a query refers to the thing (a table in FROM, a
-//! column, a name in a string such as `'t'::regclass`), none where a
-//! utility statement names its target (`DROP TABLE t`, `VACUUM t`); a type
-//! where a column, cast or argument uses it, a schema where something is
-//! created in it (measured on 18.6).
+//! Where PostgreSQL draws its caret for something that does not exist:
+//! where a query refers to the thing (a table in FROM, a column, a name in
+//! a string such as `'t'::regclass`), not where a utility statement names
+//! its target (`DROP TABLE t`); a type where a column, cast or argument
+//! uses it, a schema where something is created in it (18.6).
 
 use spg_engine::EngineError;
 use spg_sql::lexer::{self, Dialect, Token};
@@ -28,7 +26,8 @@ pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> 
     }
     // a database or a role PostgreSQL does not find is pointed at nowhere,
     // and a type named only in a string argument (`has_type_privilege`)
-    let in_a_string_only = |name: &str| identifier_position(sql, Dialect::PG, name).is_none();
+    let in_a_string_only =
+        |name: &str| identifier_position(sql, Dialect::PG, name.trim_end_matches("[]")).is_none();
     let cast_to_regrole = msg.split('"').nth(1).is_some_and(|name| {
         let spelled = format!("'{name}'::regrole");
         sql.to_ascii_lowercase()
@@ -75,13 +74,23 @@ pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> 
     }
     // a column's or an argument's type, not a type acted on, nor a
     // composite type's attribute, nor a cast's
+    let at = offsets.iter().position(|&o| o == found - 1);
     if msg.starts_with("type ") {
+        // a routine's return type is not pointed at
+        let returned = at.is_some_and(|i| {
+            i > 0 && matches!(&tokens[i - 1], Token::Ident(w) if w.eq_ignore_ascii_case("returns"))
+        });
         let used = (first == "create" && !matches!(second.as_str(), "type" | "cast"))
             || (first == "alter" && second == "table");
-        return used.then_some(found);
+        return (used && !returned).then_some(found);
     }
     if msg.starts_with("schema ") {
-        return (first == "create" && created_table_at(&tokens, &offsets) == Some(found - 1))
+        // the created table, or a column type's qualifier
+        let qualifier = at.is_some_and(|i| {
+            matches!(tokens.get(i + 1), Some(Token::Dot)) && tokens[..i].contains(&Token::LParen)
+        });
+        return (first == "create"
+            && (created_table_at(&tokens, &offsets) == Some(found - 1) || qualifier))
             .then_some(found);
     }
     // CREATE TABLE and CREATE INDEX point at a name an expression of
@@ -234,12 +243,8 @@ pub(crate) fn void_return_position(sql: &str) -> Option<usize> {
     })
 }
 
-/// 9.0.0 (N17) — PostgreSQL's 1-based character position for an error
-/// raised while parsing a PL/pgSQL body.
-///
-/// `body_token` indexes the dollar-quoted token in `sql`; `body_off` is
-/// a byte offset inside the body's TEXT, which starts after the opening
-/// `$…$` tag.
+/// The 1-based character position of `body_off`, a byte offset into the
+/// text of the PL/pgSQL body that is the dollar-quoted token `body_token`.
 pub(super) fn plpgsql_body_position(
     sql: &str,
     body_token: usize,

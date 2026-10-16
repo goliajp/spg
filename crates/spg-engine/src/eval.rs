@@ -2869,6 +2869,11 @@ fn eval_cast_arm(
                 }),
             };
         }
+        let schema = spg_sql::namespace::schema_of(name);
+        if spg_sql::namespace::is_qualified(name) && !cat.schema_exists(schema) {
+            let detail = alloc::format!("schema \"{schema}\" does not exist");
+            return Err(EvalError::TypeMismatch { detail });
+        }
         // a NULL's target is checked too (`NULL::nosuchtype` is an error);
         // everything a catalog names is tried by now, the builtins are left
         if matches!(v, Value::Null)
@@ -3572,18 +3577,9 @@ fn mysql_coercibility(e: &Expr) -> i32 {
     }
 }
 
-/// 9.0.0 — `pg_typeof` answers a `regtype`, which is an oid.
-///
-/// Every arm that computes it produces the type's NAME, and there are a
-/// dozen of them (enums, domains, bit, timestamptz, …), so the oid is
-/// attached here, once, at the only door they all leave through. It
-/// answered plain text, so the column described as `text` where
-/// PostgreSQL 18.6 describes `regtype`, and a binary client read the
-/// name's bytes where PostgreSQL sends the four-byte oid
-/// (`pg_typeof(1)` → `00000017`, measured).
-///
-/// A name no catalog knows keeps its text form rather than inventing an
-/// oid; the describe sweep's `pg_typeof` probes are what would show one.
+/// `pg_typeof`'s type name as the `regtype` it answers, attached here
+/// where every arm that names the type leaves; a name no catalog knows
+/// keeps its text form rather than inventing an oid.
 fn pg_typeof_as_regtype(
     v: Value<'static>,
     ctx: &EvalContext<'_>,

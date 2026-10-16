@@ -108,6 +108,27 @@ pub fn bare_of(key: &str) -> &str {
     split_key(key).1
 }
 
+/// A type an extension brings, which this engine has built in: written
+/// with a schema it is the schema the extension was installed in, so the
+/// name still means the built-in type.
+#[must_use]
+pub fn is_extension_type(name: &str) -> bool {
+    [
+        "citext",
+        "hstore",
+        "ltree",
+        "vector",
+        "halfvec",
+        "sparsevec",
+        "geometry",
+        "geography",
+        "cube",
+        "lo",
+    ]
+    .iter()
+    .any(|p| p.eq_ignore_ascii_case(name))
+}
+
 /// True when the key names a relation outside `public`.
 #[must_use]
 pub fn is_qualified(key: &str) -> bool {

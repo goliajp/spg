@@ -24,9 +24,12 @@ impl Engine {
         let Some(name) = cat.user_type_key(&written) else {
             // a table's or view's row type, held as a composite type's rows
             let Some(key) = crate::system_catalog::row_types::row_type_key(cat, &written) else {
-                // a built-in written with a schema that has no type of the name
+                // an extension's type written with the schema it was installed in
                 let placeholder = matches!(col.ty, DataType::Text | DataType::TextArray);
-                if !placeholder && spg_sql::namespace::is_qualified(&written) {
+                if !placeholder
+                    && spg_sql::namespace::is_qualified(&written)
+                    && spg_sql::namespace::is_extension_type(spg_sql::namespace::bare_of(&written))
+                {
                     return self.require_columns_type_usage(core::slice::from_ref(col));
                 }
                 return self.undeclarable_type(col, &written);
@@ -155,7 +158,15 @@ impl Engine {
     /// Why a column cannot be declared with `written`: a pseudo-type, or
     /// no type of that name at all.
     fn undeclarable_type(&self, col: &ColumnSchema, written: &str) -> Result<(), EngineError> {
-        let name = spg_sql::namespace::display_key(written);
+        let mut name = spg_sql::namespace::display_key(written);
+        if spg_sql::namespace::is_qualified(written) {
+            let schema = spg_sql::namespace::schema_of(written);
+            if !self.active_catalog().schema_exists(schema) {
+                return Err(EngineError::Unsupported(alloc::format!(
+                    "schema \"{schema}\" does not exist"
+                )));
+            }
+        }
         // v7.38.19 — a PSEUDO-type is a different refusal. The name
         // exists; it just cannot hold a value, which PG reports as an
         // INVALID TABLE DEFINITION (42P16) naming the column rather
@@ -166,10 +177,9 @@ impl Engine {
                 col.name
             )));
         }
-        // v7.39 (read01 round 89) — PG's 42704 wording. The old
-        // "column X: unknown column type Y (...)" carried SPG's own
-        // vocabulary and fell to the generic error class; PG says
-        // simply `type "Y" does not exist`.
+        if crate::conversions::array_element_type(col.ty).is_some() {
+            name.push_str("[]");
+        }
         Err(EngineError::Unsupported(alloc::format!(
             "type \"{name}\" does not exist"
         )))

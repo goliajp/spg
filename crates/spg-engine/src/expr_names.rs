@@ -156,17 +156,21 @@ impl Engine {
             return Some(String::from(written));
         }
         let cat = self.active_catalog();
-        let known = crate::conversions::type_name_to_data_type(bare).is_some()
+        // a built-in written with a schema other than pg_catalog names
+        // that schema's type, which must exist
+        let schema = t.len().checked_sub(bare.len() + 1).map(|n| &t[..n]);
+        let builtin = (crate::conversions::type_name_to_data_type(bare).is_some()
             || crate::system_catalog::builtin_type_oid(&bare.to_ascii_lowercase()).is_some()
             || crate::conversions::pseudo_type(bare).is_some()
             || ["void", "trigger", "event_trigger"]
                 .iter()
-                .any(|p| p.eq_ignore_ascii_case(bare))
-            // Types an extension brings; SPG reads their values as text.
-            || ["citext", "hstore", "ltree", "vector", "halfvec", "sparsevec", "geometry", "geography", "cube", "lo"]
-                .iter()
-                .any(|p| p.eq_ignore_ascii_case(bare))
-            || cat.user_type_key(&spg_sql::namespace::written_key_from_text(t)).is_some()
+                .any(|p| p.eq_ignore_ascii_case(bare)))
+            && schema.is_none_or(|s| s.eq_ignore_ascii_case("pg_catalog"));
+        let known = builtin
+            || spg_sql::namespace::is_extension_type(bare)
+            || cat
+                .user_type_key(&spg_sql::namespace::written_key_from_text(t))
+                .is_some()
             || [t, bare].iter().any(|n| cat.get(n).is_some());
         (!known).then(|| String::from(written))
     }
