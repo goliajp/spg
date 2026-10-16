@@ -355,15 +355,9 @@ pub fn cast_value_ref_in(
             return cast_value_ref_in(v, &CastTarget::RegType, mysql);
         }
     }
-    // PG validates the cast target whatever the operand is:
-    // `NULL::nosuchtype` is an error, not NULL. Only `Named` can fail to
-    // resolve; every other CastTarget is a variant
-    // the parser already settled. So a NULL keeps its short-circuit
-    // everywhere else and a Named target runs the real path, which is the
-    // only thing that knows every name that resolves. Writing a second
-    // resolver to check the name against looked simpler and was wrong: it
-    // missed `::binary` (the MySQL prefix's desugar), a table's row type,
-    // and the pseudotypes, all of which resolve further down this arm.
+    // PG validates the cast target whatever the operand is (`NULL::nosuch`
+    // is an error): a Named target, the only kind that can fail to
+    // resolve, takes the real path, which knows every name that resolves.
     if matches!(v, Value::Null) {
         return Ok(Value::Null);
     }
@@ -479,6 +473,11 @@ pub fn cast_value_ref_in(
             other => cast_to_interval(other),
         },
         // `::json` keeps valid input verbatim
+        // hstore's casts are `hstore_to_json` / `hstore_to_jsonb`
+        CastTarget::Json | CastTarget::Jsonb if matches!(v, Value::Hstore(_)) => {
+            super::hstore_ops::call("hstore_to_json", core::slice::from_ref(&v))
+                .unwrap_or(Ok(Value::Null))
+        }
         CastTarget::Json => match v {
             Value::Json(s) => Ok(Value::json(s)),
             // the text is kept as written, once it is JSON

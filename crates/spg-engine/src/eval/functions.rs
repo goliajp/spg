@@ -515,12 +515,6 @@ const BPCHAR_PADDED_FNS: &[&str] = &[
     "pg_typeof",
 ];
 
-/// v7.39 (round 408) — MySQL implicitly stringifies a numeric or temporal
-/// scalar passed to a string function (`LOCATE(2, 12345)` searches "2" in
-/// "12345"; `SUBSTRING_INDEX(123.456, '.', 1)` is "123"; a DATE becomes its
-/// `YYYY-MM-DD` text). Returns the argument as text: borrowed for a real
-/// string, coerced (owned) for the MySQL-stringifiable scalars, or None so
-/// the caller keeps its PG type error. NULL is handled by the caller first.
 /// v7.39 (round 468) — the integer a `substring` / `substr` / `mid`
 /// position or length argument contributes.
 ///
@@ -18720,6 +18714,23 @@ fn apply_function_dispatch(
             Ok(Value::Real(spg_storage::trgm::similarity(a, b) as f32))
         }
         // an extension type's binary form, as its send function writes it
+        // hstore's functions
+        "akeys" => hstore_fn(name, args),
+        "avals" => hstore_fn(name, args),
+        "defined" => hstore_fn(name, args),
+        "delete" => hstore_fn(name, args),
+        "exist" => hstore_fn(name, args),
+        "hstore" => hstore_fn(name, args),
+        "hstore_to_array" => hstore_fn(name, args),
+        "hstore_to_json" => hstore_fn(name, args),
+        "hstore_to_json_loose" => hstore_fn(name, args),
+        "hstore_to_jsonb" => hstore_fn(name, args),
+        "hstore_to_jsonb_loose" => hstore_fn(name, args),
+        "hstore_to_matrix" => hstore_fn(name, args),
+        "isdefined" => hstore_fn(name, args),
+        "isexists" => hstore_fn(name, args),
+        "slice" => hstore_fn(name, args),
+        "tconvert" => hstore_fn(name, args),
         "vector_send" => ext_send(name, args),
         "hstore_send" => ext_send(name, args),
         "show_trgm" => {
@@ -19876,27 +19887,9 @@ fn oid_arg(v: Option<&Value>) -> Option<i64> {
     }
 }
 
-/// 8.0.2 — the void-returning family, in ONE place.
-///
-/// `Value::Void` is produced by a dozen match arms spread across this
-/// file, so `pg_typeof(pg_sleep(0.001))` answered `void` from the
-/// value at runtime while `describe.rs` — which builds the
-/// RowDescription — knew nothing and reported `text` (OID 25) where
-/// PostgreSQL reports `void` (2278). Measured through psycopg with
-/// binary results:
-///
-/// ```text
-///   SELECT pg_advisory_lock(1)   PG 18.6  oid=2278   SPG 8.0.1  oid=25
-///   SELECT pg_sleep(0.001)       PG 18.6  oid=2278   SPG 8.0.1  oid=25
-/// ```
-///
-/// Writing a second list in `describe.rs` is how this repository's own
-/// "one capability, two lists that drift" defects have started, so
-/// there is one list and Describe asks it. The names were taken from
-/// the arms that answer `Value::Void`, by ARM BOUNDARY rather than by
-/// proximity — a window-based grep pulled in neighbours like
-/// `pg_try_advisory_lock`, which returns bool, and `ts_rank`, which
-/// does not go near this.
+/// 8.0.2 — the void-returning family, in one place Describe asks too, so
+/// `pg_sleep` and `pg_advisory_lock` are described as `void` (2278), the
+/// type their value has.
 pub(crate) fn returns_void(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
@@ -19980,6 +19973,16 @@ fn description_of(
         .map_or(Value::Null, |r| r.values[3].clone())
 }
 
+/// One of hstore's functions; a count or a type it does not take is refused.
+fn hstore_fn(name: &str, args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
+    super::hstore_ops::call(name, args).unwrap_or_else(|| {
+        Err(EvalError::WrongArity {
+            name: alloc::string::String::from(name),
+            types: arg_type_list(args),
+        })
+    })
+}
+
 /// `vector_send(v)` / `hstore_send(h)`: the value's binary form.
 fn ext_send(name: &str, args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
     let refused = || EvalError::WrongArity {
@@ -20047,33 +20050,11 @@ mod arity_table_generator {
         ] {
             for line in src.lines() {
                 let t = line.trim();
-                // Everything left of the arm's `=>`; a line without one
-                // is not an arm — EXCEPT a continuation line of a
-                // multi-line arm, which starts with `|`.
-                //
-                // 9.0.0 — that exception was missing, so a name on a
-                // continuation line was invisible: `strict_word_similarity_op`
-                // was absent from the table while its three siblings in the
-                // SAME arm were present, because each of those happens to
-                // appear on an `=>` line somewhere else in the file.
-                // Under-refusal is the module's safe direction, but the tool
-                // was covering less than it looked like it did.
-                // 9.0.0 — the WHOLE line, not the part left of `=>`.
-                // A multi-line arm's FIRST alternative sits on a line
-                // with neither `=>` nor a leading `|`
-                // (`"xml_is_well_formed"` above
-                // `| "xml_is_well_formed_document" =>`), so it was
-                // invisible while its siblings were found. That is
-                // harmless for the arity table — a name it does not
-                // judge — and NOT harmless for the known-name table,
-                // which `validate_function_names` uses as a whitelist:
-                // 107 tests refused a real function.
-                //
-                // Widening to every line cannot over-collect either:
-                // the filter takes only identifier-shaped lowercase
-                // strings, and a string that is not a function answers
-                // "does not exist" to every probe, so it enters neither
-                // table.
+                // the whole line: a multi-line arm's first alternative has
+                // neither `=>` nor a leading `|`, and a missed name made the
+                // known-name whitelist refuse a real function. Over-collecting
+                // is harmless: a string that is not a function answers "does
+                // not exist" to every probe and enters neither table.
                 let _ = t.split_once("=>");
                 let mut rest = t;
                 while let Some(i) = rest.find('"') {

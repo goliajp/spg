@@ -11827,12 +11827,8 @@ pub(crate) fn value_to_order_key(v: &Value) -> Result<OrderKey, EngineError> {
             }
             return Ok(OrderKey::Array(parts));
         }
-        // v7.17.0 Phase 3.P0-39 — hstore is not orderable.
-        Value::Hstore(_) => {
-            return Err(EngineError::Unsupported(
-                "ORDER BY of a hstore value is not supported".into(),
-            ));
-        }
+        // hstore's btree order, as `crate::hstore::cmp` states it
+        Value::Hstore(pairs) => return Ok(crate::hstore::order_key(pairs)),
         // v7.17.0 Phase 3.P0-40 — 2D arrays not orderable.
         Value::IntArray2D(_) | Value::BigIntArray2D(_) | Value::TextArray2D(_) => {
             return Err(EngineError::Unsupported(

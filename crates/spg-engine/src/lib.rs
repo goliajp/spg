@@ -234,6 +234,7 @@ mod system_catalog;
 mod system_columns;
 pub use bind_params::param_from_text;
 pub use ext_binary::{hstore_recv, hstore_send, vector_recv, vector_send};
+pub use hstore::hstore_input_error;
 pub use system_catalog::{column_atttypmod, pg_atttypmod};
 pub use wire_types::{WireNode, WireType, wire_node};
 mod table_access;
@@ -903,14 +904,11 @@ struct TxState {
     /// its `tx_gucs` hold the before-values of.
     session: u32,
     /// v7.39 (round 494) — has anything asked for this shadow catalog
-    /// MUTABLY since BEGIN?
-    ///
-    /// COMMIT installs the shadow over the committed catalog, so a
+    /// mutably since BEGIN? COMMIT installs the shadow over the committed catalog, so a
     /// transaction that changed nothing must install nothing — otherwise
     /// it reverts whatever other sessions committed while it was open.
-    /// `touched_tables` cannot answer this: it records DML targets for the
-    /// rebase, and a `SELECT lo_write(…)` classifies read-only while
-    /// mutating (the large-object pins caught exactly that).
+    /// (`touched_tables` cannot say: a `SELECT lo_write(…)` mutates while
+    /// classed read-only.)
     ///
     /// Set in `active_catalog_mut`, the single place a `&mut Catalog` is
     /// handed out. A caller that takes the mutable handle without writing

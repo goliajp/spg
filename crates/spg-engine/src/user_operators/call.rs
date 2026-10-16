@@ -41,6 +41,19 @@ pub(crate) fn eval(
         .map(|e| crate::eval::eval_expr(e, row, ctx))
         .transpose()?;
     let rv = crate::eval::eval_expr(right, row, ctx)?;
+    // hstore's own prefix operators: `%%` its array, `%#` its matrix
+    if left.is_none() && matches!(rv, Value::Hstore(_)) {
+        let as_fn = match name {
+            "%%" => Some("hstore_to_array"),
+            "%#" => Some("hstore_to_matrix"),
+            _ => None,
+        };
+        if let Some(answer) =
+            as_fn.and_then(|f| crate::eval::hstore_ops::call(f, core::slice::from_ref(&rv)))
+        {
+            return answer;
+        }
+    }
     let lt = left
         .zip(lv.as_ref())
         .and_then(|(e, v)| operand_type(e, v, ctx));

@@ -76,6 +76,18 @@ fn vector_and_hstore_columns_are_their_own_types_on_the_wire() {
     let sent = bytea(&mut s, "SELECT vector_send(v), hstore_send(h) FROM e");
     assert_eq!(sent, [pg_v.clone(), pg_h.clone()]);
 
+    // `->` answers text; a malformed literal is pointed at
+    assert_eq!(simple(&mut s, "SELECT h -> 'a' FROM e").0, [25]);
+    let e = refusal(&mut s, "SELECT 1, 'a b'::hstore").unwrap();
+    assert!(e.contains("near \"b\" at position 2"), "{e}");
+    send_query(&mut s, "SELECT 1, 'a b'::hstore");
+    let msgs = read_until_ready(&mut s);
+    let err = msgs.iter().find(|m| m.ty == b'E').unwrap();
+    let at = err
+        .body
+        .split(|b| *b == 0)
+        .find(|f| f.first() == Some(&b'P'));
+    assert_eq!(at, Some(&b"P11"[..]));
     // and a binary parameter of each comes back as it went
     let insert = "INSERT INTO e (id, v, h) VALUES (2, $1, $2)";
     assert_eq!(param_oids(&mut s, insert), [vector, hstore]);

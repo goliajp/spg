@@ -1217,6 +1217,23 @@ pub(crate) fn describe_expr_in(
                     nullable: true,
                 }),
                 B::Concat => concat::shape(lhs, rhs, schema_cols, cat),
+                // hstore's `->`: a value, or an array of them
+                B::JsonGet
+                    if describe_expr_in(lhs, schema_cols, cat).map(|s| s.ty)
+                        == Some(DataType::Hstore) =>
+                {
+                    let many = describe_expr_in(rhs, schema_cols, cat)
+                        .is_some_and(|s| crate::conversions::array_element_type(s.ty).is_some());
+                    Some(ExprShape {
+                        name: "?column?".to_string(),
+                        ty: if many {
+                            DataType::TextArray
+                        } else {
+                            DataType::Text
+                        },
+                        nullable: true,
+                    })
+                }
                 _ => {
                     let arithmetic = matches!(op, B::Add | B::Sub | B::Mul | B::Div | B::Mod);
                     // a parameter takes the other operand's type
@@ -1283,22 +1300,9 @@ pub(crate) fn describe_expr_in(
     }
 }
 
-/// Static return-type map for the SQL function library. Returns
-/// None for functions whose return type genuinely depends on
-/// runtime values in a way the planner can't statically resolve
-/// (e.g. `coalesce(arg1, arg2)` where arg1 is NULL literal — the
-/// caller's type-inference cascade handles those).
-/// v7.39.12 — one array-element map, because there were two and the
-/// short one was wrong.
-///
-/// The `unnest` arm below carries the full family; the array-subscript
-/// arm carried Int / `BigInt` / Text and returned the ARRAY type for
-/// everything else. So `arr[1]` over a `smallint[]` described itself as
-/// `smallint[]`, and psql — which aligns a column by the type the ROW
-/// STREAM declares — left-aligned a number.
-///
-/// Reported by sentori against 7.39.11 (`\gdesc` was right, the rows
-/// were not).
+/// v7.39.12 — the element type of an array type, the one map both the
+/// `unnest` and the subscript arms use (a second, shorter one described
+/// `arr[1]` over a `smallint[]` as `smallint[]`).
 pub(crate) fn array_element_type(ty: DataType) -> Option<DataType> {
     Some(match ty {
         DataType::IntArray => DataType::Int,
@@ -1467,20 +1471,8 @@ fn function_return_shape(
         | "tan" | "asin" | "acos" | "atan" | "atan2" | "degrees" | "radians" | "pi" => {
             (DataType::Float, true)
         }
-        // 9.0.0 — the types the describe sweep recorded as divergent.
-        // A driver decodes a column by the announced type, so in binary
-        // format a wrong one is a wrong answer without a word said.
-        //
-        // ```text
-        //                              PG 18.6      SPG 8.0.4
-        //   similarity('abc','abd')    real         double precision
-        //   point(1,2)                 point        text
-        //   box(point(0,0),point(1,1)) box          text
-        //   int4range(1,3)             int4range    text
-        //   inet_client_addr()         inet         text
-        // ```
-        //
-        // pg_trgm's `similarity` is declared `real` (float4), not float8.
+        // 9.0.0 — types a driver decodes by, as PG declares them
+        // (`similarity` is `real`, `point(1,2)` a point, `int4range` a range)
         "similarity" => (DataType::Real, true),
         "point" => (DataType::Point, true),
         "box" => (DataType::PgBox, true),
@@ -1494,6 +1486,12 @@ fn function_return_shape(
         // Boolean predicate-returning.
         "starts_with" => (DataType::Bool, true),
         "vector_send" | "hstore_send" => (DataType::Bytes, true),
+        "akeys" | "avals" | "hstore_to_array" => (DataType::TextArray, true),
+        "hstore_to_matrix" => (DataType::TextArray2D, true),
+        "exist" | "defined" | "isexists" | "isdefined" => (DataType::Bool, true),
+        "delete" | "slice" | "hstore" | "tconvert" => (DataType::Hstore, true),
+        "hstore_to_json" | "hstore_to_json_loose" => (DataType::Json, true),
+        "hstore_to_jsonb" | "hstore_to_jsonb_loose" => (DataType::Jsonb, true),
         // Arrays.
         "regexp_matches"
         | "regexp_split_to_array"
@@ -1771,14 +1769,9 @@ fn collect_parameter_oids(stmt: &Statement, catalog: &Catalog) -> Vec<u32> {
 /// v7.38.4 (sentori 6a) — the placeholders this statement deduces TWO
 /// different types for, with both spellings, as PG names them.
 ///
-/// PG refuses `PREPARE` when a parameter's type cannot be deduced
-/// consistently: their assert-stats upsert puts `$4` in a `bigint`
-/// column and again inside `CASE WHEN $4 > 0`, where the literal is
-/// `integer`, and PG answers "inconsistent types deduced for parameter
-/// $4 — integer versus bigint". SPG's inference let the last context
-/// win silently. That is only visible when the client does NOT declare
-/// the type; sqlx declares, which is why the statement has always run
-/// in production and why this must not fire on a declared parameter.
+/// PG refuses `PREPARE` with "inconsistent types deduced for parameter"
+/// (`$4` in a `bigint` column and in `CASE WHEN $4 > 0`); only an
+/// undeclared parameter can be.
 ///
 /// Returns (1-based parameter number, first type, conflicting type).
 pub(crate) fn conflicting_parameter_deductions(

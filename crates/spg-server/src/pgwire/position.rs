@@ -89,6 +89,13 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                         explains,
                     );
                 }
+                // hstore's message names no text: the first literal it is about
+                if bare_msg.starts_with("syntax error in hstore") {
+                    let pg = spg_sql::lexer::Dialect::PG;
+                    let same =
+                        |s: &str| spg_engine::hstore_input_error(s).as_deref() == Some(bare_msg);
+                    return spg_sql::parser::string_literal_position_where(sql, pg, same);
+                }
                 let input_type = bare_msg
                     .strip_prefix("invalid input syntax for type ")
                     .and_then(|r| r.split_once(':'))

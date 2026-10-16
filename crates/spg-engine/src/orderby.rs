@@ -284,6 +284,7 @@ pub(crate) fn value_cmp(a: &Value, b: &Value) -> core::cmp::Ordering {
         (Value::SmallInt(x), Value::SmallInt(y)) => return x.cmp(y),
         (Value::Text(x), Value::Text(y)) => return x.cmp(y),
         (Value::Bool(x), Value::Bool(y)) => return x.cmp(y),
+        (Value::Hstore(x), Value::Hstore(y)) => return crate::hstore::cmp(x, y),
         _ => {}
     }
     if let Some(ord) = crate::array_order::array_order(a, b, value_cmp) {
@@ -1537,11 +1538,7 @@ pub(crate) fn partial_sort_tagged(
 /// 64-bit or narrower, so the ends are unreachable in practice and the
 /// check costs one comparison to stop that being an assumption.
 ///
-/// Two sort paths use this (round 935's batch sort, round 941's
-/// materialising sort) and the rule lives here once: two copies of "which
-/// keys may travel as a bare integer" is how they would come to disagree,
-/// and disagreeing would mean the same ORDER BY answering differently
-/// depending on which path a query took.
+/// Both sort paths use this one rule for which keys travel as integers.
 /// v7.38.22 — the same idea as [`inline_int_key`], widened to TEXT.
 ///
 /// Returns the `i128` a key travels as, and whether that value is the

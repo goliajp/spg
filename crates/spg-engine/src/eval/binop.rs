@@ -459,6 +459,11 @@ pub(crate) fn apply_binary(
     // element-typed forms (`tags @> ARRAY['b']`) worked all along, so this was a
     // pure literal-coercion hole, not a missing operator.
     let (l, r) = coerce_array_literal_operands(op, l, r);
+    if (matches!(l, Value::Hstore(_)) || matches!(r, Value::Hstore(_)))
+        && let Some(answer) = super::hstore_ops::binop(op, &l, &r)
+    {
+        return answer;
+    }
     // v7.39 (round 256) — PG treats a plain range as the one-element
     // multirange containing it, so the range↔multirange forms of the
     // CONTAINMENT / OVERLAP / POSITIONAL operators resolve. SPG had only
@@ -985,17 +990,6 @@ pub(crate) fn apply_binary(
         }
         BinOp::Concat if matches!(l, Value::Json(_)) || matches!(r, Value::Json(_)) => {
             crate::json::concat(&l, &r)
-        }
-        // hstore `||`: the pairs of both, the right side's value where a key
-        // is in both
-        BinOp::Concat if matches!((&l, &r), (Value::Hstore(_), Value::Hstore(_))) => {
-            let (Value::Hstore(mut a), Value::Hstore(b)) = (l, r) else {
-                unreachable!()
-            };
-            a.retain(|(k, _)| !b.iter().any(|(bk, _)| bk == k));
-            a.extend(b);
-            crate::conversions::hstore_order(&mut a);
-            Ok(Value::Hstore(a))
         }
         BinOp::Concat => char1_concat_is_ambiguous(&l, &r)
             .or_else(|| array_concat::refused(&l, &r))
@@ -6654,6 +6648,10 @@ pub(super) fn compare(
                 }
             }
             ord
+        }
+        // hstore has `=` and `<>`, and orders only in an index or a sort
+        (Value::Hstore(x), Value::Hstore(y)) if matches!(op, BinOp::Eq | BinOp::NotEq) => {
+            crate::hstore::cmp(x, y)
         }
         (a, b) => {
             return Err(no_such_operator(op, a, b));

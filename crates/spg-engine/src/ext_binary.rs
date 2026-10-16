@@ -99,5 +99,7 @@ pub fn hstore_recv(bytes: &[u8]) -> Result<Vec<(String, Option<String>)>, String
         };
         out.push((k, v));
     }
+    crate::conversions::hstore_order(&mut out);
+    out.dedup_by(|b, a| a.0 == b.0);
     Ok(out)
 }

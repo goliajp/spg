@@ -10,6 +10,7 @@ use spg_sql::ast::{BinOp, CastTarget, ColumnName, Expr, Literal};
 use spg_storage::{ColumnSchema, Row, Value};
 
 pub(crate) mod arity;
+pub(crate) mod hstore_ops;
 mod no_such_function;
 pub(crate) mod null_array_concat;
 pub(crate) use no_such_function::{NO_FUNCTION_HINT, written_function_name};
@@ -4256,12 +4257,8 @@ fn eval_function_call_positional(
     {
         return eval_enum_introspection(name, args, row, ctx);
     }
-    // v7.39 (tz epic) — AT TIME ZONE (fn form: timezone(zone, ts))
-    // with a NAMED zone needs the host tzdb and the argument's
-    // static type for its two directions:
-    //   naive AT ZONE  -> that zone's wall clock -> UTC instant
-    //   tstz  AT ZONE  -> UTC instant -> that zone's wall clock
-    // Fixed offsets / abbreviations keep the legacy path below.
+    // `timezone(zone, ts)` with a named zone: a naive stamp becomes that
+    // zone's instant, an instant that zone's wall clock
     // v7.39 (round 523) — `to_char(tstz, fmt)` renders the LOCAL clock
     // in the session zone, and its zone tokens name that zone. It was
     // rendering the UTC reading and spelling it `UTC`, so a formatted

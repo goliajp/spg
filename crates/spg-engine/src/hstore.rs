@@ -1,109 +1,105 @@
 //! hstore's text form: read, ordered as hstore keeps its pairs, written.
 
-use alloc::string::ToString;
 use alloc::vec::Vec;
 
-/// v7.17.0 Phase 3.P0-39 — parse a PG `hstore` text literal into
-/// a flat key→value map. Empty string → empty map. Duplicate
-/// keys keep the FIRST occurrence (PG18-measured, round 780; the old
-/// note claimed last-write-wins).
+/// An hstore's text read into its pairs, the first of a repeated key kept,
+/// in hstore's order; the error in hstore's words, its position a byte
+/// offset.
 ///
-/// Accepted shapes (minimal subset):
-///   * `'a=>1, b=>2'`            — bareword keys/values
-///   * `'"a"=>"1", "b"=>"2"'`    — quoted keys/values
-///   * `'a=>NULL'`               — case-insensitive NULL token
-///     surfaces as `None` (no quotes around NULL)
-///
-/// Returns None on parse failure → caller surfaces as hard error.
-pub(crate) fn parse_hstore_str(
-    s: &str,
-) -> Option<Vec<(alloc::string::String, Option<alloc::string::String>)>> {
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    let mut out: Vec<(alloc::string::String, Option<alloc::string::String>)> = Vec::new();
-    let skip_ws = |bytes: &[u8], i: &mut usize| {
-        while *i < bytes.len() && matches!(bytes[*i], b' ' | b'\t' | b'\n' | b'\r') {
+/// A key or value is quoted (a backslash escapes the next character) or
+/// bare: it starts at any character but white space, and a backslash
+/// escapes there too; a bare key ends at white space or `=`, a bare value
+/// at white space or `,`, and a bare value spelled `NULL` in any case is
+/// NULL. `=>` follows a key directly; a pair is followed by `,` or the end,
+/// and a trailing `,` is allowed.
+pub(crate) fn parse_hstore_str(s: &str) -> Result<Vec<Pair>, alloc::string::String> {
+    let b = s.as_bytes();
+    let end = || alloc::string::String::from("syntax error in hstore: unexpected end of string");
+    let near = |i: usize| {
+        let c = s[i..].chars().next().unwrap_or(' ');
+        alloc::format!("syntax error in hstore, near \"{c}\" at position {i}")
+    };
+    let skip = |i: &mut usize| {
+        while *i < b.len() && b[*i].is_ascii_whitespace() {
             *i += 1;
         }
     };
-    let parse_token = |bytes: &[u8], i: &mut usize| -> Option<alloc::string::String> {
-        if *i >= bytes.len() {
-            return None;
-        }
-        if bytes[*i] == b'"' {
-            *i += 1;
-            // bytes, decoded once whole: a character may take several
+    // a token and whether it was quoted
+    let token =
+        |i: &mut usize, stop: u8| -> Result<(alloc::string::String, bool), alloc::string::String> {
+            let quoted = b.get(*i) == Some(&b'"');
+            if quoted {
+                *i += 1;
+            }
+            let start = *i;
             let mut out = Vec::new();
-            while *i < bytes.len() {
-                match bytes[*i] {
-                    b'"' => {
+            loop {
+                let Some(&c) = b.get(*i) else {
+                    return if quoted { Err(end()) } else { break };
+                };
+                match c {
+                    b'"' if quoted => {
                         *i += 1;
-                        return alloc::string::String::from_utf8(out).ok();
+                        break;
                     }
-                    b'\\' if *i + 1 < bytes.len() => {
-                        out.push(bytes[*i + 1]);
+                    b'\\' => {
+                        out.push(*b.get(*i + 1).ok_or_else(end)?);
                         *i += 2;
                     }
+                    c if !quoted && (c.is_ascii_whitespace() || (c == stop && *i > start)) => break,
+                    c if !quoted && c == stop && stop == b'=' => break,
                     c => {
                         out.push(c);
                         *i += 1;
                     }
                 }
             }
-            None
-        } else {
-            let start = *i;
-            while *i < bytes.len()
-                && !matches!(bytes[*i], b' ' | b'\t' | b'\n' | b'\r' | b',' | b'=')
-            {
-                *i += 1;
-            }
-            if *i == start {
-                return None;
-            }
-            Some(alloc::str::from_utf8(&bytes[start..*i]).ok()?.to_string())
-        }
-    };
-    skip_ws(bytes, &mut i);
-    while i < bytes.len() {
-        let key = parse_token(bytes, &mut i)?;
-        skip_ws(bytes, &mut i);
-        if i + 1 >= bytes.len() || bytes[i] != b'=' || bytes[i + 1] != b'>' {
-            return None;
-        }
-        i += 2;
-        skip_ws(bytes, &mut i);
-        // Check for unquoted NULL token (case-insensitive).
-        let val_token = if i + 4 <= bytes.len()
-            && bytes[i..i + 4].eq_ignore_ascii_case(b"NULL")
-            && (i + 4 == bytes.len() || matches!(bytes[i + 4], b' ' | b'\t' | b',' | b'\n' | b'\r'))
-        {
-            i += 4;
-            None
-        } else {
-            Some(parse_token(bytes, &mut i)?)
+            let text = alloc::string::String::from_utf8(out).map_err(|_| end())?;
+            Ok((text, quoted))
         };
-        // v7.39 (round 780, F31-D1) — PG's hstore_in keeps the FIRST
-        // occurrence of a duplicate key (measured: 'a=>1, a=>2' is
-        // "a"=>"1"); the old arm replaced it and the comment claimed
-        // last-write-wins matched PG.
-        if out.iter().any(|(k, _)| k == &key) {
-            // keep the first
-        } else {
-            out.push((key, val_token));
-        }
-        skip_ws(bytes, &mut i);
-        if i >= bytes.len() {
+    let mut out: Vec<Pair> = Vec::new();
+    let mut i = 0;
+    loop {
+        skip(&mut i);
+        if i >= b.len() {
             break;
         }
-        if bytes[i] == b',' {
-            i += 1;
-            skip_ws(bytes, &mut i);
-            continue;
+        let at = i;
+        let (key, quoted) = token(&mut i, b'=')?;
+        if key.is_empty() && !quoted {
+            return Err(near(at));
         }
-        return None;
+        skip(&mut i);
+        match (b.get(i), b.get(i + 1)) {
+            (Some(b'='), Some(b'>')) => i += 2,
+            (None, _) | (Some(b'='), None) => return Err(end()),
+            (Some(b'='), Some(_)) => return Err(near(i + 1)),
+            (Some(_), _) => return Err(near(i)),
+        }
+        skip(&mut i);
+        if i >= b.len() {
+            return Err(end());
+        }
+        let (value, quoted) = token(&mut i, b',')?;
+        let value = (quoted || !value.eq_ignore_ascii_case("null")).then_some(value);
+        if !out.iter().any(|(k, _)| *k == key) {
+            out.push((key, value));
+        }
+        skip(&mut i);
+        match b.get(i) {
+            None => break,
+            Some(b',') => i += 1,
+            Some(_) => return Err(near(i)),
+        }
     }
-    Some(out)
+    hstore_order(&mut out);
+    Ok(out)
+}
+
+/// Why `text` is no hstore, in hstore's words; `None` when it is one.
+#[must_use]
+pub fn hstore_input_error(text: &str) -> Option<alloc::string::String> {
+    parse_hstore_str(text).err()
 }
 
 /// hstore's own order of its pairs, which its text and every comparison
@@ -156,6 +152,62 @@ pub fn format_hstore_text(
 ) -> alloc::string::String {
     format_hstore_str(pairs)
 }
+
+/// The order hstore's btree sorts by: the keys and values in hstore's
+/// order, run together, compared as bytes; then the run's length, the
+/// number of pairs, and pair by pair the key's and value's lengths, a NULL
+/// value after an empty one.
+pub(crate) fn cmp(a: &[Pair], b: &[Pair]) -> core::cmp::Ordering {
+    let (mut a, mut b) = (a.to_vec(), b.to_vec());
+    hstore_order(&mut a);
+    hstore_order(&mut b);
+    let run = |p: &[Pair]| -> Vec<u8> {
+        p.iter()
+            .flat_map(|(k, v)| k.bytes().chain(v.iter().flat_map(|v| v.bytes())))
+            .collect()
+    };
+    let (ra, rb) = (run(&a), run(&b));
+    let n = ra.len().min(rb.len());
+    let pairs = |p: &[Pair]| -> Vec<(usize, usize, bool)> {
+        p.iter()
+            .map(|(k, v)| {
+                (
+                    k.len(),
+                    v.as_ref().map_or(0, alloc::string::String::len),
+                    v.is_none(),
+                )
+            })
+            .collect()
+    };
+    ra[..n]
+        .cmp(&rb[..n])
+        .then(ra.len().cmp(&rb.len()))
+        .then(a.len().cmp(&b.len()))
+        .then_with(|| pairs(&a).cmp(&pairs(&b)))
+}
+
+/// The sort key of [`cmp`]'s order.
+pub(crate) fn order_key(pairs: &[Pair]) -> crate::orderby::OrderKey {
+    use crate::orderby::OrderKey as K;
+    let mut p = pairs.to_vec();
+    hstore_order(&mut p);
+    let mut run = Vec::new();
+    for (k, v) in &p {
+        run.extend_from_slice(k.as_bytes());
+        run.extend_from_slice(v.as_deref().unwrap_or_default().as_bytes());
+    }
+    let len = |n: usize| K::Int(i128::try_from(n).unwrap_or(i128::MAX));
+    let mut parts = alloc::vec![len(run.len()), len(p.len())];
+    for (k, v) in &p {
+        parts.push(len(k.len()));
+        parts.push(len(v.as_ref().map_or(0, alloc::string::String::len)));
+        parts.push(K::Int(i128::from(v.is_none())));
+    }
+    parts.insert(0, K::Bytes(run));
+    K::Array(parts)
+}
+
+type Pair = (alloc::string::String, Option<alloc::string::String>);
 
 #[cfg(test)]
 mod tests {

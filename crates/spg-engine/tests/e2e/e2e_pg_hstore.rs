@@ -81,9 +81,10 @@ fn insert_quoted_values() {
     let Value::Hstore(pairs) = &rows[0][0] else {
         panic!()
     };
+    // in hstore's order: keys of one length by their bytes
     assert_eq!(pairs.len(), 2);
-    assert_eq!(pairs[0].1.as_deref(), Some("alice"));
-    assert_eq!(pairs[1].1.as_deref(), Some("new york"));
+    assert_eq!(pairs[0].1.as_deref(), Some("new york"));
+    assert_eq!(pairs[1].1.as_deref(), Some("alice"));
 }
 
 #[test]

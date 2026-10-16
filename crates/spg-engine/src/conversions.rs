@@ -5535,12 +5535,8 @@ pub(crate) fn coerce_value(
         }
         // v7.17.0 Phase 3.P0-39 — Text → Hstore.
         (Value::Text(s), DataType::Hstore) => match parse_hstore_str(&s) {
-            Some(pairs) => Some(Value::Hstore(pairs)),
-            None => {
-                return Err(EngineError::Eval(EvalError::TypeMismatch {
-                    detail: alloc::format!("invalid input syntax for type hstore: {s:?}"),
-                }));
-            }
+            Ok(pairs) => Some(Value::Hstore(pairs)),
+            Err(detail) => return Err(EngineError::Eval(EvalError::TypeMismatch { detail })),
         },
         // Hstore → Text canonical `"k"=>"v"` form.
         (Value::Hstore(pairs), DataType::Text) => Some(Value::text(format_hstore_str(&pairs))),
