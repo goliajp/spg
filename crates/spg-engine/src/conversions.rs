@@ -4134,7 +4134,7 @@ fn coerce_untyped_value(
 /// v7.39 (read01 round 90) — PG's 22P02 for a text value that will not parse as
 /// the target type: `invalid input syntax for type <T>: "<value>"`. The type
 /// word is PG's own spelling (`integer`, `double precision`, `boolean`, …).
-fn invalid_input_syntax(ty: &str, value: &str) -> EngineError {
+pub(crate) fn invalid_input_syntax(ty: &str, value: &str) -> EngineError {
     EngineError::Eval(EvalError::TypeMismatch {
         detail: alloc::format!("invalid input syntax for type {ty}: \"{value}\""),
     })
@@ -4197,6 +4197,17 @@ fn text_is_explicit_infinity(t: &str) -> bool {
 /// of date punctuation (digits, `- / : . space`, `+`, `T`) with at least one
 /// digit is treated as "well-formed but out of range".
 fn datetime_parse_error(ty: &str, s: &str) -> EngineError {
+    // the type's input says why, as `'s'::type` does
+    let target = match ty {
+        "date" => Some(spg_sql::ast::CastTarget::Date),
+        "timestamp" => Some(spg_sql::ast::CastTarget::Timestamp),
+        _ => None,
+    };
+    if let Some(target) = target
+        && let Err(e) = eval::cast_value(Value::text(alloc::string::String::from(s)), target)
+    {
+        return EngineError::Eval(e);
+    }
     let t = s.trim();
     let date_shaped = t.chars().any(|c| c.is_ascii_digit())
         && t.chars().all(|c| {
@@ -4842,33 +4853,24 @@ pub(crate) fn coerce_value(
                 .ok_or_else(|| datetime_parse_error("date", &s))?;
             Some(Value::Date(d))
         }
-        // v7.14.0 — MySQL DEFAULT clauses quote integer / float
-        // / boolean literals (`DEFAULT '0'`, `DEFAULT '1'`,
-        // `DEFAULT '3.14'`, `DEFAULT 'true'`). Coerce the text
-        // form to the column's numeric / bool type at DEFAULT-
-        // installation time so the storage check sees a typed
-        // value. Parse failures fall through to TypeMismatch.
-        // PG trims surrounding whitespace on numeric text input, so
-        // `'  256  '::int2` / `'  3.14  '::float8` (both of which route
-        // through this generic coerce path, unlike `::int` / `::float`
-        // that trim in the CAST helper) parse rather than error.
-        // v7.39 (read01 round 90) — a text value that fails to parse as the
-        // target numeric type is PG's 22P02 `invalid input syntax for type
-        // <T>: "<value>"`, not SPG's generic "type mismatch in column …". The
-        // Numeric arm above already worded it this way; these matched it now.
-        (Value::Text(s), DataType::SmallInt) => Some(Value::SmallInt(
-            parse_pg_int(&s)
-                .and_then(|n| i16::try_from(n).ok())
-                .ok_or_else(|| invalid_input_syntax("smallint", &s))?,
-        )),
-        (Value::Text(s), DataType::Int) => Some(Value::Int(
-            parse_pg_int(&s)
-                .and_then(|n| i32::try_from(n).ok())
-                .ok_or_else(|| invalid_input_syntax("integer", &s))?,
-        )),
-        (Value::Text(s), DataType::BigInt) => Some(Value::BigInt(
-            parse_pg_int(&s).ok_or_else(|| invalid_input_syntax("bigint", &s))?,
-        )),
+        // a quoted number or boolean (MySQL's `DEFAULT '0'`, PG's `'256'::int2`)
+        // read as the type, surrounding space trimmed; text that is not one is
+        // PG's 22P02 `invalid input syntax for type <T>`, or 22003 when too large
+        (Value::Text(s), DataType::SmallInt) => {
+            let range = i64::from(i16::MIN)..=i64::from(i16::MAX);
+            let n = crate::int_input::int_input(&s, "smallint", range)?;
+            Some(Value::SmallInt(i16::try_from(n).unwrap_or_default()))
+        }
+        (Value::Text(s), DataType::Int) => {
+            let range = i64::from(i32::MIN)..=i64::from(i32::MAX);
+            let n = crate::int_input::int_input(&s, "integer", range)?;
+            Some(Value::Int(i32::try_from(n).unwrap_or_default()))
+        }
+        (Value::Text(s), DataType::BigInt) => Some(Value::BigInt(crate::int_input::int_input(
+            &s,
+            "bigint",
+            i64::MIN..=i64::MAX,
+        )?)),
         // v7.39 (round 640) — `INSERT INTO t(x) VALUES ('11')` into an
         // `xid` column, which is how PG takes one: the literal is
         // unknown-typed and the column's input function reads it. An
@@ -6746,14 +6748,8 @@ pub(crate) fn types_unify(a: DataType, b: DataType) -> bool {
 /// `information_schema.columns.data_type`, where every array is the
 /// pseudo-name `ARRAY`; an error message names the real thing
 /// (`integer[]`).
-/// v7.39 (round 622, S05a) — the `Option<DataType>` form, which is what
-/// `Value::data_type()` returns and therefore what every "got X" error had.
-///
-/// Those errors printed it with `{:?}`, so a user asking for `upper(1)` was
-/// told the argument was `Some(Int)` — Rust's Debug for an Option wrapping an
-/// internal enum. 421 sites did this. `None` is the eval-only variants that
-/// carry no storage type (RegClass, Composite); PG calls an untyped value
-/// `unknown`, and that is what it becomes here.
+/// v7.39 (round 622, S05a) — the `Option<DataType>` form `Value::data_type()`
+/// returns: a value with no storage type is PG's `unknown`.
 pub(crate) fn pg_type_name_for_error_opt(t: Option<DataType>) -> alloc::string::String {
     match t {
         Some(t) => pg_type_name_for_error(t),

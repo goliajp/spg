@@ -14,29 +14,11 @@
     clippy::assigning_clones
 )]
 
-//! v4.3 PostgreSQL wire-protocol compatibility shim.
-//!
-//! Opt-in: set `SPG_PG_ADDR=127.0.0.1:5545` (or any host:port) and
-//! the server starts a second TCP listener that talks the simple
-//! PostgreSQL v3 wire protocol. Goal is "psql / DBeaver / Metabase
-//! can connect, browse tables, run basic queries" against the same
-//! Engine instance.
-//!
-//! This is NOT a full PG implementation — no extended-query / prepared
-//! statements, no SSL handshake (clients should use `sslmode=disable`
-//! / `sslmode=allow`), no COPY, no NOTIFY, no replication. It maps:
-//!
-//! - StartupMessage → AuthenticationCleartextPassword → PasswordMessage
-//!   → AuthenticationOk + ParameterStatus + ReadyForQuery
-//! - Q (Query) → engine.execute / execute_readonly → RowDescription +
-//!   DataRow* + CommandComplete + ReadyForQuery
-//! - X (Terminate) → close
-//!
-//! Auth uses the same RBAC user table as the native wire. The
-//! cleartext password comes through the connection — fine for
-//! docker-compose intra-network deployments (matches our
-//! out-of-scope decision to never ship TLS).
+//! The PostgreSQL v3 wire protocol, on the address `SPG_PG_ADDR` names:
+//! startup and authentication against the engine's own roles, the simple
+//! and extended query protocols, COPY, and notifications.
 
+mod bind_error;
 mod copy_context;
 mod missing;
 mod position;
@@ -44,6 +26,7 @@ mod split;
 mod tags;
 mod user_types;
 mod violation;
+use bind_error::BindError;
 use missing::parse_error_position;
 pub(crate) use split::split_top_level_statements;
 use user_types::{encode_binary_node, enum_oids, wire_types};
@@ -2104,8 +2087,13 @@ fn run_pg_session(
                         portals.insert(portal.0.clone(), portal.1);
                         send_msg(&mut wbuf, b'2', &[])?; // BindComplete
                     }
-                    Err(msg) => {
+                    Err(BindError::Protocol(msg)) => {
                         send_error(&mut wbuf, "42601", &msg)?;
+                        ext_error = true;
+                    }
+                    Err(BindError::Value(e)) => {
+                        let (sqlstate, msg) = engine_error_to_wire(&e);
+                        send_error(&mut wbuf, &sqlstate, &msg)?;
                         ext_error = true;
                     }
                 }
@@ -3958,7 +3946,7 @@ fn handle_bind(
     body: &[u8],
     prepared: &std::collections::HashMap<String, PreparedStmt>,
     user_type: &dyn Fn(u32) -> Option<spg_engine::WireType>,
-) -> Result<(String, Portal), String> {
+) -> Result<(String, Portal), BindError> {
     let mut cur = 0;
     let portal_name = read_cstring(body, &mut cur)
         .ok_or("Bind: portal name not UTF-8")?
@@ -3996,7 +3984,8 @@ fn handle_bind(
         return Err(format!(
             "bind message supplies {param_count} parameters, but prepared statement \"{}\" requires {}",
             stmt_name, stmt.placeholder_count
-        ));
+        )
+        .into());
     }
     // v6.1.1: decode text params into typed `Value`s on the spot.
     // SQL NULL → `Value::Null`. Anything numeric-looking → the
@@ -4041,7 +4030,7 @@ fn handle_bind(
             continue;
         }
         if fmt != 0 {
-            return Err(format!("Bind: unsupported parameter format code {fmt}"));
+            return Err(format!("Bind: unsupported parameter format code {fmt}").into());
         }
         let s = std::str::from_utf8(&body[cur..cur + len])
             .map_err(|_| "Bind: text parameter not valid UTF-8".to_string())?;
@@ -4063,7 +4052,11 @@ fn handle_bind(
         // for a string unless it is told otherwise, so this is the
         // ordinary road.
         let oid = stmt.param_type_oids.get(i).copied().unwrap_or(0);
-        params.push(text_param_to_value_typed(s, oid));
+        let v = match spg_engine::param_from_text(s, oid, i + 1) {
+            Some(read) => read.map_err(BindError::Value)?,
+            None => text_param_to_value_typed(s, oid),
+        };
+        params.push(v);
         cur += len;
     }
     // v7.39 (binary results) — trailing result-format codes: count
@@ -7633,11 +7626,12 @@ fn send_error_full(
     body.extend_from_slice(sqlstate.as_bytes());
     body.push(0);
     // a trailing CONTEXT, DETAIL and HINT each go in their own field
+    // contexts nested one in another are lines of one field, innermost first
     let (msg, written_context) = match msg.split_once("\nCONTEXT:  ") {
-        Some((m, c)) => (m, Some(c)),
+        Some((m, c)) => (m, Some(c.replace("\nCONTEXT:  ", "\n"))),
         None => (msg, None),
     };
-    let context = context.or(written_context);
+    let context = context.or(written_context.as_deref());
     let (msg, internal) = spg_engine::error_fields::take_internal_query(msg);
     let (main, detail, hint) = spg_engine::sqlstate::split_detail_and_hint(msg);
     let (main, named) = spg_engine::error_fields::take_named(main);

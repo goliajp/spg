@@ -45,6 +45,7 @@ mod attribute_calls;
 mod auto_counter;
 mod baregroup;
 mod bind_names;
+mod bind_params;
 pub mod brin;
 mod bytebudget;
 mod cancel;
@@ -110,6 +111,7 @@ mod index_access;
 mod index_def;
 mod info_schema;
 mod info_schema_columns;
+mod int_input;
 mod procedure;
 mod role_deps;
 mod routine_defaults;
@@ -228,6 +230,7 @@ pub mod subscriptions;
 mod substitute;
 mod system_catalog;
 mod system_columns;
+pub use bind_params::param_from_text;
 pub use system_catalog::{column_atttypmod, pg_atttypmod};
 pub use wire_types::{WireNode, WireType, wire_node};
 mod table_access;
@@ -1047,20 +1050,9 @@ pub(crate) struct SessionBag {
     /// MySQL's.
     pub(crate) mysql_only_full_group_by: bool,
     /// v7.38.18 (C12) — the MySQL diagnostics area: what the last
-    /// warning-generating statement bent, ready for `SHOW WARNINGS`
-    /// and `@@warning_count`.
-    ///
-    /// The value-bending half has been byte-for-byte MySQL's since
-    /// v7.39 round 470 — `INSERT INTO t (i, s) VALUES ('abc', 'toolong')`
-    /// stores `0` and `'too'` exactly as MySQL 9.7.2 does. What was
-    /// missing is that MySQL TELLS you: `Warning 1265 Data truncated
-    /// for column 's' at row 1`. An application that checks
-    /// `@@warning_count` after an insert had no way to learn that its
-    /// data had been changed.
-    ///
-    /// Cleared by the next statement that can produce warnings, which
-    /// is MySQL's rule; `SHOW WARNINGS` and `SELECT @@warning_count`
-    /// read it without clearing.
+    /// warning-generating statement bent (`Warning 1265 Data truncated`),
+    /// for `SHOW WARNINGS` and `@@warning_count`. Cleared by the next
+    /// statement that can warn; reading it does not clear it.
     pub(crate) mysql_warnings: Vec<MysqlWarning>,
     pub(crate) prepared_statements: BTreeMap<String, PreparedSqlStatement>,
     /// v7.39 (round 499) — the value `nextval` last returned IN THIS

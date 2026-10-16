@@ -410,16 +410,9 @@ pub fn cast_value_ref_in(
             // now (`reg_names`) — and so is every other text it becomes.
             _ => value_to_text(&v),
         })),
-        // v7.39 (round 254) — the integer targets refuse a NUMERIC special
-        // outright (PG: `cannot convert NaN to integer`); without this the
-        // arms below read the special's canonical mantissa and answered 0.
-        // The float / numeric targets pass it through instead — handled in
-        // their own arms, which now consult `kind`.
-        // v7.39 (round 343) — an OID-typed reference casts to an integer
-        // the way PG's do (`'t'::regclass::bigint` is 27830 there). SPG
-        // reported `cannot cast None to bigint`: the integer path read the
-        // value's storage DataType, which these two deliberately do not
-        // have, and the message leaked that `None` to the client.
+        // the integer targets refuse a NUMERIC special (`cannot convert NaN
+        // to integer`); an OID-typed reference casts to an integer as PG's
+        // do (`'t'::regclass::bigint`)
         CastTarget::BigInt | CastTarget::Int
             if matches!(
                 v,
@@ -2299,12 +2292,10 @@ fn cast_numeric_to_int(v: Value) -> Result<Value, EvalError> {
                     detail: "integer out of range".into(),
                 })
         }
-        Value::Text(s) => crate::conversions::parse_pg_int(&s)
-            .and_then(|n| i32::try_from(n).ok())
-            .map(Value::Int)
-            .ok_or_else(|| EvalError::TypeMismatch {
-                detail: format!("invalid input syntax for type integer: {s:?}"),
-            }),
+        Value::Text(s) => {
+            let range = i64::from(i32::MIN)..=i64::from(i32::MAX);
+            text_int(&s, "integer", range).map(|n| Value::Int(i32::try_from(n).unwrap_or_default()))
+        }
         Value::Bool(b) => Ok(Value::Int(i32::from(b))),
         // v7.39 (read01 char.c) — ("char")::int is the byte value.
         // 9.0.0 — `"char"` is a signed byte: PG 18.6 answers -128 for
@@ -2331,6 +2322,16 @@ fn cast_numeric_to_int(v: Value) -> Result<Value, EvalError> {
             ),
         }),
     }
+}
+
+/// An integer's text, read as PostgreSQL's input function reads it.
+fn text_int(s: &str, ty: &str, range: core::ops::RangeInclusive<i64>) -> Result<i64, EvalError> {
+    crate::int_input::int_input(s, ty, range).map_err(|e| match e {
+        crate::EngineError::Eval(inner) => inner,
+        other => EvalError::TypeMismatch {
+            detail: format!("{other}"),
+        },
+    })
 }
 
 fn cast_numeric_to_bigint(v: Value) -> Result<Value, EvalError> {
@@ -2374,12 +2375,7 @@ fn cast_numeric_to_bigint(v: Value) -> Result<Value, EvalError> {
                     detail: format!("numeric {rounded} does not fit in bigint"),
                 })
         }
-        Value::Text(s) => crate::conversions::parse_pg_int(&s)
-            .map(Value::BigInt)
-            .ok_or_else(|| EvalError::TypeMismatch {
-                // v7.39 (round 324, V42) — PG's wording.
-                detail: format!("invalid input syntax for type bigint: \"{s}\""),
-            }),
+        Value::Text(s) => text_int(&s, "bigint", i64::MIN..=i64::MAX).map(Value::BigInt),
         Value::Bool(b) => Ok(Value::BigInt(i64::from(b))),
         // PG `bit`/`varbit` → bigint is the MSB-first bit value.
         Value::BitString { nbits, bytes } => Ok(Value::BigInt(

@@ -79,24 +79,10 @@ pub(crate) enum Step {
     /// Comparison whose operands referenced a CaseInsensitive
     /// column: ASCII-fold Text operands first (decided at compile
     /// time; the interpreter re-decides per row).
-    /// v7.38.18 — the comparison's collation decides TWO things and the
-    /// step carries both: whether to fold (that is why this variant
-    /// exists) and whether trailing spaces count. `utf8mb4_bin` is
-    /// byte-wise AND `PAD SPACE`; `utf8mb4_0900_ai_ci` folds and does
-    /// NOT pad. One flag cannot say that, so `pads` is resolved once at
-    /// compile time from the collation NAME, next to the fold decision.
-    /// v7.38.19 — the third field is the collator, RESOLVED ONCE at
-    /// compile time.
-    ///
-    /// The run-time arm called `collate::compare(name, a, b)`, and that
-    /// function parses the locale string and builds a whole ICU
-    /// `Collator` on **every call** — so once per row. It is the same
-    /// defect v7.38.18 fixed for sorting, where `Collated` was
-    /// introduced for exactly this reason and the scan-filter path was
-    /// never connected to it.
-    ///
-    /// Measured, 200,000 rows, `WHERE kind < 'd'`, interleaved on one
-    /// box: SPG 62.5 ms against PostgreSQL 18.4's 3.25 ms.
+    /// The collation decides whether to fold and whether trailing spaces
+    /// count (`pads`), both resolved at compile time from its name, and the
+    /// collator is built once here, not per row (which made a 200,000-row
+    /// filter 62.5 ms against PostgreSQL's 3.25 ms).
     BinaryCi(
         BinOp,
         crate::collate::TextCompare,
@@ -793,7 +779,17 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
             // not exist", so this shape leaves for the tree evaluator, whose Binary arm has the
             // Exprs and rewrites the error. Compile-time and failure-only: a literal that parses
             // stays on the VM path and costs nothing.
-            if cmp && unparseable_numeric_literal_cmp(lhs, rhs, ctx) {
+            // and a relative word (`d = 'today'`), which only the tree
+            // evaluator reads against the clock
+            let relative = |l: &Expr| {
+                matches!(l, Expr::Literal(spg_sql::ast::Literal::String(w))
+                    if crate::eval::relative_dates::is_relative_word(w))
+            };
+            if cmp
+                && (unparseable_numeric_literal_cmp(lhs, rhs, ctx)
+                    || relative(lhs)
+                    || relative(rhs))
+            {
                 steps.push(Step::Subtree(e.clone()));
                 return;
             }

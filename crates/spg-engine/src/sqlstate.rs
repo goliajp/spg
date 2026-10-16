@@ -294,8 +294,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             || msg.contains("bigint out of range")
             || msg.contains("value overflows numeric format")
             || msg.contains("OID out of range")
-            || msg.contains("is out of range for type double precision")
-            || msg.contains("is out of range for type real")
+            || msg.contains("\" is out of range for type ")
             // v7.39 (read01 orderedsetaggs.c) — percentile fraction range.
             || msg.contains("is not between 0 and 1")
             // r193 — numeric(p,s) precision overflow (PG's exact text).

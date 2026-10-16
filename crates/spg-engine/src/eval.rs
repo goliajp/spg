@@ -1,19 +1,5 @@
-//! Expression evaluator. Given a parsed `Expr`, a `Row`, and the row's column
-//! schema, produce a `Value`. v0.4 implements:
-//!
-//! - literals
-//! - column lookups (bare and qualified `t.col`)
-//! - unary minus / NOT
-//! - binary arithmetic, comparison, AND, OR
-//! - numeric widening (`Int → BigInt → Float`) at evaluation time
-//! - SQL three-valued logic for NULL:
-//!     * any arithmetic / comparison op with a NULL operand → NULL
-//!     * `TRUE OR NULL` → TRUE, `FALSE OR NULL` → NULL,
-//!     * `FALSE AND NULL` → FALSE, `TRUE AND NULL` → NULL,
-//!     * `NOT NULL` → NULL
-//!
-//! v0.4 deliberately does *not* implement: function calls, string
-//! concatenation, IS NULL / IS NOT NULL, BETWEEN, IN, etc. Those come later.
+//! Expression evaluator: a parsed `Expr` over a `Row` and the row's column
+//! schema gives a `Value`, with SQL's three-valued logic for NULL.
 
 use alloc::borrow::Cow;
 use alloc::format;
@@ -5667,8 +5653,17 @@ pub fn eval_expr(
                     if lc.as_ref().is_null() || rc.as_ref().is_null() {
                         return Ok(Value::Null);
                     }
-                    return compare(*op, lc.as_ref(), rc.as_ref()).map_err(|e| {
-                        unknown_literal_cmp_error(e, lhs, rhs, lc.as_ref(), rc.as_ref())
+                    return compare(*op, lc.as_ref(), rc.as_ref()).or_else(|e| {
+                        relative_dates::compare(*op, lhs, rhs, lc.as_ref(), rc.as_ref(), ctx)
+                            .unwrap_or_else(|| {
+                                Err(unknown_literal_cmp_error(
+                                    e,
+                                    lhs,
+                                    rhs,
+                                    lc.as_ref(),
+                                    rc.as_ref(),
+                                ))
+                            })
                     });
                 }
                 let (l, r) = collation_fold_for_compare(

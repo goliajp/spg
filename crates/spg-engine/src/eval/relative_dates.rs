@@ -3,10 +3,10 @@
 //! is the session's calendar day, `now` its current instant, and a time of
 //! day may follow a day word (`'today 10:00'`).
 
-use spg_sql::ast::CastTarget;
+use spg_sql::ast::{BinOp, CastTarget, Expr};
 use spg_storage::{DataType, Value};
 
-use super::EvalContext;
+use super::{EvalContext, EvalError};
 
 const DAY: i64 = 86_400_000_000;
 
@@ -92,12 +92,17 @@ pub(super) fn relative_date(
 
 /// The cast that reads `text`, a relative date word, as a value of `ty`;
 /// none for other text or a type that is not a date or a time.
+/// Whether `text` starts with one of the relative words.
+pub(crate) fn is_relative_word(text: &str) -> bool {
+    text.split_whitespace().next().is_some_and(|word| {
+        ["now", "today", "tomorrow", "yesterday"]
+            .iter()
+            .any(|w| word.eq_ignore_ascii_case(w))
+    })
+}
+
 pub(crate) fn relative_word_target(text: &str, ty: DataType) -> Option<CastTarget> {
-    let word = text.split_whitespace().next()?;
-    if !["now", "today", "tomorrow", "yesterday"]
-        .iter()
-        .any(|w| word.eq_ignore_ascii_case(w))
-    {
+    if !is_relative_word(text) {
         return None;
     }
     Some(match ty {
@@ -108,4 +113,34 @@ pub(crate) fn relative_word_target(text: &str, ty: DataType) -> Option<CastTarge
         DataType::TimeTz => CastTarget::Named(alloc::string::String::from("timetz")),
         _ => return None,
     })
+}
+
+/// A date or timestamp compared with a string constant that is a relative
+/// word (`d = 'today'`): the word read against the transaction clock, as
+/// PostgreSQL reads the constant through the type's input. Off the hot
+/// path: only a comparison that failed comes here.
+#[cold]
+pub(super) fn compare(
+    op: BinOp,
+    lhs: &Expr,
+    rhs: &Expr,
+    l: &Value<'_>,
+    r: &Value<'_>,
+    ctx: &EvalContext<'_>,
+) -> Option<Result<Value<'static>, EvalError>> {
+    let read = |e: &Expr, other: &Value<'_>| {
+        let Expr::Literal(spg_sql::ast::Literal::String(word)) = e else {
+            return None;
+        };
+        let target = match other {
+            Value::Date(_) => CastTarget::Date,
+            Value::Timestamp(_) => CastTarget::Timestamp,
+            _ => return None,
+        };
+        relative_date(word, &target, ctx)
+    };
+    if let Some(v) = read(rhs, l) {
+        return Some(super::compare(op, l, &v));
+    }
+    read(lhs, r).map(|v| super::compare(op, &v, r))
 }

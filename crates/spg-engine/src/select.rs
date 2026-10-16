@@ -701,23 +701,9 @@ impl Engine {
         // 4) Build extended schema: original columns + synthetic.
         let mut ext_cols = schema_cols.clone();
         for (i, wnode) in window_nodes.iter().enumerate() {
-            // v7.39.12 — the synthetic column carries the window call's
-            // TYPE.
-            //
-            // The comment here said "type doesn't matter for projection
-            // eval", and for the eval it does not — the values are
-            // already computed. It is the type that travels in the
-            // RowDescription, and psql aligns a column by that: on
-            // `SELECT count(*) AS plaincnt, count(*) OVER () AS wincnt`
-            // PostgreSQL right-aligns both and SPG left-aligned the
-            // second, because the first was bigint and the second was
-            // this `Text`. `\gdesc` — which asks the extended
-            // protocol's Describe — reported the right type for both,
-            // so the two descriptions of one column disagreed.
-            //
-            // Reported by sentori against 7.39.11, found by the
-            // alignment. Text stays as the fallback for a call whose
-            // type this build cannot name, which is what it was.
+            // the synthetic column carries the window call's type, which the
+            // RowDescription reports (psql aligns by it); text where this
+            // build cannot name it
             let ty =
                 crate::describe::describe_expr_type(wnode, schema_cols).unwrap_or(DataType::Text);
             ext_cols.push(ColumnSchema::new(alloc::format!("__win_{i}"), ty, true));
@@ -14257,6 +14243,10 @@ impl crate::Engine {
             collect(&o.expr, &mut pairs);
         }
         for (ty, lit) in pairs {
+            // a relative word is read when the statement runs
+            if crate::eval::relative_dates::relative_word_target(&lit, ty).is_some() {
+                continue;
+            }
             if let Err(EngineError::Eval(ev)) =
                 crate::conversions::coerce_value(spg_storage::Value::text(lit), ty, "", 0)
             {

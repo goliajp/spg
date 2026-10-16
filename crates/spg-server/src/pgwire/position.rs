@@ -99,6 +99,10 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     .or_else(|| msg.strip_prefix("invalid input value for enum "))
                     .or_else(|| bare_msg.strip_prefix("malformed array literal: "))
                     .or_else(|| bare_msg.strip_prefix("date/time field value out of range: "))
+                    .or_else(|| {
+                        let out_of_range = |r: &&str| r.contains("\" is out of range for type ");
+                        bare_msg.strip_prefix("value ").filter(out_of_range)
+                    })
                     .and_then(|rest| rest.split('"').nth(1))
                 {
                     let at = spg_sql::parser::string_literal_position(
