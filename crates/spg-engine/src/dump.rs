@@ -14,6 +14,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+mod types;
+
 impl Engine {
     /// Serialize every user table (schema, constraints, data), index
     /// and view to SQL the engine itself re-executes.
@@ -23,6 +25,8 @@ impl Engine {
     /// cannot express round-trip-safely.
     pub fn dump_sql(&mut self) -> Result<String, EngineError> {
         let mut out = String::from("-- spg dump (self-consistent form)\n");
+        out.push_str(&types::schemas(self.active_catalog()));
+        out.push_str(&types::types(self.active_catalog()));
         let mut tables = self.active_catalog().table_names();
         tables.retain(|t| !t.starts_with("__spg_"));
         tables.sort();
@@ -35,10 +39,17 @@ impl Engine {
             let schema = t.schema().clone();
             let mut lines: Vec<String> = Vec::new();
             for c in &schema.columns {
-                let mut line = format!("  {} {}", quote_ident(&c.name), ddl_type(c.ty));
-                if let Some(e) = &c.user_enum_type {
-                    line = format!("  {} {}", quote_ident(&c.name), quote_ident(e));
-                }
+                let user = (c.user_domain_type.as_deref())
+                    .or(c.user_enum_type.as_deref())
+                    .or(c.user_composite_type.as_deref());
+                let ty = match user {
+                    Some(u) if crate::conversions::array_element_type(c.ty).is_some() => {
+                        format!("{}[]", types::qualified(u))
+                    }
+                    Some(u) => types::qualified(u),
+                    None => ddl_type(c.ty),
+                };
+                let mut line = format!("  {} {ty}", quote_ident(&c.name));
                 // v7.38.18 — the column's collation. It was never
                 // emitted, so a column declared `COLLATE "en_US.utf8"`
                 // came back byte-ordered after a dump/restore and every
@@ -81,7 +92,7 @@ impl Engine {
             }
             out.push_str(&format!(
                 "CREATE TABLE {} (\n{}\n);\n",
-                quote_ident(name),
+                types::qualified(name),
                 lines.join(",\n")
             ));
         }
@@ -89,7 +100,7 @@ impl Engine {
         // ── data — through the engine's own SELECT, so visibility and
         // rendering are the engine's, not this module's ─────────────
         for name in &tables {
-            let rows = match self.execute(&format!("SELECT * FROM {}", quote_ident(name)))? {
+            let rows = match self.execute(&format!("SELECT * FROM {}", types::qualified(name)))? {
                 QueryResult::Rows { rows, .. } => rows,
                 _ => continue,
             };
@@ -107,7 +118,7 @@ impl Engine {
                     .collect();
                 out.push_str(&format!(
                     "INSERT INTO {} VALUES {};\n",
-                    quote_ident(name),
+                    types::qualified(name),
                     tuples.join(", ")
                 ));
             }
@@ -115,7 +126,8 @@ impl Engine {
 
         // ── secondary indexes, via the engine's own pg_indexes ──────
         if let QueryResult::Rows { rows, .. } = self.execute(
-            "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' ORDER BY indexname",
+            "SELECT indexdef FROM pg_indexes WHERE schemaname NOT IN \
+             ('pg_catalog', 'information_schema') ORDER BY schemaname, indexname",
         )? {
             for r in rows {
                 let def = crate::eval::value_to_text(&r.values[0]);
@@ -134,7 +146,7 @@ impl Engine {
             if name.starts_with("__spg_") {
                 continue;
             }
-            views.push((v.name.clone(), v.columns.clone(), v.body.clone()));
+            views.push((name.clone(), v.columns.clone(), v.body.clone()));
         }
         views.sort();
         for (name, columns, body) in views {
@@ -152,7 +164,7 @@ impl Engine {
             };
             out.push_str(&format!(
                 "CREATE VIEW {}{cols} AS {body};\n",
-                quote_ident(&name)
+                types::qualified(&name)
             ));
         }
         Ok(out)
