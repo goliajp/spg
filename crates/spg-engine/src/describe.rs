@@ -1,38 +1,17 @@
-//! v6.3.3 — Describe statement pre-Execute.
+//! v6.3.3 — Describe statement pre-Execute: a prepared statement's
+//! parameter types and output columns, without running it.
 //!
-//! Given a `Statement` returned by `Engine::prepare()`, compute
-//! `(parameter_oids, output_columns)` without executing the
-//! statement.
-//!
-//! Implementation policy:
-//! - `parameter_oids`: count distinct `$N` placeholders in the AST
-//!   and return a Vec<u32> of zeros (oid=0 = "let the server infer
-//!   at Bind time"). PG drivers happily accept this.
-//! - `output_columns`: resolve the FROM namespace — table, view,
-//!   CTE, derived table, and every joined relation — then describe
-//!   each SELECT item against it. Anything that cannot be resolved
-//!   collapses the whole list to empty, which the pgwire layer maps
-//!   to a `NoData` reply.
-//!
-//! v7.39 (round 462) — "complex shapes degrade to NoData, which
-//! drivers tolerate" was wrong, and the cost was silent.
-//!
-//! Execute never sends a RowDescription (Describe owns it), so a
-//! shape Describe cannot resolve reaches an extended-protocol client
-//! as data rows with NO column metadata at all. Measured against
-//! PG18 over sqlx: a view, a JOIN, a derived table, a UNION, a CTE
-//! and every system catalog view all declared zero columns, so
-//! `row.get(0)` was out of bounds on rows that plainly carried
-//! values. Only a bare single-table SELECT worked. PG18 declares all
-//! of them.
-//!
-//! Describe and execution must therefore agree by construction —
-//! [`crate::tests`] pins the two against each other over a shape
-//! corpus so a future shape cannot drift the way views did.
+//! Execute sends no RowDescription (Describe owns it), so a shape Describe
+//! cannot resolve reaches an extended-protocol client as rows with no
+//! column metadata. The FROM namespace — table, view, CTE, derived table,
+//! every joined relation — is resolved and each item described against
+//! it; [`crate::tests`] pins Describe and execution against each other
+//! over a shape corpus.
 
 mod bits;
 mod concat;
 mod lateral;
+mod params;
 mod qualified_star;
 pub(crate) mod series;
 mod set_types;
@@ -126,6 +105,44 @@ fn dml_returning_columns(
     describe_select_items(items, &t.schema().columns, catalog, typing)
 }
 
+/// The columns `s`'s FROM puts in scope, and how many each item gives;
+/// `None` when an item cannot be described.
+pub(crate) fn from_namespace(
+    s: &SelectStatement,
+    catalog: &Catalog,
+    typing: Typing,
+    ctes: &[&spg_sql::ast::Cte],
+    depth: usize,
+) -> Option<(Vec<ColumnSchema>, Vec<usize>)> {
+    let mut widths = Vec::new();
+    let ns = match &s.from {
+        None => Vec::new(),
+        Some(from) => {
+            let mut ns = relation_columns(&from.primary, catalog, typing, ctes, depth)?;
+            widths.push(ns.len());
+            for j in &from.joins {
+                let t = &j.table;
+                let lateral = t.lateral_subquery.as_deref().and_then(|sub| {
+                    lateral::columns(
+                        sub,
+                        &t.unnest_column_aliases,
+                        &ns,
+                        catalog,
+                        typing,
+                        ctes,
+                        depth,
+                    )
+                });
+                let cols = lateral.or_else(|| relation_columns(t, catalog, typing, ctes, depth))?;
+                widths.push(cols.len());
+                ns.extend(cols);
+            }
+            ns
+        }
+    };
+    Some((ns, widths))
+}
+
 /// Output columns of one SELECT, resolved against `catalog` plus any
 /// CTEs already in scope from an enclosing query.
 pub(crate) fn describe_select_columns(
@@ -145,38 +162,8 @@ pub(crate) fn describe_select_columns(
 
     // No FROM (`SELECT 1::INT AS one`) → describe items against an
     // empty namespace; literal / cast / function items still resolve.
-    let mut widths = Vec::new();
-    let ns = match &s.from {
-        None => Vec::new(),
-        Some(from) => {
-            let Some(mut ns) = relation_columns(&from.primary, catalog, typing, &ctes, depth)
-            else {
-                return Vec::new();
-            };
-            widths.push(ns.len());
-            for j in &from.joins {
-                let t = &j.table;
-                let lateral = t.lateral_subquery.as_deref().and_then(|sub| {
-                    lateral::columns(
-                        sub,
-                        &t.unnest_column_aliases,
-                        &ns,
-                        catalog,
-                        typing,
-                        &ctes,
-                        depth,
-                    )
-                });
-                let Some(cols) =
-                    lateral.or_else(|| relation_columns(t, catalog, typing, &ctes, depth))
-                else {
-                    return Vec::new();
-                };
-                widths.push(cols.len());
-                ns.extend(cols);
-            }
-            ns
-        }
+    let Some((ns, widths)) = from_namespace(s, catalog, typing, &ctes, depth) else {
+        return Vec::new();
     };
     let star = |i: &SelectItem| matches!(i, SelectItem::QualifiedWildcard(_));
     let out = match s.from.as_ref().filter(|f| !f.joins.is_empty()) {
@@ -1191,7 +1178,7 @@ pub(crate) fn describe_expr_in(
                 .chain(else_branch.as_deref());
             let probe = arms
                 .clone()
-                .find(|e| !matches!(e, Expr::Literal(Literal::Null)))
+                .find(|e| !matches!(e, Expr::Literal(Literal::Null) | Expr::Placeholder(_)))
                 .or_else(|| arms.next())?;
             let inner = describe_expr_in(probe, schema_cols, cat)?;
             Some(ExprShape {
@@ -1231,8 +1218,15 @@ pub(crate) fn describe_expr_in(
                 }),
                 B::Concat => concat::shape(lhs, rhs, schema_cols, cat),
                 _ => {
-                    let mut ty = describe_expr_in(lhs, schema_cols, cat)?.ty;
-                    if matches!(op, B::Add | B::Sub | B::Mul | B::Div | B::Mod)
+                    let arithmetic = matches!(op, B::Add | B::Sub | B::Mul | B::Div | B::Mod);
+                    // a parameter takes the other operand's type
+                    let first = match lhs.as_ref() {
+                        Expr::Placeholder(_) if arithmetic => rhs,
+                        _ => lhs,
+                    };
+                    let mut ty = describe_expr_in(first, schema_cols, cat)?.ty;
+                    if arithmetic
+                        && !matches!(rhs.as_ref(), Expr::Placeholder(_))
                         && let Some(r) = describe_expr_in(rhs, schema_cols, cat)
                     {
                         ty = set_types::wider(ty, r.ty);
@@ -1761,14 +1755,15 @@ fn collect_parameter_oids(stmt: &Statement, catalog: &Catalog) -> Vec<u32> {
     if max == 0 {
         return Vec::new();
     }
-    // PG ParameterDescription is one OID per declared $N.
-    //
-    // A placeholder the context types (`col <op> $N`, an INSERT / UPDATE
-    // target) gets that column's type, which binary clients check; any
-    // other is TEXT, never 0: sqlx answers oid 0 with a pg_type query whose
-    // own placeholder is oid 0, recursing until the stack overflows.
-    let mut oids = alloc::vec![25u32; max as usize];
-    infer_placeholder_oids(stmt, catalog, &mut oids);
+    // A placeholder nothing types is TEXT, never 0: sqlx answers oid 0
+    // with a pg_type query whose own placeholder is oid 0, recursing until
+    // the stack overflows.
+    let mut oids = params::deduce(stmt, catalog, usize::from(max));
+    for o in &mut oids {
+        if *o == 0 {
+            *o = 25;
+        }
+    }
     oids
 }
 
@@ -1872,14 +1867,6 @@ fn wire_oid_for(ty: DataType) -> u32 {
 }
 
 /// v7.39 — best-effort placeholder typing from column context.
-fn infer_placeholder_oids(stmt: &Statement, catalog: &Catalog, oids: &mut [u32]) {
-    walk_placeholder_type_contexts(stmt, catalog, &mut |n, oid| {
-        if let Some(slot) = oids.get_mut((n as usize).saturating_sub(1)) {
-            *slot = oid;
-        }
-    });
-}
-
 /// v7.38.4 — one walk over every context that gives a placeholder a type,
 /// handing each (parameter number, deduced OID) to the visitor. Inference
 /// and conflict detection ride the same walk so they cannot disagree about

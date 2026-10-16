@@ -154,6 +154,21 @@ fn column(cat: &Catalog, col: &ColumnSchema, top: bool, depth: u8) -> Option<Wir
 }
 
 impl Engine {
+    /// The type a user type's oid names on the wire, its array's too; `None`
+    /// for an oid that is not one.
+    #[must_use]
+    pub fn wire_type_of_oid(&self, oid: u32) -> Option<WireType> {
+        let cat = self.active_catalog();
+        if let Some(k) = cat.object_for_oid(OidClass::Type, oid) {
+            return of_key(cat, k, 0);
+        }
+        let k = cat.object_for_oid(OidClass::ArrayType, oid)?;
+        Some(WireType::Array {
+            oid,
+            elem: Box::new(of_key(cat, k, 0)?),
+        })
+    }
+
     /// Each result column's type on the wire; `None` where its stored type
     /// stands.
     #[must_use]

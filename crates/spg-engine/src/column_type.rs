@@ -230,21 +230,35 @@ pub(crate) fn projected_user_type(
             || cat.domain_types().contains_key(k)
             || cat.composite_types().contains_key(k)
     };
-    let key = if holds(name) {
-        String::from(name)
-    } else {
-        match cat.user_type_key(name) {
-            Some(k) => k,
-            None => return out,
+    let find = |n: &str| {
+        if holds(n) {
+            Some(String::from(n))
+        } else {
+            cat.user_type_key(n)
         }
     };
+    // a cast to an array of a user type: stored as its columns are
+    let (key, array) = match (find(name), name.strip_suffix("_array")) {
+        (Some(k), _) => (k, false),
+        (None, Some(stem)) => match find(stem) {
+            Some(k) => (k, true),
+            None => return out,
+        },
+        (None, None) => return out,
+    };
+    let text_array = array.then_some(spg_storage::DataType::TextArray);
     if cat.enum_types().contains_key(&key) {
+        out.stored_as = text_array;
         out.enum_type = Some(key);
     } else if let Some(d) = cat.domain_types().get(&key) {
-        out.stored_as = Some(own.map_or(d.base_type, |c| c.ty));
+        out.stored_as = if array {
+            crate::user_type_arrays::array_of(d.base_type)
+        } else {
+            Some(own.map_or(d.base_type, |c| c.ty))
+        };
         out.domain_type = Some(key);
     } else {
-        out.stored_as = Some(spg_storage::DataType::Jsonb);
+        out.stored_as = text_array.or(Some(spg_storage::DataType::Jsonb));
         out.composite_type = Some(key);
     }
     out

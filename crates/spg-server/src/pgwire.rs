@@ -153,25 +153,11 @@ pub fn spawn_listener(
     Ok(local)
 }
 
-/// v7.33 (D, autorun) — the PG-wire simple-query ('Q') handler, split
-/// out of `handle_conn` (~195 of its ~528 lines). SET / SHOW / COPY
-/// intercepts, the canned-probe answers, then execute + WAL/snapshot
-/// persist + result emit. Touches only the simple-query connection
-/// state (tx_state, settings) — never the extended-protocol prepared/
-/// portal maps. Each former `continue` is a normal `Ok(())` return;
-/// the caller loops to the next message. Pure extraction.
-///
-/// v7.37.43-T4 — multi-statement dispatch. When the SQL body contains
-/// N > 1 top-level statements (the canonical `sqlx::migrate!()`
-/// input shape — every sentori migration file ships as a multi-stmt
-/// script), each statement is dispatched in order through the inner
-/// handler with exactly one ReadyForQuery + one TCP flush at the end
-/// (PG protocol §53.2.2). Mid-script COPY (which would need a
-/// multi-frame interaction the captured wbuf can't proxy) is
-/// rejected with SQLSTATE `0A000`. The single-stmt path is
-/// unchanged — perf-critical PG-wire workloads (probes, pool
-/// keepalives, sqlx extended-protocol prepared queries) never enter
-/// the multi-stmt branch.
+/// The simple-query ('Q') handler: SET / SHOW / COPY intercepts, the canned
+/// probe answers, then execute, persist and emit. A message of several
+/// statements runs them in order with one ReadyForQuery and one flush at
+/// the end; COPY in the middle of one is refused (0A000), its
+/// sub-protocol needing the socket.
 #[allow(clippy::too_many_arguments)]
 fn handle_pg_simple_query(
     stream: &mut dyn ReadWrite,
@@ -549,28 +535,11 @@ fn handle_pg_simple_query(
             None
         }
     };
-    // v7.39 (read01 round 84) — the streaming SELECT fast path reads through a
-    // read lock against the COMMITTED base tables; it does not thread an open
-    // transaction's uncommitted working set. So inside an explicit `BEGIN … `
-    // block a SELECT streamed here could not see the transaction's own prior
-    // INSERT / UPDATE / DELETE — `BEGIN; INSERT …; SELECT count(*)` returned 0
-    // over the wire (read-your-own-writes broken), and a follow-up write then
-    // tripped a duplicate-key error against the row it "could not see". The
-    // embedded API never hit this because it always uses the materialising
-    // `execute_with_role` path. When THIS connection is in a transaction, skip
-    // streaming and fall to that path, which respects the transaction snapshot.
-    //
-    // The witness is the PER-CONNECTION tx_state, not the engine's global
-    // in_transaction(): the engine is shared across connections, so a global
-    // check would misfire — an autocommit read on one connection would be
-    // dragged onto the write path (and see uncommitted data) merely because a
-    // DIFFERENT connection had a transaction open.
-    // v7.39 (read01 round 85 follow-up) — 'T' is an open transaction, 'E' is an
-    // ABORTED one (a statement errored inside it). Both must route reads to the
-    // firewalled write path: 'T' so a SELECT sees the transaction's own writes
-    // (round 84), 'E' so a SELECT / SHOW in an aborted block is rejected with
-    // 25P02 instead of silently running against committed data. The read-only
-    // `&self` path checks neither.
+    // the streaming fast path reads the committed tables: in this
+    // connection's open transaction ('T') a SELECT must see the
+    // transaction's own writes, and in an aborted one ('E') be refused with
+    // 25P02, so both take the materialising path. The connection's own
+    // state, not any transaction in the shared engine, decides.
     let conn_in_tx = matches!(*tx_state, b'T' | b'E');
     if streaming_select_attempt.is_some() && !conn_in_tx {
         let engine_lock = crate::handles::read(state)
@@ -2125,7 +2094,12 @@ fn run_pg_session(
             // Bind (B): create a portal with parameter values
             // substituted into the prepared statement's SQL.
             b'B' => {
-                match handle_bind(body, &prepared) {
+                let user_type = |oid| {
+                    crate::handles::read(state).ok().and_then(|mut e| {
+                        e.seeing_tx(conn_state.tx_id, |e| e.wire_type_of_oid(oid))
+                    })
+                };
+                match handle_bind(body, &prepared, &user_type) {
                     Ok(portal) => {
                         portals.insert(portal.0.clone(), portal.1);
                         send_msg(&mut wbuf, b'2', &[])?; // BindComplete
@@ -3983,6 +3957,7 @@ fn count_placeholders(sql: &str) -> u16 {
 fn handle_bind(
     body: &[u8],
     prepared: &std::collections::HashMap<String, PreparedStmt>,
+    user_type: &dyn Fn(u32) -> Option<spg_engine::WireType>,
 ) -> Result<(String, Portal), String> {
     let mut cur = 0;
     let portal_name = read_cstring(body, &mut cur)
@@ -4053,7 +4028,14 @@ fn handle_bind(
         if fmt == 1 {
             // v6.3.4 — binary format.
             let oid = stmt.param_type_oids.get(i).copied().unwrap_or(0);
-            let v = decode_binary_param(oid, &body[cur..cur + len])?;
+            let bytes = &body[cur..cur + len];
+            let v = match (oid >= user_types::FIRST_USER_OID)
+                .then(|| user_type(oid))
+                .flatten()
+            {
+                Some(wire) => user_types::decode_binary_param(&wire, bytes)?,
+                None => decode_binary_param(oid, bytes)?,
+            };
             params.push(v);
             cur += len;
             continue;
@@ -4133,9 +4115,16 @@ fn text_param_to_value(s: &str) -> spg_storage::Value<'static> {
 /// declares nothing sends: the sniff stays, because that is the only
 /// information there is.
 fn text_param_to_value_typed(s: &str, oid: u32) -> spg_storage::Value<'static> {
-    // text / varchar / bpchar / name — the types whose value IS its text.
+    // text / varchar / bpchar / name — the types whose value IS its text —
+    // and the types made here, which the engine reads from their text: an
+    // enum label `true` is not a boolean (an extension's vector keeps its
+    // fast path)
     if matches!(oid, 25 | 1043 | 1042 | 19) {
         return spg_storage::Value::text(s);
+    }
+    if oid >= user_types::FIRST_USER_OID {
+        return parse_vector_text(s.trim())
+            .map_or_else(|| spg_storage::Value::text(s), spg_storage::Value::vector);
     }
     let trimmed = s.trim();
     if trimmed.eq_ignore_ascii_case("true") {

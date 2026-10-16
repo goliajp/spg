@@ -1,7 +1,8 @@
 //! A result column of a user type: the oid its RowDescription names, and
 //! its value in the binary format.
 
-use spg_storage::ColumnSchema;
+use spg_engine::WireType;
+use spg_storage::{ColumnSchema, Value};
 
 use super::encode_binary_cell;
 use crate::ServerState;
@@ -92,4 +93,147 @@ pub(super) fn encode_binary_node(
     out.extend_from_slice(&i32::try_from(body.len()).unwrap_or(i32::MAX).to_be_bytes());
     out.extend_from_slice(&body);
     Ok(())
+}
+
+/// The first oid a type made here can have (`FirstNormalObjectId`).
+pub(super) const FIRST_USER_OID: u32 = 16384;
+
+/// A binary parameter of a type made here, laid out by its wire type,
+/// read back as its text form for the engine to take as that type: an
+/// enum's label, a record's `(a,b)`, an array's `{a,b}`.
+pub(super) fn decode_binary_param(wire: &WireType, bytes: &[u8]) -> Result<Value<'static>, String> {
+    Ok(text_of(wire, bytes)?.map_or(Value::Null, Value::text))
+}
+
+fn text_of(wire: &WireType, bytes: &[u8]) -> Result<Option<String>, String> {
+    let mut r = Reader { bytes, at: 0 };
+    match wire {
+        WireType::Base { ty, .. } => {
+            let v = super::decode_binary_param(super::pg_type_oid(*ty), bytes)?;
+            let arena = bumpalo::Bump::new();
+            let utc = spg_engine::SessionTz::Utc;
+            let text = super::value_to_pg_text(&v, Some(*ty), &arena, &Default::default(), &utc);
+            Ok(text.map(String::from))
+        }
+        WireType::Record { fields, .. } => {
+            let n = r.int()?;
+            if usize::try_from(n).ok() != Some(fields.len()) {
+                return Err(format!(
+                    "binary record has {n} fields, the type {}",
+                    fields.len()
+                ));
+            }
+            let mut out = String::from("(");
+            for (i, f) in fields.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                r.int()?; // the field's oid, which the type already says
+                if let Some(t) = r.item(f)? {
+                    quoted(&mut out, &t, |c| {
+                        matches!(c, ',' | '(' | ')' | '"' | '\\') || c.is_whitespace()
+                    });
+                }
+            }
+            out.push(')');
+            Ok(Some(out))
+        }
+        WireType::Array { elem, .. } => {
+            let dims = r.int()?;
+            r.int()?; // has nulls
+            r.int()?; // element oid
+            let mut lens = Vec::new();
+            for _ in 0..dims {
+                lens.push(usize::try_from(r.int()?).map_err(|_| "negative array length")?);
+                r.int()?; // lower bound
+            }
+            let mut out = String::new();
+            nest(&mut r, elem, &lens, &mut out)?;
+            Ok(Some(if lens.is_empty() {
+                String::from("{}")
+            } else {
+                out
+            }))
+        }
+        _ => Err(String::from(
+            "binary parameter of this type is not supported",
+        )),
+    }
+}
+
+/// One dimension of an array: `{…}` of the next, or of its elements.
+fn nest(
+    r: &mut Reader<'_>,
+    elem: &WireType,
+    lens: &[usize],
+    out: &mut String,
+) -> Result<(), String> {
+    let Some((&n, rest)) = lens.split_first() else {
+        return Ok(());
+    };
+    out.push('{');
+    for i in 0..n {
+        if i > 0 {
+            out.push(',');
+        }
+        if rest.is_empty() {
+            match r.item(elem)? {
+                None => out.push_str("NULL"),
+                Some(t) => quoted(out, &t, |c| {
+                    matches!(c, ',' | '{' | '}' | '"' | '\\') || c.is_whitespace()
+                }),
+            }
+        } else {
+            nest(r, elem, rest, out)?;
+        }
+    }
+    out.push('}');
+    Ok(())
+}
+
+/// `t`, double-quoted when empty, `NULL`, or holding a character `special`
+/// says needs it.
+fn quoted(out: &mut String, t: &str, special: impl Fn(char) -> bool) {
+    if !t.is_empty() && !t.eq_ignore_ascii_case("null") && !t.chars().any(special) {
+        out.push_str(t);
+        return;
+    }
+    out.push('"');
+    for c in t.chars() {
+        if matches!(c, '"' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('"');
+}
+
+struct Reader<'b> {
+    bytes: &'b [u8],
+    at: usize,
+}
+
+impl Reader<'_> {
+    fn take(&mut self, n: usize) -> Result<&[u8], String> {
+        let end = self.at.checked_add(n).filter(|&e| e <= self.bytes.len());
+        let end = end.ok_or("binary parameter is truncated")?;
+        let out = &self.bytes[self.at..end];
+        self.at = end;
+        Ok(out)
+    }
+
+    fn int(&mut self) -> Result<i32, String> {
+        let b = self.take(4)?;
+        Ok(i32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    /// A length-prefixed item laid out as `wire`; `None` for NULL.
+    fn item(&mut self, wire: &WireType) -> Result<Option<String>, String> {
+        let len = self.int()?;
+        let Ok(len) = usize::try_from(len) else {
+            return Ok(None);
+        };
+        let bytes = self.take(len)?;
+        text_of(wire, bytes)
+    }
 }

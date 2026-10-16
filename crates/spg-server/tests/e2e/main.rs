@@ -812,6 +812,7 @@ mod e2e_user_function_over_builtin_920;
 mod e2e_user_operators_920;
 mod e2e_user_type_defaults_920;
 mod e2e_user_type_overloads_920;
+mod e2e_user_type_params_920;
 mod e2e_user_type_wire_920;
 mod e2e_user_variadic_920;
 mod e2e_using_join_star_920;
