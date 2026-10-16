@@ -176,7 +176,9 @@ impl crate::Engine {
         // install. (A MySQL session's statement-level rollback is a copy of
         // its transaction; it keeps the copy.)
         let mysql = self.sess().speaks_mysql;
-        if let Some(st) = self.tx_catalogs.get_mut(&tx) {
+        if let Some(st) = self.tx_catalogs.get_mut(&tx)
+            && !core::mem::replace(&mut st.row_redo_settled, true)
+        {
             st.row_redo = true;
             if !mysql {
                 st.in_place = true;
@@ -553,12 +555,9 @@ impl crate::Engine {
         Ok(out)
     }
 
-    /// Replay: apply `tables` inside transaction `tx`, or, when `tx` is
-    /// `None`, as a transaction of their own in the calling thread's
-    /// session.
-    ///
-    /// A change whose row is not there is refused, never skipped: it means
-    /// the log and the data have parted, and going on would hide it.
+    /// Replay: apply `tables` inside transaction `tx`, or as a transaction
+    /// of their own when it is `None`. A change whose row is not there is
+    /// refused, never skipped: the log and the data have parted.
     ///
     /// # Errors
     /// `Unsupported` for a missing table or row; whatever storage raises.

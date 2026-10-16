@@ -1074,20 +1074,8 @@ impl Engine {
         &mut self,
         modes: spg_sql::ast::TransactionModes,
     ) -> Result<QueryResult, EngineError> {
-        // v7.39 — outside a transaction block PG WARNS and does
-        // nothing. Measured on PG 18.6:
-        //
-        //     SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
-        //     WARNING:  SET TRANSACTION can only be used in transaction blocks
-        //     SHOW transaction_isolation;  ->  read committed
-        //
-        // SPG applied it to the session instead, so a bare
-        // `SET TRANSACTION` silently changed every later
-        // transaction — the opposite of PG, where it changes
-        // nothing. `Session::warning`'s own doc comment names
-        // `SET CONSTRAINTS` outside a transaction block as the
-        // case it exists for; this is its sibling, and only one
-        // of them had been wired.
+        // outside a transaction block PG warns and changes nothing, not
+        // the session's later transactions
         if !self
             .current_tx
             .is_some_and(|id| self.tx_catalogs.contains_key(&id))
@@ -3182,19 +3170,25 @@ impl Engine {
             // transaction, MariaDB commits it and begins anew; asked of this
             // connection's slot, not of any transaction in the shared engine
             Statement::Begin(modes)
-                if self.current_tx.is_some_and(|t| self.is_tx_open(t))
+                if let Some(t) = self.current_tx.filter(|t| self.is_tx_open(*t))
                     && !self.sess_mut().speaks_mysql =>
             {
                 // A nested BEGIN keeps the transaction's rows but applies
                 // its modes (`BEGIN READ ONLY` inside a script's implicit
-                // wrap must still refuse writes), warning only when the
-                // open transaction is an explicit one, as on PG.
-                if !self.current_tx_is_implicit() {
+                // wrap must still refuse writes). In the wrap, once it
+                // stands, it makes the block the client's own, as on PG; in
+                // an explicit one it warns.
+                let implicit = self.tx_is_implicit(t);
+                if !implicit {
                     self.warning(alloc::string::String::from(
                         "there is already a transaction in progress",
                     ));
                 }
-                self.apply_set_transaction(modes)
+                let done = self.apply_set_transaction(modes)?;
+                if let Some(st) = self.tx_catalogs.get_mut(&t) {
+                    st.opened_implicitly = false;
+                }
+                Ok(done)
             }
             Statement::Begin(modes) if self.current_tx.is_some_and(|t| self.is_tx_open(t)) => {
                 // MySQL dialect: commit what is open, then start fresh.

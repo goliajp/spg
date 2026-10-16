@@ -837,12 +837,12 @@ struct TxState {
     /// after it; `RELEASE <name>` discards the entry and everything after.
     savepoints: Vec<(String, Catalog, Option<crate::users::UserStore>)>,
     /// v7.40.12 — the host opened this transaction itself, to wrap a
-    /// multi-statement script. PG does not warn when a `BEGIN` lands
-    /// inside its own implicit block, and does warn inside an explicit
-    /// one; both measured on PG 18.6. The engine cannot tell the two
-    /// apart on its own — the wire says so with
-    /// [`Engine::mark_tx_implicit`] right after it opens the wrap.
+    /// multi-statement script ([`Engine::mark_tx_implicit`]); a `BEGIN` in
+    /// it makes the block the client's own, as on PG.
     opened_implicitly: bool,
+    /// 9.2.0 (S1) — row-redo mode was settled when the transaction opened;
+    /// a later `BEGIN` in it must not settle it again.
+    row_redo_settled: bool,
     /// v7.40.12 — this transaction's OWN isolation level, read/write
     /// mode and DEFERRABLE property. The engine also keeps a session
     /// copy of each, which is what one connection reads about itself;
@@ -3468,22 +3468,21 @@ impl Engine {
             .any(|(id, st)| *id != tx_id && st.serializable_rw)
     }
 
-    /// v7.40.12 — the host is about to run a multi-statement script and
-    /// has just opened a transaction to wrap it. A `BEGIN` inside that
-    /// wrap must not warn, because PG does not warn inside its own
-    /// implicit block. See `opened_implicitly`.
+    /// v7.40.12 — the host has just opened a transaction to wrap a
+    /// multi-statement script. See `opened_implicitly`.
     pub fn mark_tx_implicit(&mut self, tx_id: TxId) {
         if let Some(st) = self.tx_catalogs.get_mut(&tx_id) {
             st.opened_implicitly = true;
         }
     }
 
-    /// Whether THIS connection's open transaction is the host's script
-    /// wrap rather than one the client asked for.
+    /// Whether `tx_id`'s open transaction is still the host's script wrap:
+    /// a `BEGIN` in the script makes it the client's own, which outlives
+    /// the script as on PG.
     #[must_use]
-    pub fn current_tx_is_implicit(&self) -> bool {
-        self.current_tx
-            .and_then(|tx| self.tx_catalogs.get(&tx))
+    pub fn tx_is_implicit(&self, tx_id: TxId) -> bool {
+        self.tx_catalogs
+            .get(&tx_id)
             .is_some_and(|st| st.opened_implicitly)
     }
 

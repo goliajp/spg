@@ -368,10 +368,9 @@ impl Engine {
         }
     }
 
-    /// v7.37.17 (Phase E2) — READ COMMITTED per-statement rebase: move
-    /// the open RC tx's shadow onto the LATEST committed catalog and
-    /// replay the tx's own write-set (identified by its writer version —
-    /// see phase-e-read-committed-design.md route α). Runs before every
+    /// v7.37.17 — READ COMMITTED per-statement rebase: move the open RC
+    /// tx's shadow onto the latest committed catalog and replay its own
+    /// write-set (by its writer version). Runs before every
     /// non-tx-control statement; no-op unless: an explicit tx is open,
     /// its isolation caches no snapshot (RC/RU — RR/SER keep their
     /// frozen view), no DDL poisoned it, and at least one statement
@@ -651,6 +650,7 @@ impl Engine {
                 users: None,
                 savepoints: Vec::new(),
                 opened_implicitly: false,
+                row_redo_settled: false,
                 // v7.40.12 — the session copies, frozen onto the slot so
                 // another connection can read what THIS transaction is.
                 isolation: self.sess().current_isolation_level,

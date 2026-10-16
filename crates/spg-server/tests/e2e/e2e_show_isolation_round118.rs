@@ -546,16 +546,9 @@ fn run_script(s: &mut TcpStream, sql: &str) -> Vec<String> {
 /// v7.40.12 — `BEGIN <modes>` on an already-open transaction applies the
 /// modes. It used to warn and throw them away.
 ///
-/// This is the safety-critical face of it: the pgwire multi-statement
-/// path wraps every script in a transaction, so EVERY leading `BEGIN` in
-/// a script is a nested one. `BEGIN READ ONLY; INSERT …; COMMIT;` sent
-/// as one script therefore opened nothing read-only, ACCEPTED the write
-/// and committed it. PG 18.6 refuses it and the table stays empty —
-/// measured on both engines with the same one-line script.
-///
-/// Applications open read-only transactions as a safety measure, which
-/// is why the corpus file that pins the single-statement form says
-/// accepting the write is the worst available answer.
+/// The multi-statement path wraps every script in a transaction, so a
+/// script's leading `BEGIN` is a nested one: `BEGIN READ ONLY; INSERT …;
+/// COMMIT;` once accepted the write. PG 18.6 refuses it.
 #[test]
 fn a_begin_inside_a_transaction_still_carries_its_modes() {
     let dir = unique_tmpdir("nestedbegin");
@@ -575,6 +568,8 @@ fn a_begin_inside_a_transaction_still_carries_its_modes() {
             .any(|m| m.contains("cannot execute INSERT in a read-only transaction")),
         "the write was not refused: {out:?}"
     );
+    // the BEGIN made the block the client's, now aborted
+    run_ok(&mut s, "ROLLBACK");
     assert_eq!(first_cell(&mut s, "SELECT count(*) FROM roro"), "0");
 
     // The modes arrive wherever the BEGIN sits in the script, which is
@@ -588,6 +583,7 @@ fn a_begin_inside_a_transaction_still_carries_its_modes() {
             .any(|m| m.contains("cannot execute INSERT in a read-only transaction")),
         "a BEGIN after a statement lost its modes: {out:?}"
     );
+    run_ok(&mut s, "ROLLBACK");
     assert_eq!(first_cell(&mut s, "SELECT count(*) FROM roro"), "0");
 
     // And the refusals come with the modes: PG reports SET TRANSACTION's

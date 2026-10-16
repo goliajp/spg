@@ -618,26 +618,9 @@ fn handle_pg_simple_query(
         } else {
             None
         };
-        // v7.39 (round 798) — flush the encoded rows to the socket as
-        // they accumulate instead of holding the whole response.
-        //
-        // Measured on a 300k-row SELECT: the write buffer accounts for
-        // roughly the encoded size of the result — 63 MB of the 145 MB a
-        // wide projection costs, and it grows without bound because
-        // nothing sent it until the last row was encoded. One buffer of
-        // this size per concurrent large query is what a server cannot
-        // promise. A watermark turns that into a constant: 63 flushes
-        // for that query rather than 300k syscalls, which is why the
-        // watermark is a megabyte and not a row.
-        //
-        // Flushing forfeits the ability to withdraw what was written.
-        // The arm that rewinds and re-runs the statement is unreachable
-        // once rows exist (round 791 moved `wrote_header` to where the
-        // header is actually written), and the mid-stream error arm's
-        // `truncate(pre_len)` becomes a no-op after a flush, so the
-        // client sees the rows it was already sent followed by an
-        // ErrorResponse — which is what PG does at the protocol level,
-        // and what libpq clients discard anyway.
+        // flush the encoded rows once a megabyte has gathered, so a large
+        // result does not sit whole in memory; rows once sent cannot be
+        // withdrawn, so an error mid-stream follows them, as on PG
         const WBUF_FLUSH_WATERMARK: usize = 1 << 20;
         // Factor the emit closure body once so cache-hit and miss
         // paths share the encode logic without duplication.
@@ -1307,12 +1290,16 @@ fn dispatch_pg_simple_query_multi(
         )?;
         drop(clock);
         // An explicit COMMIT/ROLLBACK inside the script closes whatever
-        // was open, ours included — note this AFTER running the
+        // was open, ours included, and a BEGIN makes ours the client's,
+        // left open after the script — note this AFTER running the
         // statement, so the next iteration sees an idle connection and
         // opens a fresh wrap. Clearing it before the statement instead
         // left the flag set for the rest of the script and the tail ran
         // in autocommit.
-        if implicit_tx && *tx_state == b'I' {
+        if implicit_tx
+            && (*tx_state == b'I'
+                || crate::handles::local(state).is_ok_and(|e| !e.tx_is_implicit(conn_state.tx_id)))
+        {
             implicit_tx = false;
         }
         // PG halts a multi-stmt script after the first error frame
