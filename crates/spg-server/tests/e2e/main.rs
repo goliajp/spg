@@ -649,6 +649,7 @@ mod e2e_raise_object_fields_920;
 mod e2e_range_pruning_key_types_920;
 mod e2e_rbac;
 mod e2e_read_section_errors_920;
+mod e2e_record_expand_wire_920;
 mod e2e_record_fn_column_defs_920;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_recursive_cte;

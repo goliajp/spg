@@ -3121,6 +3121,11 @@ impl Engine {
                     if fn_name.eq_ignore_ascii_case("aclexplode") {
                         return Ok(crate::acl::explode::schema());
                     }
+                    if let Some(value) =
+                        crate::each_table::value_type(&fn_name.to_ascii_lowercase())
+                    {
+                        return Ok(crate::each_table::columns(value));
+                    }
                     if fn_name.eq_ignore_ascii_case("pg_options_to_table") {
                         return Ok(alloc::vec![
                             ColumnSchema::new("option_name", DataType::Text, true),
@@ -3132,16 +3137,7 @@ impl Engine {
                     if let Some(def) = overloads.first() {
                         let declared = def.returns.trim();
                         let upper = declared.to_ascii_uppercase();
-                        if let Some(rest) = upper.strip_prefix("TABLE(") {
-                            let _ = rest;
-                            let raw = &declared["TABLE(".len()..declared.len() - 1];
-                            let cols: Vec<ColumnSchema> = raw
-                                .split(',')
-                                .map(|decl| {
-                                    let cname = decl.split_whitespace().next().unwrap_or("col");
-                                    ColumnSchema::new(cname.to_string(), DataType::Text, true)
-                                })
-                                .collect();
+                        if let Some(cols) = crate::select::returns_table_columns(declared) {
                             return Ok(cols);
                         }
                     }

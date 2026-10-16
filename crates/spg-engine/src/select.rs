@@ -3368,11 +3368,7 @@ impl Engine {
             probe.limit_with_ties = false;
             self.exec_select_cancel_inner(&probe, cancel, as_role)?;
         }
-        // `(x).*`, a marker the parser leaves: a call moves into a LATERAL
-        // FROM item, a composite value's fields become one item each
-        if let Some(lowered) = self.lower_record_expansion(stmt)? {
-            return self.exec_select_cancel_inner(&lowered, cancel, as_role);
-        }
+        self.lower_record_expansion(stmt)?;
         crate::row_typeof::note_from(stmt);
         // a view's body is prepended as a CTE (the walk skipped without views)
         if !self.active_catalog().views_all().is_empty() {
@@ -4450,6 +4446,11 @@ impl Engine {
         seek_snapshot: &crate::Snapshot,
         cancel: CancelToken<'_>,
     ) -> Result<Option<QueryResult>, EngineError> {
+        // these project each row once; a set-returning item expands it
+        let expands = |i: &SelectItem| matches!(i, SelectItem::Expr { expr, .. } if self.expr_contains_srf(expr));
+        if stmt.items.iter().any(expands) {
+            return Ok(None);
+        }
         if let Some(nsw_rows) = try_nsw_knn(stmt, table, schema_cols, alias, seek_snapshot) {
             // NSW kNN dispatches against the hot-tier vector index only
             // (vector cells aren't promoted to cold segments), so wrap
@@ -5082,6 +5083,11 @@ impl Engine {
             None => None,
         };
         match fn_name.as_str() {
+            name if let Some(value) = crate::each_table::value_type(name) => {
+                let arg = arg0.unwrap_or(Value::Null);
+                let rows = crate::each_table::rows(&arg, name, value).map_err(EngineError::Eval)?;
+                Ok((rows, crate::each_table::columns(value)))
+            }
             // v7.39 (read01 round 76) — `jsonb_populate_record(NULL::t, j)` /
             // `…_recordset` (+ json_ variants). The row shape is the BASE
             // argument's declared type — a table's or a composite type's
@@ -5459,37 +5465,15 @@ impl Engine {
             .as_ref()
             .map(|(name, expr)| (name.as_str(), expr.as_ref()))
             .expect("caller guards jsonb_each_text_arg.is_some()");
-        // v7.37.17 (17.6 siblings) — the plain jsonb_each / json_each
-        // forms keep JSON rendering in the value column (JSON null
-        // stays jsonb 'null', strings keep their quotes).
-        let as_text = each_fn.ends_with("_text") || each_fn == "each";
+        let value_ty = crate::each_table::value_type(each_fn).unwrap_or(DataType::Json);
         let empty_schema: alloc::vec::Vec<ColumnSchema> = alloc::vec::Vec::new();
         let ctx = EvalContext::new(&empty_schema, None);
         let dummy_row = Row::new(alloc::vec::Vec::new());
         let arg_value = eval::eval_expr(arg_expr, &dummy_row, &ctx).map_err(EngineError::Eval)?;
-        let pairs =
-            crate::json::each_rows(&arg_value, as_text, each_fn).map_err(EngineError::Eval)?;
-        let rows: alloc::vec::Vec<Row<'static>> = pairs
-            .into_iter()
-            .map(|(k, v)| {
-                let key_val = Value::text(k);
-                let value_val = match v {
-                    Some(s) if as_text => Value::text(s),
-                    Some(s) => Value::Json(alloc::borrow::Cow::Owned(s)),
-                    None => Value::Null,
-                };
-                Row::new(alloc::vec![key_val, value_val])
-            })
-            .collect();
+        let rows =
+            crate::each_table::rows(&arg_value, each_fn, value_ty).map_err(EngineError::Eval)?;
         let alias = primary.alias.clone().unwrap_or_else(|| each_fn.to_string());
-        let value_dtype = if as_text {
-            spg_storage::DataType::Text
-        } else {
-            spg_storage::DataType::Json
-        };
-        let key_col = ColumnSchema::new("key".to_string(), spg_storage::DataType::Text, false);
-        let value_col = ColumnSchema::new("value".to_string(), value_dtype, as_text);
-        let mut schema_cols = alloc::vec![key_col, value_col];
+        let mut schema_cols = crate::each_table::columns(value_ty);
         // `AS t(k, v)` renames key/value positionally (PG behaviour); the
         // LATERAL-position form of the same call already honours it.
         for (i, new_name) in primary.unnest_column_aliases.iter().enumerate() {
@@ -8396,7 +8380,7 @@ impl Engine {
         if stmt
             .items
             .iter()
-            .any(|i| matches!(i, SelectItem::Expr { expr, .. } if is_top_level_unnest(expr)))
+            .any(|i| matches!(i, SelectItem::Expr { expr, .. } if self.expr_contains_srf(expr)))
         {
             return true;
         }
@@ -9041,7 +9025,7 @@ impl Engine {
         if stmt
             .items
             .iter()
-            .any(|i| matches!(i, SelectItem::Expr { expr, .. } if is_top_level_unnest(expr)))
+            .any(|i| matches!(i, SelectItem::Expr { expr, .. } if self.expr_contains_srf(expr)))
         {
             return Ok(None);
         }
@@ -9338,7 +9322,7 @@ impl Engine {
         if stmt
             .items
             .iter()
-            .any(|i| matches!(i, SelectItem::Expr { expr, .. } if is_top_level_unnest(expr)))
+            .any(|i| matches!(i, SelectItem::Expr { expr, .. } if self.expr_contains_srf(expr)))
         {
             return Ok(None);
         }
@@ -9987,7 +9971,7 @@ impl Engine {
         if stmt
             .items
             .iter()
-            .any(|i| matches!(i, SelectItem::Expr { expr, .. } if is_top_level_unnest(expr)))
+            .any(|i| matches!(i, SelectItem::Expr { expr, .. } if self.expr_contains_srf(expr)))
         {
             return Ok(None);
         }
@@ -10302,6 +10286,8 @@ impl Engine {
             self.sess().speaks_mysql,
             Some(self.active_catalog()),
         )?;
+        // a position names the Nth column `*` expanded to
+        let order_by = resolve_positional_order_by(&stmt.order_by, &projection);
         // v7.39 (round 734) — a set-returning projection over a JOIN.
         // This executor's projection loop treats every item as a scalar,
         // so `SELECT unnest(ARRAY[a.id, b.g]) FROM a JOIN b …` died with
@@ -10514,7 +10500,7 @@ impl Engine {
                 Vec::new()
             } else {
                 let mrow = materialised.as_deref().expect("materialised for order by");
-                build_order_keys(&stmt.order_by, mrow, &ctx)?
+                build_order_keys(&order_by, mrow, &ctx)?
             };
             budget.charge(approx_row_bytes(&out_row))?;
             tagged.push((order_keys, out_row));
@@ -10537,7 +10523,7 @@ impl Engine {
             // exactly ONE resolver call in the engine before this — the
             // single-table scan's — which is why every other shape sorted by
             // bytes no matter what the schemas carried.
-            let colls = crate::orderby::order_by_collations(&stmt.order_by, &ctx)?;
+            let colls = crate::orderby::order_by_collations(&order_by, &ctx)?;
             crate::orderby::partial_sort_tagged_in(
                 &mut tagged,
                 keep,
@@ -13687,15 +13673,16 @@ fn setof_column_shape_from(
     alias: Option<&str>,
     got: &[ColumnSchema],
 ) -> alloc::vec::Vec<ColumnSchema> {
-    let upper = declared.to_ascii_uppercase();
-    if upper.starts_with("TABLE(") {
-        let raw = &declared["TABLE(".len()..declared.len() - 1];
-        return raw
-            .split(',')
-            .zip(got.iter())
-            .map(|(decl, g)| {
-                let cname = decl.split_whitespace().next().unwrap_or(g.name.as_str());
-                ColumnSchema::new(cname.to_string(), g.ty, true)
+    if let Some(cols) = returns_table_columns(declared) {
+        return cols
+            .into_iter()
+            .zip(got)
+            .map(|(c, g)| {
+                ColumnSchema::new(
+                    c.name,
+                    if c.ty == DataType::Text { g.ty } else { c.ty },
+                    true,
+                )
             })
             .collect();
     }
@@ -13703,6 +13690,20 @@ fn setof_column_shape_from(
     got.first()
         .map(|c| alloc::vec![ColumnSchema::new(cname.to_string(), c.ty, true)])
         .unwrap_or_default()
+}
+
+/// `RETURNS TABLE(k int, v text)`'s columns as declared; a type this cannot
+/// name reads as text.
+pub(crate) fn returns_table_columns(declared: &str) -> Option<alloc::vec::Vec<ColumnSchema>> {
+    let d = declared.trim();
+    d.get(..6).filter(|h| h.eq_ignore_ascii_case("TABLE("))?;
+    let raw = d[6..].strip_suffix(')')?;
+    let column = |decl: &str| {
+        let (cname, ty) = decl.trim().split_once(' ').unwrap_or((decl.trim(), ""));
+        let ty = crate::conversions::type_name_to_data_type(ty.trim());
+        ColumnSchema::new(cname, ty.unwrap_or(DataType::Text), true)
+    };
+    Some(raw.split(',').map(column).collect())
 }
 
 /// The plpgsql twin: the interpreter hands back raw value rows, so the types
@@ -15753,117 +15754,23 @@ impl Engine {
 }
 
 impl Engine {
-    /// v7.39 (read01 round 74) — see the call site. `None` when the statement has
-    /// no `(f(args)).*` item.
-    fn lower_record_expansion(
-        &self,
-        stmt: &SelectStatement,
-    ) -> Result<Option<SelectStatement>, EngineError> {
+    /// A `(x).*` marker the parser left: its call cases became FROM items
+    /// there, so what reaches here expands no function.
+    fn lower_record_expansion(&self, stmt: &SelectStatement) -> Result<(), EngineError> {
         use spg_sql::ast::{Expr, SelectItem};
-        let is_marker = |it: &SelectItem| {
+        let marker = stmt.items.iter().any(|it| {
             matches!(it, SelectItem::Expr { expr: Expr::FunctionCall { name, .. }, .. }
                 if name == "__record_expand")
-        };
-        if !stmt.items.iter().any(is_marker) {
-            return Ok(None);
+        });
+        if marker {
+            return Err(EngineError::Unsupported(
+                "(<expr>).* expands a function's record — it needs a function call".into(),
+            ));
         }
-        let mut out = stmt.clone();
-        let mut items: alloc::vec::Vec<SelectItem> = alloc::vec::Vec::new();
-        let mut lateral_refs: alloc::vec::Vec<TableRef> = alloc::vec::Vec::new();
-        for (n, item) in stmt.items.iter().enumerate() {
-            if !is_marker(item) {
-                items.push(item.clone());
-                continue;
-            }
-            let SelectItem::Expr {
-                expr: Expr::FunctionCall { args, .. },
-                ..
-            } = item
-            else {
-                unreachable!("checked by is_marker");
-            };
-            let Some(Expr::FunctionCall {
-                name: fname,
-                args: fargs,
-                ..
-            }) = args.first()
-            else {
-                return Err(EngineError::Unsupported(
-                    "(<expr>).* expands a function's record — it needs a function call".into(),
-                ));
-            };
-            let cols = self.setof_declared_columns(fname)?;
-            let alias = alloc::format!("__rec{n}");
-            let mut tref = bare_table_ref_named(&alias);
-            tref.table_fn_call = Some(alloc::boxed::Box::new((
-                fname.to_ascii_lowercase(),
-                fargs.clone(),
-            )));
-            tref.alias = Some(alias.clone());
-            lateral_refs.push(tref);
-            for c in cols {
-                items.push(SelectItem::Expr {
-                    expr: Expr::Column(spg_sql::ast::ColumnName {
-                        token: spg_sql::ast::SrcToken::NONE,
-                        qualifier: Some(alias.clone()),
-                        name: c,
-                    }),
-                    alias: None,
-                });
-            }
-        }
-        out.items = items;
-        // The function joins the FROM. With no FROM it BECOMES the FROM; with one
-        // it is a cross join, which is what `SELECT …, (f(t.c)).* FROM t` means
-        // (the arguments may reference the outer row — the round-69 correlation).
-        for tref in lateral_refs {
-            match &mut out.from {
-                None => {
-                    out.from = Some(spg_sql::ast::FromClause {
-                        primary: tref,
-                        joins: alloc::vec::Vec::new(),
-                    });
-                }
-                Some(from) => from.joins.push(spg_sql::ast::FromJoin {
-                    kind: spg_sql::ast::JoinKind::Cross,
-                    table: tref,
-                    on: None,
-                    using_cols: None,
-                    natural: false,
-                    comma: false,
-                }),
-            }
-        }
-        Ok(Some(out))
-    }
-
-    /// The column NAMES a set-returning function declares: `RETURNS TABLE(id int,
-    /// v text)` names them; a `SETOF <scalar>` is one column named after the
-    /// function.
-    fn setof_declared_columns(
-        &self,
-        name: &str,
-    ) -> Result<alloc::vec::Vec<alloc::string::String>, EngineError> {
-        let cat = self.active_catalog();
-        let overloads = cat.functions_on_path(name);
-        let name = spg_sql::namespace::bare_of(name);
-        let def = overloads.first().ok_or_else(|| {
-            EngineError::Unsupported(alloc::format!("function {name} does not exist"))
-        })?;
-        let declared = def.returns.trim();
-        let upper = declared.to_ascii_uppercase();
-        if upper.starts_with("TABLE(") {
-            let raw = &declared["TABLE(".len()..declared.len() - 1];
-            return Ok(raw
-                .split(',')
-                .map(|d| d.split_whitespace().next().unwrap_or("col").to_string())
-                .collect());
-        }
-        Ok(alloc::vec![name.to_string()])
+        Ok(())
     }
 }
 
-/// A bare `TableRef` with a name — the FROM item a lowered record expansion adds.
 /// v7.39 (round 205, JSON_TABLE) — the static output schema of a
 /// COLUMNS list (data-independent), NESTED children inlined in
 /// declaration order (PG's flattened output shape).
@@ -15926,13 +15833,6 @@ fn value_to_json_value(v: &Value<'_>) -> crate::json::JsonValue {
         Value::Float(x) => J::Number(*x),
         Value::Json(s) => crate::json::parse_doc(s).unwrap_or(J::Null),
         other => J::String(crate::eval::value_to_text(other)),
-    }
-}
-
-fn bare_table_ref_named(name: &str) -> TableRef {
-    TableRef {
-        name: name.to_string(),
-        ..Default::default()
     }
 }
 

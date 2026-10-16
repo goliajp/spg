@@ -322,19 +322,10 @@ pub(crate) fn relation_columns(
     // none while Execute sends rows breaks every preparing driver); types
     // come from `srf_column_type`.
     if let Some((fname, _)) = &t.jsonb_each_text_arg {
-        // The executor's own pair: `key text`, and `value` as text for
-        // the `_text` spelling and json otherwise. PG 18.6 agrees on
+        // The executor's own pair. PG 18.6 agrees on
         // the names and on `text`/`jsonb` for the value.
-        let as_text = fname.ends_with("_text") || fname == "each";
-        let value_ty = if as_text {
-            DataType::Text
-        } else {
-            DataType::Json
-        };
-        return Some(alloc::vec![
-            ColumnSchema::new("key".to_string(), DataType::Text, false),
-            ColumnSchema::new("value".to_string(), value_ty, true),
-        ]);
+        let value = crate::each_table::value_type(fname).unwrap_or(DataType::Json);
+        return Some(crate::each_table::columns(value));
     }
     if let Some(entries) = &t.rows_from {
         // One column per item, named for its function — PG's shape,
@@ -363,6 +354,14 @@ pub(crate) fn relation_columns(
         return (!cols.is_empty()).then_some(cols);
     }
     if let Some(call) = &t.table_fn_call {
+        if let Some(value) = crate::each_table::value_type(&call.0) {
+            return Some(crate::each_table::columns(value));
+        }
+        let overloads = catalog.functions_on_path(&call.0);
+        let declared = overloads.first().map(|f| f.returns.as_str());
+        if let Some(cols) = declared.and_then(crate::select::returns_table_columns) {
+            return Some(cols);
+        }
         let name = t
             .unnest_column_aliases
             .first()

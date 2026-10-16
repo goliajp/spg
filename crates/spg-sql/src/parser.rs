@@ -108,6 +108,15 @@ fn unreserved_keyword_text(tok: &Token) -> Option<String> {
         .then(|| alloc::string::String::from(text))
 }
 
+/// A FROM item calling `name(args)`, named for the function.
+fn table_fn_ref(name: &str, args: &[Expr]) -> TableRef {
+    TableRef {
+        name: name.into(),
+        table_fn_call: Some(Box::new((name.to_ascii_lowercase(), args.to_vec()))),
+        ..Default::default()
+    }
+}
+
 /// The four `each` SRFs share one FROM pipeline; the name says whether the
 /// value column stays JSON or unwraps to text (`*_each_text`).
 fn is_json_each_name(s: &str) -> bool {
@@ -4021,20 +4030,9 @@ impl Parser {
                 if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("names"))
                 {
                     self.advance();
-                    // v7.39 — this used to parse the clause and throw it
-                    // away ("SPG stores UTF-8 always and orders
-                    // bytewise; accept as a no-op"). That sentence
-                    // stopped being true when collations arrived, and
-                    // once `collation_connection` began driving literal
-                    // comparison, dropping the COLLATE clause became a
-                    // silently wrong answer: `SET NAMES utf8mb4 COLLATE
-                    // utf8mb4_general_ci` reported back
-                    // `utf8mb4_0900_ai_ci` and compared as NO PAD.
-                    //
-                    // The charset name is emitted as `names` and the
-                    // ENGINE expands it, because which collation a
-                    // charset defaults to is MySQL semantics and belongs
-                    // beside the rest of them, not in the parser.
+                    // the COLLATE clause drives literal comparison; the
+                    // charset is emitted as `names` and the engine picks
+                    // its default collation, which is MySQL semantics
                     let mut pairs = alloc::vec::Vec::new();
                     if matches!(
                         self.peek(),
@@ -9342,20 +9340,11 @@ impl Parser {
             }
             break;
         }
-        // `UPDATE t SET … FROM src [, …] WHERE cond` — PG's joined
-        // update. Lowers onto the correlated-subquery machinery:
-        // the WHERE becomes EXISTS(SELECT 1 FROM src WHERE cond)
-        // and each assignment that references a FROM-list table
-        // wraps into a correlated scalar subquery
-        // (SELECT expr FROM src WHERE cond). Equivalent for the
-        // unique-join shape (the overwhelmingly common one); a
-        // multi-match, which PG resolves by arbitrary pick,
-        // surfaces as a scalar-subquery cardinality error instead
-        // of a silent arbitrary result.
-        // v7.39 (round 420) — the MySQL multi-table form supplies the source
-        // list up front (`UPDATE a, b SET …`) instead of via FROM, so it feeds
-        // the SAME lowering below. Both spellings together is not legal in
-        // either dialect.
+        // `UPDATE t SET … FROM src [, …] WHERE cond`: the WHERE becomes
+        // EXISTS(SELECT 1 FROM src WHERE cond) and an assignment reading a
+        // FROM table a correlated scalar subquery, so a multi-match raises a
+        // cardinality error rather than PG's arbitrary pick. MySQL's
+        // `UPDATE a, b SET …` feeds the same lowering.
         let from_clause = if let Some(fc) = mysql_from {
             if matches!(self.peek(), Token::From) {
                 return Err(self.err(alloc::string::String::from(
@@ -13201,21 +13190,10 @@ impl Parser {
         }
     }
 
-    /// v7.39 (round 284) — `LIMIT` / `OFFSET` over a general expression.
-    ///
-    /// PG's row-count clause takes an `a_expr`, so `LIMIT 1+1` and
-    /// `OFFSET 2+3` are legal; only `FETCH FIRST` is restricted to a
-    /// constant, which is why that spelling keeps the token path below.
-    ///
-    /// Constants are folded here rather than carried into the tree: the
-    /// 15+ execution paths that read the row count go through
-    /// `limit_literal()`, which answers `Option<u32>` — and `None` there
-    /// means "no limit". A clause the engine could not resolve would
-    /// therefore return the WHOLE table instead of failing. Folding at
-    /// parse time keeps that impossible; a non-constant clause is still
-    /// a clean error (recorded residual — closing it wants a resolution
-    /// pre-pass on the simple-query path, where `substitute_placeholders`
-    /// does not run).
+    /// v7.39 (round 284) — `LIMIT` / `OFFSET` over a general expression
+    /// (`LIMIT 1+1`); `FETCH FIRST` takes only a constant. Constants fold
+    /// here: `limit_literal()` reads `None` as "no limit", so a clause left
+    /// unresolved would return the whole table; a non-constant one errors.
     fn parse_limit_expr(&mut self, label: &str) -> Result<crate::ast::LimitExpr, ParseError> {
         // PG restricts FETCH FIRST to a constant or a PARENTHESISED
         // expression: `FETCH FIRST 1+1 ROWS ONLY` is a syntax error, but
@@ -13886,22 +13864,9 @@ impl Parser {
             Vec::new()
         };
         let mut items = self.parse_select_list()?;
-        // v7.38.19 — `SELECT … INTO <table>`, PostgreSQL's other spelling
-        // of CTAS. It sits exactly here in PG's grammar, right after the
-        // target list.
-        //
-        // A comment in `ast.rs` has said since v7.38 that CTAS and
-        // `SELECT INTO` lower to the same node. Only CTAS ever did:
-        // `SELECT i INTO t FROM src` answered `syntax error at or near
-        // "INTO"`, which the differential found while measuring what
-        // PostgreSQL tags each of the five materialising forms with. A
-        // comment describing a capability the code does not have is the
-        // defect this version has been finding all day, and this is the
-        // one it found in the parser.
-        //
-        // `INTO` is captured rather than consumed here: the name has to
-        // travel out of a function that returns a `SelectStatement`, and
-        // the caller lowers the whole thing to the CTAS node.
+        // v7.38.19 — `SELECT … INTO <table>`, PostgreSQL's other spelling of
+        // CTAS, right after the target list. The name is captured, not
+        // consumed: the caller lowers the whole statement to the CTAS node.
         if matches!(self.peek(), Token::Into) {
             self.advance();
             // `TEMP` / `TEMPORARY` / `UNLOGGED` / `TABLE` are modifiers on
@@ -13960,57 +13925,64 @@ impl Parser {
         // column after the function (or its AS alias). Reuses the FROM-SRF
         // machinery. Only fires with no FROM — mixed SRF over a real FROM already
         // works via the targetlist-SRF path.
-        // v7.39 (read01 round 69) — lower `(f(args)).*`. With no FROM it IS
-        // `SELECT * FROM f(args)` — the record's fields become the columns, which
-        // is exactly what the function's own row shape already is. Anywhere else
-        // (per outer row, or beside other items) it would need a real record-typed
-        // projection, so it says so rather than answering something else.
-        if let [
+        // v7.39 (read01 round 69) — lower `(f(args)).*`. Alone with no FROM it
+        // IS `SELECT * FROM f(args)`; anywhere else the call becomes a LATERAL
+        // FROM item, `__recN`, whose columns the item expands to.
+        let call_of = |it: &SelectItem| match it {
             SelectItem::Expr {
                 expr: Expr::FunctionCall { name, args, .. },
                 ..
+            } if name == "__record_expand" => match args.first() {
+                Some(Expr::FunctionCall { name, args, .. }) => Some(table_fn_ref(name, args)),
+                _ => None,
             },
-        ] = items.as_slice()
-            && name == "__record_expand"
-            && let Some(Expr::FunctionCall {
-                name: inner_name,
-                args: inner_args,
-                ..
-            }) = args.first()
+            _ => None,
+        };
+        if from.is_none()
+            && let [only] = items.as_slice()
+            && let Some(fn_ref) = call_of(only)
         {
-            if from.is_some() {
-                return Err(self.err(
-                    "(<fn>).* over a FROM clause is not supported — call the function in FROM"
-                        .into(),
-                ));
-            }
-            let fn_ref = TableRef {
-                qualified: false,
-                token: crate::ast::SrcToken::NONE,
-                name: inner_name.clone(),
-                alias: None,
-                only: false,
-                as_of_segment: None,
-                unnest_expr: None,
-                unnest_column_aliases: Vec::new(),
-                with_ordinality: false,
-                generate_series_args: None,
-                lateral_subquery: None,
-                jsonb_each_text_arg: None,
-                table_fn_call: Some(Box::new((
-                    inner_name.to_ascii_lowercase(),
-                    inner_args.clone(),
-                ))),
-                rows_from: None,
-                json_table: None,
-                scalar_fn_item: false,
-                ..Default::default()
-            };
             items = alloc::vec![SelectItem::Wildcard];
             from = Some(FromClause {
                 primary: fn_ref,
                 joins: Vec::new(),
             });
+        }
+        for (n, item) in items.iter_mut().enumerate() {
+            let Some(fn_ref) = call_of(item) else {
+                continue;
+            };
+            let alias = alloc::format!("__rec{n}");
+            *item = SelectItem::QualifiedWildcard(alias.clone());
+            let lateral = TableRef {
+                name: alias.clone(),
+                alias: Some(alias),
+                lateral_subquery: Some(Box::new(crate::ast::SelectStatement {
+                    items: alloc::vec![SelectItem::Wildcard],
+                    from: Some(FromClause {
+                        primary: fn_ref,
+                        joins: Vec::new(),
+                    }),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            };
+            match &mut from {
+                None => {
+                    from = Some(FromClause {
+                        primary: lateral,
+                        joins: Vec::new(),
+                    });
+                }
+                Some(f) => f.joins.push(crate::ast::FromJoin {
+                    kind: crate::ast::JoinKind::Cross,
+                    table: lateral,
+                    on: None,
+                    using_cols: None,
+                    natural: false,
+                    comma: false,
+                }),
+            }
         }
         // v7.39 (read01 round 74) — `(f(args)).*` beside other items, or over a
         // FROM, keeps its marker: the ENGINE lowers it, because naming the
@@ -21448,12 +21420,27 @@ impl Parser {
     /// v1.10 keeps the join list flat (left-associative nested-loop
     /// semantics).
     fn parse_from_clause(&mut self) -> Result<FromClause, ParseError> {
-        let primary = self.parse_table_ref()?;
+        let mut primary = self.parse_table_ref()?;
         let primary_qual = primary
             .alias
             .clone()
             .unwrap_or_else(|| primary.name.clone());
-        let joins = self.parse_from_joins(&primary_qual)?;
+        let mut joins = self.parse_from_joins(&primary_qual)?;
+        // in a join, an `each` call takes the table-function path, which
+        // joins and reads the rows before it, as a function in FROM may
+        if !joins.is_empty() {
+            for t in core::iter::once(&mut primary).chain(joins.iter_mut().map(|j| &mut j.table)) {
+                if let Some((name, arg)) = t.jsonb_each_text_arg.take() {
+                    let correlated = Self::expr_has_any_column(&arg);
+                    t.table_fn_call = Some(Box::new((name, alloc::vec![*arg])));
+                    if correlated {
+                        let aliases = t.unnest_column_aliases.clone();
+                        *t = Self::wrap_correlated_srf(core::mem::take(t));
+                        t.unnest_column_aliases = aliases;
+                    }
+                }
+            }
+        }
         Ok(FromClause { primary, joins })
     }
 
@@ -23069,20 +23056,10 @@ impl Parser {
             {
                 self.parse_array_literal_body()
             }
-            // v7.17.0 Phase 2.2 — MySQL `MATCH(col, ...) AGAINST
-            // ('term' [IN BOOLEAN MODE | IN NATURAL LANGUAGE MODE])`.
-            // We special-case before the generic ident dispatch so
-            // the AGAINST clause never reaches the function-call
-            // loop (which would mis-read `(cols) AGAINST` as a
-            // call with no trailing modifier). The shape is
-            // rewritten to a Boolean OR over per-column
-            // `to_tsvector('simple', col) @@ plainto_tsquery('simple',
-            // term)` so the existing FTS evaluator handles
-            // semantics — the fulltext-GIN built at CREATE TABLE
-            // time is currently a "real index that survives dump
-            // round-trip"; the planner hook that actually uses
-            // it for posting-list intersection lands in a later
-            // sub-phase (Phase 2.2b) without touching this surface.
+            // MySQL `MATCH(col, ...) AGAINST ('term' [IN … MODE])`, before the
+            // generic call dispatch would read `(cols) AGAINST` as a call:
+            // rewritten to an OR over per-column `to_tsvector('simple', col)
+            // @@ plainto_tsquery('simple', term)`.
             Token::Ident(s) | Token::QuotedIdent(s)
                 if s.eq_ignore_ascii_case("match") && matches!(self.peek(), Token::LParen) =>
             {
@@ -26903,13 +26880,7 @@ impl Parser {
                 }
             }
             self.advance(); // consume ')'
-            // v7.39 (read01 round 77) — named arguments are NOT reordered here
-            // any more. The parser has no catalog, so it could only ever resolve
-            // the handful of `make_*` builtins whose parameter names were baked
-            // into a table right here — every user function got
-            // "does not support named arguments", though the catalog has been
-            // storing its parameter names all along. Reordering happens in eval,
-            // in one place, for builtins and user functions alike.
+            // named arguments are reordered in eval, which has the catalog
             // v7.32 (round-29) — ordered-set aggregate tail
             // `name(direct_args) WITHIN GROUP (ORDER BY …)`
             // (percentile_cont / percentile_disc / mode). The sort spec

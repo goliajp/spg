@@ -863,6 +863,7 @@ mod e2e_real_numeric_compare_900;
 mod e2e_real_to_int_round112;
 mod e2e_real_to_numeric_round110;
 mod e2e_real_type_round269;
+mod e2e_record_expand_920;
 mod e2e_record_type_round285;
 mod e2e_recorded_divergences_round522;
 mod e2e_recursive_cte_round598;

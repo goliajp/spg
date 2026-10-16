@@ -78,6 +78,7 @@ mod distinct;
 mod dml;
 mod drop_routine;
 mod dump;
+mod each_table;
 mod elem_arrays;
 mod encodings;
 mod enum_arrays;
@@ -3418,15 +3419,10 @@ impl Engine {
     /// v7.40.12 — must this connection's transaction WAIT before taking
     /// its first snapshot?
     ///
-    /// `SERIALIZABLE READ ONLY DEFERRABLE` asks for a snapshot it can run
-    /// against without ever hitting a serialization failure, and without
-    /// causing one. PG gets that by waiting until no concurrent
-    /// SERIALIZABLE read-write transaction is in flight. Measured on
-    /// PG 18.6 with the same script on both engines: with a serializable
-    /// writer open, the reader's first `SELECT` took 2,996 ms with
-    /// DEFERRABLE and 0.9 ms with NOT DEFERRABLE, and the `BEGIN` itself
-    /// was instant in both — the wait is at the first snapshot, not at
-    /// BEGIN.
+    /// `SERIALIZABLE READ ONLY DEFERRABLE` waits, at its first snapshot and
+    /// not at BEGIN, until no concurrent SERIALIZABLE read-write
+    /// transaction is in flight, so it neither hits nor causes a
+    /// serialization failure (PG 18.6: 2,996 ms against 0.9 ms).
     ///
     /// Answering needs each transaction's OWN modes, not the session
     /// copies: the writer is on another connection. That is why
