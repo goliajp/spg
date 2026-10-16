@@ -23,18 +23,14 @@ pub(crate) fn synth_information_schema_columns(
     if mysql {
         return mysql_info_columns(cat, schema_name);
     }
-    // PostgreSQL 18.6's 44 columns in its order, from the same list the
-    // view's own entry in this view is built from, so the two cannot
-    // disagree.
+    // PostgreSQL 18.6's 44 columns, from the list the view's own entry uses
     let schema = crate::info_schema::info_schema_columns("columns")
         .expect("information_schema.columns is listed");
     // MySQL's view adds `column_type` (the declared type with its width) and
     // `character_set_name`, in the MySQL dialect only
     let mut rows: Vec<Row<'static>> = Vec::new();
     for tname in cat.visible_relation_keys() {
-        // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client
-        // reads and `nsp` the schema column it belongs in, while every
-        // catalog lookup below goes on `key`.
+        // the loop walks keys; `tname` and `nsp` are what a client reads
         let key = tname;
         let nsp = alloc::string::String::from(cat.listed_schema(&key));
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
@@ -52,9 +48,7 @@ pub(crate) fn synth_information_schema_columns(
         for (i, col) in t.schema().columns.iter().enumerate() {
             // PG's ordinal_position is the column number, gaps and all
             let ordinal = i32::from(attnums[i]);
-            // 9.0.0 (C9) — in the relation's own schema. `info_column_row`
-            // says `public`, which was every relation before a schema
-            // could hold one.
+            // in the relation's own schema
             let identity = col
                 .identity
                 .and_then(|_| identity_sequence_of(cat, &key, &col.name));
@@ -85,9 +79,8 @@ pub(crate) fn synth_information_schema_columns(
         };
         // asked of the key: the bare name finds no view in another schema
         let cols = crate::describe::describe_view_columns(cat, vkey);
-        // A column is writable only if the view itself is auto-updatable
-        // AND the column is a plain base column — the same two questions
-        // the write path asks (round 267).
+        // writable when the view is auto-updatable and the column a plain
+        // base column, as the write path asks
         let updatable = crate::dml::view_is_auto_updatable(cat, vkey);
         let simple = crate::dml::view_simple_column_names(cat, vkey);
         for (i, col) in cols.iter().enumerate() {
@@ -153,8 +146,7 @@ pub(crate) fn synth_information_schema_columns(
     (schema, rows)
 }
 
-/// 9.0.0 — the same row, in a named schema. Every caller said `public`
-/// because the catalogs were not listed at all.
+/// The same row, in a named schema.
 fn info_column_row_in(
     cat: &Catalog,
     table_schema: &str,
@@ -192,9 +184,7 @@ fn info_column_row_in(
         DataType::Float => (Value::Int(53), Value::Null),
         // v7.39 (round 269) — real carries 24 bits of mantissa.
         DataType::Real => (Value::Int(24), Value::Null),
-        // v7.39 (round 272) — an UNCONSTRAINED `numeric` (the 0/0
-        // sentinel) has no precision to report; PG leaves both NULL
-        // there, and reporting 0 said the column holds nothing.
+        // an unconstrained numeric has no precision to report
         DataType::Numeric { precision: 0, .. } => (Value::Null, Value::Null),
         DataType::Numeric { precision, scale } => (
             Value::Int(i32::from(precision)),
@@ -244,7 +234,16 @@ fn info_column_row_in(
                 Value::text(alloc::format!("_{}", crate::eval::value_to_text(&name))),
             )
         }
-        _ => (Value::text("pg_catalog"), Value::text::<&str>(udt)),
+        // an extension's type is named in the extension's schema
+        _ => match crate::system_catalog::extension_types::data_type_oid(cat, col.ty)
+            .and_then(|oid| crate::system_catalog::extension_types::name_of_oid(cat, oid))
+        {
+            Some((t, _)) => (
+                Value::text(cat.extensions().get(t).cloned().unwrap_or_default()),
+                Value::text(alloc::string::String::from(t)),
+            ),
+            None => (Value::text("pg_catalog"), Value::text::<&str>(udt)),
+        },
     };
     let (domain_catalog, domain_schema, domain_name) = match col
         .user_domain_type

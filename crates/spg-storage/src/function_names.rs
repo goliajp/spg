@@ -21,6 +21,12 @@ impl Catalog {
         self.names().search_path.clone()
     }
 
+    /// Whether `schema` is on the search path.
+    #[must_use]
+    pub fn schema_on_path(&self, schema: &str) -> bool {
+        self.names().search_path.iter().any(|s| s == schema)
+    }
+
     /// The functions a written name reaches: a qualified one only its own
     /// schema's; a bare one each schema's on the path, where an earlier
     /// schema's function hides a later one's of the same signature.

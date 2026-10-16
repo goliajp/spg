@@ -28,6 +28,7 @@ mod pg_ts_config;
 mod proc_args;
 pub(crate) use proc_args::{function_argument_list, function_result_type, shown_type_word};
 pub(crate) mod agg_support_procs;
+pub(crate) mod extension_types;
 pub(crate) mod proc_argtypes;
 pub(crate) mod proc_strict;
 mod relation_oids;
@@ -2024,6 +2025,7 @@ pub(crate) fn synth_pg_depend(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'sta
     {
         rows.push(dep_row(obj, referenced, deptype));
     }
+    rows.extend(extension_types::depend_rows(cat, |e| extension_oid(cat, e)));
     (schema, rows)
 }
 
@@ -3531,34 +3533,8 @@ pub(crate) fn synth_pg_stat_database(
     (schema, rows)
 }
 
-/// v7.37.21 (21.13-c) — synthesise `pg_catalog.pg_subscription`.
-/// One row per CREATE SUBSCRIPTION. Logical-replication tooling
-/// (debezium, the PG `pg_stat_subscription` family of views,
-/// pgwatch dashboards) reads this surface to inspect the
-/// per-subscription connection / publication list / enable
-/// state.
-///
-/// PG-canonical columns (subset; the full view has subconninfo
-/// that we omit because it carries the connection-string secret
-/// — same security default PG ships with revoking subconninfo
-/// for non-superusers):
-///   * oid (BigInt)
-///   * subdbid (BigInt) — owning database OID
-///   * subname (Text)
-///   * subowner (BigInt) — 10 (postgres superuser)
-///   * subenabled (Bool)
-///   * subconninfo (Text) — sanitised to `[redacted]` so
-///     dashboards don't accidentally leak credentials when
-///     scraping the catalog
-///   * subslotname (Text) — the receiver-side slot name
-///   * subpublications (Text[] flattened as comma-separated Text)
-///   * subbinary (Bool) — false (SPG uses text wire); flips
-///     when v7.38 adds binary subscriber wire
-///   * substream (Bool) — false (no streaming in-progress txs yet)
-/// 9.0.0 (N19) — the shape alone, so the catalog can list this
-/// relation's columns without building its rows. The rows and the
-/// columns come from one place, so `pg_attribute` cannot describe
-/// a relation differently from how it answers.
+/// `pg_subscription`'s columns alone, which its rows and `pg_attribute`
+/// both take, so the two cannot describe it differently.
 pub(crate) fn pg_subscription_schema() -> Vec<ColumnSchema> {
     alloc::vec![
         ColumnSchema::new("oid", DataType::Oid, false),
@@ -5309,6 +5285,7 @@ pub fn pg_atttypmod(ty: DataType) -> i32 {
         }
         // precision 0 is a NUMERIC declared without one
         DataType::Numeric { precision: 0, .. } => -1,
+        DataType::Vector { dim, .. } => i32::try_from(dim).unwrap_or(-1),
         DataType::Numeric { precision, scale } => {
             let p = i32::from(precision);
             let s = i32::from(scale);
@@ -5334,7 +5311,9 @@ pub(crate) fn attr_type_oid(cat: &Catalog, col: &ColumnSchema) -> i64 {
         Some((key, true)) => cat.array_type_oid(key),
         None => None,
     };
-    user.map_or_else(|| pg_type_oid(col.ty), i64::from)
+    user.map(i64::from)
+        .or_else(|| extension_types::data_type_oid(cat, col.ty))
+        .unwrap_or_else(|| pg_type_oid(col.ty))
 }
 
 pub(crate) fn pg_type_oid(ty: DataType) -> i64 {
@@ -15296,7 +15275,11 @@ pub(crate) fn synth_pg_type(
             &name,
         ));
     }
+    let ext_owner =
+        |ext: &str| roles.owner_oid(cat.object_owner(spg_storage::NonTableKind::Extension, ext));
+    extension_types::push_rows(cat, &schema, ext_owner, &mut rows);
     user_array_types::push_rows(cat, &schema, &mut rows);
+    extension_types::fix_array_rows(cat, &schema, &mut rows);
     crate::type_acl::fill_typacl(cat, &schema, &mut rows);
     (schema, rows)
 }
@@ -19288,6 +19271,10 @@ const EXTENSION_COMMENTS: &[(&str, &str)] = &[
     (
         "uuid-ossp",
         "generate universally unique identifiers (UUIDs)",
+    ),
+    (
+        "vector",
+        "vector data type and ivfflat and hnsw access methods",
     ),
 ];
 

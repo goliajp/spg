@@ -9616,26 +9616,8 @@ fn apply_function_dispatch(
             }
             Ok(args[1].clone().into_owned())
         }
-        // PG `concat(args...)` — variadic; coerces every arg to
-        // its text representation; NULL arguments are silently
-        // skipped (the canonical PG semantic — `concat()` is the
-        // NULL-tolerant counterpart to the `||` operator which
-        // propagates NULL).
-        //
-        // Reference:
-        //   https://www.postgresql.org/docs/current/functions-string.html
-        //   "Concatenates the text representations of all the
-        //   arguments. NULL arguments are ignored."
-        //
-        // Edge cases:
-        //   * `concat()` (no args) → ''
-        //   * Every arg NULL → '' (NEVER returns NULL — distinct
-        //     from `||` and from `array_agg`)
-        //   * Bool → PG single-char form 't' / 'f'
-        //   * SmallInt / Int / BigInt / Float / Numeric / Date /
-        //     Timestamp / Json / Bytes → their canonical text
-        //     rendering (shared with `format()`'s %s specifier
-        //     via `value_to_format_text`).
+        // `concat(…)`: every argument's text form, NULL ones skipped; never
+        // NULL itself (all NULL or none is '')
         "concat" => {
             // v7.39 (round 374) — MySQL's CONCAT returns NULL if ANY
             // argument is NULL (measured: `CONCAT('a', NULL, 'b')` is
@@ -16671,12 +16653,6 @@ fn apply_function_dispatch(
                 !ctx.typing_only && crate::host::signal_backend(pid, terminate),
             ))
         }
-        // v7.37.17 (17.6 siblings) — string / catalog helpers.
-        // quote_ident wraps a bare identifier in "…" if it needs
-        // quoting; quote_literal / quote_nullable wrap string values
-        // in '…' (or NULL for null). Basic implementations that
-        // don't check the identifier-safe character class — always
-        // quote to be safe.
         "quote_ident" => match args.first() {
             Some(Value::Text(s)) => Ok(Value::text(pg_quote_ident(s))),
             Some(Value::Null) | None => Ok(Value::Null),
@@ -16704,11 +16680,8 @@ fn apply_function_dispatch(
             }
             Some(other) => Ok(Value::text(pg_quote_literal(&value_to_format_text(other)))),
         },
-        // format_type(type_oid [, typmod]) — REAL: canonical SQL
-        // display names for the pg_type oid map SPG ships, with
-        // PG's typmod rendering (varchar(n), numeric(p,s),
-        // timestamp(n)). Unknown oid → PG returns "???"; SPG
-        // matches. NULL oid → NULL.
+        // format_type(type_oid [, typmod]): PG's names with its typmod
+        // rendering; an unknown oid is `???`
         "format_type" => {
             // An `_`-prefixed internal name (`_int4`, `_text`) is an array
             // type: render the element spelling followed by `[]` (PG:
@@ -16798,6 +16771,18 @@ fn apply_function_dispatch(
                 Some(Value::SmallInt(n)) => i64::from(*n),
                 _ => -1,
             };
+            // an extension's type, with vector's dimension count
+            if let Some(cat) = ctx.catalog
+                && let Some((ty, arr)) = crate::system_catalog::extension_types::name_of_oid(cat, oid)
+            {
+                let dims = if typmod >= 0 && ty == "vector" {
+                    alloc::format!("({typmod})")
+                } else {
+                    String::new()
+                };
+                let name = crate::system_catalog::extension_types::shown(cat, ty);
+                return Ok(Value::text(alloc::format!("{name}{dims}{}", if arr { "[]" } else { "" })));
+            }
             // A standard array-type OID renders as `<element>[]` (PG's
             // typelem deconstruction).
             let user_elem = || crate::system_catalog::user_types::array_element_oid(ctx.catalog?, oid);

@@ -70,6 +70,8 @@ impl Engine {
         }
         let (name, schema) = (name.clone(), String::from(schema));
         let changed = self.active_catalog_mut().install_extension(&name, &schema);
+        let types = crate::system_catalog::extension_types::type_keys(&name, &schema);
+        self.active_catalog_mut().number_types(&types);
         let role = String::from(self.current_role());
         self.active_catalog_mut().set_object_owner(
             spg_storage::NonTableKind::Extension,
@@ -126,6 +128,11 @@ impl Engine {
         let mut changed = false;
         for name in present {
             let cat = self.active_catalog_mut();
+            if let Some(schema) = cat.extensions().get(&name).cloned() {
+                cat.forget_types(&crate::system_catalog::extension_types::type_keys(
+                    &name, &schema,
+                ));
+            }
             changed |= cat.uninstall_extension(&name);
             cat.clear_object_owner(spg_storage::NonTableKind::Extension, &name);
         }

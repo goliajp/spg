@@ -20,6 +20,26 @@ impl Catalog {
         self.forget_oid(OidClass::ArrayType, key);
     }
 
+    /// Number the types an extension brings, keyed `keys`, as a user type
+    /// and its array are numbered; `true` when any was not yet.
+    pub fn number_types(&mut self, keys: &[String]) -> bool {
+        let mut numbered = false;
+        for key in keys {
+            if self.oid_of(OidClass::Type, key).is_none() {
+                self.assign_type_oids(key);
+                numbered = true;
+            }
+        }
+        numbered
+    }
+
+    /// Release the numbers of the types an extension brought.
+    pub fn forget_types(&mut self, keys: &[String]) {
+        for key in keys {
+            self.forget_type_oids(key);
+        }
+    }
+
     /// The OID of the array type of the user type keyed `key`.
     #[must_use]
     pub fn array_type_oid(&self, key: &str) -> Option<u32> {

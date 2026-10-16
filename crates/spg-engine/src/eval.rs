@@ -1587,17 +1587,9 @@ fn mysql_not(v: &Value<'_>) -> Result<Value<'static>, EvalError> {
     Ok(Value::Bool(!predicate_is_true(v, "NOT", true)?))
 }
 
-/// v7.39 (round 346, M1) — is this value TRUE, in a position that wants a
-/// truth value (WHERE / CASE WHEN / NOT / AND / OR / HAVING / ON)?
-///
-/// The engine used to write `matches!(v, Value::Bool(true))` at every such
-/// position, so anything that was not already a boolean silently read as
-/// FALSE. `SELECT CASE WHEN 1 THEN 'a' END` answered NULL and — far worse —
-/// `SELECT … WHERE 1` returned **no rows at all**. Neither dialect does
-/// that: MariaDB 11 takes any non-zero number as true, and PG 18.4 raises
-/// `argument of WHERE must be type boolean, not type integer`.
-///
-/// NULL is not true (three-valued logic) and is not an error in either.
+/// Whether a value in a position that wants a truth value (WHERE, CASE
+/// WHEN, NOT, AND, OR, HAVING, ON) is true: MySQL takes a non-zero number
+/// as true, PostgreSQL refuses a non-boolean; NULL is not true.
 pub(crate) fn predicate_is_true(v: &Value<'_>, kw: &str, mysql: bool) -> Result<bool, EvalError> {
     match v {
         Value::Bool(b) => Ok(*b),
@@ -1680,17 +1672,9 @@ pub(crate) fn mysql_leading_number(s: &str) -> f64 {
     text.parse::<f64>().unwrap_or(0.0)
 }
 
-/// v7.39 (read01 ruleutils.c) — resolve a relation name to its synthetic
-/// oid: user tables in the 16384+ band (table_names order), views at
-/// 32768+, and the synthesised system catalogs at their REAL PG oids.
-/// `None` when the name is unknown (the caller keeps the legacy text
-/// behaviour so `'anything'::regclass::text` still round-trips).
-/// 9.0.0 (C9) — the name `::regclass` looks a relation up by.
-///
-/// A qualified spelling becomes the KEY the catalog stores the relation
-/// under; `public`, `pg_catalog` and `information_schema` are implicit,
-/// so those reduce to the bare name exactly as before. An unqualified
-/// spelling is left alone for the catalog's own resolver to place.
+/// The name `::regclass` looks a relation up by: a qualified spelling as
+/// the catalog's key (`public`, `pg_catalog` and `information_schema`
+/// implicit), an unqualified one as written.
 fn regclass_lookup_name(text: &str) -> alloc::string::String {
     spg_sql::namespace::key_from_text(text)
 }
@@ -2805,6 +2789,15 @@ fn eval_cast_arm(
         {
             let shown = crate::reg_names::user_type(cat, oid).unwrap_or(shown);
             return Ok(Value::RegType(oid, shown.into()));
+        }
+        let ext = crate::system_catalog::extension_types::oid_of_name;
+        if let Some(oid) = ext(cat, &regtype_input::without_typmods(name)) {
+            let shown =
+                crate::system_catalog::extension_types::name_of_oid(cat, oid).map(|(t, arr)| {
+                    let t = crate::system_catalog::extension_types::shown(cat, t);
+                    alloc::format!("{t}{}", if arr { "[]" } else { "" })
+                });
+            return Ok(Value::RegType(oid, shown.unwrap_or_default().into()));
         }
     }
     if matches!(target, CastTarget::RegType)

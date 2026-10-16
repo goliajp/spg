@@ -69,6 +69,14 @@ pub(crate) fn layout_of_oid(cat: &Catalog, oid: i64) -> (i16, bool, &'static str
         };
         return (-1, false, align, "x");
     }
+    if let Some((ty, false)) = super::extension_types::name_of_oid(cat, oid) {
+        return (
+            -1,
+            false,
+            "i",
+            super::extension_types::storage_of(ty).unwrap_or("x"),
+        );
+    }
     builtin_types::layout(oid).unwrap_or((-1, false, "i", "x"))
 }
 

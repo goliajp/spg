@@ -152,8 +152,10 @@ pub(crate) fn user_type(cat: &Catalog, oid: i64) -> Option<String> {
 /// (a built-in type of that name comes first, as `pg_catalog` does).
 fn visible_type(cat: &Catalog, key: &str) -> String {
     let bare = spg_sql::namespace::bare_of(key);
+    let ext = crate::system_catalog::extension_types::oid_of_name(cat, bare);
     let visible = crate::conversions::regtype_name_to_oid(bare).is_none()
-        && cat.user_type_key(bare).as_deref() == Some(key);
+        && (cat.user_type_key(bare).as_deref() == Some(key)
+            || ext.is_some() && ext == cat.oid_of(spg_storage::OidClass::Type, key).map(i64::from));
     let q = crate::eval::strings::pg_quote_ident;
     if visible {
         q(bare)

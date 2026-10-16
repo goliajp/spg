@@ -256,6 +256,9 @@ pub(crate) fn default_for_path<'t>(
     let Some((literal, named)) = txt.rsplit_once("::") else {
         return alloc::borrow::Cow::Borrowed(txt);
     };
+    if let Some(shown) = crate::system_catalog::extension_types::shown_for_written(cat, named) {
+        return alloc::borrow::Cow::Owned(alloc::format!("{literal}::{shown}"));
+    }
     let key = written_key_from_text(named);
     let made = cat.enum_types().contains_key(&key)
         || cat.domain_types().contains_key(&key)

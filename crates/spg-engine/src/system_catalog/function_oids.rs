@@ -98,10 +98,16 @@ impl crate::Engine {
     /// `numbered` says whether that log was started by a release that
     /// numbers from the counter; one an older release wrote is numbered by
     /// its rule.
-    /// User types from before array types were numbered get theirs too.
+    /// User types from before array types were numbered get theirs too,
+    /// and an installed extension's types from before they were numbered.
     pub fn renumber_legacy_oids_if(&mut self, numbered: bool) -> bool {
         let renumbered = self.renumber_legacy_numbers(numbered);
-        self.active_catalog_mut().number_missing_array_types() || renumbered
+        let cat = self.active_catalog_mut();
+        let ext_types: alloc::vec::Vec<String> = (cat.extensions().iter())
+            .flat_map(|(e, s)| super::extension_types::type_keys(e, s))
+            .collect();
+        let ext_numbered = cat.number_types(&ext_types);
+        cat.number_missing_array_types() || renumbered || ext_numbered
     }
 
     fn renumber_legacy_numbers(&mut self, numbered: bool) -> bool {
