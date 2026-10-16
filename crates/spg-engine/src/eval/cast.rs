@@ -24,15 +24,8 @@ use super::{
 /// v7.39 (read01 regproc.c) — the reg* input types SPG carries as text:
 /// resolve the name and return its canonical rendering, with PG's
 /// distinct not-found / ambiguous errors.
-/// v7.39 (round 515) — the type names each family below accepts, declared
-/// ONCE so the value path and the NULL-target check cannot drift apart.
-///
-/// They already had, three times. Round 509 added a check that a cast target
-/// names something, with its own hand-kept list; round 512 then added
-/// `Value::Cid` without registering `cid` there, round 514 found that and
-/// `xid`, and round 515 found six more — `'english'::regconfig` resolved
-/// while `NULL::regconfig` did not. The duplication was the defect, so it
-/// is gone rather than patched a third time.
+/// The type names each family below accepts, declared once so the value
+/// path and the NULL-target check cannot drift apart.
 pub(crate) const REG_MISC_TYPES: &[&str] = &[
     "regproc",
     "regprocedure",
@@ -390,6 +383,18 @@ pub fn cast_value_ref_in(
         }
         _ => v,
     };
+    // `vector(n)` takes a vector of n dimensions only, in pgvector's words
+    if let CastTarget::Named(n) = target
+        && let Some(dim) = vector_dim(n)
+    {
+        let v = cast_to_vector(v)?;
+        return match &v {
+            Value::Vector(x) if x.len() != dim => Err(EvalError::TypeMismatch {
+                detail: format!("expected {dim} dimensions, not {}", x.len()),
+            }),
+            _ => Ok(v),
+        };
+    }
     match target {
         CastTarget::Vector => cast_to_vector(v),
         // v7.38 (read01) — the inet/cidr ::text cast shows the mask even for
@@ -926,16 +931,8 @@ pub fn cast_value_ref_in(
                     });
                 }
             }
-            // v7.39 (read01 oid.c) — OID is unsigned 32-bit: a negative
-            // integer wraps (PG's (Oid) cast semantics: -1 -> 4294967295),
-            // beyond u32 errors "OID out of range", bad text is 22P02.
-            // v7.39 (read01 oid.c) — OID is unsigned 32-bit: a negative
-            // integer wraps (PG's (Oid) cast semantics: -1 -> 4294967295),
-            // beyond u32 errors "OID out of range", bad text is 22P02.
-            //
-            // Round 667 moved the rules to `conversions::coerce_to_oid` so
-            // the column-assignment path shares them instead of growing a
-            // second copy.
+            // OID is unsigned 32-bit: a negative integer wraps, beyond u32
+            // is out of range; the rules are shared with assignment
             if name.eq_ignore_ascii_case("oid")
                 && let Some(out) = crate::conversions::coerce_to_oid(&v)?
             {
@@ -1341,22 +1338,10 @@ fn finish_named_cast(
     })
 }
 
-/// v7.39 (round 613) — the plain scalar spellings, with the type each one
-/// resolves to.
-///
-/// Round 612 measured the `Named` arm re-deriving everything for every row:
-/// `s::VARCHAR` cost 30.6 ms over 200k rows where `s::TEXT` — the identical
-/// conversion, under a spelling the parser settles into a `CastTarget`
-/// variant — cost 11.2, and probes split the difference across the whole arm
-/// rather than any one place in it. These names reach the tail directly.
-///
-/// Both halves of that shortcut are checked mechanically by the pin, not by
-/// eye: every entry's type is asserted to equal `type_name_to_data_type`'s
-/// answer, and every entry is asserted absent from each arm above the
-/// resolve (the reg-misc / catalog-scalar / opaque lists, `tid`, `xid`,
-/// `xid8`, `jsonpath`, the MySQL `binary` / `signed` / `unsigned` names, and
-/// the bit and temporal spellings). A name that grows a special case has to
-/// leave this table, and the pin says so.
+/// The plain scalar spellings, with the type each one resolves to, which
+/// skip re-deriving the `Named` arm for every row. A test asserts each
+/// entry's type is `type_name_to_data_type`'s and that no arm above the
+/// resolve special-cases it.
 const PLAIN_NAMED_TARGETS: &[(&str, spg_storage::DataType)] = &[
     ("text", spg_storage::DataType::Text),
     ("varchar", spg_storage::DataType::Varchar(0)),
@@ -1458,8 +1443,14 @@ pub(crate) fn unknown_type_error_text(name: &str) -> alloc::string::String {
     alloc::format!("type \"{shown}\" does not exist")
 }
 
+/// The dimension count `vector(n)` names.
+fn vector_dim(name: &str) -> Option<usize> {
+    let d = name.strip_prefix("vector(")?.strip_suffix(')')?;
+    d.parse().ok()
+}
+
 pub(crate) fn builtin_target_resolves(name: &str, mysql: bool) -> bool {
-    if name == "__bit_literal" || bit_cast_width(name).is_some() {
+    if name == "__bit_literal" || bit_cast_width(name).is_some() || vector_dim(name).is_some() {
         return true;
     }
     crate::conversions::with_lower_name(name, |lower| {

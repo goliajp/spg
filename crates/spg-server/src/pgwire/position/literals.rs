@@ -16,6 +16,8 @@ pub(super) fn reg_cast_literal_position(sql: &str, named: &str) -> Option<usize>
 
 /// The ways a cast target PostgreSQL names `to` may be written after `::`.
 pub(super) fn cast_spellings(to: &str) -> Vec<&str> {
+    // an array target is written as its element's name and `[]`
+    let to = to.strip_suffix("[]").unwrap_or(to);
     let more: &[&str] = match to {
         "integer" => &["int4", "int"],
         "bigint" => &["int8"],

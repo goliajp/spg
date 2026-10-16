@@ -23236,11 +23236,9 @@ impl Parser {
                     }
                 }
                 "bool" | "boolean" => CastTarget::Bool,
-                "vector" => CastTarget::Vector,
+                "vector" if !matches!(self.peek(), Token::LParen) => CastTarget::Vector,
                 "date" => CastTarget::Date,
-                // v7.38 (read01) — `::timestamp(N)` carries its fractional-
-                // seconds precision through the Named path (the engine rounds
-                // the sub-second field); bare `::timestamp` keeps the fast arm.
+                // `::timestamp(N)` carries its precision through the Named path
                 "timestamp" | "datetime" => {
                     let typmod = self.consume_temporal_typmod("timestamp");
                     match (self.take_zone_suffix(), typmod) {

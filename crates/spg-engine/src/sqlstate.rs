@@ -317,6 +317,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     // v7.39 (read01 rangetypes.c) — range construction rejections are
     // PG's 22000 DATA_EXCEPTION.
     } else if msg.contains("range lower bound must be less than or equal")
+        || (msg.contains("expected ") && msg.contains(" dimensions, not "))
         || msg.contains("result of range difference would not be contiguous")
         || msg.contains("result of range union would not be contiguous")
     {
@@ -646,10 +647,6 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         "42883"
     } else if crate::procedure::names_the_wrong_kind(&msg) {
         "42809"
-    // A value of the wrong type reaching a call, operator or cast: PG 18
-    // answers 42846 for a cast with no path, 22023 for a jsonb value that
-    // cannot become the target, 42883 for everything else (measured over
-    // 37 shapes); the input-syntax family is matched above.
     // a bare name more than one joined relation has: 42702, as on PG18
     } else if (msg.contains("column reference") || msg.contains("ORDER BY \""))
         && msg.contains("is ambiguous")
@@ -665,6 +662,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         EngineError::Eval(crate::eval::EvalError::NotBoolean { .. })
     ) {
         "42804"
+    // a value of the wrong type reaching a call, operator or cast
     } else if matches!(
         e,
         EngineError::Eval(crate::eval::EvalError::TypeMismatch { .. })

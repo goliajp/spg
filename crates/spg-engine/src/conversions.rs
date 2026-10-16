@@ -6300,10 +6300,7 @@ pub(crate) fn coerce_value(
             })?;
             if parsed.len() != dim as usize {
                 return Err(EngineError::Eval(EvalError::TypeMismatch {
-                    detail: alloc::format!(
-                        "VECTOR({dim}) column `{col_name}` rejects literal of length {}",
-                        parsed.len()
-                    ),
+                    detail: alloc::format!("expected {dim} dimensions, not {}", parsed.len()),
                 }));
             }
             Some(match encoding {

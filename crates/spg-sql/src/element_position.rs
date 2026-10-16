@@ -173,9 +173,18 @@ pub fn literal_naming(input: &str, dialect: lexer::Dialect, schema: &str) -> Opt
 #[must_use]
 pub fn cast_position(input: &str, dialect: lexer::Dialect, type_name: &str) -> Option<usize> {
     let text = Text::of(input, dialect)?;
-    let cast = text.tokens.windows(2).position(
-        |w| matches!(w, [Token::DoubleColon, Token::Ident(t)] if t.eq_ignore_ascii_case(type_name)),
-    )?;
+    // the target as written, or with `pg_catalog.` before it
+    let cast = (0..text.tokens.len()).find(|&i| match &text.tokens[i..] {
+        [
+            Token::DoubleColon,
+            Token::Ident(s),
+            Token::Dot,
+            Token::Ident(t),
+            ..,
+        ] if s.eq_ignore_ascii_case("pg_catalog") => t.eq_ignore_ascii_case(type_name),
+        [Token::DoubleColon, Token::Ident(t), ..] => t.eq_ignore_ascii_case(type_name),
+        _ => false,
+    })?;
     text.position(cast)
 }
 

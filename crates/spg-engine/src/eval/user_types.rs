@@ -74,6 +74,27 @@ pub(crate) fn apply_domain_constraints<'a>(
     Ok(v)
 }
 
+/// An explicit cast to a domain casts to its base type's length or
+/// precision first, as a cast to `varchar(3)` truncates.
+pub(super) fn to_base_typmod(
+    v: Value<'static>,
+    base: spg_storage::DataType,
+) -> Result<Value<'static>, EvalError> {
+    use spg_storage::DataType as D;
+    let name = match base {
+        D::Varchar(n) if n > 0 => alloc::format!("varchar({n})"),
+        D::Char(n) if n > 0 => alloc::format!("char({n})"),
+        D::Numeric { precision, scale } if precision > 0 => {
+            alloc::format!("numeric({precision},{scale})")
+        }
+        _ => return Ok(v),
+    };
+    if v.is_null() {
+        return Ok(v);
+    }
+    super::cast::cast_value_ref_in(v, &spg_sql::ast::CastTarget::Named(name), false)
+}
+
 pub(crate) fn apply_enum_cast<'a>(
     v: Value<'a>,
     en: &spg_storage::EnumDef,

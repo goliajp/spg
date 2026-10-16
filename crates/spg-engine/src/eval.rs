@@ -2833,6 +2833,7 @@ fn eval_cast_arm(
         let key = cat.user_type_key(written);
         let name = key.as_ref().unwrap_or(written);
         if let Some(dom) = cat.domain_types().get(name.as_str()) {
+            let v = user_types::to_base_typmod(v, dom.base_type)?;
             return apply_domain_constraints(v, dom, name, cat);
         }
         // an enum takes only its labels; a NULL passes
@@ -3863,19 +3864,9 @@ pub(crate) fn name_the_call_pg_s_way(
     }
 }
 
-/// 9.0.0 — the pg_trgm function `op` resolves to for THESE two operands,
-/// or `None` when the ordinary reading applies.
-///
-/// PostgreSQL picks an operator by operand type, so `%` over two integers
-/// is modulo and over two texts is pg_trgm's similarity test — and only
-/// once the extension is installed, which is why this asks the catalog
-/// rather than answering unconditionally.
-///
-/// Both evaluators call it. A compiled predicate never passes through
-/// `eval_expr`'s `Expr::Binary` arm, so `WHERE t % 'x'` over a COLUMN
-/// reached `apply_binary` and answered `operator does not exist: text %
-/// text` while the same expression in a select list worked. That is the
-/// shape the MySQL `AND` / `OR` reading was caught in, in the same VM.
+/// The pg_trgm function `op` resolves to for these two operands once the
+/// extension is installed (`%` over texts is similarity, over integers
+/// modulo), or `None`; the compiled evaluator calls it too.
 pub(crate) fn trgm_operator_hook(
     op: BinOp,
     l: &Value<'_>,

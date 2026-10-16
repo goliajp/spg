@@ -61,6 +61,15 @@ impl Parser {
         let target = self.parse_cast_target_bare()?;
         Ok(match (schema, target) {
             (Some(s), target) if s.eq_ignore_ascii_case("pg_catalog") => target,
+            // an extension's type with a modifier is the built-in (`vector(3)`)
+            (Some(_), CastTarget::Named(n))
+                if n.contains('(')
+                    && bare
+                        .as_deref()
+                        .is_some_and(crate::namespace::is_extension_type) =>
+            {
+                CastTarget::Named(n)
+            }
             // a written `public` is kept too: it names public's type even
             // where the search path reaches another of the same name
             (Some(s), CastTarget::Named(n)) => {

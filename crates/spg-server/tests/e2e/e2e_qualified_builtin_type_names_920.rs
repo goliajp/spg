@@ -15,7 +15,7 @@ use crate::e2e_drop_column_920::{err, start};
 use crate::e2e_table_locks_920::{msg, ok, unique_dir};
 
 /// The error's position field, if it carries one.
-fn caret(s: &mut TcpStream, sql: &str) -> Option<String> {
+pub(crate) fn caret(s: &mut TcpStream, sql: &str) -> Option<String> {
     let mut b = sql.as_bytes().to_vec();
     b.push(0);
     let mut out = vec![b'Q'];
