@@ -136,37 +136,10 @@ fn plan_recursive_term<'t>(
 }
 
 /// v7.40.11 — the rows of a derived table (`FROM ( SELECT … ) alias`),
-/// through the entry that reads `work_mem`.
-///
-/// Reported against 7.40.9 (sentori §3.7), and it began as the
-/// reporter's own correction of a wrong reading: they had filed the
-/// `quicksort` LABEL as the defect, and the label is honest — the
-/// behaviour underneath it is unbounded, which is worse. A subquery
-/// sorting a large table used memory proportional to the table on a
-/// server configured not to.
-///
-/// Two roads: the streaming entry tries the bounded sort and falls back
-/// to `exec_select_cancel` — the union-aware wrapper — for every shape
-/// it declines. The derived-table materialisers called the fallback
-/// DIRECTLY, so the budget reached one road and not the other.
-/// Measured at `work_mem = 64 kB` over 40k rows, as the engine's own
-/// spill counter around PLAIN statements:
-///
-/// ```text
-///   SELECT t FROM s ORDER BY t                             +5 runs
-///   SELECT count(*) FROM (SELECT t FROM s ORDER BY t) z     +0
-/// ```
-/// (Not `EXPLAIN ANALYZE`: that road spills on its own.) Only a SORTED
-/// inner takes the streaming entry, because a sort is the only shape
-/// whose memory the budget bounds; for everything else the streaming
-/// entry would fall back anyway and the round trip would cost a Vec
-/// built, walked and rebuilt. The rows still land in a Vec — a derived
-/// table IS a materialised relation — but the sort no longer holds the
-/// whole input in its own scratch on top of that.
-///
-/// ONE function, because there are three materialisers and the first
-/// cut of this fixed one: `FROM ( … ) z` spilled and the same subquery
-/// as a JOIN peer did not.
+/// through the entry that reads `work_mem`: a sorted inner spills within
+/// the budget, as the same statement does standing alone. Every derived
+/// table materialiser goes through here, so none of them sorts its whole
+/// input in memory.
 ///
 /// # Errors
 /// Whatever the inner SELECT reports.
@@ -10751,6 +10724,8 @@ pub(crate) struct ProjectedItem {
     pub(crate) user_enum_type: Option<String>,
     pub(crate) user_domain_type: Option<String>,
     pub(crate) user_composite_type: Option<String>,
+    /// An anonymous record's field types, as `ColumnSchema::record_fields`.
+    pub(crate) record_fields: Option<alloc::vec::Vec<(u32, DataType)>>,
     /// v7.39 (round 425) — a projected MySQL temporal column keeps its
     /// declared fractional-seconds precision, so the renderer can pad to
     /// exactly that many digits (`DATETIME(3)` shows `.250`, and `.000` for
@@ -10799,6 +10774,7 @@ impl ProjectedItem {
         c.user_enum_type.clone_from(&self.user_enum_type);
         c.user_domain_type.clone_from(&self.user_domain_type);
         c.user_composite_type.clone_from(&self.user_composite_type);
+        c.record_fields.clone_from(&self.record_fields);
         c.collation_name.clone_from(&self.collation_name);
         c.mysql_fsp = self.mysql_fsp;
         c.time_precision = self.time_precision;
@@ -12407,6 +12383,7 @@ pub(crate) fn build_projection_hiding_tail(
                         user_enum_type: col.user_enum_type.clone(),
                         user_domain_type: col.user_domain_type.clone(),
                         user_composite_type: col.user_composite_type.clone(),
+                        record_fields: None,
                         mysql_fsp: col.mysql_fsp,
                         time_precision: col.time_precision,
                         elem_len: col.elem_len,
@@ -12449,6 +12426,7 @@ pub(crate) fn build_projection_hiding_tail(
                         user_enum_type: col.user_enum_type.clone(),
                         user_domain_type: col.user_domain_type.clone(),
                         user_composite_type: col.user_composite_type.clone(),
+                        record_fields: None,
                         mysql_fsp: col.mysql_fsp,
                         time_precision: col.time_precision,
                         elem_len: col.elem_len,
@@ -12484,6 +12462,7 @@ pub(crate) fn build_projection_hiding_tail(
                         user_enum_type: sch.user_enum_type.clone(),
                         user_domain_type: sch.user_domain_type.clone(),
                         user_composite_type: sch.user_composite_type.clone(),
+                        record_fields: None,
                         mysql_fsp: sch.mysql_fsp,
                         time_precision: sch.time_precision,
                         elem_len: sch.elem_len,
@@ -12515,6 +12494,7 @@ pub(crate) fn build_projection_hiding_tail(
                         user_enum_type: user.enum_type,
                         user_domain_type: user.domain_type,
                         user_composite_type: user.composite_type,
+                        record_fields: user.record_fields,
                         mysql_fsp: crate::eval::expr_mysql_fsp(expr, schema_cols),
                         time_precision: None,
                         elem_len: None,
@@ -12559,6 +12539,7 @@ pub(crate) fn build_projection_hiding_tail(
                         user_enum_type: user.enum_type,
                         user_domain_type: user.domain_type,
                         user_composite_type: user.composite_type,
+                        record_fields: user.record_fields,
                         mysql_fsp: crate::eval::expr_mysql_fsp(expr, schema_cols),
                         time_precision: None,
                         elem_len: None,

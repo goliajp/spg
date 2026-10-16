@@ -2,6 +2,7 @@
 //! enum, a domain, a composite type) and `ALTER COLUMN … TYPE`.
 
 mod alter;
+pub(crate) mod anon_record;
 pub(crate) mod type_names;
 
 use alloc::string::String;
@@ -195,6 +196,7 @@ pub(crate) struct ProjectedUserType {
     pub(crate) domain_type: Option<String>,
     pub(crate) composite_type: Option<String>,
     pub(crate) stored_as: Option<spg_storage::DataType>,
+    pub(crate) record_fields: Option<alloc::vec::Vec<(u32, spg_storage::DataType)>>,
 }
 
 /// [`ProjectedUserType`] for `expr`: a cast to a user type, or a column or
@@ -204,7 +206,10 @@ pub(crate) fn projected_user_type(
     expr: &spg_sql::ast::Expr,
     columns: &[ColumnSchema],
 ) -> ProjectedUserType {
-    let mut out = ProjectedUserType::default();
+    let mut out = ProjectedUserType {
+        record_fields: anon_record::fields(cat, expr, columns),
+        ..ProjectedUserType::default()
+    };
     // a column keeps its own storage, an array of the type among them
     let own = match expr {
         spg_sql::ast::Expr::Column(c) => columns.iter().find(|col| col.name == c.name),

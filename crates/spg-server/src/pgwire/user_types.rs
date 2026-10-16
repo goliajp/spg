@@ -23,7 +23,10 @@ pub(super) fn enum_oids(
 }
 
 fn has_user_type(c: &ColumnSchema) -> bool {
-    c.user_enum_type.is_some() || c.user_domain_type.is_some() || c.user_composite_type.is_some()
+    c.user_enum_type.is_some()
+        || c.user_domain_type.is_some()
+        || c.user_composite_type.is_some()
+        || c.record_fields.is_some()
 }
 
 /// Each column's type on the wire, where the catalog knows better than the

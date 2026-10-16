@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 use spg_storage::{Catalog, ColumnSchema, DataType, OidClass, Value};
 
 use crate::Engine;
+use crate::column_type::anon_record::RECORD;
 
 /// A column's type on the wire.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,6 +23,9 @@ pub enum WireType {
     Array { oid: u32, elem: Box<WireType> },
     /// A record of `fields`, in order.
     Record { oid: u32, fields: Vec<WireType> },
+    /// An anonymous record whose fields are typed only by its values: one
+    /// nested in another `ROW(...)`.
+    AnyRecord,
 }
 
 impl WireType {
@@ -30,6 +34,7 @@ impl WireType {
     pub fn oid(&self) -> u32 {
         match self {
             Self::Base { oid, .. } | Self::Array { oid, .. } | Self::Record { oid, .. } => *oid,
+            Self::AnyRecord => RECORD,
         }
     }
 }
@@ -119,6 +124,19 @@ fn field(cat: &Catalog, ty: DataType, user: Option<&str>, depth: u8) -> Option<W
 /// A column's type; `None` at the top where its stored type stands (a
 /// domain there is its base type, as PostgreSQL names it).
 fn column(cat: &Catalog, col: &ColumnSchema, top: bool, depth: u8) -> Option<WireType> {
+    if let Some(fields) = &col.record_fields {
+        let field = |&(oid, ty): &(u32, DataType)| match oid {
+            RECORD => WireType::AnyRecord,
+            _ => cat
+                .object_for_oid(OidClass::Type, oid)
+                .and_then(|k| of_key(cat, k, depth + 1))
+                .unwrap_or(WireType::Base { oid, ty }),
+        };
+        return Some(WireType::Record {
+            oid: RECORD,
+            fields: fields.iter().map(field).collect(),
+        });
+    }
     let Some((key, array)) = crate::user_type_arrays::column_user_type(cat, col) else {
         return (!top).then(|| builtin(col.ty));
     };
@@ -176,8 +194,21 @@ pub fn wire_node(v: &Value<'_>, wire: &WireType) -> Result<Option<WireNode>, Str
                 .collect::<Result<Vec<_>, String>>()?;
             WireNode::Record(laid)
         }
+        WireType::AnyRecord => WireNode::Record(
+            record_fields(v)?
+                .into_iter()
+                .map(|f| match f.data_type() {
+                    None if !f.is_null() => Ok((RECORD, wire_node(&f, &WireType::AnyRecord)?)),
+                    None => Ok((UNKNOWN, None)),
+                    Some(ty) => Ok((builtin(ty).oid(), wire_node(&f, &builtin(ty))?)),
+                })
+                .collect::<Result<Vec<_>, String>>()?,
+        ),
     }))
 }
+
+/// `unknown`, the type a NULL field of a record typed by its values is told.
+const UNKNOWN: u32 = 705;
 
 /// A leaf value as `ty` holds it: text a record or an array carried is
 /// read as the field's type.

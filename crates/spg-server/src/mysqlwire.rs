@@ -129,11 +129,8 @@ const SERVER_STATUS_AUTOCOMMIT: u16 = 0x0002;
 /// probe "is this pooled connection clean?" read exactly this.
 const SERVER_STATUS_IN_TRANS: u16 = 0x0001;
 
-/// The status flags to report right now. Both bits are live: the
-/// transaction bit is read from THIS connection's slot (never the
-/// engine-global view), and `AUTOCOMMIT` follows the session's own
-/// setting — v7.39 (round 331, V50) — where it used to be a constant.
-/// Measured on MariaDB 11: `SET autocommit=0` clears it.
+/// The status flags to report right now: the transaction bit from this
+/// connection's slot, `AUTOCOMMIT` from the session's own setting.
 /// v7.39 (round 331, V50) — with autocommit off MySQL runs inside an
 /// implicit transaction: the first statement after a COMMIT / ROLLBACK
 /// opens one, and nothing is durable until the client says so. Measured
@@ -1998,6 +1995,7 @@ fn handle_com_stmt_prepare(
                 not_null_name: None,
                 not_null_no_inherit: false,
                 stattarget: None,
+                record_fields: None,
                 collation_name: None,
                 collation_oid: None,
                 user_composite_type: None,

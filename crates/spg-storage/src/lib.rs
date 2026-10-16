@@ -279,22 +279,11 @@ pub enum DataType {
     RegProc,
     /// The other reg* types (`RegKind`), result types as the three above.
     Reg(RegKind),
-    /// 9.0.0 — four more types the catalogs announce and SPG had no name
-    /// for, so every one of their columns said `text`. All four are
-    /// RESULT types here: their cells are the text rendering PostgreSQL
-    /// would print, and only the declared type changes. What each still
-    /// owes is its own value shape, recorded rather than claimed.
-    ///
-    /// * `pg_node_tree` (oid 194) — a parsed expression, which
-    ///   PostgreSQL stores as its internal node tree and prints as text;
-    ///   SPG stores the SQL text it deparses from, so the rendering is
-    ///   already what a reader wants.
-    /// * `anyarray` (2277) — the pseudo-type `pg_statistic`'s value
-    ///   columns carry.
-    /// * `aclitem[]` (1034) and `"char"[]` (1002) — arrays of two types
-    ///   SPG has (`aclitem` has no DataType at all; `Char1` has no array
-    ///   form), which is why `CharArray` (`bpchar[]`, 1014) is NOT the
-    ///   one to use.
+    /// 9.0.0 — result types the catalogs announce: cells are the text
+    /// PostgreSQL would print. `pg_node_tree` (194) is the SQL text the
+    /// expression deparses to; `anyarray` (2277) is what `pg_statistic`'s
+    /// value columns carry; `aclitem[]` (1034) and `"char"[]` (1002) are
+    /// arrays of types SPG has no array form for.
     PgNodeTree,
     AnyArray,
     AclItemArray,
@@ -1903,6 +1892,9 @@ pub struct ColumnSchema {
     /// `ALTER COLUMN … SET STATISTICS n` (`attstattarget`); `None` is the
     /// default.
     pub stattarget: Option<i16>,
+    /// A result column that is an anonymous record (`ROW(...)`): each
+    /// field's type oid as a client is told it, and its values' type.
+    pub record_fields: Option<Vec<(u32, DataType)>>,
 }
 
 /// v7.17.0 Phase 2.5 — column-level text collation. Drives the
@@ -9553,6 +9545,7 @@ impl ColumnSchema {
             not_null_name: None,
             not_null_no_inherit: false,
             stattarget: None,
+            record_fields: None,
         }
     }
 

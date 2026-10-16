@@ -180,7 +180,7 @@ fn a_user_type_column_is_named_and_encoded_as_postgres_does() {
         (23, int(1)),
         (mood, txt("a")),
         (pos, int(3)),
-        (pair, Some(pair_1q)),
+        (pair, Some(pair_1q.clone())),
         (mood_a, Some(mood_ab)),
         (pair_a, Some(pairs)),
         (pos_a, Some(poss)),
@@ -189,6 +189,10 @@ fn a_user_type_column_is_named_and_encoded_as_postgres_does() {
         binary(&mut s, "SELECT u FROM u WHERE id = 1"),
         [[Some(whole)]]
     );
+    // an anonymous record's field of a user type is laid out as that type
+    let anon = record(vec![(23, int(1)), (pair, Some(pair_1q))]);
+    let rows = binary(&mut s, "SELECT ROW(id, c) FROM u WHERE id = 1");
+    assert_eq!(rows, [[Some(anon)]]);
 }
 
 #[test]
@@ -212,4 +216,48 @@ fn a_type_made_in_the_open_transaction_is_named_and_encoded() {
     let want = record(vec![(23, Some(be(5))), (25, Some(b"z".to_vec()))]);
     assert_eq!(rows, [[Some(want)]]);
     simple(&mut s, "ROLLBACK");
+}
+
+fn unhex(h: &str) -> Vec<u8> {
+    (0..h.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+/// An anonymous record is `record` (2249); its fields carry the types of
+/// the expressions that made them, a string or NULL constant `unknown`
+/// (705). The bytes are PostgreSQL 18.6's `record_send` of each.
+#[test]
+fn an_anonymous_record_is_a_record_with_its_fields_types() {
+    let dir = unique_tmpdir();
+    let (raw, addrs) = local_spawn(&dir.join("spg.db"));
+    let _guard = common::ChildGuard(raw);
+    let mut s = open(addrs.pgwire.as_ref().unwrap());
+    simple(&mut s, "CREATE TABLE t (i int, s text, n numeric, d date)");
+    simple(&mut s, "INSERT INTO t VALUES (1, 'q', 1.5, '2026-01-02')");
+    for (sql, pg) in [
+        (
+            "SELECT ROW(1, 'x')",
+            "00000002000000170000000400000001000002c10000000178",
+        ),
+        (
+            "SELECT ROW(1, 'x'::text, NULL, 1.5)",
+            "00000004000000170000000400000001000000190000000178000002c1ffffffff000006a4\
+             0000000c000200000000000100011388",
+        ),
+        (
+            "SELECT ROW(i, s, n, d) FROM t",
+            "00000004000000170000000400000001000000190000000171000006a40000000c00020000\
+             00000001000113880000043a000000040000251a",
+        ),
+        (
+            "SELECT ROW(ROW(1), 2)",
+            "00000002000008c90000001000000001000000170000000400000001000000170000000400000002",
+        ),
+    ] {
+        assert_eq!(simple(&mut s, sql).0, [2249], "{sql}");
+        assert_eq!(described(&mut s, sql), [2249], "{sql} described");
+        assert_eq!(binary(&mut s, sql), [[Some(unhex(pg))]], "{sql}");
+    }
 }

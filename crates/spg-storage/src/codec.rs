@@ -76,6 +76,7 @@ pub(crate) fn deserialize_table(
             not_null_name: None,
             not_null_no_inherit: false,
             stattarget: None,
+            record_fields: None,
         });
     }
     let n_cols = cols.len();
@@ -84,11 +85,9 @@ pub(crate) fn deserialize_table(
     let t = alloc::sync::Arc::make_mut(cat.tables.last_mut().expect("create_table just pushed"));
     deserialize_rows(cur, t, n_cols)?;
     deserialize_indices(cur, t, version)?;
-    // v6.7.2 — per-table hot_tier_bytes appendix. v11+ writes
-    // `[u8 has_value][u64 LE value (if has_value)]`. v10 / v9 / v8
-    // catalogs skip this entirely (the deserialiser reads no extra
-    // bytes; the table's hot_tier_bytes stays None from
-    // TableSchema::new).
+    // v6.7.2 — per-table hot_tier_bytes appendix: v11+ writes
+    // `[u8 has_value][u64 LE value (if has_value)]`; older catalogs have
+    // none, and the value stays None.
     if version >= 11 {
         let has = cur.read_u8()?;
         let hot_tier_bytes = match has {

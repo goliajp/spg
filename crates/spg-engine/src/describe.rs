@@ -531,6 +531,7 @@ fn describe_select_items(
                     not_null_name: None,
                     not_null_no_inherit: false,
                     stattarget: None,
+                    record_fields: user.record_fields,
                     collation_name: None,
                     collation_oid: None,
                     user_composite_type: user.composite_type,
@@ -855,19 +856,10 @@ pub(crate) fn describe_output_expr(
     }
 }
 
-/// v7.38.7 — the type walker, with the catalog when the caller has one.
-///
-/// `describe_expr` below is the same walk without a catalog, kept for the
-/// 28 callers outside this file that have no reason to hold one. Only the
-/// user-defined-function arm needs it, and a UDF is reachable at ANY
-/// depth (`f()`, `f() + 1`, `coalesce(f(), 0)`), so it is threaded rather
-/// than answered at the top of a select item.
-///
-/// Passing it explicitly rather than parking it in a global: Describe
-/// runs under the engine's READ lock, so several connections walk here at
-/// once, and a transaction shadow gives them DIFFERENT catalogs. A shared
-/// mutable pointer would hand one connection another's schema — the same
-/// shape as every per-connection-state defect this engine has had.
+/// v7.38.7 — the type walker, with the catalog when the caller has one
+/// (a user function is reachable at any depth). The catalog is passed,
+/// not parked in a global: connections walk here at once, each with its
+/// own transaction's catalog.
 pub(crate) fn describe_expr_in(
     e: &Expr,
     schema_cols: &[ColumnSchema],

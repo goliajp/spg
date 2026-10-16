@@ -1,10 +1,8 @@
 //! The columns a table has from its parents.
 //!
-//! PostgreSQL counts the parents each column of a child comes from
-//! (`attinhcount`, read off the parents) and whether the child declares it
-//! too (`attislocal`, kept on the column). A parent's `DROP COLUMN` takes a
-//! child's column only when no other parent has it and the child never
-//! declared it.
+//! PostgreSQL counts the parents a child's column comes from (`attinhcount`)
+//! and whether the child declares it too (`attislocal`). A parent's `DROP
+//! COLUMN` takes it only when no other parent has it and it is undeclared.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -170,6 +168,7 @@ impl Engine {
                     not_null_name: None,
                     not_null_no_inherit: false,
                     stattarget: None,
+                    record_fields: None,
                     ..col
                 });
             }
