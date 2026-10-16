@@ -63,6 +63,14 @@ fn a_comparison_no_operator_takes_is_refused_before_a_row() {
         assert_eq!(simple(&mut s, sql), refused(sql, op), "{sql}");
         assert_eq!(parse(&mut s, sql), refused(sql, op), "{sql} parsed");
     }
+    // and in an UPDATE or DELETE
+    for (sql, op) in [
+        ("DELETE FROM t WHERE d = i", "="),
+        ("UPDATE t SET s = 'x' WHERE d > i + 1", ">"),
+    ] {
+        assert_eq!(simple(&mut s, sql), refused(sql, op), "{sql}");
+        assert_eq!(parse(&mut s, sql), refused(sql, op), "{sql} parsed");
+    }
     // a parameter is of the type it is deduced to have
     for sql in [
         "SELECT * FROM t WHERE d = $1 - 1",
@@ -79,6 +87,7 @@ fn a_comparison_no_operator_takes_is_refused_before_a_row() {
         "SELECT * FROM t WHERE s = 'x'",
         "SELECT * FROM t WHERE d = $1",
         "SELECT * FROM t WHERE i > $1 + 1",
+        "UPDATE t SET i = 1 WHERE d = '2026-01-01'",
     ] {
         assert_eq!(parse(&mut s, sql), None, "{sql}");
         if !sql.contains('$') {

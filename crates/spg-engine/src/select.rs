@@ -830,11 +830,8 @@ impl Engine {
             );
         }
         let mut out_rows: Vec<Row<'static>> = tagged.into_iter().map(|(_, r)| r).collect();
-        // v7.37 D.41 — `SELECT DISTINCT` over a window projection: the window
-        // pipeline builds one output row per input row, so DISTINCT must dedup the
-        // projected rows (PG evaluates window functions before DISTINCT). Applied
-        // after ORDER BY (duplicate rows share sort keys, so order is preserved)
-        // and before LIMIT.
+        // DISTINCT over a window projection dedups the projected rows, after
+        // ORDER BY (duplicates share sort keys) and before LIMIT
         if stmt.distinct {
             // v7.38.14 — see the synthetic-source sites below: the mask was
             // always available here, from the same projection this function
@@ -14332,17 +14329,17 @@ impl crate::Engine {
                 // a CTE puts names in scope this one does not have
                 let both = written_where(upd.from_sources.as_deref(), upd.where_.as_ref());
                 if upd.ctes.is_empty() {
-                    self.validate_clause_columns_in(
-                        &dml_shaped_select(
-                            &upd.table,
-                            upd.alias.as_deref(),
-                            both.as_ref(),
-                            upd.returning.as_deref(),
-                            &upd.assignments,
-                            upd.from_sources.as_ref().map(|f| &f.from),
-                        ),
-                        cat,
-                    )?;
+                    let shaped = dml_shaped_select(
+                        &upd.table,
+                        upd.alias.as_deref(),
+                        both.as_ref(),
+                        upd.returning.as_deref(),
+                        &upd.assignments,
+                        upd.from_sources.as_ref().map(|f| &f.from),
+                    );
+                    self.validate_clause_columns_in(&shaped, cat)?;
+                    let mysql = self.sess().speaks_mysql;
+                    crate::operand_types::check(&shaped, &from_columns(cat, &shaped), cat, mysql)?;
                 }
                 Ok(())
             }
@@ -14361,17 +14358,17 @@ impl crate::Engine {
                 self.check_dml_ctes(&del.ctes, cat)?;
                 let both = written_where(del.using.as_deref(), del.where_.as_ref());
                 if del.ctes.is_empty() {
-                    self.validate_clause_columns_in(
-                        &dml_shaped_select(
-                            &del.table,
-                            del.alias.as_deref(),
-                            both.as_ref(),
-                            del.returning.as_deref(),
-                            &[],
-                            del.using.as_ref().map(|f| &f.from),
-                        ),
-                        cat,
-                    )?;
+                    let shaped = dml_shaped_select(
+                        &del.table,
+                        del.alias.as_deref(),
+                        both.as_ref(),
+                        del.returning.as_deref(),
+                        &[],
+                        del.using.as_ref().map(|f| &f.from),
+                    );
+                    self.validate_clause_columns_in(&shaped, cat)?;
+                    let mysql = self.sess().speaks_mysql;
+                    crate::operand_types::check(&shaped, &from_columns(cat, &shaped), cat, mysql)?;
                 }
                 Ok(())
             }
