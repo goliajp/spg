@@ -631,23 +631,14 @@ pub(crate) struct ExprShape {
     pub(crate) nullable: bool,
 }
 
-/// v7.38 (read01) — PG numeric-category width rank for common-type
-/// resolution: smallint < int < bigint < numeric < double precision.
-/// `real` (float4) is deliberately omitted: PG's preferred-type rules make
-/// some real mixes resolve to `real` and others to `double precision`, so a
-/// real-involving mix is left uncoerced rather than risk the wrong widening.
+/// The numeric width rank for common-type resolution: smallint < integer
+/// < bigint < numeric < real < double precision.
 pub(crate) fn numeric_rank(t: DataType) -> Option<u8> {
     match t {
         DataType::SmallInt => Some(1),
         DataType::Int => Some(2),
         DataType::BigInt => Some(3),
         DataType::Numeric { .. } => Some(4),
-        // v7.39 (round 649) — rank 5 was left empty for `real` and never
-        // filled, so any sibling set containing one failed the
-        // "all numeric" test and fell through untouched. Measured:
-        // `coalesce(1::real, 1.5::float8)` answered `real` where PG says
-        // `double precision`, and `coalesce(1::int, 1::real)` answered
-        // `integer` where PG says `real`.
         DataType::Real => Some(5),
         DataType::Float => Some(6),
         _ => None,
@@ -1382,7 +1373,7 @@ fn function_return_shape(
 ) -> Option<ExprShape> {
     let lc = name.to_ascii_lowercase();
     let first = args.first().and_then(|a| describe_expr(a, schema_cols));
-    if let Some(ty) = first.and_then(|f| bits::function(&lc, f.ty)) {
+    if let Some(ty) = first.as_ref().and_then(|f| bits::function(&lc, f.ty)) {
         return Some(ExprShape {
             name: lc,
             ty,
@@ -1399,6 +1390,12 @@ fn function_return_shape(
         });
     }
     let (ty, nullable) = match lc.as_str() {
+        // a varchar array keeps its type; it is held as text
+        "array_append" | "array_remove" | "array_cat"
+            if first.as_ref().is_some_and(|f| f.ty == DataType::VarcharArray) =>
+        {
+            (DataType::VarcharArray, true)
+        }
         // Time-of-now → engine clock literals.
         "now"
         | "current_timestamp"

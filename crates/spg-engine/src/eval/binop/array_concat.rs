@@ -35,6 +35,14 @@ pub(super) fn concat(l: &Value<'static>, r: &Value<'static>) -> Option<Value<'st
     if a == b {
         return array_rebuild(model, &elems);
     }
+    // varchar and text meet as the left operand's type
+    if category(a) == Some(Category::Text) && category(b) == Some(Category::Text) {
+        let left = match l {
+            Value::VarcharArray(_) => Value::VarcharArray(alloc::vec::Vec::new()),
+            _ => Value::TextArray(alloc::vec::Vec::new()),
+        };
+        return array_rebuild(&left, &elems);
+    }
     let to = common(a, b)?;
     let elems = elems
         .into_iter()

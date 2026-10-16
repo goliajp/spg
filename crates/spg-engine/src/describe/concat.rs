@@ -25,6 +25,14 @@ fn own_concat(t: DataType) -> bool {
 
 fn result(l: Option<DataType>, r: Option<DataType>) -> Option<DataType> {
     let array = |t: Option<DataType>| t.filter(|t| array_element_type(*t).is_some());
+    // a string beside an array of strings gives an array of its own type
+    match (l, array(r)) {
+        (Some(DataType::Text), Some(DataType::VarcharArray)) => return Some(DataType::TextArray),
+        (Some(DataType::Varchar(_)), Some(DataType::TextArray)) => {
+            return Some(DataType::VarcharArray);
+        }
+        _ => {}
+    }
     if let Some(a) = array(l).or_else(|| array(r)) {
         return Some(a);
     }

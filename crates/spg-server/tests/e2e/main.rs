@@ -812,6 +812,7 @@ mod e2e_utility_wire_shape_v7411;
 mod e2e_values_as_text_920;
 mod e2e_values_function_calls_920;
 mod e2e_values_session_zone_920;
+mod e2e_varchar_array_concat_920;
 mod e2e_varchar_arrays_920;
 mod e2e_vector;
 mod e2e_view_acls_920;

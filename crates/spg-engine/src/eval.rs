@@ -3771,8 +3771,15 @@ fn eval_function_call_arm(
             crate::describe::describe_expr(a, ctx.columns)
                 .is_some_and(|s| matches!(s.ty, spg_storage::DataType::Bit(_)))
         };
+        let varchar_array = |a: &Expr| {
+            crate::describe::describe_expr(a, ctx.columns)
+                .is_some_and(|s| s.ty == spg_storage::DataType::VarcharArray)
+        };
         let v = match (&v, args) {
             (Value::Text(t), [a]) if t == "bit varying" && fixed(a) => Value::text("bit"),
+            (Value::Text(t), [a]) if t == "text[]" && varchar_array(a) => {
+                Value::text("character varying[]")
+            }
             _ => v,
         };
         return pg_typeof_as_regtype(v, ctx);
@@ -4403,11 +4410,7 @@ fn eval_function_call_positional(
             "timestamp with time zone".into(),
         ));
     }
-    // v7.39 (round 694) — `oid[]`. Its VALUE is a BigIntArray, so the
-    // value-driven namer answers `bigint[]`; the declared type lives in the
-    // expression, exactly as it does for the Timestamptz arm above and for
-    // the enum / domain / composite arms further down. The scalar `oid`
-    // needed the same treatment in round 667.
+    // an `oid[]` value is a BigIntArray; its type is the expression's
     if args.len() == 1
         && name.eq_ignore_ascii_case("pg_typeof")
         && crate::describe::describe_expr(&args[0], ctx.columns)
@@ -4430,9 +4433,7 @@ fn eval_function_call_positional(
     {
         return Ok(Value::text::<alloc::string::String>(cname.into()));
     }
-    // v7.39 (round 291) — `name` is a DECLARED type over a Value::Text,
-    // so the value can never witness it; the schema is the only witness,
-    // exactly as for a composite column above.
+    // a `name` column is text in the value; its type is the schema's
     if args.len() == 1
         && name.eq_ignore_ascii_case("pg_typeof")
         && let Expr::Column(c) = &args[0]
@@ -4454,9 +4455,7 @@ fn eval_function_call_positional(
     {
         return Ok(Value::text::<alloc::string::String>(shown.into()));
     }
-    // …and the same for a bare `'abc'::name`, where the cast TARGET is
-    // the witness. PG computes pg_typeof statically; SPG reads the
-    // value, which by then is an ordinary text.
+    // and a bare `'abc'::name`, by its cast target
     if args.len() == 1
         && name.eq_ignore_ascii_case("pg_typeof")
         && let Expr::Cast {
