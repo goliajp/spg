@@ -23,7 +23,6 @@ impl Engine {
             .any(|c| c.name.eq_ignore_ascii_case(&column.name))
         {
             if if_not_exists {
-                // v7.39 (read01 round 46) — PG's IF NOT EXISTS skip NOTICE.
                 self.notice(alloc::format!(
                     "column \"{}\" of relation \"{}\" already exists, skipping",
                     column.name,
@@ -31,7 +30,6 @@ impl Engine {
                 ));
                 return Ok(());
             }
-            // v7.39 (read01 round 45) — PG wording (42701 at the wire).
             return Err(EngineError::Unsupported(alloc::format!(
                 "column \"{}\" of relation \"{}\" already exists",
                 column.name,
@@ -65,24 +63,28 @@ impl Engine {
         let mut col_schema = self.column_schema_of(column, add_mysql)?;
         self.resolve_declared_type(&mut col_schema)?;
         self.bind_column_collation(&mut col_schema);
-        let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
-            EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
-        })?;
-        let row_count = table.row_count();
         // a computed default or a counter is computed for each row, as
         // PostgreSQL does by writing the table out again
         let per_row = identity_options.is_none()
             && (col_schema.runtime_default.is_some() || col_schema.auto_increment);
+        let default = if !per_row && (has_default || col_schema.runtime_default.is_some()) {
+            Some(self.column_default_value(&col_schema, clock, None)?)
+        } else {
+            None
+        };
+        let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
+            EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
+        })?;
+        let row_count = table.row_count();
         // NOT NULL without a DEFAULT errors when the table has rows, as in PG.
         let fill_value: Value<'static> = if per_row {
             Value::Null
-        } else if has_default || col_schema.runtime_default.is_some() {
-            resolve_column_default_free(&col_schema, clock, None)?
+        } else if let Some(v) = default {
+            v
         } else if nullable || row_count == 0 {
             Value::Null
         } else {
-            // v7.39 (read01 round 89) — PG's exact wording (23502):
-            // `column "req" of relation "t" contains null values`.
+            // PG's wording (23502)
             return Err(EngineError::Unsupported(alloc::format!(
                 "column \"{col_name}\" of relation \"{rel}\" contains null values",
                 rel = spg_sql::namespace::relname(tbl)
@@ -202,7 +204,7 @@ impl Engine {
             let mut out = Vec::with_capacity(live.len());
             for &l in &live {
                 out.push(if l {
-                    resolve_column_default_free(&col, clock, Some(&sess))?
+                    self.column_default_value(&col, clock, Some(&sess))?
                 } else {
                     Value::Null
                 });

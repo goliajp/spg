@@ -104,8 +104,8 @@ pub(crate) fn rebuild_all_excl_indexes(cat: &mut spg_storage::Catalog) {
 
 use crate::{
     CancelToken, Engine, EngineError, QueryResult, check_existing_unique_violation, coerce_value,
-    column_type_to_data_type, enforce_fk_inserts, eval, infer_column_types, literal_expr_to_value,
-    resolve_foreign_key, rewrite_column_in_source,
+    column_type_to_data_type, enforce_fk_inserts, eval, infer_column_types, resolve_foreign_key,
+    rewrite_column_in_source,
 };
 use drop_column_deps::Reach;
 
@@ -2167,20 +2167,8 @@ impl Engine {
         Ok(())
     }
 
-    /// 9.0.0 (D8) — the views that read `table.column`.
-    ///
-    /// PostgreSQL's dependency is COLUMN-precise: dropping a column no
-    /// view reads is allowed, dropping one a view reads is refused.
-    /// SPG's check was relation-level (D7), so it could not tell the
-    /// two apart and allowed both — leaving a view whose every SELECT
-    /// then failed.
-    ///
-    /// Readable now because a view's `*` is expanded at CREATE (D9), so
-    /// the stored body names every column it reads. A body that still
-    /// carries a `*` (over a subquery or a table function) is treated
-    /// as reading EVERY column of the relations it names: over-refusing
-    /// there is the safe direction, and PostgreSQL refuses it too,
-    /// because its own `*` is expanded.
+    /// The views that read `table.column`, from their stored bodies; a body
+    /// that still carries a `*` reads every column of what it names.
     pub(crate) fn views_reading_column(
         &self,
         tbl: &str,
@@ -2636,20 +2624,9 @@ impl Engine {
         )))
     }
 
-    /// 9.0.0 — carry a relation rename into every stored view body.
-    ///
-    /// A view body is stored as TEXT here and as a parse tree resolved
-    /// to oids on PostgreSQL, so `CREATE VIEW v AS SELECT * FROM t;
-    /// ALTER TABLE t RENAME TO t2` left `v` answering `relation "t" does
-    /// not exist` and `pg_get_viewdef(v)` still naming `t` — measured
-    /// against PG 18.6, whose `v` keeps working and whose definition
-    /// reads `t2`. Not new in 9.0.0: `ALTER TABLE … RENAME TO` has had
-    /// it since views existed.
-    ///
-    /// The stored body is already a render of the parsed statement (see
-    /// `body_repr` in `exec_create_view`), so re-rendering after the
-    /// rewrite is the same round trip `CREATE VIEW` performs and drifts
-    /// nothing.
+    /// A relation rename carried into every stored view body, which is
+    /// text here where PostgreSQL holds oids; the body is re-rendered as
+    /// `CREATE VIEW` renders it.
     fn rewrite_view_bodies_for_rename(&mut self, old: &str, new: &str) {
         use spg_sql::ast::Statement;
         let rewritten = |body: &str| -> Option<alloc::string::String> {
@@ -5921,17 +5898,9 @@ impl Engine {
         })
     }
 
-    /// The (name, type) of each column a view body produces. Runs the body
-    /// through the real executor with a zero-row bound, so it reflects exactly
-    /// what a SELECT from the view would return — column overrides, view-on-view
-    /// expansion, joins and all. Types come from the empty result's schema.
-    /// 9.0.0 (D9) — replace every `*` in a view body with the columns
-    /// it stands for, the way PostgreSQL stores them.
-    ///
-    /// Only a body whose FROM is plain relations is expanded: a
-    /// subquery, a table function or a set operation keeps its `*`,
-    /// because the columns it stands for are not the catalog's to read
-    /// and a WRONG expansion is worse than a late-bound one.
+    /// Every `*` in a view body replaced with the columns it stands for,
+    /// as PostgreSQL stores them, where the FROM is plain relations; over a
+    /// subquery, a table function or a set operation the `*` stays.
     ///
     /// # Errors
     /// The qualifier of `q.*` naming no relation in the FROM.
@@ -7470,6 +7439,16 @@ pub(crate) fn enforce_enum_label(
 }
 
 pub(crate) fn column_def_to_schema(c: ColumnDef, mysql: bool) -> Result<ColumnSchema, EngineError> {
+    column_def_to_schema_in(c, mysql, None)
+}
+
+/// [`column_def_to_schema`], a constant default read with the catalog,
+/// which a cast to a type made here needs.
+pub(crate) fn column_def_to_schema_in(
+    c: ColumnDef,
+    mysql: bool,
+    catalog: Option<&spg_storage::Catalog>,
+) -> Result<ColumnSchema, EngineError> {
     let ty = column_type_to_data_type(c.ty);
     let mut schema = ColumnSchema::new(c.name.clone(), ty, c.nullable);
     schema.not_null_name = c.constraint_names.not_null.clone();
@@ -7608,7 +7587,7 @@ pub(crate) fn column_def_to_schema(c: ColumnDef, mysql: bool) -> Result<ColumnSc
                 }
                 other => other,
             };
-            let raw = literal_expr_to_value(default_expr)?;
+            let raw = crate::conversions::literal_expr_to_value_in(default_expr, catalog)?;
             // a user-typed column is still the parser's Text placeholder
             // here; its default is coerced once the type is bound
             let coerced = if schema.user_enum_type.is_some() {

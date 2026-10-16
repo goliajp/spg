@@ -1993,7 +1993,7 @@ impl Engine {
                 if matches!(expr, Expr::FunctionCall { name, args, ..}
                     if name == "__column_default" && args.is_empty())
                 {
-                    let v = resolve_column_default_free(
+                    let v = self.column_default_value(
                         &schema_cols[*pos],
                         self.default_now_micros(),
                         Some(&sess),
@@ -7930,22 +7930,8 @@ fn parse_insert_rows(
                 // would not fit, and fills an OMITTED column; it does not
                 // bend an explicit NULL, which MariaDB still rejects with
                 // 1048 whatever the mode.
-                // v7.39 — a STRICT MySQL session refuses in MySQL's words.
-                //
-                // The bend path below has spoken MySQL since round 470 —
-                // `Out of range value for column 'n' at row 1`, errno 1264
-                // — and the refusal path spoke PostgreSQL's: `integer out
-                // of range`, `value too long for type character
-                // varying(3)`, and a numeric overflow that leaked its
-                // `DETAIL:` clause into the message. Same failure, two
-                // vocabularies, and only one of them was the one the
-                // client asked for by connecting to a MySQL port.
-                //
-                // Classification happens ONCE, in `mysql_fit_error`, which
-                // derives from the warning classifier. The strict codes
-                // are not simply the warning's: a too-long string warns
-                // 1265 `Data truncated` and refuses 1406 `Data too long`,
-                // both code and wording (measured on 9.7.2).
+                // a strict MySQL session refuses in MySQL's words, classified
+                // once in `mysql_fit_error` (too long warns 1265, refuses 1406)
                 mysql_strict_refuse(
                     FitMode {
                         mysql,

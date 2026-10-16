@@ -244,28 +244,32 @@ pub(crate) fn projected_user_type(
 }
 
 /// A default as `pg_get_expr` writes it under the session's search path:
-/// on an enum column, the enum's name bare where the path finds that very
-/// type, else with its schema. Stored, the default names the enum as it
-/// was found when the column was made.
+/// a cast to a type made here at its end names that type bare where the
+/// path finds that very type, else with its schema. Stored, the default
+/// names the type as it was found when the column was made.
 pub(crate) fn default_for_path<'t>(
     cat: &spg_storage::Catalog,
-    col: &ColumnSchema,
+    _col: &ColumnSchema,
     txt: &'t str,
 ) -> alloc::borrow::Cow<'t, str> {
-    use spg_sql::namespace::{bare_of, display_key, schema_of};
-    let Some(key) = col.user_enum_type.as_deref() else {
+    use spg_sql::namespace::{bare_of, schema_of, written_key_from_text};
+    let Some((literal, named)) = txt.rsplit_once("::") else {
         return alloc::borrow::Cow::Borrowed(txt);
     };
-    let Some(literal) = txt.strip_suffix(&alloc::format!("::{}", display_key(key))) else {
+    let key = written_key_from_text(named);
+    let made = cat.enum_types().contains_key(&key)
+        || cat.domain_types().contains_key(&key)
+        || cat.composite_types().contains_key(&key);
+    if !made || named.contains(['(', ')', ' ', '[']) {
         return alloc::borrow::Cow::Borrowed(txt);
-    };
+    }
     let q = crate::eval::strings::pg_quote_ident;
-    let bare = bare_of(key);
+    let bare = bare_of(&key);
     let reached = crate::conversions::regtype_name_to_oid(bare).is_none()
-        && cat.user_type_key(bare).as_deref() == Some(key);
+        && cat.user_type_key(bare).as_deref() == Some(key.as_str());
     alloc::borrow::Cow::Owned(if reached {
         alloc::format!("{literal}::{}", q(bare))
     } else {
-        alloc::format!("{literal}::{}.{}", q(schema_of(key)), q(bare))
+        alloc::format!("{literal}::{}.{}", q(schema_of(&key)), q(bare))
     })
 }

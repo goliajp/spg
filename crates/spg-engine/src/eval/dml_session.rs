@@ -42,6 +42,11 @@ pub(crate) fn eval_default(
     }
     let row = spg_storage::Row::new(alloc::vec::Vec::new());
     let v = eval::eval_expr(&expr, &row, &ctx).map_err(EngineError::Eval)?;
+    // a row is fitted to the column's composite type by the caller, which
+    // names its fields
+    if ty == DataType::Jsonb && matches!(v, Value::Composite(_)) {
+        return Ok(v.into_owned());
+    }
     coerce_value(v, ty, "DEFAULT", 0)
 }
 

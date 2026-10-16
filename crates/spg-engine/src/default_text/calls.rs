@@ -90,6 +90,10 @@ pub(super) fn call(e: &Expr, name: &str, args: &[Expr]) -> String {
         ("timezone", [_, at]) => {
             alloc::format!("({} AT TIME ZONE {})", nested(at), argument(name, args, 0))
         }
+        ("row", _) => {
+            let parts: Vec<String> = args.iter().map(nested).collect();
+            alloc::format!("ROW({})", parts.join(", "))
+        }
         // a NULL takes the type of the arguments beside it
         ("coalesce", _) => {
             let typed = args.iter().find_map(|a| {

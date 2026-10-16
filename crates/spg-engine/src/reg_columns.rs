@@ -169,7 +169,7 @@ impl crate::Engine {
             self.fit_default(&crate::ddl::column_def_to_schema(c.clone(), mysql)?, e)?;
         }
         c.default = fitted;
-        let mut col = crate::ddl::column_def_to_schema(c, mysql)?;
+        let mut col = crate::ddl::column_def_to_schema_in(c, mysql, Some(self.active_catalog()))?;
         // the catalog shows the default as written
         if let Some(e) = written.filter(|_| col.default_text.is_some()) {
             col.default_text = crate::default_text::deparse_default(&e, col.ty);
@@ -180,6 +180,23 @@ impl crate::Engine {
         }
         spg_storage::note_reg_type(col.ty);
         Ok(col)
+    }
+
+    /// A column's default for one row, a row fitted to the column's
+    /// composite type.
+    pub(crate) fn column_default_value(
+        &self,
+        col: &spg_storage::ColumnSchema,
+        clock: Option<i64>,
+        sess: Option<&crate::eval::DmlSession>,
+    ) -> Result<spg_storage::Value<'static>, crate::EngineError> {
+        let v = crate::ddl::resolve_column_default_free(col, clock, sess)?;
+        let v = crate::conversions::normalize_composite_for_column(
+            v,
+            col,
+            Some(self.active_catalog()),
+        )?;
+        crate::coerce_value(v, col.ty, &col.name, 0)
     }
 
     /// The default of such a column, read now by its type's input: on
