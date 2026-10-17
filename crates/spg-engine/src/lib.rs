@@ -241,6 +241,8 @@ pub mod subscriptions;
 mod substitute;
 mod system_catalog;
 mod system_columns;
+mod tz_abbrev_default;
+mod tz_abbrevs;
 pub use bind_params::param_from_text;
 pub use ext_binary::{hstore_recv, hstore_send, vector_recv, vector_send};
 pub use hstore::hstore_input_error;
@@ -716,6 +718,11 @@ pub type HbaFn = fn() -> HbaFile;
 pub use hba_rules::{HbaFile, HbaRule};
 /// What the host reports for `pg_config()`, as (name, setting) pairs.
 pub type PgConfigFn = fn() -> Vec<(String, String)>;
+/// What an abbreviation meant in a zone at a UTC instant: (offset, DST);
+/// with the flag, the zone's offset then when it never used the abbreviation.
+pub type TzAbbrevMeaningFn = fn(&str, &str, i64, bool) -> Option<(i64, bool)>;
+/// The abbreviations a zone has used.
+pub type TzZoneAbbrevsFn = fn(&str) -> Vec<String>;
 
 /// v7.39 (round 318, V51) — host-provided connection control. `terminate`
 /// false = cancel the target's running statement (PG `pg_cancel_backend`,
@@ -1588,19 +1595,9 @@ pub struct Engine {
     /// = no slow-query logging.
     slow_query_threshold_us: Option<u64>,
     slow_query_logger: Option<SlowQueryLogger>,
-    /// v7.40.11 — what THIS statement put in an AUTO_INCREMENT column,
-    /// which is a different quantity from `LAST_INSERT_ID()` and is the
-    /// one the MySQL wire's OK packet carries. Measured on MySQL 9.7.2
-    /// through a driver reading the packet: an insert that generated a
-    /// key reports it, an insert that supplied an EXPLICIT key reports
-    /// that (while `LAST_INSERT_ID()` is left alone by it), and an
-    /// UPDATE or DELETE reports 0 — where `LAST_INSERT_ID()` still holds
-    /// the earlier insert's value.
-    ///
-    /// Reset by the statement driver before every statement, so a stale
-    /// value can never be reported as a key this statement made: JDBC
-    /// turns this field into `getGeneratedKeys()`, and a wrong key there
-    /// is worse than none.
+    /// What this statement put in an AUTO_INCREMENT column, generated or
+    /// explicit, for the MySQL wire's OK packet (`getGeneratedKeys()`): not
+    /// `LAST_INSERT_ID()`; 0 for an UPDATE or DELETE; reset per statement.
     pub(crate) statement_insert_id: core::sync::atomic::AtomicI64,
     /// v7.39 (pg_stat knife A) — host-injected live backend count for
     /// pg_stat_database.numbackends (ClockFn-style fn slot; the server
@@ -2226,6 +2223,10 @@ impl Engine {
         crate::host::set_pg_config(f);
     }
 
+    pub fn set_tz_abbrev_fns(&mut self, meaning: TzAbbrevMeaningFn, zone_abbrevs: TzZoneAbbrevsFn) {
+        crate::host::set_tz_abbrevs(meaning, zone_abbrevs);
+    }
+
     pub fn set_disk_bytes_fn(&mut self, f: DiskBytesFn) {
         crate::host::set_disk_bytes(f);
     }
@@ -2277,6 +2278,7 @@ impl Engine {
         self.tz_localize_fn = Some(localize);
         self.tz_canon_fn = Some(canon);
         self.tz_abbrev_fn = Some(abbrev);
+        crate::host::set_tz_localize(localize);
     }
 
     /// v7.39 (round 502) — the zone enumerator behind `pg_timezone_names`.
@@ -2316,19 +2318,9 @@ impl Engine {
         spg_storage::row_header::next_version()
     }
 
-    /// v7.37.15 (Phase C) — version a writer should stamp on
-    /// rows produced by the current statement. Inside an explicit
-    /// transaction the version is the tx's pre-allocated one (so
-    /// every statement in the tx commits atomically at COMMIT);
-    /// in autocommit it allocates a fresh version per statement.
-    ///
-    /// This is the canonical helper engine writers should call
-    /// — using it instead of `next_writer_version` ensures
-    /// explicit-tx semantics where every row produced by the tx
-    /// shares one xmin and concurrent readers don't see partial
-    /// state until COMMIT.
-    /// The autocommit version is memoized for the statement, so a second
-    /// call (the redo drain) stamps the same one.
+    /// The version a writer stamps on the current statement's rows: an
+    /// explicit transaction's one version, so its rows commit together, or
+    /// in autocommit a fresh one, memoized for the statement.
     pub fn writer_version_for_current_stmt(&mut self) -> u64 {
         if let Some(tx_id) = self.current_tx
             && let Some(&v) = self.tx_writer_versions.get(&tx_id)

@@ -7,16 +7,16 @@
 //! footer rule, so evaluating it is a correctness requirement, not an
 //! optimisation.
 //!
-//! Data comes from the system zoneinfo directory (`/usr/share/zoneinfo`
-//! on macOS and Linux — the same IANA data PostgreSQL compiles in, so
-//! differential runs agree). No zoneinfo on the host degrades honestly:
-//! named zones fail to resolve (SET reports PG's invalid-parameter
-//! error) while fixed offsets and UTC keep working.
+//! Data comes from the system zoneinfo directory, the IANA data PostgreSQL
+//! uses; with none, named zones fail to resolve and fixed offsets work.
 //!
 //! The engine is `no_std` and receives this functionality through
 //! injected fn pointers (see `spg-engine`'s `TzOffsetFn` family); this
 //! crate is the std-side implementation shared by spg-server and
 //! spg-embedded. Zero external dependencies.
+
+mod abbrevs;
+pub use abbrevs::{tz_abbrev_meaning, tz_zone_abbrevs};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -680,13 +680,8 @@ pub fn tz_abbrev_at(zone: &str, utc_micros: i64) -> Option<String> {
     Some(abbr.to_string())
 }
 
-/// v7.39 (round 502) — every zone the host tzdb knows, with its
-/// designation, UTC offset and DST flag at `utc_micros`.
-///
-/// `pg_timezone_names` is how a client populates a timezone picker, and
-/// SPG answered "relation does not exist" while resolving named zones
-/// correctly — the data was there, only unlistable. Sorted by name so the
-/// view is stable between calls.
+/// Every zone the host tzdb lists, with its designation, UTC offset and
+/// DST flag at `utc_micros`, by name (`pg_timezone_names`).
 #[must_use]
 pub fn tz_all_at(utc_micros: i64) -> Vec<(String, String, i64, bool)> {
     let Some(db) = global_db() else {

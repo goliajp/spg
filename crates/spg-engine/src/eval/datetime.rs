@@ -1915,146 +1915,66 @@ pub(super) fn timezone_pg(
     if args.iter().any(|a| matches!(a, Value::Null)) {
         return Ok(Value::Null);
     }
-    // v7.39 (round 221) — `timetz AT TIME ZONE zone`: re-anchor the
-    // time-of-day to the target zone's offset, preserving the instant
-    // (PG: `12:00:00+05` AT TIME ZONE 'UTC' → `07:00:00+00`).
-    if let Value::TimeTz { .. } = &args[1] {
-        return timetz_at_zone(args, ctx);
-    }
-    // v7.39 (round 663) — a plain `time` input. PG reads the value as a wall
-    // clock in the target zone and hands back a `timetz` carrying that
-    // zone's offset: `timezone('UTC', TIME '12:00')` is `12:00:00+00`. SPG
-    // fell through to the timestamp path, which wants a date, and answered
-    // "needs DATE or TIMESTAMP". Reuse `timetz_at_zone` by presenting the
-    // time as a timetz already at the target offset — the swap it performs
-    // is then the identity, which is exactly PG's reading.
-    if let Value::Time(us) = &args[1] {
-        let mut rewritten = args.to_vec();
-        rewritten[1] = Value::TimeTz {
-            us: *us,
-            offset_secs: 0,
-        };
-        let out = timetz_at_zone(&rewritten, ctx)?;
-        if let Value::TimeTz { offset_secs, .. } = &out {
-            return Ok(Value::TimeTz {
-                us: *us,
-                offset_secs: *offset_secs,
-            });
+    // a timetz keeps its instant at the zone's offset; a time is first
+    // read at the session zone's offset now
+    match &args[1] {
+        Value::TimeTz { us, offset_secs } => {
+            return timetz_at_zone(&args[0], *us, *offset_secs, ctx);
         }
-        return Ok(out);
-    }
-    // v7.39 (round 663) — an INTERVAL is a legal zone: PG's
-    // `timezone(interval, …)` is `AT TIME ZONE INTERVAL '2 hours'`, a fixed
-    // offset with no zone database behind it. SPG demanded text and refused
-    // the form outright. Normalise it to the `+HH:MM` spelling the text path
-    // already understands, so one implementation serves both.
-    if let Value::Interval {
-        months,
-        days,
-        micros,
-        kind,
-    } = &args[0]
-    {
-        if *months != 0 || *days != 0 {
-            return Err(EvalError::TypeMismatch {
-                detail: "interval time zone must not include months or days".into(),
-            });
+        Value::Time(us) => {
+            let now = ctx.clock.map_or(0, |c| c());
+            let session = i32::try_from(ctx.session_tz_offset_at(now) / 1_000_000).unwrap_or(0);
+            return timetz_at_zone(&args[0], *us, session, ctx);
         }
-        let total_min = *micros / 60_000_000;
-        let (sign, mag) = if total_min < 0 {
-            ('-', -total_min)
-        } else {
-            ('+', total_min)
-        };
-        let spelled = format!("{sign}{:02}:{:02}", mag / 60, mag % 60);
-        let mut rewritten = args.to_vec();
-        rewritten[0] = Value::text(spelled);
-        return timezone_pg(&rewritten, ctx);
+        _ => {}
     }
-    let Value::Text(zone) = &args[0] else {
+    // only values reach here: a timestamp is a wall clock, a date or a
+    // text an instant
+    let src = match &args[1] {
+        Value::Date(d) => Value::Timestamp(session_instant(i64::from(*d) * 86_400_000_000, ctx)),
+        Value::Text(s) => {
+            let coercion = super::SessionCoercion::from_ctx(ctx);
+            let order = ctx.render_style.date_order;
+            let utc = crate::tz_abbrevs::zoned_text_instant(s, coercion.as_ref()).or_else(|| {
+                let (m, had_tz) = super::parse_timestamp_literal_tz_ordered_pub(s, order)?;
+                Some(if had_tz { m } else { session_instant(m, ctx) })
+            });
+            utc.map_or(Value::Null, Value::Timestamp)
+        }
+        other => other.clone().into_owned(),
+    };
+    let instant = !matches!(args[1], Value::Timestamp(_));
+    if matches!(src, Value::Null) {
         return Err(EvalError::TypeMismatch {
-            detail: format!(
-                "timezone() zone must be text, got {}",
-                crate::conversions::pg_type_name_for_error_opt(args[0].data_type())
-            ),
+            detail: format!("timezone(): cannot parse datetime {:?}", args[1]),
         });
-    };
-    let z = zone.trim();
-    // PG's AT TIME ZONE has a sign quirk that a uniform offset can't capture: a
-    // NUMERIC offset (`+09`) is added to the naive time, but a NAMED zone (`JST`)
-    // subtracts its UTC offset. `tz_abbrev_offset` already stores the applied
-    // (naive→UTC) offset, so the two spellings keep their own branches here.
-    let offset = if z.eq_ignore_ascii_case("utc") || z.eq_ignore_ascii_case("gmt") {
-        0
-    } else if let Some(off) = parse_tz_offset(z) {
-        off
-    } else if let Ok(h) = z.parse::<i64>() {
-        if h.abs() > 14 {
-            return Err(EvalError::TypeMismatch {
-                detail: format!("timezone(): offset {h} out of range"),
-            });
-        }
-        h * 3_600_000_000
-    } else if let Some(applied) = tz_abbrev_offset(z) {
-        applied
-    } else {
-        // v7.39 (round 221) — a named IANA zone resolves through the host
-        // tzdb, DST-correct at the input instant. The instant is needed
-        // first, so this branch reads it early (same call as below —
-        // text_or_temporal_micros is pure).
-        let ts = text_or_temporal_micros(&args[1], "timezone")?;
-        let Some(off) = ctx.zone_offset_at(z, ts) else {
-            return Err(EvalError::TypeMismatch {
-                detail: format!(
-                    "timezone({z:?}): time zone not recognized (no tzdata entry \
-                     on this host); use UTC, a fixed abbreviation (EST/PST/JST/\
-                     CET/…), or an explicit '+HH:MM' offset"
-                ),
-            });
-        };
-        return Ok(Value::Timestamp(ts + off));
-    };
-    let ts = text_or_temporal_micros(&args[1], "timezone")?;
-    Ok(Value::Timestamp(ts + offset))
+    }
+    super::at_time_zone::shift(&args[0], &src, instant, ctx)
 }
 
-/// v7.39 (round 221) — `timezone(zone, timetz)`: keep the instant, swap the
-/// carried offset (PG's timetz AT TIME ZONE). The wall-clock moves by the
-/// offset delta; the result is a `timetz` at the target offset.
+/// The instant a wall clock names in the session zone.
+fn session_instant(wall: i64, ctx: &super::EvalContext<'_>) -> i64 {
+    ctx.session_zone()
+        .and_then(|z| ctx.zone_local_to_utc(z, wall))
+        .unwrap_or(wall)
+}
+
+/// A timetz's instant at `zone`'s offset, the offset a named zone has now
+/// (a timetz carries no date).
 fn timetz_at_zone(
-    args: &[Value<'_>],
+    zone: &Value<'_>,
+    us: i64,
+    offset_secs: i32,
     ctx: &super::EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
-    let Value::Text(zone) = &args[0] else {
-        return Err(EvalError::TypeMismatch {
-            detail: format!(
-                "timezone() zone must be text, got {}",
-                crate::conversions::pg_type_name_for_error_opt(args[0].data_type())
-            ),
-        });
-    };
-    let Value::TimeTz { us, offset_secs } = &args[1] else {
-        unreachable!("caller matched TimeTz");
-    };
-    let z = zone.trim();
-    // Resolve the target offset. A DST-varying named zone needs an instant;
-    // timetz carries none, so PG uses the current date — mirror via the
-    // session clock when available, else epoch (fixed zones unaffected).
     let now = ctx.clock.map_or(0, |c| c());
-    let target_secs = if z.eq_ignore_ascii_case("utc") || z.eq_ignore_ascii_case("gmt") {
-        0
-    } else if let Some(off) = parse_tz_offset(z) {
-        (off / 1_000_000) as i32
-    } else if let Some(off) = tz_abbrev_offset(z).or_else(|| ctx.zone_offset_at(z, now)) {
-        (off / 1_000_000) as i32
-    } else {
-        return Err(EvalError::TypeMismatch {
-            detail: format!("timezone({z:?}): time zone not recognized"),
-        });
+    let Some(east) = super::at_time_zone::east_of(zone, now, ctx)? else {
+        return Ok(Value::Null);
     };
+    let target_secs = i32::try_from(east / 1_000_000).unwrap_or(0);
     // Same instant, new offset: shift wall-clock by the delta, wrap to 24h.
     const DAY: i64 = 86_400_000_000;
-    let delta_us = (i64::from(target_secs) - i64::from(*offset_secs)) * 1_000_000;
+    let delta_us = (i64::from(target_secs) - i64::from(offset_secs)) * 1_000_000;
     let new_us = (us + delta_us).rem_euclid(DAY);
     Ok(Value::TimeTz {
         us: new_us,
@@ -2083,42 +2003,7 @@ pub(crate) fn resolve_zone_offset(z: &str) -> Option<i64> {
     if let Ok(h) = z.parse::<i64>() {
         return (h.abs() <= 14).then_some(h * 3_600_000_000);
     }
-    tz_abbrev_offset(z).map(|applied| -applied)
-}
-
-/// v7.38 (read01, T-timezone) — the applied micro-offset for a fixed
-/// (non-DST-varying) time-zone abbreviation, as PG treats them. The value is
-/// `-utc_offset` (a naive TIMESTAMP in the zone is `ts + applied` in UTC), so
-/// EST (UTC-5) → +5h. Half-hour zones are included where unambiguous. Ambiguous
-/// abbreviations (e.g. IST) are intentionally omitted.
-fn tz_abbrev_offset(z: &str) -> Option<i64> {
-    const H: i64 = 3_600_000_000;
-    let m = |h: i64, min: i64| h * H + min * 60_000_000;
-    let off = match z.to_ascii_uppercase().as_str() {
-        "EST" => m(5, 0),
-        "EDT" => m(4, 0),
-        "CST" => m(6, 0),
-        "CDT" => m(5, 0),
-        "MST" => m(7, 0),
-        "MDT" => m(6, 0),
-        "PST" => m(8, 0),
-        "PDT" => m(7, 0),
-        "AKST" => m(9, 0),
-        "AKDT" => m(8, 0),
-        "HST" => m(10, 0),
-        "JST" | "KST" => m(-9, 0),
-        "CET" | "WEST" => m(-1, 0),
-        "CEST" | "EET" | "SAST" => m(-2, 0),
-        "EEST" | "MSK" => m(-3, 0),
-        "WET" | "GMT" | "UTC" => 0,
-        "BST" | "IST_IE" => m(-1, 0),
-        "AEST" => m(-10, 0),
-        "AEDT" => m(-11, 0),
-        "NZST" => m(-12, 0),
-        "ACST" => m(-9, -30),
-        _ => return None,
-    };
-    Some(off)
+    None
 }
 
 /// Parse a '+HH:MM' / '-HH:MM' timezone offset into micros.

@@ -23415,9 +23415,7 @@ impl Parser {
                 };
                 continue;
             }
-            // `expr AT TIME ZONE zone` — lowers to PG's own function
-            // form timezone(zone, expr); the scalar implements the
-            // offset shift (named zones error there — no tzdata).
+            // `expr AT TIME ZONE zone` is `pg_catalog.timezone(zone, expr)`
             if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("at"))
                 && matches!(self.tokens.get(self.pos + 1),
                     Some(Token::Ident(s)) if s.eq_ignore_ascii_case("time"))
@@ -23430,7 +23428,7 @@ impl Parser {
                 // Zone at comparison precedence so AND/OR stay out.
                 let zone = self.parse_expr(6)?;
                 expr = Expr::FunctionCall {
-                    syntax: CallSyntax::Written,
+                    syntax: CallSyntax::Sql,
                     name: "timezone".to_string(),
                     args: alloc::vec![zone, expr],
                 };

@@ -701,30 +701,29 @@ pub fn format_timestamptz(micros: i64) -> String {
     format_timestamptz_at(micros, 0)
 }
 
-/// v7.38 (T-tstz Phase 2) — render a UTC instant in a fixed-offset zone: shift
-/// the wall clock by `offset_micros`, then append PG's offset suffix (`+09`,
-/// `-05`, `+05:30`, `+00`). Minutes are shown only when non-zero, matching PG.
-/// UTC (`offset_micros == 0`) reproduces the old `+00` output byte-for-byte.
+/// A UTC instant at `offset_micros`: the shifted wall clock and PG's suffix,
+/// minutes and seconds only when non-zero (`+09`, `+05:30`, `+02:30:17`).
 pub fn format_timestamptz_at(micros: i64, offset_micros: i64) -> String {
     if micros == i64::MAX || micros == i64::MIN {
         return format_timestamp(micros);
     }
     let base = format_timestamp(micros + offset_micros);
-    // v7.39 (GUC knife 6, BC) — the offset suffix goes before " BC"
-    // (PG: `0044-03-15 10:20:30+00 BC`).
+    // the offset goes before " BC" (`0044-03-15 10:20:30+00 BC`)
     let (base, bc) = match base.strip_suffix(" BC") {
         Some(b) => (String::from(b), " BC"),
         None => (base, ""),
     };
     let mut s = String::with_capacity(base.len() + 9);
     s.push_str(&base);
-    let total_min = (offset_micros / 60_000_000).abs();
-    let (h, m) = (total_min / 60, total_min % 60);
+    let total = (offset_micros / 1_000_000).abs();
+    let (h, m, sec) = (total / 3600, total / 60 % 60, total % 60);
     s.push(if offset_micros < 0 { '-' } else { '+' });
     s.push_str(&alloc::format!("{h:02}"));
-    if m != 0 {
-        s.push(':');
-        s.push_str(&alloc::format!("{m:02}"));
+    if m != 0 || sec != 0 {
+        s.push_str(&alloc::format!(":{m:02}"));
+    }
+    if sec != 0 {
+        s.push_str(&alloc::format!(":{sec:02}"));
     }
     s.push_str(bc);
     s

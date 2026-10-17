@@ -13,6 +13,7 @@ fn engine() -> Engine {
         spg_tzif::tz_canonical,
         spg_tzif::tz_abbrev_at,
     );
+    e.set_tz_abbrev_fns(spg_tzif::tz_abbrev_meaning, spg_tzif::tz_zone_abbrevs);
     e
 }
 

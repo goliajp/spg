@@ -687,16 +687,8 @@ fn literal_type(lit: &spg_sql::ast::Literal) -> Option<(DataType, bool)> {
         L::Timestamp { .. } => (DataType::Timestamp, false),
         L::Date { .. } => (DataType::Date, false),
         L::TimestampTz { .. } => (DataType::Timestamptz, false),
-        // PG-canonical literal-int typing: `pg_typeof(1) =
-        // integer`, `pg_typeof(2147483648) = bigint`. The
-        // engine's runtime Value::Int(i32) flows naturally
-        // into INT columns; widening to BIGINT happens in
-        // coerce_value only when the column type asks for
-        // it. Bisected to P0-4: pre-fix every literal was
-        // BigInt, which let `WITH RECURSIVE t(n) AS (SELECT
-        // 1 …)` infer the working table column as BIGINT
-        // while the second-iteration INSERT path produced a
-        // Value::Int(1) — type mismatch.
+        // an integer literal is integer, a wider one bigint, as PG
+        // types `pg_typeof(1)` and `pg_typeof(2147483648)`
         L::Integer(n) => {
             if i32::try_from(*n).is_ok() {
                 (DataType::Int, false)
@@ -1375,10 +1367,12 @@ fn function_return_shape(
         // timestamp AT ZONE is a timestamptz, a timestamptz AT ZONE a
         // naive timestamp (PG).
         "timezone" if args.len() == 2 => {
-            let src_is_tstz = args
-                .get(1)
-                .and_then(|a| describe_expr(a, schema_cols))
-                .is_some_and(|s| matches!(s.ty, DataType::Timestamptz));
+            // a date or an untyped literal is read as a timestamptz
+            let src_is_tstz = args.get(1).is_some_and(|a| {
+                crate::eval::is_unknown_string_literal(a)
+                    || describe_expr(a, schema_cols)
+                        .is_some_and(|s| matches!(s.ty, DataType::Timestamptz | DataType::Date))
+            });
             (
                 if src_is_tstz {
                     DataType::Timestamp

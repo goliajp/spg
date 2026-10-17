@@ -4647,6 +4647,9 @@ pub enum CallSyntax {
     Operator,
     /// `pg_catalog.lower(a)` — the built-in, whatever the search path holds.
     Catalog,
+    /// `a AT TIME ZONE z` — a built-in written in SQL's own syntax, and
+    /// shown back in it.
+    Sql,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -4874,11 +4877,6 @@ impl TableRef {
     /// to `TableRef` is a compile error here, rather than a defect in
     /// each pass that enumerated the slots for itself. That is the whole
     /// point of the function existing.
-    ///
-    /// Three passes once each knew a different subset of the seven slots,
-    /// and each missing slot was a customer-visible defect (a parameter
-    /// left unbound in `unnest($1)`, `jsonb_each_text($1)`, `ROWS FROM`,
-    /// `json_table`; a `LIMIT $n` ignored in a derived table).
     ///
     /// # Errors
     /// Whatever the callbacks return; the walk stops at the first.
@@ -5159,15 +5157,8 @@ pub enum Expr {
     /// v7.39.2 — `<expr> COLLATE <name>`: the collation this expression
     /// compares under, whatever the column or the database says.
     ///
-    /// The parser used to refuse the locale names in this position and
-    /// SILENTLY ABSORB the byte-order ones, so `'a' COLLATE "C" < 'B'`
-    /// answered `t` where PostgreSQL 18.6 answers `f` — the one family
-    /// it let through is the one where dropping it changes the answer.
-    ///
-    /// Whether dropping is safe depends on the DATABASE's own collation,
-    /// which the parser cannot see: under `SPG_LC_COLLATE=C` absorbing
-    /// `COLLATE "C"` is exactly right. So the name rides along and the
-    /// engine, which knows, decides.
+    /// The name rides along: whether it changes anything depends on the
+    /// database's collation, which only the engine knows.
     Collate {
         expr: Box<Expr>,
         collation: String,
@@ -9997,6 +9988,11 @@ impl fmt::Display for Expr {
                     write!(f, "({expr} IS {word})")
                 }
             }
+            Self::FunctionCall {
+                syntax: CallSyntax::Sql,
+                args,
+                ..
+            } if args.len() == 2 => write!(f, "({} AT TIME ZONE {})", args[1], args[0]),
             Self::FunctionCall { name, args, .. } => {
                 write!(f, "{}(", routine::shown_call_name(name))?;
                 for (i, a) in args.iter().enumerate() {

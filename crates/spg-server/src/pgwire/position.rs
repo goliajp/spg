@@ -16,11 +16,8 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
     if let EngineError::Located { at, .. } = e {
         return spg_sql::element_position::element_position(sql, spg_sql::lexer::Dialect::PG, at);
     }
-    // 9.0.0 (N17) — an error from inside a PL/pgSQL body. `token_pos` is
-    // the body TOKEN in this statement and `body_pos` the byte offset
-    // inside the body, so the caret lands where PostgreSQL's does:
-    // measured on 18.6, `DO $$ … END LOOP zz; END $$` draws
-    // `LINE 4:   END LOOP zz;` under the `zz`.
+    // an error inside a PL/pgSQL body: its token in this statement plus the
+    // offset inside the body, where PG draws the caret
     if let EngineError::Parse(pe) = e
         && let Some(body_off) = pe.body_pos
     {
@@ -32,10 +29,7 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
         EngineError::Parse(pe) => pe.token_pos,
         other => match other.error_token() {
             Some(t) => t,
-            // A relation the engine could not find: the error is raised
-            // from a hundred places, none of which holds the statement, so
-            // the name is read back out of the message and located in the
-            // text (`relation_name_position`).
+            // a relation the engine could not find, located by its name
             None => {
                 if let EngineError::Storage(spg_storage::StorageError::TableNotFound { name }) =
                     other
@@ -46,24 +40,8 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                         name,
                     );
                 }
-                // Anything else that NAMES what it could not resolve:
-                // `column reference "id" is ambiguous`, `missing
-                // FROM-clause entry for table "x"`, `column "t.c" must
-                // appear in the GROUP BY clause`. The engine raises these
-                // from places that do not hold the reference, so the name
-                // is read out of the message and located in the text. A
-                // qualified name points at its qualifier, which is where
-                // PostgreSQL's caret sits too (measured on 18.6).
-                //
-                // 9.0.0 — an ALLOW-LIST, not every message with a quoted
-                // word in it. Locating any quoted identifier drew a caret
-                // PostgreSQL does not draw: measured on 18.6,
-                // `cannot insert a non-DEFAULT value into column "id"` and
-                // `column "a" of relation "t" is not an identity column`
-                // carry no position at all, and SPG pointed at the column
-                // in both. A deny-list would give every message added
-                // later a caret by default; this way a new message has to
-                // ask for one.
+                // an allow-list of other messages naming what they could not
+                // resolve, located by that name (a qualified one's qualifier)
                 let (_, msg) = engine_error_to_wire(other);
                 // `invalid input syntax for type T: "v"` points at the
                 // LITERAL, not the call (`SELECT abs('x')`, PG 18.6).
@@ -106,6 +84,7 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     .or_else(|| msg.strip_prefix("invalid input value for enum "))
                     .or_else(|| bare_msg.strip_prefix("malformed array literal: "))
                     .or_else(|| bare_msg.strip_prefix("date/time field value out of range: "))
+                    .or_else(|| bare_msg.strip_prefix("timestamp out of range: "))
                     .or_else(|| {
                         let out_of_range = |r: &&str| r.contains("\" is out of range for type ");
                         bare_msg.strip_prefix("value ").filter(out_of_range)
@@ -123,6 +102,23 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                         Some(t) if cast_elsewhere(sql, at, t) => None,
                         _ => Some(at),
                     };
+                }
+                // a zone a timestamp literal names, lowercased: under that
+                // literal (AT TIME ZONE's keeps its case and has no caret)
+                if let Some(zone) = bare_msg
+                    .strip_prefix("time zone \"")
+                    .and_then(|r| r.strip_suffix("\" not recognized"))
+                {
+                    let names = |lit: &str| {
+                        lit.trim_end()
+                            .rsplit_once(' ')
+                            .is_some_and(|(_, z)| z.to_ascii_lowercase() == zone)
+                    };
+                    return spg_sql::parser::string_literal_position_where(
+                        sql,
+                        spg_sql::lexer::Dialect::PG,
+                        names,
+                    );
                 }
                 // A reg* literal that names no single object: the caret is
                 // under the literal (`'abs'::regproc`, `'+'::regoper`).
@@ -233,11 +229,8 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     );
                     return named.or(Some(pos));
                 }
-                // 9.0.0 — `function f(...) does not exist` and
-                // `function f(...) is not unique` point at the NAME, which
-                // the message carries unquoted. Measured: `SELECT upper(1)`
-                // and `SELECT unnest('x')` both draw their caret under the
-                // function name.
+                // `function f(...) does not exist` / `is not unique`: under
+                // the name, which the message carries unquoted
                 if let Some(rest) = msg.strip_prefix("function ")
                     && (msg.contains("does not exist") || msg.contains("is not unique"))
                     && let Some((fname, _)) = rest.split_once('(')
@@ -246,7 +239,13 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     let fname = fname.trim().rsplit('.').next().unwrap_or(fname);
                     let pg = spg_sql::lexer::Dialect::PG;
                     return spg_sql::parser::identifier_position(sql, pg, fname)
-                        .or_else(|| spg_sql::element_position::word_position(sql, pg, fname));
+                        .or_else(|| spg_sql::element_position::word_position(sql, pg, fname))
+                        // AT TIME ZONE's call is under its AT
+                        .or_else(|| {
+                            (fname == "timezone")
+                                .then(|| spg_sql::parser::identifier_position(sql, pg, "at"))
+                                .flatten()
+                        });
                 }
                 // a CALL that names no procedure: at the procedure's name (a
                 // DROP, a utility statement, has no position)

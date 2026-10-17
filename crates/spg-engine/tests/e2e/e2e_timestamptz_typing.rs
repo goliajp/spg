@@ -177,19 +177,19 @@ fn union_of_timestamptz_and_timestamp_is_timestamptz() {
 #[test]
 fn timestamptz_text_honours_session_timezone() {
     // v7.38 (T-tstz Phase 2) — `<timestamptz>::text` renders in the session
-    // TimeZone. A fixed offset / abbreviation shifts the wall clock and shows
+    // TimeZone. A fixed offset shifts the wall clock and shows
     // the matching suffix, and so does a named IANA zone. AT TIME ZONE keeps its own (PG-quirky) sign
     // convention and is checked here too so the shared parser can't drift it.
     // Oracle: live PG 18.4.
     let mut e = Engine::new();
     let t = |e: &mut Engine, sql: &str| rows(e, sql)[0][0].clone();
 
-    e.execute("SET TimeZone='JST'").unwrap();
+    e.execute("SET TimeZone='+9'").unwrap();
     assert_eq!(
         t(&mut e, "SELECT '2024-01-15 10:30:00+00'::timestamptz::text"),
         "2024-01-15 19:30:00+09"
     );
-    e.execute("SET TimeZone='EST'").unwrap();
+    e.execute("SET TimeZone='-5'").unwrap();
     assert_eq!(
         t(&mut e, "SELECT '2024-01-15 10:30:00+00'::timestamptz::text"),
         "2024-01-15 05:30:00-05"

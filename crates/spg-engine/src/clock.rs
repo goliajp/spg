@@ -1002,18 +1002,9 @@ pub struct StatementInputs {
 
 /// 9.0.0 — a running statement, for the length of one.
 ///
-/// PostgreSQL reads the clock once when a statement starts
-/// (`stmtStartTimestamp`) and every `now()` /
-/// `statement_timestamp()` in it answers from that reading. SPG read
-/// the clock afresh each time it folded a piece of SQL, and a
-/// statement can grow pieces on the way: a view's body is parsed and
-/// folded during execution, tens of microseconds after the statement
-/// that named it, so
-///
-/// ```text
-///   CREATE VIEW v AS SELECT now() AS n;
-///   SELECT (SELECT n FROM v) = now();   PG `t`   SPG `f`
-/// ```
+/// PostgreSQL reads the clock once when a statement starts and every
+/// `now()` in it answers from that reading, a view's body folded during
+/// execution included (`SELECT (SELECT n FROM v) = now()` is `t`).
 ///
 /// The reading lives per backend rather than on the `Engine` because
 /// the read path runs concurrent statements through `&Engine`; a

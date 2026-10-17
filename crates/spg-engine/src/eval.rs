@@ -17,6 +17,7 @@ pub(crate) mod null_array_concat;
 pub(crate) use no_such_function::{NO_FUNCTION_HINT, written_function_name};
 mod array_cast;
 mod array_slices;
+pub(crate) mod at_time_zone;
 mod cast_exists;
 pub(crate) use dml_session::DmlSession;
 pub(crate) mod binop;
@@ -401,6 +402,9 @@ impl<'a> EvalContext<'a> {
         if let Some(off) = datetime::resolve_zone_offset(zone) {
             return Some(off);
         }
+        if let Some((secs, _)) = crate::tz_abbrevs::resolve(zone, utc_micros, self.session_zone()) {
+            return Some(secs * 1_000_000);
+        }
         self.tz_offset_fn.and_then(|f| f(zone, utc_micros))
     }
 
@@ -455,7 +459,7 @@ impl<'a> EvalContext<'a> {
     /// (PG's DST disambiguation for named zones).
     #[must_use]
     pub fn zone_local_to_utc(&self, zone: &str, local_micros: i64) -> Option<i64> {
-        zone_local_to_utc_with(zone, local_micros, self.tz_localize_fn)
+        zone_local_to_utc_with(zone, local_micros, self.tz_localize_fn, self.session_zone())
     }
 
     /// v7.38 (read01 P5.24) — attach the host CSPRNG so cryptographic
@@ -633,9 +637,14 @@ pub(crate) fn zone_local_to_utc_with(
     zone: &str,
     local_micros: i64,
     localize: Option<crate::TzLocalizeFn>,
+    session_zone: Option<&str>,
 ) -> Option<i64> {
     if let Some(off) = datetime::resolve_zone_offset(zone) {
         return Some(local_micros - off);
+    }
+    // an abbreviation, the session zone's own first
+    if let Some((secs, _)) = crate::tz_abbrevs::resolve(zone, local_micros, session_zone) {
+        return Some(local_micros - secs * 1_000_000);
     }
     localize.and_then(|f| f(zone, local_micros))
 }
@@ -664,7 +673,7 @@ impl SessionCoercion {
     #[must_use]
     pub(crate) fn wall_to_utc(&self, wall: i64) -> Option<i64> {
         let zone = self.zone.as_ref()?;
-        zone_local_to_utc_with(zone, wall, self.localize)
+        zone_local_to_utc_with(zone, wall, self.localize, self.zone.as_deref())
     }
 
     /// v7.39.13 — the wall-clock reading an instant shows in the
@@ -716,6 +725,13 @@ pub(crate) fn session_read_temporal_text(
 ) -> Value<'static> {
     use spg_storage::DataType as D;
     let v = datetime_array::assign(v, target, coercion);
+    // a reading ending in a zone name or abbreviation names its instant
+    if target == D::Timestamptz
+        && let Value::Text(s) = &v
+        && let Some(utc) = crate::tz_abbrevs::zoned_text_instant(s, coercion)
+    {
+        return Value::Timestamp(utc);
+    }
     let Some(c) = coercion else { return v };
     if c.order == DateOrder::Mdy {
         return v;
@@ -1956,14 +1972,8 @@ pub(crate) fn expr_mysql_fsp(e: &Expr, columns: &[ColumnSchema]) -> Option<u8> {
                 walk(lhs, columns, best);
                 walk(rhs, columns, best);
             }
-            // 9.0.0 — a CAST to a temporal type with an explicit precision
-            // FIXES the precision; it does not inherit one. Measured on
-            // MySQL 9.7.2: `CAST('…05.090000' AS DATETIME(6))` prints
-            // `…05.090000`, `DATETIME(3)` of `…05.000000` prints `…05.000`
-            // and `DATETIME(1)` of `…05` prints `…05.0`. SPG printed
-            // `…05.09`, `…05` and `…05`, because nothing carried the
-            // target's digits: the walk went straight into the operand,
-            // which names no column at all here.
+            // a CAST to a temporal type with a precision fixes it, as MySQL
+            // 9.7.2 prints `DATETIME(3)` of `…05` as `…05.000`
             Expr::Cast { expr, target } => {
                 if let Some(f) = cast_target_fsp(target) {
                     *best = Some(best.map_or(f, |b: u8| b.max(f)));
@@ -2360,14 +2370,9 @@ fn name_untyped_concat_operands(e: EvalError, lhs: &Expr, rhs: &Expr) -> EvalErr
     }
 }
 
-/// 9.0.0 — the same rewrite as [`unknown_literal_cmp_error`], reading the
-/// other side's type from the EXPRESSION rather than from the value.
-///
-/// The comparison path already holds both values; the arithmetic path
-/// moves them into `apply_binary`, and cloning them to keep a copy grew
-/// `eval_expr`'s frame enough to trip the stack-depth guard — this
-/// repository's recorded frame cliff, caught by its own pin. Out of line
-/// and value-free, it costs the hot path nothing.
+/// [`unknown_literal_cmp_error`], reading the other side's type from the
+/// expression: the arithmetic path moved its values on, and keeping copies
+/// grew `eval_expr`'s frame past the stack-depth guard.
 #[inline(never)]
 fn unknown_literal_operand_error(
     err: EvalError,
@@ -3107,9 +3112,19 @@ fn eval_cast_arm(
             if tail_is_zoneish
                 && format::parse_timestamp_literal_tz_ordered(txt, order).is_none()
                 && let Some((wall, false)) = format::parse_timestamp_literal_tz_ordered(head, order)
-                && let Some(utc) = ctx.zone_local_to_utc(tail, wall)
             {
-                return Ok(Value::Timestamp(utc));
+                if let Some(utc) = ctx.zone_local_to_utc(tail, wall) {
+                    return Ok(Value::Timestamp(utc));
+                }
+                // a path-shaped last word is a zone name PG reports by name
+                if tail.contains('/') {
+                    return Err(EvalError::TypeMismatch {
+                        detail: alloc::format!(
+                            "time zone \"{}\" not recognized",
+                            tail.to_ascii_lowercase()
+                        ),
+                    });
+                }
             }
         }
         if let Some((wall, had_tz)) = format::parse_timestamp_literal_tz_ordered(txt, order) {
@@ -3495,14 +3510,9 @@ fn eval_array_arm(
 /// Out-of-lined `eval_expr` arm — keeps the recursive frame small
 /// (stack-depth guard budget); body unchanged.
 #[inline(never)]
-/// MySQL's collation-derivation rank for an expression. See the call
-/// site in `eval_function_call_arm` for the measured table.
-///
-/// A function over several arguments takes the STRONGEST derivation
-/// among them — the lowest rank — which is what `CONCAT('a', s)`
-/// answering 2 shows. One with no arguments is a system constant only
-/// if it is one of the three named below; every other zero-argument
-/// builtin returns a value, and a value is a literal here.
+/// MySQL's collation-derivation rank for an expression (the table is at
+/// the call site): a function takes its arguments' strongest, the lowest
+/// rank; with none it is a system constant only if named below.
 fn mysql_coercibility(e: &Expr) -> i32 {
     match e {
         Expr::Collate { .. } => 0,
@@ -3997,16 +4007,9 @@ fn eval_function_call_inner(
             ),
         });
     }
-    // MySQL's `COERCIBILITY(expr)`: the collation derivation, a property of
-    // the syntax, so answered while the argument is still an expression.
-    // The ranks are MySQL 9.7.2's own, measured:
-    //
-    // ```text
-    //   COLLATE …            0     a column               2
-    //   USER() DATABASE()    3     a string literal       4
-    //   VERSION()                  a number               5
-    //                              NULL                   6
-    // ```
+    // MySQL's `COERCIBILITY(expr)`, a property of the syntax, MySQL 9.7.2's
+    // ranks: COLLATE 0, a column 2, USER()/DATABASE()/VERSION() 3, a string
+    // 4, a number 5, NULL 6
     if name.eq_ignore_ascii_case("coercibility")
         && let [arg] = args
     {
@@ -4299,33 +4302,6 @@ fn eval_function_call_positional(
             Value::text(zone.clone()),
         ];
         return datetime::date_trunc(&vals, ctx);
-    }
-    if args.len() == 2
-        && name.eq_ignore_ascii_case("timezone")
-        && let zone_v = eval_expr(&args[0], row, ctx)?
-        && let Value::Text(zone) = &zone_v
-        && datetime::resolve_zone_offset(zone.as_ref()).is_none()
-        && !zone.trim().eq_ignore_ascii_case("utc")
-        && !zone.trim().eq_ignore_ascii_case("gmt")
-        && zone.parse::<i64>().is_err()
-        && ctx.tz_offset_fn.is_some()
-    {
-        let zone = zone.trim();
-        let src_is_tstz = crate::describe::describe_expr(&args[1], ctx.columns)
-            .is_some_and(|s| matches!(s.ty, spg_storage::DataType::Timestamptz));
-        let inner = eval_expr(&args[1], row, ctx)?;
-        if let Value::Timestamp(t) = inner {
-            if src_is_tstz {
-                if let Some(off) = ctx.zone_offset_at(zone, t) {
-                    return Ok(Value::Timestamp(t + off));
-                }
-            } else if let Some(utc) = ctx.zone_local_to_utc(zone, t) {
-                return Ok(Value::Timestamp(utc));
-            }
-            return Err(EvalError::TypeMismatch {
-                detail: alloc::format!("time zone \"{zone}\" not recognized"),
-            });
-        }
     }
     // v7.29 (round-22 phase 3) - prefix fast path: LEFT(col, n)
     // on a TEXT column borrows the cell and clones only the
@@ -6339,14 +6315,9 @@ pub(crate) fn literal_to_value(l: &Literal) -> Value<'static> {
 }
 
 impl crate::Engine {
-    /// v7.39 (read01 round 63) — run a user function whose body has its own
-    /// FROM. The arguments are substituted into the body as literals and the
-    /// SELECT goes through the REAL executor, so it sees exactly the rows a
-    /// hand-written query would: the row-header visibility filter applies, and
-    /// under in-place MVCC a dead row stays dead.
-    ///
-    /// PG returns the FIRST row of a scalar SQL function's body (and NULL when
-    /// it returns none).
+    /// Run a user function whose body has its own FROM through the executor,
+    /// the arguments substituted as literals, so it sees the rows a written
+    /// query would; a scalar SQL function answers its first row, or NULL.
     pub(crate) fn run_user_fn_query(
         &self,
         def: &spg_storage::FunctionDef,
@@ -6882,13 +6853,9 @@ pub(crate) fn unify_branch_types_static<'e>(
             continue;
         }
         // Only branches whose type is GENUINELY known take part. A general
-        // `describe_expr` is a best-effort hint for wire type tags, not a
-        // type checker: it reports a binary operator as its left operand's
-        // type, so `payload->'a'` (jsonb in PG) came back as text and this
-        // check refused a working `COALESCE(payload->'a', '{}'::jsonb)`.
-        // Refusing a valid query is worse than missing an invalid one, so
-        // the check confines itself to an explicit cast, a typed literal and
-        // a plain column reference.
+        // `describe_expr` reports an operator as its left operand's type, so
+        // only an explicit cast, a typed literal and a column are judged:
+        // refusing a valid query is worse than missing an invalid one
         let known = matches!(e, Expr::Cast { .. } | Expr::Literal(_) | Expr::Column(_));
         if !known {
             continue;
@@ -7029,7 +6996,7 @@ pub(crate) fn unify_construct_values(
 /// for a zone-less type; `None` when the literal parses alone or the last
 /// token is not shaped like a zone (PG's input syntax error). Whether the
 /// zone exists is the caller's question; a bare time takes no zone name.
-fn split_trailing_zone_name(txt: &str, order: format::DateOrder) -> Option<(i64, &str)> {
+pub(crate) fn split_trailing_zone_name(txt: &str, order: format::DateOrder) -> Option<(i64, &str)> {
     // Already valid without help — leave it alone.
     if format::parse_timestamp_literal_wall_ordered(txt, order).is_some() {
         return None;

@@ -3128,19 +3128,9 @@ pub(crate) fn mysql_ignore_fit(v: Value<'static>, schema: &ColumnSchema) -> Valu
     {
         return Value::BigInt(leading_numeric_prefix(s));
     }
-    // v7.39 — a DECIMAL that will not fit clamps to the column's bound.
-    // Not a message fix: SPG REFUSED this even in a non-strict session,
-    // where MySQL stores the bound and warns. Measured on 9.7.2 with
-    // `sql_mode=''` and `DECIMAL(3,1)`:
-    //     9999  ->  99.9      -9999  ->  -99.9      1.26  ->  1.3
-    // The last is ordinary rounding to the declared scale and happens in
-    // strict mode too; only the first two are the overflow. A bulk load
-    // into a non-strict session stopped here on a row MySQL would have
-    // taken.
-    // With the value bent, the STRICT path gets its answer from the same
-    // classifier as every other type — `Out of range value for column 'd'
-    // at row 1`, errno 1264 — instead of PostgreSQL's `numeric field
-    // overflow`, which also carried its `DETAIL:` clause inline.
+    // a DECIMAL that will not fit clamps to the column's bound in a
+    // non-strict MySQL session (`DECIMAL(3,1)`: 9999 -> 99.9), as MySQL
+    // 9.7.2 stores it; strict refuses with MySQL's `Out of range value`
     if let DataType::Numeric { precision, scale } = schema.ty
         && precision != 0
         && scale >= 0
@@ -3157,18 +3147,9 @@ pub(crate) fn mysql_ignore_fit(v: Value<'static>, schema: &ColumnSchema) -> Valu
             Value::BigInt(n) => (i128::from(n), 0),
             _ => return numeric_untouched(v, schema),
         };
-        // Restate at the column's scale, rounding half away from zero as
-        // MySQL does, then clamp to +/-(10^precision - 1) in those units.
-        // Only a CLAMP is a value that would not fit. Rounding to the
-        // declared scale is ordinary coercion and happens in strict mode
-        // too: `DECIMAL(3,1) <- 1.26` stores `1.3` on both engines and in
-        // both modes.
-        // The first cut returned the restated value unconditionally, and
-        // the classifier — which decides "did not fit" by comparing before
-        // with after — read that rounding as an overflow. Strict sessions
-        // then REFUSED 1.26 with `Out of range value`, a value MySQL
-        // takes. The six refusal probes were all green while that was
-        // true; only checking the ACCEPTING side found it.
+        // restate at the column's scale, half away from zero as MySQL does,
+        // then clamp to +/-(10^precision - 1): only a clamp did not fit, the
+        // rounding (`DECIMAL(3,1) <- 1.26` is `1.3`) is ordinary coercion
         let restated = restate_scaled(scaled, val_scale, col_scale);
         let limit = 10i128
             .checked_pow(u32::from(precision))
@@ -4068,6 +4049,7 @@ fn datetime_parse_error(ty: &str, s: &str) -> EngineError {
     let target = match ty {
         "date" => Some(spg_sql::ast::CastTarget::Date),
         "timestamp" => Some(spg_sql::ast::CastTarget::Timestamp),
+        "timestamp with time zone" => Some(spg_sql::ast::CastTarget::Timestamptz),
         _ => None,
     };
     if let Some(target) = target
@@ -4606,18 +4588,8 @@ pub(crate) fn coerce_value(
         // `0.1::real::numeric` matches PG's float4 text.
         (Value::Real(x), DataType::Numeric { precision, scale }) => {
             if precision == 0 && scale == 0 && x.is_finite() {
-                // v7.39 (round 662) — SIX significant digits, PG's `FLT_DIG`.
-                // `format!("{x}")` is Rust's shortest round-trip, up to nine
-                // digits for f32 — right for `real::text`, wrong here.
-                // `real::numeric` is a different rule and PG measurably takes
-                // the shorter one: `12345.678::real::numeric` is `12345.7`,
-                // `1.23456789::real::numeric` is `1.23457`,
-                // `123456789::real::numeric` is `123457000`. SPG answered
-                // `12345.678`, `1.2345679`, `123456790` — more digits than a
-                // float4 carries, presented as if it did.
-                // Found while adding `to_char(real, …)`: PG routes that
-                // through numeric, not float8, so the missing overload was the
-                // symptom and this cast was the cause.
+                // six significant digits, PG's `FLT_DIG`: `real::numeric`
+                // is `12345.7` for `12345.678`, not Rust's shortest round trip
                 let six = alloc::format!("{:.5e}", x);
                 let six: f64 = six.parse().unwrap_or_else(|_| f64::from(x));
                 if let Some((mantissa, src_scale)) = parse_numeric_text(&alloc::format!("{six}")) {
@@ -4965,19 +4937,8 @@ pub(crate) fn coerce_value(
         },
         // YEAR → Text 4-digit zero-padded.
         (Value::Year(y), DataType::Text) => Some(Value::text(alloc::format!("{y:04}"))),
-        // v7.17.0 Phase 3.P0-34 — Text → TIMETZ.
-        // v7.39 (round 761, F31 tranche 2 #59) — an offset-less
-        // literal is accepted at the session offset, PG18-measured
-        // (`INSERT '07:08:09'` into a TIMETZ column reads back
-        // `07:08:09+00` in a UTC session). The old "mandatory signed
-        // offset" rule refused what PG accepts; offset 0 is the same
-        // session-zero assumption the time→timetz cast below carries.
-        // v7.39 (round 634) — a time or a timestamp reaching `::TIMETZ`.
-        // PG registers time -> timetz as IMPLICIT and timestamptz -> timetz
-        // as an assignment cast; SPG answered "cannot cast time without
-        // time zone to USER-DEFINED", the target having fallen through to
-        // the user-type lookup. The session offset is zero here, which is
-        // what SPG's timetz values already carry.
+        // a time or timestamp read as a timetz takes the session offset,
+        // zero here, as SPG's timetz values carry (an offset-less literal too)
         (Value::Time(t), DataType::TimeTz) => Some(Value::TimeTz {
             us: t,
             offset_secs: 0,
@@ -6193,9 +6154,24 @@ pub(crate) fn coerce_value(
             })?;
             Some(Value::TsVector(lexs))
         }
-        (Value::Text(s), DataType::Timestamp | DataType::Timestamptz) => {
-            let t = eval::parse_timestamp_literal(&s)
-                .ok_or_else(|| datetime_parse_error("timestamp", &s))?;
+        (Value::Text(s), ty @ (DataType::Timestamp | DataType::Timestamptz)) => {
+            let t = eval::parse_timestamp_literal(&s).ok_or_else(|| {
+                // a path-shaped last word is a zone name PG reports by name
+                match eval::split_trailing_zone_name(&s, eval::DateOrder::Mdy) {
+                    Some((_, zone)) if zone.contains('/') => {
+                        EngineError::Eval(EvalError::TypeMismatch {
+                            detail: alloc::format!(
+                                "time zone \"{}\" not recognized",
+                                zone.to_ascii_lowercase()
+                            ),
+                        })
+                    }
+                    _ if ty == DataType::Timestamptz => {
+                        datetime_parse_error("timestamp with time zone", &s)
+                    }
+                    _ => datetime_parse_error("timestamp", &s),
+                }
+            })?;
             Some(Value::Timestamp(t))
         }
         // DATE ↔ TIMESTAMP convertibility (DATE → midnight,

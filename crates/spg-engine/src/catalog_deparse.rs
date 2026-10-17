@@ -1,30 +1,9 @@
-//! 8.0.3 — a CHECK constraint's and an index predicate's text, in the form
-//! PostgreSQL's catalog deparse gives it.
-//!
-//! SPG keeps these as the text of the expression as it was written, and
-//! PostgreSQL prints the ANALYZED expression: a string literal carries the
-//! type it was resolved to, an IN list is the array comparison it becomes,
-//! LIKE is its operator. Measured on 18.6:
-//!
-//! ```text
-//!   written                       PostgreSQL prints
-//!   s IN ('x', 'y')               (s = ANY (ARRAY['x'::text, 'y'::text]))
-//!   s NOT IN ('z')                (s <> 'z'::text)
-//!   status = 'pending'            (status = 'pending'::text)
-//!   m <> 'a'   (m an enum)        (m <> 'a'::md)
-//!   s LIKE 'a%'                   (s ~~ 'a%'::text)
-//!   WHERE b    (a boolean column) WHERE b
-//! ```
-//!
-//! `pg_dump` copies that text into the dump, so a dump of SPG and a dump
-//! of PostgreSQL disagreed on every such constraint — sentori's schema has
-//! eleven.
-//!
-//! Only what can be typed without evaluating is rewritten: a literal is
-//! annotated when it meets a text-family or enum column, whose constant
-//! PostgreSQL prints unchanged. A literal meeting any other type (PG
-//! normalises a timestamp's text, casts a numeric's integer) and every
-//! node this file does not know keep SPG's own rendering.
+//! A CHECK constraint's, an index predicate's and a view column's text as
+//! PostgreSQL's catalog deparse prints the analyzed expression, which
+//! `pg_dump` copies: a string literal carries its resolved type
+//! (`status = 'pending'::text`), an IN list is its array comparison, LIKE
+//! is `~~`. Only what can be typed without evaluating is rewritten; a node
+//! this file does not know keeps SPG's own rendering.
 
 extern crate alloc;
 
@@ -139,6 +118,8 @@ struct Ctx<'a> {
 /// not record.
 fn literal_type(e: &Expr, cx: &Ctx<'_>) -> Option<String> {
     let ty = match e {
+        // an untyped literal has no type of its own to give
+        Expr::Literal(Literal::String(_)) => return None,
         Expr::Column(c) => {
             let col = cx.cols.iter().find(|k| k.name == c.name)?;
             if let Some(enum_name) = &col.user_enum_type {
@@ -161,6 +142,8 @@ fn pg_literal_type_name(ty: DataType) -> Option<String> {
         DataType::Numeric { .. } => "numeric",
         DataType::Float | DataType::Real => "double precision",
         DataType::Date => "date",
+        DataType::Timestamp => "timestamp without time zone",
+        DataType::Interval => "interval",
         DataType::Uuid => "uuid",
         DataType::Jsonb => "jsonb",
         _ => return None,
@@ -203,12 +186,8 @@ fn typed_literal(e: &Expr, ty: Option<&str>, cx: &Ctx<'_>) -> String {
         (Expr::Literal(Literal::String(s)), Some(t)) => {
             format!("'{}'::{t}", normalise_constant(s, t).replace('\'', "''"))
         }
-        // 9.0.0 — a NUMBER meeting a type it is not. PostgreSQL inserts
-        // the coercion and prints it: `n > 0` on a numeric column is
-        // `(n > (0)::numeric)`, `f > 1.5` on a float8 one is
-        // `(f > (1.5)::double precision)`. A decimal literal already IS
-        // numeric, so `n > 1.5` stays bare. The parentheses are the
-        // cast's own, and the pretty form drops them like any other.
+        // a number meeting another type prints PG's coercion,
+        // `(n > (0)::numeric)`; a decimal is already numeric
         (Expr::Literal(lit), Some(t)) if number_needs_cast(lit, t) => {
             let inner = render(e, cx);
             if cx.pretty {
@@ -253,6 +232,8 @@ fn number_needs_cast(lit: &Literal, target: &str) -> bool {
 fn normalise_constant(src: &str, ty: &str) -> String {
     let target = match ty {
         "date" => DataType::Date,
+        "timestamp without time zone" => DataType::Timestamp,
+        "interval" => DataType::Interval,
         "uuid" => DataType::Uuid,
         "jsonb" => DataType::Jsonb,
         _ => return String::from(src),
@@ -366,7 +347,13 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
                     | BinOp::Concat
             ) =>
         {
-            let ty = literal_type(lhs, cx).or_else(|| literal_type(rhs, cx));
+            // two untyped literals are text
+            let untyped = crate::eval::is_unknown_string_literal;
+            let ty = if untyped(lhs) && untyped(rhs) {
+                Some(String::from("text"))
+            } else {
+                literal_type(lhs, cx).or_else(|| literal_type(rhs, cx))
+            };
             let inner = if *op == BinOp::Concat {
                 Parent::Concat
             } else {
@@ -463,6 +450,16 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
         // A varchar argument carries PG's implicit `::text`, and arguments
         // are analysed like any operand (`COALESCE(a, 'z'::text)`); four
         // calls are keywords PG's deparse writes in capitals.
+        // AT TIME ZONE is shown in its own syntax
+        Expr::FunctionCall {
+            syntax: spg_sql::ast::CallSyntax::Sql,
+            args,
+            ..
+        } if args.len() == 2 => format!(
+            "({} AT TIME ZONE {})",
+            side(&args[1], None, cx, Parent::Compare),
+            side(&args[0], Some("text"), cx, Parent::Top)
+        ),
         Expr::FunctionCall { name, args, .. } => {
             // only those four take a sibling's type
             let sibling_typed =
@@ -546,16 +543,16 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
                 parent,
             )
         }
-        // 9.0.0 — PostgreSQL's deparse spells a boolean constant in
-        // lower case (`CHECK ((bo = true))`); SPG's Display, which is
-        // also the one error messages use, spells it `TRUE`.
+        // PG spells a boolean constant in lower case, SPG's Display `TRUE`
         Expr::Literal(Literal::Bool(b)) => String::from(if *b { "true" } else { "false" }),
+        // an interval constant is its normal form, cast
+        Expr::Literal(lit @ Literal::Interval { .. }) => format!(
+            "'{}'::interval",
+            crate::eval::value_to_text(&crate::eval::literal_to_value(lit))
+        ),
         Expr::Cast { expr, target } => casts::render(e, expr, target, cx, parent),
-        // 9.0.0 — everything this file does not analyse. The plain form
-        // is SPG's own Display, which parenthesises every operand and so
-        // matches PostgreSQL's plain deparse (`(b + (d * 2))`); the
-        // pretty form is the precedence printer, which is what PG's
-        // pretty deparse gives (`b + d * 2`).
+        // the rest: SPG's Display parenthesises every operand, as PG's
+        // plain deparse does; the precedence printer is the pretty form
         other if cx.pretty => wrap(spg_sql::ast::pretty_expr(other), cx, other, parent),
         other => format!("{other}"),
     }

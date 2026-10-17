@@ -19858,6 +19858,13 @@ pub(crate) fn canonical_gucs() -> &'static [(
             "user",
         ),
         (
+            "timezone_abbreviations",
+            "Default",
+            "Client Connection Defaults / Locale and Formatting",
+            "string",
+            "user",
+        ),
+        (
             "IntervalStyle",
             "postgres",
             "Client Connection Defaults",
@@ -20097,31 +20104,16 @@ pub(crate) fn pg_timezone_abbrevs_schema() -> Vec<ColumnSchema> {
 }
 
 pub(crate) fn synth_pg_timezone_abbrevs(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    let schema = pg_timezone_abbrevs_schema();
-    // The clock is the engine's, so a test that froze it sees a stable
-    // view; without one, epoch — the offsets barely move either way.
     let now = engine.clock.map_or(0, |f| f());
-    let mut seen: alloc::collections::BTreeMap<alloc::string::String, (i64, bool)> =
-        alloc::collections::BTreeMap::new();
-    for (_, abbrev, off_secs, is_dst) in engine.tz_all_at(now) {
-        seen.entry(abbrev).or_insert((off_secs, is_dst));
-    }
-    let rows = seen
-        .into_iter()
-        .map(|(abbrev, (off_secs, is_dst))| {
-            Row::new(alloc::vec![
-                Value::text(abbrev),
-                Value::Interval {
-                    months: 0,
-                    days: 0,
-                    micros: off_secs * 1_000_000,
-                    kind: spg_storage::IntervalKind::Finite,
-                },
-                Value::Bool(is_dst),
-            ])
-        })
-        .collect();
-    (schema, rows)
+    let zone = engine
+        .sess()
+        .session_params
+        .get("timezone")
+        .map(String::as_str);
+    (
+        pg_timezone_abbrevs_schema(),
+        crate::tz_abbrevs::view_rows(now, zone),
+    )
 }
 
 /// v7.17.0 Phase 3.P0-57 — synthesise `pg_catalog.pg_settings`. ORM
@@ -20232,7 +20224,10 @@ pub(crate) fn synth_pg_settings(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
         let unit =
             crate::session::guc_unit(name).map_or(Value::Null, |u| Value::text::<String>(u.into()));
         let setting = raw(&setting).unwrap_or(setting);
-        let boot_raw = raw(boot).unwrap_or_else(|| boot.into());
+        let reset_raw = raw(boot).unwrap_or_else(|| boot.into());
+        // boot_val is PG's compiled-in value; what SPG starts with is reset_val
+        let compiled = crate::guc_catalog::guc_boot_value(name).unwrap_or(boot);
+        let boot_raw = raw(compiled).unwrap_or_else(|| compiled.into());
         rows.push(Row::new(alloc::vec![
             Value::text::<String>(name.into()),
             Value::text(setting),
@@ -20246,11 +20241,11 @@ pub(crate) fn synth_pg_settings(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
             Value::Null, // min_val
             Value::Null, // max_val
             Value::Null, // enumvals
-            Value::text(boot_raw.clone()),
-            Value::text(boot_raw), // reset_val = boot_val
-            Value::Null,           // sourcefile
-            Value::Null,           // sourceline
-            Value::Bool(false),    // pending_restart
+            Value::text(boot_raw),
+            Value::text(reset_raw),
+            Value::Null,        // sourcefile
+            Value::Null,        // sourceline
+            Value::Bool(false), // pending_restart
         ]));
     };
     for &(name, val, cat, vartype, context) in defaults {

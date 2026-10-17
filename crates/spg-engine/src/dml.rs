@@ -7198,26 +7198,9 @@ pub(crate) fn is_column_default_marker(e: &Expr) -> bool {
     matches!(e, Expr::FunctionCall { name, args, ..} if name == "__column_default" && args.is_empty())
 }
 
-/// v7.39 (round 433) — does this AUTO_INCREMENT column need a generated
-/// value for the supplied cell?
-///
-/// PG's answer is "only when the cell is NULL". MySQL's — measured on
-/// MariaDB 11 — also counts an explicit **zero**: `INSERT INTO t(id) VALUES
-/// (0)` stores the next generated id, exactly as `VALUES (NULL)` does, and
-/// LAST_INSERT_ID() reports the generated value. Legacy code and several
-/// ORMs write 0 for "please assign one", so treating it literally stored a
-/// row with id 0 AND left every later id one short of MySQL's.
-///
-/// The zero is recognised through the same widening every integer literal
-/// gets, so `'0'` (MariaDB generates for it too) and a zero of any integer
-/// width all qualify. A float / decimal zero does not: MySQL only applies
-/// this to integer AUTO_INCREMENT columns, which is the only shape SPG
-/// allows the attribute on.
-///
-/// MySQL's `NO_AUTO_VALUE_ON_ZERO` sql_mode turns this off and stores the 0
-/// literally. SPG tracks only the escaping bit of sql_mode today, so that
-/// mode is not honoured — the default (this behaviour) is what a session
-/// gets. Noted rather than guessed at.
+/// Whether this AUTO_INCREMENT column needs a generated value for the cell:
+/// NULL on PG, and on MySQL an integer zero too (`VALUES (0)` or `'0'`), as
+/// MariaDB 11 does. `NO_AUTO_VALUE_ON_ZERO` is not honoured.
 fn auto_increment_needs_value(col: &ColumnSchema, raw: &Value<'_>, mysql: bool) -> bool {
     if !col.auto_increment {
         return false;
@@ -7499,6 +7482,7 @@ fn expr_names_an_instant(e: &Expr, order: crate::eval::DateOrder) -> bool {
     let text_carries_offset = |s: &str| {
         crate::eval::parse_timestamp_literal_tz_ordered_pub(s, order)
             .is_some_and(|(_, had_tz)| had_tz)
+            || crate::eval::split_trailing_zone_name(s, order).is_some()
     };
     // `today` and its kin read as a timestamptz are an instant already
     let instant_text = |s: &str| {

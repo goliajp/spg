@@ -2267,6 +2267,7 @@ fn run(
     );
     // v7.39 (round 502) — and the enumerator behind pg_timezone_names.
     engine.set_tz_all_fn(spg_tzif::tz_all_at);
+    engine.set_tz_abbrev_fns(spg_tzif::tz_abbrev_meaning, spg_tzif::tz_zone_abbrevs);
 
     let audit_log = match &audit_path {
         Some(p) if p.exists() => {
@@ -4346,21 +4347,8 @@ fn handle_query_op(
             // engine write lock — `append_wal` can't read the session
             // GUC itself here without self-deadlocking on the RwLock.
             //
-            // v7.39 (round 177) — PG fsyncs only at COMMIT points: a
-            // statement that leaves the engine inside an open
-            // transaction appends without fsync; the COMMIT (which
-            // leaves the tx) fsyncs once for the whole tx.
-            //
-            // v7.39 (round 304, V38) — the witness is THIS path's slot.
-            // The native protocol runs every statement on IMPLICIT_TX,
-            // so that is its transaction. `in_transaction()` is true
-            // whenever ANY connection holds one, which made an
-            // autocommit write here skip its fsync — and get acked —
-            // because some pgwire/mysql connection had a transaction
-            // open. Same defect proven on the pgwire path this round.
-            //
-            // 9.2.0 — this connection's slot, and its session's records;
-            // see `native_conn`.
+            // PG fsyncs only at a COMMIT point: a statement that leaves this
+            // connection's own transaction open appends without one
             crate::wal_session::log_native_statement(state, &engine, conn, &sql, sync_commit)
         } else {
             Ok(())

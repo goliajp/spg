@@ -26,6 +26,9 @@ pub(crate) fn eval(
     if let Some(v) = super::user_typed_call::call(name, args, row, ctx)? {
         return Ok(v);
     }
+    if let Some(v) = crate::eval::at_time_zone::call(name, syntax, args, row, ctx)? {
+        return Ok(v);
+    }
     match call(name, syntax, args, row, ctx)? {
         Some(v) => Ok(v),
         None => match taken_over(name, args, ctx) {
@@ -143,8 +146,10 @@ pub(crate) fn picks_user(
     ctx: &EvalContext<'_>,
 ) -> bool {
     ctx.catalog.is_some_and(|cat| {
-        syntax != spg_sql::ast::CallSyntax::Catalog
-            && !spg_sql::namespace::is_qualified(name)
+        !matches!(
+            syntax,
+            spg_sql::ast::CallSyntax::Catalog | spg_sql::ast::CallSyntax::Sql
+        ) && !spg_sql::namespace::is_qualified(name)
             && cat.path_has_function(name)
             && user_first(cat, name, args, ctx)
     })

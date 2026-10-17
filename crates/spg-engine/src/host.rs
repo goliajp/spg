@@ -10,7 +10,10 @@
 //! monitor's `WHERE pid <> pg_backend_pid()` kept its own rows.
 
 use crate::sync::Lock;
-use crate::{BackendPidFn, BackendSignalFn, ControlFn, DiskBytesFn, HbaFn, PgConfigFn, WalLsnFn};
+use crate::{
+    BackendPidFn, BackendSignalFn, ControlFn, DiskBytesFn, HbaFn, PgConfigFn, TzAbbrevMeaningFn,
+    TzZoneAbbrevsFn, WalLsnFn,
+};
 
 struct Hooks {
     backend_pid: Option<BackendPidFn>,
@@ -20,6 +23,8 @@ struct Hooks {
     control: Option<ControlFn>,
     hba: Option<HbaFn>,
     pg_config: Option<PgConfigFn>,
+    tz_abbrevs: Option<(TzAbbrevMeaningFn, TzZoneAbbrevsFn)>,
+    tz_localize: Option<crate::TzLocalizeFn>,
 }
 
 static HOOKS: Lock<Hooks> = Lock::new(Hooks {
@@ -30,6 +35,8 @@ static HOOKS: Lock<Hooks> = Lock::new(Hooks {
     control: None,
     hba: None,
     pg_config: None,
+    tz_abbrevs: None,
+    tz_localize: None,
 });
 
 pub(crate) fn set_backend_pid(f: BackendPidFn) {
@@ -121,4 +128,36 @@ pub(crate) fn pg_config() -> Option<alloc::vec::Vec<(alloc::string::String, allo
 {
     let f = HOOKS.lock().pg_config;
     f.map(|f| f())
+}
+
+pub(crate) fn set_tz_abbrevs(meaning: TzAbbrevMeaningFn, zone_abbrevs: TzZoneAbbrevsFn) {
+    HOOKS.lock().tz_abbrevs = Some((meaning, zone_abbrevs));
+}
+
+/// What `abbr` meant in `zone` at `utc_micros` (see `TzAbbrevMeaningFn`);
+/// `None` with no host tzdb.
+pub(crate) fn tz_abbrev_meaning(
+    zone: &str,
+    abbr: &str,
+    utc_micros: i64,
+    fallback: bool,
+) -> Option<(i64, bool)> {
+    let f = HOOKS.lock().tz_abbrevs;
+    f.and_then(|(meaning, _)| meaning(zone, abbr, utc_micros, fallback))
+}
+
+/// The designations `zone` has used; none with no host tzdb.
+pub(crate) fn tz_zone_abbrevs(zone: &str) -> alloc::vec::Vec<alloc::string::String> {
+    let f = HOOKS.lock().tz_abbrevs;
+    f.map_or_else(alloc::vec::Vec::new, |(_, list)| list(zone))
+}
+
+pub(crate) fn set_tz_localize(f: crate::TzLocalizeFn) {
+    HOOKS.lock().tz_localize = Some(f);
+}
+
+/// The host's named-zone reading of a wall clock, for a path that has no
+/// evaluation context (an INSERT's literals).
+pub(crate) fn tz_localize() -> Option<crate::TzLocalizeFn> {
+    HOOKS.lock().tz_localize
 }

@@ -259,21 +259,10 @@ const WAL_V5_TYPE_ROW_REDO: u8 = 0x13;
 
 // v7.37.13 (A1.2 / A1.3 / A1.6) — WAL record format v6.
 //
-// Differences vs v5:
-//   - CRC slot holds CRC-32C (Castagnoli, PG-equivalent since 9.3)
-//     instead of IEEE CRC-32. Better Hamming distance on long
-//     records; modern CPUs have a hardware instruction
-//     (SSE4.2 / ARMv8) — software fallback for now.            [A1.2]
-//   - 8-byte `prev_lsn` field (xl_prev equivalent) detects a torn
-//     chunk where two adjacent records' LSNs aren't contiguous.
-//     v7.37.13.5 always writes 0; v7.37.13.7 populates it.       [A1.3]
-//   - 1-byte `hash_scheme`. Default 0 (CRC32C only). 1 means a
-//     32-byte BLAKE3 of the payload follows. Opt-in via
-//     `SPG_WAL_HASH=blake3` for operators who want cryptographic
-//     integrity of the WAL bytes on top of bit-flip protection. [A1.6]
-//   - Type bytes are REUSED from v5 (0x10..=0x13). The v6 envelope
-//     is distinguished from v5 strictly by the V6_FLAG bit in the
-//     length header, so the parser stays one branch deep.
+// Against v5: the CRC is CRC-32C; an 8-byte `prev_lsn` catches a torn
+// chunk; a `hash_scheme` byte opts into a BLAKE3 of the payload
+// (`SPG_WAL_HASH=blake3`); type bytes are v5's, the envelope told apart by
+// the V6_FLAG bit in the length header.
 //
 // On-disk layout of a v6 record:
 //   [4B u32 LE  payload_len | V2_SENTINEL | V3_FLAG | V6_FLAG]
@@ -394,6 +383,7 @@ fn engine_with_query_byte_budget(mut engine: Engine) -> Engine {
     );
     // v7.39 (round 502) — and the enumerator behind pg_timezone_names.
     engine.set_tz_all_fn(spg_tzif::tz_all_at);
+    engine.set_tz_abbrev_fns(spg_tzif::tz_abbrev_meaning, spg_tzif::tz_zone_abbrevs);
     engine
 }
 
