@@ -1977,12 +1977,8 @@ impl Engine {
     /// and DO NOT observe uncommitted writes still inside
     /// `active_writer_versions`.
     ///
-    /// Phase E: if there's an explicit transaction in flight under
-    /// REPEATABLE READ or SERIALIZABLE isolation, returns the
-    /// snapshot the tx cached at BEGIN time — every statement in
-    /// the tx sees the same coherent prior-committed view. READ
-    /// COMMITTED (the default) returns a fresh snapshot per call,
-    /// matching PG's per-statement visibility semantics.
+    /// Under REPEATABLE READ or SERIALIZABLE, the snapshot the transaction
+    /// took at BEGIN; under READ COMMITTED, a fresh one per call.
     ///
     /// `oldest_active = version` when no writer is in flight (== no
     /// dead row could still be observed); else == min of active
@@ -3991,3 +3987,4 @@ impl Engine {
 
 #[cfg(test)]
 mod tests;
+mod wal_names;

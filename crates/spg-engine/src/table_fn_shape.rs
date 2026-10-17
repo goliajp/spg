@@ -54,7 +54,7 @@ pub(crate) fn columns(name: &str) -> Option<Vec<ColumnSchema>> {
             col("catdesc", Text, false),
             col("baredesc", Text, false),
         ],
-        "pg_ls_logicalmapdir" | "pg_ls_logicalsnapdir" => alloc::vec![
+        "pg_ls_logicalmapdir" | "pg_ls_logicalsnapdir" | "pg_ls_replslotdir" => alloc::vec![
             col("name", Text, false),
             col("size", BigInt, false),
             col("modification", Timestamptz, false),
@@ -69,9 +69,28 @@ pub(crate) fn columns(name: &str) -> Option<Vec<ColumnSchema>> {
             col("error", Text, true),
         ],
         "pg_show_all_settings" => crate::system_catalog::pg_settings_schema(),
+        "pg_walfile_name_offset" => {
+            alloc::vec![col("file_name", Text, true), col("file_offset", Int, true),]
+        }
+        "pg_split_walfile_name" => alloc::vec![
+            col(
+                "segment_number",
+                DataType::Numeric {
+                    precision: 0,
+                    scale: 0
+                },
+                true
+            ),
+            col("timeline_id", BigInt, true),
+        ],
         "pg_timezone_names" => crate::system_catalog::pg_timezone_names_schema(),
         _ => return None,
     })
+}
+
+/// Whether `name` (lowercase) returns one record, NULL for a NULL argument.
+pub(crate) fn strict_record(name: &str) -> bool {
+    matches!(name, "pg_walfile_name_offset" | "pg_split_walfile_name")
 }
 
 /// Whether `name` (lowercase) is one of these, each a set in a target list

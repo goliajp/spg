@@ -5085,6 +5085,9 @@ impl Engine {
         if let Some(rows) = self.meta_table_fn_rows(fn_name) {
             return Ok((rows, shape(fn_name)));
         }
+        if let Some(rows) = crate::meta_table_fns::wal_table_fn_rows(fn_name, arg0.as_ref()) {
+            return Ok((rows?, shape(fn_name)));
+        }
         match fn_name.as_str() {
             name if let Some(value) = crate::each_table::value_type(name) => {
                 let arg = arg0.unwrap_or(Value::Null);
@@ -7523,28 +7526,11 @@ impl Engine {
                     .map(|(c, o)| (*c, o.desc, o.nulls_first))
                     .collect();
                 let mysql = ctx.mysql_dialect;
-                // v7.38.19 — sort a PERMUTATION carrying the first eight
-                // bytes, not the rows.
-                //
-                // The elements above are `(Vec<OrderKey>, Row)`, 48 bytes,
-                // and driftsort moves them ~n log n times: 7.4 M moves at
-                // 400,000 rows. Worse, every comparison chases three
-                // dependent loads PER SIDE to reach the byte it wants --
-                // the row's `Vec`, the `Value`, then the string's own
-                // buffer -- and a profile of this sort put 35% of its
-                // working samples in the sort machinery around that.
-                //
-                // A `(u64, u32)` is 16 bytes and the comparison reads it
-                // straight out of the array. The u64 is the first eight
-                // bytes big-endian, zero-padded, which ORDERS THE SAME as
-                // the string: if two differ inside those bytes they differ
-                // at the same index either way, and a string shorter than
-                // eight pads with zeros exactly where `[u8]`'s own
-                // comparison runs out. Equal prefixes fall through to the
-                // full comparator, so nothing rests on the padding being
-                // clever.
-                //
-                // The tail-break on the index keeps the sort stable.
+                // v7.38.19 — sort a permutation of 16-byte `(u64, u32)`, not
+                // the 48-byte rows: the u64 is the first eight bytes
+                // big-endian, zero-padded, which orders as the string does;
+                // equal prefixes fall through to the full comparator, and
+                // the index tail-break keeps the sort stable.
                 // v7.38.19 — three ways to sort these rows, and which
                 // one is right turns on the values, which is why it is
                 // decided here rather than at plan time.
@@ -15662,10 +15648,11 @@ impl Engine {
                     .is_some()
         };
         let record = cols.len() > 1 || (!builtin && user_record());
+        let strict = builtin && crate::table_fn_shape::strict_record(&name.to_ascii_lowercase());
         Ok(rows
             .into_iter()
             .map(|r| {
-                if !record {
+                if !record || (strict && r.values.iter().all(Value::is_null)) {
                     r.values.into_iter().next().unwrap_or(Value::Null)
                 } else {
                     Value::Composite(

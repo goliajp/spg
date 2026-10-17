@@ -2116,48 +2116,51 @@ fn apply_function_dispatch(
                 }),
             }
         }
-        // v7.37.17 (17.6 siblings) — snapshot export / import
-        // family. SPG doesn't yet ship a snapshot text serializer
-        // (queues with v7.38 MVCC Phase C); return NULL / true so
-        // callers can defensively probe.
-        "pg_export_snapshot" | "pg_snapshot" => Ok(Value::Null),
-        // pg_import_snapshot / pg_import_serialized_snapshot don't
-        // return anything meaningful in scalar form.
-        "pg_import_snapshot" | "pg_import_serialized_snapshot" => Ok(Value::Null),
+        // SPG cannot import a snapshot (no SET TRANSACTION SNAPSHOT), so it
+        // exports none
+        "pg_export_snapshot" => Ok(Value::Null),
         // v7.39 (round 517) — `pg_visible_in_snapshot` used to answer TRUE
         // for everything, with a comment reading "no MVCC-yet model". SPG
         // has had MVCC since v7.37.15, and the stub outlived it: a caller
         // probing a snapshot got "visible" for an id the snapshot excludes.
         // It shares the real check with `txid_visible_in_snapshot` below —
         // same function, PG just gives the two different argument types.
-        // pg_last_xid — returns the last committed xid. Similar
-        // shape to txid_current; use next_tx_id.
-        "pg_last_xid" => Ok(Value::BigInt(0)),
-        // v7.37.17 (17.6 siblings) — WAL utility probes. SPG uses
-        // seq_no not PG-style LSN; return NULL until seq_no ↔ LSN
-        // mapping ships with the replication-protocol RFC.
-        //
-        //   pg_walfile_name(lsn)         → NULL
-        //   pg_walfile_name_offset(lsn)  → NULL
-        //   pg_split_walfile_name(name)  → NULL
-        //   pg_ls_slru()                 → NULL
-        //   pg_ls_replslotdir()          → NULL
-        //   pg_promote(...)              → true (SPG is single-writer)
-        //   pg_reload_conf()             → true (no reloadable config)
-        //   pg_rotate_logfile[_v2]()     → true (no-op)
-        //   pg_switch_wal()              → NULL
-        "pg_walfile_name"
-        | "pg_walfile_name_offset"
-        | "pg_split_walfile_name"
-        | "pg_ls_slru"
-        | "pg_ls_replslotdir"
-        | "pg_switch_wal"
-        | "pg_control_system"
-        | "pg_control_recovery"
-        | "pg_control_checkpoint"
+        // the WAL file holding an LSN's byte, its 16 MB segments named as
+        // PG names them
+        "pg_walfile_name" => match args.first() {
+            Some(Value::Null) | None => Ok(Value::Null),
+            Some(v) => match crate::wal_names::lsn_of(v) {
+                Some(lsn) => Ok(Value::text(crate::wal_names::file_name(lsn))),
+                None => Err(EvalError::TypeMismatch {
+                    detail: format!(
+                        "invalid input syntax for type pg_lsn: \"{}\"",
+                        crate::eval::value_to_text(v)
+                    ),
+                }),
+            },
+        },
+        // SPG's WAL is one file it never switches: the position it is at
+        "pg_switch_wal" => Ok(Value::PgLsn(crate::host::wal_lsn())),
+        "pg_control_system" | "pg_control_recovery" | "pg_control_checkpoint"
         | "pg_control_init" => Ok(Value::Null),
-        "pg_promote" | "pg_reload_conf" | "pg_rotate_logfile" | "pg_rotate_logfile_v2" => {
-            Ok(Value::Bool(true))
+        // a primary is never in recovery
+        "pg_promote" => Err(EvalError::Raised {
+            sqlstate: alloc::borrow::Cow::Borrowed("55000"),
+            message: String::from(
+                "recovery is not in progress\nHINT:  Recovery control functions can only be \
+                 executed during recovery.",
+            ),
+        }),
+        "pg_reload_conf" => Ok(Value::Bool(true)),
+        // SPG logs to stderr, not through a collector
+        "pg_rotate_logfile" => {
+            if let Some(engine) = ctx.engine {
+                engine.eval_notices.lock().push((
+                    crate::NoticeSeverity::Warning,
+                    String::from("rotation not possible because log collection not active"),
+                ));
+            }
+            Ok(Value::Bool(false))
         }
         // v7.37.17 (17.6 siblings) — logging / config-file probes.
         // psql \d + tools query these. SPG uses stderr for logs and
@@ -17926,53 +17929,24 @@ fn apply_function_dispatch(
         // internally, but ORM callers pass literal LSN text.
         "pg_wal_lsn_diff" => {
             if args.len() != 2 {
-                return Err(EvalError::WrongArity { name: alloc::string::String::from("pg_wal_lsn_diff"), types: arg_type_list(args) });
+                return Err(EvalError::WrongArity {
+                    name: alloc::string::String::from("pg_wal_lsn_diff"),
+                    types: arg_type_list(args),
+                });
             }
-            fn lsn_bytes(v: &Value<'_>) -> Result<Option<i64>, EvalError> {
-                let s = match v {
-                    Value::Null => return Ok(None),
-                    Value::Text(s) => s.to_string(),
-                    other => {
-                        return Err(EvalError::TypeMismatch {
-                            detail: alloc::format!(
-                                "pg_wal_lsn_diff(): args must be text, got {}",
-                                crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                            ),
-                        });
-                    }
-                };
-                let (hi, lo) = s.split_once('/').ok_or_else(|| {
-                    EvalError::TypeMismatch {
-                        detail: alloc::format!(
-                            "pg_wal_lsn_diff(): bad LSN {s:?}, expected 'hex/hex'"
-                        ),
-                    }
-                })?;
-                let hi_u32 = u32::from_str_radix(hi, 16).map_err(|_| {
-                    EvalError::TypeMismatch {
-                        detail: alloc::format!(
-                            "pg_wal_lsn_diff(): bad LSN high {hi:?}"
-                        ),
-                    }
-                })?;
-                let lo_u32 = u32::from_str_radix(lo, 16).map_err(|_| {
-                    EvalError::TypeMismatch {
-                        detail: alloc::format!(
-                            "pg_wal_lsn_diff(): bad LSN low {lo:?}"
-                        ),
-                    }
-                })?;
-                Ok(Some(((hi_u32 as i64) << 32) | lo_u32 as i64))
+            if args.iter().any(Value::is_null) {
+                return Ok(Value::Null);
             }
-            let a = match lsn_bytes(&args[0])? {
-                None => return Ok(Value::Null),
-                Some(v) => v,
+            let lsn = |v: &Value<'_>| {
+                crate::wal_names::lsn_of(v).ok_or_else(|| EvalError::TypeMismatch {
+                    detail: format!(
+                        "invalid input syntax for type pg_lsn: \"{}\"",
+                        crate::eval::value_to_text(v)
+                    ),
+                })
             };
-            let b = match lsn_bytes(&args[1])? {
-                None => return Ok(Value::Null),
-                Some(v) => v,
-            };
-            Ok(Value::BigInt(a - b))
+            let diff = i128::from(lsn(&args[0])?) - i128::from(lsn(&args[1])?);
+            Ok(Value::numeric(diff, 0))
         }
         // version() — the PG-compatible banner (canned wire layer was
         // dismantled; the engine is the single source).
@@ -18117,14 +18091,11 @@ fn apply_function_dispatch(
         // file and its length IS an LSN in every sense a monitor uses one.
         // Embedded, or a server started without a WAL, still answers 0/0 —
         // there, nothing is being written and that is the truth.
-        "pg_current_wal_lsn"
-        | "pg_current_wal_flush_lsn"
-        | "pg_current_wal_insert_lsn"
-        | "pg_last_wal_receive_lsn"
-        | "pg_last_wal_replay_lsn" => {
-            let pos = crate::host::wal_lsn();
-            Ok(Value::text(format!("{:X}/{:X}", pos >> 32, pos & 0xFFFF_FFFF)))
+        "pg_current_wal_lsn" | "pg_current_wal_flush_lsn" | "pg_current_wal_insert_lsn" => {
+            Ok(Value::PgLsn(crate::host::wal_lsn()))
         }
+        // a primary receives and replays nothing
+        "pg_last_wal_receive_lsn" | "pg_last_wal_replay_lsn" => Ok(Value::Null),
         // pg_last_xact_replay_timestamp — replica lag probe.
         "pg_last_xact_replay_timestamp" => Ok(Value::Null),
         // Range bound predicates — real text-form parsing. SPG

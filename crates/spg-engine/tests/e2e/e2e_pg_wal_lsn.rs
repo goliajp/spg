@@ -13,32 +13,27 @@ fn first(e: &mut Engine, sql: &str) -> spg_storage::Value<'static> {
     rows[0].values[0].clone()
 }
 
-fn text(v: &spg_storage::Value<'_>) -> String {
-    match v {
-        spg_storage::Value::Text(s) => s.to_string(),
-        other => panic!("expected Text, got {other:?}"),
-    }
-}
-
+/// A numeric, as PG's pg_wal_lsn_diff answers.
 fn bigint(v: &spg_storage::Value<'_>) -> i64 {
-    match v {
-        spg_storage::Value::BigInt(n) => *n,
-        other => panic!("expected BigInt, got {other:?}"),
-    }
+    spg_engine::eval::value_to_text(v).parse().unwrap()
 }
 
+/// A pg_lsn where nothing is written (an embedded engine has no WAL);
+/// a primary receives and replays nothing.
 #[test]
-fn pg_current_wal_lsn_family_returns_zero_text() {
+fn pg_current_wal_lsn_family_returns_pg_lsn() {
     let mut e = Engine::new();
     for f in &[
         "pg_current_wal_lsn()",
         "pg_current_wal_flush_lsn()",
         "pg_current_wal_insert_lsn()",
-        "pg_last_wal_receive_lsn()",
-        "pg_last_wal_replay_lsn()",
     ] {
         let sql = format!("SELECT {f}");
-        assert_eq!(text(&first(&mut e, &sql)), "0/0");
+        assert_eq!(first(&mut e, &sql), spg_storage::Value::PgLsn(0), "{sql}");
+    }
+    for f in &["pg_last_wal_receive_lsn()", "pg_last_wal_replay_lsn()"] {
+        let sql = format!("SELECT {f}");
+        assert!(first(&mut e, &sql).is_null(), "{sql}");
     }
 }
 

@@ -31,23 +31,20 @@ fn pg_sleep_returns_void() {
 }
 
 #[test]
-fn wal_lsn_probes_return_text_or_null() {
-    // v7.37.17 (17.6 siblings) — WAL LSN scalar functions now
-    // return text "0/0" (postgres_exporter compatibility); the
-    // xact_replay_timestamp probe still returns NULL.
+fn wal_lsn_probes_return_pg_lsn_or_null() {
+    // a pg_lsn, 0/0 where nothing is written; a primary receives nothing
     let mut e = Engine::new();
     for f in &[
         "pg_current_wal_lsn()",
         "pg_current_wal_flush_lsn()",
         "pg_current_wal_insert_lsn()",
-        "pg_last_wal_receive_lsn()",
-        "pg_last_wal_replay_lsn()",
     ] {
         let sql = format!("SELECT {f}");
-        match first(&mut e, &sql) {
-            spg_storage::Value::Text(s) => assert_eq!(s.as_ref(), "0/0"),
-            other => panic!("SELECT {f}: expected Text(\"0/0\"), got {other:?}"),
-        }
+        assert_eq!(first(&mut e, &sql), spg_storage::Value::PgLsn(0), "{sql}");
+    }
+    for f in &["pg_last_wal_receive_lsn()", "pg_last_wal_replay_lsn()"] {
+        let sql = format!("SELECT {f}");
+        assert!(first(&mut e, &sql).is_null(), "{sql}");
     }
     // Replay timestamp still NULL until v7.38 wall-clock plumbing.
     assert!(matches!(

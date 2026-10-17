@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use spg_storage::{Row, Value};
 
-use crate::Engine;
+use crate::{Engine, EngineError};
 
 impl Engine {
     /// `name`'s rows, or `None` for another function.
@@ -36,6 +36,58 @@ impl Engine {
             _ => return None,
         })
     }
+}
+
+/// The WAL functions that take an argument; `None` for another function.
+pub(crate) fn wal_table_fn_rows(
+    name: &str,
+    arg: Option<&Value<'static>>,
+) -> Option<Result<Vec<Row<'static>>, EngineError>> {
+    let refused = |sqlstate: &'static str, message: alloc::string::String| EngineError::Raised {
+        sqlstate: alloc::borrow::Cow::Borrowed(sqlstate),
+        message,
+    };
+    let text = || match arg {
+        Some(Value::Text(s)) => alloc::string::String::from(s.as_ref()),
+        _ => alloc::string::String::new(),
+    };
+    Some(match (name, arg) {
+        ("pg_ls_replslotdir", None | Some(Value::Null)) => Ok(Vec::new()),
+        // a record of NULLs, which a target list reads as NULL
+        (_, None | Some(Value::Null)) if crate::table_fn_shape::strict_record(name) => {
+            Ok(alloc::vec![Row::new(alloc::vec![Value::Null, Value::Null])])
+        }
+        ("pg_walfile_name_offset", Some(v)) => match crate::wal_names::lsn_of(v) {
+            Some(lsn) => Ok(alloc::vec![Row::new(alloc::vec![
+                Value::text(crate::wal_names::file_name(lsn)),
+                Value::Int(i32::try_from(lsn % crate::wal_names::SEGMENT).unwrap_or(0)),
+            ])]),
+            None => Err(lsn_refused(&text())),
+        },
+        ("pg_split_walfile_name", Some(_)) => match crate::wal_names::split(&text()) {
+            Some((segment, timeline)) => Ok(alloc::vec![Row::new(alloc::vec![
+                Value::numeric(i128::from(segment), 0),
+                Value::BigInt(i64::try_from(timeline).unwrap_or(0)),
+            ])]),
+            None => Err(refused(
+                "22023",
+                alloc::format!("invalid WAL file name \"{}\"", text()),
+            )),
+        },
+        // SPG keeps no replication slots
+        ("pg_ls_replslotdir", Some(_)) => Err(refused(
+            "42704",
+            alloc::format!("replication slot \"{}\" does not exist", text()),
+        )),
+        _ => return None,
+    })
+}
+
+/// An argument that is no LSN, refused as its input function refuses it.
+pub(crate) fn lsn_refused(text: &str) -> EngineError {
+    EngineError::Eval(crate::eval::EvalError::TypeMismatch {
+        detail: alloc::format!("invalid input syntax for type pg_lsn: \"{text}\""),
+    })
 }
 
 /// The items of an array written as text, `{a,b}`, as a text array holds

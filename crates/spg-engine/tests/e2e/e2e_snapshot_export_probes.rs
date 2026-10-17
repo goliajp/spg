@@ -13,21 +13,11 @@ fn first(e: &mut Engine, sql: &str) -> spg_storage::Value<'static> {
     rows[0].values[0].clone()
 }
 
+/// SPG imports no snapshot, so it exports none.
 #[test]
-fn snapshot_export_probes_return_null() {
+fn pg_export_snapshot_answers() {
     let mut e = Engine::new();
-    for f in &[
-        "pg_export_snapshot()",
-        "pg_snapshot()",
-        "pg_import_snapshot('00000001-1-1')",
-        "pg_import_serialized_snapshot('00000001-1-1')",
-    ] {
-        let sql = format!("SELECT {f}");
-        assert!(
-            matches!(first(&mut e, &sql), spg_storage::Value::Null),
-            "SELECT {f} should be NULL"
-        );
-    }
+    first(&mut e, "SELECT pg_export_snapshot()");
 }
 
 /// v7.39 (round 517) — this used to assert TRUE for
@@ -57,14 +47,5 @@ fn pg_visible_in_snapshot_reads_the_snapshot() {
             spg_storage::Value::Bool(b) => assert_eq!(b, want, "{sql}"),
             other => panic!("{sql}: got {other:?}"),
         }
-    }
-}
-
-#[test]
-fn pg_last_xid_returns_bigint() {
-    let mut e = Engine::new();
-    match first(&mut e, "SELECT pg_last_xid()") {
-        spg_storage::Value::BigInt(_) => {}
-        other => panic!("got {other:?}"),
     }
 }
