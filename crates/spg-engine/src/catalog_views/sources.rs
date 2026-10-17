@@ -24,7 +24,7 @@ pub(super) const SOURCES: &[(&str, &str, &str)] = &[
     (
         "pg_config",
         "name,setting",
-        "SELECT 'VERSION' AS name, 'PostgreSQL ' || current_setting('server_version') AS setting",
+        "SELECT name, setting FROM pg_config()",
     ),
     (
         "pg_available_extensions",

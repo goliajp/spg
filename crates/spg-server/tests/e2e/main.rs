@@ -478,6 +478,7 @@ mod e2e_pg_abort_firewall_round86;
 )]
 mod e2e_pg_catalog;
 mod e2e_pg_concurrent_tx_round283;
+mod e2e_pg_config_920;
 #[allow(
     clippy::cast_lossless,
     clippy::cast_possible_truncation,

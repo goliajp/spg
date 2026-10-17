@@ -10,7 +10,7 @@
 //! monitor's `WHERE pid <> pg_backend_pid()` kept its own rows.
 
 use crate::sync::Lock;
-use crate::{BackendPidFn, BackendSignalFn, ControlFn, DiskBytesFn, HbaFn, WalLsnFn};
+use crate::{BackendPidFn, BackendSignalFn, ControlFn, DiskBytesFn, HbaFn, PgConfigFn, WalLsnFn};
 
 struct Hooks {
     backend_pid: Option<BackendPidFn>,
@@ -19,6 +19,7 @@ struct Hooks {
     disk_bytes: Option<DiskBytesFn>,
     control: Option<ControlFn>,
     hba: Option<HbaFn>,
+    pg_config: Option<PgConfigFn>,
 }
 
 static HOOKS: Lock<Hooks> = Lock::new(Hooks {
@@ -28,6 +29,7 @@ static HOOKS: Lock<Hooks> = Lock::new(Hooks {
     disk_bytes: None,
     control: None,
     hba: None,
+    pg_config: None,
 });
 
 pub(crate) fn set_backend_pid(f: BackendPidFn) {
@@ -107,5 +109,16 @@ pub(crate) fn set_hba(f: HbaFn) {
 /// The host's authentication file; `None` with no host.
 pub(crate) fn hba() -> Option<crate::HbaFile> {
     let f = HOOKS.lock().hba;
+    f.map(|f| f())
+}
+
+pub(crate) fn set_pg_config(f: PgConfigFn) {
+    HOOKS.lock().pg_config = Some(f);
+}
+
+/// What the host reports for `pg_config()`, by name; `None` with no host.
+pub(crate) fn pg_config() -> Option<alloc::vec::Vec<(alloc::string::String, alloc::string::String)>>
+{
+    let f = HOOKS.lock().pg_config;
     f.map(|f| f())
 }

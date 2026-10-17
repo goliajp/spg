@@ -68,8 +68,9 @@ fn round638_pg_proc_lists_what_the_engine_has() {
     // `age(xid)`, which the engine answered and the catalog left out; then
     // 1390, the 46 selectivity estimators an operator's RESTRICT / JOIN name;
     // then 1441, the 51 functions the built-in aggregates are made of; then
-    // 1446, the four `pg_control_*` functions and `pg_hba_file_rules`.
-    assert_eq!(vals(&mut e, "SELECT count(*) FROM pg_proc"), vec!["1446"]);
+    // 1447, the four `pg_control_*` functions, `pg_hba_file_rules` and
+    // `pg_config`.
+    assert_eq!(vals(&mut e, "SELECT count(*) FROM pg_proc"), vec!["1447"]);
     assert_eq!(
         vals(&mut e, "SELECT count(DISTINCT proname) FROM pg_proc"),
         // 9.0.0 — 574 to 807: the 233 I/O and access-method-handler
@@ -80,8 +81,8 @@ fn round638_pg_proc_lists_what_the_engine_has() {
         // no longer claims without the extension.
         // 9.2.0 — 800 to 884, the conversion functions; then 1033; then
         // 1079, the selectivity estimators; then 1130, the aggregates' parts;
-        // then 1135, `pg_control_*` and `pg_hba_file_rules`.
-        vec!["1135"]
+        // then 1136, `pg_control_*`, `pg_hba_file_rules` and `pg_config`.
+        vec!["1136"]
     );
     // Signatures byte for byte with PG18's for the same names.
     assert_eq!(
@@ -114,7 +115,7 @@ fn round638_no_row_is_orphaned_by_the_join() {
             &mut e,
             "SELECT count(*) FROM pg_proc p JOIN pg_type t ON t.oid = p.prorettype"
         ),
-        vec!["1446"],
+        vec!["1447"],
         "as many as pg_proc has — nothing points at a type pg_type omits"
     );
 }

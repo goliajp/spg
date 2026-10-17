@@ -2172,7 +2172,7 @@ fn apply_function_dispatch(
         // env/CLI for config, so return NULL / empty text.
         // no log collector writes a file, so there is none (PG answers NULL then)
         "pg_current_logfile" => Ok(Value::Null),
-        "pg_ident_file_mappings" | "pg_config" => {
+        "pg_ident_file_mappings" => {
             Ok(Value::Null)
         }
         // Replication-origin family — pg_recvlogical / pglogical

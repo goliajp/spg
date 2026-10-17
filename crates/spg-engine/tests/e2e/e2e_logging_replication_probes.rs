@@ -26,13 +26,10 @@ fn pg_current_logfile_is_null_without_a_log_file() {
 #[test]
 fn config_file_probes_return_null() {
     let mut e = Engine::new();
-    for f in &["pg_ident_file_mappings()", "pg_config()"] {
-        let sql = format!("SELECT {f}");
-        assert!(
-            matches!(first(&mut e, &sql), spg_storage::Value::Null),
-            "SELECT {f} should be NULL"
-        );
-    }
+    assert!(matches!(
+        first(&mut e, "SELECT pg_ident_file_mappings()"),
+        spg_storage::Value::Null
+    ));
 }
 
 #[test]

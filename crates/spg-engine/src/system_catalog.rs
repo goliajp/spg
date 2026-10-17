@@ -14680,32 +14680,10 @@ pub(crate) fn synth_pg_operator(
     (schema, rows)
 }
 
-/// v7.17.0 Phase 3.P0-50 — synthesise `pg_catalog.pg_type`. The
-/// returned rows cover every built-in scalar / array type sqlx,
-/// SQLAlchemy, Diesel and pgAdmin look up at compile / connect
-/// time. PG-canonical schema columns we expose:
-///   * oid           — type OID (the lookup key sqlx uses)
-///   * typname       — canonical type name (`int4`, `text`, …)
-///   * typlen        — width in bytes (-1 for var-length)
-///   * typtype       — `b`ase / `c`omposite / `e`num / etc.
-///   * typcategory   — PG type category single-char
-///   * typelem       — element OID for arrays (0 otherwise)
-///   * typarray      — array-type OID (0 if no array type)
-///   * typnamespace  — schema OID (always `public` = 2200)
-///
-/// Other pg_type columns (typowner, typinput/typoutput, etc.)
-/// land in follow-up work — sqlx encoders don't query them at
-/// connect time.
-/// 9.0.0 — the I/O functions each type names, read off PostgreSQL
-/// 18.6. `pg_type.typinput` / `typoutput` / `typreceive` / `typsend`
-/// all read `-` (oid 0, PG's spelling for "no function"), because
-/// SPG's I/O is built into the engine and there was no catalogued
-/// function to name. The functions are in `PG_PROC_FUNCS` now, so a
-/// `pg_type JOIN pg_proc ON proname = typinput::text` resolves, which
-/// is what the old comment said naming one without them would break.
-///
-/// `-` in a slot is PostgreSQL's own answer: a pseudo-type has no
-/// binary I/O.
+/// The I/O functions each built-in type names in `pg_type` (`typinput`,
+/// `typoutput`, `typreceive`, `typsend`), read off PostgreSQL 18.6 and
+/// listed in `PG_PROC_FUNCS`; `-` is PG's own answer where a pseudo-type has
+/// no binary I/O.
 const PG_TYPE_IO: &[(i64, &str, &str, &str, &str)] = &[
     (269, "table_am_handler_in", "table_am_handler_out", "-", "-"),
     (325, "index_am_handler_in", "index_am_handler_out", "-", "-"),
@@ -15889,6 +15867,7 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (3448, "pg_collation_actual_version", "f", 1, 25),
     (1269, "pg_column_size", "f", 1, 23),
     (2034, "pg_conf_load_time", "f", 0, 1184),
+    (3400, "pg_config", "f", 0, 2249),
     (3442, "pg_control_checkpoint", "f", 0, 2249),
     (3444, "pg_control_init", "f", 0, 2249),
     (3443, "pg_control_recovery", "f", 0, 2249),
@@ -21724,7 +21703,10 @@ pub(crate) fn collect_meta_view_names(
     fn walk_table(t: &spg_sql::ast::TableRef, into: &mut alloc::collections::BTreeSet<String>) {
         // 9.2.0 — and the views built from live state (`pg_locks`, …),
         // unqualified as the parser leaves them.
-        if is_meta(&t.name) || crate::select::meta_view_named(&t.name).is_some() {
+        // `FROM pg_config()` calls a function; the view of that name is another thing
+        if t.table_fn_call.is_none()
+            && (is_meta(&t.name) || crate::select::meta_view_named(&t.name).is_some())
+        {
             into.insert(t.name.clone());
         }
         // A derived table (`FROM (SELECT …) x`, LATERAL or not) rides

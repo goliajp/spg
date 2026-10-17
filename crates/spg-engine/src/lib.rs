@@ -194,6 +194,7 @@ mod partition;
 mod partition_prune;
 mod partition_serials;
 pub(crate) mod partition_walks;
+mod pg_config_fn;
 mod pg_keywords;
 pub mod plan_cache;
 mod plpgsql;
@@ -713,6 +714,8 @@ pub use host::ControlFacts;
 /// The host's authentication file (`pg_hba_file_rules`).
 pub type HbaFn = fn() -> HbaFile;
 pub use hba_rules::{HbaFile, HbaRule};
+/// What the host reports for `pg_config()`, as (name, setting) pairs.
+pub type PgConfigFn = fn() -> Vec<(String, String)>;
 
 /// v7.39 (round 318, V51) — host-provided connection control. `terminate`
 /// false = cancel the target's running statement (PG `pg_cancel_backend`,
@@ -2219,6 +2222,10 @@ impl Engine {
         crate::host::set_hba(f);
     }
 
+    pub fn set_pg_config_fn(&mut self, f: PgConfigFn) {
+        crate::host::set_pg_config(f);
+    }
+
     pub fn set_disk_bytes_fn(&mut self, f: DiskBytesFn) {
         crate::host::set_disk_bytes(f);
     }
@@ -2429,17 +2436,11 @@ impl Engine {
         }
     }
 
-    /// 9.2.0 — make this engine hold what the snapshot `buf` holds, and
-    /// keep what the process set up on it.
-    ///
-    /// (A follower once replaced its whole engine, losing what the server
-    /// installed at boot and renumbering its transaction slots from 1.)
-    ///
-    /// The data is replaced: the catalog, users, publications,
-    /// subscriptions and statistics. Everything that referred to the old
-    /// data goes with it — open transactions, row and advisory locks,
-    /// materialized-view bookkeeping, cached plans. Sessions, counters and
-    /// configuration stay.
+    /// Make this engine hold what the snapshot `buf` holds and keep what the
+    /// process set up on it: the data (catalog, users, publications,
+    /// subscriptions, statistics) and all that referred to it (open
+    /// transactions, locks, cached plans) are replaced; sessions, counters
+    /// and configuration stay.
     ///
     /// # Errors
     /// `buf` is not a snapshot [`Self::restore_envelope`] reads.
@@ -3536,19 +3537,9 @@ impl Engine {
         Ok(report)
     }
 
-    /// v6.7.5 — public shim used by the spg-server follower's
-    /// segment-forwarding receiver. Registers a cold-tier segment
-    /// at a specific id (the master's id, as transmitted on the
-    /// wire) so the follower's BTree-Cold locators stay byte-
-    /// identical with the master's. Wraps
-    /// `Catalog::load_segment_bytes_at` under the standard
-    /// clone-mutate-replace pattern.
-    ///
-    /// Returns `Ok(())` on success **and** on the "slot already
-    /// occupied" case — a follower mid-reconnect may receive a
-    /// segment chunk for a segment_id it already has on disk
-    /// (forwarded last session); the caller should treat that
-    /// path as a no-op rather than a fatal error.
+    /// Register a cold-tier segment a follower received at the master's id,
+    /// so its cold locators match the master's. A slot already holding that
+    /// segment (sent before a reconnect) is `Ok(())`, not an error.
     pub fn receive_cold_segment(
         &mut self,
         segment_id: u32,

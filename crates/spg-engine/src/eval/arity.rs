@@ -632,7 +632,6 @@ pub(crate) static KNOWN_FUNCTION_NAMES: &[&str] = &[
     "pg_column_size",
     "pg_column_summary",
     "pg_conf_load_time",
-    "pg_config",
     "pg_config_env",
     "pg_conversion_is_visible",
     "pg_copy_logical_replication_slot",

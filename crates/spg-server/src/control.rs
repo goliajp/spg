@@ -61,3 +61,13 @@ pub(crate) fn facts() -> spg_engine::ControlFacts {
         next_xid,
     }
 }
+
+/// What `pg_config()` reports from here: where this binary is.
+pub(crate) fn pg_config() -> Vec<(String, String)> {
+    let bin = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.display().to_string()));
+    bin.map(|d| (String::from("BINDIR"), d))
+        .into_iter()
+        .collect()
+}

@@ -1132,14 +1132,7 @@ fn main() {
         query_timeout_ms: parse_env_u64("SPG_QUERY_TIMEOUT_MS"),
         max_query_ns: parse_env_u64("SPG_MAX_QUERY_NS"),
         idle_timeout_sec: parse_env_u64("SPG_IDLE_TIMEOUT_SEC"),
-        // v7.37.7 (mailrs cascade 4 cycle disable signal) — slowlog
-        // is OFF by default in v7.37.6 and earlier, which is how 25
-        // budget-breach queries on a single prod cycle remained
-        // invisible to the SPG service log. v7.37.7 makes the
-        // **default 1000ms** so any prod deploy automatically captures
-        // slow queries without operator opt-in. Explicit unsets are
-        // still possible via `SPG_SLOW_QUERY_LOG_MS=0`.
-        //
+        // the slow-query log is on by default at 1000ms; `=0` turns it off.
         // A zero means OFF rather than ZERO (`parse_env_u64` would drop it
         // and bring the default back): the
         // consumer multiplies to microseconds and compares, so a literal
@@ -2805,6 +2798,7 @@ fn configure_root(engine: Engine, wal_path: Option<&PathBuf>) -> Engine {
     };
     e.set_control_fn(control::facts);
     e.set_hba_fn(hba_view::file);
+    e.set_pg_config_fn(control::pg_config);
     // the WAL's byte position, only when there is a WAL: 0/0 otherwise
     if let Some(p) = wal_path {
         let _ = wal::WAL_PATH.set(p.clone());
