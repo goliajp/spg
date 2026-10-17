@@ -620,12 +620,11 @@ fn collect_names(root: &Path, dir: &Path, out: &mut HashMap<String, String>) {
         let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        // Auxiliary non-zone entries present in zoneinfo trees.
+        // the tree's files that are not zones (`localtime` and `posixrules`
+        // are: PG lists them and SET TIME ZONE takes them)
         if matches!(
             fname,
-            "posixrules"
-                | "localtime"
-                | "leapseconds"
+            "leapseconds"
                 | "tzdata.zi"
                 | "zone.tab"
                 | "zone1970.tab"
@@ -694,33 +693,13 @@ pub fn tz_all_at(utc_micros: i64) -> Vec<(String, String, i64, bool)> {
         return Vec::new();
     };
     let secs = utc_micros.div_euclid(1_000_000);
-    // PG lists the CANONICAL zones only. Measured against PG18: listing
-    // every file under the zoneinfo tree gives 1794 names where PG gives
-    // 487, and the difference is two kinds of entry that are both still
-    // resolvable by name, just not listed:
-    //
-    //   * the `posix/` and `right/` subtrees — 598 each, the same zones
-    //     re-encoded with and without leap seconds;
-    //   * whatever the host ships as symlinks, which on a Debian-family
-    //     tree is part of the backward-compatibility set.
-    //
-    // That gets 1794 down to 447 against PG18's 487. The residual is not
-    // chased: tzdata ships the backward names (`Asia/Calcutta` for
-    // `Asia/Kolkata`) as HARD links on both hosts measured, so no
-    // directory property separates them, and PG's list is curated rather
-    // than derived. Every name stays RESOLVABLE either way — `SET TIME
-    // ZONE 'Asia/Calcutta'` works — so the difference is confined to what
-    // a picker shows.
+    // every zone file the tree holds, its links included, outside the
+    // `posix/` and `right/` copies: PG 18's list of the same tree
     let mut names: Vec<&str> = db
         .names
         .values()
         .map(String::as_str)
         .filter(|n| !n.starts_with("posix/") && !n.starts_with("right/"))
-        .filter(|n| {
-            std::fs::symlink_metadata(db.root.join(n))
-                .map(|m| !m.file_type().is_symlink())
-                .unwrap_or(true)
-        })
         .collect();
     names.sort_unstable();
     names.dedup();

@@ -107,16 +107,10 @@ fn at_time_zone_both_directions_and_extract() {
 
 /// v7.39 (round 502) — the timezone catalogues are listable.
 ///
-/// SPG resolved named zones correctly — the DST pins above measure that
-/// against PG18 — but `pg_timezone_names` answered "relation does not
-/// exist", so a client populating a timezone picker had nothing to read.
-///
-/// The rows are PG's shape and PG's values; what these pin is the part
-/// that took a measurement to get right. Listing every file under the
-/// zoneinfo tree gives 1794 names where PG18 gives 487, because the tree
-/// also holds the `posix/` and `right/` re-encodings and tzdata's
-/// backward-compatibility symlinks. Those stay RESOLVABLE and are simply
-/// not listed, which is PG's own split.
+/// `pg_timezone_names` lists the zones of the host's tree as PG 18 lists
+/// the same tree: every zone file, its links included, outside the
+/// `posix/` and `right/` copies (487 on a Debian 13 tree, as PG's). The
+/// test walks the tree itself and compares.
 #[test]
 fn round502_timezone_catalogues_list_canonical_zones() {
     let mut e = engine();
@@ -125,26 +119,46 @@ fn round502_timezone_catalogues_list_canonical_zones() {
     let n: i64 = text_of(&mut e, "SELECT count(*) FROM pg_timezone_names")
         .parse()
         .unwrap();
-    // A host with no tzdata legitimately has none; anything else must be
-    // the canonical set, not the whole tree.
-    if n == 0 {
+    // a host with no tzdata legitimately has none
+    let Some(root) = ["/usr/share/zoneinfo", "/usr/lib/zoneinfo", "/etc/zoneinfo"]
+        .into_iter()
+        .map(std::path::Path::new)
+        .find(|p| p.is_dir())
+    else {
+        assert_eq!(n, 0);
         return;
+    };
+    fn walk(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else if std::fs::read(&path).is_ok_and(|b| b.starts_with(b"TZif")) {
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                if !rel.starts_with("posix/") && !rel.starts_with("right/") {
+                    out.push(rel);
+                }
+            }
+        }
     }
-    assert!(
-        (300..900).contains(&n),
-        "canonical zone count {n} — the posix/ and right/ subtrees or the \
-         backward-compat symlinks are being listed (PG18: 487)"
-    );
-    for bad in ["posix/UTC", "right/UTC"] {
-        assert_eq!(
-            text_of(
-                &mut e,
-                &format!("SELECT count(*) FROM pg_timezone_names WHERE name = '{bad}'")
-            ),
-            "0",
-            "{bad} should not be listed"
-        );
-    }
+    let mut files = Vec::new();
+    walk(root, root, &mut files);
+    files.sort();
+    let QueryResult::Rows { rows, .. } = e
+        .execute("SELECT name FROM pg_timezone_names ORDER BY name COLLATE \"C\"")
+        .unwrap()
+    else {
+        panic!("no rows");
+    };
+    let listed: Vec<String> = rows
+        .iter()
+        .map(|r| spg_engine::eval::value_to_text(&r.values[0]))
+        .collect();
+    assert_eq!(listed, files);
     // A deprecated alias still resolves — WHERE THE HOST HAS ONE.
     //
     // 9.0.4: this used to name `Asia/Calcutta` outright and was red on
@@ -154,10 +168,6 @@ fn round502_timezone_catalogues_list_canonical_zones() {
     // pin that goes red where the product is right pins the host, not
     // the behaviour — so the alias is taken from what this host lists,
     // and its absence is reported rather than asserted.
-    //
-    // Whether an alias is also LISTED stays unasserted for the same
-    // reason: PG's 487 is its own curated list, not a property of the
-    // directory.
     let alias = ["Asia/Calcutta", "US/Pacific", "GB", "Japan"]
         .into_iter()
         .find(|z| {
