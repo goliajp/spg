@@ -45,6 +45,7 @@ mod commands;
 mod control;
 mod disk_size;
 mod hba;
+mod hba_view;
 mod logical;
 mod login_limits;
 mod mysqlwire;
@@ -1139,13 +1140,8 @@ fn main() {
         // slow queries without operator opt-in. Explicit unsets are
         // still possible via `SPG_SLOW_QUERY_LOG_MS=0`.
         //
-        // v7.37.16 — and now they actually are. `parse_env_u64` drops a
-        // zero, so `=0` arrived as `None`, `.or(Some(1000))` restored the
-        // one-second default, and the operator who had just turned the
-        // slowlog off kept getting it. The comment above and
-        // `docs/SPG_TUNABLES.md` had promised otherwise since v7.37.7.
-        //
-        // Reading the zero also has to mean OFF rather than ZERO: the
+        // A zero means OFF rather than ZERO (`parse_env_u64` would drop it
+        // and bring the default back): the
         // consumer multiplies to microseconds and compares, so a literal
         // `Some(0)` would log EVERY query — the opposite of the request.
         // `None` is what the slow-query guard reads as "no threshold".
@@ -2808,6 +2804,7 @@ fn configure_root(engine: Engine, wal_path: Option<&PathBuf>) -> Engine {
         None => wired.with_slow_query_logger(log_slow_query),
     };
     e.set_control_fn(control::facts);
+    e.set_hba_fn(hba_view::file);
     // the WAL's byte position, only when there is a WAL: 0/0 otherwise
     if let Some(p) = wal_path {
         let _ = wal::WAL_PATH.set(p.clone());

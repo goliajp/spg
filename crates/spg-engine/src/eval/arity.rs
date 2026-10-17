@@ -686,7 +686,6 @@ pub(crate) static KNOWN_FUNCTION_NAMES: &[&str] = &[
     "pg_get_wait_event_type",
     "pg_get_wal_replay_pause_state",
     "pg_has_role",
-    "pg_hba_file_rules",
     "pg_ident_file_mappings",
     "pg_identify_object",
     "pg_identify_object_as_address",

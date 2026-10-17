@@ -10,7 +10,7 @@
 //! monitor's `WHERE pid <> pg_backend_pid()` kept its own rows.
 
 use crate::sync::Lock;
-use crate::{BackendPidFn, BackendSignalFn, ControlFn, DiskBytesFn, WalLsnFn};
+use crate::{BackendPidFn, BackendSignalFn, ControlFn, DiskBytesFn, HbaFn, WalLsnFn};
 
 struct Hooks {
     backend_pid: Option<BackendPidFn>,
@@ -18,6 +18,7 @@ struct Hooks {
     wal_lsn: Option<WalLsnFn>,
     disk_bytes: Option<DiskBytesFn>,
     control: Option<ControlFn>,
+    hba: Option<HbaFn>,
 }
 
 static HOOKS: Lock<Hooks> = Lock::new(Hooks {
@@ -26,6 +27,7 @@ static HOOKS: Lock<Hooks> = Lock::new(Hooks {
     wal_lsn: None,
     disk_bytes: None,
     control: None,
+    hba: None,
 });
 
 pub(crate) fn set_backend_pid(f: BackendPidFn) {
@@ -95,5 +97,15 @@ pub(crate) fn set_control(f: ControlFn) {
 /// The host's cluster facts; `None` with no host.
 pub(crate) fn control() -> Option<ControlFacts> {
     let f = HOOKS.lock().control;
+    f.map(|f| f())
+}
+
+pub(crate) fn set_hba(f: HbaFn) {
+    HOOKS.lock().hba = Some(f);
+}
+
+/// The host's authentication file; `None` with no host.
+pub(crate) fn hba() -> Option<crate::HbaFile> {
+    let f = HOOKS.lock().hba;
     f.map(|f| f())
 }

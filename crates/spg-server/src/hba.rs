@@ -1,32 +1,8 @@
-//! v7.38.18 — `pg_hba.conf`-style host-based authentication rules.
-//!
-//! The compatibility matrix listed these as `❌ Single password / role
-//! per session`, and that was true: SPG demanded a credential or did
-//! not, with nothing in between. A customer arriving from PostgreSQL
-//! brings a file that says *this network may connect without a
-//! password, that one may not connect at all*, and had nowhere to put
-//! it.
-//!
-//! What is implemented is the shape PostgreSQL 18.4 actually uses, read
-//! off a live one:
-//!
-//! ```text
-//! local   all   all                    trust
-//! host    all   all   127.0.0.1/32     trust
-//! host    all   all   ::1/128          trust
-//! host    all   all   all              scram-sha-256
-//! ```
-//!
-//! **The first matching line decides, and a failure under it is a
-//! refusal rather than a fallthrough.** That is PostgreSQL's rule and
-//! it is the one that makes the file a security control: a `reject`
-//! line above a permissive one has to win, or the file says the
-//! opposite of what it reads like.
-//!
-//! No file means no rules, and no rules means exactly the behaviour
-//! every deployment has today — the credential is demanded when a user
-//! with credentials exists. Nothing changes for anyone who does not
-//! write one.
+//! `pg_hba.conf`-style rules (`SPG_HBA_FILE`) in PostgreSQL 18's shape:
+//! `local` / `host` / `hostssl` / `hostnossl`, comma lists of databases and
+//! users, `addr/len`, `addr mask` or `all`, and trust / reject /
+//! scram-sha-256 / password. The first matching line decides, a failure
+//! under it is a refusal; no file means no rules.
 
 use std::net::IpAddr;
 
@@ -58,11 +34,8 @@ impl Method {
 
 /// Which kind of connection a line applies to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ConnType {
-    /// A unix socket. SPG has none, so these lines never match — they
-    /// are parsed rather than rejected because a customer's file has
-    /// them and refusing to load the file over a line that cannot
-    /// apply would be worse than ignoring it.
+pub(crate) enum ConnType {
+    /// A unix socket, which SPG has none of: parsed, never matched.
     Local,
     /// Any TCP connection.
     Host,
@@ -72,13 +45,16 @@ enum ConnType {
 }
 
 #[derive(Debug, Clone)]
-struct Rule {
-    conn: ConnType,
-    database: String,
-    user: String,
-    /// `None` for a `local` line; otherwise the network this applies to.
-    net: Option<(IpAddr, u8)>,
-    method: Method,
+pub(crate) struct Rule {
+    pub(crate) line: usize,
+    pub(crate) conn: ConnType,
+    pub(crate) databases: Vec<String>,
+    pub(crate) users: Vec<String>,
+    /// `None` for a `local` line; otherwise the network this applies to,
+    /// and whether it was written `all`.
+    pub(crate) net: Option<(IpAddr, u8)>,
+    pub(crate) all: bool,
+    pub(crate) method: Method,
 }
 
 /// A parsed file. Empty means "no rules", which is not the same as
@@ -116,10 +92,8 @@ fn in_net(peer: IpAddr, (net, bits): (IpAddr, u8)) -> bool {
             let (p, n) = (u128::from(p), u128::from(n));
             bits == 0 || (p ^ n) >> (128 - u32::from(bits)) == 0
         }
-        // v7.38.18 — an IPv4 client against an IPv4-mapped IPv6 rule and
-        // the reverse. A listener bound to `::` reports `::ffff:127.0.0.1`
-        // for a client that dialled `127.0.0.1`, and a file that says
-        // `127.0.0.1/32` has to match it or the rule silently never fires.
+        // a listener on `::` reports `::ffff:127.0.0.1` for a client that
+        // dialled `127.0.0.1`, which `127.0.0.1/32` matches; and the reverse
         (IpAddr::V6(p), IpAddr::V4(_)) => p
             .to_ipv4_mapped()
             .is_some_and(|v4| in_net(IpAddr::V4(v4), (net, bits))),
@@ -129,14 +103,25 @@ fn in_net(peer: IpAddr, (net, bits): (IpAddr, u8)) -> bool {
     }
 }
 
-fn matches_name(pattern: &str, name: &str) -> bool {
-    pattern == "all" || pattern.eq_ignore_ascii_case(name)
+fn matches_name(patterns: &[String], name: &str) -> bool {
+    patterns
+        .iter()
+        .any(|p| p == "all" || p.eq_ignore_ascii_case(name))
+}
+
+/// The prefix length a netmask spells, when its bits are contiguous.
+fn mask_len(mask: &str) -> Option<u8> {
+    let bits = match mask.parse::<IpAddr>().ok()? {
+        IpAddr::V4(m) => u128::from(u32::from(m)) << 96,
+        IpAddr::V6(m) => u128::from(m),
+    };
+    let len = bits.leading_ones();
+    (bits.checked_shl(len).unwrap_or(0) == 0).then(|| u8::try_from(len).ok())?
 }
 
 impl Hba {
-    /// Parse a file's text. Malformed lines are an ERROR, not a
-    /// silent skip: a typo in a security file that reads as "no rule"
-    /// is how a `reject` stops rejecting.
+    /// Parse a file's text. A malformed line is an error, not a skip: a
+    /// typo read as "no rule" is how a `reject` stops rejecting.
     ///
     /// # Errors
     /// Returns the line number and what was wrong with it.
@@ -162,7 +147,11 @@ impl Hba {
                 }
             };
             let local = conn == ConnType::Local;
-            let want = if local { 4 } else { 5 };
+            // `addr mask` takes the place of `addr/len`
+            let masked = !local
+                && f.get(3).is_some_and(|a| !a.contains('/'))
+                && f.get(4).and_then(|m| mask_len(m)).is_some();
+            let want = if local { 4 } else { 5 + usize::from(masked) };
             if f.len() < want {
                 return Err(format!(
                     "line {lineno}: expected {want} fields, found {}",
@@ -173,26 +162,38 @@ impl Hba {
                 if local {
                     None
                 } else {
-                    Some(parse_net(f[3]).ok_or_else(|| {
+                    let tok = if masked {
+                        format!("{}/{}", f[3], mask_len(f[4]).unwrap_or(0))
+                    } else {
+                        f[3].to_string()
+                    };
+                    Some(parse_net(&tok).ok_or_else(|| {
                         format!("line {lineno}: {:?} is not an address/prefix", f[3])
                     })?)
                 };
-            let method_tok = f[if local { 3 } else { 4 }];
+            let method_tok = f[want - 1];
             let method = Method::parse(method_tok).ok_or_else(|| {
                 format!(
                     "line {lineno}: authentication method {method_tok:?} is not one SPG \
                      performs (trust, reject, scram-sha-256, password)"
                 )
             })?;
+            let list = |t: &str| t.split(',').map(String::from).collect();
             rules.push(Rule {
+                line: lineno,
                 conn,
-                database: f[1].to_string(),
-                user: f[2].to_string(),
+                databases: list(f[1]),
+                users: list(f[2]),
                 net,
+                all: !local && f[3].eq_ignore_ascii_case("all"),
                 method,
             });
         }
         Ok(Self { rules })
+    }
+
+    pub(crate) fn rules(&self) -> &[Rule] {
+        &self.rules
     }
 
     /// Is the file empty of rules?
@@ -201,11 +202,8 @@ impl Hba {
         self.rules.is_empty()
     }
 
-    /// The method for this connection, or `None` when no line matches.
-    ///
-    /// PostgreSQL refuses a connection that matches nothing, and so
-    /// does the caller — but the distinction is kept here so the
-    /// message can say which happened.
+    /// The method for this connection, or `None` when no line matches
+    /// (refused too, with a message that says so).
     #[must_use]
     pub fn method_for(
         &self,
@@ -226,8 +224,8 @@ impl Hba {
                     ConnType::HostNoSsl => !tls,
                 };
                 conn_ok
-                    && matches_name(&r.database, database)
-                    && matches_name(&r.user, user)
+                    && matches_name(&r.databases, database)
+                    && matches_name(&r.users, user)
                     && r.net.is_some_and(|n| in_net(peer, n))
             })
             .map(|r| r.method)
@@ -390,5 +388,23 @@ mod tests {
                 .expect("parses")
                 .is_empty()
         );
+    }
+
+    /// A comma list names each database and user in it, and `addr mask`
+    /// is the network `addr/len` is, as PostgreSQL reads them.
+    #[test]
+    fn lists_and_masks_read_as_postgres_reads_them() {
+        let hba = Hba::parse(
+            "host app,reports alice,bob 10.0.0.0 255.0.0.0 trust\n\
+             host all all all reject\n",
+        )
+        .expect("parses");
+        let at = |db: &str, user: &str, peer: &str| hba.method_for(ip(peer), db, user, false);
+        assert_eq!(at("app", "alice", "10.1.2.3"), Some(Method::Trust));
+        assert_eq!(at("reports", "bob", "10.1.2.3"), Some(Method::Trust));
+        assert_eq!(at("app,reports", "alice", "10.1.2.3"), Some(Method::Reject));
+        assert_eq!(at("app", "carol", "10.1.2.3"), Some(Method::Reject));
+        assert_eq!(at("app", "alice", "11.1.2.3"), Some(Method::Reject));
+        assert!(Hba::parse("host all all 10.0.0.0 255.0.255.0 trust\n").is_err());
     }
 }

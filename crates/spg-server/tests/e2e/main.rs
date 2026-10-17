@@ -325,6 +325,7 @@ mod e2e_grouped_join_spellings_920;
 mod e2e_grouped_outer_refs_920;
 mod e2e_grouped_spellings_920;
 mod e2e_half;
+mod e2e_hba_file_rules_920;
 mod e2e_identifier_truncation_920;
 mod e2e_implicit_tx_multi_round803;
 mod e2e_index;

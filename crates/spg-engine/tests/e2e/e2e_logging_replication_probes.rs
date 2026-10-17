@@ -25,11 +25,7 @@ fn pg_current_logfile_returns_empty_text() {
 #[test]
 fn config_file_probes_return_null() {
     let mut e = Engine::new();
-    for f in &[
-        "pg_hba_file_rules()",
-        "pg_ident_file_mappings()",
-        "pg_config()",
-    ] {
+    for f in &["pg_ident_file_mappings()", "pg_config()"] {
         let sql = format!("SELECT {f}");
         assert!(
             matches!(first(&mut e, &sql), spg_storage::Value::Null),

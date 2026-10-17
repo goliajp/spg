@@ -159,6 +159,7 @@ mod database_acls;
 mod database_owner;
 mod epq;
 pub mod eval_notices;
+mod hba_rules;
 mod host;
 mod host_tz;
 mod join;
@@ -709,6 +710,9 @@ pub type DiskBytesFn = fn() -> u64;
 /// What the host keeps about its cluster (`pg_control_*`).
 pub type ControlFn = fn() -> ControlFacts;
 pub use host::ControlFacts;
+/// The host's authentication file (`pg_hba_file_rules`).
+pub type HbaFn = fn() -> HbaFile;
+pub use hba_rules::{HbaFile, HbaRule};
 
 /// v7.39 (round 318, V51) — host-provided connection control. `terminate`
 /// false = cancel the target's running statement (PG `pg_cancel_backend`,
@@ -2211,6 +2215,10 @@ impl Engine {
         crate::host::set_control(f);
     }
 
+    pub fn set_hba_fn(&mut self, f: HbaFn) {
+        crate::host::set_hba(f);
+    }
+
     pub fn set_disk_bytes_fn(&mut self, f: DiskBytesFn) {
         crate::host::set_disk_bytes(f);
     }
@@ -3387,20 +3395,11 @@ impl Engine {
         self.tx_catalogs.get(&tx_id)?.xact_start_micros
     }
 
-    /// v7.40.12 — must this connection's transaction WAIT before taking
-    /// its first snapshot?
-    ///
-    /// `SERIALIZABLE READ ONLY DEFERRABLE` waits, at its first snapshot and
-    /// not at BEGIN, until no concurrent SERIALIZABLE read-write
-    /// transaction is in flight, so it neither hits nor causes a
-    /// serialization failure (PG 18.6: 2,996 ms against 0.9 ms).
-    ///
-    /// Answering needs each transaction's OWN modes, not the session
-    /// copies: the writer is on another connection. That is why
-    /// `TxState` carries them.
-    ///
-    /// The caller must NOT hold anything while it waits; see
-    /// [`EngineError::DeferrableWouldBlock`].
+    /// Whether this connection's transaction must wait before its first
+    /// snapshot: `SERIALIZABLE READ ONLY DEFERRABLE` waits until no
+    /// concurrent SERIALIZABLE read-write transaction is in flight, read off
+    /// each transaction's own modes (`TxState`). The caller holds nothing
+    /// while it waits; see [`EngineError::DeferrableWouldBlock`].
     #[must_use]
     pub fn deferrable_must_wait(&self, tx_id: TxId) -> bool {
         use spg_sql::ast::IsolationLevel::Serializable;

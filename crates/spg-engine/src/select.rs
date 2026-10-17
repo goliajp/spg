@@ -1390,6 +1390,10 @@ impl Engine {
                     let (schema, rows) = synth_pg_extension(self.active_catalog(), Some(&roles));
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
+                "__spg_pg_hba_file_rules" => {
+                    let rows = crate::hba_rules::rows();
+                    materialise_meta_view(&mut catalog, view, crate::hba_rules::columns(), rows)?;
+                }
                 "__spg_pg_timezone_names" => {
                     let (schema, rows) = synth_pg_timezone_names(self);
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
@@ -13625,20 +13629,8 @@ fn setof_column_shape(
 /// is zero rows, not one NULL row.
 ///
 /// Non-SRF items repeat, evaluated once per output row from the same input row.
-/// v7.39 (read01 round 79) — where an aggregate may NOT appear. Both of these
-/// used to reach the scalar function dispatcher, which reported the aggregate as
-/// an *unknown function* — the same "symptom two layers above the cause" shape
-/// round 78 found with SRFs. Neither can be diagnosed down there: the dispatcher
-/// sees a call, not the clause it came from. The statement knows.
-/// v7.39 (round 294, E3 Phase 1b) — PG's rules on WHERE a row-locking
-/// clause may appear.
-///
-/// PG rejects `FOR UPDATE` on exactly the shapes that have no
-/// identifiable base row to lock, each with its own wording. SPG
-/// accepted all of them and locked nothing, so a query that PG refuses
-/// outright came back looking like it had taken locks.
-///
-/// Every wording read off live PG 18.4.
+/// PG 18's rules on where a row-locking clause may appear: `FOR UPDATE` is
+/// refused, each shape in its own words, where there is no base row to lock.
 impl crate::Engine {
     /// v7.39.3 — MySQL's column names are case-insensitive; PostgreSQL's
     /// quoted ones are not. See `EvalContext::col_eq`.

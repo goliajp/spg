@@ -2747,18 +2747,7 @@ pub(crate) fn synth_pg_am(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static
 /// (`default` / `C` / `POSIX`); the view shape lets monitoring
 /// queries and pg_dump's COLLATE-restoration query resolve.
 ///
-/// v7.38.18 — the two sentences that used to follow are gone
-/// because both had become false. They read "every TEXT column
-/// uses `default` so column-level COLLATE clauses parse but
-/// don't alter sort order" and "v7.37.x doesn't yet support
-/// per-locale ICU collations". Measured on this build: a column
-/// declared `COLLATE "en_US.utf8"` orders `apple, client,
-/// DateStyle, Zebra` — PG 18.4's answer to the character — and
-/// `<`, `min()` and `information_schema.columns` all agree with
-/// it. `collate.rs` carries a full ICU collator calibrated
-/// against PG over all 880 of its collation names.
-///
-/// What remains true is that this TABLE still lists three rows
+/// It lists three rows
 /// where PG lists 880, so a client that looks a collation up by
 /// name is told it does not exist while the engine performs it.
 /// That is the same disagreement `pg_settings` had, recorded
@@ -15919,6 +15908,7 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (8019, "pg_get_wait_event_type", "f", 0, 25),
     (1137, "pg_get_wal_replay_pause_state", "f", 0, 25),
     (2710, "pg_has_role", "f", 2, 16),
+    (3401, "pg_hba_file_rules", "f", 0, 2249),
     (3445, "pg_import_system_collations", "f", 1, 23),
     (638, "pg_index_column_has_property", "f", 3, 16),
     (637, "pg_index_has_property", "f", 2, 16),

@@ -2164,7 +2164,7 @@ fn apply_function_dispatch(
         // psql \d + tools query these. SPG uses stderr for logs and
         // env/CLI for config, so return NULL / empty text.
         "pg_current_logfile" => Ok(Value::text::<String>(String::new())),
-        "pg_hba_file_rules" | "pg_ident_file_mappings" | "pg_config" => {
+        "pg_ident_file_mappings" | "pg_config" => {
             Ok(Value::Null)
         }
         // Replication-origin family — pg_recvlogical / pglogical
