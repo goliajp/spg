@@ -1027,6 +1027,13 @@ fn apply_function_dispatch(
     args: &[Value<'_>],
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
+    // a built-in PostgreSQL takes EXECUTE from PUBLIC on is refused where it
+    // is called: a function body, a view, VALUES
+    if let Some(eng) = ctx.engine
+        && let Some(detail) = eng.builtin_call_denied(name)
+    {
+        return Err(EvalError::TypeMismatch { detail });
+    }
     // v7.39 (round 414) — MySQL reads a plain integer (YYYYMMDD / YYMMDD /
     // YYYYMMDDHHMMSS / YYMMDDHHMMSS) as a DATE / TIMESTAMP when a date-family
     // function sees one; an unrecognised shape (`DATE(202005)`, `YEAR(69)`)
@@ -2163,7 +2170,8 @@ fn apply_function_dispatch(
         // v7.37.17 (17.6 siblings) — logging / config-file probes.
         // psql \d + tools query these. SPG uses stderr for logs and
         // env/CLI for config, so return NULL / empty text.
-        "pg_current_logfile" => Ok(Value::text::<String>(String::new())),
+        // no log collector writes a file, so there is none (PG answers NULL then)
+        "pg_current_logfile" => Ok(Value::Null),
         "pg_ident_file_mappings" | "pg_config" => {
             Ok(Value::Null)
         }
@@ -14863,25 +14871,10 @@ fn apply_function_dispatch(
                     if let Some(v) = crate::mysql_vars::constant(&lname) {
                         return Ok(Value::text::<String>(v.at_at().into()));
                     }
-                    // v7.39 — `have_ssl` was REMOVED in MySQL 8.0.26 and
-                    // MySQL 9.7.2 answers nothing for it on either
-                    // surface (measured). SPG answered `YES` for a
-                    // variable the engine it claims to be does not have;
-                    // a client that asks now gets the same "unknown
-                    // system variable" it would get from MySQL.
-                    // `performance_schema` and `SHOW STATUS` are where
-                    // TLS state lives in 8.0+. `tx_isolation` is gone
-                    // for the same reason: MySQL 8.0.3 REMOVED that
-                    // spelling and 9.7.2 answers `Unknown system
-                    // variable 'tx_isolation'` on `@@` and zero rows on
-                    // SHOW (measured).
-                    //
-                    // Fall through to the PG GUC inventory, so
-                    // `@@server_version` and friends still answer — but
-                    // ONLY for a name it actually knows. MariaDB answers an
-                    // unknown one with `Unknown system variable 'x'`, and
-                    // `current_setting` would have returned an empty
-                    // string, which reads as "set to nothing".
+                    // `have_ssl` and `tx_isolation` are gone from MySQL 8 (9.7.2
+                    // knows neither); the PG settings answer `@@` only for a
+                    // name they know, so an unknown one is refused as MySQL
+                    // refuses it, not read as set to nothing
                     let known = crate::system_catalog::canonical_gucs()
                         .iter()
                         .any(|g| g.0.eq_ignore_ascii_case(&lname));

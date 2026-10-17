@@ -3,6 +3,7 @@
 //! whole list; a superuser bypasses every check.
 
 mod all_in_schema;
+mod builtin_functions;
 mod column_grants;
 pub(crate) mod explode;
 mod function_calls;
@@ -137,9 +138,8 @@ pub(crate) fn database_privs_of(
     crate::acl::list::held(cat.database_acl(), crate::acl::list::DATABASE, owner, roles)
 }
 
-/// The privileges `roles` hold on ONE column: its own
-/// ACL, which is a DIFFERENT thing from the table's. PG's rule is that either
-/// one suffices, so callers OR the two together.
+/// The privileges `roles` hold on one column's own ACL; either it or the
+/// table's suffices, so callers OR the two.
 pub(crate) fn column_privs(
     col: &spg_storage::ColumnSchema,
     roles: &alloc::collections::BTreeSet<String>,
@@ -573,9 +573,8 @@ pub(crate) fn collect_read_tables(
 }
 
 impl Engine {
-    /// The privilege gate every statement passes through. A superuser session
-    /// skips it entirely, so nothing changes for a customer who never runs
-    /// `SET ROLE` — exactly as on PG connected as a superuser.
+    /// The privilege gate every statement passes through; a superuser
+    /// session skips it, as on PG.
     pub(crate) fn acl_check_statement(&self, stmt: &Statement) -> Result<(), EngineError> {
         if let Some((view, wanted)) = self.view_write_target(stmt) {
             self.require_view_write(view, wanted)?;
@@ -596,6 +595,7 @@ impl Engine {
                 if let Some(src) = &i.select_source {
                     self.collect_select_reads(src, &mut reads);
                 }
+                self.acl_require_value_calls(&i.rows)?;
             }
             Statement::Update(u) => {
                 let targets: alloc::vec::Vec<String> =

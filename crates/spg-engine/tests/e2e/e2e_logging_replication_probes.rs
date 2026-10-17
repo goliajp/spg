@@ -13,13 +13,14 @@ fn first(e: &mut Engine, sql: &str) -> spg_storage::Value<'static> {
     rows[0].values[0].clone()
 }
 
+// no log collector writes a file, and PostgreSQL 18.6 answers NULL then
 #[test]
-fn pg_current_logfile_returns_empty_text() {
+fn pg_current_logfile_is_null_without_a_log_file() {
     let mut e = Engine::new();
-    match first(&mut e, "SELECT pg_current_logfile()") {
-        spg_storage::Value::Text(s) => assert_eq!(s.as_ref().len(), 0),
-        other => panic!("got {other:?}"),
-    }
+    assert!(matches!(
+        first(&mut e, "SELECT pg_current_logfile()"),
+        spg_storage::Value::Null
+    ));
 }
 
 #[test]

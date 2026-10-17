@@ -13971,25 +13971,11 @@ impl crate::Engine {
         Ok(())
     }
 
-    /// 9.0.0 — a function NAME nothing answers to, refused before the
-    /// scan.
-    ///
-    /// PostgreSQL analyses the statement: `SELECT nofn(id) FROM t` is
-    /// `function nofn(integer) does not exist` whether or not `t` holds
-    /// a row. SPG raised only when a row reached the call, so over an
-    /// empty table the query answered zero rows and no error — and a
-    /// prepared statement DESCRIBED successfully.
-    ///
-    /// The name is judged against `KNOWN_FUNCTION_NAMES`, which is
-    /// derived by asking the dispatch itself (see `probe_knows_name`).
-    /// A9b's first attempt asked three static lists and refused 346 real
-    /// functions; a list standing beside a dispatch does not describe
-    /// it.
-    ///
-    /// Only a call whose arguments ALL have a statically knowable type
-    /// is refused here, for the same reason the arity check gives: the
-    /// sentence names the signature, and a signature guessed from
-    /// nothing is worse than the row-time raise.
+    /// A function name nothing answers to, refused before the scan, as PG
+    /// refuses it whether or not a row reaches the call. The name is judged
+    /// against `KNOWN_FUNCTION_NAMES`, derived from the dispatch itself
+    /// (`probe_knows_name`); only a call whose arguments all have a static
+    /// type is refused, since the message names the signature.
     ///
     /// # Errors
     /// `function <name>(<types>) does not exist`, PostgreSQL's wording.

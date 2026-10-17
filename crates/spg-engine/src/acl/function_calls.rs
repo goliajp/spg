@@ -34,9 +34,23 @@ impl Engine {
 
     /// The refusal for a call that names exactly one user function the
     /// role may not use.
+    /// The functions an INSERT's VALUES calls, as a SELECT of them.
+    pub(crate) fn acl_require_value_calls(&self, rows: &[Vec<Expr>]) -> Result<(), EngineError> {
+        let mut sub = SelectStatement::default();
+        let item = |e: &Expr| spg_sql::ast::SelectItem::Expr {
+            expr: e.clone(),
+            alias: None,
+        };
+        sub.items = rows.iter().flatten().map(item).collect();
+        self.acl_require_calls(&sub)
+    }
+
     fn call_denied(&self, name: &str, arity: usize) -> Option<String> {
         let cat = self.active_catalog();
         let all = cat.functions_on_path(&name.to_ascii_lowercase());
+        if all.is_empty() {
+            return self.builtin_call_denied(name);
+        }
         let candidates: Vec<_> = all
             .iter()
             .filter(|f| spg_storage::signature::identity_types(&f.args_repr).len() == arity)
