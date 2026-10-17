@@ -354,8 +354,8 @@ pub(crate) fn relation_columns(
         return (!cols.is_empty()).then_some(cols);
     }
     if let Some(call) = &t.table_fn_call {
-        if let Some(value) = crate::each_table::value_type(&call.0) {
-            return Some(crate::each_table::columns(value));
+        if let Some(cols) = crate::table_fn_shape::columns(&call.0) {
+            return Some(cols);
         }
         let overloads = catalog.functions_on_path(&call.0);
         let declared = overloads.first().map(|f| f.returns.as_str());

@@ -239,6 +239,7 @@ pub use hstore::hstore_input_error;
 pub use system_catalog::{column_atttypmod, pg_atttypmod};
 pub use wire_types::{WireNode, WireType, wire_node};
 mod table_access;
+mod table_fn_shape;
 mod table_locks;
 pub mod tempstore;
 pub mod testkit;
@@ -1074,24 +1075,9 @@ pub(crate) struct SessionBag {
     /// shared engine rather than in the bag.
     pub(crate) seq_currvals: BTreeMap<String, i64>,
     pub(crate) last_sequence_used: Option<String>,
-    /// v7.39 (round 553) — the isolation level THIS connection is
-    /// running at.
-    ///
-    /// It lived on the shared engine, so it leaked both ways between
-    /// connections. Measured over pgwire against PG18: connection B
-    /// opened a plain BEGIN and `SHOW transaction_isolation` answered
-    /// `serializable` — A's level; and A, still inside its SERIALIZABLE
-    /// block, then read `read committed`, because B's COMMIT reset the
-    /// field under it. PG answers `read committed` and `serializable`
-    /// throughout. So a transaction that asked for SERIALIZABLE ran at
-    /// READ COMMITTED and one that asked for nothing ran at
-    /// SERIALIZABLE, purely because another connection was busy.
-    ///
-    /// Round 552 saw the same field give way and worked around it by
-    /// putting the level on the TRANSACTION; this puts the session's
-    /// own copy where the rest of its state already lives — the place
-    /// r306's comment says every piece of per-connection state belongs
-    /// so it never gets a process-wide version to regress from.
+    /// v7.39 (round 553) — the isolation level THIS connection is running
+    /// at. On the shared engine it leaked between connections: one session's
+    /// COMMIT reset the level another was still running under.
     pub(crate) current_isolation_level: spg_sql::ast::IsolationLevel,
     /// v7.39 (round 306) — open large-object descriptors. Per session
     /// from the start, deliberately: r277/r279/r283 each landed a piece
@@ -3020,13 +3006,8 @@ impl Engine {
 
     /// Put this session into the MySQL dialect — every axis of it.
     ///
-    /// v7.39.2 — this used to set only `speaks_mysql`, so a caller had
-    /// to remember `set_backslash_escapes(true)` as well. The mysql-wire
-    /// did; the three-engine differential's own harness did not, and the
-    /// first fixture that depended on the OTHER axis — `"…"` opening a
-    /// string — failed against both oracles while the harness believed
-    /// it had switched dialects. Two calls meaning one thing is the
-    /// hazard; this is the one call.
+    /// v7.39.2 — one call for every axis: setting only `speaks_mysql` left
+    /// `"…"` reading as an identifier.
     /// v7.39.2 — the databases a MySQL session lists.
     ///
     /// MySQL's system schemas, the database this connection is on, and

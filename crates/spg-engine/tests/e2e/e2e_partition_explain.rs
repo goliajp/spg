@@ -190,20 +190,26 @@ fn pg_partition_ancestors_returns_leaf_to_root_chain() {
     e.execute("CREATE TABLE cust_apac PARTITION OF cust FOR VALUES IN ('jp')")
         .unwrap();
 
-    // Leaf → root for a partition child.
+    // one row per relation, leaf to root, as PG 18.6 answers; a parent is
+    // its own only ancestor, and NULL has none
+    let names = |e: &mut Engine, sql: &str| -> Vec<String> {
+        let cell = |r: &Vec<Value<'static>>| match &r[0] {
+            Value::Text(s) => s.to_string(),
+            other => panic!("expected Text, got {other:?}"),
+        };
+        rows(e, sql).iter().map(cell).collect()
+    };
     assert_eq!(
-        one_text(&mut e, "SELECT pg_partition_ancestors('cust_apac')"),
-        Some("cust_apac,cust".to_string())
+        names(&mut e, "SELECT pg_partition_ancestors('cust_apac')"),
+        ["cust_apac", "cust"]
     );
-    // Parent returns just itself.
     assert_eq!(
-        one_text(&mut e, "SELECT pg_partition_ancestors('cust')"),
-        Some("cust".to_string())
+        names(&mut e, "SELECT pg_partition_ancestors('cust')"),
+        ["cust"]
     );
-    // NULL input → NULL.
     assert_eq!(
-        one_text(&mut e, "SELECT pg_partition_ancestors(NULL)"),
-        None
+        names(&mut e, "SELECT pg_partition_ancestors(NULL)"),
+        Vec::<String>::new()
     );
 }
 

@@ -74,6 +74,7 @@ pub(crate) static KNOWN_FUNCTION_NAMES: &[&str] = &[
     "__field_assign",
     "__lastval_draw",
     "__nextval_draw",
+    "__record_expand",
     "__setval_draw",
     "__similar_to",
     "__spg_session_var",

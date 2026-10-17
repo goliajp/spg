@@ -124,6 +124,16 @@ fn populate_record_fills_the_fields_an_hstore_names() {
             "SELECT pg_typeof((populate_record(NULL::pair, 'a=>1'::hstore)).a)",
             &["integer"],
         ),
+        // a row the FROM names by an alias types its NULL fields too
+        (
+            "SELECT pg_typeof((x #= 'score=>9'::hstore).score) FROM t AS x WHERE id = 2",
+            &["numeric"],
+        ),
+        (
+            "SELECT pg_typeof((x #= 'score=>9'::hstore).score) \
+             FROM t AS x, (SELECT 1 AS one) y WHERE id = 2",
+            &["numeric"],
+        ),
     ];
     for (sql, want) in cases {
         assert_eq!(rows(&mut e, sql), *want, "{sql}");

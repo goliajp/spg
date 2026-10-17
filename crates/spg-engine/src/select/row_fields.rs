@@ -1,7 +1,7 @@
-//! `(x).*` of a value of a composite type: a column, a domain over one, or
-//! a cast to one. PostgreSQL 18.6 expands it into one column per field,
-//! named after the field; a function's record is expanded where the select
-//! runs.
+//! `(x).*` of a value of a composite type: a column, a domain over one, a
+//! cast to one, or a function's result. PostgreSQL 18.6 expands it into one
+//! column per field, named after the field; a function's fields then run as
+//! target-list calls, so its rows line up with any other set beside them.
 
 use alloc::vec::Vec;
 
@@ -14,10 +14,9 @@ impl Engine {
     /// set operations, as the value's fields.
     pub(crate) fn expand_row_fields(&self, s: &mut SelectStatement) {
         let row_of = |e: &Expr| match e {
-            Expr::FunctionCall { name, args, .. } if name == "__record_expand" => args
-                .first()
-                .filter(|a| !matches!(a, Expr::FunctionCall { .. }))
-                .cloned(),
+            Expr::FunctionCall { name, args, .. } if name == "__record_expand" => {
+                args.first().cloned()
+            }
             _ => None,
         };
         let marked = s.items.iter().any(|i| {
@@ -64,6 +63,23 @@ impl Engine {
         row: &Expr,
         stmt: &SelectStatement,
     ) -> Result<Vec<SelectItem>, EngineError> {
+        let item = |expr: Expr, alias: &str| SelectItem::Expr {
+            expr,
+            alias: Some(alias.into()),
+        };
+        if let Expr::FunctionCall { name, args, .. } = row {
+            let field = |f: alloc::string::String| Expr::FieldAccess {
+                base: alloc::boxed::Box::new(row.clone()),
+                field: f,
+            };
+            // a call of no record type stays marked, to be refused
+            let cols = crate::table_fn_shape::record_columns(name, args, self.active_catalog())
+                .ok_or_else(|| EngineError::Unsupported("not a record".into()))?;
+            let fields = cols
+                .into_iter()
+                .map(|c| item(field(c.name.clone()), &c.name));
+            return Ok(fields.collect());
+        }
         let cat = self.active_catalog();
         let named = match row {
             Expr::Column(c) => super::from_columns(cat, stmt)

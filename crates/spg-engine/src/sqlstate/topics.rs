@@ -28,9 +28,9 @@ pub(super) fn window_sqlstate(msg: &str) -> Option<&'static str> {
     None
 }
 
-/// The SQLSTATE PostgreSQL 18.6 gives each COPY refusal. The codes do
-/// not follow one rule — FORCE_QUOTE on a COPY FROM is 0A000 while
-/// FORCE_NULL on a COPY TO is 22023 — so each is listed as measured.
+/// The SQLSTATE PostgreSQL 18.6 gives each COPY refusal, as measured: the
+/// codes follow no one rule (FORCE_QUOTE on COPY FROM 0A000, FORCE_NULL on
+/// COPY TO 22023).
 pub(super) fn copy_sqlstate(msg: &str) -> Option<&'static str> {
     if msg.contains("missing data for column")
         || msg.contains("extra data after last expected column")
@@ -62,8 +62,7 @@ pub(super) fn copy_sqlstate(msg: &str) -> Option<&'static str> {
     None
 }
 
-/// 9.2.0 — schemas and who may give or change one; locking clauses a query
-/// cannot take.
+/// 9.2.0 — schemas and who may give or change one; locking clauses.
 pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
     // ALTER ROLE … RENAME TO, and the bootstrap superuser losing SUPERUSER
     if msg.contains("user cannot be renamed") || msg.contains("bootstrap superuser must have") {
@@ -81,7 +80,10 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
     {
         return Some("0A000");
     }
-    if msg.contains(" is not a sequence") || msg.ends_with(" is not a domain") {
+    if msg.contains(" is not a sequence")
+        || msg.ends_with(" is not a domain")
+        || msg.ends_with(" is not composite")
+    {
         return Some("42809");
     }
     // a table's structure refuses the drop: invalid table definition
@@ -91,8 +93,7 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
     {
         return Some("42P16");
     }
-    // a child changing on its own what it has from a parent, or ONLY
-    // where the children must change too
+    // a child changing alone what it has from a parent, or ONLY where its children must too
     const HIERARCHY: [&str; 6] = [
         "must be added to child tables too",
         "must be renamed in child tables too",
@@ -162,8 +163,7 @@ pub(super) fn object_sqlstate(msg: &str) -> Option<&'static str> {
     if bare.starts_with("collation \"") && msg.contains("has no actual version") {
         return Some("XX000");
     }
-    // encoding conversions, access methods and statistics objects, and
-    // the encodings they name
+    // encoding conversions, access methods, statistics objects and their encodings
     if bare.starts_with("conversion \"")
         || bare.starts_with("default conversion for ")
         || bare.starts_with("access method \"")

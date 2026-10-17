@@ -747,14 +747,8 @@ pub enum EvalError {
         /// 9.0.0 — as `ColumnNotFound::token`.
         token: spg_sql::ast::SrcToken,
     },
-    /// v7.39.2 — a built-in called with the wrong NUMBER of arguments.
-    ///
-    /// Its own variant rather than a formatted string, because the two
-    /// wires word it differently AND number it differently, and one of
-    /// them has to tell it apart from "no such function": MySQL 9.7.2
-    /// answers 1582 `Incorrect parameter count in the call to native
-    /// function 'LOWER'` here and 1305 for a name it does not know,
-    /// where PostgreSQL gives BOTH the same sentence.
+    /// v7.39.2 — a built-in called with the wrong NUMBER of arguments: its
+    /// own variant because MySQL answers it as 1582, unlike an unknown name.
     WrongArity {
         name: String,
         /// The argument types, PostgreSQL's own names, comma-joined.
@@ -935,14 +929,9 @@ fn apply_domain_checks_of(
     Ok(())
 }
 
-/// v7.39 (round 350/351, M7 + M11) — how MySQL reads a TEXT operand of
-/// an arithmetic or comparison operator. The identity in the PG dialect,
-/// and out-of-line so it costs the recursive `eval_expr` frame nothing.
-///
-/// Measured on MariaDB 11: `'2024-01-15' + INTERVAL 1 DAY` shifts the
-/// date; `'1abc'+0` is 1, `'abc'+0` is 0, `'2024-01-15'+0` is 2024; two
-/// strings compare as STRINGS (`'10' > '9'` is 0) while a mixed pair
-/// compares numerically (`'10' > 9` is 1).
+/// v7.39 (round 350/351, M7 + M11) — how MySQL reads a TEXT operand of an
+/// arithmetic or comparison operator (`'1abc'+0` is 1; two strings compare
+/// as strings, a mixed pair numerically); the identity in the PG dialect.
 #[inline(never)]
 pub(crate) fn mysql_operand_reading_pair(
     op: BinOp,
@@ -3958,6 +3947,16 @@ fn eval_function_call_inner(
                 "function {name}({}) does not exist{NO_FUNCTION_HINT}",
                 types.join(", ")
             ),
+        });
+    }
+    // a `(x).*` the statement could not expand: its value is no record
+    if name == "__record_expand"
+        && let Some(arg) = args.first()
+    {
+        let v = eval_expr(arg, row, ctx)?;
+        let ty = crate::conversions::pg_type_name_for_error_opt(v.data_type());
+        return Err(EvalError::TypeMismatch {
+            detail: alloc::format!("type {ty} is not composite"),
         });
     }
     if let Some(v) = hstore_record::call(name, args, row, ctx)? {

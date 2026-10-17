@@ -4,7 +4,7 @@
 //! named one text column for a function's whole row.
 
 use crate::common;
-use crate::e2e_pg_extended::{local_spawn, open, unique_tmpdir};
+use crate::e2e_pg_extended::{local_spawn, open, read_until_ready, send_query, unique_tmpdir};
 use crate::e2e_user_type_wire_920::{described, simple, text};
 
 #[test]
@@ -42,6 +42,21 @@ fn a_set_returning_calls_fields_reach_a_client() {
     assert_eq!(
         described(&mut s, "SELECT id, (kv(id)).* FROM j"),
         [23, 23, 25]
+    );
+    assert_eq!(
+        described(&mut s, "SELECT * FROM pg_options_to_table(ARRAY['a=1'])"),
+        [25, 25]
+    );
+    // a `.*` of no record type is PG's wrong-object-type refusal
+    send_query(&mut s, "SELECT (id).* FROM j");
+    let refusal = read_until_ready(&mut s)
+        .into_iter()
+        .find(|m| m.ty == b'E')
+        .unwrap();
+    let body = String::from_utf8_lossy(&refusal.body);
+    assert!(
+        body.contains("C42809") && body.contains("type integer is not composite"),
+        "{body}"
     );
 }
 

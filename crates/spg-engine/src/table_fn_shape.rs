@@ -1,0 +1,99 @@
+//! The columns of the built-in table functions whose shape is fixed, for
+//! every place that needs it before a row exists: the FROM path, a LATERAL
+//! probe, a Describe, and `(f(x)).*`.
+
+use alloc::vec::Vec;
+
+use spg_storage::{ColumnSchema, DataType};
+
+fn col(name: &str, ty: DataType, nullable: bool) -> ColumnSchema {
+    ColumnSchema::new(name, ty, nullable)
+}
+
+/// `name`'s columns, lowercase `name`; `None` for any other function.
+pub(crate) fn columns(name: &str) -> Option<Vec<ColumnSchema>> {
+    use DataType::{BigInt, Bool, Int, Text, TextArray};
+    if let Some(value) = crate::each_table::value_type(name) {
+        return Some(crate::each_table::columns(value));
+    }
+    Some(match name {
+        "aclexplode" => crate::acl::explode::schema(),
+        "pg_options_to_table" => alloc::vec![
+            col("option_name", Text, true),
+            col("option_value", Text, true),
+        ],
+        "pg_get_sequence_data" => alloc::vec![
+            col("last_value", BigInt, false),
+            col("is_called", Bool, false),
+        ],
+        "pg_partition_tree" => alloc::vec![
+            col("relid", Text, true),
+            col("parentrelid", Text, true),
+            col("isleaf", Bool, true),
+            col("level", Int, true),
+        ],
+        "pg_partition_ancestors" => alloc::vec![col("relid", Text, true)],
+        "ts_debug" => alloc::vec![
+            col("alias", Text, false),
+            col("description", Text, false),
+            col("token", Text, false),
+            col("dictionaries", TextArray, false),
+            col("dictionary", Text, true),
+            col("lexemes", TextArray, true),
+        ],
+        "ts_token_type" => alloc::vec![
+            col("tokid", Int, false),
+            col("alias", Text, false),
+            col("description", Text, false),
+        ],
+        "ts_parse" => alloc::vec![col("tokid", Int, false), col("token", Text, false)],
+        _ => return None,
+    })
+}
+
+/// Whether `name` (lowercase) is one of these that returns a set.
+pub(crate) fn returns_set(name: &str) -> bool {
+    name != "pg_get_sequence_data" && columns(name).is_some()
+}
+
+/// The columns of the record `name(args)` returns: a built-in table
+/// function's, the type a populate function's first argument is cast to, a
+/// user function's `RETURNS TABLE`, or the composite type it returns (or a
+/// set of).
+pub(crate) fn record_columns(
+    name: &str,
+    args: &[spg_sql::ast::Expr],
+    cat: &spg_storage::Catalog,
+) -> Option<Vec<ColumnSchema>> {
+    let lower = name.to_ascii_lowercase();
+    if let Some(cols) = columns(&lower) {
+        return Some(cols);
+    }
+    if lower.ends_with("populate_record") || lower.ends_with("populate_recordset") {
+        let Some(spg_sql::ast::Expr::Cast {
+            target: spg_sql::ast::CastTarget::Named(ty),
+            ..
+        }) = args.first()
+        else {
+            return None;
+        };
+        return composite_columns(ty, cat);
+    }
+    let overloads = cat.functions_on_path(name);
+    let returns = overloads.first()?.returns.trim();
+    if let Some(cols) = crate::select::returns_table_columns(returns) {
+        return Some(cols);
+    }
+    let ty = match returns.get(..6) {
+        Some(head) if head.eq_ignore_ascii_case("SETOF ") => returns[6..].trim(),
+        _ => returns,
+    };
+    composite_columns(ty, cat)
+}
+
+/// The fields of the composite type or table `ty` names.
+fn composite_columns(ty: &str, cat: &spg_storage::Catalog) -> Option<Vec<ColumnSchema>> {
+    let key = cat.user_type_key(ty).unwrap_or_else(|| ty.into());
+    let def = crate::plpgsql::row_types::composite_def(cat, &key)?;
+    Some(def.fields.iter().map(|(f, t)| col(f, *t, true)).collect())
+}

@@ -6,13 +6,18 @@ use alloc::vec::Vec;
 use spg_sql::ast::{Expr, SelectItem, SelectStatement};
 use spg_storage::{Catalog, ColumnSchema, DataType};
 
-/// The type of `field` of a composite column, or of a table's row.
+/// The type of `field` of a composite column, of a table's row, or of the
+/// record a function returns.
 pub(super) fn field_type(
     base: &Expr,
     field: &str,
     cols: &[ColumnSchema],
     cat: Option<&Catalog>,
 ) -> Option<DataType> {
+    if let Expr::FunctionCall { name, args, .. } = base {
+        let cols = crate::table_fn_shape::record_columns(name, args, cat?)?;
+        return cols.into_iter().find(|c| c.name == field).map(|c| c.ty);
+    }
     let Expr::Column(c) = base else {
         return None;
     };

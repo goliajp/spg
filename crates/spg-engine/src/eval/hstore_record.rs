@@ -104,7 +104,21 @@ fn fields_of(e: &Expr, v: &Value, ctx: &EvalContext<'_>) -> Option<Vec<(String, 
     let Value::Composite(f) = v else {
         return None;
     };
-    let typed = |(n, v): &(String, Value)| (n.clone(), v.data_type().unwrap_or(DataType::Text));
+    // a NULL field of a row the FROM names (`FROM t AS x`) is typed by its column
+    let qualifier = named.map(|q| alloc::format!("{q}."));
+    let column_type = |n: &str| {
+        let named_n = |c: &&spg_storage::ColumnSchema| {
+            c.name == n
+                || qualifier
+                    .as_ref()
+                    .is_some_and(|q| c.name.strip_prefix(q.as_str()) == Some(n))
+        };
+        ctx.columns.iter().find(named_n).map(|c| c.ty)
+    };
+    let typed = |(n, v): &(String, Value)| {
+        let ty = v.data_type().or_else(|| column_type(n));
+        (n.clone(), ty.unwrap_or(DataType::Text))
+    };
     Some(f.iter().map(typed).collect())
 }
 

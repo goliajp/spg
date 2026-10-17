@@ -108,15 +108,6 @@ fn unreserved_keyword_text(tok: &Token) -> Option<String> {
         .then(|| alloc::string::String::from(text))
 }
 
-/// A FROM item calling `name(args)`, named for the function.
-fn table_fn_ref(name: &str, args: &[Expr]) -> TableRef {
-    TableRef {
-        name: name.into(),
-        table_fn_call: Some(Box::new((name.to_ascii_lowercase(), args.to_vec()))),
-        ..Default::default()
-    }
-}
-
 /// The four `each` SRFs share one FROM pipeline; the name says whether the
 /// value column stays JSON or unwraps to text (`*_each_text`).
 fn is_json_each_name(s: &str) -> bool {
@@ -13925,70 +13916,6 @@ impl Parser {
         // column after the function (or its AS alias). Reuses the FROM-SRF
         // machinery. Only fires with no FROM — mixed SRF over a real FROM already
         // works via the targetlist-SRF path.
-        // v7.39 (read01 round 69) — lower `(f(args)).*`. Alone with no FROM it
-        // IS `SELECT * FROM f(args)`; anywhere else the call becomes a LATERAL
-        // FROM item, `__recN`, whose columns the item expands to.
-        let call_of = |it: &SelectItem| match it {
-            SelectItem::Expr {
-                expr: Expr::FunctionCall { name, args, .. },
-                ..
-            } if name == "__record_expand" => match args.first() {
-                Some(Expr::FunctionCall { name, args, .. }) => Some(table_fn_ref(name, args)),
-                _ => None,
-            },
-            _ => None,
-        };
-        if from.is_none()
-            && let [only] = items.as_slice()
-            && let Some(fn_ref) = call_of(only)
-        {
-            items = alloc::vec![SelectItem::Wildcard];
-            from = Some(FromClause {
-                primary: fn_ref,
-                joins: Vec::new(),
-            });
-        }
-        for (n, item) in items.iter_mut().enumerate() {
-            let Some(fn_ref) = call_of(item) else {
-                continue;
-            };
-            let alias = alloc::format!("__rec{n}");
-            *item = SelectItem::QualifiedWildcard(alias.clone());
-            let lateral = TableRef {
-                name: alias.clone(),
-                alias: Some(alias),
-                lateral_subquery: Some(Box::new(crate::ast::SelectStatement {
-                    items: alloc::vec![SelectItem::Wildcard],
-                    from: Some(FromClause {
-                        primary: fn_ref,
-                        joins: Vec::new(),
-                    }),
-                    ..Default::default()
-                })),
-                ..Default::default()
-            };
-            match &mut from {
-                None => {
-                    from = Some(FromClause {
-                        primary: lateral,
-                        joins: Vec::new(),
-                    });
-                }
-                Some(f) => f.joins.push(crate::ast::FromJoin {
-                    kind: crate::ast::JoinKind::Cross,
-                    table: lateral,
-                    on: None,
-                    using_cols: None,
-                    natural: false,
-                    comma: false,
-                }),
-            }
-        }
-        // v7.39 (read01 round 74) — `(f(args)).*` beside other items, or over a
-        // FROM, keeps its marker: the ENGINE lowers it, because naming the
-        // record's fields takes the catalog. It becomes a LATERAL of the same
-        // function plus one item per declared column — the machinery rounds 65
-        // and 69 already built.
         // v7.39 (read01 round 67) — the lift moves ONE SRF into FROM. With two
         // (`SELECT generate_series(1,3), generate_series(10,11)`) PG runs them in
         // LOCKSTEP, padding the shorter with NULLs — a shape the lift cannot

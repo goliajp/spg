@@ -3368,7 +3368,6 @@ impl Engine {
             probe.limit_with_ties = false;
             self.exec_select_cancel_inner(&probe, cancel, as_role)?;
         }
-        self.lower_record_expansion(stmt)?;
         crate::row_typeof::note_from(stmt);
         // a view's body is prepended as a CTE (the walk skipped without views)
         if !self.active_catalog().views_all().is_empty() {
@@ -5069,6 +5068,7 @@ impl Engine {
             .table_fn_call
             .as_deref()
             .expect("caller guards table_fn_call.is_some()");
+        let shape = |n: &str| crate::table_fn_shape::columns(n).unwrap_or_default();
         let empty_schema: alloc::vec::Vec<ColumnSchema> = alloc::vec::Vec::new();
         // 9.0.0 — with the catalog, so an argument that casts to a
         // COMPOSITE type resolves. Without it,
@@ -5187,10 +5187,7 @@ impl Engine {
                 ))
             }
             "pg_options_to_table" => {
-                let schema = alloc::vec![
-                    ColumnSchema::new("option_name", DataType::Text, true),
-                    ColumnSchema::new("option_value", DataType::Text, true),
-                ];
+                let schema = shape("pg_options_to_table");
                 let mut rows: alloc::vec::Vec<Row<'static>> = alloc::vec::Vec::new();
                 if let Some(Value::TextArray(items)) = arg0 {
                     for item in items.into_iter().flatten() {
@@ -5209,10 +5206,7 @@ impl Engine {
             // sequence's setval line. The oid resolves through the
             // same relation_oid mapping seqrelid publishes.
             "pg_get_sequence_data" => {
-                let schema = alloc::vec![
-                    ColumnSchema::new("last_value", DataType::BigInt, false),
-                    ColumnSchema::new("is_called", DataType::Bool, false),
-                ];
+                let schema = shape("pg_get_sequence_data");
                 let want = match arg0 {
                     Some(Value::Int(n)) => i64::from(n),
                     Some(Value::BigInt(n)) => n,
@@ -5236,12 +5230,7 @@ impl Engine {
                 Ok((rows, schema))
             }
             "pg_partition_tree" => {
-                let cols = alloc::vec![
-                    ColumnSchema::new("relid".to_string(), DataType::Text, true),
-                    ColumnSchema::new("parentrelid".to_string(), DataType::Text, true),
-                    ColumnSchema::new("isleaf".to_string(), DataType::Bool, true),
-                    ColumnSchema::new("level".to_string(), DataType::Int, true),
-                ];
+                let cols = shape("pg_partition_tree");
                 let Some(Value::Text(name)) = &arg0 else {
                     // NULL (or missing) argument → zero rows (PG).
                     return Ok((alloc::vec::Vec::new(), cols));
@@ -5267,8 +5256,7 @@ impl Engine {
                 Ok((rows, cols))
             }
             "pg_partition_ancestors" => {
-                let cols =
-                    alloc::vec![ColumnSchema::new("relid".to_string(), DataType::Text, true)];
+                let cols = shape("pg_partition_ancestors");
                 let Some(Value::Text(name)) = &arg0 else {
                     return Ok((alloc::vec::Vec::new(), cols));
                 };
@@ -5293,14 +5281,7 @@ impl Engine {
                 Ok((rows, cols))
             }
             "ts_debug" => {
-                let cols = alloc::vec![
-                    ColumnSchema::new("alias".to_string(), DataType::Text, false),
-                    ColumnSchema::new("description".to_string(), DataType::Text, false),
-                    ColumnSchema::new("token".to_string(), DataType::Text, false),
-                    ColumnSchema::new("dictionaries".to_string(), DataType::TextArray, false),
-                    ColumnSchema::new("dictionary".to_string(), DataType::Text, true),
-                    ColumnSchema::new("lexemes".to_string(), DataType::TextArray, true),
-                ];
+                let cols = shape("ts_debug");
                 // PG's one-arg form uses the session configuration; the
                 // two-arg form names one.
                 let (config, text) = match (&arg0, args.get(1)) {
@@ -5337,11 +5318,7 @@ impl Engine {
             // read, so the three cannot disagree about what a token is.
             "ts_token_type" => {
                 use crate::fts::TokenType as T;
-                let cols = alloc::vec![
-                    ColumnSchema::new("tokid".to_string(), DataType::Int, false),
-                    ColumnSchema::new("alias".to_string(), DataType::Text, false),
-                    ColumnSchema::new("description".to_string(), DataType::Text, false),
-                ];
+                let cols = shape("ts_token_type");
                 // PG takes the parser by name or oid; SPG has the one.
                 if let Some(Value::Text(p)) = &arg0
                     && !p.eq_ignore_ascii_case("default")
@@ -5391,10 +5368,7 @@ impl Engine {
             // `ts_parse('default', text)`: every token the parser reads,
             // the blanks between them included, by its type's number
             "ts_parse" => {
-                let cols = alloc::vec![
-                    ColumnSchema::new("tokid".to_string(), DataType::Int, false),
-                    ColumnSchema::new("token".to_string(), DataType::Text, false),
-                ];
+                let cols = shape("ts_parse");
                 if let Some(Value::Text(p)) = &arg0
                     && !p.eq_ignore_ascii_case("default")
                     && !p.eq_ignore_ascii_case("pg_catalog.default")
@@ -5991,8 +5965,8 @@ impl Engine {
         if !srf_idxs.is_empty() {
             let mut rows = expand_srf_row(self, &projection, &srf_idxs, &dummy_row, &ctx)?;
             let columns: Vec<ColumnSchema> = projection
-                .into_iter()
-                .map(|p| p.to_column_schema())
+                .iter()
+                .map(ProjectedItem::to_column_schema)
                 .collect();
             // v7.39 (read01 round 80) — a FROM-less SELECT still has an ORDER BY,
             // an OFFSET and a LIMIT, and they apply to the rows the SRF expanded
@@ -6009,15 +5983,19 @@ impl Engine {
                     .iter()
                     .map(|o| {
                         let mut o = o.clone();
-                        if let Expr::Literal(spg_sql::ast::Literal::Integer(n)) = &o.expr
-                            && *n >= 1
-                            && let Ok(idx) = usize::try_from(*n - 1)
-                            && idx < columns.len()
-                        {
+                        // a position, or an item's own expression (a set it
+                        // must not run again), names the column it expanded to
+                        let idx = match &o.expr {
+                            Expr::Literal(spg_sql::ast::Literal::Integer(n)) if *n >= 1 => {
+                                usize::try_from(*n - 1).ok()
+                            }
+                            e => projection.iter().position(|p| p.expr == *e),
+                        };
+                        if let Some(c) = idx.and_then(|i| columns.get(i)) {
                             o.expr = Expr::Column(spg_sql::ast::ColumnName {
                                 token: spg_sql::ast::SrcToken::NONE,
                                 qualifier: None,
-                                name: columns[idx].name.clone(),
+                                name: c.name.clone(),
                             });
                         }
                         o
@@ -14177,6 +14155,15 @@ impl crate::Engine {
         let cat = self.active_catalog();
         let cols = from_columns(cat, stmt);
         for (name, args) in calls {
+            // a `(x).*` left unexpanded is of no record type
+            if name == "__record_expand" {
+                if let Some(ty) = args.first().and_then(|a| static_arg_type(a, &cols)) {
+                    return Err(EngineError::Eval(EvalError::TypeMismatch {
+                        detail: alloc::format!("type {ty} is not composite"),
+                    }));
+                }
+                continue;
+            }
             if let Some(e) = self.unresolved_call(&name.to_ascii_lowercase(), &args, &cols) {
                 return Err(e);
             }
@@ -15683,19 +15670,44 @@ impl Engine {
                 "expected a SELECT-list SRF call".into(),
             ));
         };
-        let mut vals: alloc::vec::Vec<Value<'static>> = alloc::vec::Vec::new();
-        for a in args {
-            vals.push(eval::eval_expr(a, row, ctx).map_err(EngineError::Eval)?);
-        }
-        let (rows, cols) = self.setof_rows_of(name, &vals, None)?;
-        // v7.39 (read01 round 68) — in a target list a multi-column function is
-        // a RECORD, one composite value per row: `SELECT rows_of(2)` gives
-        // `(2,b)`, `(3,c)`. Value::Composite has existed since round 56; this is
-        // what it is for. A single-column function contributes its bare value.
+        let lower = name.to_ascii_lowercase();
+        let builtin = crate::table_fn_shape::returns_set(&lower);
+        let (rows, cols) = if builtin {
+            // a built-in table function, its arguments read from this row
+            let mut tref = TableRef {
+                table_fn_call: Some(alloc::boxed::Box::new((lower, args.clone()))),
+                ..Default::default()
+            };
+            crate::join::substitute_outer_in_table_ref(&mut tref, row, ctx.columns);
+            self.table_fn_rows(&tref)?
+        } else {
+            let mut vals: alloc::vec::Vec<Value<'static>> = alloc::vec::Vec::new();
+            for a in args {
+                vals.push(eval::eval_expr(a, row, ctx).map_err(EngineError::Eval)?);
+            }
+            self.setof_rows_of(name, &vals, None)?
+        };
+        // v7.39 (read01 round 68) — in a target list a function's row is a
+        // record, one composite value per row: `SELECT rows_of(2)` gives
+        // `(2,b)`. One column is a bare value unless the function returns a
+        // composite type, whose row of one field is still a record: `(1)`.
+        let user_record = || {
+            let declared = self.active_catalog().functions_on_path(name);
+            let table = declared.first().is_some_and(|f| {
+                f.returns
+                    .trim()
+                    .get(..6)
+                    .is_some_and(|h| h.eq_ignore_ascii_case("TABLE("))
+            });
+            !table
+                && crate::table_fn_shape::record_columns(name, args, self.active_catalog())
+                    .is_some()
+        };
+        let record = cols.len() > 1 || (!builtin && user_record());
         Ok(rows
             .into_iter()
             .map(|r| {
-                if r.values.len() == 1 {
+                if !record {
                     r.values.into_iter().next().unwrap_or(Value::Null)
                 } else {
                     Value::Composite(
@@ -15718,6 +15730,9 @@ impl Engine {
         let spg_sql::ast::Expr::FunctionCall { name, .. } = e else {
             return false;
         };
+        if crate::table_fn_shape::returns_set(&name.to_ascii_lowercase()) {
+            return true;
+        }
         let cat = self.active_catalog();
         cat.functions_on_path(name).iter().any(|f| {
             let r = f.returns.trim().to_ascii_uppercase();
@@ -15750,24 +15765,6 @@ impl Engine {
             .filter(|(_, p)| self.expr_contains_srf(&p.expr))
             .map(|(i, _)| i)
             .collect()
-    }
-}
-
-impl Engine {
-    /// A `(x).*` marker the parser left: its call cases became FROM items
-    /// there, so what reaches here expands no function.
-    fn lower_record_expansion(&self, stmt: &SelectStatement) -> Result<(), EngineError> {
-        use spg_sql::ast::{Expr, SelectItem};
-        let marker = stmt.items.iter().any(|it| {
-            matches!(it, SelectItem::Expr { expr: Expr::FunctionCall { name, .. }, .. }
-                if name == "__record_expand")
-        });
-        if marker {
-            return Err(EngineError::Unsupported(
-                "(<expr>).* expands a function's record — it needs a function call".into(),
-            ));
-        }
-        Ok(())
     }
 }
 
