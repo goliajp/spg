@@ -476,6 +476,10 @@ pub(crate) struct DeferredJoin<'a> {
     pub(crate) survivors: Vec<usize>,
     pub(crate) stride: usize,
     pub(crate) combined_schema: Vec<ColumnSchema>,
+    /// A joinless WHERE that calls a function, or reads a derived table: how
+    /// many notices had been raised as each survivor passed, so a stream
+    /// sends each ahead of it.
+    pub(crate) filter_marks: Option<crate::row_marks::MarkRecorder>,
 }
 
 impl DeferredJoin<'_> {
@@ -1460,24 +1464,10 @@ impl Engine {
         };
         let mut joined = self.build_join_peers(from, &peer_preds, needed, budget)?;
         let combined_schema = build_combined_schema(&primary_alias, &primary_cols, &joined);
-        // v7.39 (read01 round 53) — the join's EvalContext must carry the
-        // catalog. Without it a `::regclass` / enum / composite cast inside a
-        // joined WHERE or ON falls back to plain text, so the canonical
-        // `pg_class JOIN pg_index … WHERE indrelid = 't'::regclass` shape
-        // errored on "comparison between BigInt and Text" — while the very
-        // same predicate worked on a single-table SELECT (whose ctx does carry
-        // the catalog). Same root as round 49's unnest(enum_range(…)).
-        // v7.39 (round 525) — and the SESSION, for the same reason as the
-        // catalog above: a join's WHERE is the same predicate a
-        // single-table SELECT would carry, and `WHERE t =
-        // current_setting('app.tenant')` failed on the joined shape while
-        // working on the unjoined one.
+        // a joined WHERE / ON is the predicate a single-table SELECT carries:
+        // it needs the catalog (a `::regclass` cast), the session
+        // (`current_setting`) and the dialect (how text compares)
         let join_sess = self.dml_session();
-        // v7.38.18 — the dialect belongs on this context too. Three
-        // sites here and two in `select.rs` attached the catalog and the
-        // session and left off the one field that decides how text
-        // compares, so a joined row was evaluated in PostgreSQL
-        // semantics inside a MySQL session.
         let ctx = EvalContext::new(&combined_schema, None)
             .with_catalog(self.active_catalog())
             .with_engine_session(self)
@@ -1487,7 +1477,15 @@ impl Engine {
             // filter and hand them back without any re-clone.
             let mut filtered: Vec<Row<'static>> = Vec::new();
             let mut memo = memoize::MemoizeCache::default();
-            for row in primary_rows {
+            let mut calls = false;
+            if let Some(w) = where_ {
+                crate::describe::walk_expr(w, &mut |e| {
+                    calls |= matches!(e, Expr::FunctionCall { .. });
+                });
+            }
+            let derived = from.primary.lateral_subquery.is_some();
+            let mut filter_marks = (calls || derived).then(|| self.mark_recorder(false, !calls));
+            for (i, row) in primary_rows.into_iter().enumerate() {
                 if let Some(where_expr) = where_ {
                     let cond = self.eval_expr_with_correlated(
                         where_expr,
@@ -1501,6 +1499,7 @@ impl Engine {
                     }
                 }
                 filtered.push(row);
+                self.mark_row(&mut filter_marks, i);
             }
             // v7.32 (P4 increment 2) — joinless: the survivors ARE the
             // primary rows; wrap them as one Owned source with identity
@@ -1518,6 +1517,7 @@ impl Engine {
                 survivors: (0..n).collect(),
                 stride: 1,
                 combined_schema,
+                filter_marks,
             });
         }
         // v7.31 (perf campaign) — deferred join materialisation: the
@@ -1690,6 +1690,7 @@ impl Engine {
             survivors,
             stride: pipe.stride,
             combined_schema,
+            filter_marks: None,
         })
     }
 
@@ -3566,24 +3567,10 @@ impl Engine {
                 col.nullable,
             ));
         }
-        // v7.39 (read01 round 53) — the join's EvalContext must carry the
-        // catalog. Without it a `::regclass` / enum / composite cast inside a
-        // joined WHERE or ON falls back to plain text, so the canonical
-        // `pg_class JOIN pg_index … WHERE indrelid = 't'::regclass` shape
-        // errored on "comparison between BigInt and Text" — while the very
-        // same predicate worked on a single-table SELECT (whose ctx does carry
-        // the catalog). Same root as round 49's unnest(enum_range(…)).
-        // v7.39 (round 525) — and the SESSION, for the same reason as the
-        // catalog above: a join's WHERE is the same predicate a
-        // single-table SELECT would carry, and `WHERE t =
-        // current_setting('app.tenant')` failed on the joined shape while
-        // working on the unjoined one.
+        // a joined WHERE / ON is the predicate a single-table SELECT carries:
+        // it needs the catalog (a `::regclass` cast), the session
+        // (`current_setting`) and the dialect (how text compares)
         let join_sess = self.dml_session();
-        // v7.38.18 — the dialect belongs on this context too. Three
-        // sites here and two in `select.rs` attached the catalog and the
-        // session and left off the one field that decides how text
-        // compares, so a joined row was evaluated in PostgreSQL
-        // semantics inside a MySQL session.
         let ctx = EvalContext::new(&combined_schema, None)
             .with_catalog(self.active_catalog())
             .with_engine_session(self)
@@ -3960,24 +3947,10 @@ impl Engine {
                 col.nullable,
             ));
         }
-        // v7.39 (read01 round 53) — the join's EvalContext must carry the
-        // catalog. Without it a `::regclass` / enum / composite cast inside a
-        // joined WHERE or ON falls back to plain text, so the canonical
-        // `pg_class JOIN pg_index … WHERE indrelid = 't'::regclass` shape
-        // errored on "comparison between BigInt and Text" — while the very
-        // same predicate worked on a single-table SELECT (whose ctx does carry
-        // the catalog). Same root as round 49's unnest(enum_range(…)).
-        // v7.39 (round 525) — and the SESSION, for the same reason as the
-        // catalog above: a join's WHERE is the same predicate a
-        // single-table SELECT would carry, and `WHERE t =
-        // current_setting('app.tenant')` failed on the joined shape while
-        // working on the unjoined one.
+        // a joined WHERE / ON is the predicate a single-table SELECT carries:
+        // it needs the catalog (a `::regclass` cast), the session
+        // (`current_setting`) and the dialect (how text compares)
         let join_sess = self.dml_session();
-        // v7.38.18 — the dialect belongs on this context too. Three
-        // sites here and two in `select.rs` attached the catalog and the
-        // session and left off the one field that decides how text
-        // compares, so a joined row was evaluated in PostgreSQL
-        // semantics inside a MySQL session.
         let ctx = EvalContext::new(&combined_schema, None)
             .with_catalog(self.active_catalog())
             .with_engine_session(self)

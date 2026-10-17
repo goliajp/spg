@@ -588,11 +588,7 @@ fn handle_pg_simple_query(
                     r.map_err(|e| spg_engine::EngineError::Unsupported(e.to_string()))
                 }
                 spg_engine::StreamItem::Row(cells) => {
-                    // what computing this row raised goes ahead of it, as on PG
-                    for n in streamed_notices.take() {
-                        send_notice(wbuf, n.severity, &n.message)
-                            .map_err(|e| spg_engine::EngineError::Unsupported(e.to_string()))?;
-                    }
+                    send_row_notices(wbuf, &streamed_notices)?;
                     if first_row_size.is_none() {
                         let before = wbuf.len();
                         let r = encode_data_row_cells(
@@ -669,22 +665,11 @@ fn handle_pg_simple_query(
                         send_row_description(wbuf, columns, &engine_lock.enum_type_oids(columns))
                             .map_err(|e| spg_engine::EngineError::Unsupported(e.to_string()))?;
                         header_written = true;
-                        // Tell the outer error match that bytes for
-                        // this statement are already in `wbuf`. It has
-                        // to be set here, not after the executor
-                        // returns: the `!wrote_header` arm rewinds and
-                        // re-runs the whole statement through
-                        // `execute_with_role`, which is right for a
-                        // shape refusal (nothing emitted yet) and
-                        // wrong once rows exist. A SCALARSQ SELECT
-                        // erroring mid-stream — division by zero,
-                        // byte budget, cancel — used to land there and
-                        // discard already-encoded rows (measured: 1741
-                        // bytes for a 99-row prefix) to execute a
-                        // second time. The generic emit closure above
-                        // has always set the flag at header time.
+                        // set at header time: the `!wrote_header` arm runs the
+                        // statement again, which is wrong once rows are out
                         wrote_header = true;
                     }
+                    send_row_notices(wbuf, &streamed_notices)?;
                     let before = wbuf.len();
                     encode_data_row_from_values(
                         wbuf,
@@ -725,8 +710,8 @@ fn handle_pg_simple_query(
                 .as_ref()
                 .expect("guarded by is_some_and above");
             (|| -> Result<usize, spg_engine::EngineError> {
-                match engine_lock.execute_readonly_select_prepared(s.as_ref(), cancel)? {
-                    spg_engine::QueryResult::Rows { columns, rows } => {
+                match engine_lock.execute_readonly_select_prepared_by_row(s.as_ref(), cancel)? {
+                    (spg_engine::QueryResult::Rows { columns, rows }, mut notices) => {
                         cols_storage.extend_from_slice(&columns);
                         send_row_description(wbuf, &columns, &engine_lock.enum_type_oids(&columns))
                             .map_err(|e| spg_engine::EngineError::Unsupported(e.to_string()))?;
@@ -742,6 +727,8 @@ fn handle_pg_simple_query(
                             if i.is_multiple_of(256) {
                                 cancel.check()?;
                             }
+                            notices.before_row(i);
+                            send_row_notices(wbuf, &streamed_notices)?;
                             let before = wbuf.len();
                             encode_data_row(
                                 wbuf,
@@ -877,12 +864,15 @@ fn handle_pg_simple_query(
                 settings,
             ),
         };
-    drain_notices(state, wbuf)?;
-    drain_notifications(state, wbuf, conn_state)?;
-    // v7.33 (A1) — the write is durable (WAL/snapshot + audit)
-    // before it is acked; a durability failure surfaces as a
-    // query error, never a false CommandComplete.
+    // the write is durable before it is acked: a durability failure is the
+    // query's error, never a false CommandComplete
     let result = settle(state, result, logged);
+    // a row result's notices follow its RowDescription, as on PG
+    let rows_first = matches!(result, Ok(QueryResult::Rows { .. }));
+    if !rows_first {
+        drain_notices(state, wbuf)?;
+        drain_notifications(state, wbuf, conn_state)?;
+    }
     match result {
         Ok(QueryResult::Rows { columns, rows }) => {
             send_row_description(
@@ -890,6 +880,8 @@ fn handle_pg_simple_query(
                 &columns,
                 &enum_oids(state, conn_state.tx_id, &columns),
             )?;
+            drain_notices(state, wbuf)?;
+            drain_notifications(state, wbuf, conn_state)?;
             let n = rows.len();
             // v7.37.x (SPGS PROJ wire encode tax) — calibrate the
             // per-row reservation against the first encoded row so a
@@ -1125,9 +1117,12 @@ fn handle_pg_simple_query_one_into_wbuf(
                 settings,
             ),
         };
-    drain_notices(state, wbuf)?;
-    drain_notifications(state, wbuf, conn_state)?;
     let result = settle(state, result, logged);
+    let rows_first = matches!(result, Ok(QueryResult::Rows { .. }));
+    if !rows_first {
+        drain_notices(state, wbuf)?;
+        drain_notifications(state, wbuf, conn_state)?;
+    }
     match result {
         Ok(QueryResult::Rows { columns, rows }) => {
             send_row_description(
@@ -1135,6 +1130,8 @@ fn handle_pg_simple_query_one_into_wbuf(
                 &columns,
                 &enum_oids(state, conn_state.tx_id, &columns),
             )?;
+            drain_notices(state, wbuf)?;
+            drain_notifications(state, wbuf, conn_state)?;
             let mat_arena = bumpalo::Bump::new();
             let (wire_style, wire_tz) = crate::handles::local(state)
                 .map(|e| (e.render_style(), e.session_tz()))
@@ -4740,11 +4737,7 @@ fn handle_execute(
                         Ok(())
                     }
                     spg_engine::StreamItem::Row(cells) => {
-                        // what computing this row raised goes ahead of it, as on PG
-                        for n in streamed_notices.take() {
-                            send_notice(stream, n.severity, &n.message)
-                                .map_err(|e| spg_engine::EngineError::Unsupported(e.to_string()))?;
-                        }
+                        send_row_notices(stream, &streamed_notices)?;
                         encode_data_row_cells(
                             stream,
                             &cols_storage,
@@ -5129,24 +5122,9 @@ fn command_tag_for_ast(stmt: &spg_sql::ast::Statement, affected: usize) -> Strin
         // count, no leading OID field.
         Statement::Merge(_) => format!("MERGE {affected}"),
         Statement::CreateTable(_) => "CREATE TABLE".to_string(),
-        // v7.38.19 — CTAS and CREATE MATERIALIZED VIEW tag as `SELECT
-        // <n>`, because a driver reads the tag to learn how many rows a
-        // statement wrote. SPG answered `CREATE TABLE`, so every CTAS
-        // reported zero rows written; the table was right and the count
-        // was not, and nothing said so.
-        //
-        // Measured on PG 18.4, all five forms, because the two that are
-        // NOT `SELECT <n>` are the ones reasoning would have missed:
-        //
-        //   CREATE TABLE t AS SELECT …                 SELECT 3
-        //   CREATE TABLE t AS SELECT … WITH NO DATA    CREATE TABLE AS
-        //   SELECT … INTO t                            SELECT 3
-        //   CREATE MATERIALIZED VIEW m AS SELECT …     SELECT 3
-        //   CREATE MATERIALIZED VIEW m AS … NO DATA    CREATE MATERIALIZED VIEW
-        //
-        // Reported by sentori against 7.38.18 (their §2.1). They named
-        // the first; the differential found the other four, including
-        // that SPG was tagging a materialized view a bare `CREATE`.
+        // CTAS and CREATE MATERIALIZED VIEW tag as `SELECT <n>`, the rows
+        // written, which a driver reads; with NO DATA they tag as
+        // `CREATE TABLE AS` / `CREATE MATERIALIZED VIEW`, as on PG 18
         Statement::CreateMaterializedView(m) => match (m.as_plain_table, m.with_data) {
             (_, true) => format!("SELECT {affected}"),
             (true, false) => "CREATE TABLE AS".to_string(),
@@ -7450,6 +7428,18 @@ fn send_fields(body: &mut Vec<u8>, f: &spg_engine::error_fields::ErrorFields) {
     }
 }
 
+/// What computing the next row raised goes ahead of it, as on PG.
+fn send_row_notices(
+    stream: &mut dyn Write,
+    notices: &spg_engine::eval_notices::EvalNotices,
+) -> Result<(), spg_engine::EngineError> {
+    for n in notices.take() {
+        send_notice(stream, n.severity, &n.message)
+            .map_err(|e| spg_engine::EngineError::Unsupported(e.to_string()))?;
+    }
+    Ok(())
+}
+
 fn send_notice(
     stream: &mut dyn Write,
     severity: spg_engine::NoticeSeverity,
@@ -7792,25 +7782,8 @@ fn encode_binary_cell(out: &mut Vec<u8>, v: &Value, ty: DataType) -> Result<(), 
         {
             put(&spg_engine::vector_send(v).ok_or("a vector of more than 65535 dimensions")?);
         }
-        // 8.0.2 — `void` in binary is a value of ZERO length, not NULL.
-        //
-        // 8.0.0 made `void` a type and taught the TEXT encoder about
-        // it; every PostgreSQL driver asks for BINARY results, and
-        // this arm did not exist, so `Value::Void` fell to the error
-        // arm below. sqlx's migrator opens with
-        // `SELECT pg_advisory_lock($1)`, so the first statement a
-        // sqlx application sends got
-        // `binary result format not implemented for Some(Void)` and
-        // the application could not start at all.
-        //
-        // Measured against PG 18.6 through psycopg with
-        // `binary=True`: `pg_advisory_lock(1)` -> `(b'',)`. Length 0,
-        // not length -1 — a NULL here would be the 7.40.x defect
-        // wearing a different encoding.
-        //
-        // psql asks for TEXT, which is why every instrument on both
-        // sides of this — ours and the customer's — was green while
-        // this was broken.
+        // `void` in binary is a value of length 0, not NULL: PG answers
+        // `pg_advisory_lock(1)` as `(b'',)` to a driver asking for binary
         Value::Void => put(&[]),
         Value::Bool(b) => put(&[u8::from(*b)]),
         Value::SmallInt(n) => put(&n.to_be_bytes()),

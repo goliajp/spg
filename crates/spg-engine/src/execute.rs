@@ -1497,12 +1497,14 @@ impl Engine {
             }
         }
         // Fall-back: materialise then iterate.
+        self.arm_row_marks(stmt);
         let QueryResult::Rows { columns, rows } = self.exec_select_cancel(stmt, cancel)? else {
             return Err(EngineError::Unsupported(alloc::string::String::from(
                 "streaming SELECT got a non-Rows result",
             )));
         };
-        emit_materialised(&columns, &rows, cancel, emit)
+        let notices = self.row_notices(stmt, rows.len());
+        emit_materialised(&columns, &rows, notices, cancel, emit)
     }
 }
 
@@ -1530,6 +1532,7 @@ impl Engine {
 pub(crate) fn emit_materialised<F>(
     columns: &[ColumnSchema],
     rows: &[spg_storage::Row<'static>],
+    mut notices: crate::row_notices::RowNotices<'_>,
     cancel: CancelToken<'_>,
     emit: &mut F,
 ) -> Result<usize, EngineError>
@@ -1543,10 +1546,9 @@ where
         if i.is_multiple_of(256) {
             cancel.check()?;
         }
+        notices.before_row(i);
         cell_refs.clear();
-        for v in &row.values {
-            cell_refs.push(v);
-        }
+        cell_refs.extend(row.values.iter());
         emit(StreamItem::Row(RowCells::Refs(&cell_refs)))?;
     }
     Ok(rows.len())
@@ -2415,23 +2417,10 @@ impl Engine {
         // session (the default login, or `SET ROLE admin`) skips it entirely,
         // so nothing changes for a customer who never assumes another role.
         self.acl_check_statement(&stmt)?;
-        // v7.39 (round 435) — MySQL commits an open transaction BEFORE it
-        // runs DDL (and before a nested START TRANSACTION), where PG keeps
-        // the DDL inside the transaction. A MySQL client that writes rows,
-        // runs DDL and then rolls back keeps those rows on MySQL and lost
-        // them on SPG — silently, since nothing errors. This is the one
-        // point every path (simple query, prepared, extended) passes
-        // through, so the commit cannot be skipped by a spelling.
-        //
-        // v7.39 (round 444) — the witness is THIS connection's slot, not
-        // `in_transaction()`. That predicate is true whenever ANY connection
-        // holds a transaction, so a second client's `BEGIN` tried to commit a
-        // slot of its own that held nothing and answered an error instead —
-        // caught by `two_mysql_connections_can_each_hold_a_transaction`, which
-        // had been failing since round 435 introduced this hook. Same
-        // global-vs-slot confusion rounds 279 / 283 / 298 / 304 each fixed
-        // elsewhere; `current_tx` is the connection's own slot here, set by
-        // `execute_in_with_cancel` before dispatch.
+        // MySQL commits an open transaction before it runs DDL (and before
+        // a nested START TRANSACTION), where PG keeps the DDL inside it.
+        // Every path passes through here. The witness is this connection's
+        // own slot (`current_tx`), not whether any connection holds one.
         let in_own_tx = self.current_tx.is_some_and(|t| self.is_tx_open(t));
         if self.sess().speaks_mysql && in_own_tx && stmt.mysql_implicit_commit() {
             self.exec_commit()?;

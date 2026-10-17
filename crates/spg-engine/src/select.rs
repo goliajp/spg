@@ -4,6 +4,8 @@
 //! bare-SELECT entry points and drive the non-trivial SELECT shapes.
 
 mod record_fn;
+mod row_caps;
+use row_caps::{fuses_where, limit_expr, projection_cap, union_all_cap};
 mod row_fields;
 mod series;
 mod setof;
@@ -1672,6 +1674,8 @@ impl Engine {
     /// on it sees the identity and settings the statement was run with.
     fn session_engine(&self, catalog: crate::Catalog) -> Engine {
         let mut e = Engine::restore(catalog);
+        // what the statement's parts raise is the statement's
+        e.eval_notices = alloc::sync::Arc::clone(&self.eval_notices);
         if let Some(c) = self.clock {
             e = e.with_clock(c);
         }
@@ -2892,22 +2896,8 @@ impl Engine {
         if let Some(expanded) = self.expand_aggregate_wildcard(stmt) {
             return self.exec_select_cancel_as(&expanded, cancel, as_role);
         }
-        // v7.39 (round 559) — `SELECT count(*) FROM t` without touching
-        // a row.
-        //
-        // The aggregate layer already short-circuits this to
-        // `rows.len()`, so the O(1) part was never the problem — the
-        // cost is UPSTREAM, materialising every visible row so that
-        // layer can take its length. Measured over pgwire on 500k rows:
-        // PG18 8.2 ms with two parallel workers, 10.3 ms with
-        // parallelism off, SPG 16.5 ms — 1.6x slower than a
-        // single-threaded PG on the commonest aggregate there is, and no
-        // ledger entry recorded it.
-        //
-        // Counting visible HEADERS needs no row at all. PG cannot do
-        // this: its visibility lives in the heap tuples themselves, so
-        // it has to read them (that is why its own count(*) is a full
-        // scan, parallel or not).
+        // `SELECT count(*) FROM t` counts visible row headers and reads no
+        // row: materialising every row to take its length cost 2x PG
         // v7.39 (read01 round 57) — the table-privilege gate on the common
         // read core. A superuser session returns from it immediately.
         // v7.39 (round 529) — resolve an ORDER BY that names an output
@@ -3079,7 +3069,15 @@ impl Engine {
         let mut head = stmt_ref.clone();
         head.unions = Vec::new();
         head.order_by = Vec::new();
-        head.limit = None;
+        head.offset = None;
+        // PG stops reading the arms of a UNION ALL once OFFSET + LIMIT rows
+        // are out; an arm past that runs with LIMIT 0, which still checks it
+        let cap = union_all_cap(stmt_ref);
+        head.limit = cap.map(limit_expr);
+        let chained = self.chain_row_marks(stmt_ref);
+        if chained {
+            self.chain_arm(&head);
+        }
         let QueryResult::Rows {
             mut columns,
             mut rows,
@@ -3088,6 +3086,22 @@ impl Engine {
             unreachable!("bare SELECT cannot return CommandOk")
         };
         for (kind, peer) in &stmt_ref.unions {
+            let capped;
+            let peer = match cap {
+                Some(c) if !peer.limit_with_ties => {
+                    let left = c.saturating_sub(rows.len());
+                    let mut p = peer.clone();
+                    p.limit = Some(limit_expr(
+                        peer.limit_literal().map_or(left, |l| left.min(l as usize)),
+                    ));
+                    capped = p;
+                    &capped
+                }
+                _ => peer,
+            };
+            if chained {
+                self.chain_arm(peer);
+            }
             // v7.37.17 (17.6 siblings) — a peer carrying its own
             // unions is a nested INTERSECT group (the parser's
             // precedence regrouping); recurse through the
@@ -3461,6 +3475,7 @@ impl Engine {
                 return Ok(out);
             }
             self.resolve_select_subqueries(&mut stmt_owned, cancel)?;
+            self.forward_row_marks(stmt, &stmt_owned);
             &stmt_owned
         } else {
             stmt
@@ -3735,18 +3750,22 @@ impl Engine {
         // (regclass / enum / composite / domain) silently degrades.
         let scan_ctx = self.ev_ctx(&schema_cols, Some(&alias));
         // Apply WHERE.
-        let filtered: alloc::vec::Vec<Row<'static>> = if let Some(w) = &stmt.where_ {
-            let mut out = alloc::vec::Vec::with_capacity(rows.len());
-            for row in rows {
-                cancel.check()?;
-                let v = eval::eval_expr(w, &row, &scan_ctx).map_err(EngineError::Eval)?;
-                if matches!(v, Value::Bool(true)) {
-                    out.push(row);
+        // without grouping or a set-returning item the WHERE runs row by row
+        // with the projection, as PG interleaves them
+        let fused = fuses_where(self, stmt);
+        let mut filtered: alloc::vec::Vec<Row<'static>> = match &stmt.where_ {
+            Some(w) if !fused => {
+                let mut out = alloc::vec::Vec::with_capacity(rows.len());
+                for row in rows {
+                    cancel.check()?;
+                    let v = eval::eval_expr(w, &row, &scan_ctx).map_err(EngineError::Eval)?;
+                    if matches!(v, Value::Bool(true)) {
+                        out.push(row);
+                    }
                 }
+                out
             }
-            out
-        } else {
-            rows
+            _ => rows,
         };
         // v7.17.0 Phase 3.P0-48 — aggregate dispatch over the
         // unnest source. Same routing the relational scan path
@@ -3793,8 +3812,7 @@ impl Engine {
             self.sess().speaks_mysql,
             Some(self.active_catalog()),
         )?;
-        let mut projected_rows: alloc::vec::Vec<Row<'static>> =
-            alloc::vec::Vec::with_capacity(filtered.len());
+        let mut projected_rows: alloc::vec::Vec<Row<'static>>;
         // v7.19 P5 — Set-Returning-Function in projection
         // position (PG `SELECT unnest(arr) FROM t` shape). When a
         // SELECT item evaluates to a top-level unnest(arr) call,
@@ -3824,19 +3842,9 @@ impl Engine {
             // per row (correlated-aware; plain exprs take the fast
             // path inside).
             let mut proj_memo = memoize::MemoizeCache::default();
-            for row in &filtered {
-                let mut vals = alloc::vec::Vec::with_capacity(projection.len());
-                for p in &projection {
-                    vals.push(self.eval_expr_with_correlated(
-                        &p.expr,
-                        row,
-                        &scan_ctx,
-                        cancel,
-                        Some(&mut proj_memo),
-                    )?);
-                }
-                projected_rows.push(Row::new(vals));
-            }
+            let pending = if fused { stmt.where_.as_ref() } else { None };
+            (filtered, projected_rows) =
+                self.project_rows(stmt, filtered, pending, &projection, &scan_ctx, cancel)?;
         }
         // ORDER BY / LIMIT — apply on the projected rows (cheap;
         // unnest result sets are small by design).
@@ -3990,18 +3998,22 @@ impl Engine {
         // (regclass / enum / composite / domain) silently degrades.
         let scan_ctx = self.ev_ctx(&schema_cols, Some(&alias));
         // WHERE.
-        let filtered: alloc::vec::Vec<Row<'static>> = if let Some(w) = &stmt.where_ {
-            let mut out = alloc::vec::Vec::with_capacity(rows.len());
-            for row in rows {
-                cancel.check()?;
-                let v = eval::eval_expr(w, &row, &scan_ctx).map_err(EngineError::Eval)?;
-                if matches!(v, Value::Bool(true)) {
-                    out.push(row);
+        // without grouping or a set-returning item the WHERE runs row by row
+        // with the projection, as PG interleaves them
+        let fused = fuses_where(self, stmt);
+        let mut filtered: alloc::vec::Vec<Row<'static>> = match &stmt.where_ {
+            Some(w) if !fused => {
+                let mut out = alloc::vec::Vec::with_capacity(rows.len());
+                for row in rows {
+                    cancel.check()?;
+                    let v = eval::eval_expr(w, &row, &scan_ctx).map_err(EngineError::Eval)?;
+                    if matches!(v, Value::Bool(true)) {
+                        out.push(row);
+                    }
                 }
+                out
             }
-            out
-        } else {
-            rows
+            _ => rows,
         };
         // v7.17.0 Phase 3.P0-48 — aggregate dispatch for set-
         // returning sources. When the SELECT projection contains
@@ -4055,8 +4067,7 @@ impl Engine {
         // v7.39 (round 621) — and here, for the same reason.
         let srf_idxs = self.srf_target_idxs(&projection);
         let mut src_of_row: alloc::vec::Vec<usize> = alloc::vec::Vec::new();
-        let mut projected_rows: alloc::vec::Vec<Row<'static>> =
-            alloc::vec::Vec::with_capacity(filtered.len());
+        let mut projected_rows: alloc::vec::Vec<Row<'static>>;
         let mut proj_memo = memoize::MemoizeCache::default();
         if !srf_idxs.is_empty() {
             let (rows, src) =
@@ -4064,20 +4075,9 @@ impl Engine {
             projected_rows = rows;
             src_of_row = src;
         } else {
-            for row in &filtered {
-                let mut vals = alloc::vec::Vec::with_capacity(projection.len());
-                for p in &projection {
-                    // v7.24 (round-16 B) — correlated-aware.
-                    vals.push(self.eval_expr_with_correlated(
-                        &p.expr,
-                        row,
-                        &scan_ctx,
-                        cancel,
-                        Some(&mut proj_memo),
-                    )?);
-                }
-                projected_rows.push(Row::new(vals));
-            }
+            let pending = if fused { stmt.where_.as_ref() } else { None };
+            (filtered, projected_rows) =
+                self.project_rows(stmt, filtered, pending, &projection, &scan_ctx, cancel)?;
         }
         let columns: alloc::vec::Vec<ColumnSchema> = projection
             .iter()
@@ -5467,18 +5467,22 @@ impl Engine {
         // (regclass / enum / composite / domain) silently degrades.
         let scan_ctx = self.ev_ctx(&schema_cols, Some(&alias));
         // WHERE.
-        let filtered: alloc::vec::Vec<Row<'static>> = if let Some(w) = &stmt.where_ {
-            let mut out = alloc::vec::Vec::with_capacity(rows.len());
-            for row in rows {
-                cancel.check()?;
-                let v = eval::eval_expr(w, &row, &scan_ctx).map_err(EngineError::Eval)?;
-                if matches!(v, Value::Bool(true)) {
-                    out.push(row);
+        // without grouping or a set-returning item the WHERE runs row by row
+        // with the projection, as PG interleaves them
+        let fused = fuses_where(self, stmt);
+        let mut filtered: alloc::vec::Vec<Row<'static>> = match &stmt.where_ {
+            Some(w) if !fused => {
+                let mut out = alloc::vec::Vec::with_capacity(rows.len());
+                for row in rows {
+                    cancel.check()?;
+                    let v = eval::eval_expr(w, &row, &scan_ctx).map_err(EngineError::Eval)?;
+                    if matches!(v, Value::Bool(true)) {
+                        out.push(row);
+                    }
                 }
+                out
             }
-            out
-        } else {
-            rows
+            _ => rows,
         };
         // Aggregate dispatch (e.g. SELECT COUNT(*) FROM jsonb_each_text…).
         if aggregate::uses_aggregate_in(stmt, self.sess().speaks_mysql) {
@@ -5518,16 +5522,10 @@ impl Engine {
             self.sess().speaks_mysql,
             Some(self.active_catalog()),
         )?;
-        let mut projected_rows: alloc::vec::Vec<Row<'static>> =
-            alloc::vec::Vec::with_capacity(filtered.len());
-        for row in &filtered {
-            let mut vals = alloc::vec::Vec::with_capacity(projection.len());
-            for p in &projection {
-                let v = eval::eval_expr(&p.expr, row, &scan_ctx).map_err(EngineError::Eval)?;
-                vals.push(v);
-            }
-            projected_rows.push(Row::new(vals));
-        }
+        let mut projected_rows: alloc::vec::Vec<Row<'static>>;
+        let pending = if fused { stmt.where_.as_ref() } else { None };
+        (filtered, projected_rows) =
+            self.project_rows(stmt, filtered, pending, &projection, &scan_ctx, cancel)?;
         let columns: alloc::vec::Vec<ColumnSchema> = projection
             .iter()
             // v7.39 (read01 round 54) — keep the column's enum identity through
@@ -5629,6 +5627,20 @@ impl Engine {
             .lateral_subquery
             .as_deref()
             .expect("caller guards lateral_subquery.is_some()");
+        // a plain outer LIMIT takes the inner's first rows, and PG reads no more
+        let capped;
+        let inner = match projection_cap(stmt) {
+            Some(c) if crate::row_marks::reads_derived_plainly(stmt) && !inner.limit_with_ties => {
+                let mut i = inner.clone();
+                i.limit = Some(limit_expr(
+                    inner.limit_literal().map_or(c, |l| c.min(l as usize)),
+                ));
+                capped = i;
+                &capped
+            }
+            _ => inner,
+        };
+        self.forward_row_marks_to_derived(stmt, inner);
         let (inner_cols, rows) = self.materialise_derived_rows(inner, cancel)?;
         let alias = primary
             .alias
@@ -5695,24 +5707,28 @@ impl Engine {
         // a correlated subquery reads these rows: evaluate through the correlated path
         let corr_memo = core::cell::RefCell::new(memoize::MemoizeCache::default());
         // WHERE.
-        let filtered: alloc::vec::Vec<Row<'static>> = if let Some(w) = &stmt.where_ {
-            let mut out = alloc::vec::Vec::with_capacity(rows.len());
-            for row in rows {
-                cancel.check()?;
-                let v = self.eval_expr_with_correlated(
-                    w,
-                    &row,
-                    &scan_ctx,
-                    cancel,
-                    Some(&mut corr_memo.borrow_mut()),
-                )?;
-                if matches!(v, Value::Bool(true)) {
-                    out.push(row);
+        // without grouping or a set-returning item the WHERE runs row by row
+        // with the projection, as PG interleaves them
+        let fused = fuses_where(self, stmt);
+        let mut filtered: alloc::vec::Vec<Row<'static>> = match &stmt.where_ {
+            Some(w) if !fused => {
+                let mut out = alloc::vec::Vec::with_capacity(rows.len());
+                for row in rows {
+                    cancel.check()?;
+                    let v = self.eval_expr_with_correlated(
+                        w,
+                        &row,
+                        &scan_ctx,
+                        cancel,
+                        Some(&mut corr_memo.borrow_mut()),
+                    )?;
+                    if matches!(v, Value::Bool(true)) {
+                        out.push(row);
+                    }
                 }
+                out
             }
-            out
-        } else {
-            rows
+            _ => rows,
         };
         // Aggregate dispatch.
         if aggregate::uses_aggregate_in(stmt, self.sess().speaks_mysql) {
@@ -5759,28 +5775,16 @@ impl Engine {
         // answers.
         let srf_idxs = self.srf_target_idxs(&projection);
         let mut src_of_row: alloc::vec::Vec<usize> = alloc::vec::Vec::new();
-        let mut projected_rows: alloc::vec::Vec<Row<'static>> =
-            alloc::vec::Vec::with_capacity(filtered.len());
+        let mut projected_rows: alloc::vec::Vec<Row<'static>>;
         if !srf_idxs.is_empty() {
             let (rows, src) =
                 expand_projection_srfs(self, &projection, &srf_idxs, &filtered, &scan_ctx)?;
             projected_rows = rows;
             src_of_row = src;
         } else {
-            for row in &filtered {
-                let mut vals = alloc::vec::Vec::with_capacity(projection.len());
-                for p in &projection {
-                    let v = self.eval_expr_with_correlated(
-                        &p.expr,
-                        row,
-                        &scan_ctx,
-                        cancel,
-                        Some(&mut corr_memo.borrow_mut()),
-                    )?;
-                    vals.push(v);
-                }
-                projected_rows.push(Row::new(vals));
-            }
+            let pending = if fused { stmt.where_.as_ref() } else { None };
+            (filtered, projected_rows) =
+                self.project_rows(stmt, filtered, pending, &projection, &scan_ctx, cancel)?;
         }
         let columns: alloc::vec::Vec<ColumnSchema> = projection
             .iter()
@@ -6035,10 +6039,23 @@ impl Engine {
             apply_offset_and_limit(&mut rows, stmt.offset_literal(), stmt.limit_literal());
             return Ok(QueryResult::Rows { columns, rows });
         }
+        if projection_cap(stmt) == Some(0) {
+            let columns = projection
+                .iter()
+                .map(ProjectedItem::to_column_schema)
+                .collect();
+            return Ok(QueryResult::Rows {
+                columns,
+                rows: Vec::new(),
+            });
+        }
+        let mut marks = self.row_mark_recorder(stmt);
         let mut values = Vec::with_capacity(projection.len());
         for p in &projection {
             values.push(eval::eval_expr(&p.expr, &dummy_row, &ctx)?);
         }
+        self.mark_row(&mut marks, 0);
+        self.finish_row_marks(marks);
         let columns: Vec<ColumnSchema> = projection
             .into_iter()
             .map(|p| p.to_column_schema())
@@ -6926,7 +6943,8 @@ impl Engine {
         let keys_after_projection =
             srf_position.is_none() && item_order_cols.iter().any(Option::is_some);
         // v7.37.x (docker-fair SCALARSQ attack) — early-limit gate for
-        // the no-ORDER-BY-no-DISTINCT-no-TIES-no-SRF-no-WHERE shape.
+        // the no-ORDER-BY-no-DISTINCT-no-TIES-no-SRF shape; it counts rows the
+        // WHERE passes, so a volatile predicate stops where PG's does.
         // Hoisted above the closure so the projection-eval path can
         // gate `memo` passing on it: the SELECT-item correlated-scalar
         // batch path scans the FULL inner table once (~5 ms for 12.5 k
@@ -6936,10 +6954,8 @@ impl Engine {
             && !stmt.distinct
             && !stmt.limit_with_ties
             && srf_position.is_none()
-            && stmt.where_.is_none()
         {
-            stmt.limit_literal()
-                .map(|n| n.saturating_add(stmt.offset_literal().unwrap_or(0)) as usize)
+            projection_cap(stmt)
         } else {
             None
         };
@@ -7080,10 +7096,15 @@ impl Engine {
         // full-scan loops below must apply the predicate, and the
         // indexed loop must not when the seek already did. A captured
         // flag would have to be right for both.
+        let mut marks = if srf_position.is_none() {
+            self.row_mark_recorder(stmt)
+        } else {
+            None
+        };
         let mut process_row = |row: &Row<'static>,
                                loop_idx: usize,
                                check_where: bool|
-         -> Result<(), EngineError> {
+         -> Result<bool, EngineError> {
             if loop_idx.is_multiple_of(256) {
                 cancel.check()?;
             }
@@ -7106,13 +7127,13 @@ impl Engine {
                 )
                 .map_err(EngineError::Eval)?
                 {
-                    return Ok(());
+                    return Ok(false);
                 }
             } else if let Some(where_expr) = &stmt.where_ {
                 let cond =
                     self.eval_expr_with_correlated(where_expr, row, &ctx, cancel, Some(&mut memo))?;
                 if !crate::eval::predicate_is_true(&cond, "WHERE", ctx.mysql_dialect)? {
-                    return Ok(());
+                    return Ok(false);
                 }
             }
             // Under DISTINCT the keys are built AFTER the dup probe
@@ -7165,7 +7186,7 @@ impl Engine {
                     if boundary_checks == BOUNDARY_WINDOW {
                         boundary_check_on = boundary_rejects.saturating_mul(4) >= boundary_checks;
                     }
-                    return Ok(());
+                    return Ok(true);
                 }
                 let mut buf = key_pool.pop().unwrap_or_default();
                 if order_has_subquery {
@@ -7216,7 +7237,7 @@ impl Engine {
                     if loses {
                         buf.clear();
                         key_pool.push(buf);
-                        return Ok(());
+                        return Ok(true);
                     }
                 }
                 buf
@@ -7339,7 +7360,7 @@ impl Engine {
                         )
                     }) {
                         crate::bump_counter!(crate::select::DISTINCT_DUP_DROPPED);
-                        return Ok(());
+                        return Ok(true);
                     }
                     bucket.push(tagged.len());
                 }
@@ -7401,6 +7422,7 @@ impl Engine {
                 };
                 budget.charge(approx_row_bytes(&out))?;
                 tagged.push((order_keys, out));
+                self.mark_row(&mut marks, 0);
             }
             // Streaming top-N: bound the accumulator to O(keep) rows.
             if let Some((k, descs)) = &topk_stream {
@@ -7418,7 +7440,7 @@ impl Engine {
                     .and_then(|b| b.first())
                     .and_then(crate::orderby::order_key_prefix);
             }
-            Ok(())
+            Ok(true)
         };
         // v7.37.15 (Phase C.3, step 2) — MVCC visibility gate for the
         // load-bearing full-scan path. This is the primary single-table
@@ -7439,8 +7461,9 @@ impl Engine {
                 {
                     break;
                 }
-                process_row(cow.as_ref(), loop_idx, recheck)?;
-                emitted = emitted.saturating_add(1);
+                if process_row(cow.as_ref(), loop_idx, recheck)? {
+                    emitted = emitted.saturating_add(1);
+                }
             }
         } else {
             // the row store is a 32-way trie: holding the leaf between
@@ -7466,8 +7489,9 @@ impl Engine {
                     continue;
                 }
                 let Some(row) = rows_cur.get(i) else { continue };
-                process_row(row, i, true)?;
-                emitted = emitted.saturating_add(1);
+                if process_row(row, i, true)? {
+                    emitted = emitted.saturating_add(1);
+                }
             }
             // v7.35.1 (mailrs prod #6 follow-up) — fold cold-tier
             // rows into the same loop. The full-scan path here is the
@@ -7482,10 +7506,12 @@ impl Engine {
                 {
                     break;
                 }
-                process_row(row, table.row_count() + offset, true)?;
-                emitted = emitted.saturating_add(1);
+                if process_row(row, table.row_count() + offset, true)? {
+                    emitted = emitted.saturating_add(1);
+                }
             }
         }
+        self.finish_row_marks(marks);
 
         // (DISTINCT already de-duped STREAMING inside process_row, so the
         // sort below only sees the u survivors and the partial-sort
@@ -7586,28 +7612,10 @@ impl Engine {
                         .collect();
                     keep_sorted = true;
                 }
-                // v7.38.20 — a key that does NOT discriminate is still
-                // worth sorting on, as long as the runs it leaves are
-                // handled once instead of n log n times.
-                //
-                // `text (26 values)` is two hundred identical characters
-                // drawn from twenty-six letters, so every eight-byte
-                // prefix inside a letter is the same and 15,384 rows tie
-                // on it. A comparison sort then asks ~7.4 M questions of
-                // which nearly all are a two-hundred-byte `memcmp`
-                // answering EQUAL: profiled, 30% of the working samples
-                // sat in `memcmp` and 37% in the sort machinery.
-                //
-                // Sorting the integer keys is cheap. What each run needs
-                // afterwards is ONE pass: if every value in it is equal,
-                // input order already IS the stable answer, and proving
-                // that costs n-1 comparisons rather than n log n. Only a
-                // run that is not all-equal gets sorted.
-                //
-                // Single-term only. With a second ORDER BY column an
-                // all-equal first term does not settle the row order --
-                // the later terms still speak -- and the shortcut would
-                // drop them.
+                // a key that does not discriminate is still worth sorting
+                // on when each run it leaves is checked once: an all-equal
+                // run is already in its stable order (n-1 comparisons, not
+                // n log n). Single-term only: a later term would still speak.
                 let all_keys = if keep_sorted {
                     None
                 } else {
@@ -7796,6 +7804,7 @@ impl Engine {
         stmt: &SelectStatement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
+        self.mark_rows_at_once(stmt, agg.rows.len());
         apply_offset_and_limit(&mut agg.rows, stmt.offset_literal(), stmt.limit_literal());
         if !agg.deferred.is_empty() {
             apply_offset_and_limit(
@@ -7848,29 +7857,11 @@ impl Engine {
         })
     }
 
-    /// Sort a single-table scan through the external sorter, so the
-    /// answer's size is bounded by `work_mem` and not by the input.
-    ///
-    /// Sorting held every row twice — the scan's `Vec<Row>` and the
-    /// sort's `Vec<(keys, Row)>` beside it — with nothing bounding
-    /// either: 807 MB at 400k rows, whatever `work_mem` said. A large
-    /// enough ORDER BY took the server down, which is a liveness
-    /// problem before it is a performance one.
-    ///
-    /// A SEPARATE walk rather than a change to `run_single_table_scan`,
-    /// following what round 831 did for the joinless shape. That
-    /// function is 552 lines whose projection loop is entangled with
-    /// DISTINCT (which indexes back into the tagged vector) and with
-    /// streaming top-N (whose boundary moves as the scan runs); both
-    /// assume the projection has already happened when a row is
-    /// pushed, which is exactly what spilling has to defer. Two earlier
-    /// attempts tried to rework that loop and were reverted. Here the
-    /// existing path is untouched and this one only claims shapes it
-    /// can serve, so a decline costs nothing.
-    ///
-    /// Records are SOURCE rows, not projected ones: `finish` re-derives
-    /// keys from what it decodes, and an ORDER BY key need not be in
-    /// the projection — `SELECT pad FROM big ORDER BY id` (round 835).
+    /// Sort a single-table scan through the external sorter, so its memory
+    /// is bounded by `work_mem` and not by the input. A walk apart from
+    /// `run_single_table_scan`, whose projection loop assumes each row is
+    /// projected as it is pushed; it claims only the shapes it can serve.
+    /// Records are source rows: an ORDER BY key need not be projected.
     fn try_spill_sorted_scan(
         &self,
         stmt: &SelectStatement,
@@ -8189,28 +8180,8 @@ impl Engine {
         {
             return None;
         }
-        // v7.40.11 — a nullable ordering column no longer refuses this
-        // walk, because the pass it needed was already built.
-        //
-        // The comment here said "this walk has no separate pass for
-        // those rows the way the leading-column one does". Both walks
-        // feed ONE stream, and that stream has emitted the NULL-keyed
-        // rows since r1046 — first for `NULLS FIRST`, last otherwise.
-        // The capability was present and this gate never asked for it.
-        //
-        // What it cost: `NOT NULL` is not the default, so the common
-        // declaration paid for the uncommon one. The reporter's
-        // production shape is
-        // `WHERE project_id = ? ORDER BY received_at DESC LIMIT 20`
-        // over an index on `(project_id, received_at)` — the equality
-        // picks a prefix group the index already holds in order — and
-        // it sorted the table (sentori §3.12):
-        //
-        //   received_at TIMESTAMPTZ            Sort over an Index Scan
-        //   received_at TIMESTAMPTZ NOT NULL   Index Scan, Order By
-        //
-        // Same sentence r1046 wrote when it lifted this exact refusal
-        // from the leading-column walk.
+        // a nullable ordering column walks too: the stream both walks feed
+        // emits the NULL-keyed rows first for NULLS FIRST, last otherwise
         let where_ = stmt.where_.as_ref()?;
         for index in table.indices() {
             if !matches!(index.kind, spg_storage::IndexKind::BTreeMulti(_))
@@ -8490,30 +8461,10 @@ impl Engine {
         if index.has_expression_part() || index.partial_predicate.is_some() {
             return None;
         }
-        // v7.39.11 — more than one ORDER BY term walks when the index
-        // holds exactly that ordering.
-        //
-        // Keys sort by the whole tuple, so `iter_asc` over a composite
-        // B-tree IS `ORDER BY a, b` — the walk needs no new machinery,
-        // only permission. Reported by sentori against 7.39.10:
-        // `ORDER BY a, b LIMIT 10` planned as `Seq Scan -> Sort` here
-        // against an `Incremental Sort` over an index scan on
-        // PostgreSQL 18, on a table indexed for it.
-        //
-        // Three things have to hold, and each of them is the tree's
-        // limitation rather than a conservative choice:
-        //
-        //   * the terms are the index's key columns, in its order, from
-        //     the leading one — a suffix or a permutation is a different
-        //     ordering;
-        //   * every term runs the same direction, because the tree is
-        //     walked one way for all of them. `(a, b DESC)` is what
-        //     PostgreSQL serves from an index whose SECOND key is
-        //     descending, and SPG's tree does not scan per column;
-        //   * every key column is NOT NULL. A NULL key is not in the
-        //     tree at all, and the separate pass that emits those rows
-        //     (r1046) knows how to place them for ONE column, not for a
-        //     tuple.
+        // more than one ORDER BY term walks a composite index that holds
+        // exactly that ordering: the terms are its key columns from the
+        // leading one, all one direction (the tree walks one way), and all
+        // NOT NULL (the NULL-key pass places rows by one column only)
         if stmt.order_by.len() > 1 {
             let keys: Vec<usize> = core::iter::once(index.column_position)
                 .chain(index.extra_column_positions.iter().copied())
@@ -9900,9 +9851,34 @@ impl Engine {
         {
             return Ok(Some(n));
         }
+        // the walk streams bound columns only; finding that out after the
+        // WHERE below has run would run it again on the fallback
+        let bound_columns = |i: &SelectItem| {
+            matches!(
+                i,
+                SelectItem::Wildcard
+                    | SelectItem::QualifiedWildcard(_)
+                    | SelectItem::Expr {
+                        expr: Expr::Column(_),
+                        ..
+                    }
+            )
+        };
+        if !stmt.items.iter().all(bound_columns) {
+            return Ok(None);
+        }
+        let derived = from
+            .joins
+            .is_empty()
+            .then_some(())
+            .and(from.primary.lateral_subquery.as_deref());
+        if let Some(inner) = derived {
+            self.arm_row_marks(stmt);
+            self.forward_row_marks_to_derived(stmt, inner);
+        }
         // Build the deferred join under the regular byte budget.
         let mut budget = ByteBudget::new(self.max_query_bytes);
-        let deferred = {
+        let mut deferred = {
             let mut needed = alloc::collections::BTreeSet::new();
             let prunable = collect_qualified_refs(stmt, &mut needed).is_some();
             self.build_joined_filtered_rows(
@@ -9994,6 +9970,7 @@ impl Engine {
             .map(|p| p.to_column_schema())
             .collect();
         emit(crate::StreamItem::Header(&columns))?;
+        let filter_marks = deferred.filter_marks.take();
         let sources_ref = &deferred.sources;
         let stride = deferred.stride;
         let survivors_ref = &deferred.survivors;
@@ -10007,10 +9984,17 @@ impl Engine {
         let null_value = Value::Null;
         let mut cell_refs: Vec<&Value> = Vec::with_capacity(projection.len());
         let mut count: usize = 0;
+        let mut notices = if derived.is_some() {
+            self.pick_derived_rows(stmt, filter_marks);
+            self.row_notices(stmt, n_surv)
+        } else {
+            self.filter_notices(filter_marks.as_ref())
+        };
         for surv_i in 0..n_surv {
             if surv_i.is_multiple_of(256) {
                 cancel.check()?;
             }
+            notices.before_row(surv_i);
             let tuple = &survivors_ref[surv_i * stride..(surv_i + 1) * stride];
             cell_refs.clear();
             for &(k, col_in_src) in &proj_decomposed {
@@ -10299,6 +10283,7 @@ impl Engine {
         // scan from the projection, which carries the source column's
         // byte-wise-ness; see `FoldSpec`.
         let distinct_mask = fold_mask(&projection);
+        let mut marks = self.row_mark_recorder(stmt);
         for surv_i in 0..n_surv {
             let tuple = &survivors_ref[surv_i * stride..(surv_i + 1) * stride];
             let row = &refs[surv_i];
@@ -10419,10 +10404,12 @@ impl Engine {
             };
             budget.charge(approx_row_bytes(&out_row))?;
             tagged.push((order_keys, out_row));
+            self.mark_row(&mut marks, surv_i);
             if let Some((k, descs)) = &topk_stream {
                 topk_trim(&mut tagged, *k, descs);
             }
         }
+        self.finish_row_marks(marks);
         if !stmt.order_by.is_empty() {
             // v7.38 元机制 D acceptor — see other call site above.
             let keep = if self.env_cfg().disable_topk {
@@ -11632,29 +11619,10 @@ pub(crate) fn value_to_order_key(v: &Value) -> Result<OrderKey, EngineError> {
         Value::Timestamp(t) => return Ok(OrderKey::Int(i128::from(*t))),
         Value::Time(us) => return Ok(OrderKey::Int(i128::from(*us))),
         Value::Year(y) => return Ok(OrderKey::Int(i128::from(*y))),
-        // v7.39.13 — the UTC instant is only HALF the key.
-        //
-        // This ordered by the instant alone, so the values that share
-        // one were called equal and a stable sort then returned them in
-        // insertion order — an answer, not a tie-break. Measured on
-        // PostgreSQL 18.6 against this engine, six rows, one column:
-        //
-        // ```text
-        //   PG 18.6        SPG 7.39.12
-        //   07:00:00+01    07:00:00+01
-        //   06:59:59+00    06:59:59+00
-        //   09:00:00+02    07:00:00+00   <- the four that share
-        //   07:00:00+00    02:00:00-05      07:00 UTC, in the
-        //   02:00:00-05    09:00:00+02      order they were written
-        //   01:00:00-06    01:00:00-06
-        // ```
-        //
-        // PostgreSQL breaks the tie by OFFSET DESCENDING, and
-        // `'07:00:00+00' = '02:00:00-05'` is FALSE there. Shifting the
-        // instant left by 32 bits leaves room for the offset underneath
-        // it — `i128` holds both exactly, where `i64` could not — and
-        // `compare` in `eval::binop` orders the same pair the same way,
-        // from the same measurement.
+        // the UTC instant is only half the key: PG breaks a tie between
+        // equal instants by offset descending (`'07:00:00+00' =
+        // '02:00:00-05'` is false there), so the offset sits under the
+        // instant shifted 32 bits, as `compare` in `eval::binop` orders it
         Value::TimeTz { us, offset_secs } => {
             return Ok(OrderKey::Int(i128::from(spg_storage::timetz_sort_key(
                 *us,
@@ -14767,18 +14735,6 @@ fn validate_aggregate_placement(stmt: &SelectStatement) -> Result<(), EngineErro
     Ok(())
 }
 
-/// v7.39 (read01 round 78) — an SRF may sit ANYWHERE inside a target-list
-/// expression, not only as the whole item: `upper(unnest(a))`, `unnest(a) + 10`,
-/// `'x:' || unnest(a)`, `(regexp_matches(s, p, 'g'))::text`. PG evaluates the SRF
-/// to a set and then applies the enclosing expression once per element. SPG only
-/// ever recognised an SRF that WAS the item, so everything above died on
-/// "unknown function unnest" — the set-returning call, wrapped in anything at
-/// all, fell through to the scalar function dispatcher which has no such name.
-///
-/// Each SRF node is lifted out into a synthetic column (`__srf_k`), the tree is
-/// rewritten to read that column, and the rewritten expression is evaluated once
-/// per output row against the input row extended with the lifted values. The
-/// lift is by VALUE, not by literal: a text[] or a jsonb keeps its type exactly.
 /// Whether an ORDER BY key is a computed select-list item. The sorted lanes
 /// build keys from the source row and project when they emit, which would
 /// run such an item twice (a `nextval` would advance twice).
@@ -14856,16 +14812,11 @@ pub(crate) fn expr_contains_builtin_srf(e: &spg_sql::ast::Expr) -> bool {
     found
 }
 
-/// v7.39 (round 599) — everything about a target-list SRF that does not
-/// depend on the row.
-///
-/// `expand_srf_row` derived all of this again for EVERY input row: it cloned
-/// each SRF-bearing projection expression, walked and rewrote the tree,
-/// formatted a `__srf_N` name per node, and copied the whole column schema.
-/// A counting allocator put the path at 24 allocations per input row for a
-/// single-element `unnest`, against 0 for the same scan without one — 211 MB
-/// where the plain scan took 4.3 — and the shape held whatever the array
-/// contained, which is what invariant work looks like.
+/// Everything about a target-list SRF that does not depend on the row. An
+/// SRF may sit anywhere inside an item (`upper(unnest(a))`, `unnest(a) + 10`):
+/// each SRF node is lifted into a synthetic column (`__srf_k`) by value, the
+/// item rewritten to read it, and evaluated once per output row. Built once,
+/// not per input row.
 struct SrfPlan {
     /// The lifted SRF calls, in slot order.
     nodes: alloc::vec::Vec<spg_sql::ast::Expr>,

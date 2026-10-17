@@ -16,14 +16,9 @@ use crate::{
     resolve_order_by_position, rewrite_clock_calls, substitute_placeholders,
 };
 
-/// 9.0.0 — a SELECT prepared for the streaming read path, and whether
-/// preparing it folded a clock call.
-///
-/// A folded statement holds an instant, so a caller that caches the AST
-/// by SQL text must not cache this one: over the PostgreSQL wire
-/// `SELECT localtimestamp` answered the same microsecond for the life
-/// of the connection, because the cache's own list of clock names was
-/// six of the sixteen the folder knows.
+/// A SELECT prepared for the streaming read path, and whether preparing it
+/// folded a clock call: a folded statement holds an instant, so a cache
+/// keyed by SQL text must not keep it.
 #[derive(Debug, Clone)]
 pub struct PreparedSelect {
     pub stmt: spg_sql::ast::SelectStatement,
@@ -31,13 +26,8 @@ pub struct PreparedSelect {
 }
 
 impl Engine {
-    /// v7.11.1 — execute a read-only SQL statement against a
-    /// `CatalogSnapshot` without touching this engine. Same
-    /// semantics as `execute_readonly` but parameterised on the
-    /// snapshot's catalog. Reject DDL/DML the same way
-    /// `execute_readonly` does. Static-on-Self so the caller can
-    /// dispatch without holding an `Engine` borrow alongside the
-    /// snapshot.
+    /// `execute_readonly` against a `CatalogSnapshot`, without an `Engine`
+    /// borrow alongside it; DDL and DML are refused the same way.
     pub fn execute_readonly_on_snapshot(
         snapshot: &CatalogSnapshot,
         sql: &str,
@@ -124,13 +114,8 @@ impl Engine {
         describe::describe_prepared(stmt, &snapshot.catalog)
     }
 
-    /// v7.18 — does this SQL string classify as read-only? Parses
-    /// `sql` with the engine parser and consults
-    /// `Statement::is_readonly()`. A parse error returns `false`
-    /// (route to the writer path so the user sees the canonical
-    /// parse error from the writer's simple-query dispatch).
-    /// Static-on-Self so the spg-sqlx connection layer can ask
-    /// without an `Engine` borrow.
+    /// Whether `sql` parses to a read-only statement. A parse error answers
+    /// `false`, so the writer path reports it as it always does.
     #[must_use]
     pub fn is_readonly_sql(sql: &str) -> bool {
         parser::parse_statement(sql)
@@ -196,12 +181,28 @@ impl Engine {
         s: &spg_sql::ast::SelectStatement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
+        self.execute_readonly_select_prepared_by_row(s, cancel)
+            .map(|(result, _)| result)
+    }
+
+    /// The same, with the notices held back for a host that sends each one
+    /// ahead of its row: `RowNotices::before_row` releases them.
+    pub fn execute_readonly_select_prepared_by_row(
+        &self,
+        s: &spg_sql::ast::SelectStatement,
+        cancel: CancelToken<'_>,
+    ) -> Result<(QueryResult, crate::row_notices::RowNotices<'_>), EngineError> {
         cancel.check()?;
         self.install_statement_names();
-        // one clock reading for this statement (`Engine::begin_statement`)
         let _stmt_clock = self.begin_statement();
         let s = &*self.zone_folded(s);
-        self.exec_select_cancel(s, cancel)
+        self.arm_row_marks(s);
+        let result = self.exec_select_cancel(s, cancel)?;
+        let rows = match &result {
+            QueryResult::Rows { rows, .. } => rows.len(),
+            _ => 0,
+        };
+        Ok((result, self.row_notices(s, rows)))
     }
 
     /// A streamed SELECT whose per-row scratch lives in the caller's
@@ -230,14 +231,8 @@ impl Engine {
         // gate. Check here too.
         self.take_select_locks(s)?;
         self.acl_check_select(s)?;
-        // v7.39.2 — and the same for the unknown-column check, for the same
-        // reason and found the same way. `SELECT a FROM t WHERE nosuch = 1`
-        // over an EMPTY table answered zero rows on the PostgreSQL wire
-        // while raising in-process and on the MySQL wire: this path is
-        // streamable and `GROUP BY` / `HAVING` are not, so the same
-        // statement answered two ways depending on which executor its
-        // shape reached.
-        // 9.0.0 (N14) — the ONE list; see `Engine::validate_before_scan`.
+        // and the unknown-column checks: over an empty table this path
+        // answered zero rows where the others raise
         self.validate_before_scan(s)?;
         if crate::scalarsq_streaming::is_scalarsq_streaming_shape(s) {
             return self.exec_scalarsq_streaming(s, cancel, arena, emit);
@@ -321,12 +316,14 @@ impl Engine {
         if let Some(n) = self.try_index_only_stream(s, &mut emit)? {
             return Ok(n);
         }
+        self.arm_row_marks(s);
         let QueryResult::Rows { columns, rows } = self.exec_select_cancel(s, cancel)? else {
             return Err(EngineError::Unsupported(
                 "streaming SELECT got a non-Rows result".into(),
             ));
         };
-        crate::execute::emit_materialised(&columns, &rows, cancel, &mut emit)
+        let notices = self.row_notices(s, rows.len());
+        crate::execute::emit_materialised(&columns, &rows, notices, cancel, &mut emit)
     }
 
     pub fn execute_readonly_select_streaming<F>(
@@ -370,13 +367,8 @@ impl Engine {
                 "execute_readonly_select_streaming: not a SELECT".into(),
             ));
         };
-        // Streaming fast path: joined non-aggregate projection of
-        // bound columns. Falls back to the materialising path inside
-        // `try_exec_joined_streaming` returning None for any shape
-        // that needs the full result (aggregate, ORDER BY, DISTINCT,
-        // subqueries, etc.) — the caller's `Vec<Row<'static>>` round-trip
-        // still wins because Engine::execute path keeps materialising.
-        // v7.39.2 — before the shortcut, for the reason above.
+        // a joined projection of bound columns streams; any shape that
+        // needs the whole result falls back to the materialising path
         self.validate_before_scan(&s)?;
         if !crate::expr_tree_has_subquery(&s)
             && let Some(n) = self.try_exec_joined_streaming(&s, cancel, &mut emit)?
@@ -386,12 +378,14 @@ impl Engine {
         // Fall back: materialise then iterate. Mirrors the bottom
         // half of `exec_select_streaming` (execute.rs) but at the
         // read path — no `&mut self`, no `current_tx` flip.
+        self.arm_row_marks(&s);
         let QueryResult::Rows { columns, rows } = self.exec_select_cancel(&s, cancel)? else {
             return Err(EngineError::Unsupported(
                 "streaming SELECT got a non-Rows result".into(),
             ));
         };
-        crate::execute::emit_materialised(&columns, &rows, cancel, &mut emit)
+        let notices = self.row_notices(&s, rows.len());
+        crate::execute::emit_materialised(&columns, &rows, notices, cancel, &mut emit)
     }
 
     /// v4.5 — read path with cooperative cancellation. Token's

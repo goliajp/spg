@@ -215,6 +215,8 @@ mod role_create;
 mod role_directory;
 mod role_membership;
 mod role_rename;
+pub(crate) mod row_marks;
+pub mod row_notices;
 mod row_redo;
 mod row_typeof;
 mod rule_recursion;
@@ -1432,6 +1434,7 @@ pub struct Engine {
     pub(crate) parallel_runner: ParallelRunnerSlot,
     /// Notices expressions raise (with `&self`), drained by `take_notices` or a stream.
     pub(crate) eval_notices: crate::eval_notices::Raised,
+    pub(crate) row_marks: crate::sync::Lock<crate::row_marks::RowMarks>,
     /// 9.2.0 — the committed database every connection reads: the base
     /// catalog, its version bookkeeping, roles, publications, statistics.
     /// See [`crate::world`].
@@ -1611,22 +1614,11 @@ pub struct Engine {
     pub(crate) tz_abbrev_fn: Option<TzAbbrevFn>,
     /// v7.39 (round 502) — see [`TzAllFn`].
     pub(crate) tz_all_fn: Option<TzAllFn>,
-    /// v7.38 (read01 P3.19) — what each transaction has done to its
-    /// session's settings, PER TRANSACTION SLOT: the settings before its
-    /// first change (ROLLBACK), the ones its plain `SET`s leave (COMMIT),
-    /// and one pair per open savepoint (`ROLLBACK TO`). See
-    /// `transaction::TxGucs`; until 9.2.0 this was an undo log of `SET
-    /// LOCAL` alone, and a plain `SET` survived a ROLLBACK.
-    ///
-    /// v7.39 — this was one `Vec` for the whole Engine while the values
-    /// it restores live in the per-connection `SessionBag`, so a server
-    /// with two connections replayed one connection's undo log into
-    /// another's session: measured, connection A committed a
-    /// transaction of its own and came out holding `app.k = 'Bvalue'`,
-    /// a value only connection B had ever written. Keyed by `TxId` now,
-    /// like `tx_writer_versions` — per-slot state that must outlive the
-    /// removal of the slot's `TxState`, which every COMMIT path does
-    /// before it reverts these.
+    /// What each transaction has done to its session's settings, per
+    /// transaction slot (`transaction::TxGucs`): the settings before its
+    /// first change, the ones its plain `SET`s leave, one pair per open
+    /// savepoint. Keyed by `TxId`, since the values live in each
+    /// connection's own session, and it outlives the slot's `TxState`.
     pub(crate) tx_gucs: BTreeMap<TxId, crate::transaction::TxGucs>,
     /// v7.12.7 — depth counter for trigger-emitted embedded SQL.
     /// Each time the engine executes a `DeferredEmbeddedStmt` it
@@ -1879,6 +1871,7 @@ impl Engine {
             stat_keys: crate::lru_map::LruMap::default(),
             rel_lock_waiting: core::sync::atomic::AtomicBool::new(false),
             eval_notices: crate::eval_notices::Raised::default(),
+            row_marks: crate::sync::Lock::default(),
             stmt_table_wants: crate::sync::Lock::new(Vec::new()),
             epq: hashbrown::HashMap::new(),
             observed: None,
@@ -2359,6 +2352,7 @@ impl Engine {
             stat_keys: crate::lru_map::LruMap::default(),
             rel_lock_waiting: core::sync::atomic::AtomicBool::new(false),
             eval_notices: crate::eval_notices::Raised::default(),
+            row_marks: crate::sync::Lock::default(),
             stmt_table_wants: crate::sync::Lock::new(Vec::new()),
             epq: hashbrown::HashMap::new(),
             observed: None,
@@ -2548,6 +2542,7 @@ impl Engine {
                     stat_keys: crate::lru_map::LruMap::default(),
                     rel_lock_waiting: core::sync::atomic::AtomicBool::new(false),
                     eval_notices: crate::eval_notices::Raised::default(),
+                    row_marks: crate::sync::Lock::default(),
                     stmt_table_wants: crate::sync::Lock::new(Vec::new()),
                     epq: hashbrown::HashMap::new(),
                     observed: None,
