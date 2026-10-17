@@ -3860,11 +3860,7 @@ impl Engine {
             // row (PG sorts AFTER the expansion); one that names a source
             // column the query does not project is evaluated on the input row
             // it came from, which is what `srf_order_output_cols` decides.
-            let out_cols = if srf_idxs.is_empty() {
-                alloc::vec![None; order_by.len()]
-            } else {
-                srf_order_output_cols(&order_by, &projection)
-            };
+            let out_cols = srf_order_output_cols(&order_by, &projection);
             let mut indexed: alloc::vec::Vec<(usize, Vec<Value<'static>>)> = projected_rows
                 .iter()
                 .enumerate()
@@ -4098,11 +4094,9 @@ impl Engine {
         // and what the other two synthetic-source tails already did.
         let order_by = resolve_positional_order_by(&stmt.order_by, &projection);
         if !order_by.is_empty() {
-            let out_cols = if srf_idxs.is_empty() {
-                alloc::vec![None; order_by.len()]
-            } else {
-                srf_order_output_cols(&order_by, &projection)
-            };
+            // a key that is an item reads the item's value: run again, a
+            // volatile call (`nextval`) would advance twice
+            let out_cols = srf_order_output_cols(&order_by, &projection);
             let mut indexed: alloc::vec::Vec<(usize, Vec<Value<'static>>)> = projected_rows
                 .iter()
                 .enumerate()
@@ -4729,32 +4723,10 @@ impl Engine {
         if let Some(done) = self.try_from_shape_paths(stmt, from, cancel)? {
             return Ok(done);
         }
-        // NOT hooked up. `try_spill_sorted_scan` is written, correct and
-        // tested — eight ORDER BY shapes byte-identical spilled against
-        // in-memory, with 103 runs opened to prove the spill ran — and it
-        // loses on wall clock, which is a hard stop whatever the memory
-        // buys. Measured round 865, same psql client both sides, same
-        // machine, row counts verified, and both sides confirmed to be
-        // doing an external merge rather than an indexed walk:
-        //
-        //   PG18        178.7 - 187.0 ms   Sort Method: external merge, 85 MB
-        //   SPG spilled 269.7 - 299.6 ms   33 spill files at peak
-        //
-        // Non-overlapping, about 1.55x. Re-enable by restoring the call
-        // below once that closes; nothing else has to change, which is
-        // the point of it being a separate path.
-        //
-        //   if let Some(done) = self.try_spill_sorted_scan(stmt, from, cancel)? {
-        //       return Ok(done);
-        //   }
-        //
-        // v7.37 (round 882) — this walk stays unhooked, but its streaming
-        // twin `try_spill_sorted_stream` IS hooked, above the ORDER BY
-        // bail in `try_exec_joined_streaming`. Collecting the answer was
-        // most of what this one cost: handing rows over as the merge
-        // produces them holds peak to the budget plus one row, and the
-        // wall clock lands inside PG18's range rather than 1.55x outside
-        // it. Numbers in `extsort.rs`'s header.
+        // `try_spill_sorted_scan` is not hooked up: correct, but slower than
+        // PG's external merge because it collects the answer. Its streaming
+        // twin `try_spill_sorted_stream` is hooked, in
+        // `try_exec_joined_streaming`.
         let primary = &from.primary;
         // v7.39 (round 244) — a sequence is selectable as a one-row relation
         // in PG (`SELECT last_value FROM seq` — psql's \d and several ORMs
@@ -5829,12 +5801,9 @@ impl Engine {
         let order_by = resolve_positional_order_by(&stmt.order_by, &projection);
         if !order_by.is_empty() {
             // v7.39 (round 621) — one entry per OUTPUT row, since a target-list
-            // SRF makes more of them than there were inputs.
-            let out_cols = if srf_idxs.is_empty() {
-                alloc::vec![None; order_by.len()]
-            } else {
-                srf_order_output_cols(&order_by, &projection)
-            };
+            // SRF makes more of them than there were inputs; a key that is an
+            // item reads its value rather than running it again
+            let out_cols = srf_order_output_cols(&order_by, &projection);
             let mut indexed: alloc::vec::Vec<(usize, Vec<Value<'static>>)> = projected_rows
                 .iter()
                 .enumerate()
@@ -6948,6 +6917,14 @@ impl Engine {
             Vec::new()
         };
         let srf_key_bound: Vec<Option<usize>> = (0..order_by.len()).map(Some).collect();
+        // a key that is a computed item reads the item's projected value: run
+        // again, a volatile call (`nextval`) would run twice
+        let item_order_cols: Vec<Option<usize>> = srf_order_output_cols(&order_by, &projection)
+            .into_iter()
+            .map(|c| c.filter(|&j| !matches!(projection[j].expr, Expr::Column(_))))
+            .collect();
+        let keys_after_projection =
+            srf_position.is_none() && item_order_cols.iter().any(Option::is_some);
         // v7.37.x (docker-fair SCALARSQ attack) — early-limit gate for
         // the no-ORDER-BY-no-DISTINCT-no-TIES-no-SRF-no-WHERE shape.
         // Hoisted above the closure so the projection-eval path can
@@ -7148,6 +7125,7 @@ impl Engine {
             let order_keys = if order_by.is_empty()
                 || stmt.distinct
                 || srf_position.is_some()
+                || keys_after_projection
                 // v7.38.19 — the branch below builds whatever key it
                 // needs from the projected values, collation included,
                 // so nothing has to be built here for it.
@@ -7369,7 +7347,8 @@ impl Engine {
                     &mut proj_buf,
                     proj_pool.pop().unwrap_or_default(),
                 ));
-                let order_keys = if stmt.distinct && !order_by.is_empty() {
+                let order_keys = if (stmt.distinct || keys_after_projection) && !order_by.is_empty()
+                {
                     // v7.38.13 — `&order_bound`, not `&[]`. Round 582 added
                     // the bound-cell path precisely so an ORDER BY key that
                     // names a column is READ instead of evaluated, and the
@@ -7386,6 +7365,23 @@ impl Engine {
                             &unbound,
                             &order_colls,
                             row,
+                            &ctx,
+                            &mut buf,
+                        )?;
+                    } else if keys_after_projection {
+                        let base = row.values.len();
+                        let bound: Vec<Option<usize>> = item_order_cols
+                            .iter()
+                            .zip(&order_bound)
+                            .map(|(item, col)| item.map(|j| base + j).or(*col))
+                            .collect();
+                        let mut both = row.values.clone();
+                        both.extend(out.values.iter().cloned());
+                        crate::orderby::build_order_keys_bound(
+                            &order_by,
+                            &bound,
+                            &order_colls,
+                            &Row::new(both),
                             &ctx,
                             &mut buf,
                         )?;
@@ -8358,6 +8354,7 @@ impl Engine {
             .items
             .iter()
             .any(|i| matches!(i, SelectItem::Expr { expr, .. } if self.expr_contains_srf(expr)))
+            || sorts_by_computed_item(stmt)
         {
             return true;
         }
@@ -8455,33 +8452,11 @@ impl Engine {
                 return None;
             }
         }
-        // r1046 — a nullable key no longer refuses the walk; it changes
-        // what the walk has to do. A NULL key is not in the btree, so
-        // walking alone would silently drop those rows — the r1020
-        // defect, which shipped once. The walk emits them separately, at
-        // the end SQL puts them.
-        //
-        // Refusing was costing every nullable indexed column a 3.4x:
-        // `SELECT id FROM t ORDER BY b` over 400,000 rows measured
-        // 72.0 ms with the column nullable and 20.2 with the same data
-        // under NOT NULL. `NOT NULL` is not the default, so that was the
-        // common case paying for the uncommon one.
-        // v7.39.11 — the walk comes out in the tree's order, so it may
-        // only take an ORDER BY whose order that IS.
-        //
-        // The B-tree walks in BYTE order unless the column's keys are
-        // ICU sort keys. `try_pk_walk_top_n` has asked this since
-        // v7.38.18; this gate never did, and the answer changed when an
-        // index appeared. Measured on `alpha / Beta / GAMMA / delta`
-        // over a MySQL-dialect session, `SELECT t FROM s ORDER BY t`:
-        //
-        //   no index   alpha Beta delta GAMMA   (MySQL's own order)
-        //   indexed    Beta GAMMA alpha delta   (bytes)
-        //
-        // No row is wrong and nothing raises; only the order changes,
-        // and it changes because an index exists. Ordering is the one
-        // thing a walk contributes, so when it is the wrong ordering
-        // there is nothing left to keep.
+        // r1046 — a nullable key takes the walk too: NULL keys are not in the
+        // btree, so the walk emits them separately, where SQL puts them.
+        // v7.39.11 — the walk comes out in the tree's (byte) order unless the
+        // keys are ICU sort keys, so it takes only an ORDER BY whose order
+        // that is; otherwise an index's existence would reorder the answer.
         let order_col = cols.get(order_pos)?;
         if crate::index_access::collated_column(order_col, table.db_collation()).is_none()
             && !crate::collate::column_key_is_bytewise(order_col, self.sess().speaks_mysql)
@@ -8930,28 +8905,10 @@ impl Engine {
     /// r1031 — `ORDER BY` over NOT NULL integer columns, sorted without
     /// building an `OrderKey` vector per row.
     ///
-    /// The row-returning sorted scan allocates twice per row: one
-    /// `Vec<OrderKey>` for the sort keys and one `Vec<Value>` for the
-    /// projection. Counted over 400 k rows (r1030,
-    /// `docs/PERF_SORTED_SCAN_ALLOCATIONS_2026-08-15.md`), that is 800,067
-    /// allocations and 208 MB of traffic for an answer of four hundred
-    /// thousand integers.
-    ///
-    /// The key half is pure ceremony on this shape.
-    /// `sort_tagged_by_inline_int_key` already sorts indices rather than
-    /// rows, so the per-row vector is built, has one integer taken out of
-    /// it, and is then dragged through the permutation — it exists to carry
-    /// a number the row's column already held. This lane carries the number
-    /// instead, in a fixed-size array that lives inside the buffer element
-    /// and allocates nothing. Same idea as the predicate VM's integer lane.
-    ///
-    /// Declines to `None` for anything it does not cover, and every caller
-    /// falls through to the general path, so the gate list is the
-    /// specification.
-    ///
-    /// Ties: equal keys keep scan order, as the stable sort on the general
-    /// path does. Rows that tie on every ORDER BY term are entitled to any
-    /// order among themselves either way — see `STABILITY.md`.
+    /// The general sorted scan builds an `OrderKey` vector per row only to
+    /// take one integer back out of it; this lane carries the integer in a
+    /// fixed array instead. It declines (`None`) anything it does not cover,
+    /// and equal keys keep scan order, as the stable general sort does.
     fn try_int_key_sorted_stream<F>(
         &self,
         stmt: &SelectStatement,
@@ -9003,6 +8960,7 @@ impl Engine {
             .items
             .iter()
             .any(|i| matches!(i, SelectItem::Expr { expr, .. } if self.expr_contains_srf(expr)))
+            || sorts_by_computed_item(stmt)
         {
             return Ok(None);
         }
@@ -9300,6 +9258,7 @@ impl Engine {
             .items
             .iter()
             .any(|i| matches!(i, SelectItem::Expr { expr, .. } if self.expr_contains_srf(expr)))
+            || sorts_by_computed_item(stmt)
         {
             return Ok(None);
         }
@@ -9695,34 +9654,11 @@ impl Engine {
         // One snapshot for the whole scan, as the materialising path takes.
         let snapshot = self.current_snapshot();
 
-        // v7.39 (round 970) — ask the indices BEFORE walking the table.
-        //
-        // This walk had no index step at all, and it is preferred over the
-        // materialising path, which does have one (`pick_indexed_rows` ->
-        // `try_index_seek`). So a primary-key point lookup — the commonest
-        // statement there is — read every row: measured on 500k rows,
-        // `SELECT * FROM big WHERE id = 250000` took 14.947 ms against
-        // PG18.4's 0.172 ms, and the cost tracked the TABLE (1k 0.315 ms,
-        // 10k 1.660, 100k 3.518), which is not what O(log n) looks like.
-        //
-        // The control that named it: `... OFFSET 0` — semantically the same
-        // query — answered in 0.159 ms, because OFFSET is one of the shape
-        // gates that declines this walk and sends the statement to the path
-        // that seeks. `LIMIT 1` and `GROUP BY` did the same. The three have
-        // no semantics in common; what they share is making this function
-        // stand down.
-        //
-        // The seek only NARROWS: every candidate still goes through the
-        // full WHERE below, exactly as the mutation paths use it, so a
-        // partial index match cannot change an answer. Positions come back
-        // already visibility-filtered and already capped at a quarter of the
-        // table (round 490), so a seek can never cost more than the scan it
-        // replaces, and `None` means "walk the table" as before.
-        //
-        // Sorted because the scan would have produced table order and the
-        // index produces key order. Without an ORDER BY neither is promised,
-        // but a walk that silently reorders its answer when an index happens
-        // to exist is a difference nobody asked for.
+        // v7.39 (round 970) — ask the indices before walking the table, or a
+        // primary-key lookup reads every row. The seek only narrows: every
+        // candidate still meets the full WHERE, positions come back visible
+        // and capped at a quarter of the table, and are sorted back into
+        // table order so an index's existence does not reorder the answer.
         let seek_positions: Option<Vec<usize>> = stmt.where_.as_ref().and_then(|w| {
             crate::index_access::try_index_seek_positions(
                 w,
@@ -9952,33 +9888,11 @@ impl Engine {
         {
             return Ok(None);
         }
-        // v7.37 (round 831) — a joinless FROM over a plain stored table
-        // never needs the deferred structure, and building one costs the
-        // whole table. `materialise_table_ref_filtered` clones every row
-        // into a `Vec<Row<'static>>` before anything is filtered or
-        // projected, so peak cost tracks the TABLE, not the result:
-        // measured over 300k rows of 200 bytes, `SELECT id FROM big` and
-        // `SELECT pad FROM big` both cost +107 MB over baseline, the narrow
-        // projection saving nothing, while an arithmetic projection — which
-        // the shape gates decline, so it materialises through the ordinary
-        // executor — cost +21 MB.
-        //
-        // Scanning in batches and releasing each one is what `cursor_fill`
-        // already does for a lazy cursor, and it is the same walk: resume
-        // from a slot, take visible rows, evaluate, hand them over, drop
-        // them. Round 800's finding stands and is why this reads rows OUT
-        // rather than seeding the join by index — touching the stored
-        // `PersistentVec` in place makes the whole table resident, which is
-        // worse than the copy. Each batch is copied, then freed.
-        // v7.40.10 — the complete question, asked once.
-        //
-        // This named four of the seven slots a FROM item can carry, so
-        // `jsonb_each_text`, `ROWS FROM` and `JSON_TABLE` fell into a
-        // path that looks the item up as a table: `SELECT * FROM
-        // jsonb_each_text('{"a":1}'::jsonb)` answered `relation
-        // "jsonb_each_text" does not exist` over the extended protocol,
-        // while `count(*)` over the same item answered and the simple
-        // query protocol answered. See `TableRef::names_a_relation`.
+        // v7.37 (round 831) — a joinless FROM over a plain stored table scans in
+        // batches, each copied and freed, rather than materialising the whole
+        // table (touching the stored rows in place keeps them all resident).
+        // v7.40.10 — whether the item names a relation, asked of every slot a
+        // FROM item can carry (`TableRef::names_a_relation`).
         if from.joins.is_empty()
             && from.primary.names_a_relation()
             && from.primary.as_of_segment.is_none()
@@ -10265,6 +10179,10 @@ impl Engine {
         )?;
         // a position names the Nth column `*` expanded to
         let order_by = resolve_positional_order_by(&stmt.order_by, &projection);
+        let item_keys: Vec<Option<usize>> = srf_order_output_cols(&order_by, &projection)
+            .into_iter()
+            .map(|c| c.filter(|&j| !matches!(projection[j].expr, Expr::Column(_))))
+            .collect();
         // v7.39 (round 734) — a set-returning projection over a JOIN.
         // This executor's projection loop treats every item as a scalar,
         // so `SELECT unnest(ARRAY[a.id, b.g]) FROM a JOIN b …` died with
@@ -10475,6 +10393,26 @@ impl Engine {
             }
             let order_keys = if stmt.order_by.is_empty() {
                 Vec::new()
+            } else if item_keys.iter().any(Option::is_some) {
+                // a key that is a computed item reads the item's value: run
+                // again, a volatile call (`nextval`) would advance twice
+                let mrow = materialised.as_deref().expect("materialised for order by");
+                let base = mrow.values.len();
+                let bound: Vec<Option<usize>> =
+                    item_keys.iter().map(|c| c.map(|j| base + j)).collect();
+                let mut vals = mrow.values.clone();
+                vals.extend(out_row.values.iter().cloned());
+                let mut keys = Vec::new();
+                let both = Row::new(vals);
+                crate::orderby::build_order_keys_bound(
+                    &order_by,
+                    &bound,
+                    &[],
+                    &both,
+                    &ctx,
+                    &mut keys,
+                )?;
+                keys
             } else {
                 let mrow = materialised.as_deref().expect("materialised for order by");
                 build_order_keys(&order_by, mrow, &ctx)?
@@ -14378,24 +14316,10 @@ impl crate::Engine {
     /// v7.40.11 — every FROM item that NAMES a relation names one that
     /// exists.
     ///
-    /// The read path gets this for free: it looks the name up when it
-    /// goes to read the rows, and says `relation "x" does not exist`.
-    /// Describe never reads rows, so it said nothing at all — a client
-    /// that prepared a statement against a table it had misspelled was
-    /// told Parse succeeded and found out one round trip later, and a
-    /// tool that only ever Describes was never corrected.
-    ///
-    /// PostgreSQL runs this analysis at Parse (`PREPARE p AS SELECT *
-    /// FROM no_such_table` is an error there, measured on 18.6), which
-    /// is the point this is called from.
-    ///
-    /// The accepted half is the load-bearing half. A name in FROM
-    /// reaches its rows by six routes — a table, a view, a sequence, a
-    /// CTE in scope, a synthesised `pg_catalog`/`information_schema`
-    /// view, one of the [`META_VIEWS`] built inside its own `exec_*` —
-    /// and refusing a name that any of them would have resolved turns a
-    /// working query into a Parse error. So the check only fires when
-    /// every route has been asked and all of them said no.
+    /// Describe reads no rows, so without this a misspelled table passed
+    /// Parse; PostgreSQL refuses at Parse. A name reaches rows by six routes
+    /// (table, view, sequence, CTE, synthesised catalog view, meta view), and
+    /// the check fires only when every one of them says no.
     ///
     /// # Errors
     /// [`spg_storage::StorageError::TableNotFound`] for the first
@@ -14855,6 +14779,23 @@ fn validate_aggregate_placement(stmt: &SelectStatement) -> Result<(), EngineErro
 /// rewritten to read that column, and the rewritten expression is evaluated once
 /// per output row against the input row extended with the lifted values. The
 /// lift is by VALUE, not by literal: a text[] or a jsonb keeps its type exactly.
+/// Whether an ORDER BY key is a computed select-list item. The sorted lanes
+/// build keys from the source row and project when they emit, which would
+/// run such an item twice (a `nextval` would advance twice).
+fn sorts_by_computed_item(stmt: &SelectStatement) -> bool {
+    let computed = |e: &Expr| !matches!(e, Expr::Column(_));
+    stmt.order_by.iter().any(|o| {
+        stmt.items.iter().enumerate().any(|(i, item)| match item {
+            SelectItem::Expr { expr, .. } if computed(expr) => {
+                *expr == o.expr
+                    || matches!(&o.expr, Expr::Literal(spg_sql::ast::Literal::Integer(n))
+                        if usize::try_from(*n).is_ok_and(|n| n == i + 1))
+            }
+            _ => false,
+        })
+    })
+}
+
 /// v7.39 (read01 round 80) — `ORDER BY <n>` names the Nth OUTPUT column. Three
 /// executors (the single-table scan, the synthetic-table pipeline, and the
 /// unnest FROM path) each evaluated the key as an ordinary expression, where the

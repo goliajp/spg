@@ -576,6 +576,7 @@ fn handle_pg_simple_query(
         const WBUF_FLUSH_WATERMARK: usize = 1 << 20;
         // Factor the emit closure body once so cache-hit and miss
         // paths share the encode logic without duplication.
+        let streamed_notices = engine_lock.streamed_notices();
         let mut emit = |item: spg_engine::StreamItem<'_>| -> Result<(), spg_engine::EngineError> {
             match item {
                 spg_engine::StreamItem::Header(cols) => {
@@ -587,6 +588,11 @@ fn handle_pg_simple_query(
                     r.map_err(|e| spg_engine::EngineError::Unsupported(e.to_string()))
                 }
                 spg_engine::StreamItem::Row(cells) => {
+                    // what computing this row raised goes ahead of it, as on PG
+                    for n in streamed_notices.take() {
+                        send_notice(wbuf, n.severity, &n.message)
+                            .map_err(|e| spg_engine::EngineError::Unsupported(e.to_string()))?;
+                    }
                     if first_row_size.is_none() {
                         let before = wbuf.len();
                         let r = encode_data_row_cells(
@@ -3270,20 +3276,8 @@ fn command_tag(sql: &str, affected: usize) -> String {
 
 /// 8.0.2 — the same, told what an `EXECUTE`'s prepared statement is.
 ///
-/// The tag came from the first word of the SQL TEXT, so `EXECUTE p`
-/// answered `EXECUTE`. PostgreSQL answers with the PREPARED statement's
-/// own tag, and that tag is where a driver reads its row count. Measured
-/// with a raw protocol client against PG 18.6:
-///
-/// ```text
-///   EXECUTE <prepared INSERT>   PG `INSERT 0 1`   SPG `EXECUTE`
-///   EXECUTE <prepared SELECT>   PG `SELECT 1`     SPG `SELECT 1`
-/// ```
-///
-/// SELECT was already right, because a row-returning result is tagged
-/// from its ROWS. The gap was the DML shapes — exactly the ones whose
-/// tag carries a count, so `cursor.rowcount` was unavailable for every
-/// prepared INSERT / UPDATE / DELETE. sentori's §3.25.
+/// PostgreSQL tags `EXECUTE p` with the prepared statement's own tag,
+/// which carries a DML statement's row count (`INSERT 0 1`).
 ///
 /// `None` keeps the old behaviour, which is what the unit tests below
 /// and every non-EXECUTE caller want.
@@ -3543,27 +3537,10 @@ fn ci_contains(b: &[u8], needle: &[u8]) -> bool {
 /// (sequence mutation must hit the engine write lock). Anchored on
 /// `s`/`n`/`c` to early-skip non-candidates.
 fn sql_has_sequence_mutator(b: &[u8]) -> bool {
-    // v7.39 (round 498) — needles and anchors both come from
-    // `spg_engine::MUTATING_CALL_NEEDLES` now.
-    //
-    // This is the OUTERMOST of the three layers that route a SELECT away
-    // from the write path (the round-295 comment above names all three).
-    // It carried its own copy of the list — `setval` / `nextval` /
-    // `currval` / `set_config` — plus an anchor optimisation that only
-    // inspected positions beginning `s`, `n` or `c`. Both had to be
-    // updated for every state-changing function added since, and neither
-    // was: advisory locks start with `p`, large objects and `lastval`
-    // with `l`, MySQL's lock family with `g` / `r` / `i`.
-    //
-    // Measured consequence (`iso_session` T6, over the wire against
-    // PG18): `pg_try_advisory_lock(4981)` answered TRUE on two
-    // connections at once, because the call never reached the registry.
-    // Inside a transaction the same call answered correctly — the write
-    // path was always right; only the routing to it was wrong.
-    //
-    // The anchor table is derived from the needles rather than restated,
-    // so the fast first-byte reject survives without a second list to
-    // keep in step.
+    // v7.39 (round 498) — the outermost of the three layers that route a
+    // state-changing SELECT (`nextval`, advisory locks, …) to the write
+    // path. Needles and the first-byte anchor table both come from
+    // `spg_engine::MUTATING_CALL_NEEDLES`, so there is one list to keep.
     static ANCHORS: std::sync::OnceLock<[bool; 256]> = std::sync::OnceLock::new();
     let anchors = ANCHORS.get_or_init(|| {
         let mut t = [false; 256];
@@ -4749,6 +4726,7 @@ fn handle_execute(
             let mut cols_storage: Vec<ColumnSchema> = Vec::new();
             let wire_style = eng.render_style();
             let wire_tz = eng.session_tz();
+            let streamed_notices = eng.streamed_notices();
             let r = eng.execute_prepared_select_streaming_as(
                 s,
                 cancel,
@@ -4761,15 +4739,22 @@ fn handle_execute(
                         let _ = &cached_row_desc;
                         Ok(())
                     }
-                    spg_engine::StreamItem::Row(cells) => encode_data_row_cells(
-                        stream,
-                        &cols_storage,
-                        cells,
-                        &ext_arena,
-                        &wire_style,
-                        &wire_tz,
-                    )
-                    .map_err(|e| spg_engine::EngineError::Unsupported(e.to_string())),
+                    spg_engine::StreamItem::Row(cells) => {
+                        // what computing this row raised goes ahead of it, as on PG
+                        for n in streamed_notices.take() {
+                            send_notice(stream, n.severity, &n.message)
+                                .map_err(|e| spg_engine::EngineError::Unsupported(e.to_string()))?;
+                        }
+                        encode_data_row_cells(
+                            stream,
+                            &cols_storage,
+                            cells,
+                            &ext_arena,
+                            &wire_style,
+                            &wire_tz,
+                        )
+                        .map_err(|e| spg_engine::EngineError::Unsupported(e.to_string()))
+                    }
                 },
                 // 9.1.0 — the Parse message's text, so a driver's
                 // parameterless SELECT reaches `spg_stat_query` too. This is
@@ -7219,13 +7204,9 @@ fn encode_select_int_response(out: &mut Vec<u8>, n: i64, tx_state: u8) -> std::i
     // body length = 2 + 9 + 4 + 2 + 4 + 2 + 4 + 2 = 29
     // frame total = 1 byte (op 'T') + 4 byte len + 29 body = 34
     //
-    // v7.39 (round 320, V53) — TWO frames, picked by the literal's width.
-    // PG types an integer literal that fits in int4 as `integer` and only
-    // a wider one as `bigint` (`SELECT pg_typeof(1), pg_typeof(2147483648)`
-    // → `integer|bigint`). This path baked OID 20 into the bytes, so the
-    // single most-run query on the wire — `SELECT 1` — described itself as
-    // int8: a driver that maps by OID handed the application a 64-bit
-    // value where PG (and SPG's own engine) give a 32-bit one.
+    // v7.39 (round 320, V53) — two frames, picked by the literal's width:
+    // PG types an integer literal that fits int4 as `integer`, a wider
+    // one as `bigint`.
     #[rustfmt::skip]
     const ROW_DESC_INT8: [u8; 34] = [
         b'T',

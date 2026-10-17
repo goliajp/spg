@@ -1341,6 +1341,7 @@ mod e2e_on_conflict_nothing;
 mod e2e_on_conflict_update;
 mod e2e_on_update_current_timestamp;
 mod e2e_operator_symbols;
+mod e2e_order_by_item_once_920;
 mod e2e_order_by_multi;
 mod e2e_orderby_using_operator;
 mod e2e_overlaps;

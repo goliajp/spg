@@ -157,6 +157,7 @@ mod comment_on;
 mod database_acls;
 mod database_owner;
 mod epq;
+pub mod eval_notices;
 mod host;
 mod host_tz;
 mod join;
@@ -1429,9 +1430,8 @@ pub(crate) struct MaintenanceStats {
 pub struct Engine {
     /// v7.39 (parallel-agg P0) — see [`ParallelRunner`].
     pub(crate) parallel_runner: ParallelRunnerSlot,
-    /// The notices an expression raises while it is evaluated, which holds
-    /// the engine only by `&`; [`Engine::take_notices`] queues them.
-    pub(crate) eval_notices: crate::sync::Lock<Vec<(NoticeSeverity, String)>>,
+    /// Notices expressions raise (with `&self`), drained by `take_notices` or a stream.
+    pub(crate) eval_notices: crate::eval_notices::Raised,
     /// 9.2.0 — the committed database every connection reads: the base
     /// catalog, its version bookkeeping, roles, publications, statistics.
     /// See [`crate::world`].
@@ -1878,7 +1878,7 @@ impl Engine {
             statement_fk_claims: Vec::new(),
             stat_keys: crate::lru_map::LruMap::default(),
             rel_lock_waiting: core::sync::atomic::AtomicBool::new(false),
-            eval_notices: crate::sync::Lock::new(Vec::new()),
+            eval_notices: crate::eval_notices::Raised::default(),
             stmt_table_wants: crate::sync::Lock::new(Vec::new()),
             epq: hashbrown::HashMap::new(),
             observed: None,
@@ -2358,7 +2358,7 @@ impl Engine {
             statement_fk_claims: Vec::new(),
             stat_keys: crate::lru_map::LruMap::default(),
             rel_lock_waiting: core::sync::atomic::AtomicBool::new(false),
-            eval_notices: crate::sync::Lock::new(Vec::new()),
+            eval_notices: crate::eval_notices::Raised::default(),
             stmt_table_wants: crate::sync::Lock::new(Vec::new()),
             epq: hashbrown::HashMap::new(),
             observed: None,
@@ -2547,7 +2547,7 @@ impl Engine {
                     statement_fk_claims: Vec::new(),
                     stat_keys: crate::lru_map::LruMap::default(),
                     rel_lock_waiting: core::sync::atomic::AtomicBool::new(false),
-                    eval_notices: crate::sync::Lock::new(Vec::new()),
+                    eval_notices: crate::eval_notices::Raised::default(),
                     stmt_table_wants: crate::sync::Lock::new(Vec::new()),
                     epq: hashbrown::HashMap::new(),
                     observed: None,
