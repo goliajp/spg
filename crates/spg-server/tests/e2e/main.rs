@@ -461,6 +461,7 @@ mod e2e_outer_whole_row_920;
 mod e2e_owner_checks_920;
 mod e2e_panel_collation_v7395;
 mod e2e_parallel_freezer;
+mod e2e_parameter_privileges_920;
 mod e2e_parse_analysis_wire_v7411;
 mod e2e_parse_in_open_tx_920;
 mod e2e_persistence;

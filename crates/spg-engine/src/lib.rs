@@ -189,6 +189,7 @@ mod operand_types;
 mod orderby;
 mod owned_by;
 mod owned_drop;
+mod parameter_acls;
 mod parsort;
 mod partition;
 mod partition_prune;
@@ -814,16 +815,8 @@ impl SessionTz {
 /// installs a real RNG so production paths never see this).
 pub type SaltFn = fn() -> [u8; 16];
 
-/// v4.5 cooperative cancellation token. A long-running SELECT /
-/// UPDATE / DELETE checks `is_cancelled` at row-loop checkpoints
-/// and bails with `EngineError::Cancelled`. The host
-/// (`spg-server`) creates an `AtomicBool` per query, spawns a
-/// watchdog thread that sets it after `SPG_QUERY_TIMEOUT_MS`,
-/// and passes it via `execute_with_cancel` / `execute_readonly_with_cancel`.
-///
-/// `CancelToken::none()` is a no-op — used by the legacy `execute`
-/// and `execute_readonly` entry points so existing callers don't
-/// change.
+/// A cooperative cancellation token, checked at row-loop checkpoints; the
+/// host sets it on timeout or cancel. `CancelToken::none()` never fires.
 /// Opaque transaction handle from `Engine::alloc_tx_id`, threaded through
 /// `Engine::execute_in`; `IMPLICIT_TX` is the slot `Engine::execute` uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

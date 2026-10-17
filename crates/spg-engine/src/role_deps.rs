@@ -234,6 +234,12 @@ impl Engine {
                 granted,
             );
         }
+        for (oid, name, acl) in cat.parameter_acls() {
+            if names(Some(acl), role) {
+                let what = alloc::format!("parameter {name}");
+                object(&mut out, i64::from(oid), &what, false, true);
+            }
+        }
         let owned = |kind, key: &String| is(cat.object_owner(kind, key), role);
         for name in cat
             .extensions()

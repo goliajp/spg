@@ -65,6 +65,7 @@ const DECLARED: &[(&str, &str)] = &[
     ("pg_init_privs.initprivs", "aclitem[]"),
     ("pg_largeobject_metadata.lomacl", "aclitem[]"),
     ("pg_namespace.nspacl", "aclitem[]"),
+    ("pg_parameter_acl.paracl", "aclitem[]"),
     ("pg_policy.polqual", "pg_node_tree"),
     ("pg_policy.polwithcheck", "pg_node_tree"),
     ("pg_proc.proacl", "aclitem[]"),

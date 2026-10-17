@@ -18365,7 +18365,7 @@ const EMPTY_PG_CATALOGS: &[(&str, &[(&str, DataType)])] = &[
         &[
             ("oid", DataType::BigInt),
             ("parname", DataType::Text),
-            ("paracl", DataType::TextArray),
+            ("paracl", DataType::AclItemArray),
         ],
     ),
     (

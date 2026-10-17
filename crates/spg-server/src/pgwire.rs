@@ -1569,19 +1569,9 @@ fn run_pg_session(
         // statement of the client's choosing, run before the
         // connection is handed over. The value is data here and never
         // meets the parser.
-        for (k, v) in &requested_settings {
-            let stmt = spg_sql::ast::Statement::SetParameter {
-                name: k.clone(),
-                value: spg_sql::ast::SetValue::String(v.clone()),
-                local: false,
-            };
-            if let Err(err) = e.execute_prepared(stmt, &[]) {
-                startup_setting_error = {
-                    let (code, msg) = engine_error_to_wire(&err);
-                    Some((code.into_owned(), msg))
-                };
-                break;
-            }
+        if let Err(err) = e.apply_startup_settings(&requested_settings) {
+            let (code, msg) = engine_error_to_wire(&err);
+            startup_setting_error = Some((code.into_owned(), msg));
         }
     }
     // A setting the server cannot apply refuses the CONNECTION, which

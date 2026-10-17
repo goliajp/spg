@@ -54,6 +54,13 @@ impl Parser {
                     // itself when they really are privileges.
                     _ => self.expect_ident_like()?,
                 };
+                // a parameter's two-word privilege
+                let w = if w.eq_ignore_ascii_case("alter") && self.peek_keyword_ident("system") {
+                    self.advance();
+                    "ALTER SYSTEM".to_string()
+                } else {
+                    w
+                };
                 // v7.39 (read01 round 59) — the optional per-privilege COLUMN
                 // list: `GRANT SELECT (a, b), INSERT (c) ON t TO dan`.
                 let columns = if matches!(self.peek(), Token::LParen) {

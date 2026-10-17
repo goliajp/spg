@@ -16260,8 +16260,8 @@ fn apply_function_dispatch(
         | "has_tablespace_privilege"
         // no foreign servers, wrappers, languages or tablespaces to deny
         | "has_server_privilege"
-        | "has_foreign_data_wrapper_privilege"
-        | "has_parameter_privilege" => Ok(Value::Bool(true)),
+        | "has_foreign_data_wrapper_privilege" => Ok(Value::Bool(true)),
+        "has_parameter_privilege" => privilege_roles::parameter_privilege(args, ctx),
         // v7.39 (read01 pgstatfuncs.c) — pg_backend_pid reports the REAL
         // calling-connection id (the same value pg_stat_activity.pid and
         // BackendKeyData carry), via the host slot; embedded runs → 1.

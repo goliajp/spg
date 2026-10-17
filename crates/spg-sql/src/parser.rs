@@ -1438,10 +1438,10 @@ impl Parser {
                 if lc == "large" {
                     return self.parse_large_object_grant(grant, grant_option, privileges);
                 }
-                if matches!(
-                    lc.as_str(),
-                    "language" | "tablespace" | "foreign" | "parameter"
-                ) {
+                if lc == "parameter" {
+                    return self.parse_parameter_grant(grant, grant_option, privileges);
+                }
+                if matches!(lc.as_str(), "language" | "tablespace" | "foreign") {
                     self.consume_until_statement_boundary();
                     return Ok(finish_grant(
                         grant,

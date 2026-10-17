@@ -38,6 +38,7 @@ mod object_acls;
 mod oid_cursor;
 mod oids;
 mod owner_acls;
+mod parameter_acls;
 mod partitioned;
 pub mod persistent;
 pub mod persistent_btree;
@@ -2312,6 +2313,9 @@ pub mod priv_bits {
     pub const CONNECT: u16 = 1 << 10; // c
     pub const TEMPORARY: u16 = 1 << 11; // T
     pub const EXECUTE: u16 = 1 << 12; // X
+    /// A parameter's: SET it where only a superuser may, ALTER SYSTEM it.
+    pub const SET: u16 = 1 << 13; // s
+    pub const ALTER_SYSTEM: u16 = 1 << 14; // A
     /// Every TABLE privilege — what `GRANT ALL ON <table>` grants and what a
     /// table's owner holds.
     pub const ALL: u16 =
@@ -2324,6 +2328,8 @@ pub mod priv_bits {
     pub const ALL_DATABASE: u16 = CREATE | CONNECT | TEMPORARY;
     /// `GRANT ALL ON FUNCTION` — just `X`.
     pub const ALL_FUNCTION: u16 = EXECUTE;
+    /// `GRANT ALL ON PARAMETER` — `sA`.
+    pub const ALL_PARAMETER: u16 = SET | ALTER_SYSTEM;
 }
 
 /// v7.37.6-B — partition 三态(parent / range child / default child)。
@@ -3785,37 +3791,11 @@ pub(crate) fn compose_multi_key(
     Some(comps.into())
 }
 
-/// v7.38.1 (L12) — component-type gate for multi-column B-trees: every
-/// NON-NULL value of these types keys through
-/// [`IndexKey::from_value_for_column`], so a row can only be absent
-/// from the index when creation raced a type this answer does not
-/// allow. A type answering `false` simply keeps its index on the
-/// leading-column path — a slower plan, never a wrong answer.
-///
-/// v7.39.13 — EXHAUSTIVE, and that is the whole point of rewriting it.
-///
-/// It was a `matches!` over eleven names, so every one of the other
-/// sixty-three `DataType`s answered `false` by falling off the end, and
-/// nothing in the tree could say which of them meant it. Two of the
-/// misses were reported from production as separate defects and were
-/// one hole: `timestamptz` (v7.39.13, sentori's access path) and
-/// `numeric`, which this version's own perf gate caught the same day
-/// with a composite index over `(n numeric, id)` that never became a
-/// composite tree —
-///
-/// ```text
-///   10,000 rows   WHERE n = 1.23 ORDER BY id DESC LIMIT 20
-///     SPG 0.497-0.520 ms   PG 18.6 0.183-0.234 ms
-///   50,000 rows   the same query
-///     SPG 0.975-0.991 ms   PG 18.6 0.195-0.439 ms
-/// ```
-///
-/// Twenty rows behind a seek do not cost twice as much on five times
-/// the table. It was a scan and a sort, exactly as `timestamptz` was.
-///
-/// Written as a match with no wildcard, a new `DataType` does not
-/// compile until someone answers for it. That is the mechanical part;
-/// the arms are grouped by the reason, so the answer is also readable.
+/// Whether every non-NULL value of `ty` keys a multi-column B-tree through
+/// [`IndexKey::from_value_for_column`]; `false` keeps the index on the
+/// leading-column path, slower, never wrong. No wildcard arm, so a new
+/// `DataType` must answer (eleven named types once left `timestamptz` and
+/// `numeric` composite indexes as a scan and a sort).
 pub(crate) fn multi_component_type_ok(ty: DataType) -> bool {
     match ty {
         // v8.0 — `void` is never a column, so never a key component.

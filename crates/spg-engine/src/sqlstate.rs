@@ -245,10 +245,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     } else if msg.contains("must be called before any query")
             // the read-write half of the same rule (25001)
             || msg.contains("must be set before any query")
-            // v7.40.12 — the subtransaction siblings, each with PG's own
-            // verb: "must not be called in a subtransaction", "cannot be
-            // called within a subtransaction", and the read-write one
-            // that names neither. All three measured at 25001.
+            // the subtransaction refusals, each in PG's words, all 25001
             || msg.contains("subtransaction")
             || msg.contains("cannot set transaction read-write mode")
             // PG's PreventInTransactionBlock family — VACUUM, ALTER
@@ -305,10 +302,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             || msg.contains("BIGINT UNSIGNED value is out of range")
     {
         "22003"
-    // v7.39 (round 470) — MySQL's "omitted column has no default"
-    // (1364 / HY000). MySQL-only: a PG session never raises it, so
-    // carrying MySQL's own SQLSTATE here costs a PG client nothing and
-    // lets the mysqlwire errno table find it.
+    // MySQL's "omitted column has no default" (1364 / HY000), MySQL-only
     } else if msg.contains("doesn't have a default value") {
         "HY000"
     // v7.39 (read01 int.c) — PG's 22012 DIVISION_BY_ZERO.
@@ -350,10 +344,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             // v7.39 (read01 round 89) — a missing index is PG's 42704
             // UNDEFINED_OBJECT (DROP INDEX / pg_get_indexdef on a bad name).
             || (msg.contains("index \"") && msg.contains("\" does not exist"))
-            // r1038 — so is an operator class CREATE INDEX names and
-            // pg_opclass does not have. Verified against PG18.4:
-            // `operator class "weird_garbage" does not exist for access
-            // method "gin"`, 42704.
+            // so is an operator class CREATE INDEX names and pg_opclass lacks
             || msg.contains("operator class \"")
             // and a GUC name nothing recognises: `SHOW spam_x` is 42704 on PG 18.6
             || msg.contains("unrecognized configuration parameter \"")
@@ -362,6 +353,12 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
                 && msg.ends_with("\" does not exist"))
     {
         "42704"
+    // a parameter this session may not change now
+    } else if strip_error_class(&msg).starts_with("parameter \"")
+        && (msg.contains("\" cannot be changed")
+            || msg.ends_with("cannot be set after connection start"))
+    {
+        "55P02"
     // v7.39 (read01 round 89) — a column named twice in an INSERT target
     // list is PG's 42701 DUPLICATE_COLUMN.
     } else if msg.contains("\" specified more than once") {
@@ -379,10 +376,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     // in a column declaration alike
     } else if msg.contains("collations are not supported by type") {
         "42804"
-    // 9.0.0 — an index that cannot back a PRIMARY KEY / UNIQUE
-    // constraint is PostgreSQL's 42809 WRONG_OBJECT_TYPE, measured on
-    // 18.6 for all three refusals of `ADD CONSTRAINT … USING INDEX`.
-    // They reached the client as 42000, the class code.
+    // an index that cannot back a PRIMARY KEY / UNIQUE constraint, 42809
     } else if msg.contains("Cannot create a primary key or unique constraint using such an index") {
         "42809"
     } else if msg.contains("multiple primary keys for table")
@@ -612,6 +606,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         || msg.contains("permission denied for function")
         || msg.contains("permission denied for aggregate")
         || msg.contains("permission denied for view")
+        || msg.contains("permission denied for parameter")
         || msg.contains("must be owner of ")
         || msg.contains("permission denied to ")
         || msg.contains("permission denied DETAIL: ")

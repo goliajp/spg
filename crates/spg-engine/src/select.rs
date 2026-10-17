@@ -1390,6 +1390,12 @@ impl Engine {
                     let (schema, rows) = synth_pg_extension(self.active_catalog(), Some(&roles));
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
+                "__spg_pg_parameter_acl" => {
+                    let cols = crate::system_catalog::synth_empty_pg_catalog(view)
+                        .map(|(c, _)| c)
+                        .unwrap_or_default();
+                    materialise_meta_view(&mut catalog, view, cols, self.parameter_acl_rows())?;
+                }
                 "__spg_pg_hba_file_rules" => {
                     let rows = crate::hba_rules::rows();
                     materialise_meta_view(&mut catalog, view, crate::hba_rules::columns(), rows)?;
@@ -10998,30 +11004,13 @@ fn dedup_by_row<T>(
     out
 }
 
-/// Hash companion to [`row_eq_norm`]. Guarantees only the direction dedup
-/// needs: rows that `row_eq_norm` deems Equal hash identically; DISTINCT
-/// rows may collide (buckets are re-checked with the exact comparator).
-///
-/// Domain design mirrors `value_cmp`'s equivalence classes:
-/// - The numeric family (SmallInt/Int/BigInt/Float/Numeric/NumericBig)
-///   shares one domain: a value that is an integer fitting i64 hashes the
-///   i64 (so `Int(1)`, `BigInt(1)`, `Float(1.0)`, `Numeric(1.00)` agree);
-///   anything else hashes the f64 approximation computed by THE SAME
-///   formula the value_cmp float arms use (`numeric_to_f64`), so
-///   `Numeric(0.5) == Float(0.5)` agree bit-for-bit. NaN (any family)
-///   hashes a constant; ±Inf hash their f64 bits; -0.0 folds into 0.0.
-///   Known un-closable corner: an integer in [2^53, 2^63) can compare
-///   Equal to a float via value_cmp's lossy f64 arm while hashing in the
-///   exact-i64 domain — mixed int/float rows at that magnitude may miss a
-///   dedup (PG itself compares int8↔float8 in the lossy float8 domain).
-/// - Text and BpChar share a trailing-blank-trimmed byte domain (value_cmp
-///   compares them blank-insensitively; plain Text pairs that differ only
-///   in trailing blanks merely collide and are separated exactly).
-/// - Families value_cmp compares exactly (Bool/Date/Time/Timestamp/…)
-///   hash their fields under a distinct tag.
-/// - Everything value_cmp falls back to debug-format ordering for
-///   (Json, arrays, vectors, geometry, ranges, …) shares one constant
-///   bucket — degrades to the exact linear scan, never wrong.
+/// Hash companion to [`row_eq_norm`]: rows it deems Equal hash alike,
+/// distinct rows may collide (buckets are re-checked exactly). The numeric
+/// family hashes an integer that fits i64 as that, the rest as the f64
+/// `value_cmp` uses (so an integer in [2^53, 2^63) against a float may miss
+/// a dedup, as PG's lossy int8/float8 comparison would); Text and BpChar
+/// hash blank-trimmed; exact families hash their fields; the debug-ordered
+/// rest share one bucket, a linear scan.
 fn norm_hash_row(
     row: &Row<'static>,
     bh: &hashbrown::DefaultHashBuilder,

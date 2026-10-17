@@ -64,6 +64,8 @@ pub enum OidClass {
     EventTrigger,
     /// A text search dictionary (`pg_ts_dict`), by its key.
     TsDict,
+    /// A parameter's `pg_parameter_acl` row, by its lower-case name.
+    ParameterAcl,
 }
 
 /// The classes whose key begins with a table's OID.
@@ -113,6 +115,7 @@ pub(crate) fn class_of(tag: u8) -> Result<OidClass, StorageError> {
         22 => Ok(OidClass::Operator),
         23 => Ok(OidClass::EventTrigger),
         24 => Ok(OidClass::TsDict),
+        25 => Ok(OidClass::ParameterAcl),
         t => Err(StorageError::Corrupt(alloc::format!(
             "unknown OID class {t}"
         ))),
@@ -286,11 +289,8 @@ impl Catalog {
     }
 
     /// Number the objects of an image from before 108 the way that image's binary did, each
-    /// class in key order: enums from 50,001, composite types from 54,001 (their `pg_class`
-    /// rows from 56,001), domains from 58,001, enum labels from 60,001 (type by type, in
-    /// label order), functions from 400,001, schemas and extensions each from 700,000,
-    /// tables from 16,384 in stored order, views from 32,768, sequences from 300,001.
-    /// Recovery replays that binary's WAL on top: see [`Self::renumber_legacy`].
+    /// class in key order from its own base (enums 50,001, functions 400,001, tables 16,384 in
+    /// stored order, …); recovery replays that binary's WAL on top ([`Self::renumber_legacy`]).
     pub(crate) fn number_legacy(&mut self) {
         fn from<'a>(
             oids: &mut BTreeMap<(OidClass, String), u32>,

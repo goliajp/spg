@@ -41,6 +41,7 @@ const WORDS: &[&str] = &[
     "ROLE",
     "RULE",
     "CAST",
+    "SYSTEM",
     "COLLATION",
     "CONVERSION",
     "STATISTICS",

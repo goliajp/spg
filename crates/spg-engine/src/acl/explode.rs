@@ -40,7 +40,7 @@ pub(crate) fn rows(
         };
         let (privs, grantor) = rest.rsplit_once('/').unwrap_or((rest, ""));
         let (grantee, grantor) = (oid(grantee)?, oid(grantor)?);
-        for (bit, letter) in super::PRIV_LETTERS {
+        for (bit, letter) in super::words::PRIV_LETTERS {
             let Some(at) = privs.find(letter) else {
                 continue;
             };

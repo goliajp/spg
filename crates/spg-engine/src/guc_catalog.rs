@@ -24,7 +24,7 @@
 //! where the two overlap; the difference is visible in `source`.
 //!
 //! Contexts, and what PG does when a session tries to SET one:
-//!   user / superuser / backend / superuser-backend  — allowed
+//!   user / superuser — allowed; backend / superuser-backend — at connection start only
 //!   sighup      — `parameter "x" cannot be changed now`
 //!   postmaster  — `parameter "x" cannot be changed without restarting the server`
 //!   internal    — `parameter "x" cannot be changed`

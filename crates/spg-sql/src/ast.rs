@@ -4749,20 +4749,8 @@ pub struct TableRef {
     pub json_table: Option<Box<JsonTable>>,
 }
 
-/// What a FROM item IS.
-///
-/// v7.40.10 — a boolean cannot make a consumer handle a new kind; an
-/// enum can. Every consumer that must know the difference writes a
-/// `match` with no wildcard arm, so a variant added here is a compile
-/// error at each of them rather than a defect at whichever one the new
-/// shape reaches first.
-///
-/// The engine asked "is this item synthesised?" in fifty-six places and
-/// exactly one of them listed every field. The rest were missing
-/// between one and five, and the gaps were reachable:
-/// `SELECT * FROM jsonb_each_text('{"a":1}'::jsonb)` answered
-/// `relation "jsonb_each_text" does not exist` over the extended
-/// protocol because one such list named four of seven.
+/// What a FROM item IS: an enum, so every consumer matching it without a
+/// wildcard must answer for a kind added here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FromItemKind {
     /// A table, view or CTE named in the catalog.
@@ -6295,6 +6283,8 @@ pub enum GrantObject {
     Types { domain: bool, names: Vec<String> },
     /// `ON LARGE OBJECT n, m`: the oids as written.
     LargeObjects(Vec<String>),
+    /// `ON PARAMETER a, b`, lower case.
+    Parameters(Vec<String>),
     /// `ON LANGUAGE / …`: the object-class word, for the no-op message.
     Other(String),
 }
@@ -6362,6 +6352,7 @@ impl GrantStatement {
                 let class = if *domain { "DOMAIN" } else { "TYPE" };
                 alloc::format!("{class} {}", names.join(", "))
             }
+            GrantObject::Parameters(names) => alloc::format!("PARAMETER {}", names.join(", ")),
             GrantObject::Other(k) => k.clone(),
         };
         let who: Vec<String> = self.grantees.iter().map(ToString::to_string).collect();

@@ -252,9 +252,7 @@ impl Engine {
         // given for any name at all, so `set_config('nosuch_guc', 'x',
         // false)` answered `x` where PG errors — a typo'd parameter
         // reported as applied.
-        if let Some(msg) = self.reject_unsettable_guc(&pname) {
-            return Err(EngineError::Unsupported(msg));
-        }
+        self.check_parameter_change(&pname, crate::parameter_acls::Via::Set)?;
         validate_known_guc(&pname, &pval)?;
         if is_local {
             self.set_local_param(pname, spg_sql::ast::SetValue::String(pval.clone()));
@@ -2456,6 +2454,9 @@ impl Engine {
                     }
                 }
                 self.check_alter_role_setting(st.role.as_deref(), st.database.as_deref())?;
+                if let Some(p) = &st.param {
+                    self.check_parameter_change(p, crate::parameter_acls::Via::Set)?;
+                }
                 let db = st.database.clone().unwrap_or_default();
                 let role = st.role.clone().unwrap_or_default();
                 let cat = self.active_catalog_mut();
@@ -2948,10 +2949,8 @@ impl Engine {
                 // PG refuses this inside a transaction block (25001): it
                 // edits postgresql.auto.conf, which no rollback undoes.
                 self.require_no_transaction_block("ALTER SYSTEM")?;
-                if let Some(name) = parameter
-                    && let Some(msg) = self.reject_unsettable_guc(name.as_str())
-                {
-                    return Err(EngineError::Unsupported(msg));
+                if let Some(name) = parameter {
+                    self.check_parameter_change(&name, crate::parameter_acls::Via::AlterSystem)?;
                 }
                 Ok(QueryResult::CommandOk {
                     affected: 0,
@@ -3357,13 +3356,11 @@ impl Engine {
                 // v7.39 (round 501) — a name PG18 does not know, or one a
                 // session cannot change, is an error there and was
                 // silently accepted here (round 500).
-                if let Some(msg) = self.reject_unsettable_guc(&name) {
-                    return Err(EngineError::Unsupported(msg));
-                }
+                self.warn_local_outside_block(local);
+                self.check_parameter_change(&name, crate::parameter_acls::Via::Set)?;
                 if let Some(msg) = Self::null_set_rejection(&name, &value) {
                     return Err(EngineError::Unsupported(msg));
                 }
-                self.warn_local_outside_block(local);
                 // v7.38 (read01) — SPG serves the wire as UTF8, so a
                 // non-UTF8 client_encoding can't be honoured (the bytes
                 // stay UTF8). Reject it rather than silently store a value
@@ -3508,9 +3505,7 @@ impl Engine {
             Statement::SetParameterList(pairs) => {
                 // Same validation as the single form (round 501).
                 for (name, value) in &pairs {
-                    if let Some(msg) = self.reject_unsettable_guc(name) {
-                        return Err(EngineError::Unsupported(msg));
-                    }
+                    self.check_parameter_change(name, crate::parameter_acls::Via::Set)?;
                     if let Some(msg) = Self::null_set_rejection(name, value) {
                         return Err(EngineError::Unsupported(msg));
                     }
@@ -3626,6 +3621,7 @@ impl Engine {
                     // server parks in the same map; they are not settings
                     None => self.reset_all_in_session(),
                     Some(name) => {
+                        self.check_parameter_change(&name, crate::parameter_acls::Via::Set)?;
                         self.clear_param_in_session(&name);
                     }
                 }
