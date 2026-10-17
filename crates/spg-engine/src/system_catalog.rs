@@ -18392,7 +18392,7 @@ const EMPTY_PG_CATALOGS: &[(&str, &[(&str, DataType)])] = &[
             ("oid", DataType::BigInt),
             ("prpubid", DataType::BigInt),
             ("prrelid", DataType::BigInt),
-            ("prqual", DataType::Text),
+            ("prqual", DataType::PgNodeTree),
             ("prattrs", DataType::Text),
         ],
     ),
@@ -18945,7 +18945,7 @@ pub(crate) fn pg_partitioned_table_schema() -> Vec<ColumnSchema> {
         ColumnSchema::new("partattrs", DataType::Text, false),
         ColumnSchema::new("partclass", DataType::BigIntArray, false),
         ColumnSchema::new("partcollation", DataType::Text, false),
-        ColumnSchema::new("partexprs", DataType::Text, true),
+        ColumnSchema::new("partexprs", DataType::PgNodeTree, true),
     ]
 }
 

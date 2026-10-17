@@ -1,5 +1,8 @@
 //! 9.0.0 — the last 27 catalog columns whose declared type was `text`,
 //! and the three readers that fell out of declaring them.
+//! 9.2.0 — three the sweep missed: `pg_parameter_acl.paracl` (aclitem[]),
+//! `pg_partitioned_table.partexprs` and `pg_publication_rel.prqual`
+//! (pg_node_tree).
 //!
 //! A sweep of all 365 shared `pg_*` columns against PostgreSQL 18.6
 //! (`xtests/catalog-type-sweep/sweep.py`) ended on four types SPG had no
@@ -66,12 +69,14 @@ const DECLARED: &[(&str, &str)] = &[
     ("pg_largeobject_metadata.lomacl", "aclitem[]"),
     ("pg_namespace.nspacl", "aclitem[]"),
     ("pg_parameter_acl.paracl", "aclitem[]"),
+    ("pg_partitioned_table.partexprs", "pg_node_tree"),
     ("pg_policy.polqual", "pg_node_tree"),
     ("pg_policy.polwithcheck", "pg_node_tree"),
     ("pg_proc.proacl", "aclitem[]"),
     ("pg_proc.proargdefaults", "pg_node_tree"),
     ("pg_proc.proargmodes", "\"char\"[]"),
     ("pg_proc.prosqlbody", "pg_node_tree"),
+    ("pg_publication_rel.prqual", "pg_node_tree"),
     ("pg_statistic_ext.stxexprs", "pg_node_tree"),
     ("pg_statistic_ext.stxkind", "\"char\"[]"),
     ("pg_stats.histogram_bounds", "anyarray"),
