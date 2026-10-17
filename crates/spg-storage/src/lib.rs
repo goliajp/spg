@@ -35,6 +35,7 @@ mod merge;
 pub mod name_context;
 mod nsw;
 mod object_acls;
+mod oid_cursor;
 mod oids;
 mod owner_acls;
 mod partitioned;
@@ -8476,37 +8477,15 @@ impl Catalog {
             .fold(0u64, u64::saturating_add)
     }
 
-    /// v5.2.2: freeze the **first** `max_rows` rows of `table_name`'s
-    /// hot tier into a brand-new cold-tier segment. The named `BTree`
-    /// index supplies the per-row PK (its column must be an integer
-    /// type — v5.2.2 only supports `IndexKey::Int` PKs, matching the
-    /// `index_key_as_u64` constraint used by the cold-tier lookup
-    /// path). On success returns a [`FreezeReport`] with the
-    /// freshly-allocated segment id, the count of rows that moved,
-    /// the encoded segment bytes (so the caller can persist them to
-    /// disk for later reload via `SPG_PRELOAD_COLD_SEGMENT`), and the
-    /// hot-tier byte delta that was reclaimed.
-    ///
-    /// **Semantics**:
-    /// 1. The first `max_rows` rows (by hot-tier position — same as
-    ///    insertion order under v4.39 `PersistentVec`) are read.
-    /// 2. Rows are sorted ascending by PK and serialised into a new
-    ///    segment via [`encode_segment`].
-    /// 3. The hot rows are dropped via [`Table::delete_rows`]; the
-    ///    `rebuild_indices` it triggers regenerates `Hot` locators
-    ///    for every remaining row (their positions shift down by
-    ///    `max_rows`). Existing `Cold` locators in this index — from
-    ///    a previous freeze — are also rebuilt **but with empty
-    ///    payload** since rebuild reads only `self.rows`; this
-    ///    routine re-registers them at the end of the call so the
-    ///    user-visible state preserves all prior cold locators.
-    /// 4. The new segment is loaded into `self.cold_segments` via
-    ///    [`Catalog::load_segment_bytes`] (allocating a fresh
-    ///    `segment_id`). New `Cold` locators are registered on the
-    ///    named index — one per frozen row.
-    ///
-    /// All-or-nothing; a missing table / index, a non-integer key,
-    /// `max_rows` 0 or past the row count, and an encoder error are
+    /// Freeze the first `max_rows` rows of `table_name`'s hot tier (by
+    /// position, which is insertion order) into a new cold-tier segment,
+    /// sorted by the integer key `index` supplies. The hot rows are deleted,
+    /// the segment loaded under a fresh id, and a `Cold` locator registered
+    /// per frozen row; locators from earlier freezes are re-registered after
+    /// the rebuild drops their payload. Returns the segment id, the rows
+    /// moved, the encoded bytes for the caller to persist and the hot bytes
+    /// reclaimed. All-or-nothing; a missing table or index, a non-integer
+    /// key, `max_rows` 0 or past the row count and an encoder error are
     /// [`StorageError::Corrupt`].
     pub fn freeze_oldest_to_cold(
         &mut self,

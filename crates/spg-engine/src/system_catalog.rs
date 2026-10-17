@@ -15899,7 +15899,11 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (810, "pg_client_encoding", "f", 0, 25),
     (3448, "pg_collation_actual_version", "f", 1, 25),
     (1269, "pg_column_size", "f", 1, 23),
-    (2034, "pg_conf_load_time", "f", 0, 1114),
+    (2034, "pg_conf_load_time", "f", 0, 1184),
+    (3442, "pg_control_checkpoint", "f", 0, 2249),
+    (3444, "pg_control_init", "f", 0, 2249),
+    (3443, "pg_control_recovery", "f", 0, 2249),
+    (3441, "pg_control_system", "f", 0, 2249),
     (3098, "pg_create_restore_point", "f", 1, 25),
     (8016, "pg_current_edition", "f", 0, 25),
     (3800, "pg_current_logfile", "f", 0, 25),
@@ -15930,7 +15934,7 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (3577, "pg_logical_emit_message", "f", 4, 25),
     (3296, "pg_notification_queue_usage", "f", 0, 701),
     (8022, "pg_object_size", "f", 0, 20),
-    (2560, "pg_postmaster_start_time", "f", 0, 1114),
+    (2560, "pg_postmaster_start_time", "f", 0, 1184),
     (8023, "pg_prewarm", "f", 0, 20),
     (3436, "pg_promote", "f", 2, 16),
     (3034, "pg_relation_filepath", "f", 1, 25),
@@ -18292,31 +18296,12 @@ pub(crate) fn synth_pg_auth_members(engine: &Engine) -> (Vec<ColumnSchema>, Vec<
 /// v7.17.0 Phase 3.P0-56 — synthesise `pg_catalog.pg_views`. PG's
 /// pg_views is a view listing every catalog view; SPG ships one
 /// row per declared view + its definition text.
-/// v7.39 (round 541) — the pg_catalog relations that exist in PG and
-/// are genuinely EMPTY in SPG.
-///
-/// Sweeping PG18's 144 pg_catalog relations against SPG found 69 that
-/// SPG does not have at all. That is not the same as having none of a
-/// thing: a catalog that exists and returns no rows lets a tool
-/// conclude "no foreign tables here"; a catalog that does not exist
-/// stops it. `pg_dump` demonstrated both, one query at a time.
-///
-/// These twenty-eight are empty because the feature behind them is
-/// absent from SPG by design — no foreign-data wrappers, no security
-/// labels, no prepared transactions, no shared-memory segments, no
-/// configuration FILES to report rules from. Publishing them empty is
-/// the honest answer, and it is PG's answer on a database that has
-/// none of those either.
-///
-/// The rest of the 69 (pg_language, pg_operator, pg_opclass,
-/// pg_opfamily, pg_range, pg_sequences, pg_partitioned_table,
-/// pg_group, pg_shadow, the pg_ts_* family, and the pg_stat_* /
-/// pg_statio_* all/sys variants) would NOT be empty — SPG has
-/// sequences, partitions, ranges, roles, full-text search and
-/// statistics. Stubbing those empty would be a lie, so they are
-/// recorded as work rather than filled in here.
-///
-/// Column names and types are PG18 readings.
+/// The pg_catalog relations PG 18 has that are empty in SPG because the
+/// feature behind them is absent by design (foreign-data wrappers, security
+/// labels, prepared transactions, shared-memory segments, configuration
+/// files): a catalog that exists and lists nothing lets a tool conclude
+/// there are none, where a missing one stops it. Column names and types are
+/// PG 18's.
 const EMPTY_PG_CATALOGS: &[(&str, &[(&str, DataType)])] = &[
     (
         "pg_event_trigger",

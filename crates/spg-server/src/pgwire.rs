@@ -3211,11 +3211,8 @@ pub(crate) fn log_wire_statement(
             conn_state.tx_logged.store(false, Relaxed);
             conn_state.tx_wrote.store(false, Relaxed);
         }
-        // 9.2.0 — the flusher wakes for a commit point that skipped its
-        // fsync, not for every statement inside a transaction (whose
-        // COMMIT fsyncs): woken by those, it wrote durability markers and
-        // fsynced on its own schedule on a server that commits
-        // synchronously, beside every commit's own fsync.
+        // the flusher wakes for a commit point that skipped its fsync, not
+        // for every statement inside a transaction, whose COMMIT fsyncs
         let commit_point = !open_now && made_durable;
         if commit_point && crate::wal::engine_sync_commit(engine) {
             logged.flush_to = Some(end);
@@ -3232,6 +3229,7 @@ pub(crate) fn log_wire_statement(
         }
         if let Some(path) = state.db_path.as_deref() {
             crate::write_atomic(path, &bytes)?;
+            crate::control::note_checkpoint(engine.control_counters());
         }
     } else if modified_catalog && state.audit_path.is_some() {
         // Audit-only server (no WAL, no db snapshot): nothing durable

@@ -1041,17 +1041,10 @@ pub(crate) fn describe_expr_in(
                 // by its declared return type at any depth (`f() + 1`)
                 .or_else(|| user_function_shape(name, cat))
         }
-        // v7.26 (round-20 C) — aggregate modifiers delegate to the
-        // inner call (DISTINCT / internal ORDER BY don't change the
-        // output type).
-        // v7.38.3 — the ordered-set aggregates. Delegating to the inner
-        // call asked `function_return_shape` about `percentile_cont`,
-        // which it did not know, and a None here empties the WHOLE
-        // statement's Describe. PG's rule, measured: percentile_cont is
-        // double precision (double precision[] when its direct argument
-        // is an array of fractions), while percentile_disc and mode take
-        // the type of the column being ordered by — which is why the
-        // sort spec has to be read rather than dropped.
+        // aggregate modifiers keep the inner call's type; of the ordered-set
+        // aggregates percentile_cont is double precision (an array of them
+        // for an array of fractions), percentile_disc and mode the type of
+        // the column ordered by, so the sort spec is read
         Expr::AggregateOrdered { call, order_by, .. }
             if matches!(call.as_ref(), Expr::FunctionCall { name, .. }
             if matches!(name.to_ascii_lowercase().as_str(),
@@ -1374,7 +1367,9 @@ fn function_return_shape(
         | "localtimestamp"
         | "transaction_timestamp"
         | "statement_timestamp"
-        | "clock_timestamp" => (DataType::Timestamptz, false),
+        | "clock_timestamp"
+        | "pg_postmaster_start_time"
+        | "pg_conf_load_time" => (DataType::Timestamptz, false),
         "current_date" => (DataType::Date, false),
         // v7.39 (tz epic) — AT TIME ZONE flips the flavour: a naive
         // timestamp AT ZONE is a timestamptz, a timestamptz AT ZONE a

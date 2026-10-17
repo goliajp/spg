@@ -154,6 +154,7 @@ pub fn info_schema_relation_names_for_test() -> alloc::vec::Vec<&'static str> {
 mod analyze;
 mod catalog_acl;
 mod comment_on;
+mod control_fns;
 mod database_acls;
 mod database_owner;
 mod epq;
@@ -705,6 +706,9 @@ pub type BackendPidFn = fn() -> u32;
 pub type WalLsnFn = fn() -> u64;
 /// The bytes the database occupies on disk (`pg_database_size`).
 pub type DiskBytesFn = fn() -> u64;
+/// What the host keeps about its cluster (`pg_control_*`).
+pub type ControlFn = fn() -> ControlFacts;
+pub use host::ControlFacts;
 
 /// v7.39 (round 318, V51) — host-provided connection control. `terminate`
 /// false = cancel the target's running statement (PG `pg_cancel_backend`,
@@ -1063,21 +1067,10 @@ pub(crate) struct SessionBag {
     /// statement that can warn; reading it does not clear it.
     pub(crate) mysql_warnings: Vec<MysqlWarning>,
     pub(crate) prepared_statements: BTreeMap<String, PreparedSqlStatement>,
-    /// v7.39 (round 499) — the value `nextval` last returned IN THIS
-    /// SESSION, per sequence, and which sequence that was.
-    ///
-    /// PG defines `currval` and `lastval` as session-local: they answer
-    /// the number THIS session was given, and error with 55000 ("not yet
-    /// defined in this session") when it has not called `nextval`. They
-    /// are deliberately not the sequence's current value — another
-    /// session may have advanced it since, and reading that would hand
-    /// back a number this session never owned, which is what a caller
-    /// then uses as a foreign key.
-    ///
-    /// Measured before this (`iso_session` T1/T2): `currval` answered in
-    /// a connection that had never called `nextval`, and `lastval`
-    /// answered across connections, because the tracking lived on the
-    /// shared engine rather than in the bag.
+    /// The value `nextval` last returned in this session, per sequence, and
+    /// which sequence that was: `currval` and `lastval` answer the number
+    /// this session was given, not the sequence's current value, and 55000
+    /// before it has called `nextval`.
     pub(crate) seq_currvals: BTreeMap<String, i64>,
     pub(crate) last_sequence_used: Option<String>,
     /// v7.39 (round 553) — the isolation level THIS connection is running
@@ -2212,6 +2205,10 @@ impl Engine {
     /// 9.2.0 — for the process, not this handle (see `host`).
     pub fn set_wal_lsn_fn(&mut self, f: WalLsnFn) {
         crate::host::set_wal_lsn(f);
+    }
+
+    pub fn set_control_fn(&mut self, f: ControlFn) {
+        crate::host::set_control(f);
     }
 
     pub fn set_disk_bytes_fn(&mut self, f: DiskBytesFn) {

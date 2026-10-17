@@ -84,6 +84,7 @@ pub(crate) fn columns(name: &str) -> Option<Vec<ColumnSchema>> {
             col("timeline_id", BigInt, true),
         ],
         "pg_timezone_names" => crate::system_catalog::pg_timezone_names_schema(),
+        name if let Some(cols) = crate::control_fns::columns(name) => cols,
         _ => return None,
     })
 }

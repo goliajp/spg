@@ -138,6 +138,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
+
+mod control;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// v7.11.3 — wall-clock provider injected into every embedded
@@ -349,8 +351,10 @@ fn default_checkpoint_time_threshold() -> Option<core::time::Duration> {
 /// livelock. `SPG_MAX_QUERY_BYTES=0` disables; any other value
 /// overrides. NOT applied to the WAL-replay engine — replay must
 /// never fail on a tuning knob.
-fn engine_with_query_byte_budget(engine: Engine) -> Engine {
+fn engine_with_query_byte_budget(mut engine: Engine) -> Engine {
     const DEFAULT_MAX_QUERY_BYTES: usize = 256 * 1024 * 1024;
+    control::facts();
+    engine.set_control_fn(control::facts);
     let mut engine = match std::env::var("SPG_MAX_QUERY_BYTES")
         .ok()
         .and_then(|s| s.trim().parse::<usize>().ok())
@@ -3606,6 +3610,7 @@ impl Database {
     /// Returns `None` if the database is in-memory.
     fn snapshot_checkpoint_job(&self) -> Option<CheckpointJob> {
         let p = self.persistence.as_ref()?;
+        control::note_checkpoint(self.engine.control_counters());
         Some(CheckpointJob {
             snapshot: self.engine.snapshot_data(),
             marker_lsn: self.commit_lsn.load(Ordering::SeqCst),
@@ -5664,37 +5669,12 @@ fn acquire_path_lock(lock_path: &Path) -> Result<(), EngineError> {
                 let lock_host = lines.next().unwrap_or("").trim().to_string();
                 let lock_boot = lines.next().unwrap_or("").trim().to_string();
                 let lock_start = lines.next().unwrap_or("").trim().to_string();
-                // Note(v7.37.10 design choice): we do NOT auto-reclaim a
-                // lock whose (pid, start-time) matches OUR own process.
-                // Tempting fix for the mailrs 2026-06-19 recurrence —
-                // "the prior open_path future got cancelled, its lock
-                // leaked" — but `AsyncDatabase::open_path` runs the
-                // blocking `Database::open_path` inside
-                // `tokio::task::spawn_blocking`, which CANNOT be
-                // cancelled mid-flight. When the awaiting future is
-                // dropped (pool acquire-timeout), the spawn_blocking
-                // task keeps running and STILL HOLDS the lock; auto-
-                // reclaiming would let a concurrent retry steal a live
-                // task's lock and corrupt WAL replay. The mailrs flow
-                // is correctly resolved by waiting for the in-flight
-                // replay to finish — sentori's spg-sqlx pool config
-                // needs a higher `acquire_timeout` than spg's worst-
-                // case replay time. Tracking that separately as a
-                // spg-sqlx pool-default change for v7.38.
-                // v7.27 — identity check BEFORE the pid probe. A pid
-                // recorded in another namespace is undecidable both
-                // ways (a stale lock can look held, a held lock can
-                // look stale — the unsafe direction). Old-format
-                // locks (pid only) keep the legacy same-host
-                // assumption.
-                // v7.37.10 — skip host_identity when the recorded owner
-                // is PID 1. PID 1 means containerised; `docker compose
-                // up -d` recreates the container with a new hostname so
-                // a strict host-identity match would refuse every
-                // restart even when the start-time check below would
-                // correctly declare the old generation stale. The
-                // start-time check is more accurate for the container
-                // case anyway — let it decide.
+                // a lock our own pid holds is not reclaimed: a cancelled
+                // `open_path` future leaves its blocking task running, and it
+                // still holds the lock. The host identity is checked before
+                // the pid (another namespace's pid decides nothing), except
+                // for PID 1, a container whose hostname changes on recreate;
+                // its start time below decides
                 let lock_is_pid1 = owner == Some(1);
                 if !lock_host.is_empty() && !lock_is_pid1 {
                     let (my_host, my_boot) = host_identity();

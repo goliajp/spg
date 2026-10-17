@@ -10,13 +10,14 @@
 //! monitor's `WHERE pid <> pg_backend_pid()` kept its own rows.
 
 use crate::sync::Lock;
-use crate::{BackendPidFn, BackendSignalFn, DiskBytesFn, WalLsnFn};
+use crate::{BackendPidFn, BackendSignalFn, ControlFn, DiskBytesFn, WalLsnFn};
 
 struct Hooks {
     backend_pid: Option<BackendPidFn>,
     backend_signal: Option<BackendSignalFn>,
     wal_lsn: Option<WalLsnFn>,
     disk_bytes: Option<DiskBytesFn>,
+    control: Option<ControlFn>,
 }
 
 static HOOKS: Lock<Hooks> = Lock::new(Hooks {
@@ -24,6 +25,7 @@ static HOOKS: Lock<Hooks> = Lock::new(Hooks {
     backend_signal: None,
     wal_lsn: None,
     disk_bytes: None,
+    control: None,
 });
 
 pub(crate) fn set_backend_pid(f: BackendPidFn) {
@@ -65,4 +67,33 @@ pub(crate) fn signal_backend(pid: u32, terminate: bool) -> bool {
 pub(crate) fn wal_lsn() -> u64 {
     let f = HOOKS.lock().wal_lsn;
     f.map_or(0, |f| f())
+}
+
+/// What a host keeps about its cluster, for `pg_control_*` and the time the
+/// server started.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ControlFacts {
+    /// The cluster's identity, fixed when its storage was created.
+    pub system_identifier: u64,
+    /// The last checkpoint's redo point.
+    pub checkpoint_lsn: u64,
+    /// When the last checkpoint was written, in microseconds since the Unix
+    /// epoch.
+    pub checkpoint_time_us: i64,
+    /// When the server started, in microseconds since the Unix epoch.
+    pub started_at_us: i64,
+    /// `Engine::control_counters` as the last checkpoint was written; 0
+    /// when the host has not recorded them, and the live ones answer.
+    pub next_oid: u32,
+    pub next_xid: u64,
+}
+
+pub(crate) fn set_control(f: ControlFn) {
+    HOOKS.lock().control = Some(f);
+}
+
+/// The host's cluster facts; `None` with no host.
+pub(crate) fn control() -> Option<ControlFacts> {
+    let f = HOOKS.lock().control;
+    f.map(|f| f())
 }

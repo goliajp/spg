@@ -206,6 +206,7 @@ pub(crate) fn perform_checkpoint(state: &ServerState) -> Result<(), String> {
         return Ok(());
     }
     let snapshot_bytes = engine.snapshot();
+    let counters = engine.control_counters();
     let cold_paths = state
         .cold_segment_paths
         .lock()
@@ -215,6 +216,7 @@ pub(crate) fn perform_checkpoint(state: &ServerState) -> Result<(), String> {
         write_atomic(db_path, &snapshot_bytes)
             .map_err(|e| format!("CHECKPOINT snapshot write failed: {e}"))?;
         write_manifest_alongside(db_path, &snapshot_bytes, &cold_paths, 0);
+        crate::control::note_checkpoint(counters);
         return Ok(());
     };
     // 9.2.0 — the WAL is replaced, not truncated, and every step leaves
@@ -231,12 +233,6 @@ pub(crate) fn perform_checkpoint(state: &ServerState) -> Result<(), String> {
     //      recovery replays the new file from its start (it holds no
     //      record yet) and rewrites the manifest.
     //   4. the manifest pairs the snapshot with the new file from its start.
-    //
-    // It used to write the snapshot, then a manifest with baseline 0, then
-    // truncate: a crash between the first two replayed the whole old WAL
-    // on a snapshot that already held it. And the truncate turned every
-    // WAL position anyone held into a position in a different file; see
-    // `wal_file`.
     //
     // The two WAL locks are taken in the order `wal_flush_to` takes them;
     // the engine lock keeps statements out, the WAL mutex the flusher's
@@ -256,6 +252,7 @@ pub(crate) fn perform_checkpoint(state: &ServerState) -> Result<(), String> {
     write_atomic(db_path, &snapshot_bytes)
         .map_err(|e| format!("CHECKPOINT snapshot write failed: {e}"))?;
     crash_here(state, 2);
+    crate::control::note_checkpoint(counters);
     wal.start_new_file(wal_path, end)
         .map_err(|e| format!("CHECKPOINT could not start a new WAL file: {e}"))?;
     crash_here(state, 3);

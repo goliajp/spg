@@ -2141,8 +2141,6 @@ fn apply_function_dispatch(
         },
         // SPG's WAL is one file it never switches: the position it is at
         "pg_switch_wal" => Ok(Value::PgLsn(crate::host::wal_lsn())),
-        "pg_control_system" | "pg_control_recovery" | "pg_control_checkpoint"
-        | "pg_control_init" => Ok(Value::Null),
         // a primary is never in recovery
         "pg_promote" => Err(EvalError::Raised {
             sqlstate: alloc::borrow::Cow::Borrowed("55000"),
@@ -16308,10 +16306,7 @@ fn apply_function_dispatch(
         "pg_conf_load_time"
         | "pg_postmaster_start_time"
         | "pg_backend_start_time"
-        | "pg_stat_get_backend_start" => {
-            const ANCHOR_2020_UTC: i64 = 1_577_836_800_000_000;
-            Ok(Value::Timestamp(ANCHOR_2020_UTC))
-        }
+        | "pg_stat_get_backend_start" => Ok(Value::Timestamp(crate::control_fns::started_at())),
         // pg_stat_get_backend_activity/state/wait_event etc. —
         // per-backend probes. Return NULL until v7.38 backend
         // tracking.
