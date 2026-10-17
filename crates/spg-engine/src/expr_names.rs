@@ -106,6 +106,7 @@ impl Engine {
             syntax: spg_sql::ast::CallSyntax::Written,
         })
         .is_some()
+            || crate::table_fn_shape::returns_set(lowered)
         {
             return None;
         }

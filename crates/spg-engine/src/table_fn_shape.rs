@@ -12,7 +12,7 @@ fn col(name: &str, ty: DataType, nullable: bool) -> ColumnSchema {
 
 /// `name`'s columns, lowercase `name`; `None` for any other function.
 pub(crate) fn columns(name: &str) -> Option<Vec<ColumnSchema>> {
-    use DataType::{BigInt, Bool, Int, Text, TextArray};
+    use DataType::{BigInt, Bool, Char1, Int, Text, TextArray, Timestamptz};
     if let Some(value) = crate::each_table::value_type(name) {
         return Some(crate::each_table::columns(value));
     }
@@ -47,13 +47,37 @@ pub(crate) fn columns(name: &str) -> Option<Vec<ColumnSchema>> {
             col("description", Text, false),
         ],
         "ts_parse" => alloc::vec![col("tokid", Int, false), col("token", Text, false)],
+        "pg_get_keywords" => alloc::vec![
+            col("word", Text, false),
+            col("catcode", Char1, false),
+            col("barelabel", Bool, false),
+            col("catdesc", Text, false),
+            col("baredesc", Text, false),
+        ],
+        "pg_ls_logicalmapdir" | "pg_ls_logicalsnapdir" => alloc::vec![
+            col("name", Text, false),
+            col("size", BigInt, false),
+            col("modification", Timestamptz, false),
+        ],
+        "pg_show_all_file_settings" => alloc::vec![
+            col("sourcefile", Text, true),
+            col("sourceline", Int, true),
+            col("seqno", Int, true),
+            col("name", Text, true),
+            col("setting", Text, true),
+            col("applied", Bool, true),
+            col("error", Text, true),
+        ],
+        "pg_show_all_settings" => crate::system_catalog::pg_settings_schema(),
+        "pg_timezone_names" => crate::system_catalog::pg_timezone_names_schema(),
         _ => return None,
     })
 }
 
-/// Whether `name` (lowercase) is one of these that returns a set.
+/// Whether `name` (lowercase) is one of these, each a set in a target list
+/// (`pg_get_sequence_data`'s always of one row).
 pub(crate) fn returns_set(name: &str) -> bool {
-    name != "pg_get_sequence_data" && columns(name).is_some()
+    columns(name).is_some()
 }
 
 /// The columns of the record `name(args)` returns: a built-in table

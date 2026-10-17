@@ -174,6 +174,7 @@ mod lru_map;
 mod maintain;
 mod maintenance;
 pub mod memoize;
+mod meta_table_fns;
 mod missing_names;
 mod mysql_names;
 mod mysql_vars;
@@ -190,6 +191,7 @@ mod partition;
 mod partition_prune;
 mod partition_serials;
 pub(crate) mod partition_walks;
+mod pg_keywords;
 pub mod plan_cache;
 mod plpgsql;
 mod predefined_roles;
@@ -3892,17 +3894,8 @@ impl Engine {
     /// not mutated even on the success path (`rewrite_clock_calls`
     /// and `resolve_order_by_position` both mutate the locally-owned
     /// AST, not `self`).
-    ///
-    /// v4.2: cap result-set size. Applied after the executor
-    /// materialises rows but before they leave the engine — wrapping
-    /// every Rows-returning exec_* function would scatter the check.
-    ///
-    /// v7.31 (memory campaign, bucket A) — the same choke point now
-    /// also enforces the BYTE budget on the final result set, so
-    /// single-table and aggregate paths (which don't route through
-    /// the join materialiser's incremental accounting) still cannot
-    /// hand the host an unbounded result. Intermediate single-table
-    /// clones are the 7.31.x follow-up (design doc, bucket A).
+    /// The result's row and byte budgets are enforced here, once, after
+    /// the executor materialises the rows.
     fn enforce_row_limit(
         &self,
         result: Result<QueryResult, EngineError>,

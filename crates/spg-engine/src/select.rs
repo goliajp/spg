@@ -5082,6 +5082,9 @@ impl Engine {
             Some(e) => Some(eval::eval_expr(e, &dummy_row, &ctx).map_err(EngineError::Eval)?),
             None => None,
         };
+        if let Some(rows) = self.meta_table_fn_rows(fn_name) {
+            return Ok((rows, shape(fn_name)));
+        }
         match fn_name.as_str() {
             name if let Some(value) = crate::each_table::value_type(name) => {
                 let arg = arg0.unwrap_or(Value::Null);
@@ -5179,6 +5182,8 @@ impl Engine {
             "aclexplode" => {
                 let items = match arg0 {
                     Some(Value::TextArray(items)) => items,
+                    // an `aclitem[]` is held as its text
+                    Some(Value::Text(t)) => crate::meta_table_fns::braced_items(&t),
                     _ => alloc::vec::Vec::new(),
                 };
                 Ok((
@@ -5189,7 +5194,27 @@ impl Engine {
             "pg_options_to_table" => {
                 let schema = shape("pg_options_to_table");
                 let mut rows: alloc::vec::Vec<Row<'static>> = alloc::vec::Vec::new();
-                if let Some(Value::TextArray(items)) = arg0 {
+                // an untyped literal reads as the text[] it is taken for; a
+                // typed text is no argument this function takes
+                let literal = matches!(
+                    args.first(),
+                    Some(Expr::Literal(spg_sql::ast::Literal::String(_)))
+                );
+                let items = match arg0 {
+                    Some(Value::TextArray(items)) => Some(items),
+                    Some(Value::Text(t)) if literal => {
+                        Some(crate::meta_table_fns::braced_items(&t))
+                    }
+                    Some(Value::Text(_)) => {
+                        return Err(EngineError::Eval(EvalError::TypeMismatch {
+                            detail: alloc::format!(
+                                "function pg_options_to_table(text) does not exist{NO_FUNCTION_HINT}"
+                            ),
+                        }));
+                    }
+                    _ => None,
+                };
+                if let Some(items) = items {
                     for item in items.into_iter().flatten() {
                         let (name, value) = match item.split_once('=') {
                             Some((n, v)) => (Value::text(n), Value::text(v)),
@@ -5207,27 +5232,34 @@ impl Engine {
             // same relation_oid mapping seqrelid publishes.
             "pg_get_sequence_data" => {
                 let schema = shape("pg_get_sequence_data");
+                // a regclass: an oid, or a name read as one (`'sq'`)
                 let want = match arg0 {
                     Some(Value::Int(n)) => i64::from(n),
-                    Some(Value::BigInt(n)) => n,
-                    _ => {
-                        return Err(EngineError::Unsupported(
-                            "pg_get_sequence_data(): argument must be a sequence oid".into(),
-                        ));
+                    Some(Value::BigInt(n) | Value::RegClass(n, _)) => n,
+                    Some(Value::Text(_)) => {
+                        let cast = Expr::Cast {
+                            expr: alloc::boxed::Box::new(args[0].clone()),
+                            target: spg_sql::ast::CastTarget::RegClass,
+                        };
+                        match eval::eval_expr(&cast, &dummy_row, &ctx).map_err(EngineError::Eval)? {
+                            Value::RegClass(n, _) => n,
+                            _ => 0,
+                        }
                     }
+                    _ => return Ok((alloc::vec::Vec::new(), schema)),
                 };
+                // one row always, NULLs where the relation is no sequence
                 let cat = self.active_catalog();
-                let mut rows: alloc::vec::Vec<Row<'static>> = alloc::vec::Vec::new();
-                for (name, def) in crate::sequence::catalog_sequences(cat) {
-                    if crate::system_catalog::relation_oid(cat, &name) == Some(want) {
-                        rows.push(Row::new(alloc::vec![
-                            Value::BigInt(def.last_value),
-                            Value::Bool(def.is_called),
-                        ]));
-                        break;
+                let found = crate::sequence::catalog_sequences(cat)
+                    .into_iter()
+                    .find(|(name, _)| crate::system_catalog::relation_oid(cat, name) == Some(want));
+                let row = match found {
+                    Some((_, def)) => {
+                        alloc::vec![Value::BigInt(def.last_value), Value::Bool(def.is_called)]
                     }
-                }
-                Ok((rows, schema))
+                    None => alloc::vec![Value::Null, Value::Null],
+                };
+                Ok((alloc::vec![Row::new(row)], schema))
             }
             "pg_partition_tree" => {
                 let cols = shape("pg_partition_tree");
@@ -8066,25 +8098,6 @@ impl Engine {
         Ok(Some(QueryResult::Rows { columns, rows }))
     }
 
-    /// v7.37 (round 882) — the bounded sort of `try_spill_sorted_scan`,
-    /// handing each row to the consumer instead of collecting the answer.
-    ///
-    /// That walk bounds the SORT and then returns `QueryResult::Rows`,
-    /// which holds every output row. Measured at `work_mem = 4 MB` over
-    /// 200-byte rows, RSS above the server's own baseline while the
-    /// query runs grew +30 MB at 100k rows, +68 MB at 200k and +137 MB
-    /// at 400k — linear — while the spill underneath worked correctly
-    /// (9 / 17 / 33 runs, witnessed DURING the query; `FileRun::drop`
-    /// removes each file, so a count taken afterwards reads 0 whatever
-    /// happened, and an earlier reading of "no spill at all" was that
-    /// blind witness). The growth is the collected result, not the sort.
-    ///
-    /// Emitting makes peak the budget, one buffer per run and a single
-    /// row — the state a merge already holds at every step. It also
-    /// frees each projected row as the next is built rather than
-    /// accumulating them, which is where the time is: a profile of the
-    /// collecting walk put the allocator at 586 samples, more than every
-    /// sort comparison combined (420), against 19 for `push` itself.
     /// v7.37 (round 923) — which of a sort record's columns the output half
     /// reads. The record is the SOURCE row (round 836), so a narrow projection
     /// decoded every column: skipping one 200-byte text halves a decode
@@ -13735,40 +13748,6 @@ fn setof_column_shape(
 ///
 /// Every wording read off live PG 18.4.
 impl crate::Engine {
-    /// v7.39.2 — a column name in WHERE / ORDER BY / GROUP BY / HAVING
-    /// that names nothing is refused before the scan, not when a row
-    /// reaches it.
-    ///
-    /// The projection resolves its names eagerly; a predicate only meets
-    /// them per row. So on an EMPTY table `SELECT a FROM t WHERE nosuch
-    /// = 1` answered zero rows and no error, and the same statement over
-    /// a table with one row raised. Measured on PostgreSQL 18.6 and
-    /// MySQL 9.7.2: both refuse it whatever the row count. A typo in a
-    /// predicate therefore passed a test written against an empty
-    /// fixture and failed in production — or, worse, ran nightly over an
-    /// empty window and reported nothing.
-    ///
-    /// Deliberately narrow: ONE plain base table, nothing else. A join,
-    /// a CTE, a set operation, a lateral or function source, or a
-    /// subquery in the clause all bring a second scope into which a name
-    /// may legitimately resolve, and refusing one of those would be a
-    /// worse defect than the one this closes. Those shapes keep the
-    /// old behaviour; the walk below does not descend into a subquery
-    /// for the same reason.
-    /// v7.39.2 — refuse a call whose argument count no overload accepts,
-    /// BEFORE the scan rather than per row.
-    ///
-    /// `SELECT lower(t, n) FROM t` answered zero rows and no error over
-    /// an EMPTY table and raised the moment the table had one row in it,
-    /// because the arity check lives inside the row-time dispatch. It is
-    /// the same shape as the unknown-column-in-a-predicate defect closed
-    /// earlier in this release, and it hides in the same place: a query
-    /// written against an empty fixture passes its test.
-    ///
-    /// The accepted counts come from `eval::arity::REFUSED_ARITIES`,
-    /// which is derived by asking the dispatch itself offline and can
-    /// only ever UNDER-refuse — see that file for why the two other
-    /// candidate oracles were refuted.
     /// v7.39.3 — MySQL's column names are case-insensitive; PostgreSQL's
     /// quoted ones are not. See `EvalContext::col_eq`.
     pub(crate) fn col_name_eq(&self, a: &str, b: &str) -> bool {
@@ -15243,27 +15222,6 @@ fn expand_srf_row_with(
     Ok(out)
 }
 
-/// The one-shot spelling, for the callers that expand a single row.
-/// v7.39 (round 600) — which output column each ORDER BY key names, for a
-/// query whose target list contains a set-returning function.
-///
-/// The keys used to be built from the INPUT row, before the SRF expanded, so
-/// anything that named the SRF's own output was evaluated as a scalar call:
-/// `SELECT unnest(ARRAY[g,id]) v FROM sr ORDER BY v` answered
-/// "function unnest(integer[]) does not exist", and so did the spellings that
-/// repeat the call or reach it through `ORDER BY 1`. Where it did not error
-/// it silently did nothing — `SELECT DISTINCT unnest(…) … ORDER BY 1` came
-/// back in input order. PG sorts AFTER the expansion, so a key that names a
-/// select-list item reads that item's value out of the expanded row.
-///
-/// `None` keeps the key on the input row, which is where an ORDER BY naming
-/// a column the query does not project has to be evaluated.
-/// v7.38.19 — the output column an ORDER BY term reads, when reading it
-/// is provably the same as building a key from the input row.
-///
-/// Only a bare column name matching exactly one output item that is that
-/// same column qualifies: SQL resolves ORDER BY against the select list
-/// first, so any other shape may name a different column.
 /// True when comparing two of this column's VALUES gives the same order
 /// as comparing the sort KEYS built from them.
 ///

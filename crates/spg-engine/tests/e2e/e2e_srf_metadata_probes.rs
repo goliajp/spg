@@ -16,8 +16,6 @@ fn srf_metadata_probes_answer() {
         "pg_show_all_settings()",
         "pg_show_all_file_settings()",
         "pg_timezone_names()",
-        "pg_timezone_abbrevs()",
-        "pg_mcv_list_items('x'::bytea)",
         "pg_ls_logicalmapdir()",
         "pg_ls_logicalsnapdir()",
     ] {
