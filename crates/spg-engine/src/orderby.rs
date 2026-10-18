@@ -1888,7 +1888,7 @@ pub(crate) fn static_term_type(
 /// collatable, a cast to any of the named others is not, and everything
 /// else answers `None` rather than guessing — an unlisted target is
 /// simply not accelerated and not refused.
-fn cast_target_type(t: &spg_sql::ast::CastTarget) -> Option<spg_storage::DataType> {
+pub(crate) fn cast_target_type(t: &spg_sql::ast::CastTarget) -> Option<spg_storage::DataType> {
     use spg_sql::ast::CastTarget as C;
     use spg_storage::DataType as D;
     Some(match t {
@@ -1968,9 +1968,8 @@ pub(crate) fn order_by_collations(
             // Two different implicit collations do not silently pick a
             // winner. PG: `collation mismatch between implicit collations`.
             if let Some((a, b)) = derived.conflict() {
-                return Err(crate::EngineError::Unsupported(alloc::format!(
-                    "collation mismatch between implicit collations \"{a}\" and \"{b}\""
-                )));
+                let at = spg_sql::ast::SrcToken::NONE;
+                return Err(crate::collate_assign::implicit_mismatch(a, b, at));
             }
             // v7.38.18 (S2) — and when nothing was declared anywhere,
             // the DATABASE's collation, which is what an undeclared text

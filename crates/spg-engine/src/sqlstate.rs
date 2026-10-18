@@ -196,6 +196,8 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         let code =
             if msg.contains("\" is reserved") || msg.contains("cannot be used as a role name") {
                 "42939"
+            } else if msg.contains("collation mismatch between explicit collations") {
+                "42P21"
             } else if msg.contains("\" is declared CONSTANT") {
                 "22005"
             } else if msg.contains("since it's declared NOT NULL") {
@@ -261,15 +263,13 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             || msg.contains("cannot run inside a transaction block") || msg.contains("cannot be executed from a function")
     {
         "25001"
-    // 9.2.0 — PG's RequireTransactionBlock family (LOCK TABLE,
-    // DECLARE CURSOR): 25P01 NO_ACTIVE_SQL_TRANSACTION.
+    // LOCK TABLE and DECLARE CURSOR outside a transaction block
     } else if msg.contains("can only be used in transaction blocks") {
         "25P01"
     // CHAR(n)/VARCHAR(n) overflow
     } else if msg.contains("value too long for type") {
         "22001"
-    // a datetime field the calendar cannot hold is 22008, malformed text
-    // 22007
+    // a datetime field the calendar cannot hold; malformed text is 22007
     } else if msg.contains("date/time field value out of range")
         || msg.contains("timestamp out of range")
         || msg.contains("interval out of range")
@@ -290,8 +290,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         || msg.contains("malformed record literal")
     {
         "22P02"
-    // v7.39 (read01 utils/adt, float.c) — inverse-trig domain
-    // violations (asind(2)) are 22003 NUMERIC_VALUE_OUT_OF_RANGE.
+    // inverse-trig domain violations (asind(2)) are out of range
     } else if msg.contains("input is out of range")
             || msg.contains("integer out of range")
             || msg.contains("smallint out of range")

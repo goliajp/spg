@@ -70,6 +70,7 @@ pub(crate) fn collated(
         Some(Value::Text(c)) => spg_sql::ast::Expr::Collate {
             expr: alloc::boxed::Box::new(lit),
             collation: String::from(&**c),
+            token: spg_sql::ast::SrcToken::NONE,
         },
         _ => lit,
     }

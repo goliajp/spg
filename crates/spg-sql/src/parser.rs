@@ -10700,21 +10700,8 @@ impl Parser {
                     let n = self.expect_u64_literal()?;
                     return Ok(alloc::vec![crate::ast::AlterTableTarget::SetHotTierBytes(n)]);
                 }
-                // v7.37.18 (18.7 / 18.8 / 18.11 / 18.13 / 18.14) —
-                // accept-and-no-op for ALTER TABLE SET <subject>
-                // forms that pg_dump emits but SPG either treats
-                // as N/A (single-tenant, single-owner, no shared
-                // tablespaces) or accepts the dump-side declaration
-                // without runtime effect:
-                //   SET SCHEMA <name>            (18.11)
-                //   SET TABLESPACE <name>        (18.8)
-                //   SET LOGGED / UNLOGGED        (18.7 alt-form)
-                //   SET WITHOUT CLUSTER          (18.13)
-                //   SET WITHOUT OIDS             (PG legacy)
-                //   SET (option = value, …)      (storage parameters)
-                //   SET REPLICA IDENTITY {…}     (18.14)
-                // 9.0.0 (C9) — `SET SCHEMA` moves the relation now, so it
-                // is carried rather than consumed.
+                // the ALTER TABLE SET forms pg_dump emits; `SET SCHEMA`
+                // moves the relation, so it is carried rather than consumed
                 if setting.eq_ignore_ascii_case("schema") {
                     let target = self.expect_one_ident()?;
                     self.consume_subaction();
@@ -23272,12 +23259,9 @@ impl Parser {
                 };
                 continue;
             }
-            // `expr COLLATE "name"` — SPG's single text ordering IS
-            // byte order, i.e. the C collation. The byte-order
-            // spellings absorb as no-ops; a locale collation would
-            // silently sort differently from PG, so it errors
-            // honestly instead.
+            // `expr COLLATE "name"`; a conflict is reported at the keyword
             if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("collate")) {
+                let keyword = self.pos;
                 self.advance();
                 let mut cname = match self.advance() {
                     Token::Ident(s) | Token::QuotedIdent(s) | Token::String(s) => s,
@@ -23347,6 +23331,13 @@ impl Parser {
                 // collation, absorbing the clause meant the COLUMN's
                 // collation won where the query had asked for bytes.
                 if self.in_order_by_key && !mysql_ci {
+                    if let Some(first) = self.order_key_collation.as_ref().filter(|f| **f != cname)
+                    {
+                        let msg = alloc::format!(
+                            "collation mismatch between explicit collations \"{first}\" and \"{cname}\""
+                        );
+                        return Err(self.err_at(keyword, msg));
+                    }
                     self.order_key_collation = Some(cname);
                     continue;
                 }
@@ -23371,6 +23362,7 @@ impl Parser {
                 expr = Expr::Collate {
                     expr: alloc::boxed::Box::new(expr),
                     collation: cname,
+                    token: SrcToken::at(keyword),
                 };
                 continue;
             }
@@ -25868,6 +25860,7 @@ impl Parser {
                 return Ok(Expr::Collate {
                     expr: Box::new(Expr::Literal(Literal::String(body))),
                     collation: String::from(collation),
+                    token: SrcToken::at(token),
                 });
             }
         }

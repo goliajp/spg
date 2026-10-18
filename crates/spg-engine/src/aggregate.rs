@@ -4933,30 +4933,12 @@ fn sort_synth_by_order_by(
         })
         .collect();
     // The synth row rides through the sort so deferred exprs can
-    // evaluate against the surviving groups after the caller's
-    // LIMIT truncation.
-    // v7.37 (round 1000) — a sort key that names an OUTPUT column.
-    //
-    // `ORDER BY 1` over a set-returning item does not substitute the
-    // item's expression: round 80 resolved it to the item's output NAME
-    // instead, because a positional key means the Nth OUTPUT column and
-    // substituting the expression would make the key "the whole set",
-    // evaluated once per group, which silently sorted nothing. The
-    // non-aggregate paths then evaluate that name against the output
-    // schema.
-    //
-    // This one evaluated it against the SYNTHETIC schema, which carries
-    // `__agg_N` / `__grp_K` and no output aliases, so
-    // `SELECT unnest(ARRAY[1,2]) AS u, count(*) … GROUP BY g ORDER BY 1`
-    // answered `column "u" does not exist` — a query PG18.4 answers.
-    // Spelling it `ORDER BY u` failed differently and for the same
-    // reason: the alias resolved to the expression, and a set-returning
-    // call cannot be evaluated scalarly on a group row.
-    //
-    // So: a key that names an output column and NOTHING in the synthetic
-    // schema is read from the projected row, where expansion has already
-    // put the per-row value. Synthetic names keep precedence, so nothing
-    // that resolved before resolves differently now.
+    // evaluate against the surviving groups after the caller's LIMIT.
+    // A key that names an output column (`ORDER BY 1` or an alias over a
+    // set-returning item) and nothing in the synthetic schema, which has
+    // `__agg_N` / `__grp_K` and no aliases, is read from the projected
+    // row, where expansion put the per-row value; synthetic names keep
+    // precedence.
     let out_key_idx: Vec<Option<usize>> = order_rewritten
         .iter()
         .map(|e| {
@@ -7407,9 +7389,14 @@ fn rewrite_expr(e: &Expr, group_exprs: &[Expr], aggs: &[AggSpec]) -> Expr {
         // be carried across rather than joined to the one beside it: the
         // compiler caught the join turning a `COLLATE` into a named
         // argument.
-        Expr::Collate { expr, collation } => Expr::Collate {
+        Expr::Collate {
+            expr,
+            collation,
+            token,
+        } => Expr::Collate {
             expr: alloc::boxed::Box::new(rewrite_expr(expr, group_exprs, aggs)),
             collation: collation.clone(),
+            token: *token,
         },
         Expr::NamedArg { name, expr } => Expr::NamedArg {
             name: name.clone(),

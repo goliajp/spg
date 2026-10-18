@@ -27,6 +27,7 @@ pub(crate) mod cast;
 pub mod compiled;
 mod user_types;
 pub(crate) use user_types::{apply_domain_constraints, apply_enum_cast};
+mod collation_use;
 mod collations;
 mod datetime;
 mod datetime_array;
@@ -2236,104 +2237,6 @@ fn enum_compare_hook(
         _ => return None,
     };
     Some(Ok(Value::Bool(b)))
-}
-
-/// The comparison a declared collation gives two text operands, for the
-/// ordering operators only (PG18's `en_US.utf8` is deterministic, so
-/// equality keeps byte-equality's answer). Out of line, like
-/// [`enum_compare_hook`], so `eval_expr`'s recursion frame does not grow.
-#[inline(never)]
-fn collate_compare_hook(
-    op: BinOp,
-    lhs: &Expr,
-    rhs: &Expr,
-    l: &Value<'_>,
-    r: &Value<'_>,
-    ctx: &EvalContext<'_>,
-) -> Option<Result<Value<'static>, EvalError>> {
-    if !matches!(op, BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq) {
-        return None;
-    }
-    let (Value::Text(a), Value::Text(b)) = (l, r) else {
-        return None;
-    };
-    let resolve = |c: &spg_sql::ast::ColumnName| -> Option<alloc::string::String> {
-        let pos = find_column_pos(c, ctx)?;
-        crate::collate::column_implicit_collation(ctx.columns.get(pos)?)
-    };
-    let derived = crate::collate_derive::derive(lhs, &resolve)
-        .combine_pub(crate::collate_derive::derive(rhs, &resolve));
-    if let Some((x, y)) = derived.conflict() {
-        return Some(Err(EvalError::TypeMismatch {
-            detail: alloc::format!(
-                "collation mismatch between implicit collations \"{x}\" and \"{y}\""
-            ),
-        }));
-    }
-    // The database's collation applies when neither side declares one
-    // (ordering only; padding is decided in `text_compare_of`). An operand
-    // written as `BINARY x`, `CAST(x AS BINARY)` or `x COLLATE utf8mb4_bin`
-    // asks for byte order and ends the chain; a column whose stored
-    // collation is `Binary` does not, since that is the default.
-    if crate::eval::is_binary_coerced(lhs) || crate::eval::is_binary_coerced(rhs) {
-        return None;
-    }
-    // 9.0.1 — an operand whose collation comes from a TYPE that
-    // collates as `C` ends the chain the same way, and it takes the
-    // comparison with it: PostgreSQL 18.6 answers `f` to all three of
-    // `'tj'::name < 't_pkey'::name`, `< 't_pkey'` and `< 't_pkey'::text`
-    // where `'tj'::text < 't_pkey'::text` is `t`. A name DECLARED on an
-    // operand still wins — it is what `derived` carries, checked first.
-    if derived.name().is_none()
-        && [lhs, rhs]
-            .iter()
-            .any(|e| crate::orderby::term_collation_is_type_c(e, ctx))
-    {
-        return None;
-    }
-    // The session's collation sits between the operands' and the
-    // database's; a byte-wise session ends the chain, handing the
-    // comparison back to byte order as `utf8mb4_bin` means.
-    let session = ctx
-        .mysql_dialect
-        .then(|| crate::eval::resolve::session_collation_name(ctx))
-        .flatten();
-    if derived.name().is_none() && session.as_deref().is_some_and(crate::collate::is_byte_wise) {
-        return None;
-    }
-    let db = ctx
-        .database_collation()
-        .filter(|d| !crate::collate::is_byte_wise(d));
-    let ord = crate::collate::compare(derived.name().or(session.as_deref()).or(db)?, a, b)?;
-    let b = match op {
-        BinOp::Lt => ord == core::cmp::Ordering::Less,
-        BinOp::LtEq => ord != core::cmp::Ordering::Greater,
-        BinOp::Gt => ord == core::cmp::Ordering::Greater,
-        BinOp::GtEq => ord != core::cmp::Ordering::Less,
-        _ => return None,
-    };
-    Some(Ok(Value::Bool(b)))
-}
-
-/// v7.39 (round 693) — the collation `least`/`greatest` should compare by,
-/// derived across every argument the same way a comparison's two operands
-/// are. `None` keeps byte order, which is right for arguments that declare
-/// nothing.
-#[inline(never)]
-fn greatest_least_collation(args: &[Expr], ctx: &EvalContext<'_>) -> Option<alloc::string::String> {
-    let resolve = |c: &spg_sql::ast::ColumnName| -> Option<alloc::string::String> {
-        let pos = find_column_pos(c, ctx)?;
-        crate::collate::column_implicit_collation(ctx.columns.get(pos)?)
-    };
-    let derived = args
-        .iter()
-        .fold(crate::collate_derive::Derived::None, |acc, a| {
-            acc.combine_pub(crate::collate_derive::derive(a, &resolve))
-        });
-    derived
-        .name()
-        .filter(|n| crate::collate::is_supported(n))
-        .map(alloc::string::ToString::to_string)
 }
 
 /// A comparison's operator-not-found error when the operand at fault is an
@@ -4591,7 +4494,7 @@ fn eval_function_call_positional(
         && evaluated
             .iter()
             .all(|v| matches!(v, Value::Text(_) | Value::Null))
-        && let Some(coll) = greatest_least_collation(args, ctx)
+        && let Some(coll) = collation_use::greatest_least_collation(args, ctx)
     {
         let is_greatest = name.eq_ignore_ascii_case("greatest");
         let mut best: Option<&Value<'static>> = None;
@@ -4659,6 +4562,7 @@ fn eval_any_all_arm(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
+    collation_use::check("string comparison", [expr, array], ctx)?;
     let lhs = eval_expr(expr, row, ctx)?;
     let arr = eval_expr(array, row, ctx)?;
     any_all_over(lhs, arr, op, is_any)
@@ -4797,6 +4701,11 @@ fn eval_case_arm(
         }
         results.extend(branches.iter().map(|(_, r)| r));
         unify_branch_types_static("CASE", results, ctx)?;
+    }
+    if let Some(op) = operand {
+        for (w, _) in branches {
+            collation_use::check("string comparison", [&**op, w], ctx)?;
+        }
     }
     let operand_value = match operand {
         Some(o) => Some(eval_expr(o, row, ctx)?),
@@ -4952,6 +4861,7 @@ fn eval_in_list_arm(
     // never reached and the predicate quietly answered true. Checked statically, like round 237:
     // evaluating the rest of the list to inspect it would change when side effects fire.
     require_in_list_comparable(expr, list, ctx)?;
+    collation_use::check("string comparison", core::iter::once(expr).chain(list), ctx)?;
     // a MySQL session folds text before the membership test, so `t IN ('FOO')` matches 'Foo'.
     // `BINARY` is not reachable through a bare column needle here; the fold is text-only. v7.39
     // (round 370, M4 P4a) — an explicit `COLLATE utf8mb4_bin` needle column is byte-wise, so it
@@ -5024,6 +4934,8 @@ fn eval_like_arm(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
+    let what = if case_insensitive { "ILIKE" } else { "LIKE" };
+    collation_use::check(what, [expr, pattern], ctx)?;
     let v = eval_expr(expr, row, ctx)?;
     let p = eval_expr(pattern, row, ctx)?;
     // NULL on either side propagates to NULL — same as PG.
@@ -5499,7 +5411,9 @@ pub fn eval_expr(
         // a collation does not change the VALUE, only what comparing it means. So evaluation is the
         // inner expression's, and the collation is read by the comparison sites rather than here.
         // An arm rather than a traversal join, because that is a decision and not a walk.
-        Expr::Collate { expr, collation } => {
+        Expr::Collate {
+            expr, collation, ..
+        } => {
             // an unknown name is refused when evaluated, as PG refuses
             // `SELECT 'a' COLLATE "nosuch"`; the dialect's own question is
             // the parser's
@@ -5575,6 +5489,12 @@ pub fn eval_expr(
             crate::user_operators::builtin_named::eval_binary(*op, lhs, rhs, row, ctx)
         }
         Expr::Binary { lhs, op, rhs }
+            if matches!(op, BinOp::IsDistinctFrom | BinOp::IsNotDistinctFrom)
+                && collation_use::conflict([&**lhs, &**rhs], ctx) =>
+        {
+            Err(collation_use::refused("string comparison"))
+        }
+        Expr::Binary { lhs, op, rhs }
             if ctx.mysql_dialect && matches!(op, BinOp::And | BinOp::Or | BinOp::LogicalXor) =>
         {
             eval_mysql_connective(lhs, *op, rhs, row, ctx)
@@ -5611,7 +5531,7 @@ pub fn eval_expr(
                     // v7.39 (round 693) — and the collation hook, under the
                     // same Text/Text gate for the same reason.
                     if let Some(r) =
-                        collate_compare_hook(*op, lhs, rhs, lc.as_ref(), rc.as_ref(), ctx)
+                        collation_use::compare_hook(*op, lhs, rhs, lc.as_ref(), rc.as_ref(), ctx)
                     {
                         return r;
                     }

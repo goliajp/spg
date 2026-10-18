@@ -134,6 +134,9 @@ where
         Expr::Collate { collation, .. } => Derived::Explicit(collation.clone()),
 
         Expr::Binary { lhs, rhs, .. } => derive(lhs, column).combine(derive(rhs, column)),
+        Expr::Array(items) => items
+            .iter()
+            .fold(Derived::None, |acc, a| acc.combine(derive(a, column))),
         Expr::Unary { expr, .. } | Expr::Variadic(expr) | Expr::NamedArg { expr, .. } => {
             derive(expr, column)
         }

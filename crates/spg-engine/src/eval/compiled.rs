@@ -482,12 +482,6 @@ impl CompiledExpr {
 /// v7.37.16 — pub(crate): the aggregate bind-once fast path
 /// (aggregate.rs `col_pos`) uses this as its resolver so bare-name
 /// group/arg columns bind exactly like compiled-WHERE columns do.
-/// v7.39 (round 693) — does this comparison operand carry a collation the
-/// VM cannot perform?
-///
-/// Deliberately a COMPILE-time question. The answer is the same for every
-/// row of the scan, and the alternative — asking per row inside `compare` —
-/// puts a lookup on the hottest path in the engine.
 /// v7.39 (round 704) — does this comparison pair an unknown string literal
 /// with a numeric-family operand whose type the literal will not parse as?
 /// Compile-time twin of the eval Binary arm's error rewrite; see the bail
@@ -612,6 +606,11 @@ fn can_raise_at_run_time(e: &Expr) -> bool {
 }
 
 fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
+    // refused per row, by the interpreter
+    if super::collation_use::refused_at_run(e, ctx) {
+        steps.push(Step::Subtree(e.clone()));
+        return;
+    }
     match e {
         Expr::Literal(l) => steps.push(Step::Lit(literal_to_value(l))),
         Expr::Column(c) => match compile_column_pos(c, ctx) {

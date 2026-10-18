@@ -2068,6 +2068,10 @@ impl Engine {
         if self.sess().speaks_mysql {
             crate::mysql_names::refuse_long_names(&stmt)?;
         }
+        // a SELECT is checked with the rest of `validate_before_scan`
+        if !matches!(stmt, Statement::Select(_)) {
+            crate::collate_assign::check_statement(self, &stmt)?;
+        }
         // 9.2.0 — in a read section, a write of the committed database is sent
         // back unrun, without aborting the transaction, to run again alone.
         let mut stmt = stmt;
@@ -2966,21 +2970,9 @@ impl Engine {
             }
             Statement::Insert(mut s) => {
                 self.validate_insert(&s, self.active_catalog())?;
-                // v7.39.13 — resolve scalar subqueries before the row
-                // walk, which UPDATE has done since embed round-12 and
-                // DELETE since round 157. INSERT never did, so
-                // `INSERT INTO d (n) VALUES ((SELECT max(n) FROM s))`
-                // reached row eval with the subquery still in the tree
-                // and raised "subquery reached row eval — engine
-                // resolver bug", for every type. PG 18.6 accepts all of
-                // them. Reported by sentori against 7.39.12; it is not a
-                // regression, it is a path the ORDER BY fix of that
-                // version did not reach.
-                //
-                // Not with a WITH clause, for the reason the UPDATE arm
-                // gives: the CTE temps are not installed yet, so a
-                // subquery reading one would miss it or — worse — read a
-                // same-named real table instead.
+                // scalar subqueries in VALUES are resolved before the row
+                // walk, as UPDATE and DELETE do; not with a WITH clause,
+                // whose temps are not installed yet
                 if s.ctes.is_empty() {
                     for row in &mut s.rows {
                         for e in row.iter_mut() {
@@ -3464,21 +3456,8 @@ impl Engine {
             // COMMITTED one does. The comment outlived the code by
             // three versions.
             Statement::SetTransaction { modes } => self.apply_set_transaction(modes),
-            // v7.38 轴 4 surface expansion — `SHOW <parameter>`
-            // returns a 1-row 1-column TEXT result (the PG psql
-            // wire shape). The handler dispatches per-name:
-            //
-            // 1. transaction_isolation — direct read of
-            //    current_isolation_level (the v7.38 axis-4 surface).
-            // 2. PG preset / engine-tracked params — values mirror
-            //    pg_catalog.pg_settings to keep ORM /
-            //    driver-connect probes happy (sqlx asks
-            //    server_version + standard_conforming_strings +
-            //    client_encoding; npgsql asks application_name;
-            //    asyncpg asks search_path). Any
-            //    SET-tracked override on self.sess().session_params wins.
-            // 3. Anything else — error with a list-pointer to
-            //    pg_settings (which lists every recognised name).
+            // `SHOW <parameter>`: one TEXT cell, as psql expects; a SET
+            // override wins over the preset that pg_settings reports
             Statement::ShowParameter(name) => self.exec_show_parameter(name),
             // v7.14.0 — MySQL multi-assignment SET. Each pair runs
             // through `set_session_param` so engine-known params

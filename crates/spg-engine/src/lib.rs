@@ -56,6 +56,7 @@ mod catalog_views;
 mod char_arrays;
 mod clock;
 mod collate;
+mod collate_assign;
 mod collate_derive;
 mod collation_catalog;
 mod column_check;
@@ -2992,10 +2993,6 @@ impl Engine {
         }
     }
 
-    /// Put this session into the MySQL dialect — every axis of it.
-    ///
-    /// v7.39.2 — one call for every axis: setting only `speaks_mysql` left
-    /// `"…"` reading as an identifier.
     /// v7.39.2 — the databases a MySQL session lists.
     ///
     /// MySQL's system schemas, the database this connection is on, and

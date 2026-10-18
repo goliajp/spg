@@ -13715,6 +13715,7 @@ impl crate::Engine {
         self.validate_predicate_is_boolean(stmt)?;
         self.validate_oid_comparisons(stmt)?;
         self.check_wildcard_positions(stmt)?;
+        crate::collate_assign::check_select(self, stmt)?;
         let cat = self.active_catalog();
         crate::operand_types::check(
             stmt,
@@ -15094,13 +15095,7 @@ fn row_cmp_by_index(
 /// Whether ordering these rows by BYTES is what the collation in force
 /// would have answered anyway.
 ///
-/// v7.38.19 — a collated sort used to be shut out of the keyed path
-/// entirely, and the cost of that showed up the moment the byte path
-/// got fast: on the same fixture, the same binary took 92 ms under `C`
-/// and 371 ms under `en_US`, so declaring a collation had become a
-/// four-fold tax on a query that sorts md5 hex.
-///
-/// It need not be. For several locales `[0-9a-z]` orders exactly as
+/// For several locales `[0-9a-z]` orders exactly as
 /// bytes do -- `collate::ascii_byte_order` carries that fact, and the
 /// test beside it re-derives the whole allowlist by sorting a corpus
 /// twice rather than asserting it. So when the collation is one of

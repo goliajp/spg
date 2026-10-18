@@ -4271,12 +4271,8 @@ impl Expr {
     }
 
     /// The shared twin of [`Self::for_each_subquery_mut`], for analysis
-    /// that reads a statement rather than rewriting it.
-    ///
-    /// Same wildcard-free match, same iterative walk. Rust cannot write
-    /// one body generic over `&`/`&mut`, so the two must be edited
-    /// together; exhaustiveness is what makes that a compile error
-    /// rather than a silent gap in one of them.
+    /// that reads a statement; the two are edited together, and their
+    /// wildcard-free matches make a gap in one a compile error.
     ///
     /// # Errors
     /// Whatever `f` returns.
@@ -5101,14 +5097,14 @@ pub enum Expr {
         left: Option<Box<Expr>>,
         right: Box<Expr>,
     },
-    /// v7.39.2 — `<expr> COLLATE <name>`: the collation this expression
-    /// compares under, whatever the column or the database says.
-    ///
-    /// The name rides along: whether it changes anything depends on the
-    /// database's collation, which only the engine knows.
+    /// `<expr> COLLATE <name>`: the collation this expression compares
+    /// under, whatever the column or the database says; the engine knows
+    /// whether that changes anything.
     Collate {
         expr: Box<Expr>,
         collation: String,
+        /// The operand's first token, where a conflict is reported.
+        token: SrcToken,
     },
     Column(ColumnName),
     /// v7.39 (read01 round 77) — a NAMED call argument (`f(x := 1)`, or the
@@ -9812,7 +9808,9 @@ impl fmt::Display for Expr {
             Self::Variadic(expr) => write!(f, "VARIADIC {expr}"),
             // Round-trips with the name quoted, which is how PG spells a
             // collation everywhere: `"en_US.utf8"`, `"C"`.
-            Self::Collate { expr, collation } => {
+            Self::Collate {
+                expr, collation, ..
+            } => {
                 write!(f, "({expr} COLLATE {})", quote_ident(collation))
             }
             // a left-nested AND / OR chain renders flat; right nesting

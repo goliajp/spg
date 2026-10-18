@@ -3550,11 +3550,7 @@ pub(crate) fn enforce_check_constraints(
             values: row_values.clone(),
         };
         for (i, expr) in &parsed {
-            let v = eval::eval_expr(expr, &tmp_row, &ctx).map_err(|e| {
-                EngineError::Unsupported(alloc::format!(
-                    "CHECK constraint #{i} on {table_name:?} eval at row #{batch_idx}: {e:?}"
-                ))
-            })?;
+            let v = eval::eval_expr(expr, &tmp_row, &ctx).map_err(EngineError::Eval)?;
             // PG: NULL passes (CHECK rejects on definite-false only).
             if matches!(v, spg_storage::Value::Bool(false)) {
                 // v7.39 (SQLSTATE fidelity) — PG's exact 23514 phrasing.
@@ -3602,12 +3598,7 @@ pub(crate) fn enforce_check_constraints(
                 values: alloc::vec![cell],
             };
             for (ci, (cname, expr)) in checks.iter().enumerate() {
-                let v = eval::eval_expr(expr, &synth_row, &synth_ctx).map_err(|e| {
-                    EngineError::Unsupported(alloc::format!(
-                        "DOMAIN CHECK #{ci} on column {:?} eval at row #{batch_idx}: {e:?}",
-                        schema.columns[*col_idx].name
-                    ))
-                })?;
+                let v = eval::eval_expr(expr, &synth_row, &synth_ctx).map_err(EngineError::Eval)?;
                 if matches!(v, spg_storage::Value::Bool(false)) {
                     return Err(EngineError::Unsupported(alloc::format!(
                         "value for domain {} violates check constraint \"{cname}\"",
@@ -5227,11 +5218,7 @@ pub fn validate_check_against_existing_rows(
         {
             continue;
         }
-        let v = eval::eval_expr(&expr, row, &ctx).map_err(|e| {
-            EngineError::Unsupported(alloc::format!(
-                "CHECK constraint {conname:?} on {table_name:?} eval at row #{i}: {e:?}"
-            ))
-        })?;
+        let v = eval::eval_expr(&expr, row, &ctx).map_err(EngineError::Eval)?;
         // As on the INSERT path: NULL passes, only definite-false refuses.
         if matches!(v, spg_storage::Value::Bool(false)) {
             return Err(EngineError::Unsupported(alloc::format!(

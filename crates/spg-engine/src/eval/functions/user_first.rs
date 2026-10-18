@@ -23,6 +23,9 @@ pub(crate) fn eval(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
+    if let Some(what) = crate::eval::collation_use::needed_by(name) {
+        crate::eval::collation_use::check(what, args, ctx)?;
+    }
     if let Some(v) = super::user_typed_call::call(name, args, row, ctx)? {
         return Ok(v);
     }

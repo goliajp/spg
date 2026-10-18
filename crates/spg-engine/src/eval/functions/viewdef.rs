@@ -191,6 +191,7 @@ fn order_by_text(stmt: &spg_sql::ast::SelectStatement) -> String {
                 Some(c) => spg_sql::ast::Expr::Collate {
                     expr: alloc::boxed::Box::new(o.expr.clone()),
                     collation: c.clone(),
+                    token: spg_sql::ast::SrcToken::NONE,
                 },
                 None => o.expr.clone(),
             });
