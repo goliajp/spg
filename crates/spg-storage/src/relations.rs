@@ -119,6 +119,7 @@ impl Catalog {
         }
         self.forget_oid(OidClass::Table, &key);
         self.drop_statistics_on(&key, None);
+        self.forget_published_table(&key);
         // its triggers and rules go with it, or a table made later under the
         // same name inherits them
         if self.triggers.iter().any(|t| t.table == key) {

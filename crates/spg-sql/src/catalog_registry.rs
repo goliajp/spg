@@ -174,6 +174,12 @@ pub fn catalog_relation_oid(name: &str) -> Option<i64> {
         .map(|(_, oid, _, _)| *oid)
 }
 
+/// Whether a system catalog relation is numbered `oid`.
+#[must_use]
+pub fn is_catalog_relation_oid(oid: i64) -> bool {
+    CATALOG_RELATIONS.iter().any(|(_, o, _, _)| *o == oid)
+}
+
 /// Whether `pg_catalog.<name>` is rewritten to SPG's synthetic name —
 /// the parser's gate. A relation that answers under its own bare name
 /// is `false`: rewriting it would mis-target the lookup.

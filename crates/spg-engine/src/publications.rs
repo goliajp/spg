@@ -1,362 +1,390 @@
-// pedantic doc_markdown flags every bare ident in the embedded
-// wire-format spec block + several proper nouns; disabling at the
-// module level keeps the spec readable.
-#![allow(clippy::doc_markdown)]
+//! Logical-replication publications: `CREATE`, `ALTER` and `DROP
+//! PUBLICATION` and `SHOW PUBLICATIONS`. A publication and the tables and
+//! schemas it lists live in the catalog; its owner is in
+//! `publication_owner`.
 
-//! Logical-replication publications, an engine table persisted in the
-//! snapshot envelope's trailer and rebuilt by WAL replay like other DDL.
-//! Their owners are in the catalog (`publication_owner`).
+mod legacy;
+mod objects;
+mod options;
+mod row_filter;
 
-use alloc::collections::BTreeMap;
-use alloc::string::{String, ToString};
+use alloc::boxed::Box;
+use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_storage::{ColumnSchema, DataType, Row, Value};
+use spg_sql::ast::{
+    AlterPublicationAction, AlterPublicationStatement, CreatePublicationStatement,
+    PublicationObject, PublicationScope,
+};
+use spg_storage::{ColumnSchema, DataType, PublicationDef, Row, Value};
 
 use crate::{Engine, EngineError, QueryResult};
 
-use spg_sql::ast::{CreatePublicationStatement, PublicationScope};
+pub(crate) use legacy::read as read_legacy_trailer;
 
-/// On-disk scope tag — v6.1.2 only writes/reads `0` (AllTables).
-/// `1` and `2` are reserved for v6.1.3 (`ForTables` /
-/// `AllTablesExcept`).
-const SCOPE_ALL_TABLES: u8 = 0;
-const SCOPE_FOR_TABLES: u8 = 1;
-const SCOPE_ALL_TABLES_EXCEPT: u8 = 2;
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Publications {
-    /// Insertion-ordered for deterministic snapshot output. BTreeMap
-    /// orders alphabetically which is also deterministic.
-    inner: BTreeMap<String, PublicationScope>,
+fn raised(sqlstate: &'static str, message: String) -> EngineError {
+    EngineError::Raised {
+        sqlstate: sqlstate.into(),
+        message,
+    }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum PublicationError {
-    DuplicateName(String),
-    /// Malformed serialised input.
-    Corrupt(String),
+fn detailed(inner: EngineError, detail: &str) -> EngineError {
+    EngineError::Hinted {
+        hint: alloc::format!("DETAIL:  {detail}"),
+        inner: Box::new(inner),
+    }
 }
 
-impl Publications {
-    pub fn new() -> Self {
-        Self::default()
-    }
+fn missing(name: &str) -> EngineError {
+    raised(
+        "42704",
+        alloc::format!("publication \"{name}\" does not exist"),
+    )
+}
 
-    pub fn len(&self) -> usize {
-        self.inner.len()
-    }
+fn superuser_only(message: &str) -> EngineError {
+    raised("42501", String::from(message))
+}
 
-    pub fn is_empty(&self) -> bool {
-        self.inner.is_empty()
+fn changed() -> QueryResult {
+    QueryResult::CommandOk {
+        affected: 0,
+        modified_catalog: true,
     }
+}
 
-    pub fn contains(&self, name: &str) -> bool {
-        self.inner.contains_key(name)
+/// `SHOW PUBLICATIONS`' scope column.
+fn scope_text(p: &PublicationDef) -> String {
+    let shown = |keys: &mut dyn Iterator<Item = &String>| {
+        keys.map(|k| spg_sql::namespace::display_key(k))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if p.all_tables && p.except.is_empty() {
+        return String::from("FOR ALL TABLES");
     }
-
-    /// A publication's scope by name.
-    pub fn get(&self, name: &str) -> Option<&PublicationScope> {
-        self.inner.get(name)
+    if p.all_tables {
+        return alloc::format!("FOR ALL TABLES EXCEPT {}", shown(&mut p.except.iter()));
     }
-
-    /// Iterate `(name, scope)` in deterministic (alphabetical)
-    /// order. The order matters for snapshot byte-stability.
-    pub fn iter(&self) -> impl Iterator<Item = (&String, &PublicationScope)> {
-        self.inner.iter()
-    }
-
-    /// PG-incompatible loud error on duplicate (PG silently does
-    /// nothing on `IF NOT EXISTS`; bare `CREATE PUBLICATION` on an
-    /// existing name DOES error in PG, so we match that).
-    pub fn create(
-        &mut self,
-        name: String,
-        scope: PublicationScope,
-    ) -> Result<(), PublicationError> {
-        if self.inner.contains_key(&name) {
-            return Err(PublicationError::DuplicateName(name));
+    let tables = shown(&mut p.tables.iter().map(|t| &t.table));
+    match p.schemas.is_empty() {
+        true => alloc::format!("FOR TABLE {tables}"),
+        false if p.tables.is_empty() => {
+            alloc::format!("FOR TABLES IN SCHEMA {}", p.schemas.join(", "))
         }
-        self.inner.insert(name, scope);
-        Ok(())
+        false => alloc::format!(
+            "FOR TABLE {tables}, TABLES IN SCHEMA {}",
+            p.schemas.join(", ")
+        ),
     }
-
-    /// Whether there was a publication of that name to drop.
-    pub fn drop(&mut self, name: &str) -> bool {
-        self.inner.remove(name).is_some()
-    }
-
-    /// Give publication `old` the name `new`; `false` when there is no `old`.
-    pub fn rename(&mut self, old: &str, new: &str) -> bool {
-        let Some(scope) = self.inner.remove(old) else {
-            return false;
-        };
-        self.inner.insert(String::from(new), scope);
-        true
-    }
-
-    // ── serialisation (envelope v3 trailer) ─────────────────────
-
-    /// Format:
-    ///   [u16 num_publications]
-    ///   for each:
-    ///     [u16 name_len][name bytes]
-    ///     [u8 scope_tag]
-    ///       0 → AllTables (no trailer)
-    ///       1 → ForTables / 2 → AllTablesExcept
-    ///         [u16 num_tables]
-    ///         for each: [u16 t_len][t bytes]
-    pub fn serialize(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(2 + self.inner.len() * 16);
-        let n = u16::try_from(self.inner.len()).expect("≤ 65,535 publications per cluster");
-        out.extend_from_slice(&n.to_le_bytes());
-        for (name, scope) in &self.inner {
-            write_str(&mut out, name);
-            match scope {
-                PublicationScope::AllTables => out.push(SCOPE_ALL_TABLES),
-                PublicationScope::ForTables(ts) => {
-                    out.push(SCOPE_FOR_TABLES);
-                    write_table_list(&mut out, ts);
-                }
-                PublicationScope::AllTablesExcept(ts) => {
-                    out.push(SCOPE_ALL_TABLES_EXCEPT);
-                    write_table_list(&mut out, ts);
-                }
-                // Folded to AllTables at exec_create_publication; the
-                // catalog never stores it.
-                PublicationScope::TablesInSchema(_) => unreachable!(),
-            }
-        }
-        out
-    }
-
-    pub fn deserialize(buf: &[u8]) -> Result<Self, PublicationError> {
-        let mut p = 0usize;
-        let n = read_u16(buf, &mut p)? as usize;
-        let mut inner = BTreeMap::new();
-        for _ in 0..n {
-            let name = read_str(buf, &mut p)?;
-            let tag = read_u8(buf, &mut p)?;
-            let scope = match tag {
-                SCOPE_ALL_TABLES => PublicationScope::AllTables,
-                SCOPE_FOR_TABLES => PublicationScope::ForTables(read_table_list(buf, &mut p)?),
-                SCOPE_ALL_TABLES_EXCEPT => {
-                    PublicationScope::AllTablesExcept(read_table_list(buf, &mut p)?)
-                }
-                other => {
-                    return Err(PublicationError::Corrupt(alloc::format!(
-                        "unknown publication scope tag {other:#x}"
-                    )));
-                }
-            };
-            if inner.insert(name.clone(), scope).is_some() {
-                return Err(PublicationError::Corrupt(alloc::format!(
-                    "duplicate publication name {name:?} in serialised payload"
-                )));
-            }
-        }
-        if p != buf.len() {
-            return Err(PublicationError::Corrupt(alloc::format!(
-                "trailing bytes in publications payload: read {p}, len {}",
-                buf.len()
-            )));
-        }
-        Ok(Self { inner })
-    }
-}
-
-fn write_str(out: &mut Vec<u8>, s: &str) {
-    let n = u16::try_from(s.len()).expect("publication / table name fits in u16");
-    out.extend_from_slice(&n.to_le_bytes());
-    out.extend_from_slice(s.as_bytes());
-}
-
-fn write_table_list(out: &mut Vec<u8>, ts: &[String]) {
-    let n = u16::try_from(ts.len()).expect("≤ 65,535 tables per publication");
-    out.extend_from_slice(&n.to_le_bytes());
-    for t in ts {
-        write_str(out, t);
-    }
-}
-
-fn read_u8(buf: &[u8], p: &mut usize) -> Result<u8, PublicationError> {
-    let v = buf
-        .get(*p)
-        .copied()
-        .ok_or_else(|| PublicationError::Corrupt("short read (u8)".to_string()))?;
-    *p += 1;
-    Ok(v)
-}
-
-fn read_u16(buf: &[u8], p: &mut usize) -> Result<u16, PublicationError> {
-    let slice = buf
-        .get(*p..*p + 2)
-        .ok_or_else(|| PublicationError::Corrupt("short read (u16)".to_string()))?;
-    let arr: [u8; 2] = slice
-        .try_into()
-        .map_err(|_| PublicationError::Corrupt("u16 slice".to_string()))?;
-    *p += 2;
-    Ok(u16::from_le_bytes(arr))
-}
-
-fn read_str(buf: &[u8], p: &mut usize) -> Result<String, PublicationError> {
-    let n = read_u16(buf, p)? as usize;
-    let slice = buf
-        .get(*p..*p + n)
-        .ok_or_else(|| PublicationError::Corrupt(alloc::format!("short read (str, {n} bytes)")))?;
-    *p += n;
-    core::str::from_utf8(slice)
-        .map(ToString::to_string)
-        .map_err(|e| PublicationError::Corrupt(alloc::format!("non-UTF-8 str: {e}")))
-}
-
-fn read_table_list(buf: &[u8], p: &mut usize) -> Result<Vec<String>, PublicationError> {
-    let n = read_u16(buf, p)? as usize;
-    let mut out = Vec::with_capacity(n);
-    for _ in 0..n {
-        out.push(read_str(buf, p)?);
-    }
-    Ok(out)
 }
 
 impl Engine {
-    /// v6.1.3 — `SHOW PUBLICATIONS` row materialisation. Returns
-    /// `(name, scope, table_count)` ordered by publication name.
-    ///   - `scope` is the human-readable string:
-    ///       `"FOR ALL TABLES"` /
-    ///       `"FOR TABLE t1, t2"` /
-    ///       `"FOR ALL TABLES EXCEPT t1, t2"`.
-    ///   - `table_count` is NULL for `AllTables`, the list length
-    ///     otherwise, 0 for a publication of no table.
+    /// `SHOW PUBLICATIONS`: `(name, scope, table_count)` by name; the count
+    /// is NULL for a publication of all tables.
     pub(crate) fn exec_show_publications(&self) -> QueryResult {
         let columns = alloc::vec![
             ColumnSchema::new("name", DataType::Text, false),
             ColumnSchema::new("scope", DataType::Text, false),
             ColumnSchema::new("table_count", DataType::Int, true),
         ];
-        let rows: Vec<Row<'static>> = self
-            .world
-            .publications
-            .iter()
-            .map(|(name, scope)| {
-                let (scope_str, count_val) = match scope {
-                    spg_sql::ast::PublicationScope::AllTables => {
-                        ("FOR ALL TABLES".to_string(), Value::Null)
-                    }
-                    spg_sql::ast::PublicationScope::ForTables(ts) => (
-                        alloc::format!("FOR TABLE {}", ts.join(", ")),
-                        Value::Int(i32::try_from(ts.len()).unwrap_or(i32::MAX)),
-                    ),
-                    spg_sql::ast::PublicationScope::AllTablesExcept(ts) => (
-                        alloc::format!("FOR ALL TABLES EXCEPT {}", ts.join(", ")),
-                        Value::Int(i32::try_from(ts.len()).unwrap_or(i32::MAX)),
-                    ),
-                    // Folded at exec_create_publication; never stored.
-                    spg_sql::ast::PublicationScope::TablesInSchema(_) => unreachable!(),
+        let mut pubs: Vec<&PublicationDef> = self.publications().iter().collect();
+        pubs.sort_by(|a, b| a.name.cmp(&b.name));
+        let rows = pubs
+            .into_iter()
+            .map(|p| {
+                let count = match p.all_tables {
+                    true if p.except.is_empty() => Value::Null,
+                    true => Value::Int(i32::try_from(p.except.len()).unwrap_or(i32::MAX)),
+                    false => Value::Int(i32::try_from(p.tables.len()).unwrap_or(i32::MAX)),
                 };
                 Row::new(alloc::vec![
-                    Value::text(name.clone()),
-                    Value::text(scope_str),
-                    count_val,
+                    Value::text(p.name.clone()),
+                    Value::text(scope_text(p)),
+                    count,
                 ])
             })
             .collect();
         QueryResult::Rows { columns, rows }
     }
 
-    /// v6.1.2 — `CREATE PUBLICATION` runtime path. Duplicate names
-    /// surface as `EngineError::Unsupported` so the existing PG-wire
-    /// error mapping stays uniform; the message carries the name so
-    /// operators can grep replication-log noise. Inside-transaction
-    /// invocation is rejected (matches `CREATE USER` / `DROP USER`
-    /// stance) — replication-catalog mutation is a connection-level
-    /// administrative op, not a transactional one.
     pub(crate) fn exec_create_publication(
         &mut self,
         s: CreatePublicationStatement,
     ) -> Result<QueryResult, EngineError> {
-        // v6.1.4 — the v6.1.2 "no DDL inside a transaction" guard
-        // was over-cautious: it also blocked the auto-commit wrap
-        // path (which begins an internal TX around every WAL-
-        // logged statement). PG itself allows CREATE PUBLICATION
-        // inside a transaction (it rolls back with the TX).
-        // v7.39 (round 754, F31-B5) — `FOR TABLES IN SCHEMA` folds at
-        // execution: `public` IS the whole single-schema table space,
-        // any other name does not exist here (PG's sentence, PG18-
-        // measured).
-        // v7.39 (round 754) — PG18-measured: every listed relation
-        // must exist (`relation "x" does not exist`); the old path
-        // recorded unknown names silently.
-        //
-        // 9.2.0 — and each is recorded by the key it has in the catalog,
-        // resolved the way the statement's other references are: `t`
-        // written under `search_path = a` is `a.t`, as PostgreSQL's
-        // publication records the relation, not the spelling. The spelling
-        // was recorded, and the publisher's filter compared it with the
-        // spelling of each write, so a write reaching the same table
-        // through another spelling was filtered out.
-        let mut scope = s.scope;
-        if let PublicationScope::ForTables(ts) | PublicationScope::AllTablesExcept(ts) = &mut scope
+        let roles = self.effective_users().effective_roles(self.current_role());
+        if !self.is_superuser() && self.database_privs(&roles) & spg_storage::priv_bits::CREATE == 0
         {
-            for t in ts.iter_mut() {
-                let Some(key) = self.table_key(t) else {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "relation \"{t}\" does not exist"
-                    )));
-                };
-                *t = key;
-            }
+            let database = self.session_param("spg.database").unwrap_or("spg");
+            return Err(raised(
+                "42501",
+                alloc::format!("permission denied for database {database}"),
+            ));
         }
-        let scope = match scope {
-            PublicationScope::TablesInSchema(schema) => {
-                if schema.eq_ignore_ascii_case("public") {
-                    PublicationScope::AllTables
-                } else {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "schema \"{schema}\" does not exist"
-                    )));
+        let all_tables = !matches!(s.scope, PublicationScope::Objects(_));
+        if all_tables && !self.is_superuser() {
+            return Err(superuser_only(
+                "must be superuser to create FOR ALL TABLES publication",
+            ));
+        }
+        if self.publication(&s.name).is_some() {
+            return Err(raised(
+                "42710",
+                alloc::format!("publication \"{}\" already exists", s.name),
+            ));
+        }
+        let opts = options::Options::read(&s.options)?;
+        let mut def = PublicationDef::new(s.name.clone());
+        opts.apply(&mut def);
+        match &s.scope {
+            PublicationScope::AllTables => def.all_tables = true,
+            PublicationScope::AllTablesExcept(names) => {
+                def.all_tables = true;
+                for n in names {
+                    let key = self.publication_table_key(n)?;
+                    if !def.except.contains(&key) {
+                        def.except.push(key);
+                    }
                 }
             }
-            other => other,
-        };
-        let name = s.name.clone();
-        self.world
-            .publications
-            .create(s.name, scope)
-            .map_err(|e| EngineError::Unsupported(alloc::format!("CREATE PUBLICATION: {e:?}")))?;
-        self.note_publication_owner(&name);
+            PublicationScope::Objects(objs) => {
+                let listed = self.resolve_publication_objects(objs)?;
+                if !listed.schemas.is_empty() && !self.is_superuser() {
+                    return Err(superuser_only(
+                        "must be superuser to create FOR TABLES IN SCHEMA publication",
+                    ));
+                }
+                def.tables = listed.tables;
+                def.schemas = listed.schemas;
+                self.check_publication_members(&def, &def.tables)?;
+            }
+        }
+        self.active_catalog_mut().create_publication(def);
+        self.note_publication_owner(&s.name);
+        self.warn_wal_level();
         Ok(QueryResult::CommandOk {
             affected: 1,
             modified_catalog: true,
         })
     }
 
-    /// v6.1.2 — `DROP PUBLICATION` runtime path. v7.39 (round 754,
-    /// F31-B4): a missing name REFUSES with PG's sentence unless
-    /// `IF EXISTS` was written — the old "PG-compatible silent no-op"
-    /// note here was measured false (PG errors). (`affected=0`
-    /// in that case so the wire-level command tag distinguishes
-    /// "dropped" from "no-op", though both succeed).
+    /// `ALTER PUBLICATION … ADD | DROP | SET`.
+    pub(crate) fn exec_alter_publication(
+        &mut self,
+        s: AlterPublicationStatement,
+    ) -> Result<QueryResult, EngineError> {
+        let Some(mut def) = self.publication(&s.name).cloned() else {
+            return Err(missing(&s.name));
+        };
+        self.require_publication_owner(&s.name)?;
+        let objs = match &s.action {
+            AlterPublicationAction::Options(o) => {
+                options::Options::read(o)?.apply(&mut def);
+                self.active_catalog_mut().set_publication(def);
+                return Ok(changed());
+            }
+            AlterPublicationAction::Add(objs)
+            | AlterPublicationAction::Drop(objs)
+            | AlterPublicationAction::Set(objs) => objs,
+        };
+        let names_schema = objs
+            .iter()
+            .any(|o| matches!(o, PublicationObject::Schema(_)));
+        let names_table = objs
+            .iter()
+            .any(|o| matches!(o, PublicationObject::Table(_)));
+        let dropping = matches!(s.action, AlterPublicationAction::Drop(_));
+        if !dropping && names_schema && !self.is_superuser() {
+            return Err(superuser_only("must be superuser to add or set schemas"));
+        }
+        if def.all_tables && (names_table || names_schema) {
+            let what = if names_table { "Tables" } else { "Schemas" };
+            return Err(detailed(
+                raised(
+                    "55000",
+                    alloc::format!("publication \"{}\" is defined as FOR ALL TABLES", s.name),
+                ),
+                &alloc::format!(
+                    "{what} cannot be added to or dropped from FOR ALL TABLES publications."
+                ),
+            ));
+        }
+        if dropping {
+            self.drop_publication_objects(&mut def, objs)?;
+            self.active_catalog_mut().set_publication(def);
+            return Ok(changed());
+        }
+        let listed = self.resolve_publication_objects(objs)?;
+        let added = match &s.action {
+            AlterPublicationAction::Set(_) => {
+                def.tables = listed.tables.clone();
+                def.schemas = listed.schemas;
+                listed.tables
+            }
+            _ => {
+                for t in &listed.tables {
+                    if def.tables.iter().any(|d| d.table == t.table) {
+                        return Err(raised(
+                            "42710",
+                            alloc::format!(
+                                "relation \"{}\" is already member of publication \"{}\"",
+                                spg_sql::namespace::relname(&t.table),
+                                s.name
+                            ),
+                        ));
+                    }
+                }
+                for schema in &listed.schemas {
+                    if def.schemas.contains(schema) {
+                        return Err(raised(
+                            "42710",
+                            alloc::format!(
+                                "schema \"{schema}\" is already member of publication \"{}\"",
+                                s.name
+                            ),
+                        ));
+                    }
+                }
+                def.tables.extend(listed.tables.iter().cloned());
+                def.schemas.extend(listed.schemas);
+                listed.tables
+            }
+        };
+        self.check_publication_members(&def, &added)?;
+        self.active_catalog_mut().set_publication(def);
+        Ok(changed())
+    }
+
+    fn drop_publication_objects(
+        &self,
+        def: &mut PublicationDef,
+        objs: &[PublicationObject],
+    ) -> Result<(), EngineError> {
+        let mut dropped: Vec<String> = Vec::new();
+        for o in objs {
+            match o {
+                PublicationObject::Table(t) => {
+                    if t.filter.is_some() {
+                        return Err(raised(
+                            "42601",
+                            String::from(
+                                "cannot use a WHERE clause when removing a table from a \
+                                 publication",
+                            ),
+                        ));
+                    }
+                    if t.columns.is_some() {
+                        return Err(raised(
+                            "42601",
+                            String::from(
+                                "column list must not be specified in ALTER PUBLICATION ... DROP",
+                            ),
+                        ));
+                    }
+                    let key = self.publication_table_key(&t.name)?;
+                    if dropped.contains(&key) {
+                        continue;
+                    }
+                    let before = def.tables.len();
+                    def.tables.retain(|m| m.table != key);
+                    if def.tables.len() == before {
+                        return Err(raised(
+                            "42704",
+                            alloc::format!(
+                                "relation \"{}\" is not part of the publication",
+                                spg_sql::namespace::relname(&key)
+                            ),
+                        ));
+                    }
+                    dropped.push(key);
+                }
+                PublicationObject::Schema(written) => {
+                    let schema = self.publication_schema(written.as_deref())?;
+                    let before = def.schemas.len();
+                    def.schemas.retain(|s| *s != schema);
+                    if def.schemas.len() == before {
+                        return Err(raised(
+                            "42704",
+                            alloc::format!(
+                                "tables from schema \"{schema}\" are not part of the publication"
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The checks on the tables `added` to `def`: a column list beside a
+    /// schema, and the current role owning each.
+    fn check_publication_members(
+        &self,
+        def: &PublicationDef,
+        added: &[spg_storage::PublishedTable],
+    ) -> Result<(), EngineError> {
+        if !def.schemas.is_empty()
+            && let Some(t) = def.tables.iter().find(|t| t.columns.is_some())
+        {
+            let (schema, rel) = spg_sql::namespace::split_key(&t.table);
+            let schema = if schema.is_empty() { "public" } else { schema };
+            return Err(detailed(
+                raised(
+                    "22023",
+                    alloc::format!(
+                        "cannot use column list for relation \"{schema}.{rel}\" in publication \
+                         \"{}\"",
+                        def.name
+                    ),
+                ),
+                "Column lists cannot be specified in publications containing FOR TABLES IN \
+                 SCHEMA elements.",
+            ));
+        }
+        for t in added {
+            self.acl_require_owner(&t.table)?;
+        }
+        Ok(())
+    }
+
+    /// PostgreSQL's WARNING when the server does not log what a subscriber
+    /// would decode.
+    fn warn_wal_level(&mut self) {
+        let level = crate::host::server_setting("wal_level").map(|(v, _)| v);
+        if level.as_deref() != Some("logical") {
+            self.warning(String::from(
+                "\"wal_level\" is insufficient to publish logical changes\n\
+                 HINT:  Set \"wal_level\" to \"logical\" before creating subscriptions.",
+            ));
+        }
+    }
+
+    /// `DROP PUBLICATION`; a missing one refuses unless `IF EXISTS`.
     pub(crate) fn exec_drop_publication(
         &mut self,
         name: &str,
         if_exists: bool,
     ) -> Result<QueryResult, EngineError> {
-        if self.publications().contains(name) {
-            self.require_publication_owner(name)?;
-            self.active_catalog_mut()
-                .clear_object_owner(spg_storage::NonTableKind::Publication, name);
+        if self.publication(name).is_none() {
+            if if_exists {
+                self.notice(alloc::format!(
+                    "publication \"{name}\" does not exist, skipping"
+                ));
+                return Ok(QueryResult::CommandOk {
+                    affected: 0,
+                    modified_catalog: false,
+                });
+            }
+            return Err(missing(name));
         }
-        let removed = self.world.publications.drop(name);
-        if !removed && !if_exists {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "publication \"{name}\" does not exist"
-            )));
-        }
+        self.require_publication_owner(name)?;
+        let cat = self.active_catalog_mut();
+        cat.clear_object_owner(spg_storage::NonTableKind::Publication, name);
+        cat.drop_publication(name);
         Ok(QueryResult::CommandOk {
-            affected: usize::from(removed),
-            modified_catalog: removed,
+            affected: 1,
+            modified_catalog: true,
         })
     }
 
@@ -391,12 +419,27 @@ impl Engine {
             .map(|t| t.schema().name.clone())
     }
 
-    /// v6.1.2 — read access to the publication catalog. Used by
-    /// the v6.1.5 publisher-side WAL filter, by `SHOW PUBLICATIONS`
-    /// (v6.1.3+), and by e2e tests that need to assert state without
-    /// going through the wire.
-    pub fn publications(&self) -> &Publications {
-        &self.world.publications
+    /// Every publication, in the order made.
+    #[must_use]
+    pub fn publications(&self) -> &[PublicationDef] {
+        self.active_catalog().publications()
+    }
+
+    #[must_use]
+    pub fn publication(&self, name: &str) -> Option<&PublicationDef> {
+        self.active_catalog().publication(name)
+    }
+
+    /// Whether a write to table `key` is published by `p`.
+    #[must_use]
+    pub fn publication_covers(&self, p: &PublicationDef, key: &str) -> bool {
+        if p.all_tables {
+            return !p.except.iter().any(|t| t == key);
+        }
+        p.tables.iter().any(|t| t.table == key)
+            || p.schemas
+                .iter()
+                .any(|s| spg_sql::namespace::schema_of(key) == s.as_str())
     }
 }
 
@@ -405,107 +448,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn empty_roundtrips() {
-        let p = Publications::new();
-        let bytes = p.serialize();
-        let p2 = Publications::deserialize(&bytes).unwrap();
-        assert_eq!(p, p2);
-    }
-
-    #[test]
-    fn single_all_tables_roundtrips() {
-        let mut p = Publications::new();
-        p.create("pub_a".into(), PublicationScope::AllTables)
-            .unwrap();
-        let bytes = p.serialize();
-        let p2 = Publications::deserialize(&bytes).unwrap();
-        assert_eq!(p, p2);
-        assert!(p2.contains("pub_a"));
-        assert_eq!(p2.len(), 1);
-    }
-
-    #[test]
-    fn duplicate_create_errors() {
-        let mut p = Publications::new();
-        p.create("pub_a".into(), PublicationScope::AllTables)
-            .unwrap();
-        let err = p
-            .create("pub_a".into(), PublicationScope::AllTables)
-            .unwrap_err();
-        assert_eq!(err, PublicationError::DuplicateName("pub_a".into()));
-    }
-
-    #[test]
-    fn drop_present_returns_true_drop_absent_false() {
-        let mut p = Publications::new();
-        p.create("pub_a".into(), PublicationScope::AllTables)
-            .unwrap();
-        assert!(p.drop("pub_a"));
-        assert!(!p.drop("pub_a"));
-        assert!(!p.drop("never_existed"));
-    }
-
-    // v6.1.3 scope variants — the on-disk shape already supports
-    // them; build them by hand to lock the wire format down so the
-    // v6.1.3 diff stays parser-only.
-    #[test]
-    fn for_tables_scope_roundtrips() {
-        let mut p = Publications::new();
-        p.create(
-            "p_pick".into(),
-            PublicationScope::ForTables(alloc::vec!["t1".into(), "t2".into()]),
-        )
-        .unwrap();
-        let bytes = p.serialize();
-        let p2 = Publications::deserialize(&bytes).unwrap();
-        assert_eq!(p, p2);
-    }
-
-    #[test]
-    fn all_tables_except_scope_roundtrips() {
-        let mut p = Publications::new();
-        p.create(
-            "p_neg".into(),
-            PublicationScope::AllTablesExcept(alloc::vec!["t3".into()]),
-        )
-        .unwrap();
-        let bytes = p.serialize();
-        let p2 = Publications::deserialize(&bytes).unwrap();
-        assert_eq!(p, p2);
-    }
-
-    #[test]
-    fn corrupt_tag_errors() {
-        // Forge a single-publication payload with a bogus scope tag.
+    fn a_legacy_trailer_reads_into_definitions() {
         let mut buf = Vec::new();
-        buf.extend_from_slice(&1u16.to_le_bytes()); // n = 1
-        buf.extend_from_slice(&3u16.to_le_bytes()); // name len = 3
-        buf.extend_from_slice(b"bad");
-        buf.push(0xFF); // unknown scope tag
-        let err = Publications::deserialize(&buf).unwrap_err();
-        assert!(matches!(err, PublicationError::Corrupt(_)));
-    }
-
-    #[test]
-    fn trailing_bytes_errors() {
-        let mut p = Publications::new();
-        p.create("pub_a".into(), PublicationScope::AllTables)
-            .unwrap();
-        let mut bytes = p.serialize();
-        bytes.push(0xCC);
-        let err = Publications::deserialize(&bytes).unwrap_err();
-        assert!(matches!(err, PublicationError::Corrupt(_)));
-    }
-
-    #[test]
-    fn deterministic_order_independent_of_insert_sequence() {
-        // Same set, two insertion orders → byte-identical serialise.
-        let mut p1 = Publications::new();
-        p1.create("z".into(), PublicationScope::AllTables).unwrap();
-        p1.create("a".into(), PublicationScope::AllTables).unwrap();
-        let mut p2 = Publications::new();
-        p2.create("a".into(), PublicationScope::AllTables).unwrap();
-        p2.create("z".into(), PublicationScope::AllTables).unwrap();
-        assert_eq!(p1.serialize(), p2.serialize());
+        buf.extend_from_slice(&2u16.to_le_bytes());
+        for (name, tag, tables) in [("a", 0u8, &[][..]), ("b", 1, &["t1", "t2"][..])] {
+            buf.extend_from_slice(&u16::try_from(name.len()).unwrap().to_le_bytes());
+            buf.extend_from_slice(name.as_bytes());
+            buf.push(tag);
+            if tag != 0 {
+                buf.extend_from_slice(&u16::try_from(tables.len()).unwrap().to_le_bytes());
+                for t in tables {
+                    buf.extend_from_slice(&u16::try_from(t.len()).unwrap().to_le_bytes());
+                    buf.extend_from_slice(t.as_bytes());
+                }
+            }
+        }
+        let defs = read_legacy_trailer(&buf).unwrap();
+        assert!(defs[0].all_tables && defs[0].tables.is_empty());
+        let names: Vec<_> = defs[1].tables.iter().map(|t| t.table.as_str()).collect();
+        assert_eq!(names, ["t1", "t2"]);
+        assert!(read_legacy_trailer(&buf[..buf.len() - 1]).is_err());
+        assert_eq!(scope_text(&defs[1]), "FOR TABLE t1, t2");
+        assert_eq!(scope_text(&defs[0]), "FOR ALL TABLES");
     }
 }

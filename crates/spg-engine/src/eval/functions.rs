@@ -1818,11 +1818,11 @@ fn apply_function_dispatch(
         // pg_get_serial_sequence is already handled above; keep
         // this location as the anchor for the visibility family.
         //
-        // pg_relation_is_publishable / pg_get_publication_tables —
-        // logical-decoding auxiliary probes. Return true / NULL
-        // (SPG's publication surface handles the real lookup;
-        // these are the wire-protocol-agnostic scalar aliases).
-        "pg_relation_is_publishable" => Ok(Value::Bool(true)),
+        "pg_relation_is_publishable" => Ok(match (ctx.catalog, oid_arg(args.first())) {
+            (Some(cat), Some(oid)) => crate::publication_catalog::is_publishable(cat, oid)
+                .map_or(Value::Null, Value::Bool),
+            _ => Value::Null,
+        }),
         "pg_get_publication_tables" => Ok(Value::Null),
         // pg_stat_get_activity(pid) — returns a row from the
         // activity view. Return NULL for the scalar surface;

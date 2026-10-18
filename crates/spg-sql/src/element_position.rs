@@ -25,6 +25,13 @@ pub enum Element {
         of: Option<alloc::boxed::Box<Element>>,
         k: usize,
     },
+    /// The `nth` token from token `from` on spelt `word`, ignoring case:
+    /// a node inside an expression, by the first word of it.
+    Word {
+        from: usize,
+        word: String,
+        nth: usize,
+    },
 }
 
 fn word(t: &Token, w: &str) -> bool {
@@ -110,6 +117,18 @@ impl<'a> Text<'a> {
         let (tokens, depth) = (&self.tokens, &self.depth);
         match el {
             Element::Field { of, k } => self.field(self.element(of.as_deref()?)?, *k),
+            Element::Word { from, word, nth } => {
+                let spelt = |i: &usize| {
+                    let end = self.offsets.get(i + 1).copied().unwrap_or(self.input.len());
+                    let text = self
+                        .input
+                        .get(self.offsets[*i]..end)
+                        .unwrap_or("")
+                        .trim_end();
+                    text.trim_matches('"').eq_ignore_ascii_case(word)
+                };
+                (*from..tokens.len()).filter(spelt).nth(*nth)
+            }
             Element::Value { row, col } => {
                 let v = tokens.iter().position(|t| matches!(t, Token::Values))?;
                 let rows: Vec<usize> = (v + 1..tokens.len())

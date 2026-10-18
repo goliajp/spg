@@ -993,13 +993,14 @@ impl Engine {
                         crate::system_catalog::synth_pg_replication_slots(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // pg_publication: a row per CREATE PUBLICATION
-                "__spg_pg_publication" => {
-                    let (schema, rows) = crate::system_catalog::synth_pg_publication(self);
+                "__spg_pg_publication"
+                | "__spg_pg_publication_rel"
+                | "__spg_pg_publication_namespace"
+                | "__spg_pg_publication_tables" => {
+                    let (schema, rows) = self.publication_catalog(view).unwrap_or_default();
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // pg_subscription: a row per CREATE SUBSCRIPTION, its
-                // subconninfo redacted so a dashboard cannot leak credentials
+                // pg_subscription, its subconninfo redacted
                 "__spg_pg_subscription" => {
                     let (schema, rows) = crate::system_catalog::synth_pg_subscription(self);
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
@@ -5061,7 +5062,14 @@ impl Engine {
         // type to cast.
         let ctx = EvalContext::new(&empty_schema, None).with_catalog(self.active_catalog());
         let dummy_row = Row::new(alloc::vec::Vec::new());
-        let arg0: Option<Value<'static>> = match args.first() {
+        // `VARIADIC ARRAY[…]` passes the array
+        fn unwrapped(e: &Expr) -> &Expr {
+            match e {
+                Expr::Variadic(inner) => inner,
+                e => e,
+            }
+        }
+        let arg0: Option<Value<'static>> = match args.first().map(unwrapped) {
             Some(e) => Some(eval::eval_expr(e, &dummy_row, &ctx).map_err(EngineError::Eval)?),
             None => None,
         };
@@ -5072,6 +5080,15 @@ impl Engine {
             return Ok((rows?, shape(fn_name)));
         }
         match fn_name.as_str() {
+            "pg_get_publication_tables" => {
+                let names = args
+                    .iter()
+                    .map(|e| {
+                        eval::eval_expr(unwrapped(e), &dummy_row, &ctx).map_err(EngineError::Eval)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok((self.publication_tables_fn(&names)?, shape(fn_name)))
+            }
             name if let Some(value) = crate::each_table::value_type(name) => {
                 let arg = arg0.unwrap_or(Value::Null);
                 let rows = crate::each_table::rows(&arg, name, value).map_err(EngineError::Eval)?;
@@ -7075,13 +7092,9 @@ impl Engine {
         // v7.39 (round 581) — and it stops asking when the answer is
         // always "keep".
         //
-        // The check earns its place only on rows it rejects. Over
-        // ascending ids, `ORDER BY id DESC` never rejects one — every
-        // row beats the current worst — so the comparison is pure
-        // overhead there, measured at +5.5% in three batches out of
-        // three. After a window of rows it looks at what it has
-        // actually rejected and switches itself off if the shape is not
-        // paying. The answers do not depend on it either way.
+        // The check pays only on rows it rejects (`ORDER BY id DESC` over
+        // ascending ids rejects none: +5.5% for nothing), so after a
+        // window of rows it switches itself off when it has not paid.
         // v7.38.21 — resolved once per query, not per row.
         //
         // No collation at all is the case v7.38.20 shipped. A DECLARED
@@ -13708,23 +13721,6 @@ impl crate::Engine {
         Ok(())
     }
 
-    /// 9.0.0 — `oid` compares with the integer widths and with the reg
-    /// types, and with nothing else.
-    ///
-    /// Measured on PostgreSQL 18.6: `1::oid = 1` and `1::oid = 1::bigint`
-    /// are `t`, while `1::oid = 1::numeric`, `= 1::real` and `= 1.0` are
-    /// all `operator does not exist: oid = <that type>`. SPG answered `t`
-    /// to every one of them, because a value cast to `oid` is carried as
-    /// a plain integer and the comparison sees two integers.
-    ///
-    /// `types_unify` already encodes the rule — the set operations, `IN`
-    /// lists and `CASE` arms consult it — so this is the same question
-    /// asked where a bare comparison asks it. It fires only when BOTH
-    /// operands have a type that is certain without a row AND one of them
-    /// is oid-ish: an untyped literal has no certain type, so
-    /// `WHERE i = '5'` is untouched, which is the over-refusal a wider
-    /// version of this check was backed out for.
-    ///
     /// Every semantic check a SELECT owes before a row is read, in one
     /// list that every route calls, the read-only streaming entry points
     /// included: copies of it drifted, and a check added to one did not
@@ -13748,6 +13744,10 @@ impl crate::Engine {
         self.validate_subquery_qualified_columns(stmt)
     }
 
+    /// `oid` compares with the integer widths and the reg types only
+    /// (PostgreSQL 18.6: `1::oid = 1.0` is `operator does not exist`),
+    /// checked when both operands' types are certain without a row, so
+    /// `WHERE i = '5'` is left alone.
     pub(crate) fn validate_oid_comparisons(
         &self,
         stmt: &SelectStatement,

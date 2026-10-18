@@ -19,6 +19,7 @@ mod grant_scope;
 mod maintain;
 mod objects;
 mod operator;
+mod publication;
 mod role_grant;
 mod roles;
 mod routine;
@@ -37,6 +38,10 @@ pub use maintain::MaintainKind;
 pub use objects::TsMapping;
 pub use operator::{
     AlterOperatorAction, AlterOperatorStatement, CreateOperatorStatement, DropOperatorStatement,
+};
+pub use publication::{
+    AlterPublicationAction, AlterPublicationStatement, CreatePublicationStatement,
+    PublicationObject, PublicationOption, PublicationScope, PublicationTable,
 };
 pub use role_grant::RoleGrantOpts;
 pub use roles::RoleAttrs;
@@ -925,10 +930,9 @@ pub enum Statement {
     /// `ALTER TABLE <name> SET hot_tier_bytes = <value>` and the rest of
     /// ALTER TABLE.
     AlterTable(AlterTableStatement),
-    /// v6.1.2 — `CREATE PUBLICATION <name> [FOR ALL TABLES]`.
-    /// The catalog row lives in `spg_publications`. Publisher-side
-    /// WAL filtering arrives in v6.1.5.
     CreatePublication(CreatePublicationStatement),
+    /// `ALTER PUBLICATION … ADD | DROP | SET`.
+    AlterPublication(AlterPublicationStatement),
     /// v6.1.2 — `DROP PUBLICATION <name>`. PG-compatible silent
     /// no-op when the publication does not exist.
     DropPublication {
@@ -1452,25 +1456,6 @@ pub struct AlterSequenceStatement {
     /// v7.39 (read01 round 49) — `ALTER SEQUENCE old RENAME TO new`. Set
     /// instead of `options`; the two forms are mutually exclusive in PG.
     pub rename_to: Option<String>,
-}
-
-/// `CREATE PUBLICATION`; `scope` is a [`PublicationScope`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CreatePublicationStatement {
-    pub name: String,
-    pub scope: PublicationScope,
-}
-
-/// Which tables a publication covers.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PublicationScope {
-    AllTables,
-    ForTables(Vec<String>),
-    AllTablesExcept(Vec<String>),
-    /// `FOR TABLES IN SCHEMA <name>` (PG 15+). AST-only: the executor folds `public` to
-    /// [`PublicationScope::AllTables`] (SPG's single-schema world) and refuses any other schema
-    /// with PG's sentence, so the catalog / serializer / replication filter never see it.
-    TablesInSchema(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3949,6 +3934,7 @@ impl Statement {
             Self::CommentOn { .. } => Some("COMMENT"),
             Self::DropDatabase { .. } => Some("DROP DATABASE"),
             Self::CreatePublication { .. } => Some("CREATE PUBLICATION"),
+            Self::AlterPublication { .. } => Some("ALTER PUBLICATION"),
             Self::DropPublication { .. } => Some("DROP PUBLICATION"),
             Self::CreateSubscription { .. } => Some("CREATE SUBSCRIPTION"),
             Self::DropSubscription { .. } => Some("DROP SUBSCRIPTION"),
@@ -6160,6 +6146,7 @@ impl Statement {
             | Statement::AlterIndex(_)
             | Statement::AlterTable(_)
             | Statement::CreatePublication(_)
+            | Statement::AlterPublication(_)
             | Statement::DropPublication { .. }
             | Statement::CreateSubscription(_)
             | Statement::DropSubscription { .. }
@@ -7033,37 +7020,8 @@ impl fmt::Display for Statement {
                 }
                 Ok(())
             }
-            Self::CreatePublication(p) => {
-                write!(f, "CREATE PUBLICATION {}", quote_ident(&p.name))?;
-                match &p.scope {
-                    PublicationScope::AllTables => f.write_str(" FOR ALL TABLES"),
-                    PublicationScope::ForTables(ts) if ts.is_empty() => Ok(()),
-                    PublicationScope::ForTables(ts) => {
-                        f.write_str(" FOR TABLE ")?;
-                        for (i, t) in ts.iter().enumerate() {
-                            if i > 0 {
-                                f.write_str(", ")?;
-                            }
-                            write!(f, "{}", quote_ident(t))?;
-                        }
-                        Ok(())
-                    }
-                    PublicationScope::TablesInSchema(schema) => {
-                        write!(f, " FOR TABLES IN SCHEMA {}", quote_ident(schema))?;
-                        Ok(())
-                    }
-                    PublicationScope::AllTablesExcept(ts) => {
-                        f.write_str(" FOR ALL TABLES EXCEPT ")?;
-                        for (i, t) in ts.iter().enumerate() {
-                            if i > 0 {
-                                f.write_str(", ")?;
-                            }
-                            write!(f, "{}", quote_ident(t))?;
-                        }
-                        Ok(())
-                    }
-                }
-            }
+            Self::CreatePublication(p) => write!(f, "{p}"),
+            Self::AlterPublication(p) => write!(f, "{p}"),
             Self::CreateExtension(name) => {
                 write!(f, "CREATE EXTENSION IF NOT EXISTS {}", quote_ident(name))
             }

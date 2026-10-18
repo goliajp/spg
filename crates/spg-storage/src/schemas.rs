@@ -66,6 +66,7 @@ impl Catalog {
         }
         self.move_object_owner(NonTableKind::Schema, old, new);
         self.move_schema_default_acls(old, new);
+        self.rename_published_schema(old, new);
         if self.extensions.values().any(|s| s == old) {
             for s in self
                 .extensions
@@ -94,6 +95,7 @@ impl Catalog {
         let removed = self.schemas.make_mut().remove(name);
         if removed {
             self.forget_schema(name);
+            self.forget_published_schema(name);
             self.forget_oid(OidClass::Schema, name);
         }
         Ok(removed)

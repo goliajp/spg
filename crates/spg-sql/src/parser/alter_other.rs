@@ -55,34 +55,6 @@ impl Parser {
         }))
     }
 
-    /// After `ALTER PUBLICATION`: `name OWNER TO role` or `name RENAME TO new`.
-    pub(super) fn parse_alter_publication(&mut self) -> Result<Statement, ParseError> {
-        let name = self.expect_ident_like()?;
-        let kind = AlterObjectKind::Publication;
-        if self.peek_keyword_ident("rename") {
-            let new_name = self.parse_rename_to_name()?;
-            return Ok(Statement::AlterObjectRename {
-                kind,
-                name,
-                args: None,
-                new_name,
-            });
-        }
-        if self.peek_keyword_ident("owner") {
-            let role = self.parse_owner_to_role()?;
-            return Ok(Statement::AlterObjectOwner {
-                kind,
-                name,
-                args: None,
-                role,
-            });
-        }
-        Err(self.err(alloc::format!(
-            "ALTER PUBLICATION {name} supports only OWNER TO and RENAME TO, got {:?}",
-            self.peek()
-        )))
-    }
-
     /// `SET SCHEMA <schema>` next: the move of `name` there.
     pub(super) fn parse_set_schema(
         &mut self,

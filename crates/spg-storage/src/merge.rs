@@ -162,6 +162,11 @@ impl Catalog {
             &start.statistics_ext,
         );
         merge_whole(
+            &mut self.publications,
+            &base.publications,
+            &start.publications,
+        );
+        merge_whole(
             &mut self.database_acl,
             &base.database_acl,
             &start.database_acl,

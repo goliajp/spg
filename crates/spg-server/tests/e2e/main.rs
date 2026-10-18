@@ -643,6 +643,7 @@ mod e2e_public_off_path_920;
 mod e2e_public_shadowed_parent_920;
 mod e2e_publication_ddl;
 mod e2e_publication_extension_owners_920;
+mod e2e_publication_members_920;
 mod e2e_query;
 mod e2e_query_budget;
 mod e2e_query_cancel;

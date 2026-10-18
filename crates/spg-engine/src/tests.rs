@@ -917,10 +917,10 @@ fn ddl_inside_tx_also_rolled_back() {
 #[test]
 fn create_publication_lands_in_catalog() {
     let mut e = Engine::new();
-    assert!(e.publications().is_empty());
+    assert_eq!(e.publications().len(), 0);
     e.execute("CREATE PUBLICATION pub_a").unwrap();
     assert_eq!(e.publications().len(), 1);
-    assert!(e.publications().contains("pub_a"));
+    assert!(e.publication("pub_a").is_some());
 }
 
 #[test]
@@ -929,8 +929,8 @@ fn create_publication_duplicate_errors() {
     e.execute("CREATE PUBLICATION pub_a").unwrap();
     let err = e.execute("CREATE PUBLICATION pub_a").unwrap_err();
     assert!(
-        alloc::format!("{err:?}").contains("DuplicateName"),
-        "got {err:?}"
+        alloc::format!("{err}").contains("publication \"pub_a\" already exists"),
+        "got {err}"
     );
 }
 
@@ -967,7 +967,7 @@ fn drop_publication_present_reports_one_affected() {
         }
         other => panic!("expected CommandOk, got {other:?}"),
     }
-    assert!(e.publications().is_empty());
+    assert_eq!(e.publications().len(), 0);
 }
 
 #[test]
@@ -983,8 +983,8 @@ fn publications_persist_across_snapshot_restore() {
     let snap = e.snapshot();
     let e2 = Engine::restore_envelope(&snap).unwrap();
     assert_eq!(e2.publications().len(), 2);
-    assert!(e2.publications().contains("pub_a"));
-    assert!(e2.publications().contains("pub_b"));
+    assert!(e2.publication("pub_a").is_some());
+    assert!(e2.publication("pub_b").is_some());
 }
 
 #[test]
@@ -996,7 +996,7 @@ fn create_publication_allowed_inside_transaction() {
     e.execute("BEGIN").unwrap();
     e.execute("CREATE PUBLICATION pub_a").unwrap();
     e.execute("COMMIT").unwrap();
-    assert!(e.publications().contains("pub_a"));
+    assert!(e.publication("pub_a").is_some());
 }
 
 // ── v6.1.3: SHOW PUBLICATIONS + FOR-list variants ───────
@@ -1008,11 +1008,10 @@ fn create_publication_for_table_list_lands_with_scope() {
     e.execute("CREATE TABLE t2 (id INT NOT NULL)").unwrap();
     e.execute("CREATE PUBLICATION pub_a FOR TABLE t1, t2")
         .unwrap();
-    let scope = e.publications().get("pub_a").cloned();
-    let Some(spg_sql::ast::PublicationScope::ForTables(ts)) = scope else {
-        panic!("expected ForTables scope, got {scope:?}")
-    };
-    assert_eq!(ts, alloc::vec!["t1".to_string(), "t2".to_string()]);
+    let p = e.publication("pub_a").unwrap();
+    let ts: Vec<&str> = p.tables.iter().map(|t| t.table.as_str()).collect();
+    assert_eq!(ts, ["t1", "t2"]);
+    assert!(!p.all_tables);
 }
 
 #[test]
@@ -1022,11 +1021,9 @@ fn create_publication_all_tables_except_lands_with_scope() {
     e.execute("CREATE TABLE t3 (id INT NOT NULL)").unwrap();
     e.execute("CREATE PUBLICATION pub_a FOR ALL TABLES EXCEPT t3")
         .unwrap();
-    let scope = e.publications().get("pub_a").cloned();
-    let Some(spg_sql::ast::PublicationScope::AllTablesExcept(ts)) = scope else {
-        panic!("expected AllTablesExcept scope, got {scope:?}")
-    };
-    assert_eq!(ts, alloc::vec!["t3".to_string()]);
+    let p = e.publication("pub_a").unwrap();
+    assert!(p.all_tables);
+    assert_eq!(p.except, ["t3"]);
 }
 
 #[test]
@@ -1109,16 +1106,10 @@ fn for_list_scopes_persist_across_snapshot() {
     let snap = e.snapshot();
     let e2 = Engine::restore_envelope(&snap).unwrap();
     assert_eq!(e2.publications().len(), 2);
-    let p1 = e2.publications().get("p1").cloned();
-    let Some(spg_sql::ast::PublicationScope::ForTables(ts)) = p1 else {
-        panic!("p1 scope lost: {p1:?}")
-    };
-    assert_eq!(ts, alloc::vec!["t1".to_string(), "t2".to_string()]);
-    let p2 = e2.publications().get("p2").cloned();
-    let Some(spg_sql::ast::PublicationScope::AllTablesExcept(ts)) = p2 else {
-        panic!("p2 scope lost: {p2:?}")
-    };
-    assert_eq!(ts, alloc::vec!["bad".to_string(), "worse".to_string()]);
+    let p1 = e2.publication("p1").unwrap();
+    let ts: Vec<&str> = p1.tables.iter().map(|t| t.table.as_str()).collect();
+    assert_eq!(ts, ["t1", "t2"]);
+    assert_eq!(e2.publication("p2").unwrap().except, ["bad", "worse"]);
 }
 
 // ── v6.1.4: CREATE / DROP SUBSCRIPTION + SHOW + envelope v4 ─
@@ -1240,14 +1231,14 @@ fn subscriptions_persist_across_snapshot_envelope_v4() {
 
 #[test]
 fn v3_envelope_loads_with_empty_subscriptions() {
-    // v3 snapshot (publications-only). Forge it by hand so we
-    // verify v6.1.4 readers don't panic — they must surface
-    // empty subscriptions and a populated publication table.
-    let mut e = Engine::new();
-    e.execute("CREATE PUBLICATION pub_legacy").unwrap();
+    // v3 snapshot (publications-only), from before the catalog held
+    // them: the trailer's publication comes back in the catalog
+    let e = Engine::new();
     let catalog = e.world.catalog.serialize();
     let users = crate::users::serialize_users(&e.world.users);
-    let pubs = e.world.publications.serialize();
+    let mut pubs = alloc::vec![1, 0, 10, 0];
+    pubs.extend_from_slice(b"pub_legacy");
+    pubs.push(0);
     let mut buf = Vec::new();
     buf.extend_from_slice(b"SPGENV01");
     buf.push(3u8); // v3
@@ -1262,7 +1253,7 @@ fn v3_envelope_loads_with_empty_subscriptions() {
 
     let e2 = Engine::restore_envelope(&buf).expect("v3 envelope restores under v4 reader");
     assert!(e2.subscriptions().is_empty());
-    assert!(e2.publications().contains("pub_legacy"));
+    assert!(e2.publication("pub_legacy").is_some());
 }
 
 #[test]
@@ -1508,7 +1499,7 @@ fn v4_envelope_loads_with_empty_statistics() {
         .unwrap();
     let catalog = e.world.catalog.serialize();
     let users = crate::users::serialize_users(&e.world.users);
-    let pubs = e.world.publications.serialize();
+    let pubs = [0u8, 0];
     let subs = e.world.subscriptions.serialize();
     let mut buf = Vec::new();
     buf.extend_from_slice(b"SPGENV01");
@@ -1555,7 +1546,7 @@ fn v1_v2_envelope_loads_with_empty_publications() {
     buf.extend_from_slice(&crc.to_le_bytes());
 
     let e2 = Engine::restore_envelope(&buf).expect("v2 envelope restores");
-    assert!(e2.publications().is_empty());
+    assert_eq!(e2.publications().len(), 0);
 }
 
 // v7.38 P0 元机制 A — SQL-facing roundtrip. Verifies that

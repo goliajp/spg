@@ -19,15 +19,15 @@ use core::mem;
 
 use crate::ast::{
     AssignTarget, BinOp, CallSyntax, CastTarget, Collation, ColumnDef, ColumnName, ColumnTypeName,
-    CreateFunctionStatement, CreateIndexStatement, CreatePublicationStatement,
-    CreateSubscriptionStatement, CreateTableStatement, CreateTriggerStatement, DiscardTarget, Expr,
-    ExtractField, FkAction, ForeignKeyConstraint, FrameBound, FrameExclusion, FrameKind,
-    FromClause, FromJoin, FunctionArg, FunctionArgType, FunctionAttrs, FunctionBody,
-    FunctionParallel, FunctionReturn, FunctionVolatility, GrantObject, GrantStatement, IndexMethod,
-    InsertStatement, IsolationLevel, JoinKind, Literal, MysqlIntWidth, NullTreatment, OrderBy,
-    Overriding, PlPgSqlBlock, PlPgSqlStmt, PlPgSqlStmtKind, PublicationScope, RaiseLevel,
-    RangeKindAst, ReturnTarget, SelectItem, SelectStatement, SrcToken, Statement, TableRef,
-    TriggerEvent, TriggerForEach, TriggerTiming, UnOp, UnionKind, VecEncoding, WindowFrame,
+    CreateFunctionStatement, CreateIndexStatement, CreateSubscriptionStatement,
+    CreateTableStatement, CreateTriggerStatement, DiscardTarget, Expr, ExtractField, FkAction,
+    ForeignKeyConstraint, FrameBound, FrameExclusion, FrameKind, FromClause, FromJoin, FunctionArg,
+    FunctionArgType, FunctionAttrs, FunctionBody, FunctionParallel, FunctionReturn,
+    FunctionVolatility, GrantObject, GrantStatement, IndexMethod, InsertStatement, IsolationLevel,
+    JoinKind, Literal, MysqlIntWidth, NullTreatment, OrderBy, Overriding, PlPgSqlBlock,
+    PlPgSqlStmt, PlPgSqlStmtKind, RaiseLevel, RangeKindAst, ReturnTarget, SelectItem,
+    SelectStatement, SrcToken, Statement, TableRef, TriggerEvent, TriggerForEach, TriggerTiming,
+    UnOp, UnionKind, VecEncoding, WindowFrame,
 };
 use crate::lexer::{self, LexError, Token};
 
@@ -763,6 +763,7 @@ mod plpgsql_declare;
 mod plpgsql_diagnostics;
 mod plpgsql_foreach;
 mod plpgsql_into;
+mod publication;
 mod reg_type_names;
 mod returning;
 mod role;
@@ -7988,149 +7989,6 @@ impl Parser {
                 "expected INSERT / UPDATE / DELETE / TRUNCATE in trigger event list, got {other:?}"
             ))),
         }
-    }
-
-    /// v6.1.2 → v6.1.3 — `CREATE PUBLICATION <name>` body. Accepts:
-    ///   - (no clause) → implicit `FOR ALL TABLES`
-    ///   - `FOR ALL TABLES`
-    ///   - `FOR ALL TABLES EXCEPT t1, t2, …` (v6.1.3)
-    ///   - `FOR TABLE t1, t2, …` (v6.1.3) — `FOR TABLES …` also
-    ///     accepted as an SPG lenience. PG18-measured (round 753): PG
-    ///     REJECTS the bare plural (`invalid publication object list`,
-    ///     TABLES only pairs with IN SCHEMA); the old note claimed an
-    ///     unverifiable "PG 19 accepts both". Ledgered, not load-bearing.
-    fn parse_create_publication_after_keyword(&mut self) -> Result<Statement, ParseError> {
-        let name = self.expect_ident_or_string()?;
-        // Bare DDL maps to FOR ALL TABLES — matches the v6.1.2
-        // shape so existing publications keep parsing identically.
-        let scope = if matches!(self.peek(), Token::For) {
-            self.advance();
-            if matches!(self.peek(), Token::All) {
-                self.advance();
-                if !matches!(self.peek(), Token::Tables) {
-                    return Err(self.err(format!(
-                        "expected TABLES after FOR ALL, got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
-                if matches!(self.peek(), Token::Except) {
-                    self.advance();
-                    let tables = self.parse_publication_table_list()?;
-                    PublicationScope::AllTablesExcept(tables)
-                } else {
-                    PublicationScope::AllTables
-                }
-            } else if matches!(self.peek(), Token::Table) {
-                self.advance();
-                let tables = self.parse_publication_table_list()?;
-                PublicationScope::ForTables(tables)
-            } else if matches!(self.peek(), Token::Tables) {
-                // v7.39 (round 754, F31-B5) — PG18-measured: the bare
-                // plural (`FOR TABLES t`) is REJECTED (`invalid
-                // publication object list`); TABLES only pairs with
-                // `IN SCHEMA`. The old arm accepted it on an
-                // unverifiable "PG 19 accepts both" claim.
-                self.advance();
-                if !matches!(self.peek(), Token::In) {
-                    return Err(self.err(alloc::string::String::from(
-                        "invalid publication object list",
-                    )));
-                }
-                self.advance();
-                if !matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("schema")) {
-                    return Err(self.err(format!(
-                        "expected SCHEMA after FOR TABLES IN, got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
-                let schema = self.expect_ident_or_string()?;
-                PublicationScope::TablesInSchema(schema)
-            } else {
-                return Err(self.err(format!(
-                    "expected ALL TABLES or TABLE <list> after FOR, got {:?}",
-                    self.peek()
-                )));
-            }
-        } else {
-            // no FOR clause publishes no table until one is added
-            PublicationScope::ForTables(Vec::new())
-        };
-        Ok(Statement::CreatePublication(CreatePublicationStatement {
-            name,
-            scope,
-        }))
-    }
-
-    /// v6.1.3 — Comma-separated identifier list for the publication
-    /// FOR-clause. Requires at least one entry; empty list is a
-    /// parse error (PG behaviour). Quoted idents are accepted; the
-    /// names round-trip through `Display` as `quote_ident(name)`.
-    ///
-    /// v7.37.21 (21.2 + 21.3) — accept-and-discard the per-table
-    /// `(col_list) WHERE (predicate)` modifiers PG 15+ emits in
-    /// pg_dump output. SPG's publication state today is per-table
-    /// only (matching the pre-PG-15 surface); the col list + WHERE
-    /// are parsed so dumps load through and the table name reaches
-    /// `PublicationScope::ForTables`, but the filter is not enforced
-    /// at publish time. Re-open when a customer dogfood gate
-    /// requires per-row-filter or column-subset publish semantics
-    /// (which gates on persistent slot state landing first, 21.12).
-    fn parse_publication_table_list(&mut self) -> Result<Vec<String>, ParseError> {
-        let first = self.parse_publication_table_entry()?;
-        let mut out = alloc::vec![first];
-        while matches!(self.peek(), Token::Comma) {
-            self.advance();
-            out.push(self.parse_publication_table_entry()?);
-        }
-        Ok(out)
-    }
-
-    /// One table entry inside a FOR TABLE clause:
-    ///     tab_name [ (col, col, …) ] [ WHERE (predicate) ]
-    /// Returns just the table name; the column list + WHERE predicate
-    /// are consumed and discarded per the parse-accept-discard
-    /// commitment above.
-    fn parse_publication_table_entry(&mut self) -> Result<String, ParseError> {
-        let name = self.expect_relation_name()?;
-        // Optional column list — `(col, col, …)`.
-        if matches!(self.peek(), Token::LParen) {
-            self.advance();
-            // Empty parens are a PG error too; require ≥ 1 column.
-            let _ = self.expect_ident_like()?;
-            while matches!(self.peek(), Token::Comma) {
-                self.advance();
-                let _ = self.expect_ident_like()?;
-            }
-            if !matches!(self.peek(), Token::RParen) {
-                return Err(self.err(alloc::format!(
-                    "expected ')' to close publication column list, got {:?}",
-                    self.peek()
-                )));
-            }
-            self.advance();
-        }
-        // Optional row filter — `WHERE (predicate)`.
-        if matches!(self.peek(), Token::Where) {
-            self.advance();
-            if !matches!(self.peek(), Token::LParen) {
-                return Err(self.err(alloc::format!(
-                    "expected '(' after WHERE in publication row filter, got {:?}",
-                    self.peek()
-                )));
-            }
-            self.advance();
-            let _ = self.parse_expr(0)?;
-            if !matches!(self.peek(), Token::RParen) {
-                return Err(self.err(alloc::format!(
-                    "expected ')' to close publication WHERE filter, got {:?}",
-                    self.peek()
-                )));
-            }
-            self.advance();
-        }
-        Ok(name)
     }
 
     /// v6.1.4 — `CREATE SUBSCRIPTION <name>
@@ -20970,7 +20828,18 @@ impl Parser {
         let mut args: Vec<Expr> = Vec::new();
         if !matches!(self.peek(), Token::RParen) {
             loop {
-                args.push(self.parse_expr(0)?);
+                let variadic = self.peek_keyword_ident("variadic")
+                    && !matches!(
+                        self.tokens.get(self.pos + 1),
+                        Some(Token::Comma | Token::RParen)
+                    );
+                if variadic {
+                    self.advance();
+                    let arg = self.parse_expr(0)?;
+                    args.push(Expr::Variadic(alloc::boxed::Box::new(arg)));
+                } else {
+                    args.push(self.parse_expr(0)?);
+                }
                 if matches!(self.peek(), Token::Comma) {
                     self.advance();
                     continue;
@@ -29589,7 +29458,7 @@ mod tests {
             panic!("expected CreatePublication, got {s:?}")
         };
         assert_eq!(p.name, "pub_a");
-        assert_eq!(p.scope, PublicationScope::ForTables(Vec::new()));
+        assert_eq!(p.scope, crate::ast::PublicationScope::Objects(Vec::new()));
     }
 
     #[test]
@@ -29599,7 +29468,7 @@ mod tests {
             panic!("expected CreatePublication, got {s:?}")
         };
         assert_eq!(p.name, "pub_a");
-        assert_eq!(p.scope, PublicationScope::AllTables);
+        assert_eq!(p.scope, crate::ast::PublicationScope::AllTables);
     }
 
     #[test]
@@ -29618,10 +29487,17 @@ mod tests {
             panic!("expected CreatePublication, got {s:?}")
         };
         assert_eq!(p.name, "pub_a");
-        let PublicationScope::ForTables(ts) = p.scope else {
-            panic!("expected ForTables scope")
+        let crate::ast::PublicationScope::Objects(objs) = p.scope else {
+            panic!("expected an object list")
         };
-        assert_eq!(ts, alloc::vec!["t1", "t2", "t3"]);
+        let names: Vec<_> = objs
+            .iter()
+            .map(|o| match o {
+                crate::ast::PublicationObject::Table(t) => t.name.as_str(),
+                crate::ast::PublicationObject::Schema(_) => panic!("a schema"),
+            })
+            .collect();
+        assert_eq!(names, alloc::vec!["t1", "t2", "t3"]);
     }
 
     #[test]
@@ -29640,10 +29516,12 @@ mod tests {
         let Statement::CreatePublication(p) = s else {
             panic!("expected CreatePublication, got {s:?}")
         };
-        let PublicationScope::TablesInSchema(schema) = p.scope else {
-            panic!("expected TablesInSchema")
-        };
-        assert_eq!(schema, "public");
+        assert_eq!(
+            p.scope,
+            crate::ast::PublicationScope::Objects(alloc::vec![
+                crate::ast::PublicationObject::Schema(Some("public".into()))
+            ])
+        );
     }
 
     #[test]
@@ -29652,10 +29530,36 @@ mod tests {
         let Statement::CreatePublication(p) = s else {
             panic!()
         };
-        let PublicationScope::AllTablesExcept(ts) = p.scope else {
+        let crate::ast::PublicationScope::AllTablesExcept(ts) = p.scope else {
             panic!("expected AllTablesExcept")
         };
         assert_eq!(ts, alloc::vec!["t1", "t2"]);
+    }
+
+    #[test]
+    fn publication_statements_round_trip_through_display() {
+        for sql in [
+            "CREATE PUBLICATION p FOR TABLE ONLY t1 (a, b) WHERE (a > 5), t2, TABLES IN SCHEMA s1, s2 WITH (publish = 'insert, update', publish_via_partition_root)",
+            "CREATE PUBLICATION p FOR TABLES IN SCHEMA CURRENT_SCHEMA, TABLE sa.t",
+            "ALTER PUBLICATION p ADD TABLE t1 WHERE (b = 'x'), TABLES IN SCHEMA s",
+            "ALTER PUBLICATION p DROP TABLES IN SCHEMA s, TABLE t",
+            "ALTER PUBLICATION p SET TABLE t (c)",
+            "ALTER PUBLICATION p SET (publish = 'delete')",
+        ] {
+            let parsed = parse(sql);
+            let shown = alloc::format!("{parsed}");
+            assert_eq!(parse(&shown), parsed, "{sql} -> {shown}");
+        }
+        let Statement::CreatePublication(p) =
+            parse("CREATE PUBLICATION p FOR TABLE t1, TABLES IN SCHEMA s, s2")
+        else {
+            panic!()
+        };
+        let crate::ast::PublicationScope::Objects(objs) = p.scope else {
+            panic!()
+        };
+        assert!(matches!(&objs[2], crate::ast::PublicationObject::Schema(Some(s)) if s == "s2"));
+        assert!(parse_statement("ALTER PUBLICATION p ADD t1").is_err());
     }
 
     #[test]

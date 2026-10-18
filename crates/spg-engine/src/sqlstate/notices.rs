@@ -37,6 +37,8 @@ fn warning_sqlstate(msg: &str) -> &'static str {
         "01007"
     } else if msg.contains("privileges could be revoked") {
         "01006"
+    } else if msg.starts_with("\"wal_level\" is insufficient") {
+        "55000"
     } else if msg.starts_with("aggregate attribute \"") || msg.starts_with("operator attribute \"")
     {
         "42601"

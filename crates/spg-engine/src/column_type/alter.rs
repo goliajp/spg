@@ -24,6 +24,7 @@ impl Engine {
             )));
         }
         self.refuse_if_row_type_used(tbl)?;
+        self.refuse_published_column_type(tbl, &column)?;
         // a user type target resolves as a declared column's type does
         let target = match user_type {
             Some(name) => {

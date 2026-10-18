@@ -116,6 +116,7 @@ mod index_def;
 mod info_schema;
 mod info_schema_columns;
 mod int_input;
+mod mutable_builtins;
 mod procedure;
 mod role_deps;
 mod routine_defaults;
@@ -202,6 +203,7 @@ pub mod plan_cache;
 mod plpgsql;
 mod predefined_roles;
 mod prepared_params;
+mod publication_catalog;
 mod publication_owner;
 pub mod publications;
 mod qualify;
@@ -1323,7 +1325,6 @@ pub(crate) struct PreparedSqlStatement {
 pub struct EngineSnapshot {
     catalog: Catalog,
     users: alloc::sync::Arc<UserStore>,
-    publications: publications::Publications,
     subscriptions: subscriptions::Subscriptions,
     statistics: statistics::Statistics,
 }
@@ -1332,17 +1333,14 @@ impl EngineSnapshot {
     /// Same envelope rules as `Engine::snapshot()`: bare catalog when
     /// every trailer is empty, full envelope otherwise.
     pub fn serialize(&self) -> Vec<u8> {
-        if self.users.is_empty()
-            && self.publications.is_empty()
-            && self.subscriptions.is_empty()
-            && self.statistics.is_empty()
-        {
+        if self.users.is_empty() && self.subscriptions.is_empty() && self.statistics.is_empty() {
             self.catalog.serialize()
         } else {
             build_envelope(
                 &self.catalog.serialize(),
                 &users::serialize_users(&self.users),
-                &self.publications.serialize(),
+                // publications are in the catalog; this is the empty trailer
+                &[0, 0],
                 &self.subscriptions.serialize(),
                 &self.statistics.serialize(),
             )
@@ -1835,7 +1833,6 @@ impl Engine {
             world: crate::world::WorldRef::Owned(crate::world::World {
                 catalog: Self::shared(Catalog::new()),
                 users: alloc::sync::Arc::new(UserStore::new()),
-                publications: publications::Publications::new(),
                 subscriptions: subscriptions::Subscriptions::new(),
                 statistics: statistics::Statistics::new(),
                 commit_epoch: 0,
@@ -2363,7 +2360,6 @@ impl Engine {
             world: crate::world::WorldRef::Owned(crate::world::World {
                 catalog: Self::shared(catalog),
                 users: alloc::sync::Arc::new(UserStore::new()),
-                publications: publications::Publications::new(),
                 subscriptions: subscriptions::Subscriptions::new(),
                 statistics: statistics::Statistics::new(),
                 commit_epoch: 0,
@@ -2440,7 +2436,6 @@ impl Engine {
         let restored = &mut *fresh.world;
         self.world.catalog = core::mem::take(&mut restored.catalog);
         self.world.users = core::mem::take(&mut restored.users);
-        self.world.publications = core::mem::take(&mut restored.publications);
         self.world.subscriptions = core::mem::take(&mut restored.subscriptions);
         self.world.statistics = core::mem::take(&mut restored.statistics);
         {
@@ -2512,12 +2507,16 @@ impl Engine {
                 crate::expr_index::rebuild_all(&mut catalog);
                 let users = users::deserialize_users(user_bytes)
                     .map_err(|e| EngineError::Unsupported(alloc::format!("users restore: {e}")))?;
-                let publications = match pub_bytes {
-                    Some(b) => publications::Publications::deserialize(b).map_err(|e| {
-                        EngineError::Unsupported(alloc::format!("publications restore: {e:?}"))
-                    })?,
-                    None => publications::Publications::new(),
-                };
+                // an image from before the catalog held them
+                for def in pub_bytes
+                    .map(publications::read_legacy_trailer)
+                    .transpose()?
+                    .unwrap_or_default()
+                {
+                    if catalog.publication(&def.name).is_none() {
+                        catalog.create_publication(def);
+                    }
+                }
                 let subscriptions = match sub_bytes {
                     Some(b) => subscriptions::Subscriptions::deserialize(b).map_err(|e| {
                         EngineError::Unsupported(alloc::format!("subscriptions restore: {e:?}"))
@@ -2547,7 +2546,6 @@ impl Engine {
                     world: crate::world::WorldRef::Owned(crate::world::World {
                         catalog: Self::shared(catalog),
                         users: alloc::sync::Arc::new(users),
-                        publications,
                         subscriptions,
                         statistics,
                         commit_epoch: 0,
@@ -3283,7 +3281,6 @@ impl Engine {
         EngineSnapshot {
             catalog: self.committed_catalog(),
             users: self.world.users.clone(),
-            publications: self.world.publications.clone(),
             subscriptions: self.world.subscriptions.clone(),
             statistics: self.world.statistics.clone(),
         }

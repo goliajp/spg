@@ -62,15 +62,13 @@ fn visibility_probes_return_true() {
 #[test]
 fn publication_and_stat_probes() {
     let mut e = Engine::new();
-    match first(&mut e, "SELECT pg_relation_is_publishable(1)") {
-        spg_storage::Value::Bool(true) => {}
-        other => panic!("got {other:?}"),
-    }
-    for f in &[
-        "pg_get_publication_tables('pub')",
-        "pg_stat_get_activity(1)",
-        "pg_stat_get_backend_activity(1)",
-    ] {
+    // oid 1 names no relation (PostgreSQL 18.6: NULL); a missing
+    // publication is pg_publication_tables' refusal, in its own test
+    assert!(matches!(
+        first(&mut e, "SELECT pg_relation_is_publishable(1)"),
+        spg_storage::Value::Null
+    ));
+    for f in &["pg_stat_get_activity(1)", "pg_stat_get_backend_activity(1)"] {
         let sql = format!("SELECT {f}");
         assert!(
             matches!(first(&mut e, &sql), spg_storage::Value::Null),

@@ -36,6 +36,7 @@ pub mod name_context;
 mod nsw;
 mod object_acls;
 mod oid_cursor;
+mod oid_legacy;
 mod oids;
 mod owner_acls;
 mod parameter_acls;
@@ -43,6 +44,7 @@ mod partitioned;
 pub mod persistent;
 pub mod persistent_btree;
 pub mod posting;
+mod publications;
 pub mod quantize;
 mod reg_array;
 mod reg_kind;
@@ -81,6 +83,7 @@ pub use estimates::{RelEstimates, RelSize};
 pub use event_triggers::EventTriggerDef;
 pub use oids::{NEW_OID_FLOOR, OidClass, TRANSIENT_OID_FLOOR};
 pub use owner_acls::acl_new_owner;
+pub use publications::{PublicationDef, PublishedActions, PublishedTable};
 pub use reg_array::{RegElem, RegItem};
 pub use reg_kind::RegKind;
 pub use reg_seen::{note_reg_columns, note_reg_type, reg_columns_seen};
@@ -5617,6 +5620,7 @@ pub struct Catalog {
     rules: CowMeta<Vec<RuleDef>>,
     /// Extended statistics, for a dump and reflection; the planner ignores them.
     statistics_ext: CowMeta<Vec<StatisticsExtDef>>,
+    publications: CowMeta<Vec<PublicationDef>>,
     /// Encoding conversions, collations, text search configurations and
     /// aggregates `CREATE` made, by key.
     conversions: CowMeta<BTreeMap<String, ConversionDef>>,
@@ -6289,6 +6293,7 @@ impl Catalog {
             triggers: CowMeta::inline(Vec::new()),
             rules: CowMeta::inline(Vec::new()),
             statistics_ext: CowMeta::inline(Vec::new()),
+            publications: CowMeta::inline(Vec::new()),
             conversions: CowMeta::inline(BTreeMap::new()),
             collations: CowMeta::inline(BTreeMap::new()),
             ts_configs: CowMeta::inline(BTreeMap::new()),
@@ -9606,20 +9611,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// by version dispatch in [`Catalog::deserialize`] — every entry decodes
 /// as `RowLocator::Hot(_)` via `add_index` rebuild, identical to v5.1
 /// behaviour.
-/// v6.7.2 — bumped from 10 to 11 to append per-table
-/// `hot_tier_bytes: Option<u64>` after the per-table indices
-/// section. v10 catalogs (v6.7.1) load with `hot_tier_bytes =
-/// None` for every table (the deserialiser short-circuits when
-/// version < 11). v11 snapshots written by a pre-v6.7.2 binary
-/// fail loudly at the version check, matching the v6.1.2 /
-/// v6.1.4 / v6.2.0 / v6.7.1 envelope-bump upgrade fences.
-///
-/// v6.8.0 — bumped from 11 to 12: per-index
-/// `included_columns: Vec<u16>` appended at the tail of each
-/// index payload. v11 (= v6.7.2) catalogs load with
-/// `included_columns = Vec::new()` for every index — same
-/// "older readers, append-only extension" pattern as the v6.7.2
-/// hot_tier_bytes byte.
+/// v11 adds per-table `hot_tier_bytes`, v12 per-index `included_columns`;
+/// an older image reads them as absent.
 /// v7.13.0 — bumped from 22 to 23. mailrs round-5 G3 / G10.
 /// Per-table appendix gains two new sections:
 ///   * `checks: Vec<String>` — CHECK predicate sources (Display
@@ -9821,8 +9814,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// column declares; v118 a number for each database `CREATE DATABASE` made; v119 the
 /// privileges on a view's columns; v120 the casts `CREATE CAST` made; v121 its operators;
 /// v122 its event triggers; v123 its text search dictionaries; v124 an operator's
-/// estimators and flags.
-const FILE_VERSION: u8 = 124;
+/// estimators and flags; v125 publications.
+const FILE_VERSION: u8 = 125;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -11437,6 +11430,9 @@ impl Catalog {
             self.write_event_triggers(&mut out);
             self.write_ts_dicts(&mut out);
         }
+        if version >= 125 {
+            self.write_publications(&mut out);
+        }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
         out
@@ -12070,6 +12066,9 @@ impl Catalog {
         }
         if version >= 123 {
             cat.read_ts_dicts(&mut cur)?;
+        }
+        if version >= 125 {
+            cat.read_publications(&mut cur)?;
         }
         // every table read back learns the database collation, which is
         // written after the tables: each decides which indexes key under it

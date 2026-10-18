@@ -42,7 +42,10 @@ pub fn error_to_wire(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, Stri
 
 fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     // a positioned error is classified by what it wraps
-    if let EngineError::At { inner, .. } | EngineError::OnTable { inner, .. } = e {
+    if let EngineError::At { inner, .. }
+    | EngineError::Located { inner, .. }
+    | EngineError::OnTable { inner, .. } = e
+    {
         return classify(inner);
     }
     if let EngineError::Eval(crate::eval::EvalError::InContext { inner, context }) = e {
@@ -308,10 +311,8 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     // v7.39 (read01 int.c) — PG's 22012 DIVISION_BY_ZERO.
     } else if msg.contains("division by zero") {
         "22012"
-    // v7.39 (read01 numeric.c) — log/power domain violations carry
-    // their SQL-spec-mandated states.
-    // v7.39 (read01 rangetypes.c) — range construction rejections are
-    // PG's 22000 DATA_EXCEPTION.
+    // log/power domain violations carry the SQL standard's states, range
+    // construction rejections PG's 22000
     } else if msg.contains("range lower bound must be less than or equal")
         || (msg.contains("expected ") && msg.contains(" dimensions, not "))
         || msg.contains("result of range difference would not be contiguous")
@@ -528,10 +529,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             // v7.39 (round 150) — referencing a no-RETURNING data-modifying
             // CTE (parse_relation.c addRangeTableEntryForCTE).
             || msg.contains("does not have a RETURNING clause")
-            // v7.39 (round 151) — the modifying-CTE placement rules: nested
-            // WITH (parse_cte.c) and view / matview bodies (view.c,
-            // analyze.c). Round 81 introduced the first message with the
-            // then-default 42000; PG uses 0A000 for all three.
+            // where a data-modifying WITH may not stand: PG's 0A000
             || msg.contains("must be at the top level")
             || msg.contains("must not contain data-modifying statements in WITH")
             || msg.contains("must not use data-modifying statements in WITH")

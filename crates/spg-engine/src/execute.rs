@@ -1045,10 +1045,8 @@ impl Engine {
         result
     }
 
-    /// v7.37.17 — `SHOW <name>` / `SHOW ALL`. Extracted (r1058) so the
-    /// READ-ONLY dispatcher can serve it too: the wire routes SHOW as a
-    /// read, and its fallthrough (unknown-to-the-wire names) landed on
-    /// `WriteRequired` instead of this answer.
+    /// `SHOW <name>` / `SHOW ALL`, which the read-only dispatcher serves
+    /// too.
     /// v7.40.12 — the whole of `SET TRANSACTION <modes>`, extracted so
     /// a nested `BEGIN <modes>` can run exactly the same thing.
     ///
@@ -3269,6 +3267,7 @@ impl Engine {
                 Ok(result)
             }
             Statement::CreatePublication(s) => self.exec_create_publication(s),
+            Statement::AlterPublication(s) => self.exec_alter_publication(s),
             Statement::DropPublication { name, if_exists } => {
                 self.exec_drop_publication(&name, if_exists)
             }

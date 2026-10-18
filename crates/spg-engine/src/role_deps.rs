@@ -257,7 +257,8 @@ impl Engine {
                 false,
             );
         }
-        for (name, _) in self.publications().iter() {
+        for p in self.publications() {
+            let name = &p.name;
             if owned(NonTableKind::Publication, name) {
                 object(
                     &mut out,

@@ -51,14 +51,12 @@ fn round754_for_tables_spellings_answer_as_pg() {
         err(&mut e, "CREATE PUBLICATION bad FOR TABLES p754")
             .contains("invalid publication object list"),
     );
-    // IN SCHEMA public folds to the all-tables scope.
+    // IN SCHEMA public lists the schema, as PostgreSQL's
+    // pg_publication_namespace records it
     e.execute("CREATE PUBLICATION pubs FOR TABLES IN SCHEMA public")
         .unwrap();
-    assert!(matches!(
-        e.publications().get("pubs"),
-        Some(spg_sql::ast::PublicationScope::AllTables)
-    ));
-    // Any other schema does not exist in SPG's single-schema world.
+    let p = e.publication("pubs").unwrap();
+    assert!(!p.all_tables && p.schemas == ["public"]);
     assert!(
         err(
             &mut e,

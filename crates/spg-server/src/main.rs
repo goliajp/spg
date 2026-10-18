@@ -3036,6 +3036,10 @@ fn spawn_optional_listeners(state: &Arc<ServerState>) {
             .map_or(dir.clone(), std::path::Path::to_path_buf);
         server_settings::note("data_directory", dir.display().to_string(), "override");
     }
+    if env::var_os("SPG_WAL_LEVEL").is_some() {
+        let level = wal_level_label(state.wal_level.load(Ordering::Acquire));
+        server_settings::note("wal_level", level.into(), "environment variable");
+    }
     if let Some(n) = state.limits.max_connections {
         server_settings::note("max_connections", n.to_string(), "environment variable");
     }
@@ -3709,16 +3713,11 @@ fn select_writes_into(bytes: &[u8]) -> bool {
     false
 }
 
-/// v6.1.8 — `effective_wal_level` discriminant. `replica`
-/// (default) and `logical` are the only legal values, matching
-/// PG semantics. Stored as a `u8` in `ServerState::wal_level`
-/// so reads are lock-free; transitions go through `SET`.
+/// `effective_wal_level`, `replica` (the default) or `logical`.
 pub(crate) const WAL_LEVEL_REPLICA: u8 = 0;
 pub(crate) const WAL_LEVEL_LOGICAL: u8 = 1;
 
-/// v6.1.8 — parse the `SPG_WAL_LEVEL` env var at startup.
-/// Defaults to `replica` on absence or unknown value (loud
-/// warning so a typo doesn't silently downgrade).
+/// `SPG_WAL_LEVEL`; `replica` when unset, and with a warning when unknown.
 fn parse_wal_level_env() -> u8 {
     match std::env::var("SPG_WAL_LEVEL")
         .ok()
@@ -3737,8 +3736,7 @@ fn parse_wal_level_env() -> u8 {
     }
 }
 
-/// v6.1.8 — render the current wal_level as the SQL-surface
-/// string. Used by `SHOW effective_wal_level`.
+/// The wal_level as SHOW reports it.
 pub(crate) fn wal_level_label(v: u8) -> &'static str {
     match v {
         WAL_LEVEL_LOGICAL => "logical",
@@ -3789,8 +3787,7 @@ fn parse_set_wal_level_value(sql: &str) -> Result<u8, String> {
     }
 }
 
-/// v6.1.8 — handler for the SET intercept. Updates the global
-/// `wal_level` atomic and emits CommandComplete.
+/// `SET effective_wal_level`.
 fn handle_set_wal_level(
     stream: &mut TcpStream,
     state: &Arc<ServerState>,
@@ -3799,6 +3796,7 @@ fn handle_set_wal_level(
     match parse_set_wal_level_value(sql) {
         Ok(level) => {
             state.wal_level.store(level, Ordering::Release);
+            server_settings::note("wal_level", wal_level_label(level).into(), "session");
             emit_result(
                 stream,
                 Ok(spg_engine::QueryResult::CommandOk {

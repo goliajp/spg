@@ -189,9 +189,9 @@ impl Engine {
                 out.push((*lo, Owned::LargeObject(*lo)));
             }
         }
-        for (name, _) in self.publications().iter() {
-            if owns(cat.object_owner(NonTableKind::Publication, name)) {
-                out.push((u32::MAX, Owned::Publication(name.clone())));
+        for p in cat.publications() {
+            if owns(cat.object_owner(NonTableKind::Publication, &p.name)) {
+                out.push((u32::MAX, Owned::Publication(p.name.clone())));
             }
         }
         out

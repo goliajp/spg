@@ -22,7 +22,7 @@ impl Engine {
 
     /// Refuse a role that does not own publication `name`.
     pub(crate) fn require_publication_owner(&self, name: &str) -> Result<(), EngineError> {
-        if !self.publications().contains(name) {
+        if self.publication(name).is_none() {
             return Err(missing(name));
         }
         let owner = self
@@ -39,10 +39,7 @@ impl Engine {
         name: &str,
         role: &str,
     ) -> Result<(), EngineError> {
-        let all_tables = matches!(
-            self.publications().get(name),
-            Some(spg_sql::ast::PublicationScope::AllTables)
-        );
+        let all_tables = self.publication(name).is_some_and(|p| p.all_tables);
         self.require_can_set_role(role)?;
         let roles = self.effective_users().effective_roles(role);
         if !self.is_superuser() && self.database_privs(&roles) & spg_storage::priv_bits::CREATE == 0
@@ -69,15 +66,15 @@ impl Engine {
         name: &str,
         new_name: &str,
     ) -> Result<(), EngineError> {
-        if self.publications().contains(new_name) {
+        if self.publication(new_name).is_some() {
             return Err(EngineError::Unsupported(alloc::format!(
                 "publication \"{new_name}\" already exists"
             )));
         }
-        if !self.world.publications.rename(name, new_name) {
+        let cat = self.active_catalog_mut();
+        if !cat.rename_publication(name, new_name) {
             return Err(missing(name));
         }
-        let cat = self.active_catalog_mut();
         let owner = cat
             .object_owner(NonTableKind::Publication, name)
             .map(String::from);

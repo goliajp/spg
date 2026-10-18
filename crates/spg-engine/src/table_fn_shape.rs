@@ -47,6 +47,12 @@ pub(crate) fn columns(name: &str) -> Option<Vec<ColumnSchema>> {
             col("description", Text, false),
         ],
         "ts_parse" => alloc::vec![col("tokid", Int, false), col("token", Text, false)],
+        "pg_get_publication_tables" => alloc::vec![
+            col("pubid", DataType::Oid, false),
+            col("relid", DataType::Oid, false),
+            col("attrs", DataType::Int2Vector, false),
+            col("qual", DataType::PgNodeTree, true),
+        ],
         "pg_get_keywords" => alloc::vec![
             col("word", Text, false),
             col("catcode", Char1, false),

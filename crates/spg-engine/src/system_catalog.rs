@@ -3554,54 +3554,6 @@ pub(crate) fn synth_pg_subscription(eng: &Engine) -> (Vec<ColumnSchema>, Vec<Row
     (schema, rows)
 }
 
-/// `pg_publication`'s columns, one row per publication: all four event
-/// kinds are published, and partitions are not routed through their root.
-pub(crate) fn pg_publication_schema() -> Vec<ColumnSchema> {
-    alloc::vec![
-        ColumnSchema::new("oid", DataType::Oid, false),
-        ColumnSchema::new("pubname", DataType::Text, false),
-        ColumnSchema::new("pubowner", DataType::BigInt, false),
-        ColumnSchema::new("puballtables", DataType::Bool, false),
-        ColumnSchema::new("pubinsert", DataType::Bool, false),
-        ColumnSchema::new("pubupdate", DataType::Bool, false),
-        ColumnSchema::new("pubdelete", DataType::Bool, false),
-        ColumnSchema::new("pubtruncate", DataType::Bool, false),
-        ColumnSchema::new("pubviaroot", DataType::Bool, false),
-        // v7.39 (round 543) — PG18's generated-column mode. Measured on
-        // a fresh `CREATE PUBLICATION … FOR ALL TABLES`: 'n' (none).
-        ColumnSchema::new("pubgencols", DataType::Char1, false),
-    ]
-}
-
-pub(crate) fn synth_pg_publication(eng: &Engine) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    use spg_sql::ast::PublicationScope;
-    let schema = pg_publication_schema();
-    let mut rows: Vec<Row<'static>> = Vec::new();
-    // Synthetic OID band — pubs land above the table OID band
-    // (16384..) and above pg_enum's user band (50_000..).
-    let mut oid: i64 = 70_000;
-    let roles = crate::role_directory::RoleDirectory::of(eng);
-    let cat = eng.active_catalog();
-    for (name, scope) in eng.publications().iter() {
-        oid = oid.saturating_add(1);
-        let all_tables = matches!(scope, PublicationScope::AllTables);
-        let owner = cat.object_owner(spg_storage::NonTableKind::Publication, name);
-        rows.push(Row::new(alloc::vec![
-            Value::BigInt(oid),
-            Value::text(name.clone()),
-            Value::BigInt(roles.owner_oid(owner)),
-            Value::Bool(all_tables),
-            Value::Bool(true),  // pubinsert
-            Value::Bool(true),  // pubupdate
-            Value::Bool(true),  // pubdelete
-            Value::Bool(true),  // pubtruncate
-            Value::Bool(false), // pubviaroot
-            char1("n"),         // pubgencols
-        ]));
-    }
-    (schema, rows)
-}
-
 /// `pg_catalog.pg_replication_slots`: PostgreSQL's columns and no rows (slot
 /// state is not persisted), so monitoring queries keep working.
 /// 9.0.0 (N19) — the shape alone, so the catalog can list this
@@ -4039,7 +3991,7 @@ pub(crate) fn namespace_oid_for_relname(cat: &Catalog, name: &str) -> i64 {
 }
 
 /// A schema's oid, by name.
-fn schema_oid(cat: &Catalog, schema: &str) -> i64 {
+pub(crate) fn schema_oid(cat: &Catalog, schema: &str) -> i64 {
     user_schema_oid(cat, schema)
         .or_else(|| builtin_schema_oid(schema).map(i64::from))
         .unwrap_or(2200)
@@ -18350,7 +18302,7 @@ const EMPTY_PG_CATALOGS: &[(&str, &[(&str, DataType)])] = &[
             ("prpubid", DataType::BigInt),
             ("prrelid", DataType::BigInt),
             ("prqual", DataType::PgNodeTree),
-            ("prattrs", DataType::Text),
+            ("prattrs", DataType::Int2Vector),
         ],
     ),
     (
@@ -21497,7 +21449,7 @@ pub(crate) fn catalog_relation_columns(name: &str, cat: &Catalog) -> Option<Vec<
         "pg_locks" => crate::spg_admin::pg_locks_schema(),
         "pg_partitioned_table" => pg_partitioned_table_schema(),
         "pg_policies" => pg_policies_schema(),
-        "pg_publication" => pg_publication_schema(),
+        "pg_publication" => crate::publication_catalog::pg_publication_schema(),
         "pg_range" => pg_range_schema(),
         "pg_replication_slots" => pg_replication_slots_schema(),
         "pg_rewrite" => pg_rewrite_schema(),

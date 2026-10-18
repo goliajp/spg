@@ -13,7 +13,10 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{AlterObjectKind, AlterTableTarget, GrantObject, PublicationScope, Statement};
+use spg_sql::ast::{
+    AlterObjectKind, AlterPublicationAction, AlterTableTarget, GrantObject, PublicationObject,
+    PublicationScope, Statement,
+};
 use spg_sql::namespace::{PUBLIC, SEP, is_qualified};
 use spg_storage::Catalog;
 
@@ -106,6 +109,14 @@ fn bind(cat: &Catalog, name: &mut String, exact: bool) {
     }
 }
 
+/// The table names in a publication's object list.
+fn published_names(objs: &mut [PublicationObject]) -> impl Iterator<Item = &mut String> {
+    objs.iter_mut().filter_map(|o| match o {
+        PublicationObject::Table(t) => Some(&mut t.name),
+        PublicationObject::Schema(_) => None,
+    })
+}
+
 fn written_names<'a>(
     stmt: &'a mut Statement,
     rel: &mut Vec<&'a mut String>,
@@ -163,10 +174,15 @@ fn written_names<'a>(
             );
         }
         Statement::CreatePublication(p) => match &mut p.scope {
-            PublicationScope::ForTables(names) | PublicationScope::AllTablesExcept(names) => {
-                kept.extend(names);
-            }
-            _ => {}
+            PublicationScope::Objects(objs) => kept.extend(published_names(objs)),
+            PublicationScope::AllTablesExcept(names) => kept.extend(names),
+            PublicationScope::AllTables => {}
+        },
+        Statement::AlterPublication(p) => match &mut p.action {
+            AlterPublicationAction::Add(objs)
+            | AlterPublicationAction::Drop(objs)
+            | AlterPublicationAction::Set(objs) => kept.extend(published_names(objs)),
+            AlterPublicationAction::Options(_) => {}
         },
         Statement::Grant(g) | Statement::Revoke(g) => match &mut g.object {
             GrantObject::Tables(names) | GrantObject::Sequences(names) => rel.extend(names),

@@ -1104,6 +1104,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
         c.write_user_operators(&mut buf);
         c.write_event_triggers(&mut buf);
         c.write_ts_dicts(&mut buf);
+        c.write_publications(&mut buf);
         buf.len()
     };
     let tail_v60plus = EMPTY_CONSTRAINT_NAME_APPENDIX

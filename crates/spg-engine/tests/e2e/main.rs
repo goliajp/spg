@@ -848,6 +848,7 @@ mod e2e_privilege_by_oid_920;
 mod e2e_prosrc_verbatim_900;
 mod e2e_pseudo_types;
 mod e2e_publication_ddl_round754;
+mod e2e_publications_920;
 mod e2e_qualified_wildcard_round128;
 mod e2e_querytree;
 mod e2e_quote_and_meta_funcs;

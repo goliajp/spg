@@ -1,5 +1,5 @@
-//! A column's statistics, comment and values stored as the table's row
-//! type follow the column: renamed with it, dropped with it. PostgreSQL
+//! A column's statistics, comment, publication entries and values stored
+//! as the table's row type follow the column: renamed with it, dropped with it. PostgreSQL
 //! files them by column number; they are filed by name here.
 
 use super::row_type_values::Change;
@@ -40,7 +40,15 @@ impl Engine {
         let noted = self.column_of(tbl, &old);
         let (from, to) = (old.clone(), new.clone());
         let held = self.held_row_type(tbl);
+        let table = self
+            .active_catalog()
+            .get(tbl)
+            .map(|t| t.schema().name.clone());
         self.alter_rename_column(tbl, old, new)?;
+        if let (Some(table), Some((_, col))) = (&table, &noted) {
+            let renamed = self.column_of(tbl, &to).map_or(to.clone(), |(_, c)| c);
+            self.rename_published_column(table, col, &renamed)?;
+        }
         if let (Some((row_type, def)), Some((_, col))) = (&held, &noted) {
             let renamed = self.column_of(tbl, &to).map_or(to.clone(), |(_, c)| c);
             self.follow_row_type_change(row_type, def, &Change::Rename(col, &renamed))?;

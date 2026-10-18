@@ -96,6 +96,7 @@ impl Engine {
                 detail.join("\n")
             )));
         }
+        self.settle_published_column(&key, &name, cascade)?;
         self.drop_foreign_keys(&doomed);
         for child in children {
             // ONLY: the child keeps the column as its own, which the rule

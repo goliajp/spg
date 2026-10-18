@@ -25,7 +25,7 @@ use alloc::vec::Vec;
 use spg_storage::Catalog;
 
 use crate::users::UserStore;
-use crate::{RowChange, publications, statistics, subscriptions};
+use crate::{RowChange, statistics, subscriptions};
 
 #[derive(Debug, Default, Clone)]
 pub(crate) struct World {
@@ -50,10 +50,6 @@ pub(crate) struct World {
     /// (`Engine::dml_session`) takes it by a reference count instead of
     /// deep-copying every role and membership per statement.
     pub(crate) users: alloc::sync::Arc<UserStore>,
-    /// v6.1.2 logical-replication publication catalog. Empty until
-    /// `CREATE PUBLICATION` runs. Persistence rides the v3 envelope
-    /// trailer (see `build_envelope`).
-    pub(crate) publications: publications::Publications,
     /// v6.1.4 logical-replication subscription catalog. Empty until
     /// `CREATE SUBSCRIPTION` runs. Persistence rides the v4 envelope
     /// trailer.

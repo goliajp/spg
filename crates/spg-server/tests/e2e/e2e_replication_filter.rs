@@ -20,12 +20,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use spg_wire::{Frame, Op, WireValue, build_query, encode, parse_data_row, parse_data_row_batch};
 
-const READ_TIMEOUT: Duration = Duration::from_secs(3);
-const CATCHUP_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(3);
+pub(crate) const CATCHUP_TIMEOUT: Duration = Duration::from_secs(10);
 
 static TMPDIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn unique_tmpdir(tag: &str) -> PathBuf {
+pub(crate) fn unique_tmpdir(tag: &str) -> PathBuf {
     let pid = std::process::id();
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -36,7 +36,7 @@ fn unique_tmpdir(tag: &str) -> PathBuf {
     dir
 }
 
-fn spawn_publisher(
+pub(crate) fn spawn_publisher(
     db: &std::path::Path,
     wal: &std::path::Path,
 ) -> (std::process::Child, common::ServerAddrs) {
@@ -49,7 +49,7 @@ fn spawn_publisher(
         .spawn()
 }
 
-fn spawn_subscriber(
+pub(crate) fn spawn_subscriber(
     db: &std::path::Path,
     wal: &std::path::Path,
 ) -> (std::process::Child, common::ServerAddrs) {
@@ -78,7 +78,7 @@ fn send(s: &mut TcpStream, f: &Frame) {
     s.write_all(&out).unwrap();
 }
 
-fn exec_ok(s: &mut TcpStream, sql: &str) {
+pub(crate) fn exec_ok(s: &mut TcpStream, sql: &str) {
     send(s, &build_query(sql));
     loop {
         let f = read_frame(s);
@@ -93,7 +93,7 @@ fn exec_ok(s: &mut TcpStream, sql: &str) {
     }
 }
 
-fn select_int(s: &mut TcpStream, sql: &str) -> i64 {
+pub(crate) fn select_int(s: &mut TcpStream, sql: &str) -> i64 {
     send(s, &build_query(sql));
     let rd = read_frame(s);
     if rd.op == Op::ErrorResponse {

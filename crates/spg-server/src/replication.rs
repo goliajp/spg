@@ -62,8 +62,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use spg_sql::ast::PublicationScope;
-
 use crate::ServerState;
 
 const MAGIC_V1: &[u8; 8] = b"SPGREPL\x01";
@@ -325,7 +323,8 @@ fn serve_follower(mut stream: TcpStream, state: &ServerState) -> std::io::Result
         let mut sub_cluster_buf = [0u8; 8];
         stream.read_exact(&mut sub_cluster_buf)?;
         let subscriber_cluster_id = u64::from_le_bytes(sub_cluster_buf);
-        let filter = build_publication_filter(state, &publication_names);
+        let filter =
+            build_publication_filter(state, &publication_names).map_err(std::io::Error::other)?;
 
         let effective_start = if start_offset == 0 {
             current_wal_len(state)?
@@ -715,110 +714,106 @@ pub(crate) enum OwnerKind {
     Skip,
 }
 
-/// v6.1.5 — flattened publication filter. A subscription can
-/// request multiple publications; the master OR-combines their
-/// scopes (a record is forwarded if ANY requested publication
-/// accepts it). `AllTables` short-circuits the search.
+/// The tables a subscription's publications cover, OR-combined: a write
+/// is forwarded when any requested publication covers its table.
 #[derive(Debug, Clone)]
 pub(crate) struct PublicationFilter {
-    /// `true` when any requested publication is `AllTables`. Lets
-    /// the filter answer "accept" in O(1) without walking the
-    /// table sets.
+    /// A publication of all tables was requested.
     any_all_tables: bool,
-    /// Collected `ForTables` allow-lists. A DML record's owner is
-    /// accepted if it appears in any of these (deduped to a single
-    /// `HashSet` for O(1) lookup).
+    /// The tables listed, by key and by spelling.
     allow: std::collections::HashSet<String>,
-    /// Collected `AllTablesExcept` deny-lists. The intersection of
-    /// these is the "blocked" set — a record is accepted if its
-    /// owner is in this `excepts_union` for *every* `AllTables
-    /// Except` publication, i.e. blocked everywhere. But since
-    /// scopes are OR'd, the accept rule is: at least one
-    /// `AllTablesExcept` publication accepts the owner (i.e. owner
-    /// NOT in its deny list). For correctness: store each deny
-    /// list and check that *at least one* doesn't deny.
+    /// The schemas listed: every table in them.
+    schemas: std::collections::HashSet<String>,
+    /// Per publication of all tables but some, the tables it leaves out.
     deny_sets: Vec<std::collections::HashSet<String>>,
 }
 
 impl PublicationFilter {
-    /// Accept everything — used for the legacy v6.1.4 path that
-    /// sent `num_pubs = 0`. Behaviour identical to pre-v6.1.5.
+    /// Accept everything: a subscriber that requested no publication.
     fn accept_all() -> Self {
         Self {
             any_all_tables: true,
             allow: std::collections::HashSet::new(),
+            schemas: std::collections::HashSet::new(),
             deny_sets: Vec::new(),
         }
     }
 
     pub(crate) fn accepts_owner(&self, owner: &str) -> bool {
-        if self.any_all_tables {
+        if self.any_all_tables || self.allow.contains(owner) {
             return true;
         }
-        if self.allow.contains(owner) {
-            return true;
-        }
-        // For `AllTablesExcept(deny)`: accept iff owner NOT in deny.
-        // For the OR-of-publications rule, accept if at least one
-        // deny set excludes the owner. (An empty `deny_sets` here
-        // means none of the requested publications were `AllTables
-        // Except` — so this arm contributes nothing.)
-        self.deny_sets.iter().any(|deny| !deny.contains(owner))
+        let schema = match owner.split_once(['\0', '.']) {
+            Some((s, _)) => s,
+            None => "public",
+        };
+        self.schemas.contains(schema) || self.deny_sets.iter().any(|deny| !deny.contains(owner))
     }
 }
 
-/// v6.1.5 — resolve a list of requested publication names against
-/// the engine's `Publications` catalog, building a filter.
-/// Unknown publication names (asked by the subscriber but not
-/// declared on the master) log a warning and contribute nothing
-/// — the rest of the requested set still applies.
-fn build_publication_filter(state: &ServerState, names: &[String]) -> PublicationFilter {
+/// The filter for the publications a subscriber requested; one this server
+/// does not have contributes nothing. A row filter, a column list or a
+/// `publish` that leaves out a kind of change is refused: a record carries
+/// the statement, which cannot be cut down to the rows or columns covered.
+fn build_publication_filter(
+    state: &ServerState,
+    names: &[String],
+) -> Result<PublicationFilter, String> {
     if names.is_empty() {
-        // v6.1.4 subscriber sent no publications — preserve
-        // pre-v6.1.5 fan-out-all behaviour.
-        return PublicationFilter::accept_all();
+        return Ok(PublicationFilter::accept_all());
     }
     let eng = match crate::handles::read(state) {
         Ok(e) => e,
-        Err(_) => return PublicationFilter::accept_all(),
+        Err(_) => return Ok(PublicationFilter::accept_all()),
     };
-    let pubs = eng.publications();
     let mut filter = PublicationFilter {
         any_all_tables: false,
         allow: std::collections::HashSet::new(),
+        schemas: std::collections::HashSet::new(),
         deny_sets: Vec::new(),
     };
     for n in names {
-        let Some(scope) = pubs.get(n) else {
+        let Some(p) = eng.publication(n) else {
             eprintln!(
                 "spg-server: subscriber requested unknown publication {n:?} — \
                  contributes no records"
             );
             continue;
         };
-        match scope {
-            PublicationScope::AllTables => {
-                filter.any_all_tables = true;
-            }
-            // 9.2.0 — by catalog key (`Engine::table_key`), which a
-            // write's `TARGET` record names; and by the key's spelling,
-            // `schema.table`, for a record written without one.
-            PublicationScope::ForTables(ts) => {
+        if p.tables
+            .iter()
+            .any(|t| t.filter.is_some() || t.columns.is_some())
+        {
+            return Err(format!(
+                "publication \"{n}\" has a row filter or a column list, which this server's \
+                 replication cannot apply"
+            ));
+        }
+        if p.publish != spg_storage::PublishedActions::ALL {
+            return Err(format!(
+                "publication \"{n}\" leaves out some kinds of change, which this server's \
+                 replication cannot apply"
+            ));
+        }
+        // a table by its catalog key, which a write's `TARGET` record
+        // names, and by the key's spelling for a record without one
+        let keys = |ts: &mut dyn Iterator<Item = &String>| {
+            ts.flat_map(|t| key_and_spelling(t)).collect::<Vec<_>>()
+        };
+        match (p.all_tables, p.except.is_empty()) {
+            (true, true) => filter.any_all_tables = true,
+            (true, false) => filter
+                .deny_sets
+                .push(keys(&mut p.except.iter()).into_iter().collect()),
+            (false, _) => {
                 filter
                     .allow
-                    .extend(ts.iter().flat_map(|t| key_and_spelling(t)));
+                    .extend(keys(&mut p.tables.iter().map(|t| &t.table)));
+                filter.schemas.extend(p.schemas.iter().cloned());
             }
-            PublicationScope::AllTablesExcept(ts) => {
-                filter
-                    .deny_sets
-                    .push(ts.iter().flat_map(|t| key_and_spelling(t)).collect());
-            }
-            // Folded to AllTables when the publication was created;
-            // the catalog this reads never stores it.
-            PublicationScope::TablesInSchema(_) => unreachable!(),
         }
     }
-    filter
+    Ok(filter)
 }
 
 /// A catalog key (`schema\0table`, or a bare `public` name) and how a
@@ -835,9 +830,7 @@ fn key_and_spelling(key: &str) -> [String; 2] {
 /// logical replication propagates DML only — DDL / session
 /// control / catalog mutations stay local; matches PG).
 ///
-/// Worst-case cost is dominated by `to_ascii_uppercase` over the
-/// first ~10 bytes; the budget is the ≤ 200 ns/record ship gate
-/// from `V6_1_DESIGN.md` L2 row 5.
+/// Its budget is 200 ns a record.
 pub(crate) fn extract_owner_from_sql(sql: &str) -> OwnerKind {
     let s = sql.trim_start();
     let mut chars = s.bytes().enumerate();
@@ -2074,6 +2067,7 @@ mod tests {
         let mut f = PublicationFilter {
             any_all_tables: false,
             allow: std::collections::HashSet::new(),
+            schemas: std::collections::HashSet::new(),
             deny_sets: Vec::new(),
         };
         f.allow.insert("t1".to_string());
@@ -2081,6 +2075,9 @@ mod tests {
         assert!(f.accepts_owner("t1"));
         assert!(!f.accepts_owner("t2"));
         assert!(f.accepts_owner("t3"));
+        f.schemas.insert("sa".to_string());
+        assert!(f.accepts_owner("sa\0t9") && f.accepts_owner("sa.t9"));
+        assert!(!f.accepts_owner("sb.t9"));
     }
 
     #[test]
@@ -2090,6 +2087,7 @@ mod tests {
         let f = PublicationFilter {
             any_all_tables: false,
             allow: std::collections::HashSet::new(),
+            schemas: std::collections::HashSet::new(),
             deny_sets: vec![deny],
         };
         assert!(!f.accepts_owner("bad"));
@@ -2109,6 +2107,7 @@ mod tests {
         let f = PublicationFilter {
             any_all_tables: false,
             allow,
+            schemas: std::collections::HashSet::new(),
             deny_sets: vec![deny],
         };
         assert!(f.accepts_owner("t1")); // matched by ForTables

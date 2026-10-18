@@ -23,6 +23,7 @@ pub(crate) mod inherited_columns;
 mod not_null_inherit;
 pub(crate) mod owner_checks;
 mod partition_key;
+mod published_columns;
 mod rename_on_table;
 mod row_type_values;
 mod schema_dependents;
@@ -3428,11 +3429,8 @@ impl Engine {
                 // index type. Every query those AMs exist for is answered
                 // by scan either way, so the name is all that was lost.
                 //
-                // `gin` and `brin` are here for the same reason even
-                // though SPG has both: it builds them for the shapes its
-                // GIN and BRIN kinds cover, and a B-tree for the rest —
-                // `USING gin (int_array_column)` was one of those, and
-                // reported `btree`.
+                // `gin` and `brin` too: SPG builds a B-tree for the shapes
+                // its own kinds do not cover (`USING gin (int_array)`).
                 idx.declared_am = stmt
                     .method_name
                     .as_deref()
