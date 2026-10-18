@@ -3958,8 +3958,7 @@ pub(crate) fn schema_name_for_oid(cat: &Catalog, oid: i64) -> Option<alloc::stri
 
 /// v7.38.14 — the oid a session's `pg_temp_N` namespace takes. Chosen
 /// above every oid this catalog hands out so the two spaces cannot
-/// collide, and derived from the session id so the name is stable for as
-/// long as the session is.
+/// collide, and derived from the namespace's number.
 pub(crate) const TEMP_NS_OID_BASE: i64 = 900_000;
 /// How many sessions the temp-namespace oid space covers before it would
 /// run into whatever comes next. Nothing allocates above it today; the

@@ -2776,16 +2776,18 @@ impl Engine {
         spg_storage::name_context::install_for_thread(Some(self.usable_names()));
     }
 
-    /// v7.39 (round 436) — the catalog-name prefix session `id` stores its
-    /// TEMPORARY tables under. Mirrors PG's per-session `pg_temp_N` schema;
-    /// the leading underscores keep it out of any name a client can write.
-    fn temp_prefix_for(id: u32) -> String {
-        alloc::format!("__spg_temp_{id}__")
+    /// The catalog-name prefix of `pg_temp_{n}`, the temporary schema of
+    /// the session in slot `n - 1` (0 for the engine's own session). Like
+    /// PG's backend number it is the lowest free one, reused once freed.
+    fn temp_prefix_for(n: usize) -> String {
+        alloc::format!("__spg_temp_{n}__")
     }
 
-    /// v7.38.14 — which session's temporary namespace does this catalog
-    /// name belong to, if any? The inverse of `session_temp_name`, so the
-    /// system catalog can report `pg_temp_N` for it instead of `public`.
+    fn temp_number(slot: Option<usize>) -> usize {
+        slot.map_or(0, |s| s + 1)
+    }
+
+    /// The `n` of the `pg_temp_{n}` a catalog name belongs to, if any.
     pub(crate) fn temp_session_of(catalog_name: &str) -> Option<u32> {
         let rest = catalog_name.strip_prefix("__spg_temp_")?;
         let (id, _) = rest.split_once("__")?;
@@ -2794,16 +2796,12 @@ impl Engine {
 
     /// The catalog name this session's TEMPORARY table `logical` takes.
     pub(crate) fn session_temp_name(&self, logical: &str) -> String {
-        alloc::format!("{}{logical}", Self::temp_prefix_for(self.session_id()))
+        alloc::format!(
+            "{}{logical}",
+            Self::temp_prefix_for(Self::temp_number(self.resolved_session_slot()))
+        )
     }
 
-    /// Does this session compare relation names without case (MySQL's
-    /// `lower_case_table_names = 1`; a PG session does not)?
-    ///
-    /// v7.39.2 — what `@@lower_case_table_names` reports, live rather
-    /// than as a constant. It answered `0` — "names are case-sensitive
-    /// and preserved" — while an unquoted name was being folded, which
-    /// is a claim SPG did not keep either way.
     /// Does this session let a non-aggregated column past a GROUP BY?
     ///
     /// v7.39.2 — the answer used to be "yes, whenever the dialect is
@@ -2836,7 +2834,9 @@ impl Engine {
         {
             None
         } else {
-            Some(Self::temp_prefix_for(self.session_id()))
+            Some(Self::temp_prefix_for(Self::temp_number(
+                self.resolved_session_slot(),
+            )))
         };
         self.update_session_names(|n| n.temp_prefix = prefix);
     }
@@ -2929,7 +2929,7 @@ impl Engine {
         let owned: Vec<String> = bag.temp_tables.iter().cloned().collect();
         let owned_seqs: Vec<String> = bag.temp_sequences.iter().cloned().collect();
         let owned_views: Vec<String> = bag.temp_views.iter().cloned().collect();
-        let prefix = Self::temp_prefix_for(id);
+        let prefix = Self::temp_prefix_for(Self::temp_number(slot));
         for logical in owned {
             let mangled = alloc::format!("{prefix}{logical}");
             self.world.catalog.drop_table(&mangled);
