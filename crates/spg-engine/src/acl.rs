@@ -3,7 +3,7 @@
 //! whole list; a superuser bypasses every check.
 
 mod all_in_schema;
-mod builtin_functions;
+pub(crate) mod builtin_functions;
 mod column_grants;
 pub(crate) mod explode;
 mod function_calls;
@@ -89,9 +89,7 @@ impl Engine {
     /// The same check judged as `as_role` (a `SECURITY DEFINER` body runs as
     /// the function's owner), or as the session's role for `None`.
     pub(crate) fn acl_holds_as(&self, table: &str, wanted: u16, as_role: Option<&str>) -> bool {
-        // the session goes through `is_superuser`, not its role's name: an
-        // unverified login only names itself. Only an explicit `as_role`
-        // (a definer function's owner) is judged by name.
+        // the session by `is_superuser`; a definer's owner by its name
         let superuser = match as_role {
             Some(r) => self.role_is_superuser(r),
             None => self.is_superuser(),
@@ -667,6 +665,9 @@ impl Engine {
         if let GrantObject::Parameters(names) = &g.object {
             return self.exec_grant_parameters(g, names, grantees, grant);
         }
+        if let Some((class, names)) = crate::builtin_object_acls::class_of(&g.object) {
+            return self.exec_grant_builtin_objects(g, class, names, grantees, grant);
+        }
         if let GrantObject::Sequences(_)
         | GrantObject::Schemas(_)
         | GrantObject::Databases(_)
@@ -894,8 +895,7 @@ impl Engine {
             return Ok(());
         };
         let roles = self.world.users.effective_roles(self.current_role());
-        // No column list = every column, so the table-wide privilege is the
-        // only thing that can carry it — and we already know it is absent.
+        // every column, which only the (absent) table-wide privilege covers
         if columns.is_empty() {
             return Err(table_denied(table));
         }
@@ -1133,9 +1133,8 @@ pub(crate) fn bare_table_ref(name: String) -> TableRef {
 // TEMPORARY on the database, and CREATE on neither
 
 impl Engine {
-    /// The privileges `roles` hold on the `public` schema. An owner (the login
-    /// role) holds USAGE + CREATE; everyone else gets PG's PUBLIC default until
-    /// a GRANT says otherwise.
+    /// The privileges `roles` hold on the `public` schema, PG's defaults
+    /// until a GRANT.
     pub(crate) fn schema_privs(&self, roles: &alloc::collections::BTreeSet<String>) -> u16 {
         crate::schema_acl::schema_privs_of(self.active_catalog(), "public", roles)
     }

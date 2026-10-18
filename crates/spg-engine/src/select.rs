@@ -1345,7 +1345,8 @@ impl Engine {
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 "__spg_pg_language" => {
-                    let (schema, rows) = crate::system_catalog::synth_pg_language();
+                    let (schema, rows) =
+                        crate::system_catalog::synth_pg_language(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 "__spg_pg_sequences" => {
@@ -11137,28 +11138,10 @@ fn norm_hash_value<H: core::hash::Hasher>(v: &Value<'static>, h: &mut H) {
             spg_storage::NumericKind::PosInf => num_f64(h, f64::INFINITY),
             spg_storage::NumericKind::NegInf => num_f64(h, f64::NEG_INFINITY),
             spg_storage::NumericKind::Finite => {
-                // Reduce trailing fractional zeros so 1.50 and 1.5 share a
-                // representation, then: exact integers fitting i64 go to the
-                // i64 domain; everything else uses numeric_to_f64 — the SAME
-                // formula value_cmp's Numeric↔Float arm compares with.
-                // r1044 — the reduction is required (`1.5` and `1.50` are
-                // one value and must land in one bucket) and it used to
-                // walk one digit at a time. That is O(scale), and scale
-                // is not small in practice: `n / 100` on a NUMERIC
-                // column stores `9.1900000000000000`, scale 16, so the
-                // loop ran fourteen times PER ROW.
-                //
-                // Priced by ablation rather than guessed at — removing
-                // the loop entirely took `SELECT DISTINCT n FROM t ORDER
-                // BY n` over 400,000 rows from 52 ms to 14.8, against
-                // PostgreSQL's 12.2-13.8. Two `pow10` lookup tables
-                // tried first moved it not at all, which is why this one
-                // was measured before it was written.
-                //
-                // Binary search over the same powers finds the whole
-                // run of trailing zeros in at most six tests and one
-                // division, instead of one test and one division per
-                // digit.
+                // trailing fractional zeros reduced (1.50 and 1.5 one bucket)
+                // by binary search over the powers, not a digit at a time,
+                // which cost 52 ms against 14.8 for DISTINCT over 400k rows;
+                // then an i64 if it fits, else numeric_to_f64 as value_cmp
                 let (mut s, mut sc) = (*scaled, *scale);
                 if sc > 0 && s != 0 {
                     let mut lo: u16 = 0;

@@ -157,7 +157,7 @@ impl Engine {
         let cat = self.active_catalog();
         Some(match name {
             "pg_extension" => sc::synth_pg_extension(cat, None),
-            "pg_language" => sc::synth_pg_language(),
+            "pg_language" => sc::synth_pg_language(cat),
             "pg_am" => sc::synth_pg_am(cat),
             "pg_collation" => {
                 sc::synth_pg_collation(cat, &crate::role_directory::RoleDirectory::of(self))

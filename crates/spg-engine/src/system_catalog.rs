@@ -2348,23 +2348,6 @@ pub(crate) fn synth_pg_largeobject_metadata(
     (schema, rows)
 }
 
-/// v7.37.24 (24.15) — synthesise `pg_catalog.pg_statistic`.
-/// PG's per-column statistics — the auto-collected histograms /
-/// MCV lists ANALYZE writes. SPG keeps live histograms in the
-/// `Statistics` engine module (see crates/spg-engine/src/
-/// statistics.rs); the view materialises one row per
-/// (table, column) pair so PG planner dashboards have a
-/// fan-out to query against. The actual histogram bytes
-/// (stavalues1 / stanumbers1 …) are deferred to v7.38 — the
-/// shape lands now so the dashboards parse.
-///
-/// PG-canonical columns (subset):
-///   * starelid (BigInt) — table OID
-///   * staattnum (SmallInt) — column position
-///   * stainherit (Bool) — inheritance flag (false in SPG)
-///   * stanullfrac (Float) — fraction of NULLs
-///   * stawidth (Int) — avg byte width
-///   * stadistinct (Float) — distinct estimate
 /// v7.38.18 — `pg_catalog.pg_stats`, the readable view over
 /// [`synth_pg_statistic`] and the one a person actually types to ask
 /// whether `ANALYZE` did anything.
@@ -2454,6 +2437,8 @@ pub(crate) fn synth_pg_stats(
     (schema, rows)
 }
 
+/// `pg_catalog.pg_statistic`, one row per (table, column) from the
+/// engine's `Statistics`; the histogram slots are not carried.
 pub(crate) fn synth_pg_statistic(
     cat: &Catalog,
     stats: &crate::statistics::Statistics,
@@ -3089,7 +3074,14 @@ pub(crate) fn synth_pg_stat_bgwriter(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<
 /// the two PG-standard rows (`pg_default` + `pg_global`) so
 /// tools that join against `pg_tablespace.oid` for placement
 /// queries don't get an empty join result.
-pub(crate) fn synth_pg_tablespace(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
+pub(crate) fn synth_pg_tablespace(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
+    let acl = |oid| {
+        crate::builtin_object_acls::acl_column(
+            cat,
+            crate::builtin_object_acls::Class::Tablespace,
+            oid,
+        )
+    };
     let schema = alloc::vec![
         ColumnSchema::new("oid", DataType::Oid, false),
         ColumnSchema::new("spcname", DataType::Name, false),
@@ -3102,14 +3094,14 @@ pub(crate) fn synth_pg_tablespace(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row
             Value::BigInt(1663),
             Value::text("pg_default"),
             Value::BigInt(10),
-            Value::Null,
+            acl(1663),
             Value::Null,
         ]),
         Row::new(alloc::vec![
             Value::BigInt(1664),
             Value::text("pg_global"),
             Value::BigInt(10),
-            Value::Null,
+            acl(1664),
             Value::Null,
         ]),
     ];
@@ -3825,30 +3817,10 @@ pub(crate) fn synth_pg_enum(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'stati
     (schema, rows)
 }
 
-/// v7.37.24 (24.9) — synthesise
-/// `information_schema.table_constraints`. PG-standard surface
-/// listing every PRIMARY KEY / UNIQUE / FOREIGN KEY / CHECK
-/// constraint. Migration tools (Liquibase, Alembic) compare
-/// before/after snapshots of this view to detect schema drift.
-/// v7.40.0 — `mysql` picks which engine's answer this view gives.
-///
-/// The two disagree, and both are right about themselves. Measured, same
-/// table, `PRIMARY KEY (a,b)` and two NOT NULL columns:
-///
-/// ```text
-///   PostgreSQL 18.6            MySQL 9.7.2
-///   mc_i_pkey  PRIMARY KEY     PRIMARY  PRIMARY KEY
-///   mc_i_a_not_null  CHECK     (absent)
-///   mc_i_b_not_null  CHECK     (absent)
-/// ```
-///
-/// PostgreSQL 18 models a NOT NULL column as a real CHECK constraint and
-/// lists it; MySQL has no such object. And MySQL calls every primary key
-/// `PRIMARY`, whatever the constraint was declared as. Answering one
-/// engine's shape on the other's wire is a schema reader's problem, not
-/// a cosmetic one — a diff tool reports constraints that are not there.
-/// An unnamed foreign key is `<table>_ibfk_<n>` there, the same name
-/// `SHOW CREATE TABLE` prints.
+/// `information_schema.table_constraints`, in the engine `mysql` picks:
+/// PostgreSQL 18.6 lists each NOT NULL column as a CHECK and names a key
+/// `<table>_pkey`; MySQL 9.7.2 lists no NOT NULL, calls every primary key
+/// `PRIMARY` and an unnamed foreign key `<table>_ibfk_<n>`.
 pub(crate) fn synth_information_schema_table_constraints(
     cat: &Catalog,
     mysql: bool,
@@ -16227,6 +16199,12 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (723, "get_bit", "f", 2, 23),
     (3032, "get_bit", "f", 2, 23),
     (721, "get_byte", "f", 2, 23),
+    (6205, "has_parameter_privilege", "f", 3, 16),
+    (6206, "has_parameter_privilege", "f", 3, 16),
+    (6207, "has_parameter_privilege", "f", 2, 16),
+    (6348, "has_largeobject_privilege", "f", 3, 16),
+    (6349, "has_largeobject_privilege", "f", 2, 16),
+    (6350, "has_largeobject_privilege", "f", 3, 16),
     (1926, "has_table_privilege", "f", 2, 16),
     (1927, "has_table_privilege", "f", 2, 16),
     (1923, "has_table_privilege", "f", 3, 16),
@@ -18793,11 +18771,11 @@ pub(crate) fn pg_language_schema() -> Vec<ColumnSchema> {
         ColumnSchema::new("lanplcallfoid", DataType::BigInt, false),
         ColumnSchema::new("laninline", DataType::BigInt, false),
         ColumnSchema::new("lanvalidator", DataType::BigInt, false),
-        ColumnSchema::new("lanacl", DataType::Text, true),
+        ColumnSchema::new("lanacl", DataType::AclItemArray, true),
     ]
 }
 
-pub(crate) fn synth_pg_language() -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
+pub(crate) fn synth_pg_language(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = pg_language_schema();
     let row = |oid: i64, name: &'static str, ispl: bool, trusted: bool| {
         Row::new(alloc::vec![
@@ -18809,11 +18787,16 @@ pub(crate) fn synth_pg_language() -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
             Value::BigInt(0),
             Value::BigInt(0),
             Value::BigInt(0),
-            Value::Null,
+            crate::builtin_object_acls::acl_column(
+                cat,
+                crate::builtin_object_acls::Class::Language,
+                oid as u32,
+            ),
         ])
     };
     let rows = alloc::vec![
         row(12, "internal", false, false),
+        row(13, "c", false, false),
         row(14, "sql", false, true),
         row(13647, "plpgsql", true, true),
     ];

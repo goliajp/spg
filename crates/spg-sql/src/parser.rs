@@ -757,6 +757,7 @@ mod fn_column_defs;
 mod language;
 mod large_objects;
 mod not_null;
+mod object_grants;
 mod plpgsql_case;
 mod plpgsql_declare;
 mod plpgsql_diagnostics;
@@ -1438,20 +1439,11 @@ impl Parser {
                 if lc == "large" {
                     return self.parse_large_object_grant(grant, grant_option, privileges);
                 }
-                if lc == "parameter" {
-                    return self.parse_parameter_grant(grant, grant_option, privileges);
-                }
-                if matches!(lc.as_str(), "language" | "tablespace" | "foreign") {
-                    self.consume_until_statement_boundary();
-                    return Ok(finish_grant(
-                        grant,
-                        GrantStatement {
-                            privileges,
-                            object: GrantObject::Other(lc.to_ascii_uppercase()),
-                            grantees: Vec::new(),
-                            grant_option,
-                        },
-                    ));
+                if matches!(
+                    lc.as_str(),
+                    "parameter" | "language" | "tablespace" | "foreign"
+                ) {
+                    return self.parse_named_object_grant(&lc, grant, grant_option, privileges);
                 }
                 class = "TABLE";
             }

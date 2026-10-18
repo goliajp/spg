@@ -63,23 +63,31 @@ const SUPERUSER_FUNCTIONS: &[(&str, &[&str])] = &[
     ("pg_wal_replay_resume", &[]),
 ];
 
+/// Whether `roles`, no superuser among them, may execute built-in `bare`.
+pub(crate) fn builtin_executable_by(
+    bare: &str,
+    roles: &alloc::collections::BTreeSet<alloc::string::String>,
+) -> bool {
+    match SUPERUSER_FUNCTIONS.binary_search_by(|(n, _)| (*n).cmp(bare)) {
+        Err(_) => true,
+        Ok(at) => SUPERUSER_FUNCTIONS[at]
+            .1
+            .iter()
+            .any(|g| roles.iter().any(|r| r.eq_ignore_ascii_case(g))),
+    }
+}
+
 impl Engine {
     /// PostgreSQL's refusal of a call to built-in `name` the current role
     /// may not execute; `None` for any other function.
     pub(crate) fn builtin_call_denied(&self, name: &str) -> Option<alloc::string::String> {
         let bare = spg_sql::namespace::bare_of(name).to_ascii_lowercase();
-        let at = SUPERUSER_FUNCTIONS
-            .binary_search_by(|(n, _)| (*n).cmp(bare.as_str()))
-            .ok()?;
         if self.is_superuser() {
             return None;
         }
-        let granted = SUPERUSER_FUNCTIONS[at].1;
         let roles = self.effective_users().effective_roles(self.current_role());
-        let held = granted
-            .iter()
-            .any(|g| roles.iter().any(|r| r.eq_ignore_ascii_case(g)));
-        (!held).then(|| alloc::format!("permission denied for function {bare}"))
+        (!builtin_executable_by(&bare, &roles))
+            .then(|| alloc::format!("permission denied for function {bare}"))
     }
 }
 

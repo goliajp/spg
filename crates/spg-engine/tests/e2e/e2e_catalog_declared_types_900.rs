@@ -1,6 +1,7 @@
 //! 9.0.0 — the last 27 catalog columns whose declared type was `text`,
 //! and the three readers that fell out of declaring them.
-//! 9.2.0 — three the sweep missed: `pg_parameter_acl.paracl` (aclitem[]),
+//! 9.2.0 — four the sweep missed: `pg_language.lanacl`,
+//! `pg_parameter_acl.paracl` (aclitem[]),
 //! `pg_partitioned_table.partexprs` and `pg_publication_rel.prqual`
 //! (pg_node_tree).
 //!
@@ -66,6 +67,7 @@ const DECLARED: &[(&str, &str)] = &[
     ("pg_index.indexprs", "pg_node_tree"),
     ("pg_index.indpred", "pg_node_tree"),
     ("pg_init_privs.initprivs", "aclitem[]"),
+    ("pg_language.lanacl", "aclitem[]"),
     ("pg_largeobject_metadata.lomacl", "aclitem[]"),
     ("pg_namespace.nspacl", "aclitem[]"),
     ("pg_parameter_acl.paracl", "aclitem[]"),

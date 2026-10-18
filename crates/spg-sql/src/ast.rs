@@ -3841,41 +3841,21 @@ pub enum OnConflictAction {
 ///
 /// `spg-sql` cannot depend on `spg-engine`, so the strengths and
 /// policies are spelled again here and mapped at the engine boundary.
-/// v7.39 — the modes `BEGIN` / `START TRANSACTION` / `SET TRANSACTION`
-/// / `SET SESSION CHARACTERISTICS` accept. `read_only` used to be parsed
-/// and dropped on the floor, so `BEGIN READ ONLY` opened an ordinary
-/// read-write transaction and every write in it was accepted.
-///
-/// `None` on either field means the statement did not name that mode, so
-/// the session default applies — which is not the same as naming the
-/// default explicitly.
+/// The modes `BEGIN` / `START TRANSACTION` / `SET TRANSACTION` / `SET
+/// SESSION CHARACTERISTICS` accept; `None` is unnamed, the session default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TransactionModes {
     pub isolation: Option<IsolationLevel>,
     /// `Some(true)` = READ ONLY, `Some(false)` = READ WRITE.
     pub read_only: Option<bool>,
-    /// v7.40.12 — `Some(true)` = DEFERRABLE, `Some(false)` = NOT
-    /// DEFERRABLE. PG reports it through `transaction_deferrable`, and
-    /// consults it only for a SERIALIZABLE READ ONLY transaction, where
-    /// it may make the transaction WAIT for a snapshot it can run
-    /// against without serialization failures. SPG reports the property
-    /// and does not defer; the difference a client can observe is a
-    /// wait, never a different answer.
+    /// `Some(true)` = DEFERRABLE: reported, never waited on (PG may wait in
+    /// a SERIALIZABLE READ ONLY one; the answer is the same).
     pub deferrable: Option<bool>,
 }
 
-/// v7.39 — what a read-only transaction refuses, and what PG calls it.
-///
-/// SPG once committed `BEGIN READ ONLY; INSERT …` while reporting the GUCs.
-///
-/// `Some(tag)` means refuse with PG's message, `cannot execute {tag} in
-/// a read-only transaction` (SQLSTATE 25006), each tag as PostgreSQL
-/// 18.6 answers it inside `BEGIN READ ONLY`.
-/// (measured, not guessed: CREATE TEMP TABLE is refused, NOTIFY / LISTEN /
-/// REINDEX and PREPARE are allowed, a WHERE false UPDATE is refused).
-///
-/// The match is exhaustive on purpose: a new statement must decide here
-/// whether it writes.
+/// What a read-only transaction refuses: `Some(tag)` for PG 18.6's `cannot
+/// execute {tag} in a read-only transaction` (25006). Exhaustive, so a new
+/// statement must decide whether it writes.
 impl Statement {
     #[must_use]
     pub fn read_only_violation_tag(&self) -> Option<&'static str> {
@@ -6280,11 +6260,18 @@ pub enum GrantObject {
         schemas: Vec<String>,
     },
     /// `ON {TYPE | DOMAIN} a, b`.
-    Types { domain: bool, names: Vec<String> },
+    Types {
+        domain: bool,
+        names: Vec<String>,
+    },
     /// `ON LARGE OBJECT n, m`: the oids as written.
     LargeObjects(Vec<String>),
     /// `ON PARAMETER a, b`, lower case.
     Parameters(Vec<String>),
+    Languages(Vec<String>),
+    Tablespaces(Vec<String>),
+    ForeignDataWrappers(Vec<String>),
+    ForeignServers(Vec<String>),
     /// `ON LANGUAGE / …`: the object-class word, for the no-op message.
     Other(String),
 }
@@ -6353,6 +6340,14 @@ impl GrantStatement {
                 alloc::format!("{class} {}", names.join(", "))
             }
             GrantObject::Parameters(names) => alloc::format!("PARAMETER {}", names.join(", ")),
+            GrantObject::Languages(names) => alloc::format!("LANGUAGE {}", names.join(", ")),
+            GrantObject::Tablespaces(names) => alloc::format!("TABLESPACE {}", names.join(", ")),
+            GrantObject::ForeignDataWrappers(names) => {
+                alloc::format!("FOREIGN DATA WRAPPER {}", names.join(", "))
+            }
+            GrantObject::ForeignServers(names) => {
+                alloc::format!("FOREIGN SERVER {}", names.join(", "))
+            }
             GrantObject::Other(k) => k.clone(),
         };
         let who: Vec<String> = self.grantees.iter().map(ToString::to_string).collect();

@@ -11,6 +11,7 @@ use super::*;
 use crate::eval::NO_FUNCTION_HINT;
 
 mod agg_support;
+mod function_privilege_fns;
 mod object_privilege_fns;
 mod operator_call;
 mod privilege_roles;
@@ -15871,15 +15872,8 @@ fn apply_function_dispatch(
                 Ok(Value::Int(crate::encodings::encoding_id(&name).unwrap_or(-1)))
             }
         },
-        // has_table_privilege / has_column_privilege / has_schema_privilege:
-        // permission probes ORMs emit before generating DDL. SPG
-        // is single-user, so grant everything.
-        // v7.39 (read01 round 51) — has_table_privilege validates like PG
-        // before answering: the relation must exist (42P01) and the privilege
-        // word must be a real table privilege (22023). SPG's single-role model
-        // then always grants it. The other members of the family keep the
-        // unconditional `true`.
-        // a role named that does not exist is refused before anything else
+        // the has_*_privilege family answers from the real ACLs; a role
+        // named that does not exist is refused before anything else
         n if n.starts_with("has_")
             && n.ends_with("_privilege")
             && let Some(e) = privilege_roles::missing_role(n, args, ctx) =>
@@ -16160,11 +16154,8 @@ fn apply_function_dispatch(
                 2 => (current_role_from_ctx(ctx), &args[0]),
                 _ => return Ok(Value::Bool(true)),
             };
-            // PG's order: a NAME that does not exist raises first, then a
-            // superuser holds every role, then an unknown OID is `false`.
-            // Names resolve through the role directory, as `pg_roles` does:
-            // an embedded engine's user store can be empty while `pg_roles`
-            // lists the bootstrap superuser.
+            // PG's order: a missing NAME raises, a superuser holds every
+            // role, an unknown OID is `false`; names as `pg_roles` lists them
             let directory = ctx.engine.map(crate::role_directory::RoleDirectory::of);
             let known = |name: &str| privilege_roles::role_known(name, ctx);
             let by_name: Option<alloc::string::String> = match role_arg {
@@ -16172,19 +16163,24 @@ fn apply_function_dispatch(
                 Value::Text(r) => Some(alloc::string::String::from(r.as_ref())),
                 _ => None,
             };
-            if let Some(role) = &by_name
+            // the member, when named, must exist too; the session's own
+            // login may be in no directory
+            let named_member = match args {
+                [Value::Text(m), _, _] => Some(m.as_ref()),
+                _ => None,
+            };
+            let own = current_role_from_ctx(ctx);
+            if let Some(role) = named_member
+                .into_iter()
+                .chain(by_name.as_deref())
+                .find(|r| !known(r) && *r != own)
                 && (directory.is_some() || ctx.users.is_some())
-                && !known(role)
-                && !member.eq_ignore_ascii_case(role)
             {
                 return Err(EvalError::TypeMismatch {
                     detail: alloc::format!("role \"{role}\" does not exist"),
                 });
             }
-            // A SUPERUSER holds every role's privileges. SPG answered `f`, so
-            // every one of PostgreSQL's four information_schema views built
-            // on this function would have told a superuser it is a member of
-            // nothing.
+            // a superuser holds every role
             let member_is_superuser = directory.as_ref().is_some_and(|d| {
                 d.entries()
                     .iter()
@@ -16254,14 +16250,16 @@ fn apply_function_dispatch(
         }
         // v7.39 (read01 round 61) — EXECUTE, for real. The default is `true`
         // because PG grants it to PUBLIC, not because we are guessing.
-        "has_function_privilege" => object_privilege_fns::function_privilege(args, ctx),
+        "has_function_privilege" => function_privilege_fns::function_privilege(args, ctx),
         "has_type_privilege" => type_privilege_fns::type_privilege(args, ctx),
         "has_language_privilege"
         | "has_tablespace_privilege"
-        // no foreign servers, wrappers, languages or tablespaces to deny
         | "has_server_privilege"
-        | "has_foreign_data_wrapper_privilege" => Ok(Value::Bool(true)),
+        | "has_foreign_data_wrapper_privilege" => {
+            privilege_roles::builtin_object_privilege(name, args, ctx)
+        }
         "has_parameter_privilege" => privilege_roles::parameter_privilege(args, ctx),
+        "has_largeobject_privilege" => privilege_roles::large_object_privilege(args, ctx),
         // v7.39 (read01 pgstatfuncs.c) — pg_backend_pid reports the REAL
         // calling-connection id (the same value pg_stat_activity.pid and
         // BackendKeyData carry), via the host slot; embedded runs → 1.

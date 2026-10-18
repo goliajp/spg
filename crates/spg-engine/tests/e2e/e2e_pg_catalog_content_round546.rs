@@ -60,7 +60,8 @@ fn columns(e: &mut Engine, sql: &str) -> Vec<String> {
     }
 }
 
-/// The languages SPG can actually run — and not the one it cannot.
+/// PostgreSQL's four languages, `c` among them: SPG runs no C function,
+/// but the language exists (DROP refuses it, GRANT calls it untrusted).
 #[test]
 fn round546_pg_language_lists_what_runs() {
     let mut e = engine();
@@ -69,20 +70,13 @@ fn round546_pg_language_lists_what_runs() {
             &mut e,
             "SELECT oid, lanname, lanispl, lanpltrusted FROM pg_language ORDER BY oid"
         ),
-        // PG's own oids, measured: internal 12, sql 14, plpgsql 13647.
+        // PG's own oids, measured: internal 12, c 13, sql 14, plpgsql 13647.
         vec![
             "12|internal|false|false",
+            "13|c|false|false",
             "14|sql|false|true",
             "13647|plpgsql|true|true",
         ]
-    );
-    // `c` is PG's fourth and is deliberately absent.
-    assert_eq!(
-        rows(
-            &mut e,
-            "SELECT count(*) FROM pg_language WHERE lanname = 'c'"
-        ),
-        vec!["0"]
     );
     // The join every function browser makes.
     assert_eq!(

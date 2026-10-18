@@ -23,8 +23,6 @@ fn extended_privilege_probes_return_true() {
     e.execute("CREATE TABLE users(id int)").unwrap();
     for f in &[
         "has_any_column_privilege('users', 'SELECT')",
-        "has_server_privilege('srv1', 'USAGE')",
-        "has_foreign_data_wrapper_privilege('fdw1', 'USAGE')",
         "has_parameter_privilege('work_mem', 'SET')",
         "pg_has_role('admin', 'MEMBER')",
         "pg_has_role('admin', 'admin', 'MEMBER')",
@@ -34,5 +32,19 @@ fn extended_privilege_probes_return_true() {
             spg_storage::Value::Bool(true) => {}
             other => panic!("SELECT {f}: got {other:?}"),
         }
+    } // SPG has no foreign-data wrappers or servers: a name is refused, as
+    // PostgreSQL 18.6 refuses one it does not have
+    for (f, msg) in [
+        (
+            "has_server_privilege('srv1', 'USAGE')",
+            "server \"srv1\" does not exist",
+        ),
+        (
+            "has_foreign_data_wrapper_privilege('fdw1', 'USAGE')",
+            "foreign-data wrapper \"fdw1\" does not exist",
+        ),
+    ] {
+        let err = e.execute(&format!("SELECT {f}")).unwrap_err();
+        assert_eq!(spg_engine::sqlstate::error_to_wire(&err).1, msg);
     }
 }

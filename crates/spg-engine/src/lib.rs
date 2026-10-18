@@ -47,6 +47,7 @@ mod baregroup;
 mod bind_names;
 mod bind_params;
 pub mod brin;
+mod builtin_object_acls;
 mod bytebudget;
 mod cancel;
 mod casts;
@@ -279,9 +280,8 @@ pub const PG_VERSION_STRING: &str = "PostgreSQL 18.6 (spg)";
 /// the differential oracle is pinned to; a client splitting on `-` reads `9.7.2`.
 pub const MYSQL_SERVER_VERSION: &str = "9.7.2-spg";
 
-/// `@@authentication_policy`, which replaced `default_authentication_plugin`
-/// in MySQL 9.x: `*,,` on a stock `mysql:9.7.2`, three factors where empty
-/// means the compiled-in `caching_sha2_password`, the plugin SPG verifies.
+/// `@@authentication_policy` as a stock `mysql:9.7.2` answers it: empty
+/// factors mean `caching_sha2_password`, the plugin SPG verifies.
 pub const MYSQL_AUTHENTICATION_POLICY: &str = "*,,";
 
 /// Where MySQL 9.7.2 says its charsets live; SPG's are compiled in.

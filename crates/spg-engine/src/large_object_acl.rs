@@ -32,6 +32,11 @@ impl Engine {
         String::from(RoleDirectory::of(self).owner_name(recorded))
     }
 
+    /// Large object `oid`'s list; `None` for the default.
+    pub(crate) fn large_object_acl(&self, oid: u32) -> Option<&[spg_storage::AclItem]> {
+        self.active_catalog().object_acl_of(KIND, oid)
+    }
+
     /// The role creating large object `oid` owns it.
     pub(crate) fn note_large_object_owner(&mut self, oid: u32) {
         let role = String::from(self.current_role());
