@@ -439,19 +439,7 @@ impl Engine {
     /// deferring it changes only WHEN the client is answered — which is
     /// the entire observable point of the function.
     ///
-    /// Measured on PG 18.6:
-    ///
-    /// ```text
-    ///   pg_sleep(2)                                2,082 ms
-    ///   pg_sleep(-1)                                   0 ms
-    ///   pg_sleep_for('300 milliseconds')             305 ms
-    ///   pg_sleep_for('0.000004 days')                348 ms   day = 86400 s
-    ///   pg_sleep_for('0.0000001 months')             262 ms   month = 30 d
-    ///   pg_sleep_until(now() + interval '0.4 s')     406 ms
-    ///   pg_sleep_until(now() - interval '10 s')        0 ms
-    /// ```
-    ///
-    /// SPG answered every one of them in about 20 ms.
+    /// (`pg_sleep_for` counts a month as 30 days and a day as 86400 s.)
     ///
     /// The call is booked where it is evaluated, wherever that is: a CASE
     /// branch, a subquery, a function's body, once a row it runs for.
@@ -1295,6 +1283,8 @@ pub(crate) fn implicit_sequences(
                 _ => (spg_storage::SequenceDataType::BigInt, i64::MAX),
             };
             out.push(spg_storage::SequenceDef {
+                // the table's sequence is as logged as the table
+                unlogged: table.schema().unlogged,
                 name,
                 data_type,
                 start: 1,

@@ -1105,6 +1105,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
         c.write_event_triggers(&mut buf);
         c.write_ts_dicts(&mut buf);
         c.write_publications(&mut buf);
+        c.write_unlogged(&mut buf);
         buf.len()
     };
     let tail_v60plus = EMPTY_CONSTRAINT_NAME_APPENDIX
@@ -1290,6 +1291,7 @@ fn v66_roundtrip_preserves_sequence_schema_and_database_acls() {
     let mut c = Catalog::new();
     c.create_sequence(
         SequenceDef {
+            unlogged: false,
             name: "sq".into(),
             data_type: SequenceDataType::BigInt,
             start: 1,

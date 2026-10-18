@@ -55,6 +55,7 @@ pub(crate) fn sequence_def(
         Some(SequenceOwnedBy::Column { table, column }) => Some((table, column)),
     };
     Ok(SequenceDef {
+        unlogged: false,
         name,
         data_type: dt,
         start,
@@ -90,6 +91,11 @@ impl Engine {
         let name = name.unwrap_or_else(|| alloc::format!("{table_key}_{}_seq", col.name));
         let mut def = sequence_def(name, dt, options, String::from(self.current_role()))?;
         def.owned_by = Some((String::from(table_key), col.name.clone()));
+        // the table's sequence is as logged as the table
+        def.unlogged = self
+            .active_catalog()
+            .get(table_key)
+            .is_some_and(|t| t.schema().unlogged);
         def.acl = self.initial_acl_for(b'S', &def.name);
         if let Some(existing) = self.active_catalog().sequence(&def.name) {
             // The column's own implicit sequence, made early, is replaced;
@@ -227,14 +233,8 @@ impl Engine {
     /// 9.0.0 — `ALTER COLUMN c ADD GENERATED { ALWAYS | BY DEFAULT } AS
     /// IDENTITY`.
     ///
-    /// It used to lower to the auto-increment marker alone, so the
-    /// column read `is_identity NO` afterwards and PostgreSQL's two
-    /// refusals never fired. Measured on PG 18.6:
-    ///
-    /// ```text
-    ///   column "id" of relation "t" must be declared NOT NULL before …
-    ///   column "id" of relation "t" is already an identity column
-    /// ```
+    /// PostgreSQL refuses a column that may be NULL or is already an
+    /// identity column.
     pub(crate) fn alter_column_add_identity(
         &mut self,
         tbl: &str,

@@ -37,6 +37,8 @@ pub struct SequenceDef {
     /// USAGE (`nextval`). `None` = never granted on: the owner holds all
     /// three.
     pub acl: Option<Vec<AclItem>>,
+    /// `CREATE UNLOGGED SEQUENCE` (`pg_class.relpersistence` `u`).
+    pub unlogged: bool,
 }
 
 impl SequenceDef {

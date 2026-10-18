@@ -204,6 +204,10 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
                 || msg.contains("RETURN NEXT in a non-SETOF function")
             {
                 "42804"
+            } else if msg.ends_with("materialized views cannot be unlogged")
+                || msg.ends_with("partitioned tables cannot be unlogged")
+            {
+                "0A000"
             } else if msg.contains("relation \"") && msg.ends_with("\" does not exist") {
                 "42P01"
             } else if msg.contains("type \"") && msg.ends_with("\" does not exist") {
@@ -371,10 +375,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             || msg.contains("has no argument named")
     {
         "42883"
-    // v7.39 (read01 round 45, commands/) — DDL object errors.
-    // A second PRIMARY KEY is PG's 42P16 INVALID_TABLE_DEFINITION.
-    // a COLLATE on a type that cannot carry one is 42804, in ORDER BY and
-    // in a column declaration alike
+    // a COLLATE on a type that cannot carry one is 42804
     } else if msg.contains("collations are not supported by type") {
         "42804"
     // an index that cannot back a PRIMARY KEY / UNIQUE constraint, 42809
@@ -675,10 +676,8 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     (alloc::borrow::Cow::Borrowed(code), msg)
 }
 
-/// 8.0.3 — an engine message split the way a client receives it: the
-/// primary text, then the `DETAIL` and `HINT` the wire sends as their own
-/// fields. Shared by the wire and PL/pgSQL's `SQLERRM`, which reads the
-/// primary text alone.
+/// An engine message split as a client receives it: the primary text, then
+/// the `DETAIL` and `HINT` (the wire's own fields; `SQLERRM` reads the first).
 pub fn split_detail_and_hint(msg: &str) -> (&str, Option<&str>, Option<&str>) {
     let (msg, hint) = match msg.split_once("\nHINT:  ") {
         Some((m, h)) => (m, Some(h)),

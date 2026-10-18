@@ -69,7 +69,7 @@ pub(crate) fn is_publishable(cat: &Catalog, oid: i64) -> Option<bool> {
     };
     let bare = spg_sql::namespace::bare_of(&key);
     Some(
-        cat.get_by_key(&key).is_some()
+        cat.get_by_key(&key).is_some_and(|t| !t.schema().unlogged)
             && !bare.starts_with(Catalog::TEMP_NAME_MARKER)
             && !bare.starts_with(Catalog::INTERNAL_NAME_MARKER)
             && !cat.materialized_views().contains_key(&key),
@@ -248,7 +248,7 @@ impl Engine {
             !bare.starts_with(Catalog::TEMP_NAME_MARKER)
                 && !bare.starts_with(Catalog::INTERNAL_NAME_MARKER)
                 && !cat.materialized_views().contains_key(key)
-                && cat.get_by_key(key).is_some()
+                && cat.get_by_key(key).is_some_and(|t| !t.schema().unlogged)
         };
         let mut picked: Vec<(String, Option<&PublishedTable>)> = Vec::new();
         if p.all_tables {

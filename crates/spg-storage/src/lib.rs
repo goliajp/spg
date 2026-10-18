@@ -68,6 +68,7 @@ mod ts_dicts;
 mod type_defs;
 mod type_names;
 mod type_refs;
+mod unlogged;
 mod user_casts;
 mod user_operators;
 mod view_column_acls;
@@ -2262,6 +2263,9 @@ pub struct TableSchema {
     /// (PG `pg_class.relforcerowsecurity`); subjects the table owner to RLS
     /// too. Fresh table = `false`.
     pub force_row_security: bool,
+    /// `CREATE UNLOGGED TABLE` (`pg_class.relpersistence` `u`). Its rows are
+    /// logged and recovered like any table's, a stronger promise than PG's.
+    pub unlogged: bool,
     /// v7.39 (read01 round 57, ACL) — the role that owns this table: whoever
     /// ran CREATE TABLE (PG `pg_class.relowner`). The owner holds every
     /// privilege implicitly and is the only role that may ALTER / DROP it.
@@ -9055,35 +9059,12 @@ impl Catalog {
     }
 
     /// Merge every cold segment on `(table, index)` smaller than
-    /// `target_segment_bytes` into one, dropping rows no Cold locator on
-    /// the index still references:
-    /// 1. Walk the BTree index to collect every Cold locator that
-    ///    targets a small (< threshold) segment. Each such
-    ///    `(key, segment_id)` becomes a row in the merged segment;
-    ///    payload is looked up from the source segment in-place.
-    /// 2. Encode the collected rows into one new segment via
-    ///    [`encode_segment`]; register it via
-    ///    [`Catalog::load_segment_bytes`] (allocating a fresh
-    ///    `merged_segment_id` at the end of `cold_segments`).
-    /// 3. Rewrite the BTree index in one pass: every
-    ///    `RowLocator::Cold { segment_id ∈ sources }` becomes
-    ///    `RowLocator::Cold { segment_id = merged_id, page_offset = 0 }`.
-    ///    Hot locators are untouched.
-    /// 4. Tombstone every source slot via
-    ///    [`Catalog::tombstone_segment`]. Source segment payloads
-    ///    are no longer reachable through the catalog; the on-disk
-    ///    files are the caller's concern.
-    ///
-    /// Fewer than 2 candidates (the routine case) change nothing and report
-    /// `merged_segment_id: None`.
-    ///
-    /// Every mutation follows the read-only gather, so a panic before the
-    /// merge encode leaves the catalog unchanged.
-    ///
-    /// Errors when the table / index doesn't exist, the index isn't
-    /// `BTree`, the index column type isn't u64-coercible (cold-tier
-    /// pre-condition), or a source segment fails its in-place
-    /// row-body lookup (would indicate prior catalog corruption).
+    /// `target_segment_bytes` into one new segment, repoint the index's Cold
+    /// locators at it and tombstone the sources; rows no locator references
+    /// are dropped. Fewer than two candidates change nothing (`None`). Every
+    /// mutation follows the read-only gather. Errors for a missing table or
+    /// index, a non-BTree index, a key not u64-coercible, or a source row
+    /// that cannot be read.
     pub fn compact_cold_segments(
         &mut self,
         table_name: &str,
@@ -9587,6 +9568,7 @@ impl TableSchema {
             policies: Vec::new(),
             row_security: false,
             force_row_security: false,
+            unlogged: false,
             owner: None,
             acl: None,
             dropped_columns: Vec::new(),
@@ -9814,8 +9796,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// column declares; v118 a number for each database `CREATE DATABASE` made; v119 the
 /// privileges on a view's columns; v120 the casts `CREATE CAST` made; v121 its operators;
 /// v122 its event triggers; v123 its text search dictionaries; v124 an operator's
-/// estimators and flags; v125 publications.
-const FILE_VERSION: u8 = 125;
+/// estimators and flags; v125 publications; v126 the UNLOGGED tables and sequences.
+const FILE_VERSION: u8 = 126;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -11433,6 +11415,9 @@ impl Catalog {
         if version >= 125 {
             self.write_publications(&mut out);
         }
+        if version >= 126 {
+            self.write_unlogged(&mut out);
+        }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
         out
@@ -11621,6 +11606,7 @@ impl Catalog {
                 cat.sequences.make_mut().insert(
                     name.clone(),
                     SequenceDef {
+                        unlogged: false,
                         name,
                         data_type,
                         start,
@@ -12069,6 +12055,9 @@ impl Catalog {
         }
         if version >= 125 {
             cat.read_publications(&mut cur)?;
+        }
+        if version >= 126 {
+            cat.read_unlogged(&mut cur)?;
         }
         // every table read back learns the database collation, which is
         // written after the tables: each decides which indexes key under it

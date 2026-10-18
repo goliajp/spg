@@ -23,6 +23,7 @@ pub(crate) mod inherited_columns;
 mod not_null_inherit;
 pub(crate) mod owner_checks;
 mod partition_key;
+mod persistence;
 mod published_columns;
 mod rename_on_table;
 mod row_type_values;
@@ -357,7 +358,11 @@ impl Engine {
             T::Inherit { parent, detach } => self.alter_inherit(tbl, &parent, detach),
             T::SetHotTierBytes(n) => self.alter_set_hot_tier_bytes(tbl, n),
             T::SetSchema(target) => self.alter_set_schema(tbl, &target),
-            T::AddForeignKey(fk) => self.alter_add_foreign_key(tbl, fk),
+            T::AddForeignKey(fk) => {
+                self.check_added_reference(tbl, &fk.parent_table)?;
+                self.alter_add_foreign_key(tbl, fk)
+            }
+            T::SetLogged(logged) => self.alter_set_logged(tbl, logged),
             T::DropForeignKey { name, if_exists } => {
                 self.alter_drop_foreign_key(tbl, name, if_exists)
             }
@@ -2400,6 +2405,7 @@ impl Engine {
                 name_qualified: false,
                 if_not_exists: true,
                 temporary: false,
+                unlogged: false,
                 data_type: None,
                 options: spg_sql::ast::SequenceOptions::default(),
             })?;
@@ -4068,6 +4074,7 @@ impl Engine {
                 )
             })
             .collect();
+        self.check_new_references(stmt.unlogged, &table_name, &stmt.foreign_keys)?;
         let mut schema = self.build_create_table_schema(
             &table_name,
             stmt.columns,
@@ -4100,6 +4107,7 @@ impl Engine {
         for (e, place) in &stored_exprs {
             self.check_expr_names(e, &schema.columns, *place)?;
         }
+        schema.unlogged = stmt.unlogged;
         self.active_catalog_mut().create_table(schema)?;
         self.create_identity_sequences(&table_name, identity_specs)?;
         self.serials_take_defaults(&table_name, None);
@@ -4411,6 +4419,7 @@ impl Engine {
         if let Some(by) = &stmt.partition_by {
             schema.sub_partition = Some(Self::partition_parent_role(&schema, &stmt.name, by)?);
         }
+        schema.unlogged = stmt.unlogged;
         self.active_catalog_mut().create_table(schema)?;
         self.install_partition_constraint_indexes(&stmt.name)?;
         // Replay parent's CREATE INDEX templates against the new
@@ -4534,19 +4543,8 @@ impl Engine {
                     schema.checks.push(chk.clone());
                 }
             }
-            // v7.39 (round 621) — INCLUDING INDEXES copies them.
-            //
-            // Round 531 refused it rather than dropping them silently, and the
-            // reason it gave was right: "a table that reports the right columns
-            // and none of the indexes is the shape that looks fine until it is
-            // slow". But refusing takes `INCLUDING ALL` down with it, which is
-            // what schema tools write, so the restore stopped instead.
-            //
-            // The index is rebuilt from its own definition rather than copied
-            // as a structure, so it goes through the same path a written-out
-            // CREATE INDEX takes. PG names the copies after the new table and
-            // lets the auto-namer resolve collisions, which is what an empty
-            // name asks for here.
+            // INCLUDING INDEXES rebuilds each from its definition, as a
+            // written CREATE INDEX would be, named after the new table
             if o.indexes {
                 // v7.40.0 — the uniqueness constraints too. Measured on
                 // both engines: `CREATE TABLE b (LIKE a INCLUDING ALL)`
@@ -4627,19 +4625,9 @@ impl Engine {
             .into_iter()
             .map(|c| self.column_schema_of(c, mysql))
             .collect::<Result<Vec<_>, _>>()?;
-        // v7.39 (round 679) — say so when a declared collation is stored but
-        // not applied.
-        //
-        // Round 670 measured three rules colliding here: refusing the DDL
-        // breaks a customer's pg_dump restore (zero-customer-change), while
-        // accepting it silently is what F36 records as the defect — the
-        // declaration taken and ignored. A WARNING is the option that was
-        // not available then: rounds 676-677 gave the name somewhere to
-        // live, and round 678 gave `collate::is_supported` a way to say
-        // whether this build can perform it. The restore still succeeds;
-        // the gap stops being silent.
-        //
-        // SPG performs C and POSIX, so those warn about nothing.
+        // a declared collation this build cannot perform is stored with a
+        // WARNING, so a restore succeeds without the gap being silent; C and
+        // POSIX are performed and warn about nothing
         for c in &mut cols {
             let Some(written) = c.collation_name.clone() else {
                 continue;
@@ -5684,6 +5672,7 @@ impl Engine {
         let owner = alloc::string::String::from(self.current_role());
         let mut def =
             crate::sequence_def::sequence_def(s.name.clone(), dt, s.options.clone(), owner)?;
+        def.unlogged = s.unlogged;
         def.acl = self.initial_acl_for(b'S', &s.name);
         // v7.39 (read01 round 46) — PG's IF NOT EXISTS skip NOTICE. The
         // storage call swallows the collision when the flag is set, so
@@ -5752,6 +5741,11 @@ impl Engine {
             Some(SeqBound::Value(n)) => Some(n),
         };
         self.check_owned_by(&s.name, s.options.owned_by.as_ref())?;
+        if let (Some(logged), Some(seq)) =
+            (s.logged, self.active_catalog_mut().sequence_mut(&s.name))
+        {
+            seq.unlogged = !logged;
+        }
         if let Some(seq) = self.active_catalog().sequence(&s.name) {
             let min = min_value.unwrap_or(seq.min_value);
             sequence_checks::check_bounds(min, max_value.unwrap_or(seq.max_value))?;
@@ -6674,6 +6668,7 @@ impl Engine {
         // whoever runs it owns it, as CREATE TABLE records
         schema.owner = Some(alloc::string::String::from(self.current_role()));
         schema.acl = self.initial_acl_for(b'r', &s.name);
+        schema.unlogged = s.unlogged;
         let cat = self.active_catalog_mut();
         cat.create_table(schema).map_err(EngineError::Storage)?;
         // v7.38.19 — the materialised row count is the statement's

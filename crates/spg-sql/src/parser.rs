@@ -779,6 +779,7 @@ mod time_zone_value;
 mod truncate;
 mod ts_dict;
 mod type_attributes;
+mod unlogged;
 mod user_ops;
 pub use truncate::may_name_long_identifier;
 mod ts_config;
@@ -818,8 +819,8 @@ struct Parser {
     /// v7.38.19 — the target of a `SELECT … INTO <table>`, carried out
     /// of `parse_bare_select` (which returns a `SelectStatement` and has
     /// nowhere to put it) to the caller that lowers the pair to the CTAS
-    /// node. `bool` is `TEMP`.
-    pending_select_into: Option<(String, bool)>,
+    /// node, with `TEMP` and `UNLOGGED`.
+    pending_select_into: Option<(String, bool, bool)>,
     /// v7.39 (round 691) — collation lowering channel, the same shape as
     /// `pending_sample_preds` above. `expr COLLATE "name"` is ORDERING
     /// information, and `ast::OrderBy` is where this parser keeps ordering
@@ -861,21 +862,9 @@ use crate::catalog_registry::is_rewritten_catalog;
 
 const MAX_NEST_DEPTH: usize = 64;
 
-/// Stack accounting for the nesting budget, test-only.
-///
-/// `MAX_NEST_DEPTH` is a fixed count calibrated against a frame size
-/// that MOVES: a compiler upgrade grew the parser's debug frames and
-/// silently ate the margin until `nesting_budget_errors_cleanly` went
-/// from erroring cleanly to aborting on a stack overflow. A count
-/// cannot notice that on its own, so the budget is measured here and
-/// held to a ceiling.
-///
-/// The reading has to come from a helper whose OWN frame is the same at
-/// every call: debug slot placement does not follow source order, so a
-/// local's address inside the function under test is not that
-/// function's frame boundary. Two earlier probes were wrong that way —
-/// one read `&self.nest_depth`, which is the `Parser`'s address and
-/// never moves at all.
+/// Stack accounting for the nesting budget, test-only: the budget is a
+/// count calibrated against a frame size compilers change, so the frame
+/// is measured, by a helper whose own frame is the same at every call.
 #[cfg(test)]
 mod frame_meter {
     extern crate std;
@@ -4838,21 +4827,11 @@ impl Parser {
                     )))
                 }
             }
-            // v7.38 (read01 P6.57) — CREATE UNLOGGED TABLE. Unlike TEMP (a
-            // no-op below), an UNLOGGED table is a real, fully-usable table in
-            // PG — it only skips WAL. SPG creates a normal table (the WAL-skip
-            // durability optimisation is a follow-up), so a dump / app that
-            // declares UNLOGGED tables works instead of failing to parse.
+            // CREATE UNLOGGED TABLE / SEQUENCE: a table or sequence like any
+            // other, recorded as unlogged
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("unlogged") => {
                 self.advance(); // UNLOGGED
-                if matches!(self.peek(), Token::Table) {
-                    self.parse_create_table_stmt_after_create()
-                } else {
-                    Err(self.err(format!(
-                        "expected TABLE after CREATE UNLOGGED, got {:?}",
-                        self.peek()
-                    )))
-                }
+                self.parse_create_unlogged()
             }
             Token::Ident(s) | Token::QuotedIdent(s)
                 if s.eq_ignore_ascii_case("temporary") || s.eq_ignore_ascii_case("temp") =>
@@ -5799,6 +5778,7 @@ impl Parser {
         let with_data = self.parse_optional_with_data(true)?;
         Ok(Statement::CreateMaterializedView(
             crate::ast::CreateMaterializedViewStatement {
+                unlogged: false,
                 name_qualified,
                 temporary: false,
                 name,
@@ -5983,6 +5963,7 @@ impl Parser {
         let options = self.parse_sequence_options(/* allow_restart = */ false)?;
         Ok(Statement::CreateSequence(
             crate::ast::CreateSequenceStatement {
+                unlogged: false,
                 name,
                 name_qualified,
                 if_not_exists,
@@ -6308,8 +6289,20 @@ impl Parser {
                     if_exists,
                     options: crate::ast::SequenceOptions::default(),
                     rename_to: Some(new),
+                    logged: None,
                 },
             ));
+        }
+        // `SET LOGGED` / `SET UNLOGGED`
+        let logged = match self.tokens.get(self.pos + 1) {
+            Some(Token::Ident(w)) if self.peek_keyword_ident("set") => {
+                Some(w.to_ascii_lowercase()).filter(|w| w == "logged" || w == "unlogged")
+            }
+            _ => None,
+        };
+        if logged.is_some() {
+            self.advance();
+            self.advance();
         }
         let options = self.parse_sequence_options(/* allow_restart = */ true)?;
         Ok(Statement::AlterSequence(
@@ -6318,6 +6311,7 @@ impl Parser {
                 if_exists,
                 options,
                 rename_to: None,
+                logged: logged.map(|w| w == "logged"),
             },
         ))
     }
@@ -10728,9 +10722,11 @@ impl Parser {
                         target
                     )]);
                 }
+                if setting.eq_ignore_ascii_case("logged") || setting.eq_ignore_ascii_case("unlogged") {
+                    let logged = setting.eq_ignore_ascii_case("logged");
+                    return Ok(alloc::vec![crate::ast::AlterTableTarget::SetLogged(logged)]);
+                }
                 if setting.eq_ignore_ascii_case("tablespace")
-                    || setting.eq_ignore_ascii_case("logged")
-                    || setting.eq_ignore_ascii_case("unlogged")
                     || setting.eq_ignore_ascii_case("without")
                 {
                     self.consume_subaction();
@@ -12571,9 +12567,10 @@ impl Parser {
         // `ast.rs` has claimed since v7.38 and what only CTAS actually
         // did. The tail (ORDER BY / LIMIT) is parsed first so it belongs
         // to the body, as it does in PostgreSQL.
-        if let Some((name, temporary)) = into {
+        if let Some((name, temporary, unlogged)) = into {
             return Ok(Statement::CreateMaterializedView(
                 crate::ast::CreateMaterializedViewStatement {
+                    unlogged,
                     name_qualified: false,
                     temporary,
                     name,
@@ -13699,10 +13696,8 @@ impl Parser {
         if matches!(self.peek(), Token::Into) {
             self.advance();
             // `TEMP` / `TEMPORARY` / `UNLOGGED` / `TABLE` are modifiers on
-            // the target, not part of its name. SPG has one storage
-            // class, so `UNLOGGED` is accepted and means nothing, which
-            // is what it already means on `CREATE TABLE`.
-            let mut temporary = false;
+            // the target, not part of its name
+            let (mut temporary, mut unlogged) = (false, false);
             loop {
                 match self.peek().clone() {
                     Token::Ident(w) | Token::QuotedIdent(w)
@@ -13715,6 +13710,7 @@ impl Parser {
                     Token::Ident(w) | Token::QuotedIdent(w)
                         if w.eq_ignore_ascii_case("unlogged") =>
                     {
+                        unlogged = true;
                         self.advance();
                     }
                     Token::Table => {
@@ -13734,7 +13730,7 @@ impl Parser {
                     )));
                 }
             };
-            self.pending_select_into = Some((name, temporary));
+            self.pending_select_into = Some((name, temporary, unlogged));
         }
         // Scope the TABLESAMPLE lowering channel to this SELECT:
         // stash whatever an enclosing select accumulated, collect
@@ -14631,6 +14627,7 @@ impl Parser {
                 None
             };
             return Ok(Statement::CreateTable(CreateTableStatement {
+                unlogged: false,
                 name_qualified,
                 temporary: false,
                 name,
@@ -14661,6 +14658,7 @@ impl Parser {
             let with_data = self.parse_optional_with_data(true)?;
             return Ok(Statement::CreateMaterializedView(
                 crate::ast::CreateMaterializedViewStatement {
+                    unlogged: false,
                     name_qualified,
                     temporary: false,
                     name,
@@ -14690,6 +14688,7 @@ impl Parser {
                 ..spec
             };
             return Ok(Statement::CreateTable(CreateTableStatement {
+                unlogged: false,
                 name_qualified,
                 temporary: false,
                 name,
@@ -14884,6 +14883,7 @@ impl Parser {
             None
         };
         Ok(Statement::CreateTable(CreateTableStatement {
+            unlogged: false,
             name_qualified,
             temporary: false,
             name,

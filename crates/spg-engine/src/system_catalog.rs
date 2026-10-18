@@ -3992,6 +3992,15 @@ pub(crate) fn namespace_oid_for_relname(cat: &Catalog, name: &str) -> i64 {
     schema_oid(cat, schema)
 }
 
+/// `pg_class.relpersistence`.
+const fn persistence(temporary: bool, unlogged: bool) -> &'static str {
+    match (temporary, unlogged) {
+        (true, _) => "t",
+        (false, true) => "u",
+        (false, false) => "p",
+    }
+}
+
 /// A schema's oid, by name.
 pub(crate) fn schema_oid(cat: &Catalog, schema: &str) -> i64 {
     user_schema_oid(cat, schema)
@@ -4184,7 +4193,7 @@ pub(crate) fn synth_pg_class(
             // witness is the one the resolver already uses — a temp
             // relation is stored under a session-prefixed name, so its
             // stored and listed names differ.
-            char1(if is_temp { "t" } else { "p" }), // relpersistence
+            char1(persistence(is_temp, t.schema().unlogged)), // relpersistence
             char1(relkind),
             Value::SmallInt(relnatts),
             Value::SmallInt(i16::try_from(has_checks).unwrap_or(i16::MAX)),
@@ -4365,7 +4374,11 @@ pub(crate) fn synth_pg_class(
                 Value::BigInt(0),
                 Value::Bool(false), // relhasindex (an index has none)
                 Value::Bool(false),
-                char1("p"), // relpersistence
+                char1(persistence(
+                    false,
+                    cat.get_by_key(&ci.table)
+                        .is_some_and(|t| t.schema().unlogged)
+                )), // relpersistence
                 // 9.0.0 — `I` for a partitioned table's index declaration,
                 // as PostgreSQL 18.6 reports (measured). `pg_dump` reads
                 // this to decide whether to write the index at all: with
@@ -4426,8 +4439,8 @@ pub(crate) fn synth_pg_class(
             Value::BigInt(0),
             Value::Bool(false), // relhasindex
             Value::Bool(false),
-            char1(if is_temp { "t" } else { "p" }), // relpersistence
-            char1("S"),                             // relkind — SEQUENCE
+            char1(persistence(is_temp, def.unlogged)), // relpersistence
+            char1("S"),                                // relkind — SEQUENCE
             Value::SmallInt(3),
             Value::SmallInt(0),
             Value::Bool(false),
@@ -19643,28 +19656,9 @@ pub(crate) fn synth_pg_matviews(
     (schema, rows)
 }
 
-/// v7.38 (read01 P3.22/P3.23) — the canonical GUC inventory:
-/// `(name, boot_val, category, vartype, context)`. Single source of truth
-/// shared by `pg_settings`, `SHOW <name>`, and `SHOW ALL` so all three
-/// agree on which parameters exist and their defaults. vartype is
-/// annotated (not inferred) because SPG stores memory / duration settings
-/// in human form ("4MB") where inference would read "string" — PG
-/// classifies work_mem as integer.
-/// v7.40.11 — the SHAPE `SHOW <name>` answers with, read by the
-/// executor and by Describe.
-///
-/// Describe answered `Vec::new()` for every statement that is not a
-/// SELECT or a DML with RETURNING, and Execute then emitted DataRows
-/// for it. That is a protocol violation with a name — psql prints
-/// `server sent data ("D" message) without prior row description
-/// ("T" message)` — and sqlx surfaces it as a row with zero columns.
-/// `SHOW TimeZone` is how a pooled client reads back the zone it asked
-/// for, so it was the first thing the reporter tried and could not run.
-///
-/// The column name is the GUC's CANONICAL spelling. PG answers a column
-/// called `TimeZone` for `SHOW timezone`, `SHOW TimeZone` and
-/// `SHOW TIMEZONE` alike; SPG lower-cased whatever arrived, so a client
-/// selecting that column BY NAME got nothing.
+/// The columns `SHOW <name>` answers with, for the executor and Describe
+/// (a row description is owed before any data row). The column is the
+/// setting's canonical spelling: `SHOW timezone` answers `TimeZone`.
 pub(crate) fn show_parameter_columns(name: &str) -> Vec<ColumnSchema> {
     if name.eq_ignore_ascii_case("all") {
         return alloc::vec![

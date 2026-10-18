@@ -56,6 +56,7 @@ const PREPARE_REPS: usize = 5;
 
 fn wide_users_schema() -> TableSchema {
     TableSchema {
+        unlogged: false,
         name: "users".to_string(),
         columns: vec![
             ColumnSchema::new("id".to_string(), DataType::BigInt, false),

@@ -93,6 +93,9 @@ impl Engine {
                 let shown = cat.listed_name(&key).unwrap_or(rel);
                 return Err(cannot_add("relation", shown, "temporary tables"));
             }
+            if cat.get_by_key(&key).is_some_and(|t| t.schema().unlogged) {
+                return Err(cannot_add("relation", rel, "unlogged tables"));
+            }
             return Ok(key);
         }
         let written = written_keys(cat, name);
