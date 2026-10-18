@@ -1420,7 +1420,7 @@ fn run_pg_session(
     // after the startup so the client sees a clean ErrorResponse (SQLSTATE
     // 08P01) rather than a dropped socket.
     if !secure && require_tls() {
-        send_error(
+        send_fatal(
             stream,
             "08P01",
             "SSL/TLS connection required (SPG_REQUIRE_TLS is set)",
@@ -1585,7 +1585,7 @@ fn run_pg_session(
     // engine — a wrapper that asserted the first for both reported a
     // recognised parameter as unrecognised.
     if let Some((sqlstate, msg)) = startup_setting_error {
-        send_error(stream, &sqlstate, &msg)?;
+        send_fatal(stream, &sqlstate, &msg)?;
         return Ok(());
     }
 
@@ -1666,7 +1666,7 @@ fn run_pg_session(
         match hba.method_for(peer, db, &user, secure) {
             Some(m) => Some(m),
             None => {
-                send_error(
+                send_fatal(
                     stream,
                     "28000",
                     &format!(
@@ -1679,7 +1679,7 @@ fn run_pg_session(
         }
     };
     if hba_method == Some(crate::hba::Method::Reject) {
-        send_error(
+        send_fatal(
             stream,
             "28000",
             &format!("pg_hba.conf rejects connection for host, user \"{user}\""),
@@ -1687,17 +1687,16 @@ fn run_pg_session(
         return Ok(());
     }
 
+    // the role the name is, when it is one
+    let named = crate::handles::read(state).ok().and_then(|e| {
+        e.users()
+            .iter()
+            .find_map(|(n, r)| (*n == user).then(|| r.role))
+    });
     let role = if hba_method == Some(crate::hba::Method::Trust) {
         // `trust` means no credential is demanded, which is what the
         // line says even when the user has one on file.
-        crate::handles::read(state)
-            .ok()
-            .and_then(|e| {
-                e.users()
-                    .iter()
-                    .find_map(|(n, r)| (*n == user).then(|| r.role))
-            })
-            .unwrap_or(Role::Admin)
+        named.unwrap_or(Role::Admin)
     } else if has_users || hba_method.is_some() {
         // v4.8: prefer SCRAM-SHA-256 when the user has stored
         // secrets. Fall back to CleartextPassword for legacy users
@@ -1732,15 +1731,11 @@ fn run_pg_session(
     } else {
         Role::Admin
     };
-    // v7.37 (round 830) — the session bag was seeded with the REPORTED
-    // identity before any of this ran; now that a credential has actually
-    // been demanded (`has_users`) and accepted, mark the identity as
-    // CHECKED. In open mode any startup is accepted as admin, so the name
-    // there is a label and keying privilege on it would let a client name
-    // itself into a role. A verified name is an identity, and its role's
-    // own attributes decide what it may see — the only way an RLS policy
-    // or a GRANT binds to the connection that made it.
-    if has_users && !user.is_empty() {
+    // The login is the role it names, judged by that role's own attributes
+    // (grants, row policies, SUPERUSER), once a credential was accepted or,
+    // as PostgreSQL's `trust` does, when the name is a role at all.
+    let pw = hba_method != Some(crate::hba::Method::Trust) && (has_users || hba_method.is_some());
+    if !user.is_empty() && (pw || named.is_some()) {
         if let Ok(mut e) = crate::handles::local(state) {
             e.set_current_session(conn_state.pid);
             e.set_session_authenticated();
@@ -1748,9 +1743,8 @@ fn run_pg_session(
     }
 
     // NOLOGIN, VALID UNTIL (bounding a password only), CONNECTION LIMIT
-    let pw = hba_method != Some(crate::hba::Method::Trust) && (has_users || hba_method.is_some());
     if let Some((code, msg)) = crate::login_limits::pg(state, &user, &conn_state, pw) {
-        send_error(stream, code, &msg)?;
+        send_fatal(stream, code, &msg)?;
         return Ok(());
     }
     // AuthenticationOk
@@ -6796,7 +6790,7 @@ fn cleartext_auth(
     if let Some(r) = verified {
         Ok(Some(r))
     } else {
-        send_error(stream, "28P01", "password authentication failed")?;
+        send_fatal(stream, "28P01", "password authentication failed")?;
         Ok(None)
     }
 }
@@ -6835,7 +6829,7 @@ fn scram_auth(
     let mut header = [0u8; 5];
     stream.read_exact(&mut header)?;
     if header[0] != b'p' {
-        send_error(stream, "28000", "expected SASLInitialResponse")?;
+        send_fatal(stream, "28000", "expected SASLInitialResponse")?;
         return Ok(None);
     }
     let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
@@ -6843,7 +6837,7 @@ fn scram_auth(
     stream.read_exact(&mut body)?;
     // Body: [mech_name \0][i32 client_first_len][client_first bytes]
     let Some(mech_end) = body.iter().position(|&b| b == 0) else {
-        send_error(
+        send_fatal(
             stream,
             "28000",
             "SASLInitial: mechanism name not null-terminated",
@@ -6854,7 +6848,7 @@ fn scram_auth(
     let using_plus = match mech {
         "SCRAM-SHA-256-PLUS" => {
             if !advertise_plus {
-                send_error(
+                send_fatal(
                     stream,
                     "28000",
                     "SCRAM-SHA-256-PLUS not available on this connection",
@@ -6865,7 +6859,7 @@ fn scram_auth(
         }
         "SCRAM-SHA-256" => false,
         _ => {
-            send_error(
+            send_fatal(
                 stream,
                 "28000",
                 &format!("only SCRAM-SHA-256[-PLUS] is supported, got {mech:?}"),
@@ -6875,25 +6869,25 @@ fn scram_auth(
     };
     let mut cur = mech_end + 1;
     if cur + 4 > body.len() {
-        send_error(stream, "28000", "SASLInitial: missing client-first length")?;
+        send_fatal(stream, "28000", "SASLInitial: missing client-first length")?;
         return Ok(None);
     }
     let cf_len =
         u32::from_be_bytes([body[cur], body[cur + 1], body[cur + 2], body[cur + 3]]) as usize;
     cur += 4;
     if cur + cf_len > body.len() {
-        send_error(stream, "28000", "SASLInitial: client-first truncated")?;
+        send_fatal(stream, "28000", "SASLInitial: client-first truncated")?;
         return Ok(None);
     }
     let Ok(client_first_msg) = std::str::from_utf8(&body[cur..cur + cf_len]).map(str::to_string)
     else {
-        send_error(stream, "28000", "SASLInitial: client-first not UTF-8")?;
+        send_fatal(stream, "28000", "SASLInitial: client-first not UTF-8")?;
         return Ok(None);
     };
     let client_first = match crate::scram::parse_client_first(&client_first_msg) {
         Ok(c) => c,
         Err(e) => {
-            send_error(stream, "28000", &e.to_string())?;
+            send_fatal(stream, "28000", &e.to_string())?;
             return Ok(None);
         }
     };
@@ -6906,7 +6900,7 @@ fn scram_auth(
     match (&client_first.cbind_flag, using_plus) {
         (Gs2CbindFlag::Required, true) => {}
         (Gs2CbindFlag::Required, false) => {
-            send_error(
+            send_fatal(
                 stream,
                 "28000",
                 "SCRAM: channel-binding flag set on a non-PLUS mechanism",
@@ -6914,7 +6908,7 @@ fn scram_auth(
             return Ok(None);
         }
         (Gs2CbindFlag::NotSupported | Gs2CbindFlag::SupportedNotUsed, true) => {
-            send_error(
+            send_fatal(
                 stream,
                 "28000",
                 "SCRAM-SHA-256-PLUS requires the p=tls-server-end-point flag",
@@ -6923,7 +6917,7 @@ fn scram_auth(
         }
         (Gs2CbindFlag::SupportedNotUsed, false) => {
             if advertise_plus {
-                send_error(stream, "28000", "SCRAM: channel-binding downgrade detected")?;
+                send_fatal(stream, "28000", "SCRAM: channel-binding downgrade detected")?;
                 return Ok(None);
             }
         }
@@ -6948,7 +6942,7 @@ fn scram_auth(
         })
         .flatten();
     let Some(secrets) = secrets else {
-        send_error(stream, "28P01", "user has no SCRAM verifier on file")?;
+        send_fatal(stream, "28P01", "user has no SCRAM verifier on file")?;
         return Ok(None);
     };
 
@@ -6956,7 +6950,7 @@ fn scram_auth(
     let server_nonce = match random_nonce_b64(18) {
         Ok(n) => n,
         Err(e) => {
-            send_error(stream, "58000", &format!("RNG failure: {e}"))?;
+            send_fatal(stream, "58000", &format!("RNG failure: {e}"))?;
             return Ok(None);
         }
     };
@@ -6971,20 +6965,20 @@ fn scram_auth(
     let mut header = [0u8; 5];
     stream.read_exact(&mut header)?;
     if header[0] != b'p' {
-        send_error(stream, "28000", "expected SASLResponse")?;
+        send_fatal(stream, "28000", "expected SASLResponse")?;
         return Ok(None);
     }
     let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
     let mut body = vec![0u8; len.saturating_sub(4)];
     stream.read_exact(&mut body)?;
     let Ok(client_final_msg) = std::str::from_utf8(&body).map(str::to_string) else {
-        send_error(stream, "28000", "SASLResponse: client-final not UTF-8")?;
+        send_fatal(stream, "28000", "SASLResponse: client-final not UTF-8")?;
         return Ok(None);
     };
     let client_final = match crate::scram::parse_client_final(&client_final_msg) {
         Ok(f) => f,
         Err(e) => {
-            send_error(stream, "28000", &e.to_string())?;
+            send_fatal(stream, "28000", &e.to_string())?;
             return Ok(None);
         }
     };

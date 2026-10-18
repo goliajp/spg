@@ -453,6 +453,7 @@ mod e2e_oid_and_json_casts_920;
 mod e2e_oid_comparison_900;
 mod e2e_oid_numbering_920;
 mod e2e_on_conflict_deferrable_920;
+mod e2e_open_mode_roles_920;
 mod e2e_operator_functions_920;
 mod e2e_operator_operand_types_920;
 mod e2e_operator_refusal_920;
