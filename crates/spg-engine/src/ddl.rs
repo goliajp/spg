@@ -27,6 +27,7 @@ mod partition_key;
 mod persistence;
 mod published_columns;
 mod rename_on_table;
+mod replica_identity;
 mod row_type_values;
 mod schema_dependents;
 mod schema_rename;
@@ -438,22 +439,7 @@ impl Engine {
                     )))
                 }
             }
-            T::ReplicaIdentityUsingIndex { index } => {
-                let table = self.active_catalog().get(tbl).ok_or_else(|| {
-                    EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
-                })?;
-                if table
-                    .indices()
-                    .iter()
-                    .any(|i| i.name.eq_ignore_ascii_case(&index))
-                {
-                    Ok(())
-                } else {
-                    Err(EngineError::Unsupported(alloc::format!(
-                        "index \"{index}\" for table \"{tbl}\" does not exist"
-                    )))
-                }
-            }
+            T::ReplicaIdentity(identity) => self.alter_replica_identity(tbl, identity),
             T::ClusterOn { index } => {
                 let Some(index) = index else { return Ok(()) };
                 let table = self.active_catalog().get(tbl).ok_or_else(|| {
@@ -501,7 +487,10 @@ impl Engine {
                 name,
                 no_inherit,
             } => self.alter_column_set_not_null(tbl, column, name, no_inherit),
-            T::AlterColumnDropNotNull { column } => self.alter_column_drop_not_null(tbl, column),
+            T::AlterColumnDropNotNull { column } => {
+                self.check_identity_column_nullable(tbl, &column)?;
+                self.alter_column_drop_not_null(tbl, column)
+            }
             // v7.39 (round 220) — RESTART [WITH n]: record the next-value
             // floor on the identity column (max+1 alloc takes the max).
             T::AlterColumnRestart { column, with } => {
@@ -2818,6 +2807,18 @@ impl Engine {
     /// rebuild (including any encoding switch) to
     /// `Table::rebuild_nsw_index`. The "live" non-blocking
     /// optimisation is v6.0.4.1 / v6.1.x territory.
+    /// `ALTER TABLE i RENAME TO j` where `i` is an index, which PG accepts.
+    pub(crate) fn names_an_index(&self, s: &spg_sql::ast::AlterTableStatement) -> bool {
+        matches!(
+            &s.targets[..],
+            [spg_sql::ast::AlterTableTarget::RenameTable { .. }]
+        ) && self.active_catalog().get(&s.name).is_none()
+            && self
+                .active_catalog()
+                .iter_tables()
+                .any(|t| t.indices().iter().any(|i| i.name == s.name))
+    }
+
     pub(crate) fn exec_alter_index(
         &mut self,
         stmt: spg_sql::ast::AlterIndexStatement,

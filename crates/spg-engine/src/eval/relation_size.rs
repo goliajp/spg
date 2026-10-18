@@ -12,7 +12,7 @@ use super::{EvalContext, EvalError};
 
 /// The oid a size function's first argument names; `Ok(None)` for NULL or
 /// an oid of nothing, a name of nothing refused as a regclass cast is.
-fn oid_of(cat: &Catalog, v: &Value<'_>) -> Result<Option<i64>, EvalError> {
+pub(super) fn oid_of(cat: &Catalog, v: &Value<'_>) -> Result<Option<i64>, EvalError> {
     Ok(match v {
         Value::Null => None,
         Value::RegClass(oid, _) | Value::BigInt(oid) => Some(*oid),

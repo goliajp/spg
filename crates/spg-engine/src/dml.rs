@@ -1585,6 +1585,7 @@ impl Engine {
                 // raises PG's error. If that insert fails, the pre-images are
                 // put back into the child they came from before the error
                 // propagates, so a failed statement does not eat rows.
+                self.check_published_leaves(&stmt.table, crate::publications::Change::Update)?;
                 return self.exec_partition_key_update(stmt, &key_cols, cancel);
             }
             let children = crate::partition::fanout_members(
@@ -1619,6 +1620,7 @@ impl Engine {
                 },
             });
         }
+        self.check_published_leaves(&stmt.table, crate::publications::Change::Update)?;
         // v7.12.5 — snapshot BEFORE/AFTER UPDATE row triggers + the
         // session FTS config before the table mut-borrow opens (the
         // INSERT path uses the same pattern). Empty vecs are the
@@ -2524,6 +2526,7 @@ impl Engine {
         }
         let rewritten = self.assign_merge(stmt)?;
         let stmt = rewritten.as_ref().unwrap_or(stmt);
+        self.check_published_merge(stmt)?;
         // v7.39 (round 148, PG17) — MERGE INTO an auto-updatable view rewrites
         // to the base table: column names map view → base (qualified by the
         // view's alias), the view's WHERE narrows which target rows the merge
@@ -3870,6 +3873,7 @@ impl Engine {
                 },
             });
         }
+        self.check_published_leaves(&stmt.table, crate::publications::Change::Delete)?;
         // v7.12.5 — snapshot BEFORE/AFTER DELETE row triggers + the
         // session FTS config before the mut borrow (same shape as
         // INSERT / UPDATE).
@@ -6318,25 +6322,10 @@ impl Engine {
         Ok((kept, pending_updates, skipped_count))
     }
 
-    /// v7.37.6-B(sentori Epic 2 P0)— route an INSERT whose target
-    /// is a `PartitionRole::Parent` table down to the matching
-    /// children. Each tuple's partition-key value picks one child
-    /// (first hit on a `Range` child, else the `Default` child if
-    /// any). Tuples land in per-child buckets that are re-issued
-    /// through `exec_insert` against the child's name; the parent
-    /// table itself never receives rows. Returns the summed
-    /// `Modified { affected }` count across all children.
-    ///
-    /// v7.37.6-B contract caveats:
-    ///   * ON CONFLICT / RETURNING on a partition-parent insert are
-    ///     not supported(parser still allows them, but the engine
-    ///     surfaces `Unsupported` here). PG ≤ 11 had the same
-    ///     restriction; sentori doesn't rely on either against the
-    ///     `events_partitioned` / `spans` tables.
-    ///   * Column lists are honoured: the partition-key column must
-    ///     be present in the INSERT column list(or omitted via the
-    ///     "full schema order" form), otherwise routing has nothing
-    ///     to read.
+    /// Route an INSERT into a partitioned table to the children the rows'
+    /// keys pick (a `Range` child, else the `Default` one), re-issued per
+    /// child; the parent receives no rows. The key column must be among
+    /// the columns written.
     pub(crate) fn exec_insert_route_partition_parent(
         &mut self,
         mut stmt: InsertStatement,

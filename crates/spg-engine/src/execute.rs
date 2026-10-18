@@ -1266,17 +1266,8 @@ impl Engine {
                 rows,
             });
         }
-        // v7.38.18 (C12) — `SHOW WARNINGS`, MySQL's diagnostics area.
-        //
-        // Non-strict `sql_mode` bends a value that would not fit — the
-        // bending has been byte-for-byte MySQL's since v7.39 round 470
-        // — and MySQL TELLS you it did. Until now SPG bent the value
-        // silently, so an application that checks after an insert had
-        // no way to learn its data had been changed.
-        //
-        // Three columns, named and ordered as MySQL returns them.
-        // Reading does not clear: only the next warning-generating
-        // statement does.
+        // `SHOW WARNINGS`: what non-strict `sql_mode` bent, in MySQL's three
+        // columns; reading does not clear them, the next warning does.
         // MySQL only: PostgreSQL 18 answers `unrecognized configuration
         // parameter "warnings"`, and a PG session must keep getting that.
         // `SHOW COUNT(*) WARNINGS` is one row of one column named
@@ -2996,6 +2987,7 @@ impl Engine {
                 // n_tup_ins goes to the statement's target (a routed insert
                 // charges the parent, and ON CONFLICT updates count here)
                 let stat_table = s.table.clone();
+                self.check_published_upsert(&s)?;
                 let r = self.exec_insert(s)?;
                 if let QueryResult::CommandOk { affected, .. } = &r {
                     self.shared
@@ -3251,6 +3243,21 @@ impl Engine {
                 let result = self.exec_alter_index(s)?;
                 self.sync_index_oids();
                 Ok(result)
+            }
+            Statement::AlterTable(s) if self.names_an_index(&s) => {
+                let target = spg_sql::ast::AlterIndexTarget::Rename {
+                    new: match &s.targets[..] {
+                        [spg_sql::ast::AlterTableTarget::RenameTable { new }] => new.clone(),
+                        _ => unreachable!("names_an_index checked the shape"),
+                    },
+                    if_exists: s.if_exists,
+                };
+                let r = self.exec_alter_index(spg_sql::ast::AlterIndexStatement {
+                    name: s.name,
+                    target,
+                })?;
+                self.sync_index_oids();
+                Ok(r)
             }
             Statement::AlterTable(s) => {
                 let key = self.target_key(&s.name, true);

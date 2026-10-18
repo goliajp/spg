@@ -20,6 +20,7 @@ mod maintain;
 mod objects;
 mod operator;
 mod publication;
+mod replica_identity;
 mod role_grant;
 mod roles;
 mod routine;
@@ -43,6 +44,7 @@ pub use publication::{
     AlterPublicationAction, AlterPublicationStatement, CreatePublicationStatement,
     PublicationObject, PublicationOption, PublicationScope, PublicationTable,
 };
+pub use replica_identity::ReplicaIdentity;
 pub use role_grant::RoleGrantOpts;
 pub use roles::RoleAttrs;
 pub use routine::{
@@ -1766,11 +1768,8 @@ pub enum AlterTableTarget {
     /// binding. The BINDING stays a no-op (recorded); the TYPE must exist
     /// (PG: `type "x" does not exist`).
     OfType { type_name: String },
-    /// v7.39 (round 710) — `REPLICA IDENTITY USING INDEX <i>`. The
-    /// identity setting no-ops (SPG has no logical replication consumer);
-    /// the INDEX must exist on this table (PG: `index "i" for table "t"
-    /// does not exist`).
-    ReplicaIdentityUsingIndex { index: String },
+    /// `REPLICA IDENTITY { DEFAULT | FULL | NOTHING | USING INDEX <i> }`.
+    ReplicaIdentity(ReplicaIdentity),
     /// `SET LOGGED` (`true`) / `SET UNLOGGED` (`false`).
     SetLogged(bool),
 }
@@ -8201,9 +8200,7 @@ fn fmt_alter_target(f: &mut fmt::Formatter<'_>, t: &AlterTableTarget) -> fmt::Re
         AlterTableTarget::OfType { type_name } => write!(f, "OF {type_name}"),
         AlterTableTarget::SetLogged(true) => f.write_str("SET LOGGED"),
         AlterTableTarget::SetLogged(false) => f.write_str("SET UNLOGGED"),
-        AlterTableTarget::ReplicaIdentityUsingIndex { index } => {
-            write!(f, "REPLICA IDENTITY USING INDEX {index}")
-        }
+        AlterTableTarget::ReplicaIdentity(r) => write!(f, "REPLICA IDENTITY {r}"),
         AlterTableTarget::Inherit { parent, detach } => {
             if *detach {
                 write!(f, "NO INHERIT {parent}")

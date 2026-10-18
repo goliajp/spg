@@ -36,6 +36,7 @@ mod encoding;
 mod encodings;
 mod field_assign;
 mod fixed_zones;
+mod replica_identity;
 pub(crate) use fixed_zones::session_fixed_zone;
 
 /// A fixed zone string's abbreviation.
@@ -5692,13 +5693,10 @@ pub fn eval_expr(
     }
 }
 
-/// The COALESCE result-type hint: a sibling branch's explicit
-/// cast target (`NULL::time`, `col::time`), unless it is Text (Text carries no
-/// coercion). Returns the first non-Text `CastTarget` found, mirroring PG's
-/// left-to-right common-type resolution for the common single-typed-branch case.
-/// A text result cast to the type a sibling branch is cast to, as that
-/// cast is evaluated: a user type (an enum's label) through the catalog.
-/// A domain's branches resolve to its base type, so its checks do not run.
+/// The COALESCE result-type hint: a sibling branch's non-Text cast
+/// target, the first found, as PG's common-type resolution picks it; a
+/// user type (an enum's label) through the catalog. A domain's branches
+/// resolve to its base type, so its checks do not run.
 fn cast_to_hint(
     v: Value<'static>,
     target: &CastTarget,

@@ -67,13 +67,7 @@ pub(crate) fn is_publishable(cat: &Catalog, oid: i64) -> Option<bool> {
             || spg_sql::catalog_registry::information_schema_relation_for_oid(oid).is_some();
         return known.then_some(false);
     };
-    let bare = spg_sql::namespace::bare_of(&key);
-    Some(
-        cat.get_by_key(&key).is_some_and(|t| !t.schema().unlogged)
-            && !bare.starts_with(Catalog::TEMP_NAME_MARKER)
-            && !bare.starts_with(Catalog::INTERNAL_NAME_MARKER)
-            && !cat.materialized_views().contains_key(&key),
-    )
+    Some(crate::publications::is_publishable_key(cat, &key))
 }
 
 impl Engine {

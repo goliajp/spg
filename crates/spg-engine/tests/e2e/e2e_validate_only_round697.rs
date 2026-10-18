@@ -423,8 +423,8 @@ fn round709_the_second_batch_validates_its_names() {
 #[test]
 fn round710_the_tail_batch() {
     let mut e = Engine::new();
-    e.execute("CREATE TABLE t710(i INT)").unwrap();
-    e.execute("CREATE INDEX ix710 ON t710(i)").unwrap();
+    e.execute("CREATE TABLE t710(i INT NOT NULL)").unwrap();
+    e.execute("CREATE UNIQUE INDEX ix710 ON t710(i)").unwrap();
     for (sql, want) in [
         (
             "ALTER TABLE t710 OF nosuch710",

@@ -1,12 +1,13 @@
-//! Logical-replication publications: `CREATE`, `ALTER` and `DROP
-//! PUBLICATION` and `SHOW PUBLICATIONS`. A publication and the tables and
-//! schemas it lists live in the catalog; its owner is in
-//! `publication_owner`.
+//! Logical-replication publications: `CREATE`, `ALTER` and `DROP PUBLICATION`
+//! and `SHOW PUBLICATIONS`, kept in the catalog, owners in `publication_owner`.
 
 mod legacy;
 mod objects;
 mod options;
+mod replica_check;
 mod row_filter;
+
+pub(crate) use replica_check::{Change, is_publishable_key};
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -388,10 +389,8 @@ impl Engine {
         })
     }
 
-    /// 9.2.0 — the catalog key of the relation `name` (as the parser
-    /// spells it) refers to in this session: its search path, or the
-    /// qualifier written. `None` when there is no such relation. A
-    /// publication records its tables by this key.
+    /// The catalog key the relation `name` (as the parser spells it) refers
+    /// to in this session; a publication records its tables by it.
     #[must_use]
     pub fn table_key(&self, name: &str) -> Option<String> {
         self.active_catalog()

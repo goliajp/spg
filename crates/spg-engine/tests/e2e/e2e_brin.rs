@@ -86,6 +86,7 @@ fn brin_summaries_get_emitted_at_freeze_when_brin_index_exists() {
     let _cat: Catalog = Catalog::new();
     let _schema = TableSchema {
         unlogged: false,
+        replica_identity: spg_sql::ast::ReplicaIdentity::Default,
         name: "t".to_string(),
         columns: vec![ColumnSchema::new("id".to_string(), DataType::Int, false)],
         // None follows the global SPG_HOT_TIER_BYTES

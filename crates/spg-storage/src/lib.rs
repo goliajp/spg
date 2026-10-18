@@ -51,6 +51,7 @@ mod reg_kind;
 mod reg_seen;
 mod relation_refs;
 mod relations;
+mod replica_identity;
 mod role_names;
 mod role_revoke;
 pub mod row_header;
@@ -2266,6 +2267,8 @@ pub struct TableSchema {
     /// `CREATE UNLOGGED TABLE` (`pg_class.relpersistence` `u`). Its rows are
     /// logged and recovered like any table's, a stronger promise than PG's.
     pub unlogged: bool,
+    /// `ALTER TABLE … REPLICA IDENTITY` (`pg_class.relreplident`).
+    pub replica_identity: spg_sql::ast::ReplicaIdentity,
     /// v7.39 (read01 round 57, ACL) — the role that owns this table: whoever
     /// ran CREATE TABLE (PG `pg_class.relowner`). The owner holds every
     /// privilege implicitly and is the only role that may ALTER / DROP it.
@@ -3041,32 +3044,11 @@ impl PartialOrd for NumericKey {
     }
 }
 
-/// v7.39.13 — the ONE definition of how two `timetz` values order.
-///
-/// PostgreSQL 18.6 orders them by a PAIR: the UTC-equivalent instant,
-/// then the OFFSET DESCENDING. Values naming one instant in different
-/// zones are DISTINCT there — `'07:00:00+00' = '02:00:00-05'` is FALSE
-/// — and the offset half was missing from every surface that had an
-/// answer at all.
-///
-/// A B-tree over the instant alone does not merely sort badly: it
-/// CHANGES ANSWERS. Measured on this engine with the six-row fixture in
-/// `e2e_timetz_order_v73913`, `WHERE k > '07:00:00+00'`:
-///
-/// ```text
-///   no index   2, 6      (PostgreSQL 18.6: 2, 6)
-///   index      <nothing>
-/// ```
-///
-/// The range starts above one instant, and the two rows that share that
-/// instant while sorting ABOVE the bound live below it in a key space
-/// that has dropped the zone. A superset and a re-check cannot save a
-/// seek that returns too FEW.
-///
-/// The instant shifts left by 17 bits and the offset sits underneath —
-/// an offset is at most ±57,600 seconds and an instant at most about
-/// 1.44e11 microseconds, so the two never meet and the whole key stays
-/// inside `i64`.
+/// How two `timetz` values order, as PostgreSQL 18.6 does: by the UTC
+/// instant, then by offset descending, so one instant in two zones gives
+/// two distinct keys (an index over the instant alone loses rows to a
+/// range seek). The instant shifts left by 17 bits over the offset (at
+/// most ±57,600 s); both fit an `i64`.
 pub fn timetz_sort_key(us: i64, offset_secs: i32) -> i64 {
     let utc = us - i64::from(offset_secs) * 1_000_000;
     (utc << 17) - i64::from(offset_secs)
@@ -8087,10 +8069,7 @@ impl Catalog {
         self.tables.len()
     }
 
-    /// v7.16.2 — rename an index by name. Walks every table
-    /// since the index lives on its owning table; updates the
-    /// name in place. Errors with `IndexNotFound` when no
-    /// index matches. mailrs round-10 A.5.
+    /// Rename an index, wherever it lives; `IndexNotFound` when none matches.
     pub fn rename_index(&mut self, old: &str, new: &str) -> Result<(), StorageError> {
         if old == new {
             return Ok(());
@@ -8116,6 +8095,10 @@ impl Catalog {
             if i.name == old {
                 i.name = new.to_string();
             }
+        }
+        let identity = &mut Arc::make_mut(&mut t.schema).replica_identity;
+        if *identity == spg_sql::ast::ReplicaIdentity::Index(old.to_string()) {
+            *identity = spg_sql::ast::ReplicaIdentity::Index(new.to_string());
         }
         // 8.0.3 — the operator class follows the index.
         if let Some(op) = self.index_opclasses.make_mut().remove(old) {
@@ -9569,6 +9552,7 @@ impl TableSchema {
             row_security: false,
             force_row_security: false,
             unlogged: false,
+            replica_identity: spg_sql::ast::ReplicaIdentity::Default,
             owner: None,
             acl: None,
             dropped_columns: Vec::new(),
@@ -9796,8 +9780,9 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// column declares; v118 a number for each database `CREATE DATABASE` made; v119 the
 /// privileges on a view's columns; v120 the casts `CREATE CAST` made; v121 its operators;
 /// v122 its event triggers; v123 its text search dictionaries; v124 an operator's
-/// estimators and flags; v125 publications; v126 the UNLOGGED tables and sequences.
-const FILE_VERSION: u8 = 126;
+/// estimators and flags; v125 publications; v126 the UNLOGGED tables and sequences; v127
+/// replica identities.
+const FILE_VERSION: u8 = 127;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -11418,6 +11403,9 @@ impl Catalog {
         if version >= 126 {
             self.write_unlogged(&mut out);
         }
+        if version >= 127 {
+            self.write_replica_identities(&mut out);
+        }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
         out
@@ -12058,6 +12046,9 @@ impl Catalog {
         }
         if version >= 126 {
             cat.read_unlogged(&mut cur)?;
+        }
+        if version >= 127 {
+            cat.read_replica_identities(&mut cur)?;
         }
         // every table read back learns the database collation, which is
         // written after the tables: each decides which indexes key under it

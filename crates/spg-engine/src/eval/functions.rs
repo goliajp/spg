@@ -1820,6 +1820,9 @@ fn apply_function_dispatch(
             _ => Value::Null,
         }),
         "pg_get_publication_tables" => Ok(Value::Null),
+        "pg_get_replica_identity_index" => {
+            super::replica_identity::identity_index(args.first(), ctx)
+        }
         // pg_stat_get_activity(pid) — returns a row from the
         // activity view. Return NULL for the scalar surface;
         // real callers use the pg_stat_activity view.
@@ -19843,23 +19846,9 @@ mod arity_table_generator {
     /// only direction this can be wrong in.
     pub(super) fn dispatch_names() -> alloc::vec::Vec<alloc::string::String> {
         let mut out: alloc::vec::Vec<alloc::string::String> = alloc::vec::Vec::new();
-        // v7.39.3 — every source the dispatch spans, and every arm
-        // SHAPE.
-        //
-        // This read three files and only arms that ENDED in `=>` or
-        // `=> {`, so a one-line arm — `"host" => inet::inet_host(args),`,
-        // which is most of them — was invisible. The consequence was not
-        // a missing row but a WRONG SENTENCE: names outside the table are
-        // never refused before the scan, so `SELECT host('a','b')` fell
-        // through to row time, where a literal has become `text` and the
-        // signature read `host(text, text)` where PostgreSQL 18.6 says
-        // `host(unknown, unknown)`.
-        //
-        // Both failure modes stay safe: a name missed is a name the table
-        // does not judge, and a string picked up that is not a function
-        // answers "unknown function" to every count, so no count is
-        // marked refused. Under-refusing remains the only direction this
-        // can be wrong in.
+        // every source the dispatch spans, and one-line arms too: a name
+        // missed is only a name not judged before the scan, and a string
+        // that is not a function answers "unknown function" to every count
         for src in [
             include_str!("functions.rs"),
             include_str!("datetime.rs"),

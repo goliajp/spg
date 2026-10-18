@@ -165,7 +165,7 @@ fn check_conkey(t: &spg_storage::Table, attnums: &[i16], check: &str) -> Value<'
 }
 
 /// The table's columns a CHECK reads, first read first.
-fn referenced_columns(t: &spg_storage::Table, check: &str) -> Vec<String> {
+pub(crate) fn referenced_columns(t: &spg_storage::Table, check: &str) -> Vec<String> {
     let Ok(mut e) = spg_sql::parser::parse_expression(check) else {
         return Vec::new();
     };
@@ -4197,7 +4197,7 @@ pub(crate) fn synth_pg_class(
             Value::Bool(schema_ref.row_security), // relrowsecurity (v7.39 RLS)
             Value::Bool(schema_ref.force_row_security), // relforcerowsecurity
             Value::Bool(true),                    // relispopulated
-            char1("d"),                           // relreplident — 'd' default
+            char1(schema_ref.replica_identity.letter()),
             Value::Bool(is_partition),
             // v7.39 (read01 round 57) — relacl for real: NULL while no GRANT
             // has ever run, then the aclitem array PG prints.
@@ -18931,28 +18931,8 @@ pub(crate) fn synth_pg_partitioned_table(cat: &Catalog) -> (Vec<ColumnSchema>, V
     (schema, rows)
 }
 
-/// v7.39 (round 544) — `pg_catalog.pg_cast`, empty, and why.
-///
-/// PG's pg_cast is a REGISTRY, not a description of what converts. It
-/// lists `bool → text` (a registered function) and does NOT list
-/// `int4 → text`, which PG resolves through the type's I/O functions
-/// without a row. So its content is not derivable from behaviour.
-///
-/// SPG has no registry at all: `cast_value` is one dispatch on the
-/// target type, and there is no CREATE CAST to add to. Listing none is
-/// the accurate answer to the question this catalog asks, and it lets a
-/// tool reading it conclude "no user-defined casts here" rather than
-/// stop, which is what pg_dump did.
-///
-/// This round DID try deriving the rows by probing the real cast
-/// function, and threw the result away: measured against PG18 over the
-/// thirty-seven types SPG catalogues, the probe reported 180 pairs PG
-/// does not list (the I/O family) and missed 31 that it does — some of
-/// those only because the sample value chosen for a type could not
-/// convert, which makes a working cast look absent. A catalog built on
-/// a heuristic is not a catalog. What the comparison DID find — the
-/// conversions PG performs and SPG refused — is fixed in eval/cast.rs
-/// this round.
+/// `pg_catalog.pg_cast`: the built-in casts PostgreSQL registers, then the
+/// ones CREATE CAST made.
 pub(crate) fn synth_pg_cast(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = alloc::vec![
         ColumnSchema::new("oid", DataType::Oid, false),
@@ -21093,7 +21073,10 @@ pub(crate) fn synth_pg_index_raw(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
                 Value::Bool(false), // indcheckxmin
                 Value::Bool(true),  // indisready
                 Value::Bool(true),  // indislive
-                Value::Bool(false), // indisreplident
+                Value::Bool(cat.get_by_key(&ci.table).is_some_and(|t| {
+                    t.schema().replica_identity
+                        == spg_sql::ast::ReplicaIdentity::Index(ci.key_name.clone())
+                })),
                 Value::Int2Vector(indkey),
                 Value::OidVector(indcollation),
                 Value::OidVector(indclass),

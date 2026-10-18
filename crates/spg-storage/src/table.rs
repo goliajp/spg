@@ -3417,16 +3417,16 @@ impl Table {
         else {
             return false;
         };
-        idx.name = new.to_string();
+        let was = core::mem::replace(&mut idx.name, new.to_string());
+        let identity = &mut alloc::sync::Arc::make_mut(&mut self.schema).replica_identity;
+        if *identity == spg_sql::ast::ReplicaIdentity::Index(was) {
+            *identity = spg_sql::ast::ReplicaIdentity::Index(new.to_string());
+        }
         true
     }
 
-    /// v7.39.9 — MySQL's `ALTER TABLE t AUTO_INCREMENT = n`: the value
-    /// the NEXT insert takes.
-    ///
-    /// Lands on the same `auto_restart` floor `ALTER COLUMN … RESTART`
-    /// uses, so the two spellings cannot come to disagree. A table with
-    /// no auto-increment column is a no-op, as it is on MySQL.
+    /// MySQL's `ALTER TABLE t AUTO_INCREMENT = n`: the value the next
+    /// insert takes, on the floor `ALTER COLUMN … RESTART` uses.
     pub fn set_auto_increment_next(&mut self, n: i64) {
         for col in &mut alloc::sync::Arc::make_mut(&mut self.schema).columns {
             if col.auto_increment {
@@ -4710,41 +4710,11 @@ impl Table {
     }
 }
 
-/// v7.37.5 (mailrs crash-recovery Ask 3) — per-cell schema-compat
-/// check shared by `insert_no_index` and `update_row_no_index`. The
-/// logic mirrors the inline body in `insert` / `update_row` (NULL
-/// handling, the cross-type compatibility map: TEXT ↔ VARCHAR/CHAR/
-/// JSON/JSONB, TIMESTAMP ↔ TIMESTAMPTZ, BIT ↔ VARBIT, INET ↔ CIDR,
-/// NUMERIC scale match).
-/// v7.39 (round 642/643) — does a value of type `actual` belong in a
-/// column declared `declared`?
-///
-/// This existed in THREE copies — insert, update and the standalone
-/// row validator — and they had drifted apart in three independent
-/// places: only insert accepted the `name` pairs, only insert and
-/// update accepted a bit-to-bit pair with differing typmods, and only
-/// update accepted a NEGATIVE declared numeric scale. Each omission was
-/// a hole waiting for a value to reach that path; none was a deliberate
-/// tightening, so the union below is the rule and all three now ask it.
-///
-/// Measured before converging: every shape the three disagreed about
-/// answers identically to PG18 today, so this fixes nothing observable.
-/// What it fixes is the next type — adding `xid` in round 640 meant
-/// remembering to patch three places, and forgetting one would have
-/// half-wired it.
-///
-/// The rule itself: a pair is compatible when the value's storage shape
-/// is what the column stores. Length and precision contracts are NOT
-/// checked here — they belong to coercion, which runs first.
-/// `#[inline]` is not decoration. Extracting this matrix out of its
-/// three call sites — a change with no semantic content at all — cost
-/// `SELECT count(*) FROM d WHERE g BETWEEN 10 AND 20` **23x**, 5.8 ms
-/// to 133 ms over 500 000 rows, reproducibly and outside the panel.
-/// None of the three callers is on a scan path; taking the matrix out
-/// of them was enough to move whatever else in this module the row loop
-/// depends on being inlined. Round 641 learned the same thing about
-/// `eval::binop::compare`. A refactor that reads as pure structure is
-/// still a codegen change.
+/// Does a value of type `actual` belong in a column declared `declared`:
+/// its storage shape is what the column stores. Length and precision are
+/// coercion's, which runs first. The one rule insert, update and the row
+/// validator share. `#[inline]` matters: taking it out of its callers
+/// once made a count over 500 000 rows 23x slower.
 #[inline]
 fn column_accepts(actual: DataType, declared: DataType) -> bool {
     if actual == declared {

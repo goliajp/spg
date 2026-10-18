@@ -912,6 +912,7 @@ mod e2e_relation_sizes_round519;
 mod e2e_renamed_view_dml_round133;
 mod e2e_renamed_view_returning_round134;
 mod e2e_replay_control_probes;
+mod e2e_replica_identity_920;
 mod e2e_replication_slots_round550;
 mod e2e_return_next_round66;
 mod e2e_returning_old_new_round126;

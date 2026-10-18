@@ -10812,33 +10812,32 @@ impl Parser {
                     index: Some(index)
                 }])
             }
-            // v7.39 (read01 round 49) — ALTER TABLE REPLICA IDENTITY
-            // { DEFAULT | FULL | NOTHING | USING INDEX <name> }. PG records
-            // what a logical decoder puts in the old-tuple image; SPG's
-            // replication is SQL-text, so there is nothing to record.
-            // Accept-and-no-op (it used to be a parse error).
+            // `REPLICA IDENTITY { DEFAULT | FULL | NOTHING | USING INDEX <i> }`
             Token::Ident(s) if s.eq_ignore_ascii_case("replica") => {
+                use crate::ast::ReplicaIdentity as R;
                 self.advance();
-                // v7.39 (round 710) — `REPLICA IDENTITY USING INDEX <i>`
-                // validates the index; DEFAULT / FULL / NOTHING stay no-op.
-                if matches!(self.peek(), Token::Ident(k) if k.eq_ignore_ascii_case("identity"))
-                    && matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(k)) if k.eq_ignore_ascii_case("using"))
-                {
-                    self.advance(); // IDENTITY
-                    self.advance(); // USING
-                    if matches!(self.peek(), Token::Index)
-                        || matches!(self.peek(), Token::Ident(k) if k.eq_ignore_ascii_case("index"))
-                    {
-                        self.advance();
-                    }
-                    let index = self.expect_ident_like()?;
-                    self.consume_subaction();
-                    return Ok(alloc::vec![
-                        crate::ast::AlterTableTarget::ReplicaIdentityUsingIndex { index }
-                    ]);
+                if !matches!(self.advance(), Token::Ident(k) if k.eq_ignore_ascii_case("identity")) {
+                    return Err(self.err("expected IDENTITY after REPLICA".into()));
                 }
-                self.consume_subaction();
-                Ok(Vec::new())
+                let identity = match self.advance() {
+                    Token::Default => R::Default,
+                    Token::Full => R::Full,
+                    Token::Ident(k) if k.eq_ignore_ascii_case("nothing") => R::Nothing,
+                    Token::Ident(k) if k.eq_ignore_ascii_case("using") => {
+                        match self.advance() {
+                            Token::Index => {}
+                            Token::Ident(k) if k.eq_ignore_ascii_case("index") => {}
+                            _ => return Err(self.err("expected INDEX after USING".into())),
+                        }
+                        R::Index(self.expect_ident_like()?)
+                    }
+                    other => {
+                        return Err(self.err(alloc::format!(
+                            "expected DEFAULT, FULL, NOTHING or USING INDEX, got {other:?}"
+                        )));
+                    }
+                };
+                Ok(alloc::vec![crate::ast::AlterTableTarget::ReplicaIdentity(identity)])
             }
             // v7.37.18 (18.15) — ALTER TABLE VALIDATE CONSTRAINT <name>.
             //
