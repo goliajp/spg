@@ -5266,16 +5266,11 @@ impl Engine {
             }
             "pg_partition_tree" => {
                 let cols = shape("pg_partition_tree");
-                let Some(Value::Text(name)) = &arg0 else {
-                    // NULL (or missing) argument → zero rows (PG).
+                // NULL (or missing) argument → zero rows (PG)
+                let Some(name) = self.regclass_arg(arg0.as_ref(), args.first(), &ctx)? else {
                     return Ok((alloc::vec::Vec::new(), cols));
                 };
-                let entries = crate::partition_walks::tree_of(self.active_catalog(), name.as_ref());
-                if entries.is_empty() && self.active_catalog().get(name.as_ref()).is_none() {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "relation \"{name}\" does not exist"
-                    )));
-                }
+                let entries = crate::partition_walks::tree_of(self.active_catalog(), &name);
                 let rows = entries
                     .into_iter()
                     .map(|(relid, parent, isleaf, level)| {
@@ -5292,21 +5287,16 @@ impl Engine {
             }
             "pg_partition_ancestors" => {
                 let cols = shape("pg_partition_ancestors");
-                let Some(Value::Text(name)) = &arg0 else {
+                let Some(name) = self.regclass_arg(arg0.as_ref(), args.first(), &ctx)? else {
                     return Ok((alloc::vec::Vec::new(), cols));
                 };
                 let cat = self.active_catalog();
-                if cat.get(name.as_ref()).is_none() {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "relation \"{name}\" does not exist"
-                    )));
-                }
                 // A relation outside any partition tree yields no rows (PG).
                 let in_tree = cat
-                    .get(name.as_ref())
+                    .get_by_key(&name)
                     .is_some_and(|t| t.schema().partition_role.is_some());
                 let rows = if in_tree {
-                    crate::partition_walks::ancestors_of(cat, name.as_ref())
+                    crate::partition_walks::ancestors_of(cat, &name)
                         .into_iter()
                         .map(|n| Row::new(alloc::vec![Value::text(n)]))
                         .collect()

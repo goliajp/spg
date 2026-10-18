@@ -13746,21 +13746,10 @@ impl Parser {
         } else {
             None
         };
-        // v7.37 D.22 — a set-returning function in the projection with no FROM
-        // (`SELECT unnest(arr)`, `SELECT 'x', generate_series(a,b)`) expands to
-        // rows. Move the first SRF projection item to a FROM-position derived
-        // table and replace it in the projection with a reference to its output
-        // column; sibling scalar columns repeat per SRF row. PG names the output
-        // column after the function (or its AS alias). Reuses the FROM-SRF
-        // machinery. Only fires with no FROM — mixed SRF over a real FROM already
-        // works via the targetlist-SRF path.
-        // v7.39 (read01 round 67) — the lift moves ONE SRF into FROM. With two
-        // (`SELECT generate_series(1,3), generate_series(10,11)`) PG runs them in
-        // LOCKSTEP, padding the shorter with NULLs — a shape the lift cannot
-        // express, since the lifted one becomes a scan and the other would
-        // expand per its rows (a cross product, not a zip). So when the
-        // projection holds more than one top-level function call, the lift steps
-        // aside and the engine's target-list expansion takes the whole list.
+        // A set-returning function in a projection with no FROM (`SELECT
+        // unnest(arr)`) moves into FROM, named after the function or its alias,
+        // and its siblings repeat per row. With two (run in lockstep by PG, the
+        // shorter padded) the lift steps aside for the target-list expansion.
         let fn_call_items = items
             .iter()
             .filter(|it| {
@@ -19479,6 +19468,19 @@ impl Parser {
                 ..Default::default()
             });
         }
+        // pg_dump's and psql's `pg_catalog.` before a function is dropped, so
+        // every table function arm sees the bare name; a user schema's is kept
+        if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("pg_catalog"))
+            && matches!(self.tokens.get(self.pos + 1), Some(Token::Dot))
+            && matches!(
+                self.tokens.get(self.pos + 2),
+                Some(Token::Ident(_) | Token::QuotedIdent(_))
+            )
+            && matches!(self.tokens.get(self.pos + 3), Some(Token::LParen))
+        {
+            self.advance(); // pg_catalog
+            self.advance(); // .
+        }
         // v7.37.43-T4.5 — `jsonb_each_text(<expr>)` set-returning
         // function as a FROM item. Emits one row per (key, value)
         // pair in the JSONB object argument as TEXT columns. May
@@ -20008,19 +20010,7 @@ impl Parser {
         }
         // a function in FROM position (`pg_partition_tree('t')`, a user
         // `rows_of(2)`) is a table function the executor resolves; the SRFs
-        // with their own FROM pipeline are excluded by name below. pg_dump's
-        // `pg_catalog.` prefix is stripped; a user schema's `s.f(x)` is kept
-        if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("pg_catalog"))
-            && matches!(self.tokens.get(self.pos + 1), Some(Token::Dot))
-            && matches!(
-                self.tokens.get(self.pos + 2),
-                Some(Token::Ident(_) | Token::QuotedIdent(_))
-            )
-            && matches!(self.tokens.get(self.pos + 3), Some(Token::LParen))
-        {
-            self.advance(); // pg_catalog
-            self.advance(); // .
-        }
+        // with their own FROM pipeline are excluded by name below
         if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s)
                 if !s.eq_ignore_ascii_case("generate_series")
                     && !s.eq_ignore_ascii_case("unnest")

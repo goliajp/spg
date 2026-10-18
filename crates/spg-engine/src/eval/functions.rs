@@ -833,11 +833,7 @@ fn oid_names_something(oid: i64, ctx: &EvalContext<'_>) -> bool {
 /// v7.39 (round 625, S05b/F29) — the string functions that took ANY value
 /// and stringified it.
 ///
-/// `btrim(1)` answered `1`. PG has no `btrim(integer)`, so it says the
-/// function does not exist — and that is not pedantry: a query that meant to
-/// trim a text column and got handed an integer one silently produced a
-/// number where the author expected trimmed text. Enumerated over fourteen
-/// functions x eight non-text types, SPG accepted **112** calls PG rejects.
+/// PG has no `btrim(integer)` (SPG answered `btrim(1)` with `1`).
 ///
 /// Only the FIRST argument is checked, which is where the string goes in
 /// every one of them, and only in PG dialect: MariaDB accepts every one of
@@ -15634,9 +15630,14 @@ fn apply_function_dispatch(
             };
             Ok(crate::system_catalog::statisticsobjdef(cat, oid).map_or(Value::Null, Value::text))
         }
-        // 7.38.1 S5.2 — the partition-key deparse: pg_dump composes
-        // `PARTITION BY <this>` from it, and NULL printed
-        // `PARTITION BY ;` — unrestorable anywhere.
+        "pg_get_statisticsobjdef_columns" => {
+            let (Some(cat), Some(oid)) = (ctx.catalog, oid_arg(args.first())) else {
+                return Ok(Value::Null);
+            };
+            Ok(crate::system_catalog::statisticsobjdef_columns(cat, oid)
+                .map_or(Value::Null, Value::text))
+        }
+        // the partition key, which pg_dump writes after `PARTITION BY`
         "pg_get_partkeydef" => {
             let (Some(cat), Some(oid)) = (
                 ctx.catalog,
@@ -18324,11 +18325,8 @@ fn apply_function_dispatch(
                 None => Value::Null,
             })
         }
-        // PG `pg_partition_ancestors(regclass)` is set-returning;
-        // SPG's scalar form returns a comma-separated TEXT (no SRF
-        // surface yet). The ordered chain from leaf → root mirrors
-        // PG's row order; same semantics for a non-partition table
-        // (single-row containing the input name).
+        // the set-returning form is the table function's; this scalar one
+        // joins the chain, leaf to root, with commas
         "pg_partition_ancestors" => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("pg_partition_ancestors"), types: arg_type_list(args) });

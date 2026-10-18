@@ -56,7 +56,9 @@ pub(crate) use pg_conversion::{
     builtin_argtypes, builtin_conversion, builtin_procs, check_conversion, conversion_is_visible,
     synth_pg_conversion,
 };
-pub(crate) use pg_statistic_ext::{statisticsobjdef, synth_pg_statistic_ext};
+pub(crate) use pg_statistic_ext::{
+    statisticsobjdef, statisticsobjdef_columns, synth_pg_statistic_ext,
+};
 pub(crate) use pg_ts_config::{
     synth_pg_ts_config, synth_pg_ts_config_map, synth_pg_ts_dict, synth_pg_ts_parser,
     synth_pg_ts_template,
@@ -21149,9 +21151,7 @@ pub(crate) use crate::schema_acl::pg_namespace::synth_pg_namespace;
 /// `pg_backend_memory_contexts.name` are all `text`, and every
 /// `*namespace` is an oid. Guessing would have retyped those too.
 ///
-/// Applied here, at the single point every synth view passes through,
-/// rather than at each of the sixty column definitions — one place to
-/// audit against the catalogue, and a new view cannot forget to do it.
+/// Applied here, where every synthesised view passes.
 ///
 /// information_schema is deliberately absent: PG types its identifier
 /// columns `information_schema.sql_identifier`, a DOMAIN over name, and

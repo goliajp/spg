@@ -679,6 +679,7 @@ pub(crate) static KNOWN_FUNCTION_NAMES: &[&str] = &[
     "pg_get_serial_sequence",
     "pg_get_shmem_allocations",
     "pg_get_statisticsobjdef",
+    "pg_get_statisticsobjdef_columns",
     "pg_get_triggerdef",
     "pg_get_userbyid",
     "pg_get_viewdef",

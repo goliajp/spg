@@ -141,3 +141,16 @@ pub(crate) fn statisticsobjdef(cat: &Catalog, oid: i64) -> Option<String> {
     out.push_str(&alloc::format!(" ON {} FROM {table}", columns.join(", ")));
     Some(out)
 }
+
+/// `pg_get_statisticsobjdef_columns`: the columns, as in the definition.
+pub(crate) fn statisticsobjdef_columns(cat: &Catalog, oid: i64) -> Option<String> {
+    let st = cat
+        .statistics_ext()
+        .iter()
+        .find(|st| statistics_oid(cat, st) == oid)?;
+    let columns: Vec<String> = numbered_columns(cat, st)
+        .iter()
+        .map(|(_, c)| pg_quote_ident(c))
+        .collect();
+    Some(columns.join(", "))
+}

@@ -140,3 +140,57 @@ pub(crate) fn key_has_inheritance_children(catalog: &Catalog, key: &str) -> bool
             })
         })
 }
+
+impl crate::Engine {
+    /// The key of the relation a regclass argument names: an oid, or text
+    /// read as one (`'t'`, `'1000001'`, as psql passes it); `None` for NULL
+    /// or an oid naming nothing. A name of no relation is the cast's refusal.
+    pub(crate) fn regclass_arg(
+        &self,
+        value: Option<&spg_storage::Value<'static>>,
+        written: Option<&spg_sql::ast::Expr>,
+        ctx: &crate::eval::EvalContext<'_>,
+    ) -> Result<Option<String>, crate::EngineError> {
+        use spg_storage::Value;
+        let oid = match value {
+            Some(Value::Int(n)) => i64::from(*n),
+            Some(Value::BigInt(n) | Value::RegClass(n, _)) => *n,
+            // only a literal reads digits as an oid: text is a name
+            Some(Value::Text(name))
+                if !matches!(
+                    written,
+                    Some(spg_sql::ast::Expr::Literal(spg_sql::ast::Literal::String(
+                        _
+                    )))
+                ) =>
+            {
+                return match self.table_key(name) {
+                    Some(key) => Ok(Some(key)),
+                    None => Err(crate::EngineError::Raised {
+                        sqlstate: "42P01".into(),
+                        message: alloc::format!("relation \"{name}\" does not exist"),
+                    }),
+                };
+            }
+            Some(Value::Text(_)) => {
+                let Some(e) = written else {
+                    return Ok(None);
+                };
+                let cast = spg_sql::ast::Expr::Cast {
+                    expr: alloc::boxed::Box::new(e.clone()),
+                    target: spg_sql::ast::CastTarget::RegClass,
+                };
+                let row = spg_storage::Row::new(Vec::new());
+                match crate::eval::eval_expr(&cast, &row, ctx).map_err(crate::EngineError::Eval)? {
+                    Value::RegClass(n, _) => n,
+                    _ => return Ok(None),
+                }
+            }
+            _ => return Ok(None),
+        };
+        Ok(crate::system_catalog::relation_key_for_oid(
+            self.active_catalog(),
+            oid,
+        ))
+    }
+}
