@@ -19,7 +19,8 @@ pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> 
     let msg = crate::strip_internal_error_prefixes(&wire);
     // a token the engine carried is where it was raised; only a name read
     // back out of the message can land on the wrong statement part
-    let carried = matches!(e, EngineError::Parse(_)) || e.error_token().is_some();
+    let carried = matches!(e, EngineError::Parse(_) | EngineError::Located { .. })
+        || e.error_token().is_some();
     if carried || !msg.contains("does not exist") {
         return found;
     }

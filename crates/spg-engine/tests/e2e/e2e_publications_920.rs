@@ -683,6 +683,14 @@ const PUB5: &[(&str, &str)] = &[
         "CREATE PUBLICATION",
     ),
     (
+        "CREATE PUBLICATION e23 FOR TABLE t1 WHERE (a = ANY ('{1,2}'))",
+        "CREATE PUBLICATION",
+    ),
+    (
+        "CREATE PUBLICATION e24 FOR TABLE t1 WHERE (CASE WHEN a > 1 THEN true ELSE false END)",
+        "CREATE PUBLICATION",
+    ),
+    (
         "CREATE PUBLICATION e25 FOR TABLE t1 WHERE (t1.a > 1)",
         "CREATE PUBLICATION",
     ),
@@ -720,6 +728,11 @@ const PUB5: &[(&str, &str)] = &[
         "CREATE PUBLICATION e33 FOR TABLE tt",
         "ERROR:  22023: cannot add relation \"tt\" to publication\nDETAIL:  This operation is not supported for temporary tables.",
     ),
+    ("CREATE UNLOGGED TABLE ut (a int)", "CREATE TABLE"),
+    (
+        "CREATE PUBLICATION e34 FOR TABLE ut",
+        "ERROR:  22023: cannot add relation \"ut\" to publication\nDETAIL:  This operation is not supported for unlogged tables.",
+    ),
     (
         "CREATE PUBLICATION e35 FOR TABLES IN SCHEMA pg_catalog",
         "ERROR:  22023: cannot add schema \"pg_catalog\" to publication\nDETAIL:  This operation is not supported for system schemas.",
@@ -738,7 +751,7 @@ const PUB5: &[(&str, &str)] = &[
     ),
     (
         "SELECT p.pubname, pg_get_expr(r.prqual, r.prrelid), r.prattrs::text FROM pg_publication_rel r JOIN pg_publication p ON p.oid = r.prpubid ORDER BY 1",
-        "e16|(lower(b) = 'x'::text)|\ne19|((b || 'x'::text) = 'yx'::text)|\ne21|((b IS NULL) OR ((a >= 1) AND (a <= 3)))|\ne22|(b ~~ 'x%'::text)|\ne25|(a > 1)|\ne28||\ne29|(a > 1)|\ne36|(a > 1)|\ne38|(a > (1)::bigint)|\ne6||\ne7||\ne8||",
+        "e16|(lower(b) = 'x'::text)|\ne19|((b || 'x'::text) = 'yx'::text)|\ne21|((b IS NULL) OR ((a >= 1) AND (a <= 3)))|\ne22|(b ~~ 'x%'::text)|\ne23|(a = ANY ('{1,2}'::integer[]))|\ne24|\nCASE\n    WHEN (a > 1) THEN true\n    ELSE false\nEND|\ne25|(a > 1)|\ne28||\ne29|(a > 1)|\ne36|(a > 1)|\ne38|(a > (1)::bigint)|\ne6||\ne7||\ne8||",
     ),
     (
         "SELECT p.pubname, n.nspname FROM pg_publication_namespace pn JOIN pg_publication p ON p.oid = pn.pnpubid JOIN pg_namespace n ON n.oid = pn.pnnspid ORDER BY 1",
@@ -746,7 +759,7 @@ const PUB5: &[(&str, &str)] = &[
     ),
     (
         "SELECT pubname, schemaname, tablename, attnames, rowfilter FROM pg_publication_tables ORDER BY 1, 2, 3",
-        "e16|public|t1|{a,b,c}|(lower(b) = 'x'::text)\ne19|public|t1|{a,b,c}|((b || 'x'::text) = 'yx'::text)\ne21|public|t1|{a,b,c}|((b IS NULL) OR ((a >= 1) AND (a <= 3)))\ne22|public|t1|{a,b,c}|(b ~~ 'x%'::text)\ne25|public|t1|{a,b,c}|(a > 1)\ne28|ps|t3|{a}|\ne29|public|t1|{a,b,c}|\ne29|public|t2|{a}|\ne30|public|t1|{a,b,c}|\ne30|public|t2|{a}|\ne36|public|t1|{a,b,c}|(a > 1)\ne38|public|t1|{a,b,c}|(a > (1)::bigint)\ne6|public|t1|{a,b,c}|\ne7|public|t1|{a,b,c}|\ne8|public|t1|{a,b,c}|",
+        "e16|public|t1|{a,b,c}|(lower(b) = 'x'::text)\ne19|public|t1|{a,b,c}|((b || 'x'::text) = 'yx'::text)\ne21|public|t1|{a,b,c}|((b IS NULL) OR ((a >= 1) AND (a <= 3)))\ne22|public|t1|{a,b,c}|(b ~~ 'x%'::text)\ne23|public|t1|{a,b,c}|(a = ANY ('{1,2}'::integer[]))\ne24|public|t1|{a,b,c}|\nCASE\n    WHEN (a > 1) THEN true\n    ELSE false\nEND\ne25|public|t1|{a,b,c}|(a > 1)\ne28|ps|t3|{a}|\ne29|public|t1|{a,b,c}|\ne29|public|t2|{a}|\ne30|public|t1|{a,b,c}|\ne30|public|t2|{a}|\ne36|public|t1|{a,b,c}|(a > 1)\ne38|public|t1|{a,b,c}|(a > (1)::bigint)\ne6|public|t1|{a,b,c}|\ne7|public|t1|{a,b,c}|\ne8|public|t1|{a,b,c}|",
     ),
     (
         "ALTER PUBLICATION e36 SET (publish_via_partition_root)",
@@ -969,6 +982,10 @@ const PUB7: &[(&str, &str)] = &[
         "ERROR:  0A000: invalid publication WHERE expression\nDETAIL:  User-defined or built-in mutable functions are not allowed.",
     ),
     (
+        "CREATE PUBLICATION x10 FOR TABLE t1 WHERE (b COLLATE \"C\" = 'x')",
+        "CREATE PUBLICATION",
+    ),
+    (
         "CREATE PUBLICATION x11 FOR TABLE t1 WHERE (a IS DISTINCT FROM 1 AND b IS NOT NULL AND NOT (c = 1) AND coalesce(c, 0) = 0 AND nullif(c, 1) IS NULL AND greatest(a, c) > 1)",
         "CREATE PUBLICATION",
     ),
@@ -1018,15 +1035,15 @@ const PUB7: &[(&str, &str)] = &[
     ),
     (
         "SELECT pubname, pubinsert, pubupdate, pubdelete, pubtruncate, pubviaroot, pubgencols FROM pg_publication ORDER BY 1",
-        "x11|t|t|t|t|f|n\nx12|t|t|t|t|f|n\nx13|t|t|t|t|f|n\nx16|t|t|t|t|f|s\nx20|t|f|f|f|f|n\nx21|t|f|f|f|f|n\nx22|f|t|f|f|t|n\nx23|t|t|t|t|f|n",
+        "x10|t|t|t|t|f|n\nx11|t|t|t|t|f|n\nx12|t|t|t|t|f|n\nx13|t|t|t|t|f|n\nx16|t|t|t|t|f|s\nx20|t|f|f|f|f|n\nx21|t|f|f|f|f|n\nx22|f|t|f|f|t|n\nx23|t|t|t|t|f|n",
     ),
     (
         "SELECT p.pubname, pg_get_expr(r.prqual, r.prrelid), r.prattrs::text FROM pg_publication_rel r JOIN pg_publication p ON p.oid = r.prpubid ORDER BY 1",
-        "x11|((a IS DISTINCT FROM 1) AND (b IS NOT NULL) AND (NOT (c = 1)) AND (COALESCE(c, 0) = 0) AND (NULLIF(c, 1) IS NULL) AND (GREATEST(a, c) > 1))|\nx12|(d > 1)|\nx13||1 4\nx16|(a = 1)|\nx20||\nx21||\nx22||\nx23||",
+        "x10|((b COLLATE \"C\") = 'x'::text)|\nx11|((a IS DISTINCT FROM 1) AND (b IS NOT NULL) AND (NOT (c = 1)) AND (COALESCE(c, 0) = 0) AND (NULLIF(c, 1) IS NULL) AND (GREATEST(a, c) > 1))|\nx12|(d > 1)|\nx13||1 4\nx16|(a = 1)|\nx20||\nx21||\nx22||\nx23||",
     ),
     (
         "SELECT pubname, attnames, rowfilter FROM pg_publication_tables ORDER BY 1",
-        "x11|{a,b,c}|((a IS DISTINCT FROM 1) AND (b IS NOT NULL) AND (NOT (c = 1)) AND (COALESCE(c, 0) = 0) AND (NULLIF(c, 1) IS NULL) AND (GREATEST(a, c) > 1))\nx12|{a,b,c}|(d > 1)\nx13|{a,d}|\nx16|{a,b,c,d}|(a = 1)\nx20|{a,b,c}|\nx21|{a,b,c}|\nx22|{a,b,c}|\nx23|{a,b,c}|",
+        "x10|{a,b,c}|((b COLLATE \"C\") = 'x'::text)\nx11|{a,b,c}|((a IS DISTINCT FROM 1) AND (b IS NOT NULL) AND (NOT (c = 1)) AND (COALESCE(c, 0) = 0) AND (NULLIF(c, 1) IS NULL) AND (GREATEST(a, c) > 1))\nx12|{a,b,c}|(d > 1)\nx13|{a,d}|\nx16|{a,b,c,d}|(a = 1)\nx20|{a,b,c}|\nx21|{a,b,c}|\nx22|{a,b,c}|\nx23|{a,b,c}|",
     ),
     ("CREATE PUBLICATION y1 FOR ALL TABLES", "CREATE PUBLICATION"),
     (

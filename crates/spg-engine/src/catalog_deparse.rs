@@ -14,7 +14,11 @@ use alloc::vec::Vec;
 use spg_sql::ast::{BinOp, Expr, Literal, UnOp};
 use spg_storage::{ColumnSchema, DataType};
 
+mod case;
 mod casts;
+mod literals;
+
+use literals::typed_literal;
 
 /// The catalog form of a stored predicate, or `None` when it does not
 /// parse (the stored text then stands).
@@ -45,6 +49,7 @@ pub(crate) fn predicate_text_in(
         qualify: qualify_in.is_some(),
         pretty,
         domain: false,
+        case_depth: core::cell::Cell::new(0),
     };
     Some(render(&e, &ctx))
 }
@@ -78,6 +83,7 @@ pub(crate) fn domain_check_text(
         qualify: qualify_in.is_some(),
         pretty: false,
         domain: true,
+        case_depth: core::cell::Cell::new(0),
     };
     Some(render(&e, &ctx))
 }
@@ -94,6 +100,8 @@ struct Ctx<'a> {
     /// Rendering a domain's CHECK, whose `VALUE` is a keyword and not a
     /// column name to quote.
     domain: bool,
+    /// How many `CASE`s enclose the node, which sets its indentation.
+    case_depth: core::cell::Cell<usize>,
 }
 
 /// The SQL type a literal compared with `e` is printed as.
@@ -127,6 +135,7 @@ fn literal_type(e: &Expr, cx: &Ctx<'_>) -> Option<String> {
             }
             col.ty
         }
+        Expr::Collate { expr, .. } => return literal_type(expr, cx),
         // A call or a cast typed by its own signature (`lower(s)`,
         // `(i)::numeric`).
         other => crate::describe::describe_expr(other, cx.cols)?.ty,
@@ -179,67 +188,6 @@ fn operand_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
         };
     }
     render_at(e, cx, parent)
-}
-
-fn typed_literal(e: &Expr, ty: Option<&str>, cx: &Ctx<'_>) -> String {
-    match (e, ty) {
-        (Expr::Literal(Literal::String(s)), Some(t)) => {
-            format!("'{}'::{t}", normalise_constant(s, t).replace('\'', "''"))
-        }
-        // a number meeting another type prints PG's coercion,
-        // `(n > (0)::numeric)`; a decimal is already numeric
-        (Expr::Literal(lit), Some(t)) if number_needs_cast(lit, t) => {
-            let inner = render(e, cx);
-            if cx.pretty {
-                format!("{inner}::{t}")
-            } else {
-                format!("({inner})::{t}")
-            }
-        }
-        _ => render(e, cx),
-    }
-}
-
-/// Whether PostgreSQL prints a cast around this numeric constant when it
-/// meets a column of type `target`.
-fn number_needs_cast(lit: &Literal, target: &str) -> bool {
-    let is_exact_decimal = matches!(lit, Literal::Numeric { .. } | Literal::NumericBig(_));
-    let is_number = is_exact_decimal || matches!(lit, Literal::Integer(_) | Literal::Float(_));
-    // A negative constant is printed by PostgreSQL in a quoted form of
-    // its own (`('-1'::integer)::numeric`), which this does not
-    // reproduce; leaving it alone is the rendering SPG already gives.
-    let non_negative = match lit {
-        Literal::Integer(n) => *n >= 0,
-        Literal::Float(x) => *x >= 0.0,
-        Literal::Numeric { unscaled, .. } => *unscaled >= 0,
-        Literal::NumericBig(s) => !s.starts_with('-'),
-        _ => false,
-    };
-    is_number
-        && non_negative
-        && match target {
-            "numeric" => !is_exact_decimal,
-            "double precision" => true,
-            _ => false,
-        }
-}
-
-/// The text PostgreSQL prints inside a typed constant: the value as its
-/// own type spells it, not as the statement wrote it (`'2020-1-1'::date`
-/// is printed `'2020-01-01'::date`, and a uuid comes back lower case).
-/// The literal stands when SPG cannot read it as that type — the same
-/// rule the rest of this file follows.
-fn normalise_constant(src: &str, ty: &str) -> String {
-    let target = match ty {
-        "date" => DataType::Date,
-        "timestamp without time zone" => DataType::Timestamp,
-        "interval" => DataType::Interval,
-        "uuid" => DataType::Uuid,
-        "jsonb" => DataType::Jsonb,
-        _ => return String::from(src),
-    };
-    crate::conversions::coerce_value(spg_storage::Value::text(String::from(src)), target, "", 0)
-        .map_or_else(|_| String::from(src), |v| crate::eval::value_to_text(&v))
 }
 
 /// What encloses the node, which decides the pretty form's parentheses
@@ -329,7 +277,18 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
             let mut parts: Vec<String> = Vec::new();
             chain(lhs, *op, cx, inner, &mut parts);
             parts.push(render_at(rhs, cx, inner));
-            wrap(parts.join(&format!(" {op} ")), cx, e, parent)
+            // a part on lines of its own (a CASE) follows the keyword bare
+            let mut joined = String::new();
+            for (i, part) in parts.iter().enumerate() {
+                if i > 0 {
+                    joined.push_str(&format!(" {op}"));
+                    if !part.starts_with('\n') {
+                        joined.push(' ');
+                    }
+                }
+                joined.push_str(part);
+            }
+            wrap(joined, cx, e, parent)
         }
         // 9.0.0 — `||` types its literal the way a comparison does. An
         // index key `(a || 'x')` is deparsed by PostgreSQL as
@@ -534,6 +493,17 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
                         .collect();
                     format!("ARRAY[{}]", items.join(", "))
                 }
+                // an array constant written as a string is typed as one
+                Expr::Literal(Literal::String(text)) => {
+                    let elem = match crate::describe::describe_expr_type(expr, cx.cols) {
+                        Some(DataType::Varchar(_)) => Some(String::from("text")),
+                        ty => ty.map(crate::system_catalog::pg_data_type_text),
+                    };
+                    match elem {
+                        Some(t) => format!("'{}'::{t}[]", text.replace('\'', "''")),
+                        None => render(array, cx),
+                    }
+                }
                 other => render(other, cx),
             };
             wrap(
@@ -551,6 +521,11 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
             crate::eval::value_to_text(&crate::eval::literal_to_value(lit))
         ),
         Expr::Cast { expr, target } => casts::render(e, expr, target, cx, parent),
+        Expr::Case {
+            operand,
+            branches,
+            else_branch,
+        } => case::render(operand.as_deref(), branches, else_branch.as_deref(), cx),
         // the rest: SPG's Display parenthesises every operand, as PG's
         // plain deparse does; the precedence printer is the pretty form
         other if cx.pretty => wrap(spg_sql::ast::pretty_expr(other), cx, other, parent),

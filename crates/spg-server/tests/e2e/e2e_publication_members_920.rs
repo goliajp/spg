@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::common;
 use crate::e2e_drop_column_920::{across_restarts, one, start};
+use crate::e2e_error_position_900::refused;
 use crate::e2e_replication_filter::{
     CATCHUP_TIMEOUT, READ_TIMEOUT, exec_ok, select_int, spawn_publisher, spawn_subscriber,
     unique_tmpdir,
@@ -123,4 +124,32 @@ fn a_subscriber_gets_a_listed_schema_and_not_a_filtered_table() {
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(select_int(&mut subscriber, "SELECT count(*) FROM other"), 0);
     assert_eq!(select_int(&mut subscriber, "SELECT count(*) FROM f"), 0);
+}
+
+/// The caret under a refused row filter is at the node refused, a
+/// column the table has not included.
+#[test]
+fn a_refused_row_filter_is_positioned_at_its_node() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    ok(&mut s, "CREATE TABLE t1 (a int PRIMARY KEY, c int)");
+    for (sql, at, code) in [
+        (
+            "CREATE PUBLICATION x FOR TABLE t1 WHERE (c > 1 AND nosuch = 1)",
+            "nosuch",
+            "42703",
+        ),
+        (
+            "CREATE PUBLICATION x FOR TABLE t1 WHERE (a > 1 AND now() > '2020-01-01')",
+            "now",
+            "0A000",
+        ),
+    ] {
+        let (got_code, _, position) = refused(&mut s, sql);
+        assert_eq!(got_code, code, "{sql}");
+        let want = sql.find(at).map(|i| (i + 1).to_string());
+        assert_eq!(position, want, "{sql}");
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
 }

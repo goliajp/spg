@@ -101,7 +101,7 @@ fn constant(lit: &str, ty: &str) -> String {
         _ => None,
     }
     .map_or_else(
-        || super::normalise_constant(lit, ty),
+        || super::literals::normalise_constant(lit, ty),
         |v| crate::eval::value_to_text(&v),
     );
     format!("'{}'::{ty}", shown.replace('\'', "''"))

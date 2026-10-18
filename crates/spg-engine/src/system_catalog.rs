@@ -148,8 +148,6 @@ pub(crate) fn pg_fk_conname(
     alloc::format!("{tname}_{cols}_fkey")
 }
 
-/// The table's columns a CHECK's text names, first seen first, skipping
-/// string literals: enough for PG's generated CHECK names.
 /// A CHECK's `conkey`: the numbers of the columns its predicate reads, in
 /// the order it first reads them, as PostgreSQL lists them.
 fn check_conkey(t: &spg_storage::Table, attnums: &[i16], check: &str) -> Value<'static> {
@@ -166,42 +164,29 @@ fn check_conkey(t: &spg_storage::Table, attnums: &[i16], check: &str) -> Value<'
     Value::SmallIntArray(nums.into_iter().map(Some).collect())
 }
 
+/// The table's columns a CHECK reads, first read first.
 fn referenced_columns(t: &spg_storage::Table, check: &str) -> Vec<String> {
-    let bytes = check.as_bytes();
-    let mut found: Vec<String> = Vec::new();
-    let mut in_str = false;
-    let mut i = 0;
-    while i < bytes.len() {
-        let c = bytes[i];
-        if in_str {
-            if c == b'\'' {
-                in_str = false;
-            }
-            i += 1;
-            continue;
-        }
-        if c == b'\'' {
-            in_str = true;
-            i += 1;
-            continue;
-        }
-        if c.is_ascii_alphabetic() || c == b'_' {
-            let start = i;
-            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                i += 1;
-            }
-            let ident = &check[start..i];
-            if let Some(col) = t
-                .schema()
-                .columns
-                .iter()
-                .find(|c| c.name.eq_ignore_ascii_case(ident))
-                && !found.iter().any(|f| f.eq_ignore_ascii_case(&col.name))
+    let Ok(mut e) = spg_sql::parser::parse_expression(check) else {
+        return Vec::new();
+    };
+    // by where each reference stands in the text: the walk is not in order
+    let mut seen: Vec<(usize, String)> = Vec::new();
+    let _ = e.for_each_node_mut::<core::convert::Infallible>(
+        &mut |node| {
+            if let spg_sql::ast::Expr::Column(c) = node
+                && let Some(col) = t.schema().columns.iter().find(|k| k.name == c.name)
             {
-                found.push(col.name.clone());
+                seen.push((c.token.index().unwrap_or(usize::MAX), col.name.clone()));
             }
-        } else {
-            i += 1;
+            Ok(())
+        },
+        &mut |_| Ok(()),
+    );
+    seen.sort_by_key(|(at, _)| *at);
+    let mut found: Vec<String> = Vec::new();
+    for (_, name) in seen {
+        if !found.contains(&name) {
+            found.push(name);
         }
     }
     found
@@ -17764,12 +17749,20 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
                 // conkey: the columns the predicate reads, by number
                 check_conkey(t, &attnums, &check_src.expr),
                 Value::Null,
-                Value::Null,                         /* conpfeqop */
-                Value::Null,                         /* conppeqop */
-                Value::Null,                         /* conffeqop */
-                Value::Null,                         /* confdelsetcols */
-                Value::Null,                         /* conexclop */
-                Value::text(check_src.expr.clone()), /* conbin */
+                Value::Null, /* conpfeqop */
+                Value::Null, /* conppeqop */
+                Value::Null, /* conffeqop */
+                Value::Null, /* confdelsetcols */
+                Value::Null, /* conexclop */
+                // the analysed form pg_get_expr prints (SPG keeps no node tree)
+                Value::text(
+                    crate::catalog_deparse::predicate_text(
+                        &check_src.expr,
+                        &t.schema().columns,
+                        None
+                    )
+                    .unwrap_or_else(|| check_src.expr.clone()),
+                ), /* conbin */
             ]));
         }
         // v7.39 (round 210, EXCLUDE Phase 1) — exclusion constraints
