@@ -811,44 +811,13 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
             // does not fold case, but trailing spaces do not count.
             let tc = super::resolve::text_compare_of(lhs, rhs, ctx);
             let ci = ci || (cmp && tc.fold_case);
-            // v7.38.19 — `BinaryCi` exists to FOLD: case, and padding.
-            // An ordering collation needs neither, and asking
-            // `is_plain_bytes()` -- which also answers false when an
-            // ORDER is declared -- emitted it for every text comparison
-            // in a database with a locale collation. Its `fold_one` then
-            // copied each side into a fresh String per row and left it
-            // exactly as it found it.
-            //
-            // Two allocations and two copies per row, to change nothing.
-            // Interleaved A/B on one box, 200,000 rows,
-            // `WHERE kind = 'click'`:
-            //
-            //   database collation C              2.177-3.086 ms
-            //   database collation en_US.UTF-8   58.292-76.242 ms
-            //   PostgreSQL 18.4, en_US.utf8       1.487-4.391 ms
-            //
-            // Twenty-six times SPG's own byte path, and thirty times the
-            // engine we stand in for, on the most ordinary predicate
-            // there is. It shipped in v7.38.18 with the database
-            // collation, and the perf gate could not see it: all
-            // sixty-four cells of the sweep run under `C`.
-            //
-            // ORDERING still needs the step: `BinaryCi` does double duty,
-            // folding AND routing to the collator, so `<` under a locale
-            // collation must keep it or it falls back to byte order. The
-            // first version of this change did exactly that, and the
-            // pins written for the database collation caught it in the
-            // same minute: `WHERE x < 'b'` returned `client` where it
-            // owes `Bob Charlie client Zebra`.
-            //
-            // EQUALITY is the case that can skip it, and it can skip it
-            // for a reason rather than for speed: PostgreSQL's locale
-            // collations are DETERMINISTIC, which means two strings that
-            // compare equal are byte-identical. The collator cannot
-            // change the answer, so asking it is pure cost. A
-            // non-deterministic collation is SPG's MySQL
-            // case-insensitive one, and that sets `fold_case`, so it
-            // takes the branch above.
+            // `BinaryCi` folds case and padding and routes to the collator.
+            // Ordering under a locale collation needs it; equality does not:
+            // PostgreSQL's locale collations are deterministic, so equal
+            // strings are byte-identical and folding each side per row (26x
+            // the byte path on `WHERE kind = 'click'`) changes nothing. A
+            // non-deterministic collation sets `fold_case` and takes the
+            // branch above.
             let orders = tc.order.is_some();
             let ordering_op = matches!(op, BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq);
             let needs_fold = tc.fold_case || tc.pads || (orders && ordering_op);
@@ -2814,7 +2783,10 @@ where
                 let v = stack.pop().unwrap_or(Value::Null).into_owned();
                 stack.push(super::widen_value_to(v, *target));
             }
-            Step::Subtree(e) => stack.push(eval_expr(e, &row.as_row(), ctx)?),
+            Step::Subtree(e) => {
+                row.note_padded(ctx);
+                stack.push(eval_expr(e, &row.as_row(), ctx)?);
+            }
         }
     }
     Ok(())

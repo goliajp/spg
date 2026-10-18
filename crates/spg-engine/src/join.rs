@@ -343,6 +343,14 @@ impl<'a> RowRef<'a> {
     /// never for the bound fast path. The materialised width is the full
     /// combined schema (`offsets.last()`); a LEFT-NULL slot or an out-of-
     /// range position becomes `Value::Null` (same as `tuple_value`).
+    /// Tell `ctx` which sides of this row the join padded; a materialised
+    /// row says nothing of it.
+    pub(crate) fn note_padded(&self, ctx: &crate::eval::EvalContext<'_>) {
+        if let RowRef::Tuple { offsets, tuple, .. } = self {
+            ctx.note_padded(offsets, tuple);
+        }
+    }
+
     pub(crate) fn as_row(&self) -> Cow<'_, Row<'static>> {
         match self {
             RowRef::Owned(r) => Cow::Borrowed(r),
@@ -1370,51 +1378,11 @@ impl Engine {
             .as_deref()
             .unwrap_or(from.primary.name.as_str())
             .to_string();
-        // v7.31 (perf campaign) — when the primary is a plain stored
-        // table and there are joins to run, keep it in place: filter
-        // to row indices (same index seek / linear filter) and let
-        // the deferred-join pipeline clone only the surviving,
-        // referenced columns once at output time. Joinless FROMs and
-        // non-table refs take the materialising path.
-        //
-        // v7.30.3 byte-budget interplay: the index path materialises
-        // nothing (row numbers are 8 B each), so the budget charges
-        // land where the clones happen — the materialising fallback
-        // here, eager peers below, and the output assembly.
-        // v7.39 (round 790) — the joins-only exclusion here was TRIED
-        // and reverted: relaxing it, so a joinless FROM seeds the
-        // primary by row index instead of materialising, measured
-        // WORSE (147 MB → 178 MB on a 300k-row probe). Round 800 found
-        // where the extra memory comes from, and it is not the output
-        // assembly this comment used to blame.
-        //
-        // Peak RSS, fresh server per cell, measured either side of the
-        // gate. The number that settles it is the baseline — taken
-        // after seeding and a single `WHERE id = 1` read, before any
-        // scan: 423 MB as it stands, 600 MB with the gate relaxed. One
-        // row of output, 177 MB apart.
-        //
-        // Seeding the primary by index means reading rows in place out
-        // of the stored `PersistentVec`, and touching it makes the
-        // whole table resident. Materialising copies only the surviving
-        // rows — one, for that warm-up — and keeps them in a compact
-        // Vec. So the copy is not the expensive representation here;
-        // in-place access is, and it costs the table's full residency
-        // whatever the query then does with it.
-        //
-        // The 72 MB this copy costs on a full scan is real (round 798
-        // decomposed it), but it is not recoverable by flipping this
-        // gate. Anything that goes after it has to avoid making the
-        // table resident, not merely avoid the copy.
-        //
-        // And memory is not even the strongest objection. The relaxed
-        // build was left on the test machine by accident and a gate run
-        // caught what the memory probes never would:
-        // `e2e_empty_target_list_round341` failed deterministically —
-        // a zero-column result set (`SELECT` with an empty target list)
-        // returned no DataRows at all where three were owed. Seeding
-        // the primary by row index does not merely cost more, it drops
-        // rows for a projection with nothing in it.
+        // A plain stored primary with joins to run stays in place: filtered
+        // to row indices, its surviving referenced columns cloned once at
+        // output. A joinless FROM materialises instead: seeding it by index
+        // makes the whole table resident (423 MB against 600 MB on a 300k-row
+        // probe) and dropped the rows of an empty target list.
         let primary_table: Option<&Table> = if !from.joins.is_empty()
             && from.primary.unnest_expr.is_none()
             && from.primary.lateral_subquery.is_none()

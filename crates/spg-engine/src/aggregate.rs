@@ -4873,46 +4873,10 @@ fn sort_synth_by_order_by(
         .iter()
         .map(|e| crate::eval::expr_enum_labels(e, synth_schema, catalog))
         .collect();
-    // v7.39 (round 686) — per-key declared collation, built exactly like the
-    // enum labels above because it is the same kind of thing: metadata the
-    // comparator needs, resolved once per sort from the key expression.
-    //
-    // Located by forcing this call site to reverse and watching
-    // `GROUP BY loc ORDER BY loc` flip. Rounds 682 and 685 wired eleven
-    // sites between them without doing that, and none was on the path.
-    //
-    // v7.39.11 — and the DATABASE's collation when the column declares
-    // none, which is what an ordinary `TEXT` column is compared under.
-    //
-    // Reading only the column's own name meant this comparator had no
-    // collation for any column that had not been given one explicitly —
-    // which is nearly all of them — so an aggregate query sorted text by
-    // BYTES while the identical query without an aggregate collated.
-    // Reported by sentori against 7.39.10 and reproduced here, same
-    // rows, same ORDER BY, on a database collating `en_US.utf8`:
-    //
-    // ```text
-    //                                            PG 18    SPG 7.39.10
-    //   GROUP BY t ORDER BY t                    a A b B    a A b B
-    //   GROUP BY t ORDER BY t  + count(*)        a A b B    A B a b
-    //   GROUP BY t HAVING count(*) > 0 ORDER BY t  a A b B  A B a b
-    //   DISTINCT t, count(*) OVER () ORDER BY t  a A b B    A B a b
-    // ```
-    //
-    // No row is wrong and nothing raises; only the order changes, and
-    // only when an aggregate appears somewhere in the statement. It
-    // arrived with the collation switch in v7.38.22 and survived every
-    // release since, including v7.39.5, which was the collation release.
-    //
-    // `C` is byte order and resolves to `None`, so a database that never
-    // asked for a locale takes the path it always did.
-    //
-    // An explicit `COLLATE` on the key outranks both: it is the caller
-    // asking for a specific order, and `ORDER BY t COLLATE "C"` must
-    // still give byte order on a collated database. Reading only
-    // `Expr::Column` treated that spelling as "not a column" and fell
-    // through to the database's collation, which is the opposite of
-    // what it asks for.
+    // Per-key declared collation, resolved once per sort like the enum
+    // labels: a key's explicit COLLATE first, then the column's, then the
+    // database's (an aggregate query sorted text by bytes while the same
+    // query without one collated); `C` resolves to `None`, byte order.
     let db_coll = catalog.map(spg_storage::Catalog::db_collation);
     let key_colls: Vec<Option<alloc::string::String>> = order_rewritten
         .iter()

@@ -14,6 +14,7 @@ pub(crate) mod hstore_ops;
 pub(crate) mod hstore_record;
 mod no_such_function;
 pub(crate) mod null_array_concat;
+mod padded;
 pub(crate) use no_such_function::{NO_FUNCTION_HINT, written_function_name};
 mod array_cast;
 mod array_slices;
@@ -263,6 +264,10 @@ pub struct EvalContext<'a> {
     /// 9.2.0 — the expression is evaluated only to learn its result's
     /// type (see `describe_sample`): nothing with an effect may happen.
     pub(crate) typing_only: bool,
+    /// The column ranges of the row being evaluated that an outer join
+    /// filled with NULLs for a side with no match: a whole-row reference
+    /// to that side is NULL, not a row of NULLs.
+    pub(crate) padded: core::cell::RefCell<Vec<(usize, usize)>>,
 }
 
 /// v7.38 (T24) — the transaction-id surface PG's `txid_*` family exposes.
@@ -378,6 +383,7 @@ impl<'a> EvalContext<'a> {
             xact: None,
             assigned_xid: core::cell::Cell::new(None),
             typing_only: false,
+            padded: core::cell::RefCell::new(Vec::new()),
         }
     }
 
@@ -770,13 +776,8 @@ pub enum EvalError {
         /// The argument types, PostgreSQL's own names, comma-joined.
         types: String,
     },
-    /// 9.0.0 — a `WHERE` or `HAVING` predicate whose type is certain
-    /// without reading a row, and is not boolean.
-    ///
-    /// Its own variant rather than a `TypeMismatch` string because it is
-    /// PostgreSQL's 42804 DATATYPE_MISMATCH, not the 42883 every other
-    /// wrong-type message answers, and because it carries the token the
-    /// host turns into the character position PostgreSQL reports.
+    /// A `WHERE` or `HAVING` predicate whose type is certain without
+    /// reading a row, and is not boolean: PostgreSQL's 42804, at its token.
     NotBoolean {
         /// `WHERE` or `HAVING`.
         clause: &'static str,
@@ -793,13 +794,8 @@ pub enum EvalError {
     },
     UnknownQualifier {
         qualifier: String,
-        /// v7.39.2 — the column that was written after it.
-        ///
-        /// PostgreSQL names only the missing table; MySQL 9.7.2 names
-        /// the whole reference — `Unknown column 'zz.a' in 'where
-        /// clause'` — and numbers it 1054, a COLUMN error. SPG answered
-        /// 1146, which is what a driver reads as "that table is gone".
-        /// The name has to travel for the MySQL wire to say it.
+        /// The column written after it, which MySQL's error 1054 names
+        /// (`Unknown column 'zz.a' in 'where clause'`).
         column: String,
         /// 9.0.0 — as `ColumnNotFound::token`.
         token: spg_sql::ast::SrcToken,

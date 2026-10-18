@@ -18,33 +18,7 @@ pub(crate) use view_shape::ViewNotUpdatable;
 
 use merge_returning::MergeRetRecord;
 
-/// v7.37.19 (19.13) — view auto-updatable redirect.
-///
-/// PG calls a view "simple-query" auto-updatable when its body has
-/// the shape `SELECT col1, col2, ... FROM base_table` with no
-/// joins / WHERE / GROUP BY / HAVING / DISTINCT / aggregates /
-/// unions / ORDER BY / LIMIT / OFFSET. SPG mirrors PG's rule.
-///
-/// When `view_name` matches such a view in the active catalog,
-/// returns `Some(base_table_name)` and the INSERT/UPDATE/DELETE
-/// dispatcher rewrites stmt.table to the base. Column lists are
-/// preserved as-is — the parsed view body has plain Column
-/// references with the same names as the base table's columns
-/// (column rename via the view's `columns:` field is rejected by
-/// the auto-updatable check), so no per-column mapping is needed.
-///
-/// Returns None when:
-///   - view_name is not a view (a real table → caller's existing path)
-///   - the view's body is not a simple-query shape
-///   - the view's `columns:` field is non-empty (column rename)
-/// v7.38 (read01 P6.46) — resolve an auto-updatable simple view to its base
-/// table plus the view's own WHERE predicate (if any). UPDATE / DELETE on the
-/// view rewrite to the base table AND-ing the view's WHERE onto the caller's;
-/// INSERT ignores the WHERE (no WITH CHECK OPTION support yet). Returns `None`
-/// when the view is not a simple single-table projection.
-/// v7.39 (round 136) — the resolved target of a write through an auto-updatable
-/// view, following nested views down to the real base table.
-/// v7.39 (round 154/155) — one computed (expression) column of a view,
+/// One computed (expression) column of a view,
 /// as seen from the OUTERMOST redirected view.
 #[derive(Clone)]
 struct ComputedViewCol {
@@ -7361,6 +7335,7 @@ pub(crate) fn apply_generated_stored_columns(
                 xact: None,
                 assigned_xid: core::cell::Cell::new(None),
                 typing_only: false,
+                padded: core::cell::RefCell::new(alloc::vec::Vec::new()),
             };
             let value = crate::eval::eval_expr(&pe.expr, &row, &ctx).map_err(EngineError::Eval)?;
             let coerced = crate::coerce_value(value, pe.ty, &pe.col_name, idx)?;

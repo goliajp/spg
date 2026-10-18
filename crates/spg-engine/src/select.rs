@@ -10311,6 +10311,7 @@ impl Engine {
         for surv_i in 0..n_surv {
             let tuple = &survivors_ref[surv_i * stride..(surv_i + 1) * stride];
             let row = &refs[surv_i];
+            ctx.note_padded(&deferred.offsets, tuple);
             let materialised: Option<Cow<'_, Row<'static>>> = if need_eval_row {
                 Some(row.as_row())
             } else {
@@ -13627,16 +13628,6 @@ impl crate::Engine {
         }
     }
 
-    /// 9.0.0 — the cast targets a statement names, checked before the
-    /// scan.
-    ///
-    /// PostgreSQL runs parse analysis first, so a type that does not
-    /// exist is refused whether or not a row would have reached the
-    /// cast. SPG checked it at row time, so over an EMPTY table
-    /// `SELECT CAST(id AS nosuchtype) FROM t` answered zero rows and no
-    /// error, and raised the moment the table had one — the same shape
-    /// as the unknown-column and wrong-arity defects closed before it,
-    /// in a third place.
     /// 9.0.0 — a QUALIFIED column inside a subquery, when the qualifier
     /// names one of that subquery's own sources.
     ///
@@ -13783,6 +13774,8 @@ impl crate::Engine {
         Ok(())
     }
 
+    /// The types a statement casts to exist, checked before any row is
+    /// read, as PostgreSQL's parse analysis does (over an empty table too).
     pub(crate) fn validate_cast_targets(&self, stmt: &SelectStatement) -> Result<(), EngineError> {
         let mut targets: Vec<alloc::string::String> = Vec::new();
         let mut push = |e: &Expr, out: &mut Vec<alloc::string::String>| {

@@ -18309,14 +18309,8 @@ impl Parser {
     /// v7.39 (round 406) — the `ON CONFLICT DO NOTHING` clause that MySQL's
     /// `INSERT IGNORE` lowers to: a bare target (arbitrate on every unique
     /// key, like MySQL) whose action skips conflicting rows.
-    /// v7.39 (round 419) — resolve the conflict clause for ANY of the four
-    /// INSERT source forms (VALUES / SELECT / parenthesized source / WITH).
-    /// Before this the MySQL upsert lowerings (`ON DUPLICATE KEY UPDATE`,
-    /// `REPLACE INTO`) were wired into the VALUES branch ONLY, so the very
-    /// common bulk-upsert spellings —
-    ///     INSERT INTO t SELECT … ON DUPLICATE KEY UPDATE c = VALUES(c)
-    ///     REPLACE INTO t SELECT …
-    /// — were a parse error / a duplicate-key failure respectively.
+    /// The conflict clause, for any of the four INSERT source forms
+    /// (VALUES, SELECT, a parenthesized source, WITH).
     ///
     /// Precedence: an explicitly written clause beats a statement-level flag.
     /// `ON DUPLICATE KEY UPDATE` first, then PG's own `ON CONFLICT`, then the
@@ -19052,8 +19046,13 @@ impl Parser {
         // choke on the `*` ("expected identifier, got Star"). The lookahead is
         // `<ident> . *` with nothing binding tighter.
         if let Token::Ident(q) | Token::QuotedIdent(q) = self.peek().clone() {
+            // `t.* IS NULL`, `t.* = …`: the whole row in an expression
+            let in_expr = self.tokens.get(self.pos + 3).is_some_and(|t| {
+                matches!(t, Token::Is | Token::DoubleColon) || self.binop_here(t).is_some()
+            });
             if matches!(self.tokens.get(self.pos + 1), Some(Token::Dot))
                 && matches!(self.tokens.get(self.pos + 2), Some(Token::Star))
+                && !in_expr
             {
                 self.advance(); // qualifier
                 self.advance(); // .
