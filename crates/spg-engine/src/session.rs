@@ -565,8 +565,8 @@ impl Engine {
         if v.eq_ignore_ascii_case("utc") || v.eq_ignore_ascii_case("gmt") {
             return Ok(v.to_ascii_uppercase());
         }
-        if crate::eval::datetime_resolve_zone_offset(v).is_some() {
-            return Ok(String::from(v));
+        if let Some(fixed) = crate::eval::session_fixed_zone(v) {
+            return fixed;
         }
         match self.tz_canon_fn {
             Some(f) => match f(v) {
@@ -663,11 +663,8 @@ impl Engine {
             return crate::SessionTz::Utc;
         }
         if let Some(off) = crate::eval::datetime_resolve_zone_offset(z) {
-            return if off == 0 {
-                crate::SessionTz::Utc
-            } else {
-                crate::SessionTz::Fixed(off)
-            };
+            let abbr = crate::eval::session_tz_abbrev_of(z).unwrap_or_default();
+            return crate::SessionTz::Posix(off, abbr);
         }
         match (self.tz_offset_fn, self.tz_abbrev_fn) {
             (Some(of), Some(af)) => crate::SessionTz::Named(String::from(z), of, af),

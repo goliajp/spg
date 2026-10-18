@@ -1992,18 +1992,7 @@ fn timetz_at_zone(
 /// the `AT TIME ZONE` naive→UTC direction), so it is negated here to give the
 /// UTC→local rendering direction this function promises.
 pub(crate) fn resolve_zone_offset(z: &str) -> Option<i64> {
-    let z = z.trim();
-    if z.is_empty() || z.eq_ignore_ascii_case("utc") || z.eq_ignore_ascii_case("gmt") {
-        return Some(0);
-    }
-    if let Some(off) = parse_tz_offset(z) {
-        return Some(off);
-    }
-    // Bare numeric hours: `+5`, `5`, `-9`.
-    if let Ok(h) = z.parse::<i64>() {
-        return (h.abs() <= 14).then_some(h * 3_600_000_000);
-    }
-    None
+    super::fixed_zones::fixed_zone(z).map(|(east, _)| east)
 }
 
 /// Parse a '+HH:MM' / '-HH:MM' timezone offset into micros.

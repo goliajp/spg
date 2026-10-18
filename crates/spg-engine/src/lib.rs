@@ -778,6 +778,9 @@ pub enum SessionTz {
     Utc,
     /// Fixed offset, µs east.
     Fixed(i64),
+    /// A fixed offset (µs east) with the abbreviation it shows, empty for
+    /// a bare one (`'+05:30'`), as a POSIX zone string names it.
+    Posix(i64, alloc::string::String),
     /// IANA zone + the host lookups.
     Named(alloc::string::String, TzOffsetFn, TzAbbrevFn),
 }
@@ -793,29 +796,25 @@ impl SessionTz {
     pub fn offset_at(&self, utc_micros: i64) -> i64 {
         match self {
             Self::Utc => 0,
-            Self::Fixed(off) => *off,
+            Self::Fixed(off) | Self::Posix(off, _) => *off,
             Self::Named(zone, f, _) => f(zone, utc_micros).unwrap_or(0),
         }
     }
 
-    /// Designation for the non-ISO DateStyle suffix: a named zone's
-    /// abbreviation at the instant; None for UTC/fixed (callers spell
-    /// "UTC" / "+09" themselves).
+    /// The non-ISO DateStyle suffix: a zone's abbreviation at the instant;
+    /// None for UTC and a bare `Fixed`, which callers spell themselves.
     #[must_use]
     pub fn abbrev_at(&self, utc_micros: i64) -> Option<alloc::string::String> {
         match self {
             Self::Named(zone, _, f) => f(zone, utc_micros),
+            Self::Posix(_, abbr) => Some(abbr.clone()),
             _ => None,
         }
     }
 }
 
-/// Function pointer that produces 16 cryptographically random bytes.
-/// Like `ClockFn`, the engine is `no_std` and can't reach for /dev/urandom
-/// itself — host (`spg-server`) injects an OS-backed source. `None`
-/// means SQL-driven `CREATE USER` falls back to a deterministic salt
-/// derived from the username (acceptable in tests; the server always
-/// installs a real RNG so production paths never see this).
+/// 16 cryptographically random bytes from the host (the engine is `no_std`);
+/// without one, `CREATE USER` salts deterministically from the user name.
 pub type SaltFn = fn() -> [u8; 16];
 
 /// A cooperative cancellation token, checked at row-loop checkpoints; the

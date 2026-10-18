@@ -774,6 +774,7 @@ mod script;
 mod sequence_options;
 mod signature;
 mod statistics;
+mod time_zone_value;
 mod truncate;
 mod ts_dict;
 mod type_attributes;
@@ -4230,20 +4231,7 @@ impl Parser {
                 {
                     self.advance(); // TIME
                     self.advance(); // ZONE
-                    let value = match self.peek().clone() {
-                        Token::Ident(s)
-                            if s.eq_ignore_ascii_case("local")
-                                || s.eq_ignore_ascii_case("default") =>
-                        {
-                            self.advance();
-                            crate::ast::SetValue::Default
-                        }
-                        Token::Default => {
-                            self.advance();
-                            crate::ast::SetValue::Default
-                        }
-                        _ => self.parse_set_value()?,
-                    };
+                    let value = self.parse_time_zone_value()?;
                     return Ok(Statement::SetParameter {
                         name: "timezone".into(),
                         value,

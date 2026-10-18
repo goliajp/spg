@@ -32,6 +32,13 @@ pub(crate) mod dml_session;
 mod encoding;
 mod encodings;
 mod field_assign;
+mod fixed_zones;
+pub(crate) use fixed_zones::session_fixed_zone;
+
+/// A fixed zone string's abbreviation.
+pub(crate) fn session_tz_abbrev_of(z: &str) -> Option<alloc::string::String> {
+    fixed_zones::fixed_zone(z).and_then(|(_, a)| a)
+}
 mod format;
 pub(crate) mod functions;
 mod inet;
@@ -447,11 +454,12 @@ impl<'a> EvalContext<'a> {
     #[must_use]
     pub fn session_tz_abbrev_at(&self, utc_micros: i64) -> Option<alloc::string::String> {
         let zone = self.session_gucs.and_then(|g| g.get("timezone"))?;
-        if datetime::resolve_zone_offset(zone).is_some()
-            || zone.eq_ignore_ascii_case("utc")
-            || zone.eq_ignore_ascii_case("gmt")
-        {
+        if zone.eq_ignore_ascii_case("utc") || zone.eq_ignore_ascii_case("gmt") {
             return None;
+        }
+        // a fixed zone shows its name, and nothing when it has none
+        if let Some((_, abbr)) = fixed_zones::fixed_zone(zone) {
+            return Some(abbr.unwrap_or_default());
         }
         self.tz_abbrev_fn.and_then(|f| f(zone, utc_micros))
     }
@@ -562,11 +570,8 @@ impl<'a> EvalContext<'a> {
         self
     }
 
-    /// v7.38 (T-tstz Phase 2) — the micro-offset of the session `TimeZone` GUC
-    /// (`SET TimeZone = '+09'` → +9h). A fixed offset / abbreviation resolves;
-    /// UTC and an unset GUC give 0; a named IANA zone (no tzdata) also gives 0
-    /// so a timestamptz still renders — as `+00` — rather than erroring on
-    /// every display. Timestamptz rendering / cast is the only consumer.
+    /// The session zone's fixed offset (µs east), 0 for UTC, unset, or a
+    /// named zone (whose offset varies; see `session_tz_offset_at`).
     #[must_use]
     pub fn session_tz_offset(&self) -> i64 {
         self.session_gucs
@@ -677,14 +682,8 @@ impl SessionCoercion {
         zone_local_to_utc_with(zone, wall, self.localize, self.zone.as_deref())
     }
 
-    /// v7.39.13 — the wall-clock reading an instant shows in the
-    /// session zone, or `None` when the session is on UTC.
-    ///
-    /// The mirror of `wall_to_utc`, and it was missing: assigning a
-    /// `timestamptz` into a plain `timestamp` column stored the UTC
-    /// instant unchanged, where PG 18.6 renders it in the session's
-    /// zone first. Measured under `Asia/Tokyo`, one instant copied
-    /// into a `timestamp` column: SPG 1767225600, PG 1767258000.
+    /// The wall-clock reading an instant shows in the session zone, or
+    /// `None` on UTC: assigning a timestamptz to a timestamp reads it there.
     #[must_use]
     pub(crate) fn utc_to_wall(&self, utc: i64) -> Option<i64> {
         let zone = self.zone.as_ref()?;

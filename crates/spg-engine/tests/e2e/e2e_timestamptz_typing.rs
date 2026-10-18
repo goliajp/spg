@@ -194,10 +194,11 @@ fn timestamptz_text_honours_session_timezone() {
         t(&mut e, "SELECT '2024-01-15 10:30:00+00'::timestamptz::text"),
         "2024-01-15 05:30:00-05"
     );
+    // a string offset is POSIX's: `+05:30` is west of Greenwich
     e.execute("SET TimeZone='+05:30'").unwrap();
     assert_eq!(
         t(&mut e, "SELECT '2024-01-15 10:30:00+00'::timestamptz::text"),
-        "2024-01-15 16:00:00+05:30"
+        "2024-01-15 05:00:00-05:30"
     );
     // a named IANA zone, from the system's zone database
     e.execute("SET TimeZone='America/New_York'").unwrap();

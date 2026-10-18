@@ -1620,27 +1620,10 @@ fn to_char_numeric(n: f64, exact: Option<(i128, u16)>, fmt: &str) -> Result<Stri
     let int_slots = int_pat.chars().filter(|c| is_slot(*c)).count();
     let frac_digits = frac_pat.chars().filter(|c| is_slot(*c)).count();
     let has_group = int_pat.chars().any(is_group);
-    // The field width reserved for the integer side plus one sign
-    // column (PG keeps a slot for the sign in fixed width). MI / SG and a
-    // trailing `S` position the sign at the end, so PG drops the reserved
-    // leading column (`PL` and `$` keep it).
-    // v7.39 (round 629, F33) — a picture with NO digit slots gets no sign
-    // column either. PG answers `to_char(1,'L')` with a single space (the
-    // `L` itself in the C locale) and `to_char(1,'B')` with nothing; SPG
-    // answered two spaces and one, the extra being a column reserved for a
-    // sign that has no number to sit beside. All twenty of the
-    // single-letter shapes still differing came from this one place.
-    //
-    // A decimal separator counts as a numeric field even with no slots
-    // around it: PG answers `to_char(1,'D')` with ` .`, so dropping the
-    // column on `int_slots == 0 && frac_digits == 0` alone took that with
-    // it (and `DAY`, whose `D` is the separator).
-    // v7.39 (round 631, F33) — does this picture ask for a number at all?
-    //
-    // Digit slots, or a decimal separator, which is a numeric field even
-    // with no slots around it. A picture that asks for none — `MI`, `PL`,
-    // `L`, `B` on their own — prints no digits, reserves no sign column,
-    // and is not an overflow when the value has digits that will not fit.
+    // the integer side's width plus a sign column, which MI / SG and a
+    // trailing `S` move to the end; a picture with no numeric field (no
+    // digit slot and no decimal separator: `MI`, `PL`, `L`, `B` alone)
+    // prints no digits and reserves no sign column, as PG answers
     let has_numeric_field = int_slots > 0 || frac_digits > 0 || has_decimal;
     let sign_col = usize::from(!(has_mi || has_sg || has_trailing_s) && has_numeric_field);
     let int_field_width = int_pat
@@ -2313,7 +2296,13 @@ pub(super) fn to_char_in_zone(
             });
             consumed = 2;
         } else if rest.starts_with(b"OF") {
+            // the minutes only when there are any (`+05:30`, `+09`)
             out.push_str(&zone_hours(zone));
+            let minutes = zone_minutes(zone);
+            if minutes != "00" {
+                out.push(':');
+                out.push_str(&minutes);
+            }
             consumed = 2;
         } else if rest.starts_with(b"FF") && rest.get(2).is_some_and(u8::is_ascii_digit) {
             // v7.37 — `FF1`..`FF6`: the first N digits of the fractional
