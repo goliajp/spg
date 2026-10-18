@@ -1632,16 +1632,9 @@ fn run_pg_session(
         state: Arc::clone(state),
         conn: Arc::clone(&conn_state),
     };
-    // RBAC: if there are LOGIN roles with credentials, demand a
-    // password. Else (open mode), accept any startup as admin.
-    //
-    // v7.39 (round 548) — this used to read `!e.users().is_empty()`, so
-    // ANY role flipped it — including a `CREATE ROLE devs NOLOGIN`,
-    // which records no password and cannot log in. The operator created
-    // a group role and was locked out of their own database:
-    // `postgres` has no password, so nothing could connect afterwards
-    // and there was no way back through SQL. A role that cannot be
-    // authenticated must not change how anyone else authenticates.
+    // A password is demanded once some role has one; else (open mode) any
+    // name logs in. A role with no password (a NOLOGIN group) must not
+    // change how anyone authenticates, or it locks the operator out.
     let has_users = crate::handles::read(state)
         .is_ok_and(|e| e.users().iter().any(|(_, r)| r.has_credentials()));
 
@@ -1741,6 +1734,7 @@ fn run_pg_session(
             e.set_session_authenticated();
         }
     }
+    crate::handles::install_endpoints(state, &conn_state);
 
     // NOLOGIN, VALID UNTIL (bounding a password only), CONNECTION LIMIT
     if let Some((code, msg)) = crate::login_limits::pg(state, &user, &conn_state, pw) {

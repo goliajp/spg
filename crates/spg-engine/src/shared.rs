@@ -102,6 +102,9 @@ pub(crate) struct Shared {
     /// follower or a backup reads them here: the session itself lives in
     /// another connection's handle.
     pub(crate) session_images: Lock<BTreeMap<u32, crate::SessionImage>>,
+    /// Each session's connection ends, kept out of its image: they are not
+    /// settings, and nothing that replays the session needs them.
+    pub(crate) endpoints: Lock<BTreeMap<u32, crate::endpoints::Ends>>,
     /// 9.2.0 — the writer versions of transactions in flight and of those
     /// rolled back (see `Engine::begin_writer_version`). It lived in the
     /// committed database, so BEGIN and ROLLBACK, which write it, each

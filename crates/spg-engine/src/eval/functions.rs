@@ -13930,12 +13930,8 @@ fn apply_function_dispatch(
         "is_ipv6" => super::inet::mysql_is_ipv6(args),
         // macaddr8_set7bit — EUI-64 → modified EUI-64.
         "macaddr8_set7bit" => super::inet::macaddr8_set7bit(args),
-        // Connection-address probes. PG returns NULL for these on
-        // Unix-socket connections; SPG embedded has no TCP
-        // connection at all, so NULL is the honest PG-shaped
-        // answer (monitoring dashboards render it as "local").
         "inet_client_addr" | "inet_server_addr" | "inet_client_port"
-        | "inet_server_port" => Ok(Value::Null),
+        | "inet_server_port" => Ok(ctx.engine.map_or(Value::Null, |e| e.connection_endpoint(name))),
         "timeofday" => {
             if !args.is_empty() {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("timeofday"), types: arg_type_list(args) });

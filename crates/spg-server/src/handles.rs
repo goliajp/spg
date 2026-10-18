@@ -225,3 +225,18 @@ pub(crate) fn install_identity(state: &ServerState, pid: u32, user: &str) {
         e.set_session_authenticated();
     }
 }
+
+/// The connection's two ends, for `inet_client_addr()` and its siblings.
+pub(crate) fn install_endpoints(state: &ServerState, conn: &crate::ConnState) {
+    if let Ok(mut e) = local(state) {
+        let end = |a: std::net::SocketAddr| (a.ip().to_string(), a.port());
+        e.set_current_session(conn.pid);
+        e.set_connection_endpoints(
+            conn.client_addr.map(end),
+            conn.sock
+                .as_ref()
+                .and_then(|s| s.local_addr().ok())
+                .map(end),
+        );
+    }
+}

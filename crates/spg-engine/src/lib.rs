@@ -83,6 +83,7 @@ mod dump;
 mod each_table;
 mod elem_arrays;
 mod encodings;
+mod endpoints;
 mod enum_arrays;
 mod envelope;
 pub mod error_fields;
@@ -2891,17 +2892,15 @@ impl Engine {
         self.install_thread_names();
     }
 
-    /// v7.39 (round 279) — a connection has gone away: drop its parked
-    /// state and release every advisory lock it still held, which is
-    /// what PG does at backend exit.
+    /// A connection has gone: drop its state and locks, as at PG's backend exit.
     pub fn end_session(&mut self, id: u32) {
-        // 9.2.0 — a NOTIFY must stop reaching it, whatever else happens,
-        // and no copy of the log is handed its settings any more.
+        // a NOTIFY stops reaching it, and no copy of the log gets its settings
         self.shared.listeners.lock().retain(|_, ids| {
             ids.remove(&id);
             !ids.is_empty()
         });
         self.shared.session_images.lock().remove(&id);
+        self.shared.endpoints.lock().remove(&id);
         // 9.2.0 — and what its statements noted while they waited.
         self.clear_epq_of_session(id);
         self.clear_wait_note_of(id);
